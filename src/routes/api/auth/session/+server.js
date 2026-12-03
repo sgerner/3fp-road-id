@@ -1,10 +1,27 @@
 import { json } from '@sveltejs/kit';
+import { isTransientAuthError } from '#lib/security/sessionReconciliation';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
-import { enforceRateLimit, readJsonBody } from '#lib/server/security';
+import { enforceRateLimit, readJsonBody, timingSafeStringEqual } from '#lib/server/security';
 
 const MAX_ACCESS_TOKEN_LENGTH = 8 * 1024;
 const MAX_SESSION_AGE_SECONDS = 24 * 60 * 60;
 const DEFAULT_SESSION_AGE_SECONDS = 60 * 60;
+const MAX_REVOKED_TOKENS = 256;
+
+let authCookieMutationSeq = 0;
+/** @type {Map<string, number>} */
+const revokedAccessTokenSeq = new Map();
+
+function recordRevokedCookieToken(token, seq) {
+	if (!token) return;
+	revokedAccessTokenSeq.delete(token);
+	revokedAccessTokenSeq.set(token, seq);
+	while (revokedAccessTokenSeq.size > MAX_REVOKED_TOKENS) {
+		const oldest = revokedAccessTokenSeq.keys().next().value;
+		if (oldest === undefined) break;
+		revokedAccessTokenSeq.delete(oldest);
+	}
+}
 
 function extractAccessToken(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
@@ -59,11 +76,26 @@ export async function POST(event) {
 	const accessToken = extractAccessToken(parsedBody.value);
 	if (!accessToken) return json({ error: 'Authentication session is required.' }, { status: 401 });
 
+	const postStartSeq = authCookieMutationSeq;
+
 	try {
 		const supabase = createRequestSupabaseClient(accessToken);
 		const { data, error } = await supabase.auth.getUser(accessToken);
-		if (error || !data?.user?.id) {
+		if (error) {
+			if (isTransientAuthError(error)) {
+				console.error('Unable to sync authenticated session:', error);
+				return json({ error: 'Unable to establish an authenticated session.' }, { status: 503 });
+			}
 			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
+		}
+		if (!data?.user?.id) {
+			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
+		}
+		if (event.request.signal?.aborted) {
+			return json({ error: 'Session sync aborted.' }, { status: 499 });
+		}
+		if ((revokedAccessTokenSeq.get(accessToken) ?? 0) > postStartSeq) {
+			return json({ error: 'Authentication session was signed out.' }, { status: 401 });
 		}
 		setAccessTokenCookie(event, accessToken);
 		return json({ ok: true });
@@ -74,6 +106,55 @@ export async function POST(event) {
 }
 
 export async function DELETE(event) {
+	const parsedBody = await readJsonBody(event.request, { maxBytes: 64 * 1024 });
+	if (!parsedBody.ok) {
+		return json({ error: parsedBody.error }, { status: parsedBody.status });
+	}
+	const body = parsedBody.value;
+	const expectedAccessToken =
+		typeof body?.only_if_access_token === 'string'
+			? body.only_if_access_token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH)
+			: '';
+	const hasConditionalAccessTokenList = Array.isArray(body?.only_if_access_tokens);
+	const expectedAccessTokens = hasConditionalAccessTokenList
+		? body.only_if_access_tokens
+				.filter((token) => typeof token === 'string')
+				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.filter(Boolean)
+				.slice(0, MAX_REVOKED_TOKENS)
+		: expectedAccessToken
+			? [expectedAccessToken]
+			: [];
+	const hasConditionalAccessToken = Boolean(expectedAccessToken) || hasConditionalAccessTokenList;
+	const accessTokens = Array.isArray(body?.access_tokens)
+		? body.access_tokens
+				.filter((token) => typeof token === 'string')
+				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.filter(Boolean)
+				.slice(0, MAX_REVOKED_TOKENS)
+		: [];
+	const seq = ++authCookieMutationSeq;
+	const existingCookie = event.cookies.get?.('sb_session');
+	let existingAccessToken = '';
+	if (existingCookie) {
+		try {
+			const parsed = JSON.parse(existingCookie);
+			existingAccessToken = extractAccessToken(parsed);
+		} catch {
+			// Ignore malformed cookie payloads
+		}
+	}
+	for (const token of accessTokens) {
+		recordRevokedCookieToken(token, seq);
+	}
+	recordRevokedCookieToken(expectedAccessToken, seq);
+	const matchesExpectedCookie =
+		Boolean(existingAccessToken) &&
+		expectedAccessTokens.some((token) => timingSafeStringEqual(token, existingAccessToken));
+	if (hasConditionalAccessToken && !matchesExpectedCookie) {
+		return json({ ok: true });
+	}
+	recordRevokedCookieToken(existingAccessToken, seq);
 	event.cookies.delete('sb_session', { path: '/' });
 	return json({ ok: true });
 }

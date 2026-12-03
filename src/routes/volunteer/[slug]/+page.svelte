@@ -2,7 +2,6 @@
 	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	let { data } = $props();
-	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { supabase } from '#lib/supabaseClient';
@@ -63,35 +62,42 @@
 		resolveSeoImageUrl
 	} from '#lib/seo';
 
-	function getPageData() {
+	function getInitialPageData() {
 		return data ?? {};
 	}
-	const pageData = getPageData();
-	const event = pageData.event ?? {};
-	const eventFinished = pageData.eventFinished ?? false;
-	const hostGroup = pageData.hostGroup ?? null;
-	const eventType = pageData.eventType ?? null;
-	const customQuestions = pageData.customQuestions ?? [];
-	const eventQuestions = customQuestions.filter((question) => !question?.opportunity_id);
-	const authRequired = pageData.authRequired ?? false;
-	const draftRestricted = pageData.draftForbidden ?? false;
-	const canManage = pageData.canManageEvent ?? false;
-	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
-	const sponsorshipPreviewRequest = $derived(data?.sponsorshipPreviewRequest ?? null);
-	const initialSignups = [...(pageData.signups ?? [])];
-	const initialSignupShifts = [...(pageData.signupShifts ?? [])];
-	const initialSignupResponses = [...(pageData.signupResponses ?? [])];
-	const initialShiftSignupCounts = { ...(pageData.shiftSignupCounts ?? {}) };
-	const user = pageData.user ?? null;
-	const initialProfile = pageData.profile ?? null;
-	const initialUserSignups = [...(pageData.userSignups ?? [])];
+	const initialPageData = getInitialPageData();
+	const pageData = $derived(data ?? {});
+	const event = $derived(pageData.event ?? {});
+	const eventFinished = $derived(pageData.eventFinished ?? false);
+	const hostGroup = $derived(pageData.hostGroup ?? null);
+	const eventType = $derived(pageData.eventType ?? null);
+	const customQuestions = $derived(pageData.customQuestions ?? []);
+	const eventQuestions = $derived(customQuestions.filter((question) => !question?.opportunity_id));
+	const authRequired = $derived(pageData.authRequired ?? false);
+	const draftRestricted = $derived(pageData.draftForbidden ?? false);
+	const canManage = $derived(pageData.canManageEvent ?? false);
+	const isSponsorshipPreview = $derived(Boolean(pageData.isSponsorshipPreview));
+	const sponsorshipPreviewRequest = $derived(pageData.sponsorshipPreviewRequest ?? null);
+	let signups = $state([...(initialPageData.signups ?? [])]);
+	let signupShifts = $state([...(initialPageData.signupShifts ?? [])]);
+	let signupResponses = $state([...(initialPageData.signupResponses ?? [])]);
+	let shiftSignupCounts = $state({ ...(initialPageData.shiftSignupCounts ?? {}) });
+	const user = $derived(pageData.user ?? null);
+	let profile = $state(initialPageData.profile ?? null);
+	let userSignups = $state([...(initialPageData.userSignups ?? [])]);
 
-	let signups = $state(initialSignups);
-	let signupShifts = $state(initialSignupShifts);
-	let signupResponses = $state(initialSignupResponses);
-	let shiftSignupCounts = $state(initialShiftSignupCounts);
-	let profile = $state(initialProfile);
-	let userSignups = $state(initialUserSignups);
+	let lastSyncedPageData = initialPageData;
+	$effect(() => {
+		const nextPageData = pageData;
+		if (nextPageData === lastSyncedPageData) return;
+		lastSyncedPageData = nextPageData;
+		signups = [...(nextPageData.signups ?? [])];
+		signupShifts = [...(nextPageData.signupShifts ?? [])];
+		signupResponses = [...(nextPageData.signupResponses ?? [])];
+		shiftSignupCounts = { ...(nextPageData.shiftSignupCounts ?? {}) };
+		profile = nextPageData.profile ?? null;
+		userSignups = [...(nextPageData.userSignups ?? [])];
+	});
 
 	const opportunityTypeLabels = {
 		coordination: 'Coordination & Leads',
@@ -189,7 +195,6 @@
 		return result?.error || 'Unable to save signups. Please try again.';
 	}
 
-	const eventDescriptionHtml = renderMarkdown(event.description || event.summary || '');
 	const TRUNCATE_LIMIT = 360;
 
 	const truncateText = (text, limit = TRUNCATE_LIMIT) => {
@@ -198,7 +203,8 @@
 		return `${text.slice(0, limit).trimEnd()}...`;
 	};
 
-	const eventDescriptionPlain = plainTextFromHtml(eventDescriptionHtml);
+	const eventDescriptionHtml = $derived(renderMarkdown(event.description || event.summary || ''));
+	const eventDescriptionPlain = $derived(plainTextFromHtml(eventDescriptionHtml));
 	let showFullOverview = $state(false);
 	let expandedOpportunityDescriptions = $state(new Set());
 
@@ -216,25 +222,27 @@
 		return value.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 	}
 
-	const eventTypeLabel = eventType?.event_type
-		? eventType.event_type
-		: event?.event_type_slug
-			? humanizeSlug(event.event_type_slug)
-			: '';
+	const eventTypeLabel = $derived(
+		eventType?.event_type
+			? eventType.event_type
+			: event?.event_type_slug
+				? humanizeSlug(event.event_type_slug)
+				: ''
+	);
 
-	const hostWebsite = safeNavigationUrl(hostGroup?.website_url);
-	const hostSocialLinks = (() => {
+	const hostWebsite = $derived(safeNavigationUrl(hostGroup?.website_url));
+	const hostSocialLinks = $derived.by(() => {
 		const raw = hostGroup?.social_links;
 		if (!raw || typeof raw !== 'object') return [];
 		return Object.entries(raw)
 			.filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
 			.map(([key, value]) => ({ key, url: safeNavigationUrl(value) }))
 			.filter((link) => link.url);
-	})();
+	});
 
-	const organizerEmail = (pageData.organizerEmail || '').trim();
-	const contactEmail = (event.contact_email || '').trim();
-	const contactPhone = (event.contact_phone || '').trim();
+	const organizerEmail = $derived((pageData.organizerEmail || '').trim());
+	const contactEmail = $derived((event.contact_email || '').trim());
+	const contactPhone = $derived((event.contact_phone || '').trim());
 
 	const INACTIVE_SHIFT_STATUSES = new Set(['cancelled', 'declined', 'no_show']);
 
@@ -247,34 +255,40 @@
 		return !INACTIVE_SHIFT_STATUSES.has(status);
 	}
 
-	const initialSignupByOpportunity = initialUserSignups.reduce((acc, signup) => {
-		if (signup?.opportunity_id) acc[signup.opportunity_id] = signup;
-		return acc;
-	}, {});
-	const initialShiftRowsBySignup = initialSignupShifts.reduce((acc, row) => {
-		if (!row?.signup_id) return acc;
-		if (!acc[row.signup_id]) acc[row.signup_id] = [];
-		acc[row.signup_id].push(row);
-		return acc;
-	}, {});
-	const initialResponsesBySignup = initialSignupResponses.reduce((acc, row) => {
-		const signupId = row?.signup_id;
-		const questionId = row?.question_id;
-		if (!signupId || !questionId) return acc;
-		if (!acc[signupId]) acc[signupId] = {};
-		acc[signupId][questionId] = row;
-		return acc;
-	}, {});
+	const signupByOpportunity = $derived.by(() =>
+		userSignups.reduce((acc, signup) => {
+			if (signup?.opportunity_id) acc[signup.opportunity_id] = signup;
+			return acc;
+		}, {})
+	);
+	const shiftRowsBySignup = $derived.by(() =>
+		signupShifts.reduce((acc, row) => {
+			if (!row?.signup_id) return acc;
+			if (!acc[row.signup_id]) acc[row.signup_id] = [];
+			acc[row.signup_id].push(row);
+			return acc;
+		}, {})
+	);
+	const responsesBySignup = $derived.by(() =>
+		signupResponses.reduce((acc, row) => {
+			const signupId = row?.signup_id;
+			const questionId = row?.question_id;
+			if (!signupId || !questionId) return acc;
+			if (!acc[signupId]) acc[signupId] = {};
+			acc[signupId][questionId] = row;
+			return acc;
+		}, {})
+	);
 
-	let signupByOpportunity = $state(initialSignupByOpportunity);
-	let shiftRowsBySignup = $state(initialShiftRowsBySignup);
-	let responsesBySignup = $state(initialResponsesBySignup);
-
-	const opportunitiesRaw = pageData.opportunities ?? [];
-	const mapOpportunityMeta = (opportunity) => {
-		const userSignup = initialSignupByOpportunity[opportunity.id];
+	const opportunitiesRaw = $derived(pageData.opportunities ?? []);
+	const mapOpportunityMeta = (
+		opportunity,
+		signupMap = signupByOpportunity,
+		shiftMap = shiftRowsBySignup
+	) => {
+		const userSignup = signupMap[opportunity.id];
 		const userShiftRows = userSignup
-			? (initialShiftRowsBySignup[userSignup.id] ?? []).filter(isActiveShiftAssignment)
+			? (shiftMap[userSignup.id] ?? []).filter(isActiveShiftAssignment)
 			: [];
 		const shiftIds = userShiftRows.map((row) => row.shift_id).filter(Boolean);
 		const descriptionHtml = renderMarkdown(opportunity.description || '');
@@ -286,81 +300,239 @@
 			descriptionPlain: plainTextFromHtml(descriptionHtml)
 		};
 	};
-	const opportunities = opportunitiesRaw.map(mapOpportunityMeta);
+	const opportunities = $derived.by(() =>
+		opportunitiesRaw.map((opportunity) =>
+			mapOpportunityMeta(opportunity, signupByOpportunity, shiftRowsBySignup)
+		)
+	);
 
-	const defaultName = (initialProfile?.full_name || user?.user_metadata?.full_name || '').trim();
-	const defaultEmail = (initialProfile?.email || user?.email || '').trim();
-	const defaultPhone = (initialProfile?.phone || '').trim();
-	const defaultEmergencyName = (initialProfile?.emergency_contact_name || '').trim();
-	const defaultEmergencyPhone = (initialProfile?.emergency_contact_phone || '').trim();
+	const defaultName = $derived((profile?.full_name || user?.user_metadata?.full_name || '').trim());
+	const defaultEmail = $derived((profile?.email || user?.email || '').trim());
+	const defaultPhone = $derived((profile?.phone || '').trim());
+	const defaultEmergencyName = $derived((profile?.emergency_contact_name || '').trim());
+	const defaultEmergencyPhone = $derived((profile?.emergency_contact_phone || '').trim());
 
-	const eventQuestionDefaults = eventQuestions.reduce((acc, question) => {
-		let existingValue = emptyValueForQuestion(question);
-		const relatedSignup = initialUserSignups.find((signup) => {
-			const responses = initialResponsesBySignup[signup.id];
-			return responses && responses[question.id];
-		});
-		if (relatedSignup) {
-			const responseRow = initialResponsesBySignup[relatedSignup.id]?.[question.id];
-			existingValue = normalizeResponseValue(question, responseRow);
+	function computeFormDefaultsFromPageData(sourceData) {
+		const rawQuestions = sourceData.customQuestions ?? [];
+		const rawEventQuestions = rawQuestions.filter((question) => !question?.opportunity_id);
+		const rawUserSignups = sourceData.userSignups ?? [];
+		const rawSignupShifts = sourceData.signupShifts ?? [];
+		const rawSignupResponses = sourceData.signupResponses ?? [];
+		const rawOpportunities = sourceData.opportunities ?? [];
+		const rawProfile = sourceData.profile ?? null;
+		const rawUser = sourceData.user ?? null;
+		const rawIsSponsorshipPreview = Boolean(sourceData.isSponsorshipPreview);
+
+		const signupMap = rawUserSignups.reduce((acc, signup) => {
+			if (signup?.opportunity_id) acc[signup.opportunity_id] = signup;
+			return acc;
+		}, {});
+		const shiftMap = rawSignupShifts.reduce((acc, row) => {
+			if (!row?.signup_id) return acc;
+			if (!acc[row.signup_id]) acc[row.signup_id] = [];
+			acc[row.signup_id].push(row);
+			return acc;
+		}, {});
+		const responseMapBySignup = rawSignupResponses.reduce((acc, row) => {
+			const signupId = row?.signup_id;
+			const questionId = row?.question_id;
+			if (!signupId || !questionId) return acc;
+			if (!acc[signupId]) acc[signupId] = {};
+			acc[signupId][questionId] = row;
+			return acc;
+		}, {});
+
+		const mappedOpportunities = rawOpportunities.map((opportunity) =>
+			mapOpportunityMeta(opportunity, signupMap, shiftMap)
+		);
+		const fallbackName = (rawProfile?.full_name || rawUser?.user_metadata?.full_name || '').trim();
+		const fallbackEmail = (rawProfile?.email || rawUser?.email || '').trim();
+		const fallbackPhone = (rawProfile?.phone || '').trim();
+		const fallbackEmergencyName = (rawProfile?.emergency_contact_name || '').trim();
+		const fallbackEmergencyPhone = (rawProfile?.emergency_contact_phone || '').trim();
+
+		const computedEventQuestionDefaults = rawEventQuestions.reduce((acc, question) => {
+			let existingValue = emptyValueForQuestion(question);
+			const relatedSignup = rawUserSignups.find((signup) => {
+				const responses = responseMapBySignup[signup.id];
+				return responses && responses[question.id];
+			});
+			if (relatedSignup) {
+				const responseRow = responseMapBySignup[relatedSignup.id]?.[question.id];
+				existingValue = normalizeResponseValue(question, responseRow);
+			}
+			acc[question.id] = existingValue;
+			return acc;
+		}, {});
+
+		const computedSignupFormDefaults = mappedOpportunities.reduce((acc, opportunity) => {
+			const existing = opportunity.userSignup;
+			const responseMap = existing?.id ? (responseMapBySignup[existing.id] ?? {}) : {};
+			const opportunityQuestions = rawQuestions.filter(
+				(question) => question?.opportunity_id === opportunity.id
+			);
+			const questionResponses = opportunityQuestions.reduce((map, question) => {
+				map[question.id] = normalizeResponseValue(question, responseMap[question.id]);
+				return map;
+			}, {});
+			const questionRecords = opportunityQuestions.reduce((map, question) => {
+				const row = responseMap[question.id];
+				if (row?.id) map[question.id] = row;
+				return map;
+			}, {});
+			const eventQuestionRecords = rawEventQuestions.reduce((map, question) => {
+				const row = responseMap[question.id];
+				if (row?.id) map[question.id] = row;
+				return map;
+			}, {});
+			const initialShiftIds = (() => {
+				const preset = [...(opportunity.defaultShiftIds ?? [])];
+				if (preset.length) {
+					return preset;
+				}
+				if (
+					!rawIsSponsorshipPreview &&
+					rawOpportunities?.length === 1 &&
+					!existing &&
+					opportunity.shifts?.length === 1
+				) {
+					return [opportunity.shifts[0].id];
+				}
+				return [];
+			})();
+
+			acc[opportunity.id] = {
+				volunteerName: existing?.volunteer_name?.trim() || fallbackName || '',
+				volunteerEmail: existing?.volunteer_email?.trim() || fallbackEmail || '',
+				volunteerPhone: existing?.volunteer_phone?.trim() || fallbackPhone,
+				emergencyContactName: existing?.emergency_contact_name?.trim() || fallbackEmergencyName,
+				emergencyContactPhone: existing?.emergency_contact_phone?.trim() || fallbackEmergencyPhone,
+				shiftIds: initialShiftIds,
+				questionResponses,
+				questionRecords,
+				eventQuestionRecords,
+				questionErrors: {},
+				loading: false,
+				success: '',
+				error: ''
+			};
+			return acc;
+		}, {});
+
+		const firstWithSignup =
+			mappedOpportunities.find((opp) => opp.userSignup) ?? mappedOpportunities[0];
+		const initialForm = firstWithSignup
+			? (computedSignupFormDefaults[firstWithSignup.id] ?? {})
+			: null;
+		const computedSharedDetails = initialForm
+			? {
+					volunteerName: initialForm.volunteerName ?? '',
+					volunteerEmail: initialForm.volunteerEmail ?? '',
+					volunteerPhone: initialForm.volunteerPhone ?? '',
+					emergencyContactName: initialForm.emergencyContactName ?? '',
+					emergencyContactPhone: initialForm.emergencyContactPhone ?? ''
+				}
+			: {
+					volunteerName: fallbackName || '',
+					volunteerEmail: fallbackEmail || '',
+					volunteerPhone: fallbackPhone || '',
+					emergencyContactName: fallbackEmergencyName || '',
+					emergencyContactPhone: fallbackEmergencyPhone || ''
+				};
+
+		for (const opportunity of mappedOpportunities) {
+			const id = opportunity.id;
+			computedSignupFormDefaults[id] = {
+				...computedSignupFormDefaults[id],
+				...computedSharedDetails
+			};
 		}
-		acc[question.id] = existingValue;
-		return acc;
-	}, {});
 
-	const signupFormDefaults = opportunities.reduce((acc, opportunity) => {
-		const existing = opportunity.userSignup;
-		const responseMap = existing?.id ? (initialResponsesBySignup[existing.id] ?? {}) : {};
-		const opportunityQuestions = getQuestionsForOpportunity(opportunity.id);
-		const questionResponses = opportunityQuestions.reduce((map, question) => {
-			map[question.id] = normalizeResponseValue(question, responseMap[question.id]);
-			return map;
-		}, {});
-		const questionRecords = opportunityQuestions.reduce((map, question) => {
-			const row = responseMap[question.id];
-			if (row?.id) map[question.id] = row;
-			return map;
-		}, {});
-		const eventQuestionRecords = eventQuestions.reduce((map, question) => {
-			const row = responseMap[question.id];
-			if (row?.id) map[question.id] = row;
-			return map;
-		}, {});
-		const initialShiftIds = (() => {
-			const preset = [...(opportunity.defaultShiftIds ?? [])];
-			if (preset.length) {
-				return preset;
-			}
-			if (
-				!pageData.isSponsorshipPreview &&
-				opportunitiesRaw?.length === 1 &&
-				!existing &&
-				opportunity.shifts?.length === 1
-			) {
-				return [opportunity.shifts[0].id];
-			}
-			return [];
-		})();
+		const rawEventTitle = sourceData.event?.title;
+		const computedQuestionSubject = rawEventTitle
+			? `Question about ${rawEventTitle}`
+			: 'Question about your volunteer event';
 
-		acc[opportunity.id] = {
-			volunteerName: existing?.volunteer_name?.trim() || defaultName || '',
-			volunteerEmail: existing?.volunteer_email?.trim() || defaultEmail || '',
-			volunteerPhone: existing?.volunteer_phone?.trim() || defaultPhone,
-			emergencyContactName: existing?.emergency_contact_name?.trim() || defaultEmergencyName,
-			emergencyContactPhone: existing?.emergency_contact_phone?.trim() || defaultEmergencyPhone,
-			shiftIds: initialShiftIds,
-			questionResponses,
-			questionRecords,
-			eventQuestionRecords,
-			questionErrors: {},
-			loading: false,
-			success: '',
-			error: ''
+		return {
+			eventQuestionDefaults: computedEventQuestionDefaults,
+			signupFormDefaults: computedSignupFormDefaults,
+			sharedDetailsDefaults: computedSharedDetails,
+			defaultEmail: fallbackEmail,
+			defaultQuestionSubject: computedQuestionSubject
 		};
-		return acc;
-	}, {});
+	}
 
-	const sharedDetailsDefaults = (() => {
+	const eventQuestionDefaults = $derived.by(() =>
+		eventQuestions.reduce((acc, question) => {
+			let existingValue = emptyValueForQuestion(question);
+			const relatedSignup = userSignups.find((signup) => {
+				const responses = responsesBySignup[signup.id];
+				return responses && responses[question.id];
+			});
+			if (relatedSignup) {
+				const responseRow = responsesBySignup[relatedSignup.id]?.[question.id];
+				existingValue = normalizeResponseValue(question, responseRow);
+			}
+			acc[question.id] = existingValue;
+			return acc;
+		}, {})
+	);
+
+	const rawSignupFormDefaults = $derived.by(() =>
+		opportunities.reduce((acc, opportunity) => {
+			const existing = opportunity.userSignup;
+			const responseMap = existing?.id ? (responsesBySignup[existing.id] ?? {}) : {};
+			const opportunityQuestions = getQuestionsForOpportunity(opportunity.id);
+			const questionResponses = opportunityQuestions.reduce((map, question) => {
+				map[question.id] = normalizeResponseValue(question, responseMap[question.id]);
+				return map;
+			}, {});
+			const questionRecords = opportunityQuestions.reduce((map, question) => {
+				const row = responseMap[question.id];
+				if (row?.id) map[question.id] = row;
+				return map;
+			}, {});
+			const eventQuestionRecords = eventQuestions.reduce((map, question) => {
+				const row = responseMap[question.id];
+				if (row?.id) map[question.id] = row;
+				return map;
+			}, {});
+			const initialShiftIds = (() => {
+				const preset = [...(opportunity.defaultShiftIds ?? [])];
+				if (preset.length) {
+					return preset;
+				}
+				if (
+					!isSponsorshipPreview &&
+					opportunitiesRaw?.length === 1 &&
+					!existing &&
+					opportunity.shifts?.length === 1
+				) {
+					return [opportunity.shifts[0].id];
+				}
+				return [];
+			})();
+
+			acc[opportunity.id] = {
+				volunteerName: existing?.volunteer_name?.trim() || defaultName || '',
+				volunteerEmail: existing?.volunteer_email?.trim() || defaultEmail || '',
+				volunteerPhone: existing?.volunteer_phone?.trim() || defaultPhone,
+				emergencyContactName: existing?.emergency_contact_name?.trim() || defaultEmergencyName,
+				emergencyContactPhone: existing?.emergency_contact_phone?.trim() || defaultEmergencyPhone,
+				shiftIds: initialShiftIds,
+				questionResponses,
+				questionRecords,
+				eventQuestionRecords,
+				questionErrors: {},
+				loading: false,
+				success: '',
+				error: ''
+			};
+			return acc;
+		}, {})
+	);
+
+	const sharedDetailsDefaults = $derived.by(() => {
 		const firstWithSignup = opportunities.find((opp) => opp.userSignup) ?? opportunities[0];
 		if (!firstWithSignup) {
 			return {
@@ -371,7 +543,7 @@
 				emergencyContactPhone: defaultEmergencyPhone || ''
 			};
 		}
-		const initialForm = signupFormDefaults[firstWithSignup.id] ?? {};
+		const initialForm = rawSignupFormDefaults[firstWithSignup.id] ?? {};
 		return {
 			volunteerName: initialForm.volunteerName ?? '',
 			volunteerEmail: initialForm.volunteerEmail ?? '',
@@ -379,26 +551,42 @@
 			emergencyContactName: initialForm.emergencyContactName ?? '',
 			emergencyContactPhone: initialForm.emergencyContactPhone ?? ''
 		};
-	})();
+	});
 
-	for (const opportunity of opportunities) {
-		const id = opportunity.id;
-		signupFormDefaults[id] = {
-			...signupFormDefaults[id],
-			volunteerName: sharedDetailsDefaults.volunteerName ?? '',
-			volunteerEmail: sharedDetailsDefaults.volunteerEmail ?? '',
-			volunteerPhone: sharedDetailsDefaults.volunteerPhone ?? '',
-			emergencyContactName: sharedDetailsDefaults.emergencyContactName ?? '',
-			emergencyContactPhone: sharedDetailsDefaults.emergencyContactPhone ?? ''
-		};
-	}
+	const signupFormDefaults = $derived.by(() => {
+		const shared = sharedDetailsDefaults;
+		const normalized = {};
+		for (const opportunity of opportunities) {
+			const id = opportunity.id;
+			normalized[id] = {
+				...(rawSignupFormDefaults[id] ?? {}),
+				volunteerName: shared.volunteerName ?? '',
+				volunteerEmail: shared.volunteerEmail ?? '',
+				volunteerPhone: shared.volunteerPhone ?? '',
+				emergencyContactName: shared.emergencyContactName ?? '',
+				emergencyContactPhone: shared.emergencyContactPhone ?? ''
+			};
+		}
+		return normalized;
+	});
 
-	let eventQuestionResponses = $state(eventQuestionDefaults);
+	const initialSeed = computeFormDefaultsFromPageData(initialPageData);
+
+	let eventQuestionResponses = $state(initialSeed.eventQuestionDefaults);
 	let eventQuestionErrors = $state({});
+	let signupForms = $state(initialSeed.signupFormDefaults);
+	let sharedDetails = $state(initialSeed.sharedDetailsDefaults);
 
-	let signupForms = $state(signupFormDefaults);
-
-	let sharedDetails = $state(sharedDetailsDefaults);
+	/** @type {Set<string>} */
+	let editedSharedDetailKeys = new Set();
+	/** @type {Set<string>} */
+	let editedShiftOpportunityIds = new Set();
+	/** @type {Set<string>} */
+	let editedOpportunityQuestionKeys = new Set();
+	/** @type {Set<string>} */
+	let editedEventQuestionIds = new Set();
+	/** @type {Set<string>} */
+	let editedQuestionFieldKeys = new Set();
 
 	function applySharedDetailsToForms(details) {
 		const nextForms = {};
@@ -417,12 +605,15 @@
 		signupForms = nextForms;
 	}
 
-	function updateSharedDetail(key, value) {
+	function updateSharedDetail(key, value, { markEdited = true } = {}) {
+		if (markEdited) {
+			editedSharedDetailKeys.add(String(key));
+		}
 		const nextDetails = { ...sharedDetails, [key]: value };
 		sharedDetails = nextDetails;
 		applySharedDetailsToForms(nextDetails);
 		if (key === 'volunteerPhone') {
-			volunteerPhoneEdited = true;
+			volunteerPhoneEdited = markEdited;
 			volunteerPhoneError = '';
 			volunteerSmsError = '';
 		}
@@ -448,29 +639,47 @@
 		getSelectedNewCategoryKeys(volunteerSmsMode.availableCategories, volunteerSmsSelected)
 	);
 
-	onMount(async () => {
-		if (!user?.id || eventFinished) return;
-		smsLoading = true;
-		try {
-			const loaded = await smsPreferencesLoader.load();
-			smsPreferences = loaded.preferences;
-			smsConsentText = loaded.consentText;
-			if (
-				!volunteerPhoneEdited &&
-				!(sharedDetails.volunteerPhone || '').trim() &&
-				loaded.preferences.phone
-			) {
-				updateSharedDetail('volunteerPhone', loaded.preferences.phone);
-				volunteerPhoneEdited = false;
-			}
-		} catch {
-			// Keep default SMS state so shift signup stays available.
-		} finally {
+	$effect(() => {
+		const activeUserId = user?.id ? String(user.id) : '';
+		if (!activeUserId || eventFinished) {
 			smsLoading = false;
+			if (!activeUserId) {
+				smsPreferences = emptySmsPreferences();
+				smsConsentText = SMS_INLINE_DEFAULT_CONSENT_TEXT;
+			}
+			return;
 		}
+		let cancelled = false;
+		smsLoading = true;
+		void smsPreferencesLoader
+			.load({ cacheKey: activeUserId })
+			.then((loaded) => {
+				if (cancelled) return;
+				smsPreferences = loaded.preferences;
+				smsConsentText = loaded.consentText;
+				if (
+					!volunteerPhoneEdited &&
+					!(sharedDetails.volunteerPhone || '').trim() &&
+					loaded.preferences.phone
+				) {
+					updateSharedDetail('volunteerPhone', loaded.preferences.phone, { markEdited: false });
+				}
+			})
+			.catch(() => {
+				// Keep default SMS state so shift signup stays available.
+			})
+			.finally(() => {
+				if (!cancelled) {
+					smsLoading = false;
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	function updateEventQuestionResponse(questionId, value) {
+		editedEventQuestionIds.add(String(questionId));
 		eventQuestionResponses = { ...eventQuestionResponses, [questionId]: value };
 		if (eventQuestionErrors[questionId]) {
 			const nextErrors = { ...eventQuestionErrors };
@@ -623,22 +832,157 @@
 		};
 	});
 
-	const defaultQuestionSubject = event.title
-		? `Question about ${event.title}`
-		: 'Question about your volunteer event';
+	const defaultQuestionSubject = $derived(
+		event.title ? `Question about ${event.title}` : 'Question about your volunteer event'
+	);
 
 	let questionForm = $state({
-		replyTo: defaultEmail || '',
-		subject: defaultQuestionSubject,
+		replyTo: initialSeed.defaultEmail || '',
+		subject: initialSeed.defaultQuestionSubject,
 		message: ''
 	});
 	/** @type {Record<string, string>} */
 	let questionErrors = $state({});
 	let questionStatus = $state({ loading: false, success: '', error: '' });
 
+	let hydratedEventId = initialPageData.event?.id ?? null;
+	let hydratedUserId = initialPageData.user?.id ?? null;
+
+	$effect(() => {
+		const nextEventId = event?.id ?? null;
+		const nextUserId = user?.id ?? null;
+		const nextSharedDefaults = sharedDetailsDefaults;
+		const nextFormDefaults = signupFormDefaults;
+		const nextEventQuestionDefaults = eventQuestionDefaults;
+		const nextReplyTo = defaultEmail || '';
+		const nextSubject = defaultQuestionSubject;
+
+		const eventChanged = nextEventId !== hydratedEventId;
+		const signedOutTransition = Boolean(hydratedUserId && !nextUserId);
+		if (eventChanged || signedOutTransition) {
+			editedSharedDetailKeys = new Set();
+			editedShiftOpportunityIds = new Set();
+			editedOpportunityQuestionKeys = new Set();
+			editedEventQuestionIds = new Set();
+			volunteerPhoneEdited = false;
+			if (bulkSubmit.success || bulkSubmit.error) {
+				bulkSubmit = { loading: false, success: '', error: '', mode: 'signup' };
+			}
+			if (eventChanged) {
+				editedQuestionFieldKeys = new Set();
+			}
+		}
+		hydratedEventId = nextEventId;
+		hydratedUserId = nextUserId;
+
+		const mergedShared = { ...sharedDetails };
+		let sharedChanged = false;
+		for (const key of [
+			'volunteerName',
+			'volunteerEmail',
+			'volunteerPhone',
+			'emergencyContactName',
+			'emergencyContactPhone'
+		]) {
+			if (!editedSharedDetailKeys.has(key)) {
+				const candidate = nextSharedDefaults[key] ?? '';
+				if (mergedShared[key] !== candidate) {
+					mergedShared[key] = candidate;
+					sharedChanged = true;
+				}
+			}
+		}
+		if (sharedChanged) {
+			sharedDetails = mergedShared;
+		}
+
+		const mergedForms = {};
+		let formsChanged = Object.keys(signupForms).length !== opportunities.length;
+		for (const opportunity of opportunities) {
+			const id = opportunity.id;
+			const defaults = nextFormDefaults[id] ?? {};
+			const current = signupForms[id];
+			if (!current) {
+				formsChanged = true;
+				mergedForms[id] = {
+					...defaults,
+					...mergedShared
+				};
+				continue;
+			}
+			const nextQuestionResponses = { ...(defaults.questionResponses ?? {}) };
+			for (const [qId, currentVal] of Object.entries(current.questionResponses ?? {})) {
+				if (editedOpportunityQuestionKeys.has(`${id}:${qId}`)) {
+					nextQuestionResponses[qId] = currentVal;
+				}
+			}
+			const nextShiftIds = editedShiftOpportunityIds.has(String(id))
+				? current.shiftIds
+				: defaults.shiftIds;
+			const candidateForm = {
+				...current,
+				volunteerName: mergedShared.volunteerName ?? '',
+				volunteerEmail: mergedShared.volunteerEmail ?? '',
+				volunteerPhone: mergedShared.volunteerPhone ?? '',
+				emergencyContactName: mergedShared.emergencyContactName ?? '',
+				emergencyContactPhone: mergedShared.emergencyContactPhone ?? '',
+				shiftIds: nextShiftIds,
+				questionResponses: nextQuestionResponses,
+				questionRecords: {
+					...(defaults.questionRecords ?? {}),
+					...(current.questionRecords ?? {})
+				},
+				eventQuestionRecords: {
+					...(defaults.eventQuestionRecords ?? {}),
+					...(current.eventQuestionRecords ?? {})
+				}
+			};
+			mergedForms[id] = candidateForm;
+			if (
+				candidateForm.volunteerName !== current.volunteerName ||
+				candidateForm.volunteerEmail !== current.volunteerEmail ||
+				candidateForm.volunteerPhone !== current.volunteerPhone ||
+				candidateForm.emergencyContactName !== current.emergencyContactName ||
+				candidateForm.emergencyContactPhone !== current.emergencyContactPhone ||
+				JSON.stringify(candidateForm.shiftIds ?? []) !== JSON.stringify(current.shiftIds ?? []) ||
+				JSON.stringify(candidateForm.questionResponses ?? {}) !==
+					JSON.stringify(current.questionResponses ?? {})
+			) {
+				formsChanged = true;
+			}
+		}
+		if (formsChanged) {
+			signupForms = mergedForms;
+		}
+
+		const mergedEventQuestions = { ...nextEventQuestionDefaults };
+		for (const [qId, currentVal] of Object.entries(eventQuestionResponses ?? {})) {
+			if (editedEventQuestionIds.has(String(qId))) {
+				mergedEventQuestions[qId] = currentVal;
+			}
+		}
+		if (JSON.stringify(mergedEventQuestions) !== JSON.stringify(eventQuestionResponses)) {
+			eventQuestionResponses = mergedEventQuestions;
+		}
+
+		const nextQuestionForm = {
+			replyTo: editedQuestionFieldKeys.has('replyTo') ? questionForm.replyTo : nextReplyTo,
+			subject: editedQuestionFieldKeys.has('subject') ? questionForm.subject : nextSubject,
+			message: eventChanged ? '' : questionForm.message
+		};
+		if (
+			nextQuestionForm.replyTo !== questionForm.replyTo ||
+			nextQuestionForm.subject !== questionForm.subject ||
+			nextQuestionForm.message !== questionForm.message
+		) {
+			questionForm = nextQuestionForm;
+		}
+	});
+
 	const questionEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 	function updateQuestionField(key, value) {
+		editedQuestionFieldKeys.add(String(key));
 		questionForm = { ...questionForm, [key]: value };
 		if (questionErrors[key]) {
 			const nextErrors = { ...questionErrors };
@@ -779,11 +1123,13 @@
 				'border-2 border-surface-950 text-surface-950 px-3 py-0.5 text-xs font-black tracking-[0.18em] uppercase'
 		}
 	};
-	const statusInfo = statusStyles[event.status] ?? {
-		label: event.status ? event.status.replace(/_/g, ' ') : 'Unknown',
-		className:
-			'border-2 border-surface-950 text-surface-950 px-3 py-0.5 text-xs font-black tracking-[0.18em] uppercase'
-	};
+	const statusInfo = $derived(
+		statusStyles[event.status] ?? {
+			label: event.status ? event.status.replace(/_/g, ' ') : 'Unknown',
+			className:
+				'border-2 border-surface-950 text-surface-950 px-3 py-0.5 text-xs font-black tracking-[0.18em] uppercase'
+		}
+	);
 
 	function typeLabel(value) {
 		const normalized = (value || '').toLowerCase();
@@ -1241,10 +1587,13 @@
 					if (smsResult.ok) {
 						smsPreferences = smsResult.preferences;
 						smsConsentText = smsResult.consentText || smsConsentText;
-						smsPreferencesLoader.setCached({
-							preferences: smsPreferences,
-							consentText: smsConsentText
-						});
+						smsPreferencesLoader.setCached(
+							{
+								preferences: smsPreferences,
+								consentText: smsConsentText
+							},
+							{ cacheKey: String(user?.id || 'default') }
+						);
 						volunteerSmsSelected = { volunteer_reminders: false, admin_messages: false };
 						volunteerSmsConsent = false;
 						volunteerSmsRetryNeeded = false;
@@ -1312,10 +1661,13 @@
 			}
 			smsPreferences = smsResult.preferences;
 			smsConsentText = smsResult.consentText || smsConsentText;
-			smsPreferencesLoader.setCached({
-				preferences: smsPreferences,
-				consentText: smsConsentText
-			});
+			smsPreferencesLoader.setCached(
+				{
+					preferences: smsPreferences,
+					consentText: smsConsentText
+				},
+				{ cacheKey: String(user?.id || 'default') }
+			);
 			volunteerSmsSelected = { volunteer_reminders: false, admin_messages: false };
 			volunteerSmsConsent = false;
 			volunteerSmsRetryNeeded = false;
@@ -1335,6 +1687,7 @@
 
 	function toggleShiftSelection(opportunityId, shiftId) {
 		if (eventFinished) return;
+		editedShiftOpportunityIds.add(String(opportunityId));
 		const current = signupForms[opportunityId] ?? signupFormDefaults[opportunityId];
 		const next = new Set(current.shiftIds || []);
 		if (next.has(shiftId)) next.delete(shiftId);
@@ -1563,6 +1916,7 @@
 				const response = await updateVolunteerSignup(signupRecord.id, basePayload);
 				signupRecord = response?.data ?? response ?? signupRecord;
 				signups = signups.map((row) => (row.id === signupRecord.id ? signupRecord : row));
+				userSignups = userSignups.map((row) => (row.id === signupRecord.id ? signupRecord : row));
 			} else {
 				const response = await createVolunteerSignup(basePayload);
 				signupRecord = response?.data ?? response;
@@ -1570,11 +1924,6 @@
 				signups = [...signups, signupRecord];
 				userSignups = [...userSignups, signupRecord];
 			}
-
-			signupByOpportunity = {
-				...signupByOpportunity,
-				[opportunity.id]: signupRecord
-			};
 
 			await maybeUpdateProfile({
 				full_name: volunteerName,
@@ -1682,13 +2031,6 @@
 					}
 				}
 			}
-
-			shiftRowsBySignup = signupShifts.reduce((acc, row) => {
-				if (!row?.signup_id) return acc;
-				if (!acc[row.signup_id]) acc[row.signup_id] = [];
-				acc[row.signup_id].push(row);
-				return acc;
-			}, {});
 
 			const latestForm = signupForms[opportunity.id] ?? form;
 			await syncSignupResponses(signupRecord, opportunity, latestForm);
@@ -1809,10 +2151,11 @@
 			eventQuestionRecords: eventRecords
 		});
 
-		responsesBySignup = {
-			...responsesBySignup,
-			[signupId]: { ...questionRecords, ...eventRecords }
-		};
+		const nextRecords = Object.values({ ...questionRecords, ...eventRecords }).filter(Boolean);
+		signupResponses = [
+			...signupResponses.filter((row) => row?.signup_id !== signupId),
+			...nextRecords
+		];
 	}
 
 	// Notices via query params
@@ -2706,6 +3049,7 @@
 											values={form.questionResponses ?? {}}
 											errors={form.questionErrors ?? {}}
 											onChange={(questionId, value) => {
+												editedOpportunityQuestionKeys.add(`${opportunity.id}:${questionId}`);
 												const nextResponses = {
 													...(form.questionResponses ?? {}),
 													[questionId]: value
