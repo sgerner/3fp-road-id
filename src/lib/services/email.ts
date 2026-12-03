@@ -32,6 +32,7 @@ export interface SendEmailRequestBody {
 export interface SendEmailResponse {
 	message: string;
 	messageId?: string;
+	alreadyDelivered?: boolean;
 	code?: string;
 	requestId?: string | null;
 	sanitized?: {
