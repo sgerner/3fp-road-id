@@ -116,6 +116,71 @@ export function createVolunteerEmailComposer({
 } = {}) {
 	const mergeTagTokens = resolveMergeTagTokens(mergeTags);
 	const mergeTagPrompt = formatMergeTagsForPrompt(mergeTags);
+	/** @type {Map<string, { requestId: number, controller: AbortController }>} */
+	const activeRequests = new Map();
+	let nextRequestId = 0;
+
+	/**
+	 * @param {unknown} emailId
+	 * @returns {string}
+	 */
+	function toEmailKey(emailId) {
+		return emailId === null || emailId === undefined ? '' : String(emailId);
+	}
+
+	/**
+	 * @param {string} key
+	 */
+	function findTargetByKey(key) {
+		if (!key) return null;
+		const emails = typeof getEmails === 'function' ? getEmails() : getEmails;
+		if (!Array.isArray(emails) || !emails.length) return null;
+		return emails.find((email) => toEmailKey(email?.id) === key) ?? null;
+	}
+
+	/**
+	 * @param {any} email
+	 * @returns {boolean}
+	 */
+	function isEmailAlreadySent(email) {
+		return Boolean(email?.lastSentAt || email?.last_sent_at);
+	}
+
+	/**
+	 * Aborts and invalidates any in-flight AI draft generation for `emailId`
+	 * so a late response cannot repopulate a cleared or sent composer.
+	 *
+	 * @param {any} emailId
+	 * @returns {boolean}
+	 */
+	function cancelEmailComposition(emailId) {
+		const key = toEmailKey(emailId);
+		if (!key) return false;
+		const active = activeRequests.get(key);
+		if (!active) return false;
+		activeRequests.delete(key);
+		nextRequestId += 1;
+		try {
+			active.controller.abort();
+		} catch {
+			// Ignore abort errors from custom environments.
+		}
+		updateEmailTemplate?.(emailId, { aiLoading: false });
+		return true;
+	}
+
+	function cancelAllEmailCompositions() {
+		for (const [key, active] of Array.from(activeRequests.entries())) {
+			activeRequests.delete(key);
+			nextRequestId += 1;
+			try {
+				active.controller.abort();
+			} catch {
+				// Ignore abort errors from custom environments.
+			}
+			updateEmailTemplate?.(key, { aiLoading: false });
+		}
+	}
 
 	function extractEmailDraft(payload) {
 		if (!payload || typeof payload !== 'object') return null;
@@ -149,13 +214,35 @@ export function createVolunteerEmailComposer({
 		return { subject, body };
 	}
 
-	return async function composeEmailWithAi(emailId) {
-		const emails = typeof getEmails === 'function' ? getEmails() : getEmails;
-		if (!Array.isArray(emails) || !emails.length) return;
-		const target = emails.find((email) => email?.id === emailId);
-		if (!target) return;
+	/** @param {any} emailId */
+	async function composeEmailWithAi(emailId) {
+		const key = toEmailKey(emailId);
+		const target = findTargetByKey(key);
+		if (!target || isEmailAlreadySent(target)) return;
 		const prompt = target.aiPrompt?.trim();
 		if (!prompt) return;
+
+		const previous = activeRequests.get(key);
+		if (previous) {
+			activeRequests.delete(key);
+			try {
+				previous.controller.abort();
+			} catch {
+				// Ignore abort errors from custom environments.
+			}
+		}
+
+		const controller = new AbortController();
+		const requestId = ++nextRequestId;
+		activeRequests.set(key, { requestId, controller });
+
+		const isRequestStillValid = () => {
+			if (controller.signal.aborted) return false;
+			if (activeRequests.get(key)?.requestId !== requestId) return false;
+			const latestTarget = findTargetByKey(key);
+			if (!latestTarget || isEmailAlreadySent(latestTarget)) return false;
+			return true;
+		};
 
 		updateEmailTemplate?.(emailId, { aiLoading: true, aiError: '' });
 
@@ -173,6 +260,7 @@ export function createVolunteerEmailComposer({
 			const response = await fetchFn('/api/ai/volunteer-event-writer', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
 					messages: [
 						{
@@ -194,17 +282,25 @@ export function createVolunteerEmailComposer({
 				})
 			});
 
+			if (!isRequestStillValid()) return;
+
 			if (!response.ok) {
 				const info = await response.json().catch(() => ({}));
+				if (!isRequestStillValid()) return;
 				throw new Error(info.error || response.statusText || 'AI request failed');
 			}
 
 			const payload = await response.json();
+			if (!isRequestStillValid()) return;
+
+			const latestTarget = findTargetByKey(key);
+			if (!latestTarget || isEmailAlreadySent(latestTarget)) return;
+
 			const generated = extractEmailDraft(payload);
 			if (generated) {
 				updateEmailTemplate?.(emailId, {
-					subject: generated.subject || target.subject || '',
-					body: generated.body || target.body || '',
+					subject: generated.subject || latestTarget.subject || '',
+					body: generated.body || latestTarget.body || '',
 					aiPrompt: '',
 					aiComposerOpen: false,
 					aiLoading: false,
@@ -218,10 +314,22 @@ export function createVolunteerEmailComposer({
 				aiLoading: false
 			});
 		} catch (error) {
+			const err = /** @type {any} */ (error);
+			if (err?.name === 'AbortError' || !isRequestStillValid()) {
+				return;
+			}
 			updateEmailTemplate?.(emailId, {
-				aiError: error?.message || 'Unable to compose email right now.',
+				aiError: err?.message || 'Unable to compose email right now.',
 				aiLoading: false
 			});
+		} finally {
+			if (activeRequests.get(key)?.requestId === requestId) {
+				activeRequests.delete(key);
+			}
 		}
-	};
+	}
+
+	composeEmailWithAi.cancel = cancelEmailComposition;
+	composeEmailWithAi.cancelAll = cancelAllEmailCompositions;
+	return composeEmailWithAi;
 }

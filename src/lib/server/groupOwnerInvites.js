@@ -950,13 +950,13 @@ export function buildGroupOwnerInviteEmail({
 	const subject = `You're invited to help manage ${clubName} on 3 Feet Please`;
 	const text = [
 		`A fellow organizer invited ${recipient || 'you'} to help manage ${clubName} on 3 Feet Please.`,
-		`Check your inbox for your sign-in magic link. That co-owner invitation link stays active for ${durationWords}, and if it expires you can request a fresh link on the confirmation page within 24 hours.`,
+		`Check your inbox for your sign-in link. That co-owner invitation link stays active for ${durationWords}, and if it expires you can request a fresh link on the confirmation page within 24 hours.`,
 		`Club profile: ${groupUrl}`
 	].join('\n\n');
 
 	const html = [
 		`<p style="margin:0 0 14px 0;">A fellow organizer invited <strong>${escapeHtml(recipient || 'you')}</strong> to help manage <strong>${escapeHtml(clubName)}</strong> on 3 Feet Please.</p>`,
-		`<p style="margin:0 0 14px 0;">Open the sign-in magic link sent to this email address within <strong>${escapeHtml(durationWords)}</strong> to accept co-owner access and open Presence Studio.</p>`,
+		`<p style="margin:0 0 14px 0;">Open the sign-in link sent to this email address within <strong>${escapeHtml(durationWords)}</strong> to accept co-owner access and open Presence Studio.</p>`,
 		`<p style="margin:0;">If the ${escapeHtml(durationAdjective)} invitation link expires before you open it, you can request a fresh link directly on the confirmation page for up to 24 hours.</p>`
 	].join('');
 

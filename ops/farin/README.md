@@ -40,6 +40,12 @@ curl -sSI "https://3fp.org/groups/${GROUP_SLUG}/membership?membership_handoff=mh
 curl -sS -D - "https://3fp.org/api/groups/${GROUP_SLUG}/membership/program" | awk 'NR==1,/^$/{print} /^\{/{print}'
 ```
 
+## Supabase Auth email
+
+Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render.mjs /opt/3fp-supabase/auth-email-templates`. The generator uses the shared 3 Feet Please email layout. On Farin, merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
+
+From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.

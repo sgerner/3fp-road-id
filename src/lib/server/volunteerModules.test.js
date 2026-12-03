@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseDocument } from 'htmlparser2';
 import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
 import { VOLUNTEER_PORTAL_PATH } from '../email/branding.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
+		if (context.parentURL?.includes('/node_modules/')) {
+			return nextResolve(specifier, context);
+		}
 		if (specifier === '$app/env') {
 			return {
 				shortCircuit: true,
@@ -23,13 +29,31 @@ registerHooks({
 				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon";'
 			};
 		}
-		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
-			return nextResolve(
-				pathToFileURL(path.join(repoRoot, 'src/lib', `${specifier.slice(5)}.js`)).href,
-				context
-			);
+		if (specifier.startsWith('#lib/')) {
+			const relTarget = path.extname(specifier) ? specifier.slice(5) : `${specifier.slice(5)}.js`;
+			return nextResolve(pathToFileURL(path.join(repoRoot, 'src/lib', relTarget)).href, context);
+		}
+		if (
+			(specifier.startsWith('./') || specifier.startsWith('../')) &&
+			!path.extname(specifier) &&
+			context.parentURL?.startsWith('file://')
+		) {
+			return nextResolve(`${specifier}.js`, context);
 		}
 		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url.startsWith('file://') && url.endsWith('.svelte')) {
+			const filename = fileURLToPath(url);
+			const source = readFileSync(filename, 'utf8');
+			const compiled = compile(source, { filename, generate: 'server' });
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: compiled.js.code
+			};
+		}
+		return nextLoad(url, context);
 	}
 });
 
@@ -235,6 +259,332 @@ test('CommunicationsStep.svelte and volunteer/new/+page.svelte drop dead helpers
 	});
 	assert.ok(newPageClient.js.code.length > 0);
 	assert.ok(newPageServer.js.code.length > 0);
+});
+
+/**
+ * @param {any} node
+ * @param {(el: any) => boolean} predicate
+ * @param {any[]} [acc]
+ * @returns {any[]}
+ */
+function findDomElements(node, predicate, acc = []) {
+	if (!node) return acc;
+	if (node.type === 'tag' && predicate(node)) {
+		acc.push(node);
+	}
+	if (Array.isArray(node.children)) {
+		for (const child of node.children) {
+			findDomElements(child, predicate, acc);
+		}
+	}
+	return acc;
+}
+
+/** @param {any} node @returns {string} */
+function getDomText(node) {
+	if (!node) return '';
+	if (node.type === 'text') return node.data || '';
+	if (!Array.isArray(node.children)) return '';
+	return node.children.map((/** @type {any} */ child) => getDomText(child)).join('');
+}
+
+test('CommunicationsStep.svelte server render preserves immediate and scheduled composer IDs, merge-tag drawers, preview order, and disabled states', async () => {
+	const { default: CommunicationsStep } =
+		await import('../components/volunteer/CommunicationsStep.svelte');
+
+	const baseProps = {
+		showCustomQuestionsSection: false,
+		showScheduledEmailsSection: true,
+		showSectionHeaders: true,
+		showHostNotifications: true,
+		showSentHistory: true,
+		showImmediateEmailOption: true,
+		showAiComposer: true,
+		eventDetails: {
+			title: 'Desert Dawn Ride',
+			eventStart: '2026-12-12T15:00:00Z',
+			eventEnd: '2026-12-12T18:00:00Z',
+			timezone: 'America/Phoenix',
+			locationName: 'Papago Park'
+		},
+		opportunities: [
+			{
+				id: 'opp-1',
+				title: 'Course Marshal',
+				shifts: [
+					{
+						id: 'shift-1',
+						startsAt: '2026-12-12T15:00:00Z',
+						endsAt: '2026-12-12T18:00:00Z'
+					}
+				]
+			}
+		],
+		emailTypeOptions: ['reminder', 'thankyou', 'follow_up', 'custom'],
+		eventEmails: [
+			{
+				id: 'rem-1',
+				emailType: 'reminder',
+				sendOffsetMinutes: 1440,
+				requireConfirmation: true,
+				subject: 'Reminder for {{event_title}}',
+				body: 'Bring water.\n\n{{shift_confirmation_block}}',
+				aiComposerOpen: true,
+				aiPrompt: 'Friendly day-before reminder'
+			},
+			{
+				id: 'now-2',
+				emailType: 'follow_up',
+				sendOffsetMinutes: 0,
+				requireConfirmation: false,
+				subject: '',
+				body: '',
+				aiComposerOpen: false
+			}
+		]
+	};
+
+	// 1. Zero matching recipients: both immediate and scheduled send buttons render disabled
+	const zeroCountsRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			volunteerCounts: { approved: 0, checkedIn: 0, pending: 2, waitlisted: 0, declined: 0 }
+		}
+	});
+	const zeroDoc = parseDocument(zeroCountsRender.body);
+	const byId = (/** @type {any} */ doc, /** @type {string} */ id) =>
+		findDomElements(doc, (el) => el.attribs?.id === id)[0] ?? null;
+
+	// Verify required DOM IDs across immediate and scheduled composers
+	for (const expectedId of [
+		'immediate-email-subject',
+		'immediate-email-body',
+		'email-card-rem-1',
+		'email-type-rem-1',
+		'email-ai-prompt-rem-1',
+		'email-timing-hours-rem-1',
+		'email-timing-direction-rem-1',
+		'email-confirm-rem-1',
+		'email-subject-rem-1',
+		'email-body-rem-1',
+		'email-preview-rem-1',
+		'email-card-now-2',
+		'email-subject-now-2',
+		'email-body-now-2'
+	]) {
+		assert.ok(byId(zeroDoc, expectedId), `expected #${expectedId} in SSR output`);
+	}
+	assert.equal(
+		byId(zeroDoc, 'immediate-email-ai-prompt'),
+		null,
+		'closed immediate AI drawer stays hidden'
+	);
+	assert.equal(byId(zeroDoc, 'email-ai-prompt-now-2'), null, 'closed scheduled AI drawer hidden');
+	assert.equal(byId(zeroDoc, 'email-preview-now-2'), null, 'empty scheduled body omits preview id');
+
+	// Verify placeholders and rendered subject preview
+	assert.equal(
+		byId(zeroDoc, 'immediate-email-subject').attribs.placeholder,
+		'Urgent update for Desert Dawn Ride'
+	);
+	assert.equal(
+		byId(zeroDoc, 'email-subject-rem-1').attribs.placeholder,
+		'Reminder: Desert Dawn Ride starts soon'
+	);
+	assert.match(zeroCountsRender.body, /Reminder for Desert Dawn Ride/);
+
+	const findButtonsByText = (/** @type {any} */ root, /** @type {string} */ label) =>
+		findDomElements(
+			root,
+			(el) => el.name === 'button' && getDomText(el).replace(/\s+/g, ' ').trim() === label
+		);
+
+	// Verify merge-tag drawers render in immediate + each scheduled card (3 composers total)
+	for (const tag of mergeTagsModule.VOLUNTEER_MERGE_TAGS) {
+		assert.equal(
+			findButtonsByText(zeroDoc, tag.label).length,
+			3,
+			`expected 3 merge-tag insert chips for "${tag.label}"`
+		);
+		const toggleButtons = findDomElements(
+			zeroDoc,
+			(el) =>
+				el.name === 'button' && el.attribs?.['aria-label'] === `Toggle preview for ${tag.label}`
+		);
+		assert.equal(
+			toggleButtons.length,
+			3,
+			`expected 3 merge-tag preview toggles for "${tag.label}"`
+		);
+		for (const btn of toggleButtons) {
+			assert.equal(btn.attribs['aria-expanded'], 'false');
+		}
+	}
+
+	// Verify preview order: immediate renders Body preview BEFORE Merge tags; scheduled renders Merge tags BEFORE Body preview
+	const immediateSectionStart = zeroCountsRender.body.indexOf('id="immediate-email-body"');
+	const scheduledSectionStart = zeroCountsRender.body.indexOf('id="email-card-rem-1"');
+	const scheduledSecondStart = zeroCountsRender.body.indexOf('id="email-card-now-2"');
+	assert.ok(immediateSectionStart > 0 && scheduledSectionStart > immediateSectionStart);
+
+	const immediateBodySlice = zeroCountsRender.body.slice(
+		immediateSectionStart,
+		scheduledSectionStart
+	);
+	assert.ok(
+		immediateBodySlice.indexOf('Body preview') < immediateBodySlice.indexOf('Merge tags'),
+		'expected Immediate composer to render Body preview before Merge tags'
+	);
+
+	const scheduledFirstSlice = zeroCountsRender.body.slice(
+		scheduledSectionStart,
+		scheduledSecondStart
+	);
+	assert.ok(
+		scheduledFirstSlice.indexOf('Merge tags') < scheduledFirstSlice.indexOf('Body preview'),
+		'expected Scheduled composer to render Merge tags before Body preview'
+	);
+	assert.ok(
+		scheduledFirstSlice.indexOf('Merge tags') <
+			scheduledFirstSlice.indexOf('id="email-preview-rem-1"')
+	);
+
+	// Verify disabled states and hints when approved=0, checkedIn=0
+	const zeroSendNowButtons = findButtonsByText(zeroDoc, 'Send email now');
+	assert.equal(zeroSendNowButtons.length, 2, 'immediate + now-timing scheduled Send email now');
+	for (const btn of zeroSendNowButtons) {
+		assert.ok('disabled' in btn.attribs, 'expected Send email now button to be disabled');
+	}
+	const zeroSendImmediatelyButtons = findButtonsByText(zeroDoc, 'Send immediately');
+	assert.equal(zeroSendImmediatelyButtons.length, 1);
+	assert.ok('disabled' in zeroSendImmediatelyButtons[0].attribs);
+	assert.match(zeroCountsRender.body, /No volunteers match the selected statuses\./);
+	assert.match(zeroCountsRender.body, /No approved volunteers are ready yet\./);
+	assert.match(scheduledFirstSlice, /Sending now will override the scheduled delivery\./);
+	assert.doesNotMatch(
+		zeroCountsRender.body.slice(scheduledSecondStart),
+		/Sending now will override the scheduled delivery\./
+	);
+
+	// 2. Checked-in only (approved=0, checkedIn=2): default immediate ['approved'] stays disabled while scheduled enables
+	const checkedInOnlyRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			volunteerCounts: { approved: 0, checkedIn: 2, pending: 0, waitlisted: 0, declined: 0 }
+		}
+	});
+	const checkedInDoc = parseDocument(checkedInOnlyRender.body);
+	const checkedInSendNowButtons = findButtonsByText(checkedInDoc, 'Send email now');
+	assert.equal(checkedInSendNowButtons.length, 2);
+	assert.ok(
+		'disabled' in checkedInSendNowButtons[0].attribs,
+		'immediate send remains disabled when default targetStatuses=["approved"] has 0 matches'
+	);
+	assert.equal(
+		'disabled' in checkedInSendNowButtons[1].attribs,
+		false,
+		'scheduled now-mode send enables when checkedIn > 0'
+	);
+	assert.equal(
+		'disabled' in findButtonsByText(checkedInDoc, 'Send immediately')[0].attribs,
+		false,
+		'scheduled offset send enables when checkedIn > 0'
+	);
+
+	// 3. Approved volunteers present (approved=3): both immediate and scheduled send buttons enable
+	const approvedRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			volunteerCounts: { approved: 3, checkedIn: 0, pending: 0, waitlisted: 0, declined: 0 }
+		}
+	});
+	const approvedDoc = parseDocument(approvedRender.body);
+	for (const btn of [
+		...findButtonsByText(approvedDoc, 'Send email now'),
+		...findButtonsByText(approvedDoc, 'Send immediately')
+	]) {
+		assert.equal('disabled' in btn.attribs, false, 'expected all send buttons enabled');
+	}
+	assert.match(approvedRender.body, /Target:\s*3\s*recipients/);
+
+	// 4. Inactive-email filtering (isActive: false and is_active: false) & Sent History rendering
+	const inactiveAndHistoryRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			volunteerCounts: { approved: 2, checkedIn: 0, pending: 0, waitlisted: 0, declined: 0 },
+			eventEmails: [
+				...baseProps.eventEmails,
+				{
+					id: 'inactive-camel',
+					emailType: 'custom',
+					isActive: false,
+					sendOffsetMinutes: 0,
+					subject: 'Inactive camelCase draft',
+					body: 'Should never appear in Scheduled Emails'
+				},
+				{
+					id: 'inactive-snake',
+					emailType: 'custom',
+					is_active: false,
+					sendOffsetMinutes: 0,
+					subject: 'Inactive snake_case draft',
+					body: 'Should never appear in Scheduled Emails'
+				},
+				{
+					id: 'sent-broadcast-1',
+					emailType: 'custom',
+					is_active: false,
+					last_sent_at: '2026-12-02T14:30:00.000Z',
+					subject: 'Day-of staging tent update',
+					body: 'Meet at the North Promenade tent.'
+				}
+			]
+		}
+	});
+	const inactiveDoc = parseDocument(inactiveAndHistoryRender.body);
+	assert.ok(byId(inactiveDoc, 'email-card-rem-1'));
+	assert.ok(byId(inactiveDoc, 'email-card-now-2'));
+	assert.equal(
+		byId(inactiveDoc, 'email-card-inactive-camel'),
+		null,
+		'isActive: false email must be excluded from Scheduled Emails'
+	);
+	assert.equal(
+		byId(inactiveDoc, 'email-card-inactive-snake'),
+		null,
+		'is_active: false email must be excluded from Scheduled Emails'
+	);
+	assert.equal(
+		byId(inactiveDoc, 'email-card-sent-broadcast-1'),
+		null,
+		'sent inactive broadcast must not render as a Scheduled Email card'
+	);
+	assert.match(inactiveAndHistoryRender.body, /Sent History/);
+	assert.match(inactiveAndHistoryRender.body, /Day-of staging tent update/);
+
+	// 5. VolunteerEventForm caller contract (scheduled-only, no AI composer, no immediate send footers)
+	const eventFormRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			showSectionHeaders: false,
+			showHostNotifications: false,
+			showSentHistory: false,
+			showImmediateEmailOption: false,
+			showAiComposer: false
+		}
+	});
+	const eventFormDoc = parseDocument(eventFormRender.body);
+	assert.equal(byId(eventFormDoc, 'immediate-email-subject'), null);
+	assert.equal(byId(eventFormDoc, 'immediate-email-body'), null);
+	assert.equal(byId(eventFormDoc, 'email-ai-prompt-rem-1'), null);
+	assert.ok(byId(eventFormDoc, 'email-subject-rem-1'));
+	assert.ok(byId(eventFormDoc, 'email-body-rem-1'));
+	assert.ok(byId(eventFormDoc, 'email-preview-rem-1'));
+	assert.equal(findButtonsByText(eventFormDoc, 'Compose with AI').length, 0);
+	assert.equal(findButtonsByText(eventFormDoc, 'Close composer').length, 0);
+	assert.equal(findButtonsByText(eventFormDoc, 'Send email now').length, 0);
+	assert.equal(findButtonsByText(eventFormDoc, 'Send immediately').length, 0);
+	assert.equal(findButtonsByText(eventFormDoc, 'Add scheduled email').length, 1);
 });
 
 test('saveVolunteerEventGraph cleans up committed child rows over /api/v1 when removed after lost POST and failed recovery GET', async () => {
