@@ -13,6 +13,7 @@ import {
 	upsertGroupSiteConfig
 } from '#lib/server/groupSites';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import { resolveOwnerInviteTtlMinutes } from '#lib/server/groupOwnerInvites';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection.js';
 import {
 	listGroupSiteDomainOrders,
@@ -149,7 +150,8 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 		storedSiteConfig,
 		groupsResponse,
 		siteDomains,
-		siteDomainOrders
+		siteDomainOrders,
+		pendingOwnerInvitesResponse
 	] = await Promise.all([
 		user?.id
 			? supabase.from('profiles').select('user_id,email,admin').eq('user_id', user.id).maybeSingle()
@@ -183,7 +185,23 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 			.order('name', { ascending: true })
 			.limit(500),
 		serviceSupabase ? listGroupSiteDomains(serviceSupabase, group.id).catch(() => []) : [],
-		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, group.id, 20).catch(() => []) : []
+		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, group.id, 20).catch(() => []) : [],
+		(async () => {
+			try {
+				if (!serviceSupabase) return { data: [] };
+				const nowIso = new Date().toISOString();
+				return await serviceSupabase
+					.from('group_owner_invites')
+					.select('id,invited_email,issued_at,expires_at,renewal_expires_at')
+					.eq('group_id', group.id)
+					.is('consumed_at', null)
+					.is('revoked_at', null)
+					.gt('renewal_expires_at', nowIso)
+					.order('issued_at', { ascending: false });
+			} catch {
+				return { data: [] };
+			}
+		})()
 	]);
 
 	const allOwners = ownersResponse?.data ?? [];
@@ -242,6 +260,19 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 			user_id: row.user_id,
 			email: ownerEmails.find((entry) => entry.user_id === row.user_id)?.email || ''
 		})),
+		pendingOwnerInvites: (Array.isArray(pendingOwnerInvitesResponse?.data)
+			? pendingOwnerInvitesResponse.data
+			: []
+		)
+			.filter((row) => row?.id && row?.invited_email)
+			.map((row) => ({
+				id: String(row.id),
+				invited_email: String(row.invited_email),
+				issued_at: row.issued_at || null,
+				expires_at: row.expires_at || null,
+				renewal_expires_at: row.renewal_expires_at || null
+			})),
+		ownerInviteTtlMinutes: resolveOwnerInviteTtlMinutes(),
 		donation_account: donationResponse?.data ?? null,
 		membership_billing_guard: membershipBillingGuard,
 		stripe_status: url.searchParams.get('stripe') || '',
