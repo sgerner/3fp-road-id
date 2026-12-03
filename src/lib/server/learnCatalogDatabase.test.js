@@ -396,3 +396,233 @@ test(
 		}
 	}
 );
+
+test(
+	'20261202234500 migration idempotently clears false OR/CO geo_state values, fixes sarahs-law/ghost-bikes/event-marketing-guide, and locks backup table with RLS',
+	{ skip: !databaseUrl },
+	() => {
+		if (!databaseUrl) return;
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+		const dbName = `learn_metadata_cleanup_test_${process.pid}`;
+
+		/**
+		 * @param {string} connection
+		 * @param {string} sql
+		 */
+		const runSync = (connection, sql) =>
+			execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		runSync(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
+		runSync(databaseUrl, `create database ${dbName}`);
+		url.pathname = `/${dbName}`;
+		const testDbUrl = url.toString();
+
+		const adminUser = '00000000-0000-0000-0000-0000000000a9';
+		const migrationSql = fs.readFileSync(
+			'supabase/migrations/20261202234500_recompute_learn_metadata_and_clear_false_geo_states.sql',
+			'utf8'
+		);
+
+		try {
+			runSync(
+				testDbUrl,
+				`
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				grant usage on schema public, auth to anon, authenticated, service_role;
+				insert into auth.users (id) values ('${adminUser}');
+
+				create table public.learn_articles (
+					id uuid primary key default gen_random_uuid(),
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default '2026-10-01T12:00:00Z'::timestamptz,
+					created_by_user_id uuid not null references auth.users (id) on delete restrict,
+					updated_by_user_id uuid not null references auth.users (id) on delete restrict,
+					title text not null,
+					slug text not null unique,
+					summary text,
+					body_markdown text not null default '',
+					import_source_path text,
+					geo_scope text not null default 'global',
+					geo_city text,
+					geo_state text,
+					content_type text not null default 'reference'
+				);
+
+				insert into public.learn_articles (
+					created_by_user_id, updated_by_user_id, title, slug, summary, body_markdown,
+					import_source_path, geo_scope, geo_city, geo_state, content_type
+				) values
+					(
+						'${adminUser}', '${adminUser}',
+						'Crash Response', 'crash-response',
+						'Move out of traffic or call 911.', 'Check yourself or others for injuries in your community.',
+						'education/crash-response.md', 'state', null, 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Sarah''s Law', 'sarahs-law',
+						'Minimum passing distance legislation when a crash occurs.',
+						'Find a legislative co-sponsor or coalition partner.',
+						'policies/sarahs-law.md', 'state', null, 'CO', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Ghost Bikes', 'ghost-bikes',
+						'Memorial bike installation checklist.',
+						'Coordinate with family or local advocates.',
+						'community/ghost-bikes.md', 'state', null, 'OR', 'toolkit'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Event Marketing Guide', 'event-marketing-guide',
+						'How to promote a community ride.',
+						'Use social media templates in Tempe, AZ.',
+						'community/marketing-guide.md', 'city', 'Tempe', 'AZ', 'toolkit'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Safer Cycling, Better Messages', 'safer-cycling-better-messages',
+						'Evidence-based cyclist safety report.',
+						'Among boys, OR 2.0 (95% CI 1.1-3.8).',
+						'src/lib/content/safetyReport.json', 'state', null, 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Oregon Safe Passing Guide', 'oregon-safe-passing-guide',
+						'Statewide passing law in Oregon.',
+						'Oregon requires safe passing room for riders.',
+						null, 'state', null, 'OR', 'policy'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Portland Commuter Passing Study', 'portland-commuter-passing-study',
+						'Odds Ratio, OR, was 1.4 in regression models.',
+						'Field observations in Portland, OR showed safer passing buffers.',
+						null, 'state', null, 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Portland Greenway Cohort Evaluation', 'portland-greenway-cohort-evaluation',
+						'Adjusted Odds Ratio, OR, was 0.62 across intersections.',
+						'Counts were recorded along neighborhood greenways in Portland, OR.',
+						null, 'city', 'Odds Ratio', 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Pooled Crash Regression Brief', 'pooled-crash-regression-brief',
+						'Odds Ratio, OR, was 1.3 with Standard Deviation, SD.',
+						'No geographic state or city was studied in this statistical review.',
+						null, 'city', 'Odds Ratio', 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'The Power of Stories', 'the-power-of-stories',
+						'Using the Power of Local Stories to Spark Meaningful Change',
+						E'# 4. Engage Traditional Media\n\n- **Press release template:** "Family Demands Answers After Preventable Cycling Death on Washington Street"\n\nBuild support in our city.',
+						'outreach/storytelling.md', 'state', null, 'OR', 'policy'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Complete Streets Hub', 'complete-streets-hub',
+						null,
+						E'Make sure your neighborhood is safe.\n\n# Guides & Tools\n\n> Check out the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/manual.pdf) for even more resources.',
+						'policies/complete-streets.md', 'state', null, 'OR', 'policy'
+					);
+
+				${migrationSql}
+				`
+			);
+
+			const afterFirstRun = runSync(
+				testDbUrl,
+				`
+				select slug || ':' || content_type || ':' || geo_scope || ':' || coalesce(geo_city, '-') || ':' || coalesce(geo_state, '-')
+				from public.learn_articles
+				order by slug;
+				`
+			);
+			assert.equal(
+				afterFirstRun,
+				[
+					'complete-streets-hub:policy:metro:-:-',
+					'crash-response:safety:metro:-:-',
+					'event-marketing-guide:guide:city:Tempe:AZ',
+					'ghost-bikes:safety:metro:-:-',
+					'oregon-safe-passing-guide:policy:state:-:OR',
+					'pooled-crash-regression-brief:safety:global:-:-',
+					'portland-commuter-passing-study:safety:state:-:OR',
+					'portland-greenway-cohort-evaluation:safety:city:Portland:OR',
+					'safer-cycling-better-messages:safety:global:-:-',
+					'sarahs-law:policy:global:-:-',
+					'the-power-of-stories:policy:metro:-:-'
+				].join('\n')
+			);
+
+			// Backup snapshot table captured the 9 modified rows and excluded the 2 untouched genuine Oregon rows
+			const backupCount = runSync(
+				testDbUrl,
+				`select count(*) from public.learn_articles_metadata_backup_20261128;`
+			);
+			assert.equal(backupCount, '9');
+
+			// Re-running migration is 100% idempotent and preserves original backup snapshot timestamps
+			runSync(testDbUrl, migrationSql);
+			const backupCountAfterRerun = runSync(
+				testDbUrl,
+				`select count(*) from public.learn_articles_metadata_backup_20261128 where updated_at = '2026-10-01T12:00:00Z'::timestamptz;`
+			);
+			assert.equal(backupCountAfterRerun, '9');
+
+			// Forward-recovery check: if an earlier whole-row-exclusion run backed up portland-commuter-passing-study
+			// with OR and wiped geo_state to null, re-running idempotently restores valid Oregon metadata
+			runSync(
+				testDbUrl,
+				`
+				insert into public.learn_articles_metadata_backup_20261128 (
+					id, slug, import_source_path, content_type, geo_scope, geo_city, geo_state, updated_at
+				)
+				select id, slug, import_source_path, content_type, 'state', null, 'OR', updated_at
+				from public.learn_articles
+				where slug = 'portland-commuter-passing-study'
+				on conflict (id) do nothing;
+
+				update public.learn_articles
+				set geo_scope = 'global', geo_city = null, geo_state = null
+				where slug = 'portland-commuter-passing-study';
+
+				${migrationSql}
+				`
+			);
+			const recoveredPortlandRow = runSync(
+				testDbUrl,
+				`
+				select geo_scope || ':' || coalesce(geo_city, '-') || ':' || coalesce(geo_state, '-')
+				from public.learn_articles
+				where slug = 'portland-commuter-passing-study';
+				`
+			);
+			assert.equal(recoveredPortlandRow, 'state:-:OR');
+
+			// anon and authenticated roles cannot read backup table
+			assert.throws(() =>
+				runSync(
+					testDbUrl,
+					`
+					begin;
+					set local role anon;
+					select count(*) from public.learn_articles_metadata_backup_20261128;
+					commit;
+					`
+				)
+			);
+		} finally {
+			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
+		}
+	}
+);

@@ -1,10 +1,17 @@
 import { json } from '@sveltejs/kit';
+import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { getActivityClient } from '#lib/server/activities';
 import {
 	dispatchContextualAssistantRequest,
 	MAX_ASSISTANT_ENVELOPE_BYTES
 } from '#lib/server/assistantDispatch.js';
+import {
+	matchAssistantDetailRoute,
+	normalizeSafeAssistantPathname,
+	normalizeSelectedOccurrenceId
+} from '#lib/server/assistantPageContext.js';
 import { enforceRateLimit, readRequestBytes } from '#lib/server/security';
+import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	extractLatestUserMessage,
 	FOCUS_ALLOWED,
@@ -294,8 +301,22 @@ export async function POST(event) {
 	const { supabase, user } = await getActivityClient(cookies);
 	const userData = await loadUserData(supabase, user);
 
+	const rawPathname = typeof payload?.pathname === 'string' ? payload.pathname.trim() : '';
+	const safePathname =
+		rawPathname && isSafeInternalPath(rawPathname)
+			? normalizeSafeAssistantPathname(rawPathname)
+			: '';
+	const selectedOccurrenceId = normalizeSelectedOccurrenceId(payload?.selectedOccurrenceId);
+	const serviceSupabase =
+		safePathname && matchAssistantDetailRoute(safePathname)?.kind === 'roadid'
+			? createServiceSupabaseClient()
+			: null;
+
 	const turnResult = await runAssistantTurn({
 		supabase,
+		serviceSupabase,
+		pathname: safePathname || null,
+		selectedOccurrenceId: selectedOccurrenceId || null,
 		messages,
 		user,
 		userData,
