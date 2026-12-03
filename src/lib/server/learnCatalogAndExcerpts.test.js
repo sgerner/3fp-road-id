@@ -16,8 +16,10 @@ import {
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
 	mergeSafetyReportIntoCatalog,
+	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
+	SAFE_PASSING_LAWS_SLUG,
 	SAFETY_REPORT_SLUG,
 	SAFETY_REPORT_SOURCE_PATH
 } from '#lib/server/learnCatalog.js';
@@ -307,12 +309,18 @@ test('Safer Cycling, Better Messages synchronizes cleanly and is protected from 
 		/** @param {any} err */ (err) => err?.status === 403
 	);
 
-	// /learn/safer-cycling-better-messages/edit redirects to dedicated report route
+	// /learn/safer-cycling-better-messages/edit and /learn/safe-passing-laws/edit redirect to dedicated routes
 	assert.throws(
 		() => redirectIfProtectedLearnSlug(SAFETY_REPORT_SLUG),
 		/** @param {any} redirectErr */ (redirectErr) =>
 			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFETY_REPORT_SLUG}`
 	);
+	assert.throws(
+		() => redirectIfProtectedLearnSlug(SAFE_PASSING_LAWS_SLUG),
+		/** @param {any} redirectErr */ (redirectErr) =>
+			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFE_PASSING_LAWS_SLUG}`
+	);
+	assert.equal(mergeStaticLearnCatalogEntries([], { categorySlug: 'education' }).length, 2);
 });
 
 test('category updateOrder rejects reorder requests while a search filter is active or when partial', async () => {

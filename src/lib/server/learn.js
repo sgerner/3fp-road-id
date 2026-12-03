@@ -10,7 +10,7 @@ import {
 	buildLearnArticleView,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
-	mergeSafetyReportIntoCatalog,
+	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	parseLearnAssetIdList,
 	slugifyLearn,
@@ -88,7 +88,7 @@ export async function listPublishedLearnArticles(supabase) {
 	if (queryError) throw queryError;
 	const visibleRows = (data ?? []).filter((row) => !isPlaceholderLearnArticle(row));
 	const enriched = await enrichLearnArticleCards(supabase, visibleRows);
-	return mergeSafetyReportIntoCatalog(enriched);
+	return mergeStaticLearnCatalogEntries(enriched);
 }
 
 export async function getLearnArticleBySlug(supabase, slug) {

@@ -2,9 +2,9 @@ import { stripMarkdown } from '#lib/learn/readingAid.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { canAccessLearnAiArticle } from '#lib/server/learnAiCore.js';
 import {
-	buildSafetyReportCatalogEntry,
 	isProtectedLearnCatalogSlug,
-	SAFETY_REPORT_SLUG
+	resolveStaticLearnCatalogEntryBySlugOrId,
+	SAFE_PASSING_LAWS_SLUG
 } from '#lib/server/learnCatalog.js';
 import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 import {
@@ -867,7 +867,8 @@ async function resolveRoadIdPageContext(dbClient, rawCode) {
 }
 
 /**
- * Ground `/learn/[slug]` and `/learn/safer-cycling-better-messages` when using the `Discover` tab.
+ * Ground `/learn/[slug]`, `/learn/safer-cycling-better-messages`, and `/learn/safe-passing-laws`
+ * when using the `Discover` tab.
  * Enforces `canAccessLearnAiArticle` and published/placeholder checks.
  *
  * @param {any} supabase
@@ -876,16 +877,22 @@ async function resolveRoadIdPageContext(dbClient, rawCode) {
  */
 async function resolveLearnPageContext(supabase, slug, user) {
 	if (isProtectedLearnCatalogSlug(slug)) {
-		const reportEntry = buildSafetyReportCatalogEntry();
-		const card = reportEntry.card;
-		const url = `/learn/${SAFETY_REPORT_SLUG}`;
+		const staticEntry = resolveStaticLearnCatalogEntryBySlugOrId({ slug });
+		if (!staticEntry) return null;
+		const card = staticEntry.card;
+		const canonicalSlug = safeTrim(card.slug) || slug;
+		const url = `/learn/${canonicalSlug}`;
+		const pageKindLabel =
+			canonicalSlug === SAFE_PASSING_LAWS_SLUG
+				? 'Learn Safe-Passing Laws Directory'
+				: 'Learn Research Report';
 		const takeaways = Array.isArray(card.key_takeaways) ? card.key_takeaways.slice(0, 5) : [];
-		const headings = (reportEntry.chunks || [])
+		const headings = (staticEntry.chunks || [])
 			.map((chunk) => safeTrim(chunk.heading))
 			.filter((h) => h && h.toLowerCase() !== 'overview')
 			.slice(0, 8);
 		const lines = [
-			`Active page: Learn Research Report (${url})`,
+			`Active page: ${pageKindLabel} (${url})`,
 			`Title: ${safeTrim(card.title)}`,
 			`Category: ${safeTrim(card.category_name) || 'Education'}`,
 			`Summary: ${clipClean(card.summary || card.reader_summary || '', 420)}`
@@ -900,7 +907,7 @@ async function resolveLearnPageContext(supabase, slug, user) {
 			kind: 'learn',
 			pathname: url,
 			url,
-			navLabel: `Read ${clipClean(card.title, 34)}`,
+			navLabel: `Open ${clipClean(card.title, 34)}`,
 			title: safeTrim(card.title),
 			subtitle: safeTrim(card.category_name) || 'Education',
 			summary: clipClean(

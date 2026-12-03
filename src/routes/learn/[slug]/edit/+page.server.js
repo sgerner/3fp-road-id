@@ -12,7 +12,9 @@ import { sanitizeAltText } from '#lib/learn/altText.js';
 import {
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
+	isSafePassingLawsCatalogArticle,
 	redirectIfProtectedLearnSlug,
+	SAFE_PASSING_LAWS_SLUG,
 	SAFETY_REPORT_SLUG
 } from '#lib/server/learnCatalog.js';
 import { loadLearnEditorOptions, prepareLearnArticleSave } from '#lib/server/learnEditor.js';
@@ -34,7 +36,10 @@ export const load = async ({ params, url, cookies }) => {
 		throw redirect(303, '/learn');
 	}
 	if (isProtectedLearnCatalogArticle(article)) {
-		throw redirect(303, `/learn/${SAFETY_REPORT_SLUG}`);
+		throw redirect(
+			303,
+			`/learn/${isSafePassingLawsCatalogArticle(article) ? SAFE_PASSING_LAWS_SLUG : SAFETY_REPORT_SLUG}`
+		);
 	}
 
 	const fromRevisionId = url.searchParams.get('fromRevision');
@@ -103,7 +108,9 @@ export const actions = {
 			if (isProtectedLearnCatalogSlug(params.slug)) {
 				return fail(403, {
 					error:
-						'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+						params.slug.trim().toLowerCase() === SAFE_PASSING_LAWS_SLUG
+							? 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.'
+							: 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
 				});
 			}
 
@@ -114,8 +121,9 @@ export const actions = {
 			}
 			if (isProtectedLearnCatalogArticle(article)) {
 				return fail(403, {
-					error:
-						'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+					error: isSafePassingLawsCatalogArticle(article)
+						? 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.'
+						: 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
 				});
 			}
 

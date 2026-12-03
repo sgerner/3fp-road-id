@@ -467,9 +467,9 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 	});
 });
 
-test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries and returns sarahs-law and victim-resource-template without hard content_type exclusions', async () => {
+test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries and returns sarahs-law, safe-passing-laws, and victim-resource-template without hard content_type exclusions', async () => {
 	const { runAssistantTurn } = await import('#lib/server/assistantCore.js');
-	const { slugifyLearn, buildSafetyReportCatalogEntry } =
+	const { slugifyLearn, buildSafetyReportCatalogEntry, buildSafePassingLawsCatalogEntry } =
 		await import('#lib/server/learnCatalog.js');
 
 	/**
@@ -542,10 +542,10 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 		`Expected /learn/crash-response in top 2, got: ${crashRes.recommendations.map((r) => r.url).join(', ')}`
 	);
 
-	// 2. Policy query returns /learn/sarahs-law and Safer Cycling without hard content_type drops
+	// 2. Policy query returns /learn/sarahs-law and static passing-distance resources without hard content_type drops
 	const policyRes = await searchGuidesViaTurn(supabase, {
 		query: "safe passing policy legislation like Sarah's Law",
-		limit: 4
+		limit: 5
 	});
 	const policyUrls = policyRes.recommendations.map((r) => r.url);
 	assert.ok(
@@ -556,11 +556,18 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 		policyUrls.includes('/learn/safer-cycling-better-messages'),
 		`Expected /learn/safer-cycling-better-messages in top results, got: ${policyUrls.join(', ')}`
 	);
+	assert.ok(
+		policyUrls.includes('/learn/safe-passing-laws'),
+		`Expected /learn/safe-passing-laws in top results, got: ${policyUrls.join(', ')}`
+	);
 	const reportRec = policyRes.recommendations.find(
 		(r) => r.url === '/learn/safer-cycling-better-messages'
 	);
 	assert.equal(reportRec?.title, 'Safer Cycling, Better Messages');
 	assert.equal(reportRec?.articleId, null);
+	const lawsRec = policyRes.recommendations.find((r) => r.url === '/learn/safe-passing-laws');
+	assert.equal(lawsRec?.title, 'State Safe-Passing Laws');
+	assert.equal(lawsRec?.articleId, null);
 
 	// 3. Toolkit query returns /learn/victim-resource-template even though its content_type is 'safety'
 	const toolkitRes = await searchGuidesViaTurn(supabase, {
@@ -573,11 +580,16 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 		`Expected /learn/victim-resource-template in top results, got: ${toolkitUrls.join(', ')}`
 	);
 
-	// 4. Safer Cycling, Better Messages clears geo_state: 'OR'
+	// 4. Static catalog entries clear spurious geo_state values
 	const reportEntry = buildSafetyReportCatalogEntry();
 	assert.equal(reportEntry.card.geo_state, null);
 	assert.equal(reportEntry.record.geo_state, null);
 	assert.equal(reportEntry.card.geo_scope, 'global');
+
+	const lawsEntry = buildSafePassingLawsCatalogEntry();
+	assert.equal(lawsEntry.card.geo_state, null);
+	assert.equal(lawsEntry.record.geo_state, null);
+	assert.equal(lawsEntry.card.geo_scope, 'national');
 });
 
 test('starter prompts across all 7 Learn categories return every published non-placeholder guide in that category ahead of cross-category supplements', async () => {
@@ -635,8 +647,11 @@ test('starter prompts across all 7 Learn categories return every published non-p
 			expectedNonPlaceholderSlugsByCategory[topSegment].push(uniqueSlug);
 		}
 	}
-	// buildHybridArticleCandidates merges the protected safety report into Education
-	expectedNonPlaceholderSlugsByCategory.education.push('safer-cycling-better-messages');
+	// buildHybridArticleCandidates merges the protected static catalog entries into Education
+	expectedNonPlaceholderSlugsByCategory.education.push(
+		'safer-cycling-better-messages',
+		'safe-passing-laws'
+	);
 
 	const supabase = createHybridMockSupabase(allFixtures);
 

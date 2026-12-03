@@ -418,7 +418,7 @@ test('discover turns ground /groups/[slug], /ride/[slug], /volunteer/[slug], /le
 	assert.match(volunteerFallback.reply, /Park bikes safely|Mill Avenue/);
 	assert.doesNotMatch(volunteerFallback.reply, /private-valet-organizer@example\.org/);
 
-	// 3. /learn/[slug] and /learn/safer-cycling-better-messages on Discover tab
+	// 3. /learn/[slug], /learn/safer-cycling-better-messages, and /learn/safe-passing-laws on Discover tab
 	const reportDiscover = await runAssistantTurn({
 		supabase,
 		pathname: '/learn/safer-cycling-better-messages',
@@ -427,6 +427,26 @@ test('discover turns ground /groups/[slug], /ride/[slug], /volunteer/[slug], /le
 	});
 	assert.equal(reportDiscover.context.pageGrounded, true);
 	assert.equal(reportDiscover.navigationTarget?.url, '/learn/safer-cycling-better-messages');
+
+	const lawsCtx = await resolveAssistantPageContext({
+		pathname: '/learn/safe-passing-laws',
+		supabase
+	});
+	assert.ok(lawsCtx);
+	assert.equal(lawsCtx.url, '/learn/safe-passing-laws');
+	assert.equal(lawsCtx.title, 'State Safe-Passing Laws');
+	assert.match(lawsCtx.text, /Learn Safe-Passing Laws Directory \(\/learn\/safe-passing-laws\)/);
+	assert.doesNotMatch(lawsCtx.text, /Safer Cycling, Better Messages/);
+
+	const lawsDiscover = await runAssistantTurn({
+		supabase,
+		pathname: '/learn/safe-passing-laws',
+		messages: [{ role: 'user', content: 'What is on this page?' }],
+		aiModelOverride: null
+	});
+	assert.equal(lawsDiscover.context.pageGrounded, true);
+	assert.equal(lawsDiscover.navigationTarget?.url, '/learn/safe-passing-laws');
+	assert.match(lawsDiscover.reply, /safe-passing laws across all 50 US states/i);
 
 	const learnDiscover = await runAssistantTurn({
 		supabase,

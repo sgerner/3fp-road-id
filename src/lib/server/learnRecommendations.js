@@ -1,8 +1,12 @@
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle,
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle,
+	mergeSafePassingLawsIntoCatalog,
 	mergeSafetyReportIntoCatalog,
+	mergeStaticLearnCatalogEntries,
 	slugifyLearn
 } from '#lib/server/learnCatalog.js';
 import { matchesLearnCategoryScope } from '#lib/server/learnAiCore.js';
@@ -298,7 +302,7 @@ function scoreConceptGroupsInField(conceptGroups, normalizedField) {
 
 /**
  * Hierarchically score title > takeaways/summary > metadata/tags, returning
- * both normalized [0, 1.35] lexical relevance and whether title is a strong hit.
+ * both normalized [0, 1.45] lexical relevance and whether title is a strong hit.
  *
  * @param {{
  *   article: any,
@@ -688,6 +692,8 @@ function scoreArticleCandidate(
  *   candidates: ScoredLearnCandidate[],
  *   hasSyncedReport: boolean,
  *   reportEntry: any,
+ *   hasSyncedSafePassingLaws: boolean,
+ *   safePassingLawsEntry: any,
  *   queryTokens: string[],
  *   parsedConcepts: ReturnType<typeof parseLearnSearchConcepts>,
  *   queryEmbedding: number[],
@@ -699,6 +705,8 @@ async function enrichCandidatesWithChunks({
 	candidates,
 	hasSyncedReport,
 	reportEntry,
+	hasSyncedSafePassingLaws,
+	safePassingLawsEntry,
 	queryTokens,
 	parsedConcepts,
 	queryEmbedding,
@@ -724,6 +732,9 @@ async function enrichCandidatesWithChunks({
 	const mergedChunkRows = [...fetchedChunkRows];
 	if (!hasSyncedReport && articleIdsForChunks.includes(reportEntry.card.id)) {
 		mergedChunkRows.push(...reportEntry.chunks);
+	}
+	if (!hasSyncedSafePassingLaws && articleIdsForChunks.includes(safePassingLawsEntry.card.id)) {
+		mergedChunkRows.push(...safePassingLawsEntry.chunks);
 	}
 	if (!mergedChunkRows.length) return;
 
@@ -863,6 +874,7 @@ export async function buildHybridArticleCandidates({
 		...(historyTerms || [])
 	];
 	const reportEntry = buildSafetyReportCatalogEntry();
+	const safePassingLawsEntry = buildSafePassingLawsCatalogEntry();
 	const scoringShared = {
 		intent,
 		queryTokens,
@@ -887,15 +899,31 @@ export async function buildHybridArticleCandidates({
 			return { intent, candidates: [] };
 		}
 
-		let hasSyncedReport = categoryResponse.data.some((row) => isProtectedLearnCatalogArticle(row));
-		const categoryRawRows = matchesLearnCategoryScope(reportEntry.card, {
-			categorySlug: categorySlug || '',
-			categoryName: categoryName || ''
-		})
-			? mergeSafetyReportIntoCatalog(categoryResponse.data, {
-					categorySlug: reportEntry.card.category_slug
-				})
-			: categoryResponse.data;
+		let hasSyncedReport = categoryResponse.data.some((row) => isSafetyReportCatalogArticle(row));
+		let hasSyncedSafePassingLaws = categoryResponse.data.some((row) =>
+			isSafePassingLawsCatalogArticle(row)
+		);
+		let categoryRawRows = categoryResponse.data;
+		if (
+			matchesLearnCategoryScope(reportEntry.card, {
+				categorySlug: categorySlug || '',
+				categoryName: categoryName || ''
+			})
+		) {
+			categoryRawRows = mergeSafetyReportIntoCatalog(categoryRawRows, {
+				categorySlug: reportEntry.card.category_slug
+			});
+		}
+		if (
+			matchesLearnCategoryScope(safePassingLawsEntry.card, {
+				categorySlug: categorySlug || '',
+				categoryName: categoryName || ''
+			})
+		) {
+			categoryRawRows = mergeSafePassingLawsIntoCatalog(categoryRawRows, {
+				categorySlug: safePassingLawsEntry.card.category_slug
+			});
+		}
 
 		/** @type {ScoredLearnCandidate[]} */
 		const inCategoryPrelim = [];
@@ -943,8 +971,11 @@ export async function buildHybridArticleCandidates({
 			} else {
 				hasSyncedReport =
 					hasSyncedReport ||
-					supplementResponse.data.some((row) => isProtectedLearnCatalogArticle(row));
-				const supplementRawRows = mergeSafetyReportIntoCatalog(supplementResponse.data);
+					supplementResponse.data.some((row) => isSafetyReportCatalogArticle(row));
+				hasSyncedSafePassingLaws =
+					hasSyncedSafePassingLaws ||
+					supplementResponse.data.some((row) => isSafePassingLawsCatalogArticle(row));
+				const supplementRawRows = mergeStaticLearnCatalogEntries(supplementResponse.data);
 
 				/** @type {ScoredLearnCandidate[]} */
 				const supplementPrelim = [];
@@ -996,6 +1027,8 @@ export async function buildHybridArticleCandidates({
 			candidates: [...inCategoryShortlist, ...supplementShortlist],
 			hasSyncedReport,
 			reportEntry,
+			hasSyncedSafePassingLaws,
+			safePassingLawsEntry,
 			queryTokens,
 			parsedConcepts,
 			queryEmbedding,
@@ -1029,8 +1062,11 @@ export async function buildHybridArticleCandidates({
 		}
 
 		const fetchedRows = [...articleRowsResponse.data];
-		const hasSyncedReport = fetchedRows.some((row) => isProtectedLearnCatalogArticle(row));
-		const rawRows = mergeSafetyReportIntoCatalog(fetchedRows);
+		const hasSyncedReport = fetchedRows.some((row) => isSafetyReportCatalogArticle(row));
+		const hasSyncedSafePassingLaws = fetchedRows.some((row) =>
+			isSafePassingLawsCatalogArticle(row)
+		);
+		const rawRows = mergeStaticLearnCatalogEntries(fetchedRows);
 
 		/** @type {ScoredLearnCandidate[]} */
 		const prelim = [];
@@ -1053,6 +1089,8 @@ export async function buildHybridArticleCandidates({
 			candidates: topForChunking,
 			hasSyncedReport,
 			reportEntry,
+			hasSyncedSafePassingLaws,
+			safePassingLawsEntry,
 			queryTokens,
 			parsedConcepts,
 			queryEmbedding,

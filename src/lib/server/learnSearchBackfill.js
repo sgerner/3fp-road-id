@@ -94,7 +94,8 @@ export async function runLearnSearchIndexBackfill({
 				fallbackAuthorUserId = editorUserId;
 			}
 
-			// The authoritative Safer Cycling report is synced directly from safetyReport.json below.
+			// Authoritative static catalog entries (Safer Cycling report and State Safe-Passing Laws)
+			// are managed directly from structured sources rather than wiki markdown inference.
 			if (isProtectedLearnCatalogArticle(article)) {
 				continue;
 			}

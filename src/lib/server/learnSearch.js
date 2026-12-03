@@ -1,8 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle,
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle,
+	SAFE_PASSING_LAWS_CATEGORY_SLUG,
 	SAFETY_REPORT_CATEGORY_SLUG
 } from '#lib/server/learnCatalog.js';
 import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
@@ -902,11 +905,10 @@ export async function searchLearnArticles({
 		}
 	}
 
-	// Ensure the authoritative Safer Cycling, Better Messages report participates in search
-	// even if the database has not yet run the catalog backfill.
-	const hasSyncedReport = Array.from(articleMap.values()).some((row) =>
-		isProtectedLearnCatalogArticle(row)
-	);
+	// Ensure authoritative static Learn resources participate in search
+	// even when the database has not synced catalog rows.
+	const existingArticles = Array.from(articleMap.values());
+	const hasSyncedReport = existingArticles.some((row) => isSafetyReportCatalogArticle(row));
 	const reportMatchesScope =
 		(!categorySlug || categorySlug === 'all' || categorySlug === SAFETY_REPORT_CATEGORY_SLUG) &&
 		(!categoryName ||
@@ -917,6 +919,23 @@ export async function searchLearnArticles({
 		const reportEntry = buildSafetyReportCatalogEntry();
 		addArticle(reportEntry.card);
 		for (const chunk of reportEntry.chunks) {
+			addChunk(chunk);
+		}
+	}
+
+	const hasSyncedSafePassingLaws = existingArticles.some((row) =>
+		isSafePassingLawsCatalogArticle(row)
+	);
+	const safePassingMatchesScope =
+		(!categorySlug || categorySlug === 'all' || categorySlug === SAFE_PASSING_LAWS_CATEGORY_SLUG) &&
+		(!categoryName ||
+			categoryName === 'all' ||
+			categoryName.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG);
+
+	if (!hasSyncedSafePassingLaws && safePassingMatchesScope) {
+		const lawsEntry = buildSafePassingLawsCatalogEntry();
+		addArticle(lawsEntry.card);
+		for (const chunk of lawsEntry.chunks) {
 			addChunk(chunk);
 		}
 	}
