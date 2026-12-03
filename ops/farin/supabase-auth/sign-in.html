@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Sign in to 3 Feet Please</title>
+	</head>
+	<body
+		style="
+			margin: 0;
+			background: #f5f5f4;
+			color: #161616;
+			font:
+				16px/1.5 Arial,
+				sans-serif;
+		"
+	>
+		<main style="max-width: 520px; margin: 24px auto; padding: 28px; background: #fff">
+			<p style="margin: 0; font-size: 18px; font-weight: bold">3 Feet Please</p>
+			<h1 style="margin: 16px 0; font-size: 26px; line-height: 1.2">Your sign-in link</h1>
+			<p>Use the button below to sign in to your 3 Feet Please account.</p>
+			<p style="margin: 24px 0">
+				<a
+					href="{{ .ConfirmationURL }}"
+					style="
+						display: inline-block;
+						padding: 12px 20px;
+						background: #171717;
+						color: #fff;
+						text-decoration: none;
+						border-radius: 6px;
+						font-weight: bold;
+					"
+					>Sign in to 3 Feet Please</a
+				>
+			</p>
+			{{ if .Token }}
+			<p>Or enter this sign-in code: <strong>{{ .Token }}</strong></p>
+			{{ end }}
+			<p style="margin-bottom: 0; color: #525252">
+				If you didn’t request this email, you can ignore it.
+			</p>
+		</main>
+	</body>
+</html>

@@ -12,6 +12,12 @@ Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with option
 
 Because `ops/farin/deploy-release.sh` rebuilds and restarts only `3fp-web` and does not run `supabase db push`, apply forward schema migrations (such as `supabase/migrations/20261202213002_add_atomic_revocable_group_owner_invites.sql`) to the production Supabase database (`https://supabase.3fp.org`) **before** merging to `main` so `public.group_owner_invites`, `group_members_revoke_owner_invites_trg`, and the `service_role`-only RPCs are live ahead of `3fp-web` cutover. The migration is strictly additive and backwards-compatible with pre-cutover `main` (`authenticated` RLS writes on `public.group_members` continue working cleanly), while post-cutover invite write endpoints fail closed (`503`) if the RPCs are absent.
 
+## Supabase Auth email
+
+The GoTrue sign-in email uses `ops/farin/supabase-auth/sign-in.html`. On Farin, install it as `/opt/3fp-supabase/auth-email-templates/sign-in.html` and merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
+
+From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.
