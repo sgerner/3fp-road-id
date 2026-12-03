@@ -46,6 +46,43 @@ Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render
 
 From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
 
+## Merch checkout & durable refund rollout readiness
+
+Merch checkout quote binding, opaque guest confirmation/order-lookup tokens (`mgt_...`), Stripe receipt links, and durable refund claims/reconciliation require `MERCH_GUEST_TOKEN_SECRET` (or `STRIPE_CONNECT_STATE_SECRET` as an interim fallback) in `/etc/3fp/production.env`, paired with two coordinated Supabase migrations in `supabase/migrations/`:
+
+- `20261202235000_harden_merch_checkout_and_reconciliation.sql` (checkout admission, payment-reference binding, atomic reprice staging/commit, side-effect leases, and `merch_guest_order_tokens` RLS)
+- `20261202235100_durable_merch_refund_claims.sql` (integrated from `#184`: `merch_refunds` durable claim/email columns, `email_delivery_idempotency` RLS ledger, `merch_orders_monotonic_state_guard` trigger, and `claim_merch_order_refund`, `mark_merch_refund_stripe_requested`, `finalize_merch_order_refund`, `release_merch_order_refund_claim`, `reconcile_merch_stripe_refund`, `claim_merch_refund_email`, `complete_merch_refund_email`)
+
+Both migrations are sequenced monotonically after `main` (`20261202202000` `#253`, `20261202205000` `#254`, `20261202213000` `#161`, `20261202213001` `#255`, and `20261202213002` `#224`) and queued `#181` (`20261202234500`). If neither guest signing secret is present or either migration has not been applied yet, merch checkout and refund coordination fail closed with HTTP `503` (`signing_secret_missing` / `migration_pending` / `MERCH_REFUND_COORDINATION_UNAVAILABLE`), and Stripe Connect webhooks return HTTP `500`/`503` without sending untokenized receipt emails or duplicating Printful fulfillments/refunds so Stripe automatically retries once rollout completes.
+
+Before merging or deploying this rollout to Farin:
+
+1. **Provision `MERCH_GUEST_TOKEN_SECRET` in `/etc/3fp/production.env` (`root:root`, mode `0600`)**:
+
+   ```sh
+   sudo sh -c 'umask 077 && printf "\nMERCH_GUEST_TOKEN_SECRET=%s\n" "$(openssl rand -base64 32)" >> /etc/3fp/production.env'
+   sudo chown root:root /etc/3fp/production.env && sudo chmod 0600 /etc/3fp/production.env
+   ```
+
+   Also confirm `STRIPE_SECRET_KEY` and `STRIPE_CONNECT_WEBHOOK_SECRET` (or `STRIPE_WEBHOOK_SECRET`) are present in `/etc/3fp/production.env`.
+
+2. **Apply coordinated migrations `20261202235000_harden_merch_checkout_and_reconciliation.sql` and `20261202235100_durable_merch_refund_claims.sql` to the hosted Supabase database** (`supabase db push`) before or alongside container recreation so `public.merch_guest_order_tokens`, `public.email_delivery_idempotency`, the `merch_orders` / `merch_refunds` reconciliation columns, `merch_orders_monotonic_state_guard`, and all 13 `service_role`-only `SECURITY DEFINER` checkout and durable refund functions are live.
+
+3. **Run the redacted rollout preflight check and Stripe refund webhook subscription audit** (logs only boolean readiness, secret source, 12-char SHA-256 fingerprint prefixes, and endpoint event coverage—never raw secret values):
+
+   ```sh
+   npm run check:merch-rollout -- --env-file /etc/3fp/production.env --env-file-only
+   # Live Postgres schema, trigger, pg_proc ACL, and Stripe platform + Connect refund webhook subscription verification across both migrations:
+   npm run check:merch-rollout -- --env-file /etc/3fp/production.env --env-file-only --db-url "$SUPABASE_DB_URL" --verify-stripe-webhooks
+   # Standalone read-only Stripe refund webhook subscription audit (verifies refund.created, refund.updated, refund.failed, charge.refund.updated, and charge.refunded):
+   set -a && . /etc/3fp/production.env && set +a && npm run check:stripe-webhooks
+   ```
+
+4. **Recreate `3fp-web` and verify Stripe Connect test-mode checkout + refund webhook replay recovery**:
+   - Recreate the container (`docker compose -f ops/farin/compose.yaml up -d`) so the new `production.env` secret is loaded.
+   - Complete a Stripe test-mode inline Payment Element checkout (and/or hosted Checkout Session fallback) and confirm `/merch/confirmation?token=mgt_...` resolves with `cache-control: private, no-store`.
+   - Verify connected-account webhook delivery (`payment_intent.succeeded`, `checkout.session.completed`, `refund.created` / `refund.updated` / `refund.failed` / `charge.refund.updated` / `charge.refunded`) returns `200` and that any webhook queued during pre-secret/pre-migration rollout skew replays cleanly with a single tokenized receipt/refund email and single Printful fulfillment submission.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.
