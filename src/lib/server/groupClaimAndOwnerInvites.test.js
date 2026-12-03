@@ -209,10 +209,41 @@ before(async () => {
 			};
 		`,
 		'virtual:stub-security-session': `
-			export async function syncServerSession() {
+			export {
+				createSessionCookieCoordinator,
+				createSessionReconciler,
+				hasServerSessionMismatch,
+				isTransientAuthError,
+				resolveSafeAuthRedirect,
+				syncServerSessionRequest
+			} from '/src/lib/security/sessionReconciliation.js';
+			export function allowServerSessionToken(token) {
+				const mock = globalThis.__SESSION_MOCK || {};
+				if (typeof mock.allowServerSessionToken === 'function') {
+					mock.allowServerSessionToken(token);
+				}
+			}
+			export function beginServerSessionSignOut(token, options) {
+				const mock = globalThis.__SESSION_MOCK || {};
+				if (typeof mock.beginServerSessionSignOut === 'function') {
+					mock.beginServerSessionSignOut(token, options);
+				}
+			}
+			export function onCrossTabSessionSignOut(listener) {
+				const mock = globalThis.__SESSION_MOCK || {};
+				if (typeof mock.onCrossTabSessionSignOut === 'function') {
+					return mock.onCrossTabSessionSignOut(listener);
+				}
+				return () => {};
+			}
+			export async function syncServerSessionWithStatus(session, fetchImpl, options) {
+				const ok = await syncServerSession(session, fetchImpl, options);
+				return { ok, outcome: ok ? 'synced' : 'rejected', status: ok ? 200 : 401 };
+			}
+			export async function syncServerSession(session, fetchImpl, options) {
 				const mock = globalThis.__SESSION_MOCK || {};
 				if (typeof mock.syncServerSession === 'function') {
-					return mock.syncServerSession();
+					return mock.syncServerSession(session, fetchImpl, options);
 				}
 				return true;
 			}
