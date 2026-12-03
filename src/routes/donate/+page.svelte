@@ -11,6 +11,18 @@
 		createElementsAmountSync,
 		normalizeElementsAmountUpdateError
 	} from '#lib/donations/elementsAmountSync';
+	import {
+		STRIPE_PAYMENT_APPEARANCE,
+		buildPaymentSignature as computePaymentSignature,
+		buildRecipientKey,
+		createDonationIntentCoordinator,
+		formatDonationAmount,
+		hasCompleteTypedEmail as checkCompleteTypedEmail,
+		hasValidDonorEmail as checkValidDonorEmail,
+		toDonationAmountCents,
+		validateDonationAmountOnly,
+		validateDonationFormState
+	} from '#lib/donations/paymentPreparation';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
@@ -30,6 +42,8 @@
 	let donorMessage = $state('');
 	let requestAnonymity = $state(false);
 	let submitting = $state(false);
+	let confirmingPayment = $state(false);
+	let redirecting = $state(false);
 	let disconnecting = $state(false);
 	let preparingPayment = $state(false);
 	let error = $state('');
@@ -37,6 +51,7 @@
 	let paymentFormReady = $state(false);
 	/** @type {any} */
 	let paymentElementHost = $state(null);
+	let preparedRecipientKey = $state('');
 	let paymentIntentId = $state('');
 	let paymentIntentClientSecret = $state('');
 	let paymentReturnUrl = $state('');
@@ -48,11 +63,6 @@
 	const recipientType = $derived(recipient?.type ?? 'main');
 	const isGroupRecipient = $derived(recipientType === 'group');
 	const groupSlug = $derived(recipient?.group?.slug ?? '');
-	const groupDonationIntentUrl = $derived(
-		isGroupRecipient && groupSlug
-			? `/api/groups/${encodeURIComponent(groupSlug)}/donate/create-payment-intent`
-			: '/api/donations/create-payment-intent'
-	);
 	const donationEnabled = $derived(recipient?.donationEnabled === true);
 	const publishableKey = $derived(String(data?.publishableKey || '').trim());
 	const connectedAccountId = $derived(String(data?.connectedAccountId || '').trim());
@@ -77,9 +87,145 @@
 	let elementsAmountSync = null;
 	let amountUpdateError = '';
 	let prepareGeneration = 0;
+	let checkoutGeneration = 0;
+	let gateAwaitInFlight = false;
+	let submitPointerDown = false;
+	/** @type {Promise<boolean> | null} */
+	let activePreparePromise = null;
 	let mountedRecipientKey = '';
+	let preparedMountKey = '';
 	let preparedSignature = '';
 	let lastPrefill = initialPrefill;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let emailPrepareTimer = null;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let submitPointerTimer = null;
+
+	function clearEmailPrepareTimer() {
+		if (emailPrepareTimer !== null) {
+			clearTimeout(emailPrepareTimer);
+			emailPrepareTimer = null;
+		}
+	}
+
+	function clearSubmitPointerDown() {
+		submitPointerDown = false;
+		if (submitPointerTimer !== null) {
+			clearTimeout(submitPointerTimer);
+			submitPointerTimer = null;
+		}
+	}
+
+	function hasValidDonorEmail(value = donorEmail) {
+		return checkValidDonorEmail(value);
+	}
+
+	function hasCompleteTypedEmail(value = donorEmail) {
+		return checkCompleteTypedEmail(value);
+	}
+
+	function formatAmount(value) {
+		return formatDonationAmount(value);
+	}
+
+	function toAmountCents(value) {
+		return toDonationAmountCents(value);
+	}
+
+	function validateAmountOnly() {
+		return validateDonationAmountOnly(amount);
+	}
+
+	function validateDonationForm() {
+		return validateDonationFormState({ amount, donorEmail });
+	}
+
+	function readPaymentFormState(overrides = {}) {
+		return {
+			recipientType,
+			groupSlug,
+			amount,
+			donorName,
+			donorEmail,
+			donorMessage,
+			requestAnonymity,
+			donationEnabled,
+			...overrides
+		};
+	}
+
+	function buildPaymentSignature(amountValue = amount) {
+		return computePaymentSignature(readPaymentFormState({ amount: amountValue }));
+	}
+
+	function buildMountKey() {
+		return donationEnabled && publishableKey && connectedAccountId
+			? `${publishableKey}:${connectedAccountId}:${recipientType}:${groupSlug}`
+			: '';
+	}
+
+	const currentRecipientKey = $derived(buildRecipientKey({ recipientType, groupSlug }));
+	const currentPaymentSignature = $derived(
+		computePaymentSignature({
+			recipientType,
+			groupSlug,
+			amount,
+			donorName,
+			donorEmail,
+			donorMessage,
+			requestAnonymity
+		})
+	);
+
+	const intentCoordinator = createDonationIntentCoordinator({
+		getState: () => readPaymentFormState(),
+		onStateChange: (next) => {
+			paymentIntentId = next.paymentIntentId;
+			paymentIntentClientSecret = next.paymentIntentClientSecret;
+			paymentReturnUrl = next.paymentReturnUrl;
+			preparedSignature = next.preparedSignature;
+			preparedRecipientKey = next.preparedRecipientKey;
+		},
+		updateIntentUrl: '/api/donations/update-payment-intent'
+	});
+
+	function teardownPaymentElement() {
+		checkoutGeneration += 1;
+		submitting = false;
+		confirmingPayment = false;
+		redirecting = false;
+		gateAwaitInFlight = false;
+		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
+		intentCoordinator.reset();
+		if (elementsAmountSync) {
+			elementsAmountSync.dispose();
+			elementsAmountSync = null;
+		}
+		if (paymentElement) {
+			paymentElement.destroy();
+			paymentElement = null;
+		}
+		elements = null;
+		stripe = null;
+		amountUpdateError = '';
+		preparedMountKey = '';
+		paymentFormReady = false;
+	}
+
+	function canAutoPreparePayment() {
+		return (
+			isMounted &&
+			Boolean(buildMountKey()) &&
+			Boolean(paymentElementHost) &&
+			!paymentFormReady &&
+			!preparingPayment &&
+			!submitting &&
+			!redirecting &&
+			!submitPointerDown &&
+			!validateAmountOnly()
+		);
+	}
 
 	$effect(() => {
 		const nextAmount = resolveDonationPrefillAmount(prefill?.amount ?? DEFAULT_DONATION_AMOUNT);
@@ -103,158 +249,164 @@
 		};
 	});
 
-	function formatAmount(value) {
-		const n = Number(value || 0);
-		return Number.isFinite(n) ? n.toFixed(2) : '0.00';
-	}
-
-	function toAmountCents(value) {
-		const numericAmount = Number(value);
-		if (!Number.isFinite(numericAmount)) return null;
-		const cents = Math.round(numericAmount * 100);
-		if (cents < 100 || cents > 2500000) return null;
-		return cents;
-	}
-
-	function validateAmountOnly() {
-		if (toAmountCents(amount) === null) {
-			return 'Donation amount must be between $1 and $25,000.';
-		}
-		return '';
-	}
-
-	function validateDonationForm() {
-		const amountError = validateAmountOnly();
-		if (amountError) return amountError;
-		const trimmedEmail = String(donorEmail || '').trim();
-		if (!trimmedEmail || !/^\S+@\S+\.\S+$/.test(trimmedEmail)) {
-			return 'A valid donor email is required so we can send your confirmation.';
-		}
-		return '';
-	}
-
-	function buildPaymentSignature(amountValue = amount) {
-		return JSON.stringify({
-			recipientType,
-			groupSlug,
-			amount: formatAmount(amountValue),
-			donorName: String(donorName || '').trim(),
-			donorEmail: String(donorEmail || '')
-				.trim()
-				.toLowerCase(),
-			donorMessage: String(donorMessage || '').trim(),
-			requestAnonymity
+	$effect(() => {
+		const recipientKey = currentRecipientKey;
+		const signature = currentPaymentSignature;
+		const enabled = donationEnabled;
+		void recipientKey;
+		void signature;
+		untrack(() => {
+			intentCoordinator.handleStateChange(readPaymentFormState({ donationEnabled: enabled }));
 		});
+	});
+
+	function handleDonorEmailInput(event) {
+		clearEmailPrepareTimer();
+		const currentEmail = event?.currentTarget?.value ?? donorEmail;
+		intentCoordinator.handleStateChange(readPaymentFormState({ donorEmail: currentEmail }));
+		if (!canAutoPreparePayment() || !hasCompleteTypedEmail(currentEmail)) {
+			return;
+		}
+		emailPrepareTimer = setTimeout(() => {
+			emailPrepareTimer = null;
+			if (canAutoPreparePayment() && hasCompleteTypedEmail(donorEmail)) {
+				void preparePaymentElement({ quiet: true });
+			}
+		}, 450);
 	}
 
-	function teardownPaymentElement() {
-		if (elementsAmountSync) {
-			elementsAmountSync.dispose();
-			elementsAmountSync = null;
+	function markSubmitPointerDown() {
+		clearEmailPrepareTimer();
+		if (submitPointerTimer !== null) {
+			clearTimeout(submitPointerTimer);
 		}
-		if (paymentElement) {
-			paymentElement.destroy();
-			paymentElement = null;
+		submitPointerDown = true;
+		submitPointerTimer = setTimeout(() => {
+			submitPointerTimer = null;
+			submitPointerDown = false;
+		}, 1000);
+	}
+
+	function handleDonorEmailCommit(event) {
+		clearEmailPrepareTimer();
+		const currentEmail = event?.currentTarget?.value ?? donorEmail;
+		if (currentEmail !== donorEmail) {
+			donorEmail = currentEmail;
 		}
-		elements = null;
-		stripe = null;
-		amountUpdateError = '';
-		paymentFormReady = false;
-		paymentIntentId = '';
-		paymentIntentClientSecret = '';
-		paymentReturnUrl = '';
-		preparedSignature = '';
+		intentCoordinator.handleStateChange(readPaymentFormState({ donorEmail: currentEmail }));
+		const relatedTarget = event?.relatedTarget;
+		const movingFocusToSubmit =
+			submitPointerDown ||
+			(event?.type === 'blur' &&
+				typeof Element !== 'undefined' &&
+				relatedTarget instanceof Element &&
+				Boolean(relatedTarget.closest('button[type="submit"], input[type="submit"]')));
+		if (movingFocusToSubmit) {
+			return;
+		}
+		if (canAutoPreparePayment() && hasValidDonorEmail(currentEmail)) {
+			void preparePaymentElement({ quiet: true });
+		}
 	}
 
 	async function preparePaymentElement(options = {}) {
 		const { quiet = false } = options;
 		const generation = ++prepareGeneration;
+		const expectedMountKey = buildMountKey();
 		error = '';
 		if (!quiet) success = '';
 
 		preparingPayment = true;
-		try {
-			teardownPaymentElement();
-			if (!publishableKey || !connectedAccountId) {
-				throw new Error('Stripe payment form could not be initialized.');
-			}
-
-			const loadedStripe = await loadStripe(publishableKey, {
-				stripeAccount: connectedAccountId
-			});
-			if (generation !== prepareGeneration) {
-				return false;
-			}
-			if (!loadedStripe) {
-				throw new Error('Stripe.js failed to load.');
-			}
-
-			await tick();
-			if (generation !== prepareGeneration) {
-				return false;
-			}
-			if (!paymentElementHost) {
-				throw new Error('Stripe payment form could not be initialized.');
-			}
-
-			const initialAmountCents = toAmountCents(amount) ?? DEFAULT_DONATION_AMOUNT * 100;
-			stripe = loadedStripe;
-			elements = stripe.elements({
-				mode: 'payment',
-				amount: initialAmountCents,
-				currency: 'usd',
-				appearance: {
-					theme: 'night',
-					variables: {
-						colorPrimary: '#f4ff00',
-						colorBackground: '#09090b',
-						colorText: '#f8f5dd',
-						colorDanger: '#ff6b6b',
-						fontFamily: 'inherit',
-						borderRadius: '0px'
-					}
+		const runPromise = (async () => {
+			try {
+				teardownPaymentElement();
+				if (!publishableKey || !connectedAccountId || !expectedMountKey) {
+					throw new Error('Stripe payment form could not be initialized.');
 				}
-			});
-			paymentElement = elements.create('payment', {
-				layout: {
-					type: 'tabs',
-					defaultCollapsed: false
+
+				const loadedStripe = await loadStripe(publishableKey, {
+					stripeAccount: connectedAccountId
+				});
+				if (
+					generation !== prepareGeneration ||
+					!isMounted ||
+					buildMountKey() !== expectedMountKey
+				) {
+					return false;
 				}
-			});
-			paymentElement.mount(paymentElementHost);
-			elementsAmountSync = createElementsAmountSync({
-				initialAmountCents,
-				updateAmount: (nextAmountCents) => elements.update({ amount: nextAmountCents }),
-				onBackgroundError: (updateErr) => {
-					amountUpdateError = updateErr.message;
-					if (!submitting) {
-						error = updateErr.message;
-					}
-				},
-				onBackgroundSuccess: () => {
-					if (amountUpdateError && error === amountUpdateError) {
-						error = '';
-					}
-					amountUpdateError = '';
+				if (!loadedStripe) {
+					throw new Error('Stripe.js failed to load.');
 				}
-			});
-			paymentFormReady = true;
-			if (!quiet) {
-				success = 'Secure payment form loaded below.';
-			}
-			return true;
-		} catch (err) {
-			if (generation !== prepareGeneration) {
+
+				await tick();
+				if (
+					generation !== prepareGeneration ||
+					!isMounted ||
+					buildMountKey() !== expectedMountKey
+				) {
+					return false;
+				}
+				if (!paymentElementHost) {
+					throw new Error('Stripe payment form could not be initialized.');
+				}
+
+				const initialAmountCents = toAmountCents(amount) ?? DEFAULT_DONATION_AMOUNT * 100;
+				stripe = loadedStripe;
+				elements = stripe.elements({
+					mode: 'payment',
+					amount: initialAmountCents,
+					currency: 'usd',
+					appearance: STRIPE_PAYMENT_APPEARANCE
+				});
+				paymentElement = elements.create('payment', {
+					layout: {
+						type: 'tabs',
+						defaultCollapsed: false
+					}
+				});
+				paymentElement.mount(paymentElementHost);
+				elementsAmountSync = createElementsAmountSync({
+					initialAmountCents,
+					updateAmount: (nextAmountCents) => elements.update({ amount: nextAmountCents }),
+					onBackgroundError: (updateErr) => {
+						amountUpdateError = updateErr.message;
+						if (!submitting && !redirecting) {
+							error = updateErr.message;
+						}
+					},
+					onBackgroundSuccess: () => {
+						if (amountUpdateError && error === amountUpdateError) {
+							error = '';
+						}
+						amountUpdateError = '';
+					}
+				});
+				preparedMountKey = expectedMountKey;
+				paymentFormReady = true;
+				const latestAmountCents = toAmountCents(amount);
+				if (latestAmountCents !== null && latestAmountCents !== initialAmountCents) {
+					elementsAmountSync.updateInBackground(latestAmountCents);
+				}
+				if (!quiet) {
+					success = 'Secure payment form loaded below.';
+				}
+				return true;
+			} catch (err) {
+				if (generation !== prepareGeneration) {
+					return false;
+				}
+				teardownPaymentElement();
+				error = err?.message || 'Unable to prepare payment form.';
 				return false;
+			} finally {
+				if (generation === prepareGeneration) {
+					preparingPayment = false;
+					activePreparePromise = null;
+				}
 			}
-			teardownPaymentElement();
-			error = err?.message || 'Unable to prepare payment form.';
-			return false;
-		} finally {
-			if (generation === prepareGeneration) {
-				preparingPayment = false;
-			}
-		}
+		})();
+		activePreparePromise = runPromise;
+		return runPromise;
 	}
 
 	$effect(() => {
@@ -267,7 +419,7 @@
 
 	$effect(() => {
 		const nextRecipientKey =
-			isMounted && donationEnabled
+			isMounted && donationEnabled && publishableKey && connectedAccountId
 				? `${publishableKey}:${connectedAccountId}:${recipientType}:${groupSlug}`
 				: '';
 		if (nextRecipientKey === mountedRecipientKey) {
@@ -275,6 +427,8 @@
 		}
 		mountedRecipientKey = nextRecipientKey;
 		if (!nextRecipientKey) {
+			prepareGeneration += 1;
+			preparingPayment = false;
 			teardownPaymentElement();
 			return;
 		}
@@ -282,57 +436,19 @@
 	});
 
 	async function createPaymentIntentForSubmission(checkoutAmount = Number(amount)) {
-		const response = await fetch(groupDonationIntentUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				recipient: recipientType === 'group' ? 'group' : 'main',
-				group: recipientType === 'group' ? groupSlug : undefined,
-				amount: checkoutAmount,
-				donorName,
-				donorEmail,
-				donorMessage,
-				requestAnonymity
-			})
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload?.error || 'Unable to prepare payment.');
-		}
-		if (!payload?.clientSecret || !payload?.returnUrl) {
-			throw new Error('Stripe payment could not be initialized.');
-		}
-
-		paymentIntentId = payload.paymentIntentId || '';
-		paymentIntentClientSecret = payload.clientSecret;
-		paymentReturnUrl = payload.returnUrl;
-		preparedSignature = buildPaymentSignature(checkoutAmount);
+		await intentCoordinator.createForSubmission(checkoutAmount);
 	}
 
 	async function syncPaymentIntentDetails(checkoutAmount = Number(amount)) {
-		const response = await fetch('/api/donations/update-payment-intent', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				paymentIntentId,
-				clientSecret: paymentIntentClientSecret,
-				amount: checkoutAmount,
-				donorName,
-				donorEmail,
-				donorMessage,
-				requestAnonymity
-			})
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload?.error || 'Unable to update payment details.');
-		}
-
-		preparedSignature = buildPaymentSignature(checkoutAmount);
+		await intentCoordinator.syncForSubmission(checkoutAmount);
 	}
 
 	async function startCheckout(event) {
 		event?.preventDefault?.();
+		intentCoordinator.handleStateChange(readPaymentFormState());
+		if (submitting || redirecting || gateAwaitInFlight) return;
+		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
 		error = '';
 		success = '';
 
@@ -342,10 +458,46 @@
 			return;
 		}
 
-		if (!paymentFormReady) {
-			await preparePaymentElement({ quiet: true });
+		const expectedMountKey = buildMountKey();
+		if (paymentFormReady && (!expectedMountKey || preparedMountKey !== expectedMountKey)) {
+			teardownPaymentElement();
 		}
-		if (!paymentFormReady || !stripe || !elements || !elementsAmountSync) {
+
+		if (!paymentFormReady) {
+			const requestMountKey = expectedMountKey;
+			gateAwaitInFlight = true;
+			let prepared = false;
+			try {
+				prepared =
+					preparingPayment && activePreparePromise
+						? await activePreparePromise
+						: await preparePaymentElement({ quiet: true });
+			} finally {
+				gateAwaitInFlight = false;
+			}
+			if (!isMounted || buildMountKey() !== requestMountKey) {
+				return;
+			}
+			if (!prepared || !paymentFormReady) {
+				if (!error) {
+					error = 'Stripe payment form is not ready yet.';
+				}
+				return;
+			}
+			const postLoadValidationError = validateDonationForm();
+			if (postLoadValidationError) {
+				error = postLoadValidationError;
+				return;
+			}
+			success =
+				'Secure payment form loaded below. Enter your payment details and submit again to complete your donation.';
+			paymentElement?.focus?.();
+			return;
+		}
+
+		if (preparingPayment) return;
+
+		if (!stripe || !elements || !elementsAmountSync) {
 			if (!error) {
 				error = 'Stripe payment form is not ready yet.';
 			}
@@ -358,6 +510,32 @@
 			return;
 		}
 		const checkoutAmount = amountCents / 100;
+		const activeStripe = stripe;
+		const activeElements = elements;
+		const activeAmountSync = elementsAmountSync;
+		const checkoutMountKey = expectedMountKey;
+		const checkoutRecipientKey = currentRecipientKey;
+		const checkoutSignature = buildPaymentSignature(checkoutAmount);
+		const currentCheckoutGeneration = ++checkoutGeneration;
+
+		const isActiveCheckoutContext = () =>
+			isMounted &&
+			currentCheckoutGeneration === checkoutGeneration &&
+			paymentFormReady &&
+			stripe === activeStripe &&
+			elements === activeElements &&
+			elementsAmountSync === activeAmountSync &&
+			preparedMountKey === checkoutMountKey &&
+			buildMountKey() === checkoutMountKey &&
+			currentRecipientKey === checkoutRecipientKey;
+
+		const assertCheckoutSnapshotMatches = () => {
+			if (!isActiveCheckoutContext() || buildPaymentSignature() !== checkoutSignature) {
+				throw new Error(
+					'Donation details changed while preparing payment. Please review and submit again.'
+				);
+			}
+		};
 
 		submitting = true;
 		try {
@@ -370,21 +548,39 @@
 				throw updateErr;
 			}
 
+			assertCheckoutSnapshotMatches();
+
 			const { error: submitError } = await elements.submit();
+			assertCheckoutSnapshotMatches();
 			if (submitError) {
 				throw new Error(submitError.message || 'Please check your payment details and try again.');
 			}
 
-			if (paymentIntentId && paymentIntentClientSecret) {
-				await syncPaymentIntentDetails(checkoutAmount);
+			if (
+				paymentIntentId &&
+				paymentIntentClientSecret &&
+				preparedRecipientKey === checkoutRecipientKey
+			) {
+				if (preparedSignature !== checkoutSignature) {
+					await syncPaymentIntentDetails(checkoutAmount);
+				}
 			} else {
 				await createPaymentIntentForSubmission(checkoutAmount);
 			}
 
-			if (!paymentIntentClientSecret || !paymentReturnUrl) {
+			assertCheckoutSnapshotMatches();
+
+			if (
+				!paymentIntentClientSecret ||
+				!paymentReturnUrl ||
+				preparedRecipientKey !== checkoutRecipientKey ||
+				preparedSignature !== checkoutSignature
+			) {
 				throw new Error('Stripe payment is not ready yet.');
 			}
 
+			confirmingPayment = true;
+			paymentElement?.update?.({ readOnly: true });
 			const { error: stripeError } = await stripe.confirmPayment({
 				elements,
 				clientSecret: paymentIntentClientSecret,
@@ -393,13 +589,29 @@
 				}
 			});
 
+			if (!isActiveCheckoutContext()) {
+				return;
+			}
+
 			if (stripeError) {
+				confirmingPayment = false;
+				paymentElement?.update?.({ readOnly: false });
 				throw new Error(stripeError.message || 'Unable to confirm payment.');
 			}
+
+			redirecting = true;
+			intentCoordinator.reset();
 		} catch (err) {
-			error = err?.message || 'Unable to confirm payment.';
+			if (currentCheckoutGeneration === checkoutGeneration && isMounted) {
+				confirmingPayment = false;
+				paymentElement?.update?.({ readOnly: false });
+				error = err?.message || 'Unable to confirm payment.';
+			}
 		} finally {
-			submitting = false;
+			if (currentCheckoutGeneration === checkoutGeneration && !redirecting) {
+				confirmingPayment = false;
+				submitting = false;
+			}
 		}
 	}
 
@@ -430,6 +642,8 @@
 		isMounted = false;
 		mountedRecipientKey = '';
 		prepareGeneration += 1;
+		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
 		teardownPaymentElement();
 	});
 
@@ -738,7 +952,7 @@
 								<button
 									type="button"
 									aria-pressed={Number(amount) === preset}
-									disabled={submitting}
+									disabled={submitting || redirecting}
 									class="border-[3px] px-4 py-3 text-lg font-black tracking-wide uppercase tabular-nums transition disabled:opacity-50 {Number(
 										amount
 									) === preset
@@ -763,7 +977,7 @@
 								min="1"
 								max="25000"
 								step="0.01"
-								disabled={submitting}
+								disabled={submitting || redirecting}
 								bind:value={amount}
 								required
 							/>
@@ -785,11 +999,12 @@
 								</label>
 								<input
 									id="donor_name"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 									type="text"
 									autocomplete="name"
 									maxlength="120"
 									placeholder="Your name"
+									disabled={confirmingPayment || redirecting}
 									bind:value={donorName}
 								/>
 							</div>
@@ -802,12 +1017,16 @@
 								</label>
 								<input
 									id="donor_email"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 									type="email"
 									autocomplete="email"
 									maxlength="160"
 									placeholder="you@example.com"
+									disabled={confirmingPayment || redirecting}
 									bind:value={donorEmail}
+									oninput={handleDonorEmailInput}
+									onchange={handleDonorEmailCommit}
+									onblur={handleDonorEmailCommit}
 									required
 								/>
 							</div>
@@ -822,10 +1041,11 @@
 							</label>
 							<textarea
 								id="donor_message"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 								rows="3"
 								maxlength="1000"
 								placeholder="Share what inspires you to give…"
+								disabled={confirmingPayment || redirecting}
 								bind:value={donorMessage}></textarea>
 						</div>
 
@@ -838,6 +1058,7 @@
 							<input
 								type="checkbox"
 								class="checkbox mt-0.5 shrink-0"
+								disabled={confirmingPayment || redirecting}
 								bind:checked={requestAnonymity}
 							/>
 							<div class="flex flex-col gap-1">
@@ -862,7 +1083,11 @@
 							<div bind:this={paymentElementHost}></div>
 							{#if !paymentFormReady}
 								<p class="text-surface-300 m-0 text-sm">
-									The card form loads automatically as the page initializes.
+									{#if preparingPayment}
+										Loading secure payment form…
+									{:else}
+										Enter your email above or submit below to load the secure card form.
+									{/if}
 								</p>
 							{/if}
 						</div>
@@ -892,10 +1117,14 @@
 						<button
 							type="submit"
 							class="group bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:text-surface-950 inline-flex items-center justify-center gap-3 px-8 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-50"
-							disabled={submitting || preparingPayment}
+							disabled={submitting || preparingPayment || redirecting}
+							onpointerdown={markSubmitPointerDown}
+							onmousedown={markSubmitPointerDown}
 						>
 							{#if preparingPayment}
 								<span>Loading secure payment form…</span>
+							{:else if redirecting}
+								<span>Redirecting…</span>
 							{:else if submitting}
 								<span>Confirming donation…</span>
 							{:else}
@@ -907,7 +1136,11 @@
 						</button>
 						{#if !paymentFormReady}
 							<p class="text-surface-300 m-0 text-xs">
-								Loading Stripe's secure card form directly into this page.
+								{#if preparingPayment}
+									Loading Stripe's secure card form directly into this page…
+								{:else}
+									Stripe's secure card form loads once you enter your email or continue.
+								{/if}
 							</p>
 						{/if}
 					</div>

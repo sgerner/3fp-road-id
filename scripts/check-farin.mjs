@@ -13,6 +13,7 @@ const caddyFragmentPath = join(farinDir, 'Caddyfile.fragment');
 const requiredShellScripts = [
 	'ops/farin/deploy-release.sh',
 	'ops/farin/install-deployer.sh',
+	'ops/farin/verify-farin-ingress.sh',
 	'ops/farin/verify-host-headers.sh'
 ];
 

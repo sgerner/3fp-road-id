@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import http from 'node:http';
 import { resolve } from 'node:path';
 
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -15,6 +16,74 @@ if (!existsSync(entrypoint)) {
 	);
 }
 
+/** @type {string[]} */
+const ipapiRequests = [];
+const mockIpapiServer = http.createServer((req, res) => {
+	const path = req.url || '/';
+	ipapiRequests.push(path);
+	res.statusCode = 200;
+	res.setHeader('content-type', 'application/json');
+	if (path === '/203.0.113.84/json/') {
+		res.end(JSON.stringify({ country_code: 'US', region_code: 'CO', region: 'Colorado' }));
+		return;
+	}
+	if (path === '/198.51.100.249/json/') {
+		res.end(JSON.stringify({ country_code: 'US', region_code: 'OR', region: 'Oregon' }));
+		return;
+	}
+	res.end(JSON.stringify({ error: true, reason: 'Unexpected IP lookup in test-node-server' }));
+});
+
+await new Promise((resolveListen, rejectListen) => {
+	mockIpapiServer.once('error', rejectListen);
+	mockIpapiServer.listen(0, '127.0.0.1', () => resolveListen(undefined));
+});
+const mockIpapiAddress = mockIpapiServer.address();
+if (!mockIpapiAddress || typeof mockIpapiAddress === 'string') {
+	throw new Error('Failed to bind local mock ipapi server.');
+}
+const mockIpapiBaseUrl = `http://127.0.0.1:${mockIpapiAddress.port}`;
+
+const mockSupabaseServer = http.createServer((req, res) => {
+	req.resume();
+	const url = req.url || '/';
+	const accept = String(req.headers.accept || '');
+	const isHead = req.method === 'HEAD';
+	res.setHeader('content-type', 'application/json');
+	if (url.startsWith('/auth/v1/')) {
+		res.statusCode = 401;
+		res.end(isHead ? undefined : JSON.stringify({ message: 'No session in test-node-server' }));
+		return;
+	}
+	if (accept.includes('application/vnd.pgrst.object+json')) {
+		res.statusCode = 406;
+		res.end(
+			isHead
+				? undefined
+				: JSON.stringify({
+						code: 'PGRST116',
+						details: 'The result contains 0 rows',
+						hint: null,
+						message: 'JSON object requested, multiple (or no) rows returned'
+					})
+		);
+		return;
+	}
+	res.statusCode = 200;
+	res.setHeader('content-range', '*/0');
+	res.end(isHead ? undefined : '[]');
+});
+
+await new Promise((resolveListen, rejectListen) => {
+	mockSupabaseServer.once('error', rejectListen);
+	mockSupabaseServer.listen(0, '127.0.0.1', () => resolveListen(undefined));
+});
+const mockSupabaseAddress = mockSupabaseServer.address();
+if (!mockSupabaseAddress || typeof mockSupabaseAddress === 'string') {
+	throw new Error('Failed to bind local mock Supabase server.');
+}
+const mockSupabaseBaseUrl = `http://127.0.0.1:${mockSupabaseAddress.port}`;
+
 /** @type {NodeJS.ProcessEnv} */
 const serverEnv = {
 	...process.env,
@@ -22,6 +91,10 @@ const serverEnv = {
 	HOST: '127.0.0.1',
 	PORT: '0',
 	ORIGIN: 'https://3fp.org',
+	ADDRESS_HEADER: 'x-forwarded-for',
+	XFF_DEPTH: '2',
+	IPAPI_BASE_URL: mockIpapiBaseUrl,
+	SUPABASE_URL: process.env.SUPABASE_URL || mockSupabaseBaseUrl,
 	PUBLIC_SUPABASE_URL: process.env.PUBLIC_SUPABASE_URL || 'https://ci-placeholder.supabase.co',
 	PUBLIC_SUPABASE_ANON_KEY: process.env.PUBLIC_SUPABASE_ANON_KEY || 'ci-placeholder',
 	PUBLIC_TURNSTILE_SITE_KEY: process.env.PUBLIC_TURNSTILE_SITE_KEY ?? '',
@@ -138,51 +211,368 @@ function waitForListeningUrl() {
 	});
 }
 
+/**
+ * Perform a raw HTTP GET so duplicate header lines (e.g. `permissions-policy`)
+ * can be counted directly in `res.rawHeaders`.
+ *
+ * @param {string} urlString
+ * @param {Record<string, string>} [headers]
+ * @returns {Promise<{ statusCode: number, rawHeaders: string[], headers: http.IncomingHttpHeaders, body: string }>}
+ */
+function rawHttpGet(urlString, headers = {}) {
+	return new Promise((resolveRequest, rejectRequest) => {
+		const target = new URL(urlString);
+		const req = http.request(
+			target,
+			{
+				method: 'GET',
+				headers: {
+					connection: 'close',
+					...headers
+				},
+				timeout: HEALTH_TIMEOUT_MS
+			},
+			(res) => {
+				let body = '';
+				res.setEncoding('utf8');
+				res.on('data', (chunk) => {
+					body += chunk;
+				});
+				res.on('end', () => {
+					resolveRequest({
+						statusCode: res.statusCode ?? 0,
+						rawHeaders: res.rawHeaders,
+						headers: res.headers,
+						body
+					});
+				});
+			}
+		);
+		req.once('timeout', () => {
+			req.destroy(new Error(`Timed out requesting ${urlString}`));
+		});
+		req.once('error', rejectRequest);
+		req.end();
+	});
+}
+
+/**
+ * @param {string[]} rawHeaders
+ * @param {string} targetName
+ * @returns {number}
+ */
+function countRawHeader(rawHeaders, targetName) {
+	const needle = targetName.toLowerCase();
+	let count = 0;
+	for (let index = 0; index < rawHeaders.length; index += 2) {
+		if (rawHeaders[index]?.toLowerCase() === needle) {
+			count += 1;
+		}
+	}
+	return count;
+}
+
 try {
 	const baseUrl = await waitForListeningUrl();
-	const response = await fetch(`${baseUrl}/api/health`, {
-		method: 'GET',
-		headers: {
-			accept: 'application/json',
-			connection: 'close'
-		},
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+
+	// 1. Loopback health probe with zero forwarded headers (matches deploy-release.sh local probe)
+	const loopbackHealth = await rawHttpGet(`${baseUrl}/api/health`, {
+		accept: 'application/json'
 	});
-	const rawBody = await response.text();
 	assert.equal(
-		response.status,
+		loopbackHealth.statusCode,
 		200,
-		`Expected GET /api/health to return HTTP 200, received ${response.status}: ${rawBody}${formatLogs()}`
+		`Expected loopback GET /api/health to return HTTP 200, received ${loopbackHealth.statusCode}: ${loopbackHealth.body}${formatLogs()}`
 	);
 
 	/** @type {unknown} */
 	let payload;
 	try {
-		payload = JSON.parse(rawBody);
+		payload = JSON.parse(loopbackHealth.body);
 	} catch (error) {
-		throw new Error(`GET /api/health returned invalid JSON: ${rawBody}${formatLogs()}`, {
-			cause: error
-		});
+		throw new Error(
+			`GET /api/health returned invalid JSON: ${loopbackHealth.body}${formatLogs()}`,
+			{ cause: error }
+		);
 	}
 
 	assert.ok(
 		payload && typeof payload === 'object' && 'ok' in payload && payload.ok === true,
-		`Expected GET /api/health JSON payload to contain "ok": true, received: ${rawBody}${formatLogs()}`
+		`Expected GET /api/health JSON payload to contain "ok": true, received: ${loopbackHealth.body}${formatLogs()}`
+	);
+	assert.equal(loopbackHealth.headers['cache-control'], 'no-store');
+	assert.equal(
+		countRawHeader(loopbackHealth.rawHeaders, 'permissions-policy'),
+		1,
+		`Expected exactly 1 permissions-policy header on /api/health, got rawHeaders=${JSON.stringify(loopbackHealth.rawHeaders)}`
+	);
+	assert.equal(loopbackHealth.headers['x-content-type-options'], 'nosniff');
+	assert.equal(loopbackHealth.headers['referrer-policy'], 'strict-origin-when-cross-origin');
+	assert.equal(loopbackHealth.headers['x-frame-options'], 'SAMEORIGIN');
+	assert.match(
+		String(loopbackHealth.headers['content-security-policy'] || ''),
+		/frame-ancestors 'self'/
 	);
 
-	execFileSync(
-		'bash',
-		[
-			resolve('ops/farin/verify-host-headers.sh'),
-			'--connect-url',
-			baseUrl,
-			'--hosts',
-			'3fp.org,www.3fp.org'
-		],
-		{
-			stdio: 'inherit'
-		}
+	// 2. Two-hop proxied health probe & dual-host security/framing header ownership (3fp.org & www.3fp.org, #170/#190)
+	for (const host of ['3fp.org', 'www.3fp.org']) {
+		const proxiedHealth = await rawHttpGet(`${baseUrl}/api/health`, {
+			host,
+			accept: 'application/json',
+			'x-forwarded-for': '203.0.113.10, 172.70.42.10',
+			'x-real-ip': '203.0.113.10',
+			'cf-connecting-ip': '203.0.113.10'
+		});
+		assert.equal(proxiedHealth.statusCode, 200);
+		assert.equal(countRawHeader(proxiedHealth.rawHeaders, 'permissions-policy'), 1);
+		assert.equal(proxiedHealth.headers['x-frame-options'], 'SAMEORIGIN');
+		assert.match(
+			String(proxiedHealth.headers['content-security-policy'] || ''),
+			/frame-ancestors 'self'/
+		);
+
+		// /ride/widget/frame must remain embeddable without x-frame-options or frame-ancestors 'self' on both hosts.
+		const widgetFrameRes = await rawHttpGet(`${baseUrl}/ride/widget/frame`, { host });
+		assert.equal(widgetFrameRes.headers['x-frame-options'], undefined);
+		assert.equal(
+			String(widgetFrameRes.headers['content-security-policy'] || '').includes(
+				"frame-ancestors 'self'"
+			),
+			false
+		);
+		assert.equal(countRawHeader(widgetFrameRes.rawHeaders, 'permissions-policy'), 1);
+	}
+
+	// 4. Region checks across loopback, US Cloudflare edge headers, non-US short-circuit, trusted fallback, and direct-to-Caddy spoofed headers
+	const loopbackRegionRes = await fetch(`${baseUrl}/api/location/region`, {
+		headers: { accept: 'application/json', connection: 'close' },
+		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+	});
+	assert.equal(loopbackRegionRes.status, 200);
+	assert.deepEqual(await loopbackRegionRes.json(), { stateCode: null, source: null });
+	assert.deepEqual(ipapiRequests, []);
+
+	const usEdgeRegionRes = await fetch(`${baseUrl}/api/location/region`, {
+		headers: {
+			accept: 'application/json',
+			connection: 'close',
+			'x-forwarded-for': '203.0.113.11, 172.70.42.10',
+			'x-real-ip': '203.0.113.11',
+			'cf-ipcountry': 'US',
+			'cf-region-code': 'AZ'
+		},
+		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+	});
+	assert.equal(usEdgeRegionRes.status, 200);
+	assert.deepEqual(await usEdgeRegionRes.json(), {
+		stateCode: 'AZ',
+		source: 'request_header'
+	});
+	assert.deepEqual(ipapiRequests, []);
+
+	const nonUsEdgeRegionRes = await fetch(`${baseUrl}/api/location/region`, {
+		headers: {
+			accept: 'application/json',
+			connection: 'close',
+			'x-forwarded-for': '203.0.113.12, 172.70.42.10',
+			'x-real-ip': '203.0.113.12',
+			'cf-ipcountry': 'CA',
+			'cf-region-code': 'ON'
+		},
+		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+	});
+	assert.equal(nonUsEdgeRegionRes.status, 200);
+	assert.deepEqual(await nonUsEdgeRegionRes.json(), { stateCode: null, source: null });
+	assert.deepEqual(ipapiRequests, []);
+
+	// Trusted Cloudflare US visitor without CF-Region-Code queries ipapi once for verified visitor IP and caches
+	for (let call = 0; call < 2; call += 1) {
+		const trustedIpLookupRes = await fetch(`${baseUrl}/api/location/region`, {
+			headers: {
+				accept: 'application/json',
+				connection: 'close',
+				'x-forwarded-for': '203.0.113.84, 172.70.42.10',
+				'x-real-ip': '203.0.113.84',
+				'cf-ipcountry': 'US'
+			},
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(trustedIpLookupRes.status, 200);
+		assert.deepEqual(await trustedIpLookupRes.json(), {
+			stateCode: 'CO',
+			source: 'ip_lookup'
+		});
+	}
+	assert.deepEqual(ipapiRequests, ['/203.0.113.84/json/']);
+
+	// Public direct-to-Caddy caller bypassing Cloudflare: spoofed CF headers, spoofed X-Real-IP, and spoofed leftmost XFF (203.0.113.13)
+	// are rejected (0 lookups for 203.0.113.13), while verified direct peer (198.51.100.249) is looked up once and cached
+	for (let call = 0; call < 2; call += 1) {
+		const spoofedDirectBypassRegionRes = await fetch(`${baseUrl}/api/location/region`, {
+			headers: {
+				accept: 'application/json',
+				connection: 'close',
+				'x-forwarded-for': '203.0.113.13, 198.51.100.249',
+				'x-real-ip': call === 0 ? '203.0.113.13' : '198.51.100.249',
+				'cf-connecting-ip': '203.0.113.13',
+				'cf-ipcountry': 'CA',
+				'cf-region-code': 'NY'
+			},
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(spoofedDirectBypassRegionRes.status, 200);
+		assert.deepEqual(await spoofedDirectBypassRegionRes.json(), {
+			stateCode: 'OR',
+			source: 'ip_lookup'
+		});
+	}
+	assert.deepEqual(ipapiRequests, ['/203.0.113.84/json/', '/198.51.100.249/json/']);
+
+	// 5. Rate-limit & proxy hop validation on live adapter-node server (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2)
+	const postInvalidCreateIntent = (headers) =>
+		fetch(`${baseUrl}/api/donations/create-payment-intent`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				connection: 'close',
+				...headers
+			},
+			body: '[]',
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+
+	// 5a. 13 distinct visitors behind Cloudflare -> Caddy pass the 12-request limit independently
+	for (let visitorIndex = 1; visitorIndex <= 13; visitorIndex += 1) {
+		const visitorIp = `203.0.113.${visitorIndex}`;
+		const res = await postInvalidCreateIntent({
+			'x-forwarded-for': `${visitorIp}, 172.70.42.10`,
+			'x-real-ip': visitorIp
+		});
+		assert.equal(
+			res.status,
+			400,
+			`Expected visitor ${visitorIp} not to share proxy rate-limit bucket, got ${res.status}`
+		);
+	}
+
+	// Exhaust 203.0.113.1 up to 12 requests, then verify 13th returns 429 even with spoofed leftmost XFF,
+	// while distinct visitor 203.0.113.2 remains unaffected (400).
+	for (let attempt = 2; attempt <= 12; attempt += 1) {
+		const res = await postInvalidCreateIntent({
+			'x-forwarded-for': '203.0.113.1, 172.70.42.10',
+			'x-real-ip': '203.0.113.1'
+		});
+		assert.equal(res.status, 400);
+	}
+	const exhaustedProxiedRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '198.51.100.77, 203.0.113.1, 172.70.42.10',
+		'x-real-ip': '203.0.113.1'
+	});
+	assert.equal(exhaustedProxiedRes.status, 429);
+	const unaffectedSecondVisitorRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '203.0.113.2, 172.70.42.10',
+		'x-real-ip': '203.0.113.2'
+	});
+	assert.equal(unaffectedSecondVisitorRes.status, 400);
+
+	// 5b. Direct-to-Caddy caller bypassing Cloudflare with rotating spoofed X-Forwarded-For, X-Real-IP, and CF-Connecting-IP is pinned to its Caddy peer IP
+	for (let attempt = 1; attempt <= 12; attempt += 1) {
+		const res = await postInvalidCreateIntent({
+			'x-forwarded-for': `192.0.2.${attempt}, 198.51.100.250`,
+			'x-real-ip': `192.0.2.${attempt}`,
+			'cf-connecting-ip': `192.0.2.${attempt}`
+		});
+		assert.equal(res.status, 400);
+	}
+	const blockedDirectBypassRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '192.0.2.99, 198.51.100.250',
+		'x-real-ip': '192.0.2.99',
+		'cf-connecting-ip': '192.0.2.99'
+	});
+	assert.equal(
+		blockedDirectBypassRes.status,
+		429,
+		'Expected direct-to-Caddy caller bypassing Cloudflare not to evade rate limit via spoofed X-Forwarded-For or X-Real-IP'
 	);
+	const distinctDirectBypassRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '192.0.2.99, 198.51.100.253',
+		'x-real-ip': '198.51.100.253'
+	});
+	assert.equal(distinctDirectBypassRes.status, 400);
+
+	// 5c. Single-hop direct-to-Caddy caller (1 X-Forwarded-For entry when XFF_DEPTH=2) resolves its own peer IP cleanly
+	for (let attempt = 1; attempt <= 12; attempt += 1) {
+		const res = await postInvalidCreateIntent({
+			'x-forwarded-for': '198.51.100.251'
+		});
+		assert.equal(res.status, 400);
+	}
+	const blockedSingleHopRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '198.51.100.251'
+	});
+	assert.equal(blockedSingleHopRes.status, 429);
+	const distinctSingleHopRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '198.51.100.252'
+	});
+	assert.equal(distinctSingleHopRes.status, 400);
+
+	await new Promise((resolveVerify, rejectVerify) => {
+		const verifyChild = spawn(
+			'bash',
+			[
+				resolve('ops/farin/verify-host-headers.sh'),
+				'--connect-url',
+				baseUrl,
+				'--hosts',
+				'3fp.org,www.3fp.org'
+			],
+			{
+				stdio: 'inherit'
+			}
+		);
+		verifyChild.once('error', rejectVerify);
+		verifyChild.once('exit', (code, signal) => {
+			if (code === 0) {
+				resolveVerify(undefined);
+				return;
+			}
+			rejectVerify(
+				new Error(
+					`verify-host-headers.sh exited with code=${code}, signal=${signal}${formatLogs()}`
+				)
+			);
+		});
+	});
+
+	await new Promise((resolveIngressVerify, rejectIngressVerify) => {
+		const ingressVerifyChild = spawn(
+			'bash',
+			[
+				resolve('ops/farin/verify-farin-ingress.sh'),
+				'--connect-url',
+				baseUrl,
+				'--hosts',
+				'3fp.org,www.3fp.org',
+				'--skip-header-matrix',
+				'--verify-rate-limit'
+			],
+			{
+				stdio: 'inherit'
+			}
+		);
+		ingressVerifyChild.once('error', rejectIngressVerify);
+		ingressVerifyChild.once('exit', (code, signal) => {
+			if (code === 0) {
+				resolveIngressVerify(undefined);
+				return;
+			}
+			rejectIngressVerify(
+				new Error(
+					`verify-farin-ingress.sh exited with code=${code}, signal=${signal}${formatLogs()}`
+				)
+			);
+		});
+	});
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');
@@ -217,6 +607,10 @@ try {
 } finally {
 	process.off('SIGINT', forwardSignal);
 	process.off('SIGTERM', forwardSignal);
+	mockIpapiServer.closeAllConnections?.();
+	await new Promise((resolveClose) => mockIpapiServer.close(() => resolveClose(undefined)));
+	mockSupabaseServer.closeAllConnections?.();
+	await new Promise((resolveClose) => mockSupabaseServer.close(() => resolveClose(undefined)));
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');

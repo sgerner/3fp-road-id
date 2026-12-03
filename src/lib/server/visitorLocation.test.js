@@ -241,6 +241,63 @@ test('resolveGroupsDirectoryScope enforces private, no-store cache headers on im
 	assert.equal(countryOnlyScope.shouldSetPrivateNoStore, false);
 });
 
+test('resolveVisitorLocation ignores spoofed edge headers from public socket peers and untrusted direct-to-Caddy hops while honoring Cloudflare hops', async () => {
+	const spoofedHeaders = {
+		'cf-ipcity': 'Tempe',
+		'cf-region-code': 'AZ',
+		'cf-ipcountry': 'US',
+		'cf-iplatitude': '33.4255',
+		'cf-iplongitude': '-111.9400'
+	};
+
+	const fromPublicSocket = await resolveVisitorLocation(
+		{
+			request: new Request('https://3fp.org/groups', { headers: spoofedHeaders }),
+			platform: { req: { socket: { remoteAddress: '198.51.100.210' } } },
+			cookies: { get: () => '' }
+		},
+		{ loadUserProfile: async () => null }
+	);
+	assert.equal(fromPublicSocket.hasLocalScope, false);
+	assert.equal(fromPublicSocket.source, null);
+	assert.equal(fromPublicSocket.country, '');
+
+	const fromUntrustedDirectCaddyHop = await resolveVisitorLocation(
+		{
+			request: new Request('https://3fp.org/groups', {
+				headers: {
+					...spoofedHeaders,
+					'x-forwarded-for': '203.0.113.9, 198.51.100.211'
+				}
+			}),
+			platform: { req: { socket: { remoteAddress: '172.18.0.5' } } },
+			cookies: { get: () => '' }
+		},
+		{ loadUserProfile: async () => null }
+	);
+	assert.equal(fromUntrustedDirectCaddyHop.hasLocalScope, false);
+	assert.equal(fromUntrustedDirectCaddyHop.source, null);
+	assert.equal(fromUntrustedDirectCaddyHop.country, '');
+
+	const fromTrustedCloudflareHop = await resolveVisitorLocation(
+		{
+			request: new Request('https://3fp.org/groups', {
+				headers: {
+					...spoofedHeaders,
+					'x-forwarded-for': '203.0.113.9, 172.70.42.10'
+				}
+			}),
+			platform: { req: { socket: { remoteAddress: '172.18.0.5' } } },
+			cookies: { get: () => '' }
+		},
+		{ loadUserProfile: async () => null }
+	);
+	assert.equal(fromTrustedCloudflareHop.hasLocalScope, true);
+	assert.equal(fromTrustedCloudflareHop.source, 'approximate');
+	assert.equal(fromTrustedCloudflareHop.city, 'Tempe');
+	assert.equal(fromTrustedCloudflareHop.stateRegion, 'AZ');
+});
+
 test('resolveRideDirectoryScope enforces private, no-store cache headers on implicit visitor proximity and yields to explicit location, club, and sort params', () => {
 	const visitorLocation = {
 		city: 'Tempe',

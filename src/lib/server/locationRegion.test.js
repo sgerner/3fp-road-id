@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
+import { GET as getLocationRegion } from '../../routes/api/location/region/+server.js';
+
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const verifyFarinIngressScript = join(repoRoot, 'ops/farin/verify-farin-ingress.sh');
+
+/**
+ * @param {{
+ *   headers?: Record<string, string>,
+ *   socketRemoteAddress?: string,
+ *   clientAddress?: string | (() => string),
+ *   includePlatform?: boolean,
+ *   fetchImpl?: (url: any, options?: any) => Promise<Response>
+ * }} [options]
+ * @returns {any}
+ */
+function createRegionEvent({
+	headers = {},
+	socketRemoteAddress = '172.18.0.5',
+	clientAddress = undefined,
+	includePlatform = true,
+	fetchImpl = async () => {
+		throw new Error('Unexpected external fetch call');
+	}
+} = {}) {
+	const request = new Request('https://3fp.org/api/location/region', { headers });
+	return {
+		request,
+		fetch: fetchImpl,
+		...(includePlatform
+			? {
+					platform: {
+						req: {
+							socket: { remoteAddress: socketRemoteAddress },
+							headers: Object.fromEntries(request.headers.entries())
+						}
+					}
+				}
+			: {}),
+		getClientAddress:
+			typeof clientAddress === 'function'
+				? clientAddress
+				: () => (clientAddress !== undefined ? clientAddress : socketRemoteAddress)
+	};
+}
+
+test('GET /api/location/region resolves US state from edge request headers without calling ipapi.co', async () => {
+	let fetchCalls = 0;
+	const response = await getLocationRegion(
+		createRegionEvent({
+			headers: {
+				'cf-ipcountry': 'US',
+				'cf-region-code': 'AZ',
+				'x-real-ip': '198.51.100.11'
+			},
+			fetchImpl: async () => {
+				fetchCalls += 1;
+				return Response.json({});
+			}
+		})
+	);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), {
+		stateCode: 'AZ',
+		source: 'request_header'
+	});
+	assert.equal(fetchCalls, 0);
+});
+
+test('GET /api/location/region skips ipapi.co when client IP is private or cf-ipcountry is not US', async () => {
+	let fetchCalls = 0;
+	const countingFetch = async () => {
+		fetchCalls += 1;
+		return Response.json({ country_code: 'US', region_code: 'CA' });
+	};
+
+	// Private Docker / Caddy IP with no forwarded public visitor IP
+	const privateIpResponse = await getLocationRegion(
+		createRegionEvent({
+			socketRemoteAddress: '172.18.0.5',
+			clientAddress: '172.18.0.5',
+			fetchImpl: countingFetch
+		})
+	);
+	assert.deepEqual(await privateIpResponse.json(), { stateCode: null, source: null });
+	assert.equal(fetchCalls, 0);
+
+	// Loopback IP
+	const loopbackResponse = await getLocationRegion(
+		createRegionEvent({
+			socketRemoteAddress: '127.0.0.1',
+			clientAddress: '127.0.0.1',
+			fetchImpl: countingFetch
+		})
+	);
+	assert.deepEqual(await loopbackResponse.json(), { stateCode: null, source: null });
+	assert.equal(fetchCalls, 0);
+
+	// Non-US country headers (even with a colliding region code like WA for Western Australia)
+	for (const country of ['CA', 'AU', 'DE', 'XX']) {
+		const nonUsResponse = await getLocationRegion(
+			createRegionEvent({
+				headers: {
+					'cf-ipcountry': country,
+					'cf-region-code': 'WA',
+					'x-real-ip': '203.0.113.40'
+				},
+				clientAddress: '203.0.113.40',
+				fetchImpl: countingFetch
+			})
+		);
+		assert.deepEqual(await nonUsResponse.json(), { stateCode: null, source: null });
+	}
+	assert.equal(fetchCalls, 0);
+
+	// Unknown client address (e.g. adapter without socket or client IP)
+	const unknownIpResponse = await getLocationRegion(
+		createRegionEvent({
+			includePlatform: false,
+			clientAddress: () => {
+				throw new Error('Unavailable');
+			},
+			fetchImpl: countingFetch
+		})
+	);
+	assert.deepEqual(await unknownIpResponse.json(), { stateCode: null, source: null });
+	assert.equal(fetchCalls, 0);
+});
+
+test('GET /api/location/region queries ipapi.co with validated public IP across two-hop proxy and caches brief lookups', async () => {
+	const requestedUrls = [];
+	const xffValue = '203.0.113.84, 172.70.42.9';
+	const makeTwoHopEvent = () =>
+		createRegionEvent({
+			headers: {
+				'cf-ipcountry': 'US',
+				'x-forwarded-for': xffValue
+			},
+			socketRemoteAddress: '172.18.0.5',
+			clientAddress: () =>
+				forwardedAddress({
+					header: 'x-forwarded-for',
+					value: xffValue,
+					depth: 2,
+					envPrefix: ''
+				}),
+			fetchImpl: async (url) => {
+				requestedUrls.push(String(url));
+				return Response.json({
+					country_code: 'US',
+					region_code: 'CO',
+					region: 'Colorado'
+				});
+			}
+		});
+
+	const first = await getLocationRegion(makeTwoHopEvent());
+	assert.deepEqual(await first.json(), {
+		stateCode: 'CO',
+		source: 'ip_lookup'
+	});
+	assert.deepEqual(requestedUrls, ['https://ipapi.co/203.0.113.84/json/']);
+
+	// Second request from the same public IP uses brief cache without calling ipapi.co again
+	const second = await getLocationRegion(makeTwoHopEvent());
+	assert.deepEqual(await second.json(), {
+		stateCode: 'CO',
+		source: 'ip_lookup'
+	});
+	assert.equal(requestedUrls.length, 1);
+});
+
+test('GET /api/location/region ignores spoofed headers from a direct public socket peer', async () => {
+	const requestedUrls = [];
+	const response = await getLocationRegion(
+		createRegionEvent({
+			socketRemoteAddress: '198.51.100.210',
+			headers: {
+				'cf-ipcountry': 'US',
+				'cf-region-code': 'NY',
+				'cf-connecting-ip': '203.0.113.1',
+				'x-real-ip': '203.0.113.2',
+				'x-forwarded-for': '203.0.113.3, 172.70.1.1'
+			},
+			clientAddress: '203.0.113.3',
+			fetchImpl: async (url) => {
+				requestedUrls.push(String(url));
+				return Response.json({
+					country_code: 'US',
+					region_code: 'TX'
+				});
+			}
+		})
+	);
+
+	assert.deepEqual(await response.json(), {
+		stateCode: 'TX',
+		source: 'ip_lookup'
+	});
+	assert.deepEqual(requestedUrls, ['https://ipapi.co/198.51.100.210/json/']);
+});
+
+test('GET /api/location/region ignores spoofed CF headers and spoofed leftmost X-Forwarded-For on direct-to-Caddy requests bypassing Cloudflare', async () => {
+	const previousDepth = process.env.XFF_DEPTH;
+	process.env.XFF_DEPTH = '2';
+	try {
+		const requestedUrls = [];
+		const directBypassXff = '203.0.113.1, 198.51.100.211';
+		const response = await getLocationRegion(
+			createRegionEvent({
+				socketRemoteAddress: '172.18.0.5',
+				headers: {
+					'cf-ipcountry': 'CA',
+					'cf-region-code': 'NY',
+					'cf-connecting-ip': '203.0.113.1',
+					'x-real-ip': '203.0.113.1',
+					'x-forwarded-for': directBypassXff
+				},
+				clientAddress: () =>
+					forwardedAddress({
+						header: 'x-forwarded-for',
+						value: directBypassXff,
+						depth: 2,
+						envPrefix: ''
+					}),
+				fetchImpl: async (url) => {
+					requestedUrls.push(String(url));
+					return Response.json({
+						country_code: 'US',
+						region_code: 'OR'
+					});
+				}
+			})
+		);
+
+		assert.deepEqual(await response.json(), {
+			stateCode: 'OR',
+			source: 'ip_lookup'
+		});
+		assert.deepEqual(requestedUrls, ['https://ipapi.co/198.51.100.211/json/']);
+	} finally {
+		if (previousDepth === undefined) {
+			delete process.env.XFF_DEPTH;
+		} else {
+			process.env.XFF_DEPTH = previousDepth;
+		}
+	}
+});
+
+test('verify-farin-ingress.sh validates container env, dual-host edge attribution, direct-origin spoof rejection, and rate-limit pinning', async () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'verify-farin-ingress-test-'));
+	const binDir = join(tempRoot, 'bin');
+	mkdirSync(binDir, { recursive: true });
+	writeFileSync(
+		join(binDir, 'docker'),
+		`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "\${1:-}" == 'inspect' ]]; then
+	if [[ "\${MOCK_MISSING_XFF_DEPTH:-0}" == '1' ]]; then
+		printf 'ADDRESS_HEADER=x-forwarded-for\\n'
+	else
+		printf 'ADDRESS_HEADER=x-forwarded-for\\nXFF_DEPTH=2\\n'
+	fi
+	exit 0
+fi
+if [[ "\${1:-}" == 'exec' ]]; then
+	exit 0
+fi
+exit 1
+`,
+		{ mode: 0o755 }
+	);
+
+	let acceptDirectSpoof = false;
+	let createIntentCount = 0;
+	const server = http.createServer((req, res) => {
+		req.resume();
+		res.setHeader('permissions-policy', 'camera=(), geolocation=(), microphone=()');
+		res.setHeader('cache-control', 'no-store');
+		res.setHeader('content-type', 'application/json');
+		if (req.url === '/api/health') {
+			res.statusCode = 200;
+			res.end(JSON.stringify({ ok: true }));
+			return;
+		}
+		if (req.url === '/api/location/region') {
+			const xff = String(req.headers['x-forwarded-for'] || '');
+			const isDirectProbe = xff.includes('172.70.42.10') && xff.includes('203.0.113.13');
+			res.statusCode = 200;
+			if (isDirectProbe && acceptDirectSpoof) {
+				res.end(JSON.stringify({ stateCode: 'ZZ', source: 'request_header' }));
+				return;
+			}
+			if (isDirectProbe) {
+				res.end(JSON.stringify({ stateCode: 'OR', source: 'ip_lookup' }));
+				return;
+			}
+			res.end(JSON.stringify({ stateCode: 'AZ', source: 'request_header' }));
+			return;
+		}
+		if (req.method === 'POST' && req.url === '/api/donations/create-payment-intent') {
+			createIntentCount += 1;
+			if (createIntentCount > 12) {
+				res.statusCode = 429;
+				res.setHeader('retry-after', '600');
+				res.end(JSON.stringify({ error: 'Too many requests.' }));
+				return;
+			}
+			res.statusCode = 400;
+			res.end(JSON.stringify({ error: 'Invalid request payload.' }));
+			return;
+		}
+		res.statusCode = 404;
+		res.end(JSON.stringify({ error: 'Not found' }));
+	});
+
+	await new Promise((resolveListen, rejectListen) => {
+		server.once('error', rejectListen);
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+
+	/**
+	 * @param {string[]} args
+	 * @param {Record<string, string>} [extraEnv]
+	 * @returns {Promise<{ code: number | null, stdout: string, stderr: string }>}
+	 */
+	const runIngressScript = (args, extraEnv = {}) =>
+		new Promise((resolveRun, rejectRun) => {
+			const child = spawn('bash', [verifyFarinIngressScript, ...args], {
+				env: {
+					...process.env,
+					PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+					...extraEnv
+				},
+				stdio: ['ignore', 'pipe', 'pipe']
+			});
+			let stdout = '';
+			let stderr = '';
+			child.stdout.setEncoding('utf8');
+			child.stderr.setEncoding('utf8');
+			child.stdout.on('data', (chunk) => {
+				stdout += chunk;
+			});
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk;
+			});
+			child.once('error', rejectRun);
+			child.once('exit', (code) => resolveRun({ code, stdout, stderr }));
+		});
+
+	try {
+		const addr = server.address();
+		assert.ok(addr && typeof addr === 'object');
+		const port = addr.port;
+		const localTarget = `http://127.0.0.1:${port}`;
+
+		const passRun = await runIngressScript([
+			localTarget,
+			'--origin-ip',
+			'127.0.0.1',
+			'--check-container',
+			'3fp-web',
+			'--verify-rate-limit',
+			'--skip-header-matrix'
+		]);
+		assert.equal(passRun.code, 0, passRun.stderr);
+		assert.match(passRun.stdout, /\[PASS\] container-probe/);
+		assert.match(passRun.stdout, /\[PASS\] edge-region/);
+		assert.match(passRun.stdout, /\[PASS\] direct-bypass/);
+		assert.match(passRun.stdout, /\[PASS\] rate-limit/);
+
+		// Regression detection when direct origin accepts spoofed headers or container misses XFF_DEPTH=2
+		acceptDirectSpoof = true;
+		const failRun = await runIngressScript(
+			[
+				localTarget,
+				'--origin-ip',
+				'127.0.0.1',
+				'--check-container',
+				'3fp-web',
+				'--skip-header-matrix'
+			],
+			{ MOCK_MISSING_XFF_DEPTH: '1' }
+		);
+		assert.equal(failRun.code, 1);
+		assert.match(failRun.stderr, /missing XFF_DEPTH=2/);
+		assert.match(failRun.stderr, /direct origin bypass trusted spoofed headers/);
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});

@@ -31,6 +31,7 @@ run_static_checks() {
 	bash -n "$repo_root/ops/farin/install-deployer.sh"
 	bash -n "$repo_root/ops/farin/deploy-release.sh"
 	bash -n "$repo_root/ops/farin/test-deployer.sh"
+	bash -n "$repo_root/ops/farin/verify-farin-ingress.sh"
 	bash -n "$repo_root/ops/farin/verify-host-headers.sh"
 
 	if grep -Fq 'import security_headers' "$repo_root/ops/farin/Caddyfile.fragment"; then
@@ -45,6 +46,8 @@ run_static_checks() {
 		fail 'ops/farin/Caddyfile.fragment missing import access_log'
 	grep -Fq 'reverse_proxy 3fp-web:3000' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing reverse_proxy 3fp-web:3000'
+	grep -Fq 'header_up X-Real-IP {client_ip}' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing header_up X-Real-IP {client_ip}'
 
 	if [[ "$EUID" -ne 0 ]]; then
 		local non_root_err=''
