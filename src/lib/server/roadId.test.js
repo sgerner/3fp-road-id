@@ -26,6 +26,7 @@ import {
 	unlinkRoadIdCodeForUser
 } from './roadId.js';
 import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
+import * as profileHydration from '../utils/profileHydration.js';
 import { encodeQrMatrix, renderPrintableQrSheetSvg, renderQrSvg } from '../utils/qr.js';
 import {
 	ALLERGY_OPTIONS,
@@ -1971,6 +1972,7 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		onMount: () => {},
 		onDestroy: () => {},
 		flushSync: (/** @type {() => void} */ fn) => fn(),
+		untrack: (/** @type {() => any} */ fn) => fn(),
 		tick: () => Promise.resolve(),
 		CustomEvent: class CustomEvent {
 			/**
@@ -1990,6 +1992,7 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			removeEventListener() {}
 		},
 		fetch: fetchImpl,
+		focusScrollTarget: () => {},
 		formatPhoneNumber,
 		normalizePhoneNumber,
 		renderPrintableQrSheetSvg: () => '<svg></svg>',
@@ -2001,6 +2004,7 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		isDigitalRoadIdCode,
 		normalizeMedicationItem,
 		splitCommaItems,
+		...profileHydration,
 		NONE_KNOWN_LABEL,
 		addCustomMedicalItems,
 		cloneProfileWorkspaceDraft,
