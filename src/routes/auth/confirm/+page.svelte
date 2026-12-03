@@ -15,7 +15,7 @@
 		normalizeInviteTtlMinutes
 	} from '#lib/groups/ownerInviteHint';
 	import { isSafeInternalPath } from '#lib/security/navigation';
-	import { syncServerSession } from '#lib/security/session';
+	import { allowServerSessionToken, syncServerSession } from '#lib/security/session';
 	import {
 		isValidRoadIdEmail,
 		normalizeRoadIdCodeInput,
@@ -189,6 +189,9 @@
 			}
 
 			message = 'Logged in! Syncing session…';
+			if (session) {
+				allowServerSessionToken(session.access_token);
+			}
 			if (session && !(await syncServerSession(session))) {
 				error = 'Unable to establish your authenticated session. Please try again.';
 				return;
