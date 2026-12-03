@@ -3,8 +3,10 @@ import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import {
 	attachExistingDomainToGroup,
 	listGroupSiteDomainOrders,
-	listGroupSiteDomains
+	listGroupSiteDomains,
+	resolveDomainRouteErrorStatus
 } from '#lib/server/groupSiteDomains';
+import { readJsonBody } from '#lib/server/security';
 
 export async function GET({ cookies, params }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
@@ -22,7 +24,10 @@ export async function GET({ cookies, params }) {
 			}
 		});
 	} catch (error) {
-		return json({ error: error?.message || 'Unable to load group domains.' }, { status: 500 });
+		return json(
+			{ error: error?.message || 'Unable to load group domains.' },
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
+		);
 	}
 }
 
@@ -30,7 +35,9 @@ export async function POST({ cookies, params, request }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
 	if (!auth.ok) return json({ error: auth.error }, { status: auth.status });
 
-	const payload = await request.json().catch(() => ({}));
+	const bodyResult = await readJsonBody(request, { maxBytes: 32 * 1024 });
+	if (!bodyResult.ok) return json({ error: bodyResult.error }, { status: bodyResult.status });
+	const payload = bodyResult.value && typeof bodyResult.value === 'object' ? bodyResult.value : {};
 	try {
 		const result = await attachExistingDomainToGroup({
 			serviceSupabase: auth.serviceSupabase,
@@ -40,6 +47,9 @@ export async function POST({ cookies, params, request }) {
 		});
 		return json({ data: result });
 	} catch (error) {
-		return json({ error: error?.message || 'Unable to attach domain.' }, { status: 400 });
+		return json(
+			{ error: error?.message || 'Unable to attach domain.' },
+			{ status: resolveDomainRouteErrorStatus(error, 400) }
+		);
 	}
 }

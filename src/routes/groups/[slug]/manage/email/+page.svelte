@@ -1,7 +1,11 @@
 <script>
 	import { beforeNavigate } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
-	import { guardUnsavedNavigation, replaceShallowQueryParam } from '#lib/client/navigation';
+	import {
+		guardUnsavedNavigation,
+		replaceShallowQueryParam,
+		replaceShallowState
+	} from '#lib/client/navigation';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import IconCheck from '@lucide/svelte/icons/check';
@@ -17,6 +21,7 @@
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconSettings from '@lucide/svelte/icons/settings-2';
+	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
@@ -27,6 +32,12 @@
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
+	import {
+		deriveDomainReturnBanner,
+		filterVisibleDomainOrders,
+		parseDomainReturnParams,
+		stripDomainReturnQueryParams
+	} from '#lib/groups/domainOrderStatus';
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
@@ -126,12 +137,29 @@
 	let draft = $state(untrack(() => createDraft()));
 	/** @type {any} */
 	let senderDomains = $state(untrack(() => clone(data.senderDomains || [])));
+	/** @type {any[]} */
+	let siteDomains = $state(untrack(() => clone(data.siteDomains || [])));
+	/** @type {any[]} */
+	let siteDomainOrders = $state(untrack(() => clone(data.siteDomainOrders || [])));
+	let domainPurchaseOpen = $state(untrack(() => Boolean(data.domainReturn?.openPurchase)));
+	/** @type {{ tone: 'success' | 'warning' | 'error', message: string } | null} */
+	let domainReturnBanner = $state(
+		untrack(() =>
+			data.domainReturn
+				? deriveDomainReturnBanner({
+						finalizeResult: data.domainReturn.finalizeResult,
+						returnParams: data.domainReturn.returnParams,
+						orders: Array.isArray(data.siteDomainOrders) ? data.siteDomainOrders : []
+					})
+				: null
+		)
+	);
 	/** @type {any} */
 	let emailHistory = $state(untrack(() => clone(data.emailHistory || [])));
 	/** @type {any} */
 	let welcomeFailures = $state(untrack(() => clone(data.welcomeFailures || [])));
 	/** @type {any} */
-	let activeView = $state('compose');
+	let activeView = $state(untrack(() => data.initialView || 'compose'));
 	/** @type {any} */
 	let currentCampaignId = $state('');
 	/** @type {any} */
@@ -156,6 +184,7 @@
 	let senderNotice = $state('');
 	/** @type {any} */
 	let senderError = $state('');
+	let domainOrderRecoveryBusy = $state('');
 	/** @type {any} */
 	let retryingWelcomeId = $state('');
 	/** @type {any} */
@@ -204,13 +233,14 @@
 	const previewText = $derived(renderCampaignText({ draft }));
 	/** @type {any} */
 	const registeredSiteDomains = $derived(
-		Array.isArray(data.siteDomains)
-			? data.siteDomains.map((row) => ({
+		Array.isArray(siteDomains)
+			? siteDomains.map((row) => ({
 					...row,
 					label: row?.source === 'registered' ? `${row.domain} · purchased here` : row?.domain || ''
 				}))
 			: []
 	);
+	const visibleDomainOrders = $derived(filterVisibleDomainOrders(siteDomainOrders));
 
 	/**
 	 * @param {any} path
@@ -319,6 +349,135 @@
 				senderDomains.find((row) => row.is_default && row.ses_verified_for_sending)?.id ||
 				senderDomains.find((row) => row.ses_verified_for_sending)?.id ||
 				'';
+		}
+	}
+
+	async function refreshSiteDomains() {
+		const domainData = await api(`/api/groups/${group.slug}/domains`);
+		if (Array.isArray(domainData?.domains)) {
+			siteDomains = domainData.domains;
+		}
+		if (Array.isArray(domainData?.orders)) {
+			siteDomainOrders = domainData.orders;
+		}
+	}
+
+	/**
+	 * @param {any} result
+	 */
+	async function handleDomainOrderUpdated(result) {
+		if (result?.order) {
+			siteDomainOrders = [
+				result.order,
+				...siteDomainOrders.filter((item) => item?.id !== result.order.id)
+			];
+			const nextBanner = deriveDomainReturnBanner({
+				finalizeResult: result,
+				orders: siteDomainOrders
+			});
+			if (nextBanner) {
+				domainReturnBanner = nextBanner;
+			}
+		}
+		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+	}
+
+	/**
+	 * @param {any} orderItem
+	 * @param {'retry' | 'refund'} action
+	 */
+	async function recoverSiteDomainOrder(orderItem, action) {
+		if (!orderItem?.id) return;
+		if (
+			action === 'refund' &&
+			!confirm(
+				`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
+			)
+		) {
+			return;
+		}
+		senderNotice = '';
+		senderError = '';
+		try {
+			domainOrderRecoveryBusy = `${orderItem.id}:${action}`;
+			const response = await fetch(
+				`/api/groups/${encodeURIComponent(group.slug)}/domains/orders/${encodeURIComponent(orderItem.id)}/recover`,
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ action })
+				}
+			);
+			const payload = await response.json().catch(() => ({}));
+			const result = payload?.data || null;
+			if (result?.order) {
+				siteDomainOrders = [
+					result.order,
+					...siteDomainOrders.filter((item) => item?.id !== result.order.id)
+				];
+			}
+			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+			if (result) {
+				const nextBanner = deriveDomainReturnBanner({
+					finalizeResult: result,
+					orders: siteDomainOrders
+				});
+				if (nextBanner) {
+					domainReturnBanner = nextBanner;
+				}
+			}
+			if (!response.ok) {
+				throw new Error(payload?.error || result?.error || 'Unable to recover domain order.');
+			}
+		} catch (cause) {
+			senderError = cause?.message || 'Unable to recover domain order.';
+		} finally {
+			domainOrderRecoveryBusy = '';
+		}
+	}
+
+	async function reconcileEmailDomainReturn() {
+		if (typeof window === 'undefined') return;
+		const returnParams = parseDomainReturnParams(window.location.href);
+		const shouldHandleReturn =
+			returnParams.hasDomainReturn || Boolean(data.domainReturn?.openPurchase);
+		if (!shouldHandleReturn) return;
+
+		activeView = 'senders';
+		domainPurchaseOpen = true;
+
+		/** @type {any} */
+		let finalizeResult = data.domainReturn?.finalizeResult || null;
+		if (returnParams.paymentIntentId && !data.domainReturn?.reconciled) {
+			try {
+				finalizeResult = await api(`/api/groups/${group.slug}/domains/finalize-payment-intent`, {
+					method: 'POST',
+					body: JSON.stringify({ payment_intent_id: returnParams.paymentIntentId })
+				});
+			} catch (cause) {
+				finalizeResult = {
+					ok: false,
+					reason: 'reconcile_error',
+					error: cause?.message || 'Unable to verify domain payment.'
+				};
+			}
+		}
+
+		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+
+		const nextBanner = deriveDomainReturnBanner({
+			finalizeResult,
+			returnParams: returnParams.hasDomainReturn
+				? returnParams
+				: data.domainReturn?.returnParams || null,
+			orders: siteDomainOrders
+		});
+		if (nextBanner) {
+			domainReturnBanner = nextBanner;
+		}
+		if (returnParams.hasDomainReturn) {
+			const cleanUrl = stripDomainReturnQueryParams(window.location.href, { view: 'senders' });
+			void replaceShallowState(cleanUrl);
 		}
 	}
 
@@ -553,8 +712,15 @@
 	});
 
 	onMount(() => {
-		const requestedView = new URL(window.location.href).searchParams.get('view');
-		if (views.some((view) => view.id === requestedView)) activeView = requestedView;
+		const urlObj = new URL(window.location.href);
+		const requestedView = urlObj.searchParams.get('view');
+		const returnParams = parseDomainReturnParams(urlObj);
+		if (views.some((view) => view.id === requestedView)) {
+			activeView = requestedView;
+		} else if (returnParams.hasDomainReturn || data.domainReturn?.openPurchase) {
+			activeView = 'senders';
+		}
+		void reconcileEmailDomainReturn();
 		/** @type {any} */
 		const warn = (event) => {
 			if (!dirty || busy) return;
@@ -1196,9 +1362,96 @@
 					<li>3. Click Verify. DNS can take a little time.</li>
 				</ol>
 			</div>
-			<details class="card preset-tonal-surface">
-				<summary class="cursor-pointer p-4 font-semibold">Need a domain?</summary>
-				<div class="preset-divider-top p-4">
+			{#if domainReturnBanner}
+				<div
+					role={domainReturnBanner.tone === 'error' ? 'alert' : 'status'}
+					class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {domainReturnBanner.tone ===
+					'success'
+						? 'bg-success-500'
+						: domainReturnBanner.tone === 'warning'
+							? 'bg-warning-500'
+							: 'bg-error-500'}"
+				>
+					{#if domainReturnBanner.tone === 'success'}
+						<IconCheck class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{:else if domainReturnBanner.tone === 'warning'}
+						<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{:else}
+						<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{/if}
+					<p class="m-0 min-w-0 leading-snug">{domainReturnBanner.message}</p>
+				</div>
+			{/if}
+			{#if visibleDomainOrders.length}
+				<section
+					aria-label="Domain registration orders"
+					class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid gap-3 border border-t-4 p-4"
+				>
+					<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
+						Domain order status
+					</p>
+					<div class="grid gap-2">
+						{#each visibleDomainOrders as orderItem (orderItem.id)}
+							<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="text-surface-50 font-bold">{orderItem.domain}</span>
+									<span
+										class="badge {orderItem.tone === 'success'
+											? 'bg-success-500 text-surface-950'
+											: orderItem.tone === 'warning'
+												? 'bg-warning-500 text-surface-950'
+												: 'bg-error-500 text-surface-950'}"
+									>
+										{orderItem.badgeLabel}
+									</span>
+								</div>
+								<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
+								{#if orderItem.canRetry || orderItem.canRefund}
+									<div class="mt-1 flex flex-wrap gap-1.5">
+										{#if orderItem.canRetry}
+											<button
+												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+												type="button"
+												onclick={() => void recoverSiteDomainOrder(orderItem, 'retry')}
+												disabled={Boolean(domainOrderRecoveryBusy)}
+											>
+												<IconRefresh
+													class="h-3.5 w-3.5 {domainOrderRecoveryBusy === `${orderItem.id}:retry`
+														? 'motion-safe:animate-spin'
+														: ''}"
+												/>
+												{domainOrderRecoveryBusy === `${orderItem.id}:retry`
+													? 'Checking…'
+													: 'Reconcile / retry'}
+											</button>
+										{/if}
+										{#if orderItem.canRefund}
+											<button
+												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+												type="button"
+												onclick={() => void recoverSiteDomainOrder(orderItem, 'refund')}
+												disabled={Boolean(domainOrderRecoveryBusy)}
+											>
+												{domainOrderRecoveryBusy === `${orderItem.id}:refund`
+													? 'Refunding…'
+													: 'Refund payment'}
+											</button>
+										{/if}
+									</div>
+								{/if}
+							</article>
+						{/each}
+					</div>
+				</section>
+			{/if}
+			<details
+				bind:open={domainPurchaseOpen}
+				class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
+			>
+				<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
+					Need a domain?
+				</summary>
+				<div class="border-surface-800 border-t-2 p-4">
 					<DomainPurchasePanel
 						groupSlug={group.slug}
 						initialSearchQuery={group.slug || ''}
@@ -1210,6 +1463,7 @@
 						}}
 						returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
 						title="Find a domain"
+						onOrderUpdated={handleDomainOrderUpdated}
 					/>
 				</div>
 			</details>

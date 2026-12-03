@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { deleteAttachedDomainForGroup } from '#lib/server/groupSiteDomains';
+import {
+	deleteAttachedDomainForGroup,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 
 export async function DELETE({ cookies, params }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
@@ -14,6 +17,9 @@ export async function DELETE({ cookies, params }) {
 		});
 		return json({ data: result });
 	} catch (error) {
-		return json({ error: error?.message || 'Unable to remove domain.' }, { status: 400 });
+		return json(
+			{ error: error?.message || 'Unable to remove domain.' },
+			{ status: resolveDomainRouteErrorStatus(error, 400) }
+		);
 	}
 }

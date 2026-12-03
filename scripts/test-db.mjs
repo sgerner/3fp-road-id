@@ -19,7 +19,8 @@ const TRANSACTIONAL_SUITES = [
 	'supabase/tests/road_id_digital_issuance.sql',
 	'supabase/tests/group_owner_invites.sql',
 	'supabase/tests/learn_metadata_mixed_context.sql',
-	'supabase/tests/merch_checkout_integrity.sql'
+	'supabase/tests/merch_checkout_integrity.sql',
+	'supabase/tests/group_site_domain_checkout_admission.sql'
 ];
 
 const ACCOUNTING_SUITES = [
