@@ -57,6 +57,7 @@
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import CoordinatePinPicker from '#lib/components/map/CoordinatePinPicker.svelte';
+	import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
 	import {
 		isWebsiteLayerView,
 		mergeAiProposalIntoPresenceDraft,
@@ -928,7 +929,7 @@
 	function syncViewFromUrl(fallbackView = null) {
 		if (typeof window === 'undefined') return;
 		const params = new URL(window.location.href).searchParams;
-		const hasDomainReturn = params.has('domain_checkout') || params.has('domain_payment');
+		const hasDomainReturn = parseDomainReturnParams(params).hasDomainReturn;
 		if (params.has('view') || hasDomainReturn) {
 			activeView = normalizePresenceStudioView(
 				params.get('view'),
@@ -3983,6 +3984,9 @@
 					bind:slug={slugInput}
 					currentSlug={data.micrositeSlug}
 					liveUrl={data.liveUrl}
+					initialDomains={data.siteDomains || []}
+					initialOrders={data.siteDomainOrders || []}
+					domainReturn={data.domainReturn || null}
 				/>
 			</TabPanelShell>
 

@@ -2469,6 +2469,45 @@ test('reclaimed refund claims stay pending when the expired-key Stripe refund li
 	assert.doesNotMatch(claim?.error_message || '', /Submit a new refund request/);
 });
 
+test('Stripe domain refund metadata is not sent through merch refund reconciliation', async () => {
+	const db = createMerchSupabaseMock({}, { omitRpc: true });
+	harness.serviceSupabase = db;
+	harness.stripeClient = { webhooks: stripeSigner.webhooks };
+	const payload = JSON.stringify({
+		id: 'evt_domain_refund_ignored_by_merch',
+		type: 'refund.updated',
+		account: 'acct_main',
+		data: {
+			object: {
+				id: 're_domain_refund_ignored_by_merch',
+				object: 'refund',
+				payment_intent: 'pi_domain_refund_ignored_by_merch',
+				amount: 1576,
+				status: 'succeeded',
+				metadata: {
+					context: 'group_site_domain_order_refund',
+					order_id: '00000000-0000-4000-8000-000000000184'
+				}
+			}
+		}
+	});
+	const signature = stripeSigner.webhooks.generateTestHeaderString({
+		payload,
+		secret: harness.webhookSecret
+	});
+	const response = await stripeWebhookServer.POST(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/stripe/webhook', {
+				method: 'POST',
+				headers: { 'stripe-signature': signature },
+				body: payload
+			}),
+			fetch: async () => new Response('{}')
+		})
+	);
+	assert.equal(response.status, 200);
+});
+
 test('Blocker 3: pending refunds stay uncompleted until webhook reconciliation across pending, succeeded, failed, duplicate, and out-of-order Stripe webhook events', async () => {
 	const orderPendingSuccessId = '00000000-0000-4000-8000-000000000504';
 	const orderOutOfOrderId = '00000000-0000-4000-8000-000000000505';

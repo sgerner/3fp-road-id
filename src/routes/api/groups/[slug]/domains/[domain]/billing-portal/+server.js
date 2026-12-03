@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { createDomainBillingPortalSession } from '#lib/server/groupSiteDomains';
+import {
+	createDomainBillingPortalSession,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 
 export async function POST({ cookies, params, url }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
@@ -10,12 +13,13 @@ export async function POST({ cookies, params, url }) {
 		.trim()
 		.toLowerCase();
 	try {
-		const { data: domainRow } = await auth.serviceSupabase
+		const { data: domainRow, error: domainError } = await auth.serviceSupabase
 			.from('group_site_domains')
 			.select('*')
 			.eq('group_id', auth.group.id)
 			.eq('domain', domainName)
 			.maybeSingle();
+		if (domainError) throw domainError;
 		if (!domainRow) return json({ error: 'Domain not found.' }, { status: 404 });
 
 		const billingPortalUrl = await createDomainBillingPortalSession({
@@ -28,7 +32,7 @@ export async function POST({ cookies, params, url }) {
 	} catch (error) {
 		return json(
 			{ error: error?.message || 'Unable to create billing portal session.' },
-			{ status: 400 }
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
 		);
 	}
 }
