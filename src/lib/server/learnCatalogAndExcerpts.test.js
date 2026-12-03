@@ -16,8 +16,10 @@ import {
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
 	mergeSafetyReportIntoCatalog,
+	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
+	SAFE_PASSING_LAWS_SLUG,
 	SAFETY_REPORT_SLUG,
 	SAFETY_REPORT_SOURCE_PATH
 } from '#lib/server/learnCatalog.js';
@@ -307,12 +309,18 @@ test('Safer Cycling, Better Messages synchronizes cleanly and is protected from 
 		/** @param {any} err */ (err) => err?.status === 403
 	);
 
-	// /learn/safer-cycling-better-messages/edit redirects to dedicated report route
+	// /learn/safer-cycling-better-messages/edit and /learn/safe-passing-laws/edit redirect to dedicated routes
 	assert.throws(
 		() => redirectIfProtectedLearnSlug(SAFETY_REPORT_SLUG),
 		/** @param {any} redirectErr */ (redirectErr) =>
 			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFETY_REPORT_SLUG}`
 	);
+	assert.throws(
+		() => redirectIfProtectedLearnSlug(SAFE_PASSING_LAWS_SLUG),
+		/** @param {any} redirectErr */ (redirectErr) =>
+			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFE_PASSING_LAWS_SLUG}`
+	);
+	assert.equal(mergeStaticLearnCatalogEntries([], { categorySlug: 'education' }).length, 2);
 });
 
 test('category updateOrder rejects reorder requests while a search filter is active or when partial', async () => {
@@ -363,4 +371,67 @@ test('category updateOrder rejects reorder requests while a search filter is act
 	});
 	assert.equal(blockedPartial.status, 400);
 	assert.match(blockedPartial.data.error, /partial article order/);
+});
+
+test('recomputed Learn metadata clears false OR/CO state tags across all 73 wiki docs and classifies event-marketing-guide, ghost-bikes, and sarahs-law accurately', () => {
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const docs = walkWikiFiles(docsRoot).map((file) => parseRawWikiFile(file, docsRoot));
+	const byRel = new Map();
+
+	for (const doc of docs) {
+		const aid = generateLearnReadingAid({
+			title: doc.title,
+			summary: doc.summary || '',
+			markdown: doc.bodyMarkdown
+		});
+		const signals = inferLearnArticleSearchSignals({
+			title: doc.title,
+			summary: doc.summary || aid.readerSummary,
+			bodyMarkdown: doc.bodyMarkdown,
+			categoryName: doc.categoryName,
+			subcategoryName: doc.subcategoryName
+		});
+		byRel.set(doc.rel, signals);
+		if (doc.rel === 'stories/tbag-winter-games.md') {
+			assert.equal(signals.geo_scope, 'city');
+			assert.equal(signals.geo_city, 'Tempe');
+			assert.equal(signals.geo_state, 'AZ');
+		} else {
+			assert.equal(
+				signals.geo_state,
+				null,
+				`Expected general wiki resource ${doc.rel} not to receive false geo_state (${signals.geo_state})`
+			);
+			assert.equal(
+				signals.geo_city,
+				null,
+				`Expected general wiki resource ${doc.rel} not to receive false geo_city (${signals.geo_city})`
+			);
+		}
+	}
+
+	assert.deepEqual(
+		{
+			scope: byRel.get('outreach/storytelling.md')?.geo_scope,
+			city: byRel.get('outreach/storytelling.md')?.geo_city,
+			state: byRel.get('outreach/storytelling.md')?.geo_state
+		},
+		{ scope: 'metro', city: null, state: null }
+	);
+	assert.deepEqual(
+		{
+			scope: byRel.get('policies/complete-streets.md')?.geo_scope,
+			city: byRel.get('policies/complete-streets.md')?.geo_city,
+			state: byRel.get('policies/complete-streets.md')?.geo_state
+		},
+		{ scope: 'metro', city: null, state: null }
+	);
+	assert.equal(byRel.get('community/marketing-guide.md')?.content_type, 'guide');
+	assert.equal(byRel.get('community/ghost-bikes.md')?.content_type, 'safety');
+	assert.equal(byRel.get('policies/sarahs-law.md')?.content_type, 'policy');
+
+	const reportEntry = buildSafetyReportCatalogEntry();
+	assert.equal(reportEntry.record.geo_state, null);
+	assert.equal(reportEntry.card.geo_state, null);
+	assert.equal(reportEntry.record.geo_scope, 'global');
 });

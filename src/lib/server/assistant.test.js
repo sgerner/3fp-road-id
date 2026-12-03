@@ -987,7 +987,7 @@ test('runAssistantTurn ride search preserves scoring weights, recency and affini
 		azRides.map((r) => ({ id: r.id, reason: r.reason })),
 		[
 			{ id: 'ride-phx-1', reason: 'Starts in Phoenix, AZ.' },
-			{ id: 'ride-tucson-1', reason: 'Upcoming ride near Phoenix, AZ.' }
+			{ id: 'ride-tucson-1', reason: 'Upcoming ride in Arizona.' }
 		]
 	);
 
@@ -1156,9 +1156,9 @@ test('runAssistantTurn volunteer search enforces 3-day floor, limit 60, flat +6 
 	assert.deepEqual(
 		locResults.map((v) => ({ id: v.id, reason: v.reason })),
 		[
-			{ id: 'vol-recent-lookback', reason: 'Volunteer event near Phoenix, AZ.' },
-			{ id: 'vol-state-only', reason: 'Volunteer event near Phoenix, AZ.' },
-			{ id: 'vol-slug-affinity', reason: 'Volunteer event near Phoenix, AZ.' }
+			{ id: 'vol-recent-lookback', reason: 'Volunteer event in Phoenix, AZ.' },
+			{ id: 'vol-state-only', reason: 'Volunteer event in Arizona.' },
+			{ id: 'vol-slug-affinity', reason: 'Volunteer event in Arizona.' }
 		]
 	);
 
