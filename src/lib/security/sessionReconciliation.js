@@ -120,6 +120,8 @@ export function createSessionCookieCoordinator({
 	/** @type {Set<() => void>} */
 	const remoteSignOutListeners = new Set();
 	let lastSeenAccessToken = '';
+	let latestAllowedAccessToken = '';
+	let allowedTokenRevision = 0;
 	let hasBroadcastSignOutInCycle = false;
 
 	/** @type {BroadcastChannel | null} */
@@ -166,6 +168,10 @@ export function createSessionCookieCoordinator({
 		for (const token of activePostTokenCounts.keys()) {
 			recordRevokedToken(token);
 		}
+		if (!tokens.length || tokens.includes(latestAllowedAccessToken)) {
+			latestAllowedAccessToken = '';
+			allowedTokenRevision += 1;
+		}
 		for (const listener of remoteSignOutListeners) {
 			try {
 				listener();
@@ -192,9 +198,13 @@ export function createSessionCookieCoordinator({
 				const channel = new ChannelCtor(channelName);
 				channel.addEventListener('message', (event) => {
 					const data = event?.data;
-					if (!data || data.type !== 'signout') return;
-					const incomingTokens = Array.isArray(data.tokens) ? data.tokens : [];
-					applyRemoteSignOut(incomingTokens);
+					if (!data) return;
+					if (data.type === 'signout') {
+						const incomingTokens = Array.isArray(data.tokens) ? data.tokens : [];
+						applyRemoteSignOut(incomingTokens);
+					} else if (data.type === 'session-allowed') {
+						acceptAllowedToken(data.accessToken);
+					}
 				});
 				broadcastChannel = channel;
 			} catch {
@@ -209,6 +219,8 @@ export function createSessionCookieCoordinator({
 				if (event.oldValue && !event.newValue) {
 					const oldToken = extractStoredAccessToken(event.oldValue);
 					applyRemoteSignOut(oldToken ? [oldToken] : []);
+				} else if (event.newValue) {
+					acceptAllowedToken(extractStoredAccessToken(event.newValue));
 				}
 			});
 		}
@@ -224,6 +236,28 @@ export function createSessionCookieCoordinator({
 		if (!broadcastChannel) return;
 		try {
 			broadcastChannel.postMessage({ type: 'signout', tokens });
+		} catch {
+			// Ignore broadcast errors
+		}
+	}
+
+	/**
+	 * @param {string | null | undefined} accessToken
+	 */
+	function acceptAllowedToken(accessToken) {
+		const trimmed = typeof accessToken === 'string' ? accessToken.trim() : '';
+		if (!trimmed) return;
+		revokedTokens.delete(trimmed);
+		latestAllowedAccessToken = trimmed;
+		allowedTokenRevision += 1;
+		hasBroadcastSignOutInCycle = false;
+	}
+
+	function broadcastAllowedToken(accessToken) {
+		ensureCrossTabListeners();
+		if (!broadcastChannel) return;
+		try {
+			broadcastChannel.postMessage({ type: 'session-allowed', accessToken });
 		} catch {
 			// Ignore broadcast errors
 		}
@@ -254,6 +288,7 @@ export function createSessionCookieCoordinator({
 	/**
 	 * @param {string | null | undefined} [explicitAccessToken]
 	 * @param {{ revokeStoredTokens?: boolean; broadcast?: boolean }} [signOutOptions]
+	 * @returns {string[]}
 	 */
 	function beginSignOut(
 		explicitAccessToken = '',
@@ -270,10 +305,10 @@ export function createSessionCookieCoordinator({
 		for (const activeToken of activePostTokenCounts.keys()) {
 			collected.add(activeToken);
 		}
+		if (lastSeenAccessToken) {
+			collected.add(lastSeenAccessToken);
+		}
 		if (revokeStoredTokens) {
-			if (lastSeenAccessToken) {
-				collected.add(lastSeenAccessToken);
-			}
 			const win = resolveWindow();
 			for (const storedToken of readSupabaseTokensFromStorage(win?.localStorage)) {
 				collected.add(storedToken);
@@ -283,9 +318,14 @@ export function createSessionCookieCoordinator({
 		for (const token of tokenList) {
 			recordRevokedToken(token);
 		}
+		if (!latestAllowedAccessToken || collected.has(latestAllowedAccessToken)) {
+			latestAllowedAccessToken = '';
+			allowedTokenRevision += 1;
+		}
 		if (broadcast) {
 			broadcastSignOut(tokenList);
 		}
+		return tokenList;
 	}
 
 	/**
@@ -294,8 +334,8 @@ export function createSessionCookieCoordinator({
 	function allowToken(accessToken) {
 		const trimmed = typeof accessToken === 'string' ? accessToken.trim() : '';
 		if (!trimmed) return;
-		revokedTokens.delete(trimmed);
-		hasBroadcastSignOutInCycle = false;
+		acceptAllowedToken(trimmed);
+		broadcastAllowedToken(trimmed);
 	}
 
 	/**
@@ -333,17 +373,43 @@ export function createSessionCookieCoordinator({
 			typeof session?.access_token === 'string' ? session.access_token.trim() : '';
 
 		if (!accessToken) {
-			beginSignOut('', {
+			const conditionalDelete = syncOptions?.broadcast === false;
+			const revokedAccessTokens = beginSignOut('', {
 				revokeStoredTokens: false,
 				broadcast: syncOptions?.broadcast !== false
 			});
+			const allowedRevisionAtDelete = allowedTokenRevision;
 			pendingDeletes += 1;
 			try {
 				return await runExclusive(isBrowser, async () => {
 					try {
+						const replacementToken =
+							conditionalDelete &&
+							allowedTokenRevision > allowedRevisionAtDelete &&
+							latestAllowedAccessToken &&
+							!revokedTokens.has(latestAllowedAccessToken)
+								? latestAllowedAccessToken
+								: '';
+						if (replacementToken) {
+							const response = await fetchImpl('/api/auth/session', {
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json' },
+								credentials: 'same-origin',
+								body: JSON.stringify({ access_token: replacementToken })
+							});
+							const status = typeof response?.status === 'number' ? response.status : null;
+							return response?.ok
+								? { ok: true, outcome: 'synced', status: status ?? 200 }
+								: { ok: false, outcome: 'transient_error', status };
+						}
 						const response = await fetchImpl('/api/auth/session', {
 							method: 'DELETE',
-							credentials: 'same-origin'
+							credentials: 'same-origin',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								access_tokens: revokedAccessTokens,
+								...(conditionalDelete ? { only_if_access_tokens: revokedAccessTokens } : {})
+							})
 						});
 						const status = typeof response?.status === 'number' ? response.status : null;
 						if (response?.ok) {
@@ -376,6 +442,7 @@ export function createSessionCookieCoordinator({
 		}
 
 		const enqueuedEpoch = logoutEpoch;
+		const allowedRevisionAtEnqueue = allowedTokenRevision;
 		lastSeenAccessToken = accessToken;
 		hasBroadcastSignOutInCycle = false;
 		activePostTokenCounts.set(accessToken, (activePostTokenCounts.get(accessToken) ?? 0) + 1);
@@ -395,10 +462,27 @@ export function createSessionCookieCoordinator({
 					const status = typeof response?.status === 'number' ? response.status : null;
 					if (enqueuedEpoch !== logoutEpoch || revokedTokens.has(accessToken)) {
 						if (response?.ok && pendingDeletes === 0 && !resolveLocks(isBrowser)) {
-							await fetchImpl('/api/auth/session', {
-								method: 'DELETE',
-								credentials: 'same-origin'
-							}).catch(() => {});
+							const replacementToken =
+								allowedTokenRevision > allowedRevisionAtEnqueue &&
+								latestAllowedAccessToken &&
+								!revokedTokens.has(latestAllowedAccessToken)
+									? latestAllowedAccessToken
+									: '';
+							if (replacementToken) {
+								await fetchImpl('/api/auth/session', {
+									method: 'POST',
+									headers: { 'Content-Type': 'application/json' },
+									credentials: 'same-origin',
+									body: JSON.stringify({ access_token: replacementToken })
+								}).catch(() => {});
+							} else {
+								await fetchImpl('/api/auth/session', {
+									method: 'DELETE',
+									headers: { 'Content-Type': 'application/json' },
+									credentials: 'same-origin',
+									body: JSON.stringify({ only_if_access_token: accessToken })
+								}).catch(() => {});
+							}
 						}
 						return { ok: false, outcome: 'skipped', status };
 					}

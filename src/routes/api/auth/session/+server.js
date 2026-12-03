@@ -106,16 +106,52 @@ export async function POST(event) {
 }
 
 export async function DELETE(event) {
+	const parsedBody = await readJsonBody(event.request, { maxBytes: 64 * 1024 });
+	if (!parsedBody.ok) {
+		return json({ error: parsedBody.error }, { status: parsedBody.status });
+	}
+	const body = parsedBody.value;
+	const expectedAccessToken =
+		typeof body?.only_if_access_token === 'string'
+			? body.only_if_access_token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH)
+			: '';
+	const hasConditionalAccessTokenList = Array.isArray(body?.only_if_access_tokens);
+	const expectedAccessTokens = hasConditionalAccessTokenList
+		? body.only_if_access_tokens
+				.filter((token) => typeof token === 'string')
+				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.filter(Boolean)
+				.slice(0, MAX_REVOKED_TOKENS)
+		: expectedAccessToken
+			? [expectedAccessToken]
+			: [];
+	const hasConditionalAccessToken = Boolean(expectedAccessToken) || hasConditionalAccessTokenList;
+	const accessTokens = Array.isArray(body?.access_tokens)
+		? body.access_tokens
+				.filter((token) => typeof token === 'string')
+				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.filter(Boolean)
+				.slice(0, MAX_REVOKED_TOKENS)
+		: [];
 	const seq = ++authCookieMutationSeq;
 	const existingCookie = event.cookies.get?.('sb_session');
+	let existingAccessToken = '';
 	if (existingCookie) {
 		try {
 			const parsed = JSON.parse(existingCookie);
-			recordRevokedCookieToken(extractAccessToken(parsed), seq);
+			existingAccessToken = extractAccessToken(parsed);
 		} catch {
 			// Ignore malformed cookie payloads
 		}
 	}
+	for (const token of accessTokens) {
+		recordRevokedCookieToken(token, seq);
+	}
+	recordRevokedCookieToken(expectedAccessToken, seq);
+	if (hasConditionalAccessToken && !expectedAccessTokens.includes(existingAccessToken)) {
+		return json({ ok: true });
+	}
+	recordRevokedCookieToken(existingAccessToken, seq);
 	event.cookies.delete('sb_session', { path: '/' });
 	return json({ ok: true });
 }

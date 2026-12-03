@@ -115,7 +115,9 @@ test('syncServerSessionRequest distinguishes synced, rejected credentials, trans
 	assert.deepEqual(deleted, { ok: true, outcome: 'synced', status: 200 });
 	assert.equal(calls.length, 2);
 	assert.equal(calls[1].options?.method, 'DELETE');
-	assert.equal(calls[1].options?.body, undefined);
+	assert.deepEqual(JSON.parse(String(calls[1].options?.body)), {
+		access_tokens: ['jwt-access-token']
+	});
 
 	for (const rejectedStatus of [401, 403]) {
 		const rejected = await syncServerSessionRequest(
@@ -740,7 +742,8 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	 * @param {string} method
 	 * @param {Record<string, any> | null} [body]
 	 */
-	function createSessionEvent(method, body = null) {
+	/** @param {string} method @param {any} [body] @param {string} [cookieValue] */
+	function createSessionEvent(method, body = null, cookieValue = undefined) {
 		/** @type {Array<{ name: string; value: string; options: Record<string, any> }>} */
 		const setCookies = [];
 		/** @type {Array<{ name: string; options: Record<string, any> }>} */
@@ -757,6 +760,9 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 				url: new URL('https://3fp.org/api/auth/session'),
 				getClientAddress: () => clientIp,
 				cookies: {
+					get(name) {
+						return name === 'sb_session' ? cookieValue : undefined;
+					},
 					set(name, value, options) {
 						setCookies.push({ name, value, options });
 					},
@@ -840,12 +846,70 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	assert.equal(thrownCall.setCookies.length, 0);
 	assert.equal(thrownCall.deletedCookies.length, 0);
 
-	// 4. DELETE clears sb_session cookie and revokes in-flight POST for the same cookie token
+	// 4. DELETE clears sb_session cookie
 	const deleteCall = createSessionEvent('DELETE');
 	const deleteRes = await deleteAuthSession(deleteCall.event);
 	assert.equal(deleteRes.status, 200);
 	assert.deepEqual(await deleteRes.json(), { ok: true });
 	assert.deepEqual(deleteCall.deletedCookies, [{ name: 'sb_session', options: { path: '/' } }]);
+
+	const conditionalDeleteMismatch = createSessionEvent(
+		'DELETE',
+		{ only_if_access_token: 'old-session-token' },
+		JSON.stringify({ access_token: 'new-session-token' })
+	);
+	const conditionalMismatchRes = await deleteAuthSession(conditionalDeleteMismatch.event);
+	assert.equal(conditionalMismatchRes.status, 200);
+	assert.deepEqual(conditionalDeleteMismatch.deletedCookies, []);
+
+	const conditionalDeleteMatch = createSessionEvent(
+		'DELETE',
+		{ only_if_access_token: 'old-session-token' },
+		JSON.stringify({ access_token: 'old-session-token' })
+	);
+	const conditionalMatchRes = await deleteAuthSession(conditionalDeleteMatch.event);
+	assert.equal(conditionalMatchRes.status, 200);
+	assert.deepEqual(conditionalDeleteMatch.deletedCookies, [
+		{ name: 'sb_session', options: { path: '/' } }
+	]);
+
+	const conditionalDeleteListMismatch = createSessionEvent(
+		'DELETE',
+		{
+			access_tokens: ['old-session-token'],
+			only_if_access_tokens: ['old-session-token']
+		},
+		JSON.stringify({ access_token: 'new-session-token' })
+	);
+	const conditionalListMismatchRes = await deleteAuthSession(conditionalDeleteListMismatch.event);
+	assert.equal(conditionalListMismatchRes.status, 200);
+	assert.deepEqual(conditionalDeleteListMismatch.deletedCookies, []);
+
+	const newSessionPostGate = createDeferred();
+	mockGetUserImpl = async (token) => {
+		assert.equal(token, 'new-session-token');
+		await newSessionPostGate.promise;
+		return { data: { user: { id: 'user-new-session' } }, error: null };
+	};
+	const newSessionPost = createSessionEvent('POST', { access_token: 'new-session-token' });
+	const newSessionPostPromise = postAuthSession(newSessionPost.event);
+	await new Promise((r) => setImmediate(r));
+	const concurrentConditionalMismatch = createSessionEvent(
+		'DELETE',
+		{
+			access_tokens: ['old-session-token'],
+			only_if_access_tokens: ['old-session-token']
+		},
+		JSON.stringify({ access_token: 'new-session-token' })
+	);
+	await deleteAuthSession(concurrentConditionalMismatch.event);
+	newSessionPostGate.resolve(undefined);
+	assert.equal(
+		(await newSessionPostPromise).status,
+		200,
+		'A stale conditional cleanup must not revoke a newer in-flight sign-in token'
+	);
+	assert.equal(newSessionPost.setCookies.length, 1);
 
 	const getUserGate = createDeferred();
 	mockGetUserImpl = async () => {
@@ -859,9 +923,9 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	const overlappingPostPromise = postAuthSession(overlappingPost.event);
 	await new Promise((r) => setImmediate(r));
 
-	const overlappingDelete = createSessionEvent('DELETE');
-	overlappingDelete.event.cookies.get = (/** @type {string} */ name) =>
-		name === 'sb_session' ? JSON.stringify({ access_token: 'overlapping-jwt' }) : undefined;
+	const overlappingDelete = createSessionEvent('DELETE', {
+		access_tokens: ['overlapping-jwt']
+	});
 	const overlappingDeleteRes = await deleteAuthSession(overlappingDelete.event);
 	assert.equal(overlappingDeleteRes.status, 200);
 
@@ -1085,7 +1149,7 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	tabACoordinator.close();
 	tabBCoordinator.close();
 
-	// 3. Cross-tab without Web Locks (e.g. non-secure HTTP fallback): Tab A runs compensating DELETE if its delayed POST resolves after Tab B's DELETE
+	// 3. Cross-tab without Web Locks: stale cleanup is conditional on its own session cookie
 	const noLocksTabA = createSessionCookieCoordinator({
 		locks: null,
 		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
@@ -1101,18 +1165,24 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	let noLocksCookieJar = null;
 	/** @type {string[]} */
 	const noLocksOrder = [];
+	/** @type {Array<{ label: string; method: string; body: any }>} */
+	const noLocksRequests = [];
 	const makeNoLocksFetch =
 		(/** @type {string} */ label) =>
 		async (/** @type {any} */ _url, /** @type {RequestInit} */ options = {}) => {
 			const method = options.method || 'GET';
+			const body = options.body ? JSON.parse(String(options.body)) : {};
+			noLocksRequests.push({ label, method, body });
 			noLocksOrder.push(`${label}:${method}:start`);
 			if (method === 'POST') {
-				await noLocksGate.promise;
-				noLocksCookieJar = String(options.body);
+				if (body.access_token === 'tok-cross-tab') await noLocksGate.promise;
+				noLocksCookieJar = body.access_token;
 				noLocksOrder.push(`${label}:POST:done`);
 				return new Response(JSON.stringify({ ok: true }), { status: 200 });
 			}
-			noLocksCookieJar = null;
+			if (!body.only_if_access_token || noLocksCookieJar === body.only_if_access_token) {
+				noLocksCookieJar = null;
+			}
 			noLocksOrder.push(`${label}:DELETE:done`);
 			return new Response(JSON.stringify({ ok: true }), { status: 200 });
 		};
@@ -1127,11 +1197,16 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	await noLocksTabB.sync(null, makeNoLocksFetch('tabB'), true);
 	assert.equal(noLocksCookieJar, null);
 
-	// Now Tab A's delayed POST finishes -> Tab A immediately issues compensating DELETE
+	// Now Tab A's delayed POST finishes -> Tab A conditionally clears only its stale cookie
 	noLocksGate.resolve(undefined);
 	const noLocksPostRes = await noLocksPost;
 	assert.deepEqual(noLocksPostRes, { ok: false, outcome: 'skipped', status: 200 });
 	assert.equal(noLocksCookieJar, null);
+	assert.deepEqual(
+		noLocksRequests.find((request) => request.label === 'tabA' && request.method === 'DELETE')
+			?.body,
+		{ only_if_access_token: 'tok-cross-tab' }
+	);
 	assert.deepEqual(noLocksOrder, [
 		'tabA:POST:start',
 		'tabB:DELETE:start',
@@ -1143,4 +1218,84 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 
 	noLocksTabA.close();
 	noLocksTabB.close();
+
+	// 4. A sibling sign-in arriving during a delayed POST must survive the fallback.
+	const replacementTabA = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+	const replacementTabB = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+	const replacementGate = createDeferred();
+	noLocksCookieJar = null;
+	noLocksOrder.length = 0;
+	noLocksRequests.length = 0;
+	const makeReplacementFetch =
+		(/** @type {string} */ label) =>
+		async (/** @type {any} */ _url, /** @type {RequestInit} */ options = {}) => {
+			const method = options.method || 'GET';
+			const body = options.body ? JSON.parse(String(options.body)) : {};
+			noLocksRequests.push({ label, method, body });
+			noLocksOrder.push(`${label}:${method}:${body.access_token ?? 'start'}`);
+			if (method === 'POST') {
+				if (body.access_token === 'tok-cross-tab') await replacementGate.promise;
+				noLocksCookieJar = body.access_token;
+				noLocksOrder.push(`${label}:POST:${body.access_token}:done`);
+			} else {
+				if (!body.only_if_access_token || noLocksCookieJar === body.only_if_access_token) {
+					noLocksCookieJar = null;
+				}
+				noLocksOrder.push(`${label}:DELETE:done`);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+	const delayedOldPost = replacementTabA.sync(
+		{ access_token: 'tok-cross-tab' },
+		makeReplacementFetch('tabA'),
+		true
+	);
+	await new Promise((r) => setImmediate(r));
+	await replacementTabB.sync(null, makeReplacementFetch('tabB'), true);
+	assert.equal(noLocksCookieJar, null, 'Logout should clear the old cookie before a new sign-in');
+	replacementTabB.allowToken('tok-new-sign-in');
+	await replacementTabB.sync(
+		{ access_token: 'tok-new-sign-in' },
+		makeReplacementFetch('tabB'),
+		true
+	);
+	assert.equal(noLocksCookieJar, 'tok-new-sign-in');
+	replacementGate.resolve(undefined);
+	const delayedOldPostResult = await delayedOldPost;
+	assert.deepEqual(delayedOldPostResult, { ok: false, outcome: 'skipped', status: 200 });
+	assert.equal(
+		noLocksCookieJar,
+		'tok-new-sign-in',
+		'A superseded POST must reapply the newer sign-in instead of deleting its cookie'
+	);
+	assert.equal(
+		noLocksRequests.some(
+			(request) =>
+				request.label === 'tabA' &&
+				request.method === 'DELETE' &&
+				request.body.only_if_access_token === 'tok-cross-tab'
+		),
+		false,
+		'Fallback cleanup must be skipped when a newer sign-in has been authorized'
+	);
+	assert.deepEqual(noLocksOrder, [
+		'tabA:POST:tok-cross-tab',
+		'tabB:DELETE:start',
+		'tabB:DELETE:done',
+		'tabB:POST:tok-new-sign-in',
+		'tabB:POST:tok-new-sign-in:done',
+		'tabA:POST:tok-cross-tab:done',
+		'tabA:POST:tok-new-sign-in',
+		'tabA:POST:tok-new-sign-in:done'
+	]);
+	replacementTabA.close();
+	replacementTabB.close();
 });
