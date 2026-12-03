@@ -21,15 +21,20 @@
 		syncServerSessionWithStatus
 	} from '#lib/security/session';
 	import {
-		isSafeInternalPath,
-		resolveRegisteredLoginReturnPath
-	} from '#lib/security/navigation.js';
-	import {
+		clearMembershipAutoJoinHandoff,
 		clearMembershipHandoff,
-		consumeMembershipContactHandoff,
+		extractMembershipReturnGroupSlug,
 		extractMembershipSlugFromPath,
+		hasMembershipAutoJoinParam,
+		parseMembershipHandoffParams,
+		stashMembershipAutoJoinHandoff,
 		stashMembershipContactHandoff
 	} from '#lib/groups/membershipHandoff';
+	import {
+		isSafeInternalPath,
+		resolveRegisteredLoginMembershipContact,
+		resolveRegisteredLoginReturnPath
+	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
@@ -1039,15 +1044,30 @@
 				onSubmit: async (turnstileToken) => {
 					try {
 						let rt = '/';
+						let activeGroupSlug = '';
+						let membershipContact = null;
 						if (typeof window !== 'undefined') {
 							const currentUrl = new URL(window.location.href);
-							const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname);
+							const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname, {
+								email
+							});
 							const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
 							rt =
 								currentUrl.searchParams.get('auth') === 'required' &&
 								isSafeInternalPath(requestedReturnTo)
 									? requestedReturnTo
 									: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
+							const effectiveReturnTo = intent?.returnTo ?? rt;
+							activeGroupSlug = extractMembershipReturnGroupSlug(currentUrl.pathname);
+							targetMembershipSlug =
+								extractMembershipReturnGroupSlug(effectiveReturnTo) ||
+								extractMembershipSlugFromPath(effectiveReturnTo) ||
+								targetMembershipSlug;
+							if (activeGroupSlug && activeGroupSlug === targetMembershipSlug) {
+								membershipContact = resolveRegisteredLoginMembershipContact(currentUrl.pathname, {
+									email
+								});
+							}
 						}
 						const finalReturnTo = intent?.returnTo ?? rt;
 						targetMembershipSlug =
@@ -1059,6 +1079,7 @@
 								email,
 								createProfile: true,
 								returnTo: finalReturnTo,
+								...(membershipContact ? { membershipContact } : {}),
 								honeypot,
 								turnstileToken
 							})
@@ -1067,15 +1088,23 @@
 							const j = await res.json().catch(() => ({}));
 							throw new Error(j.error || 'Failed to send magic link');
 						}
-						if (targetMembershipSlug) {
-							const stashed = consumeMembershipContactHandoff(targetMembershipSlug, {
-								consume: false
-							});
-							if (stashed) {
+						if (activeGroupSlug && activeGroupSlug === targetMembershipSlug) {
+							if (membershipContact) {
 								stashMembershipContactHandoff(targetMembershipSlug, {
-									...stashed,
+									...membershipContact,
 									authEmail: email
 								});
+							}
+							if (hasMembershipAutoJoinParam(finalReturnTo)) {
+								const parsedHandoff = parseMembershipHandoffParams(finalReturnTo);
+								if (parsedHandoff.tier) {
+									stashMembershipAutoJoinHandoff(targetMembershipSlug, {
+										tierId: parsedHandoff.tier,
+										email
+									});
+								}
+							} else {
+								clearMembershipAutoJoinHandoff(targetMembershipSlug);
 							}
 						}
 						loginSucceeded = true;

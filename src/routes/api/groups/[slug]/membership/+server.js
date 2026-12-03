@@ -6,6 +6,8 @@ import {
 	requestMembershipTierChange
 } from '#lib/server/memberships';
 
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
+
 export const POST = async ({ params, cookies, request }) => {
 	const auth = await requireMembershipUser(cookies, params.slug);
 	if (!auth.ok) throw error(auth.status, auth.error);
@@ -68,7 +70,7 @@ export const POST = async ({ params, cookies, request }) => {
 			? customAmount === Number(existing?.contribution_amount_cents || 0)
 			: customAmount <= 0 && Number(existing?.contribution_amount_cents || 0) === 0;
 	if (existing?.tier_id === tier_id && sameInterval && sameCustomAmount) {
-		return json({ success: true, action: 'no_change' });
+		return json({ success: true, action: 'no_change' }, { headers: PRIVATE_NO_STORE_HEADERS });
 	}
 
 	const requiresPayment =
@@ -94,16 +96,24 @@ export const POST = async ({ params, cookies, request }) => {
 				payload: { membership_id: existing.id, requested_tier_id: tier.id }
 			});
 			if (!result.ok && result.status !== 409) throw error(result.status, result.error);
-			if (result.ok) return json({ success: true, action: 'scheduled_at_renewal' });
+			if (result.ok) {
+				return json(
+					{ success: true, action: 'scheduled_at_renewal' },
+					{ headers: PRIVATE_NO_STORE_HEADERS }
+				);
+			}
 		}
 
-		return json({
-			success: false,
-			requires_payment: true,
-			tier_id: tier.id,
-			tier_name: tier.name,
-			interval_unit: effectiveInterval
-		});
+		return json(
+			{
+				success: false,
+				requires_payment: true,
+				tier_id: tier.id,
+				tier_name: tier.name,
+				interval_unit: effectiveInterval
+			},
+			{ headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 
 	const freeResult = await applyZeroPaymentMembership({
@@ -120,7 +130,13 @@ export const POST = async ({ params, cookies, request }) => {
 		throw error(freeResult.status || 500, freeResult.error);
 	}
 	if (freeResult.action === 'joined') {
-		return json({ success: true, membership_id: freeResult.membership.id, action: 'joined' });
+		return json(
+			{ success: true, membership_id: freeResult.membership.id, action: 'joined' },
+			{ headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
-	return json({ success: true, action: 'changed_immediately' });
+	return json(
+		{ success: true, action: 'changed_immediately' },
+		{ headers: PRIVATE_NO_STORE_HEADERS }
+	);
 };

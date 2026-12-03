@@ -36,9 +36,11 @@
 		consumeMembershipContactHandoff,
 		hasMembershipAutoJoinParam,
 		isFreeOrOneTimeMembershipTier,
+		MEMBERSHIP_HANDOFF_QUERY_PARAM,
 		parseMembershipHandoffParams,
 		stashMembershipAutoJoinHandoff,
 		stashMembershipContactHandoff,
+		stripMembershipHandoffTokenFromPath,
 		submitMembershipMagicLinkHandoff
 	} from '#lib/groups/membershipHandoff';
 	import { renderMarkdown } from '#lib/markdown';
@@ -98,12 +100,13 @@
 		Array.isArray(data?.my_tier_change_requests) ? data.my_tier_change_requests : []
 	);
 	const currentUserProfile = $derived(data?.current_user_profile || null);
-	const currentUserId = $derived(data?.current_user_id || null);
 	const currentUserEmail = $derived(
 		String(data?.current_user_email || data?.current_user_profile?.email || '')
 			.trim()
 			.toLowerCase()
 	);
+	const handoffContact = $derived(data?.handoff_contact || null);
+	const currentUserId = $derived(data?.current_user_id || null);
 	const hasStripeSubscription = $derived(Boolean(data?.has_stripe_subscription));
 	const policyHtml = $derived.by(() => {
 		const markdown = String(program?.policy_markdown || '').trim();
@@ -178,6 +181,11 @@
 	let paymentElementHost = $state(null);
 	let lastAppliedHandoffSearch = $state(page?.url?.search || '');
 	let restoredStashedContactKey = $state('');
+	let appliedServerHandoffKey = $state(
+		initialData?.handoff_contact && initialData?.current_user_id
+			? `${initialData?.group?.slug || ''}:${initialData.current_user_id}`
+			: ''
+	);
 
 	const handoffPrefill = $derived.by(() => parseMembershipHandoffParams(page?.url?.searchParams));
 
@@ -362,14 +370,10 @@
 				: selectedTierMonthlyCents
 	);
 
-	/**
-	 * @param {Record<string, any>} prefill
-	 */
 	function applyHandoffState(prefill) {
 		if (!tiers.length) return;
-		const tierMatch = tiers.find((/** @type {any} */ tier) => tier.id === prefill.tier) || null;
-		const activeTier =
-			tierMatch || tiers.find((/** @type {any} */ tier) => tier.id === selectedTierId) || tiers[0];
+		const tierMatch = tiers.find((tier) => tier.id === prefill.tier) || null;
+		const activeTier = tierMatch || tiers.find((tier) => tier.id === selectedTierId) || tiers[0];
 		if (tierMatch) {
 			selectedTierId = tierMatch.id;
 		} else if (!selectedTierId && activeTier?.id) {
@@ -400,59 +404,91 @@
 		}
 	}
 
-	function stripAutoJoinQueryParam() {
+	function stripTransientHandoffQueryParams({ stripAutoJoin = false } = {}) {
 		if (typeof window === 'undefined') return;
-		const nextUrl = new URL(window.location.href);
-		if (!nextUrl.searchParams.has('auto_join')) return;
-		nextUrl.searchParams.delete('auto_join');
-		lastAppliedHandoffSearch = nextUrl.search;
+		const currentUrl = new URL(window.location.href);
+		const hadHandoffToken = currentUrl.searchParams.has(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+		const hadAutoJoin = stripAutoJoin && currentUrl.searchParams.has('auto_join');
+		if (!hadHandoffToken && !hadAutoJoin) return;
+		if (hadAutoJoin) {
+			currentUrl.searchParams.delete('auto_join');
+		}
+		const cleanedPath = stripMembershipHandoffTokenFromPath(
+			`${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
+		);
+		if (!cleanedPath) return;
+		const cleanedUrl = new URL(cleanedPath, currentUrl.origin);
+		lastAppliedHandoffSearch = cleanedUrl.search;
 		try {
-			void replaceShallowState(nextUrl, page.state);
+			Promise.resolve(replaceShallowState(cleanedUrl, page.state)).catch(() => {
+				window.history.replaceState(window.history.state, '', cleanedPath);
+			});
 		} catch {
-			window.history.replaceState(window.history.state, '', nextUrl);
+			window.history.replaceState(window.history.state, '', cleanedPath);
 		}
 	}
 
 	$effect(() => {
 		const slug = group?.slug || '';
-		const authScope = currentUserId ? `auth:${currentUserId}` : 'guest';
-		const nextKey = slug ? `${slug}:${authScope}` : '';
-		if (!nextKey) return;
-
+		const serverRestored = handoffContact;
+		if (!slug || !currentUserId || !serverRestored) return;
+		const nextServerKey = `${slug}:${currentUserId}`;
+		if (appliedServerHandoffKey === nextServerKey) return;
+		appliedServerHandoffKey = nextServerKey;
 		untrack(() => {
+			memberProfile = {
+				full_name: serverRestored.full_name || memberProfile.full_name,
+				email: serverRestored.email || memberProfile.email,
+				phone: serverRestored.phone || memberProfile.phone
+			};
+		});
+	});
+
+	$effect(() => {
+		const slug = group?.slug || '';
+		if (!slug || !currentUserId || !currentUserEmail) return;
+		const nextKey = `${slug}:auth:${currentUserId}`;
+		untrack(() => {
+			const serverRestored = handoffContact;
 			let mergedProfile = { ...memberProfile };
+			if (serverRestored) {
+				mergedProfile = {
+					full_name: serverRestored.full_name || mergedProfile.full_name,
+					email: serverRestored.email || mergedProfile.email,
+					phone: serverRestored.phone || mergedProfile.phone
+				};
+			}
 			if (restoredStashedContactKey !== nextKey) {
 				restoredStashedContactKey = nextKey;
 				const stashed = consumeMembershipContactHandoff(slug, {
-					consume: Boolean(currentUserId),
-					...(currentUserId
-						? {
-								expectedEmail: currentUserEmail,
-								clearOnMismatch: true
-							}
-						: {})
+					consume: true,
+					verifiedEmail: currentUserEmail,
+					clearOnMismatch: true
 				});
 				if (stashed) {
 					mergedProfile = {
-						full_name: stashed.full_name || mergedProfile.full_name,
-						email: stashed.email || mergedProfile.email,
-						phone: stashed.phone || mergedProfile.phone
+						full_name: serverRestored?.full_name || stashed.full_name || mergedProfile.full_name,
+						email: serverRestored?.email || stashed.email || mergedProfile.email,
+						phone: serverRestored?.phone || stashed.phone || mergedProfile.phone
 					};
-					memberProfile = mergedProfile;
 				}
 			}
-
 			if (
-				!currentUserId ||
-				currentMembership ||
-				autoJoinAttempted ||
-				!hasMembershipAutoJoinParam(page?.url?.searchParams)
+				mergedProfile.full_name !== memberProfile.full_name ||
+				mergedProfile.email !== memberProfile.email ||
+				mergedProfile.phone !== memberProfile.phone
 			) {
+				memberProfile = mergedProfile;
+			}
+
+			const currentSearch =
+				page?.url?.search || (typeof window !== 'undefined' ? window.location.search : '') || '';
+			if (currentMembership || autoJoinAttempted || !hasMembershipAutoJoinParam(currentSearch)) {
 				return;
 			}
 
 			autoJoinAttempted = true;
-			stripAutoJoinQueryParam();
+			stripTransientHandoffQueryParams({ stripAutoJoin: true });
 
 			const requestedTierId = handoffPrefill.tier || selectedTierId;
 			const targetTier =
@@ -470,11 +506,22 @@
 			}
 
 			const resolvedProfile = {
-				full_name: String(mergedProfile.full_name || currentUserProfile?.full_name || '').trim(),
-				email: String(
-					mergedProfile.email || currentUserProfile?.email || currentUserEmail || ''
+				full_name: String(
+					serverRestored?.full_name ||
+						mergedProfile.full_name ||
+						currentUserProfile?.full_name ||
+						''
 				).trim(),
-				phone: String(mergedProfile.phone || currentUserProfile?.phone || '').trim()
+				email: String(
+					serverRestored?.email ||
+						mergedProfile.email ||
+						currentUserProfile?.email ||
+						currentUserEmail ||
+						''
+				).trim(),
+				phone: String(
+					serverRestored?.phone || mergedProfile.phone || currentUserProfile?.phone || ''
+				).trim()
 			};
 			selectedTierId = targetTier.id;
 			memberProfile = resolvedProfile;
@@ -486,6 +533,13 @@
 				setFeedback('', autoJoinValidationError);
 			}
 		});
+	});
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const currentSearch = page?.url?.search || window.location.search || '';
+		if (!currentSearch.includes(MEMBERSHIP_HANDOFF_QUERY_PARAM)) return;
+		stripTransientHandoffQueryParams({ stripAutoJoin: autoJoinAttempted });
 	});
 
 	$effect(() => {
@@ -521,18 +575,43 @@
 		});
 	});
 
-	function buildCurrentHandoffReturnPath({ stashContact = false, autoJoin = false } = {}) {
+	function buildCurrentHandoffContact(fallbackEmail = '') {
+		const fullName = String(memberProfile.full_name || '').trim();
+		const typedEmail = String(memberProfile.email || '')
+			.trim()
+			.toLowerCase();
+		const contextualEmail = String(fallbackEmail || '')
+			.trim()
+			.toLowerCase();
+		const phone = String(memberProfile.phone || '').trim();
+		if (typedEmail && contextualEmail && typedEmail !== contextualEmail) {
+			return null;
+		}
+		if (!fullName && !typedEmail && !phone) {
+			return null;
+		}
+		return {
+			full_name: fullName,
+			email: typedEmail || contextualEmail,
+			phone
+		};
+	}
+
+	function buildCurrentHandoffReturnPath({
+		stashContact = false,
+		fallbackEmail = '',
+		autoJoin = false
+	} = {}) {
 		const slug = group?.slug || '';
 		if (stashContact && slug) {
-			stashMembershipContactHandoff(slug, {
-				fullName: memberProfile.full_name,
-				email: memberProfile.email,
-				phone: memberProfile.phone
-			});
+			const contactToStash = buildCurrentHandoffContact(fallbackEmail);
+			if (contactToStash) {
+				stashMembershipContactHandoff(slug, contactToStash);
+			}
 			if (autoJoin) {
 				stashMembershipAutoJoinHandoff(slug, {
 					tierId: selectedTierId,
-					email: memberProfile.email
+					email: contactToStash?.email || memberProfile.email || fallbackEmail
 				});
 			} else {
 				clearMembershipAutoJoinHandoff(slug);
@@ -553,8 +632,23 @@
 	$effect(() => {
 		const pathname = page?.url?.pathname || '';
 		if (!pathname) return;
-		return registerLoginReturnPathBuilder(pathname, () =>
-			buildCurrentHandoffReturnPath({ stashContact: true })
+		return registerLoginReturnPathBuilder(
+			pathname,
+			(loginContext) => {
+				const contactForHeader = buildCurrentHandoffContact(loginContext?.email || '');
+				const allowHeaderAutoJoin =
+					Boolean(contactForHeader?.full_name) &&
+					canAutoJoinFreeMembershipTier(program, selectedTier);
+				return buildCurrentHandoffReturnPath({
+					stashContact: false,
+					fallbackEmail: loginContext?.email || '',
+					autoJoin: allowHeaderAutoJoin
+				});
+			},
+			{
+				buildMembershipContact: (loginContext) =>
+					buildCurrentHandoffContact(loginContext?.email || '')
+			}
 		);
 	});
 
@@ -563,10 +657,6 @@
 		statusError = error;
 	}
 
-	/**
-	 * @param {string} path
-	 * @param {Record<string, any>} [options]
-	 */
 	async function api(path, options = {}) {
 		const response = await fetch(path, {
 			headers: {
@@ -624,7 +714,7 @@
 		preparedPaymentSignature = '';
 		const target =
 			activatedMembership ||
-			(data?.my_memberships || []).find((/** @type {any} */ entry) =>
+			(data?.my_memberships || []).find((entry) =>
 				['active', 'past_due', 'paused'].includes(entry?.status)
 			) ||
 			currentMembership;
@@ -644,10 +734,6 @@
 		setFeedback();
 	}
 
-	/**
-	 * @param {Record<string, any>} field
-	 * @param {any} value
-	 */
 	function normalizeAnswerValue(field, value) {
 		if (field.field_type === 'checkbox') return value === true;
 		if (field.field_type === 'number') {
@@ -662,8 +748,8 @@
 
 	function collectAnswersPayload() {
 		return formFields
-			.filter((/** @type {any} */ field) => field.active !== false)
-			.map((/** @type {any} */ field) => ({
+			.filter((field) => field.active !== false)
+			.map((field) => ({
 				field_id: field.id,
 				value_json: normalizeAnswerValue(field, answers[field.id])
 			}));
@@ -726,7 +812,7 @@
 			setFeedback('Membership activated.');
 			await refreshPageData();
 			syncActivatedMembershipState(result?.membership || null);
-		} catch (/** @type {any} */ joinError) {
+		} catch (joinError) {
 			setFeedback('', joinError?.message || 'Unable to join right now.');
 		} finally {
 			busy = false;
@@ -842,7 +928,7 @@
 					defaultCollapsed: false
 				}
 			});
-			paymentElement.on('change', (/** @type {any} */ event) => {
+			paymentElement.on('change', (event) => {
 				paymentFormComplete = Boolean(event?.complete);
 				if (event?.error?.message) {
 					setFeedback('', event.error.message);
@@ -854,7 +940,7 @@
 			paymentFormReady = true;
 			if (!quiet) setFeedback('Secure Stripe payment form is ready.');
 			return true;
-		} catch (/** @type {any} */ paymentError) {
+		} catch (paymentError) {
 			teardownPaymentElement();
 			if (!quiet) setFeedback('', paymentError?.message || 'Unable to prepare payment form.');
 			return false;
@@ -863,9 +949,6 @@
 		}
 	}
 
-	/**
-	 * @param {string | null} paymentIntentIdToFinalize
-	 */
 	async function finalizeInlinePayment(paymentIntentIdToFinalize) {
 		const result = await api(`/api/groups/${group.slug}/membership/finalize-payment-intent`, {
 			method: 'POST',
@@ -969,7 +1052,7 @@
 			}
 
 			await finalizeInlinePayment(finalizedIntentId);
-		} catch (/** @type {any} */ checkoutError) {
+		} catch (checkoutError) {
 			setFeedback('', checkoutError?.message || 'Unable to complete payment.');
 		} finally {
 			busy = false;
@@ -1005,18 +1088,13 @@
 			setTimeout(() => {
 				window.location.reload();
 			}, 700);
-		} catch (/** @type {any} */ applyError) {
+		} catch (applyError) {
 			setFeedback('', applyError?.message || 'Unable to submit application.');
 		} finally {
 			busy = false;
 		}
 	}
 
-	/**
-	 * @param {string} fieldId
-	 * @param {string} optionValue
-	 * @param {boolean} checked
-	 */
 	function toggleMultiOption(fieldId, optionValue, checked) {
 		const current = Array.isArray(answers[fieldId]) ? answers[fieldId] : [];
 		if (checked) {
@@ -1028,13 +1106,10 @@
 		}
 		answers = {
 			...answers,
-			[fieldId]: current.filter((/** @type {any} */ entry) => entry !== optionValue)
+			[fieldId]: current.filter((entry) => entry !== optionValue)
 		};
 	}
 
-	/**
-	 * @param {any} field
-	 */
 	function readOptions(field) {
 		if (Array.isArray(field?.options_json)) return field.options_json;
 		return [];
@@ -1048,9 +1123,6 @@
 		};
 	}
 
-	/**
-	 * @param {{ full_name: string; email: string; phone?: string }} profilePayload
-	 */
 	function validateProfilePayload(profilePayload) {
 		if (!profilePayload.full_name) return 'Name is required.';
 		if (!profilePayload.email) return 'Email is required.';
@@ -1058,19 +1130,12 @@
 		return '';
 	}
 
-	/**
-	 * @param {any} cents
-	 */
 	function formatMembershipPrice(cents) {
 		const value = Number(cents ?? 0);
 		if (!Number.isFinite(value) || value <= 0) return 'Free';
 		return `$${(value / 100).toFixed(2)}`;
 	}
 
-	/**
-	 * @param {any} tier
-	 * @param {string} [interval]
-	 */
 	function getTierPrice(tier, interval = 'month') {
 		if (
 			interval === 'year' &&
@@ -1088,10 +1153,6 @@
 		return 'Free';
 	}
 
-	/**
-	 * @param {any} monthlyCents
-	 * @param {any} annualCents
-	 */
 	function calculateSavings(monthlyCents, annualCents) {
 		if (!monthlyCents || !annualCents || monthlyCents <= 0 || annualCents <= 0) return 0;
 		const monthlyTotal = monthlyCents * 12;
@@ -1099,18 +1160,12 @@
 		return savings > 0 ? savings : 0;
 	}
 
-	/**
-	 * @param {string} interval
-	 */
 	function selectBillingInterval(interval) {
 		selectedBillingInterval = interval;
 		forceUpgradeCheckout = false;
 		redirectSuppressAutoPrepare = false;
 	}
 
-	/**
-	 * @param {any} event
-	 */
 	async function submitGuestMagicLink(event) {
 		event?.preventDefault?.();
 		if (guestMagicLinkBusy || !guestTurnstile) return;
@@ -1199,9 +1254,6 @@
 		}
 	}
 
-	/**
-	 * @param {string} nextInterval
-	 */
 	function switchBillingInterval(nextInterval) {
 		forceUpgradeCheckout = false;
 		redirectSuppressAutoPrepare = false;
@@ -1218,9 +1270,6 @@
 		selectedBillingInterval = 'month';
 	}
 
-	/**
-	 * @param {any} tier
-	 */
 	function selectTier(tier) {
 		const isSameTier = selectedTierId === tier.id;
 		selectedTierId = tier.id;
@@ -1253,10 +1302,6 @@
 		}
 	}
 
-	/**
-	 * @param {string} interval
-	 * @param {any} event
-	 */
 	function handleCustomAmountTyping(interval, event) {
 		const value = event?.currentTarget?.value ?? '';
 		redirectSuppressAutoPrepare = false;
@@ -1271,10 +1316,6 @@
 		selectedBillingInterval = 'month';
 	}
 
-	/**
-	 * @param {any} tier
-	 * @param {any} membership
-	 */
 	function getMembershipTierSummary(tier, membership) {
 		if (!tier) return 'Tier unavailable';
 		const isOneTime = tier.billing_type === 'one_time';
@@ -1324,7 +1365,7 @@
 			});
 			setFeedback('Tier change requested. It will apply at your next renewal.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (/** @type {any} */ requestError) {
+		} catch (requestError) {
 			if (requestError?.status === 409) {
 				forceUpgradeCheckout = true;
 				redirectSuppressAutoPrepare = false;
@@ -1354,7 +1395,7 @@
 			});
 			setFeedback('Your membership cancellation has been scheduled.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (/** @type {any} */ cancelError) {
+		} catch (cancelError) {
 			setFeedback('', cancelError?.message || 'Unable to cancel membership right now.');
 		} finally {
 			memberActionBusy = false;
@@ -1375,7 +1416,7 @@
 			});
 			setFeedback('Your membership will continue after this billing period.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (/** @type {any} */ renewError) {
+		} catch (renewError) {
 			setFeedback('', renewError?.message || 'Unable to renew membership right now.');
 		} finally {
 			memberActionBusy = false;
@@ -1541,9 +1582,6 @@
 		};
 	});
 
-	/**
-	 * @param {number} index
-	 */
 	function getTierIcon(index) {
 		const icons = [IconHeart, IconStar, IconCrown, IconShield, IconZap];
 		return icons[index % icons.length];
@@ -1737,6 +1775,7 @@
 										{/if}
 									</div>
 								</div>
+
 								<div class="tier-pricing">
 									<div class="tier-price-row">
 										{#if isSelected && tier.allow_custom_amount}
@@ -1951,7 +1990,7 @@
 							!paymentFormComplete}
 					>
 						{#if busy}
-							<IconLoader class="h-5 w-5 animate-spin" />
+							<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 						{:else}
 							<IconCreditCard class="h-5 w-5" />
 						{/if}
@@ -2815,40 +2854,6 @@
 		background: var(--color-surface-900);
 		border: 2px solid var(--color-surface-800);
 		border-left: 4px solid var(--color-primary-500);
-	}
-
-	.hero-orb {
-		position: absolute;
-		border-radius: 50%;
-		filter: blur(60px);
-		pointer-events: none;
-		animation: orb-float 8s ease-in-out infinite;
-	}
-
-	.hero-orb-1 {
-		width: 200px;
-		height: 200px;
-		background: color-mix(in oklab, var(--color-primary-500) 25%, transparent);
-		top: -60px;
-		right: -30px;
-	}
-
-	.hero-orb-2 {
-		width: 140px;
-		height: 140px;
-		background: color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
-		bottom: -40px;
-		left: 10%;
-		animation-delay: -3s;
-	}
-
-	.hero-orb-3 {
-		width: 100px;
-		height: 100px;
-		background: color-mix(in oklab, var(--color-tertiary-500) 15%, transparent);
-		top: 40%;
-		left: 30%;
-		animation-delay: -5s;
 	}
 
 	.hero-content {
@@ -3884,22 +3889,6 @@
 		to {
 			opacity: 1;
 			transform: translateY(0);
-		}
-	}
-
-	@keyframes orb-float {
-		0%,
-		100% {
-			transform: translate(0, 0) scale(1);
-		}
-		25% {
-			transform: translate(10px, -15px) scale(1.05);
-		}
-		50% {
-			transform: translate(-5px, 10px) scale(0.95);
-		}
-		75% {
-			transform: translate(15px, 5px) scale(1.02);
 		}
 	}
 

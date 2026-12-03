@@ -27,6 +27,10 @@ import {
 	TBAG_COLORS
 } from '#lib/microsites/tempeBicycleActionGroup';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
+import {
+	getPublicMembershipProgram,
+	sanitizeAnonymousMembershipSummary
+} from '#lib/server/groupMembershipPublic';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { filterRidesForWidget } from '#lib/rides/widgetConfig';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
@@ -819,8 +823,20 @@ async function loadDonationEnabled(groupId, supabaseClient = null) {
 	return Boolean(data?.stripe_account_id && data?.charges_enabled);
 }
 
-async function loadMembershipSummary(fetchImpl, groupSlug) {
+async function loadMembershipSummary(fetchImpl, groupSlug, { useServiceClient = true } = {}) {
 	try {
+		const serviceSupabase = useServiceClient ? createServiceSupabaseClient() : null;
+		if (serviceSupabase) {
+			const publicResult = await getPublicMembershipProgram(serviceSupabase, groupSlug);
+			if (!publicResult.ok || !publicResult.data) {
+				return { program: null, tiers: [], formFields: [] };
+			}
+			return sanitizeAnonymousMembershipSummary({
+				program: publicResult.data.program,
+				tiers: publicResult.data.tiers,
+				formFields: publicResult.data.form_fields
+			});
+		}
 		const response = await fetchImpl(
 			`/api/groups/${encodeURIComponent(groupSlug)}/membership/program?include_inactive=false`
 		);
@@ -828,11 +844,11 @@ async function loadMembershipSummary(fetchImpl, groupSlug) {
 		if (!response.ok || !payload?.data) {
 			return { program: null, tiers: [], formFields: [] };
 		}
-		return {
+		return sanitizeAnonymousMembershipSummary({
 			program: payload.data.program ?? null,
 			tiers: Array.isArray(payload.data.tiers) ? payload.data.tiers : [],
 			formFields: Array.isArray(payload.data.form_fields) ? payload.data.form_fields : []
-		};
+		});
 	} catch {
 		return { program: null, tiers: [], formFields: [] };
 	}
@@ -1318,7 +1334,7 @@ async function loadGroupMicrositeUncached({
 			: Promise.resolve([]),
 		needsVolunteer ? loadVolunteerEvents(fetchImpl, group.id, 4) : Promise.resolve([]),
 		needsMembership
-			? loadMembershipSummary(fetchImpl, group.slug)
+			? loadMembershipSummary(fetchImpl, group.slug, { useServiceClient: !supabaseClient })
 			: Promise.resolve(EMPTY_MEMBERSHIP),
 		needsDonation ? loadDonationEnabled(group.id, db).catch(() => false) : Promise.resolve(false),
 		needsTaxonomy

@@ -129,23 +129,87 @@ async function loadPublicDonationAccountForGroup(serviceSupabase, groupId) {
 	return data ?? null;
 }
 
+function isAnonymousDiscoverableAccessMode(accessMode) {
+	return accessMode === 'public' || accessMode === 'private_request';
+}
+
+/**
+ * @param {any} program
+ * @param {{ allowDefaultPublicAccessMode?: boolean }} [options]
+ * @returns {Record<string, any> | null}
+ */
+export function sanitizeAnonymousMembershipProgram(
+	program,
+	{ allowDefaultPublicAccessMode = false } = {}
+) {
+	if (!program || typeof program !== 'object' || program.enabled !== true) {
+		return null;
+	}
+	const rawAccessMode = program.access_mode;
+	const effectiveAccessMode =
+		rawAccessMode === undefined && allowDefaultPublicAccessMode ? 'public' : rawAccessMode;
+	if (!isAnonymousDiscoverableAccessMode(effectiveAccessMode)) {
+		return null;
+	}
+	const picked = pickFields(program, PUBLIC_MEMBERSHIP_PROGRAM_FIELD_LIST);
+	if (!picked) return null;
+	return {
+		...picked,
+		enabled: true,
+		access_mode: effectiveAccessMode,
+		policy_markdown: rawAccessMode === 'public' ? (picked.policy_markdown ?? null) : null
+	};
+}
+
+/**
+ * @param {{ program?: any, tiers?: any[], formFields?: any[] }} [summary]
+ */
+export function sanitizeAnonymousMembershipSummary({
+	program = null,
+	tiers = [],
+	formFields = []
+} = {}) {
+	const sanitizedProgram = sanitizeAnonymousMembershipProgram(program, {
+		allowDefaultPublicAccessMode: program?.access_mode === undefined
+	});
+	if (!sanitizedProgram) {
+		return { program: null, tiers: [], formFields: [] };
+	}
+	const sanitizedTiers = (Array.isArray(tiers) ? tiers : [])
+		.filter((tier) => tier && typeof tier === 'object' && tier.is_active !== false)
+		.map((tier) => sanitizeMembershipTierForViewer(tier, { canManage: false }))
+		.filter(Boolean);
+	const sanitizedFormFields =
+		program?.access_mode === 'public'
+			? (Array.isArray(formFields) ? formFields : [])
+					.filter((field) => field && typeof field === 'object' && field.active !== false)
+					.map((field) => pickFields(field, PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST))
+					.filter(Boolean)
+			: [];
+	return {
+		program: sanitizedProgram,
+		tiers: sanitizedTiers,
+		formFields: sanitizedFormFields
+	};
+}
+
 async function loadPublicProgramForGroup(serviceSupabase, groupId) {
 	const { data, error } = await serviceSupabase
 		.from('group_membership_programs')
 		.select(PUBLIC_MEMBERSHIP_PROGRAM_COLUMNS)
 		.eq('group_id', groupId)
 		.eq('enabled', true)
-		.eq('access_mode', 'public')
 		.maybeSingle();
 
 	if (error) throw new Error(error.message);
-	if (!data || data.enabled !== true || data.access_mode !== 'public') {
-		return null;
-	}
-	return pickFields(data, PUBLIC_MEMBERSHIP_PROGRAM_FIELD_LIST);
+	return sanitizeAnonymousMembershipProgram(data);
 }
 
-async function loadPublicProgramBundle(serviceSupabase, programId) {
+async function loadPublicProgramBundle(
+	serviceSupabase,
+	programId,
+	{ includeFormFields = true } = {}
+) {
 	const [tiersRes, fieldsRes] = await Promise.all([
 		serviceSupabase
 			.from('group_membership_tiers')
@@ -154,13 +218,15 @@ async function loadPublicProgramBundle(serviceSupabase, programId) {
 			.eq('is_active', true)
 			.order('sort_order', { ascending: true })
 			.order('created_at', { ascending: true }),
-		serviceSupabase
-			.from('group_membership_form_fields')
-			.select(PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS)
-			.eq('program_id', programId)
-			.eq('active', true)
-			.order('sort_order', { ascending: true })
-			.order('created_at', { ascending: true })
+		includeFormFields
+			? serviceSupabase
+					.from('group_membership_form_fields')
+					.select(PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS)
+					.eq('program_id', programId)
+					.eq('active', true)
+					.order('sort_order', { ascending: true })
+					.order('created_at', { ascending: true })
+			: Promise.resolve({ data: [], error: null })
 	]);
 
 	if (tiersRes.error) throw new Error(tiersRes.error.message);
@@ -169,9 +235,11 @@ async function loadPublicProgramBundle(serviceSupabase, programId) {
 	const tiers = (tiersRes.data || [])
 		.filter((tier) => tier?.is_active !== false)
 		.map((tier) => pickFields(tier, PUBLIC_MEMBERSHIP_TIER_FIELD_LIST));
-	const fields = (fieldsRes.data || [])
-		.filter((field) => field?.active !== false)
-		.map((field) => pickFields(field, PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST));
+	const fields = includeFormFields
+		? (fieldsRes.data || [])
+				.filter((field) => field?.active !== false)
+				.map((field) => pickFields(field, PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST))
+		: [];
 
 	return { tiers, fields };
 }
@@ -239,7 +307,9 @@ export async function getPublicMembershipProgram(serviceSupabase, groupSlug) {
 		};
 	}
 
-	const { tiers, fields } = await loadPublicProgramBundle(serviceSupabase, program.id);
+	const { tiers, fields } = await loadPublicProgramBundle(serviceSupabase, program.id, {
+		includeFormFields: program.access_mode === 'public'
+	});
 	return {
 		ok: true,
 		data: {

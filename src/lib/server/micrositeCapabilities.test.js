@@ -325,6 +325,47 @@ test('normalizeGroupSiteConfig upgrades legacy Bike Tempe calendar and take-acti
 	assert.equal(merged.ride_widget_enabled, true);
 });
 
+test('deriveMicrositeCapabilities enables Request Membership CTA and /join routing for private_request programs with active tiers', () => {
+	const site = {
+		group: {
+			slug: 'canyon-velo',
+			name: 'Canyon Velo'
+		},
+		siteConfig: {
+			sections: { join: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		basePath: '/canyonvelo',
+		trust: { isClaimed: true, ownerCount: 1 },
+		membershipProgram: {
+			id: 'prog-private',
+			enabled: true,
+			access_mode: 'private_request',
+			cta_label: null,
+			policy_markdown: null
+		},
+		membershipTiers: [{ id: 'tier-1', name: 'Club Member', annual_amount_cents: 5000 }],
+		donationEnabled: false
+	};
+
+	const capabilities = deriveMicrositeCapabilities(site);
+	assert.equal(capabilities.hasMembership, true);
+	assert.equal(capabilities.canShowFollowNav, true);
+	assert.equal(capabilities.membershipCtaLabel, 'Request Membership');
+
+	const joinHref = resolveMicrositeActionHref(
+		{ type: 'call_to_action', button_url: '/join#membership' },
+		{
+			site,
+			currentPage: site.siteConfig.site_pages[0],
+			currentPathname: '/canyonvelo',
+			basePath: '/canyonvelo',
+			origin: 'https://3fp.org'
+		}
+	);
+	assert.equal(joinHref, '/canyonvelo/join#membership');
+});
+
 test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published === false while keeping published profile links', () => {
 	const unpublishedBrand = deriveMicrositeCapabilities({
 		group: {
@@ -393,4 +434,5 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 
 	assert.equal(explicitlyPublished.groupProfileHref, '/groups/tempe-bicycle-action-group');
 	assert.equal(explicitlyPublished.hasMembership, true);
+	assert.equal(explicitlyPublished.hasContact, true);
 });

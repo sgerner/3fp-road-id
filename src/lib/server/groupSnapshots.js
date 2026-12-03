@@ -282,13 +282,19 @@ async function loadPublicMembershipProgramBySlug(serviceSupabase, normalizedSlug
 			.eq('groups.slug', normalizedSlug)
 			.eq('groups.is_published', true)
 			.eq('enabled', true)
-			.eq('access_mode', 'public')
 			.maybeSingle();
 		if (error) {
 			console.warn('Failed to load public membership program for group snapshot', error);
 			return null;
 		}
-		return data ?? null;
+		if (
+			!data ||
+			data.enabled !== true ||
+			(data.access_mode !== 'public' && data.access_mode !== 'private_request')
+		) {
+			return null;
+		}
+		return data;
 	} catch (err) {
 		console.warn('Failed to load public membership program for group snapshot', err);
 		return null;
@@ -325,7 +331,12 @@ function pickPublicColumns(row, columns) {
 }
 
 async function loadPublicMembershipTiers(serviceSupabase, program) {
-	if (!serviceSupabase || !program?.id || program.access_mode !== 'public') {
+	if (
+		!serviceSupabase ||
+		!program?.id ||
+		program.enabled !== true ||
+		(program.access_mode !== 'public' && program.access_mode !== 'private_request')
+	) {
 		return [];
 	}
 	try {

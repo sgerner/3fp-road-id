@@ -12,6 +12,34 @@ Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with option
 
 Because `ops/farin/deploy-release.sh` rebuilds and restarts only `3fp-web` and does not run `supabase db push`, apply forward schema migrations (such as `supabase/migrations/20261202213002_add_atomic_revocable_group_owner_invites.sql`) to the production Supabase database (`https://supabase.3fp.org`) **before** merging to `main` so `public.group_owner_invites`, `group_members_revoke_owner_invites_trg`, and the `service_role`-only RPCs are live ahead of `3fp-web` cutover. The migration is strictly additive and backwards-compatible with pre-cutover `main` (`authenticated` RLS writes on `public.group_members` continue working cleanly), while post-cutover invite write endpoints fail closed (`503`) if the RPCs are absent.
 
+Keep `SOCIAL_TOKEN_ENCRYPTION_KEY`, `OWNER_INVITE_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (never `build.env`). Encrypted membership contact handoff derives purpose-separated 32-byte AES-256-GCM keys via HKDF-SHA256 (`3fp:membership-contact-handoff:v1`) at runtime in priority order (`SOCIAL_TOKEN_ENCRYPTION_KEY` -> `OWNER_INVITE_SECRET` -> `SUPABASE_SERVICE_ROLE_KEY`), sealing new magic-link handoff tokens with the primary key and accepting any configured key in that ring on open. Keep `SOCIAL_TOKEN_ENCRYPTION_KEY` (and `SUPABASE_SERVICE_ROLE_KEY`) identical across `/etc/3fp/production.env` and any parallel runtime serving `3fp.org`, and verify non-secret HKDF key fingerprints (`mh1-fp:...`) inside the running container without printing secret values:
+
+```sh
+docker exec 3fp-web node --input-type=module -e '
+import { hkdfSync } from "node:crypto";
+for (const name of ["SOCIAL_TOKEN_ENCRYPTION_KEY", "OWNER_INVITE_SECRET", "SUPABASE_SERVICE_ROLE_KEY"]) {
+  const raw = String(process.env[name] ?? "").trim();
+  if (!raw) continue;
+  let ikm = Buffer.from(raw, "utf8");
+  if (/^[A-Fa-f0-9]{64}$/.test(raw)) ikm = Buffer.from(raw, "hex");
+  else {
+    try { const b = Buffer.from(raw, "base64"); if (b.length === 32) ikm = b; } catch {}
+  }
+  const key = Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), "3fp:membership-contact-handoff:v1", 32));
+  const fp = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "3fp:membership-contact-handoff:fingerprint:v1", 8)).toString("hex");
+  console.log(`${name}: mh1-fp:${fp}`);
+}
+'
+```
+
+After deploying to `https://3fp.org`, verify that anonymous `private_request` intake responses stay `Cache-Control: private, no-store` (`CF-Cache-Status: DYNAMIC` or `BYPASS`), enforce `Referrer-Policy: no-referrer` on `membership_handoff` URLs, and redact `policy_markdown`, `form_fields`, and `stripe_*` identifiers:
+
+```sh
+GROUP_SLUG="<private-request-group-slug>"
+curl -sSI "https://3fp.org/groups/${GROUP_SLUG}/membership?membership_handoff=mh1.probe.tag.payload" | grep -iE '^(http/|cache-control:|referrer-policy:|cf-cache-status:)'
+curl -sS -D - "https://3fp.org/api/groups/${GROUP_SLUG}/membership/program" | awk 'NR==1,/^$/{print} /^\{/{print}'
+```
+
 ## Supabase Auth email
 
 Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render.mjs /opt/3fp-supabase/auth-email-templates`. The generator uses the shared 3 Feet Please email layout. On Farin, merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
