@@ -1,41 +1,70 @@
 import * as env from '$app/env/private';
 import { normalizeMetaError } from '#lib/server/social/meta/normalize';
+import { cleanSocialText } from '#lib/server/social/types';
 
 const DEFAULT_META_GRAPH_VERSION = 'v25.0';
 const FACEBOOK_GRAPH_HOST = 'https://graph.facebook.com';
 const INSTAGRAM_GRAPH_HOST = 'https://graph.instagram.com';
 const META_API_TIMEOUT_MS = 30_000;
 
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
-
 function buildGraphBaseUrl() {
-	const version = cleanText(env.META_GRAPH_API_VERSION, 32) || DEFAULT_META_GRAPH_VERSION;
+	const version = cleanSocialText(env.META_GRAPH_API_VERSION, 32) || DEFAULT_META_GRAPH_VERSION;
 	return `${FACEBOOK_GRAPH_HOST}/${version}`;
 }
 
 function buildInstagramGraphBaseUrl() {
-	const version = cleanText(env.META_GRAPH_API_VERSION, 32) || DEFAULT_META_GRAPH_VERSION;
+	const version = cleanSocialText(env.META_GRAPH_API_VERSION, 32) || DEFAULT_META_GRAPH_VERSION;
 	return `${INSTAGRAM_GRAPH_HOST}/${version}`;
 }
 
 function normalizePath(path) {
-	const cleaned = cleanText(path, 1000);
+	const cleaned = cleanSocialText(path, 1000);
 	if (!cleaned) return '';
 	return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
 }
 
-function parsePayload(text) {
-	if (!text) return null;
-	try {
-		return JSON.parse(text);
-	} catch {
-		return { raw: text };
+/**
+ * Parse a Meta HTTP response body as JSON (falling back to `{ raw }` on
+ * non-JSON text) and throw a normalized `Error` when `!response.ok`.
+ *
+ * @param {Response} response
+ * @param {{
+ *   failurePrefix?: string,
+ *   emptyPayload?: any,
+ *   attachErrorMetadata?: boolean
+ * }} [options]
+ * @returns {Promise<any>}
+ */
+export async function parseMetaJsonResponse(
+	response,
+	{
+		failurePrefix = 'Meta API request failed',
+		emptyPayload = null,
+		attachErrorMetadata = false
+	} = {}
+) {
+	const raw = await response.text();
+	/** @type {any} */
+	let parsed = null;
+	if (raw) {
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			parsed = { raw };
+		}
 	}
+	if (!response.ok) {
+		const prefix = cleanSocialText(failurePrefix, 200) || 'Meta API request failed';
+		const error = /** @type {Error & { status?: number, payload?: any }} */ (
+			new Error(normalizeMetaError(parsed, `${prefix} (${response.status}).`))
+		);
+		if (attachErrorMetadata) {
+			error.status = response.status;
+			error.payload = parsed ?? emptyPayload;
+		}
+		throw error;
+	}
+	return parsed ?? emptyPayload;
 }
 
 /**
@@ -99,7 +128,7 @@ async function callGraphApi({
 	body = null,
 	timeoutMs = META_API_TIMEOUT_MS
 } = {}) {
-	const token = cleanText(accessToken, 5000);
+	const token = cleanSocialText(accessToken, 5000);
 	if (!token) throw new Error('Meta access token is required.');
 	const normalizedPath = normalizePath(path);
 	if (!normalizedPath) throw new Error('Meta API path is required.');
@@ -123,23 +152,49 @@ async function callGraphApi({
 		signal: AbortSignal.timeout(timeoutMs)
 	});
 
-	const raw = await response.text();
-	const payload = parsePayload(raw);
-	if (!response.ok) {
-		const error = /** @type {Error & { status?: number, payload?: any }} */ (
-			new Error(normalizeMetaError(payload, `Meta API request failed (${response.status}).`))
-		);
-		error.status = response.status;
-		error.payload = payload;
-		throw error;
-	}
+	return parseMetaJsonResponse(response, {
+		failurePrefix: 'Meta API request failed',
+		emptyPayload: null,
+		attachErrorMetadata: true
+	});
+}
 
-	return payload;
+/**
+ * Resolve a Page-scoped access token from `/me/accounts` for a connected
+ * Facebook Page, returning `''` when missing or unavailable.
+ *
+ * @param {{ pageId?: any, accessToken?: any }} [options]
+ * @param {{ callMetaApi?: typeof callMetaApi }} [dependencies]
+ * @returns {Promise<string>}
+ */
+export async function resolveFacebookPageAccessToken(
+	{ pageId, accessToken } = {},
+	dependencies = {}
+) {
+	const normalizedPageId = cleanSocialText(pageId, 120);
+	const token = cleanSocialText(accessToken, 5000);
+	if (!normalizedPageId || !token) return '';
+	const callMetaApiFn = dependencies.callMetaApi ?? callMetaApi;
+	try {
+		const payload = await callMetaApiFn({
+			path: '/me/accounts',
+			accessToken: token,
+			query: {
+				fields: 'id,access_token',
+				limit: 50
+			}
+		});
+		const pages = Array.isArray(payload?.data) ? payload.data : [];
+		const selected = pages.find((entry) => cleanSocialText(entry?.id, 120) === normalizedPageId);
+		return cleanSocialText(selected?.access_token, 5000);
+	} catch {
+		return '';
+	}
 }
 
 export function requireMetaAppCredentials() {
-	const appId = cleanText(env.META_APP_ID, 200);
-	const appSecret = cleanText(env.META_APP_SECRET, 400);
+	const appId = cleanSocialText(env.META_APP_ID, 200);
+	const appSecret = cleanSocialText(env.META_APP_SECRET, 400);
 	if (!appId || !appSecret) {
 		throw new Error('META_APP_ID and META_APP_SECRET must be configured.');
 	}
