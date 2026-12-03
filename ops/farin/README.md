@@ -14,7 +14,7 @@ Because `ops/farin/deploy-release.sh` rebuilds and restarts only `3fp-web` and d
 
 ## Supabase Auth email
 
-The GoTrue sign-in email uses `ops/farin/supabase-auth/sign-in.html`. On Farin, install it as `/opt/3fp-supabase/auth-email-templates/sign-in.html` and merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
+Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render.mjs /opt/3fp-supabase/auth-email-templates`. The generator uses the shared 3 Feet Please email layout. On Farin, merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
 
 From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
 

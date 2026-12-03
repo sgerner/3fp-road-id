@@ -6,6 +6,16 @@ services:
     environment:
       GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: 'Sign in to 3 Feet Please'
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://auth-email-templates:8080/sign-in.html
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: 'Confirm your 3 Feet Please email address'
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://auth-email-templates:8080/confirmation.html
+      GOTRUE_MAILER_SUBJECTS_INVITE: 'Accept your 3 Feet Please invitation'
+      GOTRUE_MAILER_TEMPLATES_INVITE: http://auth-email-templates:8080/invite.html
+      GOTRUE_MAILER_SUBJECTS_RECOVERY: 'Reset your 3 Feet Please password'
+      GOTRUE_MAILER_TEMPLATES_RECOVERY: http://auth-email-templates:8080/recovery.html
+      GOTRUE_MAILER_SUBJECTS_EMAIL_CHANGE: 'Confirm your 3 Feet Please email address change'
+      GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE: http://auth-email-templates:8080/email-change.html
+      GOTRUE_MAILER_SUBJECTS_REAUTHENTICATION: 'Your 3 Feet Please verification code'
+      GOTRUE_MAILER_TEMPLATES_REAUTHENTICATION: http://auth-email-templates:8080/reauthentication.html
 
   auth-email-templates:
     image: farin-caddy-cloudflare:2.11.4
