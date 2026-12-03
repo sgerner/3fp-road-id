@@ -544,6 +544,36 @@ try {
 		});
 	});
 
+	await new Promise((resolveIngressVerify, rejectIngressVerify) => {
+		const ingressVerifyChild = spawn(
+			'bash',
+			[
+				resolve('ops/farin/verify-farin-ingress.sh'),
+				'--connect-url',
+				baseUrl,
+				'--hosts',
+				'3fp.org,www.3fp.org',
+				'--skip-header-matrix',
+				'--verify-rate-limit'
+			],
+			{
+				stdio: 'inherit'
+			}
+		);
+		ingressVerifyChild.once('error', rejectIngressVerify);
+		ingressVerifyChild.once('exit', (code, signal) => {
+			if (code === 0) {
+				resolveIngressVerify(undefined);
+				return;
+			}
+			rejectIngressVerify(
+				new Error(
+					`verify-farin-ingress.sh exited with code=${code}, signal=${signal}${formatLogs()}`
+				)
+			);
+		});
+	});
+
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');
 	}

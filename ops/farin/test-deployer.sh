@@ -31,6 +31,7 @@ run_static_checks() {
 	bash -n "$repo_root/ops/farin/install-deployer.sh"
 	bash -n "$repo_root/ops/farin/deploy-release.sh"
 	bash -n "$repo_root/ops/farin/test-deployer.sh"
+	bash -n "$repo_root/ops/farin/verify-farin-ingress.sh"
 	bash -n "$repo_root/ops/farin/verify-host-headers.sh"
 
 	if grep -Fq 'import security_headers' "$repo_root/ops/farin/Caddyfile.fragment"; then
