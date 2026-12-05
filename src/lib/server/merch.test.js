@@ -149,17 +149,12 @@ registerHooks({
 
 const {
 	STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
-	STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS,
-	buildStripeRefundIdempotencyKey,
-	canMarkMerchOrderFulfilled,
-	canRefundMerchOrder,
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
 	getPublicMerchCatalog,
 	listMerchOrdersForUser,
 	markMerchOrderFulfilled,
 	normalizeMerchVariantDrafts,
-	reconcileMerchRefundByPaymentIntentId,
 	reconcileMerchStripeRefundEvent,
 	refundMerchOrder,
 	upsertMerchProduct,
@@ -1650,18 +1645,6 @@ test('markMerchOrderFulfilled and refundMerchOrder enforce payment, fulfillment,
 		]
 	});
 
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[0]), true);
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[1]), true);
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[2]), false);
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[3]), false);
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[4]), false);
-
-	assert.equal(canRefundMerchOrder(db.state.merch_orders[0]), true);
-	assert.equal(canRefundMerchOrder(db.state.merch_orders[1]), false);
-	assert.equal(canRefundMerchOrder(db.state.merch_orders[2]), false);
-	assert.equal(canRefundMerchOrder(db.state.merch_orders[3]), true);
-	assert.equal(canRefundMerchOrder(db.state.merch_orders[4]), false);
-
 	for (const ineligibleId of ['ord-pending-unpaid', 'ord-already-fulfilled', 'ord-refunded']) {
 		await assert.rejects(
 			async () => markMerchOrderFulfilled(ineligibleId, { supabase: db }),
@@ -1672,14 +1655,25 @@ test('markMerchOrderFulfilled and refundMerchOrder enforce payment, fulfillment,
 	await markMerchOrderFulfilled('ord-paid-unfulfilled', { supabase: db });
 	assert.equal(db.state.merch_orders[0].status, 'fulfilled');
 	assert.equal(db.state.merch_orders[0].fulfillment_status, 'fulfilled');
-	assert.equal(canMarkMerchOrderFulfilled(db.state.merch_orders[0]), false);
+	await assert.rejects(
+		async () => markMerchOrderFulfilled('ord-paid-unfulfilled', { supabase: db }),
+		/Only paid, unfulfilled orders/
+	);
 
 	await assert.rejects(
 		async () => refundMerchOrder({ orderId: 'ord-processing', supabase: db }),
 		/missing Stripe payment details/
 	);
+	await markMerchOrderFulfilled('ord-processing', { supabase: db });
+	assert.equal(db.state.merch_orders[1].status, 'fulfilled');
+	assert.equal(db.state.merch_orders[1].fulfillment_status, 'fulfilled');
+
 	await assert.rejects(
 		async () => refundMerchOrder({ orderId: 'ord-pending-unpaid', supabase: db }),
+		/Only paid orders can be refunded/
+	);
+	await assert.rejects(
+		async () => refundMerchOrder({ orderId: 'ord-refunded', supabase: db }),
 		/Only paid orders can be refunded/
 	);
 
@@ -1704,10 +1698,7 @@ test('markMerchOrderFulfilled and refundMerchOrder enforce payment, fulfillment,
 	assert.equal(refundRes.fullyRefunded, true);
 	assert.equal(refundRes.replayed, false);
 	assert.equal(stripeCalls.length, 1);
-	assert.equal(
-		stripeCalls[0].options.idempotencyKey,
-		buildStripeRefundIdempotencyKey('ord-paid-unfulfilled', 'req-100')
-	);
+	assert.equal(stripeCalls[0].options.idempotencyKey, 'merch-refund:ord-paid-unfulfilled:req-100');
 	assert.equal(stripeCalls[0].payload.metadata.idempotency_key, 'req-100');
 	assert.ok(stripeCalls[0].payload.metadata.merch_refund_id);
 	assert.equal(db.state.merch_orders[0].status, 'refunded');
@@ -2309,9 +2300,7 @@ test('Blocker 2: refundMerchOrder recovers after >24h Stripe idempotency key exp
 	};
 
 	const t0 = new Date('2026-11-29T12:00:00.000Z');
-	const tAfter25Hours = new Date(
-		t0.getTime() + STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS + 2 * 60 * 60 * 1000
-	);
+	const tAfter25Hours = new Date(t0.getTime() + 25 * 60 * 60 * 1000);
 	const { fetchImpl, deliveredEmails } = createIdempotentEmailFetchMock(db);
 
 	// 2A. Initial call at t0 creates refund on Stripe, then drops connection (`stripe_refund_id` remains null in DB).
@@ -2429,9 +2418,7 @@ test('reclaimed refund claims stay pending when the expired-key Stripe refund li
 	};
 
 	const t0 = new Date('2026-11-29T12:00:00.000Z');
-	const tAfter25Hours = new Date(
-		t0.getTime() + STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS + 2 * 60 * 60 * 1000
-	);
+	const tAfter25Hours = new Date(t0.getTime() + 25 * 60 * 60 * 1000);
 	await assert.rejects(
 		refundMerchOrder({
 			orderId,
@@ -3838,13 +3825,27 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 	assert.equal(boundOrder?.payment_status, 'paid');
 	assert.equal(boundOrder?.stripe_payment_intent_id, 'pi_612_bound_via_webhook');
 
-	// 3. `reconcileMerchRefundByPaymentIntentId` reconciles all 101 refunds across 2 Stripe pages via durable RPCs;
+	// 3. `reconcileMerchStripeRefundEvent` reconciles all 101 refunds across 2 Stripe pages via durable RPCs;
 	// if customer refund email fails transiently on `/api/stripe/webhook`, webhook returns 500 so Stripe retries, then 200 on retry.
-	const byPiRes = await reconcileMerchRefundByPaymentIntentId('pi_613', {
-		supabase: db,
-		stripeClient: stripeMock,
-		fetchImpl
-	});
+	const byPiRes = await reconcileMerchStripeRefundEvent(
+		{
+			type: 'charge.refunded',
+			account: 'acct_main',
+			data: {
+				object: {
+					id: 'ch_613',
+					object: 'charge',
+					payment_intent: 'pi_613',
+					refunds: { object: 'list', data: [], has_more: true }
+				}
+			}
+		},
+		{
+			supabase: db,
+			stripeClient: stripeMock,
+			fetchImpl
+		}
+	);
 	assert.equal(byPiRes.ok, true);
 	assert.equal(byPiRes.matched, true);
 	assert.equal(byPiRes.paid, false);
@@ -3857,33 +3858,44 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 	assert.equal(db.state.merch_refunds.filter((r) => r.order_id === piRefundOrderId).length, 101);
 
 	// Unmatched and invalid refund reconciliation calls expose the same normalized fields as matched calls.
-	const unmatchedByPi = await reconcileMerchRefundByPaymentIntentId('pi_unmatched_404', {
-		supabase: db,
-		stripeClient: stripeMock,
-		fetchImpl
-	});
-	assert.equal(unmatchedByPi.ok, false);
+	const unmatchedByPi = await reconcileMerchStripeRefundEvent(
+		{
+			type: 'refund.updated',
+			account: 'acct_main',
+			data: {
+				object: {
+					id: 're_unmatched_404',
+					object: 'refund',
+					payment_intent: 'pi_unmatched_404',
+					amount: 100,
+					status: 'succeeded'
+				}
+			}
+		},
+		{
+			supabase: db,
+			stripeClient: stripeMock,
+			fetchImpl
+		}
+	);
+	assert.equal(unmatchedByPi.ok, true);
 	assert.equal(unmatchedByPi.matched, false);
 	assert.equal(unmatchedByPi.paid, false);
 	assert.equal(unmatchedByPi.refunded, false);
 	assert.equal(unmatchedByPi.refundedAmountCents, 0);
 	assert.equal(unmatchedByPi.sideEffectsComplete, true);
 	assert.equal(unmatchedByPi.retryable, false);
-	assert.equal(unmatchedByPi.status, 404);
-	assert.equal(unmatchedByPi.error, 'Order record not found.');
-	assert.deepEqual(unmatchedByPi.results, []);
-
-	const missingPi = await reconcileMerchRefundByPaymentIntentId('', {
-		supabase: db,
-		stripeClient: stripeMock,
-		fetchImpl
-	});
-	assert.equal(missingPi.ok, false);
-	assert.equal(missingPi.matched, false);
-	assert.equal(missingPi.refunded, false);
-	assert.equal(missingPi.refundedAmountCents, 0);
-	assert.equal(missingPi.status, 400);
-	assert.equal(missingPi.error, 'Missing payment intent id.');
+	assert.equal(unmatchedByPi.status, 200);
+	assert.equal(unmatchedByPi.error, undefined);
+	assert.deepEqual(unmatchedByPi.results, [
+		{
+			stripeRefundId: 're_unmatched_404',
+			matched: false,
+			status: null,
+			fullyRefunded: false,
+			refundedTotalCents: 0
+		}
+	]);
 
 	const invalidEventRes = await reconcileMerchStripeRefundEvent(null, { supabase: db });
 	assert.equal(invalidEventRes.ok, false);
