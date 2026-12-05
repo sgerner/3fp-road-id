@@ -1,5 +1,6 @@
 <script>
 	import { tick, untrack } from 'svelte';
+	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
@@ -295,6 +296,26 @@
 		};
 	}
 
+	function realignHashScrollTarget() {
+		if (typeof window === 'undefined' || !proseEl) return;
+		const rawHash = (window.location.hash || page.url?.hash || '').replace(/^#+/, '').trim();
+		if (!rawHash) return;
+		let decodedId = rawHash;
+		try {
+			decodedId = decodeURIComponent(rawHash).trim();
+		} catch {
+			/* Keep rawHash if malformed percent-encoding */
+		}
+		if (!decodedId) return;
+		const target = document.getElementById(decodedId);
+		if (!target || !proseEl.contains(target)) return;
+		focusScrollTarget(target, { scroll: true, focus: false, behavior: 'instant' });
+		if (/^H[1-6]$/i.test(target.tagName) && target.id) {
+			activeHeadingId = target.id;
+		}
+		onScroll();
+	}
+
 	$effect(() => {
 		const content = data.article.bodyHtml;
 		let cancelled = false;
@@ -305,11 +326,17 @@
 			if (!cancelled && content) {
 				cleanupProse = enhanceLearnProse(proseEl);
 				setupScrollSpy();
+				realignHashScrollTarget();
 				onScroll();
 			}
 		});
+		const handleHashChange = () => {
+			realignHashScrollTarget();
+		};
+		window.addEventListener('hashchange', handleHashChange);
 		return () => {
 			cancelled = true;
+			window.removeEventListener('hashchange', handleHashChange);
 			cleanupProse?.();
 			observer?.disconnect();
 		};
@@ -1015,7 +1042,9 @@
 	.learn-prose :global(h1),
 	.learn-prose :global(h2),
 	.learn-prose :global(h3),
-	.learn-prose :global(h4) {
+	.learn-prose :global(h4),
+	.learn-prose :global(h5),
+	.learn-prose :global(h6) {
 		text-align: left;
 		scroll-margin-top: 8rem;
 		overflow-wrap: anywhere;
