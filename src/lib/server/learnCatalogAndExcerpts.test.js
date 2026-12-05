@@ -7,19 +7,26 @@ import {
 	generateLearnReadingAid,
 	isGenericLearnPlaceholder
 } from '#lib/learn/readingAid.js';
+import * as learnCatalogModule from '#lib/server/learnCatalog.js';
 import {
 	applyCategoryOrderUpdate,
 	assertEditableLearnArticle,
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle,
 	mergeSafetyReportIntoCatalog,
 	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
+	SAFE_PASSING_LAWS_FALLBACK_ID,
 	SAFE_PASSING_LAWS_SLUG,
+	SAFE_PASSING_LAWS_SOURCE_PATH,
+	SAFETY_REPORT_FALLBACK_ID,
 	SAFETY_REPORT_SLUG,
 	SAFETY_REPORT_SOURCE_PATH
 } from '#lib/server/learnCatalog.js';
@@ -321,6 +328,158 @@ test('Safer Cycling, Better Messages synchronizes cleanly and is protected from 
 			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFE_PASSING_LAWS_SLUG}`
 	);
 	assert.equal(mergeStaticLearnCatalogEntries([], { categorySlug: 'education' }).length, 2);
+
+	const lawsEntry = buildSafePassingLawsCatalogEntry();
+	const expectedEntryKeys = ['record', 'card', 'chunks', 'signals'];
+	const expectedRecordKeys = [
+		'title',
+		'slug',
+		'summary',
+		'body_markdown',
+		'editor_mode',
+		'category_slug',
+		'category_name',
+		'subcategory_slug',
+		'subcategory_name',
+		'import_source_path',
+		'cover_image_url',
+		'is_published',
+		'reader_summary',
+		'key_takeaways',
+		'tags',
+		'audience',
+		'difficulty_level',
+		'ride_type',
+		'geo_scope',
+		'geo_city',
+		'geo_state',
+		'content_type',
+		'is_evergreen',
+		'metadata_confidence',
+		'article_embedding'
+	];
+	const expectedCardKeys = [
+		'id',
+		'title',
+		'slug',
+		'summary',
+		'reader_summary',
+		'key_takeaways',
+		'card_excerpt',
+		'category_slug',
+		'category_name',
+		'subcategory_slug',
+		'subcategory_name',
+		'sort_order',
+		'cover_image_url',
+		'content_type',
+		'tags',
+		'audience',
+		'difficulty_level',
+		'ride_type',
+		'geo_scope',
+		'geo_city',
+		'geo_state',
+		'is_evergreen',
+		'metadata_confidence',
+		'article_embedding',
+		'import_source_path',
+		'is_published',
+		'created_at',
+		'updated_at',
+		'created_by_user_id',
+		'updated_by_user_id',
+		'last_revision_number'
+	];
+	const sharedRecordAndCardFields = [
+		'title',
+		'slug',
+		'summary',
+		'reader_summary',
+		'key_takeaways',
+		'category_slug',
+		'category_name',
+		'subcategory_slug',
+		'subcategory_name',
+		'cover_image_url',
+		'content_type',
+		'tags',
+		'audience',
+		'difficulty_level',
+		'ride_type',
+		'geo_scope',
+		'geo_city',
+		'geo_state',
+		'is_evergreen',
+		'metadata_confidence',
+		'article_embedding',
+		'import_source_path',
+		'is_published'
+	];
+
+	for (const [staticEntry, fallbackId, sortOrder] of /** @type {const} */ ([
+		[entry, SAFETY_REPORT_FALLBACK_ID, 0],
+		[lawsEntry, SAFE_PASSING_LAWS_FALLBACK_ID, 1]
+	])) {
+		assert.deepEqual(Object.keys(staticEntry), expectedEntryKeys);
+		assert.deepEqual(Object.keys(staticEntry.record), expectedRecordKeys);
+		assert.deepEqual(Object.keys(staticEntry.card), expectedCardKeys);
+		assert.equal(staticEntry.card.id, fallbackId);
+		assert.equal(staticEntry.card.sort_order, sortOrder);
+		assert.ok(staticEntry.record.tags.length <= 16);
+		assert.equal(new Set(staticEntry.record.tags).size, staticEntry.record.tags.length);
+		for (const field of sharedRecordAndCardFields) {
+			assert.deepEqual(
+				staticEntry.card[field],
+				staticEntry.record[field],
+				`Field parity: ${field}`
+			);
+		}
+		staticEntry.chunks.forEach((chunk, idx) => {
+			assert.equal(chunk.id, `${fallbackId}-chunk-${idx}`);
+			assert.equal(chunk.article_id, fallbackId);
+		});
+	}
+
+	assert.equal(entry.signals.geo_scope, 'metro');
+	assert.equal(entry.record.geo_scope, 'global');
+	assert.equal(lawsEntry.signals.geo_scope, 'national');
+	assert.equal(lawsEntry.record.geo_scope, 'national');
+
+	// Default builder calls reuse module-level caches, while custom inputs bypass caches cleanly
+	assert.equal(buildSafetyReportCatalogEntry(), entry);
+	assert.equal(buildSafePassingLawsCatalogEntry(), lawsEntry);
+	const customReportEntry = buildSafetyReportCatalogEntry(
+		/** @type {any} */ ({
+			meta: { title: 'Custom Safety Report', updatedAt: '2026-12-01' },
+			sections: [{ title: 'Overview', takeaways: ['Custom takeaway'], plainText: 'Custom body.' }]
+		})
+	);
+	assert.notEqual(customReportEntry, entry);
+	assert.equal(customReportEntry.record.title, 'Custom Safety Report');
+	assert.equal(buildSafetyReportCatalogEntry(), entry);
+
+	const customLawsEntry = buildSafePassingLawsCatalogEntry([]);
+	assert.notEqual(customLawsEntry, lawsEntry);
+	assert.equal(buildSafePassingLawsCatalogEntry(), lawsEntry);
+
+	assert.equal(
+		isSafetyReportCatalogArticle({ slug: 'other', import_source_path: SAFETY_REPORT_SOURCE_PATH }),
+		true
+	);
+	assert.equal(
+		isSafePassingLawsCatalogArticle({
+			slug: 'other',
+			import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH
+		}),
+		true
+	);
+
+	// Private helpers remain unexported; all 35 public symbols remain intact
+	assert.equal(Object.keys(learnCatalogModule).length, 35);
+	assert.equal('matchesStaticCatalogArticle' in learnCatalogModule, false);
+	assert.equal('assembleStaticLearnCatalogEntry' in learnCatalogModule, false);
+	assert.equal('mergeStaticCatalogEntryIntoList' in learnCatalogModule, false);
 });
 
 test('category updateOrder rejects reorder requests while a search filter is active or when partial', async () => {

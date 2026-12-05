@@ -2,6 +2,7 @@ import {
 	ANONYMITY_NOTICE,
 	GROUP_TAX_NOTICE,
 	MAIN_ORG_TAX_NOTICE,
+	isFlagshipGroupSlug,
 	resolveDonationGroupSlug,
 	resolveDonationPrefill
 } from '#lib/donations/constants';
@@ -11,7 +12,8 @@ import { resolveStripePublishableKey } from '#lib/server/stripe';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 
 export const load = async ({ url, cookies }) => {
-	const groupSlug = resolveDonationGroupSlug(url.searchParams);
+	const rawGroupSlug = resolveDonationGroupSlug(url.searchParams);
+	const groupSlug = isFlagshipGroupSlug(rawGroupSlug) ? '' : rawGroupSlug;
 	const recipientType = groupSlug ? 'group' : 'main';
 	const prefill = resolveDonationPrefill(url.searchParams);
 
@@ -67,7 +69,8 @@ export const load = async ({ url, cookies }) => {
 						? {
 								id: recipient.group.id,
 								slug: recipient.group.slug,
-								name: recipient.group.name
+								name: recipient.group.name,
+								is_published: recipient.group.is_published !== false
 							}
 						: null,
 					donationEnabled,
