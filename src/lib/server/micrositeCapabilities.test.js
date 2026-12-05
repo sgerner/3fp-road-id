@@ -472,6 +472,96 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 	);
 });
 
+test('resolveMicrositeActionHref rewrites explicit unpublished /groups/[slug]/news links to microsite /updates and preserves platform paths', () => {
+	const unpublishedSite = {
+		basePath: '/3feetplease',
+		group: {
+			slug: '3-feet-please',
+			name: '3 Feet Please',
+			is_published: false,
+			website_url: 'https://3fp.org',
+			public_contact_email: 'hi@3fp.org'
+		},
+		siteConfig: {
+			site_pages: [
+				{
+					id: 'home',
+					is_home: true,
+					slug: '',
+					blocks: [{ type: 'hero' }]
+				},
+				{
+					id: 'page-get-involved',
+					slug: 'get-involved',
+					blocks: [{ type: 'hero' }, { type: 'volunteer' }]
+				},
+				{
+					id: 'page-volunteer',
+					slug: 'volunteer',
+					blocks: [{ type: 'hero' }]
+				}
+			]
+		},
+		trust: { isClaimed: true, ownerCount: 1 },
+		donationEnabled: true
+	};
+	const unpublishedCaps = deriveMicrositeCapabilities(unpublishedSite);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news?open=launch' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates?open=launch'
+	);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'updates' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates'
+	);
+
+	// Host-mounted unpublished microsite (basePath: '')
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news' },
+			{
+				site: { ...unpublishedSite, basePath: '' },
+				capabilities: unpublishedCaps,
+				currentPathname: '/get-involved',
+				basePath: ''
+			}
+		),
+		'/updates'
+	);
+
+	// Platform global path '/volunteer' is never rewritten as a microsite child page
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/volunteer' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease/get-involved',
+				basePath: '/3feetplease'
+			}
+		),
+		'/volunteer'
+	);
+});
+
 test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[slug] links unless published with active shifts while preserving custom button_url', () => {
 	const volunteerBlock = {
 		type: 'volunteer',
