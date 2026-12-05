@@ -106,6 +106,20 @@ docker compose -f ops/farin/compose.yaml ps
 docker compose -f ops/farin/compose.yaml logs --tail=100 web
 ```
 
+When `/etc/3fp/production.env` defines `SUPABASE_SERVICE_ROLE_KEY`, `ops/farin/deploy-release.sh` automatically runs `scripts/publish-3fp-site.mjs` against the built `3fp-road-id:farin` image after `verify_health` succeeds so the stored `public.group_site_configs` row for `3-feet-please` stays synchronized with `src/lib/microsites/threeFeetPlease.js`. To run the same sync manually after an out-of-band `docker compose` rebuild or locally against `.env`:
+
+```sh
+# Locally (or with explicit env files):
+npm run publish:3fp-site -- --env-file /etc/3fp/build.env --env-file /etc/3fp/production.env
+
+# On Farin without host node_modules:
+docker run --rm --network supabase_default \
+  --env-file /etc/3fp/build.env --env-file /etc/3fp/production.env \
+  -v /opt/3fp-farin-release/scripts:/app/scripts:ro \
+  -v /opt/3fp-farin-release/src:/app/src:ro \
+  --entrypoint node 3fp-road-id:farin /app/scripts/publish-3fp-site.mjs
+```
+
 The Caddy route is in `Caddyfile.fragment`. **Header ownership (consolidated across `#154`, `#170`, `#190`, and Wazi `#561`)**: SvelteKit (`src/hooks.server.js`, via `applySecurityAndFramingHeaders` and `isEmbeddableWidgetFramePath` in `src/lib/server/securityHeaders.js`) is the single owner of shared response security headers (`x-content-type-options`, `referrer-policy`, `permissions-policy`, `x-dns-prefetch-control`, `x-permitted-cross-domain-policies`, and `strict-transport-security`) and route-specific framing headers across both `3fp.org` and `www.3fp.org`. Only widget-frame paths (`/ride/widget/frame` and `/ride/widget/frame/*`) omit `x-frame-options` and emit `content-security-policy: frame-ancestors *` for cross-origin embeds; all ordinary routes, sibling prefixes, and short-code redirects (`/`, `/api/health`, `/ride/widget`, `/ride/widget/framework`, `/3feetpls`, etc.) enforce `x-frame-options: SAMEORIGIN` and `content-security-policy: frame-ancestors 'self'`. `Caddyfile.fragment` intentionally omits `import security_headers` and any Caddy-level `@widget_frame` / `X-Frame-Options` / `frame-ancestors` directives so Caddy handles only `access_log`, Cloudflare DNS-01 TLS, and `reverse_proxy 3fp-web:3000` (with `header_up X-Real-IP {client_ip}`) without duplicating headers or splitting framing logic between proxy and app.
 
 **Stateless widget contract & `?wid=` transition inventory (`#170` + `#190`)**:
