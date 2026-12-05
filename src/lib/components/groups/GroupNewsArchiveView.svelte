@@ -3,7 +3,9 @@
 	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconNewspaper from '@lucide/svelte/icons/newspaper';
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import {
 		buildArchivePageItems,
@@ -51,6 +53,12 @@
 	const openSlug = $derived(initialOpenSlug || '');
 	let pendingSlug = $state('');
 
+	/** @type {string | null} */
+	let inPlaceToggleSlug = null;
+	/** @type {HTMLElement | null} */
+	let inPlaceToggleTarget = null;
+	let lastFocusedPostKey = '';
+
 	const currentPage = $derived(Math.max(1, Number(page) || 1));
 	const normalizedPageSize = $derived(Math.max(1, Number(pageSize) || 24));
 	const normalizedTotalCount = $derived(Number(totalCount ?? posts?.length) || 0);
@@ -58,6 +66,65 @@
 	const visiblePosts = $derived(buildVisibleArchivePosts(posts, openPost));
 	const paginationItems = $derived(buildArchivePageItems(currentPage, totalPages));
 	const resetHref = $derived(buildGroupNewsArchiveHref(baseHref));
+
+	/**
+	 * @param {string} slug
+	 * @param {EventTarget | null} trigger
+	 */
+	function noteInPlaceToggle(slug, trigger) {
+		inPlaceToggleSlug = openSlug === slug ? '' : slug;
+		inPlaceToggleTarget = trigger instanceof HTMLElement ? trigger : null;
+	}
+
+	$effect(() => {
+		const slug = openSlug;
+		const resolvedPost = slug && openPost?.slug === slug && openPost?.id ? openPost : null;
+
+		if (inPlaceToggleSlug !== null && inPlaceToggleSlug === slug) {
+			const toggleEl = inPlaceToggleTarget;
+			inPlaceToggleSlug = null;
+			inPlaceToggleTarget = null;
+			lastFocusedPostKey = resolvedPost ? `${slug}:${resolvedPost.id}` : '';
+			void tick().then(() => {
+				if (toggleEl?.isConnected && document.activeElement !== toggleEl) {
+					toggleEl.focus({ preventScroll: true });
+				}
+			});
+			return;
+		}
+
+		inPlaceToggleSlug = null;
+		inPlaceToggleTarget = null;
+
+		if (!slug || !resolvedPost) {
+			lastFocusedPostKey = '';
+			return;
+		}
+
+		const targetId = `post-${resolvedPost.id}`;
+		const nextKey = `${slug}:${resolvedPost.id}`;
+		if (lastFocusedPostKey === nextKey) return;
+		lastFocusedPostKey = nextKey;
+
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled) return;
+			const articleEl = typeof document !== 'undefined' ? document.getElementById(targetId) : null;
+			if (!articleEl) return;
+			if (
+				document.activeElement instanceof HTMLElement &&
+				document.activeElement !== articleEl &&
+				articleEl.contains(document.activeElement)
+			) {
+				return;
+			}
+			focusScrollTarget(`#${targetId}`);
+		});
+
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	/**
 	 * @param {number} pageNumber
@@ -91,9 +158,40 @@
 	}
 
 	/**
+	 * @param {MouseEvent} event
 	 * @param {Record<string, any>} post
 	 */
-	async function togglePost(post) {
+	async function handleGroupToggleClick(event, post) {
+		if (
+			event.defaultPrevented ||
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		) {
+			return;
+		}
+		event.preventDefault();
+		const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+		noteInPlaceToggle(post.slug, triggerEl);
+		await goto(postToggleHref(post.slug), {
+			replaceState: true,
+			reset: false
+		});
+		await tick();
+		if (triggerEl?.isConnected && document.activeElement !== triggerEl) {
+			triggerEl.focus({ preventScroll: true });
+		}
+	}
+
+	/**
+	 * @param {Record<string, any>} post
+	 * @param {EventTarget | null} [trigger]
+	 */
+	async function togglePost(post, trigger = null) {
+		const triggerEl = trigger instanceof HTMLElement ? trigger : null;
+		noteInPlaceToggle(post.slug, triggerEl);
 		pendingSlug = post.slug;
 		try {
 			await goto(postToggleHref(post.slug), {
@@ -102,6 +200,10 @@
 			});
 		} finally {
 			pendingSlug = '';
+			await tick();
+			if (triggerEl?.isConnected) {
+				triggerEl.focus({ preventScroll: true });
+			}
 		}
 	}
 </script>
@@ -116,16 +218,17 @@
 					{@const readMinutes = resolveArchiveReadMinutes(detail, { preferServerReadMinutes })}
 					{@const sourceHref = detail ? resolveSourceHref(detail.source_url) : ''}
 					<article
+						id={`post-${post.id}`}
 						class="glass-card border-surface-500/15 card-interactive rounded-xl border p-5"
 						data-scroll-reveal="stagger"
 					>
 						<button
 							type="button"
 							class="flex w-full flex-col gap-4 text-left md:flex-row md:items-start md:justify-between"
-							onclick={() => togglePost(post)}
+							onclick={(event) => togglePost(post, event.currentTarget)}
 							disabled={pendingSlug === post.slug}
 							aria-expanded={open}
-							aria-controls={detail ? `post-${post.id}` : undefined}
+							aria-controls={detail ? `microsite-post-body-${post.id}` : undefined}
 						>
 							<div class="min-w-0 flex-1">
 								<div
@@ -166,7 +269,10 @@
 							</div>
 						</button>
 						{#if detail}
-							<div id={`post-${post.id}`} class="border-surface-500/10 mt-5 border-t pt-5">
+							<div
+								id={`microsite-post-body-${post.id}`}
+								class="border-surface-500/10 mt-5 border-t pt-5"
+							>
 								{#if detail.cover_image_url}
 									<img
 										src={detail.cover_image_url}
@@ -258,7 +364,7 @@
 			{@const readMinutes = resolveArchiveReadMinutes(detail, { preferServerReadMinutes })}
 			{@const sourceHref = detail ? resolveSourceHref(detail.source_url) : ''}
 
-			<article class="news-card min-w-0 {open ? 'expanded' : ''}">
+			<article id={`post-${post.id}`} class="news-card min-w-0 {open ? 'expanded' : ''}">
 				<div
 					class="flex min-w-0 flex-col gap-4 @[36rem]:flex-row @[36rem]:items-start @[36rem]:justify-between"
 				>
@@ -291,8 +397,10 @@
 							<a
 								class="hover:text-primary-500 inline-flex min-h-11 max-w-full min-w-0 items-center gap-2 wrap-anywhere text-inherit! no-underline"
 								href={toggleHref}
+								data-sveltekit-keepfocus
 								data-sveltekit-noscroll
 								data-sveltekit-replacestate
+								onclick={(event) => handleGroupToggleClick(event, post)}
 								aria-expanded={open}
 								aria-controls={detail ? `news-post-body-${post.id}` : undefined}
 							>
@@ -312,8 +420,10 @@
 					<div class="shrink-0 @[36rem]:pt-1">
 						<a
 							href={toggleHref}
+							data-sveltekit-keepfocus
 							data-sveltekit-noscroll
 							data-sveltekit-replacestate
+							onclick={(event) => handleGroupToggleClick(event, post)}
 							aria-expanded={open}
 							class="btn {open
 								? 'border-surface-500 bg-surface-950 text-surface-50 border-2'

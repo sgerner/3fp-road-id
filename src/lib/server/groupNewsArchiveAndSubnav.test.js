@@ -10,6 +10,7 @@ import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { createServer as createViteServer } from 'vite';
 import { resolveGroupsLayoutContext } from '#lib/groups/groupContext.js';
+import { focusScrollTarget } from '#lib/client/focusTarget.js';
 import {
 	buildGroupNewsArchiveHref,
 	estimateReadTime,
@@ -535,6 +536,20 @@ test('GroupNewsArchiveView SSR renders route-equivalent group and microsite vari
 	);
 
 	const groupDoc = parseDocument(groupRendered.body);
+	const groupArticles = findElements(groupDoc, (el) => el.name === 'article');
+	assert.deepEqual(
+		groupArticles.map((el) => el.attribs?.id),
+		['post-post_1', 'post-post_2']
+	);
+	const groupAllIds = findElements(groupDoc, (el) => Boolean(el.attribs?.id)).map(
+		(el) => el.attribs.id
+	);
+	assert.equal(
+		new Set(groupAllIds).size,
+		groupAllIds.length,
+		'expected unique DOM IDs in group SSR'
+	);
+	assert.ok(groupAllIds.includes('news-post-body-post_1'));
 	const groupControlsWithAriaLabel = findElements(
 		groupDoc,
 		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
@@ -619,6 +634,23 @@ test('GroupNewsArchiveView SSR renders route-equivalent group and microsite vari
 	const micrositeTopLevelElements = findElements(micrositeDoc, (el) => el.parent === micrositeDoc);
 	assert.equal(micrositeTopLevelElements.length, 1);
 	assert.equal(micrositeTopLevelElements[0].name, 'section');
+	const micrositeArticles = findElements(micrositeDoc, (el) => el.name === 'article');
+	assert.deepEqual(
+		micrositeArticles.map((el) => el.attribs?.id),
+		['post-post_1', 'post-post_2']
+	);
+	const micrositeAllIds = findElements(micrositeDoc, (el) => Boolean(el.attribs?.id)).map(
+		(el) => el.attribs.id
+	);
+	assert.equal(
+		new Set(micrositeAllIds).size,
+		micrositeAllIds.length,
+		'expected unique DOM IDs in microsite SSR'
+	);
+	assert.ok(micrositeAllIds.includes('microsite-post-body-post_1'));
+	const micrositeToggleButtons = findElements(micrositeDoc, (el) => el.name === 'button');
+	assert.equal(micrositeToggleButtons[0]?.attribs?.['aria-controls'], 'microsite-post-body-post_1');
+	assert.equal(micrositeToggleButtons[1]?.attribs?.['aria-controls'], undefined);
 	const micrositeControlsWithAriaLabel = findElements(
 		micrositeDoc,
 		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
@@ -773,7 +805,75 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 		/<AutoLinkText[\s\S]*?text=\{post\.preview_text\}[\s\S]*?plainText/
 	);
 	assert.match(archiveViewSource, /aria-expanded=\{open\}/);
+	assert.match(
+		archiveViewSource,
+		/import\s*\{\s*focusScrollTarget\s*\}\s*from\s*'#lib\/client\/focusTarget\.js'/
+	);
+	assert.match(
+		archiveViewSource,
+		/\$effect\(\(\)\s*=>[\s\S]*?tick\(\)\.then\([\s\S]*?focusScrollTarget\(/
+	);
+	assert.match(archiveViewSource, /microsite-post-body-\$\{post\.id\}/);
+	assert.match(archiveViewSource, /data-sveltekit-keepfocus/);
 	assert.doesNotMatch(archiveViewSource, /opacity:\s*0/);
 	assert.doesNotMatch(groupVariantMarkup, /rounded-full/);
 	assert.match(archiveViewSource, /prefers-reduced-motion:\s*reduce/);
+});
+
+test('focusScrollTarget scrolls and focuses #post-${post.id} clear of .app-header and .microsite-nav-shell and skips missing openPost targets', () => {
+	for (const [barClass, barHeight] of /** @type {const} */ ([
+		['app-header', 72],
+		['microsite-nav-shell', 64]
+	])) {
+		/** @type {Record<string, string>} */
+		const attrs = { id: 'post-post_42' };
+		/** @type {any[]} */
+		const focusCalls = [];
+		/** @type {any[]} */
+		const scrollCalls = [];
+
+		const stickyBar = {
+			tagName: 'HEADER',
+			className: barClass,
+			contains: () => false,
+			compareDocumentPosition: () => 4,
+			getBoundingClientRect: () => ({ top: 0, height: barHeight })
+		};
+		const articleTarget = {
+			tagName: 'ARTICLE',
+			id: 'post-post_42',
+			style: { scrollMarginTop: '' },
+			hasAttribute: (/** @type {string} */ name) => name in attrs,
+			getAttribute: (/** @type {string} */ name) => attrs[name] ?? null,
+			setAttribute: (/** @type {string} */ name, /** @type {string} */ value) => {
+				attrs[name] = value;
+			},
+			focus: (/** @type {any} */ opts) => {
+				focusCalls.push(opts);
+			},
+			scrollIntoView: (/** @type {any} */ opts) => {
+				scrollCalls.push(opts);
+			}
+		};
+		const doc = {
+			getElementById: (/** @type {string} */ id) => (id === 'post-post_42' ? articleTarget : null),
+			querySelectorAll: () => [stickyBar]
+		};
+		const win = {
+			innerHeight: 667,
+			matchMedia: () => ({ matches: true }),
+			getComputedStyle: (/** @type {any} */ el) =>
+				el === stickyBar
+					? { display: 'block', visibility: 'visible', position: 'sticky', top: '0px' }
+					: { scrollMarginTop: el?.style?.scrollMarginTop || '0px' }
+		};
+
+		const focused = focusScrollTarget('#post-post_42', { doc, win });
+		assert.equal(focused, articleTarget);
+		assert.equal(attrs.tabindex, '-1');
+		assert.deepEqual(focusCalls, [{ preventScroll: true }]);
+		assert.equal(articleTarget.style.scrollMarginTop, `${barHeight + 12}px`);
+		assert.deepEqual(scrollCalls, [{ behavior: 'instant', block: 'start' }]);
+		assert.equal(focusScrollTarget('#post-missing', { doc, win }), null);
+	}
 });
