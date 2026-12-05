@@ -2,6 +2,7 @@
 	import { navigateAfterMutation } from '#lib/client/navigation';
 	import { onMount } from 'svelte';
 	import {
+		DEFAULT_RIDE_EMAIL_TEMPLATES,
 		DEFAULT_RIDE_FORM,
 		MONTH_POSITION_OPTIONS,
 		RIDE_TIMEZONES,
@@ -334,6 +335,28 @@
 		};
 	}
 
+	function restoreDefaultEmailTemplates() {
+		form = {
+			...form,
+			emailTemplates: DEFAULT_RIDE_EMAIL_TEMPLATES.map((template, index) => ({
+				id: `new-template-${index + 1}`,
+				...template,
+				isActive: true
+			}))
+		};
+	}
+
+	function updateSeriesLocationField(prefix, field, value) {
+		const latKey = prefix === 'start' ? 'startLatitude' : 'endLatitude';
+		const lngKey = prefix === 'start' ? 'startLongitude' : 'endLongitude';
+		form = {
+			...form,
+			[field]: value,
+			[latKey]: '',
+			[lngKey]: ''
+		};
+	}
+
 	function updateTitle(value) {
 		form = { ...form, title: value };
 		if (!slugTouched) {
@@ -429,31 +452,47 @@
 	}
 
 	async function ensureGeocodedForm() {
-		let nextForm = form;
+		let nextForm = { ...form };
 		let didUpdate = false;
+		let warningMessage = '';
 
-		if (
-			safeTrim(nextForm.startLocationAddress || nextForm.startLocationName) &&
-			(nextForm.startLatitude === '' ||
-				nextForm.startLatitude == null ||
-				nextForm.startLongitude === '' ||
-				nextForm.startLongitude == null)
-		) {
-			const match = await geocodeLocation(
-				nextForm.startLocationAddress || nextForm.startLocationName
-			);
-			if (match) {
-				const timezone =
-					(await resolveTimezoneForCoordinates(match.latitude, match.longitude)) ||
-					nextForm.timezone;
-				nextForm = {
-					...nextForm,
-					startLocationAddress: nextForm.startLocationAddress || match.label,
-					startLatitude: match.latitude,
-					startLongitude: match.longitude,
-					timezone
-				};
+		const startQuery = safeTrim(nextForm.startLocationAddress || nextForm.startLocationName);
+		if (!startQuery) {
+			if (
+				(nextForm.startLatitude !== '' && nextForm.startLatitude != null) ||
+				(nextForm.startLongitude !== '' && nextForm.startLongitude != null)
+			) {
+				nextForm.startLatitude = '';
+				nextForm.startLongitude = '';
 				didUpdate = true;
+			}
+		} else if (
+			nextForm.startLatitude === '' ||
+			nextForm.startLatitude == null ||
+			nextForm.startLongitude === '' ||
+			nextForm.startLongitude == null
+		) {
+			try {
+				const match = await geocodeLocation(startQuery);
+				if (match) {
+					const timezone =
+						(await resolveTimezoneForCoordinates(match.latitude, match.longitude).catch(
+							() => null
+						)) || nextForm.timezone;
+					nextForm = {
+						...nextForm,
+						startLocationAddress: nextForm.startLocationAddress || match.label,
+						startLatitude: match.latitude,
+						startLongitude: match.longitude,
+						timezone
+					};
+					didUpdate = true;
+				}
+			} catch (error) {
+				warningMessage =
+					error instanceof Error && error.message
+						? error.message
+						: 'Unable to geocode location right now.';
 			}
 		}
 
@@ -476,26 +515,36 @@
 			nextForm.endLongitude === '' ||
 			nextForm.endLongitude == null
 		) {
-			const match = await geocodeLocation(endAddress);
-			if (
-				match &&
-				isWithinFinishDistance(
-					nextForm.startLatitude,
-					nextForm.startLongitude,
-					match.latitude,
-					match.longitude
-				)
-			) {
-				nextForm = {
-					...nextForm,
-					endLatitude: match.latitude,
-					endLongitude: match.longitude
-				};
-				didUpdate = true;
+			try {
+				const match = await geocodeLocation(endAddress);
+				if (
+					match &&
+					isWithinFinishDistance(
+						nextForm.startLatitude,
+						nextForm.startLongitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					nextForm = {
+						...nextForm,
+						endLatitude: match.latitude,
+						endLongitude: match.longitude
+					};
+					didUpdate = true;
+				}
+			} catch (error) {
+				if (!warningMessage) {
+					warningMessage =
+						error instanceof Error && error.message
+							? error.message
+							: 'Unable to geocode location right now.';
+				}
 			}
 		}
 
 		if (didUpdate) form = nextForm;
+		if (warningMessage) geocodeError = warningMessage;
 		return nextForm;
 	}
 
@@ -508,8 +557,12 @@
 			const targetRideId = rideId || createdRideId;
 			const isUpdatingExisting = manageMode || Boolean(targetRideId);
 			const endpoint = isUpdatingExisting ? `/api/rides/${targetRideId}` : '/api/rides';
-			await ensureGeocodedForm();
-			const payload = buildPayload();
+			const geocodedForm = await ensureGeocodedForm();
+			const payload = buildRideSavePayload(geocodedForm, {
+				sponsorshipGroupId,
+				sponsorshipMessage,
+				cancelPendingSponsorship
+			});
 			if (isUpdatingExisting && applyFromOccurrenceStart) {
 				payload.cutoffStart = applyFromOccurrenceStart;
 			}
@@ -604,7 +657,7 @@
 				: isUpdatingExisting
 					? 'Ride updated.'
 					: 'Ride created.';
-			if (slug) {
+			if (slug && !geocodeError) {
 				try {
 					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
 						replace: isUpdatingExisting
@@ -1870,14 +1923,30 @@
 							</label>
 							<label class="block min-w-0 md:col-span-2">
 								<span class="label mb-1">Start location</span>
-								<input class="input" bind:value={form.startLocationName} placeholder="Meet at..." />
+								<input
+									class="input"
+									value={form.startLocationName}
+									oninput={(event) =>
+										updateSeriesLocationField(
+											'start',
+											'startLocationName',
+											event.currentTarget.value
+										)}
+									placeholder="Meet at..."
+								/>
 							</label>
 							<label class="block min-w-0 md:col-span-2">
 								<span class="label mb-1">Start address</span>
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
-										bind:value={form.startLocationAddress}
+										value={form.startLocationAddress}
+										oninput={(event) =>
+											updateSeriesLocationField(
+												'start',
+												'startLocationAddress',
+												event.currentTarget.value
+											)}
 										placeholder="123 Main St, City, ST"
 									/>
 									<button
@@ -1894,7 +1963,9 @@
 								<span class="label mb-1">End location</span>
 								<input
 									class="input"
-									bind:value={form.endLocationName}
+									value={form.endLocationName}
+									oninput={(event) =>
+										updateSeriesLocationField('end', 'endLocationName', event.currentTarget.value)}
 									placeholder="Optional finish point"
 								/>
 							</label>
@@ -1903,7 +1974,13 @@
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
-										bind:value={form.endLocationAddress}
+										value={form.endLocationAddress}
+										oninput={(event) =>
+											updateSeriesLocationField(
+												'end',
+												'endLocationAddress',
+												event.currentTarget.value
+											)}
 										placeholder="Optional finish address"
 									/>
 									<button
@@ -2187,17 +2264,35 @@
 					<div class="editor-section-header flex-wrap">
 						<div class="editor-section-icon"><IconMail class="h-4 w-4" /></div>
 						<h2 class="editor-section-title">Reminder Emails</h2>
-						<button
-							type="button"
-							class="btn btn-sm preset-outlined-secondary-500 ml-auto min-h-11 gap-1"
-							onclick={addEmailTemplate}
-						>
-							<IconPlus class="h-3.5 w-3.5" />
-							Add template
-						</button>
+						<div class="ml-auto flex flex-wrap items-center gap-2">
+							{#if !form.emailTemplates.length}
+								<button
+									type="button"
+									class="btn btn-sm border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-11 gap-1 border"
+									onclick={restoreDefaultEmailTemplates}
+								>
+									<IconUndo2 class="h-3.5 w-3.5" aria-hidden="true" />
+									Restore default reminder
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="btn btn-sm border-surface-300 text-surface-50 hover:bg-surface-800 min-h-11 gap-1 border"
+								onclick={addEmailTemplate}
+							>
+								<IconPlus class="h-3.5 w-3.5" aria-hidden="true" />
+								Add template
+							</button>
+						</div>
 					</div>
 					<div class="p-5 pt-4">
 						<div class="space-y-4">
+							{#if !form.emailTemplates.length}
+								<p class="text-sm opacity-70">
+									No reminder emails configured. Add a custom template or restore the default
+									day-before reminder.
+								</p>
+							{/if}
 							{#each form.emailTemplates as template (template.id)}
 								<div class="border-surface-500 min-w-0 border p-4">
 									<div class="grid grid-cols-1 gap-3 md:grid-cols-2">

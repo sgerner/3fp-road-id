@@ -13,7 +13,9 @@
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
-	const galleryImages = $derived(site.photoBucket?.image_assets || []);
+	const galleryImages = $derived(
+		(site.photoBucket?.image_assets || []).filter((image) => image?.href)
+	);
 	const galleryImageSizes =
 		'(min-width: 1440px) 300px, (min-width: 1024px) 31vw, (min-width: 640px) 31vw, calc(50vw - 1.5rem)';
 	const photoCountLabel = $derived(

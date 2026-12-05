@@ -1029,7 +1029,8 @@ export function applyGroupViewerOverlay(snapshot, overlay = null) {
 	const isSocialManager = Boolean(viewer.is_social_manager);
 	const isClaimed = Boolean(snapshot.is_claimed ?? isOwner);
 	const canEdit = sessionIsAdmin || isOwner;
-	const canManageSocial = isClaimed && isSocialManager;
+	const canManageSocial = isClaimed && (sessionIsAdmin || isSocialManager);
+	const canAccessManage = canEdit || canManageSocial;
 	const managedEventIds = new Set(viewer.managed_volunteer_event_ids ?? []);
 
 	const volunteerEvents = Array.isArray(snapshot.volunteer_events)
@@ -1055,6 +1056,7 @@ export function applyGroupViewerOverlay(snapshot, overlay = null) {
 		is_owner: isOwner,
 		is_social_manager: isSocialManager,
 		can_manage_social: canManageSocial,
+		can_access_manage: canAccessManage,
 		asset_buckets: snapshot.asset_buckets,
 		session_user_id: sessionUserId,
 		can_edit: canEdit,
