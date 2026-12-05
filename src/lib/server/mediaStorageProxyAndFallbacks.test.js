@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { registerHooks } from 'node:module';
+import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -297,6 +298,34 @@ let sharedBrowser = null;
 /** @type {{ origin: string, requestedMediaUrls: string[], close: () => Promise<void> } | null} */
 let sharedHarness = null;
 
+function findCachedPlaywrightShells() {
+	const cacheDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH,
+		path.join(os.homedir(), '.cache/ms-playwright')
+	].filter(Boolean);
+	/** @type {string[]} */
+	const paths = [];
+	for (const baseDir of cacheDirs) {
+		if (!baseDir || !existsSync(baseDir)) continue;
+		try {
+			const entries = readdirSync(baseDir).sort().reverse();
+			for (const entry of entries) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					paths.push(
+						path.join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					paths.push(path.join(baseDir, entry, 'chrome-linux64/chrome'));
+					paths.push(path.join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		} catch {
+			// Ignore unreadable cache dirs and fall through to system browsers.
+		}
+	}
+	return paths;
+}
+
 /**
  * @param {{ skip: (msg?: string) => void }} t
  */
@@ -305,7 +334,10 @@ async function getBrowserOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
+		'--disable-gpu',
 		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -314,6 +346,7 @@ async function getBrowserOrSkip(t) {
 		return sharedBrowser;
 	} catch {
 		const candidates = [
+			...findCachedPlaywrightShells(),
 			'/usr/bin/google-chrome',
 			'/usr/bin/google-chrome-stable',
 			'/usr/bin/chromium',
@@ -691,6 +724,10 @@ async function ensureHarness() {
 	return sharedHarness;
 }
 
+before(async () => {
+	await ensureHarness();
+});
+
 after(async () => {
 	await sharedBrowser?.close();
 	sharedBrowser = null;
@@ -711,8 +748,8 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			slug: `community-ride-${idx + 1}`,
 			title: `Community Ride ${idx + 1}`,
 			summary: 'Neighborhood safe-passing social ride open to all speeds.',
-			nextOccurrenceStart: '2026-06-15T01:30:00Z',
-			nextOccurrenceEnd: '2026-06-15T03:00:00Z',
+			nextOccurrenceStart: '2027-06-15T01:30:00Z',
+			nextOccurrenceEnd: '2027-06-15T03:00:00Z',
 			timezone: 'America/Phoenix',
 			startLocationName: 'Tempe Beach Park',
 			startLocationCity: 'Tempe',
@@ -724,10 +761,11 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 	});
 
 	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 	const page = await context.newPage();
 
 	try {
-		await page.goto(`${harness.origin}/ride`, { waitUntil: 'networkidle' });
+		await page.goto(`${harness.origin}/ride`, { waitUntil: 'load' });
 		await page.waitForFunction(() => /** @type {any} */ (window).__MEDIA_HARNESS_READY === true);
 
 		await page.evaluate(
@@ -742,8 +780,8 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 						mapPoints: [],
 						totalRides: 48,
 						browsableRides: 48,
-						defaultMonth: '2026-06',
-						activeMonth: '2026-06',
+						defaultMonth: '2027-06',
+						activeMonth: '2027-06',
 						filters: { limit: 24, page: 1, view: 'list' }
 					}
 				});
@@ -751,10 +789,22 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			{ ridesData: rides }
 		);
 
-		// Wait for initial above-the-fold images to settle
-		await page.waitForTimeout(120);
+		// Wait for initial above-the-fold hero image fallback to decode
+		await page.waitForFunction(
+			() => {
+				const heroImg = document.querySelector('main img');
+				return (
+					heroImg instanceof HTMLImageElement &&
+					heroImg.getAttribute('src') === '/images/default-ride.webp' &&
+					heroImg.complete &&
+					heroImg.naturalWidth > 0
+				);
+			},
+			null,
+			{ timeout: 10_000 }
+		);
 
-		const scrollMetrics = await page.evaluate(async () => {
+		const scrollBounds = await page.evaluate(async () => {
 			const initialHeight = document.documentElement.scrollHeight;
 			let minHeight = initialHeight;
 			let maxCollapsePx = 0;
@@ -774,12 +824,41 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			// Scroll right to pagination nav
 			const nav = document.querySelector('nav[aria-label="Ride pages"]');
 			nav?.scrollIntoView({ behavior: 'instant', block: 'center' });
-			await new Promise((r) => setTimeout(r, 80));
+			await new Promise((r) => setTimeout(r, 60));
 			const finalHeight = document.documentElement.scrollHeight;
 			if (prevHeight - finalHeight > maxCollapsePx) {
 				maxCollapsePx = prevHeight - finalHeight;
 			}
+			return { initialHeight, minHeight, finalHeight, maxCollapsePx };
+		});
 
+		await page.waitForFunction(
+			() => {
+				const photoImgs = Array.from(
+					document.querySelectorAll('article .aspect-\\[16\\/10\\] img')
+				);
+				return (
+					photoImgs.length === 16 &&
+					photoImgs.every(
+						(img) =>
+							img instanceof HTMLImageElement &&
+							img.getAttribute('src') === '/images/default-ride.webp' &&
+							img.complete &&
+							img.naturalWidth > 0
+					)
+				);
+			},
+			null,
+			{ timeout: 10_000 }
+		);
+
+		const scrollMetrics = await page.evaluate((bounds) => {
+			const finalHeightAfterDecode = document.documentElement.scrollHeight;
+			const minHeight = Math.min(bounds.minHeight, finalHeightAfterDecode);
+			const maxCollapsePx = Math.max(
+				bounds.maxCollapsePx,
+				bounds.initialHeight - finalHeightAfterDecode
+			);
 			const articles = Array.from(document.querySelectorAll('article'));
 			const photoCardFrames = articles.filter((el) => el.querySelector('.aspect-\\[16\\/10\\]'));
 			const textOnlyCards = articles.filter((el) => !el.querySelector('.aspect-\\[16\\/10\\]'));
@@ -804,9 +883,9 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			});
 
 			return {
-				initialHeight,
+				initialHeight: bounds.initialHeight,
 				minHeight,
-				finalHeight,
+				finalHeight: finalHeightAfterDecode,
 				maxCollapsePx,
 				photoCardCount: photoCardFrames.length,
 				textOnlyCardCount: textOnlyCards.length,
@@ -814,7 +893,7 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 				visibleBrokenCount: visibleBrokenImgs.length,
 				allCardImgs
 			};
-		});
+		}, scrollBounds);
 
 		assert.equal(
 			scrollMetrics.maxCollapsePx,
@@ -855,10 +934,11 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 	const harness = await ensureHarness();
 
 	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 	const page = await context.newPage();
 
 	try {
-		await page.goto(`${harness.origin}/ride/tempe-twilight`, { waitUntil: 'networkidle' });
+		await page.goto(`${harness.origin}/ride/tempe-twilight`, { waitUntil: 'load' });
 		await page.waitForFunction(() => /** @type {any} */ (window).__MEDIA_HARNESS_READY === true);
 
 		// Set --app-header-height: 77px on .app-shell before mounting /ride/[slug] via a quick boot
@@ -943,7 +1023,26 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 				await new Promise((r) => setTimeout(r, 50));
 			}
 		});
-		await page.waitForTimeout(120);
+		await page.waitForFunction(
+			() => {
+				const heroImg = document.querySelector('main img');
+				const gallerySection = Array.from(document.querySelectorAll('section')).find((sec) =>
+					sec.textContent?.includes('Route and ride vibe')
+				);
+				const tiles = gallerySection
+					? gallerySection.querySelectorAll('.bg-surface-900 [role="img"]').length
+					: 0;
+				return (
+					heroImg instanceof HTMLImageElement &&
+					heroImg.getAttribute('src') === '/images/default-ride.webp' &&
+					heroImg.complete &&
+					heroImg.naturalWidth > 0 &&
+					tiles === 2
+				);
+			},
+			null,
+			{ timeout: 10_000 }
+		);
 
 		const result = await page.evaluate(() => {
 			const heroImg = document.querySelector('main img');
@@ -1136,10 +1235,11 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 	];
 
 	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 	const page = await context.newPage();
 
 	try {
-		await page.goto(`${harness.origin}/`, { waitUntil: 'networkidle' });
+		await page.goto(`${harness.origin}/`, { waitUntil: 'load' });
 		await page.waitForFunction(() => /** @type {any} */ (window).__MEDIA_HARNESS_READY === true);
 
 		for (const tc of routeCases) {
@@ -1156,17 +1256,33 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 					await new Promise((r) => setTimeout(r, 45));
 				}
 			});
-			await page.waitForTimeout(100);
 
 			if (tc.name === '/[siteSlug]/gallery') {
 				// Also open MicrositeGalleryLightbox and verify 0 broken <img> inside dialog
 				await page.locator('button.gallery-item[data-scroll-reveal="stagger"]').first().click();
-				await page.waitForTimeout(80);
 			}
 			if (tc.name === '/groups/[slug]/assets') {
 				await page.locator('button.photo-card').first().click();
-				await page.waitForTimeout(80);
 			}
+
+			await page.waitForFunction(
+				() => {
+					const visibleImgs = Array.from(document.querySelectorAll('img')).filter((img) => {
+						const style = window.getComputedStyle(img);
+						if (style.display === 'none' || style.visibility === 'hidden') return false;
+						const rect = img.getBoundingClientRect();
+						return rect.width > 0 && rect.height > 0;
+					});
+					return visibleImgs.every((img) => {
+						const src = img.getAttribute('src') || '';
+						if (src.startsWith('/api/media/image')) return false;
+						if (src.startsWith('data:image/gif')) return false;
+						return img.complete && img.naturalWidth > 0;
+					});
+				},
+				null,
+				{ timeout: 10_000 }
+			);
 
 			const check = await page.evaluate((routeName) => {
 				const visibleBroken = Array.from(document.querySelectorAll('img'))
