@@ -296,6 +296,26 @@ before(async () => {
 				}
 			});
 			window.__TEST_READY = true;
+		`,
+		'virtual:ride-widget-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import RideWidgetPage from '/src/routes/ride/widget/+page.svelte';
+			mount(RideWidgetPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:merch-checkout-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import MerchCheckoutPage from '/src/routes/merch/checkout/+page.svelte';
+			mount(MerchCheckoutPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
 		`
 	};
 
@@ -336,6 +356,42 @@ before(async () => {
 				return;
 			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride/widget/frame') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end('<!doctype html><title>Widget Frame Preview</title><div>Preview</div>');
+				return;
+			}
+			if (url.pathname === '/api/merch/quote') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/json');
+				res.end(
+					JSON.stringify({
+						ok: true,
+						quote: {
+							subtotalCents: 4500,
+							shippingCents: 649,
+							taxCents: 0,
+							donationCents: 0,
+							totalCents: 5149,
+							requiresAddress: true,
+							printful: {
+								options: [
+									{
+										id: 'STANDARD',
+										name: 'Flat Rate (Standard)',
+										rateCents: 649,
+										minDeliveryDays: 4,
+										maxDeliveryDays: 7
+									}
+								],
+								selectedOptionId: 'STANDARD'
+							}
+						}
+					})
+				);
+				return;
+			}
 			if (url.pathname.startsWith('/api/')) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'application/json');
@@ -383,7 +439,9 @@ before(async () => {
 				const entryMap = {
 					'/__test/volunteer-new': 'virtual:volunteer-new-harness',
 					'/__test/volunteer-edit': 'virtual:volunteer-edit-harness',
-					'/__test/shared-controls': 'virtual:shared-controls-harness'
+					'/__test/shared-controls': 'virtual:shared-controls-harness',
+					'/__test/ride-widget': 'virtual:ride-widget-harness',
+					'/__test/merch-checkout': 'virtual:merch-checkout-harness'
 				};
 				const entry = entryMap[url.pathname];
 				const bodyMarkup =
@@ -533,6 +591,8 @@ before(async () => {
 			entries: [
 				'src/routes/volunteer/new/+page.svelte',
 				'src/routes/volunteer/[slug]/edit/+page.svelte',
+				'src/routes/ride/widget/+page.svelte',
+				'src/routes/merch/checkout/+page.svelte',
 				'src/lib/components/groups/HostOrganizationSelector.svelte',
 				'src/lib/components/map/CoordinatePinPicker.svelte'
 			],
@@ -1649,6 +1709,493 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 		await secondTab.close();
 
 		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Inline comboboxes enforce visual-viewport placement, upward flip, header/action-bar clearance, and null-relatedTarget keyboard persistence across /ride/widget, /volunteer/new, and /merch/checkout', async (t) => {
+	assert.ok(sharedHarness, 'expected shared Vite harness to be initialized');
+
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const screenshotDir = process.env.SAVE_VOLUNTEER_SCREENSHOTS || '';
+	if (screenshotDir) {
+		mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	const navigateReady = async (context, currentPage, url) => {
+		let page = currentPage;
+		let lastError = null;
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			if (!page || page.isClosed()) {
+				page = await context.newPage();
+			}
+			let sawOutdatedOptimizeDep = false;
+			const onResponse = (res) => {
+				if (res.status() === 504) sawOutdatedOptimizeDep = true;
+			};
+			page.on('response', onResponse);
+			try {
+				for (let navAttempt = 0; navAttempt < 3; navAttempt += 1) {
+					sawOutdatedOptimizeDep = false;
+					await page.goto(url, { waitUntil: 'networkidle' });
+					if (sawOutdatedOptimizeDep) {
+						await sharedHarness.vite.waitForRequestsIdle?.();
+						continue;
+					}
+					await page.waitForFunction(() => window.__TEST_READY === true, null, {
+						timeout: 15_000
+					});
+					page.off('response', onResponse);
+					return page;
+				}
+				await page.waitForFunction(() => window.__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				page.off('response', onResponse);
+				return page;
+			} catch (err) {
+				lastError = err;
+				page.off('response', onResponse);
+				await page.close().catch(() => {});
+				page = null;
+			}
+		}
+		throw lastError;
+	};
+
+	try {
+		const context360 = await browser.newContext({
+			viewport: { width: 375, height: 360 },
+			hasTouch: true,
+			isMobile: true
+		});
+
+		// ── 1. /ride/widget at 375x360: SearchableSelect flips upward with 0px hidden and stays open >=120ms after blur ──
+		const hostGroups = buildHostGroupsFixture(1055);
+		const widgetOrgs = hostGroups.map((group, idx) => ({
+			id: group.id,
+			slug: group.slug,
+			name: group.name,
+			city: group.city,
+			state: group.state_region,
+			rideCount: idx < 5 ? 3 : 0
+		}));
+		const widgetFixtureId = sharedHarness.registerFixture({
+			organizations: widgetOrgs,
+			activeOrganizations: widgetOrgs.slice(0, 5),
+			preselectedOrganization: null,
+			legacyWidRetired: false,
+			totalUpcomingRides: 15,
+			origin: sharedHarness.origin
+		});
+
+		let page = await navigateReady(
+			context360,
+			null,
+			`${sharedHarness.origin}/__test/ride-widget?id=${widgetFixtureId}`
+		);
+
+		const orgInput = page.getByRole('combobox', { name: /Organization/i });
+		await orgInput.waitFor({ state: 'visible' });
+		await page.evaluate(() => {
+			const input = document.querySelector('input[role="combobox"]');
+			if (!input) throw new Error('Missing Organization combobox input');
+			const rect = input.getBoundingClientRect();
+			// Position input near bottom of 375x360 keyboard-reduced viewport (~50px space below)
+			window.scrollBy(0, rect.bottom - 310);
+		});
+
+		await orgInput.focus();
+		const widgetListbox = page.locator('[role="listbox"]');
+		await widgetListbox.waitFor({ state: 'visible' });
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: resolve(screenshotDir, 'ride-widget-combobox-375x360.png')
+			});
+		}
+
+		const widgetAudit = await page.evaluate(() => {
+			const input = document.querySelector('input[role="combobox"]');
+			const lb = document.querySelector('[role="listbox"]');
+			const header = document.querySelector('.app-header');
+			if (!input || !lb || !header) throw new Error('Missing widget combobox elements');
+			const inRect = input.getBoundingClientRect();
+			const lbRect = lb.getBoundingClientRect();
+			const headerRect = header.getBoundingClientRect();
+			const vvTop = window.visualViewport?.offsetTop ?? 0;
+			const vvBottom = vvTop + (window.visualViewport?.height ?? window.innerHeight);
+			const hiddenTop = Math.max(0, vvTop - lbRect.top);
+			const hiddenBottom = Math.max(0, lbRect.bottom - vvBottom);
+			const headerOverlap = Math.max(
+				0,
+				Math.min(lbRect.bottom, headerRect.bottom) - Math.max(lbRect.top, headerRect.top)
+			);
+			return {
+				flippedUpward: lbRect.bottom <= inRect.top + 0.5,
+				zIndex: getComputedStyle(lb).zIndex,
+				hiddenPx: Math.round((hiddenTop + hiddenBottom) * 100) / 100,
+				headerOverlapPx: Math.round(headerOverlap * 100) / 100,
+				optionCount: lb.querySelectorAll('[role="option"]').length
+			};
+		});
+
+		assert.equal(
+			widgetAudit.flippedUpward,
+			true,
+			'expected SearchableSelect to flip upward at 375x360'
+		);
+		assert.equal(widgetAudit.zIndex, '50', 'expected SearchableSelect listbox to stack at z-50');
+		assert.equal(
+			widgetAudit.hiddenPx,
+			0,
+			'expected 0px of SearchableSelect listbox hidden outside visualViewport'
+		);
+		assert.equal(
+			widgetAudit.headerOverlapPx,
+			0,
+			'expected 0px overlap between SearchableSelect and .app-header'
+		);
+		assert.equal(
+			widgetAudit.optionCount,
+			80,
+			'expected maxItems=80 options rendered on /ride/widget'
+		);
+
+		// Lowering virtual keyboard fires blur/focusout with relatedTarget === null: must stay open >120ms
+		await page.evaluate(() => {
+			const input = /** @type {HTMLInputElement | null} */ (
+				document.querySelector('input[role="combobox"]')
+			);
+			input?.blur();
+		});
+		await page.waitForTimeout(150);
+		assert.equal(
+			await widgetListbox.isVisible(),
+			true,
+			'expected SearchableSelect listbox to remain open >=120ms after null-relatedTarget blur'
+		);
+
+		// Tapping outside dismisses the open listbox cleanly
+		await page.locator('h1').first().click();
+		await widgetListbox.waitFor({ state: 'hidden' });
+
+		// ── 2. /volunteer/new at 375x360 & iOS Safari visualViewport.height=350px ──
+		const volunteerFixtureId = sharedHarness.registerFixture(buildVolunteerNewFixture());
+		page = await navigateReady(
+			context360,
+			page,
+			`${sharedHarness.origin}/__test/volunteer-new?id=${volunteerFixtureId}`
+		);
+
+		const volHostInput = page.locator('#volunteer-host-organization');
+		await volHostInput.waitFor({ state: 'visible' });
+		await page.evaluate(() => {
+			const input = document.getElementById('volunteer-host-organization');
+			if (!input) throw new Error('Missing #volunteer-host-organization');
+			const rect = input.getBoundingClientRect();
+			// Position combobox just above #volunteer-form-action-bar so it flips upward into tight space
+			window.scrollBy(0, rect.bottom - 290);
+		});
+		await volHostInput.click();
+		const volListbox = page.locator('#volunteer-host-organization-listbox');
+		await volListbox.waitFor({ state: 'visible' });
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: resolve(screenshotDir, 'volunteer-new-host-combobox-375x360.png')
+			});
+		}
+
+		const vol360Audit = await page.evaluate(() => {
+			const lb = document.getElementById('volunteer-host-organization-listbox');
+			const wrapper = lb?.parentElement;
+			const header = document.querySelector('.app-header');
+			const actionBar = document.getElementById('volunteer-form-action-bar');
+			if (!lb || !wrapper || !header || !actionBar) {
+				throw new Error('Missing volunteer combobox, header, or action bar');
+			}
+			const wRect = wrapper.getBoundingClientRect();
+			const hRect = header.getBoundingClientRect();
+			const aRect = actionBar.getBoundingClientRect();
+			const vvTop = window.visualViewport?.offsetTop ?? 0;
+			const vvBottom = vvTop + (window.visualViewport?.height ?? window.innerHeight);
+			const hiddenPx = Math.max(0, vvTop - wRect.top) + Math.max(0, wRect.bottom - vvBottom);
+			const headerOverlapPx = Math.max(
+				0,
+				Math.min(wRect.bottom, hRect.bottom) - Math.max(wRect.top, hRect.top)
+			);
+			const actionOverlapPx = Math.max(
+				0,
+				Math.min(wRect.bottom, aRect.bottom) - Math.max(wRect.top, aRect.top)
+			);
+			const footerTextVisible = (wrapper.textContent || '').includes('Showing 60 of');
+			return {
+				zIndex: getComputedStyle(wrapper).zIndex,
+				maxHeight: parseFloat(getComputedStyle(wrapper).maxHeight),
+				hiddenPx: Math.round(hiddenPx * 100) / 100,
+				headerOverlapPx: Math.round(headerOverlapPx * 100) / 100,
+				actionOverlapPx: Math.round(actionOverlapPx * 100) / 100,
+				footerTextVisible,
+				optionCount: lb.querySelectorAll('[role="option"]').length
+			};
+		});
+
+		assert.equal(vol360Audit.zIndex, '65', 'expected HostOrganizationSelector dropdown at z-[65]');
+		assert.equal(vol360Audit.hiddenPx, 0, 'expected 0px hidden at 375x360 on /volunteer/new');
+		assert.equal(
+			vol360Audit.headerOverlapPx,
+			0,
+			'expected 0px overlap with .app-header at 375x360'
+		);
+		assert.equal(
+			vol360Audit.actionOverlapPx,
+			0,
+			'expected 0px overlap with #volunteer-form-action-bar at 375x360'
+		);
+		assert.ok(
+			vol360Audit.maxHeight < 160,
+			`expected clamped maxHeight < 160px, got ${vol360Audit.maxHeight}px`
+		);
+		assert.equal(
+			vol360Audit.footerTextVisible,
+			false,
+			'expected match-count footer to hide when clamped maxHeight < 160px'
+		);
+		assert.equal(vol360Audit.optionCount, 60, 'expected all 60 directory options preserved');
+
+		// ── 3. /merch/checkout at 375x360: upward #state combobox clears .app-header and AL - Alabama is tappable ──
+		const cartSeed = [
+			{
+				variantId: 'var-jersey-m',
+				productName: '3FP Jersey',
+				productImageUrl: '',
+				variantName: 'Medium',
+				optionValues: { size: 'M' },
+				partnerProvider: 'printful',
+				priceCents: 4500,
+				quantity: 1
+			}
+		];
+		await context360.addInitScript(
+			([key, value]) => window.localStorage.setItem(key, value),
+			['3fp_merch_cart_main', JSON.stringify(cartSeed)]
+		);
+		const checkoutFixtureId = sharedHarness.registerFixture({
+			loadError: '',
+			canceled: false,
+			store: { id: 'store-main', slug: 'main', name: '3 Feet Please Merch' },
+			taxSettings: { mode: 'none', flat_rate_bps: 0, notes: '' },
+			fulfillmentMethods: [],
+			canCheckout: true,
+			publishableKey: 'pub-test-placeholder',
+			connectedAccountId: 'acct_connected_123',
+			user: null
+		});
+
+		page = await navigateReady(
+			context360,
+			page,
+			`${sharedHarness.origin}/__test/merch-checkout?id=${checkoutFixtureId}`
+		);
+
+		const stateInput = page.locator('#state');
+		await stateInput.waitFor({ state: 'visible' });
+		await page.evaluate(() => {
+			const control = document.getElementById('state-control');
+			if (!control) throw new Error('Missing #state-control');
+			const rect = control.getBoundingClientRect();
+			// Scroll #state near bottom edge of 375x360 viewport (340px bottom, mirroring live mobile audit)
+			window.scrollBy(0, rect.bottom - 340);
+		});
+
+		await stateInput.click();
+		const stateContent = page.locator('[data-scope="combobox"][data-part="content"]');
+		await stateContent.waitFor({ state: 'visible' });
+		const alOption = page.locator('#state-option-AL');
+		await alOption.waitFor({ state: 'visible' });
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: resolve(screenshotDir, 'merch-checkout-state-combobox-375x360.png')
+			});
+		}
+
+		const checkoutAudit = await page.evaluate(() => {
+			const control = document.getElementById('state-control');
+			const content = document.querySelector('[data-scope="combobox"][data-part="content"]');
+			const al = document.getElementById('state-option-AL');
+			const header = document.querySelector('.app-header');
+			if (!control || !content || !al || !header) {
+				throw new Error('Missing checkout combobox elements');
+			}
+			const ctrlRect = control.getBoundingClientRect();
+			const contentRect = content.getBoundingClientRect();
+			const alRect = al.getBoundingClientRect();
+			const headerRect = header.getBoundingClientRect();
+			const headerOverlapPx = Math.max(
+				0,
+				Math.min(contentRect.bottom, headerRect.bottom) - Math.max(contentRect.top, headerRect.top)
+			);
+			const hitX = Math.round(alRect.left + alRect.width / 2);
+			const hitY = Math.round(alRect.top + alRect.height / 2);
+			const hitEl = document.elementFromPoint(hitX, hitY);
+			return {
+				zIndex: getComputedStyle(content).zIndex,
+				flippedUpward: contentRect.bottom <= ctrlRect.top + 1,
+				matchesControlWidth: Math.abs(contentRect.width - ctrlRect.width) <= 2,
+				headerOverlapPx: Math.round(headerOverlapPx * 100) / 100,
+				alBelowHeader: alRect.top >= headerRect.bottom - 0.5,
+				alHitTargetMatches: Boolean(hitEl && al.contains(hitEl)),
+				hitX,
+				hitY
+			};
+		});
+
+		assert.equal(checkoutAudit.zIndex, '65', 'expected /merch/checkout Combobox.Content at z-[65]');
+		assert.equal(
+			checkoutAudit.flippedUpward,
+			true,
+			'expected /merch/checkout #state menu to flip upward'
+		);
+		assert.equal(
+			checkoutAudit.matchesControlWidth,
+			true,
+			'expected /merch/checkout Combobox.Content to match full #state-control width'
+		);
+		assert.equal(
+			checkoutAudit.headerOverlapPx,
+			0,
+			'expected 0px overlap between upward #state menu and .app-header'
+		);
+		assert.equal(
+			checkoutAudit.alBelowHeader,
+			true,
+			'expected AL - Alabama option to sit cleanly below .app-header'
+		);
+		assert.equal(
+			checkoutAudit.alHitTargetMatches,
+			true,
+			'expected touch hit-testing at AL - Alabama center to hit the option rather than .app-header'
+		);
+
+		await page.touchscreen.tap(checkoutAudit.hitX, checkoutAudit.hitY);
+		await stateContent.waitFor({ state: 'hidden' });
+		assert.equal(await stateInput.inputValue(), 'AL', 'expected tapping AL - Alabama to commit AL');
+
+		await context360.close();
+
+		// ── 4. Simulated iOS Safari keyboard (layout 375x812, visualViewport.height = 350px) on /volunteer/new ──
+		const iosContext = await browser.newContext({
+			viewport: { width: 375, height: 812 },
+			hasTouch: true,
+			isMobile: true
+		});
+		await iosContext.addInitScript(() => {
+			const listeners = new Map();
+			const vvState = {
+				width: 375,
+				height: 350,
+				offsetTop: 0,
+				offsetLeft: 0,
+				pageTop: 0,
+				pageLeft: 0,
+				scale: 1,
+				addEventListener(type, fn) {
+					if (!listeners.has(type)) listeners.set(type, new Set());
+					listeners.get(type).add(fn);
+				},
+				removeEventListener(type, fn) {
+					listeners.get(type)?.delete(fn);
+				}
+			};
+			Object.defineProperty(window, 'visualViewport', {
+				configurable: true,
+				get: () => vvState
+			});
+			/** @type {any} */ (window).__setMockVisualViewport = (patch) => {
+				Object.assign(vvState, patch);
+				for (const fn of listeners.get('resize') ?? []) fn(new Event('resize'));
+				for (const fn of listeners.get('scroll') ?? []) fn(new Event('scroll'));
+			};
+		});
+
+		const iosPage = await navigateReady(
+			iosContext,
+			null,
+			`${sharedHarness.origin}/__test/volunteer-new?id=${volunteerFixtureId}`
+		);
+		const iosHostInput = iosPage.locator('#volunteer-host-organization');
+		await iosHostInput.waitFor({ state: 'visible' });
+		await iosPage.evaluate(() => {
+			const input = document.getElementById('volunteer-host-organization');
+			if (!input) throw new Error('Missing #volunteer-host-organization');
+			const rect = input.getBoundingClientRect();
+			// Position input inside the 350px visual viewport near the keyboard top (bottom ~310px)
+			window.scrollBy(0, rect.bottom - 310);
+		});
+		await iosHostInput.click();
+		const iosListbox = iosPage.locator('#volunteer-host-organization-listbox');
+		await iosListbox.waitFor({ state: 'visible' });
+
+		if (screenshotDir) {
+			await iosPage.screenshot({
+				path: resolve(screenshotDir, 'volunteer-new-ios-keyboard-375x812-vv350.png')
+			});
+		}
+
+		const iosAudit = await iosPage.evaluate(() => {
+			const lb = document.getElementById('volunteer-host-organization-listbox');
+			const wrapper = lb?.parentElement;
+			const header = document.querySelector('.app-header');
+			const actionBar = document.getElementById('volunteer-form-action-bar');
+			if (!lb || !wrapper || !header || !actionBar || !window.visualViewport) {
+				throw new Error('Missing iOS volunteer elements');
+			}
+			const wRect = wrapper.getBoundingClientRect();
+			const hRect = header.getBoundingClientRect();
+			const aRect = actionBar.getBoundingClientRect();
+			const vvTop = window.visualViewport.offsetTop;
+			const vvBottom = vvTop + window.visualViewport.height;
+			const hiddenBehindKeyboardPx = Math.max(0, wRect.bottom - vvBottom);
+			const hiddenAboveViewportPx = Math.max(0, vvTop - wRect.top);
+			const headerOverlapPx = Math.max(
+				0,
+				Math.min(wRect.bottom, hRect.bottom) - Math.max(wRect.top, hRect.top)
+			);
+			const actionOverlapPx =
+				aRect.top < vvBottom
+					? Math.max(0, Math.min(wRect.bottom, aRect.bottom) - Math.max(wRect.top, aRect.top))
+					: 0;
+			return {
+				hiddenBehindKeyboardPx: Math.round(hiddenBehindKeyboardPx * 100) / 100,
+				hiddenAboveViewportPx: Math.round(hiddenAboveViewportPx * 100) / 100,
+				headerOverlapPx: Math.round(headerOverlapPx * 100) / 100,
+				actionOverlapPx: Math.round(actionOverlapPx * 100) / 100
+			};
+		});
+
+		assert.equal(
+			iosAudit.hiddenBehindKeyboardPx,
+			0,
+			'expected 0px of HostOrganizationSelector hidden behind iOS Safari 350px visualViewport keyboard'
+		);
+		assert.equal(iosAudit.hiddenAboveViewportPx, 0);
+		assert.equal(
+			iosAudit.headerOverlapPx,
+			0,
+			'expected 0px overlap with .app-header under iOS keyboard'
+		);
+		assert.equal(
+			iosAudit.actionOverlapPx,
+			0,
+			'expected 0px overlap with #volunteer-form-action-bar under iOS keyboard'
+		);
+
+		await iosContext.close();
 	} finally {
 		await browser.close();
 	}
