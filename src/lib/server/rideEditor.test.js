@@ -1763,9 +1763,26 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 		});
 		await page.waitForFunction(() => Reflect.get(window, '__EDITOR_MOUNTED') === true);
 
+		/**
+		 * @param {() => boolean} predicate
+		 * @param {string} label
+		 */
+		async function waitForServerState(predicate, label, timeoutMs = 10_000) {
+			const deadline = Date.now() + timeoutMs;
+			while (!predicate()) {
+				if (Date.now() >= deadline) {
+					throw new Error(`Timed out waiting for ${label}`);
+				}
+				await new Promise((r) => setTimeout(r, 20));
+			}
+		}
+
 		// 1. Save series with endLocationName="Bar/Restaurant" and blank endLocationAddress -> zero geocode calls
-		await page.getByRole('button', { name: 'Save changes' }).first().click();
+		const saveChangesBtn = page.getByRole('button', { name: 'Save changes' }).first();
+		await saveChangesBtn.click();
+		await waitForServerState(() => savedSeriesPayloads.length === 1, 'first series save');
 		await page.waitForFunction(() => document.body.textContent?.includes('Ride updated.'));
+		await saveChangesBtn.waitFor({ state: 'visible' });
 		assert.deepEqual(geocodeQueries, []);
 		assert.equal(savedSeriesPayloads.length, 1);
 		assert.equal(savedSeriesPayloads[0].endLocationName, 'Bar/Restaurant');
@@ -1775,9 +1792,9 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 
 		// 2. Enter a distant (>500km) finish address -> geocoded once, coordinates rejected
 		await page.getByLabel('End address').fill('La Rambla, Barcelona');
-		await page.getByRole('button', { name: 'Save changes' }).first().click();
-		await page.waitForFunction(() => window && true);
-		await new Promise((r) => setTimeout(r, 150));
+		await saveChangesBtn.click();
+		await waitForServerState(() => savedSeriesPayloads.length === 2, 'second series save');
+		await saveChangesBtn.waitFor({ state: 'visible' });
 		assert.deepEqual(geocodeQueries, ['La Rambla, Barcelona']);
 		assert.equal(savedSeriesPayloads.length, 2);
 		assert.equal(savedSeriesPayloads[1].endLocationAddress, 'La Rambla, Barcelona');
@@ -1789,8 +1806,10 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 		await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
 		await page.locator('select').first().selectOption('occ-tip-1');
 		await page.getByLabel('End location override').fill('Bar/Restaurant');
-		await page.getByRole('button', { name: 'Save occurrence' }).click();
-		await new Promise((r) => setTimeout(r, 150));
+		const saveOccurrenceBtn = page.getByRole('button', { name: 'Save occurrence' });
+		await saveOccurrenceBtn.click();
+		await waitForServerState(() => savedOccurrencePayloads.length === 1, 'first occurrence save');
+		await saveOccurrenceBtn.waitFor({ state: 'visible' });
 		assert.deepEqual(geocodeQueries, []);
 		assert.equal(savedOccurrencePayloads.length, 1);
 		assert.equal(savedOccurrencePayloads[0].endLocationName, 'Bar/Restaurant');
@@ -1798,15 +1817,17 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 		assert.equal(savedOccurrencePayloads[0].endLatitude, null);
 
 		await page.getByLabel('End address override').fill('La Rambla, Barcelona');
-		await page.getByRole('button', { name: 'Save occurrence' }).click();
-		await new Promise((r) => setTimeout(r, 150));
+		await saveOccurrenceBtn.click();
+		await waitForServerState(() => savedOccurrencePayloads.length === 2, 'second occurrence save');
+		await saveOccurrenceBtn.waitFor({ state: 'visible' });
 		assert.deepEqual(geocodeQueries, ['La Rambla, Barcelona']);
 		assert.equal(savedOccurrencePayloads.length, 2);
 		assert.equal(savedOccurrencePayloads[1].endLatitude, null);
 
 		await page.getByLabel('End address override').fill('730 S Mill Ave, Tempe, AZ');
-		await page.getByRole('button', { name: 'Save occurrence' }).click();
-		await new Promise((r) => setTimeout(r, 150));
+		await saveOccurrenceBtn.click();
+		await waitForServerState(() => savedOccurrencePayloads.length === 3, 'third occurrence save');
+		await saveOccurrenceBtn.waitFor({ state: 'visible' });
 		assert.equal(savedOccurrencePayloads.length, 3);
 		assert.equal(savedOccurrencePayloads[2].endLatitude, 33.4235);
 		assert.equal(savedOccurrencePayloads[2].endLongitude, -111.94);

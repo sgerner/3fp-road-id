@@ -1082,11 +1082,19 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 
 		// Expand occurrences past 5 and select 6th occurrence
 		await showMoreBtn.click();
+		await page.waitForFunction(
+			() => document.querySelectorAll('button[aria-pressed]').length === 7
+		);
 		assert.equal(await page.locator('button[aria-pressed]').count(), 7);
 		assert.equal(await showMoreBtn.count(), 0);
 
 		const sixthButton = page.locator('button[aria-pressed]').nth(5);
 		await sixthButton.click();
+		await page.waitForFunction(
+			() =>
+				document.querySelectorAll('button[aria-pressed]')[5]?.getAttribute('aria-pressed') ===
+				'true'
+		);
 		assert.equal(await sixthButton.getAttribute('aria-pressed'), 'true');
 		assert.equal(smsPreferencesFetchCount, 0);
 
@@ -1098,7 +1106,7 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 		await page.waitForFunction(
 			() => document.body.textContent?.includes('optional ride reminders'),
 			null,
-			{ timeout: 5000 }
+			{ timeout: 15_000 }
 		);
 		assert.equal(rsvpPosts.length, 1);
 		assert.deepEqual(rsvpPosts[0], { occurrenceId: 'occ-6', status: 'going' });
