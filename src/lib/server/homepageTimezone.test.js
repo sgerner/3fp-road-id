@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -155,20 +156,24 @@ const BASE_VIRTUAL_MODULES = {
 
 before(async () => {
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
+	const ssrCacheDir = mkdtempSync(join(tmpdir(), 'homepage-tz-ssr-vite-'));
 	const ssrScript = `
 		import { resolve } from 'node:path';
 		import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 		import { createServer } from 'vite';
 
 		const rootDir = ${JSON.stringify(ROOT_DIR)};
+		const cacheDir = ${JSON.stringify(ssrCacheDir)};
 		const virtuals = ${JSON.stringify(BASE_VIRTUAL_MODULES)};
 		const nullPrefix = String.fromCharCode(0);
 		const vite = await createServer({
 			root: rootDir,
+			cacheDir,
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
-			server: { middlewareMode: true, hmr: false, ws: false },
+			optimizeDeps: { noDiscovery: true },
+			server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 			plugins: [
 				{
 					name: 'virtual-ssr',
@@ -195,12 +200,17 @@ before(async () => {
 		}
 	`;
 
-	const ssrRaw = execFileSync(process.execPath, ['--input-type=module', '-e', ssrScript], {
-		cwd: ROOT_DIR,
-		env: { ...process.env, TZ: 'UTC' },
-		encoding: 'utf8',
-		maxBuffer: 32 * 1024 * 1024
-	});
+	let ssrRaw;
+	try {
+		ssrRaw = execFileSync(process.execPath, ['--input-type=module', '-e', ssrScript], {
+			cwd: ROOT_DIR,
+			env: { ...process.env, TZ: 'UTC' },
+			encoding: 'utf8',
+			maxBuffer: 32 * 1024 * 1024
+		});
+	} finally {
+		rmSync(ssrCacheDir, { recursive: true, force: true });
+	}
 	const ssrResult = JSON.parse(ssrRaw);
 
 	// 2. Build client hydration bundle
@@ -221,30 +231,37 @@ before(async () => {
 		`
 	};
 
-	const clientBuild = await buildVite({
-		root: ROOT_DIR,
-		configFile: false,
-		logLevel: 'silent',
-		plugins: [
-			createVirtualPlugin(clientVirtuals),
-			tailwindcss(),
-			svelte({ preprocess: vitePreprocess() })
-		],
-		build: {
-			write: false,
-			minify: false,
-			cssCodeSplit: false,
-			rollupOptions: {
-				input: 'virtual:homepage-client-entry',
-				output: {
-					format: 'es',
-					codeSplitting: false,
-					entryFileNames: 'bundle.js',
-					assetFileNames: 'bundle[extname]'
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'homepage-tz-client-vite-'));
+	let clientBuild;
+	try {
+		clientBuild = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [
+				createVirtualPlugin(clientVirtuals),
+				tailwindcss(),
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:homepage-client-entry',
+					output: {
+						format: 'es',
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
 				}
 			}
-		}
-	});
+		});
+	} finally {
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 
 	const rawBuild = /** @type {any} */ (clientBuild);
 	const outputs = Array.isArray(rawBuild) ? rawBuild[0].output : rawBuild.output;
