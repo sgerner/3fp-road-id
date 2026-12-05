@@ -3,7 +3,8 @@ import { requireGroupDonationManager, requireMainDonationManager } from '#lib/se
 import {
 	connectPrintfulForStore,
 	getMerchStoreBySlug,
-	getOrCreateGroupMerchStore
+	getOrCreateGroupMerchStore,
+	syncPrintfulCatalogForStore
 } from '#lib/server/merch';
 import { exchangePrintfulAuthorizationCode, parsePrintfulStateToken } from '#lib/server/printful';
 
@@ -67,15 +68,28 @@ export const GET = async ({ url, cookies }) => {
 		throw redirect(303, buildReturnUrl(returnPath, 'error', 'oauth_exchange_failed'));
 	}
 
+	let connectedStore = null;
+	let connectedSummary = null;
 	try {
-		const store =
+		connectedStore =
 			state.type === 'group'
 				? await getOrCreateGroupMerchStore(auth.group)
 				: await getMerchStoreBySlug('main');
-		await connectPrintfulForStore({ store, tokenSet });
+		connectedSummary = await connectPrintfulForStore({ store: connectedStore, tokenSet });
 	} catch (error) {
 		console.error('Failed to persist Printful connection', error);
 		throw redirect(303, buildReturnUrl(returnPath, 'error', 'save_failed'));
+	}
+
+	const resolvedPrintfulStoreId = Number(
+		connectedSummary?.printful_store_id ?? connectedStore?.printful_store_id ?? 0
+	);
+	if (connectedStore?.id && resolvedPrintfulStoreId > 0) {
+		try {
+			await syncPrintfulCatalogForStore({ storeId: connectedStore.id });
+		} catch (syncError) {
+			console.error('Initial Printful catalog sync on OAuth callback failed', syncError);
+		}
 	}
 
 	throw redirect(303, buildReturnUrl(returnPath, 'connected'));
