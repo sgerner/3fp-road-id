@@ -11,6 +11,9 @@
 		"build": "vite build",
 		"preview": "vite preview",
 		"test": "node --test src/lib/server/*.test.js src/lib/security/*.test.js",
+		"test:unit": "node scripts/run-test-tier.mjs unit --test-concurrency=4",
+		"test:browser": "node scripts/run-test-tier.mjs browser --test-concurrency=1",
+		"test:integration": "node scripts/run-test-tier.mjs database --test-concurrency=2",
 		"test:farin": "bash ops/farin/test-deployer.sh",
 		"test:db": "node scripts/test-db.mjs",
 		"test:stripe-webhook": "node scripts/with-webhook-test-server.mjs",
@@ -95,8 +98,9 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"overrides": {
-		"dompurify": "3.4.18",
+		"dompurify": "3.5.1",
 		"htmlparser2": "12.0.0",
+		"minimatch": "11.0.10",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
 		"tar": "8.0.5",
