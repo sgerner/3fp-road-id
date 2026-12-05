@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { parseDocument } from 'htmlparser2';
-import { createServer } from 'vite';
+import { chromium } from 'playwright';
+import { build as buildVite, createServer } from 'vite';
 import { buildModeRequestBody } from '../ai/assistantHelpers.js';
 import { buildLearnCardExcerpt, generateLearnReadingAid } from '../learn/readingAid.js';
 import {
@@ -1464,8 +1468,19 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 			assert.deepEqual(nestedInteractive, [], 'no nested interactive controls inside <summary>');
 		}
 
+		const lawsSearchInputs = findElements(
+			utahDoc,
+			(el) => el.name === 'input' && el.attribs?.id === 'laws-search'
+		);
+		assert.equal(lawsSearchInputs.length, 1, 'keeps id="laws-search" on the <input> element');
+		assert.match(
+			lawsSearchInputs[0].attribs?.class || '',
+			/(?:^|\s)scroll-mt-(?:\[calc\(var\(--app-header-height(?:,[^)]+)?\)\+5rem\)\]|40)(?=\s|$)/,
+			'offsets #laws-search scroll margin so its label clears sticky .app-header'
+		);
+
 		const interactiveControls = [
-			...findElements(utahDoc, (el) => el.name === 'input' && el.attribs?.id === 'laws-search'),
+			...lawsSearchInputs,
 			...findElements(utahDoc, (el) => el.name === 'button'),
 			...quickJumpLinks,
 			...findElements(utahDetails[0], (el) => el.name === 'a')
@@ -1681,5 +1696,433 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 				el.attribs?.href === 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
 		);
 		assert.equal(micrositeNewMexicoLink.length, 1);
+	});
+
+	test('Find a state law anchor clears sticky .app-header and Clear law search syncs openSlugs to ["alabama"]', async (t) => {
+		const launchArgs = [
+			'--no-sandbox',
+			'--disable-setuid-sandbox',
+			'--disable-gpu',
+			'--disable-dev-shm-usage',
+			'--disable-extensions',
+			'--disable-background-networking',
+			'--disable-webgl',
+			'--disable-webgl2'
+		];
+
+		/** @type {import('playwright').Browser | null} */
+		let browser = null;
+		try {
+			browser = await chromium.launch({ headless: true, args: launchArgs });
+		} catch {
+			/** @type {string[]} */
+			const candidates = [];
+			const cacheDirs = [
+				process.env.PLAYWRIGHT_BROWSERS_PATH,
+				join(homedir(), '.cache/ms-playwright')
+			];
+			for (const baseDir of cacheDirs) {
+				if (!baseDir || !existsSync(baseDir)) continue;
+				for (const entry of readdirSync(baseDir).sort().reverse()) {
+					if (entry.startsWith('chromium_headless_shell-')) {
+						candidates.push(
+							join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+						);
+					} else if (entry.startsWith('chromium-')) {
+						candidates.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+						candidates.push(join(baseDir, entry, 'chrome-linux/chrome'));
+					}
+				}
+			}
+			candidates.push(
+				'/usr/bin/google-chrome',
+				'/usr/bin/google-chrome-stable',
+				'/usr/bin/chromium',
+				'/usr/bin/chromium-browser'
+			);
+			const executablePath = candidates.find((candidate) => existsSync(candidate));
+			if (!executablePath) {
+				t.skip('No Chromium or Chrome executable available for Playwright test');
+				return;
+			}
+			browser = await chromium.launch({ headless: true, executablePath, args: launchArgs });
+		}
+
+		const clientCacheDir = mkdtempSync(join(tmpdir(), 'safe-passing-laws-client-vite-'));
+		/** @type {http.Server | null} */
+		let server = null;
+
+		try {
+			/** @type {Record<string, string>} */
+			const browserVirtualModules = {
+				'$app/state': `
+					export const page = {
+						get url() {
+							return new URL(globalThis.__ROUTE_HREF || globalThis.location?.href || 'http://127.0.0.1/learn/safe-passing-laws');
+						},
+						get data() {
+							return globalThis.__PAGE_DATA || {};
+						},
+						state: {},
+						error: null
+					};
+				`,
+				'$app/env': `
+					export const browser = true;
+					export const dev = false;
+					export const building = false;
+				`,
+				'$app/environment': `
+					export const browser = true;
+					export const dev = false;
+					export const building = false;
+				`,
+				'$app/env/public': `
+					export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+					export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+					export const PUBLIC_TURNSTILE_SITE_KEY = '';
+					export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+					export const PUBLIC_URL_BASE = 'https://3fp.org';
+				`,
+				'$env/static/public': `
+					export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+					export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+					export const PUBLIC_TURNSTILE_SITE_KEY = '';
+					export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+					export const PUBLIC_URL_BASE = 'https://3fp.org';
+				`,
+				'$app/navigation': `
+					export async function goto(url) {
+						const next = url instanceof URL ? url.toString() : String(url);
+						window.history.replaceState(window.history.state, '', next);
+						globalThis.__ROUTE_HREF = window.location.href;
+					}
+					export function afterNavigate() {}
+					export function beforeNavigate() {}
+					export function onNavigate() {}
+					export function replaceState(url) {
+						const next = url instanceof URL ? url.toString() : String(url);
+						window.history.replaceState(window.history.state, '', next);
+						globalThis.__ROUTE_HREF = window.location.href;
+					}
+					export function pushState() {}
+					export async function invalidate() {}
+					export async function invalidateAll() {}
+					export async function refreshAll() {}
+					export async function preloadData() {}
+					export async function preloadCode() {}
+				`,
+				'$app/forms': `
+					export function enhance() {
+						return { destroy() {} };
+					}
+				`,
+				'virtual:safe-passing-laws-harness': `
+					import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
+					import '/src/app.css';
+					import RootLayout from '/src/routes/+layout.svelte';
+					import LearnLayout from '/src/routes/learn/+layout.svelte';
+					import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
+
+					let activeInstance = null;
+
+					globalThis.__mountLawsRoute = async ({ href, data }) => {
+						const appTarget = document.getElementById('app');
+						if (activeInstance) {
+							unmount(activeInstance);
+							activeInstance = null;
+						}
+						appTarget.innerHTML = '';
+						window.scrollTo(0, 0);
+						const resolvedUrl = new URL(href, window.location.origin);
+						window.history.replaceState(null, '', resolvedUrl.pathname + resolvedUrl.search + resolvedUrl.hash);
+						globalThis.__ROUTE_HREF = window.location.href;
+						globalThis.__PAGE_DATA = data;
+
+						const pageSnippet = createRawSnippet(() => ({
+							render: () => '<div data-laws-leaf></div>',
+							setup(target) {
+								const leaf = mount(SafePassingLawsPage, { target, props: { data } });
+								return () => unmount(leaf);
+							}
+						}));
+
+						const learnSnippet = createRawSnippet(() => ({
+							render: () => '<div data-learn-slot></div>',
+							setup(target) {
+								const learn = mount(LearnLayout, { target, props: { children: pageSnippet } });
+								return () => unmount(learn);
+							}
+						}));
+
+						flushSync(() => {
+							activeInstance = mount(RootLayout, {
+								target: appTarget,
+								props: {
+									data: {
+										user: null,
+										userProfile: null,
+										ownedGroups: [],
+										claimedCodes: [],
+										isMicrosite: false,
+										turnstileEnabled: false
+									},
+									children: learnSnippet
+								}
+							});
+						});
+
+						await tick();
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+					};
+
+					window.__LAWS_HARNESS_READY = true;
+				`
+			};
+
+			const buildResult = await buildVite({
+				root: PROJECT_ROOT,
+				cacheDir: clientCacheDir,
+				configFile: false,
+				logLevel: 'error',
+				resolve: {
+					alias: {
+						'#lib': resolve(PROJECT_ROOT, 'src/lib')
+					}
+				},
+				plugins: [
+					{
+						name: 'safe-passing-laws-browser-virtuals',
+						resolveId(id) {
+							if (id in browserVirtualModules) return `\0${id}`;
+							return null;
+						},
+						load(id) {
+							if (id.startsWith('\0')) {
+								const key = id.slice(1);
+								if (key in browserVirtualModules) return browserVirtualModules[key];
+							}
+							return null;
+						}
+					},
+					svelte({ preprocess: vitePreprocess() }),
+					tailwindcss()
+				],
+				build: {
+					write: false,
+					minify: false,
+					cssCodeSplit: false,
+					rollupOptions: {
+						input: 'virtual:safe-passing-laws-harness',
+						output: {
+							codeSplitting: false,
+							entryFileNames: 'harness.js',
+							assetFileNames: 'harness.[ext]'
+						}
+					}
+				}
+			});
+
+			const outputs = Array.isArray(buildResult)
+				? buildResult[0].output
+				: 'output' in buildResult
+					? buildResult.output
+					: [];
+
+			let harnessJs = '';
+			let harnessCss = '';
+			for (const item of outputs) {
+				if (item.type === 'chunk' && item.fileName === 'harness.js') {
+					harnessJs = item.code;
+				} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+					harnessCss =
+						typeof item.source === 'string'
+							? item.source
+							: Buffer.from(item.source).toString('utf8');
+				}
+			}
+			assert.ok(harnessJs && harnessCss, 'built client harness JS and CSS');
+
+			const appHtml = `<!doctype html>
+<html lang="en" class="dark" data-theme="3fp">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="stylesheet" href="/__harness.css" />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script type="module" src="/__harness.js"></script>
+</body>
+</html>`;
+
+			server = http.createServer((req, res) => {
+				const url = new URL(req.url || '/', 'http://127.0.0.1');
+				if (url.pathname === '/__harness.js') {
+					res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+					res.end(harnessJs);
+					return;
+				}
+				if (url.pathname === '/__harness.css') {
+					res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+					res.end(harnessCss);
+					return;
+				}
+				if (url.pathname.endsWith('.webp') || url.pathname.endsWith('.png')) {
+					res.writeHead(200, { 'content-type': 'image/svg+xml' });
+					res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+					return;
+				}
+				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				res.end(appHtml);
+			});
+
+			await new Promise((resolveListen) =>
+				server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+			);
+			const addr = server.address();
+			const port = typeof addr === 'object' && addr ? addr.port : 0;
+			const origin = `http://127.0.0.1:${port}`;
+
+			const pageFixtureData = {
+				siteOrigin: 'https://3fp.org',
+				visitorStateCode: 'CO',
+				visitorLocationLabel: 'Denver, CO',
+				article: {
+					slug: 'safe-passing-laws',
+					title: 'US State Safe-Passing Laws (3 Feet Law Directory)',
+					category_slug: 'education',
+					category_name: 'Education'
+				},
+				isProtectedCatalogArticle: true
+			};
+
+			const context = await browser.newContext({
+				viewport: { width: 375, height: 667 },
+				hasTouch: true,
+				isMobile: true
+			});
+			try {
+				await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+				const page = await context.newPage();
+				await page.goto(`${origin}/learn/safe-passing-laws`, { waitUntil: 'load' });
+				await page.waitForFunction(
+					() => Reflect.get(globalThis, '__LAWS_HARNESS_READY') === true,
+					null,
+					{ timeout: 30_000 }
+				);
+
+				// 1. Jump via "Find a state law" on 375x667 and 320x568 clears sticky .app-header (>= 77px)
+				for (const vp of [
+					{ width: 375, height: 667 },
+					{ width: 320, height: 568 }
+				]) {
+					await page.setViewportSize(vp);
+					await page.evaluate(
+						async (payload) => {
+							const fn = Reflect.get(globalThis, '__mountLawsRoute');
+							await fn(payload);
+						},
+						{ href: '/learn/safe-passing-laws', data: pageFixtureData }
+					);
+
+					await page.locator('a[href="#laws-search"]').click();
+					const bounds = await page.evaluate(() => {
+						const header = document.querySelector('.app-header');
+						const label = document.querySelector('label[for="laws-search"]');
+						const input = document.getElementById('laws-search');
+						if (!header || !label || !input) return null;
+						const headerRect = header.getBoundingClientRect();
+						const labelRect = label.getBoundingClientRect();
+						const inputRect = input.getBoundingClientRect();
+						return {
+							headerBottom: headerRect.bottom,
+							labelTop: labelRect.top,
+							inputTop: inputRect.top
+						};
+					});
+					assert.ok(bounds, 'found header, label[for="laws-search"], and #laws-search');
+					assert.ok(
+						bounds.labelTop >= bounds.headerBottom && bounds.labelTop >= 77,
+						`Expected label[for="laws-search"] top (${bounds.labelTop}) >= headerBottom (${bounds.headerBottom}) and >= 77 at ${vp.width}x${vp.height}`
+					);
+					assert.ok(
+						bounds.inputTop >= bounds.headerBottom && bounds.inputTop >= 77,
+						`Expected #laws-search top (${bounds.inputTop}) >= headerBottom (${bounds.headerBottom}) and >= 77 at ${vp.width}x${vp.height}`
+					);
+				}
+
+				// 2. Typing "Virginia" then clicking Clear law search restores all 51 rows and opens ["alabama"]
+				await page.setViewportSize({ width: 375, height: 667 });
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLawsRoute');
+						await fn(payload);
+					},
+					{ href: '/learn/safe-passing-laws', data: pageFixtureData }
+				);
+				await page.locator('#laws-search').fill('Virginia');
+				const duringVirginia = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						total: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+					};
+				});
+				assert.equal(duringVirginia.total, 2, 'Virginia matches Virginia and West Virginia');
+				assert.deepEqual(duringVirginia.openIds, []);
+
+				await page.locator('button[aria-label="Clear law search"]').click();
+				const afterClearVirginia = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						total: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+					};
+				});
+				assert.equal(afterClearVirginia.total, 51);
+				assert.deepEqual(afterClearVirginia.openIds, ['alabama']);
+
+				// 3. Loading ?state=UT#utah then clicking Clear law search restores all 51 rows and opens ["alabama"]
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLawsRoute');
+						await fn(payload);
+					},
+					{ href: '/learn/safe-passing-laws?state=UT#utah', data: pageFixtureData }
+				);
+				const initialUtah = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						total: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+					};
+				});
+				assert.equal(initialUtah.total, 1);
+				assert.deepEqual(initialUtah.openIds, ['utah']);
+
+				await page.locator('button[aria-label="Clear law search"]').click();
+				const afterClearUtah = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						total: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id),
+						pathnameAndSearch:
+							window.location.pathname + window.location.search + window.location.hash
+					};
+				});
+				assert.equal(afterClearUtah.total, 51);
+				assert.deepEqual(afterClearUtah.openIds, ['alabama']);
+				assert.equal(afterClearUtah.pathnameAndSearch, '/learn/safe-passing-laws');
+			} finally {
+				await context.close();
+			}
+		} finally {
+			if (server) {
+				await new Promise((resolveClose) => server?.close(() => resolveClose(undefined)));
+			}
+			await browser.close();
+			rmSync(clientCacheDir, { recursive: true, force: true });
+		}
 	});
 });
