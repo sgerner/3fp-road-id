@@ -1,15 +1,15 @@
 <script>
-	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
-	import { getRideImages } from '#lib/rides/media';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { DEFAULT_RIDE_IMAGE_URL, getRideImages } from '#lib/rides/media';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
+	import IconImage from '@lucide/svelte/icons/image';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconRoute from '@lucide/svelte/icons/route';
@@ -35,28 +35,49 @@
 	const ride = $derived.by(() => data?.ride ?? null);
 	const activity = $derived.by(() => ride?.activity ?? null);
 	const rideDetails = $derived.by(() => ride?.rideDetails ?? {});
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string | null | undefined} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
 	const rideImageSources = $derived.by(() => getRideImages(rideDetails));
 	const rideImages = $derived.by(() =>
 		rideImageSources.map((image) =>
 			optimizedImageUrl(image, { width: 768, height: 512, quality: 64 })
 		)
 	);
-	const leadRideImage = $derived.by(
+	const rawLeadRideImage = $derived.by(
 		() => optimizedImageUrl(rideImageSources[0], { width: 1200, height: 576, quality: 68 }) || null
+	);
+	const leadRideImage = $derived.by(() =>
+		rawLeadRideImage && !failedImageUrls[rawLeadRideImage]
+			? rawLeadRideImage
+			: DEFAULT_RIDE_IMAGE_URL
 	);
 	const occurrences = $derived.by(() => ride?.occurrences ?? []);
 	let rsvpLoadingId = $state('');
 	let rsvpError = $state('');
 	let localRsvpByOccurrence = $state({});
+	let hasSubmittedGoingRsvp = $state(false);
 	let lastRideId = $state(null);
 	let claimLoading = $state(false);
 	let claimError = $state('');
 	let selectedOccurrenceId = $state(null);
+	let visibleOccurrenceCount = $state(5);
 	let nowMs = $state(Date.now());
 	/** @type {HTMLDivElement | null} */
 	let heroRsvpEl = $state(null);
 	let showStickyRsvpBar = $state(false);
 	let viewerTimezone = $state('UTC');
+
+	const MAX_FINISH_DISTANCE_KM = 500;
+	const OCCURRENCE_BATCH_SIZE = 10;
 
 	const canManage = $derived(Boolean(data?.canManage));
 	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
@@ -65,8 +86,47 @@
 	const upcomingOccurrences = $derived(
 		occurrences.filter((occurrence) => isUpcomingOccurrence(occurrence))
 	);
+	const visibleDifficultyLevels = $derived(
+		(ride?.difficultyLevels ?? []).filter(
+			(level) => level?.name && String(level.name).trim().toLowerCase() !== 'uncategorized'
+		)
+	);
+	const visibleRidingDisciplines = $derived(
+		(ride?.ridingDisciplines ?? []).filter(
+			(discipline) =>
+				discipline?.name && String(discipline.name).trim().toLowerCase() !== 'uncategorized'
+		)
+	);
 	function safeTrimText(value) {
 		return value == null ? '' : String(value).trim();
+	}
+	function normalizeComparableText(value) {
+		return safeTrimText(value).replace(/\s+/g, ' ').toLowerCase();
+	}
+	function normalizeLocationKey(value) {
+		return safeTrimText(value)
+			.toLowerCase()
+			.replace(/[^\p{L}\p{N}]+/gu, ' ')
+			.trim();
+	}
+	function isSameLocationText(left, right) {
+		const normalizedLeft = normalizeLocationKey(left);
+		const normalizedRight = normalizeLocationKey(right);
+		return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
+	}
+	function haversineDistanceKm(startLat, startLng, endLat, endLng) {
+		if (!isValidLatLng(startLat, startLng) || !isValidLatLng(endLat, endLng)) {
+			return null;
+		}
+		const lat1 = (Number(parseCoordinate(startLat)) * Math.PI) / 180;
+		const lat2 = (Number(parseCoordinate(endLat)) * Math.PI) / 180;
+		const dLat = lat2 - lat1;
+		const dLng =
+			((Number(parseCoordinate(endLng)) - Number(parseCoordinate(startLng))) * Math.PI) / 180;
+		const sinLat = Math.sin(dLat / 2);
+		const sinLng = Math.sin(dLng / 2);
+		const a = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+		return 2 * 6371 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 	}
 
 	const selectedOccurrence = $derived(
@@ -93,6 +153,12 @@
 		safeTrimText(selectedOccurrence?.start_location_address) ||
 			safeTrimText(activity?.start_location_address)
 	);
+	const distinctStartLocationAddress = $derived(
+		selectedStartLocationAddress &&
+			!isSameLocationText(selectedStartLocationAddress, selectedStartLocationName)
+			? selectedStartLocationAddress
+			: ''
+	);
 	const hasSelectedStartOverride = $derived(
 		Boolean(
 			(safeTrimText(selectedOccurrence?.start_location_name) &&
@@ -107,9 +173,13 @@
 		safeTrimText(selectedOccurrence?.end_location_name) ||
 			safeTrimText(rideDetails?.end_location_name)
 	);
-	const selectedEndLocationAddress = $derived(
-		safeTrimText(selectedOccurrence?.end_location_address) ||
-			safeTrimText(rideDetails?.end_location_address)
+	const selectedEndLocationAddress = $derived(resolveEffectiveEndAddress(selectedOccurrence));
+	const distinctEndLocationAddress = $derived(
+		selectedEndLocationAddress &&
+			!isSameLocationText(selectedEndLocationAddress, selectedEndLocationName) &&
+			!isSameLocationText(selectedEndLocationAddress, selectedStartLocationAddress)
+			? selectedEndLocationAddress
+			: ''
 	);
 	const hasSelectedEndOverride = $derived(
 		Boolean(
@@ -117,6 +187,7 @@
 				safeTrimText(selectedOccurrence?.end_location_name) !==
 					safeTrimText(rideDetails?.end_location_name)) ||
 			(safeTrimText(selectedOccurrence?.end_location_address) &&
+				selectedEndLocationAddress &&
 				safeTrimText(selectedOccurrence?.end_location_address) !==
 					safeTrimText(rideDetails?.end_location_address))
 		)
@@ -124,7 +195,7 @@
 	const participantListVisible = $derived(
 		canManage || rideDetails?.participant_visibility !== 'private'
 	);
-	const visibleOccurrences = $derived(upcomingOccurrences.slice(0, 5));
+	const visibleOccurrences = $derived(upcomingOccurrences.slice(0, visibleOccurrenceCount));
 	const canClaim = $derived(
 		!isSponsorshipPreview &&
 			Boolean(currentUser?.id) &&
@@ -165,6 +236,17 @@
 	const showLocalRsvp = $derived(
 		!isSponsorshipPreview && !externalEventUrl && !isImportedUnclaimed
 	);
+	const hasActiveGoingRsvp = $derived(
+		Boolean(currentUser?.id) &&
+			upcomingOccurrences.some((occurrence) => currentUserRsvp(occurrence)?.status === 'going')
+	);
+	const showSmsPreferences = $derived(
+		showLocalRsvp &&
+			Boolean(currentUser?.id) &&
+			!isSponsorshipPreview &&
+			upcomingOccurrences.length > 0 &&
+			(hasActiveGoingRsvp || hasSubmittedGoingRsvp)
+	);
 	const distinctPaceNotes = $derived.by(() => {
 		const pace = String(rideDetails?.pace_notes ?? '').trim();
 		if (!pace) return '';
@@ -173,6 +255,37 @@
 		if (summary && pace.toLowerCase() === summary.toLowerCase()) return '';
 		if (description && pace.toLowerCase() === description.toLowerCase()) return '';
 		return pace;
+	});
+	const distinctDescription = $derived.by(() => {
+		const description = String(activity?.description ?? '')
+			.replace(/\r\n?/g, '\n')
+			.trim();
+		if (!description) return '';
+		const summary = String(activity?.summary ?? '')
+			.replace(/\r\n?/g, '\n')
+			.trim();
+		if (!summary) return description;
+		if (normalizeComparableText(description) === normalizeComparableText(summary)) {
+			return '';
+		}
+		const [firstParagraph, ...restParagraphs] = description.split(/\n\s*\n/);
+		if (normalizeComparableText(firstParagraph) === normalizeComparableText(summary)) {
+			return restParagraphs.join('\n\n').trim();
+		}
+		const isTruncatedEllipsis = /(?:\.{3}|…)\s*$/.test(summary);
+		if (
+			!isTruncatedEllipsis &&
+			description.toLowerCase().startsWith(summary.toLowerCase()) &&
+			(description.length === summary.length ||
+				/[.,!?;:]$/.test(summary) ||
+				/^[\s.,!?;:\-–—\n]/.test(description.slice(summary.length)))
+		) {
+			return description
+				.slice(summary.length)
+				.replace(/^(?:[.,!?;:\-–—]+\s*|\s+)/, '')
+				.trim();
+		}
+		return description;
 	});
 	const heroLocationLabel = $derived.by(() => {
 		const rawName = selectedStartLocationName;
@@ -185,6 +298,30 @@
 				.map((part) => part.trim())
 				.find(Boolean) || ''
 		);
+	});
+	const heroSubtitleParts = $derived.by(() => {
+		/** @type {string[]} */
+		const parts = [];
+		const seen = new Set();
+		const organizerCandidate =
+			!activity?.host_group_id &&
+			externalOrganizerName &&
+			!isSameLocationText(externalOrganizerName, heroLocationLabel)
+				? safeTrimText(externalOrganizerName)
+				: '';
+		const candidates = [
+			organizerCandidate,
+			safeTrimText(heroLocationLabel),
+			selectedOccurrence ? safeTrimText(occurrenceLabel(selectedOccurrence)) : ''
+		];
+		for (const candidate of candidates) {
+			if (!candidate) continue;
+			const key = normalizeLocationKey(candidate);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			parts.push(candidate);
+		}
+		return parts;
 	});
 	const claimLabel = $derived(ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride');
 	const selectedCalendarLinks = $derived(selectedOccurrenceCalendarLinks());
@@ -334,6 +471,8 @@
 		if (nextRideId !== lastRideId) {
 			lastRideId = nextRideId;
 			localRsvpByOccurrence = {};
+			hasSubmittedGoingRsvp = false;
+			visibleOccurrenceCount = 5;
 		}
 	});
 
@@ -365,11 +504,13 @@
 			return;
 		}
 		const headerOffset = () => {
-			const raw = getComputedStyle(document.documentElement).getPropertyValue(
-				'--app-header-height'
-			);
+			const shell = document.querySelector('.app-shell');
+			const shellRaw = shell ? getComputedStyle(shell).getPropertyValue('--app-header-height') : '';
+			const raw =
+				shellRaw ||
+				getComputedStyle(document.documentElement).getPropertyValue('--app-header-height');
 			const parsed = Number.parseFloat(raw);
-			return Number.isFinite(parsed) ? parsed : 73;
+			return Number.isFinite(parsed) && parsed > 0 ? parsed : 73;
 		};
 		const updateStickyBar = () => {
 			if (!heroRsvpEl) {
@@ -380,7 +521,7 @@
 		};
 		updateStickyBar();
 		const observer = new IntersectionObserver(updateStickyBar, {
-			rootMargin: '-73px 0px 0px 0px',
+			rootMargin: `-${Math.round(headerOffset())}px 0px 0px 0px`,
 			threshold: [0, 1]
 		});
 		observer.observe(heroRsvpEl);
@@ -481,6 +622,9 @@
 			});
 			const result = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(result?.error || 'Unable to update RSVP.');
+			if ((result?.data?.status || status) === 'going') {
+				hasSubmittedGoingRsvp = true;
+			}
 			if (result?.data && currentUser?.id) {
 				localRsvpByOccurrence = {
 					...localRsvpByOccurrence,
@@ -535,6 +679,72 @@
 		const longitude = parseCoordinate(rawLng);
 		if (latitude === null || longitude === null) return null;
 		return { latitude, longitude };
+	}
+
+	function resolveEndCoordinatePair(record) {
+		if (!record) return null;
+		const hasSnakeCoords =
+			hasCoordinateAxis(record.end_latitude) || hasCoordinateAxis(record.end_longitude);
+		const rawLat = hasSnakeCoords ? record.end_latitude : record.endLatitude;
+		const rawLng = hasSnakeCoords ? record.end_longitude : record.endLongitude;
+		if (!isValidLatLng(rawLat, rawLng)) return null;
+		const latitude = parseCoordinate(rawLat);
+		const longitude = parseCoordinate(rawLng);
+		if (latitude === null || longitude === null) return null;
+		return { latitude, longitude };
+	}
+
+	function resolveEffectiveStartCoordinates(occurrence) {
+		const hasStartOverride = Boolean(
+			(safeTrimText(occurrence?.start_location_name) &&
+				safeTrimText(occurrence?.start_location_name) !==
+					safeTrimText(activity?.start_location_name)) ||
+			(safeTrimText(occurrence?.start_location_address) &&
+				safeTrimText(occurrence?.start_location_address) !==
+					safeTrimText(activity?.start_location_address))
+		);
+		return (
+			resolveCoordinatePair(occurrence) ??
+			(hasStartOverride ? null : resolveCoordinatePair(activity))
+		);
+	}
+
+	function resolveEffectiveEndAddress(occurrence) {
+		const occEndAddress = safeTrimText(occurrence?.end_location_address);
+		const occEndName = safeTrimText(occurrence?.end_location_name);
+		const rawEndAddress = occEndAddress || safeTrimText(rideDetails?.end_location_address);
+		if (!rawEndAddress) return '';
+		const hasEndOverride = Boolean(
+			(occEndName && occEndName !== safeTrimText(rideDetails?.end_location_name)) ||
+			(occEndAddress && occEndAddress !== safeTrimText(rideDetails?.end_location_address))
+		);
+		const startCoords = resolveEffectiveStartCoordinates(occurrence);
+		const endCoords =
+			resolveEndCoordinatePair(occurrence) ??
+			(hasEndOverride ? null : resolveEndCoordinatePair(rideDetails));
+		if (startCoords && endCoords) {
+			const distanceKm = haversineDistanceKm(
+				startCoords.latitude,
+				startCoords.longitude,
+				endCoords.latitude,
+				endCoords.longitude
+			);
+			if (distanceKm !== null && distanceKm > MAX_FINISH_DISTANCE_KM) {
+				return '';
+			}
+		}
+		return rawEndAddress;
+	}
+
+	function occurrenceFinishText(occurrence) {
+		const rawFinish =
+			safeTrimText(occurrence?.end_location_name) ||
+			resolveEffectiveEndAddress(occurrence) ||
+			safeTrimText(rideDetails?.end_location_name);
+		const startName =
+			safeTrimText(occurrence?.start_location_name) || safeTrimText(activity?.start_location_name);
+		if (!rawFinish || isSameLocationText(rawFinish, startName)) return '';
+		return formatPlainLocationText(rawFinish);
 	}
 
 	const mapCoordinates = $derived(
@@ -602,40 +812,24 @@
 		<div
 			class="flex flex-col justify-between gap-8 px-6 pt-8 pb-12 sm:px-10 lg:px-14 lg:pt-12 lg:pb-16"
 		>
-			<div class="flex flex-col gap-4">
-				<BreadcrumbNav
-					class="flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-				>
-					<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
-					<a
-						class="border-surface-950 hover:border-tertiary-600 inline-flex min-h-8 items-center border-b-2 hover:no-underline"
-						href="/ride"
-					>
-						Rides
-					</a>
-					<span aria-hidden="true">/</span>
-					<span class="min-w-0 truncate">{seoTitle}</span>
-				</BreadcrumbNav>
-
-				{#if (ride?.difficultyLevels ?? []).length || (ride?.ridingDisciplines ?? []).length}
-					<div class="flex flex-wrap gap-2">
-						{#each ride?.difficultyLevels ?? [] as level (level.name)}
-							<span
-								class="bg-surface-950 text-primary-500 px-3 py-1 text-xs font-black tracking-[0.16em] uppercase"
-							>
-								{level.name}
-							</span>
-						{/each}
-						{#each ride?.ridingDisciplines ?? [] as discipline (discipline.name)}
-							<span
-								class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.16em] uppercase"
-							>
-								{discipline.name}
-							</span>
-						{/each}
-					</div>
-				{/if}
-			</div>
+			{#if visibleDifficultyLevels.length || visibleRidingDisciplines.length}
+				<div class="flex flex-wrap gap-2">
+					{#each visibleDifficultyLevels as level (level.name)}
+						<span
+							class="bg-surface-950 text-primary-500 px-3 py-1 text-xs font-black tracking-[0.16em] uppercase"
+						>
+							{level.name}
+						</span>
+					{/each}
+					{#each visibleRidingDisciplines as discipline (discipline.name)}
+						<span
+							class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.16em] uppercase"
+						>
+							{discipline.name}
+						</span>
+					{/each}
+				</div>
+			{/if}
 
 			<div class="flex flex-col gap-5">
 				<h1
@@ -657,22 +851,14 @@
 						{@html renderLinkifiedText(activity.summary)}
 					</p>
 				{/if}
-				{#if selectedOccurrence || heroLocationLabel || (!activity?.host_group_id && externalOrganizerName)}
+				{#if heroSubtitleParts.length}
 					{@const heroOccBadge = selectedOccurrence
 						? occurrenceTimezoneBadge(selectedOccurrence)
 						: ''}
 					<p
 						class="border-surface-950 m-0 inline-flex flex-wrap items-center gap-2 border-l-[4px] pl-3 text-sm font-black tracking-wide uppercase"
 					>
-						<span
-							>{[
-								!activity?.host_group_id && externalOrganizerName ? externalOrganizerName : '',
-								heroLocationLabel,
-								selectedOccurrence ? occurrenceLabel(selectedOccurrence) : ''
-							]
-								.filter(Boolean)
-								.join(' · ')}</span
-						>
+						<span>{heroSubtitleParts.join(' · ')}</span>
 						{#if heroOccBadge}
 							<span
 								class="bg-surface-950 text-primary-500 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
@@ -725,15 +911,6 @@
 						</button>
 					{/if}
 
-					{#if canManage}
-						<a
-							class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center border-[3px] px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-							href={`/ride/${activity.slug}/manage`}
-						>
-							Manage ride
-						</a>
-					{/if}
-
 					{#if selectedCalendarLinks.googleUrl}
 						<a
 							class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center border-[3px] px-5 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
@@ -770,12 +947,16 @@
 
 		<div class="bg-surface-950 relative min-h-[24rem] sm:min-h-[30rem]">
 			<img
-				src={leadRideImage || '/images/default-ride.webp'}
+				src={leadRideImage || DEFAULT_RIDE_IMAGE_URL}
 				alt={activity?.title || 'Ride'}
 				class="absolute inset-0 h-full w-full object-cover"
 				width="1200"
 				height="576"
 				fetchpriority="high"
+				use:watchImageError={{
+					fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+					onError: () => markImageFailed(rawLeadRideImage)
+				}}
 			/>
 
 			<!-- Signature: the 3-foot ruler -->
@@ -841,7 +1022,7 @@
 		</div>
 	</section>
 
-	{#if showLocalRsvp && currentUser && !isSponsorshipPreview}
+	{#if showSmsPreferences}
 		{#key currentUser.id}
 			<SmsPreferencesSheet />
 		{/key}
@@ -935,11 +1116,9 @@
 								selectedOccurrence?.start_location_name || activity?.start_location_name
 							)}
 						</div>
-						{#if selectedOccurrence?.start_location_address || activity?.start_location_address}
+						{#if distinctStartLocationAddress}
 							<div class="text-surface-300 mt-0.5 text-sm">
-								{@html renderLinkifiedText(
-									selectedOccurrence?.start_location_address || activity?.start_location_address
-								)}
+								{@html renderLinkifiedText(distinctStartLocationAddress)}
 							</div>
 						{/if}
 					</div>
@@ -957,22 +1136,18 @@
 								</span>
 							{/if}
 						</div>
-						{#if selectedOccurrence?.end_location_name || rideDetails?.end_location_name}
+						{#if selectedEndLocationName}
 							<div class="text-surface-50 mt-1 text-lg font-black">
-								{@html renderLinkifiedText(
-									selectedOccurrence?.end_location_name || rideDetails?.end_location_name
-								)}
+								{@html renderLinkifiedText(selectedEndLocationName)}
 							</div>
-						{:else if !(selectedOccurrence?.end_location_address || rideDetails?.end_location_address)}
+						{:else if !distinctEndLocationAddress}
 							<div class="text-surface-50 mt-1 text-lg font-black">
 								Same as start or route-dependent
 							</div>
 						{/if}
-						{#if selectedOccurrence?.end_location_address || rideDetails?.end_location_address}
+						{#if distinctEndLocationAddress}
 							<div class="text-surface-300 mt-0.5 text-sm">
-								{@html renderLinkifiedText(
-									selectedOccurrence?.end_location_address || rideDetails?.end_location_address
-								)}
+								{@html renderLinkifiedText(distinctEndLocationAddress)}
 							</div>
 						{/if}
 					</div>
@@ -1035,13 +1210,13 @@
 						</div>
 					{/if}
 
-					{#if activity?.description}
+					{#if distinctDescription}
 						<div class="border-surface-800 border-b py-5 sm:col-span-2">
 							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 								About this ride
 							</div>
 							<div class="text-surface-50 mt-2 text-base leading-7">
-								{@html renderLinkifiedText(activity.description)}
+								{@html renderLinkifiedText(distinctDescription)}
 							</div>
 						</div>
 					{/if}
@@ -1114,205 +1289,224 @@
 					</h2>
 				</div>
 
-				<div class="border-surface-50 border-t-2">
-					{#if visibleOccurrences.length}
-						{#each visibleOccurrences as occurrence, i (occurrence.id)}
-							{@const occTzBadge = occurrenceTimezoneBadge(occurrence)}
-							<button
-								type="button"
-								class={`border-surface-800 flex w-full items-center justify-between gap-4 border-b px-4 py-5 text-left transition ${
-									String(selectedOccurrence?.id) === String(occurrence.id)
-										? 'bg-primary-500 text-surface-950'
-										: 'text-surface-50 hover:bg-surface-900'
-								}`}
-								aria-pressed={String(selectedOccurrence?.id) === String(occurrence.id)}
-								onclick={() => (selectedOccurrenceId = occurrence.id)}
+				{#snippet occurrenceRowContent(occurrence, index, isSelected)}
+					{@const occTzBadge = occurrenceTimezoneBadge(occurrence)}
+					{@const finishLabel = occurrenceFinishText(occurrence)}
+					<div class="flex min-w-0 items-center gap-4">
+						<span
+							class={`w-10 shrink-0 text-2xl font-black italic tabular-nums sm:text-3xl ${
+								isSelected ? 'text-secondary-500' : 'text-tertiary-500'
+							}`}
+						>
+							{String(index + 1).padStart(2, '0')}
+						</span>
+						<div class="min-w-0">
+							<div
+								class="flex flex-wrap items-center gap-2 text-base font-black uppercase sm:text-lg"
 							>
-								<div class="flex min-w-0 items-center gap-4">
+								<span>{occurrenceLabel(occurrence)}</span>
+								{#if occTzBadge}
 									<span
-										class={`w-10 shrink-0 text-2xl font-black italic tabular-nums sm:text-3xl ${
-											String(selectedOccurrence?.id) === String(occurrence.id)
-												? 'text-secondary-500'
-												: 'text-tertiary-500'
+										class={`shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase ${
+											isSelected
+												? 'border-surface-950 bg-surface-950 text-primary-500'
+												: 'border-surface-500 bg-surface-900 text-primary-500'
 										}`}
 									>
-										{String(i + 1).padStart(2, '0')}
-									</span>
-									<div class="min-w-0">
-										<div
-											class="flex flex-wrap items-center gap-2 text-base font-black uppercase sm:text-lg"
-										>
-											<span>{occurrenceLabel(occurrence)}</span>
-											{#if occTzBadge}
-												<span
-													class={`shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase ${
-														String(selectedOccurrence?.id) === String(occurrence.id)
-															? 'border-surface-950 bg-surface-950 text-primary-500'
-															: 'border-surface-500 bg-surface-900 text-primary-500'
-													}`}
-												>
-													{occTzBadge}
-												</span>
-											{/if}
-										</div>
-										<div class="mt-0.5 text-sm whitespace-pre-line opacity-80">
-											{formatPlainLocationText(
-												occurrence.start_location_name || activity?.start_location_name
-											)}{occurrence.end_location_name ||
-											occurrence.end_location_address ||
-											rideDetails?.end_location_name
-												? ` → ${formatPlainLocationText(
-														occurrence.end_location_name ||
-															occurrence.end_location_address ||
-															rideDetails?.end_location_name
-													)}`
-												: ''}
-										</div>
-										{#if safeTrimText(occurrence.title_override)}
-											<div
-												class="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
-											>
-												<span class="bg-warning-500 text-surface-950 px-2 py-0.5">Override</span>
-												<span>{safeTrimText(occurrence.title_override)}</span>
-											</div>
-										{/if}
-									</div>
-								</div>
-								{#if showLocalRsvp && currentUserRsvp(occurrence)?.status === 'going'}
-									<span
-										class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black uppercase"
-									>
-										You're in
+										{occTzBadge}
 									</span>
 								{/if}
-							</button>
-						{/each}
+							</div>
+							<div class="mt-0.5 text-sm whitespace-pre-line opacity-80">
+								{formatPlainLocationText(
+									occurrence.start_location_name || activity?.start_location_name
+								)}{finishLabel ? ` → ${finishLabel}` : ''}
+							</div>
+							{#if safeTrimText(occurrence.title_override)}
+								<div
+									class="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
+								>
+									<span class="bg-warning-500 text-surface-950 px-2 py-0.5">Override</span>
+									<span>{safeTrimText(occurrence.title_override)}</span>
+								</div>
+							{/if}
+						</div>
+					</div>
+					{#if showLocalRsvp && currentUserRsvp(occurrence)?.status === 'going'}
+						<span
+							class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black uppercase"
+						>
+							You're in
+						</span>
+					{/if}
+				{/snippet}
+
+				<div class="border-surface-50 border-t-2">
+					{#if visibleOccurrences.length}
+						{#if upcomingOccurrences.length === 1}
+							<div
+								class="border-surface-800 text-surface-50 flex w-full items-center justify-between gap-4 border-b px-4 py-5"
+							>
+								{@render occurrenceRowContent(visibleOccurrences[0], 0, false)}
+							</div>
+						{:else}
+							{#each visibleOccurrences as occurrence, i (occurrence.id)}
+								{@const isSelected = String(selectedOccurrence?.id) === String(occurrence.id)}
+								<button
+									type="button"
+									class={`border-surface-800 flex w-full items-center justify-between gap-4 border-b px-4 py-5 text-left transition ${
+										isSelected
+											? 'bg-primary-500 text-surface-950'
+											: 'text-surface-50 hover:bg-surface-900'
+									}`}
+									aria-pressed={isSelected}
+									onclick={() => (selectedOccurrenceId = occurrence.id)}
+								>
+									{@render occurrenceRowContent(occurrence, i, isSelected)}
+								</button>
+							{/each}
+						{/if}
 					{:else}
 						<p class="text-surface-300 m-0 py-5 text-sm" role="status">
 							There are no upcoming dates for this ride. Check back later for schedule updates.
 						</p>
 					{/if}
-					{#if upcomingOccurrences.length > 5}
-						<p class="text-surface-300 m-0 pt-4 text-xs font-bold tracking-[0.16em] uppercase">
-							Showing the next 5 upcoming occurrences.
-						</p>
+					{#if upcomingOccurrences.length > visibleOccurrences.length}
+						<div class="flex flex-wrap items-center justify-between gap-3 pt-4">
+							<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.16em] uppercase">
+								Showing {visibleOccurrences.length} of {upcomingOccurrences.length} upcoming dates.
+							</p>
+							<button
+								type="button"
+								class="border-surface-500 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+								onclick={() =>
+									(visibleOccurrenceCount = Math.min(
+										upcomingOccurrences.length,
+										visibleOccurrenceCount + OCCURRENCE_BATCH_SIZE
+									))}
+							>
+								Show more dates
+							</button>
+						</div>
 					{/if}
 					{#if !isSponsorshipPreview && selectedOccurrence}
-						{@const desktopOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
-						<div
-							role="region"
-							aria-label="Selected occurrence actions"
-							data-testid="desktop-occurrence-actions"
-							class="bg-surface-900 border-primary-500 mt-4 hidden flex-col gap-3 border-t-4 p-5 md:flex"
-						>
-							<div class="flex flex-wrap items-center justify-between gap-3">
-								<div class="flex min-w-0 flex-col gap-1">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-										Selected date
-									</span>
-									<p
-										class="text-surface-50 m-0 flex flex-wrap items-center gap-2 text-sm font-black tracking-wide uppercase"
-									>
-										<span>{occurrenceLabel(selectedOccurrence)}</span>
-										{#if desktopOccBadge}
-											<span
-												class="border-surface-300 bg-surface-950 text-primary-500 shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
-											>
-												{desktopOccBadge}
-											</span>
-										{/if}
-										{#if hasSelectedTitleOverride}
-											<span
-												class="bg-warning-500 text-surface-950 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
-											>
-												{selectedTitle}
-											</span>
-										{/if}
-									</p>
+						{#if upcomingOccurrences.length > 1}
+							{@const desktopOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
+							<div
+								role="region"
+								aria-label="Selected occurrence actions"
+								data-testid="desktop-occurrence-actions"
+								class="bg-surface-900 border-primary-500 mt-4 hidden flex-col gap-3 border-t-4 p-5 md:flex"
+							>
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<div class="flex min-w-0 flex-col gap-1">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+											Selected date
+										</span>
+										<p
+											class="text-surface-50 m-0 flex flex-wrap items-center gap-2 text-sm font-black tracking-wide uppercase"
+										>
+											<span>{occurrenceLabel(selectedOccurrence)}</span>
+											{#if desktopOccBadge}
+												<span
+													class="border-surface-300 bg-surface-950 text-primary-500 shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+												>
+													{desktopOccBadge}
+												</span>
+											{/if}
+											{#if hasSelectedTitleOverride}
+												<span
+													class="bg-warning-500 text-surface-950 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+												>
+													{selectedTitle}
+												</span>
+											{/if}
+										</p>
+									</div>
+									{#if showLocalRsvp && currentUserRsvp(selectedOccurrence)?.status === 'going'}
+										<span
+											class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+										>
+											You're in
+										</span>
+									{/if}
 								</div>
-								{#if showLocalRsvp && currentUserRsvp(selectedOccurrence)?.status === 'going'}
-									<span
-										class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+
+								{#if rsvpError}
+									<p
+										role="alert"
+										class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase"
 									>
-										You're in
-									</span>
+										{rsvpError}
+									</p>
 								{/if}
+
+								<div class="flex flex-wrap items-center gap-3">
+									{#if externalEventUrl}
+										<a
+											href={externalEventUrl}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+										>
+											<span>{externalRegistrationLabel}</span>
+											<IconArrowUpRight class="h-4 w-4 shrink-0" />
+										</a>
+									{:else if showLocalRsvp && currentUser}
+										<button
+											type="button"
+											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
+											onclick={() =>
+												submitRsvp(
+													currentUserRsvp(selectedOccurrence)?.status === 'going'
+														? 'cancelled'
+														: 'going'
+												)}
+											disabled={rsvpLoadingId === selectedOccurrence?.id}
+										>
+											{#if rsvpLoadingId === selectedOccurrence?.id}
+												Saving…
+											{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+												Leave ride
+											{:else}
+												RSVP
+											{/if}
+										</button>
+									{:else if showLocalRsvp}
+										<button
+											type="button"
+											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition"
+											onclick={(event) => {
+												event.stopPropagation();
+												window.dispatchEvent(new Event('open-login'));
+											}}
+										>
+											Log in to RSVP
+										</button>
+									{/if}
+
+									{#if selectedCalendarLinks.googleUrl}
+										<a
+											href={selectedCalendarLinks.googleUrl}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
+										>
+											Add to Google Calendar
+										</a>
+									{/if}
+
+									{#if selectedCalendarLinks.icsUrl}
+										<a
+											href={selectedCalendarLinks.icsUrl}
+											class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
+										>
+											Download .ics
+										</a>
+									{/if}
+								</div>
 							</div>
-
-							{#if rsvpError}
-								<p
-									role="alert"
-									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase"
-								>
-									{rsvpError}
-								</p>
-							{/if}
-
-							<div class="flex flex-wrap items-center gap-3">
-								{#if externalEventUrl}
-									<a
-										href={externalEventUrl}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
-									>
-										<span>{externalRegistrationLabel}</span>
-										<IconArrowUpRight class="h-4 w-4 shrink-0" />
-									</a>
-								{:else if showLocalRsvp && currentUser}
-									<button
-										type="button"
-										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
-										onclick={() =>
-											submitRsvp(
-												currentUserRsvp(selectedOccurrence)?.status === 'going'
-													? 'cancelled'
-													: 'going'
-											)}
-										disabled={rsvpLoadingId === selectedOccurrence?.id}
-									>
-										{#if rsvpLoadingId === selectedOccurrence?.id}
-											Saving…
-										{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
-											Leave ride
-										{:else}
-											RSVP
-										{/if}
-									</button>
-								{:else if showLocalRsvp}
-									<button
-										type="button"
-										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition"
-										onclick={(event) => {
-											event.stopPropagation();
-											window.dispatchEvent(new Event('open-login'));
-										}}
-									>
-										Log in to RSVP
-									</button>
-								{/if}
-
-								{#if selectedCalendarLinks.googleUrl}
-									<a
-										href={selectedCalendarLinks.googleUrl}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-									>
-										Add to Google Calendar
-									</a>
-								{/if}
-
-								{#if selectedCalendarLinks.icsUrl}
-									<a
-										href={selectedCalendarLinks.icsUrl}
-										class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-									>
-										Download .ics
-									</a>
-								{/if}
-							</div>
-						</div>
+						{/if}
 					{/if}
 				</div>
 			</section>
@@ -1320,7 +1514,7 @@
 
 		<!-- SIDEBAR: MAP + PARTICIPANTS -->
 		<LandmarkAside
-			ariaLabel="Ride map and participants"
+			ariaLabel={showLocalRsvp || canManage ? 'Ride map and participants' : 'Ride map'}
 			class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between"
 		>
 			<div class="flex flex-col">
@@ -1356,64 +1550,66 @@
 					{/if}
 				</section>
 
-				<section
-					class="border-surface-950/30 border-t-2 px-6 py-10 sm:px-10"
-					aria-labelledby="participants-heading"
-				>
-					<div class="mb-4 flex flex-col gap-1">
-						<p
-							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-						>
-							<IconUsers class="h-4 w-4" /> Roll call
-						</p>
-						<h2
-							id="participants-heading"
-							class="text-surface-50! m-0 text-3xl leading-[0.92] font-black uppercase italic"
-						>
-							Participants
-						</h2>
-					</div>
-					{#if participantListVisible}
-						<div class="border-surface-50 border-t-2">
-							{#each selectedOccurrence?.rsvps?.filter((entry) => entry.status === 'going') ?? [] as rsvp, idx (rsvp.id)}
-								<div class="border-surface-50/20 flex items-center gap-4 border-b py-3.5">
-									<span class="text-primary-500 text-xl font-black italic tabular-nums">
-										{String(idx + 1).padStart(2, '0')}
-									</span>
-									<div class="min-w-0">
-										<div class="truncate font-black uppercase">{rsvp.participantName}</div>
-										{#if canManage}
-											<div class="truncate text-xs opacity-80">{rsvp.participantEmail}</div>
-										{/if}
-									</div>
-								</div>
-							{/each}
-							{#if !selectedOccurrence}
-								<p class="m-0 pt-4 text-sm font-medium opacity-85">
-									There is no upcoming occurrence to show participants for.
-								</p>
-							{:else if !selectedOccurrence.rsvps?.some((entry) => entry.status === 'going')}
-								{#if externalEventUrl}
-									<p class="m-0 pt-4 text-sm font-medium opacity-90">
-										Registration for this ride is hosted externally.
-									</p>
-								{:else if isUnclaimed}
-									<p class="m-0 pt-4 text-sm font-medium opacity-90">
-										This ride is unclaimed and does not collect RSVPs on 3FP yet.
-									</p>
-								{:else}
-									<p class="m-0 pt-4 text-sm font-medium opacity-85">
-										No RSVPs yet for the selected occurrence.
-									</p>
-								{/if}
-							{/if}
+				{#if showLocalRsvp || canManage}
+					<section
+						class="border-surface-950/30 border-t-2 px-6 py-10 sm:px-10"
+						aria-labelledby="participants-heading"
+					>
+						<div class="mb-4 flex flex-col gap-1">
+							<p
+								class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconUsers class="h-4 w-4" /> Roll call
+							</p>
+							<h2
+								id="participants-heading"
+								class="text-surface-50! m-0 text-3xl leading-[0.92] font-black uppercase italic"
+							>
+								Participants
+							</h2>
 						</div>
-					{:else}
-						<p class="border-surface-50 m-0 border-t-2 pt-4 text-sm font-medium opacity-85">
-							The organizer has kept the participant list private.
-						</p>
-					{/if}
-				</section>
+						{#if participantListVisible}
+							<div class="border-surface-50 border-t-2">
+								{#each selectedOccurrence?.rsvps?.filter((entry) => entry.status === 'going') ?? [] as rsvp, idx (rsvp.id)}
+									<div class="border-surface-50/20 flex items-center gap-4 border-b py-3.5">
+										<span class="text-primary-500 text-xl font-black italic tabular-nums">
+											{String(idx + 1).padStart(2, '0')}
+										</span>
+										<div class="min-w-0">
+											<div class="truncate font-black uppercase">{rsvp.participantName}</div>
+											{#if canManage}
+												<div class="truncate text-xs opacity-80">{rsvp.participantEmail}</div>
+											{/if}
+										</div>
+									</div>
+								{/each}
+								{#if !selectedOccurrence}
+									<p class="m-0 pt-4 text-sm font-medium opacity-85">
+										There is no upcoming occurrence to show participants for.
+									</p>
+								{:else if !selectedOccurrence.rsvps?.some((entry) => entry.status === 'going')}
+									{#if externalEventUrl}
+										<p class="m-0 pt-4 text-sm font-medium opacity-90">
+											Registration for this ride is hosted externally.
+										</p>
+									{:else if isImportedUnclaimed}
+										<p class="m-0 pt-4 text-sm font-medium opacity-90">
+											This ride is unclaimed and does not collect RSVPs on 3FP yet.
+										</p>
+									{:else}
+										<p class="m-0 pt-4 text-sm font-medium opacity-85">
+											No RSVPs yet for the selected occurrence.
+										</p>
+									{/if}
+								{/if}
+							</div>
+						{:else}
+							<p class="border-surface-50 m-0 border-t-2 pt-4 text-sm font-medium opacity-85">
+								The organizer has kept the participant list private.
+							</p>
+						{/if}
+					</section>
+				{/if}
 			</div>
 
 			<!-- Ruler band: 0 -> 3 ft -->
@@ -1457,29 +1653,57 @@
 				</div>
 			</div>
 			<div class="grid gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-				<div class="bg-surface-900 border-surface-800 min-h-72 overflow-hidden border">
-					<img
-						src={rideImages[1]}
-						alt={`${activity?.title || 'Ride'} photo 2`}
-						class="h-full w-full object-cover"
-						loading="lazy"
-						width="768"
-						height="512"
-						decoding="async"
-					/>
+				<div
+					class="bg-surface-900 border-surface-800 flex min-h-72 items-center justify-center overflow-hidden border"
+				>
+					{#if rideImages[1] && !failedImageUrls[rideImages[1]]}
+						<img
+							src={rideImages[1]}
+							alt={`${activity?.title || 'Ride'} photo 2`}
+							class="h-full w-full object-cover"
+							loading="lazy"
+							width="768"
+							height="512"
+							decoding="async"
+							use:watchImageError={() => markImageFailed(rideImages[1])}
+						/>
+					{:else}
+						<div
+							class="text-surface-300 flex flex-col items-center justify-center gap-2 p-6 text-center"
+							role="img"
+							aria-label={`${activity?.title || 'Ride'} photo 2 unavailable`}
+						>
+							<IconImage class="text-primary-500 h-8 w-8" aria-hidden="true" />
+							<span class="text-xs font-bold tracking-[0.18em] uppercase">Photo unavailable</span>
+						</div>
+					{/if}
 				</div>
 				<div class="grid gap-4 sm:grid-cols-2">
-					{#each rideImages.slice(2) as imageUrl, index (imageUrl)}
+					{#each rideImages.slice(2) as imageUrl, index (`${imageUrl}-${index}`)}
 						<div class="bg-surface-900 border-surface-800 overflow-hidden border">
-							<img
-								src={imageUrl}
-								alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
-								class="h-56 w-full object-cover"
-								loading="lazy"
-								width="768"
-								height="512"
-								decoding="async"
-							/>
+							{#if imageUrl && !failedImageUrls[imageUrl]}
+								<img
+									src={imageUrl}
+									alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
+									class="h-56 w-full object-cover"
+									loading="lazy"
+									width="768"
+									height="512"
+									decoding="async"
+									use:watchImageError={() => markImageFailed(imageUrl)}
+								/>
+							{:else}
+								<div
+									class="text-surface-300 flex h-56 w-full flex-col items-center justify-center gap-2 p-4 text-center"
+									role="img"
+									aria-label={`${activity?.title || 'Ride'} photo ${index + 3} unavailable`}
+								>
+									<IconImage class="text-primary-500 h-7 w-7" aria-hidden="true" />
+									<span class="text-xs font-bold tracking-[0.18em] uppercase">
+										Photo unavailable
+									</span>
+								</div>
+							{/if}
 						</div>
 					{/each}
 				</div>
