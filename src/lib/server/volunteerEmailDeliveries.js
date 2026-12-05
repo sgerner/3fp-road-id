@@ -1,10 +1,10 @@
-export const VOLUNTEER_DELIVERY_STALE_MS = 15 * 60 * 1000;
+const VOLUNTEER_DELIVERY_STALE_MS = 15 * 60 * 1000;
 
 const RECONCILIATION_JOURNAL_TTL_MS = 24 * 60 * 60 * 1000;
 const RECONCILIATION_JOURNAL_MAX_ENTRIES = 5000;
 const AMBIGUOUS_VOLUNTEER_DELIVERY_PREFIX = 'ambiguous_delivery:';
 
-export const AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE =
+const AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE =
 	'ambiguous_delivery: Delivery outcome could not be confirmed before claim expiration; automatic retry skipped to prevent duplicate email.';
 
 /**
@@ -73,7 +73,7 @@ function pruneReconciliationJournal(journal, nowMs) {
  * @param {unknown} errorText
  * @returns {boolean}
  */
-export function isAmbiguousVolunteerDeliveryError(errorText) {
+function isAmbiguousVolunteerDeliveryError(errorText) {
 	return (
 		typeof errorText === 'string' &&
 		errorText.trim().toLowerCase().startsWith(AMBIGUOUS_VOLUNTEER_DELIVERY_PREFIX)

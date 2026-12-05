@@ -1,7 +1,7 @@
 import { getCachedDateTimeFormat } from '#lib/calendar/monthGrid.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
 
-function safeTrim(value) {
+export function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
 }
@@ -292,7 +292,7 @@ export function resolveExternalRideMetadata(activity, rideDetails) {
 	return extractLegacyExternalRideMetadata(activity);
 }
 
-function toIso(value) {
+export function toIso(value) {
 	if (!value) return null;
 	const date = value instanceof Date ? value : new Date(value);
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
@@ -345,7 +345,7 @@ function parseCivilDateTimeParts(raw) {
  * @param {Date} date
  * @param {string} timezone
  */
-function getZonedDateTimeParts(date, timezone) {
+export function getZonedDateTimeParts(date, timezone) {
 	const canonicalTz = normalizeTimezone(timezone, 'UTC');
 	const parts = getCachedDateTimeFormat(
 		canonicalTz,
@@ -385,7 +385,7 @@ function getZonedDateTimeParts(date, timezone) {
  * @param {{ year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond?: number }} parts
  * @param {string} [timezone]
  */
-function resolveCivilDateTimeToUtcDate(parts, timezone = 'UTC') {
+export function resolveCivilDateTimeToUtcDate(parts, timezone = 'UTC') {
 	const canonicalTz = normalizeTimezone(timezone, 'UTC');
 	const ms = parts.millisecond ?? 0;
 	const targetWallMs = Date.UTC(
@@ -457,7 +457,7 @@ export function toZonedIso(value, timezone = 'UTC') {
 	return toIso(raw);
 }
 
-function toNumber(value) {
+export function toNumber(value) {
 	if (typeof value === 'number' && Number.isFinite(value)) return value;
 	if (typeof value === 'string' && value.trim()) {
 		const parsed = Number(value);
@@ -466,7 +466,7 @@ function toNumber(value) {
 	return null;
 }
 
-function toInteger(value) {
+export function toInteger(value) {
 	const parsed = toNumber(value);
 	return parsed === null ? null : Math.round(parsed);
 }

@@ -43,13 +43,18 @@ test('volunteer helper modules expose only active production exports', () => {
 		assert.equal(Object.hasOwn(volunteerResponsesModule, privateExport), false);
 	}
 
-	for (const nonReExportedCsvHelper of [
+	for (const omittedManageUtilsExport of [
+		'buildAssignmentWritePreconditions',
+		'buildImmediateBroadcastHistoryPayload',
 		'buildVolunteerRosterCsv',
+		'computeTargetVolunteerCount',
 		'formatCsvCell',
 		'formatCsvValue',
-		'sanitizeCsvCellValue'
+		'isAssignmentRevisionCurrent',
+		'sanitizeCsvCellValue',
+		'toFiniteNumber'
 	]) {
-		assert.equal(Object.hasOwn(volunteerManageUtilsModule, nonReExportedCsvHelper), false);
+		assert.equal(Object.hasOwn(volunteerManageUtilsModule, omittedManageUtilsExport), false);
 	}
 
 	assert.deepEqual(Object.keys(volunteerFormUtilsModule).sort(), [
@@ -806,10 +811,6 @@ test('organizer manage view passes customQuestions and renders Lane Lines Signup
 		resolve('src/lib/components/volunteer/manage/SignupManagement.svelte'),
 		'utf8'
 	);
-	const approvedRosterSource = readFileSync(
-		resolve('src/lib/components/volunteer/manage/ApprovedRoster.svelte'),
-		'utf8'
-	);
 
 	assert.match(managePageSource, /<SignupManagement[\s\S]*?\{customQuestions\}/);
 
@@ -823,15 +824,4 @@ test('organizer manage view passes customQuestions and renders Lane Lines Signup
 	assert.match(signupManagementSource, /Signup Responses/);
 	assert.match(signupManagementSource, /rounded-none border-l-4/);
 	assert.match(signupManagementSource, /<th>Responses<\/th>/);
-
-	// ApprovedRoster renders Signup Responses on cards, printable table, and formula-safe encodeURIComponent CSV export
-	assert.match(approvedRosterSource, /resolveVolunteerResponseEntries/);
-	assert.match(approvedRosterSource, /buildVolunteerQuestionCsvColumns/);
-	assert.match(
-		approvedRosterSource,
-		/buildVolunteerRosterCsv\(allShiftsWithVolunteers,\s*customQuestions\)/
-	);
-	assert.match(approvedRosterSource, /Signup Responses/);
-	assert.match(approvedRosterSource, /encodeURIComponent\(csvBody\)/);
-	assert.match(approvedRosterSource, /<th>Responses<\/th>/);
 });

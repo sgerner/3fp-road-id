@@ -1,5 +1,6 @@
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
 import { estimateReadMinutes } from '#lib/learn/readingAid.js';
+import { scopeMicrositeHref } from '#lib/microsites/capabilities.js';
 import {
 	isTbagLegacyUrl,
 	mapTbagLegacyUrl,
@@ -111,22 +112,35 @@ export async function getGroupNewsPostBySlug(
 	};
 }
 
-function internalizeTbagArchiveHtml(html) {
-	return String(html || '')
-		.replace(/<img\b[^>]*>/gi, (tag) => {
+function scopeArchiveHtmlLinks(html, basePath = '', { internalizeTbag = false } = {}) {
+	let output = String(html || '');
+	if (internalizeTbag) {
+		output = output.replace(/<img\b[^>]*>/gi, (tag) => {
 			const source = tag.match(/\bsrc=(['"])(.*?)\1/i)?.[2] || '';
 			return source && isTbagLegacyUrl(source) ? '' : tag;
-		})
-		.replace(/href=(['"])(.*?)\1/gi, (match, quote, href) => {
-			const mapped = mapTbagLegacyUrl(href);
-			return mapped === href ? match : `href=${quote}${mapped}${quote}`;
 		});
+	}
+	return output.replace(/href=(['"])(.*?)\1/gi, (match, quote, href) => {
+		const mapped = internalizeTbag ? mapTbagLegacyUrl(href) : href;
+		const scoped = scopeMicrositeHref(mapped, basePath);
+		return scoped === href ? match : `href=${quote}${scoped}${quote}`;
+	});
 }
 
-export async function buildGroupNewsView(post, { profiles = new Map() } = {}) {
+export function internalizeTbagArchiveHtml(html, basePath = '') {
+	return scopeArchiveHtmlLinks(html, basePath, { internalizeTbag: true });
+}
+
+export async function buildGroupNewsView(post, { profiles = new Map(), basePath = '' } = {}) {
 	const isImportedTbagPost =
 		isTbagLegacyUrl(post?.source_url) || safeTrim(post?.source_name) === TBAG_SOURCE_NAME;
 	const bodyHtml = await renderLearnMarkdown(post?.body_markdown || '');
+	const normalizedBasePath = safeTrim(basePath);
+	const resolvedBodyHtml = isImportedTbagPost
+		? internalizeTbagArchiveHtml(bodyHtml, normalizedBasePath)
+		: normalizedBasePath
+			? scopeArchiveHtmlLinks(bodyHtml, normalizedBasePath)
+			: bodyHtml;
 	return {
 		...post,
 		is_published: isGroupNewsPublished(post),
@@ -134,7 +148,7 @@ export async function buildGroupNewsView(post, { profiles = new Map() } = {}) {
 			isImportedTbagPost && isTbagLegacyUrl(post?.cover_image_url)
 				? null
 				: post?.cover_image_url || null,
-		bodyHtml: isImportedTbagPost ? internalizeTbagArchiveHtml(bodyHtml) : bodyHtml,
+		bodyHtml: resolvedBodyHtml,
 		preview_text: buildGroupNewsPreviewText(post),
 		estimatedReadMinutes: estimateReadMinutes(post?.body_markdown || ''),
 		authorProfile: profiles.get(post?.created_by_user_id) ?? null,
@@ -175,7 +189,8 @@ export function parseGroupNewsArchiveSearchParams(input) {
  *   page?: number | string,
  *   pageSize?: number | string,
  *   search?: string,
- *   openSlug?: string
+ *   openSlug?: string,
+ *   basePath?: string
  * }} [options]
  */
 export async function loadGroupNewsArchive(
@@ -188,7 +203,8 @@ export async function loadGroupNewsArchive(
 		page = 1,
 		pageSize = 24,
 		search = '',
-		openSlug = ''
+		openSlug = '',
+		basePath = ''
 	} = {}
 ) {
 	const requestedPage = Math.max(1, Number.parseInt(String(page), 10) || 1);
@@ -220,7 +236,7 @@ export async function loadGroupNewsArchive(
 				post.created_by_user_id,
 				post.updated_by_user_id
 			]);
-			const fullView = await buildGroupNewsView(post, { profiles });
+			const fullView = await buildGroupNewsView(post, { profiles, basePath });
 			openPost = includeRawBody ? fullView : stripRawBodyFromOpenView(fullView);
 		}
 	}

@@ -3,11 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
-import {
-	buildAccountingReportHtml,
-	printAccountingReport,
-	retainedActivityCents
-} from '#lib/groups/accountingReportPrint.js';
+import { printAccountingReport, retainedActivityCents } from '#lib/groups/accountingReportPrint.js';
 import { filterAccountingReportCsv } from './groupAccountingExport.js';
 import { parseCsvRows } from './groupAccountingRules.js';
 
@@ -374,8 +370,26 @@ test('report export filtering understands quoted sections, commas, and multiline
 	]);
 });
 
-test('buildAccountingReportHtml renders Profit & Loss rows, totals, escaped HTML, and zero script tags', () => {
-	const html = buildAccountingReportHtml({
+/**
+ * Mounts `printAccountingReport` against an isolated mock DOM and returns the rendered `iframe.srcdoc`.
+ *
+ * @param {Parameters<typeof printAccountingReport>[0]} options
+ */
+function renderPrintedReportHtml(options) {
+	const env = createPrintDomEnvironment();
+	const teardown = printAccountingReport({
+		...options,
+		window: env.mockWindow,
+		document: env.mockDocument
+	});
+	assert.equal(env.createdIframes.length, 1);
+	const html = env.createdIframes[0].iframe.srcdoc;
+	teardown();
+	return html;
+}
+
+test('printAccountingReport renders Profit & Loss rows, totals, escaped HTML, and zero script tags', () => {
+	const html = renderPrintedReportHtml({
 		type: 'pl',
 		groupName: 'Desert <Riders> & "Friends"',
 		reportPeriodLabel: "FY '26 <Custom>",
@@ -419,7 +433,7 @@ test('buildAccountingReportHtml renders Profit & Loss rows, totals, escaped HTML
 		/<div class="grand-total-row">\s*<span>Net Activity<\/span>\s*<span class="negative">\s*-\$250\.25\s*<\/span>\s*<\/div>/
 	);
 
-	const emptyPlHtml = buildAccountingReportHtml({
+	const emptyPlHtml = renderPrintedReportHtml({
 		type: 'pl',
 		report: {
 			totals: { income_cents: 0, expense_cents: 0, net_cents: 0 },
@@ -437,7 +451,7 @@ test('buildAccountingReportHtml renders Profit & Loss rows, totals, escaped HTML
 	);
 });
 
-test('buildAccountingReportHtml renders Balance Sheet sections, retainedActivityCents rows, and empty states', () => {
+test('printAccountingReport renders Balance Sheet sections, retainedActivityCents rows, and empty states', () => {
 	const reportWithRetained = {
 		totals: {
 			assets_cents: 500000,
@@ -450,7 +464,7 @@ test('buildAccountingReportHtml renders Balance Sheet sections, retainedActivity
 	};
 	assert.equal(retainedActivityCents(reportWithRetained), 80000);
 
-	const bsHtml = buildAccountingReportHtml({
+	const bsHtml = renderPrintedReportHtml({
 		type: 'bs',
 		groupName: 'Tempe Bike Action',
 		reportPeriodLabel: 'This fiscal year',
@@ -479,7 +493,7 @@ test('buildAccountingReportHtml renders Balance Sheet sections, retainedActivity
 		/<div class="grand-total-row">\s*<span>Net Position<\/span>\s*<span class="positive">\s*\$3,800\.00\s*<\/span>\s*<\/div>/
 	);
 
-	const emptyBsHtml = buildAccountingReportHtml({
+	const emptyBsHtml = renderPrintedReportHtml({
 		type: 'bs',
 		report: {
 			totals: { assets_cents: 1000, liabilities_cents: 2500, equity_cents: 0 },
