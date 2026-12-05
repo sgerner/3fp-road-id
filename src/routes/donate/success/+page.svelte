@@ -1,5 +1,7 @@
 <script>
 	import { refreshPageData } from '#lib/client/navigation';
+	import { page } from '$app/state';
+	import { isFlagshipGroupSlug, resolveDonateAgainHref } from '#lib/donations/constants';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconClock from '@lucide/svelte/icons/clock';
@@ -9,6 +11,37 @@
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 	const donation = $derived(data?.donation ?? null);
+	const donateAgainHref = $derived.by(() => {
+		if (donation?.recipientType === 'organization') {
+			return '/donate';
+		}
+		const rawHref = String(data?.donateAgainHref || '').trim();
+		if (rawHref) {
+			const groupDonateMatch = rawHref.match(/^\/groups\/([^/?#]+)\/donate(?:[?#]|$)/i);
+			if (groupDonateMatch) {
+				try {
+					const slug = decodeURIComponent(groupDonateMatch[1]);
+					return resolveDonateAgainHref(slug);
+				} catch {
+					return resolveDonateAgainHref(groupDonateMatch[1]);
+				}
+			}
+			try {
+				const parsed = new URL(rawHref, 'https://3fp.org');
+				if (
+					parsed.pathname === '/donate' &&
+					isFlagshipGroupSlug(parsed.searchParams.get('group'))
+				) {
+					return '/donate';
+				}
+			} catch {
+				// ignore malformed href
+			}
+			return rawHref;
+		}
+		const queryGroup = page.url?.searchParams?.get('group') || '';
+		return resolveDonateAgainHref(queryGroup);
+	});
 	let refreshing = $state(false);
 
 	async function checkPaymentStatus() {
@@ -51,7 +84,7 @@
 				<div class="flex flex-wrap gap-3 pt-2">
 					<a
 						class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						href={data?.donateAgainHref || '/donate'}
+						href={donateAgainHref}
 					>
 						Back to Donate
 						<IconArrowRight class="h-5 w-5 transition group-hover:translate-x-1" />
@@ -91,7 +124,7 @@
 					</button>
 					<a
 						class="group bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						href={data?.donateAgainHref || '/donate'}
+						href={donateAgainHref}
 					>
 						Back to Donate
 						<IconArrowRight class="h-5 w-5 transition group-hover:translate-x-1" />
@@ -138,7 +171,7 @@
 				<div class="flex flex-wrap gap-3 pt-2">
 					<a
 						class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						href={data?.donateAgainHref || '/donate'}
+						href={donateAgainHref}
 					>
 						<IconHeart class="h-5 w-5" />
 						Donate Again

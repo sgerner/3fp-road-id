@@ -1381,7 +1381,19 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 					mount(VolunteerEventsExplorer, {
 						target: root.querySelector('#volunteer-host'),
 						props: {
-							eventsData: [],
+							eventsData: [
+								{
+									id: 'ev-1',
+									slug: 'tempe-marshal-shift',
+									title: 'Tempe Marshal Shift',
+									event_start: '2099-05-15T15:00:00Z',
+									event_end: '2099-05-15T17:00:00Z',
+									timezone: 'America/Phoenix',
+									host_group_id: 'g-1',
+									event_type_slug: 'marshal',
+									status: 'published'
+								}
+							],
 							hostGroupsData: [{ id: 'g-1', name: 'Tempe Bicycle Action Group' }],
 							eventTypesData: [{ slug: 'marshal', event_type: 'Course Marshal' }]
 						}

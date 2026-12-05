@@ -62,7 +62,7 @@
 		<button
 			bind:this={openBtnEl}
 			type="button"
-			class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
+			class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
 			onclick={() => openArticleAssistant('', openBtnEl)}
 		>
 			<span>Ask</span>
@@ -74,7 +74,7 @@
 		{#each suggestions as suggestion}
 			<button
 				type="button"
-				class="border-surface-500 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition"
+				class="border-surface-500 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition pointer-coarse:min-h-11"
 				onclick={(event) => openArticleAssistant(suggestion, event.currentTarget)}
 			>
 				{suggestion}

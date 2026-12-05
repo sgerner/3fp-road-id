@@ -171,6 +171,7 @@ export const load = async ({ fetch, cookies }) => {
 
 			return {
 				...group,
+				total_event_count: sortedEvents.length,
 				events: limitedEvents
 			};
 		})

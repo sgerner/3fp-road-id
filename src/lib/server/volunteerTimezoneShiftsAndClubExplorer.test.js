@@ -988,6 +988,22 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 		is_claimed: true
 	};
 
+	const upcomingStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const upcomingEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
+	const upcomingEvent = {
+		id: 'evt-club-1',
+		slug: 'tempe-bike-valet',
+		title: 'Tempe Bike Valet',
+		event_start: upcomingStart,
+		event_end: upcomingEnd,
+		timezone: 'America/Phoenix',
+		host_group_id: clubGroup.id,
+		event_type_slug: 'ride',
+		status: 'published'
+	};
+
 	const emptyClubRendered = render(VolunteerGroupPage, {
 		props: {
 			data: {
@@ -1013,15 +1029,39 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 		/aria-label="Filter by host group"/,
 		'expected single-host group filter <select> to be omitted on /volunteer/groups/[slug]'
 	);
-	assert.match(emptyClubRendered.body, /aria-label="Filter by event type"/);
+	assert.doesNotMatch(
+		emptyClubRendered.body,
+		/aria-label="Filter volunteer opportunities"/,
+		'expected filter toolbar to be omitted when unfiltered empty'
+	);
 	assert.match(emptyClubRendered.body, /href="\/volunteer"/);
 	assert.match(emptyClubRendered.body, /href="\/volunteer\/new"/);
 
-	// Verify global /volunteer page still renders its hero h1 and host-group filter
+	// Populated club page keeps event-type filter while omitting single-host group filter
+	const populatedClubRendered = render(VolunteerGroupPage, {
+		props: {
+			data: {
+				group: clubGroup,
+				events: [upcomingEvent],
+				hostGroups: [clubGroup],
+				eventTypes: [
+					{ slug: 'ride', event_type: 'Community Ride' },
+					{ slug: 'festival', event_type: 'Festival' }
+				],
+				hostOrgs: [],
+				opportunities: [],
+				user: null
+			}
+		}
+	});
+	assert.doesNotMatch(populatedClubRendered.body, /aria-label="Filter by host group"/);
+	assert.match(populatedClubRendered.body, /aria-label="Filter by event type"/);
+
+	// Verify global /volunteer page still renders its hero h1 and host-group filter when populated
 	const globalRendered = render(GlobalVolunteerPage, {
 		props: {
 			data: {
-				events: [],
+				events: [upcomingEvent],
 				hostGroups: [clubGroup],
 				eventTypes: [{ slug: 'ride', event_type: 'Community Ride' }],
 				hostOrgs: [],
