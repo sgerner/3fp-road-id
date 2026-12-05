@@ -18,6 +18,7 @@
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
+	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -91,7 +92,11 @@
 	/** @type {any} */
 	const heroBlock = $derived(pageBlocks.find((block) => block.type === 'hero') || null);
 	/** @type {any} */
-	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
+	const isAdvocacySite = $derived(isFlagshipGroupSlug(group?.slug));
+	/** @type {any} */
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
+	/** @type {any} */
+	const isGroupPublished = $derived(group?.is_published !== false);
 	/** @type {any} */
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	/** @type {any} */
@@ -116,7 +121,9 @@
 	/** @type {any} */
 	const basePath = $derived(site.basePath || '');
 	/** @type {any} */
-	const groupPageHref = $derived(`/groups/${group.slug}`);
+	const groupPageHref = $derived(isGroupPublished ? `/groups/${group.slug}` : '/ride');
+	/** @type {any} */
+	const updatesHref = $derived(basePath ? `${basePath}/updates` : '/updates');
 	/** @type {any} */
 	const galleryHref = $derived(basePath ? `${basePath}/gallery` : '/gallery');
 	/** @type {any} */
@@ -1213,13 +1220,20 @@ HERO — cinematic cover with integrated CTAs
 			>
 				<div class="donate-card">
 					<form method="GET" action="/donate">
-						<input type="hidden" name="group" value={group.slug} />
+						{#if !isFlagshipGroup}
+							<input type="hidden" name="group" value={group.slug} />
+						{/if}
 						<div class="donate-header">
 							<div class="flex items-center gap-3">
 								<div class="donate-icon">
 									<IconHeart class="h-5 w-5 text-white" />
 								</div>
-								<h2 class="donate-title">{block.title || 'Support our work'}</h2>
+								<div>
+									<h2 class="donate-title">{block.title || 'Support our work'}</h2>
+									{#if isFlagshipGroup}
+										<p class="donate-tax-meta">501(c)(3) Nonprofit · EIN {MAIN_ORG_EIN}</p>
+									{/if}
+								</div>
 							</div>
 							<div class="donate-presets">
 								{#each donateAmountPresets as preset}
@@ -1233,6 +1247,11 @@ HERO — cinematic cover with integrated CTAs
 								{/each}
 							</div>
 						</div>
+						{#if block.body}
+							<p class="donate-body">
+								<AutoLinkText text={block.body} linkClass="about-link" />
+							</p>
+						{/if}
 						<div class="donate-input-row">
 							<div class="donate-input-wrap">
 								<span class="donate-currency">$</span>
@@ -1559,7 +1578,7 @@ ABOUT — Comprehensive group profile
 						</div>
 						{#if hasNews}
 							<a
-								href="/groups/{group.slug}/news"
+								href={isGroupPublished ? `/groups/${group.slug}/news` : updatesHref}
 								class="btn btn-sm preset-tonal-secondary events-header-cta gap-1"
 							>
 								All updates
@@ -1579,7 +1598,9 @@ ABOUT — Comprehensive group profile
 									? `/ride/${event.slug}`
 									: event.type === 'volunteer'
 										? `/volunteer/${event.slug}`
-										: `/groups/${group.slug}/news?open=${event.slug}`}
+										: isGroupPublished
+											? `/groups/${group.slug}/news?open=${event.slug}`
+											: `${updatesHref}?open=${encodeURIComponent(event.slug)}`}
 							{@const eventColor =
 								event.type === 'ride'
 									? 'primary'
@@ -1622,7 +1643,7 @@ ABOUT — Comprehensive group profile
 							{/if}
 							{#if hasVolunteer}
 								<a
-									href="/volunteer/groups/{group.slug}"
+									href={isGroupPublished ? `/volunteer/groups/${group.slug}` : '/volunteer'}
 									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
 									>Volunteer opportunities →</a
 								>
@@ -2275,6 +2296,25 @@ SPONSORS — Community partners showcase
 	}
 	:global([data-color-mode='dark']) .donate-title {
 		color: var(--color-surface-100);
+	}
+	.donate-tax-meta {
+		margin-top: 0.15rem;
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		color: var(--color-surface-600);
+	}
+	:global([data-color-mode='dark']) .donate-tax-meta {
+		color: var(--color-surface-300);
+	}
+	.donate-body {
+		margin: 0 0 1rem;
+		font-size: 0.9375rem;
+		line-height: 1.55;
+		color: var(--color-surface-700);
+	}
+	:global([data-color-mode='dark']) .donate-body {
+		color: var(--color-surface-300);
 	}
 	.donate-icon {
 		width: 2.25rem;

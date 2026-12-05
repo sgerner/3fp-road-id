@@ -8,6 +8,7 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { renderMarkdown } from '#lib/markdown';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
@@ -18,6 +19,7 @@
 	const site = $derived(data.site);
 	const capabilities = $derived(deriveMicrositeCapabilities(site));
 	const group = $derived(site.group);
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
 	const config = $derived(site.siteConfig);
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	const tiers = $derived(Array.isArray(site.membershipTiers) ? site.membershipTiers : []);
@@ -454,7 +456,9 @@
 			</div>
 
 			<form method="GET" action="/donate" class="join-action-form">
-				<input type="hidden" name="group" value={group.slug} />
+				{#if !isFlagshipGroup}
+					<input type="hidden" name="group" value={group.slug} />
+				{/if}
 
 				<div class="join-preset-grid" role="group" aria-label="Preset donation amounts">
 					{#each donateAmountPresets as preset}
@@ -490,7 +494,14 @@
 					<span>Continue to donate</span>
 					<IconArrowRight class="h-4 w-4 shrink-0" />
 				</button>
-				<p class="join-footnote">Secure checkout powered by 3 Feet Please.</p>
+				<p class="join-footnote">
+					{#if isFlagshipGroup}
+						501(c)(3) Nonprofit · Tax-deductible (EIN {MAIN_ORG_EIN}) · Secure checkout powered by 3
+						Feet Please.
+					{:else}
+						Secure checkout powered by 3 Feet Please.
+					{/if}
+				</p>
 			</form>
 		</section>
 	{/if}

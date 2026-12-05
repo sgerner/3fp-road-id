@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { MAIN_ORG_DONATION_ACCOUNT_ID, isFlagshipGroupSlug } from '#lib/donations/constants';
 import { supabase } from '#lib/supabaseClient';
 import { listGroupAssetBuckets, getGroupAssetsReadClient } from '#lib/server/groupAssets';
 import { listPublishedGroupNewsSummaries, loadGroupNewsArchive } from '#lib/server/groupNews';
@@ -810,11 +811,24 @@ async function loadGroupByMicrositeSlug(normalizedSlug, rawSlug, supabaseClient 
 }
 
 /**
- * @param {string} groupId
+ * @param {string | Record<string, any>} groupOrId
  * @param {any} [supabaseClient]
  */
-async function loadDonationEnabled(groupId, supabaseClient = null) {
+async function loadDonationEnabled(groupOrId, supabaseClient = null) {
 	const db = supabaseClient ?? pickGroupSiteClient();
+	const group = groupOrId && typeof groupOrId === 'object' ? groupOrId : null;
+	const groupId = group ? group.id : groupOrId;
+	if (isFlagshipGroupSlug(group?.slug)) {
+		const { data: mainAccount } = await db
+			.from('donation_accounts')
+			.select('stripe_account_id,charges_enabled')
+			.eq('id', MAIN_ORG_DONATION_ACCOUNT_ID)
+			.maybeSingle();
+		if (mainAccount?.stripe_account_id && mainAccount?.charges_enabled) {
+			return true;
+		}
+	}
+	if (!groupId) return false;
 	const { data } = await db
 		.from('donation_accounts')
 		.select('stripe_account_id,charges_enabled')
@@ -1336,7 +1350,7 @@ async function loadGroupMicrositeUncached({
 		needsMembership
 			? loadMembershipSummary(fetchImpl, group.slug, { useServiceClient: !supabaseClient })
 			: Promise.resolve(EMPTY_MEMBERSHIP),
-		needsDonation ? loadDonationEnabled(group.id, db).catch(() => false) : Promise.resolve(false),
+		needsDonation ? loadDonationEnabled(group, db).catch(() => false) : Promise.resolve(false),
 		needsTaxonomy
 			? loadGroupTaxonomy(fetchImpl, group.id)
 			: Promise.resolve({ audiences: [], disciplines: [], skills: [] }),
@@ -1460,6 +1474,10 @@ async function loadGroupMicrositeUncached({
 		membershipTiers: membership.tiers,
 		membershipFormFields: membership.formFields,
 		donationEnabled,
-		donationUrl: donationEnabled ? `/donate?group=${encodeURIComponent(group.slug)}` : ''
+		donationUrl: donationEnabled
+			? isFlagshipGroupSlug(group.slug)
+				? '/donate'
+				: `/donate?group=${encodeURIComponent(group.slug)}`
+			: ''
 	};
 }
