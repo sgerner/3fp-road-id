@@ -1,10 +1,16 @@
 <script>
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import {
+		getCachedDateTimeFormat,
+		getTimezoneBadge,
+		getViewerTimezone,
+		parseCalendarDate
+	} from '#lib/calendar/monthGrid';
 	import { buildAbsoluteUrl, limitSeoText, resolveSeoImageUrl } from '#lib/seo';
-	import { getRideImage } from '#lib/rides/media';
+	import { DEFAULT_RIDE_IMAGE_URL, getRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBike from '@lucide/svelte/icons/bike';
@@ -16,9 +22,27 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import IconUsersRound from '@lucide/svelte/icons/users-round';
+	import { onMount } from 'svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
+
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string | null | undefined} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	let viewerTimezone = $state('UTC');
+
+	onMount(() => {
+		viewerTimezone = getViewerTimezone('UTC') || 'UTC';
+	});
 
 	const siteOrigin = $derived(data.siteOrigin || '');
 	const canonicalUrl = $derived(siteOrigin ? buildAbsoluteUrl(siteOrigin, '/') : '/');
@@ -151,19 +175,26 @@
 		sameAs: ['https://3feetplease.org']
 	});
 
-	function formatRideDate(value) {
-		if (!value) return { day: 'Soon', date: 'Time coming soon' };
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return { day: 'Soon', date: 'Time coming soon' };
+	function formatRideDate(value, timezone) {
+		const date = parseCalendarDate(value);
+		if (!date) return { day: 'Soon', date: 'Time coming soon' };
 		return {
-			day: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date),
-			date: new Intl.DateTimeFormat(undefined, {
-				month: 'long',
-				day: 'numeric',
-				hour: 'numeric',
-				minute: '2-digit'
-			}).format(date)
+			day: getCachedDateTimeFormat(timezone, { weekday: 'short' }, 'en-US').format(date),
+			date: getCachedDateTimeFormat(
+				timezone,
+				{
+					month: 'long',
+					day: 'numeric',
+					hour: 'numeric',
+					minute: '2-digit'
+				},
+				'en-US'
+			).format(date)
 		};
+	}
+
+	function rideTimezoneBadge(ride) {
+		return getTimezoneBadge(ride?.nextOccurrenceStart, ride?.timezone, viewerTimezone);
 	}
 
 	function groupPlace(group) {
@@ -261,9 +292,15 @@
 
 			<div class="bg-surface-950 relative min-h-[12rem] sm:min-h-[30rem]">
 				<img
-					src={heroImageSmall || '/images/default-ride.webp'}
-					srcset={heroImageSmall ? `${heroImageSmall} 768w, ${heroImageLarge} 1200w` : undefined}
-					sizes="(min-width: 1024px) 50vw, 100vw"
+					src={heroImageSmall && !failedImageUrls[heroImageSmall]
+						? heroImageSmall
+						: DEFAULT_RIDE_IMAGE_URL}
+					srcset={heroImageSmall && !failedImageUrls[heroImageSmall]
+						? `${heroImageSmall} 768w, ${heroImageLarge} 1200w`
+						: undefined}
+					sizes={heroImageSmall && !failedImageUrls[heroImageSmall]
+						? '(min-width: 1024px) 50vw, 100vw'
+						: undefined}
 					alt={heroGroup
 						? `Cyclists from ${heroGroup.name}`
 						: 'Cyclists riding together on an open road'}
@@ -271,6 +308,10 @@
 					width="1200"
 					height="736"
 					fetchpriority="high"
+					use:watchImageError={{
+						fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+						onError: () => markImageFailed(heroImageSmall)
+					}}
 				/>
 
 				<!-- Signature: the 3-foot ruler -->
@@ -358,6 +399,14 @@
 				{#if shownGroups.length}
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each shownGroups as group, index (group.id ?? group.slug)}
+							{@const groupLogoSrc =
+								group.logo_url || group.cover_photo_url
+									? optimizedImageUrl(group.logo_url || group.cover_photo_url, {
+											width: 128,
+											height: 128,
+											quality: 68
+										})
+									: ''}
 							<li class="border-surface-800 border-b">
 								<a
 									href={`/groups/${group.slug}`}
@@ -371,18 +420,15 @@
 									<span
 										class="bg-surface-50 text-surface-950 flex h-14 w-14 shrink-0 items-center justify-center p-1.5 sm:h-16 sm:w-16"
 									>
-										{#if group.logo_url || group.cover_photo_url}
+										{#if groupLogoSrc && !failedImageUrls[groupLogoSrc]}
 											<img
-												src={optimizedImageUrl(group.logo_url || group.cover_photo_url, {
-													width: 128,
-													height: 128,
-													quality: 68
-												})}
+												src={groupLogoSrc}
 												alt=""
 												class="h-full w-full object-contain"
 												width="64"
 												height="64"
 												loading="lazy"
+												use:watchImageError={() => markImageFailed(groupLogoSrc)}
 											/>
 										{:else}
 											<IconUsersRound class="h-6 w-6" />
@@ -441,17 +487,24 @@
 				aria-label="Next ride"
 			>
 				{#if nextRide}
-					{@const when = formatRideDate(nextRide.nextOccurrenceStart)}
+					{@const when = formatRideDate(nextRide.nextOccurrenceStart, nextRide.timezone)}
+					{@const nextRideTzBadge = rideTimezoneBadge(nextRide)}
 					<div
 						class="bg-secondary-800 relative aspect-[16/10] w-full shrink-0 overflow-hidden lg:aspect-auto lg:flex-1"
 					>
 						<img
-							src={nextRideImage}
+							src={nextRideImage && !failedImageUrls[nextRideImage]
+								? nextRideImage
+								: DEFAULT_RIDE_IMAGE_URL}
 							alt={nextRide.title}
 							class="absolute inset-0 h-full w-full object-cover"
 							width="768"
 							height="432"
 							loading="lazy"
+							use:watchImageError={{
+								fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+								onError: () => markImageFailed(nextRideImage)
+							}}
 						/>
 						<span
 							class="bg-primary-500 text-surface-950 absolute top-0 left-0 px-4 py-2 text-xs font-black tracking-[0.2em] uppercase"
@@ -461,15 +514,23 @@
 					</div>
 
 					<div class="flex flex-col gap-6 px-6 py-8 sm:px-10 lg:px-10 lg:py-10">
-						<div class="flex items-end gap-5">
+						<div class="flex flex-wrap items-end gap-x-5 gap-y-2">
 							<span
 								class="text-primary-500 text-6xl leading-[0.8] font-black tracking-tighter uppercase italic sm:text-7xl"
 							>
 								{when.day}
 							</span>
-							<span class="pb-1 text-sm font-bold tracking-wide uppercase opacity-90"
-								>{when.date}</span
-							>
+							<span class="inline-flex flex-wrap items-center gap-2 pb-1">
+								<span class="text-sm font-bold tracking-wide uppercase opacity-90">{when.date}</span
+								>
+								{#if nextRideTzBadge}
+									<span
+										class="bg-primary-500 text-surface-950 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+									>
+										{nextRideTzBadge}
+									</span>
+								{/if}
+							</span>
 						</div>
 						<div class="flex min-w-0 flex-col gap-2">
 							<h3

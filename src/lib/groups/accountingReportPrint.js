@@ -64,7 +64,7 @@ export function retainedActivityCents(financialReport) {
 /**
  * @param {string | null | undefined} type
  */
-export function getAccountingReportTitle(type) {
+function getAccountingReportTitle(type) {
 	return type === 'pl' ? 'Profit & Loss Statement' : 'Balance Sheet';
 }
 
@@ -106,7 +106,7 @@ function defaultFormatDate(value) {
  *
  * @param {AccountingReportPrintOptions} options
  */
-export function buildAccountingReportHtml(options) {
+function buildAccountingReportHtml(options) {
 	const {
 		type,
 		report: rawReport,

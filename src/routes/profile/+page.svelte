@@ -2780,16 +2780,6 @@
 										</li>
 									{/each}
 								</ul>
-							{:else}
-								<div class="bg-surface-900 border-t-primary-500 border-t-4 p-5">
-									<p class="m-0 text-sm font-bold uppercase">
-										No bracelets or digital QR codes linked yet
-									</p>
-									<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-										Your medical notes and emergency contacts stay private until you claim an In
-										Case wristband or generate a digital QR code above.
-									</p>
-								</div>
 							{/if}
 						</div>
 
@@ -2913,43 +2903,13 @@
 									</div>
 								</div>
 							{:else}
-								<div
-									class="bg-surface-900 border-t-secondary-500 flex flex-col gap-4 border-t-4 p-5"
+								<p
+									class="text-surface-300 border-surface-800 m-0 border-t pt-4 text-sm leading-relaxed"
 								>
-									<div>
-										<p class="m-0 text-sm font-bold uppercase">
-											Generate a digital QR code or claim a bracelet to print stickers
-										</p>
-										<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-											{#if digitalIssuanceAvailable}
-												No physical wristband required—mint a scannable
-												<code class="text-surface-50 font-mono">qr-</code> code in one click to unlock
-												vector SVG downloads and printable multi-label sheets.
-											{:else}
-												Claim a physical wristband code above now, or mint a digital
-												<code class="text-surface-50 font-mono">qr-</code> code once the database update
-												finishes deploying.
-											{/if}
-										</p>
-									</div>
-									{#if claimError}
-										<p
-											class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
-											role="alert"
-										>
-											{claimError}
-										</p>
-									{/if}
-									<button
-										type="button"
-										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-5 py-2.5 text-xs font-black tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
-										onclick={handleIssueDigitalCode}
-										disabled={digitalIssuanceDisabled}
-									>
-										<IconQrCode class="h-4 w-4 shrink-0" />
-										{issuingDigitalCode ? 'Generating…' : 'Generate Digital QR Code'}
-									</button>
-								</div>
+									Claim a bracelet or generate a digital <code class="text-surface-50 font-mono"
+										>qr-</code
+									> code above to unlock printable sticker sheets and vector SVG downloads.
+								</p>
 							{/if}
 						</div>
 					</div>
@@ -3039,23 +2999,6 @@
 						Sign in to claim wristbands, update allergies, medications, and emergency contacts, and
 						print replacement vector QR labels.
 					</p>
-					<button
-						type="button"
-						class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center self-start border-2 px-6 py-3 text-xs font-black tracking-wider uppercase transition"
-						onclick={(event) => {
-							event.stopPropagation();
-							window.dispatchEvent(
-								new CustomEvent('open-login', {
-									detail: {
-										returnTo: '/profile#road-id',
-										message: 'Sign in to manage your Emergency ID and bracelets.'
-									}
-								})
-							);
-						}}
-					>
-						Sign in for Emergency ID
-					</button>
 				</div>
 			</div>
 			<div

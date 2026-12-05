@@ -218,14 +218,21 @@ export function mergeVolunteerAiDraft({
 		const locationNameChanged =
 			metaLocationName != null && metaLocationName !== eventDetails.locationName;
 
+		const resolvedTimezone =
+			readValue(meta, ['timezone', 'time_zone', 'timeZone']) || eventDetails.timezone || 'UTC';
+
 		eventPatch = {
 			title: meta.title ?? eventDetails.title,
 			summary: meta.summary ?? eventDetails.summary,
 			description: meta.description ?? eventDetails.description,
 			eventTypeSlug: sanitizeVolunteerEventTypeSlug(metaEventType, eventTypeOptions),
-			eventStart: metaEventStart ? toLocalDatetime(metaEventStart) : eventDetails.eventStart,
-			eventEnd: metaEventEnd ? toLocalDatetime(metaEventEnd) : eventDetails.eventEnd,
-			timezone: readValue(meta, ['timezone', 'time_zone', 'timeZone']) || eventDetails.timezone,
+			eventStart: metaEventStart
+				? toLocalDatetime(metaEventStart, resolvedTimezone)
+				: eventDetails.eventStart,
+			eventEnd: metaEventEnd
+				? toLocalDatetime(metaEventEnd, resolvedTimezone)
+				: eventDetails.eventEnd,
+			timezone: resolvedTimezone,
 			locationName: metaLocationName ?? eventDetails.locationName,
 			locationAddress:
 				metaLocationNotes != null
@@ -320,10 +327,11 @@ export function mergeVolunteerAiDraft({
 							const endsAt = readValue(shift, ['ends_at', 'endsAt']);
 							const capacity = readValue(shift, ['capacity']);
 							const preservedShift = existingShifts[shiftIdx];
+							const shiftTimezone = shift?.timezone || workingDetails.timezone || 'UTC';
 							return createDraftShift(workingDetails, {
 								...(preservedShift?.id ? { id: preservedShift.id } : {}),
-								startsAt: startsAt ? toLocalDatetime(startsAt) : '',
-								endsAt: endsAt ? toLocalDatetime(endsAt) : '',
+								startsAt: startsAt ? toLocalDatetime(startsAt, shiftTimezone) : '',
+								endsAt: endsAt ? toLocalDatetime(endsAt, shiftTimezone) : '',
 								timezone: shift?.timezone || workingDetails.timezone || '',
 								capacity: capacity != null ? `${capacity}` : '',
 								locationName:

@@ -982,6 +982,23 @@
 		transform: translateX(1.2rem);
 	}
 
+	@media (pointer: coarse) {
+		.toggle-switch {
+			min-width: 3.5rem;
+			width: 3.5rem;
+			min-height: 2.75rem;
+			height: 2.75rem;
+			padding: 0.3125rem;
+		}
+		.toggle-switch span {
+			width: 1.25rem;
+			height: 1.25rem;
+		}
+		.toggle-switch.is-on span {
+			transform: translateX(1.5rem);
+		}
+	}
+
 	.share-block-label {
 		font-size: 0.68rem;
 		font-weight: 700;
