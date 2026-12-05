@@ -185,3 +185,41 @@ export function groupGroupAssetsByBucket(assets = [], { includeEmpty = false } =
 		(bucket) => includeEmpty || bucket.asset_count > 0
 	);
 }
+
+/**
+ * Computes the clamped horizontal `scrollLeft` needed to center the active thumbnail
+ * inside a multi-photo lightbox thumbnail strip, returning `null` when scrolling
+ * should be skipped (missing container, single-photo lightbox, or out-of-bounds index).
+ *
+ * @param {any} container
+ * @param {number} activeIndex
+ * @param {number} [totalCount]
+ * @returns {number | null}
+ */
+export function resolveActiveThumbnailScrollLeft(
+	container,
+	activeIndex,
+	totalCount = container?.children?.length ?? 0
+) {
+	const count = Number(totalCount) || 0;
+	if (!container || count <= 1) return null;
+	if (!Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= count) return null;
+
+	const activeThumb = container.children?.[activeIndex];
+	if (!activeThumb) return null;
+
+	const containerWidth = Number(container.clientWidth || 0);
+	const scrollWidth = Number(container.scrollWidth || 0);
+	if (containerWidth <= 0 || scrollWidth <= containerWidth) return 0;
+
+	const rawOffsetLeft = Number(activeThumb.offsetLeft || 0);
+	const relativeLeft =
+		activeThumb.offsetParent === container
+			? rawOffsetLeft
+			: rawOffsetLeft - Number(container.offsetLeft || 0);
+	const thumbWidth = Number(activeThumb.offsetWidth || activeThumb.clientWidth || 0);
+	const maxScrollLeft = Math.max(0, scrollWidth - containerWidth);
+	const centeredScrollLeft = relativeLeft - (containerWidth - thumbWidth) / 2;
+
+	return Math.round(Math.max(0, Math.min(maxScrollLeft, centeredScrollLeft)));
+}

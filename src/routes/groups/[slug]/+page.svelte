@@ -754,7 +754,7 @@
 										title={c.key}
 										target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
 										rel={c.key === 'email' || c.key === 'phone' ? undefined : 'noopener noreferrer'}
-										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border transition hover:no-underline"
+										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border transition hover:no-underline pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 									>
 										<ContactIcon class="h-4 w-4" />
 									</a>
@@ -1072,7 +1072,7 @@
 											rel={c.key === 'email' || c.key === 'phone'
 												? undefined
 												: 'noopener noreferrer'}
-											class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border-2 transition hover:no-underline"
+											class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border-2 transition hover:no-underline pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 										>
 											<ContactIcon class="h-4 w-4" />
 										</a>
@@ -1098,7 +1098,8 @@
 							{#if data.group.description?.length > 220}
 								<button
 									type="button"
-									class="text-primary-500 hover:text-surface-50 mt-3 cursor-pointer text-xs font-black tracking-[0.18em] uppercase"
+									aria-expanded={aboutExpanded}
+									class="text-primary-500 hover:text-surface-50 mt-3 inline-flex min-h-11 min-w-11 cursor-pointer items-center py-2 text-xs font-black tracking-[0.18em] uppercase"
 									onclick={() => (aboutExpanded = !aboutExpanded)}
 								>
 									{aboutExpanded ? 'Show less' : 'Read more'}
@@ -1472,7 +1473,7 @@
 										<div class="flex min-w-0 flex-col gap-2">
 											<a
 												href={`/ride/${event.slug}`}
-												class="text-surface-950 hover:text-secondary-500 min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
+												class="text-surface-950 hover:text-secondary-500 inline-flex min-h-11 min-w-0 items-center py-1 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
 											>
 												{event.title}
 											</a>
@@ -1504,7 +1505,7 @@
 									<div class="shrink-0 sm:pl-15 md:pl-0">
 										<a
 											href={`/ride/${event.slug}`}
-											class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
+											class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 										>
 											View Details
 											<IconArrowRight class="h-4 w-4" />
@@ -1561,7 +1562,7 @@
 										<div class="flex min-w-0 flex-col gap-2">
 											<a
 												href={`/volunteer/${event.slug}`}
-												class="text-surface-950 hover:text-secondary-500 min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
+												class="text-surface-950 hover:text-secondary-500 inline-flex min-h-11 min-w-0 items-center py-1 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
 											>
 												{event.title}
 											</a>
@@ -1595,20 +1596,20 @@
 										{#if event.can_manage}
 											<a
 												href={`/volunteer/${event.slug}/edit`}
-												class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 border-2 px-5 py-2.5 text-xs font-black uppercase hover:no-underline"
+												class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 inline-flex min-h-11 items-center border-2 px-5 py-2.5 text-xs font-black uppercase hover:no-underline"
 											>
 												Edit
 											</a>
 											<a
 												href={`/volunteer/${event.slug}/manage`}
-												class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 px-5 py-2.5 text-xs font-black uppercase hover:no-underline"
+												class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center px-5 py-2.5 text-xs font-black uppercase hover:no-underline"
 											>
 												Manage
 											</a>
 										{:else}
 											<a
 												href={`/volunteer/${event.slug}`}
-												class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
+												class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 											>
 												Volunteer
 												<IconArrowRight class="h-4 w-4" />
@@ -2057,7 +2058,7 @@
 											href={post.permalink}
 											target="_blank"
 											rel="noopener noreferrer"
-											class="text-primary-500 hover:text-surface-50 flex items-center gap-1 font-black"
+											class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-end gap-1 font-black"
 										>
 											Open <IconArrowRight class="h-3.5 w-3.5" />
 										</a>
