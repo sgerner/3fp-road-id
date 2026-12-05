@@ -12,14 +12,15 @@ import {
 	calculateScheduledHoursForAssignments,
 	computeShiftDurationHours,
 	computeTargetVolunteerCount,
-	computeVolunteerCounts,
 	deriveCronVolunteerStatus,
 	deriveManagedVolunteerStatus,
 	filterCronEligibleAssignments,
-	hasCheckedInAssignment,
-	normalizeManagedEmailType,
-	volunteerMatchesTargetStatuses
+	normalizeManagedEmailType
 } from '../volunteer/attendance-workflows.js';
+import {
+	computeVolunteerCounts,
+	volunteerMatchesTargetStatuses
+} from '../volunteer/manage-utils.js';
 import {
 	buildEmailPayload as buildFormEmailPayload,
 	mapEmailRecordToFormDetails
@@ -391,7 +392,6 @@ test('Checked In target status matches checked_in shift assignments without doub
 		assignments: [{ id: 'a3', status: 'no_show' }]
 	};
 
-	assert.equal(hasCheckedInAssignment(checkedInVolunteer), true);
 	assert.equal(volunteerMatchesTargetStatuses(checkedInVolunteer, ['checked_in']), true);
 	assert.equal(volunteerMatchesTargetStatuses(approvedNotCheckedIn, ['checked_in']), false);
 	assert.equal(volunteerMatchesTargetStatuses(noShowVolunteer, ['checked_in']), false);
