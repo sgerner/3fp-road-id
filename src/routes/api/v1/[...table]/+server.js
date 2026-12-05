@@ -1,9 +1,166 @@
 import { json } from '@sveltejs/kit';
+import { canonicalizeTimezone } from '#lib/calendar/monthGrid';
+import { parseCivilDateTimeParts, toZonedIso } from '#lib/calendar/zonedDateTime';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { ALLOWED_API_TABLES, TABLE_PRIMARY_KEYS } from '#lib/apiConfig';
 import { resolveApiV1WriteError } from '#lib/server/apiV1Errors';
 import { readJsonBody } from '#lib/server/security';
+
+/** @type {Record<string, string[]>} */
+const VOLUNTEER_TIMESTAMP_COLUMNS = {
+	volunteer_events: ['event_start', 'event_end', 'published_at'],
+	volunteer_opportunity_shifts: ['starts_at', 'ends_at'],
+	volunteer_event_emails: ['last_sent_at']
+};
+
+/**
+ * @param {Record<string, any> | null | undefined} record
+ * @param {string[]} fields
+ */
+function hasOffsetFreeCivilTimestamp(record, fields) {
+	if (!record || typeof record !== 'object') return false;
+	return fields.some(
+		(field) => typeof record[field] === 'string' && parseCivilDateTimeParts(record[field]) !== null
+	);
+}
+
+/**
+ * @param {any} sbInstance
+ * @param {string} opportunityId
+ * @returns {Promise<string | null>}
+ */
+async function lookupOpportunityEventTimezone(sbInstance, opportunityId) {
+	if (!opportunityId) return null;
+	try {
+		const { data: oppRow } = await sbInstance
+			.from('volunteer_opportunities')
+			.select('event_id')
+			.eq('id', String(opportunityId))
+			.maybeSingle();
+		const eventId = oppRow?.event_id;
+		if (!eventId) return null;
+		const { data: eventRow } = await sbInstance
+			.from('volunteer_events')
+			.select('timezone')
+			.eq('id', String(eventId))
+			.maybeSingle();
+		return canonicalizeTimezone(eventRow?.timezone);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {any} sbInstance
+ * @param {string} eventId
+ * @returns {Promise<string | null>}
+ */
+async function lookupVolunteerEventTimezone(sbInstance, eventId) {
+	if (!eventId) return null;
+	try {
+		const { data: eventRow } = await sbInstance
+			.from('volunteer_events')
+			.select('timezone')
+			.eq('id', String(eventId))
+			.maybeSingle();
+		return canonicalizeTimezone(eventRow?.timezone);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Normalize offset-free civil timestamps on a volunteer table record using row or parent event timezone.
+ * Explicit UTC (`Z`) and offset (`±HH:MM`) ISO strings are preserved unchanged.
+ *
+ * @param {{
+ *   sbInstance: any,
+ *   tableName: string,
+ *   record: Record<string, any>,
+ *   primaryKeyColumn?: string,
+ *   recordId?: string
+ * }} params
+ * @returns {Promise<Record<string, any>>}
+ */
+async function normalizeVolunteerRecordTimestamps({
+	sbInstance,
+	tableName,
+	record,
+	primaryKeyColumn = 'id',
+	recordId = ''
+}) {
+	const fields = VOLUNTEER_TIMESTAMP_COLUMNS[tableName];
+	if (!fields || !hasOffsetFreeCivilTimestamp(record, fields)) {
+		return record;
+	}
+
+	let resolvedTimezone = canonicalizeTimezone(record.timezone);
+
+	if (!resolvedTimezone) {
+		if (tableName === 'volunteer_events' && recordId) {
+			try {
+				const { data: existingEvent } = await sbInstance
+					.from('volunteer_events')
+					.select('timezone')
+					.eq(primaryKeyColumn, recordId)
+					.maybeSingle();
+				resolvedTimezone = canonicalizeTimezone(existingEvent?.timezone);
+			} catch {
+				resolvedTimezone = null;
+			}
+		} else if (tableName === 'volunteer_opportunity_shifts') {
+			let opportunityId = record.opportunity_id ? String(record.opportunity_id) : '';
+			if (recordId) {
+				try {
+					const { data: existingShift } = await sbInstance
+						.from('volunteer_opportunity_shifts')
+						.select('timezone, opportunity_id')
+						.eq(primaryKeyColumn, recordId)
+						.maybeSingle();
+					resolvedTimezone = canonicalizeTimezone(existingShift?.timezone);
+					if (!opportunityId && existingShift?.opportunity_id) {
+						opportunityId = String(existingShift.opportunity_id);
+					}
+				} catch {
+					resolvedTimezone = null;
+				}
+			}
+			if (!resolvedTimezone && opportunityId) {
+				resolvedTimezone = await lookupOpportunityEventTimezone(sbInstance, opportunityId);
+			}
+		} else if (tableName === 'volunteer_event_emails') {
+			let eventId = record.event_id ? String(record.event_id) : '';
+			if (!eventId && recordId) {
+				try {
+					const { data: existingEmail } = await sbInstance
+						.from('volunteer_event_emails')
+						.select('event_id')
+						.eq(primaryKeyColumn, recordId)
+						.maybeSingle();
+					if (existingEmail?.event_id) {
+						eventId = String(existingEmail.event_id);
+					}
+				} catch {
+					eventId = '';
+				}
+			}
+			if (eventId) {
+				resolvedTimezone = await lookupVolunteerEventTimezone(sbInstance, eventId);
+			}
+		}
+	}
+
+	const effectiveTimezone = resolvedTimezone || 'UTC';
+	const normalized = { ...record };
+	for (const field of fields) {
+		const rawVal = normalized[field];
+		if (typeof rawVal === 'string' && parseCivilDateTimeParts(rawVal) !== null) {
+			normalized[field] = toZonedIso(rawVal, effectiveTimezone);
+		}
+	}
+	return normalized;
+}
 
 const MAX_RESULT_ROWS = 500;
 const MAX_OFFSET = 10_000;
@@ -265,7 +422,7 @@ export async function POST(event) {
 		if (!body || (typeof body !== 'object' && !Array.isArray(body))) {
 			return json({ error: 'JSON object or array is required.' }, { status: 400 });
 		}
-		const sanitizedBody =
+		let sanitizedBody =
 			tableName === 'volunteer_signup_shifts'
 				? Array.isArray(body)
 					? body.map((item) => {
@@ -280,6 +437,25 @@ export async function POST(event) {
 							return clone;
 						})()
 				: body;
+		if (Object.hasOwn(VOLUNTEER_TIMESTAMP_COLUMNS, tableName)) {
+			sanitizedBody = Array.isArray(sanitizedBody)
+				? await Promise.all(
+						sanitizedBody.map((item) =>
+							item && typeof item === 'object'
+								? normalizeVolunteerRecordTimestamps({
+										sbInstance,
+										tableName,
+										record: item
+									})
+								: item
+						)
+					)
+				: await normalizeVolunteerRecordTimestamps({
+						sbInstance,
+						tableName,
+						record: sanitizedBody
+					});
+		}
 		const { data, error } = await sbInstance.from(tableName).insert(sanitizedBody).select();
 
 		if (error) {
@@ -470,6 +646,15 @@ export async function PUT(event) {
 		if (tableName === 'volunteer_signup_shifts' && Object.hasOwn(body, 'revision')) {
 			delete body.revision;
 		}
+		const normalizedBody = Object.hasOwn(VOLUNTEER_TIMESTAMP_COLUMNS, tableName)
+			? await normalizeVolunteerRecordTimestamps({
+					sbInstance,
+					tableName,
+					record: body,
+					primaryKeyColumn,
+					recordId
+				})
+			: body;
 
 		const parsedPreconditions = parseEqualityPreconditions(url?.searchParams, 'PUT preconditions');
 		if (!parsedPreconditions.ok) {
@@ -479,7 +664,7 @@ export async function PUT(event) {
 
 		let query = /** @type {any} */ (sbInstance)
 			.from(tableName)
-			.update(body)
+			.update(normalizedBody)
 			.eq(primaryKeyColumn, recordId);
 		query = applyEqualityPreconditions(query, activeConditions);
 
@@ -488,7 +673,7 @@ export async function PUT(event) {
 			activeConditions = activeConditions.filter((condition) => condition.key !== 'revision');
 			let fallbackQuery = /** @type {any} */ (sbInstance)
 				.from(tableName)
-				.update(body)
+				.update(normalizedBody)
 				.eq(primaryKeyColumn, recordId);
 			fallbackQuery = applyEqualityPreconditions(fallbackQuery, activeConditions);
 			({ data, error } = await fallbackQuery.select());
@@ -496,7 +681,7 @@ export async function PUT(event) {
 
 		if (error) {
 			console.error('Supabase PUT error:', error);
-			const mapped = resolveApiV1WriteError(error, { tableName, body });
+			const mapped = resolveApiV1WriteError(error, { tableName, body: normalizedBody });
 			return json({ error: mapped.error }, { status: mapped.status });
 		}
 		if (!data || data.length === 0) {

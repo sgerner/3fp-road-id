@@ -1,28 +1,62 @@
 import sharp from 'sharp';
+import * as privateEnv from '$app/env/private';
 import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import { isOptimizableImageHost } from '#lib/media/optimized';
 import { enforceRateLimit, fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 import { sniffIcoImageMimeType, sniffRasterImageMimeType } from '#lib/server/storageImages';
 
+const PUBLIC_STORAGE_PATH_PREFIX = '/storage/v1/object/public/';
+
+function isSafePublicStoragePathname(pathname) {
+	if (!pathname.startsWith(PUBLIC_STORAGE_PATH_PREFIX)) return false;
+	if (pathname.length <= PUBLIC_STORAGE_PATH_PREFIX.length) return false;
+	try {
+		const decoded = decodeURIComponent(pathname);
+		if (decoded.includes('\\') || decoded.includes('\0')) return false;
+		const normalized = new URL(decoded, 'http://supabase.local').pathname;
+		return (
+			normalized.startsWith(PUBLIC_STORAGE_PATH_PREFIX) &&
+			normalized.length > PUBLIC_STORAGE_PATH_PREFIX.length
+		);
+	} catch {
+		return false;
+	}
+}
+
 function resolveInternalSupabaseStorageUrl(source) {
-	const internalBase = String(process.env.SUPABASE_URL || '').trim();
-	const publicBase = String(PUBLIC_SUPABASE_URL || '').trim();
-	if (!internalBase || !publicBase) return null;
+	const internalBase = String(process.env.SUPABASE_URL || privateEnv.SUPABASE_URL || '').trim();
+	const publicBase = String(process.env.PUBLIC_SUPABASE_URL || PUBLIC_SUPABASE_URL || '').trim();
+	const targetBase = internalBase || publicBase;
+	if (!targetBase) return null;
 	try {
 		const parsedSource = new URL(source);
-		const parsedPublic = new URL(publicBase);
-		const parsedInternal = new URL(internalBase);
-		if (
-			parsedSource.origin === parsedPublic.origin &&
-			parsedSource.pathname.startsWith('/storage/v1/object/public/') &&
-			parsedInternal.origin !== parsedPublic.origin
-		) {
-			return `${parsedInternal.origin}${parsedSource.pathname}${parsedSource.search}`;
+		if (parsedSource.protocol !== 'http:' && parsedSource.protocol !== 'https:') return null;
+		if (parsedSource.username || parsedSource.password) return null;
+		if (!isSafePublicStoragePathname(parsedSource.pathname)) return null;
+
+		const parsedTarget = new URL(targetBase);
+		if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') return null;
+
+		const parsedPublic = publicBase ? new URL(publicBase) : null;
+		const sourceHostname = parsedSource.hostname.toLowerCase();
+		const matchesPublicOrigin = Boolean(
+			parsedPublic &&
+			(parsedSource.origin === parsedPublic.origin ||
+				(sourceHostname === parsedPublic.hostname.toLowerCase() &&
+					parsedSource.port === parsedPublic.port))
+		);
+		const matchesLegacySupabaseOrigin =
+			sourceHostname.endsWith('.supabase.co') &&
+			sourceHostname.length > '.supabase.co'.length &&
+			!parsedSource.port;
+
+		if (!matchesPublicOrigin && !matchesLegacySupabaseOrigin) {
+			return null;
 		}
+		return `${parsedTarget.origin}${parsedSource.pathname}${parsedSource.search}`;
 	} catch {
 		return null;
 	}
-	return null;
 }
 
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
@@ -75,7 +109,10 @@ export const GET = async (event) => {
 	if (limited) return limited;
 
 	const source = String(url.searchParams.get('src') || '').trim();
-	if (!/^https?:\/\//i.test(source) || !isOptimizableImageHost(source)) {
+	const internalStorageUrl = /^https?:\/\//i.test(source)
+		? resolveInternalSupabaseStorageUrl(source)
+		: null;
+	if (!/^https?:\/\//i.test(source) || (!internalStorageUrl && !isOptimizableImageHost(source))) {
 		return new Response('Unsupported image source', { status: 400 });
 	}
 
@@ -84,7 +121,6 @@ export const GET = async (event) => {
 	const quality = numericParameter(url, 'quality', 68, 40, 90);
 
 	try {
-		const internalStorageUrl = resolveInternalSupabaseStorageUrl(source);
 		const sourceHost = internalStorageUrl ? '' : getSourceHost(source);
 		if (sourceHost && isHostTemporarilyRestricted(sourceHost)) {
 			return new Response('Unable to load image', {

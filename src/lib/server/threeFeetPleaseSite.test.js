@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { publishThreeFeetPleaseSite } from '../../../scripts/publish-3fp-site.mjs';
+import { normalizeGroupSiteConfig } from '../microsites/config.js';
 import {
 	buildThreeFeetPleaseSite,
 	THREE_FEET_PLEASE_COLORS
 } from '../microsites/threeFeetPlease.js';
+import { load as loadMicrositePage } from '../../routes/[siteSlug]/[pageSlug]/+page.server.js';
 import { US_STATE_OPTIONS } from '../geo/usStates.js';
 import {
 	applyLawDirectoryUrlState,
@@ -16,15 +19,24 @@ import {
 
 test('3 Feet Please website preserves the core legacy routes and clear next steps', () => {
 	/** @type {any} */
-	const config = buildThreeFeetPleaseSite({ group: { name: '3 Feet Please' } });
+	const config = buildThreeFeetPleaseSite({
+		group: { slug: '3-feet-please', name: '3 Feet Please' }
+	});
 	assert.deepEqual(
 		config.site_pages.map((page) => page.slug),
-		['', 'laws', 'safety-tips', 'advocacy', 'get-involved', 'about', 'news']
+		['', 'laws', 'safety-tips', 'advocacy', 'get-involved', 'about']
+	);
+	assert.deepEqual(
+		config.site_pages[0].navigation.items.find((item) => item.id === 'special:updates'),
+		{ id: 'special:updates', label: 'News', placement: 'more' }
 	);
 	assert.ok(config.site_pages.every((page) => page.blocks[0].type === 'hero'));
 	assert.ok(config.page_blocks.some((block) => block.button_url === '/safety-tips'));
 	assert.ok(config.page_blocks.some((block) => block.button_url === '/advocacy'));
-	assert.ok(config.page_blocks.some((block) => block.button_url === 'https://3fp.org'));
+	assert.equal(
+		config.page_blocks.some((block) => block.button_url === 'https://3fp.org'),
+		false
+	);
 	assert.match(config.seo_description, /3fp\.org/);
 	assert.deepEqual(config.theme_colors, THREE_FEET_PLEASE_COLORS);
 	assert.equal(config.background_style, 'cinematic');
@@ -47,6 +59,180 @@ test('3 Feet Please website preserves the core legacy routes and clear next step
 		config.site_pages.some((page) => page.blocks.some((block) => block.type === 'email_signup'))
 	);
 	assert.equal(config.published, true);
+});
+
+test('normalizeGroupSiteConfig upgrades legacy 3-feet-please news page and duplicate home CTA', () => {
+	const upgraded = normalizeGroupSiteConfig(
+		{
+			site_title: '3 Feet Please',
+			site_pages: [
+				{
+					id: 'home',
+					title: 'Home',
+					is_home: true,
+					blocks: [
+						{ type: 'hero', title: 'Making roads safer for cyclists' },
+						{
+							type: 'call_to_action',
+							title: 'Find your people, rides, and support.',
+							button_label: 'Explore 3fp.org',
+							button_url: 'https://3fp.org'
+						},
+						{ type: 'email_signup', title: 'Stay in gear' }
+					]
+				},
+				{
+					id: 'page-news',
+					title: 'News and Updates',
+					nav_label: 'News',
+					slug: 'news',
+					blocks: [{ type: 'hero' }, { type: 'updates' }]
+				}
+			]
+		},
+		{ group: { slug: '3-feet-please', name: '3 Feet Please' } }
+	);
+
+	assert.equal(
+		upgraded.site_pages.some((page) => page.slug === 'news'),
+		false
+	);
+	assert.equal(
+		upgraded.site_pages[0].blocks.some((block) => block.button_url === 'https://3fp.org'),
+		false
+	);
+	assert.ok(upgraded.site_pages[0]?.navigation);
+	assert.deepEqual(
+		upgraded.site_pages[0].navigation.items.find((item) => item.id === 'special:updates'),
+		{ id: 'special:updates', label: 'News', placement: 'more' }
+	);
+});
+
+test('microsite [pageSlug] server load redirects /news to /updates with HTTP 308', async () => {
+	await assert.rejects(
+		() =>
+			loadMicrositePage(
+				/** @type {any} */ ({
+					parent: async () => ({
+						site: {
+							basePath: '/3feetplease',
+							siteConfig: { site_pages: [] }
+						}
+					}),
+					params: { siteSlug: '3feetplease', pageSlug: 'news' },
+					url: new URL('https://3fp.org/3feetplease/news?open=spring-campaign')
+				})
+			),
+		(thrown) => {
+			assert.equal(/** @type {any} */ (thrown)?.status, 308);
+			assert.equal(
+				/** @type {any} */ (thrown)?.location,
+				'/3feetplease/updates?open=spring-campaign'
+			);
+			return true;
+		}
+	);
+
+	await assert.rejects(
+		() =>
+			loadMicrositePage(
+				/** @type {any} */ ({
+					parent: async () => ({
+						site: {
+							basePath: '',
+							siteConfig: { site_pages: [] }
+						}
+					}),
+					params: { siteSlug: '3feetplease', pageSlug: 'news' },
+					url: new URL('https://3feetplease.org/news')
+				})
+			),
+		(thrown) => {
+			assert.equal(/** @type {any} */ (thrown)?.status, 308);
+			assert.equal(/** @type {any} */ (thrown)?.location, '/updates');
+			return true;
+		}
+	);
+});
+
+test('publishThreeFeetPleaseSite upserts canonical 3-feet-please site_pages without news page', async () => {
+	/** @type {any} */
+	let upsertedPayload = null;
+	const fakeSupabase = {
+		from(table) {
+			if (table === 'groups') {
+				return {
+					select() {
+						return {
+							eq() {
+								return {
+									async single() {
+										return {
+											data: { id: 'group-3fp', slug: '3-feet-please', name: '3 Feet Please' },
+											error: null
+										};
+									}
+								};
+							}
+						};
+					}
+				};
+			}
+			if (table === 'group_site_configs') {
+				return {
+					select() {
+						return {
+							eq() {
+								return {
+									async maybeSingle() {
+										return { data: { sections: { join: true } }, error: null };
+									}
+								};
+							}
+						};
+					},
+					upsert(row) {
+						upsertedPayload = row;
+						return {
+							select() {
+								return {
+									async single() {
+										return {
+											data: {
+												group_id: row.group_id,
+												published: row.published,
+												updated_at: row.updated_at,
+												site_pages: row.site_pages
+											},
+											error: null
+										};
+									}
+								};
+							}
+						};
+					}
+				};
+			}
+			throw new Error(`Unexpected table ${table}`);
+		}
+	};
+
+	const summary = await publishThreeFeetPleaseSite({ supabase: fakeSupabase });
+	assert.equal(summary.group, '3-feet-please');
+	assert.equal(summary.published, true);
+	assert.deepEqual(summary.pages, [
+		'home',
+		'laws',
+		'safety-tips',
+		'advocacy',
+		'get-involved',
+		'about'
+	]);
+	assert.ok(upsertedPayload);
+	assert.equal(
+		upsertedPayload.page_blocks.some((block) => block.button_url === 'https://3fp.org'),
+		false
+	);
 });
 
 test('3 Feet Please law directory contains the complete workbook snapshot', () => {
