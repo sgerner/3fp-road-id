@@ -220,6 +220,7 @@ async function launchChromiumOrSkip(t) {
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
+		'--disable-gpu',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -426,7 +427,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: { server } }
+		server: { middlewareMode: true, hmr: { server }, watch: null }
 	});
 
 	const { render } = await vite.ssrLoadModule('svelte/server');
@@ -514,6 +515,7 @@ before(async () => {
 		registerFixture,
 		async close() {
 			await vite.close();
+			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
 			rmSync(tempCacheDir, { recursive: true, force: true });
 		}
