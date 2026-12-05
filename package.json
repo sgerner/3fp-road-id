@@ -96,8 +96,8 @@
 	},
 	"overrides": {
 		"dompurify": "3.5.1",
-		"minimatch": "11.0.10",
 		"htmlparser2": "12.0.0",
+		"minimatch": "11.0.10",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
 		"tar": "8.0.5",
