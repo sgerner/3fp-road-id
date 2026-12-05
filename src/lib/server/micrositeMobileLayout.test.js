@@ -392,9 +392,6 @@ before(async () => {
 		`
 	};
 
-	/** @type {import('vite').ViteDevServer | null} */
-	let vite = null;
-
 	const fixtures = new Map();
 	let nextFixtureId = 1;
 	const registerFixture = (payload) => {
@@ -402,6 +399,9 @@ before(async () => {
 		fixtures.set(id, payload);
 		return id;
 	};
+
+	/** @type {import('vite').ViteDevServer | null} */
+	let vite = null;
 
 	const server = http.createServer(async (req, res) => {
 		try {
