@@ -218,8 +218,8 @@ function buildPartnerSiteFixture({ postCount = 48, photoCount = 12, assetCount =
 async function launchChromiumOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
-		'--disable-gpu',
 		'--disable-setuid-sandbox',
+		'--disable-gpu',
 		'--disable-dev-shm-usage',
 		'--disable-webgl',
 		'--disable-webgl2'
@@ -515,6 +515,7 @@ before(async () => {
 		registerFixture,
 		async close() {
 			await vite.close();
+			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
 			rmSync(tempCacheDir, { recursive: true, force: true });
 		}
