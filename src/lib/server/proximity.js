@@ -21,6 +21,9 @@ import {
 import { resolveTimezoneFromCoordinates } from './timezones.js';
 
 export const DEFAULT_PROXIMITY_RADIUS_MILES = 250;
+export const HOMEPAGE_NEARBY_CANDIDATE_LIMIT = 100;
+export const HOMEPAGE_LOCAL_URGENCY_RADIUS_MILES = 25;
+const HOMEPAGE_URGENCY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const HOMEPAGE_GROUP_COLUMNS = [
 	'id',
@@ -765,6 +768,63 @@ export async function fetchNearbyRides(
 	};
 }
 
+function isLocalHomepageRide(ride, visitorCity) {
+	if (typeof ride?.distanceMiles === 'number' && Number.isFinite(ride.distanceMiles)) {
+		return ride.distanceMiles <= HOMEPAGE_LOCAL_URGENCY_RADIUS_MILES;
+	}
+	if (typeof ride?.matchScore === 'number' && Number.isFinite(ride.matchScore)) {
+		if (ride.matchScore >= 8) return true;
+	}
+	return Boolean(visitorCity && containsWholeWord(extractRideCityText(ride), visitorCity));
+}
+
+export function rankHomepageNearbyRides(
+	rides,
+	visitorLocation,
+	{ nowIso = new Date().toISOString() } = {}
+) {
+	const items = Array.isArray(rides) ? rides.filter(Boolean) : [];
+	if (items.length <= 1) return items.slice();
+
+	const parsedNowMs = Date.parse(String(nowIso ?? ''));
+	const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
+	const urgencyDeadlineMs = nowMs + HOMEPAGE_URGENCY_WINDOW_MS;
+	const visitorCity = safeTrim(visitorLocation?.city);
+
+	const homepageTier = (ride) => {
+		const isLocal = isLocalHomepageRide(ride, visitorCity);
+		const startMs = Date.parse(String(ride?.nextOccurrenceStart ?? ''));
+		const isWithin7Days = Number.isFinite(startMs) && startMs <= urgencyDeadlineMs;
+		if (isLocal && isWithin7Days) return 0;
+		if (isWithin7Days) return 1;
+		if (isLocal) return 2;
+		return 3;
+	};
+
+	return items.slice().sort((left, right) => {
+		const tierDiff = homepageTier(left) - homepageTier(right);
+		if (tierDiff !== 0) return tierDiff;
+
+		const startDiff = compareIsoTimestamps(left?.nextOccurrenceStart, right?.nextOccurrenceStart);
+		if (startDiff !== 0) return startDiff;
+
+		if (
+			typeof left?.distanceMiles === 'number' &&
+			Number.isFinite(left.distanceMiles) &&
+			typeof right?.distanceMiles === 'number' &&
+			Number.isFinite(right.distanceMiles) &&
+			left.distanceMiles !== right.distanceMiles
+		) {
+			return left.distanceMiles - right.distanceMiles;
+		}
+
+		const scoreDiff = (right?.matchScore ?? 0) - (left?.matchScore ?? 0);
+		if (scoreDiff !== 0) return scoreDiff;
+
+		return safeTrim(left?.id).localeCompare(safeTrim(right?.id));
+	});
+}
+
 export async function loadHomepageDiscoveryData({
 	supabase,
 	visitorLocation,
@@ -803,19 +863,28 @@ export async function loadHomepageDiscoveryData({
 		hasLocalScope
 			? fetchNearbyRides(supabase, visitorLocation, {
 					maxMiles: DEFAULT_PROXIMITY_RADIUS_MILES,
-					limit: 2,
+					limit: HOMEPAGE_NEARBY_CANDIDATE_LIMIT,
 					nowIso
 				})
 			: Promise.resolve({ data: [], error: null }),
-		featuredRidesQuery.order('id', { ascending: true }).limit(200)
+		featuredRidesQuery
+			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+			.limit(1, { referencedTable: 'upcoming_occurrences' })
+			.order('next_occurrence_start', { ascending: true, nullsFirst: true })
+			.order('id', { ascending: true })
+			.limit(200)
 	]);
 
 	const localGroupsAvailable = hasLocalScope && !nearbyGroupsRes.error;
 	const localGroups =
 		localGroupsAvailable && Array.isArray(nearbyGroupsRes.data) ? nearbyGroupsRes.data : [];
 	const featuredGroups = Array.isArray(featuredGroupsRes.data) ? featuredGroupsRes.data : [];
-	const nearbyRides =
+	const nearbyCandidates =
 		!nearbyRidesRes.error && Array.isArray(nearbyRidesRes.data) ? nearbyRidesRes.data : [];
+	const nearbyRides = rankHomepageNearbyRides(nearbyCandidates, visitorLocation, { nowIso }).slice(
+		0,
+		2
+	);
 	const fallbackRides = (Array.isArray(featuredRidesRes.data) ? featuredRidesRes.data : [])
 		.flatMap((row) => {
 			if (!row) return [];
