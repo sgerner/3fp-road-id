@@ -9,13 +9,63 @@ import {
 	removeStoredGroupAssetFiles,
 	requireGroupAssetManager,
 	sanitizeExternalUrl,
+	updateManagedGroupAsset,
 	validateAssetUpload
 } from '#lib/server/groupAssets';
+import { invalidateMicrositePageCache } from '#lib/server/groupSites';
 import { optimizeImageForStorage, replaceFileExtension } from '#lib/server/storageImages';
 import { readFormData } from '#lib/server/security';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 
 const MAX_UPLOAD_FILES = 8;
+
+function invalidateManagedGroupAssetCaches(
+	auth,
+	fallbackSlug,
+	{
+		invalidateSnapshot = invalidateGroupSnapshotCache,
+		invalidateMicrosite = invalidateMicrositePageCache
+	} = {}
+) {
+	invalidateSnapshot({ groupId: auth.group.id, slug: auth.group.slug || fallbackSlug });
+	invalidateMicrosite(auth.group.id);
+}
+
+/**
+ * @param {any} event
+ * @param {{
+ *   requireLinkOnly?: boolean,
+ *   requireManager?: typeof requireGroupAssetManager,
+ *   updateAsset?: typeof updateManagedGroupAsset,
+ *   invalidateSnapshot?: typeof invalidateGroupSnapshotCache,
+ *   invalidateMicrosite?: typeof invalidateMicrositePageCache
+ * }} [options]
+ */
+export async function _handleAssetMetadataUpdate(
+	{ cookies, params, request },
+	{
+		requireLinkOnly = false,
+		requireManager = requireGroupAssetManager,
+		updateAsset = updateManagedGroupAsset,
+		invalidateSnapshot = invalidateGroupSnapshotCache,
+		invalidateMicrosite = invalidateMicrositePageCache
+	} = {}
+) {
+	const auth = await requireManager(cookies, params.slug);
+	if (!auth.ok) return fail(auth.status, { error: auth.error });
+
+	const formData = await request.formData();
+	const result = await updateAsset(auth, formData, { requireLinkOnly });
+	if (!result.ok) {
+		return fail(result.status, { error: result.error });
+	}
+
+	invalidateManagedGroupAssetCaches(auth, params.slug, {
+		invalidateSnapshot,
+		invalidateMicrosite
+	});
+	return result.data;
+}
 
 /**
  * @param {any} auth
@@ -216,57 +266,13 @@ export const actions = {
 			return fail(result.status, { error: result.error });
 		}
 
-		invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || params.slug });
+		invalidateManagedGroupAssetCaches(auth, params.slug);
 		return { success: 'Photos uploaded successfully.' };
 	},
 
-	updateLink: async ({ cookies, params, request }) => {
-		const auth = await requireGroupAssetManager(cookies, params.slug);
-		if (!auth.ok) return fail(auth.status, { error: auth.error });
+	updateAsset: async (event) => _handleAssetMetadataUpdate(event),
 
-		const formData = await request.formData();
-		const assetId = String(formData.get('asset_id') || '').trim();
-		const title = String(formData.get('title') || '').trim();
-		const description = String(formData.get('description') || '').trim() || null;
-		const externalUrl = sanitizeExternalUrl(formData.get('external_url'));
-
-		if (!assetId) {
-			return fail(400, { error: 'Asset id is required.' });
-		}
-		if (!title) {
-			return fail(400, { error: 'Link title is required.' });
-		}
-		if (!externalUrl) {
-			return fail(400, { error: 'Enter a valid http(s) URL.' });
-		}
-
-		try {
-			const asset = await loadManagedAsset(auth, assetId);
-			if (!asset || asset.asset_kind !== 'link') {
-				return fail(404, { error: 'Link asset not found.' });
-			}
-
-			const { error } = await auth.serviceSupabase
-				.from('group_assets')
-				.update({
-					title,
-					description,
-					external_url: externalUrl
-				})
-				.eq('id', asset.id)
-				.eq('group_id', auth.group.id)
-				.eq('asset_kind', 'link');
-
-			if (error) {
-				return fail(500, { error: error.message });
-			}
-		} catch (err) {
-			return fail(500, { error: err?.message || 'Unable to update link.' });
-		}
-
-		invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || params.slug });
-		return { updated: true };
-	},
+	updateLink: async (event) => _handleAssetMetadataUpdate(event, { requireLinkOnly: true }),
 
 	uploadFiles: async ({ cookies, params, request }) => {
 		const auth = await requireGroupAssetManager(cookies, params.slug);
@@ -284,7 +290,7 @@ export const actions = {
 			return fail(result.status, { error: result.error });
 		}
 
-		invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || params.slug });
+		invalidateManagedGroupAssetCaches(auth, params.slug);
 		return { success: 'Files uploaded successfully.' };
 	},
 
@@ -338,7 +344,7 @@ export const actions = {
 			return fail(500, { error: err?.message || 'Unable to add link.' });
 		}
 
-		invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || params.slug });
+		invalidateManagedGroupAssetCaches(auth, params.slug);
 		return { success: 'Link added successfully.' };
 	},
 
@@ -373,7 +379,7 @@ export const actions = {
 			return fail(500, { error: err?.message || 'Unable to remove asset.' });
 		}
 
-		invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || params.slug });
+		invalidateManagedGroupAssetCaches(auth, params.slug);
 		return { success: 'Asset removed successfully.' };
 	}
 };

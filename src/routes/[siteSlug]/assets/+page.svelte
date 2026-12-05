@@ -4,8 +4,15 @@
 	import IconFolderOpen from '@lucide/svelte/icons/folder-open';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconSearch from '@lucide/svelte/icons/search';
+	import { page } from '$app/state';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import {
+		buildGroupAssetSearchHref,
+		cleanGroupAssetSearchQuery,
+		filterGroupAssetsByQuery,
+		parseGroupAssetSearchParams
+	} from '#lib/groups/assets';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { fade } from 'svelte/transition';
 
@@ -14,12 +21,33 @@
 
 	const site = $derived(data.site);
 	const group = $derived(site.group);
+	const basePath = $derived(data.basePath ?? site?.basePath ?? '');
+	const assetsBaseHref = $derived(`${basePath}/assets`);
 	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
 
-	let searchQuery = $state('');
+	const ALLOWED_MICROSITE_CATEGORIES = ['all', 'files', 'links'];
+
+	const urlFilter = $derived(
+		parseGroupAssetSearchParams(page.url.searchParams, {
+			defaultCategory: data.category || 'all',
+			allowedCategories: ALLOWED_MICROSITE_CATEGORIES
+		})
+	);
+
+	const activeCategory = $derived(
+		urlFilter.hasExplicitCategory ? urlFilter.category : data.category || urlFilter.category
+	);
+
+	const serverQuery = $derived(
+		typeof data.q === 'string'
+			? cleanGroupAssetSearchQuery(data.q)
+			: cleanGroupAssetSearchQuery(page.url.searchParams.get('q'))
+	);
+
+	let searchQuery = $derived(serverQuery);
 
 	const IMAGE_EXTENSIONS = /\.(avif|bmp|gif|heic|heif|ico|jpe?g|jfif|png|svg|webp)$/i;
 
@@ -39,12 +67,12 @@
 
 		for (const bucket of buckets || []) {
 			for (const asset of bucket?.link_assets || []) {
-				links.push({ ...asset, bucketName: bucket?.name || 'Links' });
+				links.push({ ...asset, bucketName: bucket?.name || bucket?.label || 'Links' });
 			}
 
 			for (const asset of bucket?.file_assets || []) {
 				if (!isImageAsset(asset)) {
-					files.push({ ...asset, bucketName: bucket?.name || 'Files' });
+					files.push({ ...asset, bucketName: bucket?.name || bucket?.label || 'Files' });
 				}
 			}
 		}
@@ -56,22 +84,38 @@
 		return { links, files };
 	}
 
-	function filterAssets(assets, query) {
-		if (!query.trim()) return assets;
-		const q = query.toLowerCase().trim();
-		return assets.filter((asset) => {
-			const text = [asset.title, asset.description, asset.file_name, asset.bucketName, asset.href]
-				.filter(Boolean)
-				.join(' ')
-				.toLowerCase();
-			return text.includes(q);
+	function categoryHref(categorySlug) {
+		return buildGroupAssetSearchHref(assetsBaseHref, {
+			category: categorySlug,
+			q: searchQuery,
+			omitAllCategory: true
 		});
 	}
 
+	const clearSearchHref = $derived(
+		buildGroupAssetSearchHref(assetsBaseHref, {
+			category: activeCategory,
+			q: '',
+			omitAllCategory: true
+		})
+	);
+
+	const hasActiveQuery = $derived(Boolean(searchQuery.trim() || serverQuery));
+
 	const normalized = $derived(normalizeAssets(site.assetBuckets));
-	const filteredLinks = $derived(filterAssets(normalized.links, searchQuery));
-	const filteredFiles = $derived(filterAssets(normalized.files, searchQuery));
+	const filteredLinks = $derived(filterGroupAssetsByQuery(normalized.links, searchQuery));
+	const filteredFiles = $derived(filterGroupAssetsByQuery(normalized.files, searchQuery));
+	const showLinks = $derived(activeCategory === 'all' || activeCategory === 'links');
+	const showFiles = $derived(activeCategory === 'all' || activeCategory === 'files');
+	const visibleLinks = $derived(showLinks ? filteredLinks : []);
+	const visibleFiles = $derived(showFiles ? filteredFiles : []);
 	const totalCount = $derived(normalized.links.length + normalized.files.length);
+
+	const categoryTabs = $derived([
+		{ slug: 'all', label: 'All', count: totalCount },
+		{ slug: 'files', label: 'Files', count: normalized.files.length },
+		{ slug: 'links', label: 'Links', count: normalized.links.length }
+	]);
 </script>
 
 <PageTitle
@@ -95,7 +139,7 @@
 					<div
 						class="hero-logo-placeholder flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-xl"
 					>
-						<IconFolderOpen class="text-surface-50/80 h-7 w-7" />
+						<IconFolderOpen class="text-surface-50/80 h-7 w-7" aria-hidden="true" />
 					</div>
 				{/if}
 
@@ -118,31 +162,84 @@
 	</section>
 
 	<section class="mx-auto w-full max-w-5xl px-4 py-5 md:px-6">
-		<div class="glass-card border-surface-500/20 rounded-2xl border p-4">
-			<div class="relative">
-				<IconSearch class="search-icon absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2" />
-				<input
-					type="search"
-					placeholder="Search links and files..."
-					bind:value={searchQuery}
-					class="search-input min-h-11 w-full rounded-xl border py-3 pr-4 pl-10 text-base focus:ring-2 focus:outline-none"
-				/>
-			</div>
+		<div class="glass-card border-surface-500/20 space-y-4 rounded-2xl border p-4">
+			<nav aria-label="Resource categories" class="category-tabs flex flex-wrap gap-2">
+				{#each categoryTabs as tab (tab.slug)}
+					{@const isActive = activeCategory === tab.slug}
+					<a
+						href={categoryHref(tab.slug)}
+						class="category-tab {isActive ? 'is-active' : ''}"
+						aria-current={isActive ? 'page' : undefined}
+					>
+						<span>{tab.label}</span>
+						<span class="category-tab-count">{tab.count}</span>
+					</a>
+				{/each}
+			</nav>
+
+			<form method="GET" action={assetsBaseHref} class="flex flex-col gap-2">
+				<label for="microsite-asset-search" class="search-label">
+					Search {activeCategory === 'files'
+						? 'files'
+						: activeCategory === 'links'
+							? 'links'
+							: 'links and files'}
+				</label>
+				{#if activeCategory !== 'all'}
+					<input type="hidden" name="bucket" value={activeCategory} />
+				{/if}
+				<div class="flex flex-col gap-2 sm:flex-row">
+					<div class="relative min-w-0 flex-1">
+						<IconSearch
+							class="search-icon pointer-events-none absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2"
+							aria-hidden="true"
+						/>
+						<input
+							id="microsite-asset-search"
+							name="q"
+							type="search"
+							placeholder="Search {activeCategory === 'files'
+								? 'files'
+								: activeCategory === 'links'
+									? 'links'
+									: 'links and files'}..."
+							bind:value={searchQuery}
+							class="search-input min-h-11 w-full rounded-xl border py-3 pr-4 pl-10 text-base focus:ring-2 focus:outline-none"
+						/>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						<button type="submit" class="btn preset-filled-primary-500 min-h-11">Search</button>
+						{#if hasActiveQuery}
+							<a
+								href={clearSearchHref}
+								onclick={() => {
+									searchQuery = '';
+								}}
+								class="btn preset-tonal-surface min-h-11"
+							>
+								Clear
+							</a>
+						{/if}
+					</div>
+				</div>
+			</form>
 		</div>
 	</section>
 
 	<section class="mx-auto w-full max-w-5xl space-y-5 px-4 pb-8 md:px-6">
-		{#if filteredLinks.length}
+		{#if visibleLinks.length}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
-						<div class="icon-badge link-badge"><IconLink class="h-4.5 w-4.5" /></div>
+						<div class="icon-badge link-badge">
+							<IconLink class="h-4.5 w-4.5" aria-hidden="true" />
+						</div>
 						<h2 class="section-title">Links</h2>
 					</div>
-					<span class="section-count">{filteredLinks.length}</span>
+					<span class="section-count">{visibleLinks.length}</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each filteredLinks as asset}
+					{#each visibleLinks as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'link'}-${index}`)}
 						<a
 							href={asset.href}
 							target="_blank"
@@ -160,24 +257,26 @@
 									/>
 								{/if}
 							</div>
-							<IconExternalLink class="resource-action h-4 w-4" />
+							<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
 						</a>
 					{/each}
 				</div>
 			</div>
 		{/if}
 
-		{#if filteredFiles.length}
+		{#if visibleFiles.length}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
-						<div class="icon-badge file-badge"><IconFileText class="h-4.5 w-4.5" /></div>
+						<div class="icon-badge file-badge">
+							<IconFileText class="h-4.5 w-4.5" aria-hidden="true" />
+						</div>
 						<h2 class="section-title">Files</h2>
 					</div>
-					<span class="section-count">{filteredFiles.length}</span>
+					<span class="section-count">{visibleFiles.length}</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each filteredFiles as asset}
+					{#each visibleFiles as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'file'}-${index}`)}
 						<a
 							href={asset.href}
 							target="_blank"
@@ -187,6 +286,13 @@
 						>
 							<div class="min-w-0 flex-1">
 								<h3 class="resource-title">{asset.title}</h3>
+								{#if asset.description}
+									<AutoLinkText
+										text={asset.description}
+										plainText
+										className="resource-subtext mt-0.5 block line-clamp-2 text-sm"
+									/>
+								{/if}
 								<p class="resource-subtext mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
 									{#if asset.file_name}
 										<span>{asset.file_name}</span>
@@ -202,22 +308,28 @@
 									{/if}
 								</p>
 							</div>
-							<IconExternalLink class="resource-action h-4 w-4" />
+							<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
 						</a>
 					{/each}
 				</div>
 			</div>
 		{/if}
 
-		{#if !filteredLinks.length && !filteredFiles.length}
+		{#if !visibleLinks.length && !visibleFiles.length}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-12 text-center">
 				<div
 					class="bg-surface-500/12 mx-auto flex h-16 w-16 items-center justify-center rounded-full"
 				>
-					<IconFolderOpen class="text-surface-700-200 h-7 w-7" />
+					<IconFolderOpen class="text-surface-700-200 h-7 w-7" aria-hidden="true" />
 				</div>
 				<h2 class="text-surface-950-50 mt-4 text-xl font-bold">
-					{searchQuery ? 'No matching resources' : 'No resources yet'}
+					{searchQuery
+						? activeCategory === 'files'
+							? 'No matching files'
+							: activeCategory === 'links'
+								? 'No matching links'
+								: 'No matching resources'
+						: 'No resources yet'}
 				</h2>
 				<p class="text-surface-700-300 mt-2 text-sm">
 					{searchQuery
@@ -282,6 +394,66 @@
 
 	:global([data-color-mode='dark']) .glass-card {
 		background: color-mix(in oklab, var(--color-surface-950) 84%, transparent);
+	}
+
+	.category-tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		min-height: 2.5rem;
+		padding: 0.4rem 0.85rem;
+		border-radius: 0.75rem;
+		font-size: 0.8125rem;
+		font-weight: 700;
+		border: 1px solid color-mix(in oklab, var(--color-surface-500) 24%, transparent);
+		background: color-mix(in oklab, var(--color-surface-50) 72%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 82%, transparent);
+		transition:
+			background-color 150ms ease,
+			border-color 150ms ease,
+			color 150ms ease;
+	}
+
+	.category-tab.is-active {
+		background: color-mix(in oklab, var(--color-primary-500) 20%, var(--color-surface-50));
+		border-color: color-mix(in oklab, var(--color-primary-500) 55%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 96%, transparent);
+	}
+
+	.category-tab-count {
+		font-size: 0.72rem;
+		font-variant-numeric: tabular-nums;
+		padding: 0.1rem 0.45rem;
+		border-radius: 999px;
+		background: color-mix(in oklab, var(--color-surface-500) 14%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .category-tab {
+		background: color-mix(in oklab, var(--color-surface-900) 82%, transparent);
+		border-color: color-mix(in oklab, var(--color-surface-200) 18%, transparent);
+		color: color-mix(in oklab, var(--color-surface-50) 84%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .category-tab.is-active {
+		background: color-mix(in oklab, var(--color-primary-500) 24%, var(--color-surface-900));
+		border-color: color-mix(in oklab, var(--color-primary-400) 55%, transparent);
+		color: color-mix(in oklab, var(--color-surface-50) 98%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .category-tab-count {
+		background: color-mix(in oklab, var(--color-surface-50) 12%, transparent);
+	}
+
+	.search-label {
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: color-mix(in oklab, var(--color-surface-950) 72%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .search-label {
+		color: color-mix(in oklab, var(--color-surface-50) 76%, transparent);
 	}
 
 	.search-input {
