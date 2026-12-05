@@ -20,6 +20,7 @@ export const load = async ({ cookies, url }) => {
 		taxSettings: catalog?.taxSettings ?? { mode: 'none', flat_rate_bps: 0, notes: '' },
 		fulfillmentMethods: catalog?.fulfillmentMethods ?? [],
 		canCheckout,
+		printfulFulfillmentAvailable: catalog ? catalog.printfulFulfillmentAvailable !== false : true,
 		publishableKey: canCheckout ? resolveStripePublishableKey() : '',
 		connectedAccountId: canCheckout
 			? String(catalog?.stripeAccount?.stripe_account_id || '').trim()
