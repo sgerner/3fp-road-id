@@ -1,8 +1,14 @@
 import { createGroupSiteBlock } from './blocks.js';
 import { normalizeGroupSiteConfig } from './config.js';
-import { createGroupSitePage, normalizeGroupSitePages } from './pages.js';
+import {
+	createGroupSitePage,
+	normalizeGroupSiteNavigation,
+	normalizeGroupSitePages
+} from './pages.js';
 
 const SHOP_URL = 'https://store.voler.com/collections/collection-3-feet-please';
+
+export const THREE_FEET_PLEASE_SITE_REVISION = '2026-12-05-updates-nav-v1';
 
 export const THREE_FEET_PLEASE_COLORS = Object.freeze({
 	primary: '#C4D32D',
@@ -11,12 +17,94 @@ export const THREE_FEET_PLEASE_COLORS = Object.freeze({
 	surface: '#0B2533'
 });
 
+function cleanText(value) {
+	return value === null || value === undefined ? '' : String(value).trim();
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} [group]
+ */
+export function isThreeFeetPleaseGroup(group = null) {
+	return cleanText(group?.slug).toLowerCase() === '3-feet-please';
+}
+
 function block(type, overrides = {}) {
 	return createGroupSiteBlock(type, { overrides });
 }
 
 function page(input) {
-	return createGroupSitePage(input);
+	return createGroupSitePage({
+		source_revision: THREE_FEET_PLEASE_SITE_REVISION,
+		...input
+	});
+}
+
+function buildThreeFeetPleaseNavigation(pages) {
+	return normalizeGroupSiteNavigation(
+		{
+			items: [
+				{ id: 'page:home', placement: 'primary' },
+				{ id: 'page:page-laws', label: 'State Laws', placement: 'primary' },
+				{ id: 'page:page-safety', label: 'Safety Tips', placement: 'primary' },
+				{ id: 'page:page-advocacy', label: 'Advocacy', placement: 'primary' },
+				{ id: 'page:page-involved', label: 'Get Involved', placement: 'primary' },
+				{ id: 'page:page-about', label: 'About', placement: 'more' },
+				{ id: 'special:updates', label: 'News', placement: 'more' }
+			]
+		},
+		{ pages }
+	);
+}
+
+export function ensureThreeFeetPleasePages(pages = []) {
+	if (!Array.isArray(pages) || !pages.length) return pages;
+	if (pages[0]?.source_revision === THREE_FEET_PLEASE_SITE_REVISION) {
+		return pages;
+	}
+
+	const filteredPages = pages
+		.filter(
+			(entry) => !(entry && !entry.is_home && (entry.id === 'page-news' || entry.slug === 'news'))
+		)
+		.map((entry) => {
+			if (!entry?.is_home) return entry;
+			const nextBlocks = (entry.blocks || []).filter(
+				(candidate) =>
+					!(
+						candidate?.type === 'call_to_action' &&
+						cleanText(candidate.button_url) === 'https://3fp.org' &&
+						cleanText(candidate.button_label) === 'Explore 3fp.org'
+					)
+			);
+			return {
+				...entry,
+				source_revision: THREE_FEET_PLEASE_SITE_REVISION,
+				blocks: nextBlocks
+			};
+		});
+
+	const existingItems = Array.isArray(filteredPages[0]?.navigation?.items)
+		? filteredPages[0].navigation.items.filter((item) => item?.id !== 'page:page-news')
+		: [];
+	const nextNavItems = existingItems.length
+		? existingItems.map((item) =>
+				item.id === 'special:updates'
+					? {
+							...item,
+							label: item.label && item.label !== 'Updates' ? item.label : 'News',
+							placement: item.placement === 'hidden' ? 'more' : item.placement
+						}
+					: item
+			)
+		: buildThreeFeetPleaseNavigation(filteredPages).items;
+	if (!nextNavItems.some((item) => item.id === 'special:updates')) {
+		nextNavItems.push({ id: 'special:updates', label: 'News', placement: 'more' });
+	}
+	filteredPages[0] = {
+		...filteredPages[0],
+		navigation: normalizeGroupSiteNavigation({ items: nextNavItems }, { pages: filteredPages })
+	};
+	return filteredPages;
 }
 
 /**
@@ -67,13 +155,6 @@ export function buildThreeFeetPleaseSite({ group = {}, currentConfig = {} } = {}
 					body: 'Be bold, be bright, be visible. Our 3 Feet Please and 4 Feet Please gear helps start safer-road conversations, while every purchase supports cycling-safety education and community programs.',
 					button_label: 'Shop high-visibility jerseys',
 					button_url: SHOP_URL
-				}),
-				block('call_to_action', {
-					eyebrow: 'The community hub',
-					title: 'Find your people, rides, and support.',
-					body: 'The day-to-day community lives on 3fp.org. Discover groups, browse upcoming rides, learn safer-road habits, and find practical ways to keep cycling moving forward.',
-					button_label: 'Explore 3fp.org',
-					button_url: 'https://3fp.org'
 				}),
 				block('email_signup', {
 					eyebrow: 'Stay in gear',
@@ -280,31 +361,9 @@ export function buildThreeFeetPleaseSite({ group = {}, currentConfig = {} } = {}
 					body: 'For program, education, media, or partnership questions, contact hi@3fp.org.'
 				})
 			]
-		}),
-		page({
-			id: 'page-news',
-			title: 'News and Updates',
-			nav_label: 'News',
-			slug: 'news',
-			description:
-				'Safety education, advocacy lessons, campaign updates, and stories from the road.',
-			show_in_nav: true,
-			blocks: [
-				block('hero'),
-				block('updates', {
-					eyebrow: 'Latest news',
-					title: 'What’s happening at 3 Feet Please',
-					body: 'Read campaign announcements, safety resources, community stories, and updates from our national network.',
-					button_label: 'Read all updates'
-				}),
-				block('email_signup', {
-					eyebrow: 'Newsletter',
-					title: 'Stay in gear with 3 Feet Please',
-					body: 'Get quarterly news, safety tips, and new ways to help make roads safer for cyclists.'
-				})
-			]
 		})
 	]);
+	pages[0].navigation = buildThreeFeetPleaseNavigation(pages);
 
 	return normalizeGroupSiteConfig(
 		{

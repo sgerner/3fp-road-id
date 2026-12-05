@@ -348,10 +348,8 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 			`Advocating for safer streets in Tempe at ${longFooterUrl}.`
 		)
 	);
-	assert.match(
-		getAccessibleText(tbagFooters[0]),
-		/Bike Tempe is part of the 3fp\.org community\.\s*Explore the community/
-	);
+	assert.match(getAccessibleText(tbagFooters[0]), /Bike Tempe is part of the 3fp\.org community\./);
+	assert.equal(getAccessibleText(tbagFooters[0]).includes('Explore the community'), false);
 
 	const advocacyRendered = render(MicrositeFooter, {
 		props: {
@@ -368,6 +366,7 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 		getAccessibleText(advocacyFooters[0]),
 		/The community hub[\s\S]*Find your people, rides, and practical support on 3fp\.org\./
 	);
+	assert.equal(getAccessibleText(advocacyFooters[0]).includes('Explore the community'), false);
 
 	const clubRendered = render(MicrositeFooter, {
 		props: {
@@ -387,7 +386,7 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 	);
 	assert.match(
 		getAccessibleText(clubFooters[0]),
-		/Desert Gravel Collective is part of the 3fp\.org community\./
+		/Desert Gravel Collective is part of the 3fp\.org community\.\s*Explore the community/
 	);
 
 	const micrositeLayoutMarkup = stripNonMarkupBlocks(
