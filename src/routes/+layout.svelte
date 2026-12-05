@@ -1215,6 +1215,7 @@
 		})
 	);
 	const rootFallbackTitle = $derived(resolveAppShellFallbackTitle(page.url.pathname));
+	const isRoadIdScanRoute = $derived(/^\/roadid\/[^/]+/.test(page.url.pathname));
 	const assistantContext = setAssistantContext();
 
 	$effect(() => {
@@ -1282,7 +1283,9 @@
 				</div>
 
 				<div class="flex shrink-0 items-center gap-2 sm:gap-3">
-					<LazyGlobalAssistant userId={user?.id ?? null} pathname={page.url.pathname} />
+					{#if !isRoadIdScanRoute}
+						<LazyGlobalAssistant userId={user?.id ?? null} pathname={page.url.pathname} />
+					{/if}
 					{#if !user}
 						<button
 							type="button"
@@ -1297,7 +1300,7 @@
 							{/if}
 						</button>
 					{/if}
-					<div class="relative">
+					<div class="relative" class:hidden={!user && isRoadIdScanRoute}>
 						{#if user}
 							<div class="relative flex items-center gap-2">
 								<button
@@ -1479,7 +1482,7 @@
 									</div>
 								{/if}
 							</div>
-						{:else}
+						{:else if !isRoadIdScanRoute}
 							<button
 								class="chip preset-filled-primary-500"
 								bind:this={loginBtnEl}

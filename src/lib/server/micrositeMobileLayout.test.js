@@ -401,11 +401,11 @@ before(async () => {
 	};
 
 	/** @type {import('vite').ViteDevServer | null} */
-	let activeVite = null;
+	let vite = null;
 
 	const server = http.createServer(async (req, res) => {
 		try {
-			if (!activeVite) {
+			if (!vite) {
 				res.statusCode = 503;
 				res.end('Vite not ready');
 				return;
@@ -496,14 +496,14 @@ before(async () => {
 </html>`;
 				}
 
-				const html = await activeVite.transformIndexHtml(url.pathname, rawHtml);
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(html);
 				return;
 			}
 
-			activeVite.middlewares(req, res);
+			vite.middlewares(req, res);
 		} catch (err) {
 			res.statusCode = 500;
 			res.end(String(/** @type {any} */ (err)?.stack || err));
@@ -518,7 +518,7 @@ before(async () => {
 		throw new Error('Expected TCP server address');
 	}
 
-	const vite = await createViteServer({
+	vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: MICROSITE_VITE_CACHE_DIR,
 		configFile: false,
@@ -561,8 +561,6 @@ before(async () => {
 		],
 		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
-	activeVite = vite;
-
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,

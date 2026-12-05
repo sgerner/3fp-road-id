@@ -1408,19 +1408,26 @@ test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elem
 
 			if (routeKey === '/roadid') {
 				const crashCheck = await page.evaluate(() => {
-					const heading = Array.from(document.querySelectorAll('h2')).find((h) =>
-						(h.textContent || '').includes('Crash Response')
+					const detailsEls = Array.from(document.querySelectorAll('#main-content details'));
+					const nestedH2Count = detailsEls.reduce(
+						(sum, el) => sum + el.querySelectorAll('h2').length,
+						0
 					);
-					const crashRoot = heading?.parentElement?.parentElement;
-					const crashList = crashRoot?.querySelector('ul');
+					const crashList = detailsEls[0]?.querySelector('ul');
 					const row = crashList?.parentElement;
 					if (!crashList || !row) return null;
 					return {
+						nestedH2Count,
 						ulWidth: crashList.getBoundingClientRect().width,
 						rowWidth: row.getBoundingClientRect().width
 					};
 				});
 				assert.ok(crashCheck, 'Expected CrashResponse checklist on /roadid');
+				assert.equal(
+					crashCheck.nestedH2Count,
+					0,
+					'Expected <details> on /roadid to omit duplicate <h2> headings'
+				);
 				assert.ok(
 					Math.abs(crashCheck.ulWidth - crashCheck.rowWidth) <= 4,
 					`Expected CrashResponse checklist ul (${crashCheck.ulWidth}px) to span full row width (${crashCheck.rowWidth}px) below 42rem`
@@ -1433,22 +1440,40 @@ test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elem
 				assert.deepEqual(tabReport.clippedElements, []);
 				assert.deepEqual(tabReport.zeroPxGridColumns, []);
 				const crashTabCheck = await page.evaluate(() => {
-					const heading = Array.from(document.querySelectorAll('h2')).find((h) =>
-						(h.textContent || '').includes('Crash Response')
+					const activePanel = Array.from(document.querySelectorAll('[role="tabpanel"]')).find(
+						(panel) => !panel.hasAttribute('hidden') && panel.getClientRects().length > 0
 					);
-					const crashRoot = heading?.parentElement?.parentElement;
-					const crashList = crashRoot?.querySelector('ul');
+					const crashList = activePanel?.querySelector('ul');
 					const row = crashList?.parentElement;
-					if (!crashList || !row) return null;
+					if (!activePanel || !crashList || !row) return null;
 					return {
+						panelH2Count: activePanel.querySelectorAll('h2').length,
 						ulWidth: crashList.getBoundingClientRect().width,
 						rowWidth: row.getBoundingClientRect().width
 					};
 				});
 				assert.ok(crashTabCheck, 'Expected CrashResponse checklist on /roadid/3feetpls Crash tab');
+				assert.equal(
+					crashTabCheck.panelH2Count,
+					0,
+					'Expected Crash Response tabpanel to omit duplicate <h2> heading'
+				);
 				assert.ok(
 					Math.abs(crashTabCheck.ulWidth - crashTabCheck.rowWidth) <= 4,
 					`Expected CrashResponse checklist ul (${crashTabCheck.ulWidth}px) to span full row width (${crashTabCheck.rowWidth}px) on /roadid/3feetpls`
+				);
+
+				await page.getByRole('tab', { name: /Safety Tips/i }).click();
+				const alertTabH2Count = await page.evaluate(() => {
+					const activePanel = Array.from(document.querySelectorAll('[role="tabpanel"]')).find(
+						(panel) => !panel.hasAttribute('hidden') && panel.getClientRects().length > 0
+					);
+					return activePanel ? activePanel.querySelectorAll('h2').length : -1;
+				});
+				assert.equal(
+					alertTabH2Count,
+					0,
+					'Expected Safety Tips tabpanel to omit duplicate <h2> heading'
 				);
 			}
 
@@ -1835,6 +1860,232 @@ test('mounted Turnstile slots select compact (<300px) vs flexible (>=300px) with
 			true,
 			'Expected Send Magic Link button to be reachable by scrolling modal'
 		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('375x667 mobile Road ID scans keep medical values and tel: links above the fold, fit tabs on one row, and gate tabs on claimed codes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+	try {
+		const { page, renderRoute } = await createIsolatedPage(context);
+
+		// 1. Claimed scan (including when personal phone is omitted so Emergency Contacts supplies the tel: link, and with is_owner: true)
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/roadid/3feetpls',
+				pathname: '/roadid/3feetpls',
+				useLearnLayout: false,
+				fontScale: '100%',
+				data: {
+					code: '3FEETPLS',
+					notFound: false,
+					turnstileEnabled: false,
+					qrData: {
+						profile: {
+							claimed: true,
+							is_owner: true,
+							full_name: 'Alex Rivera-Montgomery',
+							phone: '',
+							blood_type: 'O+',
+							allergies: 'Penicillin, Bee stings',
+							medication: 'Albuterol inhaler (as needed)',
+							emergency_contacts: [
+								{
+									id: 'ec-1',
+									contact_name: 'Jordan Rivera-Montgomery',
+									contact_relationship: 'Spouse / Primary Contact',
+									contact_phone: '480-555-0123'
+								}
+							]
+						}
+					}
+				}
+			}
+		);
+
+		const claimedScan = await page.evaluate(() => {
+			const appShell = document.querySelector('.app-shell');
+			const appHeader = document.querySelector('.app-header');
+			const headerButtons = Array.from(appHeader?.querySelectorAll('button') || []).map((b) =>
+				(b.textContent || '').trim()
+			);
+			const assistantRoot = document.querySelector('.assistant-lane-root');
+			const tabs = Array.from(document.querySelectorAll('[role="tab"]')).map((el) =>
+				el.getBoundingClientRect().toJSON()
+			);
+			const codeBar = document.querySelector('#main-content header');
+			const telLinks = Array.from(document.querySelectorAll('#main-content a[href^="tel:"]')).map(
+				(el) => el.getBoundingClientRect().toJSON()
+			);
+			const bloodBadge = Array.from(document.querySelectorAll('#main-content strong')).find(
+				(el) => (el.textContent || '').trim() === 'O+'
+			);
+			const nameStrong = Array.from(document.querySelectorAll('#main-content strong')).find((el) =>
+				(el.textContent || '').includes('Alex Rivera-Montgomery')
+			);
+			const ownerAside = document.querySelector('aside[aria-label="Bracelet owner controls"]');
+			return {
+				hasAppShell: Boolean(appShell),
+				hasAppHeader: Boolean(appHeader),
+				hasAssistant: Boolean(assistantRoot),
+				hasHeaderLogin: headerButtons.some((txt) => /log in/i.test(txt)),
+				codeBarBox: codeBar?.getBoundingClientRect().toJSON() ?? null,
+				tabs,
+				telLinks,
+				nameBox: nameStrong?.getBoundingClientRect().toJSON() ?? null,
+				bloodBox: bloodBadge?.getBoundingClientRect().toJSON() ?? null,
+				ownerBox: ownerAside?.getBoundingClientRect().toJSON() ?? null
+			};
+		});
+
+		assert.equal(claimedScan.hasAppShell, true, 'Expected /roadid/3feetpls inside .app-shell');
+		assert.equal(claimedScan.hasAppHeader, true, 'Expected .app-header on /roadid/3feetpls');
+		assert.equal(claimedScan.hasAssistant, false, 'Expected LazyGlobalAssistant hidden on scan');
+		assert.equal(claimedScan.hasHeaderLogin, false, 'Expected header Log in hidden on scan');
+		assert.ok(claimedScan.codeBarBox && claimedScan.codeBarBox.height <= 56);
+		assert.equal(claimedScan.tabs.length, 3, 'Expected 3 responder tabs on claimed scan');
+		const firstTabTop = claimedScan.tabs[0].top;
+		for (const tabBox of claimedScan.tabs) {
+			assert.ok(
+				Math.abs(tabBox.top - firstTabTop) <= 2,
+				`Expected all 3 tabs on one row at 375px, got top=${tabBox.top} vs ${firstTabTop}`
+			);
+			assert.ok(tabBox.left >= 0 && tabBox.right <= 375);
+		}
+		assert.ok(
+			claimedScan.nameBox && claimedScan.nameBox.bottom <= 667,
+			`Expected rider name above 667px, got bottom=${claimedScan.nameBox?.bottom}`
+		);
+		assert.ok(
+			claimedScan.bloodBox && claimedScan.bloodBox.bottom <= 667,
+			`Expected blood type above 667px, got bottom=${claimedScan.bloodBox?.bottom}`
+		);
+		assert.ok(
+			claimedScan.telLinks.length >= 1 && claimedScan.telLinks[0].bottom <= 667,
+			`Expected Emergency Contacts tel: link above 667px, got bottom=${claimedScan.telLinks[0]?.bottom}`
+		);
+		assert.ok(
+			claimedScan.ownerBox && claimedScan.ownerBox.top >= claimedScan.telLinks[0].bottom,
+			'Expected isOwner banner below RoadIdResponderCard'
+		);
+
+		// 2. 404 scan omits tabs and renders Code Not Found above 667px
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/roadid/3feetpls',
+				pathname: '/roadid/doesnotexist999',
+				useLearnLayout: false,
+				fontScale: '100%',
+				data: {
+					code: 'doesnotexist999',
+					notFound: true,
+					turnstileEnabled: false,
+					qrData: null
+				}
+			}
+		);
+		const notFoundScan = await page.evaluate(() => {
+			const heading = Array.from(document.querySelectorAll('#main-content h2')).find((h) =>
+				/Code Not Found/i.test(h.textContent || '')
+			);
+			return {
+				tabCount: document.querySelectorAll('[role="tab"]').length,
+				headingBox: heading?.getBoundingClientRect().toJSON() ?? null
+			};
+		});
+		assert.equal(notFoundScan.tabCount, 0, 'Expected zero tabs on 404 scan');
+		assert.ok(
+			notFoundScan.headingBox && notFoundScan.headingBox.bottom <= 667,
+			`Expected Code Not Found above 667px, got bottom=${notFoundScan.headingBox?.bottom}`
+		);
+
+		// 3. Unclaimed scan omits tabs and renders Claim Your Profile above 667px
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/roadid/3feetpls',
+				pathname: '/roadid/unclaimed99',
+				useLearnLayout: false,
+				fontScale: '100%',
+				data: {
+					code: 'unclaimed99',
+					notFound: false,
+					turnstileEnabled: false,
+					qrData: { profile: { claimed: false } }
+				}
+			}
+		);
+		const unclaimedScan = await page.evaluate(() => {
+			const heading = Array.from(document.querySelectorAll('#main-content h2')).find((h) =>
+				/Claim Your Profile/i.test(h.textContent || '')
+			);
+			return {
+				tabCount: document.querySelectorAll('[role="tab"]').length,
+				headingBox: heading?.getBoundingClientRect().toJSON() ?? null
+			};
+		});
+		assert.equal(unclaimedScan.tabCount, 0, 'Expected zero tabs on unclaimed scan');
+		assert.ok(
+			unclaimedScan.headingBox && unclaimedScan.headingBox.bottom <= 667,
+			`Expected Claim Your Profile above 667px, got bottom=${unclaimedScan.headingBox?.bottom}`
+		);
+
+		// 4. Signed-out /roadid exposes one sign-in action targeting /profile#road-id
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/roadid',
+				pathname: '/roadid',
+				useLearnLayout: false,
+				fontScale: '100%',
+				data: {
+					currentUser: null,
+					claimedCodes: [],
+					safetySummary: null
+				}
+			}
+		);
+		const signedOutLanding = await page.evaluate(() => {
+			/** @type {any} */
+			let capturedDetail = null;
+			window.addEventListener(
+				'open-login',
+				(evt) => {
+					capturedDetail = /** @type {CustomEvent} */ (evt).detail;
+				},
+				{ once: true }
+			);
+			const buttons = Array.from(
+				/** @type {NodeListOf<HTMLButtonElement>} */ (
+					document.querySelectorAll('#main-content button')
+				)
+			);
+			buttons[0]?.click();
+			return {
+				buttonLabels: buttons.map((b) => (b.textContent || '').trim()),
+				capturedDetail
+			};
+		});
+		assert.equal(signedOutLanding.buttonLabels.length, 1);
+		assert.equal(signedOutLanding.capturedDetail?.returnTo, '/profile#road-id');
 	} finally {
 		await context.close();
 	}
