@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -569,30 +570,37 @@ async function getGroupsHarness() {
 			}
 		};
 
-		const buildResult = await buildVite({
-			root: ROOT_DIR,
-			configFile: false,
-			logLevel: 'error',
-			resolve: {
-				alias: {
-					'#lib': resolve(ROOT_DIR, 'src/lib')
-				}
-			},
-			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-			build: {
-				write: false,
-				minify: false,
-				cssCodeSplit: false,
-				rollupOptions: {
-					input: 'virtual:directory-harness-entry',
-					output: {
-						codeSplitting: false,
-						entryFileNames: 'harness.js',
-						assetFileNames: 'harness.[ext]'
+		const buildCacheDir = mkdtempSync(join(tmpdir(), 'vite-directory-build-'));
+		let buildResult;
+		try {
+			buildResult = await buildVite({
+				root: ROOT_DIR,
+				cacheDir: buildCacheDir,
+				configFile: false,
+				logLevel: 'error',
+				resolve: {
+					alias: {
+						'#lib': resolve(ROOT_DIR, 'src/lib')
+					}
+				},
+				plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+				build: {
+					write: false,
+					minify: false,
+					cssCodeSplit: false,
+					rollupOptions: {
+						input: 'virtual:directory-harness-entry',
+						output: {
+							codeSplitting: false,
+							entryFileNames: 'harness.js',
+							assetFileNames: 'harness.[ext]'
+						}
 					}
 				}
-			}
-		});
+			});
+		} finally {
+			rmSync(buildCacheDir, { recursive: true, force: true });
+		}
 
 		const outputs = Array.isArray(buildResult)
 			? buildResult[0].output
@@ -614,8 +622,10 @@ async function getGroupsHarness() {
 			throw new Error('Expected in-memory harness.js and harness.css build outputs');
 		}
 
+		const ssrCacheDir = mkdtempSync(join(tmpdir(), 'vite-directory-ssr-'));
 		const viteSsr = await createViteServer({
 			root: ROOT_DIR,
+			cacheDir: ssrCacheDir,
 			configFile: false,
 			appType: 'custom',
 			logLevel: 'error',
@@ -629,7 +639,7 @@ async function getGroupsHarness() {
 				include: []
 			},
 			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-			server: { middlewareMode: true, hmr: false, watch: null }
+			server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 		});
 
 		const appHtml = `<!doctype html>
@@ -739,6 +749,7 @@ async function getGroupsHarness() {
 			async close() {
 				await viteSsr.close();
 				await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+				rmSync(ssrCacheDir, { recursive: true, force: true });
 			}
 		};
 	})();

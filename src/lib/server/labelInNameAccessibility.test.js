@@ -698,7 +698,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 	let sharedBrowser = null;
 	sharedHarness = {
@@ -720,8 +720,8 @@ before(async () => {
 				await sharedBrowser.close().catch(() => {});
 				sharedBrowser = null;
 			}
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			await new Promise((resolveClose) => server.close(resolveClose));
 			rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};
