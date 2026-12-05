@@ -14,7 +14,6 @@
 	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconLandmark from '@lucide/svelte/icons/landmark';
 	import IconListChecks from '@lucide/svelte/icons/list-checks';
-	import IconLockKeyhole from '@lucide/svelte/icons/lock-keyhole';
 	import IconPencil from '@lucide/svelte/icons/pencil';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconPrinter from '@lucide/svelte/icons/printer';
@@ -129,7 +128,6 @@
 	let uploadingReceiptTarget = $state('');
 	let syncedTabUrl = $state('');
 	let syncAllBusy = $state(false);
-	let mercurySyncBusy = $state(false);
 	/** @type {Record<string, string>} */
 	let requestIds = $state({});
 	let requestIdsReady = $state(false);
@@ -248,7 +246,6 @@
 			])
 		].sort()
 	);
-	const transactionDefaultEntries = $derived(transactionEntries.slice(0, 20));
 	const transactionPeriodLabel = $derived(
 		transactionPeriodOptions.find((option) => option.value === transactionPeriodKey)?.label ??
 			'Transactions'
@@ -256,13 +253,6 @@
 	const transactionDateRangeInvalid = $derived(
 		transactionPeriodKey === 'custom' &&
 			(!transactionFrom || !transactionTo || transactionFrom > transactionTo)
-	);
-	const filteredTransactions = $derived(
-		transactionEntries
-			.filter((entry) => transactionPeriodMatches(entry))
-			.filter((entry) => transactionAccountMatches(entry, transactionAccountId))
-			.filter((entry) => transactionSourceMatches(entry, transactionSource))
-			.filter((entry) => matchesTransaction(entry, transactionSearch))
 	);
 	const transactionDisplayEntries = $derived(transactionEntries);
 	const setupProgress = $derived(/** @type {Record<string, any>} */ (data.setup_progress ?? {}));
@@ -642,34 +632,6 @@
 		};
 	}
 
-	function transactionSearchAmount(query) {
-		const normalized = String(query || '')
-			.trim()
-			.replace(/[$,]/g, '');
-		if (!normalized) return null;
-		const parsed = Number(normalized);
-		if (!Number.isFinite(parsed)) return null;
-		return Math.round(parsed * 100);
-	}
-
-	function transactionTextIndex(entry) {
-		const lineText = (entry.lines ?? [])
-			.map(
-				(line) =>
-					`${line.account?.code || ''} ${line.account?.name || ''} ${line.description || ''}`
-			)
-			.join(' ');
-		const receiptText = (entry.receipts ?? []).map((receipt) => receipt.file_name).join(' ');
-		return `${entry.description || ''} ${entry.memo || ''} ${entry.entry_type || ''} ${entry.source || ''} ${lineText} ${receiptText} ${formatCents(
-			Math.abs(entry.amount_cents || 0)
-		)}`.toLowerCase();
-	}
-
-	function transactionAccountMatches(entry, accountId) {
-		if (accountId === 'all') return true;
-		return (entry.lines ?? []).some((line) => line.account_id === accountId);
-	}
-
 	function getTransactionAccountOptions(query = '') {
 		const normalized = String(query || '')
 			.trim()
@@ -712,37 +674,6 @@
 			sign: '+',
 			className: 'text-success-700-300'
 		};
-	}
-
-	function transactionSourceMatches(entry, source) {
-		if (source === 'all') return true;
-		return String(entry.source || entry.entry_type || '').toLowerCase() === source;
-	}
-
-	function transactionPeriodMatches(entry) {
-		const bounds = resolveTransactionPeriodBounds();
-		const entryDate = startOfLocalDay(entry.entry_date);
-		if (!entryDate || Number.isNaN(entryDate.getTime())) {
-			return !bounds.from && !bounds.to;
-		}
-		if (bounds.from && entryDate < bounds.from) return false;
-		if (bounds.to && entryDate > bounds.to) return false;
-		return true;
-	}
-
-	function matchesTransaction(entry, query) {
-		const normalized = String(query || '')
-			.trim()
-			.toLowerCase();
-		if (!normalized) return true;
-		const amountMatch = transactionSearchAmount(normalized);
-		if (
-			amountMatch !== null &&
-			Math.abs(Number(entry.amount_cents || 0)) === Math.abs(amountMatch)
-		) {
-			return true;
-		}
-		return transactionTextIndex(entry).includes(normalized);
 	}
 
 	function groupAccountsByKind(list) {

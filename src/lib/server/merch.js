@@ -33,8 +33,19 @@ const US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS = 200;
 const UNIFORM_GUEST_LOOKUP_MISS_ERROR = 'No matching order could be verified with those details.';
 const UNIFORM_CONFIRMATION_AUTH_ERROR =
 	'Unable to verify access to this order. Use the link from your confirmation email or look up your order below.';
+export const PRINTFUL_PAUSED_SHOPPER_MESSAGE =
+	'Apparel print fulfillment is temporarily paused while our team reconnects our print partner. Your cart and address are saved on this device.';
 const MERCH_DB_PAGE_SIZE = 1000;
 const MERCH_DB_MAX_PAGES = 100;
+
+function escapeHtml(value) {
+	return String(value ?? '')
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
 
 /**
  * Paginates a Supabase/PostgREST query across 1,000-row windows so aggregate
@@ -370,6 +381,56 @@ function buildPrintfulItemPayload(item) {
 	return payload;
 }
 
+/** @param {any} message */
+function isPrintfulPartnerAuthFailureMessage(message) {
+	const cleaned = cleanText(message, 400);
+	if (!cleaned) return false;
+	return /refresh[_\s-]*token|invalid_grant|not connected for this merch store|re-?authorize|authorization[_\s-]*code|client_id|client_secret/i.test(
+		cleaned
+	);
+}
+
+/** @param {any} error */
+function isTransientPrintfulOAuthError(error) {
+	if (!error) return false;
+	if (error?.code === 'timeout') return true;
+	const status = Number(error?.status || 0);
+	if (status === 429 || status >= 500) return true;
+	return false;
+}
+
+/** @param {any} error */
+export function isPrintfulReconnectRequiredError(error) {
+	if (!error) return false;
+	if (error?.printfulReconnectRequired === true || error?.code === 'printful_auth_required') {
+		return true;
+	}
+	if (isTransientPrintfulOAuthError(error)) return false;
+	return isPrintfulPartnerAuthFailureMessage(error?.message);
+}
+
+/**
+ * @param {any} store
+ * @param {any} account
+ * @param {number} [nowMs]
+ */
+export function isPrintfulPartnerHealthy(store, account, nowMs = Date.now()) {
+	if (normalizePositiveInt(store?.printful_store_id, 0) <= 0) return false;
+	if (!account || account.disconnected_at) return false;
+	if (!cleanText(account.refresh_token, 4000)) return false;
+	if (account.refresh_token_expires_at) {
+		const expMs = Date.parse(account.refresh_token_expires_at);
+		if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+	}
+	const metadata =
+		account.metadata && typeof account.metadata === 'object' && !Array.isArray(account.metadata)
+			? account.metadata
+			: {};
+	if (metadata.auth_reconnect_required === true) return false;
+	if (isPrintfulPartnerAuthFailureMessage(account.last_error)) return false;
+	return true;
+}
+
 /**
  * @param {any} supabase
  * @param {any} store
@@ -417,28 +478,188 @@ async function upsertPrintfulPartnerAccountRecord(
 	return data ?? null;
 }
 
-async function setPrintfulPartnerError(supabase, storeId, message) {
+/**
+ * @param {any} supabase
+ * @param {string} storeId
+ * @param {string | null} message
+ * @param {{ authReconnectRequired?: boolean, existingAccount?: any }} [options]
+ */
+async function setPrintfulPartnerError(
+	supabase,
+	storeId,
+	message,
+	{ authReconnectRequired = false, existingAccount = undefined } = {}
+) {
+	const nowIso = new Date().toISOString();
+	/** @type {Record<string, any>} */
+	const patch = {
+		last_error: cleanText(message, 1000) || null,
+		updated_at: nowIso
+	};
+	if (authReconnectRequired) {
+		const account =
+			existingAccount !== undefined
+				? existingAccount
+				: await getMerchPartnerAccountRecord(supabase, storeId, PRINTFUL_PROVIDER).catch(
+						() => null
+					);
+		if (account) {
+			const baseMeta =
+				account.metadata && typeof account.metadata === 'object' && !Array.isArray(account.metadata)
+					? account.metadata
+					: {};
+			patch.metadata = {
+				...baseMeta,
+				auth_reconnect_required: true,
+				auth_failed_at: baseMeta.auth_failed_at || nowIso
+			};
+		}
+	}
 	const { error } = await supabase
 		.from('merch_partner_accounts')
-		.update({
-			last_error: cleanText(message, 1000) || null,
-			updated_at: new Date().toISOString()
-		})
+		.update(patch)
 		.eq('store_id', storeId)
 		.eq('partner_provider', PRINTFUL_PROVIDER);
 	if (error) throw new Error(error.message);
 }
 
-async function getValidPrintfulAccessToken(supabase, store, { forceRefresh = false } = {}) {
+/**
+ * Sends one deduplicated email per Printful authorization outage to store administrators.
+ *
+ * @param {any} supabase
+ * @param {any} store
+ * @param {string} [reason]
+ * @param {{ fetchImpl?: typeof fetch }} [options]
+ */
+async function notifyAdminsOfPrintfulAuthFailure(
+	supabase,
+	store,
+	reason = '',
+	{ fetchImpl = undefined } = {}
+) {
+	if (!store?.id) return { sent: false, reason: 'missing_store' };
+	try {
+		const account = await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER);
+		if (!account) return { sent: false, reason: 'no_partner_account' };
+		const baseMeta =
+			account.metadata && typeof account.metadata === 'object' && !Array.isArray(account.metadata)
+				? account.metadata
+				: {};
+		if (cleanText(baseMeta.auth_alert_sent_at, 64)) {
+			return { sent: false, deduplicated: true };
+		}
+		const adminEmails = await getAdminEmails(supabase);
+		if (!adminEmails.length) {
+			return { sent: false, reason: 'no_admin_emails' };
+		}
+
+		const nowIso = new Date().toISOString();
+		const claimedMeta = {
+			...baseMeta,
+			auth_reconnect_required: true,
+			auth_failed_at: baseMeta.auth_failed_at || nowIso,
+			auth_alert_sent_at: nowIso,
+			auth_alert_error: cleanText(reason, 300) || null
+		};
+		const { error: claimError } = await supabase
+			.from('merch_partner_accounts')
+			.update({
+				metadata: claimedMeta,
+				updated_at: nowIso
+			})
+			.eq('store_id', store.id)
+			.eq('partner_provider', PRINTFUL_PROVIDER);
+		if (claimError) {
+			return { sent: false, reason: claimError.message };
+		}
+
+		const baseUrl = resolvePublicBaseUrl().replace(/\/+$/, '');
+		const managePath =
+			store.recipient_type === 'group' && store.slug
+				? `/groups/${encodeURIComponent(store.slug)}/manage/presence`
+				: '/merch/manage?tab=settings&section=printful';
+		const manageUrl = `${baseUrl}${managePath}`;
+		const storeName = cleanText(store.name, 160) || '3 Feet Please Merch';
+		const detail = cleanText(reason, 300) || 'Printful authorization expired or was revoked.';
+
+		try {
+			await sendEmail(
+				{
+					to: adminEmails,
+					subject: `Action Required: Reconnect Printful for ${storeName}`,
+					html: [
+						`<p>Printful authorization failed for <strong>${escapeHtml(storeName)}</strong>, so Printful apparel checkout has been temporarily paused.</p>`,
+						`<p><strong>Reported error:</strong> ${escapeHtml(detail)}</p>`,
+						`<p><a href="${escapeHtml(manageUrl)}">Open Merch Settings to reconnect Printful</a></p>`
+					].join(''),
+					text: [
+						`Printful authorization failed for ${storeName}, so Printful apparel checkout has been temporarily paused.`,
+						`Reported error: ${detail}`,
+						`Reconnect Printful: ${manageUrl}`
+					].join('\n\n'),
+					tags: [{ Name: 'context', Value: 'merch-printful-auth-alert' }]
+				},
+				fetchImpl ? { fetch: fetchImpl } : undefined
+			);
+			return { sent: true, recipients: adminEmails };
+		} catch (sendErr) {
+			await supabase
+				.from('merch_partner_accounts')
+				.update({
+					metadata: {
+						...baseMeta,
+						auth_reconnect_required: true,
+						auth_failed_at: baseMeta.auth_failed_at || nowIso,
+						auth_alert_sent_at: null
+					},
+					updated_at: new Date().toISOString()
+				})
+				.eq('store_id', store.id)
+				.eq('partner_provider', PRINTFUL_PROVIDER)
+				.catch(() => {});
+			return { sent: false, reason: sendErr?.message || 'email_send_failed' };
+		}
+	} catch (err) {
+		return { sent: false, reason: err?.message || 'alert_failed' };
+	}
+}
+
+/**
+ * @param {any} supabase
+ * @param {any} store
+ * @param {{ forceRefresh?: boolean, fetchImpl?: typeof fetch }} [options]
+ */
+async function getValidPrintfulAccessToken(
+	supabase,
+	store,
+	{ forceRefresh = false, fetchImpl = undefined } = {}
+) {
 	const account = await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER);
-	if (!account || !account.refresh_token) {
-		throw new Error('Printful is not connected for this merch store.');
+	if (!account || !account.refresh_token || account.disconnected_at) {
+		const missingError =
+			/** @type {Error & { code?: string, printfulReconnectRequired?: boolean }} */ (
+				new Error('Printful is not connected for this merch store.')
+			);
+		missingError.code = 'printful_auth_required';
+		missingError.printfulReconnectRequired = true;
+		if (account && !account.disconnected_at) {
+			await setPrintfulPartnerError(supabase, store.id, missingError.message, {
+				authReconnectRequired: true,
+				existingAccount: account
+			}).catch(() => {});
+			await notifyAdminsOfPrintfulAuthFailure(supabase, store, missingError.message, { fetchImpl });
+		}
+		throw missingError;
 	}
 
 	const accessToken = cleanText(account.access_token, 4000);
 	const expiresAtMs = Date.parse(account.access_token_expires_at || '');
+	const refreshExpiresAtMs = Date.parse(account.refresh_token_expires_at || '');
+	const refreshTokenExpired =
+		Number.isFinite(refreshExpiresAtMs) && refreshExpiresAtMs <= Date.now();
 	if (
 		!forceRefresh &&
+		!refreshTokenExpired &&
 		accessToken &&
 		(!Number.isFinite(expiresAtMs) ||
 			expiresAtMs > Date.now() + PRINTFUL_ACCESS_TOKEN_REFRESH_BUFFER_MS)
@@ -453,7 +674,28 @@ async function getValidPrintfulAccessToken(supabase, store, { forceRefresh = fal
 		});
 		return cleanText(updatedAccount?.access_token, 4000);
 	} catch (error) {
-		await setPrintfulPartnerError(supabase, store.id, error?.message || 'Failed to refresh token.');
+		const authReconnectRequired = !isTransientPrintfulOAuthError(error);
+		if (authReconnectRequired && error && typeof error === 'object') {
+			error.code = 'printful_auth_required';
+			error.printfulReconnectRequired = true;
+		}
+		await setPrintfulPartnerError(
+			supabase,
+			store.id,
+			error?.message || 'Failed to refresh token.',
+			{
+				authReconnectRequired,
+				existingAccount: account
+			}
+		).catch(() => {});
+		if (authReconnectRequired) {
+			await notifyAdminsOfPrintfulAuthFailure(
+				supabase,
+				store,
+				error?.message || 'Failed to refresh Printful OAuth token.',
+				{ fetchImpl }
+			);
+		}
 		throw error;
 	}
 }
@@ -469,15 +711,27 @@ function isPrintfulAuthenticationError(error) {
  * @param {any} supabase
  * @param {any} store
  * @param {(accessToken: string) => Promise<T>} operation
+ * @param {{ forceInitialRefresh?: boolean, fetchImpl?: typeof fetch }} [options]
  * @returns {Promise<T>}
  */
-async function withPrintfulTokenRefreshRetry(supabase, store, operation) {
-	let accessToken = await getValidPrintfulAccessToken(supabase, store);
+async function withPrintfulTokenRefreshRetry(
+	supabase,
+	store,
+	operation,
+	{ forceInitialRefresh = false, fetchImpl = undefined } = {}
+) {
+	let accessToken = await getValidPrintfulAccessToken(supabase, store, {
+		forceRefresh: forceInitialRefresh,
+		fetchImpl
+	});
 	try {
 		return await operation(accessToken);
 	} catch (error) {
-		if (isPrintfulAuthenticationError(error)) {
-			accessToken = await getValidPrintfulAccessToken(supabase, store, { forceRefresh: true });
+		if (!forceInitialRefresh && isPrintfulAuthenticationError(error)) {
+			accessToken = await getValidPrintfulAccessToken(supabase, store, {
+				forceRefresh: true,
+				fetchImpl
+			});
 			return await operation(accessToken);
 		}
 		throw error;
@@ -911,23 +1165,38 @@ export async function getPrintfulConnectionSummaryForGroup(groupId) {
 	return summarizePartnerAccount(account);
 }
 
-export async function connectPrintfulForStore({ store, tokenSet }) {
-	const supabase = await getServiceSupabase();
+export async function connectPrintfulForStore({
+	store,
+	tokenSet,
+	supabase: supabaseOverride = null
+}) {
+	const supabase = await getServiceSupabase(supabaseOverride);
 	const account = await upsertPrintfulPartnerAccountRecord(supabase, store, tokenSet);
 	const summary = summarizePartnerAccount(account);
+	let resolvedPrintfulStoreId = normalizePositiveInt(store?.printful_store_id, 0);
 
 	try {
 		const availableStores = (await listPrintfulStoresV2({ accessToken: tokenSet?.accessToken }))
 			.map(normalizePrintfulStoreSummary)
 			.filter(Boolean);
+		const matchingExisting =
+			resolvedPrintfulStoreId > 0
+				? availableStores.find((entry) => Number(entry?.id) === resolvedPrintfulStoreId)
+				: null;
 		const selectedStore =
+			matchingExisting ||
 			availableStores.find((entry) => entry?.isDefault) ||
 			(availableStores.length === 1 ? availableStores[0] : null);
 
 		if (selectedStore?.id) {
+			resolvedPrintfulStoreId = normalizePositiveInt(selectedStore.id, 0);
 			await updateMerchStorePrintfulSettings(supabase, store.id, {
 				printfulStoreId: selectedStore.id,
 				printfulSyncEnabled: true,
+				printfulLastSyncError: null
+			});
+		} else {
+			await updateMerchStorePrintfulSettings(supabase, store.id, {
 				printfulLastSyncError: null
 			});
 		}
@@ -937,7 +1206,10 @@ export async function connectPrintfulForStore({ store, tokenSet }) {
 		}).catch(() => {});
 	}
 
-	return summary;
+	return {
+		...summary,
+		printful_store_id: resolvedPrintfulStoreId > 0 ? resolvedPrintfulStoreId : null
+	};
 }
 
 export async function disconnectPrintfulForStore(storeId) {
@@ -1208,32 +1480,153 @@ export async function updatePrintfulStoreSelection({
 	});
 }
 
-/** @param {{ storeSlug?: string, storeId?: string | null }} [options] */
-export async function syncPrintfulCatalogForStore({
+/**
+ * Rotates the Printful OAuth access and refresh tokens for a store, extending the 90-day refresh TTL.
+ *
+ * @param {{ storeSlug?: string, storeId?: string | null, supabase?: any, fetchImpl?: typeof fetch }} [options]
+ */
+export async function rotatePrintfulTokensForStore({
 	storeSlug = MAIN_STORE_SLUG,
-	storeId = null
+	storeId = null,
+	supabase: supabaseOverride = null,
+	fetchImpl = undefined
 } = {}) {
-	const supabase = await getServiceSupabase();
+	const supabase = await getServiceSupabase(supabaseOverride);
 	const store = storeId
 		? await getMerchStoreById(supabase, storeId)
-		: await getMerchStoreBySlug(storeSlug);
+		: await getMerchStoreBySlug(storeSlug, { supabase });
+	if (!store?.id) throw new Error('Merch store not found.');
+
+	await getValidPrintfulAccessToken(supabase, store, {
+		forceRefresh: true,
+		fetchImpl
+	});
+	const account = await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER);
+	return summarizePartnerAccount(account);
+}
+
+/**
+ * @param {{
+ *   storeSlug?: string,
+ *   storeId?: string | null,
+ *   forceTokenRefresh?: boolean,
+ *   supabase?: any,
+ *   fetchImpl?: typeof fetch
+ * }} [options]
+ */
+export async function syncPrintfulCatalogForStore({
+	storeSlug = MAIN_STORE_SLUG,
+	storeId = null,
+	forceTokenRefresh = false,
+	supabase: supabaseOverride = null,
+	fetchImpl = undefined
+} = {}) {
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const store = storeId
+		? await getMerchStoreById(supabase, storeId)
+		: await getMerchStoreBySlug(storeSlug, { supabase });
 	if (!store?.id) throw new Error('Merch store not found.');
 	const printfulStoreId = normalizePositiveInt(store.printful_store_id, 0);
 	if (printfulStoreId <= 0) throw new Error('Choose a Printful store before importing products.');
 
 	try {
-		return await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
-			syncPrintfulCatalogForStoreInternal(supabase, store, {
-				accessToken,
-				printfulStoreId
-			})
+		const result = await withPrintfulTokenRefreshRetry(
+			supabase,
+			store,
+			(accessToken) =>
+				syncPrintfulCatalogForStoreInternal(supabase, store, {
+					accessToken,
+					printfulStoreId
+				}),
+			{ forceInitialRefresh: forceTokenRefresh, fetchImpl }
 		);
+		await setPrintfulPartnerError(supabase, store.id, null).catch(() => {});
+		return result;
 	} catch (error) {
 		await updateMerchStorePrintfulSettings(supabase, store.id, {
 			printfulLastSyncError: error?.message || 'Printful sync failed.'
-		});
+		}).catch(() => {});
 		throw error;
 	}
+}
+
+/**
+ * Rotates Printful OAuth tokens and syncs catalog products/variants for scheduled cron runs.
+ *
+ * @param {{
+ *   storeSlug?: string | null,
+ *   storeId?: string | null,
+ *   supabase?: any,
+ *   fetchImpl?: typeof fetch
+ * }} [options]
+ */
+export async function runScheduledPrintfulSync({
+	storeSlug = null,
+	storeId = null,
+	supabase: supabaseOverride = null,
+	fetchImpl = undefined
+} = {}) {
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const targetStoreId = cleanText(storeId, 64);
+	const targetStoreSlug = cleanText(storeSlug, 64);
+
+	let query = supabase
+		.from('merch_stores')
+		.select('id, slug, name, recipient_type, printful_store_id, printful_sync_enabled');
+	if (targetStoreId) {
+		query = query.eq('id', targetStoreId);
+	} else if (targetStoreSlug) {
+		query = query.eq('slug', targetStoreSlug);
+	} else {
+		query = query.eq('printful_sync_enabled', true).not('printful_store_id', 'is', null);
+	}
+
+	const { data: stores, error: storesError } = await query;
+	if (storesError) throw new Error(storesError.message);
+
+	const results = [];
+	for (const store of stores ?? []) {
+		try {
+			await rotatePrintfulTokensForStore({
+				storeId: store.id,
+				supabase,
+				fetchImpl
+			});
+			const syncSummary = await syncPrintfulCatalogForStore({
+				storeId: store.id,
+				supabase,
+				fetchImpl
+			});
+			results.push({
+				storeId: store.id,
+				slug: store.slug,
+				ok: true,
+				tokensRotated: true,
+				...syncSummary
+			});
+		} catch (error) {
+			const message = cleanText(error?.message, 1000) || 'Printful sync failed.';
+			await updateMerchStorePrintfulSettings(supabase, store.id, {
+				printfulLastSyncError: message
+			}).catch(() => {});
+			results.push({
+				storeId: store.id,
+				slug: store.slug,
+				ok: false,
+				authReconnectRequired: isPrintfulReconnectRequiredError(error),
+				error: message
+			});
+		}
+	}
+
+	const syncedCount = results.filter((entry) => entry.ok).length;
+	const failedCount = results.length - syncedCount;
+	return {
+		ok: failedCount === 0,
+		syncedCount,
+		failedCount,
+		results
+	};
 }
 
 async function getStoreTaxSettings(supabase, storeId) {
@@ -1389,12 +1782,14 @@ export function sanitizePublicMerchProduct(product) {
 export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG, options = {}) {
 	const supabase = await getServiceSupabase(options?.supabase);
 	const store = await getMerchStoreBySlug(storeSlug, { supabase });
-	const [products, taxSettings, fulfillmentMethods, stripeAccount] = await Promise.all([
-		getMerchProductsWithVariants(supabase, store.id, false),
-		getStoreTaxSettings(supabase, store.id),
-		getStoreFulfillmentMethods(supabase, store.id, false),
-		getStoreStripeAccount(supabase, store)
-	]);
+	const [products, taxSettings, fulfillmentMethods, stripeAccount, printfulAccount] =
+		await Promise.all([
+			getMerchProductsWithVariants(supabase, store.id, false),
+			getStoreTaxSettings(supabase, store.id),
+			getStoreFulfillmentMethods(supabase, store.id, false),
+			getStoreStripeAccount(supabase, store),
+			getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER).catch(() => null)
+		]);
 	const sellableProducts = (products ?? []).filter(
 		(product) =>
 			Array.isArray(product?.variants) &&
@@ -1407,6 +1802,7 @@ export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG, options
 		fulfillmentMethods,
 		products: sanitizedProducts,
 		canCheckout: Boolean(stripeAccount?.stripe_account_id && stripeAccount?.charges_enabled),
+		printfulFulfillmentAvailable: isPrintfulPartnerHealthy(store, printfulAccount),
 		stripeAccount
 	};
 }
@@ -1813,9 +2209,9 @@ export async function calculateMerchQuote({
 			return {
 				ok: false,
 				status: 503,
-				code: 'service_unavailable',
-				retryable: true,
-				error: 'Live Printful shipping rates are not configured for this store.'
+				code: 'printful_unavailable',
+				retryable: false,
+				error: PRINTFUL_PAUSED_SHOPPER_MESSAGE
 			};
 		}
 
@@ -1855,11 +2251,23 @@ export async function calculateMerchQuote({
 				};
 			}
 		} catch (error) {
-			await setPrintfulPartnerError(
-				supabase,
-				store.id,
-				error?.message || 'Unable to retrieve Printful shipping rates.'
-			).catch(() => {});
+			const reconnectRequired = isPrintfulReconnectRequiredError(error);
+			if (!reconnectRequired) {
+				await setPrintfulPartnerError(
+					supabase,
+					store.id,
+					error?.message || 'Unable to retrieve Printful shipping rates.'
+				).catch(() => {});
+			}
+			if (reconnectRequired) {
+				return {
+					ok: false,
+					status: 503,
+					code: 'printful_unavailable',
+					retryable: false,
+					error: PRINTFUL_PAUSED_SHOPPER_MESSAGE
+				};
+			}
 			return {
 				ok: false,
 				status: 503,
@@ -6275,7 +6683,7 @@ export async function listMerchOrdersForUser({
 export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG, options = {}) {
 	const supabase = await getServiceSupabase(options?.supabase);
 	const store = await getMerchStoreBySlug(storeSlug, { supabase });
-	const [taxSettings, fulfillmentMethods, products, ordersResult, printfulAccount] =
+	const [taxSettings, fulfillmentMethods, products, ordersResult, initialPrintfulAccount] =
 		await Promise.all([
 			getStoreTaxSettings(supabase, store.id),
 			getStoreFulfillmentMethods(supabase, store.id, true),
@@ -6285,17 +6693,37 @@ export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG, option
 		]);
 
 	let printfulStores = [];
-	if (printfulAccount?.refresh_token) {
+	let printfulAccount = initialPrintfulAccount;
+	if (printfulAccount?.refresh_token && !printfulAccount?.disconnected_at) {
 		try {
 			printfulStores = await listPrintfulStoresForStore(supabase, store);
 		} catch (error) {
-			await setPrintfulPartnerError(
-				supabase,
-				store.id,
-				error?.message || 'Unable to load available Printful stores.'
-			).catch(() => {});
+			if (!isPrintfulReconnectRequiredError(error)) {
+				await setPrintfulPartnerError(
+					supabase,
+					store.id,
+					error?.message || 'Unable to load available Printful stores.'
+				).catch(() => {});
+			}
 		}
+		printfulAccount =
+			(await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER).catch(
+				() => null
+			)) || printfulAccount;
 	}
+
+	const hasPrintfulCatalog =
+		normalizePositiveInt(store?.printful_store_id, 0) > 0 ||
+		Boolean(store?.printful_sync_enabled) ||
+		(products ?? []).some(
+			(product) =>
+				product?.default_partner === PRINTFUL_PROVIDER ||
+				product?.external_provider === PRINTFUL_PROVIDER ||
+				(product?.variants ?? []).some((variant) => variant?.partner_provider === PRINTFUL_PROVIDER)
+		);
+	const printfulReconnectRequired = Boolean(
+		(hasPrintfulCatalog || printfulAccount) && !isPrintfulPartnerHealthy(store, printfulAccount)
+	);
 
 	return {
 		store,
@@ -6305,6 +6733,7 @@ export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG, option
 		orders: ordersResult.orders,
 		orderItemsByOrderId: ordersResult.orderItemsByOrderId,
 		printfulAccount: summarizePartnerAccount(printfulAccount),
+		printfulReconnectRequired,
 		printfulStores
 	};
 }
