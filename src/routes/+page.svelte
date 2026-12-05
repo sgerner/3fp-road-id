@@ -1,6 +1,12 @@
 <script>
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import {
+		getCachedDateTimeFormat,
+		getTimezoneBadge,
+		getViewerTimezone,
+		parseCalendarDate
+	} from '#lib/calendar/monthGrid';
 	import { buildAbsoluteUrl, limitSeoText, resolveSeoImageUrl } from '#lib/seo';
 	import { DEFAULT_RIDE_IMAGE_URL, getRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
@@ -16,6 +22,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import IconUsersRound from '@lucide/svelte/icons/users-round';
+	import { onMount } from 'svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -30,6 +37,12 @@
 		if (!url || failedImageUrls[url]) return;
 		failedImageUrls = { ...failedImageUrls, [url]: true };
 	}
+
+	let viewerTimezone = $state('UTC');
+
+	onMount(() => {
+		viewerTimezone = getViewerTimezone('UTC') || 'UTC';
+	});
 
 	const siteOrigin = $derived(data.siteOrigin || '');
 	const canonicalUrl = $derived(siteOrigin ? buildAbsoluteUrl(siteOrigin, '/') : '/');
@@ -162,19 +175,26 @@
 		sameAs: ['https://3feetplease.org']
 	});
 
-	function formatRideDate(value) {
-		if (!value) return { day: 'Soon', date: 'Time coming soon' };
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return { day: 'Soon', date: 'Time coming soon' };
+	function formatRideDate(value, timezone) {
+		const date = parseCalendarDate(value);
+		if (!date) return { day: 'Soon', date: 'Time coming soon' };
 		return {
-			day: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date),
-			date: new Intl.DateTimeFormat(undefined, {
-				month: 'long',
-				day: 'numeric',
-				hour: 'numeric',
-				minute: '2-digit'
-			}).format(date)
+			day: getCachedDateTimeFormat(timezone, { weekday: 'short' }, 'en-US').format(date),
+			date: getCachedDateTimeFormat(
+				timezone,
+				{
+					month: 'long',
+					day: 'numeric',
+					hour: 'numeric',
+					minute: '2-digit'
+				},
+				'en-US'
+			).format(date)
 		};
+	}
+
+	function rideTimezoneBadge(ride) {
+		return getTimezoneBadge(ride?.nextOccurrenceStart, ride?.timezone, viewerTimezone);
 	}
 
 	function groupPlace(group) {
@@ -467,7 +487,8 @@
 				aria-label="Next ride"
 			>
 				{#if nextRide}
-					{@const when = formatRideDate(nextRide.nextOccurrenceStart)}
+					{@const when = formatRideDate(nextRide.nextOccurrenceStart, nextRide.timezone)}
+					{@const nextRideTzBadge = rideTimezoneBadge(nextRide)}
 					<div
 						class="bg-secondary-800 relative aspect-[16/10] w-full shrink-0 overflow-hidden lg:aspect-auto lg:flex-1"
 					>
@@ -493,15 +514,23 @@
 					</div>
 
 					<div class="flex flex-col gap-6 px-6 py-8 sm:px-10 lg:px-10 lg:py-10">
-						<div class="flex items-end gap-5">
+						<div class="flex flex-wrap items-end gap-x-5 gap-y-2">
 							<span
 								class="text-primary-500 text-6xl leading-[0.8] font-black tracking-tighter uppercase italic sm:text-7xl"
 							>
 								{when.day}
 							</span>
-							<span class="pb-1 text-sm font-bold tracking-wide uppercase opacity-90"
-								>{when.date}</span
-							>
+							<span class="inline-flex flex-wrap items-center gap-2 pb-1">
+								<span class="text-sm font-bold tracking-wide uppercase opacity-90">{when.date}</span
+								>
+								{#if nextRideTzBadge}
+									<span
+										class="bg-primary-500 text-surface-950 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+									>
+										{nextRideTzBadge}
+									</span>
+								{/if}
+							</span>
 						</div>
 						<div class="flex min-w-0 flex-col gap-2">
 							<h3
