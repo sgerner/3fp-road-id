@@ -327,48 +327,92 @@
 				<!-- Files & Links List -->
 				{#if activeAssets.length > 0}
 					<div class="flex flex-col gap-3">
-						{#each activeAssets as asset, index (asset.id)}
-							<a
-								href={asset.href}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="preset-tonal-surface group flex items-start gap-4 rounded-2xl p-4 transition-all duration-200 hover:translate-y-[-2px] hover:shadow-lg"
-								in:fade={{ duration: 180, delay: index * 30 }}
-							>
+						{#each activeAssets as asset, index (asset.id ?? `${asset.title}-${index}`)}
+							{#if asset.isUnavailable}
 								<div
-									class="bg-surface-500/10 text-secondary-500 group-hover:bg-secondary-500/15 group-hover:text-secondary-400 flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors"
+									aria-disabled="true"
+									class="bg-surface-950 text-surface-50 border-surface-800 flex items-start gap-4 rounded-none border p-4"
+									in:fade={{ duration: 180, delay: index * 30 }}
 								>
-									{#if activeBucket.slug === 'links'}
-										<IconLink class="h-5 w-5" />
-									{:else}
-										<IconFileText class="h-5 w-5" />
-									{/if}
-								</div>
-								<div class="min-w-0 flex-1">
-									<h2 class="min-w-0 text-base font-semibold wrap-anywhere">{asset.title}</h2>
-									{#if asset.description}
-										<p class="text-surface-400 mt-1 line-clamp-2 text-sm wrap-anywhere">
-											{asset.description}
-										</p>
-									{/if}
 									<div
-										class="text-surface-500 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
+										class="bg-surface-900 text-surface-400 border-surface-800 flex h-12 w-12 shrink-0 items-center justify-center rounded-none border"
 									>
-										{#if asset.file_name}
-											<span class="wrap-anywhere">{asset.file_name}</span>
+										<IconFileText class="h-5 w-5" />
+									</div>
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<h2 class="text-surface-50! min-w-0 text-base font-semibold wrap-anywhere">
+												{asset.title}
+											</h2>
+											<span
+												class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2.5 py-1 text-[0.68rem] font-black tracking-[0.16em] uppercase"
+											>
+												Unavailable
+											</span>
+										</div>
+										{#if asset.description}
+											<p class="text-surface-400 mt-1 line-clamp-2 text-sm wrap-anywhere">
+												{asset.description}
+											</p>
 										{/if}
-										{#if asset.sizeLabel}
-											<span>{asset.sizeLabel}</span>
-										{/if}
-										{#if asset.createdLabel}
-											<span>{asset.createdLabel}</span>
-										{/if}
+										<div
+											class="text-surface-400 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
+										>
+											{#if asset.file_name}
+												<span class="wrap-anywhere">{asset.file_name}</span>
+											{/if}
+											{#if asset.sizeLabel}
+												<span>{asset.sizeLabel}</span>
+											{/if}
+											{#if asset.createdLabel}
+												<span>{asset.createdLabel}</span>
+											{/if}
+										</div>
 									</div>
 								</div>
-								<IconExternalLink
-									class="text-secondary-400 mt-1 h-4 w-4 shrink-0 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
-								/>
-							</a>
+							{:else}
+								<a
+									href={asset.href}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="preset-tonal-surface group flex items-start gap-4 rounded-2xl p-4 transition-all duration-200 hover:translate-y-[-2px] hover:shadow-lg"
+									in:fade={{ duration: 180, delay: index * 30 }}
+								>
+									<div
+										class="bg-surface-500/10 text-secondary-500 group-hover:bg-secondary-500/15 group-hover:text-secondary-400 flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors"
+									>
+										{#if activeBucket.slug === 'links'}
+											<IconLink class="h-5 w-5" />
+										{:else}
+											<IconFileText class="h-5 w-5" />
+										{/if}
+									</div>
+									<div class="min-w-0 flex-1">
+										<h2 class="min-w-0 text-base font-semibold wrap-anywhere">{asset.title}</h2>
+										{#if asset.description}
+											<p class="text-surface-400 mt-1 line-clamp-2 text-sm wrap-anywhere">
+												{asset.description}
+											</p>
+										{/if}
+										<div
+											class="text-surface-500 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
+										>
+											{#if asset.file_name}
+												<span class="wrap-anywhere">{asset.file_name}</span>
+											{/if}
+											{#if asset.sizeLabel}
+												<span>{asset.sizeLabel}</span>
+											{/if}
+											{#if asset.createdLabel}
+												<span>{asset.createdLabel}</span>
+											{/if}
+										</div>
+									</div>
+									<IconExternalLink
+										class="text-secondary-400 mt-1 h-4 w-4 shrink-0 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
+									/>
+								</a>
+							{/if}
 						{/each}
 					</div>
 				{:else}
