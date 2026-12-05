@@ -288,6 +288,7 @@ before(async () => {
 		server: {
 			middlewareMode: true,
 			hmr: false,
+			ws: { server },
 			watch: null
 		}
 	});
@@ -298,6 +299,7 @@ before(async () => {
 		registerFixture,
 		async close() {
 			await vite?.close();
+			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 			rmSync(viteCacheDir, { recursive: true, force: true });
 		}

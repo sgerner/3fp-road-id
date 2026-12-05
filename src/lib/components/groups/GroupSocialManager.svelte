@@ -4397,7 +4397,8 @@
 		background: color-mix(in oklab, var(--color-surface-800) 80%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
 		color: var(--color-surface-100);
-		min-width: 10rem;
+		min-width: min(10rem, 100%);
+		max-width: 100%;
 	}
 
 	.ai-style-description {
@@ -6469,6 +6470,18 @@
 	@media (min-width: 641px) and (max-width: 1023px) {
 		.ai-style-grid {
 			grid-template-columns: repeat(3, 1fr);
+		}
+	}
+
+	@media (pointer: coarse) {
+		.ai-style-select,
+		.composer-input,
+		.composer-textarea,
+		.reply-textarea,
+		.ai-setting__select,
+		.ai-select,
+		.ai-conditional-field__select {
+			font-size: max(16px, 1rem);
 		}
 	}
 </style>

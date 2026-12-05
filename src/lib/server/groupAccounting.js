@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fail } from '@sveltejs/kit';
-import * as env from '$app/env/private';
 import {
 	createRequestSupabaseClient,
 	createServiceSupabaseClient
@@ -29,7 +28,6 @@ import {
 	normalizedMatchText,
 	normalizeBankDate,
 	parseCsvRows,
-	slugify,
 	uniquePublicReportSlug
 } from './groupAccountingRules.js';
 import { loadGroupStripeConnection } from './groupStripeConnection.js';
@@ -63,7 +61,7 @@ import { withProviderSync } from './groupAccountingSync.js';
 import { buildPublicAccountingSnapshot } from './groupAccountingPublic.js';
 import { fetchPublicHttp } from './security.js';
 
-export const GROUP_ACCOUNTING_RECEIPT_BUCKET = 'group-accounting-receipts';
+const GROUP_ACCOUNTING_RECEIPT_BUCKET = 'group-accounting-receipts';
 
 const DEFAULT_ACCOUNTS = [
 	[
@@ -633,18 +631,6 @@ function slugFileName(value) {
 	return `${slug || 'receipt'}${ext || ''}`;
 }
 
-export function formatCents(cents, currency = 'usd') {
-	const amount = Number(cents || 0) / 100;
-	try {
-		return new Intl.NumberFormat('en-US', {
-			style: 'currency',
-			currency: currency.toUpperCase()
-		}).format(amount);
-	} catch {
-		return `$${amount.toFixed(2)}`;
-	}
-}
-
 /**
  * @returns {Promise<
  *   | { ok: false, status: number, error: string }
@@ -700,7 +686,7 @@ export async function requireGroupAccountingManager(cookies, groupSlug) {
 	return { ok: true, user, userId: user.id, group, isAdmin, requestSupabase, serviceSupabase };
 }
 
-export async function ensureGroupAccountingSetup(supabase, group, userId = null) {
+async function ensureGroupAccountingSetup(supabase, group, userId = null) {
 	const { error: settingsError } = await supabase.from('group_accounting_settings').upsert(
 		{
 			group_id: group.id,
@@ -1762,7 +1748,7 @@ export async function saveSettings(auth, formData) {
 	if (error) throw new Error(error.message);
 }
 
-export async function buildAccountingReport(supabase, groupId, options = {}) {
+async function buildAccountingReport(supabase, groupId, options = {}) {
 	const from = dateOnly(options.from || `${currentYear()}-01-01`);
 	const to = dateOnly(options.to || new Date().toISOString().slice(0, 10));
 	if (from > to) throw new Error('The report start date must be on or before the end date.');

@@ -754,7 +754,7 @@ function evaluateStatementCandidates({
  *   minimumSuggestionConfidence?: number
  * }} [options]
  */
-export function matchReconciliationStatement({
+function matchReconciliationStatement({
 	statementLines = [],
 	lines = statementLines,
 	feedRows = [],
@@ -1318,9 +1318,3 @@ export function suggestReconciliationResolutions({
 		}
 	};
 }
-
-export const RECONCILIATION_AI_LIMITS = Object.freeze({
-	maxUploadBytes: MAX_UPLOAD_BYTES,
-	maxPdfPages: MAX_PDF_PAGES,
-	maxLines: MAX_LINES
-});

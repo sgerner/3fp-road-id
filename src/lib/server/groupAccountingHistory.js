@@ -40,7 +40,7 @@ async function readPage(factory, requestedPage) {
 	return { data: result.data ?? [], total, page, total_pages: totalPages, page_size: PAGE_SIZE };
 }
 
-export function applyLedgerSourceFilter(query, sourceValue) {
+function applyLedgerSourceFilter(query, sourceValue) {
 	const source = String(sourceValue || '')
 		.trim()
 		.toLowerCase();
