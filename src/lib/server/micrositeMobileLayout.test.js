@@ -392,50 +392,6 @@ before(async () => {
 		`
 	};
 
-	const vite = await createViteServer({
-		root: ROOT_DIR,
-		cacheDir: MICROSITE_VITE_CACHE_DIR,
-		configFile: false,
-		appType: 'custom',
-		logLevel: 'error',
-		resolve: {
-			alias: {
-				'#lib': resolve(ROOT_DIR, 'src/lib')
-			}
-		},
-		optimizeDeps: {
-			entries: [
-				'src/routes/[siteSlug]/+layout.svelte',
-				'src/routes/[siteSlug]/+page.svelte',
-				'src/routes/[siteSlug]/[pageSlug]/+page.svelte',
-				'src/routes/[siteSlug]/join/+page.svelte',
-				'src/routes/[siteSlug]/assets/+page.svelte',
-				'src/routes/[siteSlug]/updates/+page.svelte',
-				'src/routes/[siteSlug]/gallery/+page.svelte',
-				'src/lib/components/groups/GroupSiteBlockEditor.svelte'
-			]
-		},
-		plugins: [
-			{
-				name: 'microsite-test-virtual-entries',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (id.startsWith('\0')) {
-						const key = id.slice(1);
-						if (key in virtualModules) return virtualModules[key];
-					}
-					return null;
-				}
-			},
-			svelte({ preprocess: vitePreprocess() }),
-			tailwindcss()
-		],
-		server: { middlewareMode: true, hmr: false }
-	});
-
 	const fixtures = new Map();
 	let nextFixtureId = 1;
 	const registerFixture = (payload) => {
@@ -444,8 +400,16 @@ before(async () => {
 		return id;
 	};
 
+	/** @type {import('vite').ViteDevServer | null} */
+	let activeVite = null;
+
 	const server = http.createServer(async (req, res) => {
 		try {
+			if (!activeVite) {
+				res.statusCode = 503;
+				res.end('Vite not ready');
+				return;
+			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname.startsWith('/__test/')) {
 				const id = url.searchParams.get('id') || '';
@@ -532,14 +496,14 @@ before(async () => {
 </html>`;
 				}
 
-				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				const html = await activeVite.transformIndexHtml(url.pathname, rawHtml);
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(html);
 				return;
 			}
 
-			vite.middlewares(req, res);
+			activeVite.middlewares(req, res);
 		} catch (err) {
 			res.statusCode = 500;
 			res.end(String(err?.stack || err));
@@ -553,13 +517,59 @@ before(async () => {
 	if (!address || typeof address === 'string') {
 		throw new Error('Expected TCP server address');
 	}
+
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: MICROSITE_VITE_CACHE_DIR,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/routes/[siteSlug]/+layout.svelte',
+				'src/routes/[siteSlug]/+page.svelte',
+				'src/routes/[siteSlug]/[pageSlug]/+page.svelte',
+				'src/routes/[siteSlug]/join/+page.svelte',
+				'src/routes/[siteSlug]/assets/+page.svelte',
+				'src/routes/[siteSlug]/updates/+page.svelte',
+				'src/routes/[siteSlug]/gallery/+page.svelte',
+				'src/lib/components/groups/GroupSiteBlockEditor.svelte'
+			]
+		},
+		plugins: [
+			{
+				name: 'microsite-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
+	});
+	activeVite = vite;
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			await new Promise((resolveClose) => server.close(resolveClose));
 		}
 	};
 });
