@@ -1335,7 +1335,7 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 			);
 		});
 		await gotoReady(`${sharedHarness.origin}/__test/safety-report?assistant=1`);
-		await page.click('.assistant .open-btn');
+		await page.click('.assistant-lane-root button');
 		await page.waitForSelector('[role="dialog"] a[href="#ref-R42"]');
 		await page.focus('[role="dialog"] a[href="#ref-R42"]');
 		await page.keyboard.press('Enter');
