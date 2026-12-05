@@ -246,6 +246,33 @@
 			0
 		)
 	);
+	const printfulFulfillmentAvailable = $derived(data?.printfulFulfillmentAvailable !== false);
+
+	function isPrintfulProduct(product) {
+		return (
+			product?.default_partner === 'printful' ||
+			product?.external_provider === 'printful' ||
+			(product?.variants ?? []).some((variant) => variant?.partner_provider === 'printful')
+		);
+	}
+
+	const storeHasPrintfulProducts = $derived(
+		(data.products ?? []).some(isPrintfulProduct) ||
+			Number(data.store?.printful_store_id || 0) > 0 ||
+			Boolean(data.store?.printful_sync_enabled)
+	);
+	const cartHasPrintfulItems = $derived(
+		($merchCart ?? []).some((line) => line?.partnerProvider === 'printful')
+	);
+	const cartHasManualItems = $derived(
+		($merchCart ?? []).some((line) => line?.partnerProvider !== 'printful')
+	);
+	const showPrintfulPauseBanner = $derived(
+		!printfulFulfillmentAvailable && (storeHasPrintfulProducts || cartHasPrintfulItems)
+	);
+	const cartPrintfulCheckoutPaused = $derived(
+		!printfulFulfillmentAvailable && cartHasPrintfulItems
+	);
 
 	$effect(() => {
 		if (mobileCartOpen && mobileCartDialog && !mobileCartDialog.open) {
@@ -435,6 +462,33 @@
 		</div>
 	</section>
 
+	{#if showPrintfulPauseBanner}
+		<section
+			class="bg-warning-500 text-surface-950 border-surface-950 border-b-2 px-6 py-4 sm:px-10 lg:px-12"
+			aria-label="Print fulfillment status"
+			role="status"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-4">
+				<div class="max-w-3xl">
+					<p class="m-0 text-xs font-black tracking-[0.16em] uppercase">
+						Apparel print fulfillment temporarily paused
+					</p>
+					<p class="m-0 mt-1 text-sm font-medium">
+						Print-on-demand apparel checkout is paused while our team reconnects our print partner.
+						Items in your cart stay saved on this device.
+					</p>
+				</div>
+				<a
+					href="/donate"
+					class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex shrink-0 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+				>
+					<IconHeart class="h-4 w-4 shrink-0" />
+					<span>Donate to street safety</span>
+				</a>
+			</div>
+		</section>
+	{/if}
+
 	<!-- ═══ CATALOG + SIDEBAR ════════════════════════════════════ -->
 	<section
 		id="merch-catalog"
@@ -513,11 +567,20 @@
 							<div
 								class="border-surface-800 flex items-center justify-between gap-3 border-b-2 px-5 py-3"
 							>
-								<span
-									class="text-tertiary-500 text-2xl leading-none font-black italic tabular-nums"
-								>
-									{String(productIndex + 1).padStart(2, '0')}
-								</span>
+								<div class="flex items-center gap-2.5">
+									<span
+										class="text-tertiary-500 text-2xl leading-none font-black italic tabular-nums"
+									>
+										{String(productIndex + 1).padStart(2, '0')}
+									</span>
+									{#if !printfulFulfillmentAvailable && activeVariant?.partner_provider === 'printful'}
+										<span
+											class="bg-warning-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-wider uppercase"
+										>
+											Print Paused
+										</span>
+									{/if}
+								</div>
 								<span
 									class="bg-primary-500 text-surface-950 px-3 py-1 text-base font-black italic tabular-nums"
 								>
@@ -659,10 +722,20 @@
 										>
 											{#if addedProductId === product.id}
 												<IconShieldCheck class="h-4 w-4 shrink-0" />
-												<span>Added!</span>
+												<span
+													>{!printfulFulfillmentAvailable &&
+													activeVariant?.partner_provider === 'printful'
+														? 'Saved!'
+														: 'Added!'}</span
+												>
 											{:else}
 												<IconPlus class="h-4 w-4 shrink-0" />
-												<span>Add to Cart</span>
+												<span
+													>{!printfulFulfillmentAvailable &&
+													activeVariant?.partner_provider === 'printful'
+														? 'Save to Cart'
+														: 'Add to Cart'}</span
+												>
 											{/if}
 										</button>
 									</div>
@@ -787,7 +860,28 @@
 									{formatCurrency(cartTotalCents)}
 								</strong>
 							</div>
-							{#if data.canCheckout}
+							{#if cartPrintfulCheckoutPaused}
+								<div class="bg-warning-500 text-surface-950 p-3.5 text-xs">
+									<p class="m-0 font-black uppercase">
+										Apparel checkout temporarily paused — your cart is saved
+									</p>
+									<p class="m-0 mt-1 font-medium">
+										{#if cartHasManualItems}
+											Remove paused print items to check out in-stock items now, or keep your full
+											cart saved.
+										{:else}
+											No payment will be collected until live carrier fulfillment resumes.
+										{/if}
+									</p>
+								</div>
+								<a
+									href="/donate"
+									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center gap-2 border-2 px-5 py-3 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+								>
+									<IconHeart class="h-4 w-4 shrink-0" />
+									<span>Donate to street safety</span>
+								</a>
+							{:else if data.canCheckout}
 								<a
 									href="/merch/checkout"
 									class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex w-full items-center justify-center gap-2 px-5 py-3 text-xs font-black tracking-wide uppercase transition hover:no-underline"
@@ -888,7 +982,14 @@
 			</span>
 		</button>
 		{#if cartLineCount > 0}
-			{#if data.canCheckout}
+			{#if cartPrintfulCheckoutPaused}
+				<a
+					href="/donate"
+					class="bg-warning-500 text-surface-950 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline pointer-coarse:min-h-11"
+				>
+					<span>Paused · Donate</span>
+				</a>
+			{:else if data.canCheckout}
 				<a
 					href="/merch/checkout"
 					class="bg-primary-500 text-surface-950 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline pointer-coarse:min-h-11"
@@ -1021,7 +1122,27 @@
 						{formatCurrency(cartTotalCents)}
 					</strong>
 				</div>
-				{#if data.canCheckout}
+				{#if cartPrintfulCheckoutPaused}
+					<div class="bg-warning-500 text-surface-950 p-3 text-xs">
+						<p class="m-0 font-black uppercase">
+							Apparel checkout temporarily paused — your cart is saved
+						</p>
+						<p class="m-0 mt-1 font-medium">
+							{#if cartHasManualItems}
+								Remove paused print items to check out in-stock items now, or keep your cart saved.
+							{:else}
+								No payment will be collected until live carrier fulfillment resumes.
+							{/if}
+						</p>
+					</div>
+					<a
+						href="/donate"
+						class="bg-primary-500 text-surface-950 inline-flex w-full items-center justify-center gap-2 px-6 py-4 text-sm font-black tracking-wide uppercase hover:no-underline"
+					>
+						<IconHeart class="h-4 w-4" />
+						<span>Donate to street safety</span>
+					</a>
+				{:else if data.canCheckout}
 					<a
 						href="/merch/checkout"
 						class="bg-primary-500 text-surface-950 inline-flex w-full items-center justify-center gap-2 px-6 py-4 text-sm font-black tracking-wide uppercase hover:no-underline"
