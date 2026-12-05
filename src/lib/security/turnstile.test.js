@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as turnstileModule from './turnstile.js';
 import {
+	TURNSTILE_COMPACT_BREAKPOINT_PX,
 	TURNSTILE_FAILURE_MESSAGE,
 	TURNSTILE_TIMEOUT_MS,
 	createTurnstileGate,
-	requestTurnstileToken
+	requestTurnstileToken,
+	resolveTurnstileSize
 } from './turnstile.js';
 
 const TURNSTILE_TEST_SITEKEYS = {
@@ -300,4 +302,96 @@ test('timeout and disabled Turnstile environments clean up widgets and bypass ch
 	assert.equal(bypassed.ok, true);
 	assert.equal(submittedToken, '');
 	assert.equal(disabledApi.loadCount, 0);
+});
+
+test('selects compact widget below 300px, preserves flexible at >=300px or unmeasured mocks, and stamps data-turnstile-size', async () => {
+	assert.equal(TURNSTILE_COMPACT_BREAKPOINT_PX, 300);
+
+	// Direct width measurement boundaries
+	assert.equal(resolveTurnstileSize(null), 'flexible');
+	assert.equal(resolveTurnstileSize({ isConnected: true }), 'flexible');
+	assert.equal(
+		resolveTurnstileSize({ isConnected: true, getBoundingClientRect: () => ({ width: 0 }) }),
+		'flexible'
+	);
+	assert.equal(
+		resolveTurnstileSize({ isConnected: true, getBoundingClientRect: () => ({ width: 214 }) }),
+		'compact'
+	);
+	assert.equal(
+		resolveTurnstileSize({ isConnected: true, getBoundingClientRect: () => ({ width: 299.5 }) }),
+		'compact'
+	);
+	assert.equal(resolveTurnstileSize({ isConnected: true, clientWidth: 272 }), 'compact');
+	assert.equal(resolveTurnstileSize({ isConnected: true, offsetWidth: 286 }), 'compact');
+	assert.equal(
+		resolveTurnstileSize({ isConnected: true, getBoundingClientRect: () => ({ width: 300 }) }),
+		'flexible'
+	);
+	assert.equal(
+		resolveTurnstileSize({ isConnected: true, getBoundingClientRect: () => ({ width: 327 }) }),
+		'flexible'
+	);
+
+	// End-to-end gate + requestTurnstileToken size selection and attribute stamping
+	const { api, loadTurnstileImpl } = createFakeCloudflareTurnstile();
+	let currentWidth = 269;
+	/** @type {Record<string, string>} */
+	const attrs = {};
+	const measuredSlot = {
+		isConnected: true,
+		getBoundingClientRect: () => ({ width: currentWidth }),
+		setAttribute(/** @type {string} */ key, /** @type {string} */ value) {
+			attrs[key] = value;
+		}
+	};
+	/** @type {Array<{ verifying: boolean, interactive: boolean, size: string }>} */
+	const observedStates = [];
+
+	const gate = createTurnstileGate({
+		isEnabled: () => true,
+		getSiteKey: () => TURNSTILE_TEST_SITEKEYS.interactive,
+		prepareElement: async () => measuredSlot,
+		getTimeoutMs: () => 500,
+		requestTokenImpl: (el, key, opts) =>
+			requestTurnstileToken(el, key, { ...opts, loadTurnstileImpl }),
+		onStateChange: (snapshot) => {
+			observedStates.push({
+				verifying: snapshot.verifying,
+				interactive: snapshot.interactive,
+				size: snapshot.size
+			});
+		}
+	});
+
+	// Narrow slot (269px < 300px) renders size: 'compact' and keeps size through interactive state
+	const narrowPromise = gate.requestToken();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	const renderEventsAfterNarrow = api.events.filter((event) => event.type === 'render');
+	assert.equal(renderEventsAfterNarrow.at(-1)?.options.size, 'compact');
+	assert.equal(attrs['data-turnstile-size'], 'compact');
+	assert.equal(gate.state.size, 'compact');
+	assert.equal(gate.state.interactive, true);
+
+	const [narrowWidgetId] = api.widgets.keys();
+	api.completeInteractive(narrowWidgetId);
+	const narrowResult = await narrowPromise;
+	assert.equal(narrowResult.ok, true);
+	assert.equal(gate.state.size, '');
+
+	// Wide slot (327px >= 300px) renders size: 'flexible'
+	currentWidth = 327;
+	const widePromise = gate.requestToken();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	const renderEventsAfterWide = api.events.filter((event) => event.type === 'render');
+	assert.equal(renderEventsAfterWide.at(-1)?.options.size, 'flexible');
+	assert.equal(attrs['data-turnstile-size'], 'flexible');
+	assert.equal(gate.state.size, 'flexible');
+
+	const [wideWidgetId] = api.widgets.keys();
+	api.completeInteractive(wideWidgetId);
+	const wideResult = await widePromise;
+	assert.equal(wideResult.ok, true);
+	assert.equal(gate.state.size, '');
+	assert.ok(observedStates.some((entry) => entry.interactive && entry.size === 'compact'));
 });
