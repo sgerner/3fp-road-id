@@ -31,6 +31,7 @@ const GROUP_ASSET_BUCKET_META = {
 };
 
 export const GROUP_ASSET_BUCKETS = Object.keys(GROUP_ASSET_BUCKET_META);
+export const GROUP_ASSET_CATEGORIES = ['all', ...GROUP_ASSET_BUCKETS];
 
 function cleanText(value) {
 	if (value === null || value === undefined) return '';
@@ -48,6 +49,126 @@ export function slugifyGroupAssetSegment(value) {
 export function cleanGroupAssetBucket(value) {
 	const normalized = cleanText(value).toLowerCase();
 	return GROUP_ASSET_BUCKETS.includes(normalized) ? normalized : 'files';
+}
+
+export function cleanGroupAssetSearchQuery(value) {
+	return cleanText(value);
+}
+
+export function cleanGroupAssetCategory(
+	value,
+	fallback = 'all',
+	allowedCategories = GROUP_ASSET_CATEGORIES
+) {
+	const normalized = cleanText(value).toLowerCase();
+	const allowed =
+		Array.isArray(allowedCategories) && allowedCategories.length
+			? allowedCategories
+			: GROUP_ASSET_CATEGORIES;
+	if (allowed.includes(normalized)) return normalized;
+	const normalizedFallback = cleanText(fallback).toLowerCase();
+	return allowed.includes(normalizedFallback) ? normalizedFallback : allowed[0] || 'all';
+}
+
+export function parseGroupAssetSearchParams(
+	searchParams,
+	{ defaultCategory = 'all', allowedCategories = GROUP_ASSET_CATEGORIES } = {}
+) {
+	const params =
+		searchParams instanceof URL
+			? searchParams.searchParams
+			: searchParams && typeof searchParams.get === 'function'
+				? searchParams
+				: null;
+	const allowed =
+		Array.isArray(allowedCategories) && allowedCategories.length
+			? allowedCategories
+			: GROUP_ASSET_CATEGORIES;
+	const rawBucket = cleanText(params?.get('bucket')).toLowerCase();
+	const rawPanel = cleanText(params?.get('panel')).toLowerCase();
+
+	let category = cleanGroupAssetCategory(defaultCategory, 'all', allowed);
+	if (rawBucket && allowed.includes(rawBucket)) {
+		category = rawBucket;
+	} else if (rawPanel && allowed.includes(rawPanel)) {
+		category = rawPanel;
+	}
+
+	const q = cleanGroupAssetSearchQuery(params?.get('q'));
+	return {
+		category,
+		q,
+		hasExplicitCategory: Boolean(
+			(rawBucket && allowed.includes(rawBucket)) || (rawPanel && allowed.includes(rawPanel))
+		)
+	};
+}
+
+export function assetMatchesGroupAssetQuery(asset, query) {
+	const q = cleanGroupAssetSearchQuery(query).toLowerCase();
+	if (!q) return true;
+	const haystack = [
+		asset?.title,
+		asset?.description,
+		asset?.file_name,
+		asset?.fileName,
+		asset?.bucketName,
+		asset?.external_url,
+		asset?.externalUrl,
+		asset?.href
+	]
+		.filter(Boolean)
+		.join(' ')
+		.toLowerCase();
+	return haystack.includes(q);
+}
+
+export function filterGroupAssetsByQuery(assets = [], query = '') {
+	if (!Array.isArray(assets)) return [];
+	const q = cleanGroupAssetSearchQuery(query);
+	if (!q) return assets;
+	return assets.filter((asset) => assetMatchesGroupAssetQuery(asset, q));
+}
+
+export function buildGroupAssetSearchHref(
+	baseHref = '?',
+	{ category = 'all', q = '', paramName = 'bucket', omitAllCategory = false } = {}
+) {
+	const rawBase = cleanText(baseHref) || '?';
+	const basePath = rawBase === '?' ? '' : rawBase.split('?')[0];
+	const params = new URLSearchParams();
+	const normalizedCategory = cleanGroupAssetCategory(category, 'all');
+	if (!(omitAllCategory && normalizedCategory === 'all')) {
+		params.set(paramName, normalizedCategory);
+	}
+	const normalizedQuery = cleanGroupAssetSearchQuery(q);
+	if (normalizedQuery) {
+		params.set('q', normalizedQuery);
+	}
+	const search = params.toString();
+	if (!basePath) {
+		return search ? `?${search}` : '?';
+	}
+	return search ? `${basePath}?${search}` : basePath;
+}
+
+export function buildLegacyGroupAssetPanelRedirect(slug, urlOrSearchParams) {
+	const cleanedSlug = cleanText(slug);
+	if (!cleanedSlug) return '';
+	const params =
+		urlOrSearchParams instanceof URL
+			? urlOrSearchParams.searchParams
+			: urlOrSearchParams && typeof urlOrSearchParams.get === 'function'
+				? urlOrSearchParams
+				: null;
+	if (!params) return '';
+	const rawPanel = cleanText(params.get('panel'));
+	if (!rawPanel) return '';
+	const { category, q } = parseGroupAssetSearchParams(params, { defaultCategory: 'all' });
+	return buildGroupAssetSearchHref(`/groups/${encodeURIComponent(cleanedSlug)}/assets`, {
+		category,
+		q
+	});
 }
 
 export function getGroupAssetBucketMeta(bucket) {

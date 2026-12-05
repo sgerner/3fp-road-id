@@ -6,61 +6,113 @@
 	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconFolderOpen from '@lucide/svelte/icons/folder-open';
 	import IconImage from '@lucide/svelte/icons/image';
+	import IconLayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconX from '@lucide/svelte/icons/x';
 	import { page } from '$app/state';
-	import { tick } from 'svelte';
-	import { fade, fly } from 'svelte/transition';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import {
+		buildGroupAssetSearchHref,
+		cleanGroupAssetSearchQuery,
+		filterGroupAssetsByQuery,
+		parseGroupAssetSearchParams
+	} from '#lib/groups/assets';
+	import { tick } from 'svelte';
+	import { fade } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 
-	const activeSlug = $derived(
-		(page.url.searchParams.get('bucket') || data.active_bucket || '').trim()
-	);
-	const activeBucket = $derived(
-		data.buckets.find((bucket) => bucket.slug === activeSlug) ||
-			data.buckets.find((bucket) => bucket.slug === data.active_bucket) ||
-			data.buckets[0]
+	const baseAssetsPath = $derived(`/groups/${data.group?.slug || ''}/assets`);
+
+	const urlFilter = $derived(
+		parseGroupAssetSearchParams(page.url.searchParams, {
+			defaultCategory: data.active_bucket || data.activeBucketSlug || 'all'
+		})
 	);
 
-	let searchQuery = $state('');
-	/** @type {any} */
+	const activeCategory = $derived.by(() => {
+		const requested = urlFilter.hasExplicitCategory
+			? urlFilter.category
+			: data.active_bucket || data.activeBucketSlug || urlFilter.category;
+		if (requested === 'all') return 'all';
+		const exists = (data.buckets || []).some((bucket) => bucket.slug === requested);
+		return exists ? requested : 'all';
+	});
+
+	const activeBucket = $derived(
+		activeCategory === 'all'
+			? null
+			: (data.buckets || []).find((bucket) => bucket.slug === activeCategory) || null
+	);
+
+	const serverQuery = $derived(
+		typeof data.q === 'string'
+			? cleanGroupAssetSearchQuery(data.q)
+			: cleanGroupAssetSearchQuery(page.url.searchParams.get('q'))
+	);
+
+	let searchQuery = $derived(serverQuery);
+
+	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
 	let lightboxIndex = $state(0);
-	/** @type {any} */
+	/** @type {any[]} */
 	let lightboxItems = $state([]);
 
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;
 		if (bucketSlug === 'links') return IconLink;
+		if (bucketSlug === 'all') return IconLayoutGrid;
 		return IconFileText;
 	}
 
+	function getBucketRawAssets(bucket) {
+		if (!bucket) return [];
+		return bucket.assets || bucket.image_assets || bucket.link_assets || [];
+	}
+
 	function filteredAssets(bucket, query) {
-		if (!query.trim()) return bucket.assets || bucket.image_assets || bucket.link_assets || [];
-		const q = query.toLowerCase().trim();
-		const assets = bucket.assets || bucket.image_assets || bucket.link_assets || [];
-		return assets.filter((asset) => {
-			const text = [asset.title, asset.description, asset.file_name]
-				.filter(Boolean)
-				.join(' ')
-				.toLowerCase();
-			return text.includes(q);
+		return filterGroupAssetsByQuery(getBucketRawAssets(bucket), query);
+	}
+
+	function categoryHref(categorySlug) {
+		return buildGroupAssetSearchHref(baseAssetsPath, {
+			category: categorySlug,
+			q: searchQuery
 		});
 	}
 
-	async function openLightbox(index) {
-		lightboxItems = filteredAssets(activeBucket, searchQuery);
+	const clearSearchHref = $derived(
+		buildGroupAssetSearchHref(baseAssetsPath, {
+			category: activeCategory,
+			q: ''
+		})
+	);
+
+	const hasActiveQuery = $derived(Boolean(searchQuery.trim() || serverQuery));
+
+	async function openLightbox(items, index) {
+		if (!items?.length) return;
+		lightboxItems = items;
 		lightboxIndex = index;
 		await tick();
-		if (!lightboxDialog.open) lightboxDialog.showModal();
+		if (lightboxDialog && !lightboxDialog.open) {
+			lightboxDialog.showModal();
+		}
 	}
 
 	function closeLightbox() {
+		if (lightboxDialog?.open) {
+			lightboxDialog.close();
+		} else {
+			handleLightboxClose();
+		}
+	}
+
+	function handleLightboxClose() {
 		lightboxItems = [];
 		lightboxIndex = 0;
 	}
@@ -75,9 +127,21 @@
 		lightboxIndex = lightboxIndex >= lightboxItems.length - 1 ? 0 : lightboxIndex + 1;
 	}
 
-	const activeAssets = $derived(filteredAssets(activeBucket, searchQuery));
+	const filteredBuckets = $derived(
+		(data.buckets || []).map((bucket) => ({
+			...bucket,
+			filteredAssets: filteredAssets(bucket, searchQuery)
+		}))
+	);
+
+	const visibleAllBuckets = $derived(
+		filteredBuckets.filter((bucket) => bucket.filteredAssets.length > 0)
+	);
+
+	const activeAssets = $derived(activeBucket ? filteredAssets(activeBucket, searchQuery) : []);
+
 	const totalCount = $derived(
-		data.buckets.reduce((sum, bucket) => sum + (bucket.asset_count || 0), 0)
+		(data.buckets || []).reduce((sum, bucket) => sum + (bucket.asset_count || 0), 0)
 	);
 </script>
 
@@ -90,90 +154,110 @@
 
 <div class="mx-auto max-w-6xl space-y-6 px-3 py-4 md:px-4 lg:px-6 lg:py-6">
 	<!-- Hero Section -->
-	<section class="asset-hero @container relative min-w-0" in:fade={{ duration: 300 }}>
+	<section
+		class="border-surface-800 bg-surface-950 border-t-primary-500 @container relative min-w-0 border-2 border-t-4"
+		aria-labelledby="group-assets-heading"
+		in:fade={{ duration: 250 }}
+	>
 		<div
-			class="relative z-10 flex flex-col gap-6 p-6 @[48rem]:flex-row @[48rem]:items-start @[48rem]:justify-between"
+			class="relative z-10 flex flex-col gap-6 p-5 sm:p-6 @[48rem]:flex-row @[48rem]:items-start @[48rem]:justify-between"
 		>
 			<div class="flex min-w-0 flex-wrap items-start gap-4 sm:flex-nowrap">
 				{#if data.group?.logo_url}
 					<img
 						src={data.group.logo_url}
 						alt="{data.group.name} logo"
-						class="h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-lg ring-2 ring-white/10 lg:h-20 lg:w-20"
+						class="border-surface-700 bg-surface-50 h-16 w-16 shrink-0 border-2 object-cover lg:h-20 lg:w-20"
 					/>
 				{:else}
 					<div
-						class="hero-logo-placeholder flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-lg lg:h-20 lg:w-20"
+						class="bg-secondary-500 text-surface-50 flex h-16 w-16 shrink-0 items-center justify-center lg:h-20 lg:w-20"
 					>
-						<IconUsers class="h-8 w-8 text-white/60" />
+						<IconUsers class="h-8 w-8" aria-hidden="true" />
 					</div>
 				{/if}
 
-				<div class="min-w-0 flex-1 basis-40 space-y-1">
+				<div class="min-w-0 flex-1 basis-40 space-y-1.5">
 					<div class="flex flex-wrap items-center gap-2">
 						<span
-							class="chip preset-filled-secondary-500 text-[0.65rem] font-semibold tracking-[0.2em] uppercase"
+							class="bg-secondary-500 text-surface-50 px-2.5 py-1 text-[0.65rem] font-black tracking-[0.2em] uppercase"
 						>
 							Shared Assets
 						</span>
-						<span class="text-surface-400 text-xs">{totalCount} items</span>
+						<span class="text-surface-300 text-xs font-bold tabular-nums">{totalCount} items</span>
 					</div>
 					<h1
-						class="min-w-0 text-2xl font-extrabold tracking-tight wrap-anywhere text-white lg:text-3xl"
+						id="group-assets-heading"
+						class="text-surface-50! m-0 min-w-0 text-2xl font-black tracking-tight wrap-anywhere uppercase italic lg:text-4xl"
 					>
-						{data.group.name}
+						{data.group?.name}
 					</h1>
 				</div>
 			</div>
 
-			<div class="flex shrink-0 flex-wrap items-center gap-3 @[48rem]:flex-col @[48rem]:items-end">
+			<div
+				class="flex shrink-0 flex-wrap items-center gap-2.5 @[48rem]:flex-col @[48rem]:items-end"
+			>
 				{#if data.can_edit}
 					<a
 						href="/groups/{data.group.slug}/manage/assets"
-						class="btn preset-filled-surface-50-950 flex items-center gap-2"
+						class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 inline-flex items-center gap-2 border-2 px-4 py-2.5 text-xs font-black uppercase"
 					>
-						<IconFolderOpen class="h-4 w-4 shrink-0" />
-						Manage assets
+						<IconFolderOpen class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>Manage assets</span>
 					</a>
 				{/if}
 				<a
 					href="/groups/{data.group.slug}"
-					class="btn preset-tonal-surface flex items-center gap-2"
+					class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex items-center gap-2 border-2 px-4 py-2.5 text-xs font-black uppercase"
 				>
-					<IconArrowLeft class="h-4 w-4 shrink-0" />
-					Back to group
+					<IconArrowLeft class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Back to group</span>
 				</a>
 			</div>
 		</div>
 
 		<!-- Tab Navigation -->
-		<div class="hero-tabs-wrapper border-t border-white/10 px-6">
+		<div class="border-surface-800 bg-surface-900 border-t-2 px-4 sm:px-6">
 			<nav
-				class="manage-tabs flex items-stretch gap-1 overflow-x-auto py-1"
+				class="manage-tabs flex items-stretch gap-0 overflow-x-auto"
 				aria-label="Asset categories"
 			>
-				{#each data.buckets as bucket}
+				<a
+					href={categoryHref('all')}
+					data-sveltekit-preload-data="hover"
+					class="tab-link flex shrink-0 items-center gap-2 border-b-4 px-3.5 py-3 text-xs font-black tracking-[0.14em] uppercase transition-colors sm:px-4
+						{activeCategory === 'all'
+						? 'border-primary-500 bg-surface-950 text-primary-500'
+						: 'text-surface-300 hover:border-surface-600 hover:bg-surface-950 hover:text-surface-50 border-transparent'}"
+					aria-current={activeCategory === 'all' ? 'page' : undefined}
+				>
+					<IconLayoutGrid class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>All</span>
+					<span
+						class="px-2 py-0.5 text-xs font-black tabular-nums
+							{activeCategory === 'all' ? 'bg-primary-500 text-surface-950' : 'bg-surface-800 text-surface-200'}"
+					>
+						{totalCount}
+					</span>
+				</a>
+				{#each data.buckets || [] as bucket (bucket.slug)}
 					{@const Icon = iconForBucket(bucket.slug)}
-					{@const isActive = activeBucket?.slug === bucket.slug}
+					{@const isActive = activeCategory === bucket.slug}
 					<a
-						href="/groups/{data.group.slug}/assets?bucket={bucket.slug}"
+						href={categoryHref(bucket.slug)}
 						data-sveltekit-preload-data="hover"
-						class="tab-link group flex items-center gap-2.5 rounded-xl px-4 py-3 text-sm font-medium transition-all
+						class="tab-link flex shrink-0 items-center gap-2 border-b-4 px-3.5 py-3 text-xs font-black tracking-[0.14em] uppercase transition-colors sm:px-4
 							{isActive
-							? 'bg-white/10 text-white shadow-sm'
-							: 'text-white/60 hover:bg-white/5 hover:text-white/90'}"
+							? 'border-primary-500 bg-surface-950 text-primary-500'
+							: 'text-surface-300 hover:border-surface-600 hover:bg-surface-950 hover:text-surface-50 border-transparent'}"
 						aria-current={isActive ? 'page' : undefined}
 					>
-						<Icon
-							class="h-4 w-4 flex-shrink-0 {isActive
-								? 'text-secondary-400'
-								: 'text-white/50 group-hover:text-white/70'}"
-						/>
+						<Icon class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>{bucket.label}</span>
 						<span
-							class="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-xs font-medium {isActive
-								? 'text-white'
-								: 'text-white/50'}"
+							class="px-2 py-0.5 text-xs font-black tabular-nums
+								{isActive ? 'bg-primary-500 text-surface-950' : 'bg-surface-800 text-surface-200'}"
 						>
 							{bucket.asset_count}
 						</span>
@@ -184,183 +268,347 @@
 	</section>
 
 	<!-- Search Bar -->
-	{#if activeBucket}
-		<section class="search-section" in:fly={{ y: -10, duration: 200 }}>
-			<div class="search-container">
-				<div class="relative flex-1">
+	<section
+		class="border-surface-800 bg-surface-900 border-2 p-4 sm:p-5"
+		aria-labelledby="group-asset-search-label"
+	>
+		<form method="GET" action={baseAssetsPath} class="flex flex-col gap-2">
+			<label
+				id="group-asset-search-label"
+				for="group-asset-search"
+				class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+			>
+				Search {activeCategory === 'all'
+					? 'all shared assets'
+					: activeBucket?.label?.toLowerCase() || 'assets'}
+			</label>
+			<input type="hidden" name="bucket" value={activeCategory} />
+			<div class="flex flex-col gap-2 sm:flex-row">
+				<div class="relative min-w-0 flex-1">
 					<IconSearch
-						class="text-surface-500 pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2"
+						class="text-surface-400 pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2"
+						aria-hidden="true"
 					/>
 					<input
+						id="group-asset-search"
+						name="q"
 						type="search"
-						class="search-input"
-						placeholder="Search {activeBucket.label.toLowerCase()}..."
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
+						placeholder="Search {activeCategory === 'all'
+							? 'photos, files, and links'
+							: activeBucket?.label?.toLowerCase() || 'assets'}..."
 						bind:value={searchQuery}
 					/>
 				</div>
+				<div class="flex flex-wrap items-center gap-2">
+					<button
+						type="submit"
+						class="btn preset-filled-primary-500 min-h-11 px-5 py-2.5 text-xs font-black uppercase"
+					>
+						Search
+					</button>
+					{#if hasActiveQuery}
+						<a
+							href={clearSearchHref}
+							onclick={() => {
+								searchQuery = '';
+							}}
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black uppercase"
+						>
+							Clear
+						</a>
+					{/if}
+				</div>
 			</div>
-		</section>
-	{/if}
+		</form>
+	</section>
 
 	<!-- Content Section -->
-	{#if activeBucket}
-		<section class="content-section" in:fade={{ duration: 200 }}>
-			<!-- Photos Grid -->
+	{#if activeCategory === 'all'}
+		{#if visibleAllBuckets.length > 0}
+			<div class="flex flex-col gap-8">
+				{#each visibleAllBuckets as bucket (bucket.slug)}
+					{@const BucketIcon = iconForBucket(bucket.slug)}
+					<section
+						class="flex flex-col gap-4"
+						aria-labelledby={`bucket-heading-${bucket.slug}`}
+						in:fade={{ duration: 180 }}
+					>
+						<div class="border-surface-800 flex items-center justify-between gap-3 border-b-2 pb-3">
+							<div class="flex min-w-0 items-center gap-3">
+								<div
+									class="bg-primary-500 text-surface-950 flex h-8 w-8 shrink-0 items-center justify-center"
+								>
+									<BucketIcon class="h-4 w-4" aria-hidden="true" />
+								</div>
+								<h2
+									id={`bucket-heading-${bucket.slug}`}
+									class="text-surface-50! m-0 text-xl font-black uppercase"
+								>
+									{bucket.label}
+								</h2>
+							</div>
+							<span class="text-tertiary-500 text-xs font-black tabular-nums">
+								{bucket.filteredAssets.length}
+							</span>
+						</div>
+
+						{#if bucket.slug === 'photos'}
+							<div class="photo-grid">
+								{#each bucket.filteredAssets as asset, index (asset.id ?? asset.href ?? index)}
+									<button
+										type="button"
+										aria-label={`Preview ${asset.title}`}
+										class="photo-card group"
+										onclick={() => openLightbox(bucket.filteredAssets, index)}
+									>
+										<img src={asset.href} alt={asset.title} loading="lazy" />
+										<div class="photo-overlay" aria-hidden="true">
+											<IconImage class="h-6 w-6 text-white" />
+										</div>
+									</button>
+								{/each}
+							</div>
+						{:else}
+							<div class="flex flex-col gap-3">
+								{#each bucket.filteredAssets as asset, index (asset.id ?? asset.href ?? index)}
+									<a
+										href={asset.href}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="border-surface-800 bg-surface-900 text-surface-50 hover:border-primary-500 group flex items-start gap-4 border-2 p-4 transition-colors hover:no-underline"
+									>
+										<div
+											class="bg-secondary-500 text-surface-50 flex h-11 w-11 shrink-0 items-center justify-center"
+										>
+											{#if bucket.slug === 'links'}
+												<IconLink class="h-5 w-5" aria-hidden="true" />
+											{:else}
+												<IconFileText class="h-5 w-5" aria-hidden="true" />
+											{/if}
+										</div>
+										<div class="min-w-0 flex-1">
+											<h3 class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere">
+												{asset.title}
+											</h3>
+											{#if asset.description}
+												<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
+													{asset.description}
+												</p>
+											{/if}
+											<div
+												class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
+											>
+												{#if asset.file_name}
+													<span class="wrap-anywhere">{asset.file_name}</span>
+												{/if}
+												{#if asset.sizeLabel}
+													<span>{asset.sizeLabel}</span>
+												{/if}
+												{#if asset.createdLabel}
+													<span>{asset.createdLabel}</span>
+												{/if}
+											</div>
+										</div>
+										<IconExternalLink
+											class="text-primary-500 mt-1 h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
+											aria-hidden="true"
+										/>
+									</a>
+								{/each}
+							</div>
+						{/if}
+					</section>
+				{/each}
+			</div>
+		{:else}
+			<section
+				aria-label="Empty search results"
+				class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 px-6 py-12 text-center"
+			>
+				<div
+					class="bg-secondary-500 text-surface-50 mb-4 flex h-14 w-14 items-center justify-center"
+				>
+					<IconSearch class="h-7 w-7" aria-hidden="true" />
+				</div>
+				<h2 class="text-surface-50! m-0 text-lg font-black uppercase">No matching assets found</h2>
+				<p class="text-surface-300 m-0 mt-1 text-sm">
+					{searchQuery ? 'Try a different search term.' : 'Assets will appear here when added.'}
+				</p>
+			</section>
+		{/if}
+	{:else if activeBucket}
+		<section
+			class="content-section"
+			aria-label={`${activeBucket.label} list`}
+			in:fade={{ duration: 200 }}
+		>
 			{#if activeBucket.slug === 'photos'}
 				{#if activeAssets.length > 0}
 					<div class="photo-grid">
-						{#each activeAssets as asset, index (asset.id)}
+						{#each activeAssets as asset, index (asset.id ?? asset.href ?? index)}
 							<button
 								type="button"
+								aria-label={`Preview ${asset.title}`}
 								class="photo-card group"
-								onclick={() => openLightbox(index)}
-								in:fade={{ duration: 180, delay: index * 30 }}
+								onclick={() => openLightbox(activeAssets, index)}
 							>
 								<img src={asset.href} alt={asset.title} loading="lazy" />
-								<div class="photo-overlay">
+								<div class="photo-overlay" aria-hidden="true">
 									<IconImage class="h-6 w-6 text-white" />
 								</div>
 							</button>
 						{/each}
 					</div>
 				{:else}
-					<div class="empty-state" in:fade={{ duration: 200 }}>
-						<div class="empty-icon">
-							<IconImage class="h-8 w-8" />
+					<div
+						class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 px-6 py-12 text-center"
+					>
+						<div
+							class="bg-secondary-500 text-surface-50 mb-4 flex h-14 w-14 items-center justify-center"
+						>
+							<IconImage class="h-7 w-7" aria-hidden="true" />
 						</div>
-						<h2 class="empty-title">No photos found</h2>
-						<p class="empty-desc">
-							{searchQuery ? 'Try a different search term' : 'Photos will appear here when added'}
+						<h2 class="text-surface-50! m-0 text-lg font-black uppercase">No photos found</h2>
+						<p class="text-surface-300 m-0 mt-1 text-sm">
+							{searchQuery ? 'Try a different search term.' : 'Photos will appear here when added.'}
 						</p>
 					</div>
 				{/if}
-			{:else}
-				<!-- Files & Links List -->
-				{#if activeAssets.length > 0}
-					<div class="flex flex-col gap-3">
-						{#each activeAssets as asset, index (asset.id)}
-							<a
-								href={asset.href}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="preset-tonal-surface group flex items-start gap-4 rounded-2xl p-4 transition-all duration-200 hover:translate-y-[-2px] hover:shadow-lg"
-								in:fade={{ duration: 180, delay: index * 30 }}
+			{:else if activeAssets.length > 0}
+				<div class="flex flex-col gap-3">
+					{#each activeAssets as asset, index (asset.id ?? asset.href ?? index)}
+						<a
+							href={asset.href}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="border-surface-800 bg-surface-900 text-surface-50 hover:border-primary-500 group flex items-start gap-4 border-2 p-4 transition-colors hover:no-underline"
+						>
+							<div
+								class="bg-secondary-500 text-surface-50 flex h-11 w-11 shrink-0 items-center justify-center"
 							>
+								{#if activeBucket.slug === 'links'}
+									<IconLink class="h-5 w-5" aria-hidden="true" />
+								{:else}
+									<IconFileText class="h-5 w-5" aria-hidden="true" />
+								{/if}
+							</div>
+							<div class="min-w-0 flex-1">
+								<h2 class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere">
+									{asset.title}
+								</h2>
+								{#if asset.description}
+									<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
+										{asset.description}
+									</p>
+								{/if}
 								<div
-									class="bg-surface-500/10 text-secondary-500 group-hover:bg-secondary-500/15 group-hover:text-secondary-400 flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors"
+									class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
 								>
-									{#if activeBucket.slug === 'links'}
-										<IconLink class="h-5 w-5" />
-									{:else}
-										<IconFileText class="h-5 w-5" />
+									{#if asset.file_name}
+										<span class="wrap-anywhere">{asset.file_name}</span>
+									{/if}
+									{#if asset.sizeLabel}
+										<span>{asset.sizeLabel}</span>
+									{/if}
+									{#if asset.createdLabel}
+										<span>{asset.createdLabel}</span>
 									{/if}
 								</div>
-								<div class="min-w-0 flex-1">
-									<h2 class="min-w-0 text-base font-semibold wrap-anywhere">{asset.title}</h2>
-									{#if asset.description}
-										<p class="text-surface-400 mt-1 line-clamp-2 text-sm wrap-anywhere">
-											{asset.description}
-										</p>
-									{/if}
-									<div
-										class="text-surface-500 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
-									>
-										{#if asset.file_name}
-											<span class="wrap-anywhere">{asset.file_name}</span>
-										{/if}
-										{#if asset.sizeLabel}
-											<span>{asset.sizeLabel}</span>
-										{/if}
-										{#if asset.createdLabel}
-											<span>{asset.createdLabel}</span>
-										{/if}
-									</div>
-								</div>
-								<IconExternalLink
-									class="text-secondary-400 mt-1 h-4 w-4 shrink-0 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
-								/>
-							</a>
-						{/each}
+							</div>
+							<IconExternalLink
+								class="text-primary-500 mt-1 h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
+								aria-hidden="true"
+							/>
+						</a>
+					{/each}
+				</div>
+			{:else}
+				<div
+					class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 px-6 py-12 text-center"
+				>
+					<div
+						class="bg-secondary-500 text-surface-50 mb-4 flex h-14 w-14 items-center justify-center"
+					>
+						{#if activeBucket.slug === 'links'}
+							<IconLink class="h-7 w-7" aria-hidden="true" />
+						{:else}
+							<IconFileText class="h-7 w-7" aria-hidden="true" />
+						{/if}
 					</div>
-				{:else}
-					<div class="empty-state" in:fade={{ duration: 200 }}>
-						<div class="empty-icon">
-							{#if activeBucket.slug === 'links'}
-								<IconLink class="h-8 w-8" />
-							{:else}
-								<IconFileText class="h-8 w-8" />
-							{/if}
-						</div>
-						<h2 class="empty-title">No {activeBucket.label.toLowerCase()} found</h2>
-						<p class="empty-desc">
-							{searchQuery
-								? 'Try a different search term'
-								: `${activeBucket.label} will appear here when added`}
-						</p>
-					</div>
-				{/if}
+					<h2 class="text-surface-50! m-0 text-lg font-black uppercase">
+						No {activeBucket.label.toLowerCase()} found
+					</h2>
+					<p class="text-surface-300 m-0 mt-1 text-sm">
+						{searchQuery
+							? 'Try a different search term.'
+							: `${activeBucket.label} will appear here when added.`}
+					</p>
+				</div>
 			{/if}
 		</section>
 	{/if}
 </div>
 
-<!-- Lightbox Modal -->
+<!-- Native Lightbox Modal -->
 <dialog
 	bind:this={lightboxDialog}
-	class="lightbox-backdrop"
 	aria-label="Group photo preview"
-	onclose={closeLightbox}
+	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,88rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
+	onclose={handleLightboxClose}
+	onclick={(event) => {
+		if (event.target === lightboxDialog) closeLightbox();
+	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousImage();
 		if (event.key === 'ArrowRight') nextImage();
 	}}
 >
 	{#if lightboxItems.length}
-		<div class="lightbox-panel">
-			<div class="lightbox-toolbar">
-				<div class="lightbox-counter">
-					{lightboxIndex + 1} <span class="text-white/40">/</span>
-					{lightboxItems.length}
+		<div class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-1 flex-col gap-3 p-4">
+			<div class="border-surface-800 flex items-center justify-between gap-4 border-b pb-3">
+				<div class="text-primary-500 text-sm font-black tabular-nums" aria-live="polite">
+					{lightboxIndex + 1} / {lightboxItems.length}
 				</div>
 				<button
 					type="button"
-					class="lightbox-close"
-					onclick={() => lightboxDialog.close()}
+					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center"
+					onclick={closeLightbox}
 					aria-label="Close lightbox"
 				>
-					<IconX class="h-5 w-5" />
+					<IconX class="h-5 w-5" aria-hidden="true" />
 				</button>
 			</div>
 
-			<div class="lightbox-stage">
+			<div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
 				<img
 					src={lightboxItems[lightboxIndex]?.href}
 					alt={lightboxItems[lightboxIndex]?.title}
-					class="lightbox-image"
+					class="max-h-[68dvh] w-full object-contain"
 				/>
 				{#if lightboxItems.length > 1}
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-left"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						onclick={previousImage}
 						aria-label="Previous image"
 					>
-						<IconChevronLeft class="h-5 w-5" />
+						<IconChevronLeft class="h-5 w-5" aria-hidden="true" />
 					</button>
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-right"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						onclick={nextImage}
 						aria-label="Next image"
 					>
-						<IconChevronRight class="h-5 w-5" />
+						<IconChevronRight class="h-5 w-5" aria-hidden="true" />
 					</button>
 				{/if}
 			</div>
 
 			{#if lightboxItems.length > 1}
 				<div class="lightbox-thumbnails">
-					{#each lightboxItems as asset, index}
+					{#each lightboxItems as asset, index (asset.id ?? asset.href ?? index)}
 						<button
 							type="button"
 							class="thumbnail {index === lightboxIndex ? 'active' : ''}"
@@ -377,25 +625,6 @@
 </dialog>
 
 <style>
-	/* Hero Section */
-	.asset-hero {
-		background: color-mix(in oklab, var(--color-primary-500) 12%, var(--color-surface-950) 88%);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 20%, transparent);
-		animation: hero-in 500ms ease both;
-	}
-
-	.hero-logo-placeholder {
-		background: linear-gradient(
-			135deg,
-			var(--color-primary-500) 0%,
-			var(--color-secondary-500) 100%
-		);
-	}
-
-	.hero-tabs-wrapper {
-		background: rgba(0, 0, 0, 0.2);
-	}
-
 	.manage-tabs {
 		scrollbar-width: none;
 		-ms-overflow-style: none;
@@ -409,45 +638,6 @@
 		white-space: nowrap;
 	}
 
-	/* Search Section */
-	.search-section {
-		animation: slide-in 300ms ease both;
-		animation-delay: 100ms;
-	}
-
-	.search-container {
-		display: flex;
-		gap: 0.75rem;
-	}
-
-	.search-input {
-		width: 100%;
-		padding: 0.875rem 1rem 0.875rem 2.75rem;
-		background: color-mix(in oklab, var(--color-surface-900) 90%, black 10%);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 1rem;
-		font-size: 0.9375rem;
-		color: inherit;
-		transition: all 200ms ease;
-	}
-
-	.search-input:focus {
-		outline: none;
-		border-color: color-mix(in oklab, var(--color-secondary-500) 50%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 10%, transparent);
-	}
-
-	.search-input::placeholder {
-		color: color-mix(in oklab, var(--color-surface-500) 70%, transparent);
-	}
-
-	/* Content Section */
-	.content-section {
-		animation: slide-in 400ms ease both;
-		animation-delay: 150ms;
-	}
-
-	/* Photo Grid */
 	.photo-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -471,181 +661,44 @@
 		aspect-ratio: 1;
 		position: relative;
 		overflow: hidden;
-		border-radius: 1rem;
-		background: color-mix(in oklab, var(--color-surface-900) 80%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 10%, transparent);
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-800);
 		cursor: pointer;
-		transition: all 250ms ease;
+		transition: border-color 180ms ease;
 	}
 
 	.photo-card:hover {
-		transform: scale(1.02);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 30%, transparent);
-		box-shadow: 0 8px 24px -8px color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
+		border-color: var(--color-primary-500);
 	}
 
 	.photo-card img {
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
-		transition: transform 400ms ease;
 	}
 
-	.photo-card:hover img {
-		transform: scale(1.08);
+	@media (prefers-reduced-motion: no-preference) {
+		.photo-card img {
+			transition: transform 300ms ease;
+		}
+		.photo-card:hover img {
+			transform: scale(1.05);
+		}
 	}
 
 	.photo-overlay {
 		position: absolute;
 		inset: 0;
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.6) 0%, transparent 50%);
+		background: rgba(10, 10, 14, 0.7);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		opacity: 0;
-		transition: opacity 250ms ease;
+		transition: opacity 200ms ease;
 	}
 
 	.photo-card:hover .photo-overlay {
 		opacity: 1;
-	}
-
-	/* Empty State */
-	.empty-state {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		padding: 4rem 2rem;
-		text-align: center;
-		background: color-mix(in oklab, var(--color-surface-900) 50%, transparent);
-		border: 1px dashed color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		border-radius: 1.5rem;
-	}
-
-	.empty-icon {
-		width: 4rem;
-		height: 4rem;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		border-radius: 1rem;
-		background: color-mix(in oklab, var(--color-secondary-500) 10%, transparent);
-		color: var(--color-secondary-400);
-		margin-bottom: 1rem;
-	}
-
-	.empty-title {
-		font-size: 1.125rem;
-		font-weight: 600;
-		margin-bottom: 0.5rem;
-	}
-
-	.empty-desc {
-		font-size: 0.875rem;
-		color: color-mix(in oklab, var(--color-surface-500) 90%, transparent);
-	}
-
-	/* Lightbox - Full viewport coverage */
-	.lightbox-backdrop {
-		position: fixed;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		max-width: none;
-		max-height: none;
-		padding: 0;
-		margin: 0;
-		background: var(--color-surface-950);
-	}
-
-	.lightbox-panel {
-		width: 100%;
-		height: 100%;
-		padding: 0.75rem;
-		background: transparent;
-		border: none;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.lightbox-toolbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		flex-shrink: 0;
-		padding: 0 0.25rem;
-	}
-
-	.lightbox-counter {
-		font-size: 0.875rem;
-		font-weight: 500;
-		color: white;
-	}
-
-	.lightbox-close {
-		width: 2.5rem;
-		height: 2.5rem;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		border-radius: 0.75rem;
-		background: rgba(255, 255, 255, 0.1);
-		color: white;
-		transition: all 150ms ease;
-	}
-
-	.lightbox-close:hover {
-		background: rgba(239, 68, 68, 0.3);
-	}
-
-	.lightbox-stage {
-		position: relative;
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		min-height: 0;
-		overflow: hidden;
-	}
-
-	.lightbox-image {
-		width: 100%;
-		height: 100%;
-		object-fit: scale-down;
-	}
-
-	.lightbox-nav {
-		position: absolute;
-		top: 50%;
-		transform: translateY(-50%);
-		width: 3rem;
-		height: 3rem;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		background: var(--color-surface-900);
-		color: white;
-		transition: all 200ms ease;
-		opacity: 0;
-	}
-
-	.lightbox-stage:hover .lightbox-nav,
-	.lightbox-nav:focus-visible {
-		opacity: 1;
-	}
-
-	.lightbox-nav:hover {
-		background: color-mix(in oklab, var(--color-secondary-500) 40%, transparent);
-	}
-
-	.lightbox-nav-left {
-		left: 1rem;
-	}
-
-	.lightbox-nav-right {
-		right: 1rem;
 	}
 
 	.lightbox-thumbnails {
@@ -662,22 +715,20 @@
 	}
 
 	.thumbnail {
-		flex: 0 0 4rem;
-		height: 4rem;
-		border-radius: 0.5rem;
+		flex: 0 0 3.5rem;
+		height: 3.5rem;
 		overflow: hidden;
-		border: 2px solid transparent;
-		transition: all 150ms ease;
+		border: 2px solid var(--color-surface-800);
 		cursor: pointer;
-		opacity: 0.6;
+		opacity: 0.65;
 	}
 
 	.thumbnail:hover {
-		opacity: 0.9;
+		opacity: 0.95;
 	}
 
 	.thumbnail.active {
-		border-color: var(--color-secondary-400);
+		border-color: var(--color-primary-500);
 		opacity: 1;
 	}
 
@@ -685,37 +736,5 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
-	}
-
-	/* Animations */
-	@keyframes hero-in {
-		from {
-			opacity: 0;
-			transform: translateY(12px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
-	@keyframes slide-in {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
-	/* Mobile optimizations */
-	@media (max-width: 640px) {
-		.lightbox-nav {
-			opacity: 1;
-			width: 2.5rem;
-			height: 2.5rem;
-		}
 	}
 </style>

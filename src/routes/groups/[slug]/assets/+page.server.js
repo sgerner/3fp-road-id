@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { cleanGroupAssetBucket } from '#lib/groups/assets';
+import { parseGroupAssetSearchParams } from '#lib/groups/assets';
 import { getGroupAssetsReadClient, listGroupAssetBuckets } from '#lib/server/groupAssets';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
@@ -23,9 +23,11 @@ export const load = async ({ params, cookies, url }) => {
 	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
 	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');
 
-	const bucketParam = cleanGroupAssetBucket(url.searchParams.get('bucket'));
-	const hasBucketParam = bucketsWithAssets.some((bucket) => bucket.slug === bucketParam);
-	const activeBucket = hasBucketParam ? bucketParam : bucketsWithAssets[0].slug;
+	const { category, q } = parseGroupAssetSearchParams(url.searchParams, {
+		defaultCategory: 'all'
+	});
+	const hasBucketMatch = bucketsWithAssets.some((bucket) => bucket.slug === category);
+	const activeBucket = category === 'all' || !hasBucketMatch ? 'all' : category;
 
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
 	let canEdit = false;
@@ -60,6 +62,7 @@ export const load = async ({ params, cookies, url }) => {
 		group,
 		buckets: bucketsWithAssets,
 		active_bucket: activeBucket,
+		q,
 		can_edit: canEdit
 	};
 };
