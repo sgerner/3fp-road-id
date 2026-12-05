@@ -1396,6 +1396,14 @@ test('policy markdown sanitization and membership templates enforce Lane Lines a
 	assert.doesNotMatch(publicMembershipSource, /Apply for Membership/);
 	assert.doesNotMatch(publicMembershipSource, /Email Magic Link to Apply/);
 	assert.match(publicMembershipSource, /\{@html policyHtml\}/);
+	assert.equal(
+		(publicMembershipSource.match(/data-testid="membership-policy-section"/g) || []).length,
+		1
+	);
+	assert.equal((publicMembershipSource.match(/bind:this=\{paymentElementHost\}/g) || []).length, 1);
+	assert.equal((publicMembershipSource.match(/class="billing-toggle"/g) || []).length, 1);
+	assert.equal((publicMembershipSource.match(/class="tiers-grid"/g) || []).length, 1);
+	assert.equal((publicMembershipSource.match(/class="custom-amount-wrapper"/g) || []).length, 1);
 	assert.match(publicMembershipSource, /consumeMembershipAutoJoinHandoff/);
 
 	const micrositeJoinSource = fs.readFileSync(
