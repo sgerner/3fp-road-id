@@ -605,3 +605,68 @@ test('SecondarySectionNav uses square corners, WCAG AA border-surface-500, and m
 	assert.doesNotMatch(navRender.body, /\brounded-/);
 	assert.doesNotMatch(navRender.body, /\bbackdrop-blur\b/);
 });
+
+test('Groups and Volunteer layouts omit broken public links for unpublished groups while preserving Manage Group for editors', () => {
+	const unpublishedGroup = {
+		...sampleGroup,
+		slug: 'unpublished-draft-club',
+		name: 'Unpublished Draft Club',
+		is_published: false
+	};
+
+	const publicCtx = resolveGroupsLayoutContext({
+		layoutData: { isAdmin: false, ownedGroups: [] },
+		pageData: { group: unpublishedGroup },
+		pathname: '/groups/unpublished-draft-club/reports/2026-q1'
+	});
+	assert.equal(publicCtx.groupProfileHref, '');
+	assert.equal(publicCtx.groupNewsHref, '');
+	assert.equal(publicCtx.volunteerGroupHref, '');
+	assert.equal(publicCtx.currentGroupCanEdit, false);
+
+	mockPageState.url = new URL('https://3fp.org/groups/unpublished-draft-club/reports/2026-q1');
+	mockPageState.data = { group: unpublishedGroup, report: { slug: '2026-q1' } };
+	const publicRender = render(GroupsLayout, {
+		props: {
+			data: {
+				groupsNavUser: null,
+				groupsNavOwnedGroups: [],
+				isAdmin: false,
+				ownedGroups: []
+			},
+			children: sampleChildren
+		}
+	});
+	const publicLinks = parseNavLinks(publicRender.body, 'Groups secondary navigation');
+	assert.deepEqual(
+		publicLinks.map((item) => item.href),
+		['/groups', '/groups/new']
+	);
+
+	// Manager on /groups/unpublished-draft-club/manage sees Manage Group, but zero broken public links
+	mockPageState.url = new URL('https://3fp.org/groups/unpublished-draft-club/manage');
+	mockPageState.data = { group: unpublishedGroup, is_owner: true };
+	const ownerRender = render(GroupsLayout, {
+		props: {
+			data: {
+				groupsNavUser: { id: 'owner-1' },
+				groupsNavOwnedGroups: [unpublishedGroup],
+				isAdmin: false,
+				ownedGroups: [unpublishedGroup]
+			},
+			children: sampleChildren
+		}
+	});
+	const ownerLinks = parseNavLinks(ownerRender.body, 'Groups secondary navigation');
+	assert.deepEqual(
+		ownerLinks.map((item) => item.href),
+		['/groups', '/groups/new', '/groups/unpublished-draft-club/manage']
+	);
+
+	const volunteerUnpublishedCtx = resolveVolunteerLayoutGroupContext({
+		layoutData: {},
+		pageData: { group: unpublishedGroup },
+		pathname: '/volunteer/groups/unpublished-draft-club'
+	});
+	assert.equal(volunteerUnpublishedCtx.groupProfileHref, '');
+});
