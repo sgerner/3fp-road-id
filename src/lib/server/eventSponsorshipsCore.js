@@ -320,54 +320,32 @@ async function rollbackInsertedSponsorshipRequest(serviceSupabase, createdId, no
 				if (typeof deleteQuery?.eq === 'function') {
 					deleteQuery = deleteQuery.eq('status', 'pending');
 				}
-				if (typeof deleteQuery?.select === 'function') {
-					const selectedDelete = deleteQuery.select('id');
-					if (typeof selectedDelete?.maybeSingle === 'function') {
-						const { data: deletedRow, error: deleteError } = await selectedDelete.maybeSingle();
-						if (!deleteError && deletedRow) {
-							return { ok: true, status: 200 };
-						}
-						if (deleteError) {
-							console.error(
-								'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
-								deleteError
-							);
-						}
-					} else {
-						const {
-							data: deletedData,
-							count: deletedCount,
-							error: deleteError
-						} = await deleteQuery;
-						if (
-							!deleteError &&
-							deletedCount !== 0 &&
-							!(Array.isArray(deletedData) && deletedData.length === 0)
-						) {
-							return { ok: true, status: 200 };
-						}
-						if (deleteError) {
-							console.error(
-								'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
-								deleteError
-							);
-						}
+				/** @type {any} */
+				let deleteError = null;
+				const selectedDelete =
+					typeof deleteQuery?.select === 'function' ? deleteQuery.select('id') : null;
+				if (typeof selectedDelete?.maybeSingle === 'function') {
+					const { data: deletedRow, error } = await selectedDelete.maybeSingle();
+					if (!error && deletedRow) {
+						return { ok: true, status: 200 };
 					}
+					deleteError = error;
 				} else {
-					const { data: deletedData, count: deletedCount, error: deleteError } = await deleteQuery;
+					const { data: deletedData, count: deletedCount, error } = await deleteQuery;
 					if (
-						!deleteError &&
+						!error &&
 						deletedCount !== 0 &&
 						!(Array.isArray(deletedData) && deletedData.length === 0)
 					) {
 						return { ok: true, status: 200 };
 					}
-					if (deleteError) {
-						console.error(
-							'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
-							deleteError
-						);
-					}
+					deleteError = error;
+				}
+				if (deleteError) {
+					console.error(
+						'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
+						deleteError
+					);
 				}
 			} catch (deleteError) {
 				console.error(
@@ -1624,6 +1602,160 @@ export async function cancelPendingSponsorshipRequestsForEventCore({
 	}
 }
 
+/** @param {any} selectedQuery */
+function executeSelectedSingleRow(selectedQuery) {
+	return typeof selectedQuery?.maybeSingle === 'function'
+		? selectedQuery.maybeSingle()
+		: selectedQuery.single();
+}
+
+/**
+ * @param {{
+ *   executeWrite: () => Promise<{ data?: Record<string, any> | null, error?: any, status?: number | null }>,
+ *   writeLogLabel: string,
+ *   writeErrorMessage: string,
+ *   emptyRowStatus: number,
+ *   emptyRowError: string,
+ *   rollbackWrite: (
+ *     savedRow: Record<string, any>,
+ *     resetResult: { status: number }
+ *   ) => Promise<{ ok: boolean, status: number, concurrentConflict?: boolean }>,
+ *   shouldNotifyManagers: boolean,
+ *   successStatus: number,
+ *   serviceSupabase: any,
+ *   user: Record<string, any>,
+ *   group: Record<string, any>,
+ *   normalizedType: string,
+ *   normalizedEventId: string,
+ *   targetEvent: Record<string, any>,
+ *   previousHostGroupId: string | null,
+ *   normalizedMessage: string | null,
+ *   nowIso: string,
+ *   sendEmailFn?: ((payload: any, opts?: any) => Promise<any>) | null,
+ *   publicOrigin?: string,
+ *   fetchImpl?: any
+ * }} options
+ */
+async function executeSponsorshipRequestWriteAndHostReset({
+	executeWrite,
+	writeLogLabel,
+	writeErrorMessage,
+	emptyRowStatus,
+	emptyRowError,
+	rollbackWrite,
+	shouldNotifyManagers,
+	successStatus,
+	serviceSupabase,
+	user,
+	group,
+	normalizedType,
+	normalizedEventId,
+	targetEvent,
+	previousHostGroupId,
+	normalizedMessage,
+	nowIso,
+	sendEmailFn = null,
+	publicOrigin = 'https://3fp.org',
+	fetchImpl = undefined
+}) {
+	/** @type {Record<string, any> | null} */
+	let savedRow = null;
+	/** @type {any} */
+	let writeError = null;
+	/** @type {number | null} */
+	let writeStatus = null;
+	let hasWriteError = false;
+
+	try {
+		const writeResult = await executeWrite();
+		if (writeResult?.error) {
+			writeError = writeResult.error;
+			writeStatus = writeResult.status ?? null;
+			hasWriteError = true;
+		} else {
+			savedRow = writeResult?.data ?? null;
+		}
+	} catch (error) {
+		writeError = error;
+		hasWriteError = true;
+	}
+
+	if (hasWriteError) {
+		console.error(writeLogLabel, writeError);
+		if (isMissingSponsorshipSchemaError(writeError)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		return {
+			ok: false,
+			status: resolveSponsorshipErrorStatus(writeError, {
+				validationStatus: 400,
+				conflictStatus: 409,
+				responseStatus: writeStatus
+			}),
+			error: writeErrorMessage
+		};
+	}
+
+	if (!savedRow) {
+		return {
+			ok: false,
+			status: emptyRowStatus,
+			error: emptyRowError
+		};
+	}
+
+	const resetResult = await clearEventHostGroupForSponsorship({
+		serviceSupabase,
+		normalizedType,
+		normalizedEventId,
+		targetEvent,
+		previousHostGroupId,
+		userId: user.id,
+		nowIso
+	});
+	if (!resetResult.ok) {
+		const rollbackResult = await rollbackWrite(savedRow, resetResult);
+		const failureStatus = resolveCompensatedFailureStatus(resetResult.status, rollbackResult);
+		return {
+			ok: false,
+			status: failureStatus,
+			...('code' in resetResult && resetResult.code ? { code: resetResult.code } : {}),
+			error: resetResult.error
+		};
+	}
+
+	if (shouldNotifyManagers) {
+		const { requesterName, notified } = await notifySponsorshipGroupManagers({
+			serviceSupabase,
+			user,
+			group,
+			normalizedType,
+			targetEvent,
+			normalizedMessage,
+			sendEmailFn,
+			publicOrigin,
+			fetchImpl
+		});
+		return {
+			ok: true,
+			status: successStatus,
+			notified,
+			data: hydrateRequestSummary(savedRow, {
+				group,
+				event: targetEvent,
+				requesterName
+			})
+		};
+	}
+
+	return {
+		ok: true,
+		status: successStatus,
+		notified: false,
+		data: hydrateRequestSummary(savedRow, { group, event: targetEvent })
+	};
+}
+
 /**
  * @param {{
  *   supabase?: any,
@@ -1873,249 +2005,102 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 
 	const previousHostGroupId = safeTrim(targetEvent.host_group_id) || null;
 
+	const sharedWriteContext = {
+		serviceSupabase,
+		user,
+		group,
+		normalizedType,
+		normalizedEventId,
+		targetEvent,
+		previousHostGroupId,
+		normalizedMessage,
+		nowIso,
+		sendEmailFn,
+		publicOrigin,
+		fetchImpl
+	};
+
 	if (existingPending && String(existingPending.group_id) === String(group.id)) {
-		/** @type {Record<string, any> | null} */
-		let updatedRow = null;
-		try {
-			let updateQuery = serviceSupabase
-				.from('event_sponsorship_requests')
-				.update({
-					message: normalizedMessage,
-					updated_at: nowIso
-				})
-				.eq('id', existingPending.id);
-			if (typeof updateQuery?.eq === 'function') {
-				updateQuery = updateQuery.eq('status', 'pending').eq('group_id', group.id);
-			}
-			const selectedQuery = updateQuery.select('*');
-			const {
-				data: savedRow,
-				error: updateError,
-				status: updateStatus
-			} = typeof selectedQuery?.maybeSingle === 'function'
-				? await selectedQuery.maybeSingle()
-				: await selectedQuery.single();
-
-			if (updateError) {
-				console.error('Unable to update existing sponsorship request', updateError);
-				if (isMissingSponsorshipSchemaError(updateError)) {
-					return sponsorshipSchemaUnavailableResponse();
+		const sameGroupPending = existingPending;
+		return executeSponsorshipRequestWriteAndHostReset({
+			...sharedWriteContext,
+			executeWrite: () => {
+				let updateQuery = serviceSupabase
+					.from('event_sponsorship_requests')
+					.update({
+						message: normalizedMessage,
+						updated_at: nowIso
+					})
+					.eq('id', sameGroupPending.id);
+				if (typeof updateQuery?.eq === 'function') {
+					updateQuery = updateQuery.eq('status', 'pending').eq('group_id', group.id);
 				}
-				return {
-					ok: false,
-					status: resolveSponsorshipErrorStatus(updateError, {
-						validationStatus: 400,
-						conflictStatus: 409,
-						responseStatus: updateStatus
-					}),
-					error: 'Unable to update sponsorship request.'
-				};
-			}
-			updatedRow = savedRow;
-		} catch (error) {
-			console.error('Unable to update existing sponsorship request', error);
-			if (isMissingSponsorshipSchemaError(error)) {
-				return sponsorshipSchemaUnavailableResponse();
-			}
-			return {
-				ok: false,
-				status: resolveSponsorshipErrorStatus(error, {
-					validationStatus: 400,
-					conflictStatus: 409
-				}),
-				error: 'Unable to update sponsorship request.'
-			};
-		}
-
-		if (!updatedRow) {
-			return {
-				ok: false,
-				status: 409,
-				error: 'Sponsorship request state changed. Refresh and try again.'
-			};
-		}
-
-		const resetResult = await clearEventHostGroupForSponsorship({
-			serviceSupabase,
-			normalizedType,
-			normalizedEventId,
-			targetEvent,
-			previousHostGroupId,
-			userId: user.id,
-			nowIso
+				return executeSelectedSingleRow(updateQuery.select('*'));
+			},
+			writeLogLabel: 'Unable to update existing sponsorship request',
+			writeErrorMessage: 'Unable to update sponsorship request.',
+			emptyRowStatus: 409,
+			emptyRowError: 'Sponsorship request state changed. Refresh and try again.',
+			rollbackWrite: (_savedRow, resetResult) =>
+				restorePendingSponsorshipRequestState(
+					serviceSupabase,
+					sameGroupPending,
+					group.id,
+					{
+						message: sameGroupPending.message ?? null,
+						updated_at: sameGroupPending.updated_at ?? nowIso
+					},
+					{ allowMissingRow: resetResult.status === 404 }
+				),
+			shouldNotifyManagers: previousHostGroupId !== null,
+			successStatus: 200
 		});
-		if (!resetResult.ok) {
-			const restoreResult = await restorePendingSponsorshipRequestState(
-				serviceSupabase,
-				existingPending,
-				group.id,
-				{
-					message: existingPending.message ?? null,
-					updated_at: existingPending.updated_at ?? nowIso
-				},
-				{ allowMissingRow: resetResult.status === 404 }
-			);
-			const failureStatus = resolveCompensatedFailureStatus(resetResult.status, restoreResult);
-			return {
-				ok: false,
-				status: failureStatus,
-				...('code' in resetResult && resetResult.code ? { code: resetResult.code } : {}),
-				error: resetResult.error
-			};
-		}
-
-		if (previousHostGroupId !== null) {
-			const { requesterName, notified } = await notifySponsorshipGroupManagers({
-				serviceSupabase,
-				user,
-				group,
-				normalizedType,
-				targetEvent,
-				normalizedMessage,
-				sendEmailFn,
-				publicOrigin,
-				fetchImpl
-			});
-			return {
-				ok: true,
-				status: 200,
-				notified,
-				data: hydrateRequestSummary(updatedRow, { group, event: targetEvent, requesterName })
-			};
-		}
-
-		return {
-			ok: true,
-			status: 200,
-			notified: false,
-			data: hydrateRequestSummary(updatedRow, { group, event: targetEvent })
-		};
 	}
 
 	if (existingPending) {
-		/** @type {Record<string, any> | null} */
-		let replacedRow = null;
-		try {
-			let replaceQuery = serviceSupabase
-				.from('event_sponsorship_requests')
-				.update({
-					group_id: group.id,
-					requester_user_id: user.id,
-					message: normalizedMessage,
-					reviewed_by_user_id: null,
-					reviewed_at: null,
-					decision_note: null,
-					created_at: nowIso,
-					updated_at: nowIso
-				})
-				.eq('id', existingPending.id);
-			if (typeof replaceQuery?.eq === 'function') {
-				replaceQuery = replaceQuery
-					.eq('status', 'pending')
-					.eq('group_id', existingPending.group_id);
-			}
-			const selectedReplace = replaceQuery.select('*');
-			const {
-				data: savedReplacement,
-				error: replaceError,
-				status: replaceStatus
-			} = typeof selectedReplace?.maybeSingle === 'function'
-				? await selectedReplace.maybeSingle()
-				: await selectedReplace.single();
-
-			if (replaceError) {
-				console.error('Unable to replace pending sponsorship request', replaceError);
-				if (isMissingSponsorshipSchemaError(replaceError)) {
-					return sponsorshipSchemaUnavailableResponse();
+		const priorPending = existingPending;
+		return executeSponsorshipRequestWriteAndHostReset({
+			...sharedWriteContext,
+			executeWrite: () => {
+				let replaceQuery = serviceSupabase
+					.from('event_sponsorship_requests')
+					.update({
+						group_id: group.id,
+						requester_user_id: user.id,
+						message: normalizedMessage,
+						reviewed_by_user_id: null,
+						reviewed_at: null,
+						decision_note: null,
+						created_at: nowIso,
+						updated_at: nowIso
+					})
+					.eq('id', priorPending.id);
+				if (typeof replaceQuery?.eq === 'function') {
+					replaceQuery = replaceQuery.eq('status', 'pending').eq('group_id', priorPending.group_id);
 				}
-				return {
-					ok: false,
-					status: resolveSponsorshipErrorStatus(replaceError, {
-						validationStatus: 400,
-						conflictStatus: 409,
-						responseStatus: replaceStatus
-					}),
-					error: 'Unable to create sponsorship request.'
-				};
-			}
-			replacedRow = savedReplacement;
-		} catch (error) {
-			console.error('Unable to replace pending sponsorship request', error);
-			if (isMissingSponsorshipSchemaError(error)) {
-				return sponsorshipSchemaUnavailableResponse();
-			}
-			return {
-				ok: false,
-				status: resolveSponsorshipErrorStatus(error, {
-					validationStatus: 400,
-					conflictStatus: 409
-				}),
-				error: 'Unable to create sponsorship request.'
-			};
-		}
-
-		if (!replacedRow) {
-			return {
-				ok: false,
-				status: 409,
-				error: 'Sponsorship request state changed. Refresh and try again.'
-			};
-		}
-
-		const resetResult = await clearEventHostGroupForSponsorship({
-			serviceSupabase,
-			normalizedType,
-			normalizedEventId,
-			targetEvent,
-			previousHostGroupId,
-			userId: user.id,
-			nowIso
+				return executeSelectedSingleRow(replaceQuery.select('*'));
+			},
+			writeLogLabel: 'Unable to replace pending sponsorship request',
+			writeErrorMessage: 'Unable to create sponsorship request.',
+			emptyRowStatus: 409,
+			emptyRowError: 'Sponsorship request state changed. Refresh and try again.',
+			rollbackWrite: (_savedRow, resetResult) =>
+				restorePendingSponsorshipRequestState(
+					serviceSupabase,
+					priorPending,
+					group.id,
+					{
+						group_id: priorPending.group_id,
+						requester_user_id: priorPending.requester_user_id,
+						message: priorPending.message ?? null,
+						created_at: priorPending.created_at ?? nowIso,
+						updated_at: priorPending.updated_at ?? nowIso
+					},
+					{ allowMissingRow: resetResult.status === 404 }
+				),
+			shouldNotifyManagers: true,
+			successStatus: 201
 		});
-		if (!resetResult.ok) {
-			const restoreResult = await restorePendingSponsorshipRequestState(
-				serviceSupabase,
-				existingPending,
-				group.id,
-				{
-					group_id: existingPending.group_id,
-					requester_user_id: existingPending.requester_user_id,
-					message: existingPending.message ?? null,
-					created_at: existingPending.created_at ?? nowIso,
-					updated_at: existingPending.updated_at ?? nowIso
-				},
-				{ allowMissingRow: resetResult.status === 404 }
-			);
-			const failureStatus = resolveCompensatedFailureStatus(resetResult.status, restoreResult);
-			return {
-				ok: false,
-				status: failureStatus,
-				...('code' in resetResult && resetResult.code ? { code: resetResult.code } : {}),
-				error: resetResult.error
-			};
-		}
-
-		const { requesterName, notified } = await notifySponsorshipGroupManagers({
-			serviceSupabase,
-			user,
-			group,
-			normalizedType,
-			targetEvent,
-			normalizedMessage,
-			sendEmailFn,
-			publicOrigin,
-			fetchImpl
-		});
-
-		return {
-			ok: true,
-			status: 201,
-			notified,
-			data: hydrateRequestSummary(replacedRow, {
-				group,
-				event: targetEvent,
-				requesterName
-			})
-		};
 	}
 
 	const insertPayload = {
@@ -2129,106 +2114,21 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		updated_at: nowIso
 	};
 
-	/** @type {Record<string, any> | null} */
-	let createdRow = null;
-	try {
-		const selectedInsert = serviceSupabase
-			.from('event_sponsorship_requests')
-			.insert(insertPayload)
-			.select('*');
-		const {
-			data: insertedRow,
-			error: insertError,
-			status: insertStatus
-		} = typeof selectedInsert?.maybeSingle === 'function'
-			? await selectedInsert.maybeSingle()
-			: await selectedInsert.single();
-
-		if (insertError) {
-			console.error('Unable to create sponsorship request', insertError);
-			if (isMissingSponsorshipSchemaError(insertError)) {
-				return sponsorshipSchemaUnavailableResponse();
-			}
-			return {
-				ok: false,
-				status: resolveSponsorshipErrorStatus(insertError, {
-					validationStatus: 400,
-					conflictStatus: 409,
-					responseStatus: insertStatus
-				}),
-				error: 'Unable to create sponsorship request.'
-			};
-		}
-		createdRow = insertedRow;
-	} catch (error) {
-		console.error('Unable to create sponsorship request', error);
-		if (isMissingSponsorshipSchemaError(error)) {
-			return sponsorshipSchemaUnavailableResponse();
-		}
-		return {
-			ok: false,
-			status: resolveSponsorshipErrorStatus(error, {
-				validationStatus: 400,
-				conflictStatus: 409
-			}),
-			error: 'Unable to create sponsorship request.'
-		};
-	}
-
-	if (!createdRow) {
-		return {
-			ok: false,
-			status: 500,
-			error: 'Unable to create sponsorship request.'
-		};
-	}
-
-	const resetResult = await clearEventHostGroupForSponsorship({
-		serviceSupabase,
-		normalizedType,
-		normalizedEventId,
-		targetEvent,
-		previousHostGroupId,
-		userId: user.id,
-		nowIso
+	return executeSponsorshipRequestWriteAndHostReset({
+		...sharedWriteContext,
+		executeWrite: () =>
+			executeSelectedSingleRow(
+				serviceSupabase.from('event_sponsorship_requests').insert(insertPayload).select('*')
+			),
+		writeLogLabel: 'Unable to create sponsorship request',
+		writeErrorMessage: 'Unable to create sponsorship request.',
+		emptyRowStatus: 500,
+		emptyRowError: 'Unable to create sponsorship request.',
+		rollbackWrite: (savedRow) =>
+			rollbackInsertedSponsorshipRequest(serviceSupabase, savedRow.id ?? null, nowIso),
+		shouldNotifyManagers: true,
+		successStatus: 201
 	});
-	if (!resetResult.ok) {
-		const rollbackResult = await rollbackInsertedSponsorshipRequest(
-			serviceSupabase,
-			createdRow.id ?? null,
-			nowIso
-		);
-		const failureStatus = resolveCompensatedFailureStatus(resetResult.status, rollbackResult);
-		return {
-			ok: false,
-			status: failureStatus,
-			...('code' in resetResult && resetResult.code ? { code: resetResult.code } : {}),
-			error: resetResult.error
-		};
-	}
-
-	const { requesterName, notified } = await notifySponsorshipGroupManagers({
-		serviceSupabase,
-		user,
-		group,
-		normalizedType,
-		targetEvent,
-		normalizedMessage,
-		sendEmailFn,
-		publicOrigin,
-		fetchImpl
-	});
-
-	return {
-		ok: true,
-		status: 201,
-		notified,
-		data: hydrateRequestSummary(createdRow, {
-			group,
-			event: targetEvent,
-			requesterName
-		})
-	};
 }
 
 /**
