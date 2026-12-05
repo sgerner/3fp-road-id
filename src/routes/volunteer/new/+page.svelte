@@ -32,28 +32,25 @@
 		fieldTypeOptions
 	} from '#lib/components/volunteer/form-options';
 	import {
+		confirmVolunteerDirtyNavigation,
 		createDraftEmailTemplate,
 		createDraftOpportunity,
 		createDraftQuestion,
 		createDraftShift,
-		mergeVolunteerAiDraft,
+		createVolunteerAiDraftController,
 		sanitizeVolunteerEventTypeSlug,
-		sanitizeVolunteerOpportunityType
+		sanitizeVolunteerOpportunityType,
+		slugifyVolunteerText,
+		syncVolunteerBeforeUnload
 	} from '#lib/components/volunteer/ai-draft';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS, getHostGroupStatus } from '#lib/groups/hostGroupDirectory';
 	import { stashSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import {
-		verifyAppliedFingerprint,
-		verifyBaseFingerprint,
-		volunteerDraftFingerprint
-	} from '#lib/ai/assistantHelpers.js';
 
 	const { data } = $props();
 
 	const optionFieldTypes = new Set(['select', 'multiselect', 'checkbox']);
-	const emailMergeTags = VOLUNTEER_MERGE_TAGS.map((tag) => tag.token);
 	const assistantContext = getAssistantContext();
 
 	function chunk(values, size) {
@@ -184,10 +181,12 @@
 
 	/** @type {HTMLButtonElement | null} */
 	let volunteerMuseBtnEl = $state(null);
-	/** @type {{ eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[], isDirty: boolean } | null} */
-	let aiAppliedSnapshot = $state(null);
-	let aiAppliedFingerprint = $state('');
-	let aiUndoConflictMessage = $state('');
+	/** @type {{ snapshot: { eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[], isDirty: boolean } | null, appliedFingerprint: string, undoConflictMessage: string }} */
+	let aiDraftState = $state({
+		snapshot: null,
+		appliedFingerprint: '',
+		undoConflictMessage: ''
+	});
 
 	let saveError = $state('');
 	let saveSuccess = $state('');
@@ -199,164 +198,73 @@
 	let pendingPersistedSnapshot = $state(createPersistedSnapshot());
 	let sponsorshipSentForEventId = $state('');
 
-	function currentDraftFingerprint() {
-		return volunteerDraftFingerprint({
-			eventDetails,
-			opportunities,
-			customQuestions,
-			eventEmails
-		});
-	}
-
-	const buildContextSnapshot = () =>
-		buildVolunteerCommunicationsContextSnapshot({
-			eventDetails,
-			opportunities,
-			customQuestions,
-			eventEmails,
-			eventTypeOptions,
-			opportunityTypeOptions,
-			mergeTags: VOLUNTEER_MERGE_TAGS
-		});
-
-	async function applyVolunteerAiProposal(proposal) {
-		if (!proposal?.draft) {
-			return { ok: false, error: 'No volunteer event draft to apply.' };
-		}
-		const currentFp = currentDraftFingerprint();
-		const check = verifyBaseFingerprint(
-			currentFp,
-			proposal.baseFingerprint,
-			'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.'
-		);
-		if (!check.ok) return check;
-
-		if (slugDebounce) {
-			clearTimeout(slugDebounce);
-			slugDebounce = undefined;
-		}
-		slugUpdateToken += 1;
-
-		const previous = {
-			eventDetails: JSON.parse(JSON.stringify(eventDetails)),
-			opportunities: JSON.parse(JSON.stringify(opportunities)),
-			customQuestions: JSON.parse(JSON.stringify(customQuestions)),
-			eventEmails: JSON.parse(JSON.stringify(eventEmails)),
-			isDirty
-		};
-
-		const merged = mergeVolunteerAiDraft({
-			draft: proposal.draft,
-			mode: 'create',
+	const volunteerAiDraft = createVolunteerAiDraftController({
+		mode: 'create',
+		state: aiDraftState,
+		assistantContext,
+		getTriggerElement: () => volunteerMuseBtnEl,
+		mergeTags: VOLUNTEER_MERGE_TAGS,
+		buildContextSnapshot: buildVolunteerCommunicationsContextSnapshot,
+		getFormState: () => ({
 			eventDetails,
 			opportunities,
 			customQuestions,
 			eventEmails,
 			eventTypeOptions,
 			opportunityTypeOptions
-		});
-
-		if (merged.eventPatch) {
+		}),
+		setFormState: (next) => {
+			if (next.eventDetails) eventDetails = next.eventDetails;
+			if (next.opportunities) opportunities = next.opportunities;
+			if (next.customQuestions) customQuestions = next.customQuestions;
+			if (next.eventEmails) eventEmails = next.eventEmails;
+			if (next.openSections?.capacityOpen) capacityOpen = true;
+			if (next.openSections?.rolesOpen) rolesOpen = true;
+			if (next.openSections?.questionsOpen) questionsOpen = true;
+			if (next.openSections?.remindersOpen) remindersOpen = true;
+		},
+		onBeforeMutate: () => {
+			if (slugDebounce) {
+				clearTimeout(slugDebounce);
+				slugDebounce = undefined;
+			}
+			slugUpdateToken += 1;
+		},
+		captureExtraSnapshot: () => ({ isDirty }),
+		applyEventPatch: async (eventPatch, merged) => {
 			let resolvedSlug = eventDetails.slug;
 			if (merged.slugSource) {
-				const rawSlugBase = slugify(
+				const rawSlugBase = slugifyVolunteerText(
 					merged.slugSource.preferred || merged.slugSource.fallback || ''
 				);
 				resolvedSlug = rawSlugBase ? await ensureUniqueEventSlug(rawSlugBase) : '';
 			}
-			mergeEventDetails({ ...merged.eventPatch, slug: resolvedSlug }, { slugSource: null });
+			mergeEventDetails({ ...eventPatch, slug: resolvedSlug }, { slugSource: null });
+		},
+		onAfterApply: () => {
+			isDirty = true;
+		},
+		onAfterUndo: (snapshot, restoredDetails) => {
+			isDirty = snapshot.isDirty;
+			lastEventDefaults = {
+				timezone: restoredDetails.timezone,
+				locationName: restoredDetails.locationName,
+				locationAddress: restoredDetails.locationAddress
+			};
 		}
-
-		opportunities = merged.opportunities;
-		customQuestions = merged.customQuestions;
-		eventEmails = merged.eventEmails;
-		if (merged.openSections.capacityOpen) capacityOpen = true;
-		if (merged.openSections.rolesOpen) rolesOpen = true;
-		if (merged.openSections.questionsOpen) questionsOpen = true;
-		if (merged.openSections.remindersOpen) remindersOpen = true;
-		isDirty = true;
-
-		aiAppliedSnapshot = previous;
-		aiAppliedFingerprint = currentDraftFingerprint();
-		aiUndoConflictMessage = '';
-		return { ok: true };
-	}
-
-	function undoVolunteerAiProposal() {
-		if (!aiAppliedSnapshot) {
-			return { ok: false, error: 'No applied Volunteer Muse draft to undo.' };
-		}
-		const currentFp = currentDraftFingerprint();
-		const check = verifyAppliedFingerprint(
-			currentFp,
-			aiAppliedFingerprint,
-			'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.'
-		);
-		if (!check.ok) {
-			aiUndoConflictMessage = check.error;
-			return check;
-		}
-		if (slugDebounce) {
-			clearTimeout(slugDebounce);
-			slugDebounce = undefined;
-		}
-		slugUpdateToken += 1;
-		eventDetails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventDetails));
-		opportunities = JSON.parse(JSON.stringify(aiAppliedSnapshot.opportunities));
-		customQuestions = JSON.parse(JSON.stringify(aiAppliedSnapshot.customQuestions));
-		eventEmails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventEmails));
-		isDirty = aiAppliedSnapshot.isDirty;
-		lastEventDefaults = {
-			timezone: eventDetails.timezone,
-			locationName: eventDetails.locationName,
-			locationAddress: eventDetails.locationAddress
-		};
-		aiAppliedSnapshot = null;
-		aiAppliedFingerprint = '';
-		aiUndoConflictMessage = '';
-		return { ok: true };
-	}
-
-	function openVolunteerMuse(prompt = '', triggerEl = volunteerMuseBtnEl) {
-		assistantContext.open({
-			mode: 'page',
-			prompt,
-			submit: Boolean(prompt),
-			triggerEl
-		});
-	}
+	});
+	const { openVolunteerMuse } = volunteerAiDraft;
 
 	$effect(() => {
 		if (!currentUser?.id) return;
-		return assistantContext.register(() => ({
-			mode: 'volunteer-write',
-			getContext: () => ({
-				context: buildContextSnapshot(),
-				fingerprint: currentDraftFingerprint(),
-				eventTypeOptions,
-				opportunityTypeOptions,
-				emailMergeTags
-			}),
-			applyDraft: applyVolunteerAiProposal,
-			undoDraft: undoVolunteerAiProposal,
-			canUndoDraft: Boolean(aiAppliedSnapshot) && !aiUndoConflictMessage,
-			undoConflictMessage: aiUndoConflictMessage
-		}));
+		return volunteerAiDraft.registerAssistant();
 	});
 
-	beforeNavigate(({ cancel }) => {
-		if (isDirty && !window.confirm('You have unsaved changes. Are you sure you want to leave?')) {
-			cancel();
-		}
+	beforeNavigate((navigation) => {
+		confirmVolunteerDirtyNavigation(navigation, isDirty);
 	});
 
-	$effect(() => {
-		if (typeof window === 'undefined') return;
-		window.onbeforeunload = isDirty ? () => true : null;
-		return () => {
-			window.onbeforeunload = null;
-		};
-	});
+	$effect(() => syncVolunteerBeforeUnload(isDirty));
 
 	function mergeEventDetails(patch, options = {}) {
 		const normalizedPatch = { ...patch };
@@ -639,7 +547,7 @@
 		}
 		if (slugDebounce) clearTimeout(slugDebounce);
 		slugDebounce = setTimeout(async () => {
-			const base = slugify(baseSource);
+			const base = slugifyVolunteerText(baseSource);
 			if (!base) {
 				assignSlug('');
 				return;
@@ -1015,16 +923,6 @@
 		};
 	});
 
-	function slugify(text) {
-		return (text || '')
-			.toString()
-			.trim()
-			.toLowerCase()
-			.replace(/[^a-z0-9\s-]/g, '')
-			.replace(/\s+/g, '-')
-			.replace(/-+/g, '-');
-	}
-
 	function numberOrNull(value) {
 		if (value === null || value === undefined || value === '') return null;
 		const n = Number(value);
@@ -1052,7 +950,8 @@
 
 	async function createVolunteerEventWithUniqueSlug(payload) {
 		const baseSlug =
-			slugify(payload?.slug || payload?.title || 'volunteer-event') || 'volunteer-event';
+			slugifyVolunteerText(payload?.slug || payload?.title || 'volunteer-event') ||
+			'volunteer-event';
 		let nextSlug = baseSlug;
 		for (let attempt = 0; attempt < 6; attempt += 1) {
 			try {
@@ -1176,7 +1075,7 @@
 	}
 
 	function ensureFieldKey(label, fallback) {
-		const base = label ? slugify(label) : fallback;
+		const base = label ? slugifyVolunteerText(label) : fallback;
 		return base || `custom-field-${Math.random().toString(36).slice(2, 6)}`;
 	}
 
@@ -1252,7 +1151,7 @@
 					hasChildEntities && normalizedStatus === 'published' ? 'draft' : normalizedStatus;
 				const eventPayload = {
 					title: eventDetails.title.trim(),
-					slug: eventDetails.slug || slugify(eventDetails.title),
+					slug: eventDetails.slug || slugifyVolunteerText(eventDetails.title),
 					summary: eventDetails.summary || null,
 					description: eventDetails.description || null,
 					event_type_slug: eventDetails.eventTypeSlug || 'ride',
@@ -1292,7 +1191,9 @@
 				const resolvedRetrySlug =
 					eventDetails.slug ||
 					createdEvent.slug ||
-					(await ensureUniqueEventSlug(slugify(eventDetails.title) || 'volunteer-event'));
+					(await ensureUniqueEventSlug(
+						slugifyVolunteerText(eventDetails.title) || 'volunteer-event'
+					));
 				const reconciled = await saveVolunteerEventGraph({
 					eventId,
 					eventDetails: {
