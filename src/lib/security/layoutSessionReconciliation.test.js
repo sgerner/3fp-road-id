@@ -2059,11 +2059,18 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 			);
 
 			// The old response now overwrites the shared cookie. Tab A must restore the newer token.
+			const requestsBeforeDelayedPostRelease = state.sessionRequests.length;
 			delayedPost.release();
 			const restoreDeadline = Date.now() + 10000;
-			while (Date.now() < restoreDeadline && (await cookieToken()) !== newAccessToken) {
+			while (
+				Date.now() < restoreDeadline &&
+				(state.sessionRequests.length < requestsBeforeDelayedPostRelease + 2 ||
+					state.inFlightSessionRequests > 0 ||
+					(await cookieToken()) !== newAccessToken)
+			) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
+			await new Promise((r) => setTimeout(r, 50));
 			while (Date.now() < restoreDeadline && state.inFlightSessionRequests > 0) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
@@ -2120,12 +2127,15 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 			) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
+			const requestsBeforeLogoutPostRelease = state.sessionRequests.length;
 			delayedLogoutPost.release();
 
 			const cleanupDeadline = Date.now() + 10000;
 			while (
 				Date.now() < cleanupDeadline &&
-				(state.inFlightSessionRequests > 0 || (await cookieToken()) !== '')
+				(state.sessionRequests.length < requestsBeforeLogoutPostRelease + 2 ||
+					state.inFlightSessionRequests > 0 ||
+					(await cookieToken()) !== '')
 			) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
