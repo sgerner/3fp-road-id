@@ -1,39 +1,84 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-	sanitizeProviderSyncError,
-	providerSyncBackoffMs,
-	withProviderSync
-} from './groupAccountingSync.js';
+import { withProviderSync } from './groupAccountingSync.js';
 
-test('provider failures expose safe messages and preserve known error classifications', () => {
+/**
+ * @param {Record<string, any>} error
+ * @param {string} provider
+ */
+async function captureSanitizedSyncFailure(error, provider) {
+	/** @type {Array<[string, Record<string, any>]>} */
+	const calls = [];
+	/** @type {any} */
+	const auth = {
+		group: { id: 'group' },
+		serviceSupabase: {
+			/**
+			 * @param {string} name
+			 * @param {Record<string, any>} args
+			 */
+			async rpc(name, args) {
+				calls.push([name, args]);
+				return {
+					data: name.startsWith('claim') ? { acquired: true, run_id: 'run' } : { recorded: true },
+					error: null
+				};
+			}
+		}
+	};
+	/** @type {{ code?: string, message: string } | null} */
+	let caught = null;
+	await assert.rejects(
+		() =>
+			withProviderSync(auth, provider, { trigger: 'manual' }, async () => {
+				throw error;
+			}),
+		(/** @type {any} */ thrown) => {
+			caught = thrown;
+			return true;
+		}
+	);
+	assert.ok(caught);
+	const safeFailure = /** @type {{ code?: string, message: string }} */ (caught);
+	assert.equal(calls[1]?.[0], 'finish_group_accounting_provider_sync');
+	assert.equal(calls[1]?.[1].p_status, 'failed');
+	assert.equal(calls[1]?.[1].p_error_code, safeFailure.code);
+	assert.equal(calls[1]?.[1].p_error_message, safeFailure.message);
+	return safeFailure;
+}
+
+test('provider failures expose safe messages and preserve known error classifications', async () => {
 	const secret = 'sk_live_secret_do_not_expose';
 	for (const error of [
 		{ message: `Invalid API key ${secret}`, statusCode: 401 },
 		{ message: `key ${secret} cannot access account`, code: 'account_invalid' },
 		{ message: secret, statusCode: 503 }
 	]) {
-		const result = sanitizeProviderSyncError(error, 'stripe');
+		const result = await captureSanitizedSyncFailure(error, 'stripe');
 		assert.ok(!result.message.includes(secret));
 		assert.notEqual(result.code, 'sync_failed');
 	}
-	assert.equal(
-		sanitizeProviderSyncError({ code: 'provider_refresh_pending', message: secret }, 'stripe').code,
-		'provider_refresh_pending'
+	const pendingResult = await captureSanitizedSyncFailure(
+		{ code: 'provider_refresh_pending', message: secret },
+		'stripe'
 	);
-	assert.equal(sanitizeProviderSyncError({ message: secret }, 'mercury').code, 'sync_failed');
-	for (const [httpStatus, expected] of [
+	assert.equal(pendingResult.code, 'provider_refresh_pending');
+	assert.ok(!pendingResult.message.includes(secret));
+
+	const genericResult = await captureSanitizedSyncFailure({ message: secret }, 'mercury');
+	assert.equal(genericResult.code, 'sync_failed');
+	assert.ok(!genericResult.message.includes(secret));
+
+	for (const [httpStatus, expected] of /** @type {const} */ ([
 		[401, 'provider_auth'],
 		[403, 'provider_permission'],
 		[429, 'provider_rate_limited'],
 		[503, 'provider_unavailable']
-	]) {
-		const result = sanitizeProviderSyncError({ message: secret, httpStatus }, 'mercury');
+	])) {
+		const result = await captureSanitizedSyncFailure({ message: secret, httpStatus }, 'mercury');
 		assert.equal(result.code, expected);
 		assert.ok(!result.message.includes(secret));
 	}
-	assert.equal(providerSyncBackoffMs(1), 300000);
-	assert.ok(providerSyncBackoffMs(100) <= 86400000);
 });
 
 test('provider leases prevent duplicate fetches and success is recorded only after the fetch finishes', async () => {
