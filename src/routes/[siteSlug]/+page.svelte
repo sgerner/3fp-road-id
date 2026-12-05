@@ -676,6 +676,7 @@
 			<div class="notice-content">
 				<AutoLinkText
 					text={config.microsite_notice}
+					{basePath}
 					className="notice-text"
 					linkClass="notice-link"
 				/>
@@ -791,6 +792,7 @@ HERO — cinematic cover with integrated CTAs
 								{#if heroTagline}
 									<AutoLinkText
 										text={heroTagline}
+										{basePath}
 										className="!text-white block mt-4 max-w-xl break-words text-base [text-shadow:0_1px_12px_color-mix(in_oklab,black_30%,transparent)] md:text-lg"
 										linkClass="!text-white underline underline-offset-2"
 									/>
@@ -901,6 +903,7 @@ HERO — cinematic cover with integrated CTAs
 										{#if heroTagline}
 											<AutoLinkText
 												text={heroTagline}
+												{basePath}
 												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/80"
 												linkClass="text-surface-50 underline underline-offset-2"
 											/>
@@ -1007,6 +1010,7 @@ HERO — cinematic cover with integrated CTAs
 									{#if heroTagline}
 										<AutoLinkText
 											text={heroTagline}
+											{basePath}
 											className="block max-w-xl break-words text-lg leading-relaxed font-medium text-white/90 md:text-xl"
 											linkClass="text-white underline underline-offset-2"
 										/>
@@ -1275,7 +1279,12 @@ ABOUT — Comprehensive group profile
 					</div>
 					<div class="about-content">
 						{#each site.storyParagraphs.slice(0, 2) as paragraph}
-							<AutoLinkText text={paragraph} className="about-paragraph" linkClass="about-link" />
+							<AutoLinkText
+								text={paragraph}
+								{basePath}
+								className="about-paragraph"
+								linkClass="about-link"
+							/>
 						{/each}
 
 						<!-- New rider note -->
@@ -1284,6 +1293,7 @@ ABOUT — Comprehensive group profile
 								<p class="note-label">New Riders</p>
 								<AutoLinkText
 									text={config.new_rider_note}
+									{basePath}
 									className="note-text"
 									linkClass="note-link"
 								/>
@@ -1322,6 +1332,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.activity_frequency}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1349,6 +1360,7 @@ ABOUT — Comprehensive group profile
 												text={group?.specific_meeting_point_address ||
 													location ||
 													'Shared in ride details'}
+												{basePath}
 												linkClass="about-fact-inline-link"
 											/>
 										</p>
@@ -1364,6 +1376,7 @@ ABOUT — Comprehensive group profile
 											text={taxonomy?.audiences?.[0] ||
 												group?.audience_focus ||
 												'Anyone on two wheels'}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1376,6 +1389,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group?.how_to_join_instructions || group?.membership_info}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1388,6 +1402,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_activity_day_time}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1400,6 +1415,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.primary_discipline}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1412,6 +1428,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_skill_level}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1422,7 +1439,11 @@ ABOUT — Comprehensive group profile
 								<div class="about-fact">
 									<p class="about-fact-label">ZIP code</p>
 									<p class="about-fact-value">
-										<AutoLinkText text={group.zip_code} linkClass="about-fact-inline-link" />
+										<AutoLinkText
+											text={group.zip_code}
+											{basePath}
+											linkClass="about-fact-inline-link"
+										/>
 									</p>
 								</div>
 							{/if}
@@ -1470,6 +1491,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.preferred_contact_method_instructions}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1899,6 +1921,7 @@ SPONSORS — Community partners showcase
 					{#if block.body}
 						<AutoLinkText
 							text={block.body}
+							{basePath}
 							className="custom-content-body"
 							linkClass="custom-content-link"
 						/>
