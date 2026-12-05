@@ -1,23 +1,11 @@
-export function toLocalDatetime(value) {
-	if (!value) return '';
-	try {
-		const date = new Date(String(value));
-		if (Number.isNaN(date.getTime())) return String(value);
-		const pad = (num, size = 2) => `${num}`.padStart(size, '0');
-		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-	} catch {
-		return String(value);
-	}
-}
-function toIso(value) {
-	if (value === null || value === undefined || value === '') return null;
-	try {
-		const date = new Date(String(value));
-		if (Number.isNaN(date.getTime())) return null;
-		return date.toISOString();
-	} catch {
-		return null;
-	}
+import { toLocalDateTimeValue, toZonedIso } from '#lib/calendar/zonedDateTime.js';
+
+export function toLocalDatetime(value, timezone) {
+	if (value === null || value === undefined) return '';
+	const raw = value instanceof Date ? value : String(value);
+	if (typeof raw === 'string' && raw.trim() === '') return '';
+	const formatted = toLocalDateTimeValue(raw, timezone);
+	return formatted || String(value);
 }
 function numberString(value) {
 	if (value === null || value === undefined || value === '') return '';
@@ -43,6 +31,7 @@ function ensureBoolean(value) {
 	return value === true || value === 'true' || value === 1 || value === '1';
 }
 export function mapEventRecordToFormDetails(record) {
+	const timezone = nullableString(record.timezone) || 'UTC';
 	return {
 		id: record.id ?? '',
 		title: nullableString(record.title),
@@ -60,9 +49,9 @@ export function mapEventRecordToFormDetails(record) {
 			record.require_signup_approval ?? record.requireSignupApproval ?? false
 		),
 		waitlistEnabled: ensureBoolean(record.waitlist_enabled ?? record.waitlistEnabled ?? true),
-		eventStart: toLocalDatetime(record.event_start ?? record.eventStart ?? ''),
-		eventEnd: toLocalDatetime(record.event_end ?? record.eventEnd ?? ''),
-		timezone: nullableString(record.timezone) || 'UTC',
+		eventStart: toLocalDatetime(record.event_start ?? record.eventStart ?? '', timezone),
+		eventEnd: toLocalDatetime(record.event_end ?? record.eventEnd ?? '', timezone),
+		timezone,
 		locationName: nullableString(record.location_name ?? record.locationName),
 		locationAddress: nullableString(record.location_address ?? record.locationAddress),
 		latitude: nullableString(record.latitude),
@@ -71,8 +60,9 @@ export function mapEventRecordToFormDetails(record) {
 		contactPhone: nullableString(record.contact_phone ?? record.contactPhone)
 	};
 }
-export function buildEventUpdatePayload(patch) {
+export function buildEventUpdatePayload(patch, fallbackTimezone = '') {
 	const payload = {};
+	const resolvedTimezone = stringOrNull(patch.timezone) || stringOrNull(fallbackTimezone) || 'UTC';
 	if ('title' in patch) payload.title = stringOrNull(patch.title);
 	if ('slug' in patch) payload.slug = stringOrNull(patch.slug);
 	if ('summary' in patch) payload.summary = stringOrNull(patch.summary);
@@ -84,8 +74,8 @@ export function buildEventUpdatePayload(patch) {
 	if ('requireSignupApproval' in patch)
 		payload.require_signup_approval = ensureBoolean(patch.requireSignupApproval);
 	if ('waitlistEnabled' in patch) payload.waitlist_enabled = ensureBoolean(patch.waitlistEnabled);
-	if ('eventStart' in patch) payload.event_start = toIso(patch.eventStart);
-	if ('eventEnd' in patch) payload.event_end = toIso(patch.eventEnd);
+	if ('eventStart' in patch) payload.event_start = toZonedIso(patch.eventStart, resolvedTimezone);
+	if ('eventEnd' in patch) payload.event_end = toZonedIso(patch.eventEnd, resolvedTimezone);
 	if ('eventStart' in patch && payload.event_start && ('eventEnd' in patch || !payload.event_end)) {
 		const startsAtMs = Date.parse(payload.event_start);
 		const endsAtMs = payload.event_end ? Date.parse(payload.event_end) : Number.NaN;
@@ -106,30 +96,26 @@ export function buildEventUpdatePayload(patch) {
 		payload.cancel_notifications = ensureBoolean(patch.cancelNotifications);
 	return payload;
 }
-export function mapShiftRecordToFormDetails(record) {
+export function mapShiftRecordToFormDetails(record, fallbackTimezone = '') {
+	const rawTimezone = nullableString(record.timezone);
+	const resolvedTimezone = rawTimezone || nullableString(fallbackTimezone) || 'UTC';
 	return {
 		id: record.id ?? '',
-		startsAt: toLocalDatetime(record.starts_at ?? record.startsAt ?? ''),
-		endsAt: toLocalDatetime(record.ends_at ?? record.endsAt ?? ''),
-		timezone: nullableString(record.timezone),
+		startsAt: toLocalDatetime(record.starts_at ?? record.startsAt ?? '', resolvedTimezone),
+		endsAt: toLocalDatetime(record.ends_at ?? record.endsAt ?? '', resolvedTimezone),
+		timezone: rawTimezone || nullableString(fallbackTimezone),
 		capacity: numberString(record.capacity),
 		locationName: nullableString(record.location_name ?? record.locationName),
 		locationAddress: nullableString(record.location_address ?? record.locationAddress),
 		notes: nullableString(record.notes)
 	};
 }
-export function buildShiftPayload(patch, opportunityId) {
+export function buildShiftPayload(patch, opportunityId, fallbackTimezone = '') {
 	const payload = {};
+	const resolvedTimezone = stringOrNull(patch.timezone) || stringOrNull(fallbackTimezone) || 'UTC';
 	if (opportunityId !== undefined) payload.opportunity_id = opportunityId;
-	if ('startsAt' in patch) payload.starts_at = toIso(patch.startsAt);
-	if ('endsAt' in patch) payload.ends_at = toIso(patch.endsAt);
-	if ('startsAt' in patch && payload.starts_at && ('endsAt' in patch || !payload.ends_at)) {
-		const startsAtMs = Date.parse(payload.starts_at);
-		const endsAtMs = payload.ends_at ? Date.parse(payload.ends_at) : Number.NaN;
-		if (Number.isFinite(startsAtMs) && (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs)) {
-			payload.ends_at = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
-		}
-	}
+	if ('startsAt' in patch) payload.starts_at = toZonedIso(patch.startsAt, resolvedTimezone);
+	if ('endsAt' in patch) payload.ends_at = toZonedIso(patch.endsAt, resolvedTimezone);
 	if ('timezone' in patch) payload.timezone = stringOrNull(patch.timezone);
 	if ('capacity' in patch) payload.capacity = numberOrNull(patch.capacity);
 	if ('locationName' in patch) payload.location_name = stringOrNull(patch.locationName);
@@ -137,7 +123,7 @@ export function buildShiftPayload(patch, opportunityId) {
 	if ('notes' in patch) payload.notes = stringOrNull(patch.notes);
 	return payload;
 }
-export function mapOpportunityRecordToFormDetails(record, shifts) {
+export function mapOpportunityRecordToFormDetails(record, shifts, fallbackTimezone = '') {
 	return {
 		id: record.id ?? '',
 		title: nullableString(record.title),
@@ -154,7 +140,7 @@ export function mapOpportunityRecordToFormDetails(record, shifts) {
 		waitlistLimit: numberString(record.waitlist_limit ?? record.waitlistLimit),
 		locationName: nullableString(record.location_name ?? record.locationName),
 		locationNotes: nullableString(record.location_notes ?? record.locationNotes),
-		shifts: shifts.map((shift) => mapShiftRecordToFormDetails(shift))
+		shifts: shifts.map((shift) => mapShiftRecordToFormDetails(shift, fallbackTimezone))
 	};
 }
 export function buildOpportunityPayload(patch, eventId) {

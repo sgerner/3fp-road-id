@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -154,6 +155,8 @@ const BASE_VIRTUAL_MODULES = {
 };
 
 before(async () => {
+	const ssrCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-ssr-'));
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
 	const ssrScript = `
 		import { resolve } from 'node:path';
@@ -161,14 +164,16 @@ before(async () => {
 		import { createServer } from 'vite';
 
 		const rootDir = ${JSON.stringify(ROOT_DIR)};
+		const cacheDir = ${JSON.stringify(ssrCacheDir)};
 		const virtuals = ${JSON.stringify(BASE_VIRTUAL_MODULES)};
 		const nullPrefix = String.fromCharCode(0);
 		const vite = await createServer({
 			root: rootDir,
+			cacheDir,
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
-			server: { middlewareMode: true, hmr: false, ws: false },
+			server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 			plugins: [
 				{
 					name: 'virtual-ssr',
@@ -223,6 +228,7 @@ before(async () => {
 
 	const clientBuild = await buildVite({
 		root: ROOT_DIR,
+		cacheDir: clientCacheDir,
 		configFile: false,
 		logLevel: 'silent',
 		plugins: [
@@ -297,7 +303,12 @@ ${ssrResult.head}
 		origin: `http://127.0.0.1:${address.port}`,
 		ssrHtml: ssrResult.body,
 		ssrHead: ssrResult.head,
-		close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+		close: async () => {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+			rmSync(ssrCacheDir, { recursive: true, force: true });
+			rmSync(clientCacheDir, { recursive: true, force: true });
+		}
 	};
 });
 

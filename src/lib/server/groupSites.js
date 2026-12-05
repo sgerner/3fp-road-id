@@ -16,16 +16,13 @@ import {
 import {
 	buildMicrositeChildHref,
 	deriveMicrositeCapabilities,
-	resolveMicrositeActionHref
+	resolveMicrositeActionHref,
+	scopeGroupAssetBuckets
 } from '#lib/microsites/capabilities';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { buildMicrositeThemeStyle, normalizePalette } from '#lib/microsites/theme';
 import { THREE_FEET_PLEASE_COLORS } from '#lib/microsites/threeFeetPlease';
-import {
-	isTbagLegacyUrl,
-	mapTbagLegacyUrl,
-	TBAG_COLORS
-} from '#lib/microsites/tempeBicycleActionGroup';
+import { mapTbagLegacyUrl, TBAG_COLORS } from '#lib/microsites/tempeBicycleActionGroup';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	getPublicMembershipProgram,
@@ -1108,24 +1105,11 @@ function buildActionButtons(group, primaryCta, { basePath = '', capabilities }) 
 	return actions.slice(0, 3);
 }
 
-function internalizeTbagAssetBuckets(assetBuckets = []) {
-	const mapAsset = (asset) => {
-		if (!asset?.isLink) return asset;
-		const sourceHref = cleanText(asset?.metadata?.source_url) || asset.href;
-		if (!isTbagLegacyUrl(sourceHref)) return asset;
-		const href = mapTbagLegacyUrl(sourceHref);
-		return { ...asset, href, external_url: href };
-	};
-	const mapAssets = (assets = []) => assets.map(mapAsset);
-
-	return assetBuckets.map((bucket) => ({
-		...bucket,
-		assets: mapAssets(bucket.assets),
-		image_assets: mapAssets(bucket.image_assets),
-		file_assets: mapAssets(bucket.file_assets),
-		document_assets: mapAssets(bucket.document_assets),
-		link_assets: mapAssets(bucket.link_assets)
-	}));
+function internalizeTbagAssetBuckets(assetBuckets = [], basePath = '') {
+	return scopeGroupAssetBuckets(assetBuckets, {
+		basePath,
+		internalizeTbag: true
+	});
 }
 
 /**
@@ -1136,6 +1120,7 @@ function internalizeTbagAssetBuckets(assetBuckets = []) {
  *   search?: string,
  *   openSlug?: string,
  *   clampPage?: boolean,
+ *   basePath?: string,
  *   supabaseClient?: any
  * }} [options]
  */
@@ -1147,6 +1132,7 @@ export async function loadMicrositeNewsArchive(
 		search = '',
 		openSlug = '',
 		clampPage = false,
+		basePath = '',
 		supabaseClient = null
 	} = {}
 ) {
@@ -1158,7 +1144,8 @@ export async function loadMicrositeNewsArchive(
 		page,
 		pageSize,
 		search,
-		openSlug
+		openSlug,
+		basePath
 	});
 }
 
@@ -1345,7 +1332,9 @@ async function loadGroupMicrositeUncached({
 			? loadInstagramPostsForGroup({ serviceSupabase: db, group }).catch(() => EMPTY_INSTAGRAM_FEED)
 			: Promise.resolve(EMPTY_INSTAGRAM_FEED)
 	]);
-	const assetBuckets = isTbagSite ? internalizeTbagAssetBuckets(rawAssetBuckets) : rawAssetBuckets;
+	const assetBuckets = isTbagSite
+		? internalizeTbagAssetBuckets(rawAssetBuckets, basePath)
+		: scopeGroupAssetBuckets(rawAssetBuckets, { basePath });
 
 	const widgetRides = buildMicrositeRideWidgetRides({
 		allRides,

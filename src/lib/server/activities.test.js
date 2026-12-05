@@ -22,7 +22,12 @@ registerHooks({
 	}
 });
 
-const { loadRideBySlug } = await import('./activities.js');
+const { loadRideBySlug, toZonedIso: activitiesToZonedIso } = await import('./activities.js');
+const { toZonedIso: ridePayloadToZonedIso } = await import('./ridePayload.js');
+
+test('activities re-exports ridePayload.toZonedIso by reference', () => {
+	assert.equal(activitiesToZonedIso, ridePayloadToZonedIso);
+});
 
 const DEFAULT_ACTIVITY = {
 	id: 'ride-1',
