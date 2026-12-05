@@ -33,15 +33,29 @@ const MOCK_MODULES = {
 		export function getStripeConnectClientId() {
 			return 'ca_test_123';
 		}
-		export function createSignedConnectState() {
+		export function createSignedConnectState(payload) {
+			if (globalThis.__membershipTestHarness?.createSignedConnectState) {
+				return globalThis.__membershipTestHarness.createSignedConnectState(payload);
+			}
 			return 'state.sig';
 		}
-		export function verifySignedConnectState() {
+		export function verifySignedConnectState(token) {
+			if (globalThis.__membershipTestHarness?.verifySignedConnectState) {
+				return globalThis.__membershipTestHarness.verifySignedConnectState(token);
+			}
 			return null;
 		}
 		export function resolvePublicBaseUrl(url) {
 			if (url?.origin) return String(url.origin).replace(/\\/+$/, '');
 			return 'https://3fp.org';
+		}
+	`,
+	'test-mock:group-accounting': `
+		export async function postDonationToGroupAccounting() {
+			return null;
+		}
+		export async function handleStripeFinancialConnectionsRefreshWebhook() {
+			return null;
 		}
 	`,
 	'test-mock:email': `
@@ -92,6 +106,9 @@ registerHooks({
 		if (specifier === '#lib/server/groupEmailDomains') {
 			return { url: 'test-mock:group-email-domains', shortCircuit: true };
 		}
+		if (specifier === '#lib/server/groupAccounting') {
+			return { url: 'test-mock:group-accounting', shortCircuit: true };
+		}
 		try {
 			return nextResolve(specifier, context);
 		} catch (error) {
@@ -120,6 +137,7 @@ const {
 	createMembershipCheckout,
 	createMembershipPaymentIntent,
 	finalizeMembershipPaymentIntent,
+	getMembershipProgramForViewer,
 	handleMembershipStripeEvent,
 	joinMembership
 } = /** @type {any} */ (await import('./memberships.js'));
@@ -131,6 +149,14 @@ const { POST: postStripeWebhookRoute } = /** @type {any} */ (
 );
 const { load: loadMembershipPage } = /** @type {any} */ (
 	await import('../../routes/groups/[slug]/membership/+page.server.js')
+);
+const { sanitizeEmailHtml } = /** @type {any} */ (await import('./emailHtml.js'));
+const { upsertDonationAccountForGroup } = /** @type {any} */ (await import('./donations.js'));
+const { GET: getStripeConnectStart } = /** @type {any} */ (
+	await import('../../routes/api/donations/connect/start/+server.js')
+);
+const { GET: getStripeConnectCallback } = /** @type {any} */ (
+	await import('../../routes/api/donations/connect/callback/+server.js')
 );
 
 function createInMemorySupabase(tables, options = {}) {
@@ -360,10 +386,10 @@ function setupHarness({
 				metadata: {}
 			}
 		],
-		group_members: [],
+		group_members: /** @type {Array<Record<string, any>>} */ ([]),
 		donation_accounts: [
 			{
-				id: 'acct_row_1',
+				id: 'group:group_1',
 				group_id: 'group_1',
 				stripe_account_id: 'acct_tbag',
 				charges_enabled: true
@@ -525,7 +551,14 @@ function setupHarness({
 		}
 	};
 
-	return { tables, operations, serviceSupabase };
+	return {
+		tables,
+		operations,
+		serviceSupabase,
+		sentEmails: /** @type {Array<Record<string, any>>} */ (
+			globalThis.__membershipTestHarness.sentEmails
+		)
+	};
 }
 
 test('in-place recurring upgrade reuses active membership row and cancels pending tier change requests', async () => {
@@ -4525,7 +4558,8 @@ test('private_request application behavior is consistent for existing active mem
 		'payment_pending'
 	);
 
-	// 4. Manager approving a paid application for an active member stamps predecessor metadata without mutating membership early
+	// 4. Manager approving a paid application sets status to approved and emails inline membership link without pre-creating Checkout Session or mutating membership early
+	capturedCheckoutMetadata = null;
 	tables.profiles[0].admin = true;
 	tables.group_membership_applications.push({
 		id: 'app_admin_paid',
@@ -4546,7 +4580,12 @@ test('private_request application behavior is consistent for existing active mem
 	});
 	assert.equal(adminApproveRes.ok, true);
 	assert.equal(adminApproveRes.data.requires_payment, true);
-	assert.equal(capturedCheckoutMetadata?.membership_predecessor_sub_id, 'sub_priv_old');
+	assert.equal(adminApproveRes.data.application.status, 'approved');
+	assert.equal(
+		adminApproveRes.data.payment_link,
+		'https://3fp.org/groups/tempe-bicycle-action-group/membership'
+	);
+	assert.equal(capturedCheckoutMetadata, null);
 	assert.equal(tables.group_memberships[0].tier_id, 'tier_supporter');
 
 	// Complete the upgrade -> closes app_open_upgrade to completed and cancels sub_priv_old
@@ -4571,7 +4610,7 @@ test('private_request application behavior is consistent for existing active mem
 	);
 	assert.ok(canceledSubs.includes('sub_priv_old'));
 
-	// 5. Non-active member (e.g. cancelled) CANNOT bypass private_request, CAN submit a new application
+	// 5. Non-active member (e.g. cancelled) CANNOT bypass private_request, is blocked while an open application exists, and CAN submit a new application once closed
 	tables.profiles[0].admin = false;
 	tables.group_memberships[0].status = 'cancelled';
 	const joinCancelled = await joinMembership({
@@ -4581,6 +4620,19 @@ test('private_request application behavior is consistent for existing active mem
 	});
 	assert.equal(joinCancelled.ok, false);
 	assert.equal(joinCancelled.status, 403);
+
+	const duplicateOpenRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { selected_tier_id: 'tier_supporter', answers: [] },
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(duplicateOpenRes.ok, false);
+	assert.equal(duplicateOpenRes.status, 409);
+
+	const openAdminApp = tables.group_membership_applications.find((a) => a.id === 'app_admin_paid');
+	assert.ok(openAdminApp);
+	openAdminApp.status = 'withdrawn';
 
 	const applyCancelledRes = await applyForMembership({
 		cookies: {},
@@ -5889,4 +5941,568 @@ test('concurrent loser replays and charge.amount_captured precedence never final
 		'uses charge.amount_captured (1400) minus succeeded (600) = 800, not nominal intent.amount (2000)'
 	);
 	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_reconciled');
+});
+
+test('private paid custom/annual applications store chosen terms, reject invalid paid custom amounts and duplicate open applications, and enforce approved tier (403), saved terms, and one-time charges', async () => {
+	/** @type {Array<Record<string, any>>} */
+	const createdCheckoutSessions = [];
+	/** @type {Array<Record<string, any>>} */
+	const createdSubscriptions = [];
+	/** @type {Array<Record<string, any>>} */
+	const createdPaymentIntents = [];
+
+	const { tables, sentEmails } = setupHarness({
+		accessMode: 'private_request',
+		contributionMode: 'paid',
+		stripeMock: {
+			customers: {
+				async create() {
+					return { id: 'cus_custom_1' };
+				},
+				async retrieve() {
+					return { id: 'cus_custom_1' };
+				},
+				async update() {
+					return { id: 'cus_custom_1' };
+				}
+			},
+			products: {
+				async retrieve(id) {
+					return { id, active: true };
+				},
+				async create() {
+					return { id: 'prod_lifetime_created', active: true };
+				},
+				async update(id) {
+					return { id, active: true };
+				}
+			},
+			prices: {
+				async create(params) {
+					return {
+						id: `price_dyn_${params.unit_amount}_${params.recurring?.interval || 'once'}`,
+						unit_amount: params.unit_amount,
+						recurring: params.recurring || null
+					};
+				}
+			},
+			checkout: {
+				sessions: {
+					async create(params) {
+						createdCheckoutSessions.push(params);
+						return {
+							id: `cs_inline_${createdCheckoutSessions.length}`,
+							url: `https://checkout.stripe.com/cs_inline_${createdCheckoutSessions.length}`
+						};
+					}
+				}
+			},
+			subscriptions: {
+				async create(params) {
+					createdSubscriptions.push(params);
+					return {
+						id: `sub_inline_${createdSubscriptions.length}`,
+						status: 'incomplete',
+						metadata: params.metadata,
+						latest_invoice: {
+							id: 'in_inline_1',
+							payment_intent: {
+								id: 'pi_sub_inline_1',
+								status: 'requires_payment_method',
+								client_secret: 'pi_sub_inline_1_secret'
+							}
+						}
+					};
+				}
+			},
+			paymentIntents: {
+				async create(params) {
+					createdPaymentIntents.push(params);
+					return {
+						id: `pi_once_${createdPaymentIntents.length}`,
+						status: 'requires_payment_method',
+						amount: params.amount,
+						client_secret: `pi_once_${createdPaymentIntents.length}_secret`
+					};
+				}
+			}
+		}
+	});
+
+	// 1. Paid mode custom tier application rejects missing or zero custom_amount_cents
+	const zeroCustomRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			selected_tier_id: 'tier_custom',
+			billing_interval: 'year',
+			custom_amount_cents: 0,
+			answers: []
+		},
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(zeroCustomRes.ok, false);
+	assert.equal(zeroCustomRes.status, 400);
+	assert.equal(tables.group_membership_applications.length, 0);
+
+	// 2. Paid mode custom annual application stores billing_interval and custom_amount_cents
+	const validCustomAppRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			selected_tier_id: 'tier_custom',
+			billing_interval: 'year',
+			custom_amount_cents: 7500,
+			contact_full_name: 'Casey Rider',
+			contact_email: 'rider@example.org',
+			answers: []
+		},
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(validCustomAppRes.ok, true);
+	assert.equal(validCustomAppRes.data.status, 'submitted');
+	assert.equal(tables.group_membership_applications.length, 1);
+	const savedApp = tables.group_membership_applications[0];
+	assert.equal(savedApp.billing_interval, 'year');
+	assert.equal(savedApp.custom_amount_cents, 7500);
+
+	// 3. Duplicate open application is blocked across open statuses
+	for (const openStatus of ['submitted', 'under_review']) {
+		savedApp.status = openStatus;
+		const duplicateRes = await applyForMembership({
+			cookies: {},
+			groupSlug: 'tempe-bicycle-action-group',
+			payload: {
+				selected_tier_id: 'tier_supporter',
+				billing_interval: 'month',
+				answers: []
+			},
+			fetchImpl: async () => new Response('{}', { status: 200 })
+		});
+		assert.equal(duplicateRes.ok, false);
+		assert.equal(duplicateRes.status, 409);
+		assert.equal(tables.group_membership_applications.length, 1);
+	}
+
+	// 4. Approving paid private application sets status = 'approved', creates zero Stripe sessions, and emails clickable HTTPS link
+	sentEmails.length = 0;
+	tables.profiles[0].admin = true;
+	const approveRes = await approveMembershipApplication({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		applicationId: savedApp.id,
+		payload: { review_notes: 'Welcome aboard!' },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership'),
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(approveRes.ok, true);
+	assert.equal(approveRes.data.application.status, 'approved');
+	assert.equal(approveRes.data.requires_payment, true);
+	assert.equal(
+		approveRes.data.payment_link,
+		'https://3fp.org/groups/tempe-bicycle-action-group/membership'
+	);
+	assert.equal(createdCheckoutSessions.length, 0);
+	assert.equal(sentEmails.length, 1);
+	assert.match(
+		sentEmails[0].html,
+		/href="https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/membership"/
+	);
+
+	// 5. Calling createMembershipCheckout or createMembershipPaymentIntent with an unapproved tier ID returns HTTP 403
+	tables.profiles[0].admin = false;
+	const mismatchedCheckoutRes = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_supporter',
+			billing_interval: 'month',
+			application_id: savedApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(mismatchedCheckoutRes.ok, false);
+	assert.equal(mismatchedCheckoutRes.status, 403);
+
+	const mismatchedPiRes = await createMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_advocate',
+			billing_interval: 'month',
+			application_id: savedApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(mismatchedPiRes.ok, false);
+	assert.equal(mismatchedPiRes.status, 403);
+
+	// 6. Calling checkout and payment-intent with approved tier enforces saved billing_interval ('year') and custom_amount_cents (7500) even when tampered
+	const lockedCheckoutRes = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_custom',
+			billing_interval: 'month',
+			custom_amount_cents: 500,
+			application_id: savedApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(lockedCheckoutRes.ok, true);
+	assert.equal(createdCheckoutSessions.length, 1);
+	assert.equal(createdCheckoutSessions[0].mode, 'subscription');
+	assert.equal(createdCheckoutSessions[0].line_items[0].price_data.unit_amount, 7500);
+	assert.equal(createdCheckoutSessions[0].line_items[0].price_data.recurring.interval, 'year');
+
+	const lockedPiRes = await createMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_custom',
+			billing_interval: 'month',
+			custom_amount_cents: 500,
+			application_id: savedApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(lockedPiRes.ok, true);
+	assert.equal(createdSubscriptions.length, 1);
+	assert.equal(createdSubscriptions[0].metadata.membership_interval_unit, 'year');
+	assert.equal(createdSubscriptions[0].metadata.membership_amount_cents, '7500');
+
+	// 7. Approved one-time tier charges once (mode: 'payment', no recurring) in Checkout and standalone PaymentIntent
+	savedApp.status = 'rejected';
+	const oneTimeAppRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			selected_tier_id: 'tier_lifetime',
+			answers: []
+		},
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(oneTimeAppRes.ok, true);
+	const oneTimeApp = tables.group_membership_applications.find(
+		(row) => row.id === oneTimeAppRes.data.id
+	);
+	assert.ok(oneTimeApp);
+
+	tables.profiles[0].admin = true;
+	const approveOneTimeRes = await approveMembershipApplication({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		applicationId: oneTimeApp.id,
+		payload: {},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership'),
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(approveOneTimeRes.ok, true);
+	assert.equal(approveOneTimeRes.data.application.status, 'approved');
+	assert.equal(approveOneTimeRes.data.requires_payment, true);
+
+	tables.profiles[0].admin = false;
+	const oneTimeCheckoutRes = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_lifetime',
+			application_id: oneTimeApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(oneTimeCheckoutRes.ok, true);
+	const lastSession = createdCheckoutSessions.at(-1);
+	assert.ok(lastSession);
+	assert.equal(lastSession.mode, 'payment');
+	assert.equal('recurring' in lastSession.line_items[0].price_data, false);
+	assert.equal(lastSession.line_items[0].price_data.unit_amount, 10000);
+	assert.equal(lastSession.subscription_data, undefined);
+	assert.equal(lastSession.payment_intent_data?.metadata?.membership_billing_type, 'one_time');
+	assert.equal(lastSession.payment_intent_data?.metadata?.membership_interval_unit, '');
+
+	const oneTimePiRes = await createMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_lifetime',
+			application_id: oneTimeApp.id
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(oneTimePiRes.ok, true);
+	assert.equal(oneTimePiRes.data.payment_mode, 'payment');
+	assert.equal(oneTimePiRes.data.subscription_id, null);
+	assert.equal(createdPaymentIntents.length, 1);
+	assert.equal(createdPaymentIntents[0].amount, 10000);
+});
+
+test('Stripe Connect start, callback, and upsert block account replacement with active_membership_billing while allowing same-account onboarding and external Stripe redirect', async () => {
+	let nextOauthStripeUserId = 'acct_replacement_999';
+	const { tables } = setupHarness({
+		stripeMock: {
+			oauth: {
+				async token() {
+					return { stripe_user_id: nextOauthStripeUserId };
+				}
+			},
+			accounts: {
+				async retrieve(id) {
+					return {
+						id,
+						charges_enabled: true,
+						payouts_enabled: true,
+						email: 'treasurer@biketempe.org'
+					};
+				}
+			}
+		}
+	});
+
+	tables.profiles[0].admin = true;
+	/** @type {any} */ (globalThis).__membershipTestHarness.createSignedConnectState = (payload) =>
+		Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+	/** @type {any} */ (globalThis).__membershipTestHarness.verifySignedConnectState = (token) => {
+		try {
+			return JSON.parse(Buffer.from(String(token), 'base64url').toString('utf8'));
+		} catch {
+			return null;
+		}
+	};
+
+	const returnTo = '/groups/tempe-bicycle-action-group/manage/membership?view=program';
+
+	// 1. Starting OAuth while connected (charges_enabled: true) and active paid tiers exist blocks replacement with active_membership_billing
+	await assert.rejects(
+		() =>
+			getStripeConnectStart({
+				url: new URL(
+					`https://3fp.org/api/donations/connect/start?recipient=group&group=tempe-bicycle-action-group&return_to=${encodeURIComponent(returnTo)}`
+				),
+				cookies: {}
+			}),
+		(/** @type {any} */ err) => {
+			assert.equal(err?.status, 303);
+			assert.equal(
+				err?.location,
+				'/groups/tempe-bicycle-action-group/manage/membership?view=program&stripe=error&reason=active_membership_billing'
+			);
+			return true;
+		}
+	);
+
+	// 2. Completing OAuth callback with a DIFFERENT stripe_account_id during active billing blocks swap with active_membership_billing
+	const signedState = Buffer.from(
+		JSON.stringify({
+			type: 'group',
+			slug: 'tempe-bicycle-action-group',
+			userId: 'user_1',
+			returnTo
+		}),
+		'utf8'
+	).toString('base64url');
+
+	await assert.rejects(
+		() =>
+			getStripeConnectCallback({
+				url: new URL(
+					`https://3fp.org/api/donations/connect/callback?code=ac_test_swap&state=${encodeURIComponent(signedState)}`
+				),
+				cookies: {}
+			}),
+		(/** @type {any} */ err) => {
+			assert.equal(err?.status, 303);
+			assert.equal(
+				err?.location,
+				'/groups/tempe-bicycle-action-group/manage/membership?view=program&stripe=error&reason=active_membership_billing'
+			);
+			return true;
+		}
+	);
+	assert.equal(tables.donation_accounts[0].stripe_account_id, 'acct_tbag');
+
+	// 3. Direct upsertDonationAccountForGroup also blocks swapping to another stripe_account_id
+	await assert.rejects(
+		() =>
+			upsertDonationAccountForGroup(tables.groups[0], {
+				id: 'acct_replacement_999',
+				charges_enabled: true,
+				payouts_enabled: true,
+				email: 'other@example.org'
+			}),
+		(/** @type {any} */ err) => {
+			assert.equal(err?.code, 'active_membership_billing');
+			return true;
+		}
+	);
+
+	// 4. When charges_enabled is false (onboarding incomplete), starting OAuth redirects cleanly to https://connect.stripe.com and callback for the SAME account succeeds
+	tables.donation_accounts[0].charges_enabled = false;
+	await assert.rejects(
+		() =>
+			getStripeConnectStart({
+				url: new URL(
+					`https://3fp.org/api/donations/connect/start?recipient=group&group=tempe-bicycle-action-group&return_to=${encodeURIComponent(returnTo)}`
+				),
+				cookies: {}
+			}),
+		(/** @type {any} */ err) => {
+			assert.equal(err?.status, 303);
+			assert.match(err?.location || '', /^https:\/\/connect\.stripe\.com\/oauth\/authorize\?/);
+			return true;
+		}
+	);
+
+	nextOauthStripeUserId = 'acct_tbag';
+	await assert.rejects(
+		() =>
+			getStripeConnectCallback({
+				url: new URL(
+					`https://3fp.org/api/donations/connect/callback?code=ac_test_finish&state=${encodeURIComponent(signedState)}`
+				),
+				cookies: {}
+			}),
+		(/** @type {any} */ err) => {
+			assert.equal(err?.status, 303);
+			assert.equal(
+				err?.location,
+				'/groups/tempe-bicycle-action-group/manage/membership?view=program&stripe=connected'
+			);
+			return true;
+		}
+	);
+	assert.equal(tables.donation_accounts[0].stripe_account_id, 'acct_tbag');
+	assert.equal(tables.donation_accounts[0].charges_enabled, true);
+});
+
+test('payment outcome emails retain clickable HTTPS links after sanitization and newly ensured default programs start disabled', async () => {
+	const { tables, serviceSupabase, sentEmails } = setupHarness({
+		stripeMock: {
+			subscriptions: {
+				async retrieve() {
+					return {
+						id: 'sub_email_check',
+						status: 'active',
+						customer: 'cus_email_check',
+						current_period_end: 1805000000,
+						latest_invoice: {
+							id: 'in_email_ok',
+							payment_intent: { id: 'pi_email_ok', status: 'succeeded' }
+						},
+						metadata: {
+							membership_flow: 'group_membership',
+							membership_group_id: 'group_1',
+							membership_tier_id: 'tier_supporter',
+							membership_user_id: 'user_1',
+							membership_billing_type: 'recurring',
+							membership_interval_unit: 'month',
+							membership_amount_cents: '500',
+							membership_predecessor_sub_id: 'none',
+							membership_predecessor_seq: '0'
+						}
+					};
+				}
+			}
+		}
+	});
+
+	tables.group_members.push({
+		group_id: 'group_1',
+		user_id: 'owner_email_1',
+		role: 'owner'
+	});
+	tables.profiles.push({
+		user_id: 'owner_email_1',
+		email: 'owner@biketempe.org',
+		full_name: 'Owner Tempe',
+		phone: null,
+		admin: false,
+		metadata: {}
+	});
+
+	sentEmails.length = 0;
+	const paidEventRes = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_email_ok',
+					customer: 'cus_email_check',
+					subscription: 'sub_email_check',
+					payment_intent: 'pi_email_ok'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(paidEventRes.ok, true);
+	assert.ok(sentEmails.length >= 2);
+
+	const memberSuccessEmail = sentEmails.find((e) => e.to === 'rider@example.org');
+	const ownerSuccessEmail = sentEmails.find(
+		(e) => Array.isArray(e.to) && e.to.includes('owner@biketempe.org')
+	);
+	assert.ok(memberSuccessEmail);
+	assert.ok(ownerSuccessEmail);
+
+	const sanitizedMemberSuccess = sanitizeEmailHtml(memberSuccessEmail.html);
+	assert.match(
+		sanitizedMemberSuccess,
+		/href="https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/membership"/
+	);
+	assert.match(
+		sanitizedMemberSuccess,
+		/href="https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group"/
+	);
+	assert.equal(
+		ownerSuccessEmail.branding?.actionUrl,
+		'https://3fp.org/groups/tempe-bicycle-action-group/manage/membership/unsubscribe-owner-payments'
+	);
+
+	// Trigger payment failure notification and verify HTTPS links survive sanitization
+	sentEmails.length = 0;
+	const failedEventRes = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.payment_failed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_email_fail',
+					customer: 'cus_email_check',
+					subscription: 'sub_email_check',
+					payment_intent: 'pi_email_fail'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(failedEventRes.ok, true);
+	const memberFailureEmail = sentEmails.find((e) => e.to === 'rider@example.org');
+	const ownerFailureEmail = sentEmails.find(
+		(e) => Array.isArray(e.to) && e.to.includes('owner@biketempe.org')
+	);
+	assert.ok(memberFailureEmail);
+	assert.ok(ownerFailureEmail);
+	const sanitizedFailure = sanitizeEmailHtml(memberFailureEmail.html);
+	assert.match(
+		sanitizedFailure,
+		/href="https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/membership"/
+	);
+	assert.equal(
+		ownerFailureEmail.branding?.actionUrl,
+		'https://3fp.org/groups/tempe-bicycle-action-group/manage/membership/unsubscribe-owner-payments'
+	);
+
+	// Verify unseeded group creates default program with enabled: false
+	tables.group_membership_programs = [];
+	tables.group_membership_tiers = [];
+	tables.profiles[0].admin = true;
+	const programRes = await getMembershipProgramForViewer({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		includeInactive: true
+	});
+	assert.equal(programRes.ok, true);
+	assert.equal(programRes.data?.program?.enabled, false);
 });

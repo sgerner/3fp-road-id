@@ -1068,6 +1068,20 @@ test('enforces public vs private Cache-Control rules and preserves auto_follow r
 	);
 	assert.equal(
 		resolveGroupPageCacheControl({
+			isAuthenticated: false,
+			url: new URL('https://3fp.org/groups/tempe-bike-club?membership=success')
+		}),
+		GROUP_PRIVATE_CACHE_CONTROL
+	);
+	assert.equal(
+		resolveGroupPageCacheControl({
+			isAuthenticated: false,
+			url: new URL('https://3fp.org/groups/tempe-bike-club?session_id=cs_test_123')
+		}),
+		GROUP_PRIVATE_CACHE_CONTROL
+	);
+	assert.equal(
+		resolveGroupPageCacheControl({
 			isAuthenticated: true,
 			url: new URL('https://3fp.org/groups/tempe-bike-club')
 		}),

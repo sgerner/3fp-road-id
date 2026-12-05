@@ -271,10 +271,14 @@
 		Array.isArray(data?.membership_tiers) ? data.membership_tiers : []
 	);
 	const myMemberships = $derived(Array.isArray(data?.my_memberships) ? data.my_memberships : []);
-	const membershipEnabled = $derived(Boolean(membershipProgram?.enabled === true));
 	const hasCurrentMembership = $derived(
 		myMemberships.some((membership) =>
 			['active', 'past_due', 'paused'].includes(membership?.status)
+		)
+	);
+	const membershipEnabled = $derived(
+		Boolean(
+			membershipProgram?.enabled === true && (membershipTiers.length > 0 || hasCurrentMembership)
 		)
 	);
 	const membershipCtaLabel = $derived(
