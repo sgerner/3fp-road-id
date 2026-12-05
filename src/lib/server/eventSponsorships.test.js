@@ -810,8 +810,12 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 		};
 	}
 
+	/** @type {any[][]} */
+	const loggedErrors = [];
 	const origError = console.error;
-	console.error = () => {};
+	console.error = (...args) => {
+		loggedErrors.push(args);
+	};
 	try {
 		const transportFetchFailure = new TypeError('fetch failed');
 		const resetError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
@@ -839,6 +843,7 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 			[{ error: postgrestTransportError, responseStatus: 0 }, 503],
 			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500]
 		])) {
+			loggedErrors.length = 0;
 			const updateFailClient = makeSponsorshipMutationFailureClient(
 				seededPendingSameGroup,
 				failureSpec
@@ -855,8 +860,12 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 			assert.equal(updateRes.ok, false);
 			assert.equal(updateRes.status, expectedStatus);
 			assert.equal(updateRes.code, undefined);
+			assert.equal(updateRes.error, 'Unable to update sponsorship request.');
+			assert.equal(loggedErrors.length, 1);
+			assert.equal(loggedErrors[0][0], 'Unable to update existing sponsorship request');
 			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 
+			loggedErrors.length = 0;
 			const insertFailClient = makeSponsorshipMutationFailureClient(null, failureSpec);
 			const insertRes = await createOrUpdateEventSponsorshipRequestCore({
 				supabase: insertFailClient,
@@ -869,6 +878,9 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 			assert.equal(insertRes.ok, false);
 			assert.equal(insertRes.status, expectedStatus);
 			assert.equal(insertRes.code, undefined);
+			assert.equal(insertRes.error, 'Unable to create sponsorship request.');
+			assert.equal(loggedErrors.length, 1);
+			assert.equal(loggedErrors[0][0], 'Unable to create sponsorship request');
 			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 
 			const cancelFailClient = makeSponsorshipMutationFailureClient(
@@ -932,6 +944,27 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 		});
 		assert.equal(conflictInsertRes.ok, false);
 		assert.equal(conflictInsertRes.status, 409);
+		assert.equal(conflictInsertRes.error, 'Unable to create sponsorship request.');
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+		// 2b. Empty-row insert result (data: null, error: null) returns 500 without logging a write error or clearing host_group_id.
+		loggedErrors.length = 0;
+		const emptyInsertClient = makeSponsorshipMutationFailureClient(null, {
+			error: null,
+			responseStatus: 200
+		});
+		const emptyInsertRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: emptyInsertClient,
+			serviceSupabase: emptyInsertClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(emptyInsertRes.ok, false);
+		assert.equal(emptyInsertRes.status, 500);
+		assert.equal(emptyInsertRes.error, 'Unable to create sponsorship request.');
+		assert.equal(loggedErrors.length, 0);
 		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 
 		// 3. If insert succeeds but clearing targetEvent.host_group_id fails afterward, the inserted request is rolled back
@@ -1515,8 +1548,12 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 		sentEmails.push(payload);
 	};
 
+	/** @type {any[][]} */
+	const loggedErrors = [];
 	const origError = console.error;
-	console.error = () => {};
+	console.error = (...args) => {
+		loggedErrors.push(args);
+	};
 
 	try {
 		// --- 1. Replacement submission (group-claimed -> group-external-2) ---
@@ -1677,6 +1714,7 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 			[{ error: { code: '23514', message: 'check constraint' }, responseStatus: 400 }, 400],
 			[{ zeroRows: true }, 409]
 		])) {
+			loggedErrors.length = 0;
 			const client = makeSubmissionFaultClient({ failRequestUpdate: failSpec });
 			const res = await createOrUpdateEventSponsorshipRequestCore({
 				supabase: client,
@@ -1690,6 +1728,14 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 			});
 			assert.equal(res.ok, false);
 			assert.equal(res.status, expectedStatus);
+			if ('zeroRows' in failSpec && failSpec.zeroRows) {
+				assert.equal(res.error, 'Sponsorship request state changed. Refresh and try again.');
+				assert.equal(loggedErrors.length, 0);
+			} else {
+				assert.equal(res.error, 'Unable to create sponsorship request.');
+				assert.equal(loggedErrors.length, 1);
+				assert.equal(loggedErrors[0][0], 'Unable to replace pending sponsorship request');
+			}
 			assert.equal(db.state.event_sponsorship_requests.length, 1);
 			assert.equal(db.state.event_sponsorship_requests[0].id, pendingId);
 			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
@@ -1820,6 +1866,10 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 		});
 		assert.equal(sameGroupRaceRes.ok, false);
 		assert.equal(sameGroupRaceRes.status, 409);
+		assert.equal(
+			sameGroupRaceRes.error,
+			'Sponsorship request state changed. Refresh and try again.'
+		);
 		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 		assert.equal(db.state.event_sponsorship_requests[0].message, 'Back to Desert Wheelmen');
 
@@ -1882,6 +1932,7 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 		assert.equal(followUpSameGroupRes.ok, true);
 		assert.equal(followUpSameGroupRes.status, 200);
 		assert.equal(followUpSameGroupRes.notified, false);
+		assert.equal(followUpSameGroupRes.data?.requesterName, 'Community organizer');
 		assert.equal(sentEmails.length, 3);
 
 		// --- 3. New submission + host clearing double-fault & cancel fallback ---
@@ -1898,6 +1949,169 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 			host_group_id: 'group-managed',
 			contact_email: 'alex@organizer.example'
 		});
+
+		// Non-maybeSingle delete rollback paths (both without select() and with select() lacking maybeSingle()):
+		// 1) Direct await deleteQuery succeeds -> deletes inserted request without falling back to cancel.
+		// 2) Direct await deleteQuery fails or deletes 0 rows -> logs delete fallback error (when error returned) and cancels inserted request.
+		for (const withSelectNoMaybeSingle of [false, true]) {
+			const deleteSuccessNoMaybeClient = {
+				/** @param {string} table */
+				from(table) {
+					if (table === 'volunteer_events') {
+						const realVol = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realVol.select(cols, options),
+							update: () => ({
+								eq: () =>
+									Promise.resolve({
+										data: null,
+										error: { code: '42501', message: 'denied' },
+										status: 403
+									})
+							})
+						};
+					}
+					if (table === 'event_sponsorship_requests') {
+						const realReq = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realReq.select(cols, options),
+							/** @param {any} payload */
+							insert: (payload) => realReq.insert(payload),
+							delete: () => {
+								const baseDel = realReq.delete();
+								const chain = {
+									/**
+									 * @param {string} col
+									 * @param {any} val
+									 */
+									eq(col, val) {
+										baseDel.eq(col, val);
+										return chain;
+									},
+									...(withSelectNoMaybeSingle ? { select: () => ({}) } : {}),
+									/**
+									 * @param {any} onFulfilled
+									 * @param {any} onRejected
+									 */
+									then: (onFulfilled, onRejected) => baseDel.then(onFulfilled, onRejected)
+								};
+								return chain;
+							},
+							update: () => {
+								throw new Error('cancel fallback should not run when await deleteQuery succeeds');
+							}
+						};
+					}
+					return db.client.from(table);
+				}
+			};
+			const beforeReqCount = db.state.event_sponsorship_requests.length;
+			const delSuccessRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: deleteSuccessNoMaybeClient,
+				serviceSupabase: deleteSuccessNoMaybeClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'volunteer',
+				eventId: 'vol-recover-1',
+				groupId: 'group-external-2',
+				message: 'Non-maybeSingle delete success',
+				sendEmailFn: sendEmailStub
+			});
+			assert.equal(delSuccessRes.ok, false);
+			assert.equal(delSuccessRes.status, 403);
+			assert.equal(db.state.event_sponsorship_requests.length, beforeReqCount);
+			assert.equal(db.state.volunteer_events[0].host_group_id, 'group-managed');
+
+			loggedErrors.length = 0;
+			const deleteErrorFallbackNoMaybeClient = {
+				/** @param {string} table */
+				from(table) {
+					if (table === 'volunteer_events') {
+						const realVol = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realVol.select(cols, options),
+							update: () => ({
+								eq: () =>
+									Promise.resolve({
+										data: null,
+										error: { code: '42501', message: 'denied' },
+										status: 403
+									})
+							})
+						};
+					}
+					if (table === 'event_sponsorship_requests') {
+						const realReq = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realReq.select(cols, options),
+							/** @param {any} payload */
+							insert: (payload) => realReq.insert(payload),
+							delete: () => {
+								const chain = {
+									eq: () => chain,
+									...(withSelectNoMaybeSingle ? { select: () => ({}) } : {}),
+									/**
+									 * @param {any} onFulfilled
+									 * @param {any} onRejected
+									 */
+									then: (onFulfilled, onRejected) =>
+										Promise.resolve({
+											data: null,
+											count: 0,
+											error: { code: '42501', message: 'delete denied' }
+										}).then(onFulfilled, onRejected)
+								};
+								return chain;
+							},
+							/** @param {any} patch */
+							update: (patch) => realReq.update(patch)
+						};
+					}
+					return db.client.from(table);
+				}
+			};
+			const delFallbackRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: deleteErrorFallbackNoMaybeClient,
+				serviceSupabase: deleteErrorFallbackNoMaybeClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'volunteer',
+				eventId: 'vol-recover-1',
+				groupId: 'group-external-2',
+				message: 'Non-maybeSingle delete fallback to cancel',
+				sendEmailFn: sendEmailStub
+			});
+			assert.equal(delFallbackRes.ok, false);
+			assert.equal(delFallbackRes.status, 403);
+			assert.ok(
+				loggedErrors.some(
+					(entry) =>
+						entry[0] ===
+						'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback'
+				)
+			);
+			const cancelledFallbackRows = db.state.event_sponsorship_requests.filter(
+				(r) => r.volunteer_event_id === 'vol-recover-1' && r.status === 'cancelled'
+			);
+			assert.equal(cancelledFallbackRows.length, 1);
+			db.state.event_sponsorship_requests = db.state.event_sponsorship_requests.filter(
+				(r) => r.volunteer_event_id !== 'vol-recover-1'
+			);
+		}
 
 		// Double-fault on new volunteer insert: volunteer_events clear fails AND delete+cancel rollback both fail -> 503, then retry recovers.
 		const volDoubleFaultClient = {

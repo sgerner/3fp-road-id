@@ -1121,6 +1121,12 @@
 			border-color 140ms ease,
 			box-shadow 140ms ease;
 	}
+	@media (pointer: coarse) {
+		.field input,
+		.field select {
+			font-size: max(16px, 1rem);
+		}
+	}
 	.field input:focus,
 	.field select:focus {
 		outline: none;
