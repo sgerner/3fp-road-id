@@ -2,7 +2,8 @@
  * @typedef {{
  *   id: string | number | null,
  *   slug: string,
- *   name: string
+ *   name: string,
+ *   is_published: boolean
  * }} NormalizedGroupContext
  */
 
@@ -72,7 +73,8 @@ export function normalizeGroupContextRecord(candidate) {
 	return {
 		id: candidate.id ?? null,
 		slug,
-		name: rawName || 'Group Profile'
+		name: rawName || 'Group Profile',
+		is_published: candidate.is_published !== false
 	};
 }
 
@@ -127,9 +129,13 @@ export function resolveGroupsLayoutContext({
 	);
 	const currentGroupSlug = currentGroup?.slug ?? null;
 	const currentGroupId = currentGroup?.id ?? null;
-	const groupProfileHref = currentGroupSlug ? buildGroupProfileHref(currentGroupSlug) : '';
-	const groupNewsHref = currentGroupSlug ? buildGroupNewsHref(currentGroupSlug) : '';
-	const volunteerGroupHref = currentGroupSlug ? buildVolunteerGroupHref(currentGroupSlug) : '';
+	const isCurrentGroupPublished = Boolean(currentGroup && currentGroup.is_published !== false);
+	const groupProfileHref =
+		currentGroupSlug && isCurrentGroupPublished ? buildGroupProfileHref(currentGroupSlug) : '';
+	const groupNewsHref =
+		currentGroupSlug && isCurrentGroupPublished ? buildGroupNewsHref(currentGroupSlug) : '';
+	const volunteerGroupHref =
+		currentGroupSlug && isCurrentGroupPublished ? buildVolunteerGroupHref(currentGroupSlug) : '';
 	const manageGroupHref = currentGroupSlug ? buildGroupManageHref(currentGroupSlug) : '';
 	const rawManageHref = currentGroupSlug ? `/groups/${currentGroupSlug}/manage` : '';
 
@@ -203,7 +209,9 @@ export function resolveVolunteerLayoutGroupContext({
 
 	const currentGroup = normalizeGroupContextRecord(pageData?.group ?? layoutData?.group ?? null);
 	const currentGroupSlug = currentGroup?.slug ?? null;
-	const groupProfileHref = currentGroupSlug ? buildGroupProfileHref(currentGroupSlug) : '';
+	const isCurrentGroupPublished = Boolean(currentGroup && currentGroup.is_published !== false);
+	const groupProfileHref =
+		currentGroupSlug && isCurrentGroupPublished ? buildGroupProfileHref(currentGroupSlug) : '';
 
 	return {
 		currentGroup,

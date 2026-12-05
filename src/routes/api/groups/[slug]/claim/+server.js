@@ -3,6 +3,7 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { enforceRateLimit } from '#lib/server/security';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import { invalidateMicrositePageCache } from '#lib/server/groupSites';
 
 export async function POST(event) {
 	const limited = enforceRateLimit(event, {
@@ -59,6 +60,7 @@ export async function POST(event) {
 		}
 
 		invalidateGroupSnapshotCache({ groupId: group.id, slug: group.slug });
+		invalidateMicrositePageCache(group.id);
 		return json({ ok: true, slug: group.slug, groupName: group.name || '' });
 	} catch (e) {
 		console.error('Claim group error', e);
