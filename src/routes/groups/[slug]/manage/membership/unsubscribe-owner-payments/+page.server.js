@@ -1,76 +1,64 @@
-import { fail } from '@sveltejs/kit';
-import { resolveVerifiedSession } from '#lib/server/session';
-import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
+import { error, fail } from '@sveltejs/kit';
+import {
+	loadGroupOwnerPaymentEmailStatus,
+	setGroupOwnerPaymentEmailsPreference
+} from '#lib/server/memberships';
 
-function normalizeMetadata(existing) {
-	if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return {};
-	return { ...existing };
+/**
+ * @param {FormData | null} formData
+ * @returns {boolean | null}
+ */
+function parseRequestedEnabledState(formData) {
+	if (!formData) return null;
+	const rawEnabled = formData.get('enabled');
+	if (typeof rawEnabled === 'string') {
+		const normalized = rawEnabled.trim().toLowerCase();
+		if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+		if (['false', '0', 'no', 'off'].includes(normalized)) return false;
+	}
+	const rawIntent = formData.get('intent');
+	if (typeof rawIntent === 'string') {
+		const normalizedIntent = rawIntent.trim().toLowerCase();
+		if (normalizedIntent === 'enable' || normalizedIntent === 'resubscribe') return true;
+		if (normalizedIntent === 'disable' || normalizedIntent === 'unsubscribe') return false;
+	}
+	return null;
 }
 
-async function unsubscribe({ params, cookies }) {
-	const { accessToken, user } = await resolveVerifiedSession(cookies);
-	if (!accessToken || !user?.id) {
-		return fail(401, { error: 'Sign in to change your email preferences.' });
-	}
+export async function load({ params, cookies, setHeaders }) {
+	setHeaders({
+		'cache-control': 'private, no-store',
+		'referrer-policy': 'same-origin'
+	});
 
-	const serviceSupabase = createServiceSupabaseClient();
-	if (!serviceSupabase) {
-		return fail(503, { error: 'Email preferences are temporarily unavailable.' });
+	const result = await loadGroupOwnerPaymentEmailStatus({
+		cookies,
+		groupSlug: params.slug
+	});
+	if (!result.ok) {
+		throw error(result.status, result.error);
 	}
-
-	const { data: group } = await serviceSupabase
-		.from('groups')
-		.select('id,slug')
-		.eq('slug', params.slug)
-		.maybeSingle();
-	if (!group?.id) {
-		return fail(404, { error: 'Group not found.' });
-	}
-
-	const { data: membership } = await serviceSupabase
-		.from('group_members')
-		.select('user_id,role')
-		.eq('group_id', group.id)
-		.eq('user_id', user.id)
-		.eq('role', 'owner')
-		.maybeSingle();
-	if (!membership?.user_id) {
-		return fail(403, { error: 'Only group owners can change this email preference.' });
-	}
-
-	const { data: profile, error: profileError } = await serviceSupabase
-		.from('profiles')
-		.select('user_id,metadata')
-		.eq('user_id', user.id)
-		.maybeSingle();
-	if (profileError) {
-		return fail(503, { error: 'Email preferences are temporarily unavailable.' });
-	}
-
-	const metadata = normalizeMetadata(profile?.metadata);
-	if (!metadata.notification_preferences || typeof metadata.notification_preferences !== 'object') {
-		metadata.notification_preferences = {};
-	}
-	const notificationPrefs = metadata.notification_preferences;
-	if (
-		!notificationPrefs.membership_owner_payment_emails ||
-		typeof notificationPrefs.membership_owner_payment_emails !== 'object'
-	) {
-		notificationPrefs.membership_owner_payment_emails = {};
-	}
-	notificationPrefs.membership_owner_payment_emails[group.id] = false;
-
-	const { error: updateError } = await serviceSupabase.from('profiles').upsert(
-		{
-			user_id: user.id,
-			metadata
-		},
-		{ onConflict: 'user_id' }
-	);
-	if (updateError) {
-		return fail(503, { error: 'Unable to update your email preferences.' });
-	}
-	return { unsubscribed: true };
+	return result.data;
 }
 
-export const actions = { default: unsubscribe };
+async function toggleOwnerPayments({ params, cookies, request }) {
+	const formData = await request?.formData?.().catch(() => null);
+	const requestedEnabled = parseRequestedEnabledState(formData ?? null);
+
+	const result = await setGroupOwnerPaymentEmailsPreference({
+		cookies,
+		groupSlug: params.slug,
+		enabled: requestedEnabled
+	});
+	if (!result.ok) {
+		return fail(result.status, { error: result.error });
+	}
+	return {
+		updated: true,
+		unsubscribed: result.data.unsubscribed,
+		enabled: result.data.enabled,
+		paymentEmailsEnabled: result.data.paymentEmailsEnabled
+	};
+}
+
+export const actions = { default: toggleOwnerPayments };

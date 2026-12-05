@@ -253,6 +253,50 @@
 			: []
 	);
 
+	const isGroupOwner = $derived(Boolean(data?.is_owner || data?.program_data?.is_owner));
+	/** @type {boolean | null} */
+	let ownerPaymentEmailsOverride = $state(null);
+	let savingOwnerPaymentEmails = $state(false);
+	let ownerPaymentEmailsNotice = $state('');
+	let ownerPaymentEmailsError = $state('');
+	const ownerPaymentEmailsEnabled = $derived(
+		ownerPaymentEmailsOverride !== null
+			? ownerPaymentEmailsOverride
+			: data?.owner_payment_emails_enabled !== false &&
+					data?.program_data?.owner_payment_emails_enabled !== false
+	);
+
+	/**
+	 * @param {boolean} nextEnabled
+	 */
+	async function toggleOwnerPaymentEmails(nextEnabled) {
+		if (savingOwnerPaymentEmails || !slug) return;
+		const previous = ownerPaymentEmailsEnabled;
+		ownerPaymentEmailsOverride = nextEnabled;
+		savingOwnerPaymentEmails = true;
+		ownerPaymentEmailsNotice = '';
+		ownerPaymentEmailsError = '';
+		try {
+			const updated = await api(`/api/groups/${slug}/membership/program`, {
+				method: 'PATCH',
+				body: JSON.stringify({ owner_payment_emails_enabled: nextEnabled })
+			});
+			const resolved =
+				typeof updated?.paymentEmailsEnabled === 'boolean'
+					? updated.paymentEmailsEnabled
+					: nextEnabled;
+			ownerPaymentEmailsOverride = resolved;
+			ownerPaymentEmailsNotice = resolved
+				? 'Owner membership payment alert emails enabled.'
+				: 'Owner membership payment alert emails muted.';
+		} catch (/** @type {any} */ err) {
+			ownerPaymentEmailsOverride = previous;
+			ownerPaymentEmailsError = err?.message || 'Unable to update owner payment email preferences.';
+		} finally {
+			savingOwnerPaymentEmails = false;
+		}
+	}
+
 	// Notification states
 	/** @type {any} */
 	let busy = $state(false);
@@ -2503,6 +2547,54 @@
 						};
 					}}
 				/>
+
+				{#if isGroupOwner}
+					<div
+						class="border-surface-800 bg-surface-950 mt-4 border p-4"
+						data-testid="owner-payment-alerts-control"
+					>
+						<label class="flex min-h-11 cursor-pointer items-start justify-between gap-4">
+							<span class="min-w-0 space-y-1">
+								<span class="block text-sm font-semibold">
+									Email me membership payment alerts
+								</span>
+								<span class="text-surface-300 block text-xs leading-relaxed">
+									Receive owner email notifications when member payments succeed, fail, or renew for
+									{groupInfo?.name || 'this group'}.
+								</span>
+							</span>
+							<span class="flex shrink-0 items-center gap-2 pt-0.5">
+								<input
+									type="checkbox"
+									role="switch"
+									aria-label="Email me membership payment alerts"
+									aria-checked={ownerPaymentEmailsEnabled}
+									checked={ownerPaymentEmailsEnabled}
+									disabled={savingOwnerPaymentEmails}
+									onchange={(event) => toggleOwnerPaymentEmails(event.currentTarget.checked)}
+									data-testid="owner-payment-alerts-toggle"
+								/>
+								<span class="text-xs font-bold tracking-wide uppercase">
+									{savingOwnerPaymentEmails
+										? 'Saving…'
+										: ownerPaymentEmailsEnabled
+											? 'On'
+											: 'Muted'}
+								</span>
+							</span>
+						</label>
+						{#if ownerPaymentEmailsNotice}
+							<p class="text-success-300 mt-2 mb-0 text-xs font-semibold" role="status">
+								{ownerPaymentEmailsNotice}
+							</p>
+						{/if}
+						{#if ownerPaymentEmailsError}
+							<p class="text-error-300 mt-2 mb-0 text-xs font-semibold" role="alert">
+								{ownerPaymentEmailsError}
+							</p>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		</section>
 
