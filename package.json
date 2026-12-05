@@ -27,8 +27,8 @@
 		"backfill:learn-search": "node scripts/backfill-learn-search-index.mjs",
 		"backfill:learn-search-index": "node scripts/backfill-learn-search-index.mjs --index-only",
 		"caption:3ftwiki-alt": "node scripts/caption-3ftwiki-alt-text.mjs",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-		"check:ci": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"check": "svelte-kit sync && NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"check:ci": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
 		"check:farin": "node scripts/check-farin.mjs",
 		"check:merch-rollout": "node scripts/check-merch-rollout-readiness.mjs",
 		"check:stripe-webhooks": "node scripts/check-stripe-webhook-subscriptions.mjs",
@@ -95,7 +95,7 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"overrides": {
-		"dompurify": "3.4.18",
+		"dompurify": "3.5.1",
 		"htmlparser2": "12.0.0",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
