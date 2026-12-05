@@ -75,7 +75,7 @@ Questions:
 - Contact group organizers through the group page.`;
 
 const DEFAULT_PROGRAM = {
-	enabled: true,
+	enabled: false,
 	access_mode: 'public',
 	cta_label: 'Follow',
 	contribution_mode: 'donation',
@@ -279,8 +279,10 @@ function toIsoNow() {
 	return new Date().toISOString();
 }
 
-function resolveAbsoluteUrl(path) {
-	const base = String(PUBLIC_URL_BASE || process.env.PUBLIC_URL_BASE || '')
+function resolveAbsoluteUrl(path, requestUrl = null) {
+	const base = String(
+		PUBLIC_URL_BASE || process.env.PUBLIC_URL_BASE || resolvePublicBaseUrl(requestUrl) || ''
+	)
 		.trim()
 		.replace(/\/+$/, '');
 	const route = `/${String(path || '').replace(/^\/+/, '')}`;
@@ -559,11 +561,21 @@ async function sendMembershipPaymentSuccessNotifications({
 	const paidAmount = formatMoneyFromCents(amountCents, tier?.currency || 'usd');
 	const billingInterval =
 		cleanNullableText(metadata?.membership_interval_unit, 16) || membership?.interval_unit || null;
-	const contribution = amountCents > 0 ? `${paidAmount}/${intervalLabel(billingInterval)}` : 'Free';
+	const isOneTimePayment =
+		cleanText(metadata?.membership_billing_type || '', 32).toLowerCase() === 'one_time' ||
+		(!billingInterval && tier?.billing_type === 'one_time');
+	const contribution =
+		amountCents > 0
+			? isOneTimePayment
+				? `${paidAmount} one-time`
+				: `${paidAmount}/${intervalLabel(billingInterval)}`
+			: 'Free';
 	const tierName = cleanText(tier?.name || 'Membership', 120);
 	const renewsAt = membership?.renews_at ? formatDate(membership.renews_at) : '';
-	const memberMembershipUrl = `/groups/${group.slug}/membership`;
-	const groupPageUrl = `/groups/${group.slug}`;
+	const memberMembershipUrl = resolveAbsoluteUrl(
+		`/groups/${encodeURIComponent(group.slug)}/membership`
+	);
+	const groupPageUrl = resolveAbsoluteUrl(`/groups/${encodeURIComponent(group.slug)}`);
 
 	await sendUserNotification({
 		to: memberEmail,
@@ -625,10 +637,19 @@ async function sendMembershipPaymentFailureNotifications({
 	const amountCents = normalizeAmountCents(metadata?.membership_amount_cents, 0);
 	const billedAmount = formatMoneyFromCents(amountCents, tier?.currency || 'usd');
 	const billingInterval = cleanNullableText(metadata?.membership_interval_unit, 16) || null;
+	const isOneTimePayment =
+		cleanText(metadata?.membership_billing_type || '', 32).toLowerCase() === 'one_time' ||
+		(!billingInterval && tier?.billing_type === 'one_time');
 	const contribution =
-		amountCents > 0 ? `${billedAmount}/${intervalLabel(billingInterval)}` : billedAmount;
+		amountCents > 0
+			? isOneTimePayment
+				? `${billedAmount} one-time`
+				: `${billedAmount}/${intervalLabel(billingInterval)}`
+			: billedAmount;
 	const tierName = cleanText(tier?.name || 'Membership', 120);
-	const memberMembershipUrl = `/groups/${group.slug}/membership`;
+	const memberMembershipUrl = resolveAbsoluteUrl(
+		`/groups/${encodeURIComponent(group.slug)}/membership`
+	);
 
 	await sendUserNotification({
 		to: memberEmail,
@@ -886,13 +907,17 @@ async function createCheckoutSession({
 		return { ok: false, status: 500, error: 'PUBLIC_URL_BASE is not configured.' };
 	}
 
+	const isOneTimeTier = tier?.billing_type === 'one_time';
+	const effectiveBillingInterval = isOneTimeTier ? null : billingInterval;
 	const amountCents =
 		customAmountCents !== null && customAmountCents !== undefined
 			? customAmountCents
-			: normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+			: isOneTimeTier
+				? normalizeAmountCents(tier?.amount_cents, 0)
+				: normalizeAmountCents(resolveTierAmountByInterval(tier, effectiveBillingInterval), 0);
 
 	const stripe = getStripeClient();
-	const mode = billingInterval ? 'subscription' : 'payment';
+	const mode = !isOneTimeTier && effectiveBillingInterval ? 'subscription' : 'payment';
 	const currency = normalizeCurrency(tier.currency);
 
 	const lineItemPriceData = {
@@ -906,7 +931,7 @@ async function createCheckoutSession({
 	};
 	if (mode === 'subscription') {
 		lineItemPriceData.recurring = {
-			interval: billingInterval,
+			interval: effectiveBillingInterval,
 			interval_count: 1
 		};
 	}
@@ -929,7 +954,7 @@ async function createCheckoutSession({
 		membership_application_id: applicationId || '',
 		membership_contribution_mode: program.contribution_mode,
 		membership_billing_type: mode === 'subscription' ? 'recurring' : 'one_time',
-		membership_interval_unit: billingInterval || '',
+		membership_interval_unit: effectiveBillingInterval || '',
 		membership_amount_cents: String(amountCents),
 		membership_predecessor_sub_id: supersedesSubscriptionId || 'none',
 		membership_predecessor_seq: String(predecessorSnapshot.completedSeq),
@@ -3004,16 +3029,75 @@ export async function applyForMembership({ cookies, groupSlug, payload, fetchImp
 		};
 	}
 
+	const { data: openApplicationRows, error: openApplicationError } = await serviceSupabase
+		.from('group_membership_applications')
+		.select('id,status')
+		.eq('group_id', auth.group.id)
+		.eq('user_id', auth.userId)
+		.in('status', ['submitted', 'under_review', 'approved', 'payment_pending'])
+		.order('submitted_at', { ascending: false })
+		.limit(1);
+	if (openApplicationError) throw new Error(openApplicationError.message);
+	if (openApplicationRows?.length) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'You already have an open membership application for this group.'
+		};
+	}
+
 	const contributionMode = normalizeContributionMode(program.contribution_mode, 'donation');
+	if (contributionMode === 'paid' && !tier) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Select a membership tier.'
+		};
+	}
+	const isOneTimeTier = tier?.billing_type === 'one_time';
+	const requestedInterval = cleanNullableText(payload?.billing_interval, 16);
+	const billingInterval =
+		tier && !isOneTimeTier ? resolveTierBillingInterval(tier, requestedInterval || 'month') : null;
+	const customAmountCents = tier?.allow_custom_amount
+		? normalizeCustomAmountCents(payload?.custom_amount_cents, tier.min_amount_cents || 0)
+		: null;
+	if (
+		tier?.allow_custom_amount &&
+		payload?.custom_amount_cents !== undefined &&
+		payload?.custom_amount_cents !== null &&
+		customAmountCents === null
+	) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Enter an amount of at least ${formatMoneyFromCents(tier.min_amount_cents || 0)}.`
+		};
+	}
 	if (contributionMode === 'paid' && tier) {
-		const requestedInterval = cleanNullableText(payload?.billing_interval, 16);
-		const billingInterval = resolveTierBillingInterval(tier, requestedInterval || 'month');
-		const amountCents = normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
-		if (amountCents <= 0) {
+		if (!isOneTimeTier && !billingInterval) {
 			return {
 				ok: false,
 				status: 400,
-				error: 'Paid mode requires selecting a tier with a non-zero monthly or annual amount.'
+				error: 'This tier does not have a monthly or annual rate configured.'
+			};
+		}
+		if (tier.allow_custom_amount && customAmountCents === null) {
+			return {
+				ok: false,
+				status: 400,
+				error: `Enter an amount of at least ${formatMoneyFromCents(Math.max(1, tier.min_amount_cents || 0))}.`
+			};
+		}
+		const tierAmountCents = isOneTimeTier
+			? normalizeAmountCents(tier.amount_cents, 0)
+			: normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+		const finalAmountCents = customAmountCents ?? tierAmountCents;
+		if (finalAmountCents <= 0) {
+			return {
+				ok: false,
+				status: 400,
+				error:
+					'Paid mode requires selecting a tier with a non-zero monthly, annual, or one-time amount.'
 			};
 		}
 	}
@@ -3040,6 +3124,8 @@ export async function applyForMembership({ cookies, groupSlug, payload, fetchImp
 		user_id: auth.userId,
 		status: 'submitted',
 		selected_tier_id: selectedTierId,
+		billing_interval: billingInterval,
+		custom_amount_cents: customAmountCents,
 		policy_version_accepted: normalizeInteger(program.policy_version, 1) || 1,
 		contact_full_name: scopedContact.contact_full_name,
 		contact_email: scopedContact.contact_email,
@@ -3217,16 +3303,15 @@ export async function createMembershipCheckout({ cookies, groupSlug, payload, re
 	const requestedTierId = cleanNullableText(payload?.tier_id, 64);
 	const requestedInterval = cleanNullableText(payload?.billing_interval, 16);
 	const applicationId = cleanNullableText(payload?.application_id, 64);
-	const { program, tier } = await resolveGroupProgramAndTier(
-		serviceSupabase,
-		auth.group.id,
-		requestedTierId
-	);
+	const {
+		program,
+		tier: initialTier,
+		tiers
+	} = await resolveGroupProgramAndTier(serviceSupabase, auth.group.id, requestedTierId);
 
 	if (!program || program.enabled === false) {
 		return { ok: false, status: 409, error: 'Membership is not currently enabled for this group.' };
 	}
-	if (!tier) return { ok: false, status: 400, error: 'Select a membership tier.' };
 
 	// Intentional: only existing active members in private_request programs bypass
 	// the application gate because they were already admitted and are in good standing.
@@ -3283,28 +3368,67 @@ export async function createMembershipCheckout({ cookies, groupSlug, payload, re
 		}
 	}
 
-	const billingInterval = resolveTierBillingInterval(tier, requestedInterval);
+	let tier = initialTier;
+	if (application?.selected_tier_id) {
+		if (requestedTierId && requestedTierId !== application.selected_tier_id) {
+			return {
+				ok: false,
+				status: 403,
+				error: 'You can only complete payment for your approved membership tier.'
+			};
+		}
+		tier =
+			tiers.find(
+				(entry) => entry.id === application.selected_tier_id && entry.is_active !== false
+			) || null;
+	}
+	if (!tier) return { ok: false, status: 400, error: 'Select a membership tier.' };
+
+	const isOneTimeTier = tier.billing_type === 'one_time';
+	const savedApplicationInterval = cleanNullableText(application?.billing_interval, 16);
+	const effectiveRequestedInterval = savedApplicationInterval || requestedInterval;
+	const billingInterval = isOneTimeTier
+		? null
+		: resolveTierBillingInterval(tier, effectiveRequestedInterval);
 	const contributionMode = normalizeContributionMode(program.contribution_mode, 'donation');
-	if (!billingInterval) {
+	if (!isOneTimeTier && !billingInterval) {
 		return {
 			ok: false,
 			status: 400,
 			error: 'This tier does not have a monthly or annual rate configured.'
 		};
 	}
-	const tierAmount = normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+	const tierAmount = isOneTimeTier
+		? normalizeAmountCents(tier.amount_cents, 0)
+		: normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+	const hasSavedCustomAmount =
+		tier.allow_custom_amount &&
+		application &&
+		application.custom_amount_cents !== null &&
+		application.custom_amount_cents !== undefined;
 	const customAmountCents = tier.allow_custom_amount
-		? normalizeCustomAmountCents(payload?.custom_amount_cents, tier.min_amount_cents || 0)
+		? hasSavedCustomAmount
+			? normalizeCustomAmountCents(application.custom_amount_cents, tier.min_amount_cents || 0)
+			: normalizeCustomAmountCents(payload?.custom_amount_cents, tier.min_amount_cents || 0)
 		: null;
 	if (
 		tier.allow_custom_amount &&
+		!hasSavedCustomAmount &&
 		payload?.custom_amount_cents !== undefined &&
+		payload?.custom_amount_cents !== null &&
 		customAmountCents === null
 	) {
 		return {
 			ok: false,
 			status: 400,
 			error: `Enter an amount of at least ${formatMoneyFromCents(tier.min_amount_cents || 0)}.`
+		};
+	}
+	if (tier.allow_custom_amount && contributionMode === 'paid' && customAmountCents === null) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Enter an amount of at least ${formatMoneyFromCents(Math.max(1, tier.min_amount_cents || 0))}.`
 		};
 	}
 	const finalAmount = customAmountCents ?? tierAmount;
@@ -3396,16 +3520,15 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 	const requestedTierId = cleanNullableText(payload?.tier_id, 64);
 	const requestedInterval = cleanNullableText(payload?.billing_interval, 16);
 	const applicationId = cleanNullableText(payload?.application_id, 64);
-	const { program, tier } = await resolveGroupProgramAndTier(
-		serviceSupabase,
-		auth.group.id,
-		requestedTierId
-	);
+	const {
+		program,
+		tier: initialTier,
+		tiers
+	} = await resolveGroupProgramAndTier(serviceSupabase, auth.group.id, requestedTierId);
 
 	if (!program || program.enabled === false) {
 		return { ok: false, status: 409, error: 'Membership is not currently enabled for this group.' };
 	}
-	if (!tier) return { ok: false, status: 400, error: 'Select a membership tier.' };
 
 	// Intentional: only existing active members in private_request programs bypass
 	// the application gate because they were already admitted and are in good standing.
@@ -3462,9 +3585,30 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 		}
 	}
 
-	const billingInterval = resolveTierBillingInterval(tier, requestedInterval);
+	let tier = initialTier;
+	if (application?.selected_tier_id) {
+		if (requestedTierId && requestedTierId !== application.selected_tier_id) {
+			return {
+				ok: false,
+				status: 403,
+				error: 'You can only complete payment for your approved membership tier.'
+			};
+		}
+		tier =
+			tiers.find(
+				(entry) => entry.id === application.selected_tier_id && entry.is_active !== false
+			) || null;
+	}
+	if (!tier) return { ok: false, status: 400, error: 'Select a membership tier.' };
+
+	const isOneTimeTier = tier.billing_type === 'one_time';
+	const savedApplicationInterval = cleanNullableText(application?.billing_interval, 16);
+	const effectiveRequestedInterval = savedApplicationInterval || requestedInterval;
+	const billingInterval = isOneTimeTier
+		? null
+		: resolveTierBillingInterval(tier, effectiveRequestedInterval);
 	const contributionMode = normalizeContributionMode(program.contribution_mode, 'donation');
-	if (!billingInterval) {
+	if (!isOneTimeTier && !billingInterval) {
 		return {
 			ok: false,
 			status: 400,
@@ -3472,19 +3616,37 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 		};
 	}
 
-	const tierAmount = normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+	const tierAmount = isOneTimeTier
+		? normalizeAmountCents(tier.amount_cents, 0)
+		: normalizeAmountCents(resolveTierAmountByInterval(tier, billingInterval), 0);
+	const hasSavedCustomAmount =
+		tier.allow_custom_amount &&
+		application &&
+		application.custom_amount_cents !== null &&
+		application.custom_amount_cents !== undefined;
 	const customAmountCents = tier.allow_custom_amount
-		? normalizeCustomAmountCents(payload?.custom_amount_cents, tier.min_amount_cents || 0)
+		? hasSavedCustomAmount
+			? normalizeCustomAmountCents(application.custom_amount_cents, tier.min_amount_cents || 0)
+			: normalizeCustomAmountCents(payload?.custom_amount_cents, tier.min_amount_cents || 0)
 		: null;
 	if (
 		tier.allow_custom_amount &&
+		!hasSavedCustomAmount &&
 		payload?.custom_amount_cents !== undefined &&
+		payload?.custom_amount_cents !== null &&
 		customAmountCents === null
 	) {
 		return {
 			ok: false,
 			status: 400,
 			error: `Enter an amount of at least ${formatMoneyFromCents(tier.min_amount_cents || 0)}.`
+		};
+	}
+	if (tier.allow_custom_amount && contributionMode === 'paid' && customAmountCents === null) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Enter an amount of at least ${formatMoneyFromCents(Math.max(1, tier.min_amount_cents || 0))}.`
 		};
 	}
 	const finalAmount = customAmountCents ?? tierAmount;
@@ -4559,39 +4721,46 @@ export async function approveMembershipApplication({
 	if (!program) return { ok: false, status: 404, error: 'Membership program not found.' };
 	if (!tier) return { ok: false, status: 400, error: 'Application must include a valid tier.' };
 
-	const defaultInterval = resolveTierBillingInterval(tier, 'month');
+	const isOneTimeTier = tier.billing_type === 'one_time';
+	const savedInterval = isOneTimeTier
+		? null
+		: resolveTierBillingInterval(
+				tier,
+				cleanNullableText(application.billing_interval, 16) || 'month'
+			);
 	const contributionMode = normalizeContributionMode(program.contribution_mode, 'donation');
-	const defaultAmount = normalizeAmountCents(resolveTierAmountByInterval(tier, defaultInterval), 0);
-	const needsPayment = contributionMode === 'paid' ? true : defaultAmount > 0;
-	if (contributionMode === 'paid' && defaultAmount <= 0) {
-		return {
-			ok: false,
-			status: 400,
-			error: 'Paid mode requires the selected tier to have a non-zero monthly or annual amount.'
-		};
+	const tierAmount = isOneTimeTier
+		? normalizeAmountCents(tier.amount_cents, 0)
+		: normalizeAmountCents(resolveTierAmountByInterval(tier, savedInterval), 0);
+	const savedCustomAmount = tier.allow_custom_amount
+		? normalizeNullableAmountCents(application.custom_amount_cents)
+		: null;
+	const effectiveAmount = savedCustomAmount !== null ? savedCustomAmount : tierAmount;
+	const needsPayment = contributionMode === 'paid' ? true : effectiveAmount > 0;
+	if (contributionMode === 'paid') {
+		if (!tier.allow_custom_amount && effectiveAmount <= 0) {
+			return {
+				ok: false,
+				status: 400,
+				error:
+					'Paid mode requires the selected tier to have a non-zero monthly, annual, or one-time amount.'
+			};
+		}
+		if (tier.allow_custom_amount && savedCustomAmount !== null && savedCustomAmount <= 0) {
+			return {
+				ok: false,
+				status: 400,
+				error:
+					'Paid mode requires the selected tier to have a non-zero monthly, annual, or one-time amount.'
+			};
+		}
 	}
 
 	const reviewNotes = cleanNullableText(payload?.review_notes, 5000);
 	const now = toIsoNow();
-	let paymentLink = null;
-
-	if (needsPayment) {
-		const checkout = await createCheckoutSession({
-			serviceSupabase,
-			group: auth.group,
-			program,
-			tier,
-			billingInterval: defaultInterval || 'month',
-			userId: application.user_id,
-			userEmail: application.contact_email || null,
-			contactProfile: application,
-			applicationId: application.id,
-			requestUrl,
-			customAmountCents: null
-		});
-		if (!checkout.ok) return checkout;
-		paymentLink = checkout.checkoutUrl;
-	}
+	const paymentLink = needsPayment
+		? resolveAbsoluteUrl(`/groups/${encodeURIComponent(auth.group.slug)}/membership`, requestUrl)
+		: null;
 
 	let membership = null;
 	if (!needsPayment) {
@@ -4603,7 +4772,7 @@ export async function approveMembershipApplication({
 			groupId: auth.group.id,
 			userId: application.user_id,
 			tier,
-			billingInterval: tier.billing_type === 'one_time' ? null : defaultInterval,
+			billingInterval: isOneTimeTier ? null : savedInterval,
 			applicationId: application.id,
 			contactProfile: application,
 			source: 'online',
@@ -4615,7 +4784,7 @@ export async function approveMembershipApplication({
 		membership = freeResult.membership;
 	}
 
-	const nextStatus = needsPayment ? 'payment_pending' : 'completed';
+	const nextStatus = needsPayment ? 'approved' : 'completed';
 
 	const { data: updatedApplication, error: updateError } = await serviceSupabase
 		.from('group_membership_applications')

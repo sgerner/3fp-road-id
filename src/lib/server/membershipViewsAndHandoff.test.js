@@ -3116,3 +3116,137 @@ test('membership policy markdown sanitizes HTML and coordinated membership, micr
 	assert.equal(rootLayout.includes('stashMembershipAutoJoinHandoff'), true);
 	assert.equal(rootLayout.includes('clearMembershipHandoff'), true);
 });
+
+test('insertWithScopedContactFallback strips billing_interval and custom_amount_cents on PGRST204 and 42703 while preserving contact columns when supported', async () => {
+	/** @type {Array<{ code: string; payload: Record<string, any> }>} */
+	const attempts = [];
+	let errorCode = 'PGRST204';
+	let alsoFailContactColumns = false;
+
+	const client = {
+		from(tableName) {
+			assert.equal(tableName, 'group_membership_applications');
+			return {
+				insert(payload) {
+					attempts.push({ code: errorCode, payload: { ...payload } });
+					return {
+						select() {
+							return {
+								async single() {
+									if ('billing_interval' in payload || 'custom_amount_cents' in payload) {
+										return {
+											data: null,
+											error: {
+												code: errorCode,
+												message:
+													errorCode === '42703'
+														? 'column "custom_amount_cents" of relation "group_membership_applications" does not exist'
+														: "Could not find the 'billing_interval' column of 'group_membership_applications' in the schema cache"
+											}
+										};
+									}
+									if (alsoFailContactColumns && 'contact_email' in payload) {
+										return {
+											data: null,
+											error: {
+												code: '42703',
+												message:
+													'column "contact_email" of relation "group_membership_applications" does not exist'
+											}
+										};
+									}
+									return { data: { id: 'app-fallback-1', ...payload }, error: null };
+								}
+							};
+						}
+					};
+				}
+			};
+		}
+	};
+
+	const baseApplicationPayload = {
+		group_id: 'group-1',
+		user_id: 'user-1',
+		status: 'submitted',
+		selected_tier_id: 'tier-custom',
+		billing_interval: 'year',
+		custom_amount_cents: 6500,
+		contact_full_name: 'Jordan Rider',
+		contact_email: 'jordan@example.org',
+		contact_phone: '555-0199'
+	};
+
+	const pgrstRes = await insertWithScopedContactFallback(
+		client,
+		'group_membership_applications',
+		baseApplicationPayload
+	);
+	assert.equal(pgrstRes.error, null);
+	assert.equal(attempts.length, 2);
+	assert.equal(attempts[0].payload.billing_interval, 'year');
+	assert.equal(attempts[0].payload.custom_amount_cents, 6500);
+	assert.equal('billing_interval' in attempts[1].payload, false);
+	assert.equal('custom_amount_cents' in attempts[1].payload, false);
+	assert.equal(attempts[1].payload.contact_email, 'jordan@example.org');
+
+	attempts.length = 0;
+	errorCode = '42703';
+	const pgRes = await insertWithScopedContactFallback(
+		client,
+		'group_membership_applications',
+		baseApplicationPayload
+	);
+	assert.equal(pgRes.error, null);
+	assert.equal(attempts.length, 2);
+	assert.equal('billing_interval' in attempts[1].payload, false);
+	assert.equal('custom_amount_cents' in attempts[1].payload, false);
+	assert.equal(attempts[1].payload.contact_full_name, 'Jordan Rider');
+
+	attempts.length = 0;
+	errorCode = 'PGRST204';
+	alsoFailContactColumns = true;
+	const doubleFallbackRes = await insertWithScopedContactFallback(
+		client,
+		'group_membership_applications',
+		baseApplicationPayload
+	);
+	assert.equal(doubleFallbackRes.error, null);
+	assert.equal(attempts.length, 3);
+	assert.deepEqual(attempts[2].payload, {
+		group_id: 'group-1',
+		user_id: 'user-1',
+		status: 'submitted',
+		selected_tier_id: 'tier-custom'
+	});
+});
+
+test('membership page, Stripe payment card, and group profile sources enforce locked approved checkout, pending status card, active billing guard, and zero-tier gating', () => {
+	const publicMembershipPage = fs.readFileSync(
+		path.resolve('src/routes/groups/[slug]/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.match(publicMembershipPage, /isApplicationTierLocked/);
+	assert.match(publicMembershipPage, /isApplicationIntervalLocked/);
+	assert.match(publicMembershipPage, /isApplicationCustomAmountLocked/);
+	assert.match(publicMembershipPage, /hasPendingPrivateApplication/);
+	assert.match(publicMembershipPage, /data-testid="membership-application-pending-card"/);
+	assert.match(publicMembershipPage, /selectedTier\.billing_type === 'one_time'/);
+
+	const stripeCardSource = fs.readFileSync(
+		path.resolve('src/lib/components/groups/GroupStripePaymentCard.svelte'),
+		'utf8'
+	);
+	assert.match(stripeCardSource, /if \(connected && chargesEnabled && hasActiveBilling\)/);
+	assert.match(stripeCardSource, /Stripe account change blocked/);
+	assert.match(stripeCardSource, /stripeReason === 'active_membership_billing'/);
+
+	const groupProfileSource = fs.readFileSync(
+		path.resolve('src/routes/groups/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		groupProfileSource,
+		/membershipProgram\?\.enabled === true && \(membershipTiers\.length > 0 \|\| hasCurrentMembership\)/
+	);
+});

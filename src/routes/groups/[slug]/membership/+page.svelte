@@ -59,12 +59,30 @@
 	const initialCurrentMembership =
 		initialMemberships.find((entry) => ['active', 'past_due', 'paused'].includes(entry?.status)) ||
 		null;
+	const OPEN_APPLICATION_STATUSES = ['submitted', 'under_review', 'approved', 'payment_pending'];
+	const PENDING_APPLICATION_STATUSES = ['submitted', 'under_review'];
+	const initialApplications = Array.isArray(initialData?.my_applications)
+		? initialData.my_applications
+		: [];
+	const initialLatestApplication = initialApplications[0] || null;
+	const initialOpenPrivateApplication =
+		!initialCurrentMembership &&
+		initialProgram?.access_mode === 'private_request' &&
+		initialLatestApplication &&
+		OPEN_APPLICATION_STATUSES.includes(initialLatestApplication.status)
+			? initialLatestApplication
+			: null;
+	const initialApplicationTier =
+		(initialOpenPrivateApplication?.selected_tier_id &&
+			initialTiers.find((tier) => tier.id === initialOpenPrivateApplication.selected_tier_id)) ||
+		null;
 	const initialCurrentUserProfile = initialData?.current_user_profile || null;
 	const initialPaymentRedirect = initialData?.payment_redirect || null;
 	const initialHandoff = parseMembershipHandoffParams(page?.url?.searchParams);
 	const initialHandoffTier =
 		(initialHandoff.tier && initialTiers.find((tier) => tier.id === initialHandoff.tier)) || null;
 	const initialMatchedTier =
+		initialApplicationTier ||
 		initialHandoffTier ||
 		(initialCurrentMembership?.tier_id &&
 			initialTiers.find((tier) => tier.id === initialCurrentMembership.tier_id)) ||
@@ -72,6 +90,8 @@
 		initialTiers?.[0] ||
 		null;
 	const initialBillingInterval = (() => {
+		if (initialOpenPrivateApplication?.billing_interval === 'year') return 'year';
+		if (initialOpenPrivateApplication?.billing_interval === 'month') return 'month';
 		if (initialHandoff.interval === 'year') {
 			if (
 				!initialMatchedTier ||
@@ -84,7 +104,25 @@
 		}
 		if (initialHandoff.interval === 'month') return 'month';
 		if (initialCurrentMembership?.interval_unit === 'year') return 'year';
+		if (
+			initialMatchedTier &&
+			initialMatchedTier.billing_type !== 'one_time' &&
+			(initialMatchedTier.monthly_amount_cents === null ||
+				initialMatchedTier.monthly_amount_cents === undefined) &&
+			(initialMatchedTier.amount_cents === null || initialMatchedTier.amount_cents === undefined) &&
+			initialMatchedTier.annual_amount_cents !== null &&
+			initialMatchedTier.annual_amount_cents !== undefined
+		) {
+			return 'year';
+		}
 		return 'month';
+	})();
+	const initialApplicationCustomDollars = (() => {
+		const rawCents = initialOpenPrivateApplication?.custom_amount_cents;
+		if (rawCents === null || rawCents === undefined || rawCents === '') return '';
+		const cents = Number(rawCents);
+		if (!Number.isFinite(cents) || cents < 0) return '';
+		return cents > 0 ? (cents / 100).toFixed(2) : '0.00';
 	})();
 
 	const group = $derived(data?.group || null);
@@ -114,7 +152,8 @@
 	});
 
 	let selectedTierId = $state(
-		initialHandoffTier?.id ||
+		initialApplicationTier?.id ||
+			initialHandoffTier?.id ||
 			initialCurrentMembership?.tier_id ||
 			initialMatchedTier?.id ||
 			initialProgram?.default_tier_id ||
@@ -125,10 +164,19 @@
 	/** @type {Record<string, any>} */
 	let answers = $state({});
 	let memberProfile = $state({
-		full_name: initialCurrentUserProfile?.full_name || '',
-		email: initialCurrentUserProfile?.email || initialData?.current_user_email || '',
-		phone: initialCurrentUserProfile?.phone || ''
+		full_name:
+			initialOpenPrivateApplication?.contact_full_name ||
+			initialCurrentUserProfile?.full_name ||
+			'',
+		email:
+			initialOpenPrivateApplication?.contact_email ||
+			initialCurrentUserProfile?.email ||
+			initialData?.current_user_email ||
+			'',
+		phone: initialOpenPrivateApplication?.contact_phone || initialCurrentUserProfile?.phone || ''
 	});
+	/** @type {any} */
+	let submittedApplication = $state(null);
 	/** @type {any} */
 	let autoActivatedMembership = $state(null);
 	let autoJoinAttempted = $state(false);
@@ -159,10 +207,22 @@
 	let redirectSuppressAutoPrepare = $state(Boolean(initialPaymentRedirect));
 	let redirectHandled = $state(false);
 	let customMonthlyInput = $state(
-		initialHandoff.amount && initialBillingInterval !== 'year' ? initialHandoff.amount : ''
+		initialApplicationCustomDollars
+			? initialBillingInterval !== 'year'
+				? initialApplicationCustomDollars
+				: ''
+			: initialHandoff.amount && initialBillingInterval !== 'year'
+				? initialHandoff.amount
+				: ''
 	);
 	let customAnnualInput = $state(
-		initialHandoff.amount && initialBillingInterval === 'year' ? initialHandoff.amount : ''
+		initialApplicationCustomDollars
+			? initialBillingInterval === 'year'
+				? initialApplicationCustomDollars
+				: ''
+			: initialHandoff.amount && initialBillingInterval === 'year'
+				? initialHandoff.amount
+				: ''
 	);
 	let preparingPayment = $state(false);
 	let paymentFormReady = $state(false);
@@ -236,6 +296,9 @@
 			return Math.round(parsed * 100);
 		})()
 	);
+	const selectedTierOneTimeCents = $derived(
+		selectedTier?.billing_type === 'one_time' ? Number(selectedTier?.amount_cents || 0) : 0
+	);
 	const selectedTierMonthlyCents = $derived(
 		selectedTier?.monthly_amount_cents === null || selectedTier?.monthly_amount_cents === undefined
 			? Number(selectedTier?.amount_cents || 0)
@@ -273,17 +336,56 @@
 				? true
 				: selectedTierAllowsCustom
 					? Number(customAmountCents || 0) > 0
-					: selectedBillingInterval === 'year'
-						? Number(selectedTierAnnualCents || 0) > 0
-						: Number(selectedTierMonthlyCents || 0) > 0)
+					: selectedTier.billing_type === 'one_time'
+						? Number(selectedTierOneTimeCents || 0) > 0
+						: selectedBillingInterval === 'year'
+							? Number(selectedTierAnnualCents || 0) > 0
+							: Number(selectedTierMonthlyCents || 0) > 0)
 		)
 	);
 	const selectedTierBlockedByStripe = $derived(Boolean(requiresPayment && !stripeReady));
-	const latestApplication = $derived(myApplications[0] || null);
+	const latestApplication = $derived.by(() => {
+		const serverLatest = myApplications[0] || null;
+		if (!submittedApplication) return serverLatest;
+		if (serverLatest && serverLatest.id === submittedApplication.id) return serverLatest;
+		return submittedApplication;
+	});
+	const isPrivate = $derived(accessMode === 'private_request');
+	const openPrivateApplication = $derived(
+		!currentMembership &&
+			isPrivate &&
+			latestApplication &&
+			OPEN_APPLICATION_STATUSES.includes(latestApplication.status)
+			? latestApplication
+			: null
+	);
+	const hasPendingPrivateApplication = $derived(
+		Boolean(
+			openPrivateApplication && PENDING_APPLICATION_STATUSES.includes(openPrivateApplication.status)
+		)
+	);
+	const isApplicationTierLocked = $derived(Boolean(openPrivateApplication?.selected_tier_id));
+	const isApplicationIntervalLocked = $derived(
+		Boolean(
+			openPrivateApplication &&
+			(hasPendingPrivateApplication ||
+				openPrivateApplication.billing_interval === 'month' ||
+				openPrivateApplication.billing_interval === 'year' ||
+				selectedTierIsFreeOrOneTime)
+		)
+	);
+	const isApplicationCustomAmountLocked = $derived(
+		Boolean(
+			openPrivateApplication &&
+			(hasPendingPrivateApplication ||
+				(openPrivateApplication.custom_amount_cents !== null &&
+					openPrivateApplication.custom_amount_cents !== undefined))
+		)
+	);
 	const canCompletePrivatePayment = $derived(
 		Boolean(
-			latestApplication &&
-			['approved', 'payment_pending'].includes(latestApplication.status) &&
+			openPrivateApplication &&
+			['approved', 'payment_pending'].includes(openPrivateApplication.status) &&
 			requiresPayment
 		)
 	);
@@ -294,7 +396,6 @@
 			Number(customAmountCents || 0) < Math.max(1, selectedTierMinAmountCents)
 		)
 	);
-	const isPrivate = $derived(accessMode === 'private_request');
 	const hasRedirectParams = $derived.by(() => {
 		const params = page?.url?.searchParams;
 		return Boolean(
@@ -365,35 +466,85 @@
 	const currentPrice = $derived(
 		selectedTierAllowsCustom
 			? Number(customAmountCents || 0)
-			: selectedBillingInterval === 'year' && selectedTierAnnualCents !== null
-				? selectedTierAnnualCents
-				: selectedTierMonthlyCents
+			: selectedTier?.billing_type === 'one_time'
+				? selectedTierOneTimeCents
+				: selectedBillingInterval === 'year' && selectedTierAnnualCents !== null
+					? selectedTierAnnualCents
+					: selectedTierMonthlyCents
 	);
+
+	$effect(() => {
+		const lockedApp = openPrivateApplication;
+		if (!lockedApp) return;
+		const lockedTierId = lockedApp.selected_tier_id || '';
+		const lockedInterval =
+			lockedApp.billing_interval === 'year'
+				? 'year'
+				: lockedApp.billing_interval === 'month'
+					? 'month'
+					: null;
+		const rawCustomCents = lockedApp.custom_amount_cents;
+		const hasLockedCustom =
+			rawCustomCents !== null && rawCustomCents !== undefined && rawCustomCents !== '';
+		untrack(() => {
+			if (
+				lockedTierId &&
+				tiers.some((tier) => tier.id === lockedTierId) &&
+				selectedTierId !== lockedTierId
+			) {
+				selectedTierId = lockedTierId;
+			}
+			const nextInterval = lockedInterval || selectedBillingInterval;
+			if (lockedInterval && selectedBillingInterval !== lockedInterval) {
+				selectedBillingInterval = lockedInterval;
+			}
+			if (hasLockedCustom) {
+				const cents = Number(rawCustomCents);
+				if (Number.isFinite(cents) && cents >= 0) {
+					const formatted = cents > 0 ? (cents / 100).toFixed(2) : '0.00';
+					if (nextInterval === 'year') {
+						if (customAnnualInput !== formatted) customAnnualInput = formatted;
+						if (customMonthlyInput !== '') customMonthlyInput = '';
+					} else {
+						if (customMonthlyInput !== formatted) customMonthlyInput = formatted;
+						if (customAnnualInput !== '') customAnnualInput = '';
+					}
+				}
+			}
+		});
+	});
 
 	function applyHandoffState(prefill) {
 		if (!tiers.length) return;
-		const tierMatch = tiers.find((tier) => tier.id === prefill.tier) || null;
+		const tierMatch = !isApplicationTierLocked
+			? tiers.find((tier) => tier.id === prefill.tier) || null
+			: null;
 		const activeTier = tierMatch || tiers.find((tier) => tier.id === selectedTierId) || tiers[0];
-		if (tierMatch) {
-			selectedTierId = tierMatch.id;
-		} else if (!selectedTierId && activeTier?.id) {
-			selectedTierId = activeTier.id;
+		if (!isApplicationTierLocked) {
+			if (tierMatch) {
+				selectedTierId = tierMatch.id;
+			} else if (!selectedTierId && activeTier?.id) {
+				selectedTierId = activeTier.id;
+			}
 		}
 
 		let nextInterval = selectedBillingInterval;
-		if (prefill.interval === 'year') {
-			const supportsYear =
-				!activeTier ||
-				(activeTier.annual_amount_cents !== null && activeTier.annual_amount_cents !== undefined) ||
-				activeTier.allow_custom_amount === true;
-			nextInterval = supportsYear ? 'year' : 'month';
-			selectedBillingInterval = nextInterval;
-		} else if (prefill.interval === 'month') {
-			nextInterval = 'month';
-			selectedBillingInterval = 'month';
+		if (!isApplicationIntervalLocked) {
+			if (prefill.interval === 'year') {
+				const supportsYear =
+					!activeTier ||
+					(activeTier.annual_amount_cents !== null &&
+						activeTier.annual_amount_cents !== undefined) ||
+					activeTier.allow_custom_amount === true;
+				nextInterval = supportsYear ? 'year' : 'month';
+				selectedBillingInterval = nextInterval;
+			} else if (prefill.interval === 'month') {
+				nextInterval = 'month';
+				selectedBillingInterval = 'month';
+			}
 		}
 
-		if (prefill.amount) {
+		if (prefill.amount && !isApplicationCustomAmountLocked) {
 			if (nextInterval === 'year') {
 				customAnnualInput = prefill.amount;
 				customMonthlyInput = '';
@@ -826,7 +977,7 @@
 				: null;
 		return {
 			tier_id: selectedTierId,
-			billing_interval: selectedBillingInterval,
+			billing_interval: selectedTier?.billing_type === 'one_time' ? null : selectedBillingInterval,
 			application_id: payableApplicationId,
 			custom_amount_cents: selectedTierAllowsCustom ? customAmountCents : null,
 			profile: buildProfilePayload()
@@ -1074,20 +1225,22 @@
 		try {
 			busy = true;
 			setFeedback();
-			await api(`/api/groups/${group.slug}/membership/apply`, {
+			const createdApplication = await api(`/api/groups/${group.slug}/membership/apply`, {
 				method: 'POST',
 				body: JSON.stringify({
 					selected_tier_id: selectedTierId,
-					billing_interval: selectedBillingInterval,
+					billing_interval:
+						selectedTier?.billing_type === 'one_time' ? null : selectedBillingInterval,
 					custom_amount_cents: selectedTierAllowsCustom ? customAmountCents : null,
 					profile: profilePayload,
 					answers: collectAnswersPayload()
 				})
 			});
+			if (createdApplication) {
+				submittedApplication = createdApplication;
+			}
 			setFeedback('Application submitted. You will receive an update after review.');
-			setTimeout(() => {
-				window.location.reload();
-			}, 700);
+			await refreshPageData();
 		} catch (applyError) {
 			setFeedback('', applyError?.message || 'Unable to submit application.');
 		} finally {
@@ -1161,6 +1314,7 @@
 	}
 
 	function selectBillingInterval(interval) {
+		if (isApplicationIntervalLocked) return;
 		selectedBillingInterval = interval;
 		forceUpgradeCheckout = false;
 		redirectSuppressAutoPrepare = false;
@@ -1255,6 +1409,7 @@
 	}
 
 	function switchBillingInterval(nextInterval) {
+		if (isApplicationIntervalLocked) return;
 		forceUpgradeCheckout = false;
 		redirectSuppressAutoPrepare = false;
 		if (nextInterval === 'year') {
@@ -1271,14 +1426,20 @@
 	}
 
 	function selectTier(tier) {
+		if (isApplicationTierLocked && tier?.id !== openPrivateApplication?.selected_tier_id) {
+			return;
+		}
 		const isSameTier = selectedTierId === tier.id;
 		selectedTierId = tier.id;
-		if (!isSameTier) {
+		if (!isSameTier && !isApplicationCustomAmountLocked) {
 			customMonthlyInput = '';
 			customAnnualInput = '';
 		}
 		forceUpgradeCheckout = false;
 		redirectSuppressAutoPrepare = false;
+		if (isApplicationIntervalLocked) {
+			return;
+		}
 		// Preserve current interval when supported; otherwise auto-select an available interval
 		const hasMonthly =
 			tier.monthly_amount_cents !== null && tier.monthly_amount_cents !== undefined;
@@ -1303,17 +1464,18 @@
 	}
 
 	function handleCustomAmountTyping(interval, event) {
+		if (isApplicationCustomAmountLocked) return;
 		const value = event?.currentTarget?.value ?? '';
 		redirectSuppressAutoPrepare = false;
 		if (interval === 'year') {
 			customAnnualInput = value;
 			if (String(value).trim()) customMonthlyInput = '';
-			selectedBillingInterval = 'year';
+			if (!isApplicationIntervalLocked) selectedBillingInterval = 'year';
 			return;
 		}
 		customMonthlyInput = value;
 		if (String(value).trim()) customAnnualInput = '';
-		selectedBillingInterval = 'month';
+		if (!isApplicationIntervalLocked) selectedBillingInterval = 'month';
 	}
 
 	function getMembershipTierSummary(tier, membership) {
@@ -2112,8 +2274,18 @@
 							<IconSparkles class="h-5 w-5 text-white" />
 						</div>
 						<div class="section-header-text">
-							<h2 class="section-title">Choose Your Tier</h2>
-							<p class="section-subtitle">Select the membership level that's right for you</p>
+							<h2 class="section-title">
+								{isApplicationTierLocked ? 'Your Membership Tier' : 'Choose Your Tier'}
+							</h2>
+							<p class="section-subtitle">
+								{#if hasPendingPrivateApplication}
+									Locked to your submitted application while under review
+								{:else if isApplicationTierLocked}
+									Locked to your approved application terms
+								{:else}
+									Select the membership level that's right for you
+								{/if}
+							</p>
 						</div>
 					</div>
 
@@ -2130,6 +2302,7 @@
 									type="button"
 									class="billing-option"
 									class:active={selectedBillingInterval === 'month'}
+									disabled={isApplicationIntervalLocked && selectedBillingInterval !== 'month'}
 									onclick={() => switchBillingInterval('month')}
 								>
 									<span class="billing-label">Monthly</span>
@@ -2139,6 +2312,7 @@
 									type="button"
 									class="billing-option relative"
 									class:active={selectedBillingInterval === 'year'}
+									disabled={isApplicationIntervalLocked && selectedBillingInterval !== 'year'}
 									onclick={() => switchBillingInterval('year')}
 								>
 									<span class="billing-label">Annual</span>
@@ -2162,6 +2336,7 @@
 						<div class="tiers-grid">
 							{#each tiers as tier, i (tier.id)}
 								{@const isSelected = selectedTierId === tier.id}
+								{@const isLockedOut = isApplicationTierLocked && !isSelected}
 								{@const TierIcon = getTierIcon(i)}
 								{@const monthlyPrice = getTierPrice(tier, 'month')}
 								{@const annualPrice = getTierPrice(tier, 'year')}
@@ -2173,9 +2348,16 @@
 									type="button"
 									class="tier-card"
 									class:selected={isSelected}
+									class:locked-out={isLockedOut}
+									disabled={isLockedOut}
+									aria-disabled={isLockedOut}
 									onclick={() => selectTier(tier)}
 								>
-									{#if i === 1 && tiers.length > 1}
+									{#if isSelected && isApplicationTierLocked}
+										<span class="chip preset-filled-primary-500 absolute -top-2 right-3">
+											{hasPendingPrivateApplication ? 'Requested' : 'Approved'}
+										</span>
+									{:else if i === 1 && tiers.length > 1}
 										<span class="chip preset-filled-secondary-500 absolute -top-2 right-3"
 											>Popular</span
 										>
@@ -2205,7 +2387,9 @@
 												{#if customCents > 0}
 													<span class="tier-price">{formatMembershipPrice(customCents)}</span>
 													<span class="tier-period"
-														>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+														>{tier.billing_type === 'one_time'
+															? ' one-time'
+															: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 													>
 												{:else}
 													<span class="tier-price">Enter amount</span>
@@ -2213,12 +2397,15 @@
 											{:else if tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
 												<span class="tier-price">Custom</span>
 												<span class="tier-period"
-													>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+													>{tier.billing_type === 'one_time'
+														? ' one-time'
+														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 												>
 											{:else if isFreeOrOneTimeMembershipTier(tier)}
 												<span class="tier-price">Free</span>
 											{:else if tier.billing_type === 'one_time'}
 												<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
+												<span class="tier-period"> one-time</span>
 											{:else}
 												<span class="tier-price"
 													>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
@@ -2252,11 +2439,13 @@
 												<input
 													class="custom-input"
 													type="number"
-													aria-label={`Your ${selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
+													aria-label={`Your ${tier.billing_type === 'one_time' ? 'one-time' : selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
 													min={(Math.max(0, selectedTierMinAmountCents) / 100).toFixed(2)}
 													step="0.01"
 													inputmode="decimal"
 													placeholder="0.00"
+													disabled={isApplicationCustomAmountLocked}
+													readonly={isApplicationCustomAmountLocked}
 													value={selectedBillingInterval === 'year'
 														? customAnnualInput
 														: customMonthlyInput}
@@ -2265,14 +2454,18 @@
 														handleCustomAmountTyping(selectedBillingInterval, event)}
 												/>
 												<span class="custom-suffix"
-													>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+													>{tier.billing_type === 'one_time'
+														? 'one-time'
+														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 												>
 											</div>
 											{#if selectedTierMinAmountCents > 0}
 												<p class="custom-minimum">
 													Minimum {formatMembershipPrice(
 														selectedTierMinAmountCents
-													)}/{selectedBillingInterval === 'year' ? 'year' : 'month'}
+													)}{tier.billing_type === 'one_time'
+														? ' one-time'
+														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}
 												</p>
 											{/if}
 										</div>
@@ -2326,7 +2519,9 @@
 								class="section-icon-ring"
 								class:private={Boolean(currentUserId && isPrivate && !canCompletePrivatePayment)}
 							>
-								{#if currentUserId && isPrivate && !canCompletePrivatePayment}
+								{#if currentUserId && hasPendingPrivateApplication}
+									<IconClock class="h-5 w-5 text-white" />
+								{:else if currentUserId && isPrivate && !canCompletePrivatePayment}
 									<IconLock class="h-5 w-5 text-white" />
 								{:else if !currentUserId}
 									<IconMail class="text-surface-950 h-5 w-5" />
@@ -2336,7 +2531,9 @@
 							</div>
 							<div class="section-header-text">
 								<h2 class="section-title">
-									{#if currentUserId && isPrivate && !canCompletePrivatePayment}
+									{#if currentUserId && hasPendingPrivateApplication}
+										Application Under Review
+									{:else if currentUserId && isPrivate && !canCompletePrivatePayment}
 										Membership Application
 									{:else}
 										Complete Your Membership
@@ -2345,6 +2542,8 @@
 								<p class="section-subtitle">
 									{#if !currentUserId}
 										Enter your contact details and we'll email a magic link to finish joining.
+									{:else if hasPendingPrivateApplication}
+										Your membership request has been submitted to group organizers for review
 									{:else if isPrivate && !canCompletePrivatePayment}
 										Review your details and submit your request to join this group
 									{:else if requiresPayment}
@@ -2370,12 +2569,19 @@
 											{selectedBillingInterval === 'year' ? 'Annual' : 'Monthly'}
 										</span>
 									</div>
+								{:else if selectedTier?.billing_type === 'one_time' && currentPrice > 0}
+									<div class="summary-row">
+										<span class="summary-label">Billing Interval</span>
+										<span class="summary-value">One-time</span>
+									</div>
 								{/if}
 								<div class="summary-row">
 									<span class="summary-label">Amount</span>
 									<span class="summary-value price">
 										{#if selectedTierIsFreeOrOneTime}
-											{formatMembershipPrice(currentPrice)}
+											{selectedTier?.billing_type === 'one_time' && currentPrice > 0
+												? `${formatMembershipPrice(currentPrice)} one-time`
+												: formatMembershipPrice(currentPrice)}
 										{:else if selectedTierAllowsCustom && currentPrice <= 0}
 											Choose amount
 										{:else}
@@ -2387,7 +2593,7 @@
 								</div>
 							</div>
 
-							{#if selectedTierBlockedByStripe}
+							{#if selectedTierBlockedByStripe && !hasPendingPrivateApplication}
 								<div class="notice warning">
 									<IconAlertCircle class="h-5 w-5" />
 									<div>
@@ -2414,355 +2620,416 @@
 								</div>
 							{/if}
 
-							<!-- Scoped Contact Fields (shared across guest handoff, application, and checkout) -->
-							<div class="form-section">
-								<div class="form-section-header">
-									<IconUser class="h-4 w-4" />
-									<h3>Your Contact Details</h3>
-								</div>
-								<p class="form-hint">
-									Saved for this group's membership only — using an alternate name or phone here
-									will not overwrite an existing global profile.
-								</p>
-
-								<div class="form-fields">
-									<div class="form-field">
-										<label for="membership-contact-name">Full Name *</label>
-										<input
-											id="membership-contact-name"
-											name="full_name"
-											type="text"
-											autocomplete="name"
-											placeholder="Your full name"
-											bind:value={memberProfile.full_name}
-										/>
-									</div>
-									<div class="form-field">
-										<label for="membership-contact-email">Email Address *</label>
-										<input
-											id="membership-contact-email"
-											name="email"
-											type="email"
-											autocomplete="email"
-											placeholder="you@example.com"
-											bind:value={memberProfile.email}
-										/>
-									</div>
-									<div class="form-field">
-										<label for="membership-contact-phone">Phone Number (Optional)</label>
-										<input
-											id="membership-contact-phone"
-											name="phone"
-											type="tel"
-											autocomplete="tel"
-											placeholder="(555) 123-4567"
-											bind:value={memberProfile.phone}
-										/>
-									</div>
-								</div>
-							</div>
-
-							{#if !currentUserId}
-								<form
-									class="guest-magic-form"
-									data-testid="guest-magic-link-form"
-									onsubmit={submitGuestMagicLink}
-									novalidate
+							{#if currentUserId && hasPendingPrivateApplication}
+								<div
+									class="pending-application-card"
+									data-testid="membership-application-pending-card"
+									role="status"
 								>
-									<input
-										type="text"
-										name="website"
-										bind:value={guestHoneypot}
-										autocomplete="off"
-										tabindex="-1"
-										aria-hidden="true"
-										class="honeypot-field"
-									/>
-									<TurnstileVerification
-										bind:this={guestTurnstile}
-										bind:busy={guestMagicLinkBusy}
-										variant="modal"
-										enabled={data?.turnstile_enabled !== false}
-									/>
+									<div class="pending-application-header">
+										<span class="status-chip pending">
+											{openPrivateApplication?.status === 'under_review'
+												? 'Under review'
+												: 'Submitted'}
+										</span>
+										{#if openPrivateApplication?.submitted_at}
+											<span class="pending-application-date">
+												Submitted {new Date(openPrivateApplication.submitted_at).toLocaleDateString(
+													undefined,
+													{
+														month: 'short',
+														day: 'numeric',
+														year: 'numeric'
+													}
+												)}
+											</span>
+										{/if}
+									</div>
+									<p class="pending-application-copy">
+										Your application for <strong>{selectedTier?.name || 'this tier'}</strong> is being
+										reviewed by group organizers. We'll email you when your request is approved so you
+										can return here and finish activating your membership.
+									</p>
+									<div class="pending-application-details">
+										<div class="summary-row">
+											<span class="summary-label">Applicant</span>
+											<span class="summary-value">
+												{openPrivateApplication?.contact_full_name ||
+													memberProfile.full_name ||
+													'—'}
+											</span>
+										</div>
+										<div class="summary-row">
+											<span class="summary-label">Email</span>
+											<span class="summary-value">
+												{openPrivateApplication?.contact_email || memberProfile.email || '—'}
+											</span>
+										</div>
+										{#if openPrivateApplication?.contact_phone || memberProfile.phone}
+											<div class="summary-row">
+												<span class="summary-label">Phone</span>
+												<span class="summary-value">
+													{openPrivateApplication?.contact_phone || memberProfile.phone}
+												</span>
+											</div>
+										{/if}
+									</div>
+								</div>
+							{:else}
+								<!-- Scoped Contact Fields (shared across guest handoff, application, and checkout) -->
+								<div class="form-section">
+									<div class="form-section-header">
+										<IconUser class="h-4 w-4" />
+										<h3>Your Contact Details</h3>
+									</div>
+									<p class="form-hint">
+										Saved for this group's membership only — using an alternate name or phone here
+										will not overwrite an existing global profile.
+									</p>
 
-									{#if magicLinkSentEmail}
-										<div class="notice" role="status" data-testid="guest-magic-link-sent">
-											<IconCheckCircle class="h-5 w-5" />
-											<div>
-												<p class="notice-title">Check your email to finish</p>
-												<p class="notice-text">
-													We sent a magic link to <strong>{magicLinkSentEmail}</strong>.
-													{canAutoJoinFreeMembershipTier(program, selectedTier)
-														? 'Open it in this browser to activate your membership automatically.'
-														: 'Open it in this browser to continue with your saved selection and contact details.'}
-												</p>
+									<div class="form-fields">
+										<div class="form-field">
+											<label for="membership-contact-name">Full Name *</label>
+											<input
+												id="membership-contact-name"
+												name="full_name"
+												type="text"
+												autocomplete="name"
+												placeholder="Your full name"
+												bind:value={memberProfile.full_name}
+											/>
+										</div>
+										<div class="form-field">
+											<label for="membership-contact-email">Email Address *</label>
+											<input
+												id="membership-contact-email"
+												name="email"
+												type="email"
+												autocomplete="email"
+												placeholder="you@example.com"
+												bind:value={memberProfile.email}
+											/>
+										</div>
+										<div class="form-field">
+											<label for="membership-contact-phone">Phone Number (Optional)</label>
+											<input
+												id="membership-contact-phone"
+												name="phone"
+												type="tel"
+												autocomplete="tel"
+												placeholder="(555) 123-4567"
+												bind:value={memberProfile.phone}
+											/>
+										</div>
+									</div>
+								</div>
+
+								{#if !currentUserId}
+									<form
+										class="guest-magic-form"
+										data-testid="guest-magic-link-form"
+										onsubmit={submitGuestMagicLink}
+										novalidate
+									>
+										<input
+											type="text"
+											name="website"
+											bind:value={guestHoneypot}
+											autocomplete="off"
+											tabindex="-1"
+											aria-hidden="true"
+											class="honeypot-field"
+										/>
+										<TurnstileVerification
+											bind:this={guestTurnstile}
+											bind:busy={guestMagicLinkBusy}
+											variant="modal"
+											enabled={data?.turnstile_enabled !== false}
+										/>
+
+										{#if magicLinkSentEmail}
+											<div class="notice" role="status" data-testid="guest-magic-link-sent">
+												<IconCheckCircle class="h-5 w-5" />
+												<div>
+													<p class="notice-title">Check your email to finish</p>
+													<p class="notice-text">
+														We sent a magic link to <strong>{magicLinkSentEmail}</strong>.
+														{canAutoJoinFreeMembershipTier(program, selectedTier)
+															? 'Open it in this browser to activate your membership automatically.'
+															: 'Open it in this browser to continue with your saved selection and contact details.'}
+													</p>
+												</div>
+											</div>
+										{/if}
+
+										<button
+											type="submit"
+											data-testid="guest-magic-link-submit"
+											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
+										>
+											{#if guestMagicLinkBusy}
+												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											{:else}
+												<IconMail class="h-5 w-5" />
+											{/if}
+											{#if magicLinkSentEmail}
+												Resend Magic Link
+											{:else if requiresPayment}
+												Email Magic Link to Continue to Checkout
+											{:else}
+												Email Magic Link to Join
+											{/if}
+										</button>
+									</form>
+								{:else if isPrivate && !canCompletePrivatePayment}
+									{#if formFields.length > 0}
+										<div class="form-divider"></div>
+										<div class="form-section">
+											<div class="form-section-header">
+												<IconInfo class="h-4 w-4" />
+												<h3>Additional Questions</h3>
+											</div>
+											<div class="custom-fields">
+												{#each formFields as field (field.id)}
+													<div class="custom-field">
+														<div class="field-label" id={`custom-field-label-${field.id}`}>
+															{field.label}
+														</div>
+														{#if field.help_text}
+															<p class="field-help" id={`custom-field-help-${field.id}`}>
+																{field.help_text}
+															</p>
+														{/if}
+														{#if field.field_type === 'textarea'}
+															<textarea
+																id={`custom-field-${field.id}`}
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																placeholder="Enter your answer..."
+																value={answers[field.id] || ''}
+																oninput={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															></textarea>
+														{:else if field.field_type === 'select'}
+															<select
+																id={`custom-field-${field.id}`}
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																value={answers[field.id] || ''}
+																onchange={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															>
+																<option value="">Select an option</option>
+																{#each readOptions(field) as option}
+																	<option value={option}>{option}</option>
+																{/each}
+															</select>
+														{:else if field.field_type === 'multiselect'}
+															<div
+																class="checkbox-group"
+																role="group"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+															>
+																{#each readOptions(field) as option}
+																	<label class="checkbox-item">
+																		<input
+																			type="checkbox"
+																			checked={Array.isArray(answers[field.id]) &&
+																				answers[field.id].includes(option)}
+																			onchange={(e) =>
+																				toggleMultiOption(
+																					field.id,
+																					option,
+																					e.currentTarget.checked
+																				)}
+																		/>
+																		<span class="checkbox-check"></span>
+																		<span>{option}</span>
+																	</label>
+																{/each}
+															</div>
+														{:else if field.field_type === 'checkbox'}
+															<label class="checkbox-item single">
+																<input
+																	id={`custom-field-${field.id}`}
+																	type="checkbox"
+																	aria-labelledby={`custom-field-label-${field.id} custom-field-checkbox-yes-${field.id}`}
+																	aria-describedby={field.help_text
+																		? `custom-field-help-${field.id}`
+																		: undefined}
+																	checked={answers[field.id] === true}
+																	onchange={(e) =>
+																		(answers = { ...answers, [field.id]: e.currentTarget.checked })}
+																/>
+																<span class="checkbox-check"></span>
+																<span id={`custom-field-checkbox-yes-${field.id}`}>Yes</span>
+															</label>
+														{:else if field.field_type === 'number'}
+															<input
+																id={`custom-field-${field.id}`}
+																type="number"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																placeholder="0"
+																value={answers[field.id] || ''}
+																oninput={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															/>
+														{:else if field.field_type === 'date'}
+															<input
+																id={`custom-field-${field.id}`}
+																type="date"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																value={answers[field.id] || ''}
+																onchange={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															/>
+														{:else if field.field_type === 'email'}
+															<input
+																id={`custom-field-${field.id}`}
+																type="email"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																placeholder="email@example.com"
+																value={answers[field.id] || ''}
+																oninput={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															/>
+														{:else}
+															<input
+																id={`custom-field-${field.id}`}
+																type="text"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																placeholder="Enter your answer..."
+																value={answers[field.id] || ''}
+																oninput={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															/>
+														{/if}
+													</div>
+												{/each}
 											</div>
 										</div>
 									{/if}
 
 									<button
-										type="submit"
-										data-testid="guest-magic-link-submit"
-										class="btn preset-filled-primary-500 w-full px-7 py-4"
-										disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
-									>
-										{#if guestMagicLinkBusy}
-											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
-										{:else}
-											<IconMail class="h-5 w-5" />
-										{/if}
-										{#if magicLinkSentEmail}
-											Resend Magic Link
-										{:else if requiresPayment}
-											Email Magic Link to Continue to Checkout
-										{:else}
-											Email Magic Link to Join
-										{/if}
-									</button>
-								</form>
-							{:else if isPrivate && !canCompletePrivatePayment}
-								{#if formFields.length > 0}
-									<div class="form-divider"></div>
-									<div class="form-section">
-										<div class="form-section-header">
-											<IconInfo class="h-4 w-4" />
-											<h3>Additional Questions</h3>
-										</div>
-										<div class="custom-fields">
-											{#each formFields as field (field.id)}
-												<div class="custom-field">
-													<div class="field-label" id={`custom-field-label-${field.id}`}>
-														{field.label}
-													</div>
-													{#if field.help_text}
-														<p class="field-help" id={`custom-field-help-${field.id}`}>
-															{field.help_text}
-														</p>
-													{/if}
-													{#if field.field_type === 'textarea'}
-														<textarea
-															id={`custom-field-${field.id}`}
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															placeholder="Enter your answer..."
-															value={answers[field.id] || ''}
-															oninput={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														></textarea>
-													{:else if field.field_type === 'select'}
-														<select
-															id={`custom-field-${field.id}`}
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															value={answers[field.id] || ''}
-															onchange={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														>
-															<option value="">Select an option</option>
-															{#each readOptions(field) as option}
-																<option value={option}>{option}</option>
-															{/each}
-														</select>
-													{:else if field.field_type === 'multiselect'}
-														<div
-															class="checkbox-group"
-															role="group"
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-														>
-															{#each readOptions(field) as option}
-																<label class="checkbox-item">
-																	<input
-																		type="checkbox"
-																		checked={Array.isArray(answers[field.id]) &&
-																			answers[field.id].includes(option)}
-																		onchange={(e) =>
-																			toggleMultiOption(field.id, option, e.currentTarget.checked)}
-																	/>
-																	<span class="checkbox-check"></span>
-																	<span>{option}</span>
-																</label>
-															{/each}
-														</div>
-													{:else if field.field_type === 'checkbox'}
-														<label class="checkbox-item single">
-															<input
-																id={`custom-field-${field.id}`}
-																type="checkbox"
-																aria-labelledby={`custom-field-label-${field.id} custom-field-checkbox-yes-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
-																checked={answers[field.id] === true}
-																onchange={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.checked })}
-															/>
-															<span class="checkbox-check"></span>
-															<span id={`custom-field-checkbox-yes-${field.id}`}>Yes</span>
-														</label>
-													{:else if field.field_type === 'number'}
-														<input
-															id={`custom-field-${field.id}`}
-															type="number"
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															placeholder="0"
-															value={answers[field.id] || ''}
-															oninput={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														/>
-													{:else if field.field_type === 'date'}
-														<input
-															id={`custom-field-${field.id}`}
-															type="date"
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															value={answers[field.id] || ''}
-															onchange={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														/>
-													{:else if field.field_type === 'email'}
-														<input
-															id={`custom-field-${field.id}`}
-															type="email"
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															placeholder="email@example.com"
-															value={answers[field.id] || ''}
-															oninput={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														/>
-													{:else}
-														<input
-															id={`custom-field-${field.id}`}
-															type="text"
-															aria-labelledby={`custom-field-label-${field.id}`}
-															aria-describedby={field.help_text
-																? `custom-field-help-${field.id}`
-																: undefined}
-															placeholder="Enter your answer..."
-															value={answers[field.id] || ''}
-															oninput={(e) =>
-																(answers = { ...answers, [field.id]: e.currentTarget.value })}
-														/>
-													{/if}
-												</div>
-											{/each}
-										</div>
-									</div>
-								{/if}
-
-								<button
-									type="button"
-									class="btn preset-filled-primary-500 w-full px-7 py-4"
-									onclick={submitApplication}
-									disabled={busy}
-								>
-									{#if busy}
-										<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
-									{:else}
-										<IconSend class="h-5 w-5" />
-									{/if}
-									Submit Application
-								</button>
-							{:else}
-								<!-- Active Stripe Payment Section -->
-								{#if requiresPayment}
-									<div class="form-divider"></div>
-									<div class="form-section" data-testid="membership-stripe-payment-section">
-										<div class="form-section-header">
-											<IconCreditCard class="h-4 w-4" />
-											<h3>Secure Payment</h3>
-										</div>
-										<p class="form-hint">
-											Enter your card details below. Payment is securely processed by Stripe.
-										</p>
-										<div class="stripe-container">
-											{#if preparingPayment}
-												<p class="stripe-loading">Loading secure payment form…</p>
-											{/if}
-											<div class="stripe-element" bind:this={paymentElementHost}></div>
-											{#if redirectSuppressAutoPrepare && redirectState !== 'processing' && !preparingPayment && !paymentFormReady}
-												<div class="stripe-retry">
-													<button
-														type="button"
-														class="btn preset-outlined-surface-500"
-														onclick={resetRedirectCheckoutBlock}
-													>
-														Try Another Payment Method
-													</button>
-												</div>
-											{:else if !preparingPayment && !paymentFormReady}
-												<p class="stripe-loading">
-													Payment form will appear once details are complete.
-												</p>
-											{/if}
-										</div>
-									</div>
-								{/if}
-
-								{#if canCompletePrivatePayment}
-									<button
 										type="button"
 										class="btn preset-filled-primary-500 w-full px-7 py-4"
-										onclick={submitInlinePayment}
-										disabled={busy ||
-											preparingPayment ||
-											selectedTierBlockedByStripe ||
-											customAmountInvalidForPaid ||
-											!paymentFormComplete}
+										onclick={submitApplication}
+										disabled={busy || customAmountInvalidForPaid}
 									>
 										{#if busy}
 											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 										{:else}
-											<IconCreditCard class="h-5 w-5" />
+											<IconSend class="h-5 w-5" />
 										{/if}
-										Complete Payment
-									</button>
-								{:else if requiresPayment}
-									<button
-										type="button"
-										class="btn preset-filled-primary-500 w-full px-7 py-4"
-										onclick={submitInlinePayment}
-										disabled={busy ||
-											preparingPayment ||
-											selectedTierBlockedByStripe ||
-											customAmountInvalidForPaid ||
-											!paymentFormComplete}
-									>
-										{#if busy}
-											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
-										{:else}
-											<IconCreditCard class="h-5 w-5" />
-										{/if}
-										Pay & Join
+										Submit Application
 									</button>
 								{:else}
-									<button
-										type="button"
-										class="btn preset-filled-primary-500 w-full px-7 py-4"
-										onclick={() => joinNow()}
-										disabled={busy}
-									>
-										{#if busy}
-											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
-										{:else}
-											<IconCheckCircle class="h-5 w-5" />
-										{/if}
-										{currentPrice <= 0 ? 'Join Free' : 'Join'}
-									</button>
+									<!-- Active Stripe Payment Section -->
+									{#if requiresPayment}
+										<div class="form-divider"></div>
+										<div class="form-section" data-testid="membership-stripe-payment-section">
+											<div class="form-section-header">
+												<IconCreditCard class="h-4 w-4" />
+												<h3>Secure Payment</h3>
+											</div>
+											<p class="form-hint">
+												Enter your card details below. Payment is securely processed by Stripe.
+											</p>
+											<div class="stripe-container">
+												{#if preparingPayment}
+													<p class="stripe-loading">Loading secure payment form…</p>
+												{/if}
+												<div class="stripe-element" bind:this={paymentElementHost}></div>
+												{#if redirectSuppressAutoPrepare && redirectState !== 'processing' && !preparingPayment && !paymentFormReady}
+													<div class="stripe-retry">
+														<button
+															type="button"
+															class="btn preset-outlined-surface-500"
+															onclick={resetRedirectCheckoutBlock}
+														>
+															Try Another Payment Method
+														</button>
+													</div>
+												{:else if !preparingPayment && !paymentFormReady}
+													<p class="stripe-loading">
+														Payment form will appear once details are complete.
+													</p>
+												{/if}
+											</div>
+										</div>
+									{/if}
+
+									{#if canCompletePrivatePayment}
+										<button
+											type="button"
+											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											onclick={submitInlinePayment}
+											disabled={busy ||
+												preparingPayment ||
+												selectedTierBlockedByStripe ||
+												customAmountInvalidForPaid ||
+												!paymentFormComplete}
+										>
+											{#if busy}
+												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											{:else}
+												<IconCreditCard class="h-5 w-5" />
+											{/if}
+											Complete Payment
+										</button>
+									{:else if requiresPayment}
+										<button
+											type="button"
+											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											onclick={submitInlinePayment}
+											disabled={busy ||
+												preparingPayment ||
+												selectedTierBlockedByStripe ||
+												customAmountInvalidForPaid ||
+												!paymentFormComplete}
+										>
+											{#if busy}
+												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											{:else}
+												<IconCreditCard class="h-5 w-5" />
+											{/if}
+											Pay & Join
+										</button>
+									{:else}
+										<button
+											type="button"
+											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											onclick={() => joinNow()}
+											disabled={busy}
+										>
+											{#if busy}
+												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											{:else}
+												<IconCheckCircle class="h-5 w-5" />
+											{/if}
+											{currentPrice <= 0 ? 'Join Free' : 'Join'}
+										</button>
+									{/if}
 								{/if}
 							{/if}
 						</div>
@@ -3565,6 +3832,59 @@
 		font-size: 0.8125rem;
 		color: color-mix(in oklab, white 65%, transparent);
 		line-height: 1.4;
+	}
+
+	.tier-card.locked-out,
+	.billing-option:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	.custom-input:disabled {
+		opacity: 0.7;
+		cursor: not-allowed;
+	}
+
+	.pending-application-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.875rem;
+		padding: 1.125rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-warning-500);
+	}
+
+	.pending-application-header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+
+	.pending-application-date {
+		font-size: 0.75rem;
+		font-weight: 600;
+		color: color-mix(in oklab, white 60%, transparent);
+	}
+
+	.pending-application-copy {
+		margin: 0;
+		font-size: 0.875rem;
+		line-height: 1.5;
+		color: color-mix(in oklab, white 82%, transparent);
+	}
+
+	.pending-application-copy strong {
+		color: white;
+	}
+
+	.pending-application-details {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
 	}
 
 	/* ── Stripe Payment ── */
