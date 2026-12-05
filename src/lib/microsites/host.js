@@ -1,6 +1,6 @@
 const ROOT_DOMAIN = '3fp.bike';
 const RESERVED_SUBDOMAINS = new Set(['www', 'api']);
-const RESERVED_MICROSITE_SLUGS = new Set([
+export const RESERVED_MICROSITE_SLUGS = new Set([
 	'admin',
 	'api',
 	'auth',

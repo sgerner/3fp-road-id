@@ -7,7 +7,7 @@
  * @param {unknown} value
  * @returns {number}
  */
-export function toFiniteNumber(value) {
+function toFiniteNumber(value) {
 	const numeric = Number(value);
 	return Number.isFinite(numeric) ? numeric : 0;
 }
@@ -279,36 +279,6 @@ export function computeVolunteerCounts(volunteers = []) {
 }
 
 /**
- * Computes the recipient badge count in `CommunicationsStep.svelte` without double-counting
- * `checked_in` volunteers when `approved` is also selected.
- *
- * @param {Record<string, any>} [volunteerCounts]
- * @param {string[]} [targetStatuses]
- * @returns {number}
- */
-export function computeTargetVolunteerCount(volunteerCounts = {}, targetStatuses = []) {
-	const normalized = new Set((targetStatuses ?? []).map(normalizeAssignmentStatus).filter(Boolean));
-	let total = 0;
-
-	if (normalized.has('approved') && normalized.has('checked_in')) {
-		total += Math.max(
-			toFiniteNumber(volunteerCounts?.approved),
-			toFiniteNumber(volunteerCounts?.checkedIn)
-		);
-	} else if (normalized.has('approved')) {
-		total += toFiniteNumber(volunteerCounts?.approved);
-	} else if (normalized.has('checked_in')) {
-		total += toFiniteNumber(volunteerCounts?.checkedIn);
-	}
-
-	if (normalized.has('pending')) total += toFiniteNumber(volunteerCounts?.pending);
-	if (normalized.has('waitlisted')) total += toFiniteNumber(volunteerCounts?.waitlisted);
-	if (normalized.has('declined')) total += toFiniteNumber(volunteerCounts?.declined);
-
-	return total;
-}
-
-/**
  * Plans a non-destructive single-assignment shift reassignment so sibling shifts on the same
  * volunteer signup are never deleted.
  *
@@ -389,7 +359,7 @@ export function planTargetedShiftMove(assignments = [], options = {}) {
  *   timestamp: string
  * }} params
  */
-export function buildImmediateBroadcastHistoryPayload({
+function buildImmediateBroadcastHistoryPayload({
 	eventId,
 	subject,
 	body,
@@ -1035,7 +1005,7 @@ export function findCurrentAssignmentSnapshot(volunteers = [], assignmentId = ''
  * }} context
  * @returns {boolean}
  */
-export function isAssignmentRevisionCurrent(snapshot, context) {
+function isAssignmentRevisionCurrent(snapshot, context) {
 	if (!snapshot?.assignmentId) return false;
 	if (typeof snapshot.revision !== 'number' || snapshot.revision !== context.currentRevision) {
 		return false;
@@ -1093,7 +1063,7 @@ const VALID_VOLUNTEER_SHIFT_SIGNUP_STATUSES = new Set([
  * @param {any} assignment
  * @returns {Record<string, string> | null}
  */
-export function buildAssignmentWritePreconditions(assignment) {
+function buildAssignmentWritePreconditions(assignment) {
 	if (!assignment || typeof assignment !== 'object') return null;
 
 	/** @type {Record<string, string>} */

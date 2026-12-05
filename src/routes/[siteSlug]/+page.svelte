@@ -694,6 +694,7 @@
 			<div class="notice-content">
 				<AutoLinkText
 					text={config.microsite_notice}
+					{basePath}
 					className="notice-text"
 					linkClass="notice-link"
 				/>
@@ -809,6 +810,7 @@ HERO — cinematic cover with integrated CTAs
 								{#if heroTagline}
 									<AutoLinkText
 										text={heroTagline}
+										{basePath}
 										className="!text-white block mt-4 max-w-xl break-words text-base [text-shadow:0_1px_12px_color-mix(in_oklab,black_30%,transparent)] md:text-lg"
 										linkClass="!text-white underline underline-offset-2"
 									/>
@@ -823,7 +825,7 @@ HERO — cinematic cover with integrated CTAs
 												href={action.href}
 												target={action.external ? '_blank' : undefined}
 												rel={action.external ? 'noopener noreferrer' : undefined}
-												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal {i ===
+												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 {i ===
 												0
 													? 'bg-primary-500 text-primary-contrast-500 shadow-lg [box-shadow:0_4px_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_50%,transparent)] hover:-translate-y-0.5 hover:[box-shadow:0_8px_28px_-4px_color-mix(in_oklab,var(--color-primary-500)_60%,transparent)]'
 													: 'text-surface-100 border [border-color:color-mix(in_oklab,var(--color-surface-50)_15%,transparent)] [background:color-mix(in_oklab,var(--color-surface-50)_10%,transparent)] hover:[background:color-mix(in_oklab,var(--color-surface-50)_18%,transparent)]'}"
@@ -919,6 +921,7 @@ HERO — cinematic cover with integrated CTAs
 										{#if heroTagline}
 											<AutoLinkText
 												text={heroTagline}
+												{basePath}
 												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/80"
 												linkClass="text-surface-50 underline underline-offset-2"
 											/>
@@ -1025,6 +1028,7 @@ HERO — cinematic cover with integrated CTAs
 									{#if heroTagline}
 										<AutoLinkText
 											text={heroTagline}
+											{basePath}
 											className="block max-w-xl break-words text-lg leading-relaxed font-medium text-white/90 md:text-xl"
 											linkClass="text-white underline underline-offset-2"
 										/>
@@ -1245,6 +1249,7 @@ HERO — cinematic cover with integrated CTAs
 									{#if block.body}
 										<AutoLinkText
 											text={block.body}
+											{basePath}
 											className="donate-body"
 											linkClass="custom-content-link"
 										/>
@@ -1305,7 +1310,12 @@ ABOUT — Comprehensive group profile
 					</div>
 					<div class="about-content">
 						{#each site.storyParagraphs.slice(0, 2) as paragraph}
-							<AutoLinkText text={paragraph} className="about-paragraph" linkClass="about-link" />
+							<AutoLinkText
+								text={paragraph}
+								{basePath}
+								className="about-paragraph"
+								linkClass="about-link"
+							/>
 						{/each}
 
 						<!-- New rider note -->
@@ -1314,6 +1324,7 @@ ABOUT — Comprehensive group profile
 								<p class="note-label">New Riders</p>
 								<AutoLinkText
 									text={config.new_rider_note}
+									{basePath}
 									className="note-text"
 									linkClass="note-link"
 								/>
@@ -1352,6 +1363,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.activity_frequency}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1379,6 +1391,7 @@ ABOUT — Comprehensive group profile
 												text={group?.specific_meeting_point_address ||
 													location ||
 													'Shared in ride details'}
+												{basePath}
 												linkClass="about-fact-inline-link"
 											/>
 										</p>
@@ -1394,6 +1407,7 @@ ABOUT — Comprehensive group profile
 											text={taxonomy?.audiences?.[0] ||
 												group?.audience_focus ||
 												'Anyone on two wheels'}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1406,6 +1420,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group?.how_to_join_instructions || group?.membership_info}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1418,6 +1433,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_activity_day_time}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1430,6 +1446,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.primary_discipline}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1442,6 +1459,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_skill_level}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1452,7 +1470,11 @@ ABOUT — Comprehensive group profile
 								<div class="about-fact">
 									<p class="about-fact-label">ZIP code</p>
 									<p class="about-fact-value">
-										<AutoLinkText text={group.zip_code} linkClass="about-fact-inline-link" />
+										<AutoLinkText
+											text={group.zip_code}
+											{basePath}
+											linkClass="about-fact-inline-link"
+										/>
 									</p>
 								</div>
 							{/if}
@@ -1500,6 +1522,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.preferred_contact_method_instructions}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1588,6 +1611,7 @@ ABOUT — Comprehensive group profile
 								{#if block.body}
 									<AutoLinkText
 										text={block.body}
+										{basePath}
 										className="section-intro-body"
 										linkClass="custom-content-link"
 									/>
@@ -1690,6 +1714,7 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 								{#if block.body}
 									<AutoLinkText
 										text={block.body}
+										{basePath}
 										className="section-intro-body"
 										linkClass="custom-content-link"
 									/>
@@ -1832,6 +1857,7 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 							{#if block.body}
 								<AutoLinkText
 									text={block.body}
+									{basePath}
 									className="section-intro-body"
 									linkClass="custom-content-link"
 								/>
@@ -1876,6 +1902,7 @@ SPONSORS — Community partners showcase
 							{#if block.body}
 								<AutoLinkText
 									text={block.body}
+									{basePath}
 									className="sponsor-body"
 									linkClass="custom-content-link"
 								/>
@@ -1959,6 +1986,7 @@ SPONSORS — Community partners showcase
 					{#if block.body}
 						<AutoLinkText
 							text={block.body}
+							{basePath}
 							className="custom-content-body"
 							linkClass="custom-content-link"
 						/>
@@ -2673,6 +2701,13 @@ SPONSORS — Community partners showcase
 		text-decoration: underline;
 		text-underline-offset: 2px;
 		transition: color 0.15s ease;
+	}
+
+	@media (pointer: coarse) {
+		.about-fact-link {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
 	}
 
 	.about-fact-link > span {

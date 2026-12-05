@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { groupGroupAssetsByBucket } from '#lib/groups/assets.js';
+import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities.js';
 import { normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { publicAccountingReport } from '#lib/server/groupAccountingPublic.js';
 import { getGroupClaimStatus } from '#lib/server/groupClaimStatus.js';
@@ -421,7 +422,7 @@ async function loadPublicDonationEnabled(publicSupabase, groupId) {
 	}
 }
 
-async function loadPublicGroupAssetBuckets(assetSupabase, groupId) {
+async function loadPublicGroupAssetBuckets(assetSupabase, groupId, micrositeSlug = '') {
 	if (!assetSupabase || !groupId) return [];
 	try {
 		const { data, error } = await assetSupabase
@@ -436,7 +437,10 @@ async function loadPublicGroupAssetBuckets(assetSupabase, groupId) {
 			console.warn('Failed to load group asset buckets for group snapshot', error);
 			return [];
 		}
-		return groupGroupAssetsByBucket(data ?? [], { includeEmpty: false });
+		const buckets = groupGroupAssetsByBucket(data ?? [], { includeEmpty: false });
+		const normalizedSlug = normalizeMicrositeSlug(micrositeSlug);
+		const basePath = normalizedSlug ? `/${encodeURIComponent(normalizedSlug)}` : '';
+		return scopeGroupAssetBuckets(buckets, { basePath, internalizeTbag: Boolean(normalizedSlug) });
 	} catch (err) {
 		console.warn('Failed to load group asset buckets for group snapshot', err);
 		return [];
@@ -722,7 +726,7 @@ async function loadPublicGroupSnapshotUncached({
 		loadPublicDonationEnabled(clients.publicSupabase, group.id),
 		loadPublicMembershipTiers(clients.serviceSupabase, matchedProgram),
 		loadPublicMembershipFormFields(clients.serviceSupabase, matchedProgram),
-		loadPublicGroupAssetBuckets(assetClient, group.id),
+		loadPublicGroupAssetBuckets(assetClient, group.id, group.microsite_slug),
 		loadPublicGroupNews(clients.publicSupabase, group.id),
 		loadPublicGroupAccountingReports(accountingClient, group.id),
 		loadPublicVolunteerEvents(clients.publicSupabase, group.id, nowIso),
