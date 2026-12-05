@@ -187,7 +187,8 @@
 		flex-direction: column;
 		gap: 0.18rem;
 		min-width: 0;
-		flex: 0 0 auto;
+		max-width: 100%;
+		flex: 0 1 auto;
 	}
 
 	.artwork-compact-label {
@@ -200,7 +201,7 @@
 
 	.artwork-compact-select {
 		width: max-content;
-		max-width: 13rem;
+		max-width: min(13rem, 100%);
 		min-width: 0;
 		padding: 0.3rem 1.35rem 0.3rem 0.5rem;
 		font-size: 0.7rem;
@@ -216,6 +217,12 @@
 		background-repeat: no-repeat;
 		background-position: right 0.35rem center;
 		background-size: 0.85rem;
+	}
+
+	@media (pointer: coarse) {
+		.artwork-compact-select {
+			font-size: max(16px, 1rem);
+		}
 	}
 
 	.artwork-compact-select:focus {
