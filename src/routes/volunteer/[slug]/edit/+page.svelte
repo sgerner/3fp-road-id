@@ -15,6 +15,10 @@
 		ensureArray
 	} from '#lib/components/volunteer/form-utils';
 	import {
+		isCompleteModernCivilDateTime,
+		rebaseVolunteerScheduleByStartDelta
+	} from '#lib/calendar/zonedDateTime';
+	import {
 		FALLBACK_TIMEZONES,
 		statusOptions,
 		opportunityTypeOptions,
@@ -79,7 +83,11 @@
 	const eventId = eventRecordInitial.id ?? '';
 	const initialEventDetails = mapEventRecordToFormDetails({ ...eventRecordInitial });
 	const initialOpportunities = ensureArray(pageData.opportunities ?? []).map((op) =>
-		mapOpportunityRecordToFormDetails(op, ensureArray(op?.shifts ?? []))
+		mapOpportunityRecordToFormDetails(
+			op,
+			ensureArray(op?.shifts ?? []),
+			initialEventDetails.timezone
+		)
 	);
 	const initialQuestions = ensureArray(pageData.customQuestions ?? []).map((question) =>
 		mapQuestionRecordToFormDetails(question)
@@ -90,6 +98,12 @@
 
 	let eventRecord = $state({ ...eventRecordInitial });
 	let eventDetails = $state(initialEventDetails);
+	let lastValidEventStart = $state(
+		isCompleteModernCivilDateTime(initialEventDetails.eventStart)
+			? initialEventDetails.eventStart
+			: ''
+	);
+	let timezoneManuallySelected = $state(false);
 	let opportunities = $state(initialOpportunities);
 	let customQuestions = $state(initialQuestions);
 	let eventEmails = $state(initialEmails);
@@ -278,6 +292,9 @@
 			eventDetails = { ...eventDetails, ...merged.eventPatch };
 		}
 		opportunities = merged.opportunities;
+		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
+			? eventDetails.eventStart
+			: lastValidEventStart;
 		customQuestions = merged.customQuestions;
 		eventEmails = merged.eventEmails;
 		if (merged.openSections.capacityOpen) capacityOpen = true;
@@ -310,6 +327,10 @@
 		opportunities = JSON.parse(JSON.stringify(aiAppliedSnapshot.opportunities));
 		customQuestions = JSON.parse(JSON.stringify(aiAppliedSnapshot.customQuestions));
 		eventEmails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventEmails));
+		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
+			? eventDetails.eventStart
+			: '';
+		timezoneManuallySelected = false;
 		aiAppliedSnapshot = null;
 		aiAppliedFingerprint = '';
 		aiUndoConflictMessage = '';
@@ -431,7 +452,46 @@
 	}
 
 	function updateEventDetails(patch) {
-		eventDetails = { ...eventDetails, ...patch };
+		const prevDetails = eventDetails;
+		const explicitEventEndChanged =
+			'eventEnd' in patch && String(patch.eventEnd ?? '') !== String(prevDetails.eventEnd ?? '');
+		let nextDetails = { ...prevDetails, ...patch };
+		let nextOpps = opportunities;
+
+		if (
+			'timezone' in patch &&
+			nextDetails.timezone &&
+			nextDetails.timezone !== prevDetails.timezone
+		) {
+			nextOpps = nextOpps.map((opp) => ({
+				...opp,
+				shifts: (opp.shifts ?? []).map((shift) =>
+					!shift.timezone || shift.timezone === prevDetails.timezone
+						? { ...shift, timezone: nextDetails.timezone }
+						: shift
+				)
+			}));
+		}
+
+		if ('eventStart' in patch || 'eventEnd' in patch) {
+			const rebased = rebaseVolunteerScheduleByStartDelta({
+				prevEventStart: lastValidEventStart || prevDetails.eventStart || '',
+				prevEventEnd: prevDetails.eventEnd || '',
+				nextEventStart: nextDetails.eventStart || '',
+				nextEventEnd: nextDetails.eventEnd || '',
+				explicitEventEndChanged,
+				timezone: nextDetails.timezone || 'UTC',
+				opportunities: nextOpps
+			});
+			lastValidEventStart = rebased.nextAnchorStart;
+			nextDetails = { ...nextDetails, eventEnd: rebased.eventEnd };
+			nextOpps = rebased.opportunities;
+		}
+
+		eventDetails = nextDetails;
+		if (nextOpps !== opportunities) {
+			opportunities = nextOpps;
+		}
 		saveSuccess = '';
 	}
 
@@ -621,6 +681,9 @@
 			}
 			const mergedDetails = { ...eventDetails, ...reconciled.eventDetails };
 			eventDetails = mergedDetails;
+			lastValidEventStart = isCompleteModernCivilDateTime(mergedDetails.eventStart)
+				? mergedDetails.eventStart
+				: lastValidEventStart;
 			opportunities = reconciled.opportunities;
 			customQuestions = reconciled.customQuestions;
 			eventEmails = reconciled.eventEmails;
@@ -780,6 +843,7 @@
 		bind:rolesOpen
 		bind:questionsOpen
 		bind:remindersOpen
+		bind:timezoneManuallySelected
 		onEventDetailsChange={updateEventDetails}
 		onHostGroupChange={handleHostGroupChange}
 		onSponsorshipChange={handleSponsorshipChange}
