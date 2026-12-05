@@ -131,6 +131,9 @@ jobs:
     needs: [verify, build, tests]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment:
+      name: production
+      url: https://3fp.org
     concurrency:
       group: farin-production-deploy
       cancel-in-progress: false
