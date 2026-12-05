@@ -1140,6 +1140,13 @@
 		color: var(--color-surface-400);
 	}
 
+	@media (pointer: coarse) {
+		.ai-style-select select,
+		.ai-input-area textarea {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.ai-send-btn {
 		flex-shrink: 0;
 		width: 2.5rem;

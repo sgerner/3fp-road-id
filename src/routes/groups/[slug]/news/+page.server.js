@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import {
 	canViewerReadPrivateGroupNews,
 	getGroupBySlug,
@@ -28,6 +29,8 @@ export const load = async ({ params, cookies, url }) => {
 		: false;
 
 	const { page, search, openSlug } = parseGroupNewsArchiveSearchParams(url.searchParams);
+	const micrositeSlug = normalizeMicrositeSlug(group.microsite_slug);
+	const basePath = micrositeSlug ? `/${encodeURIComponent(micrositeSlug)}` : '';
 
 	const archive = await loadGroupNewsArchive(readClient, group.id, {
 		isPublic: !isAuthenticated,
@@ -36,7 +39,8 @@ export const load = async ({ params, cookies, url }) => {
 		page,
 		pageSize: ARCHIVE_PAGE_SIZE,
 		search,
-		openSlug
+		openSlug,
+		basePath
 	});
 	const initialOpenSlug = archive.openPost?.slug || '';
 
