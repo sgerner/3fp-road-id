@@ -44,6 +44,7 @@
 	 *   rolesOpen?: boolean,
 	 *   questionsOpen?: boolean,
 	 *   remindersOpen?: boolean,
+	 *   timezoneManuallySelected?: boolean,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
 	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
@@ -101,6 +102,7 @@
 		rolesOpen = $bindable(false),
 		questionsOpen = $bindable(false),
 		remindersOpen = $bindable(false),
+		timezoneManuallySelected = $bindable(false),
 		onEventDetailsChange = () => {},
 		onHostGroupChange = () => {},
 		onSponsorshipChange = () => {},
@@ -230,6 +232,9 @@
 			showStatusField={isEditMode}
 			{currentEventTypeDescription}
 			{onEventDetailsChange}
+			onTimezoneManualChange={() => {
+				timezoneManuallySelected = true;
+			}}
 			{onHostGroupChange}
 			{onSponsorshipChange}
 			{onActiveSponsorshipRequestChange}
@@ -253,6 +258,7 @@
 			{eventDetails}
 			{timezoneOptions}
 			showDateTimeFields={false}
+			bind:timezoneManuallySelected
 			{onEventDetailsChange}
 		/>
 	</section>

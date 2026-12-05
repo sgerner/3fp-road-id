@@ -7,7 +7,8 @@
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import IconImage from '@lucide/svelte/icons/image';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconMessageSquareText from '@lucide/svelte/icons/message-square-text';
 	import IconListTree from '@lucide/svelte/icons/list-tree';
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
@@ -27,6 +28,7 @@
 	let showVersionHistory = $state(false);
 	let tocExpanded = $state(false);
 	let tocAnnouncement = $state('');
+	let failedCoverUrl = $state('');
 	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
 
 	$effect(() => {
@@ -35,6 +37,7 @@
 			lastArticleSlug = slug;
 			tocExpanded = false;
 			tocAnnouncement = '';
+			failedCoverUrl = '';
 		}
 	});
 
@@ -128,6 +131,62 @@
 		/** @type {Array<() => void>} */
 		const cleanups = [];
 		const usedCopyLabels = new Map();
+
+		const proseImages = Array.from(container.querySelectorAll('img'));
+		proseImages.forEach((img) => {
+			if (img.dataset.learnImgEnhanced === 'true') return;
+			img.dataset.learnImgEnhanced = 'true';
+
+			const replaceBrokenProseImg = () => {
+				if (!img.isConnected) return;
+				const altText = (img.getAttribute('alt') || '').trim();
+				const fallback = document.createElement('span');
+				fallback.className = 'learn-prose-img-fallback';
+				if (altText) {
+					fallback.setAttribute('role', 'img');
+					fallback.setAttribute('aria-label', altText);
+				} else {
+					fallback.setAttribute('aria-hidden', 'true');
+				}
+
+				const svgNs = 'http://www.w3.org/2000/svg';
+				const icon = document.createElementNS(svgNs, 'svg');
+				icon.setAttribute('viewBox', '0 0 24 24');
+				icon.setAttribute('fill', 'none');
+				icon.setAttribute('stroke', 'currentColor');
+				icon.setAttribute('stroke-width', '2');
+				icon.setAttribute('stroke-linecap', 'square');
+				icon.setAttribute('stroke-linejoin', 'miter');
+				icon.setAttribute('aria-hidden', 'true');
+				icon.setAttribute('class', 'learn-prose-img-fallback-icon');
+
+				const rect = document.createElementNS(svgNs, 'rect');
+				rect.setAttribute('width', '18');
+				rect.setAttribute('height', '18');
+				rect.setAttribute('x', '3');
+				rect.setAttribute('y', '3');
+				const circle = document.createElementNS(svgNs, 'circle');
+				circle.setAttribute('cx', '9');
+				circle.setAttribute('cy', '9');
+				circle.setAttribute('r', '2');
+				const path = document.createElementNS(svgNs, 'path');
+				path.setAttribute('d', 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21');
+				icon.append(rect, circle, path);
+				fallback.appendChild(icon);
+
+				if (altText) {
+					const caption = document.createElement('span');
+					caption.className = 'learn-prose-img-fallback-label';
+					caption.textContent = altText;
+					fallback.appendChild(caption);
+				}
+
+				img.replaceWith(fallback);
+			};
+
+			const imgAction = watchImageError(img, replaceBrokenProseImg);
+			cleanups.push(() => imgAction.destroy());
+		});
 
 		const preBlocks = Array.from(container.querySelectorAll('pre'));
 		preBlocks.forEach((pre, index) => {
@@ -350,6 +409,9 @@
 	const optimizedArticleImage = $derived(
 		optimizedImageUrl(data.article.cover_image_url, { width: 1200, height: 600, quality: 68 })
 	);
+	const isCoverImageFailed = $derived(
+		Boolean(optimizedArticleImage && failedCoverUrl === optimizedArticleImage)
+	);
 	const seoStructuredData = $derived.by(() => {
 		const categoryUrl = buildAbsoluteUrl(
 			page.url.origin,
@@ -494,14 +556,28 @@
 				<div
 					class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] @[52rem]:border-t-0 @[52rem]:border-l-[3px]"
 				>
-					<img
-						class="absolute inset-0 h-full w-full object-cover"
-						src={optimizedArticleImage}
-						alt={data.article.coverImageAlt || data.article.title}
-						width="1200"
-						height="600"
-						decoding="async"
-					/>
+					{#if !isCoverImageFailed && optimizedArticleImage}
+						<img
+							class="absolute inset-0 h-full w-full object-cover"
+							src={optimizedArticleImage}
+							alt={data.article.coverImageAlt || data.article.title}
+							width="1200"
+							height="600"
+							decoding="async"
+							use:watchImageError={() => (failedCoverUrl = optimizedArticleImage)}
+						/>
+					{:else}
+						<div
+							class="bg-surface-900 border-surface-500 text-surface-300 absolute inset-0 flex flex-col items-center justify-center gap-3 border-2 pr-6 pl-14 text-center sm:pr-8 sm:pl-16"
+							role="img"
+							aria-label={data.article.coverImageAlt || data.article.title}
+						>
+							<IconImage class="text-primary-500 h-10 w-10 shrink-0" aria-hidden="true" />
+							<span class="max-w-md text-xs font-bold tracking-[0.16em] wrap-anywhere uppercase">
+								{data.article.coverImageAlt || data.article.title}
+							</span>
+						</div>
+					{/if}
 					<!-- Signature: the 3-foot ruler -->
 					<div
 						class="bg-tertiary-500 text-surface-950 absolute inset-y-0 left-0 flex w-10 flex-col items-center justify-between py-4 sm:w-12"
@@ -1343,5 +1419,43 @@
 	.learn-prose :global(img) {
 		max-width: min(100%, 58rem);
 		margin-inline: auto;
+	}
+
+	.learn-prose :global(.learn-prose-img-fallback) {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 0.625rem;
+		width: 100%;
+		max-width: min(100%, 58rem);
+		min-height: 9rem;
+		margin: 1.25rem auto;
+		padding: 1.25rem 1rem;
+		box-sizing: border-box;
+		border: 2px solid var(--color-surface-500);
+		border-radius: 0;
+		background: var(--color-surface-900);
+		color: var(--color-surface-300);
+		text-align: center;
+	}
+
+	.learn-prose :global(.learn-prose-img-fallback-icon) {
+		width: 2rem;
+		height: 2rem;
+		flex-shrink: 0;
+		color: var(--color-primary-500);
+	}
+
+	.learn-prose :global(.learn-prose-img-fallback-label) {
+		max-width: 100%;
+		font-size: 0.75rem;
+		font-weight: 800;
+		line-height: 1.45;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--color-surface-300);
+		overflow-wrap: anywhere;
+		word-break: break-word;
 	}
 </style>

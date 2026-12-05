@@ -216,6 +216,25 @@ test('markdown link normalization rewrites NN-slug.md, bare emails, and legacy e
 	assert.ok(html.includes('href="/learn/new"'));
 });
 
+test('markdown images route legacy Supabase storage URLs through /api/media/image', async () => {
+	const markdown = [
+		'![Legacy chart](https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/chart.png)',
+		'',
+		'![Local default](/images/default-ride.webp)',
+		'',
+		'![Unproxied HTTP](http://club.example.org/diagram.jpg)'
+	].join('\n');
+
+	const html = await renderLearnMarkdown(markdown);
+	assert.ok(
+		html.includes(
+			'src="/api/media/image?src=https%3A%2F%2Fvhrvkhrvdtzgpagcmkzd.supabase.co%2Fstorage%2Fv1%2Fobject%2Fpublic%2Flearn-media%2Fchart.png&amp;width=1200&amp;quality=70"'
+		)
+	);
+	assert.ok(html.includes('src="/images/default-ride.webp"'));
+	assert.ok(html.includes('src="https://club.example.org/diagram.jpg"'));
+});
+
 test('imported 3ftwiki guides render without directive leaks or broken .md/email/editor links', async () => {
 	const settingGoalsHtml = await renderLearnMarkdown(
 		await readGuideFixture('../../../docs/3ftwiki/policies/elections/setting-goals.md')

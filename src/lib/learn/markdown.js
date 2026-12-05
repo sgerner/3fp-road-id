@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
+import { optimizedImageUrl } from '#lib/media/optimized.js';
 
 marked.setOptions({
 	gfm: true,
@@ -114,6 +115,14 @@ const sanitizeOptions = {
 			};
 			if (typeof nextAttribs.href === 'string') {
 				nextAttribs.href = normalizeLearnHref(nextAttribs.href);
+			}
+			return { tagName, attribs: nextAttribs };
+		},
+		img: (tagName, attribs) => {
+			/** @type {Record<string, string>} */
+			const nextAttribs = { ...attribs };
+			if (typeof nextAttribs.src === 'string') {
+				nextAttribs.src = optimizedImageUrl(nextAttribs.src, { width: 1200, quality: 70 });
 			}
 			return { tagName, attribs: nextAttribs };
 		},
