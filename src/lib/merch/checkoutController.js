@@ -1,11 +1,11 @@
 import { normalizeUsStateCode } from '../geo/usStates.js';
 import { getOrCreateMerchCheckoutAttemptKey, resetMerchCheckoutAttemptKey } from './cart.js';
 
-export const STALE_PREPARATION_MESSAGE =
+const STALE_PREPARATION_MESSAGE =
 	'Your checkout details changed while loading payment fields. Review your updated total and continue to payment.';
-export const STALE_SUBMISSION_MESSAGE =
+const STALE_SUBMISSION_MESSAGE =
 	'Your checkout details changed while confirming payment. Review your updated total and submit again.';
-export const STALE_HOSTED_REDIRECT_MESSAGE =
+const STALE_HOSTED_REDIRECT_MESSAGE =
 	'Your checkout details changed before redirecting to Stripe Checkout. Review your updated total and try again.';
 
 const DEFAULT_ENDPOINTS = {
@@ -52,7 +52,7 @@ function isQuoteTimestampExpired(targetQuote, nowMs = Date.now()) {
  * @param {any} payload
  * @param {any} expectedQuote
  */
-export function verifyAuthoritativePaymentPayload(payload, expectedQuote) {
+function verifyAuthoritativePaymentPayload(payload, expectedQuote) {
 	if (!payload || typeof payload !== 'object') return;
 	if (payload.currency !== undefined && payload.currency !== null) {
 		const currency = String(payload.currency).trim().toLowerCase();
@@ -134,7 +134,7 @@ function createSilentAbortError() {
  * @param {Record<string, any>} input
  * @returns {string}
  */
-export function validateCheckoutInput(input) {
+function validateCheckoutInput(input) {
 	if (!input?.canCheckout) return 'Checkout is currently unavailable.';
 	const cartItems = Array.isArray(input?.cartItems) ? input.cartItems : [];
 	if (cartItems.length === 0) return 'Your cart is empty.';
@@ -201,7 +201,7 @@ export function isCheckoutDetailsComplete(input, state) {
  * @param {any} [quoteOverride]
  * @returns {{ payload: Record<string, any>, signature: string }}
  */
-export function buildCheckoutSnapshot(input, quoteOverride = undefined) {
+function buildCheckoutSnapshot(input, quoteOverride = undefined) {
 	const rawItems = Array.isArray(input?.cartItems) ? input.cartItems : [];
 	const items = rawItems.map((line) => ({
 		variantId: line.variantId,
