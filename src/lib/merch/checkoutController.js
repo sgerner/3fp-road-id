@@ -7,6 +7,8 @@ export const STALE_SUBMISSION_MESSAGE =
 	'Your checkout details changed while confirming payment. Review your updated total and submit again.';
 export const STALE_HOSTED_REDIRECT_MESSAGE =
 	'Your checkout details changed before redirecting to Stripe Checkout. Review your updated total and try again.';
+export const PRINTFUL_CHECKOUT_PAUSED_MESSAGE =
+	'Apparel print fulfillment is temporarily paused while our team reconnects our print partner. Your cart and address are saved on this device.';
 
 const DEFAULT_ENDPOINTS = {
 	quote: '/api/merch/quote',
@@ -144,6 +146,16 @@ export function validateCheckoutInput(input) {
 	}
 	const hasManualItems = cartItems.some((line) => line?.partnerProvider !== 'printful');
 	const hasPrintfulItems = cartItems.some((line) => line?.partnerProvider === 'printful');
+	const printfulLiveQuoteReady = Boolean(
+		input?.quote?.printful?.addressReady && (input?.quote?.printful?.options?.length ?? 0) > 0
+	);
+	if (
+		hasPrintfulItems &&
+		input?.printfulFulfillmentAvailable === false &&
+		!printfulLiveQuoteReady
+	) {
+		return PRINTFUL_CHECKOUT_PAUSED_MESSAGE;
+	}
 	const manualFulfillmentMethodId = String(input?.manualFulfillmentMethodId || '');
 	if (hasManualItems && !manualFulfillmentMethodId) {
 		return 'Select a fulfillment method for manual items.';
@@ -329,6 +341,7 @@ export function createMerchCheckoutController(options) {
 		quoteLoading: false,
 		quotePending: false,
 		quoteError: '',
+		quoteRetryable: true,
 		submitError: '',
 		submitSuccess: '',
 		submitting: false,
@@ -413,6 +426,7 @@ export function createMerchCheckoutController(options) {
 		updateState({
 			quote: nextQuote,
 			quoteError: '',
+			quoteRetryable: true,
 			preparedSignature: ''
 		});
 	}
@@ -476,6 +490,7 @@ export function createMerchCheckoutController(options) {
 		updateState({
 			preparedSignature: '',
 			quoteError: '',
+			quoteRetryable: true,
 			submitError: '',
 			submitSuccess: ''
 		});
@@ -522,6 +537,8 @@ export function createMerchCheckoutController(options) {
 			quotePending: false,
 			quoteLoading: false,
 			quote: null,
+			quoteError: '',
+			quoteRetryable: true,
 			paymentSetupError: '',
 			startingHostedCheckout: false
 		});
@@ -603,6 +620,7 @@ export function createMerchCheckoutController(options) {
 		updateState({
 			quotePending: false,
 			quoteError: '',
+			quoteRetryable: true,
 			quoteLoading: true
 		});
 
@@ -626,6 +644,7 @@ export function createMerchCheckoutController(options) {
 
 			if (!response.ok) {
 				const errorMessage = payload?.error || 'Failed to calculate totals.';
+				const responseRetryable = payload?.retryable !== false;
 				if (
 					allowPrintfulRetry &&
 					requestedPrintfulOptionId &&
@@ -639,7 +658,11 @@ export function createMerchCheckoutController(options) {
 				if (payload?.quote) {
 					applyServerQuote(payload.quote);
 				}
-				throw new Error(errorMessage);
+				const quoteResponseError = /** @type {Error & { retryable?: boolean }} */ (
+					new Error(errorMessage)
+				);
+				quoteResponseError.retryable = responseRetryable;
+				throw quoteResponseError;
 			}
 
 			const nextQuote = payload?.quote || null;
@@ -654,12 +677,14 @@ export function createMerchCheckoutController(options) {
 			}
 			updateState({
 				quote: nextQuote,
-				quoteError: ''
+				quoteError: '',
+				quoteRetryable: true
 			});
 		} catch (error) {
 			if (destroyed || requestId !== quoteRequestSeq) return;
 			updateState({
 				quoteError: resolveActionErrorMessage(error, 'Failed to calculate totals.'),
+				quoteRetryable: error?.retryable !== false,
 				quote: null
 			});
 		} finally {

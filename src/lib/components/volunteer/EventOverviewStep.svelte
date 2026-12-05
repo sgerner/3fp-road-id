@@ -22,6 +22,8 @@
 	export let currentEventTypeDescription = '';
 	/** @type {(patch: Record<string, any>) => any} */
 	export let onEventDetailsChange = () => {};
+	/** @type {() => any} */
+	export let onTimezoneManualChange = () => {};
 	/** @type {(groupId: string, options?: Record<string, any>) => any} */
 	export let onHostGroupChange = () => {};
 	/** @type {(payload: { groupId: string, message: string }) => any} */
@@ -89,7 +91,10 @@
 			id="event-timezone"
 			class="select preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 			value={eventDetails.timezone}
-			onchange={(e) => onEventDetailsChange({ timezone: e.currentTarget.value })}
+			onchange={(e) => {
+				onTimezoneManualChange();
+				onEventDetailsChange({ timezone: e.currentTarget.value });
+			}}
 		>
 			{#each timezoneOptions as tz}
 				<option value={tz}>{tz}</option>

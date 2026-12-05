@@ -10,6 +10,7 @@ function safeTrim(value) {
 const PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST = [
 	'id',
 	'slug',
+	'microsite_slug',
 	'name',
 	'tagline',
 	'description',

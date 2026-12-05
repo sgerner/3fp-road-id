@@ -3404,6 +3404,20 @@
 		border-color: var(--color-primary-500);
 	}
 
+	@media (pointer: coarse) {
+		.search-input input,
+		.filters-row .select,
+		.review-notes-textarea,
+		.form-field input,
+		.form-field select,
+		.setting-input,
+		.setting-select,
+		.tier-input,
+		.policy-textarea {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.tier-list,
 	.field-list {
 		display: flex;

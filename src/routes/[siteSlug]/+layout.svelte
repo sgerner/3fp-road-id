@@ -224,17 +224,35 @@
 
 	/** @type {any} */
 	const navItems = $derived.by(() => {
+		const onUpdatesRoute = currentPathname === normalizePathname(updatesHref);
+		const archivePosts = Array.isArray(page.data?.posts)
+			? page.data.posts
+			: Array.isArray(data?.posts)
+				? data.posts
+				: [];
+		const hasUpdatesArchiveContent = Boolean(
+			(page.data?.totalCount ?? data?.totalCount ?? 0) > 0 ||
+			archivePosts.length > 0 ||
+			String(page.data?.search ?? data?.search ?? '').trim()
+		);
+		const hasVisibleUpdatesFeed = Boolean(
+			(site?.newsPosts?.length || 0) > 0 || (onUpdatesRoute && hasUpdatesArchiveContent)
+		);
 		const available = new Map();
-		for (const page of site?.siteConfig?.site_pages || []) {
-			available.set(`page:${page.id}`, {
-				label: page.nav_label || page.title,
-				href: page.is_home ? homeHref : basePath ? `${basePath}/${page.slug}` : `/${page.slug}`
+		for (const sitePage of site?.siteConfig?.site_pages || []) {
+			if (!sitePage.is_home && sitePage.slug === 'news' && !hasVisibleUpdatesFeed) {
+				continue;
+			}
+			available.set(`page:${sitePage.id}`, {
+				label: sitePage.nav_label || sitePage.title,
+				href: sitePage.is_home
+					? homeHref
+					: basePath
+						? `${basePath}/${sitePage.slug}`
+						: `/${sitePage.slug}`
 			});
 		}
-		if (
-			site?.siteConfig?.sections?.news &&
-			((site?.newsPosts?.length || 0) > 0 || currentPathname === normalizePathname(updatesHref))
-		) {
+		if (site?.siteConfig?.sections?.news && hasVisibleUpdatesFeed) {
 			available.set('special:updates', { label: 'Updates', href: updatesHref });
 		}
 		if (capabilities.canShowFollowNav) {
