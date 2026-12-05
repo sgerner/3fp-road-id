@@ -6,7 +6,10 @@ import { compile, parse } from 'svelte/compiler';
 import {
 	getComboboxAriaState,
 	getComboboxStatusMessage,
-	shouldCloseComboboxOnFocusOut
+	measureComboboxPlacement,
+	observeComboboxViewport,
+	shouldCloseComboboxOnFocusOut,
+	shouldCloseComboboxOnWindowClick
 } from '#lib/ui/formControlHelpers.js';
 
 const componentUrl = new URL('../components/ui/SearchableSelect.svelte', import.meta.url);
@@ -40,6 +43,16 @@ function getElementsByName(ast, name) {
 		}
 	});
 	return matches;
+}
+
+function getSvelteWindow(ast) {
+	let match = null;
+	walkAst(ast.fragment, (node) => {
+		if (node.type === 'SvelteWindow') {
+			match = node;
+		}
+	});
+	return match;
 }
 
 function getAttribute(element, attrName) {
@@ -78,17 +91,21 @@ function createSearchableSelectHarness(initialProps = {}) {
 		: '';
 	const instanceRaw = componentSource.slice(ast.instance.content.start, ast.instance.content.end);
 
+	const svelteWindowEl = getSvelteWindow(ast);
 	const rootDivEl = getElementsByName(ast, 'div')[0];
 	const inputEl = getElementsByName(ast, 'input')[0];
 	const optionEl = getElementsByName(ast, 'button')[0];
 
+	const windowHandlersSource = {
+		onclick: svelteWindowEl ? getAttributeExpressionSource(svelteWindowEl, 'onclick') : 'null'
+	};
 	const rootHandlersSource = {
 		onfocusout: getAttributeExpressionSource(rootDivEl, 'onfocusout')
 	};
 	const inputHandlersSource = {
 		onfocus: getAttributeExpressionSource(inputEl, 'onfocus'),
 		onclick: getAttributeExpressionSource(inputEl, 'onclick'),
-		onblur: getAttributeExpressionSource(inputEl, 'onblur'),
+		onblur: getAttributeExpressionSource(inputEl, 'onblur') ?? 'null',
 		oninput: getAttributeExpressionSource(inputEl, 'oninput'),
 		onkeydown: getAttributeExpressionSource(inputEl, 'onkeydown')
 	};
@@ -122,13 +139,22 @@ function createSearchableSelectHarness(initialProps = {}) {
 	let nextTimerId = 1;
 	const timers = new Map();
 	const scrolledIds = [];
+	const destroyCallbacks = [];
 
+	/** @type {any} */
 	const sandbox = {
 		__props: { ...initialProps },
 		tick: () => Promise.resolve(),
+		onDestroy(fn) {
+			if (typeof fn === 'function') destroyCallbacks.push(fn);
+		},
 		getComboboxAriaState,
 		getComboboxStatusMessage,
+		measureComboboxPlacement,
+		observeComboboxViewport,
 		shouldCloseComboboxOnFocusOut,
+		shouldCloseComboboxOnWindowClick,
+		...(initialProps.__window ? { window: initialProps.__window } : {}),
 		setTimeout(fn, delay) {
 			const id = nextTimerId++;
 			timers.set(id, { fn, delay });
@@ -137,7 +163,7 @@ function createSearchableSelectHarness(initialProps = {}) {
 		clearTimeout(id) {
 			timers.delete(id);
 		},
-		document: {
+		document: initialProps.__window?.document ?? {
 			getElementById(id) {
 				return {
 					scrollIntoView() {
@@ -152,10 +178,16 @@ function createSearchableSelectHarness(initialProps = {}) {
 		${moduleCode}
 		function __mount(__props) {
 			${transformedInstance}
+			if (__props.__containerEl) containerEl = __props.__containerEl;
+			if (__props.__inputEl) inputEl = __props.__inputEl;
 			function __recompute() {
 				${reactiveStatements.join('\n')}
 			}
 			__recompute();
+
+			const __windowHandlers = {
+				onclick: ${windowHandlersSource.onclick}
+			};
 
 			const __rootHandlers = {
 				onfocusout: ${rootHandlersSource.onfocusout}
@@ -178,6 +210,7 @@ function createSearchableSelectHarness(initialProps = {}) {
 			}
 
 			return {
+				hasOnBlurHandler: Boolean(__inputHandlers.onblur),
 				getState() {
 					__recompute();
 					return {
@@ -186,6 +219,8 @@ function createSearchableSelectHarness(initialProps = {}) {
 						listboxId,
 						activeIndex,
 						disabled,
+						openUpward,
+						listboxMaxHeight,
 						visibleItems,
 						comboboxAria,
 						statusMessage
@@ -196,6 +231,10 @@ function createSearchableSelectHarness(initialProps = {}) {
 					if ('query' in nextProps) query = nextProps.query;
 					if ('disabled' in nextProps) disabled = nextProps.disabled;
 					if ('maxItems' in nextProps) maxItems = nextProps.maxItems;
+					__recompute();
+				},
+				clickWindow(target) {
+					__windowHandlers.onclick?.({ target });
 					__recompute();
 				},
 				focusOutRoot(event = {}) {
@@ -211,7 +250,7 @@ function createSearchableSelectHarness(initialProps = {}) {
 					__recompute();
 				},
 				blurInput(event = {}) {
-					__inputHandlers.onblur(event);
+					__inputHandlers.onblur?.(event);
 					__recompute();
 				},
 				inputValue(value) {
@@ -271,6 +310,9 @@ function createSearchableSelectHarness(initialProps = {}) {
 		...instance,
 		scrolledIds,
 		pendingTimerCount: () => timers.size,
+		destroy() {
+			for (const fn of destroyCallbacks.splice(0)) fn();
+		},
 		flushTimers() {
 			for (const [id, entry] of [...timers.entries()]) {
 				timers.delete(id);
@@ -390,25 +432,34 @@ test('SearchableSelect reopens listbox on tap/click and typing while input remai
 	assert.equal(queries.at(-1), '');
 });
 
-test('SearchableSelect selects options once via onclick for both touch/mouse and screen reader .click()', () => {
+test('SearchableSelect keeps options open on null-relatedTarget focusout (virtual keyboard dismissal) while closing on option click, outside click, external focusout, Tab, and Escape', () => {
 	const items = [
 		{ id: 'supplies', label: 'Event Supplies' },
 		{ id: 'grants', label: 'Safety Grants' }
 	];
 	const selected = [];
+	const insideNode = { id: 'inside' };
+	const outsideNode = { id: 'outside' };
+	const container = { contains: (target) => target === insideNode };
 
 	const harness = createSearchableSelectHarness({
 		items,
+		__containerEl: container,
 		onSelect: (item) => selected.push(item.id)
 	});
 
-	// Full pointer + mouse + click sequence selects once and cancels pending blur closeTimer.
+	assert.equal(harness.hasOnBlurHandler, false, 'Expected onblur closeTimer to be removed');
+
+	// Lowering mobile virtual keyboard fires blur/focusout with relatedTarget === null: options stay open with zero timers.
 	harness.focusInput();
 	harness.blurInput();
-	assert.equal(harness.pendingTimerCount(), 1);
-
-	assert.equal(harness.pointerdownOption(0).defaultPrevented, true);
+	harness.focusOutRoot({ currentTarget: container, relatedTarget: null });
 	assert.equal(harness.pendingTimerCount(), 0);
+	harness.flushTimers();
+	assert.equal(harness.getState().open, true);
+
+	// Full pointer + mouse + click sequence selects once and closes.
+	assert.equal(harness.pointerdownOption(0).defaultPrevented, true);
 	assert.equal(harness.mousedownOption(0).defaultPrevented, true);
 	assert.deepEqual(selected, []);
 
@@ -416,23 +467,108 @@ test('SearchableSelect selects options once via onclick for both touch/mouse and
 	assert.deepEqual(selected, ['supplies']);
 	assert.equal(harness.getState().open, false);
 
-	// Screen reader (VoiceOver / TalkBack) synthetic .click() after blur selects once before 80ms timer elapses.
+	// Screen reader (VoiceOver / TalkBack) synthetic .click() after null-relatedTarget blur selects once.
 	harness.clickInput();
 	assert.equal(harness.getState().open, true);
-	harness.blurInput();
-	assert.equal(harness.pendingTimerCount(), 1);
+	harness.focusOutRoot({ currentTarget: container, relatedTarget: null });
+	assert.equal(harness.getState().open, true);
 
 	harness.clickOption(1);
 	assert.deepEqual(selected, ['supplies', 'grants']);
 	assert.equal(harness.getState().open, false);
-	assert.equal(harness.pendingTimerCount(), 0);
 
-	// Standard blur dismissal still closes after 80ms when no option is clicked.
+	// Inside click keeps menu open; outside window click closes menu.
 	harness.clickInput();
 	assert.equal(harness.getState().open, true);
-	harness.blurInput();
-	harness.flushTimers();
+	harness.clickWindow(insideNode);
+	assert.equal(harness.getState().open, true);
+	harness.clickWindow(outsideNode);
 	assert.equal(harness.getState().open, false);
+
+	// External focusout closes menu.
+	harness.clickInput();
+	assert.equal(harness.getState().open, true);
+	harness.focusOutRoot({ currentTarget: container, relatedTarget: outsideNode });
+	assert.equal(harness.getState().open, false);
+
+	// Tab and Escape close menu.
+	harness.clickInput();
+	assert.equal(harness.getState().open, true);
+	assert.equal(harness.keydownInput('Tab').defaultPrevented, false);
+	assert.equal(harness.getState().open, false);
+
+	harness.clickInput();
+	assert.equal(harness.getState().open, true);
+	assert.equal(harness.keydownInput('Escape').defaultPrevented, true);
+	assert.equal(harness.getState().open, false);
+});
+
+test('SearchableSelect applies z-50 visual-viewport placement, flips upward when space below is tight, and cleans up viewport listeners', () => {
+	const ast = parse(componentSource, { modern: true });
+	const listboxEl = getElementsByName(ast, 'div').find(
+		(el) => getAttributeStaticText(el, 'role') === 'listbox'
+	);
+	const listboxClassText = getAttributeStaticText(listboxEl, 'class');
+	assert.match(listboxClassText, /\bz-50\b/);
+	assert.doesNotMatch(listboxClassText, /\bz-10\b/);
+	assert.match(listboxClassText, /\bbottom-full\b/);
+
+	const vvListeners = new Map();
+	let anchorRect = { top: 260, bottom: 304 };
+	const mockDoc = {
+		querySelector(sel) {
+			if (sel === '.app-header') {
+				return { getBoundingClientRect: () => ({ top: 0, bottom: 73, height: 73 }) };
+			}
+			return null;
+		},
+		getElementById() {
+			return null;
+		}
+	};
+	const mockWindow = {
+		innerWidth: 375,
+		innerHeight: 360,
+		document: mockDoc,
+		visualViewport: {
+			width: 375,
+			height: 360,
+			offsetTop: 0,
+			offsetLeft: 0,
+			addEventListener(type, fn) {
+				vvListeners.set(type, fn);
+			},
+			removeEventListener(type, fn) {
+				if (vvListeners.get(type) === fn) vvListeners.delete(type);
+			}
+		},
+		addEventListener() {},
+		removeEventListener() {}
+	};
+
+	const harness = createSearchableSelectHarness({
+		items: [{ id: 'club-1', label: 'Bicycle Coalition' }],
+		__window: mockWindow,
+		__inputEl: {
+			ownerDocument: mockDoc,
+			getBoundingClientRect: () => anchorRect
+		}
+	});
+
+	harness.focusInput();
+	assert.equal(harness.getState().open, true);
+	assert.equal(harness.getState().openUpward, true);
+	assert.equal(harness.getState().listboxMaxHeight, 171);
+	assert.equal(vvListeners.size, 2);
+
+	// Scrolling input near top flips downward on visualViewport scroll event
+	anchorRect = { top: 100, bottom: 144 };
+	vvListeners.get('scroll')();
+	assert.equal(harness.getState().openUpward, false);
+	assert.equal(harness.getState().listboxMaxHeight, 200);
+
+	harness.destroy();
+	assert.equal(vvListeners.size, 0);
 });
 
 test('SearchableSelect preserves keyboard navigation and blocks mutations when disabled', () => {
