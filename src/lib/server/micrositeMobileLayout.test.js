@@ -401,11 +401,11 @@ before(async () => {
 	};
 
 	/** @type {import('vite').ViteDevServer | null} */
-	let vite = null;
+	let activeVite = null;
 
 	const server = http.createServer(async (req, res) => {
 		try {
-			if (!vite) {
+			if (!activeVite) {
 				res.statusCode = 503;
 				res.end('Vite not ready');
 				return;
@@ -501,17 +501,17 @@ before(async () => {
 </html>`;
 				}
 
-				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				const html = await activeVite.transformIndexHtml(url.pathname, rawHtml);
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(html);
 				return;
 			}
 
-			vite.middlewares(req, res);
+			activeVite.middlewares(req, res);
 		} catch (err) {
 			res.statusCode = 500;
-			res.end(String(err?.stack || err));
+			res.end(String(/** @type {any} */ (err)?.stack || err));
 		}
 	});
 
@@ -523,7 +523,7 @@ before(async () => {
 		throw new Error('Expected TCP server address');
 	}
 
-	vite = await createViteServer({
+	const vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: MICROSITE_VITE_CACHE_DIR,
 		configFile: false,
@@ -566,13 +566,16 @@ before(async () => {
 		],
 		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
+	activeVite = vite;
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(resolveClose));
 		}
 	};
 });
@@ -1686,6 +1689,435 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 						await footerLinkLocator.click({ trial: true });
 					}
 				);
+			}
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright verifies microsite template guards, internal events links, 3fp.org link cap, contact labels, block body copy, and Website Studio Body inspector', async (t) => {
+	const browser = await launchChromiumWithSystemFallbackOrSkip(t);
+	if (!browser) return;
+
+	const { normalizeGroupSiteConfig } = await import('../microsites/config.js');
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route('**/ride/widget/frame**', (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: 'text/html; charset=utf-8',
+				body: '<!doctype html><html lang="en"><body style="margin:0;padding:1.5rem;font-family:system-ui,sans-serif"><strong>Upcoming Rides</strong></body></html>'
+			})
+		);
+		const page = await context.newPage();
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+
+		const gotoReady = async (url) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'networkidle' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		// 1. /3feetplease Home: <= 2 external https://3fp.org links, News nav hidden when 0 posts and shown when >=1 post
+		const threeFpGroup = {
+			id: 'group-3fp',
+			slug: '3-feet-please',
+			microsite_slug: '3feetplease',
+			name: '3 Feet Please',
+			is_published: false,
+			cover_photo_url: SVG_DATA_COVER,
+			logo_url: SVG_DATA_LOGO,
+			public_contact_email: 'hi@3fp.org',
+			public_phone_number: '480-555-0133'
+		};
+		const threeFpConfig = buildThreeFeetPleaseSite({ group: threeFpGroup });
+		const threeFpHomeEmptyId = sharedHarness.registerFixture({
+			isMicrosite: true,
+			__shellRoute: 'subpage',
+			site: {
+				group: threeFpGroup,
+				siteConfig: threeFpConfig,
+				basePath: '/3feetplease',
+				announcementIsActive: false,
+				taxonomy: { audiences: [], disciplines: [], skills: [] },
+				rides: [],
+				volunteerEvents: [],
+				newsPosts: [],
+				instagramPosts: [],
+				photoBucket: null,
+				assetBuckets: [],
+				donationEnabled: true,
+				contactLinks: [],
+				storyParagraphs: [],
+				actions: []
+			},
+			currentPage: threeFpConfig.site_pages[0]
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/shell-subpage?id=${threeFpHomeEmptyId}`);
+		const homeMetrics = await page.evaluate(() => {
+			const communityAnchors = [
+				...document.querySelectorAll('a[href="https://3fp.org"], a[href="https://3fp.org/"]')
+			];
+			const navTexts = [...document.querySelectorAll('header nav a')].map((el) =>
+				(el.textContent || '').trim()
+			);
+			const footerPowered = document.querySelector('footer.site-footer .footer-powered');
+			return {
+				communityHrefCount: communityAnchors.length,
+				communityLabels: communityAnchors.map((el) => (el.textContent || '').trim()),
+				navTexts,
+				hasFooterBrandLink: Boolean(footerPowered?.querySelector('a.footer-brand'))
+			};
+		});
+		assert.ok(
+			homeMetrics.communityHrefCount <= 2,
+			`Expected <=2 https://3fp.org links on /3feetplease Home, got ${homeMetrics.communityHrefCount}: ${homeMetrics.communityLabels.join(', ')}`
+		);
+		assert.equal(homeMetrics.hasFooterBrandLink, false);
+		assert.equal(homeMetrics.navTexts.includes('News'), false);
+		/**
+		 * @param {string} outputPath
+		 */
+		const captureFullMicrositeScreenshot = async (outputPath) => {
+			await page.addStyleTag({
+				content:
+					'.microsite-shell .microsite-page > section { content-visibility: visible !important; } .microsite-scroll-reveal { opacity: 1 !important; transform: none !important; } *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }'
+			});
+			await page.waitForTimeout(80);
+			await page.screenshot({ path: outputPath, fullPage: true });
+		};
+
+		if (process.env.CAPTURE_VERIFICATION_SCREENSHOTS === '1') {
+			await captureFullMicrositeScreenshot('/tmp/3feetplease-home.png');
+		}
+
+		const threeFpHomeWithNewsId = sharedHarness.registerFixture({
+			isMicrosite: true,
+			__shellRoute: 'subpage',
+			site: {
+				group: threeFpGroup,
+				siteConfig: threeFpConfig,
+				basePath: '/3feetplease',
+				announcementIsActive: false,
+				taxonomy: { audiences: [], disciplines: [], skills: [] },
+				rides: [],
+				volunteerEvents: [],
+				newsPosts: [
+					{
+						id: 'post-1',
+						slug: 'safe-passing-week',
+						title: 'Safe Passing Week Launches Nationwide',
+						published_at: '2026-04-01T12:00:00Z'
+					}
+				],
+				instagramPosts: [],
+				photoBucket: null,
+				assetBuckets: [],
+				donationEnabled: true,
+				contactLinks: [],
+				storyParagraphs: [],
+				actions: []
+			},
+			currentPage: threeFpConfig.site_pages[0]
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/shell-subpage?id=${threeFpHomeWithNewsId}`);
+		const newsLinkHref = await page.evaluate(() => {
+			const newsLink = [...document.querySelectorAll('header nav a')].find(
+				(el) => (el.textContent || '').trim() === 'News'
+			);
+			return newsLink?.getAttribute('href') || '';
+		});
+		assert.equal(newsLinkHref, '/3feetplease/updates');
+
+		// 2. /3feetplease/get-involved: hides dead volunteer CTA, renders Give eyebrow + donation body, renders single Email/Phone labels + contact body
+		const getInvolvedPage = threeFpConfig.site_pages.find((p) => p.slug === 'get-involved');
+		assert.ok(getInvolvedPage);
+		const getInvolvedId = sharedHarness.registerFixture({
+			isMicrosite: true,
+			__shellRoute: 'subpage',
+			site: {
+				group: threeFpGroup,
+				siteConfig: threeFpConfig,
+				basePath: '/3feetplease',
+				announcementIsActive: false,
+				taxonomy: { audiences: [], disciplines: [], skills: [] },
+				rides: [],
+				volunteerEvents: [{ id: 'v1', slug: 'outreach', title: 'Outreach' }],
+				newsPosts: [],
+				instagramPosts: [],
+				photoBucket: null,
+				assetBuckets: [],
+				donationEnabled: true,
+				contactLinks: [],
+				storyParagraphs: [],
+				actions: []
+			},
+			currentPage: getInvolvedPage
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/shell-subpage?id=${getInvolvedId}`);
+		const getInvolvedCheck = await page.evaluate(() => {
+			const volunteerSection = document.querySelector('[data-site-block-type="volunteer"]');
+			const donateSection = document.querySelector('[data-site-block-type="donation"]');
+			const contactSection = document.querySelector('[data-site-block-type="contact"]');
+			const contactRows = [...document.querySelectorAll('.contact-link')].map((row) => ({
+				label: row.querySelector('.contact-link-label')?.textContent?.trim() || '',
+				value: row.querySelector('.contact-link-value')?.textContent?.trim() || ''
+			}));
+			return {
+				volunteerLinks: [...document.querySelectorAll('a[href*="/volunteer/groups/"]')].map((el) =>
+					el.getAttribute('href')
+				),
+				hasVolunteerButton: Boolean(volunteerSection?.querySelector('a.custom-content-button')),
+				donateEyebrow: donateSection?.querySelector('.donate-label')?.textContent?.trim() || '',
+				donateBody: donateSection?.querySelector('.donate-body')?.textContent?.trim() || '',
+				contactBody:
+					contactSection?.querySelector('.section-intro-body')?.textContent?.trim() || '',
+				contactRows
+			};
+		});
+		assert.deepEqual(getInvolvedCheck.volunteerLinks, []);
+		assert.equal(getInvolvedCheck.hasVolunteerButton, false);
+		assert.equal(getInvolvedCheck.donateEyebrow, 'Give');
+		assert.match(getInvolvedCheck.donateBody, /CycleSafe Coalition/);
+		assert.match(getInvolvedCheck.contactBody, /Email hi@3fp\.org/);
+		assert.deepEqual(getInvolvedCheck.contactRows, [
+			{ label: 'Email', value: 'hi@3fp.org' },
+			{ label: 'Phone', value: '480-555-0133' }
+		]);
+		if (process.env.CAPTURE_VERIFICATION_SCREENSHOTS === '1') {
+			await captureFullMicrositeScreenshot('/tmp/3feetplease-get-involved.png');
+		}
+
+		// 3. /biketempe/calendar: events block links stay inside /biketempe and #rides-widget
+		const tbagGroup = {
+			id: 'group-tbag',
+			slug: 'tempe-bicycle-action-group',
+			microsite_slug: 'biketempe',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			is_published: true,
+			public_contact_email: 'info@biketempe.org'
+		};
+		const tbagConfig = normalizeGroupSiteConfig({ site_variant: 'tbag' }, { group: tbagGroup });
+		const baseCalendarPage = tbagConfig.site_pages.find((p) => p.slug === 'calendar');
+		assert.ok(baseCalendarPage);
+		const calendarWithEventsPage = {
+			...baseCalendarPage,
+			blocks: baseCalendarPage.blocks.map((b) =>
+				b.type === 'events'
+					? {
+							...b,
+							eyebrow: 'Coming up',
+							title: "What's happening",
+							body: 'Rides, volunteer shifts, and advocacy updates across Tempe.'
+						}
+					: b
+			)
+		};
+		const tbagCalendarId = sharedHarness.registerFixture({
+			site: {
+				group: tbagGroup,
+				siteConfig: {
+					...tbagConfig,
+					site_pages: tbagConfig.site_pages.map((p) =>
+						p.slug === 'calendar' ? calendarWithEventsPage : p
+					)
+				},
+				basePath: '/biketempe',
+				announcementIsActive: false,
+				taxonomy: { audiences: [], disciplines: [], skills: [] },
+				rides: [
+					{
+						id: 'ride-1',
+						slug: 'tempe-tuesday-cruise',
+						title: 'Tempe Tuesday Evening Cruise',
+						nextOccurrenceStart: '2026-05-12T01:30:00Z'
+					}
+				],
+				volunteerEvents: [
+					{
+						id: 'vol-1',
+						slug: 'bike-valet-downtown',
+						title: 'Downtown Bike Valet',
+						event_start: '2026-05-15T17:00:00Z'
+					}
+				],
+				newsPosts: [
+					{
+						id: 'news-1',
+						slug: 'mill-avenue-protected-lanes',
+						title: 'Mill Avenue Protected Lanes Update',
+						preview_text: 'Council study session recap.',
+						published_at: '2026-05-01T15:00:00Z'
+					}
+				],
+				instagramPosts: [],
+				photoBucket: null,
+				assetBuckets: [],
+				donationEnabled: true,
+				contactLinks: [],
+				storyParagraphs: [],
+				actions: []
+			},
+			currentPage: calendarWithEventsPage
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/microsite?id=${tbagCalendarId}`);
+		const calendarCheck = await page.evaluate(() => {
+			const eventsSection = document.querySelector('[data-site-block-type="events"]');
+			if (!eventsSection) throw new Error('Missing events section');
+			const anchors = [...eventsSection.querySelectorAll('a')].map((a) => ({
+				text: (a.textContent || '').trim(),
+				href: a.getAttribute('href') || ''
+			}));
+			return {
+				bodyText: eventsSection.querySelector('.section-intro-body')?.textContent?.trim() || '',
+				anchors
+			};
+		});
+		assert.equal(
+			calendarCheck.bodyText,
+			'Rides, volunteer shifts, and advocacy updates across Tempe.'
+		);
+		assert.equal(
+			calendarCheck.anchors.some((a) => a.href.startsWith('/groups/')),
+			false,
+			`Expected zero /groups/tempe-bicycle-action-group hrefs in events block, got ${JSON.stringify(calendarCheck.anchors)}`
+		);
+		assert.equal(
+			calendarCheck.anchors.find((a) => a.text.includes('All updates'))?.href,
+			'/biketempe/updates'
+		);
+		assert.equal(
+			calendarCheck.anchors.find((a) => a.text.includes('Mill Avenue Protected Lanes Update'))
+				?.href,
+			'/biketempe/updates?open=mill-avenue-protected-lanes'
+		);
+		assert.equal(
+			calendarCheck.anchors.find((a) => a.text.includes('View all rides'))?.href,
+			'#rides-widget'
+		);
+		assert.equal(
+			calendarCheck.anchors.find((a) => a.text.includes('Volunteer opportunities'))?.href,
+			'/volunteer/groups/tempe-bicycle-action-group'
+		);
+		if (process.env.CAPTURE_VERIFICATION_SCREENSHOTS === '1') {
+			await page.locator('[data-site-block-type="events"]').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/biketempe-calendar.png', fullPage: true });
+		}
+
+		// 4. Empty updates block is hidden when 0 newsPosts; gallery & sponsors render block.body
+		const customBlocksPage = {
+			id: 'custom-blocks',
+			title: 'Community Highlights',
+			slug: 'highlights',
+			is_home: false,
+			blocks: [
+				createGroupSiteBlock('hero', { overrides: { title: 'Community Highlights' } }),
+				createGroupSiteBlock('updates', {
+					overrides: { title: 'Latest news', body: 'Should stay hidden when empty.' }
+				}),
+				createGroupSiteBlock('gallery', {
+					overrides: { title: 'Photos', body: 'Snapshots from weekend group rides.' }
+				}),
+				createGroupSiteBlock('sponsors', {
+					overrides: { title: 'Sponsors', body: 'Local bike shops keeping tools rolling.' }
+				})
+			]
+		};
+		const customBlocksBase = buildMicrositeFixture({ slug: 'mesa-velo', name: 'Mesa Velo' });
+		const customBlocksId = sharedHarness.registerFixture({
+			site: {
+				...customBlocksBase.site,
+				siteConfig: {
+					...customBlocksBase.site.siteConfig,
+					sponsor_items: [
+						{ name: 'Desert Cyclery', text: 'Repair support', logo: '', url: 'https://example.org' }
+					],
+					site_pages: [customBlocksBase.site.siteConfig.site_pages[0], customBlocksPage]
+				},
+				newsPosts: [],
+				photoBucket: {
+					asset_count: 1,
+					image_assets: [{ id: 'img-1', title: 'Morning rollout', href: SVG_DATA_COVER }]
+				}
+			},
+			currentPage: customBlocksPage
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/microsite?id=${customBlocksId}`);
+		const customBlocksCheck = await page.evaluate(() => ({
+			hasUpdatesSection: Boolean(document.querySelector('[data-site-block-type="updates"]')),
+			galleryBody:
+				document
+					.querySelector('[data-site-block-type="gallery"] .section-intro-body')
+					?.textContent?.trim() || '',
+			sponsorBody:
+				document
+					.querySelector('[data-site-block-type="sponsors"] .sponsor-body')
+					?.textContent?.trim() || ''
+		}));
+		assert.equal(customBlocksCheck.hasUpdatesSection, false);
+		assert.equal(customBlocksCheck.galleryBody, 'Snapshots from weekend group rides.');
+		assert.equal(customBlocksCheck.sponsorBody, 'Local bike shops keeping tools rolling.');
+
+		// 5. GroupSiteBlockEditor exposes Body textarea for every non-hero, non-story block
+		await page.setViewportSize({ width: 1600, height: 960 });
+		const editorBlocks = [
+			createGroupSiteBlock('hero'),
+			createGroupSiteBlock('events', { overrides: { body: 'Events intro body' } }),
+			createGroupSiteBlock('gallery', { overrides: { body: 'Gallery intro body' } }),
+			createGroupSiteBlock('ride_calendar', { overrides: { body: 'Calendar intro body' } }),
+			createGroupSiteBlock('contact', { overrides: { body: 'Contact intro body' } }),
+			createGroupSiteBlock('sponsors', { overrides: { body: 'Sponsors intro body' } }),
+			createGroupSiteBlock('donation', { overrides: { body: 'Donation intro body' } }),
+			createGroupSiteBlock('law_directory', { overrides: { body: 'Laws intro body' } })
+		];
+		const editorId = sharedHarness.registerFixture({
+			blocks: editorBlocks,
+			config: customBlocksBase.site.siteConfig,
+			group: customBlocksBase.site.group,
+			page: { id: 'home', title: 'Home', is_home: true, blocks: editorBlocks }
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/editor?id=${editorId}`);
+		for (const candidate of editorBlocks.slice(1)) {
+			if (!candidate) continue;
+			await page.locator(`[data-editor-block-id="${candidate.id}"] > button`).click();
+			const bodyValue = await page.evaluate(() => {
+				const dialog = document.querySelector('[aria-label="Section settings"]');
+				const labels = [...(dialog?.querySelectorAll('label.label') || [])];
+				const bodyLabel = labels.find(
+					(label) => label.querySelector('span')?.textContent?.trim() === 'Body'
+				);
+				return bodyLabel?.querySelector('textarea')?.value ?? null;
+			});
+			assert.equal(
+				bodyValue,
+				candidate.body,
+				`Expected GroupSiteBlockEditor inspector to expose Body textarea for block type ${candidate.type}`
+			);
+			if (process.env.CAPTURE_VERIFICATION_SCREENSHOTS === '1' && candidate.type === 'donation') {
+				await page.screenshot({ path: '/tmp/studio-block-editor.png', fullPage: true });
 			}
 		}
 

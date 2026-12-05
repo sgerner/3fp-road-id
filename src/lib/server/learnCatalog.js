@@ -64,16 +64,27 @@ export function shouldSkipArticleFeedbackInsert(articleId) {
 	return !trimmed || isStaticLearnCatalogFallbackId(trimmed);
 }
 
-export function isSafetyReportCatalogArticle(article) {
+/**
+ * @param {any} article
+ * @param {string} expectedSlug
+ * @param {string} expectedSourcePath
+ */
+function matchesStaticCatalogArticle(article, expectedSlug, expectedSourcePath) {
 	if (!article || typeof article !== 'object') return false;
-	if (safeTrim(article.slug).toLowerCase() === SAFETY_REPORT_SLUG) return true;
-	return safeTrim(article.import_source_path) === SAFETY_REPORT_SOURCE_PATH;
+	if (safeTrim(article.slug).toLowerCase() === expectedSlug) return true;
+	return safeTrim(article.import_source_path) === expectedSourcePath;
+}
+
+export function isSafetyReportCatalogArticle(article) {
+	return matchesStaticCatalogArticle(article, SAFETY_REPORT_SLUG, SAFETY_REPORT_SOURCE_PATH);
 }
 
 export function isSafePassingLawsCatalogArticle(article) {
-	if (!article || typeof article !== 'object') return false;
-	if (safeTrim(article.slug).toLowerCase() === SAFE_PASSING_LAWS_SLUG) return true;
-	return safeTrim(article.import_source_path) === SAFE_PASSING_LAWS_SOURCE_PATH;
+	return matchesStaticCatalogArticle(
+		article,
+		SAFE_PASSING_LAWS_SLUG,
+		SAFE_PASSING_LAWS_SOURCE_PATH
+	);
 }
 
 export function isProtectedLearnCatalogSlug(slug) {
@@ -425,6 +436,204 @@ function buildReportTimestamp(meta = {}) {
 	return Number.isNaN(parsed.getTime()) ? '2026-11-01T00:00:00.000Z' : parsed.toISOString();
 }
 
+/**
+ * @param {{
+ *   fallbackId: string,
+ *   title: string,
+ *   slug: string,
+ *   summary: string,
+ *   readerSummary: string,
+ *   bodyMarkdown: string,
+ *   keyTakeaways: string[],
+ *   categorySlug: string,
+ *   categoryName: string,
+ *   importSourcePath: string,
+ *   coverImageUrl?: string | null,
+ *   sortOrder?: number,
+ *   geoScope: string,
+ *   signalsGeoScope?: string | null,
+ *   seedTags?: string[],
+ *   maxChunkChars: number,
+ *   timestamp: string
+ * }} options
+ */
+function assembleStaticLearnCatalogEntry({
+	fallbackId,
+	title,
+	slug,
+	summary,
+	readerSummary,
+	bodyMarkdown,
+	keyTakeaways,
+	categorySlug,
+	categoryName,
+	importSourcePath,
+	coverImageUrl = null,
+	sortOrder = 0,
+	geoScope,
+	signalsGeoScope = null,
+	seedTags = [],
+	maxChunkChars,
+	timestamp
+}) {
+	const combinedSummary = `${summary} ${readerSummary}`;
+	const signals = inferLearnArticleSearchSignals({
+		title,
+		summary: combinedSummary,
+		bodyMarkdown,
+		categoryName,
+		subcategoryName: ''
+	});
+	signals.content_type = 'safety';
+	if (signalsGeoScope) {
+		signals.geo_scope = signalsGeoScope;
+	}
+	signals.tags = Array.from(new Set([...seedTags, ...signals.tags])).slice(0, 16);
+
+	const chunks = buildLearnArticleChunks({
+		title,
+		summary: combinedSummary,
+		bodyMarkdown,
+		categoryName,
+		signals,
+		maxChunkChars
+	});
+
+	const record = {
+		title,
+		slug,
+		summary,
+		body_markdown: bodyMarkdown,
+		editor_mode: 'markdown',
+		category_slug: categorySlug,
+		category_name: categoryName,
+		subcategory_slug: null,
+		subcategory_name: null,
+		import_source_path: importSourcePath,
+		cover_image_url: coverImageUrl,
+		is_published: true,
+		reader_summary: readerSummary,
+		key_takeaways: keyTakeaways,
+		tags: signals.tags,
+		audience: signals.audience,
+		difficulty_level: signals.difficulty_level,
+		ride_type: signals.ride_type,
+		geo_scope: geoScope,
+		geo_city: null,
+		geo_state: null,
+		content_type: 'safety',
+		is_evergreen: true,
+		metadata_confidence: 0.95,
+		article_embedding: signals.embedding_literal
+	};
+
+	const card = {
+		id: fallbackId,
+		title: record.title,
+		slug: record.slug,
+		summary: record.summary,
+		reader_summary: record.reader_summary,
+		key_takeaways: record.key_takeaways,
+		card_excerpt: buildLearnCardExcerpt(record),
+		category_slug: record.category_slug,
+		category_name: record.category_name,
+		subcategory_slug: null,
+		subcategory_name: null,
+		sort_order: sortOrder,
+		cover_image_url: record.cover_image_url,
+		content_type: 'safety',
+		tags: record.tags,
+		audience: record.audience,
+		difficulty_level: record.difficulty_level,
+		ride_type: record.ride_type,
+		geo_scope: record.geo_scope,
+		geo_city: record.geo_city,
+		geo_state: record.geo_state,
+		is_evergreen: true,
+		metadata_confidence: record.metadata_confidence,
+		article_embedding: record.article_embedding,
+		import_source_path: importSourcePath,
+		is_published: true,
+		created_at: timestamp,
+		updated_at: timestamp,
+		created_by_user_id: null,
+		updated_by_user_id: null,
+		last_revision_number: 1
+	};
+
+	return {
+		record,
+		card,
+		chunks: chunks.map((chunk, idx) => ({
+			...chunk,
+			id: `${fallbackId}-chunk-${idx}`,
+			article_id: fallbackId
+		})),
+		signals
+	};
+}
+
+/**
+ * @param {any} articles
+ * @param {{
+ *   categorySlug?: string | null,
+ *   targetCategorySlug: string,
+ *   matchesArticle: (article: any) => boolean,
+ *   buildEntry: () => { card: Record<string, any> },
+ *   matchesInsertAfter?: ((article: any) => boolean) | null
+ * }} options
+ */
+function mergeStaticCatalogEntryIntoList(
+	articles,
+	{ categorySlug = null, targetCategorySlug, matchesArticle, buildEntry, matchesInsertAfter = null }
+) {
+	const list = Array.isArray(articles) ? [...articles] : [];
+	if (categorySlug && safeTrim(categorySlug).toLowerCase() !== targetCategorySlug) {
+		return list;
+	}
+	const existingIndex = list.findIndex((item) => matchesArticle(item));
+	const { card } = buildEntry();
+
+	if (existingIndex >= 0) {
+		const existing = list[existingIndex];
+		const summary = existing.summary || card.summary;
+		const reader_summary = existing.reader_summary || card.reader_summary;
+		const key_takeaways =
+			Array.isArray(existing.key_takeaways) && existing.key_takeaways.length
+				? existing.key_takeaways
+				: card.key_takeaways;
+		list[existingIndex] = {
+			...card,
+			...existing,
+			slug: card.slug,
+			content_type: card.content_type,
+			geo_scope: card.geo_scope,
+			geo_city: card.geo_city,
+			geo_state: card.geo_state,
+			summary,
+			reader_summary,
+			key_takeaways,
+			card_excerpt: buildLearnCardExcerpt({
+				...card,
+				...existing,
+				summary,
+				reader_summary
+			})
+		};
+		return list;
+	}
+
+	if (typeof matchesInsertAfter === 'function') {
+		const anchorIndex = list.findIndex((item) => matchesInsertAfter(item));
+		if (anchorIndex >= 0) {
+			list.splice(anchorIndex + 1, 0, card);
+			return list;
+		}
+	}
+
+	return [card, ...list];
+}
+
 let cachedCatalogEntry = null;
 
 export function buildSafetyReportCatalogEntry(report = safetyReport) {
@@ -450,16 +659,22 @@ export function buildSafetyReportCatalogEntry(report = safetyReport) {
 	const readerSummary =
 		'Evidence review translating cycling safety studies into practical actions on safe passing (3 feet / minimum passing distance), dooring and turning conflicts, rider skills, helmets and lights, and campaign evaluation — while keeping safer street design first.';
 
-	const signals = inferLearnArticleSearchSignals({
+	const entry = assembleStaticLearnCatalogEntry({
+		fallbackId: SAFETY_REPORT_FALLBACK_ID,
 		title,
-		summary: `${summary} ${readerSummary}`,
+		slug: SAFETY_REPORT_SLUG,
+		summary,
+		readerSummary,
 		bodyMarkdown,
+		keyTakeaways,
+		categorySlug: SAFETY_REPORT_CATEGORY_SLUG,
 		categoryName: SAFETY_REPORT_CATEGORY_NAME,
-		subcategoryName: ''
-	});
-	signals.content_type = 'safety';
-	signals.tags = Array.from(
-		new Set([
+		importSourcePath: SAFETY_REPORT_SOURCE_PATH,
+		coverImageUrl: '/reports/safer-cycling-better-messages/figures/passing.webp',
+		sortOrder: 0,
+		geoScope: 'global',
+		signalsGeoScope: null,
+		seedTags: [
 			'safety',
 			'passing',
 			'3-feet',
@@ -467,93 +682,11 @@ export function buildSafetyReportCatalogEntry(report = safetyReport) {
 			'helmet',
 			'visibility',
 			'bike-lane',
-			'campaigns',
-			...signals.tags
-		])
-	).slice(0, 16);
-
-	const chunks = buildLearnArticleChunks({
-		title,
-		summary: `${summary} ${readerSummary}`,
-		bodyMarkdown,
-		categoryName: SAFETY_REPORT_CATEGORY_NAME,
-		signals,
-		maxChunkChars: 950
+			'campaigns'
+		],
+		maxChunkChars: 950,
+		timestamp: buildReportTimestamp(report?.meta)
 	});
-
-	const timestamp = buildReportTimestamp(report?.meta);
-	const record = {
-		title,
-		slug: SAFETY_REPORT_SLUG,
-		summary,
-		body_markdown: bodyMarkdown,
-		editor_mode: 'markdown',
-		category_slug: SAFETY_REPORT_CATEGORY_SLUG,
-		category_name: SAFETY_REPORT_CATEGORY_NAME,
-		subcategory_slug: null,
-		subcategory_name: null,
-		import_source_path: SAFETY_REPORT_SOURCE_PATH,
-		cover_image_url: '/reports/safer-cycling-better-messages/figures/passing.webp',
-		is_published: true,
-		reader_summary: readerSummary,
-		key_takeaways: keyTakeaways,
-		tags: signals.tags,
-		audience: signals.audience,
-		difficulty_level: signals.difficulty_level,
-		ride_type: signals.ride_type,
-		geo_scope: 'global',
-		geo_city: null,
-		geo_state: null,
-		content_type: 'safety',
-		is_evergreen: true,
-		metadata_confidence: 0.95,
-		article_embedding: signals.embedding_literal
-	};
-
-	const card = {
-		id: SAFETY_REPORT_FALLBACK_ID,
-		title: record.title,
-		slug: record.slug,
-		summary: record.summary,
-		reader_summary: record.reader_summary,
-		key_takeaways: record.key_takeaways,
-		card_excerpt: buildLearnCardExcerpt(record),
-		category_slug: record.category_slug,
-		category_name: record.category_name,
-		subcategory_slug: null,
-		subcategory_name: null,
-		sort_order: 0,
-		cover_image_url: record.cover_image_url,
-		content_type: 'safety',
-		tags: record.tags,
-		audience: record.audience,
-		difficulty_level: record.difficulty_level,
-		ride_type: record.ride_type,
-		geo_scope: record.geo_scope,
-		geo_city: record.geo_city,
-		geo_state: record.geo_state,
-		is_evergreen: true,
-		metadata_confidence: record.metadata_confidence,
-		article_embedding: record.article_embedding,
-		import_source_path: SAFETY_REPORT_SOURCE_PATH,
-		is_published: true,
-		created_at: timestamp,
-		updated_at: timestamp,
-		created_by_user_id: null,
-		updated_by_user_id: null,
-		last_revision_number: 1
-	};
-
-	const entry = {
-		record,
-		card,
-		chunks: chunks.map((chunk, idx) => ({
-			...chunk,
-			id: `${SAFETY_REPORT_FALLBACK_ID}-chunk-${idx}`,
-			article_id: SAFETY_REPORT_FALLBACK_ID
-		})),
-		signals
-	};
 
 	if (report === safetyReport) {
 		cachedCatalogEntry = entry;
@@ -566,40 +699,12 @@ export function buildSafetyReportCatalogEntry(report = safetyReport) {
  * @param {{ categorySlug?: string | null }} [options]
  */
 export function mergeSafetyReportIntoCatalog(articles = [], { categorySlug = null } = {}) {
-	const list = Array.isArray(articles) ? [...articles] : [];
-	if (categorySlug && safeTrim(categorySlug).toLowerCase() !== SAFETY_REPORT_CATEGORY_SLUG) {
-		return list;
-	}
-	const existingIndex = list.findIndex((item) => isSafetyReportCatalogArticle(item));
-	const { card } = buildSafetyReportCatalogEntry();
-
-	if (existingIndex >= 0) {
-		const existing = list[existingIndex];
-		list[existingIndex] = {
-			...card,
-			...existing,
-			slug: SAFETY_REPORT_SLUG,
-			content_type: 'safety',
-			geo_scope: 'global',
-			geo_city: null,
-			geo_state: null,
-			summary: existing.summary || card.summary,
-			reader_summary: existing.reader_summary || card.reader_summary,
-			key_takeaways:
-				Array.isArray(existing.key_takeaways) && existing.key_takeaways.length
-					? existing.key_takeaways
-					: card.key_takeaways,
-			card_excerpt: buildLearnCardExcerpt({
-				...card,
-				...existing,
-				summary: existing.summary || card.summary,
-				reader_summary: existing.reader_summary || card.reader_summary
-			})
-		};
-		return list;
-	}
-
-	return [card, ...list];
+	return mergeStaticCatalogEntryIntoList(articles, {
+		categorySlug,
+		targetCategorySlug: SAFETY_REPORT_CATEGORY_SLUG,
+		matchesArticle: isSafetyReportCatalogArticle,
+		buildEntry: buildSafetyReportCatalogEntry
+	});
 }
 
 function buildSafePassingLawsMarkdown(laws = THREE_FEET_LAWS) {
@@ -646,17 +751,22 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 		'Always verify current legislative text via the linked official code before relying on a summary for advocacy, enforcement, or legal decisions.'
 	];
 
-	const signals = inferLearnArticleSearchSignals({
+	const entry = assembleStaticLearnCatalogEntry({
+		fallbackId: SAFE_PASSING_LAWS_FALLBACK_ID,
 		title,
-		summary: `${summary} ${readerSummary}`,
+		slug: SAFE_PASSING_LAWS_SLUG,
+		summary,
+		readerSummary,
 		bodyMarkdown,
+		keyTakeaways,
+		categorySlug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
 		categoryName: SAFE_PASSING_LAWS_CATEGORY_NAME,
-		subcategoryName: ''
-	});
-	signals.content_type = 'safety';
-	signals.geo_scope = 'national';
-	signals.tags = Array.from(
-		new Set([
+		importSourcePath: SAFE_PASSING_LAWS_SOURCE_PATH,
+		coverImageUrl: null,
+		sortOrder: 1,
+		geoScope: 'national',
+		signalsGeoScope: 'national',
+		seedTags: [
 			'safety',
 			'passing',
 			'passing-laws',
@@ -666,93 +776,11 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 			'state-laws',
 			'statutes',
 			'advocacy',
-			'policy',
-			...signals.tags
-		])
-	).slice(0, 16);
-
-	const chunks = buildLearnArticleChunks({
-		title,
-		summary: `${summary} ${readerSummary}`,
-		bodyMarkdown,
-		categoryName: SAFE_PASSING_LAWS_CATEGORY_NAME,
-		signals,
-		maxChunkChars: 1600
+			'policy'
+		],
+		maxChunkChars: 1600,
+		timestamp: '2026-11-01T00:00:00.000Z'
 	});
-
-	const timestamp = '2026-11-01T00:00:00.000Z';
-	const record = {
-		title,
-		slug: SAFE_PASSING_LAWS_SLUG,
-		summary,
-		body_markdown: bodyMarkdown,
-		editor_mode: 'markdown',
-		category_slug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
-		category_name: SAFE_PASSING_LAWS_CATEGORY_NAME,
-		subcategory_slug: null,
-		subcategory_name: null,
-		import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH,
-		cover_image_url: null,
-		is_published: true,
-		reader_summary: readerSummary,
-		key_takeaways: keyTakeaways,
-		tags: signals.tags,
-		audience: signals.audience,
-		difficulty_level: signals.difficulty_level,
-		ride_type: signals.ride_type,
-		geo_scope: 'national',
-		geo_city: null,
-		geo_state: null,
-		content_type: 'safety',
-		is_evergreen: true,
-		metadata_confidence: 0.95,
-		article_embedding: signals.embedding_literal
-	};
-
-	const card = {
-		id: SAFE_PASSING_LAWS_FALLBACK_ID,
-		title: record.title,
-		slug: record.slug,
-		summary: record.summary,
-		reader_summary: record.reader_summary,
-		key_takeaways: record.key_takeaways,
-		card_excerpt: buildLearnCardExcerpt(record),
-		category_slug: record.category_slug,
-		category_name: record.category_name,
-		subcategory_slug: null,
-		subcategory_name: null,
-		sort_order: 1,
-		cover_image_url: record.cover_image_url,
-		content_type: 'safety',
-		tags: record.tags,
-		audience: record.audience,
-		difficulty_level: record.difficulty_level,
-		ride_type: record.ride_type,
-		geo_scope: record.geo_scope,
-		geo_city: record.geo_city,
-		geo_state: record.geo_state,
-		is_evergreen: true,
-		metadata_confidence: record.metadata_confidence,
-		article_embedding: record.article_embedding,
-		import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH,
-		is_published: true,
-		created_at: timestamp,
-		updated_at: timestamp,
-		created_by_user_id: null,
-		updated_by_user_id: null,
-		last_revision_number: 1
-	};
-
-	const entry = {
-		record,
-		card,
-		chunks: chunks.map((chunk, idx) => ({
-			...chunk,
-			id: `${SAFE_PASSING_LAWS_FALLBACK_ID}-chunk-${idx}`,
-			article_id: SAFE_PASSING_LAWS_FALLBACK_ID
-		})),
-		signals
-	};
 
 	if (laws === THREE_FEET_LAWS) {
 		cachedSafePassingLawsEntry = entry;
@@ -765,47 +793,13 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
  * @param {{ categorySlug?: string | null }} [options]
  */
 export function mergeSafePassingLawsIntoCatalog(articles = [], { categorySlug = null } = {}) {
-	const list = Array.isArray(articles) ? [...articles] : [];
-	if (categorySlug && safeTrim(categorySlug).toLowerCase() !== SAFE_PASSING_LAWS_CATEGORY_SLUG) {
-		return list;
-	}
-	const existingIndex = list.findIndex((item) => isSafePassingLawsCatalogArticle(item));
-	const { card } = buildSafePassingLawsCatalogEntry();
-
-	if (existingIndex >= 0) {
-		const existing = list[existingIndex];
-		list[existingIndex] = {
-			...card,
-			...existing,
-			slug: SAFE_PASSING_LAWS_SLUG,
-			content_type: 'safety',
-			geo_scope: 'national',
-			geo_city: null,
-			geo_state: null,
-			summary: existing.summary || card.summary,
-			reader_summary: existing.reader_summary || card.reader_summary,
-			key_takeaways:
-				Array.isArray(existing.key_takeaways) && existing.key_takeaways.length
-					? existing.key_takeaways
-					: card.key_takeaways,
-			card_excerpt: buildLearnCardExcerpt({
-				...card,
-				...existing,
-				summary: existing.summary || card.summary,
-				reader_summary: existing.reader_summary || card.reader_summary
-			})
-		};
-		return list;
-	}
-
-	const reportIndex = list.findIndex((item) => isSafetyReportCatalogArticle(item));
-	if (reportIndex >= 0) {
-		const next = [...list];
-		next.splice(reportIndex + 1, 0, card);
-		return next;
-	}
-
-	return [card, ...list];
+	return mergeStaticCatalogEntryIntoList(articles, {
+		categorySlug,
+		targetCategorySlug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
+		matchesArticle: isSafePassingLawsCatalogArticle,
+		buildEntry: buildSafePassingLawsCatalogEntry,
+		matchesInsertAfter: isSafetyReportCatalogArticle
+	});
 }
 
 /**

@@ -58,9 +58,11 @@
 	{/if}
 	<p class="footer-powered">
 		{config?.site_title || group?.name || 'This organization'} is part of the 3fp.org community.
-		<a href="https://3fp.org" target="_blank" rel="noopener noreferrer" class="footer-brand"
-			>Explore the community</a
-		>
+		{#if !(isAdvocacySite || isTbagSite)}
+			<a href="https://3fp.org" target="_blank" rel="noopener noreferrer" class="footer-brand"
+				>Explore the community</a
+			>
+		{/if}
 	</p>
 </footer>
 

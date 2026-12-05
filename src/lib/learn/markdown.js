@@ -1,6 +1,7 @@
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 import { rewriteLearnWikiArchiveUrl } from './wikiArchive.js';
+import { optimizedImageUrl } from '#lib/media/optimized.js';
 
 marked.setOptions({
 	gfm: true,
@@ -133,20 +134,23 @@ const sanitizeOptions = {
 			}
 			return { tagName, attribs: nextAttribs };
 		},
+		img: (tagName, attribs) => {
+			/** @type {Record<string, string>} */
+			const nextAttribs = { ...attribs };
+			if (typeof nextAttribs.src === 'string') {
+				nextAttribs.src = optimizedImageUrl(normalizeLearnImageSrc(nextAttribs.src), {
+					width: 1200,
+					quality: 70
+				});
+			}
+			return { tagName, attribs: nextAttribs };
+		},
 		blockquote: (tagName, attribs) => {
 			const callout = safeTrim(attribs['data-callout']).toLowerCase();
 			if (ALLOWED_CALLOUT_SET.has(callout)) {
 				return { tagName, attribs: { 'data-callout': callout } };
 			}
 			return { tagName, attribs: {} };
-		},
-		img: (tagName, attribs) => {
-			/** @type {Record<string, string>} */
-			const nextAttribs = { ...attribs };
-			if (typeof nextAttribs.src === 'string') {
-				nextAttribs.src = normalizeLearnImageSrc(nextAttribs.src);
-			}
-			return { tagName, attribs: nextAttribs };
 		}
 	}
 };

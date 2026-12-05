@@ -1,19 +1,34 @@
 <script>
 	import { onMount } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
 	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconImage from '@lucide/svelte/icons/image';
 	import IconX from '@lucide/svelte/icons/x';
-	import { watchImageError } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let { images = [], startIndex = 0, onClose = () => {} } = $props();
 	let dialog;
 	let closeButton;
 	let imageIndex = $state(0);
-	/** @type {SvelteSet<string>} */
-	const failedLightboxHrefs = new SvelteSet();
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	function stageImageSrc(href) {
+		return optimizedImageUrl(href, { width: 1600, quality: 72 });
+	}
+
+	function thumbImageSrc(href) {
+		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
+	}
+
+	const currentImage = $derived(images[imageIndex]);
+	const currentStageSrc = $derived(stageImageSrc(currentImage?.href));
 
 	onMount(() => {
 		imageIndex = Math.max(0, Math.min(startIndex, images.length - 1));
@@ -74,18 +89,19 @@
 			</button>
 		</div>
 		<div class="lightbox-stage">
-			{#if images[imageIndex]?.href && !failedLightboxHrefs.has(images[imageIndex].href)}
+			{#if currentStageSrc && !failedImageUrls[currentStageSrc]}
 				<img
-					src={images[imageIndex]?.href}
-					alt={images[imageIndex]?.title || ''}
+					src={currentStageSrc}
+					alt={currentImage?.title || ''}
 					class="lightbox-image"
-					use:watchImageError={() =>
-						images[imageIndex]?.href && failedLightboxHrefs.add(images[imageIndex].href)}
+					use:watchImageError={() => markImageFailed(currentStageSrc)}
 				/>
 			{:else}
-				<div class="text-surface-300 flex flex-col items-center justify-center gap-2 p-6 text-sm">
-					<IconImage class="h-8 w-8 opacity-75" />
-					<span>Photo unavailable</span>
+				<div class="lightbox-fallback">
+					<IconImage class="h-12 w-12" aria-hidden="true" />
+					{#if currentImage?.title}
+						<span class="lightbox-fallback-label">{currentImage.title}</span>
+					{/if}
 				</div>
 			{/if}
 			{#if images.length > 1}
@@ -105,7 +121,8 @@
 		</div>
 		{#if images.length > 1}
 			<div class="lightbox-thumbnails" role="group" aria-label="Choose a photo">
-				{#each images as image, index (image.id ?? (image.href || index))}
+				{#each images as image, index}
+					{@const thumbSrc = thumbImageSrc(image.href)}
 					<button
 						type="button"
 						class="thumbnail {index === imageIndex ? 'active' : ''}"
@@ -113,15 +130,11 @@
 						aria-label="View image {index + 1}"
 						aria-current={index === imageIndex ? 'true' : undefined}
 					>
-						{#if image?.href && !failedLightboxHrefs.has(image.href)}
-							<img
-								src={image.href}
-								alt=""
-								use:watchImageError={() => failedLightboxHrefs.add(image.href)}
-							/>
+						{#if thumbSrc && !failedImageUrls[thumbSrc]}
+							<img src={thumbSrc} alt="" use:watchImageError={() => markImageFailed(thumbSrc)} />
 						{:else}
-							<span class="text-surface-300 flex h-full w-full items-center justify-center">
-								<IconImage class="h-4 w-4 opacity-75" />
+							<span class="thumbnail-fallback">
+								<IconImage class="h-4 w-4" aria-hidden="true" />
 							</span>
 						{/if}
 					</button>
@@ -230,6 +243,29 @@
 		border-radius: 0.5rem;
 	}
 
+	.lightbox-fallback {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 0.75rem;
+		width: min(100%, 36rem);
+		height: min(100%, 24rem);
+		padding: 1.5rem;
+		border-radius: 0.5rem;
+		background: var(--color-surface-900);
+		border: 1px solid color-mix(in oklab, var(--color-surface-50) 14%, transparent);
+		color: var(--color-surface-300);
+		text-align: center;
+	}
+
+	.lightbox-fallback-label {
+		font-size: 0.875rem;
+		font-weight: 600;
+		color: var(--color-surface-200);
+		overflow-wrap: anywhere;
+	}
+
 	.lightbox-nav {
 		position: absolute;
 		top: 50%;
@@ -306,6 +342,16 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+
+	.thumbnail-fallback {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+		background: var(--color-surface-900);
+		color: var(--color-surface-300);
 	}
 
 	@media (prefers-reduced-motion: no-preference) {

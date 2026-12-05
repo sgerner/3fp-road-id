@@ -555,7 +555,6 @@ export async function resolvePostalGeocodeBounds(
 			controller.abort();
 			resolve(null);
 		}, timeoutMs);
-		timer?.unref?.();
 	});
 
 	try {

@@ -3,7 +3,6 @@
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { SvelteSet } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
@@ -14,12 +13,8 @@
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
-	/** @type {SvelteSet<string>} */
-	const failedGalleryHrefs = new SvelteSet();
 	const galleryImages = $derived(
-		(site.photoBucket?.image_assets || []).filter(
-			(image) => image?.href && !failedGalleryHrefs.has(image.href)
-		)
+		(site.photoBucket?.image_assets || []).filter((image) => image?.href)
 	);
 	const galleryImageSizes =
 		'(min-width: 1440px) 300px, (min-width: 1024px) 31vw, (min-width: 640px) 31vw, calc(50vw - 1.5rem)';
@@ -42,6 +37,13 @@
 
 	let lightboxOpen = $state(false);
 	let lightboxIndex = $state(0);
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
 
 	function openLightbox(index) {
 		lightboxIndex = index;
@@ -104,45 +106,52 @@
 			</div>
 		{:else}
 			<div class="gallery-grid">
-				{#each galleryImages as image, i (image.id ?? image.href)}
+				{#each galleryImages as image, i}
+					{@const itemSrc = galleryImageSrc(image.href)}
 					<button
 						type="button"
 						onclick={() => openLightbox(i)}
 						class="gallery-item"
 						data-scroll-reveal="stagger"
 						style="--stagger: {i}"
+						aria-label={image.title || `View photo ${i + 1}`}
 					>
-						{#if i === 0}
+						{#if !itemSrc || failedImageUrls[itemSrc]}
+							<div class="gallery-fallback">
+								<IconImage class="h-8 w-8" aria-hidden="true" />
+								<span class="sr-only">{image.title || `Photo ${i + 1}`}</span>
+							</div>
+						{:else if i === 0}
 							<img
-								src={galleryImageSrc(image.href)}
+								src={itemSrc}
 								srcset={galleryImageSrcSet(image.href)}
 								sizes={galleryImageSizes}
-								alt={image.title}
+								alt={image.title || ''}
 								loading="eager"
 								fetchpriority="high"
 								decoding="async"
-								use:watchImageError={() => failedGalleryHrefs.add(image.href)}
+								use:watchImageError={() => markImageFailed(itemSrc)}
 							/>
 						{:else}
 							<img
 								src={LAZY_IMAGE_PLACEHOLDER}
-								data-src={galleryImageSrc(image.href)}
+								data-src={itemSrc}
 								data-srcset={galleryImageSrcSet(image.href)}
 								data-sizes={galleryImageSizes}
 								data-root-margin="80px 0px"
-								alt={image.title}
+								alt={image.title || ''}
 								loading="lazy"
 								decoding="async"
 								use:lazyImage
-								use:watchImageError={() => failedGalleryHrefs.add(image.href)}
+								use:watchImageError={() => markImageFailed(itemSrc)}
 							/>
 						{/if}
 						<noscript>
 							<img
-								src={galleryImageSrc(image.href)}
+								src={itemSrc}
 								srcset={galleryImageSrcSet(image.href)}
 								sizes={galleryImageSizes}
-								alt={image.title}
+								alt={image.title || ''}
 							/>
 						</noscript>
 						<div class="gallery-overlay">
@@ -302,6 +311,16 @@
 
 	.gallery-item:hover img {
 		transform: scale(1.04);
+	}
+
+	.gallery-fallback {
+		width: 100%;
+		height: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--color-surface-900);
+		color: var(--color-surface-300);
 	}
 
 	.gallery-overlay {
