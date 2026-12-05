@@ -3,6 +3,8 @@
 	 * Reusable component for "Crash Response" advice.
 	 * Import into any Svelte page to display these tips.
 	 */
+	/** @type {{ showHeader?: boolean }} */
+	let { showHeader = true } = $props();
 
 	const CRASH_STEPS = [
 		{
@@ -54,18 +56,20 @@
 </script>
 
 <div class="bg-surface-50-950 text-surface-950-50 flex flex-col gap-5 sm:gap-8">
-	<div class="flex flex-col gap-2">
-		<p
-			class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
-		>
-			Five Critical Steps
-		</p>
-		<h2
-			class="text-surface-950-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-		>
-			Crash Response
-		</h2>
-	</div>
+	{#if showHeader}
+		<div class="flex flex-col gap-2">
+			<p
+				class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+			>
+				Five Critical Steps
+			</p>
+			<h2
+				class="text-surface-950-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+			>
+				Crash Response
+			</h2>
+		</div>
+	{/if}
 
 	<div class="border-surface-950-50 @container flex min-w-0 flex-col border-t-2">
 		{#each CRASH_STEPS as step (step.number)}
