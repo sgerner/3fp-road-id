@@ -10,6 +10,7 @@
 		WEEKDAY_OPTIONS
 	} from '#lib/rides/constants';
 	import { formatRideSchedule, getTimezoneShortName } from '#lib/calendar/monthGrid';
+	import { isValidLatLng, parseCoordinate } from '#lib/map/leaflet';
 	import {
 		applyRideHostingMode,
 		buildOccurrenceDraft,
@@ -340,6 +341,28 @@
 		}
 	}
 
+	const MAX_FINISH_DISTANCE_KM = 500;
+
+	function haversineDistanceKm(startLat, startLng, endLat, endLng) {
+		if (!isValidLatLng(startLat, startLng) || !isValidLatLng(endLat, endLng)) {
+			return null;
+		}
+		const lat1 = (Number(parseCoordinate(startLat)) * Math.PI) / 180;
+		const lat2 = (Number(parseCoordinate(endLat)) * Math.PI) / 180;
+		const dLat = lat2 - lat1;
+		const dLng =
+			((Number(parseCoordinate(endLng)) - Number(parseCoordinate(startLng))) * Math.PI) / 180;
+		const sinLat = Math.sin(dLat / 2);
+		const sinLng = Math.sin(dLng / 2);
+		const a = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+		return 2 * 6371 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+	}
+
+	function isWithinFinishDistance(startLat, startLng, endLat, endLng) {
+		const distanceKm = haversineDistanceKm(startLat, startLng, endLat, endLng);
+		return distanceKm === null || distanceKm <= MAX_FINISH_DISTANCE_KM;
+	}
+
 	async function geocodeLocation(query) {
 		if (!safeTrim(query)) return null;
 		const response = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`);
@@ -362,8 +385,8 @@
 		const query =
 			prefix === 'start'
 				? form.startLocationAddress || form.startLocationName
-				: form.endLocationAddress || form.endLocationName;
-		if (!query) return;
+				: safeTrim(form.endLocationAddress);
+		if (!safeTrim(query)) return;
 
 		geocodeLoading = prefix;
 		geocodeError = '';
@@ -381,6 +404,16 @@
 					timezone
 				};
 			} else {
+				if (
+					!isWithinFinishDistance(
+						form.startLatitude,
+						form.startLongitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					throw new Error('Matched finish location is more than 500 km from the start location.');
+				}
 				form = {
 					...form,
 					endLocationAddress: form.endLocationAddress || match.label,
@@ -424,18 +457,37 @@
 			}
 		}
 
-		if (
-			safeTrim(nextForm.endLocationAddress || nextForm.endLocationName) &&
-			(nextForm.endLatitude === '' ||
-				nextForm.endLatitude == null ||
-				nextForm.endLongitude === '' ||
-				nextForm.endLongitude == null)
-		) {
-			const match = await geocodeLocation(nextForm.endLocationAddress || nextForm.endLocationName);
-			if (match) {
+		const endAddress = safeTrim(nextForm.endLocationAddress);
+		if (!endAddress) {
+			if (
+				(nextForm.endLatitude !== '' && nextForm.endLatitude != null) ||
+				(nextForm.endLongitude !== '' && nextForm.endLongitude != null)
+			) {
 				nextForm = {
 					...nextForm,
-					endLocationAddress: nextForm.endLocationAddress || match.label,
+					endLatitude: '',
+					endLongitude: ''
+				};
+				didUpdate = true;
+			}
+		} else if (
+			nextForm.endLatitude === '' ||
+			nextForm.endLatitude == null ||
+			nextForm.endLongitude === '' ||
+			nextForm.endLongitude == null
+		) {
+			const match = await geocodeLocation(endAddress);
+			if (
+				match &&
+				isWithinFinishDistance(
+					nextForm.startLatitude,
+					nextForm.startLongitude,
+					match.latitude,
+					match.longitude
+				)
+			) {
+				nextForm = {
+					...nextForm,
 					endLatitude: match.latitude,
 					endLongitude: match.longitude
 				};
@@ -841,12 +893,32 @@
 		};
 	}
 
+	function resolveOccurrenceReferenceStartCoords(draft) {
+		if (isValidLatLng(draft?.startLatitude, draft?.startLongitude)) {
+			return { latitude: draft.startLatitude, longitude: draft.startLongitude };
+		}
+		if (!safeTrim(draft?.startLocationAddress || draft?.startLocationName)) {
+			if (isValidLatLng(form.startLatitude, form.startLongitude)) {
+				return { latitude: form.startLatitude, longitude: form.startLongitude };
+			}
+			if (
+				isValidLatLng(initialRide?.activity?.start_latitude, initialRide?.activity?.start_longitude)
+			) {
+				return {
+					latitude: initialRide.activity.start_latitude,
+					longitude: initialRide.activity.start_longitude
+				};
+			}
+		}
+		return null;
+	}
+
 	async function geocodeOccurrence(prefix) {
 		if (!occurrenceDraft) return;
 		const query =
 			prefix === 'start'
 				? occurrenceDraft.startLocationAddress || occurrenceDraft.startLocationName
-				: occurrenceDraft.endLocationAddress || occurrenceDraft.endLocationName;
+				: safeTrim(occurrenceDraft.endLocationAddress);
 		if (!safeTrim(query)) return;
 
 		occurrenceGeocodeLoading = prefix;
@@ -862,6 +934,18 @@
 					startLongitude: match.longitude
 				};
 			} else {
+				const refStart = resolveOccurrenceReferenceStartCoords(occurrenceDraft);
+				if (
+					refStart &&
+					!isWithinFinishDistance(
+						refStart.latitude,
+						refStart.longitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					throw new Error('Matched finish location is more than 500 km from the start location.');
+				}
 				occurrenceDraft = {
 					...occurrenceDraft,
 					endLocationAddress: occurrenceDraft.endLocationAddress || match.label,
@@ -901,19 +985,28 @@
 			}
 		}
 
-		const endQuery = safeTrim(nextDraft.endLocationAddress || nextDraft.endLocationName);
-		if (!endQuery) {
+		const endAddress = safeTrim(nextDraft.endLocationAddress);
+		if (!endAddress) {
 			if (nextDraft.endLatitude !== null || nextDraft.endLongitude !== null) {
 				nextDraft.endLatitude = null;
 				nextDraft.endLongitude = null;
 				didUpdate = true;
 			}
 		} else if (nextDraft.endLatitude == null || nextDraft.endLongitude == null) {
-			const match = await geocodeLocation(endQuery).catch(() => null);
-			if (match) {
+			const match = await geocodeLocation(endAddress).catch(() => null);
+			const refStart = resolveOccurrenceReferenceStartCoords(nextDraft);
+			if (
+				match &&
+				(!refStart ||
+					isWithinFinishDistance(
+						refStart.latitude,
+						refStart.longitude,
+						match.latitude,
+						match.longitude
+					))
+			) {
 				nextDraft = {
 					...nextDraft,
-					endLocationAddress: nextDraft.endLocationAddress || match.label,
 					endLatitude: match.latitude,
 					endLongitude: match.longitude
 				};
