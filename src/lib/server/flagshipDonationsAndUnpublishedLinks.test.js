@@ -896,6 +896,31 @@ test('GET /donate?group=3-feet-please&amount=25 resolves to main, renders EIN 99
 		recipient_slug: '3-feet-please'
 	});
 	assert.deepEqual(legacyRecipients, ['board@3fp.org']);
+
+	const legacyGroupIdRecipients = await resolveRecipientEmails(db, {
+		recipient_type: 'group',
+		recipient_group_id: 'group-flagship'
+	});
+	assert.deepEqual(legacyGroupIdRecipients, ['board@3fp.org']);
+
+	// Non-flagship group rows (even when donation_account_id is 'main') must keep GROUP_TAX_NOTICE and notify group contact email
+	const nonFlagshipGroupDonorContent = buildDonorEmailContent({
+		donation_account_id: MAIN_ORG_DONATION_ACCOUNT_ID,
+		recipient_type: 'group',
+		recipient_display_name: 'Desert Spokes Coalition',
+		recipient_contact_email: 'treasurer@example.org',
+		amount_total_cents: 6500,
+		currency: 'usd'
+	});
+	assert.ok(nonFlagshipGroupDonorContent.text.includes(GROUP_TAX_NOTICE));
+	assert.equal(nonFlagshipGroupDonorContent.text.includes(MAIN_ORG_TAX_NOTICE), false);
+	const nonFlagshipGroupRecipients = await resolveRecipientEmails(db, {
+		donation_account_id: MAIN_ORG_DONATION_ACCOUNT_ID,
+		recipient_type: 'group',
+		recipient_display_name: 'Desert Spokes Coalition',
+		recipient_contact_email: 'treasurer@example.org'
+	});
+	assert.deepEqual(nonFlagshipGroupRecipients, ['treasurer@example.org']);
 });
 
 test('/donate/success maps group=3-feet-please to /donate in loader and component states', async () => {

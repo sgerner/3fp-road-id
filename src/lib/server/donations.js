@@ -1218,15 +1218,46 @@ async function resolveGroupOwnerEmails(supabase, groupId) {
 }
 
 function isFlagshipDonationRow(donationRow) {
-	return Boolean(
-		donationRow?.recipient_type === 'organization' ||
-		donationRow?.donation_account_id === MAIN_ORG_DONATION_ACCOUNT_ID ||
-		isFlagshipGroupSlug(donationRow?.recipient_slug)
-	);
+	if (donationRow?.recipient_type === 'organization') return true;
+	if (isFlagshipGroupSlug(donationRow?.recipient_slug)) return true;
+	if (
+		!donationRow?.recipient_type &&
+		donationRow?.donation_account_id === MAIN_ORG_DONATION_ACCOUNT_ID
+	) {
+		return true;
+	}
+	return false;
+}
+
+async function withResolvedRecipientSlug(supabase, donationRow, fallbackSlug = '') {
+	if (!donationRow || donationRow.recipient_type !== 'group' || donationRow.recipient_slug) {
+		return donationRow;
+	}
+	const trimmedFallback = cleanText(fallbackSlug);
+	if (trimmedFallback) {
+		return { ...donationRow, recipient_slug: trimmedFallback };
+	}
+	if (!donationRow.recipient_group_id || typeof supabase?.from !== 'function') {
+		return donationRow;
+	}
+	try {
+		const { data: groupRow } = await supabase
+			.from('groups')
+			.select('slug')
+			.eq('id', donationRow.recipient_group_id)
+			.maybeSingle();
+		if (groupRow?.slug) {
+			return { ...donationRow, recipient_slug: groupRow.slug };
+		}
+	} catch {
+		// Fall back to existing donationRow fields if group lookup fails.
+	}
+	return donationRow;
 }
 
 async function resolveRecipientEmails(supabase, donationRow) {
-	if (isFlagshipDonationRow(donationRow)) {
+	const resolvedRow = await withResolvedRecipientSlug(supabase, donationRow);
+	if (isFlagshipDonationRow(resolvedRow)) {
 		const { data: adminRows, error: adminError } = await supabase
 			.from('profiles')
 			.select('email')
@@ -1236,11 +1267,11 @@ async function resolveRecipientEmails(supabase, donationRow) {
 	}
 
 	const emails = [];
-	const publicEmail = normalizeEmail(donationRow.recipient_contact_email);
+	const publicEmail = normalizeEmail(resolvedRow.recipient_contact_email);
 	if (publicEmail) emails.push(publicEmail);
 	if (emails.length) return emails;
-	if (!donationRow.recipient_group_id) return [];
-	return resolveGroupOwnerEmails(supabase, donationRow.recipient_group_id);
+	if (!resolvedRow.recipient_group_id) return [];
+	return resolveGroupOwnerEmails(supabase, resolvedRow.recipient_group_id);
 }
 
 function buildDonorEmailContent(donationRow) {
@@ -1306,13 +1337,14 @@ function buildRecipientEmailContent(donationRow) {
 	};
 }
 
-async function sendDonationNotifications(supabase, donationRow, fetchImpl) {
-	if (!donationRow.donor_receipt_sent_at && donationRow.donor_email) {
-		const donorEmailContent = buildDonorEmailContent(donationRow);
+async function sendDonationNotifications(supabase, donationRow, fetchImpl, fallbackSlug = '') {
+	const resolvedRow = await withResolvedRecipientSlug(supabase, donationRow, fallbackSlug);
+	if (!resolvedRow.donor_receipt_sent_at && resolvedRow.donor_email) {
+		const donorEmailContent = buildDonorEmailContent(resolvedRow);
 		try {
 			await sendEmail(
 				{
-					to: donationRow.donor_email,
+					to: resolvedRow.donor_email,
 					subject: donorEmailContent.subject,
 					html: donorEmailContent.html,
 					text: donorEmailContent.text,
@@ -1326,17 +1358,17 @@ async function sendDonationNotifications(supabase, donationRow, fetchImpl) {
 					donor_receipt_sent_at: new Date().toISOString(),
 					updated_at: new Date().toISOString()
 				})
-				.eq('id', donationRow.id)
+				.eq('id', resolvedRow.id)
 				.is('donor_receipt_sent_at', null);
 		} catch (error) {
 			console.error('Failed to send donor donation email', error);
 		}
 	}
 
-	if (!donationRow.recipient_notice_sent_at) {
-		const recipientEmails = await resolveRecipientEmails(supabase, donationRow);
+	if (!resolvedRow.recipient_notice_sent_at) {
+		const recipientEmails = await resolveRecipientEmails(supabase, resolvedRow);
 		if (recipientEmails.length) {
-			const recipientContent = buildRecipientEmailContent(donationRow);
+			const recipientContent = buildRecipientEmailContent(resolvedRow);
 			try {
 				await sendEmail(
 					{
@@ -1354,7 +1386,7 @@ async function sendDonationNotifications(supabase, donationRow, fetchImpl) {
 						recipient_notice_sent_at: new Date().toISOString(),
 						updated_at: new Date().toISOString()
 					})
-					.eq('id', donationRow.id)
+					.eq('id', resolvedRow.id)
 					.is('recipient_notice_sent_at', null);
 			} catch (error) {
 				console.error('Failed to send recipient donation email', error);
@@ -1429,7 +1461,7 @@ export async function finalizeDonationBySessionId(sessionId, fetchImpl) {
 		return { ok: true, paid: false, donation: current };
 	}
 
-	await sendDonationNotifications(supabase, current, fetchImpl);
+	await sendDonationNotifications(supabase, current, fetchImpl, session.metadata?.recipient_slug);
 	if (current.recipient_type === 'group' && current.recipient_group_id) {
 		await postDonationToGroupAccounting({
 			supabase,
@@ -1656,7 +1688,12 @@ export async function finalizeDonationByPaymentIntentId(
 				return { ok: /** @type {const} */ (true), paid: false, donation: current };
 			}
 
-			await sendDonationNotifications(supabase, current, fetchImpl);
+			await sendDonationNotifications(
+				supabase,
+				current,
+				fetchImpl,
+				paymentIntent.metadata?.recipient_slug
+			);
 			if (current.recipient_type === 'group' && current.recipient_group_id) {
 				await postDonationToGroupAccounting({
 					supabase,
