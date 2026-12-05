@@ -3437,6 +3437,12 @@
 		transition: border-color 160ms ease;
 	}
 
+	@media (pointer: coarse) {
+		.form-field input {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.form-field input:focus {
 		outline: none;
 		border-color: var(--color-primary-500);

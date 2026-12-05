@@ -4,16 +4,22 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
 	buildAccountingBucketOptions,
+	COMBOBOX_FLIP_THRESHOLD_PX,
 	computeBoundedImageFrame,
+	computeComboboxPlacement,
 	getComboboxAriaState,
 	getComboboxStatusMessage,
+	getComboboxViewportBounds,
 	getImageOutputDimensions,
 	IMAGE_FRAME_PRESETS,
 	isImageFramePresetUnlocked,
+	measureComboboxPlacement,
+	observeComboboxViewport,
 	reassignAndOrderLearnArticles,
 	reorderListItem,
 	resolveComboboxBlurCommit,
-	shouldCloseComboboxOnFocusOut
+	shouldCloseComboboxOnFocusOut,
+	shouldCloseComboboxOnWindowClick
 } from '#lib/ui/formControlHelpers.js';
 
 function collectFiles(dir, suffix = '') {
@@ -528,6 +534,197 @@ test('shared combobox helpers gate ARIA attributes, format external status messa
 	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, insideNode), false);
 	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, outsideNode), true);
 	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, null), false);
+
+	assert.equal(shouldCloseComboboxOnWindowClick(mockContainer, insideNode), false);
+	assert.equal(shouldCloseComboboxOnWindowClick(mockContainer, outsideNode), true);
+	assert.equal(shouldCloseComboboxOnWindowClick(mockContainer, null), false);
+	assert.equal(
+		shouldCloseComboboxOnWindowClick(
+			{
+				contains() {
+					throw new TypeError('Invalid target');
+				}
+			},
+			outsideNode
+		),
+		false
+	);
+});
+
+test('shared combobox placement helpers handle downward open, upward flip, visualViewport.offsetTop pan, .app-header, and #volunteer-form-action-bar without fixed height floors', () => {
+	assert.equal(COMBOBOX_FLIP_THRESHOLD_PX, 160);
+
+	// 1. Downward open with ample space below clears #volunteer-form-action-bar and caps at mobile 224px / desktop 320px
+	const downwardMobile = computeComboboxPlacement({
+		anchorRect: { top: 140, bottom: 188 },
+		viewportWidth: 375,
+		viewportHeight: 667,
+		headerRect: { top: 0, bottom: 73, height: 73 },
+		bottomBarRect: { top: 605, bottom: 667, height: 62 },
+		menuGap: 4
+	});
+	assert.equal(downwardMobile.openUpward, false);
+	assert.equal(downwardMobile.maxHeight, 224);
+	assert.equal(downwardMobile.showFooter, true);
+	assert.ok(188 + 4 + downwardMobile.maxHeight <= 605);
+
+	const downwardDesktop = computeComboboxPlacement({
+		anchorRect: { top: 160, bottom: 204 },
+		viewportWidth: 1280,
+		viewportHeight: 800,
+		headerRect: { top: 0, bottom: 73, height: 73 },
+		menuGap: 4
+	});
+	assert.equal(downwardDesktop.openUpward, false);
+	assert.equal(downwardDesktop.maxHeight, 320);
+	assert.equal(downwardDesktop.showFooter, true);
+
+	// 2. Upward flip at 375x360 when spaceBelow < 160 and spaceAbove > spaceBelow, clearing .app-header with 0px overlap
+	const upward375x360 = computeComboboxPlacement({
+		anchorRect: { top: 260, bottom: 304 },
+		viewportWidth: 375,
+		viewportHeight: 360,
+		headerRect: { top: 0, bottom: 73, height: 73 },
+		preferredMaxHeight: 224,
+		menuGap: 8
+	});
+	assert.equal(upward375x360.openUpward, true);
+	assert.equal(upward375x360.maxHeight, 171);
+	assert.equal(upward375x360.showFooter, true);
+	assert.ok(260 - 8 - upward375x360.maxHeight >= 73, 'Upward listbox must clear .app-header');
+
+	// 3. Tight vertical band between .app-header and #volunteer-form-action-bar at 375x360 clamps without a 96px/120px floor and hides footer < 160px
+	const tightUpward = computeComboboxPlacement({
+		anchorRect: { top: 190, bottom: 238 },
+		viewportWidth: 375,
+		viewportHeight: 360,
+		headerRect: { top: 0, bottom: 77, height: 77 },
+		bottomBarRect: { top: 298, bottom: 360, height: 62 },
+		menuGap: 4
+	});
+	assert.equal(tightUpward.openUpward, true);
+	assert.equal(tightUpward.maxHeight, 101);
+	assert.ok(tightUpward.maxHeight < 120, 'Must not enforce a 120px upward floor');
+	assert.equal(tightUpward.showFooter, false);
+	assert.ok(190 - 4 - tightUpward.maxHeight >= 77, 'Must not overlap .app-header');
+
+	const tightDownward = computeComboboxPlacement({
+		anchorRect: { top: 96, bottom: 144 },
+		viewportWidth: 375,
+		viewportHeight: 360,
+		headerRect: { top: 0, bottom: 77, height: 77 },
+		bottomBarRect: { top: 236, bottom: 360, height: 124 },
+		menuGap: 4
+	});
+	assert.equal(tightDownward.openUpward, false);
+	assert.equal(tightDownward.maxHeight, 80);
+	assert.ok(tightDownward.maxHeight < 96, 'Must not enforce a 96px downward floor');
+	assert.equal(tightDownward.showFooter, false);
+	assert.ok(
+		144 + 4 + tightDownward.maxHeight <= 236,
+		'Must not overlap #volunteer-form-action-bar'
+	);
+
+	// 4. iOS Safari visualViewport keyboard shrink (height: 350) and offsetTop pan
+	const iosKeyboardNoPan = computeComboboxPlacement({
+		anchorRect: { top: 250, bottom: 298 },
+		viewportWidth: 375,
+		viewportHeight: 667,
+		visualViewport: { width: 375, height: 350, offsetTop: 0, offsetLeft: 0 },
+		headerRect: { top: 0, bottom: 77, height: 77 },
+		bottomBarRect: { top: 605, bottom: 667, height: 62 },
+		menuGap: 4
+	});
+	assert.equal(iosKeyboardNoPan.openUpward, true);
+	assert.equal(iosKeyboardNoPan.maxHeight, 161);
+	assert.ok(250 - 4 - iosKeyboardNoPan.maxHeight >= 77);
+	assert.ok(250 - 4 <= 350);
+
+	const iosKeyboardPanned = computeComboboxPlacement({
+		anchorRect: { top: 430, bottom: 478 },
+		viewportWidth: 375,
+		viewportHeight: 667,
+		visualViewport: { width: 375, height: 350, offsetTop: 180, offsetLeft: 0 },
+		headerRect: { top: 0, bottom: 77, height: 77 },
+		bottomBarRect: { top: 605, bottom: 667, height: 62 },
+		menuGap: 4
+	});
+	assert.equal(iosKeyboardPanned.openUpward, true);
+	assert.equal(iosKeyboardPanned.maxHeight, 224);
+	const pannedListboxTop = 430 - 4 - iosKeyboardPanned.maxHeight;
+	const pannedListboxBottom = 430 - 4;
+	assert.ok(pannedListboxTop >= 180, 'Upward listbox must stay inside panned visualViewport top');
+	assert.ok(pannedListboxBottom <= 530, 'Upward listbox must stay above iOS keyboard');
+
+	// Partial header intersection when visualViewport.offsetTop < headerRect.bottom
+	const partialHeaderBounds = getComboboxViewportBounds({
+		viewportWidth: 375,
+		viewportHeight: 667,
+		visualViewport: { width: 375, height: 350, offsetTop: 30, offsetLeft: 0 },
+		headerRect: { top: 0, bottom: 73, height: 73 }
+	});
+	assert.equal(partialHeaderBounds.unobstructedTop, 73);
+	assert.equal(partialHeaderBounds.viewportBottom, 380);
+
+	// 5. measureComboboxPlacement + observeComboboxViewport wire DOM selectors and window + visualViewport events
+	const mockHeader = { getBoundingClientRect: () => ({ top: 0, bottom: 73, height: 73 }) };
+	const mockActionBar = { getBoundingClientRect: () => ({ top: 298, bottom: 360, height: 62 }) };
+	const winListeners = new Map();
+	const vvListeners = new Map();
+	const mockWindow = {
+		innerWidth: 375,
+		innerHeight: 360,
+		document: {
+			querySelector(selector) {
+				if (selector === '.app-header') return mockHeader;
+				if (selector === '#volunteer-form-action-bar') return mockActionBar;
+				return null;
+			}
+		},
+		visualViewport: {
+			width: 375,
+			height: 360,
+			offsetTop: 0,
+			offsetLeft: 0,
+			addEventListener(type, fn) {
+				vvListeners.set(type, fn);
+			},
+			removeEventListener(type, fn) {
+				if (vvListeners.get(type) === fn) vvListeners.delete(type);
+			}
+		},
+		addEventListener(type, fn) {
+			winListeners.set(type, fn);
+		},
+		removeEventListener(type, fn) {
+			if (winListeners.get(type) === fn) winListeners.delete(type);
+		}
+	};
+	const measured = measureComboboxPlacement(
+		{
+			ownerDocument: /** @type {any} */ (mockWindow.document),
+			getBoundingClientRect: () => ({ top: 240, bottom: 288 })
+		},
+		{ targetWindow: /** @type {any} */ (mockWindow), menuGap: 4 }
+	);
+	assert.equal(measured.openUpward, true);
+	assert.equal(measured.maxHeight, 155);
+	assert.equal(measured.showFooter, false);
+
+	let updates = 0;
+	const stopObserving = observeComboboxViewport(() => {
+		updates += 1;
+	}, /** @type {any} */ (mockWindow));
+	assert.equal(winListeners.size, 2);
+	assert.equal(vvListeners.size, 2);
+	winListeners.get('resize')();
+	winListeners.get('scroll')();
+	vvListeners.get('resize')();
+	vvListeners.get('scroll')();
+	assert.equal(updates, 4);
+	stopObserving();
+	assert.equal(winListeners.size, 0);
+	assert.equal(vvListeners.size, 0);
 });
 
 test('HostOrganizationSelector names its listbox, excludes options from Tab order, gates aria-controls, and keeps status outside role="listbox"', () => {
@@ -561,4 +758,10 @@ test('HostOrganizationSelector names its listbox, excludes options from Tab orde
 	assert.ok(!listboxBody.includes('hostMatchCountMessage'), 'Match count must not sit in listbox');
 	assert.ok(!listboxBody.includes('role="status"'), 'Status region must be outside listbox');
 	assert.match(hostMarkup.slice(listboxCloseIdx), /role="status"[\s\S]*?aria-live="polite"/);
+	assert.match(hostMarkup, /\{#if showListboxFooter\}/);
+	assert.match(hostMarkup, /z-\[65\]/);
+
+	const checkoutMarkup = readFileSync('src/routes/merch/checkout/+page.svelte', 'utf8');
+	assert.match(checkoutMarkup, /<Combobox\.Content[\s\S]*?z-\[65\]/);
+	assert.match(checkoutMarkup, /positioning=\{stateComboboxPositioning\}/);
 });
