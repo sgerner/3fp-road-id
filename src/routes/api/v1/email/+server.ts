@@ -9,6 +9,7 @@ import { resolveVerifiedSession } from '#lib/server/session';
 import { enforceRateLimit, readJsonBody, timingSafeStringEqual } from '#lib/server/security';
 import { sanitizeEmailHtml } from '#lib/server/emailHtml';
 import { selectAwsSesCredentials } from '#lib/server/awsSesCredentials.js';
+import { buildListUnsubscribeHeaders } from '#lib/server/groupEmailUnsubscribe';
 import { describeSesSendFailure } from '#lib/server/sesSendError.js';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import {
@@ -995,6 +996,11 @@ export const POST: RequestHandler = async (event) => {
 	const brandedText = sanitizedTextBody
 		? wrapTextWithBranding(sanitizedTextBody, brandingOptions)
 		: '';
+	const listUnsubscribeHeaders = hasInternalEmailCapability(request)
+		? buildListUnsubscribeHeaders(
+				typeof payload.unsubscribeUrl === 'string' ? payload.unsubscribeUrl : ''
+			)
+		: [];
 
 	const command = new SendEmailCommand({
 		FromEmailAddress: fromAddress,
@@ -1021,7 +1027,8 @@ export const POST: RequestHandler = async (event) => {
 								Charset: 'UTF-8'
 							}
 						: undefined
-				}
+				},
+				Headers: listUnsubscribeHeaders.length ? listUnsubscribeHeaders : undefined
 			}
 		},
 		EmailTags: normalizedTags.length ? normalizedTags : undefined

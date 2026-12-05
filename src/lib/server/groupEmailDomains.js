@@ -2,6 +2,7 @@ import * as env from '$app/env/private';
 import { PUBLIC_URL_BASE } from '$app/env/public';
 import { wrapHtmlWithBranding, wrapTextWithBranding } from '#lib/email/branding';
 import { domainMatchesManagedZone, resolveSenderSelection } from '#lib/server/emailDomainRules';
+import { buildListUnsubscribeHeaders } from '#lib/server/groupEmailUnsubscribe';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { selectAwsSesCredentials } from '#lib/server/awsSesCredentials.js';
 import {
@@ -634,10 +635,12 @@ export async function getGroupEmailSenderConfig(
  *   html?: string,
  *   text?: string,
  *   replyTo?: string | null,
+ *   unsubscribeUrl?: string | null,
  *   fromAddress: string,
  *   tags?: Array<{ Name: string, Value: string }>,
  *   branding?: Record<string, any>,
- *   originBaseUrl?: string | null
+ *   originBaseUrl?: string | null,
+ *   sesClient?: { send: (command: any) => Promise<any> } | null
  * }} options
  */
 export async function sendGroupManagedEmail({
@@ -646,10 +649,12 @@ export async function sendGroupManagedEmail({
 	html,
 	text,
 	replyTo,
+	unsubscribeUrl = null,
 	fromAddress,
 	tags = [],
 	branding = {},
-	originBaseUrl = null
+	originBaseUrl = null,
+	sesClient = null
 }) {
 	if (!Array.isArray(to) && typeof to !== 'string') {
 		throw new Error('Recipient email address is required.');
@@ -671,7 +676,7 @@ export async function sendGroupManagedEmail({
 		throw new Error('From address is required.');
 	}
 
-	const client = ensureSesV2Client();
+	const client = sesClient || ensureSesV2Client();
 	const brandingOrigin = cleanText(originBaseUrl || PUBLIC_URL_BASE, 2000) || undefined;
 	const shouldWrapWithBranding = branding?.wrap !== false;
 	const brandedHtml = html
@@ -700,6 +705,7 @@ export async function sendGroupManagedEmail({
 				})
 			: String(text).trim()
 		: '';
+	const listUnsubscribeHeaders = buildListUnsubscribeHeaders(unsubscribeUrl);
 
 	const response = await client.send(
 		new SendEmailCommand({
@@ -727,7 +733,8 @@ export async function sendGroupManagedEmail({
 									Charset: 'UTF-8'
 								}
 							: undefined
-					}
+					},
+					Headers: listUnsubscribeHeaders.length ? listUnsubscribeHeaders : undefined
 				}
 			},
 			EmailTags: Array.isArray(tags) && tags.length ? tags : undefined

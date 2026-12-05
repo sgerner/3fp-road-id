@@ -140,13 +140,6 @@ function isSmsCategoryActive(preferences, key) {
  */
 export function getInlineSmsMode(preferences, categoryOptions = []) {
 	const status = preferences?.status || 'paused';
-	if (status === 'unsubscribed') {
-		return {
-			mode: 'unsubscribed',
-			availableCategories: [],
-			activeCategories: []
-		};
-	}
 	if (status === 'blocked') {
 		return {
 			mode: 'blocked',
@@ -166,6 +159,14 @@ export function getInlineSmsMode(preferences, categoryOptions = []) {
 		} else {
 			availableCategories.push(option);
 		}
+	}
+
+	if (status === 'unsubscribed') {
+		return {
+			mode: 'unsubscribed',
+			availableCategories,
+			activeCategories: []
+		};
 	}
 
 	if (categoryOptions.length > 0 && availableCategories.length === 0) {

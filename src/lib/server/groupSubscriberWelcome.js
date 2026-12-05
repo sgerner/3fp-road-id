@@ -73,6 +73,7 @@ async function deliverGroupSubscriberWelcome({
 			text: welcome.text,
 			fromAddress: senderConfig.fromEmailAddress,
 			replyTo: senderConfig.replyToEmail || null,
+			unsubscribeUrl: welcome.unsubscribeUrl || undefined,
 			tags: welcome.tags,
 			originBaseUrl: origin,
 			branding: welcome.branding
@@ -86,6 +87,7 @@ async function deliverGroupSubscriberWelcome({
 			html: welcome.html,
 			text: welcome.text,
 			replyTo,
+			unsubscribeUrl: welcome.unsubscribeUrl || undefined,
 			tags: welcome.tags,
 			branding: welcome.branding
 		},

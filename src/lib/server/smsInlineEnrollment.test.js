@@ -470,13 +470,17 @@ test('inline default consent text matches SMS_CONSENT_TEXT verbatim and avoids r
 	assert.equal((combinedRenderedDisclosure.match(/\bHELP\b/g) || []).length, 1);
 });
 
-test('hides already active SMS categories and surfaces read-only compliance states', () => {
+test('hides already active SMS categories, allows inline rejoin when unsubscribed, and keeps blocked read-only', () => {
 	const unsubscribed = getInlineSmsMode(
 		{ ...emptySmsPreferences(), status: 'unsubscribed', volunteer_reminders: true },
 		VOLUNTEER_SIGNUP_SMS_CATEGORIES
 	);
 	assert.equal(unsubscribed.mode, 'unsubscribed');
-	assert.deepEqual(unsubscribed.availableCategories, []);
+	assert.deepEqual(
+		unsubscribed.availableCategories.map((item) => item.key),
+		['volunteer_reminders', 'admin_messages']
+	);
+	assert.deepEqual(unsubscribed.activeCategories, []);
 
 	const blocked = getInlineSmsMode(
 		{ ...emptySmsPreferences(), status: 'blocked' },
@@ -1215,4 +1219,122 @@ test('volunteer management header has no SMS controls and mounts inline SMS once
 	assert.equal(ridePage.includes('<dialog'), false);
 	assert.equal(volunteerPage.includes('SmsContextOptIn'), false);
 	assert.equal(volunteerPage.includes('<dialog'), false);
+});
+
+test('allows unsubscribed users to rejoin inline without touching profiles.phone or reactivating stale categories while keeping blocked non-editable', async () => {
+	const db = createSmsPreferencesDbStub({
+		profiles: [{ user_id: 'rider-rejoin', phone: '+16025550199' }],
+		sms_subscriptions: [
+			{
+				id: 'sub-rejoin',
+				user_id: 'rider-rejoin',
+				phone_e164: '+14805550177',
+				status: 'unsubscribed',
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: false,
+				bike_valet_messages: false,
+				consent_version: '2026-09-23',
+				opted_out_at: '2026-10-01T12:00:00.000Z'
+			},
+			{
+				id: 'sub-blocked',
+				user_id: 'rider-blocked',
+				phone_e164: '+14805550188',
+				status: 'blocked',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false,
+				consent_version: '2026-09-23'
+			}
+		]
+	});
+
+	let activeUserId = 'rider-rejoin';
+	const { fetchImpl } = createSmsPreferencesHandlerFetch({
+		db,
+		getUserId: () => activeUserId
+	});
+
+	const initialRes = await fetchImpl('/api/sms/preferences');
+	assert.equal(initialRes.status, 200);
+	const initialPayload = await initialRes.json();
+	const modeState = getInlineSmsMode(initialPayload.preferences, VOLUNTEER_SIGNUP_SMS_CATEGORIES);
+	assert.equal(modeState.mode, 'unsubscribed');
+	assert.equal(modeState.availableCategories.length, 2);
+
+	const rejoinResult = await saveInlineSmsPreferences({
+		fetchImpl,
+		selectedKeys: ['volunteer_reminders'],
+		phone: '(480) 555-0177',
+		source: 'volunteer-signup'
+	});
+	assert.equal(rejoinResult.ok, true);
+	if (rejoinResult.ok && 'preferences' in rejoinResult) {
+		assert.equal(rejoinResult.preferences?.status, 'active');
+		assert.equal(rejoinResult.preferences?.volunteer_reminders, true);
+		assert.equal(rejoinResult.preferences?.ride_reminders, false);
+		assert.equal(rejoinResult.preferences?.admin_messages, false);
+	}
+	assert.equal(db.tables.sms_subscriptions[0].status, 'active');
+	assert.equal(db.tables.sms_subscriptions[0].opted_out_at, null);
+	assert.equal(db.tables.profiles[0].phone, '+16025550199');
+	assert.deepEqual(db.getProfileStats(), { profilePhoneReads: 0, profileWrites: 0 });
+	assert.equal(db.tables.sms_consent_events.length, 1);
+	assert.equal(db.tables.sms_consent_events[0].event_type, 'web_opt_in');
+
+	// Blocked subscriptions remain strictly non-editable on both helper and server PUT.
+	activeUserId = 'rider-blocked';
+	const blockedGetRes = await fetchImpl('/api/sms/preferences');
+	const blockedGetPayload = await blockedGetRes.json();
+	const blockedMode = getInlineSmsMode(
+		blockedGetPayload.preferences,
+		VOLUNTEER_SIGNUP_SMS_CATEGORIES
+	);
+	assert.equal(blockedMode.mode, 'blocked');
+	assert.deepEqual(blockedMode.availableCategories, []);
+
+	const blockedSave = await saveInlineSmsPreferences({
+		fetchImpl,
+		selectedKeys: ['volunteer_reminders'],
+		phone: '+14805550188',
+		source: 'volunteer-signup'
+	});
+	assert.equal(blockedSave.ok, false);
+	assert.equal(db.tables.sms_subscriptions[1].status, 'blocked');
+});
+
+test('SmsPreferencesSheet and SmsInlineSection include START + online consent copy and link every Profile reference to /profile#sms', () => {
+	const sheetSource = readFileSync(
+		resolve('src/lib/components/sms/SmsPreferencesSheet.svelte'),
+		'utf8'
+	);
+	const inlineSource = readFileSync(
+		resolve('src/lib/components/sms/SmsInlineSection.svelte'),
+		'utf8'
+	);
+
+	for (const [name, source] of [
+		['SmsPreferencesSheet.svelte', sheetSource],
+		['SmsInlineSection.svelte', inlineSource]
+	]) {
+		assert.match(source, /START/, `${name} must mention texting START when opted out`);
+		assert.match(
+			source,
+			/consent/i,
+			`${name} must mention re-checking consent online when opted out`
+		);
+		assert.match(
+			source,
+			/mailto:hi@3fp\.org/,
+			`${name} must keep blocked accounts pointed at hi@3fp.org`
+		);
+		assert.equal(
+			source.includes('href="/profile"'),
+			false,
+			`${name} must not link to bare /profile without #sms`
+		);
+		assert.match(source, /href="\/profile#sms"/, `${name} must deep-link to /profile#sms`);
+	}
 });

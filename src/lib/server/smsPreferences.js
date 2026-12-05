@@ -128,15 +128,26 @@ export async function validateSmsPreferencesMutation({
 		return { ok: false, status: 400, error: 'Enter a valid mobile number.' };
 	}
 
+	const explicitSmsConsent =
+		body.sms_consent !== undefined || body.smsConsent !== undefined
+			? asSmsBoolean(body.sms_consent ?? body.smsConsent, false)
+			: null;
+	const rejoiningFromUnsubscribed =
+		existingSubscription?.status === 'unsubscribed' && explicitSmsConsent === true;
 	const categories = Object.fromEntries(
 		SMS_CATEGORY_KEYS.map((key) => [
 			key,
-			asSmsBoolean(body[key], existingSubscription?.[key] === true)
+			asSmsBoolean(
+				body[key],
+				rejoiningFromUnsubscribed ? false : existingSubscription?.[key] === true
+			)
 		])
 	);
 	const hasCategory = Object.values(categories).some(Boolean);
 	const hasNewlyEnabledCategory = SMS_CATEGORY_KEYS.some(
-		(key) => categories[key] === true && existingSubscription?.[key] !== true
+		(key) =>
+			categories[key] === true &&
+			!(existingSubscription?.status === 'active' && existingSubscription?.[key] === true)
 	);
 
 	const requestedSource = String(body.source ?? '')
