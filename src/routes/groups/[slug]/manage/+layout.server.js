@@ -1,9 +1,55 @@
 import { redirect } from '@sveltejs/kit';
 import { listGroupSponsorshipRequests } from '#lib/server/eventSponsorships';
-import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
+import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
+import { isGroupClaimed } from '#lib/server/social/permissions';
+import {
+	createRequestSupabaseClient,
+	createServiceSupabaseClient
+} from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 
-export const load = async ({ params, cookies, fetch, url }) => {
+const OWNER_ONLY_SUBROUTES = [
+	'/presence',
+	'/edit',
+	'/site',
+	'/assets',
+	'/news',
+	'/membership/unsubscribe-owner-payments'
+];
+
+/**
+ * @param {string} pathname
+ * @param {string} slug
+ */
+function resolveManageSubroute(pathname, slug) {
+	const rawPathname = String(pathname || '');
+	const prefixes = [`/groups/${encodeURIComponent(slug)}/manage`, `/groups/${slug}/manage`];
+	for (const prefix of prefixes) {
+		if (rawPathname === prefix) return '';
+		if (rawPathname.startsWith(`${prefix}/`)) {
+			return rawPathname.slice(prefix.length).replace(/\/+$/, '') || '';
+		}
+	}
+	return '';
+}
+
+/**
+ * @param {string} subroute
+ */
+function isOwnerOnlySubroute(subroute) {
+	return OWNER_ONLY_SUBROUTES.some(
+		(prefix) => subroute === prefix || subroute.startsWith(`${prefix}/`)
+	);
+}
+
+/**
+ * @param {string} subroute
+ */
+function isSocialSubroute(subroute) {
+	return subroute === '/social' || subroute.startsWith('/social/');
+}
+
+export const load = async ({ params, cookies, url }) => {
 	const slug = params.slug;
 
 	// Resolve session
@@ -49,8 +95,9 @@ export const load = async ({ params, cookies, fetch, url }) => {
 		isAdmin = false;
 	}
 
-	// Check ownership
+	// Check ownership and group-admin membership
 	let isOwner = false;
+	let isGroupAdmin = false;
 	let isSocialManager = false;
 	try {
 		const { data: memberRows } = await supabase
@@ -61,29 +108,54 @@ export const load = async ({ params, cookies, fetch, url }) => {
 			.in('role', ['owner', 'admin']);
 
 		isOwner = (memberRows ?? []).some((r) => r.role === 'owner');
-		isSocialManager = (memberRows ?? []).length > 0;
+		isGroupAdmin = (memberRows ?? []).some((r) => r.role === 'admin');
+		isSocialManager = isOwner || isGroupAdmin;
 	} catch {
 		isOwner = false;
+		isGroupAdmin = false;
+		isSocialManager = false;
 	}
 
+	const serviceSupabase = createServiceSupabaseClient();
+	const serviceClaimStatus = await getGroupClaimStatus(serviceSupabase, group.id).catch((err) => {
+		console.warn('Failed to load group claim status for manage layout', err);
+		return null;
+	});
+	const fallbackClaimed =
+		serviceClaimStatus === null && !isOwner
+			? await isGroupClaimed(supabase, group.id).catch(() => false)
+			: false;
+	const isClaimed = Boolean(serviceClaimStatus ?? (isOwner || fallbackClaimed));
+
 	const canEdit = isAdmin || isOwner;
-	const canManageSocial = (isAdmin || isSocialManager) && group !== null;
+	const canManageGroup = canEdit || (isClaimed && isGroupAdmin);
+	const canManageSocial = isClaimed && (isAdmin || isSocialManager);
 	let assetSummary = { buckets: 3, assets: 0 };
 
-	if (!canEdit) {
+	if (!canEdit && !canManageGroup) {
+		throw redirect(303, `/groups/${slug}?auth=forbidden`);
+	}
+
+	const subroute = resolveManageSubroute(url.pathname, slug);
+	if (!canEdit && isOwnerOnlySubroute(subroute)) {
+		throw redirect(303, `/groups/${slug}?auth=forbidden`);
+	}
+	if (!canEdit && isSocialSubroute(subroute) && !canManageSocial) {
 		throw redirect(303, `/groups/${slug}?auth=forbidden`);
 	}
 
 	const [assetResult, sponsorshipRequests] = await Promise.all([
-		Promise.resolve(
-			supabase
-				.from('group_assets')
-				.select('id', { count: 'exact', head: true })
-				.eq('group_id', group.id)
-		).catch((err) => {
-			console.warn('Failed to load asset counts for group manage layout', err);
-			return { count: 0 };
-		}),
+		canEdit
+			? Promise.resolve(
+					supabase
+						.from('group_assets')
+						.select('id', { count: 'exact', head: true })
+						.eq('group_id', group.id)
+				).catch((err) => {
+					console.warn('Failed to load asset counts for group manage layout', err);
+					return { count: 0 };
+				})
+			: Promise.resolve({ count: 0 }),
 		listGroupSponsorshipRequests({
 			groupId: group.id,
 			group
@@ -100,8 +172,13 @@ export const load = async ({ params, cookies, fetch, url }) => {
 
 	return {
 		group,
+		is_claimed: isClaimed,
 		is_owner: isOwner,
+		is_group_admin: isGroupAdmin,
+		is_social_manager: isSocialManager,
 		is_admin: isAdmin,
+		can_edit: canEdit,
+		can_manage_group: canManageGroup,
 		can_manage_social: canManageSocial,
 		session_user_id: sessionUserId,
 		asset_summary: assetSummary,
