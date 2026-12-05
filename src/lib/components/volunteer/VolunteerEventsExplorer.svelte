@@ -37,7 +37,9 @@
 		title = 'Volunteer',
 		description = 'Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in.',
 		showCreateButton = true,
-		createButtonHref = '/volunteer/new'
+		createButtonHref = '/volunteer/new',
+		groupProfileHref = '',
+		groupName = ''
 	} = $props();
 
 	const events = $derived((eventsData ?? []).filter(Boolean));
@@ -251,12 +253,18 @@
 		})
 	);
 
-	const filteredEvents = $derived(
+	const upcomingEvents = $derived(
 		sortedEvents.filter((e) => {
 			const start = parseEventDate(e?.event_start);
 			const end = parseEventDate(e?.event_end) ?? start;
 			if (!start || !end || end < currentTime) return false;
+			return true;
+		})
+	);
+	const hasUpcomingEvents = $derived(upcomingEvents.length > 0);
 
+	const filteredEvents = $derived(
+		upcomingEvents.filter((e) => {
 			if (normalizedSearch && !e._search.includes(normalizedSearch)) return false;
 			if (normalizedLocation && !e._loc.includes(normalizedLocation)) return false;
 
@@ -274,7 +282,11 @@
 	);
 	const volunteerStatusMessage = $derived.by(() => {
 		const countLabel = `${totalUpcoming} upcoming ${totalUpcoming === 1 ? 'event' : 'events'}`;
-		if (totalUpcoming === 0) return `${countLabel}. No volunteer events found.`;
+		if (totalUpcoming === 0) {
+			return hasUpcomingEvents
+				? `${countLabel}. No matching volunteer events.`
+				: `${countLabel}. No upcoming shifts scheduled.`;
+		}
 		return countLabel;
 	});
 
@@ -544,112 +556,114 @@
 	</section>
 
 	<!-- OPPORTUNITY FINDER -->
-	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
-		aria-label="Filter volunteer opportunities"
-	>
-		<div class="grid gap-3">
-			<div
-				class="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
-			>
-				<div class="border-surface-700 bg-surface-950 flex border-2">
-					<input
-						type="search"
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Search volunteer opportunities"
-						bind:value={searchInput}
-						oninput={handleSearchInput}
-						placeholder="Find by title, host, or description…"
-						onkeydown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault();
-								applySearchAndScroll();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-						onclick={applySearchAndScroll}
-						aria-label="Search volunteer events"
-						title="Search"
-					>
-						<IconSearch class="h-4 w-4" />
-						<span class="max-sm:sr-only">Search</span>
-					</button>
-				</div>
-
-				<button
-					type="button"
-					class="border-surface-700 bg-surface-950 text-surface-50 flex items-center justify-between border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase sm:hidden pointer-coarse:min-h-11"
-					aria-expanded={mobileFiltersOpen}
-					aria-controls="volunteer-extra-filters"
-					onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
-				>
-					{mobileFiltersOpen ? 'Hide filters' : 'More filters'}
-					<span aria-hidden="true">{mobileFiltersOpen ? '−' : '+'}</span>
-				</button>
-
+	{#if hasUpcomingEvents}
+		<section
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
+			aria-label="Filter volunteer opportunities"
+		>
+			<div class="grid gap-3">
 				<div
-					id="volunteer-extra-filters"
-					class={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 sm:contents`}
+					class="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
 				>
-					<div class="border-surface-700 bg-surface-950 relative flex items-center border-2">
-						<IconMapPin class="text-primary-500 pointer-events-none ml-3 h-4 w-4 shrink-0" />
+					<div class="border-surface-700 bg-surface-950 flex border-2">
 						<input
 							type="search"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
-							aria-label="Filter by city and state"
-							bind:value={locationInput}
-							oninput={handleLocationInput}
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+							aria-label="Search volunteer opportunities"
+							bind:value={searchInput}
+							oninput={handleSearchInput}
+							placeholder="Find by title, host, or description…"
 							onkeydown={(event) => {
 								if (event.key === 'Enter') {
 									event.preventDefault();
-									applyLocationImmediately();
+									applySearchAndScroll();
 								}
 							}}
-							placeholder="City and/or state"
 						/>
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							onclick={applySearchAndScroll}
+							aria-label="Search volunteer events"
+							title="Search"
+						>
+							<IconSearch class="h-4 w-4" />
+							<span class="max-sm:sr-only">Search</span>
+						</button>
 					</div>
 
-					<select
-						class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Filter by host group"
-						bind:value={hostGroupId}
-						onchange={handleSelectFilterChange}
-					>
-						<option value="">All groups</option>
-						{#each hostGroups as host (host.id)}
-							<option value={String(host.id)}>{host.name}</option>
-						{/each}
-					</select>
-
-					<select
-						class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Filter by event type"
-						bind:value={eventType}
-						onchange={handleSelectFilterChange}
-					>
-						<option value="">All types</option>
-						{#each eventTypes as option (option.slug)}
-							<option value={option.slug}>{option.event_type}</option>
-						{/each}
-					</select>
-				</div>
-			</div>
-			{#if hasActiveFilters}
-				<div class="flex justify-end">
 					<button
 						type="button"
-						class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
-						onclick={clearVolunteerFilters}
+						class="border-surface-700 bg-surface-950 text-surface-50 flex items-center justify-between border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase sm:hidden pointer-coarse:min-h-11"
+						aria-expanded={mobileFiltersOpen}
+						aria-controls="volunteer-extra-filters"
+						onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
 					>
-						Clear filters
+						{mobileFiltersOpen ? 'Hide filters' : 'More filters'}
+						<span aria-hidden="true">{mobileFiltersOpen ? '−' : '+'}</span>
 					</button>
+
+					<div
+						id="volunteer-extra-filters"
+						class={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 sm:contents`}
+					>
+						<div class="border-surface-700 bg-surface-950 relative flex items-center border-2">
+							<IconMapPin class="text-primary-500 pointer-events-none ml-3 h-4 w-4 shrink-0" />
+							<input
+								type="search"
+								class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+								aria-label="Filter by city and state"
+								bind:value={locationInput}
+								oninput={handleLocationInput}
+								onkeydown={(event) => {
+									if (event.key === 'Enter') {
+										event.preventDefault();
+										applyLocationImmediately();
+									}
+								}}
+								placeholder="City and/or state"
+							/>
+						</div>
+
+						<select
+							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+							aria-label="Filter by host group"
+							bind:value={hostGroupId}
+							onchange={handleSelectFilterChange}
+						>
+							<option value="">All groups</option>
+							{#each hostGroups as host (host.id)}
+								<option value={String(host.id)}>{host.name}</option>
+							{/each}
+						</select>
+
+						<select
+							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+							aria-label="Filter by event type"
+							bind:value={eventType}
+							onchange={handleSelectFilterChange}
+						>
+							<option value="">All types</option>
+							{#each eventTypes as option (option.slug)}
+								<option value={option.slug}>{option.event_type}</option>
+							{/each}
+						</select>
+					</div>
 				</div>
-			{/if}
-		</div>
-	</section>
+				{#if hasActiveFilters}
+					<div class="flex justify-end">
+						<button
+							type="button"
+							class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+							onclick={clearVolunteerFilters}
+						>
+							Clear filters
+						</button>
+					</div>
+				{/if}
+			</div>
+		</section>
+	{/if}
 
 	<!-- RESULTS + DIRECTORY -->
 	<section
@@ -697,46 +711,102 @@
 		{#if view === 'list'}
 			<div transition:slide={{ duration: 200 }}>
 				{#if filteredEvents.length === 0}
-					<div
-						class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
-						in:fade={{ duration: 200 }}
-					>
-						<p
-							class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					{#if !hasUpcomingEvents}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
 						>
-							<IconHeartHandshake class="h-4 w-4" />
-							<span>Open calendar</span>
-						</p>
-						<h3
-							class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
-						>
-							No volunteer events found
-						</h3>
-						<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
-							Try a broader search, clear some filters, or be the first to start a volunteer
-							opportunity in this area!
-						</p>
-						<div class="flex flex-wrap gap-3 pt-2">
-							{#if hasActiveFilters}
-								<button
-									type="button"
-									class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
-									onclick={clearVolunteerFilters}
-								>
-									Clear filters
-								</button>
-							{/if}
-							{#if showCreateButton}
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Between event seasons</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No upcoming shifts scheduled
+							</h3>
+							<p class="text-surface-300 m-0 max-w-2xl text-lg leading-relaxed">
+								{#if groupProfileHref}
+									All scheduled event shifts{groupName ? ` for ${groupName}` : ''} have wrapped up for
+									now. Pitch in today through ongoing roles on Get Involved, or return to the group profile
+									for rides, updates, and contact links.
+								{:else}
+									All scheduled event shifts have wrapped up for now. Pitch in today through ongoing
+									roles on Get Involved, or post a new community volunteer event.
+								{/if}
+							</p>
+							<div class="flex flex-wrap items-center gap-4 pt-2">
 								<a
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-									href={createButtonHref}
+									class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+									href="/get-involved"
 								>
-									<IconPlus class="h-4 w-4" />
-									Create Event
+									<span>Explore open roles</span>
+									<IconArrowRight
+										class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+									/>
 								</a>
-							{/if}
+								{#if showCreateButton}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										<span>Create an event</span>
+									</a>
+								{:else if groupProfileHref}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={groupProfileHref}
+									>
+										<span>Back to group profile</span>
+									</a>
+								{/if}
+							</div>
 						</div>
-					</div>
+					{:else}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
+						>
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Open calendar</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No matching volunteer events
+							</h3>
+							<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
+								Try a broader search or clear your filters to see all upcoming volunteer
+								opportunities.
+							</p>
+							<div class="flex flex-wrap gap-3 pt-2">
+								{#if hasActiveFilters}
+									<button
+										type="button"
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
+										onclick={clearVolunteerFilters}
+									>
+										Clear filters
+									</button>
+								{/if}
+								{#if showCreateButton}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										Create Event
+									</a>
+								{/if}
+							</div>
+						</div>
+					{/if}
 				{:else}
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each filteredEvents as event, i (event.id)}

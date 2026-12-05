@@ -190,48 +190,68 @@
 			<div
 				class="bg-secondary-500 text-surface-50 relative flex min-w-0 flex-col justify-between gap-8 px-6 py-10 sm:px-10 lg:px-12 lg:py-14"
 			>
-				<div class="flex min-w-0 flex-col gap-3">
-					<p
-						class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-					>
-						<IconSearch class="h-4 w-4 shrink-0" />
-						Find a group
-					</p>
-					<h2
-						class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
-					>
-						Search by name or location
-					</h2>
-				</div>
-
-				<div class="flex flex-col gap-4">
-					<label for="search-groups" class="sr-only">Search groups by name or location</label>
-					<div class="border-surface-950 bg-surface-950 relative flex items-center border-[3px]">
-						<IconSearch class="text-primary-500 pointer-events-none ml-4 h-5 w-5 shrink-0" />
-						<input
-							id="search-groups"
-							type="search"
-							bind:value={searchTerm}
-							placeholder="e.g. 'trail building', 'Boise', ..."
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-4 pr-4 pl-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-						/>
+				{#if groups.length > 0 || searchTerm.trim()}
+					<div class="flex min-w-0 flex-col gap-3">
+						<p
+							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+						>
+							<IconSearch class="h-4 w-4 shrink-0" />
+							Find a group
+						</p>
+						<h2
+							class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
+						>
+							Search by name or location
+						</h2>
 					</div>
 
-					<div class="text-primary-500 text-xs font-black tracking-[0.2em] uppercase tabular-nums">
-						{#if searchTerm}
-							<p class="m-0">
-								{filteredGroups.length} group{filteredGroups.length === 1 ? '' : 's'} matching "{searchTerm}"
-							</p>
-						{:else}
-							<p class="m-0">
-								{groups.length} group{groups.length === 1 ? '' : 's'} · {totalGroupEvents} upcoming event{totalGroupEvents ===
-								1
-									? ''
-									: 's'}
-							</p>
-						{/if}
+					<div class="flex flex-col gap-4">
+						<label for="search-groups" class="sr-only">Search groups by name or location</label>
+						<div class="border-surface-950 bg-surface-950 relative flex items-center border-[3px]">
+							<IconSearch class="text-primary-500 pointer-events-none ml-4 h-5 w-5 shrink-0" />
+							<input
+								id="search-groups"
+								type="search"
+								bind:value={searchTerm}
+								placeholder="e.g. 'trail building', 'Boise', ..."
+								class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-4 pr-4 pl-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+							/>
+						</div>
+
+						<div
+							class="text-primary-500 text-xs font-black tracking-[0.2em] uppercase tabular-nums"
+						>
+							{#if searchTerm}
+								<p class="m-0">
+									{filteredGroups.length} group{filteredGroups.length === 1 ? '' : 's'} matching "{searchTerm}"
+								</p>
+							{:else}
+								<p class="m-0">
+									{groups.length} group{groups.length === 1 ? '' : 's'} · {totalGroupEvents} upcoming
+									event{totalGroupEvents === 1 ? '' : 's'}
+								</p>
+							{/if}
+						</div>
 					</div>
-				</div>
+				{:else}
+					<div class="flex min-w-0 flex-col gap-3">
+						<p
+							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+						>
+							<IconHeartHandshake class="h-4 w-4 shrink-0" />
+							Between event seasons
+						</p>
+						<h2
+							class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
+						>
+							Pitch in right away
+						</h2>
+						<p class="m-0 max-w-md text-base leading-relaxed font-medium opacity-95">
+							Group-hosted event shifts are wrapped up right now, while ongoing community roles stay
+							open year-round on Get Involved.
+						</p>
+					</div>
+				{/if}
 
 				<!-- 3-foot ruler motif -->
 				<div class="border-surface-950 grid grid-cols-3 border-t-[3px] pt-2" aria-hidden="true">
@@ -461,23 +481,38 @@
 					{#if searchTerm}
 						Try a different search term or clear the filter to see all groups.
 					{:else}
-						Check back soon or browse
-						<a
-							class="text-primary-500 decoration-primary-500 font-bold underline decoration-2 underline-offset-4"
-							href="/volunteer">all volunteer opportunities</a
-						>
-						to get involved.
+						All scheduled group volunteer shifts have wrapped up for now. Pitch in today through
+						ongoing roles on Get Involved, or browse local riding groups.
 					{/if}
 				</p>
 				{#if searchTerm}
 					<div>
 						<button
 							type="button"
-							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
 							onclick={() => (searchTerm = '')}
 						>
 							Clear search
 						</button>
+					</div>
+				{:else}
+					<div class="flex flex-wrap items-center gap-4 pt-2">
+						<a
+							href="/get-involved"
+							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+						>
+							<span>Explore open roles</span>
+							<IconArrowRight
+								class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+							/>
+						</a>
+						<a
+							href="/groups"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+						>
+							<IconBuilding2 class="h-4 w-4" />
+							<span>Browse groups</span>
+						</a>
 					</div>
 				{/if}
 			</div>
