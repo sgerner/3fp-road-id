@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
-import { createServer as createViteServer } from 'vite';
+import { chromium } from 'playwright';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
 	applyRideHostingMode,
@@ -1497,4 +1499,320 @@ test('rideMutations computes recurrence starts_on and cutoffStart in venue timez
 			timezone: 'America/Phoenix'
 		}
 	]);
+});
+
+function findEditorTestChromium() {
+	/** @type {string[]} */
+	const candidates = [];
+	const baseDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH || '',
+		join(homedir(), '.cache/ms-playwright')
+	].filter(Boolean);
+	for (const baseDir of baseDirs) {
+		if (!existsSync(baseDir)) continue;
+		for (const entry of readdirSync(baseDir).sort().reverse()) {
+			if (entry.startsWith('chromium_headless_shell-')) {
+				candidates.push(
+					join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+				);
+			} else if (entry.startsWith('chromium-')) {
+				candidates.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+				candidates.push(join(baseDir, entry, 'chrome-linux/chrome'));
+			}
+		}
+	}
+	return [...candidates, '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => existsSync(p));
+}
+
+test('RideEditor skips finish geocoding when endLocationAddress is blank and rejects finish matches >500km from start on series and occurrence saves', async (t) => {
+	let browser = null;
+	const args = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage'
+	];
+	try {
+		browser = await chromium.launch({ headless: true, args });
+	} catch {
+		const executablePath = findEditorTestChromium();
+		if (executablePath) {
+			browser = await chromium.launch({ headless: true, executablePath, args });
+		}
+	}
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-editor-geocode-'));
+	/** @type {Record<string, string>} */
+	const editorVirtuals = {
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/ride/tip-ride-2/manage'),
+				params: { slug: 'tip-ride-2' },
+				data: {}
+			};
+		`,
+		'$app/env': `export const browser = true; export const dev = false;`,
+		'$app/env/public': `
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+			export const PUBLIC_SUPABASE_URL = 'http://127.0.0.1:9';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/environment': `export const browser = true; export const dev = false; export const building = false; export const version = 'test';`,
+		'$app/navigation': `
+			export const goto = async () => {};
+			export const invalidate = async () => {};
+			export const invalidateAll = async () => {};
+			export const refreshAll = async () => {};
+		`,
+		'virtual:RideEditorGeocodeHost.svelte': `
+			<script>
+				import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+				import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
+				let { propsData } = $props();
+				const assistantContext = setAssistantContext();
+				assistantContext.setPathname('/ride/tip-ride-2/manage');
+			</script>
+			<RideEditor {...propsData} />
+		`,
+		'virtual:ride-editor-geocode-entry': `
+			import { mount } from 'svelte';
+			import Host from 'virtual:RideEditorGeocodeHost.svelte';
+			mount(Host, {
+				target: document.getElementById('app'),
+				props: { propsData: window.__EDITOR_PROPS }
+			});
+			window.__EDITOR_MOUNTED = true;
+		`
+	};
+
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: { alias: { '#lib': resolve(ROOT_DIR, 'src/lib') } },
+			plugins: [
+				{
+					name: 'ride-editor-geocode-virtuals',
+					resolveId(id) {
+						return id in editorVirtuals ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in editorVirtuals
+							? editorVirtuals[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-editor-geocode-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-editor-geocode.js',
+						assetFileNames: 'ride-editor-geocode.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk, 'Expected RideEditor client bundle');
+
+		/** @type {string[]} */
+		const geocodeQueries = [];
+		/** @type {Array<Record<string, any>>} */
+		const savedSeriesPayloads = [];
+		/** @type {Array<Record<string, any>>} */
+		const savedOccurrencePayloads = [];
+
+		const editorProps = {
+			pageTitle: 'Manage Ride',
+			manageMode: true,
+			currentUser: { id: 'host-1', email: 'host@3fp.org' },
+			initialRide: {
+				activity: {
+					id: 'ride-tip-1',
+					slug: 'tip-ride-2',
+					title: 'TIP Ride',
+					status: 'published',
+					timezone: 'America/Phoenix',
+					starts_at: '2027-01-12T01:30:00.000Z',
+					ends_at: '2027-01-12T03:30:00.000Z',
+					start_location_name: 'Tempe Beach Park',
+					start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+					start_latitude: 33.4323,
+					start_longitude: -111.9428,
+					host_user_id: 'host-1'
+				},
+				rideDetails: {
+					participant_visibility: 'public',
+					is_no_drop: true,
+					end_location_name: 'Bar/Restaurant',
+					end_location_address: '',
+					end_latitude: null,
+					end_longitude: null
+				},
+				occurrences: [
+					{
+						id: 'occ-tip-1',
+						status: 'scheduled',
+						starts_at: '2027-01-12T01:30:00.000Z',
+						ends_at: '2027-01-12T03:30:00.000Z',
+						timezone: 'America/Phoenix',
+						rsvps: []
+					}
+				]
+			}
+		};
+
+		server = createHttpServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride/tip-ride-2/manage') {
+				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				res.end(
+					`<!doctype html><html><body><div id="app"></div><script>window.__EDITOR_PROPS = ${JSON.stringify(editorProps)};</script><script type="module" src="/ride-editor-geocode.js"></script></body></html>`
+				);
+				return;
+			}
+			if (url.pathname === '/ride-editor-geocode.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname === '/api/timezone') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: { timezone: 'America/Phoenix' } }));
+				return;
+			}
+			if (url.pathname === '/api/geocode') {
+				const q = url.searchParams.get('q') || '';
+				geocodeQueries.push(q);
+				let match = null;
+				if (/barcelona|rambla/i.test(q)) {
+					match = { label: 'La Rambla, Barcelona, España', latitude: 41.3809, longitude: 2.1735 };
+				} else if (/730 s mill/i.test(q)) {
+					match = {
+						label: '730 S Mill Ave, Tempe, AZ 85281',
+						latitude: 33.4235,
+						longitude: -111.94
+					};
+				} else {
+					match = {
+						label: 'Bar/Restaurant, Barcelona, España',
+						latitude: 41.3874,
+						longitude: 2.1686
+					};
+				}
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: [match] }));
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-tip-1' && req.method === 'PUT') {
+				let raw = '';
+				req.on('data', (chunk) => (raw += chunk));
+				req.on('end', () => {
+					savedSeriesPayloads.push(JSON.parse(raw || '{}'));
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ data: { activity: { id: 'ride-tip-1', slug: 'tip-ride-2' } } }));
+				});
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-tip-1/occurrences/occ-tip-1' && req.method === 'PUT') {
+				let raw = '';
+				req.on('data', (chunk) => (raw += chunk));
+				req.on('end', () => {
+					savedOccurrencePayloads.push(JSON.parse(raw || '{}'));
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ data: { id: 'occ-tip-1' } }));
+				});
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		await new Promise((resolvePromise) => {
+			server?.listen(0, '127.0.0.1', () => resolvePromise(undefined));
+		});
+		const address = server.address();
+		const port = typeof address === 'object' && address ? address.port : 0;
+
+		const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+		await page.goto(`http://127.0.0.1:${port}/ride/tip-ride-2/manage`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Reflect.get(window, '__EDITOR_MOUNTED') === true);
+
+		// 1. Save series with endLocationName="Bar/Restaurant" and blank endLocationAddress -> zero geocode calls
+		await page.getByRole('button', { name: 'Save changes' }).first().click();
+		await page.waitForFunction(() => document.body.textContent?.includes('Ride updated.'));
+		assert.deepEqual(geocodeQueries, []);
+		assert.equal(savedSeriesPayloads.length, 1);
+		assert.equal(savedSeriesPayloads[0].endLocationName, 'Bar/Restaurant');
+		assert.equal(savedSeriesPayloads[0].endLocationAddress, '');
+		assert.equal(savedSeriesPayloads[0].endLatitude, '');
+		assert.equal(savedSeriesPayloads[0].endLongitude, '');
+
+		// 2. Enter a distant (>500km) finish address -> geocoded once, coordinates rejected
+		await page.getByLabel('End address').fill('La Rambla, Barcelona');
+		await page.getByRole('button', { name: 'Save changes' }).first().click();
+		await page.waitForFunction(() => window && true);
+		await new Promise((r) => setTimeout(r, 150));
+		assert.deepEqual(geocodeQueries, ['La Rambla, Barcelona']);
+		assert.equal(savedSeriesPayloads.length, 2);
+		assert.equal(savedSeriesPayloads[1].endLocationAddress, 'La Rambla, Barcelona');
+		assert.equal(savedSeriesPayloads[1].endLatitude, '');
+		assert.equal(savedSeriesPayloads[1].endLongitude, '');
+
+		// 3. Switch to Edit One Occurrence: blank end address skips geocode, >500km rejected, nearby accepted
+		geocodeQueries.length = 0;
+		await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
+		await page.locator('select').first().selectOption('occ-tip-1');
+		await page.getByLabel('End location override').fill('Bar/Restaurant');
+		await page.getByRole('button', { name: 'Save occurrence' }).click();
+		await new Promise((r) => setTimeout(r, 150));
+		assert.deepEqual(geocodeQueries, []);
+		assert.equal(savedOccurrencePayloads.length, 1);
+		assert.equal(savedOccurrencePayloads[0].endLocationName, 'Bar/Restaurant');
+		assert.equal(savedOccurrencePayloads[0].endLocationAddress, '');
+		assert.equal(savedOccurrencePayloads[0].endLatitude, null);
+
+		await page.getByLabel('End address override').fill('La Rambla, Barcelona');
+		await page.getByRole('button', { name: 'Save occurrence' }).click();
+		await new Promise((r) => setTimeout(r, 150));
+		assert.deepEqual(geocodeQueries, ['La Rambla, Barcelona']);
+		assert.equal(savedOccurrencePayloads.length, 2);
+		assert.equal(savedOccurrencePayloads[1].endLatitude, null);
+
+		await page.getByLabel('End address override').fill('730 S Mill Ave, Tempe, AZ');
+		await page.getByRole('button', { name: 'Save occurrence' }).click();
+		await new Promise((r) => setTimeout(r, 150));
+		assert.equal(savedOccurrencePayloads.length, 3);
+		assert.equal(savedOccurrencePayloads[2].endLatitude, 33.4235);
+		assert.equal(savedOccurrencePayloads[2].endLongitude, -111.94);
+	} finally {
+		if (server) await new Promise((resolvePromise) => server?.close(resolvePromise));
+		await browser.close();
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 });
