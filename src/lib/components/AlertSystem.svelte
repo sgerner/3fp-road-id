@@ -2,6 +2,8 @@
 	/**
 	 * Reusable component for the "A.L.E.R.T." bicycle safety system.
 	 */
+	/** @type {{ showHeader?: boolean }} */
+	let { showHeader = true } = $props();
 
 	const ALERT_DATA = [
 		{
@@ -53,21 +55,23 @@
 </script>
 
 <div class="bg-surface-50-950 text-surface-950-50 flex flex-col gap-5 sm:gap-8">
-	<div class="flex flex-col gap-2">
-		<p
-			class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
-		>
-			Everyday Habits
-		</p>
-		<h2
-			class="text-surface-950-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-		>
-			Stay A.L.E.R.T.
-		</h2>
-		<p class="text-surface-700-300! m-0 text-sm font-bold tracking-wider uppercase">
-			Tips for cyclist safety
-		</p>
-	</div>
+	{#if showHeader}
+		<div class="flex flex-col gap-2">
+			<p
+				class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+			>
+				Everyday Habits
+			</p>
+			<h2
+				class="text-surface-950-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+			>
+				Stay A.L.E.R.T.
+			</h2>
+			<p class="text-surface-700-300! m-0 text-sm font-bold tracking-wider uppercase">
+				Tips for cyclist safety
+			</p>
+		</div>
+	{/if}
 
 	<div class="border-surface-950-50 @container flex min-w-0 flex-col border-t-2">
 		{#each ALERT_DATA as section (section.letter)}
