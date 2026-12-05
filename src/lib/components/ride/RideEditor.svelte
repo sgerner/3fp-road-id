@@ -2718,6 +2718,10 @@
 		overflow: hidden;
 	}
 
+	.editor-section:has(:global([role='combobox'][aria-expanded='true'])) {
+		overflow: visible;
+	}
+
 	.editor-section :global(.btn) {
 		min-height: 2.75rem;
 	}
