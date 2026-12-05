@@ -817,15 +817,6 @@
 	}
 
 	/**
-	 * @param {any} id
-	 * @param {any} list
-	 * @param {any} assign
-	 */
-	function removeSelected(id, list, assign) {
-		assign(list.filter((value) => value !== id));
-	}
-
-	/**
 	 * @param {any} item
 	 */
 	function feedLabel(item) {
