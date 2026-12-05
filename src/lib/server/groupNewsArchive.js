@@ -7,6 +7,7 @@ import {
 } from '#lib/microsites/tempeBicycleActionGroup.js';
 import {
 	PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
+	applyGroupNewsSearchFilter,
 	buildGroupNewsPreviewText,
 	getGroupNewsProfilesMap,
 	getPublicGroupNewsPostBySlug,
@@ -34,30 +35,37 @@ export function isGroupNewsPublished(post) {
 /**
  * @param {any} supabase
  * @param {any} groupId
- * @param {{ page?: number | string, pageSize?: number | string, search?: string }} [options]
+ * @param {{ page?: number | string, pageSize?: number | string, search?: string, includePrivate?: boolean }} [options]
  */
 export async function listPublishedGroupNewsSummaries(
 	supabase,
 	groupId,
-	{ page = 1, pageSize = 24, search = '' } = {}
+	{ page = 1, pageSize = 24, search = '', includePrivate = false } = {}
 ) {
 	const normalizedPage = Math.max(1, Number.parseInt(String(page), 10) || 1);
 	const normalizedPageSize = Math.min(48, Math.max(6, Number.parseInt(String(pageSize), 10) || 24));
 	const normalizedSearch = normalizeGroupNewsSearch(search);
 	const offset = (normalizedPage - 1) * normalizedPageSize;
+	const selectColumns = includePrivate
+		? `${PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS},is_private`
+		: PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS;
 	let query = supabase
 		.from('group_news_posts')
-		.select(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS, { count: 'exact' })
+		.select(selectColumns, { count: 'exact' })
 		.eq('group_id', groupId)
-		.not('published_at', 'is', null)
-		.eq('is_private', false)
+		.not('published_at', 'is', null);
+
+	if (!includePrivate) {
+		query = query.eq('is_private', false);
+	}
+
+	query = query
 		.order('published_at', { ascending: false, nullsFirst: false })
 		.order('created_at', { ascending: false })
 		.range(offset, offset + normalizedPageSize - 1);
 
 	if (normalizedSearch) {
-		const pattern = `%${normalizedSearch}%`;
-		query = query.or(`title.ilike.${pattern},summary.ilike.${pattern},slug.ilike.${pattern}`);
+		query = applyGroupNewsSearchFilter(query, normalizedSearch);
 	}
 
 	const { data, count, error: queryError } = await query;
@@ -65,7 +73,9 @@ export async function listPublishedGroupNewsSummaries(
 
 	return {
 		posts: (data ?? [])
-			.filter((post) => Boolean(post?.published_at) && post?.is_private !== true)
+			.filter(
+				(post) => Boolean(post?.published_at) && (includePrivate || post?.is_private !== true)
+			)
 			.map((post) => {
 				const projected = Object.fromEntries(
 					PUBLIC_GROUP_NEWS_SUMMARY_FIELD_SET.filter((key) => post?.[key] !== undefined).map(
@@ -74,6 +84,7 @@ export async function listPublishedGroupNewsSummaries(
 				);
 				return {
 					...projected,
+					...(includePrivate ? { is_private: Boolean(post?.is_private) } : {}),
 					preview_text:
 						buildGroupNewsPreviewText(projected) || 'Open to read the full update from the archive.'
 				};
@@ -89,7 +100,7 @@ export async function getGroupNewsPostBySlug(
 	supabase,
 	groupId,
 	newsSlug,
-	{ includeDrafts = false } = {}
+	{ includeDrafts = false, includePrivate = false } = {}
 ) {
 	let query = supabase
 		.from('group_news_posts')
@@ -98,12 +109,16 @@ export async function getGroupNewsPostBySlug(
 		.eq('slug', newsSlug);
 
 	if (!includeDrafts) {
-		query = query.not('published_at', 'is', null).eq('is_private', false);
+		query = query.not('published_at', 'is', null);
+		if (!includePrivate) {
+			query = query.eq('is_private', false);
+		}
 	}
 
 	const { data, error: queryError } = await query.maybeSingle();
 	if (queryError) throw queryError;
 	if (!data) return null;
+	if (!includeDrafts && !includePrivate && data.is_private === true) return null;
 	return {
 		...data,
 		is_published: isGroupNewsPublished(data),
@@ -170,6 +185,7 @@ export function parseGroupNewsArchiveSearchParams(input) {
  * @param {any} groupId
  * @param {{
  *   isPublic?: boolean,
+ *   includePrivate?: boolean,
  *   clampPage?: boolean,
  *   includeRawBody?: boolean,
  *   page?: number | string,
@@ -183,6 +199,7 @@ export async function loadGroupNewsArchive(
 	groupId,
 	{
 		isPublic = false,
+		includePrivate = false,
 		clampPage = true,
 		includeRawBody = false,
 		page = 1,
@@ -191,12 +208,14 @@ export async function loadGroupNewsArchive(
 		openSlug = ''
 	} = {}
 ) {
+	const allowPrivate = !isPublic && Boolean(includePrivate);
 	const requestedPage = Math.max(1, Number.parseInt(String(page), 10) || 1);
 	const listSummaries = isPublic ? listPublicGroupNewsSummaries : listPublishedGroupNewsSummaries;
 	const initialArchive = await listSummaries(client, groupId, {
 		page: requestedPage,
 		pageSize,
-		search
+		search,
+		...(allowPrivate ? { includePrivate: true } : {})
 	});
 	const totalPages = Math.max(1, Math.ceil(initialArchive.totalCount / initialArchive.pageSize));
 	const normalizedPage = clampPage && requestedPage > totalPages ? totalPages : initialArchive.page;
@@ -206,7 +225,8 @@ export async function loadGroupNewsArchive(
 			: await listSummaries(client, groupId, {
 					page: normalizedPage,
 					pageSize: initialArchive.pageSize,
-					search
+					search,
+					...(allowPrivate ? { includePrivate: true } : {})
 				});
 
 	let openPost = null;
@@ -214,7 +234,12 @@ export async function loadGroupNewsArchive(
 	if (normalizedOpenSlug) {
 		const post = isPublic
 			? await getPublicGroupNewsPostBySlug(client, groupId, normalizedOpenSlug)
-			: await getGroupNewsPostBySlug(client, groupId, normalizedOpenSlug);
+			: await getGroupNewsPostBySlug(
+					client,
+					groupId,
+					normalizedOpenSlug,
+					allowPrivate ? { includePrivate: true } : undefined
+				);
 		if (post) {
 			const profiles = await getGroupNewsProfilesMap(client, [
 				post.created_by_user_id,
