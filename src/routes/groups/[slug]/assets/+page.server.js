@@ -1,6 +1,8 @@
 import { error, redirect } from '@sveltejs/kit';
 import { isFlagshipGroupSlug } from '#lib/donations/constants';
 import { cleanGroupAssetBucket } from '#lib/groups/assets';
+import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities';
+import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { getGroupAssetsReadClient, listGroupAssetBuckets } from '#lib/server/groupAssets';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
@@ -17,7 +19,7 @@ export const load = async ({ params, cookies, url }) => {
 	const supabase = getGroupAssetsReadClient();
 	const { data: group, error: groupError } = await supabase
 		.from('groups')
-		.select('id,slug,name,logo_url,is_published')
+		.select('id,slug,microsite_slug,name,logo_url,is_published')
 		.eq('slug', requestedSlug)
 		.maybeSingle();
 
@@ -66,11 +68,17 @@ export const load = async ({ params, cookies, url }) => {
 		}
 	}
 
-	const buckets = await listGroupAssetBuckets(supabase, group.id, { includeEmpty: true }).catch(
+	const rawBuckets = await listGroupAssetBuckets(supabase, group.id, { includeEmpty: true }).catch(
 		(err) => {
 			throw error(500, err?.message || 'Failed to load assets.');
 		}
 	);
+	const normalizedMicrositeSlug = normalizeMicrositeSlug(group.microsite_slug);
+	const basePath = normalizedMicrositeSlug ? `/${encodeURIComponent(normalizedMicrositeSlug)}` : '';
+	const buckets = scopeGroupAssetBuckets(rawBuckets, {
+		basePath,
+		internalizeTbag: Boolean(normalizedMicrositeSlug)
+	});
 	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
 	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');
 

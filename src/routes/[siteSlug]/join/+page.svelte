@@ -17,6 +17,7 @@
 	let { data } = $props();
 
 	const site = $derived(data.site);
+	const basePath = $derived(site.basePath || '');
 	const capabilities = $derived(deriveMicrositeCapabilities(site));
 	const group = $derived(site.group);
 	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
@@ -215,7 +216,7 @@
 	<header class="join-band join-band-hero">
 		<p class="join-kicker">{pageEyebrow}</p>
 		<h1 class="join-title">{pageHeading}</h1>
-		<AutoLinkText text={pageIntro} className="join-lead" linkClass="join-inline-link" />
+		<AutoLinkText text={pageIntro} {basePath} className="join-lead" linkClass="join-inline-link" />
 		{#if capabilities.hasFollowOptions}
 			<div class="join-quick-jumps" aria-label="Page sections">
 				{#if capabilities.hasEmailFollow}

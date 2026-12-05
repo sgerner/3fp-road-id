@@ -1004,6 +1004,7 @@ test('legacy /groups/3-feet-please/donate and /groups/3-feet-please/assets redir
 			{
 				id: 'group-unpublished',
 				slug: 'unpublished-riders',
+				microsite_slug: 'unpublishedriders',
 				name: 'Unpublished Riders',
 				is_published: false
 			}
@@ -1022,10 +1023,10 @@ test('legacy /groups/3-feet-please/donate and /groups/3-feet-please/assets redir
 			slug: 'logos',
 			label: 'Logos',
 			asset_count: 2,
-			assets: [],
+			assets: [{ id: 'asset-link-1', isLink: true, href: '/join', external_url: '/join' }],
 			file_assets: [],
 			image_assets: [],
-			link_assets: []
+			link_assets: [{ id: 'asset-link-1', isLink: true, href: '/join', external_url: '/join' }]
 		}
 	];
 
@@ -1095,6 +1096,7 @@ test('legacy /groups/3-feet-please/donate and /groups/3-feet-please/assets redir
 		url: new URL('https://3fp.org/groups/unpublished-riders/assets')
 	});
 	assert.equal(ownerAssetsData.can_edit, true);
+	assert.equal(ownerAssetsData.buckets[0]?.link_assets[0]?.href, '/unpublishedriders/join');
 
 	const assetsRender = render(GroupAssetsPage, {
 		props: { data: ownerAssetsData }

@@ -67,17 +67,13 @@ registerHooks({
 
 const volunteerManageUtilsModule = await import('../volunteer/manage-utils.js');
 const {
-	buildAssignmentWritePreconditions,
-	buildImmediateBroadcastHistoryPayload,
 	clearScheduledBroadcastDeliveryLedger,
-	computeTargetVolunteerCount,
 	computeVolunteerCounts,
 	countApprovedVolunteers,
 	createStatusEmailCoordinator,
 	deliverVolunteerBroadcastEmail,
 	filterVolunteerAssignments,
 	findCurrentAssignmentSnapshot,
-	isAssignmentRevisionCurrent,
 	isRosterAssignmentStatus,
 	matchesAssignmentStatusFilter,
 	normalizeAssignmentStatus,
@@ -87,11 +83,8 @@ const {
 } = volunteerManageUtilsModule;
 const { createVolunteerEmailComposer } = await import('../volunteer/communications-ai.js');
 const {
-	AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE,
-	VOLUNTEER_DELIVERY_STALE_MS,
 	claimVolunteerEmailDelivery,
 	finalizeAcceptedVolunteerEmailDelivery,
-	isAmbiguousVolunteerDeliveryError,
 	recordFailedVolunteerEmailDelivery
 } = await import('./volunteerEmailDeliveries.js');
 const { sendEmail: sendClientEmail } = await import('../services/email.ts');
@@ -282,7 +275,7 @@ test('countApprovedVolunteers returns 0 when zero approved volunteers exist inst
 	assert.equal(countApprovedVolunteers(mixedVolunteers), 1);
 });
 
-test('computeVolunteerCounts, volunteerMatchesTargetStatuses, and computeTargetVolunteerCount handle Checked In accurately', () => {
+test('computeVolunteerCounts and volunteerMatchesTargetStatuses handle Checked In accurately', () => {
 	const volunteers = [
 		{
 			id: 'v1',
@@ -330,20 +323,37 @@ test('computeVolunteerCounts, volunteerMatchesTargetStatuses, and computeTargetV
 		['v1']
 	);
 
-	// computeTargetVolunteerCount avoids double-counting checkedIn when both approved and checked_in are selected
-	assert.equal(computeTargetVolunteerCount(counts, ['checked_in']), 1);
-	assert.equal(computeTargetVolunteerCount(counts, ['approved']), 2);
-	assert.equal(computeTargetVolunteerCount(counts, ['approved', 'checked_in']), 2);
 	assert.equal(matchesAssignmentStatusFilter('checked_in', 'approved'), true);
 });
 
-test('buildImmediateBroadcastHistoryPayload uses valid custom volunteer_email_type and is_active false', () => {
-	const payload = buildImmediateBroadcastHistoryPayload({
-		eventId: 'evt-123',
+test('deliverVolunteerBroadcastEmail records immediate broadcast history with valid custom volunteer_email_type and is_active false', async () => {
+	/** @type {any} */
+	let payload = null;
+
+	await deliverVolunteerBroadcastEmail({
+		event: { id: 'evt-123', title: 'Sunset Ride' },
 		subject: 'Weather update',
 		body: 'Bring rain jackets to the tent.',
 		requireConfirmation: false,
-		timestamp: '2026-11-28T20:00:00.000Z'
+		targetStatuses: ['approved'],
+		volunteers: [
+			{
+				id: 'v-1',
+				name: 'Alex Rivera',
+				email: 'alex@example.org',
+				status: 'approved',
+				assignments: [{ id: 'asgn-1', shiftId: 'shift-1', status: 'approved' }]
+			}
+		],
+		createMergeContextFn: () => ({}),
+		renderSubjectFn: (subjectText) => subjectText,
+		renderEmailBodyFn: (bodyText) => ({ html: `<p>${bodyText}</p>`, text: bodyText }),
+		sendEmailFn: async () => ({ ok: true }),
+		createVolunteerEventEmailFn: async (recordPayload) => {
+			payload = recordPayload;
+			return { data: { id: 'hist-1', ...recordPayload } };
+		},
+		nowFn: () => '2026-11-28T20:00:00.000Z'
 	});
 
 	assert.deepEqual(payload, {
@@ -424,14 +434,11 @@ test('volunteer management templates enforce 3 labeled tabs, retired AnalyticsOv
 	assert.match(signupSource, /onMoveShift\(/);
 	assert.match(signupSource, /onPresent\(/);
 
-	const rosterSource = fs.readFileSync(
-		path.join(repoRoot, 'src/lib/components/volunteer/manage/ApprovedRoster.svelte'),
-		'utf8'
+	assert.equal(
+		fs.existsSync(path.join(repoRoot, 'src/lib/components/volunteer/manage/ApprovedRoster.svelte')),
+		false,
+		'ApprovedRoster.svelte should be retired'
 	);
-	assert.doesNotMatch(rosterSource, /totalApprovedVolunteersCount\s*\|\|\s*volunteers\.length/);
-	assert.doesNotMatch(rosterSource, /function formatCsvValue/);
-	assert.match(rosterSource, /buildVolunteerRosterCsv\(/);
-	assert.match(rosterSource, /\{totalApprovedVolunteersCount\}/);
 });
 
 test('buildVolunteerRosterCsv and buildVolunteerQuestionCsvColumns preserve consolidated roster CSV export and neutralize formula-leading values through public entry points', () => {
@@ -942,21 +949,24 @@ test('retryStatusEmail validates current assignment status, shift, and ABA revis
 	volunteers[0].assignments[0].status = 'approved';
 	const rev4 = coordinator.advanceRevision('asgn-carlos');
 
+	assert.equal(coordinator.getRevision('asgn-carlos'), rev4);
 	assert.equal(
-		isAssignmentRevisionCurrent(
-			{
-				assignmentId: 'asgn-carlos',
-				revision: rev2,
-				status: 'approved',
-				shiftId: 'shift-morning'
-			},
-			{
-				volunteers,
-				currentRevision: rev4,
-				emailStatusTriggers
-			}
-		),
+		coordinator.isCurrent({
+			assignmentId: 'asgn-carlos',
+			revision: rev2,
+			status: 'approved',
+			shiftId: 'shift-morning'
+		}),
 		false
+	);
+	assert.equal(
+		coordinator.isCurrent({
+			assignmentId: 'asgn-carlos',
+			revision: rev4,
+			status: 'approved',
+			shiftId: 'shift-morning'
+		}),
+		true
 	);
 	assert.equal(findCurrentAssignmentSnapshot(volunteers, 'asgn-carlos')?.status, 'approved');
 });
@@ -1443,22 +1453,49 @@ test('reversed database write/response order preserves latest status across pers
 		}
 	});
 
-	assert.deepEqual(buildAssignmentWritePreconditions({ shiftId: 'shift-1', status: 'pending' }), {
+	const preconditionProbeVolunteers = [
+		{
+			id: 'vol-pre',
+			assignments: [
+				{ id: 'asgn-pre-unversioned', shiftId: 'shift-1', status: 'pending' },
+				{ id: 'asgn-pre-revisioned', shiftId: 'shift-1', status: 'approved', revision: 3 }
+			]
+		}
+	];
+	const preconditionProbeCoordinator = createStatusEmailCoordinator({
+		getVolunteers: () => preconditionProbeVolunteers,
+		getFailures: () => [],
+		setFailures: () => {},
+		sendEmail: async () => ({ ok: true })
+	});
+	/** @type {Record<string, any> | null} */
+	let unversionedPreconditions = null;
+	await preconditionProbeCoordinator.mutateAssignment({
+		assignmentId: 'asgn-pre-unversioned',
+		performWrite: async ({ beforeSnapshot, preconditions }) => {
+			unversionedPreconditions = preconditions;
+			return { action: 'update', row: beforeSnapshot.assignment };
+		}
+	});
+	assert.deepEqual(unversionedPreconditions, {
 		status: 'eq.pending',
 		shift_id: 'eq.shift-1'
 	});
-	assert.deepEqual(
-		buildAssignmentWritePreconditions({
-			shiftId: 'shift-1',
-			status: 'approved',
-			revision: 3
-		}),
-		{
-			revision: 'eq.3',
-			status: 'eq.approved',
-			shift_id: 'eq.shift-1'
+
+	/** @type {Record<string, any> | null} */
+	let revisionedPreconditions = null;
+	await preconditionProbeCoordinator.mutateAssignment({
+		assignmentId: 'asgn-pre-revisioned',
+		performWrite: async ({ beforeSnapshot, preconditions }) => {
+			revisionedPreconditions = preconditions;
+			return { action: 'update', row: beforeSnapshot.assignment };
 		}
-	);
+	});
+	assert.deepEqual(revisionedPreconditions, {
+		revision: 'eq.3',
+		status: 'eq.approved',
+		shift_id: 'eq.shift-1'
+	});
 
 	// Start older Approve first (enters PUT, pauses before DB write)
 	const staleApprovePromise = runStatusMutation(
@@ -2976,7 +3013,7 @@ test('claimVolunteerEmailDelivery, finalizeAcceptedVolunteerEmailDelivery, and r
 		'signup-carol',
 		'carol@example.org',
 		{
-			now: new Date(t0.getTime() + VOLUNTEER_DELIVERY_STALE_MS + 5 * 60 * 1000),
+			now: new Date(t0.getTime() + 20 * 60 * 1000),
 			reconciliationJournal: sharedJournal
 		}
 	);
@@ -3029,19 +3066,17 @@ test('claimVolunteerEmailDelivery, finalizeAcceptedVolunteerEmailDelivery, and r
 		'signup-dave',
 		'dave@example.org',
 		{
-			now: new Date(t0.getTime() + VOLUNTEER_DELIVERY_STALE_MS + 60_000),
+			now: new Date(t0.getTime() + 16 * 60 * 1000),
 			reconciliationJournal: restartedJournal
 		}
 	);
-	assert.deepEqual(daveAfterExpiry, {
-		id: String(daveClaim.id),
-		state: 'ambiguous',
-		errorText: AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE
-	});
+	assert.equal(daveAfterExpiry.id, String(daveClaim.id));
+	assert.equal(daveAfterExpiry.state, 'ambiguous');
+	assert.match(String(daveAfterExpiry.errorText ?? ''), /^ambiguous_delivery:/i);
 	assert.equal(rowsById.get(String(daveClaim.id))?.send_state, 'failed');
-	assert.equal(
-		isAmbiguousVolunteerDeliveryError(rowsById.get(String(daveClaim.id))?.error_text),
-		true
+	assert.match(
+		String(rowsById.get(String(daveClaim.id))?.error_text ?? ''),
+		/^ambiguous_delivery:/i
 	);
 
 	// Subsequent retry at +45m still fails closed ('ambiguous') without reclaiming
@@ -3512,11 +3547,9 @@ test('manual (/api/v1/email) and cron (/api/cron/volunteer-emails) scheduled sen
 		);
 		assert.equal(sesCommands.length, 2, 'manual retry in another tab after 20m did NOT resend');
 		assert.equal(deliveriesById.get(String(manualFailClosedDeliveryId))?.send_state, 'failed');
-		assert.equal(
-			isAmbiguousVolunteerDeliveryError(
-				deliveriesById.get(String(manualFailClosedDeliveryId))?.error_text
-			),
-			true
+		assert.match(
+			String(deliveriesById.get(String(manualFailClosedDeliveryId))?.error_text ?? ''),
+			/^ambiguous_delivery:/i
 		);
 
 		// Subsequent cron run at +35m also sees fail-closed ambiguous row and skips resending
@@ -3600,11 +3633,9 @@ test('manual (/api/v1/email) and cron (/api/cron/volunteer-emails) scheduled sen
 		assert.deepEqual(sesCommands[4].to, ['bob@example.org']);
 		assert.equal(sesCommands.length, 5, 'Alice was NOT sent a duplicate email');
 		assert.equal(deliveriesById.get(String(cronFailClosedDeliveryId))?.send_state, 'failed');
-		assert.equal(
-			isAmbiguousVolunteerDeliveryError(
-				deliveriesById.get(String(cronFailClosedDeliveryId))?.error_text
-			),
-			true
+		assert.match(
+			String(deliveriesById.get(String(cronFailClosedDeliveryId))?.error_text ?? ''),
+			/^ambiguous_delivery:/i
 		);
 
 		// Manual send in another tab at +30m also fails closed on Alice without resending
