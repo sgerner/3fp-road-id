@@ -94,6 +94,9 @@
 	let productModalOpen = $state(false);
 	/** @type {HTMLDialogElement | null} */
 	let productDialogEl = $state(null);
+	let createProductOpen = $state(
+		untrack(() => (data?.products?.length ?? 0) === 0 || Boolean(form?.error))
+	);
 
 	/** @type {any[]} */
 	let newProductVariants = $state([
@@ -194,6 +197,9 @@
 	});
 
 	$effect(() => {
+		if (form?.error && !productModalOpen) {
+			createProductOpen = true;
+		}
 		for (const method of data.fulfillmentMethods ?? []) {
 			if (!method?.id) continue;
 			if (methodTypeById[method.id] === undefined) {
@@ -435,6 +441,8 @@
 			await update({ navigate: false });
 			if (result?.type === 'success') {
 				newProductVariants = [createBlankVariantRow()];
+			} else {
+				createProductOpen = true;
 			}
 		};
 	}
@@ -443,8 +451,13 @@
 	function enhanceDeleteProduct(productId) {
 		return async (/** @type {any} */ { result, update }) => {
 			await update({ reset: false, navigate: false });
-			if (result?.type === 'success' && productModalId === productId) {
-				closeProductModal();
+			if (result?.type === 'success') {
+				if (productModalId === productId) {
+					closeProductModal();
+				}
+				if ((data.products?.length ?? 0) === 0) {
+					createProductOpen = true;
+				}
 			}
 		};
 	}
@@ -1538,26 +1551,44 @@
 			<div class="flex flex-col gap-8">
 				<!-- CREATE PRODUCT WITH INLINE VARIANTS -->
 				<section
-					class="bg-surface-900 border-surface-800 border-t-primary-500 border-2 border-t-4 p-5 sm:p-6"
+					class="bg-surface-900 border-surface-800 border-t-primary-500 border-2 border-t-4"
 					aria-labelledby="create-product-heading"
 				>
-					<div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-						<div class="flex items-center gap-2.5">
-							<IconPackage class="text-primary-500 h-5 w-5 shrink-0" aria-hidden="true" />
-							<h2 id="create-product-heading" class="m-0 text-2xl">01 Create Product</h2>
-						</div>
-						<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.16em] uppercase">
-							Zero-variant products save as draft automatically
-						</p>
-					</div>
+					<button
+						type="button"
+						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
+						aria-expanded={createProductOpen}
+						aria-controls="create-product-form"
+						onclick={() => (createProductOpen = !createProductOpen)}
+					>
+						<span
+							id="create-product-heading"
+							class="flex items-center gap-2.5 text-sm font-black tracking-[0.16em] uppercase"
+						>
+							<IconPackage class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>01 Create Product</span>
+						</span>
+						<IconChevronDown
+							class="h-4 w-4 shrink-0 transition-transform {createProductOpen ? 'rotate-180' : ''}"
+							aria-hidden="true"
+						/>
+					</button>
 
 					<form
+						id="create-product-form"
 						method="POST"
 						action="?/saveProduct"
 						enctype="multipart/form-data"
 						use:enhance={enhanceCreateProduct}
-						class="flex flex-col gap-6"
+						hidden={!createProductOpen}
+						class="border-surface-800 {createProductOpen
+							? 'flex'
+							: 'hidden'} flex-col gap-6 border-t-2 p-5 sm:p-6"
 					>
+						<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.16em] uppercase">
+							Zero-variant products save as draft automatically
+						</p>
+
 						<input type="hidden" name="store_id" value={data.store.id} />
 
 						<div class="grid gap-4 md:grid-cols-2">
@@ -1656,9 +1687,9 @@
 									{#each newProductVariants as variantRow, rowIndex (variantRow.id)}
 										{@const rowRequired = isVariantRowRequired(variantRow)}
 										<div
-											class="bg-surface-900 border-surface-800 grid items-end gap-3 border p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto]"
+											class="bg-surface-900 border-surface-800 grid grid-cols-2 items-end gap-3 border p-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto]"
 										>
-											<div class="flex flex-col gap-1.5">
+											<div class="col-span-2 flex flex-col gap-1.5 lg:col-span-1">
 												<label
 													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
 													for={`create-variant-name-${variantRow.id}`}
@@ -1745,11 +1776,11 @@
 
 											<button
 												type="button"
-												class="btn btn-sm preset-outlined-error-500"
+												class="btn btn-sm preset-outlined-error-500 col-span-2 justify-self-start lg:col-span-1 lg:justify-self-auto"
 												aria-label={`Remove variant row ${rowIndex + 1}`}
 												onclick={() => removeVariantDraftRow(variantRow.id)}
 											>
-												<IconTrash2 class="h-3.5 w-3.5" /> Remove
+												<IconTrash2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Remove
 											</button>
 										</div>
 									{/each}
@@ -1841,11 +1872,11 @@
 							<p class="text-surface-300 m-0 text-sm">No products match the current filters.</p>
 						{:else}
 							<div class="border-surface-800 overflow-hidden border-t-2 border-r-2">
-								<div class="-ml-0.5 grid sm:grid-cols-2 xl:grid-cols-3">
+								<div class="-ml-0.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
 									{#each filteredProducts as product, index (product.id)}
 										{@const statusKey = cleanText(product.status || 'active').toLowerCase()}
 										<article
-											class="bg-surface-950 border-surface-800 flex flex-col justify-between border-b-2 border-l-2"
+											class="bg-surface-950 border-surface-800 flex min-w-0 flex-col justify-between border-b-2 border-l-2"
 										>
 											<div
 												class="border-surface-800 flex items-center justify-between gap-2 border-b px-4 py-2.5"
@@ -1881,8 +1912,8 @@
 												{/if}
 											</div>
 
-											<div class="flex flex-1 flex-col justify-between gap-4 p-4">
-												<div>
+											<div class="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4">
+												<div class="min-w-0">
 													<h3 class="m-0 truncate text-base">{product.name}</h3>
 													<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem] font-bold">
 														<span class="bg-surface-800 text-surface-50 px-2 py-0.5 uppercase">
@@ -1901,14 +1932,14 @@
 													</div>
 												</div>
 
-												<div class="flex items-center justify-between gap-2">
+												<div class="flex flex-wrap items-center justify-between gap-2">
 													<button
 														type="button"
 														class="btn btn-sm preset-outlined-surface-500"
 														onclick={() => openProductModal(product.id)}
 													>
-														<IconPencil class="h-3.5 w-3.5" />
-														Edit {product.name}
+														<IconPencil class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+														Edit<span class="sr-only">, {product.name}</span>
 													</button>
 													<form
 														method="POST"
@@ -1917,7 +1948,7 @@
 													>
 														<input type="hidden" name="product_id" value={product.id} />
 														<button class="btn btn-sm preset-filled-error-500" type="submit">
-															Delete
+															Delete<span class="sr-only">, {product.name}</span>
 														</button>
 													</form>
 												</div>
@@ -1944,7 +1975,11 @@
 					<p class="text-surface-300 m-0 text-sm">No orders yet.</p>
 				{:else}
 					<!-- SQUARE STATUS FILTER BAND WITH MARKERS & COUNTS -->
-					<div class="flex flex-wrap items-center gap-2" role="group" aria-label="Order status">
+					<div
+						class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
+						role="group"
+						aria-label="Order status"
+					>
 						{#each orderStatusOptions as status (status)}
 							{@const isActive = orderStatusFilter === status}
 							{@const statusStyle = getOrderStatusStyle(status)}
@@ -1953,16 +1988,18 @@
 								type="button"
 								aria-pressed={isActive}
 								onclick={() => (orderStatusFilter = status)}
-								class="inline-flex cursor-pointer items-center gap-2.5 border-2 px-3.5 py-2 text-xs font-black tracking-[0.16em] uppercase transition {isActive
+								class="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-2.5 py-2 text-xs font-black tracking-[0.06em] uppercase transition sm:min-h-0 sm:min-w-0 sm:gap-2.5 sm:px-3.5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isActive
 									? statusStyle.activeField
-									: 'bg-surface-900 text-surface-50 border-surface-700 hover:border-surface-500 hover:bg-surface-800'}"
+									: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500 hover:bg-surface-800'}"
 							>
 								<span
 									class="{isActive ? 'bg-surface-950' : statusStyle.marker} h-2.5 w-2.5 shrink-0"
 									aria-hidden="true"
 								></span>
-								<span>{status === 'all' ? 'All' : toTitleCase(status)}</span>
-								<span class="font-black italic tabular-nums">{statusCount}</span>
+								<span class="min-w-0 truncate"
+									>{status === 'all' ? 'All' : toTitleCase(status)}</span
+								>
+								<span class="ml-auto font-black italic tabular-nums sm:ml-0">{statusCount}</span>
 							</button>
 						{/each}
 					</div>
@@ -2240,23 +2277,26 @@
 		{#if productModalOpen && selectedProduct}
 			<div class="flex min-h-0 flex-1 flex-col">
 				<div
-					class="border-surface-800 flex shrink-0 items-center justify-between gap-3 border-b-2 px-5 py-4"
+					class="border-surface-800 flex shrink-0 items-start justify-between gap-3 border-b-2 px-5 py-4 sm:items-center"
 				>
-					<div>
+					<div class="min-w-0 flex-1">
 						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 							Product Editor
 						</div>
-						<h2 id={`product-editor-title-${selectedProduct.id}`} class="m-0 mt-1 text-2xl">
+						<h2
+							id={`product-editor-title-${selectedProduct.id}`}
+							class="m-0 mt-1 text-lg break-words sm:text-2xl"
+						>
 							{selectedProduct.name}
 						</h2>
 					</div>
 					<button
 						type="button"
-						class="btn btn-sm preset-outlined-surface-500"
+						class="btn btn-sm preset-outlined-surface-500 shrink-0"
 						aria-label="Close product editor"
 						onclick={closeProductModal}
 					>
-						<IconX class="h-4 w-4" /> Close
+						<IconX class="h-4 w-4 shrink-0" aria-hidden="true" /> Close
 					</button>
 				</div>
 
@@ -2741,6 +2781,25 @@
 </div>
 
 <style>
+	@layer base {
+		:global(:where(.manage-page :is(.grid, .inline-grid, [class*=':grid']))) {
+			grid-auto-columns: minmax(0, 1fr);
+			min-width: 0;
+		}
+
+		:global(:where(.manage-page :is(.grid, .inline-grid, [class*=':grid']) > *)),
+		:global(:where(.manage-page :is(.grid, .inline-grid, [class*=':grid']) > .contents > *)) {
+			min-width: 0;
+		}
+
+		:global(
+			:where(.manage-page :is(input:not([type='checkbox']):not([type='radio']), select, textarea))
+		) {
+			min-width: 0;
+			max-width: 100%;
+		}
+	}
+
 	/* Lane Lines fixed asphalt ground rules matching src/routes/admin/+layout.svelte */
 	.manage-page {
 		--color-error-contrast-500: var(--color-surface-950);
