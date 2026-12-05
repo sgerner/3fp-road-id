@@ -733,6 +733,8 @@ async function loadPublicGroupSnapshotUncached({
 		loadPublicGroupRides(clients.publicSupabase, group.id, nowIso)
 	]);
 
+	const hasPublicMembership = claimStatus === true && membershipTiers.length > 0;
+
 	return deepFreezePlainData({
 		group,
 		group_types: taxonomyCatalog.groupTypes,
@@ -748,9 +750,11 @@ async function loadPublicGroupSnapshotUncached({
 		is_claimed: claimStatus,
 		asset_buckets: assetBuckets,
 		donation_enabled: donationEnabled,
-		membership_program: sanitizePublicMembershipProgram(matchedProgram),
-		membership_tiers: membershipTiers,
-		membership_form_fields: membershipFormFields,
+		membership_program: hasPublicMembership
+			? sanitizePublicMembershipProgram(matchedProgram)
+			: null,
+		membership_tiers: hasPublicMembership ? membershipTiers : [],
+		membership_form_fields: hasPublicMembership ? membershipFormFields : [],
 		group_news_posts: groupNewsPosts,
 		accounting_public_reports: accountingPublicReports,
 		volunteer_events: volunteerEvents,
@@ -1281,7 +1285,7 @@ export async function loadGroupProfilePageData({
 	});
 
 	let privateMembershipProgram = null;
-	if (!snapshot.membership_program) {
+	if (!snapshot.membership_program && snapshot.is_claimed === true) {
 		try {
 			const getProgram =
 				getMembershipProgramImpl ??
@@ -1295,7 +1299,13 @@ export async function loadGroupProfilePageData({
 				includeInactive: false
 			});
 			const program = programResult?.ok ? programResult.data?.program : null;
-			if (program?.enabled === true && program.access_mode === 'private_request') {
+			const viewerTiers = programResult?.ok ? programResult.data?.tiers : null;
+			if (
+				program?.enabled === true &&
+				program.access_mode === 'private_request' &&
+				Array.isArray(viewerTiers) &&
+				viewerTiers.length > 0
+			) {
 				privateMembershipProgram = sanitizePublicMembershipProgram(program);
 			}
 		} catch (err) {
