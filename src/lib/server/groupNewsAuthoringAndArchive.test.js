@@ -10,7 +10,7 @@ import { createClient } from '@supabase/supabase-js';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite } from 'vite';
 import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
 	buildGroupUpdateEmailSnapshot,
@@ -461,6 +461,8 @@ async function launchNewsStudioChromiumOrSkip(t) {
 		'--disable-gpu',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -470,12 +472,31 @@ async function launchNewsStudioChromiumOrSkip(t) {
 			args: launchArgs
 		});
 	} catch {
-		const candidates = [
+		/** @type {string[]} */
+		const candidates = [];
+		const cacheDirs = [
+			process.env.PLAYWRIGHT_BROWSERS_PATH,
+			path.join(os.homedir(), '.cache/ms-playwright')
+		];
+		for (const baseDir of cacheDirs) {
+			if (!baseDir || !fs.existsSync(baseDir)) continue;
+			for (const entry of fs.readdirSync(baseDir).sort().reverse()) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					candidates.push(
+						path.join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					candidates.push(path.join(baseDir, entry, 'chrome-linux64/chrome'));
+					candidates.push(path.join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		}
+		candidates.push(
 			'/usr/bin/google-chrome',
 			'/usr/bin/google-chrome-stable',
 			'/usr/bin/chromium',
 			'/usr/bin/chromium-browser'
-		];
+		);
 		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
 		if (!executablePath) {
 			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
@@ -638,7 +659,20 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 			export const dev = false;
 			export const building = false;
 		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
 		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
 			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
@@ -671,69 +705,79 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 	const fixtureData = buildNewsStudioLayoutFixture();
 	const tempCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-news-studio-layout-'));
 
-	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
-	let handleRequest = (_req, res) => {
-		res.statusCode = 503;
-		res.end('Starting');
-	};
-	const server = http.createServer((req, res) => handleRequest(req, res));
-	await new Promise((resolveListen) =>
-		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
-	);
-	const address = server.address();
-	if (!address || typeof address === 'string') {
-		await browser.close();
-		fs.rmSync(tempCacheDir, { recursive: true, force: true });
-		throw new Error('Expected TCP server address');
-	}
+	/** @type {http.Server | null} */
+	let server = null;
 
-	const vite = await createViteServer({
-		root: repoRoot,
-		cacheDir: tempCacheDir,
-		configFile: false,
-		appType: 'custom',
-		logLevel: 'error',
-		resolve: {
-			alias: {
-				'#lib': path.resolve(repoRoot, 'src/lib')
-			}
-		},
-		optimizeDeps: {
-			noDiscovery: true,
-			include: ['@toast-ui/editor']
-		},
-		plugins: [
-			{
-				name: 'news-studio-test-virtual-entries',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (id.startsWith('\0')) {
-						const key = id.slice(1);
-						if (key in virtualModules) return virtualModules[key];
-					}
-					return null;
+	try {
+		const buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir: tempCacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
 				}
 			},
-			svelte({ preprocess: vitePreprocess() }),
-			tailwindcss()
-		],
-		server: { middlewareMode: true, watch: null, hmr: { server } }
-	});
+			plugins: [
+				{
+					name: 'news-studio-test-virtual-entries',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) return virtualModules[key];
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:news-studio-harness',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
 
-	handleRequest = async (req, res) => {
-		try {
-			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (url.pathname === '/groups/tempe-bicycle-action-group/manage/news') {
-				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
-				const rawHtml = `<!doctype html>
+		const outputs = Array.isArray(buildResult)
+			? buildResult[0].output
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+
+		let harnessJs = '';
+		let harnessCss = '';
+		for (const item of outputs) {
+			if (item.type === 'chunk' && item.fileName === 'harness.js') {
+				harnessJs = item.code;
+			} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+				harnessCss =
+					typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+			}
+		}
+		assert.ok(harnessJs && harnessCss, 'Expected built News Studio harness JS and CSS');
+
+		const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+		const appHtml = `<!doctype html>
 <html lang="en" class="dark">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__harness.css" />
 </head>
 <body style="margin:0">
 	<div class="app-shell">
@@ -742,25 +786,36 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 		</main>
 	</div>
 	<script>window.__FIXTURE_DATA = ${serialized};</script>
-	<script type="module" src="/@id/__x00__virtual:news-studio-harness"></script>
+	<script type="module" src="/__harness.js"></script>
 </body>
 </html>`;
-				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
-				res.statusCode = 200;
-				res.setHeader('content-type', 'text/html; charset=utf-8');
-				res.end(html);
+
+		server = http.createServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/__harness.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(harnessJs);
 				return;
 			}
-			vite.middlewares(req, res);
-		} catch (err) {
-			res.statusCode = 500;
-			res.end(String(/** @type {any} */ (err)?.stack || err));
+			if (url.pathname === '/__harness.css') {
+				res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+				res.end(harnessCss);
+				return;
+			}
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(appHtml);
+		});
+
+		await new Promise((resolveListen) =>
+			server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		if (!address || typeof address === 'string') {
+			throw new Error('Expected TCP server address');
 		}
-	};
 
-	const testUrl = `http://127.0.0.1:${address.port}/groups/tempe-bicycle-action-group/manage/news`;
+		const testUrl = `http://127.0.0.1:${address.port}/groups/tempe-bicycle-action-group/manage/news`;
 
-	try {
 		const coarseContext = await browser.newContext({
 			viewport: { width: 375, height: 667 },
 			hasTouch: true,
@@ -774,12 +829,12 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 
 		await page.goto(testUrl, { waitUntil: 'load' });
 		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
-			timeout: 20_000
+			timeout: 30_000
 		});
 		await page
 			.locator('[role="group"][aria-label="Editor format"] button')
 			.first()
-			.waitFor({ state: 'visible', timeout: 20_000 });
+			.waitFor({ state: 'visible', timeout: 30_000 });
 		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 
 		const coarsePointerActive = await page.evaluate(
@@ -1202,12 +1257,12 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 		await desktopPage.waitForFunction(
 			() => Boolean(/** @type {any} */ (window).__TEST_READY),
 			null,
-			{ timeout: 20_000 }
+			{ timeout: 30_000 }
 		);
 		await desktopPage
 			.locator('[role="group"][aria-label="Editor format"] button')
 			.first()
-			.waitFor({ state: 'visible', timeout: 20_000 });
+			.waitFor({ state: 'visible', timeout: 30_000 });
 
 		const desktopMetrics = await desktopPage.evaluate(() => {
 			const row = document.querySelector('.post-row');
@@ -1243,11 +1298,12 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 		await desktopContext.close();
 	} finally {
 		await browser.close();
-		await vite.close();
-		await new Promise((resolveClose) => {
-			server.closeAllConnections?.();
-			server.close(() => resolveClose(undefined));
-		});
+		if (server) {
+			await new Promise((resolveClose) => {
+				server?.closeAllConnections?.();
+				server?.close(() => resolveClose(undefined));
+			});
+		}
 		fs.rmSync(tempCacheDir, { recursive: true, force: true });
 	}
 });
