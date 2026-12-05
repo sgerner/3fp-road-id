@@ -288,6 +288,7 @@ before(async () => {
 		server: {
 			middlewareMode: true,
 			hmr: false,
+			ws: { server },
 			watch: null
 		}
 	});
