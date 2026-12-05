@@ -1,5 +1,7 @@
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
+import { rewriteLearnWikiArchiveUrl } from './wikiArchive.js';
+import { optimizedImageUrl } from '#lib/media/optimized.js';
 
 marked.setOptions({
 	gfm: true,
@@ -30,6 +32,11 @@ function slugifyHeading(value) {
 function normalizeLearnHref(rawHref) {
 	const href = safeTrim(rawHref);
 	if (!href) return href;
+
+	const wikiArchiveHref = rewriteLearnWikiArchiveUrl(href);
+	if (wikiArchiveHref) {
+		return wikiArchiveHref;
+	}
 
 	if (
 		/^https?:\/\/learn\.3feetplease\.org\/(?:e(?:\/|[?#]|$)|(?:[a-z]{2}\/)?new-page(?:\/|[?#]|$))/i.test(
@@ -62,6 +69,16 @@ function normalizeLearnHref(rawHref) {
 	}
 
 	return href;
+}
+
+/**
+ * @param {string} rawSrc
+ * @returns {string}
+ */
+function normalizeLearnImageSrc(rawSrc) {
+	const src = safeTrim(rawSrc);
+	if (!src) return src;
+	return rewriteLearnWikiArchiveUrl(src) || src;
 }
 
 const sanitizeOptions = {
@@ -114,6 +131,17 @@ const sanitizeOptions = {
 			};
 			if (typeof nextAttribs.href === 'string') {
 				nextAttribs.href = normalizeLearnHref(nextAttribs.href);
+			}
+			return { tagName, attribs: nextAttribs };
+		},
+		img: (tagName, attribs) => {
+			/** @type {Record<string, string>} */
+			const nextAttribs = { ...attribs };
+			if (typeof nextAttribs.src === 'string') {
+				nextAttribs.src = optimizedImageUrl(normalizeLearnImageSrc(nextAttribs.src), {
+					width: 1200,
+					quality: 70
+				});
 			}
 			return { tagName, attribs: nextAttribs };
 		},
@@ -381,13 +409,21 @@ function normalizeWikiDirectivesAndLinks(html) {
 		.replace(/(?:<br\s*\/?>|[ \t]*\n[ \t]*)+(?=<\/(?:p|li)>)/gi, '')
 		.replace(/<p>\s*<\/p>/gi, '');
 
-	// Normalize anchor hrefs before sanitize-html runs scheme checks
+	// Normalize anchor hrefs and image sources before sanitize-html runs scheme checks
 	updated = updated.replace(
 		/(<a\b[^>]*?\bhref=)(["'])([\s\S]*?)\2/gi,
 		(_match, prefix, quote, rawHref) => {
 			const decoded = rawHref.replace(/&amp;/g, '&');
 			const normalizedHref = normalizeLearnHref(decoded);
 			return `${prefix}${quote}${escapeHtmlAttribute(normalizedHref)}${quote}`;
+		}
+	);
+	updated = updated.replace(
+		/(<img\b[^>]*?\bsrc=)(["'])([\s\S]*?)\2/gi,
+		(_match, prefix, quote, rawSrc) => {
+			const decoded = rawSrc.replace(/&amp;/g, '&');
+			const normalizedSrc = normalizeLearnImageSrc(decoded);
+			return `${prefix}${quote}${escapeHtmlAttribute(normalizedSrc)}${quote}`;
 		}
 	);
 
@@ -397,12 +433,28 @@ function normalizeWikiDirectivesAndLinks(html) {
 	);
 }
 
+function stripWikiImageDimensions(markdown) {
+	/** @type {string[]} */
+	const maskedCode = [];
+	const masked = String(markdown || '').replace(
+		/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`/g,
+		(code) => {
+			const token = `__LEARN_MD_CODE_${maskedCode.length}__`;
+			maskedCode.push(code);
+			return token;
+		}
+	);
+	const cleaned = masked.replace(/(!\[[^\]]*\]\(\s*<?[^\s)>]+)\s+=\d*x\d*(>?\s*\))/gi, '$1$2');
+	return cleaned.replace(/__LEARN_MD_CODE_(\d+)__/g, (_, idx) => maskedCode[Number(idx)] ?? '');
+}
+
 /**
  * @param {string} markdown
  * @param {{ headings?: Array<{ id: string, [key: string]: any }> | null }} [options]
  */
 export async function renderLearnMarkdown(markdown, { headings = null } = {}) {
-	const rawHtml = await marked.parse(markdown || '');
+	const preparedMarkdown = stripWikiImageDimensions(markdown || '');
+	const rawHtml = await marked.parse(preparedMarkdown);
 	const headingList = headings ?? extractMarkdownHeadings(markdown);
 	let headingIndex = 0;
 	const htmlWithIds = rawHtml.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g, (match, level, inner) => {

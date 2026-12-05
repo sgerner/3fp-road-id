@@ -18,6 +18,7 @@
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
+	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -91,7 +92,9 @@
 	/** @type {any} */
 	const heroBlock = $derived(pageBlocks.find((block) => block.type === 'hero') || null);
 	/** @type {any} */
-	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
+	const isAdvocacySite = $derived(isFlagshipGroupSlug(group?.slug));
+	/** @type {any} */
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
 	/** @type {any} */
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	/** @type {any} */
@@ -115,8 +118,6 @@
 	const taxonomy = $derived(site.taxonomy || { audiences: [], disciplines: [], skills: [] });
 	/** @type {any} */
 	const basePath = $derived(site.basePath || '');
-	/** @type {any} */
-	const groupPageHref = $derived(`/groups/${group.slug}`);
 	/** @type {any} */
 	const galleryHref = $derived(basePath ? `${basePath}/gallery` : '/gallery');
 	/** @type {any} */
@@ -593,31 +594,51 @@
 		});
 	}
 	/** @type {any} */
+	const ridesCalendarHref = $derived.by(() => {
+		if (capabilities.hasRideWidget) {
+			if (
+				pageBlocks.some(
+					(candidate) => candidate?.type === 'ride_calendar' && candidate.enabled !== false
+				)
+			) {
+				return '#rides-widget';
+			}
+			const calendarPage = (config?.site_pages || []).find(
+				(candidate) =>
+					Array.isArray(candidate?.blocks) &&
+					candidate.blocks.some(
+						(entry) => entry?.type === 'ride_calendar' && entry.enabled !== false
+					)
+			);
+			if (calendarPage) {
+				const targetPath = calendarPage.is_home ? '/' : `/${calendarPage.slug}`;
+				return `${siteChildHref(targetPath)}#rides-widget`;
+			}
+		}
+		return capabilities.groupProfileHref || '';
+	});
+	/** @type {any} */
+	const volunteerOpportunitiesHref = $derived(
+		hasVolunteer && group?.is_published !== false && group?.slug
+			? `/volunteer/groups/${encodeURIComponent(group.slug)}`
+			: ''
+	);
+	/** @type {any} */
 	const heroActions = $derived.by(() => {
 		if (heroBlock?.button_label && heroBlock?.button_url) {
 			const href = blockActionHref(heroBlock);
 			if (!href) return [];
-			/** @type {any} */
-			const actions = [
+			return [
 				{
 					label: heroBlock.button_label,
 					href,
 					external: /^https?:\/\//i.test(href)
 				}
 			];
-			if (isAdvocacySite && currentPage?.is_home) {
-				actions.push({
-					label: 'Find your community',
-					href: 'https://3fp.org',
-					external: true
-				});
-			}
-			return actions;
 		}
 		if (isAdvocacySite && currentPage?.is_home) {
 			return [
-				{ label: 'Explore safety resources', href: siteChildHref('/safety-tips'), external: false },
-				{ label: 'Find your community', href: 'https://3fp.org', external: true }
+				{ label: 'Explore safety resources', href: siteChildHref('/safety-tips'), external: false }
 			];
 		}
 		if (!currentPage?.is_home) return [];
@@ -637,8 +658,8 @@
 	function contactLabel(link) {
 		if (!link?.key) return 'Link';
 		if (link.key === 'website') return 'Website';
-		if (link.key === 'email') return link.label || 'Email';
-		if (link.key === 'phone') return link.label || 'Phone';
+		if (link.key === 'email') return 'Email';
+		if (link.key === 'phone') return 'Phone';
 		return link.key.charAt(0).toUpperCase() + link.key.slice(1);
 	}
 	/**
@@ -676,6 +697,7 @@
 			<div class="notice-content">
 				<AutoLinkText
 					text={config.microsite_notice}
+					{basePath}
 					className="notice-text"
 					linkClass="notice-link"
 				/>
@@ -791,6 +813,7 @@ HERO — cinematic cover with integrated CTAs
 								{#if heroTagline}
 									<AutoLinkText
 										text={heroTagline}
+										{basePath}
 										className="!text-white block mt-4 max-w-xl break-words text-base [text-shadow:0_1px_12px_color-mix(in_oklab,black_30%,transparent)] md:text-lg"
 										linkClass="!text-white underline underline-offset-2"
 									/>
@@ -805,7 +828,7 @@ HERO — cinematic cover with integrated CTAs
 												href={action.href}
 												target={action.external ? '_blank' : undefined}
 												rel={action.external ? 'noopener noreferrer' : undefined}
-												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal {i ===
+												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 {i ===
 												0
 													? 'bg-primary-500 text-primary-contrast-500 shadow-lg [box-shadow:0_4px_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_50%,transparent)] hover:-translate-y-0.5 hover:[box-shadow:0_8px_28px_-4px_color-mix(in_oklab,var(--color-primary-500)_60%,transparent)]'
 													: 'text-surface-100 border [border-color:color-mix(in_oklab,var(--color-surface-50)_15%,transparent)] [background:color-mix(in_oklab,var(--color-surface-50)_10%,transparent)] hover:[background:color-mix(in_oklab,var(--color-surface-50)_18%,transparent)]'}"
@@ -901,6 +924,7 @@ HERO — cinematic cover with integrated CTAs
 										{#if heroTagline}
 											<AutoLinkText
 												text={heroTagline}
+												{basePath}
 												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/80"
 												linkClass="text-surface-50 underline underline-offset-2"
 											/>
@@ -1007,6 +1031,7 @@ HERO — cinematic cover with integrated CTAs
 									{#if heroTagline}
 										<AutoLinkText
 											text={heroTagline}
+											{basePath}
 											className="block max-w-xl break-words text-lg leading-relaxed font-medium text-white/90 md:text-xl"
 											linkClass="text-white underline underline-offset-2"
 										/>
@@ -1213,13 +1238,31 @@ HERO — cinematic cover with integrated CTAs
 			>
 				<div class="donate-card">
 					<form method="GET" action="/donate">
-						<input type="hidden" name="group" value={group.slug} />
+						{#if !isFlagshipGroup}
+							<input type="hidden" name="group" value={group.slug} />
+						{/if}
 						<div class="donate-header">
-							<div class="flex items-center gap-3">
+							<div class="flex items-start gap-3">
 								<div class="donate-icon">
 									<IconHeart class="h-5 w-5 text-white" />
 								</div>
-								<h2 class="donate-title">{block.title || 'Support our work'}</h2>
+								<div class="donate-copy">
+									{#if block.eyebrow}
+										<p class="donate-label">{block.eyebrow}</p>
+									{/if}
+									<h2 class="donate-title">{block.title || 'Support our work'}</h2>
+									{#if isFlagshipGroup}
+										<p class="donate-tax-meta">501(c)(3) Nonprofit · EIN {MAIN_ORG_EIN}</p>
+									{/if}
+									{#if block.body}
+										<AutoLinkText
+											text={block.body}
+											{basePath}
+											className="donate-body"
+											linkClass="custom-content-link"
+										/>
+									{/if}
+								</div>
 							</div>
 							<div class="donate-presets">
 								{#each donateAmountPresets as preset}
@@ -1275,7 +1318,12 @@ ABOUT — Comprehensive group profile
 					</div>
 					<div class="about-content">
 						{#each site.storyParagraphs.slice(0, 2) as paragraph}
-							<AutoLinkText text={paragraph} className="about-paragraph" linkClass="about-link" />
+							<AutoLinkText
+								text={paragraph}
+								{basePath}
+								className="about-paragraph"
+								linkClass="about-link"
+							/>
 						{/each}
 
 						<!-- New rider note -->
@@ -1284,6 +1332,7 @@ ABOUT — Comprehensive group profile
 								<p class="note-label">New Riders</p>
 								<AutoLinkText
 									text={config.new_rider_note}
+									{basePath}
 									className="note-text"
 									linkClass="note-link"
 								/>
@@ -1322,6 +1371,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.activity_frequency}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1349,6 +1399,7 @@ ABOUT — Comprehensive group profile
 												text={group?.specific_meeting_point_address ||
 													location ||
 													'Shared in ride details'}
+												{basePath}
 												linkClass="about-fact-inline-link"
 											/>
 										</p>
@@ -1364,6 +1415,7 @@ ABOUT — Comprehensive group profile
 											text={taxonomy?.audiences?.[0] ||
 												group?.audience_focus ||
 												'Anyone on two wheels'}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1376,6 +1428,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group?.how_to_join_instructions || group?.membership_info}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1388,6 +1441,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_activity_day_time}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1400,6 +1454,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.primary_discipline}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1412,6 +1467,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.typical_skill_level}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1422,7 +1478,11 @@ ABOUT — Comprehensive group profile
 								<div class="about-fact">
 									<p class="about-fact-label">ZIP code</p>
 									<p class="about-fact-value">
-										<AutoLinkText text={group.zip_code} linkClass="about-fact-inline-link" />
+										<AutoLinkText
+											text={group.zip_code}
+											{basePath}
+											linkClass="about-fact-inline-link"
+										/>
 									</p>
 								</div>
 							{/if}
@@ -1470,6 +1530,7 @@ ABOUT — Comprehensive group profile
 									<p class="about-fact-value">
 										<AutoLinkText
 											text={group.preferred_contact_method_instructions}
+											{basePath}
 											linkClass="about-fact-inline-link"
 										/>
 									</p>
@@ -1552,14 +1613,22 @@ ABOUT — Comprehensive group profile
 					<div class="events-header">
 						<div class="events-header-main">
 							<div class="events-icon"><IconNewspaper class="h-5 w-5" /></div>
-							<div>
+							<div class="min-w-0">
 								<p class="events-label">{block.eyebrow || 'Coming up'}</p>
 								<h2 class="events-title">{block.title || "What's happening"}</h2>
+								{#if block.body}
+									<AutoLinkText
+										text={block.body}
+										{basePath}
+										className="section-intro-body"
+										linkClass="custom-content-link"
+									/>
+								{/if}
 							</div>
 						</div>
 						{#if hasNews}
 							<a
-								href="/groups/{group.slug}/news"
+								href={siteChildHref('/updates')}
 								class="btn btn-sm preset-tonal-secondary events-header-cta gap-1"
 							>
 								All updates
@@ -1579,7 +1648,9 @@ ABOUT — Comprehensive group profile
 									? `/ride/${event.slug}`
 									: event.type === 'volunteer'
 										? `/volunteer/${event.slug}`
-										: `/groups/${group.slug}/news?open=${event.slug}`}
+										: event.slug
+											? siteChildHref(`/updates?open=${encodeURIComponent(event.slug)}`)
+											: siteChildHref('/updates')}
 							{@const eventColor =
 								event.type === 'ride'
 									? 'primary'
@@ -1611,18 +1682,18 @@ ABOUT — Comprehensive group profile
 							</a>
 						{/each}
 					</div>
-					{#if hasRides || hasVolunteer}
+					{#if (hasRides && ridesCalendarHref) || volunteerOpportunitiesHref}
 						<div class="border-surface-500/20 mt-5 flex flex-wrap gap-4 border-t pt-5">
-							{#if hasRides}
+							{#if hasRides && ridesCalendarHref}
 								<a
-									href={groupPageHref}
+									href={ridesCalendarHref}
 									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
 									>View all rides →</a
 								>
 							{/if}
-							{#if hasVolunteer}
+							{#if volunteerOpportunitiesHref}
 								<a
-									href="/volunteer/groups/{group.slug}"
+									href={volunteerOpportunitiesHref}
 									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
 									>Volunteer opportunities →</a
 								>
@@ -1645,9 +1716,17 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 					<div class="gallery-header">
 						<div class="gallery-header-main">
 							<div class="gallery-icon"><IconImage class="h-5 w-5" /></div>
-							<div>
+							<div class="min-w-0">
 								<p class="gallery-label">{block.eyebrow || 'Gallery'}</p>
 								<h2 class="gallery-title">{block.title || 'Scenes from our rides'}</h2>
+								{#if block.body}
+									<AutoLinkText
+										text={block.body}
+										{basePath}
+										className="section-intro-body"
+										linkClass="custom-content-link"
+									/>
+								{/if}
 							</div>
 						</div>
 						{#if galleryImagesForBlock(block).length}
@@ -1780,9 +1859,17 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 				<div class="contact-card">
 					<div class="contact-header">
 						<div class="contact-icon"><IconHeartHandshake class="h-5 w-5" /></div>
-						<div>
+						<div class="min-w-0">
 							<p class="contact-label-section">{block.eyebrow || 'Get in touch'}</p>
 							<h2 class="contact-title">{block.title || 'Connect with us'}</h2>
+							{#if block.body}
+								<AutoLinkText
+									text={block.body}
+									{basePath}
+									className="section-intro-body"
+									linkClass="custom-content-link"
+								/>
+							{/if}
 						</div>
 					</div>
 					<div class="contact-links">
@@ -1820,6 +1907,14 @@ SPONSORS — Community partners showcase
 						<div class="sponsor-header-text">
 							<p class="sponsor-label">{block.eyebrow || 'Community partners'}</p>
 							<h2 class="sponsor-title">{block.title || 'Thanks to our partners'}</h2>
+							{#if block.body}
+								<AutoLinkText
+									text={block.body}
+									{basePath}
+									className="sponsor-body"
+									linkClass="custom-content-link"
+								/>
+							{/if}
 						</div>
 					</div>
 					<div class="sponsor-grid">
@@ -1885,7 +1980,7 @@ SPONSORS — Community partners showcase
 					</div>
 				</div>
 			</section>
-		{:else if block.type === 'text' || actionBlockTypes.includes(block.type)}
+		{:else if (block.type === 'text' || actionBlockTypes.includes(block.type)) && (block.type !== 'updates' || capabilities.hasNewsPosts)}
 			<section
 				class="custom-content-section {actionBlockTypes.includes(block.type)
 					? `custom-callout-section callout-tone-${getGroupSiteBlockTone(block.type, blockIndex)}`
@@ -1899,6 +1994,7 @@ SPONSORS — Community partners showcase
 					{#if block.body}
 						<AutoLinkText
 							text={block.body}
+							{basePath}
 							className="custom-content-body"
 							linkClass="custom-content-link"
 						/>
@@ -2268,6 +2364,20 @@ SPONSORS — Community partners showcase
 			justify-content: space-between;
 		}
 	}
+	.donate-copy {
+		min-width: 0;
+	}
+	.donate-label {
+		font-size: 0.6875rem;
+		font-weight: 700;
+		color: var(--color-primary-700, var(--color-primary-600));
+		letter-spacing: 0.15em;
+		text-transform: uppercase;
+		margin-bottom: 0.2rem;
+	}
+	:global([data-color-mode='dark']) .donate-label {
+		color: var(--color-primary-300);
+	}
 	.donate-title {
 		font-size: 1.125rem;
 		font-weight: 700;
@@ -2275,6 +2385,30 @@ SPONSORS — Community partners showcase
 	}
 	:global([data-color-mode='dark']) .donate-title {
 		color: var(--color-surface-100);
+	}
+	.donate-tax-meta {
+		margin-top: 0.15rem;
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		color: var(--color-surface-600);
+	}
+	:global([data-color-mode='dark']) .donate-tax-meta {
+		color: var(--color-surface-300);
+	}
+	:global(.donate-body),
+	:global(.section-intro-body) {
+		display: block;
+		margin-top: 0.35rem;
+		max-width: 56ch;
+		font-size: 0.9rem;
+		line-height: 1.55;
+		color: var(--color-surface-700);
+		white-space: pre-line;
+	}
+	:global([data-color-mode='dark'] .donate-body),
+	:global([data-color-mode='dark'] .section-intro-body) {
+		color: var(--color-surface-300);
 	}
 	.donate-icon {
 		width: 2.25rem;
@@ -2585,6 +2719,13 @@ SPONSORS — Community partners showcase
 		text-decoration: underline;
 		text-underline-offset: 2px;
 		transition: color 0.15s ease;
+	}
+
+	@media (pointer: coarse) {
+		.about-fact-link {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
 	}
 
 	.about-fact-link > span {
@@ -2988,7 +3129,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 	.contact-header {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 0.875rem;
 		margin-bottom: 1.25rem;
 	}
@@ -4368,6 +4509,18 @@ SPONSORS SECTION
 	}
 	:global([data-color-mode='dark']) .sponsor-title {
 		color: var(--color-surface-50);
+	}
+	:global(.sponsor-body) {
+		display: block;
+		margin-top: 0.45rem;
+		max-width: 58ch;
+		font-size: 0.9375rem;
+		line-height: 1.55;
+		color: var(--color-surface-700);
+		white-space: pre-line;
+	}
+	:global([data-color-mode='dark'] .sponsor-body) {
+		color: var(--color-surface-200);
 	}
 	@media (max-width: 640px) {
 		.sponsor-title {

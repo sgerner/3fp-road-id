@@ -1472,3 +1472,82 @@ test('combined group snapshot projects future recurring ride occurrences alongsi
 	assert.equal(memberPage.membership_program?.policy_markdown, null);
 	assert.deepEqual(memberPage.membership_form_fields, []);
 });
+
+test('loadPublicGroupSnapshot and loadGroupProfilePageData suppress membership program when group is unclaimed or has zero active tiers', async () => {
+	clearGroupSnapshotCache();
+	const unclaimedFixtures = buildSampleGroupFixtures({
+		slug: 'phoenix-bikes-arlington-va',
+		groupId: 'group-phoenix-bikes'
+	});
+	unclaimedFixtures.serviceHandlers.group_members = () => ({ data: null, count: 0, error: null });
+
+	const unclaimedSnapshot = await loadPublicGroupSnapshot({
+		slug: 'phoenix-bikes-arlington-va',
+		publicSupabase: createMockSupabase({
+			role: 'anon',
+			handlers: unclaimedFixtures.publicHandlers
+		}),
+		serviceSupabase: createMockSupabase({
+			role: 'service_role',
+			handlers: unclaimedFixtures.serviceHandlers
+		}),
+		now: Date.parse('2026-11-30T12:00:00.000Z')
+	});
+	assert.ok(unclaimedSnapshot);
+	assert.equal(unclaimedSnapshot.is_claimed, false);
+	assert.equal(unclaimedSnapshot.membership_program, null);
+	assert.deepEqual(unclaimedSnapshot.membership_tiers, []);
+	assert.deepEqual(unclaimedSnapshot.membership_form_fields, []);
+
+	let fallbackProgramCalled = false;
+	const unclaimedPage = await loadGroupProfilePageData({
+		params: { slug: 'phoenix-bikes-arlington-va' },
+		cookies: {},
+		url: new URL('https://3fp.org/groups/phoenix-bikes-arlington-va'),
+		parent: async () => ({ groupsNavUser: null }),
+		setHeaders: () => {},
+		publicSupabase: createMockSupabase({
+			role: 'anon',
+			handlers: unclaimedFixtures.publicHandlers
+		}),
+		serviceSupabase: createMockSupabase({
+			role: 'service_role',
+			handlers: unclaimedFixtures.serviceHandlers
+		}),
+		getMembershipProgramImpl: async () => {
+			fallbackProgramCalled = true;
+			return {
+				ok: true,
+				data: {
+					program: { id: 'prog-1', enabled: true, access_mode: 'private_request' },
+					tiers: [{ id: 'tier-1', is_active: true }]
+				}
+			};
+		},
+		now: Date.parse('2026-11-30T12:00:05.000Z')
+	});
+	assert.equal(fallbackProgramCalled, false);
+	assert.equal(unclaimedPage.membership_program, null);
+
+	clearGroupSnapshotCache();
+	const zeroTierFixtures = buildSampleGroupFixtures({
+		slug: 'claimed-zero-tiers',
+		groupId: 'group-claimed-zero'
+	});
+	zeroTierFixtures.serviceHandlers.group_membership_tiers = () => ({ data: [], error: null });
+
+	const zeroTierSnapshot = await loadPublicGroupSnapshot({
+		slug: 'claimed-zero-tiers',
+		publicSupabase: createMockSupabase({ role: 'anon', handlers: zeroTierFixtures.publicHandlers }),
+		serviceSupabase: createMockSupabase({
+			role: 'service_role',
+			handlers: zeroTierFixtures.serviceHandlers
+		}),
+		now: Date.parse('2026-11-30T12:00:00.000Z')
+	});
+	assert.ok(zeroTierSnapshot);
+	assert.equal(zeroTierSnapshot.is_claimed, true);
+	assert.equal(zeroTierSnapshot.membership_program, null);
+	assert.deepEqual(zeroTierSnapshot.membership_tiers, []);
+	assert.deepEqual(zeroTierSnapshot.membership_form_fields, []);
+});

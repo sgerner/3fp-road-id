@@ -45,6 +45,7 @@ import {
 	DEFAULT_MEMBERSHIP_TIER_TEMPLATES
 } from '#lib/groups/membershipTemplates.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
 	claimMembershipPaymentTransition,
 	completeMembershipPaymentTransition,
@@ -2153,6 +2154,18 @@ export async function requireMembershipUser(cookies, groupSlug) {
 	};
 }
 
+async function ensureClaimedGroupForEnrollment(serviceSupabase, groupId) {
+	const isClaimed = await getGroupClaimStatus(serviceSupabase, groupId);
+	if (isClaimed !== true) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Online membership is unavailable until this group has been claimed by an organizer.'
+		};
+	}
+	return { ok: true };
+}
+
 /**
  * @returns {Promise<
  *   | { ok: false, status: number, error: string }
@@ -2176,6 +2189,7 @@ export async function getMembershipProgramForViewer({
 		serviceSupabase,
 		groupSlug,
 		includeInactive,
+		getGroupClaimStatusFn: getGroupClaimStatus,
 		loadGroupBySlugFn: loadGroupBySlug,
 		isGroupManagerFn: isGroupManager,
 		loadDonationAccountFn: loadDonationAccountForGroup,
@@ -2989,6 +3003,8 @@ export async function applyForMembership({ cookies, groupSlug, payload, fetchImp
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3187,6 +3203,8 @@ export async function joinMembership({ cookies, groupSlug, payload }) {
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3294,6 +3312,8 @@ export async function createMembershipCheckout({ cookies, groupSlug, payload, re
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3511,6 +3531,8 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -4253,6 +4275,10 @@ export async function requestMembershipTierChange({ cookies, groupSlug, payload 
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	if (!auth.canManage) {
+		const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+		if (!claimGuard.ok) return claimGuard;
+	}
 	const membershipId = cleanNullableText(payload?.membership_id, 64);
 	const requestedTierId = cleanNullableText(payload?.requested_tier_id, 64);
 	if (!requestedTierId) {
@@ -4452,6 +4478,10 @@ export async function cancelMembership({ cookies, groupSlug, payload, fetchImpl 
 		.maybeSingle();
 
 	if (resumeRequested) {
+		if (!auth.canManage) {
+			const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+			if (!claimGuard.ok) return claimGuard;
+		}
 		if (!membership.cancel_at_period_end) {
 			return { ok: false, status: 409, error: 'This membership is not pending cancellation.' };
 		}

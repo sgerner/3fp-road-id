@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { groupGroupAssetsByBucket } from '#lib/groups/assets.js';
+import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities.js';
 import { normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { publicAccountingReport } from '#lib/server/groupAccountingPublic.js';
 import { getGroupClaimStatus } from '#lib/server/groupClaimStatus.js';
@@ -423,7 +424,7 @@ async function loadPublicDonationEnabled(publicSupabase, groupId) {
 	}
 }
 
-async function loadPublicGroupAssetBuckets(assetSupabase, groupId) {
+async function loadPublicGroupAssetBuckets(assetSupabase, groupId, micrositeSlug = '') {
 	if (!assetSupabase || !groupId) return [];
 	try {
 		const { data, error } = await assetSupabase
@@ -438,7 +439,10 @@ async function loadPublicGroupAssetBuckets(assetSupabase, groupId) {
 			console.warn('Failed to load group asset buckets for group snapshot', error);
 			return [];
 		}
-		return groupGroupAssetsByBucket(data ?? [], { includeEmpty: false });
+		const buckets = groupGroupAssetsByBucket(data ?? [], { includeEmpty: false });
+		const normalizedSlug = normalizeMicrositeSlug(micrositeSlug);
+		const basePath = normalizedSlug ? `/${encodeURIComponent(normalizedSlug)}` : '';
+		return scopeGroupAssetBuckets(buckets, { basePath, internalizeTbag: Boolean(normalizedSlug) });
 	} catch (err) {
 		console.warn('Failed to load group asset buckets for group snapshot', err);
 		return [];
@@ -724,12 +728,14 @@ async function loadPublicGroupSnapshotUncached({
 		loadPublicDonationEnabled(clients.publicSupabase, group.id),
 		loadPublicMembershipTiers(clients.serviceSupabase, matchedProgram),
 		loadPublicMembershipFormFields(clients.serviceSupabase, matchedProgram),
-		loadPublicGroupAssetBuckets(assetClient, group.id),
+		loadPublicGroupAssetBuckets(assetClient, group.id, group.microsite_slug),
 		loadPublicGroupNews(clients.publicSupabase, group.id),
 		loadPublicGroupAccountingReports(accountingClient, group.id),
 		loadPublicVolunteerEvents(clients.publicSupabase, group.id, nowIso),
 		loadPublicGroupRides(clients.publicSupabase, group.id, nowIso)
 	]);
+
+	const hasPublicMembership = claimStatus === true && membershipTiers.length > 0;
 
 	return deepFreezePlainData({
 		group,
@@ -746,9 +752,11 @@ async function loadPublicGroupSnapshotUncached({
 		is_claimed: claimStatus,
 		asset_buckets: assetBuckets,
 		donation_enabled: donationEnabled,
-		membership_program: sanitizePublicMembershipProgram(matchedProgram),
-		membership_tiers: membershipTiers,
-		membership_form_fields: membershipFormFields,
+		membership_program: hasPublicMembership
+			? sanitizePublicMembershipProgram(matchedProgram)
+			: null,
+		membership_tiers: hasPublicMembership ? membershipTiers : [],
+		membership_form_fields: hasPublicMembership ? membershipFormFields : [],
 		group_news_posts: groupNewsPosts,
 		accounting_public_reports: accountingPublicReports,
 		volunteer_events: volunteerEvents,
@@ -1027,7 +1035,8 @@ export function applyGroupViewerOverlay(snapshot, overlay = null) {
 	const isSocialManager = Boolean(viewer.is_social_manager);
 	const isClaimed = Boolean(snapshot.is_claimed ?? isOwner);
 	const canEdit = sessionIsAdmin || isOwner;
-	const canManageSocial = isClaimed && isSocialManager;
+	const canManageSocial = isClaimed && (sessionIsAdmin || isSocialManager);
+	const canAccessManage = canEdit || canManageSocial;
 	const managedEventIds = new Set(viewer.managed_volunteer_event_ids ?? []);
 
 	const volunteerEvents = Array.isArray(snapshot.volunteer_events)
@@ -1053,6 +1062,7 @@ export function applyGroupViewerOverlay(snapshot, overlay = null) {
 		is_owner: isOwner,
 		is_social_manager: isSocialManager,
 		can_manage_social: canManageSocial,
+		can_access_manage: canAccessManage,
 		asset_buckets: snapshot.asset_buckets,
 		session_user_id: sessionUserId,
 		can_edit: canEdit,
@@ -1277,7 +1287,7 @@ export async function loadGroupProfilePageData({
 	});
 
 	let privateMembershipProgram = null;
-	if (!snapshot.membership_program) {
+	if (!snapshot.membership_program && snapshot.is_claimed === true) {
 		try {
 			const getProgram =
 				getMembershipProgramImpl ??
@@ -1291,7 +1301,13 @@ export async function loadGroupProfilePageData({
 				includeInactive: false
 			});
 			const program = programResult?.ok ? programResult.data?.program : null;
-			if (program?.enabled === true && program.access_mode === 'private_request') {
+			const viewerTiers = programResult?.ok ? programResult.data?.tiers : null;
+			if (
+				program?.enabled === true &&
+				program.access_mode === 'private_request' &&
+				Array.isArray(viewerTiers) &&
+				viewerTiers.length > 0
+			) {
 				privateMembershipProgram = sanitizePublicMembershipProgram(program);
 			}
 		} catch (err) {

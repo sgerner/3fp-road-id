@@ -134,12 +134,14 @@ const {
 	applyForMembership,
 	applyZeroPaymentMembership,
 	approveMembershipApplication,
+	cancelMembership,
 	createMembershipCheckout,
 	createMembershipPaymentIntent,
 	finalizeMembershipPaymentIntent,
 	getMembershipProgramForViewer,
 	handleMembershipStripeEvent,
-	joinMembership
+	joinMembership,
+	requestMembershipTierChange
 } = /** @type {any} */ (await import('./memberships.js'));
 const { POST: postMembershipRoute } = /** @type {any} */ (
 	await import('../../routes/api/groups/[slug]/membership/+server.js')
@@ -174,6 +176,7 @@ function createInMemorySupabase(tables, options = {}) {
 			if (!tables[table]) tables[table] = [];
 
 			let mode = 'select';
+			let selectOptions = null;
 			let payload = null;
 			let upsertConflict = null;
 			const filters = [];
@@ -276,11 +279,20 @@ function createInMemorySupabase(tables, options = {}) {
 				if (typeof rowLimit === 'number') {
 					rows = rows.slice(0, rowLimit);
 				}
-				return { data: rows, error: null };
+				const exactCount = selectOptions?.count ? rows.length : undefined;
+				if (selectOptions?.head) {
+					return { data: null, count: exactCount ?? rows.length, error: null };
+				}
+				return {
+					data: rows,
+					...(exactCount !== undefined ? { count: exactCount } : {}),
+					error: null
+				};
 			};
 
 			const builder = {
-				select() {
+				select(_columns, opts) {
+					selectOptions = opts || null;
 					return builder;
 				},
 				insert(nextPayload) {
@@ -357,6 +369,7 @@ function setupHarness({
 	user = { id: 'user_1', email: 'rider@example.org' },
 	accessMode = 'public',
 	contributionMode = 'donation',
+	groupMembers = [{ group_id: 'group_1', user_id: 'owner_tbag', role: 'owner' }],
 	memberships = [],
 	billing = [],
 	tierChangeRequests = [],
@@ -386,7 +399,7 @@ function setupHarness({
 				metadata: {}
 			}
 		],
-		group_members: /** @type {Array<Record<string, any>>} */ ([]),
+		group_members: /** @type {Array<Record<string, any>>} */ (structuredClone(groupMembers)),
 		donation_accounts: [
 			{
 				id: 'group:group_1',
@@ -6505,4 +6518,157 @@ test('payment outcome emails retain clickable HTTPS links after sanitization and
 	});
 	assert.equal(programRes.ok, true);
 	assert.equal(programRes.data?.program?.enabled, false);
+});
+
+test('ensureProgram defaults newly created membership programs to enabled: false', async () => {
+	const { tables } = setupHarness({
+		user: { id: 'owner_1', email: 'owner@biketempe.org' },
+		groupMembers: [{ group_id: 'group_1', user_id: 'owner_1', role: 'owner' }]
+	});
+	tables.group_membership_programs = [];
+	tables.group_membership_tiers = [];
+
+	const result = await getMembershipProgramForViewer({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		includeInactive: true
+	});
+
+	assert.equal(result.ok, true);
+	assert.equal(result.data.can_manage, true);
+	assert.equal(result.data.program.enabled, false);
+	assert.equal(tables.group_membership_programs.length, 1);
+	assert.equal(tables.group_membership_programs[0].enabled, false);
+});
+
+test('unclaimed groups reject new membership enrollments with HTTP 409 while preserving existing member cancellation and history', async () => {
+	const { tables } = setupHarness({
+		groupMembers: [],
+		memberships: [
+			{
+				id: 'mem_existing_unclaimed',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_free',
+				status: 'active',
+				source: 'online',
+				interval_unit: null,
+				contribution_amount_cents: 0,
+				cancel_at_period_end: false,
+				started_at: '2026-01-15T00:00:00.000Z',
+				created_at: '2026-01-15T00:00:00.000Z',
+				updated_at: '2026-01-15T00:00:00.000Z'
+			}
+		]
+	});
+
+	const joinRes = await joinMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_free' }
+	});
+	assert.equal(joinRes.ok, false);
+	assert.equal(joinRes.status, 409);
+
+	const applyRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { selected_tier_id: 'tier_free', answers: [] }
+	});
+	assert.equal(applyRes.ok, false);
+	assert.equal(applyRes.status, 409);
+
+	const checkoutRes = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_supporter', billing_interval: 'month' },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(checkoutRes.ok, false);
+	assert.equal(checkoutRes.status, 409);
+
+	const intentRes = await createMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_supporter', billing_interval: 'month' },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(intentRes.ok, false);
+	assert.equal(intentRes.status, 409);
+
+	const tierChangeRes = await requestMembershipTierChange({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { membership_id: 'mem_existing_unclaimed', requested_tier_id: 'tier_supporter' }
+	});
+	assert.equal(tierChangeRes.ok, false);
+	assert.equal(tierChangeRes.status, 409);
+
+	await assert.rejects(
+		() =>
+			postMembershipRoute({
+				params: { slug: 'tempe-bicycle-action-group' },
+				cookies: {},
+				request: new Request('https://3fp.org/api/groups/tempe-bicycle-action-group/membership', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ tier_id: 'tier_free' })
+				})
+			}),
+		(/** @type {any} */ err) => err?.status === 409
+	);
+
+	// Existing members on an unclaimed group can still view my_memberships and cancel
+	const pageData = await loadMembershipPage({
+		params: { slug: 'tempe-bicycle-action-group' },
+		url: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership'),
+		cookies: {},
+		setHeaders: () => {},
+		fetch: async (input) => {
+			const target = String(input);
+			if (target.includes('/api/v1/groups')) {
+				return new Response(JSON.stringify({ data: tables.groups[0] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			const viewerProgram = await getMembershipProgramForViewer({
+				cookies: {},
+				groupSlug: 'tempe-bicycle-action-group',
+				includeInactive: false
+			});
+			return new Response(JSON.stringify(viewerProgram), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+	});
+	assert.equal(pageData.is_claimed, false);
+	assert.equal(pageData.program_data.program, null);
+	assert.deepEqual(pageData.program_data.tiers, []);
+	assert.equal(pageData.my_memberships.length, 1);
+	assert.equal(pageData.my_memberships[0].id, 'mem_existing_unclaimed');
+
+	const cancelRes = await cancelMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { membership_id: 'mem_existing_unclaimed', resume: false }
+	});
+	assert.equal(cancelRes.ok, true);
+	assert.equal(tables.group_memberships[0].status, 'cancelled');
+
+	// Resuming a cancelled membership on an unclaimed group is rejected with 409
+	tables.group_memberships[0].status = 'active';
+	tables.group_memberships[0].cancel_at_period_end = true;
+	const resumeRes = await cancelMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { membership_id: 'mem_existing_unclaimed', resume: true }
+	});
+	assert.equal(resumeRes.ok, false);
+	assert.equal(resumeRes.status, 409);
+
+	// Configured program and tier rows remain preserved for future owners
+	assert.equal(tables.group_membership_programs.length, 1);
+	assert.equal(tables.group_membership_tiers.length, 5);
 });

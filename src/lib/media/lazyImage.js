@@ -16,18 +16,25 @@ export function lazyImage(node) {
 	function load() {
 		if (loaded) return;
 		loaded = true;
-		const sourceSet = node.dataset.srcset;
-		const sizes = node.dataset.sizes;
+		observer?.disconnect();
+		if (node.dataset?.fallback) return;
+		const nextSource = node.dataset?.src || source;
+		const sourceSet = node.dataset?.srcset;
+		const sizes = node.dataset?.sizes;
+		node.removeAttribute?.('data-src');
+		node.removeAttribute?.('data-srcset');
+		node.removeAttribute?.('data-sizes');
+		if (node.dataset) {
+			delete node.dataset.src;
+			delete node.dataset.srcset;
+			delete node.dataset.sizes;
+		}
 		if (sourceSet) node.srcset = sourceSet;
 		if (sizes) node.sizes = sizes;
-		node.src = source;
-		node.removeAttribute('data-src');
-		node.removeAttribute('data-srcset');
-		node.removeAttribute('data-sizes');
-		observer?.disconnect();
+		node.src = nextSource;
 	}
 
-	if ('IntersectionObserver' in window) {
+	if (typeof IntersectionObserver !== 'undefined') {
 		observer = new IntersectionObserver(
 			(entries) => {
 				if (entries.some((entry) => entry.isIntersecting)) load();
