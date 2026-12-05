@@ -579,9 +579,9 @@ test('Empty /volunteer/groups page links to /get-involved instead of looping bac
 	mockPageState.url = new URL('https://3fp.org/volunteer/groups');
 	const emptyGroupsDir = render(VolunteerGroupsDirectoryPage, {
 		props: {
-			data: {
+			data: /** @type {any} */ ({
 				groups: []
-			}
+			})
 		}
 	});
 	assert.doesNotMatch(emptyGroupsDir.body, /id="search-groups"/);
@@ -604,7 +604,7 @@ test('Finished /volunteer/[slug] page links to /get-involved and /volunteer and 
 	mockPageState.url = new URL('https://3fp.org/volunteer/bike-valet-at-tempe-jam-music-festival');
 	const finishedRender = render(VolunteerEventDetailPage, {
 		props: {
-			data: {
+			data: /** @type {any} */ ({
 				event: {
 					id: 'ev-finished',
 					slug: 'bike-valet-at-tempe-jam-music-festival',
@@ -641,7 +641,7 @@ test('Finished /volunteer/[slug] page links to /get-involved and /volunteer and 
 				signupResponses: [],
 				shiftSignupCounts: {},
 				user: null
-			}
+			})
 		}
 	});
 
@@ -663,7 +663,7 @@ test('Finished /volunteer/[slug] page links to /get-involved and /volunteer and 
 	mockPageState.url = new URL('https://3fp.org/volunteer/weekend-festival');
 	const ongoingRender = render(VolunteerEventDetailPage, {
 		props: {
-			data: {
+			data: /** @type {any} */ ({
 				event: {
 					id: 'ev-ongoing',
 					slug: 'weekend-festival',
@@ -707,7 +707,7 @@ test('Finished /volunteer/[slug] page links to /get-involved and /volunteer and 
 				signupResponses: [],
 				shiftSignupCounts: {},
 				user: null
-			}
+			})
 		}
 	});
 
