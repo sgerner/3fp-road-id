@@ -15,9 +15,10 @@ Verifies the Farin Cloudflare -> Caddy -> 3fp-web (ADDRESS_HEADER=x-forwarded-fo
   2. Container environment (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2) and zero-header loopback
      probes (/api/health and /api/location/region) when --check-container or --connect-url is used.
   3. Edge /api/health and /api/location/region attribution across all target hosts plus rejection of
-     client-spoofed X-Forwarded-For, X-Real-IP, CF-Connecting-IP, CF-IPCountry, and CF-Region-Code headers.
+     client-spoofed X-Forwarded-For, X-Real-IP, CF-IPCountry, and CF-Region-Code headers.
   4. Direct-to-Caddy Cloudflare-bypass spoof rejection (--origin-ip <ip> or --connect-url), confirming
-     untrusted peers fail hasTrustedProxyHeaders (source != "request_header", stateCode != "ZZ").
+     untrusted peers spoofing CF-Connecting-IP and CF-* headers fail hasTrustedProxyHeaders
+     (source != "request_header", stateCode != "ZZ").
   5. Optional rate-limit bucket isolation and anti-spoofing (--verify-rate-limit) using zero-side-effect
      invalid '[]' POST payloads to /api/donations/create-payment-intent (400 x 12 -> 429 on #13).
      Run --origin-ip 45.142.194.24 --verify-rate-limit from Farin itself so the exhausted 10-minute
@@ -554,14 +555,18 @@ for target_url in "${target_urls[@]}"; do
 		'Accept: application/json' \
 		'X-Forwarded-For: 198.51.100.13' \
 		'X-Real-IP: 198.51.100.13' \
-		'CF-Connecting-IP: 198.51.100.13' \
 		'CF-IPCountry: US' \
 		'CF-Region-Code: ZZ'; then
+		status_code="$(http_status "$headers_tmp")"
 		region_pair="$(parse_json_region "$body_tmp" || true)"
 		state_part="${region_pair%%|*}"
 		source_part="${region_pair#*|}"
-		if [[ "$(http_status "$headers_tmp")" != '200' || -z "$region_pair" || "$state_part" == 'ZZ' ]]; then
-			record_failure "${host_label}/api/location/region: edge path accepted spoofed CF-Region-Code=ZZ (${region_pair:-invalid})"
+		if [[ "$status_code" != '200' ]]; then
+			record_failure "${host_label}/api/location/region: edge anti-spoof probe expected HTTP 200, got status=${status_code}"
+		elif [[ -z "$region_pair" ]]; then
+			record_failure "${host_label}/api/location/region: edge anti-spoof probe returned invalid JSON"
+		elif [[ "$state_part" == 'ZZ' ]]; then
+			record_failure "${host_label}/api/location/region: edge path accepted spoofed CF-Region-Code=ZZ (${region_pair})"
 		else
 			printf '[PASS] %-16s %-42s spoof_ignored stateCode=%s source=%s\n' \
 				'edge-anti-spoof' "${host_label}/api/location/region" "$state_part" "$source_part"
@@ -612,11 +617,16 @@ if [[ "$verify_rate_limit" == 'true' ]]; then
 
 	rate_failed=0
 	for attempt in $(seq 1 12); do
+		rate_attempt_headers=(
+			'Content-Type: application/json'
+			"X-Forwarded-For: 192.0.2.${attempt}, 172.70.42.10"
+			"X-Real-IP: 192.0.2.${attempt}"
+		)
+		if [[ -n "$rate_resolve_spec" ]]; then
+			rate_attempt_headers+=("CF-Connecting-IP: 192.0.2.${attempt}")
+		fi
 		if ! perform_request 'POST' "${primary_url}/api/donations/create-payment-intent" "$rate_resolve_spec" '[]' \
-			'Content-Type: application/json' \
-			"X-Forwarded-For: 192.0.2.${attempt}, 172.70.42.10" \
-			"X-Real-IP: 192.0.2.${attempt}" \
-			"CF-Connecting-IP: 192.0.2.${attempt}"; then
+			"${rate_attempt_headers[@]}"; then
 			rate_failed=1
 			break
 		fi
@@ -629,11 +639,16 @@ if [[ "$verify_rate_limit" == 'true' ]]; then
 	done
 
 	if [[ "$rate_failed" -eq 0 ]]; then
+		rate_limit_headers=(
+			'Content-Type: application/json'
+			'X-Forwarded-For: 192.0.2.99, 172.70.42.10'
+			'X-Real-IP: 192.0.2.99'
+		)
+		if [[ -n "$rate_resolve_spec" ]]; then
+			rate_limit_headers+=('CF-Connecting-IP: 192.0.2.99')
+		fi
 		if perform_request 'POST' "${primary_url}/api/donations/create-payment-intent" "$rate_resolve_spec" '[]' \
-			'Content-Type: application/json' \
-			'X-Forwarded-For: 192.0.2.99, 172.70.42.10' \
-			'X-Real-IP: 192.0.2.99' \
-			'CF-Connecting-IP: 192.0.2.99'; then
+			"${rate_limit_headers[@]}"; then
 			status_code="$(http_status "$headers_tmp")"
 			retry_after="$(header_value "$headers_tmp" 'retry-after' | head -n 1)"
 			if [[ "$status_code" != '429' || -z "$retry_after" ]]; then

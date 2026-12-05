@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
+import { chromium } from 'playwright';
 import { compile } from 'svelte/compiler';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 const RIDE_PAGE_PATH = resolve(ROOT_DIR, 'src/routes/ride/[slug]/+page.svelte');
+const RIDE_LAYOUT_PATH = resolve(ROOT_DIR, 'src/routes/ride/+layout.svelte');
 
 /**
  * @param {any} node
@@ -645,4 +648,472 @@ test('SSR treats map coordinates as a pair and falls back to both series coordin
 		classTokens(el.attribs?.class).has('accessible-map-shell')
 	);
 	assert.equal(overriddenMaps.length, 0);
+});
+
+test('ride layout and detail page render a single breadcrumb bar and a single responsive Manage Ride link', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const layoutSource = readFileSync(RIDE_LAYOUT_PATH, 'utf8');
+	const pageSource = readFileSync(RIDE_PAGE_PATH, 'utf8');
+
+	assert.match(layoutSource, /<BreadcrumbNav\b/);
+	assert.doesNotMatch(pageSource, /<BreadcrumbNav\b/);
+	assert.doesNotMatch(pageSource, />[\s]*Manage ride[\s]*<\/a>/);
+
+	const { createRawSnippet } = await vite.ssrLoadModule('svelte');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const appState = await vite.ssrLoadModule('$app/state');
+	const { default: RideLayout } = await vite.ssrLoadModule('/src/routes/ride/+layout.svelte');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+
+	const managerData = buildRidePageData({
+		hostUserId: 'host-1',
+		currentUser: { id: 'host-1', email: 'host@3fp.org' },
+		canManage: true
+	});
+	const prevPageData = appState.page.data;
+	appState.page.data = managerData;
+	try {
+		const pageHtml = render(RidePage, { props: { data: managerData } }).body;
+		const children = createRawSnippet(() => ({ render: () => pageHtml }));
+		const fullHtml = render(RideLayout, { props: { children } }).body;
+		const doc = parseDocument(fullHtml);
+
+		const breadcrumbNavs = findElements(
+			doc,
+			(el) => el.name === 'nav' && el.attribs?.['aria-label'] === 'Breadcrumb'
+		);
+		assert.equal(
+			breadcrumbNavs.length,
+			1,
+			'Expected exactly one Breadcrumb nav across layout+page'
+		);
+
+		const manageLinks = findElements(
+			doc,
+			(el) => el.name === 'a' && el.attribs?.href === '/ride/dawn-to-dusk/manage'
+		);
+		assert.equal(manageLinks.length, 1, 'Expected a single Manage Ride link on detail page');
+		const manageClasses = classTokens(manageLinks[0].attribs?.class);
+		assert.equal(manageClasses.has('inline-flex'), true);
+		assert.equal(manageClasses.has('hidden'), false);
+	} finally {
+		appState.page.data = prevPageData;
+	}
+});
+
+test('SSR deduplicates Uncategorized badges, subtitles, addresses, and summary prefixes, guards single-date actions and Participants, and hides >500km finish addresses', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+
+	const singleFutureStart = new Date(Date.now() + 6 * 24 * 60 * 60 * 1000).toISOString();
+	const singleFutureEnd = new Date(
+		Date.now() + 6 * 24 * 60 * 60 * 1000 + 2 * 3600 * 1000
+	).toISOString();
+
+	// 1. Single-date external ride with Uncategorized chips, doubled organizer/venue, duplicate start address, and exact summary===description
+	const singleExternal = buildRidePageData({
+		slug: 'hopfly-gravel',
+		rideDetails: {
+			external_event_url: 'https://www.meetup.com/hopfly-gravel/events/123/',
+			external_organizer_name: 'HopFly Brewing'
+		},
+		occurrences: [
+			{
+				id: 'occ-single-1',
+				status: 'scheduled',
+				starts_at: singleFutureStart,
+				ends_at: singleFutureEnd,
+				timezone: 'America/New_York',
+				start_location_name: 'HopFly Brewing',
+				start_location_address: 'HopFly Brewing',
+				start_latitude: 35.5951,
+				start_longitude: -82.5515,
+				rsvps: []
+			}
+		]
+	});
+	singleExternal.ride.activity.title = 'HopFly Gravel';
+	singleExternal.ride.activity.summary = 'Social gravel roll from HopFly Brewing.';
+	singleExternal.ride.activity.description = 'Social gravel roll from HopFly Brewing.';
+	singleExternal.ride.activity.start_location_name = 'HopFly Brewing';
+	singleExternal.ride.activity.start_location_address = 'HopFly Brewing';
+	singleExternal.ride.difficultyLevels = [{ name: 'Uncategorized' }, { name: 'Casual' }];
+	singleExternal.ride.ridingDisciplines = [{ name: 'Uncategorized' }, { name: 'Gravel' }];
+
+	const singleExternalHtml = render(RidePage, { props: { data: singleExternal } }).body;
+	const singleExternalDoc = parseDocument(singleExternalHtml);
+
+	assert.equal(singleExternalHtml.includes('Uncategorized'), false);
+	assert.match(singleExternalHtml, />[\s]*Casual[\s]*</);
+	assert.match(singleExternalHtml, />[\s]*Gravel[\s]*</);
+
+	// Doubled organizer + venue in subtitle collapses to a single HopFly Brewing segment
+	assert.equal(singleExternalHtml.includes('HopFly Brewing · HopFly Brewing'), false);
+	// Identical start name and address renders once under Meet
+	const [, afterMeet] = singleExternalHtml.split('>Meet<');
+	const [meetBlock] = (afterMeet || '').split('>Finish<');
+	assert.equal((meetBlock.match(/HopFly Brewing/g) || []).length, 1);
+
+	// Exact repeated summary omits About this ride
+	assert.equal(singleExternalHtml.includes('About this ride'), false);
+
+	// Single-date ride renders non-interactive date row (no aria-pressed button) and hides desktop-occurrence-actions
+	assert.equal(
+		findElements(
+			singleExternalDoc,
+			(el) => el.name === 'button' && el.attribs?.['aria-pressed'] !== undefined
+		).length,
+		0
+	);
+	assert.equal(
+		findElements(
+			singleExternalDoc,
+			(el) => el.attribs?.['data-testid'] === 'desktop-occurrence-actions'
+		).length,
+		0
+	);
+
+	// External ride omits Participants for non-managers
+	assert.equal(
+		findElements(singleExternalDoc, (el) => el.attribs?.id === 'participants-heading').length,
+		0
+	);
+
+	// 2. Imported unclaimed ride also omits Participants for non-managers and deduplicates punctuated organizer/location ("Tempe AZ" vs "Tempe, AZ")
+	const importedUnclaimed = buildRidePageData({
+		slug: 'imported-club-ride',
+		rideDetails: { external_organizer_name: 'Tempe AZ' }
+	});
+	importedUnclaimed.ride.activity.source_event_id = 'weeklyrides:42';
+	importedUnclaimed.ride.activity.start_location_name = 'Tempe, AZ';
+	importedUnclaimed.ride.occurrences[0].start_location_name = 'Tempe, AZ';
+	const importedHtml = render(RidePage, { props: { data: importedUnclaimed } }).body;
+	const importedDoc = parseDocument(importedHtml);
+	assert.equal(importedHtml.includes('Tempe AZ · Tempe, AZ'), false);
+	assert.match(importedHtml, /Tempe, AZ/);
+	assert.equal(
+		findElements(importedDoc, (el) => el.attribs?.id === 'participants-heading').length,
+		0
+	);
+
+	// 3. Unhosted community ride (no host, no source_event_id, no external_event_url) renders Participants with local empty copy,
+	//    strips leading summary prefix from About this ride, suppresses identical Finish address, and hides >500km Barcelona finish address
+	const tipStyleData = buildRidePageData({
+		slug: 'tip-ride-2',
+		rideDetails: {
+			end_location_name: 'Bar/Restaurant',
+			end_location_address: 'Bar/Restaurant, Barcelona, España',
+			end_latitude: 41.3874,
+			end_longitude: 2.1686
+		}
+	});
+	tipStyleData.ride.activity.summary = 'Tuesday night neighborhood social loop.';
+	tipStyleData.ride.activity.description =
+		'Tuesday night neighborhood social loop.\n\nHelmets and front/rear lights required.';
+	tipStyleData.ride.difficultyLevels = [{ name: 'Uncategorized' }];
+	tipStyleData.ride.ridingDisciplines = [{ name: 'Uncategorized' }];
+
+	const tipHtml = render(RidePage, { props: { data: tipStyleData } }).body;
+	const tipDoc = parseDocument(tipHtml);
+
+	assert.equal(tipHtml.includes('Uncategorized'), false);
+	assert.equal(findElements(tipDoc, (el) => el.attribs?.id === 'participants-heading').length, 1);
+	assert.match(tipHtml, /No RSVPs yet for the selected occurrence\./);
+	assert.equal(tipHtml.includes('does not collect RSVPs on 3FP yet'), false);
+
+	// Leading summary prefix is removed from About this ride while keeping distinct body copy
+	const [, afterAbout] = tipHtml.split('About this ride');
+	const [aboutSection] = (afterAbout || '').split('</section>');
+	assert.doesNotMatch(aboutSection || '', /Tuesday night neighborhood social loop/);
+	assert.match(aboutSection || '', /Helmets and front\/rear lights required\./);
+
+	// Bar/Restaurant name remains while >500km Barcelona address is hidden on page and Google Calendar link
+	assert.match(tipHtml, /Bar\/Restaurant/);
+	assert.equal(tipHtml.includes('Barcelona'), false);
+	const googleLinks = findElements(
+		tipDoc,
+		(el) => el.name === 'a' && /calendar\.google\.com/.test(el.attribs?.href || '')
+	);
+	assert.ok(googleLinks.length >= 1);
+	const googleDetails = new URL(googleLinks[0].attribs.href).searchParams.get('details') || '';
+	assert.match(googleDetails, /Finish: Bar\/Restaurant/);
+	assert.equal(googleDetails.includes('Barcelona'), false);
+});
+
+function findCachedChromiumShells() {
+	/** @type {string[]} */
+	const paths = [];
+	const baseDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH || '',
+		join(homedir(), '.cache/ms-playwright')
+	].filter(Boolean);
+	for (const baseDir of baseDirs) {
+		if (!existsSync(baseDir)) continue;
+		for (const entry of readdirSync(baseDir).sort().reverse()) {
+			if (entry.startsWith('chromium_headless_shell-')) {
+				paths.push(join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell'));
+			} else if (entry.startsWith('chromium-')) {
+				paths.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+				paths.push(join(baseDir, entry, 'chrome-linux/chrome'));
+			}
+		}
+	}
+	return paths;
+}
+
+async function launchTestChromium() {
+	const args = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage'
+	];
+	try {
+		return await chromium.launch({ headless: true, args });
+	} catch {
+		const executablePath = [
+			...findCachedChromiumShells(),
+			'/usr/bin/google-chrome',
+			'/usr/bin/chromium'
+		].find((candidate) => existsSync(candidate));
+		if (!executablePath) return null;
+		return chromium.launch({ headless: true, executablePath, args });
+	}
+}
+
+test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to 6th date, and mounts SmsPreferencesSheet only post-RSVP', async (t) => {
+	const browser = await launchTestChromium();
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-detail-client-'));
+	/** @type {Record<string, string>} */
+	const clientVirtuals = {
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/ride/tip-ride-2'),
+				params: { slug: 'tip-ride-2' },
+				data: {}
+			};
+		`,
+		'$app/env': `export const browser = true; export const dev = false;`,
+		'$app/env/public': `
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+			export const PUBLIC_SUPABASE_URL = 'http://127.0.0.1:9';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/environment': `export const browser = true; export const dev = false; export const building = false; export const version = 'test';`,
+		'$app/navigation': `
+			export const goto = async () => {};
+			export const invalidate = async () => {};
+			export const invalidateAll = async () => {};
+			export const refreshAll = async () => {};
+		`,
+		'virtual:RidePageHost.svelte': `
+			<script>
+				import RidePage from '/src/routes/ride/[slug]/+page.svelte';
+				import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
+				let { data } = $props();
+				const assistantContext = setAssistantContext();
+				assistantContext.setPathname('/ride/tip-ride-2');
+			</script>
+			<RidePage {data} />
+		`,
+		'virtual:ride-detail-entry': `
+			import { mount } from 'svelte';
+			import Host from 'virtual:RidePageHost.svelte';
+			mount(Host, {
+				target: document.getElementById('app'),
+				props: { data: window.__RIDE_PAGE_DATA }
+			});
+			window.__RIDE_MOUNTED = true;
+		`
+	};
+
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+			},
+			plugins: [
+				{
+					name: 'ride-detail-client-virtuals',
+					resolveId(id) {
+						return id in clientVirtuals ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in clientVirtuals
+							? clientVirtuals[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-detail-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-detail-client.js',
+						assetFileNames: 'ride-detail-client.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk, 'Expected client JS bundle');
+
+		const occurrences = Array.from({ length: 7 }, (_, idx) => {
+			const startMs = Date.now() + (idx + 2) * 7 * 24 * 60 * 60 * 1000;
+			return {
+				id: `occ-${idx + 1}`,
+				status: 'scheduled',
+				starts_at: new Date(startMs).toISOString(),
+				ends_at: new Date(startMs + 2 * 3600 * 1000).toISOString(),
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				start_latitude: 33.4323,
+				start_longitude: -111.9428,
+				rsvps: []
+			};
+		});
+
+		const pageData = buildRidePageData({
+			slug: 'tip-ride-2',
+			currentUser: { id: 'rider-7', email: 'rider@3fp.org' },
+			recurrenceRule: { frequency: 'weekly' },
+			occurrences
+		});
+
+		/** @type {Array<Record<string, any>>} */
+		const rsvpPosts = [];
+		let smsPreferencesFetchCount = 0;
+
+		server = createHttpServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride/tip-ride-2') {
+				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				res.end(
+					`<!doctype html><html><body><div id="app"></div><script>window.__RIDE_PAGE_DATA = ${JSON.stringify(pageData)};</script><script type="module" src="/ride-detail-client.js"></script></body></html>`
+				);
+				return;
+			}
+			if (url.pathname === '/ride-detail-client.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname === '/api/sms/preferences') {
+				smsPreferencesFetchCount += 1;
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						preferences: {
+							phone: '',
+							status: 'paused',
+							ride_reminders: false,
+							admin_messages: false
+						}
+					})
+				);
+				return;
+			}
+			if (url.pathname === '/api/rides/act-1/rsvp' && req.method === 'POST') {
+				let raw = '';
+				req.on('data', (chunk) => (raw += chunk));
+				req.on('end', () => {
+					const parsed = JSON.parse(raw || '{}');
+					rsvpPosts.push(parsed);
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(
+						JSON.stringify({
+							data: {
+								id: 'rsvp-6',
+								user_id: 'rider-7',
+								status: parsed.status,
+								participant_name: 'Casey Rider'
+							}
+						})
+					);
+				});
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		await new Promise((resolvePromise) => {
+			server?.listen(0, '127.0.0.1', () => resolvePromise(undefined));
+		});
+		const address = server.address();
+		const port = typeof address === 'object' && address ? address.port : 0;
+
+		const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+		await page.goto(`http://127.0.0.1:${port}/ride/tip-ride-2`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Reflect.get(window, '__RIDE_MOUNTED') === true);
+
+		// Pre-RSVP: 5 occurrence buttons shown, Show more dates visible, SmsPreferencesSheet NOT mounted
+		assert.equal(await page.locator('button[aria-pressed]').count(), 5);
+		const showMoreBtn = page.getByRole('button', { name: 'Show more dates' });
+		assert.equal(await showMoreBtn.isVisible(), true);
+		assert.equal(smsPreferencesFetchCount, 0, 'Must not fetch /api/sms/preferences before RSVP');
+
+		// Expand occurrences past 5 and select 6th occurrence
+		await showMoreBtn.click();
+		await page.waitForFunction(
+			() => document.querySelectorAll('button[aria-pressed]').length === 7
+		);
+		assert.equal(await page.locator('button[aria-pressed]').count(), 7);
+		assert.equal(await showMoreBtn.count(), 0);
+
+		const sixthButton = page.locator('button[aria-pressed]').nth(5);
+		await sixthButton.click();
+		await page.waitForFunction(
+			() =>
+				document.querySelectorAll('button[aria-pressed]')[5]?.getAttribute('aria-pressed') ===
+				'true'
+		);
+		assert.equal(await sixthButton.getAttribute('aria-pressed'), 'true');
+		assert.equal(smsPreferencesFetchCount, 0);
+
+		// RSVP to 6th occurrence -> mounts SmsPreferencesSheet and fetches /api/sms/preferences
+		await page
+			.locator('[data-testid="desktop-occurrence-actions"]')
+			.getByRole('button', { name: 'RSVP' })
+			.click();
+		await page.waitForFunction(
+			() => document.body.textContent?.includes('optional ride reminders'),
+			null,
+			{ timeout: 15_000 }
+		);
+		assert.equal(rsvpPosts.length, 1);
+		assert.deepEqual(rsvpPosts[0], { occurrenceId: 'occ-6', status: 'going' });
+		assert.equal(smsPreferencesFetchCount, 1);
+	} finally {
+		if (server) await new Promise((resolvePromise) => server?.close(resolvePromise));
+		await browser.close();
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 });

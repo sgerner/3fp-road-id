@@ -622,7 +622,7 @@ async function getGroupsHarness() {
 			throw new Error('Expected in-memory harness.js and harness.css build outputs');
 		}
 
-		const ssrCacheDir = mkdtempSync(join(tmpdir(), 'vite-directory-ssr-'));
+		const ssrCacheDir = mkdtempSync(join(tmpdir(), 'vite-directory-url-ssr-'));
 		const viteSsr = await createViteServer({
 			root: ROOT_DIR,
 			cacheDir: ssrCacheDir,
@@ -1311,7 +1311,7 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 		);
 
 		await page.setViewportSize({ width: 1024, height: 768 });
-		const desktopTypography = await page.evaluate(() => {
+		const coarseTabletTypography = await page.evaluate(() => {
 			const searchInput = /** @type {HTMLElement} */ (
 				document.querySelector('input[aria-label="Search groups"]')
 			);
@@ -1323,8 +1323,31 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 				country: parseFloat(getComputedStyle(countrySelect).fontSize)
 			};
 		});
-		assert.ok(desktopTypography.search < 16 && desktopTypography.search > 14);
-		assert.ok(desktopTypography.country < 14 && desktopTypography.country > 12);
+		assert.ok(coarseTabletTypography.search >= 16);
+		assert.ok(coarseTabletTypography.country >= 16);
+
+		const desktopContext = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+		try {
+			const desktopPage = await desktopContext.newPage();
+			await desktopPage.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+			await desktopPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			const desktopTypography = await desktopPage.evaluate(() => {
+				const searchInput = /** @type {HTMLElement} */ (
+					document.querySelector('input[aria-label="Search groups"]')
+				);
+				const countrySelect = /** @type {HTMLElement} */ (
+					document.querySelector('select[aria-label="Country"]')
+				);
+				return {
+					search: parseFloat(getComputedStyle(searchInput).fontSize),
+					country: parseFloat(getComputedStyle(countrySelect).fontSize)
+				};
+			});
+			assert.ok(desktopTypography.search < 16 && desktopTypography.search > 14);
+			assert.ok(desktopTypography.country < 14 && desktopTypography.country > 12);
+		} finally {
+			await desktopContext.close();
+		}
 	} finally {
 		await context.close();
 	}

@@ -401,11 +401,11 @@ before(async () => {
 	};
 
 	/** @type {import('vite').ViteDevServer | null} */
-	let vite = null;
+	let activeVite = null;
 
 	const server = http.createServer(async (req, res) => {
 		try {
-			if (!vite) {
+			if (!activeVite) {
 				res.statusCode = 503;
 				res.end('Vite not ready');
 				return;
@@ -437,6 +437,11 @@ before(async () => {
 					]
 						.filter(Boolean)
 						.join(' ');
+					const themeAttr = String(fixtureData?.site?.theme?.dataTheme || '3fp').replace(
+						/"/g,
+						'&quot;'
+					);
+					const styleAttr = String(fixtureData?.site?.theme?.style || '').replace(/"/g, '&quot;');
 					rawHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -452,7 +457,7 @@ before(async () => {
 	</style>
 </head>
 <body style="margin:0">
-	<div class="${shellClasses}" data-theme="3fp" data-color-mode="light" id="app"></div>
+	<div class="${shellClasses}" data-theme="${themeAttr}" data-color-mode="light" style="${styleAttr}" id="app"></div>
 	<script>window.__FIXTURE_DATA = ${serialized};</script>
 	<script type="module" src="/@id/__x00__${entry}"></script>
 </body>
@@ -496,17 +501,17 @@ before(async () => {
 </html>`;
 				}
 
-				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				const html = await activeVite.transformIndexHtml(url.pathname, rawHtml);
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(html);
 				return;
 			}
 
-			vite.middlewares(req, res);
+			activeVite.middlewares(req, res);
 		} catch (err) {
 			res.statusCode = 500;
-			res.end(String(err?.stack || err));
+			res.end(String(/** @type {any} */ (err)?.stack || err));
 		}
 	});
 
@@ -518,7 +523,7 @@ before(async () => {
 		throw new Error('Expected TCP server address');
 	}
 
-	vite = await createViteServer({
+	const vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: MICROSITE_VITE_CACHE_DIR,
 		configFile: false,
@@ -561,14 +566,15 @@ before(async () => {
 		],
 		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
+	activeVite = vite;
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
-			if (vite) {
-				await vite.close();
-			}
+			await vite.close();
+			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
 		}
 	};
@@ -1687,6 +1693,338 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 		}
 
 		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .about-fact-link, 16px inputs, compact static chips, and 0px overflow at 375x667 and 360x800 across 3fp and custom club themes', async (t) => {
+	const browser = await launchChromiumWithSystemFallbackOrSkip(t);
+	if (!browser) return;
+
+	const clubThemeStyle = [
+		'--base-font-family: Georgia, "Times New Roman", Times, serif',
+		'--heading-font-family: "Palatino Linotype", "Book Antiqua", Palatino, serif',
+		'--anchor-font-color: #38BDF8',
+		'--anchor-font-color-dark: #38BDF8',
+		'--body-background-color: #F8FAFC',
+		'--body-background-color-dark: #060911',
+		'--color-primary-400: #38BDF8',
+		'--color-primary-500: #0EA5E9',
+		'--color-primary-600: #0284C7',
+		'--color-primary-contrast-500: #F8FAFC',
+		'--color-secondary-500: #22C55E',
+		'--color-secondary-contrast-500: #111827',
+		'--color-tertiary-500: #F59E0B',
+		'--color-surface-50: #F8FAFC',
+		'--color-surface-500: #27303F',
+		'--color-surface-800: #0B111E',
+		'--color-surface-900: #090D18',
+		'--color-surface-950: #060911'
+	].join('; ');
+
+	const themes = [
+		{ label: '3fp', theme: { dataTheme: '3fp', style: '' } },
+		{ label: 'custom-club', theme: { dataTheme: 'club', style: clubThemeStyle } }
+	];
+
+	try {
+		const coarseContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true
+		});
+		const coarsePage = await coarseContext.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		coarsePage.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		coarsePage.on('response', (res) => {
+			if (res.status() === 504) {
+				sawOutdatedOptimizeDep = true;
+			}
+		});
+
+		/** @param {string} url */
+		const gotoCoarseReady = async (url) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await coarsePage.goto(url, { waitUntil: 'networkidle' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await coarsePage.waitForFunction(
+					() => /** @type {any} */ (window).__TEST_READY === true,
+					null,
+					{ timeout: 15_000 }
+				);
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await coarsePage.waitForFunction(
+				() => /** @type {any} */ (window).__TEST_READY === true,
+				null,
+				{ timeout: 15_000 }
+			);
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		for (const themeEntry of themes) {
+			for (const heroStyle of ['immersive', 'bold', 'orbit']) {
+				/** @type {any} */
+				const baseFixture = buildMicrositeFixture({
+					heroStyle,
+					buttonLabel: 'Explore Club Rides',
+					includeContactBlock: true
+				});
+				baseFixture.site.theme = themeEntry.theme;
+				baseFixture.site.newsPosts = [
+					{
+						id: 'news-1',
+						slug: 'spring-opener',
+						title: 'Spring Opener Route Notes',
+						preview_text: 'Meet at 7:30 AM with lights and water.',
+						published_at: '2026-04-10T14:00:00Z'
+					}
+				];
+				baseFixture.site.photoBucket = {
+					id: 'bucket-photos',
+					slug: 'photos',
+					name: 'Photos',
+					asset_count: 1,
+					image_assets: [
+						{
+							id: 'photo-1',
+							title: 'Group Ride Start',
+							href: SVG_DATA_COVER
+						}
+					]
+				};
+				const extraBlocks = [
+					...baseFixture.currentPage.blocks,
+					createGroupSiteBlock('events'),
+					createGroupSiteBlock('gallery')
+				];
+				baseFixture.currentPage.blocks = extraBlocks;
+				baseFixture.site.siteConfig.page_blocks = extraBlocks;
+				baseFixture.site.assetBuckets = [
+					{
+						id: 'bucket-links',
+						slug: 'links',
+						name: 'Club Links',
+						asset_count: 1,
+						link_assets: [
+							{
+								id: 'link-1',
+								title: 'Weekly Route Sheet',
+								description: 'Cue sheet and turn-by-turn map',
+								href: 'https://example.org/routes'
+							}
+						],
+						file_assets: []
+					}
+				];
+				const fixtureId = sharedHarness.registerFixture(baseFixture);
+
+				for (const viewport of [
+					{ width: 375, height: 667 },
+					{ width: 360, height: 800 }
+				]) {
+					await coarsePage.setViewportSize(viewport);
+					await gotoCoarseReady(`${sharedHarness.origin}/__test/microsite?id=${fixtureId}`);
+
+					const homeMetrics = await coarsePage.evaluate(() => {
+						for (const sel of ['.about-section', '.events-section', '.gallery-section']) {
+							document.querySelector(sel)?.scrollIntoView({ block: 'start' });
+						}
+						const shell = document.querySelector('.microsite-shell');
+						const heroButtons = [...document.querySelectorAll('[data-site-block-type="hero"] a')];
+						const sectionBtnSm = [
+							...document.querySelectorAll('.events-header-cta, .gallery-header-cta')
+						];
+						const factLinks = [...document.querySelectorAll('.about-fact-link')];
+
+						return {
+							pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+							hasAppShell: Boolean(document.querySelector('.app-shell')),
+							dataTheme: shell?.getAttribute('data-theme') || '',
+							scrollWidth: document.documentElement.scrollWidth,
+							viewportWidth: window.innerWidth,
+							heroButtons: heroButtons.map((el) => {
+								const r = el.getBoundingClientRect();
+								return {
+									text: el.textContent?.trim() || '',
+									width: r.width,
+									height: r.height
+								};
+							}),
+							sectionBtnSm: sectionBtnSm.map((el) => {
+								const r = el.getBoundingClientRect();
+								return {
+									text: el.textContent?.trim() || '',
+									width: r.width,
+									height: r.height
+								};
+							}),
+							factLinks: factLinks.map((el) => {
+								const r = el.getBoundingClientRect();
+								const s = getComputedStyle(el);
+								return {
+									text: el.textContent?.trim() || '',
+									width: r.width,
+									height: r.height,
+									alignItems: s.alignItems,
+									overflowWrap: s.overflowWrap,
+									clipped: el.scrollWidth > el.clientWidth + 1
+								};
+							})
+						};
+					});
+
+					assert.equal(homeMetrics.pointerCoarse, true);
+					assert.equal(homeMetrics.hasAppShell, false, 'Microsite must not add .app-shell');
+					assert.equal(homeMetrics.dataTheme, themeEntry.theme.dataTheme);
+					assert.ok(
+						homeMetrics.scrollWidth <= homeMetrics.viewportWidth,
+						`Expected 0px overflow on ${themeEntry.label}/${heroStyle} at ${viewport.width}x${viewport.height}, got ${homeMetrics.scrollWidth}px`
+					);
+					assert.ok(
+						homeMetrics.heroButtons.length >= 1,
+						`Expected >=1 hero CTA button on ${themeEntry.label}/${heroStyle}`
+					);
+					for (const btn of homeMetrics.heroButtons) {
+						assert.ok(
+							btn.width >= 43.5 && btn.height >= 43.5,
+							`Expected >=44x44px coarse hero CTA "${btn.text}" on ${themeEntry.label}/${heroStyle}, got ${btn.width}x${btn.height}px`
+						);
+					}
+					assert.equal(
+						homeMetrics.sectionBtnSm.length,
+						2,
+						`Expected events and gallery .btn-sm CTAs on ${themeEntry.label}/${heroStyle}`
+					);
+					for (const btn of homeMetrics.sectionBtnSm) {
+						assert.ok(
+							btn.width >= 43.5 && btn.height >= 43.5,
+							`Expected >=44x44px coarse section .btn-sm "${btn.text}" on ${themeEntry.label}/${heroStyle}, got ${btn.width}x${btn.height}px`
+						);
+					}
+					assert.ok(
+						homeMetrics.factLinks.length >= 2,
+						`Expected >=2 .about-fact-link anchors on ${themeEntry.label}/${heroStyle}`
+					);
+					for (const link of homeMetrics.factLinks) {
+						assert.ok(
+							link.width >= 43.5 && link.height >= 43.5,
+							`Expected >=44x44px coarse .about-fact-link "${link.text}" on ${themeEntry.label}/${heroStyle}, got ${link.width}x${link.height}px`
+						);
+						assert.equal(link.alignItems, 'center');
+						assert.equal(link.overflowWrap, 'anywhere');
+						assert.equal(link.clipped, false);
+					}
+
+					// Verify microsite /assets search input (>=16px), static badge (<36px), and <summary> (>=44px) for immersive per theme & viewport
+					if (heroStyle === 'immersive') {
+						await gotoCoarseReady(`${sharedHarness.origin}/__test/assets?id=${fixtureId}`);
+						const assetsMetrics = await coarsePage.evaluate(() => {
+							const searchInput = document.querySelector('.microsite-shell input.search-input');
+							const staticBadge = document.querySelector('.microsite-shell span.chip');
+							if (!searchInput || !staticBadge) {
+								throw new Error('Missing microsite assets search input or static chip badge');
+							}
+							return {
+								hasAppShell: Boolean(document.querySelector('.app-shell')),
+								scrollWidth: document.documentElement.scrollWidth,
+								viewportWidth: window.innerWidth,
+								inputFontSize: parseFloat(getComputedStyle(searchInput).fontSize),
+								badgeHeight: staticBadge.getBoundingClientRect().height
+							};
+						});
+
+						assert.equal(assetsMetrics.hasAppShell, false);
+						assert.ok(
+							assetsMetrics.scrollWidth <= assetsMetrics.viewportWidth,
+							`Expected 0px overflow on ${themeEntry.label} /assets at ${viewport.width}x${viewport.height}, got ${assetsMetrics.scrollWidth}px`
+						);
+						assert.ok(
+							assetsMetrics.inputFontSize >= 16,
+							`Expected >=16px microsite search input on ${themeEntry.label} at ${viewport.width}x${viewport.height}, got ${assetsMetrics.inputFontSize}px`
+						);
+						assert.ok(
+							assetsMetrics.badgeHeight < 36,
+							`Expected compact static badge on ${themeEntry.label} /assets, got ${assetsMetrics.badgeHeight}px`
+						);
+
+						const lawsFixture = buildMicrositeFixture({
+							isAdvocacy: true,
+							advocacyPageSlug: 'laws'
+						});
+						lawsFixture.site.theme = themeEntry.theme;
+						const lawsId = sharedHarness.registerFixture(lawsFixture);
+						await gotoCoarseReady(`${sharedHarness.origin}/__test/subpage?id=${lawsId}`);
+						const summaryMetrics = await coarsePage.evaluate(() => {
+							const sum = document.querySelector('.microsite-shell summary');
+							if (!sum) throw new Error('Missing .microsite-shell summary on advocacy laws page');
+							sum.scrollIntoView({ block: 'start' });
+							const r = sum.getBoundingClientRect();
+							return {
+								scrollWidth: document.documentElement.scrollWidth,
+								viewportWidth: window.innerWidth,
+								width: r.width,
+								height: r.height
+							};
+						});
+						assert.ok(summaryMetrics.scrollWidth <= summaryMetrics.viewportWidth);
+						assert.ok(
+							summaryMetrics.width >= 43.5 && summaryMetrics.height >= 43.5,
+							`Expected >=44x44px coarse summary in .microsite-shell (${themeEntry.label}), got ${summaryMetrics.width}x${summaryMetrics.height}px`
+						);
+					}
+				}
+			}
+		}
+
+		await coarseContext.close();
+
+		// Fine-pointer desktop negative assertions: compact .btn-sm and single-line .about-fact-link preserved
+		const fineContext = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			hasTouch: false,
+			isMobile: false
+		});
+		const finePage = await fineContext.newPage();
+		const desktopFixture = buildMicrositeFixture({ heroStyle: 'immersive' });
+		desktopFixture.site.group.phone = '480-555-0199';
+		const desktopId = sharedHarness.registerFixture(desktopFixture);
+		await finePage.goto(`${sharedHarness.origin}/__test/microsite?id=${desktopId}`, {
+			waitUntil: 'networkidle'
+		});
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+			timeout: 15_000
+		});
+		const desktopMetrics = await finePage.evaluate(() => {
+			const heroBtn = document.querySelector('[data-site-block-type="hero"] a.btn-sm');
+			const telLink = document.querySelector('.about-fact-link[href^="tel:"]');
+			if (!heroBtn || !telLink) {
+				throw new Error('Missing desktop microsite hero .btn-sm or tel .about-fact-link');
+			}
+			return {
+				pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+				heroBtnHeight: heroBtn.getBoundingClientRect().height,
+				telLinkHeight: telLink.getBoundingClientRect().height
+			};
+		});
+		assert.equal(desktopMetrics.pointerCoarse, false);
+		assert.ok(
+			desktopMetrics.heroBtnHeight < 40,
+			`Expected compact desktop hero .btn-sm (<40px) on fine pointer, got ${desktopMetrics.heroBtnHeight}px`
+		);
+		assert.ok(
+			desktopMetrics.telLinkHeight < 40,
+			`Expected compact single-line desktop .about-fact-link (<40px) on fine pointer, got ${desktopMetrics.telLinkHeight}px`
+		);
+		await fineContext.close();
 	} finally {
 		await browser.close();
 	}
