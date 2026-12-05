@@ -96,10 +96,11 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"overrides": {
-		"dompurify": "3.4.18",
+		"dompurify": "3.5.1",
 		"htmlparser2": "12.0.0",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
+		"minimatch": "11.0.10",
 		"tar": "8.0.5",
 		"ws": "8.23.1"
 	}
