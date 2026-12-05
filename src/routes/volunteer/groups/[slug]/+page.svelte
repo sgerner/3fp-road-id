@@ -58,8 +58,15 @@
 
 {#if group}
 	<div class="-mx-4 -mt-4 mb-4">
-		<GroupHeroCard {group} canEdit={false} {contactLinks} {primaryCta} />
+		<GroupHeroCard {group} canEdit={false} {contactLinks} {primaryCta} profileHref="" />
 	</div>
 {/if}
 
-<VolunteerEventsExplorer {...explorerProps} {title} {description} showCreateButton={false} />
+<VolunteerEventsExplorer
+	{...explorerProps}
+	{title}
+	{description}
+	showCreateButton={false}
+	showHero={false}
+	scopedGroupSlug={group?.slug}
+/>
