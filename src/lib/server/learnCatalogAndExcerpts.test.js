@@ -435,3 +435,123 @@ test('recomputed Learn metadata clears false OR/CO state tags across all 73 wiki
 	assert.equal(reportEntry.card.geo_state, null);
 	assert.equal(reportEntry.record.geo_scope, 'global');
 });
+
+test('isStaticLearnCatalogFallbackId is shared from client-safe readingAid and excludes all synthetic static cards from category reordering', async () => {
+	const readingAidModule = await import('../learn/readingAid.js');
+	const learnCatalogModule = await import('./learnCatalog.js');
+	const { reassignAndOrderLearnArticles } = await import('../ui/formControlHelpers.js');
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+
+	assert.equal(
+		readingAidModule.isStaticLearnCatalogFallbackId,
+		learnCatalogModule.isStaticLearnCatalogFallbackId
+	);
+	assert.equal(
+		readingAidModule.SAFETY_REPORT_FALLBACK_ID,
+		learnCatalogModule.SAFETY_REPORT_FALLBACK_ID
+	);
+	assert.equal(
+		readingAidModule.SAFE_PASSING_LAWS_FALLBACK_ID,
+		learnCatalogModule.SAFE_PASSING_LAWS_FALLBACK_ID
+	);
+	assert.equal(
+		readingAidModule.isStaticLearnCatalogFallbackId('00000000-0000-4000-8000-000000003f90'),
+		true
+	);
+	assert.equal(
+		readingAidModule.isStaticLearnCatalogFallbackId('00000000-0000-4000-8000-000000003f91'),
+		true
+	);
+	assert.equal(
+		readingAidModule.isStaticLearnCatalogFallbackId('00000000-0000-4000-8000-000000003f9f'),
+		true
+	);
+	assert.equal(
+		readingAidModule.isStaticLearnCatalogFallbackId('22222222-2222-4222-8222-222222222222'),
+		false
+	);
+
+	const dbGuideA = {
+		id: '22222222-2222-4222-8222-222222222201',
+		slug: 'classroom-bike-rodeo',
+		title: 'Classroom Bike Rodeo',
+		category_slug: 'education',
+		category_name: 'Education',
+		subcategory_slug: null,
+		sort_order: 0
+	};
+	const dbGuideB = {
+		id: '22222222-2222-4222-8222-222222222202',
+		slug: 'driver-ed-talking-points',
+		title: 'Driver Ed Talking Points',
+		category_slug: 'education',
+		category_name: 'Education',
+		subcategory_slug: null,
+		sort_order: 1
+	};
+
+	const mergedEducationArticles = learnCatalogModule.mergeStaticLearnCatalogEntries(
+		[dbGuideA, dbGuideB],
+		{ categorySlug: 'education' }
+	);
+	assert.deepEqual(
+		mergedEducationArticles.map((article) => article.id),
+		[
+			'00000000-0000-4000-8000-000000003f90',
+			'00000000-0000-4000-8000-000000003f91',
+			dbGuideA.id,
+			dbGuideB.id
+		]
+	);
+
+	const fallbackArticles = mergedEducationArticles.filter((article) =>
+		readingAidModule.isStaticLearnCatalogFallbackId(article.id)
+	);
+	const reorderableArticles = mergedEducationArticles.filter(
+		(article) => !readingAidModule.isStaticLearnCatalogFallbackId(article.id)
+	);
+	assert.equal(fallbackArticles.length, 2);
+	assert.deepEqual(
+		reorderableArticles.map((article) => article.id),
+		[dbGuideA.id, dbGuideB.id]
+	);
+
+	// Moving dbGuideB to position 0 omits both synthetic static cards from ?/updateOrder payload
+	// and produces localArticles identical to reloaded mergeStaticLearnCatalogEntries output
+	const moved = reassignAndOrderLearnArticles(reorderableArticles, [], {
+		articleId: dbGuideB.id,
+		targetIndex: 0
+	});
+	assert.equal(
+		moved.payload.some((entry) => readingAidModule.isStaticLearnCatalogFallbackId(entry.id)),
+		false
+	);
+	assert.deepEqual(
+		moved.payload.map((entry) => ({ id: entry.id, sort_order: entry.sort_order })),
+		[
+			{ id: dbGuideB.id, sort_order: 0 },
+			{ id: dbGuideA.id, sort_order: 1 }
+		]
+	);
+	const localArticlesAfterMove = [...fallbackArticles, ...moved.articles];
+	const reloadedServerArticles = learnCatalogModule.mergeStaticLearnCatalogEntries(moved.articles, {
+		categorySlug: 'education'
+	});
+	assert.deepEqual(
+		localArticlesAfterMove.map((article) => article.id),
+		reloadedServerArticles.map((article) => article.id)
+	);
+
+	const repoRoot = path.resolve(import.meta.dirname, '../../..');
+	const categoryPageSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/learn/category/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(categoryPageSource, /FALLBACK_REPORT_ID/);
+	assert.match(categoryPageSource, /isStaticLearnCatalogFallbackId/);
+	assert.match(
+		categoryPageSource,
+		/\{#if isReordering && !isStaticLearnCatalogFallbackId\(article\.id\)\}/
+	);
+});
