@@ -4,6 +4,7 @@ import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import { isOptimizableImageHost } from '#lib/media/optimized';
 import { enforceRateLimit, fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 import { sniffIcoImageMimeType, sniffRasterImageMimeType } from '#lib/server/storageImages';
+import { readLocalLearnMediaImageSource } from '#lib/server/wikiArchive.js';
 
 const PUBLIC_STORAGE_PATH_PREFIX = '/storage/v1/object/public/';
 
@@ -112,7 +113,11 @@ export const GET = async (event) => {
 	const internalStorageUrl = /^https?:\/\//i.test(source)
 		? resolveInternalSupabaseStorageUrl(source)
 		: null;
-	if (!/^https?:\/\//i.test(source) || (!internalStorageUrl && !isOptimizableImageHost(source))) {
+	const localLearnImage = await readLocalLearnMediaImageSource(source);
+	if (
+		!/^https?:\/\//i.test(source) ||
+		(!localLearnImage && !internalStorageUrl && !isOptimizableImageHost(source))
+	) {
 		return new Response('Unsupported image source', { status: 400 });
 	}
 
@@ -121,67 +126,74 @@ export const GET = async (event) => {
 	const quality = numericParameter(url, 'quality', 68, 40, 90);
 
 	try {
-		const sourceHost = internalStorageUrl ? '' : getSourceHost(source);
-		if (sourceHost && isHostTemporarilyRestricted(sourceHost)) {
-			return new Response('Unable to load image', {
-				status: 502,
-				headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
-			});
-		}
-
-		const upstream = internalStorageUrl
-			? await fetch(internalStorageUrl, {
-					headers: REMOTE_IMAGE_HEADERS,
-					signal: AbortSignal.timeout(8_000)
-				})
-			: await fetchPublicHttp(
-					source,
-					{ headers: REMOTE_IMAGE_HEADERS },
-					{ timeoutMs: 8_000, maxRedirects: 2 }
-				);
-		if (!upstream) return new Response('Unable to load image', { status: 502 });
-		if (upstream.status === 402 && sourceHost) {
-			markHostTemporarilyRestricted(sourceHost);
-			return new Response('Unable to load image', {
-				status: 502,
-				headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
-			});
-		}
-		if (!upstream.ok) return new Response('Unable to load image', { status: 502 });
-
-		const contentType = (upstream.headers.get('content-type') || '')
-			.split(';', 1)[0]
-			.trim()
-			.toLowerCase();
-		const contentLength = Number(upstream.headers.get('content-length'));
-		if (
-			!contentType.startsWith('image/') ||
-			contentLength > MAX_SOURCE_BYTES ||
-			contentType === 'image/svg+xml'
-		) {
-			return new Response('Unsupported image response', { status: 415 });
-		}
-
-		const sourceBuffer = await readResponseBuffer(upstream, MAX_SOURCE_BYTES);
+		/** @type {Buffer | null} */
+		let sourceBuffer = localLearnImage?.buffer ?? null;
 		if (!sourceBuffer) {
-			return new Response('Image is too large', { status: 413 });
-		}
-		if (!sniffRasterImageMimeType(sourceBuffer)) {
-			// Some groups use a site's favicon as their imported logo. Sharp does
-			// not decode ICO files, but browsers do, so preserve a validated icon
-			// instead of turning an otherwise usable image into a broken <img>.
-			if (
-				(contentType === 'image/x-icon' || contentType === 'image/vnd.microsoft.icon') &&
-				sniffIcoImageMimeType(sourceBuffer)
-			) {
-				return new Response(sourceBuffer, {
-					headers: {
-						'cache-control': 'public, max-age=31536000, immutable',
-						'content-type': contentType,
-						'content-length': String(sourceBuffer.byteLength)
-					}
+			const sourceHost = internalStorageUrl ? '' : getSourceHost(source);
+			if (sourceHost && isHostTemporarilyRestricted(sourceHost)) {
+				return new Response('Unable to load image', {
+					status: 502,
+					headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
 				});
 			}
+
+			const upstream = internalStorageUrl
+				? await fetch(internalStorageUrl, {
+						headers: REMOTE_IMAGE_HEADERS,
+						signal: AbortSignal.timeout(8_000)
+					})
+				: await fetchPublicHttp(
+						source,
+						{ headers: REMOTE_IMAGE_HEADERS },
+						{ timeoutMs: 8_000, maxRedirects: 2 }
+					);
+			if (!upstream) return new Response('Unable to load image', { status: 502 });
+			if (upstream.status === 402 && sourceHost) {
+				markHostTemporarilyRestricted(sourceHost);
+				return new Response('Unable to load image', {
+					status: 502,
+					headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
+				});
+			}
+			if (!upstream.ok) return new Response('Unable to load image', { status: 502 });
+
+			const contentType = (upstream.headers.get('content-type') || '')
+				.split(';', 1)[0]
+				.trim()
+				.toLowerCase();
+			const contentLength = Number(upstream.headers.get('content-length'));
+			if (
+				!contentType.startsWith('image/') ||
+				contentLength > MAX_SOURCE_BYTES ||
+				contentType === 'image/svg+xml'
+			) {
+				return new Response('Unsupported image response', { status: 415 });
+			}
+
+			sourceBuffer = await readResponseBuffer(upstream, MAX_SOURCE_BYTES);
+			if (!sourceBuffer) {
+				return new Response('Image is too large', { status: 413 });
+			}
+			if (!sniffRasterImageMimeType(sourceBuffer)) {
+				// Some groups use a site's favicon as their imported logo. Sharp does
+				// not decode ICO files, but browsers do, so preserve a validated icon
+				// instead of turning an otherwise usable image into a broken <img>.
+				if (
+					(contentType === 'image/x-icon' || contentType === 'image/vnd.microsoft.icon') &&
+					sniffIcoImageMimeType(sourceBuffer)
+				) {
+					return new Response(new Uint8Array(sourceBuffer), {
+						headers: {
+							'cache-control': 'public, max-age=31536000, immutable',
+							'content-type': contentType,
+							'content-length': String(sourceBuffer.byteLength)
+						}
+					});
+				}
+				return new Response('Unsupported image response', { status: 415 });
+			}
+		}
+		if (!sourceBuffer || !sniffRasterImageMimeType(sourceBuffer)) {
 			return new Response('Unsupported image response', { status: 415 });
 		}
 
