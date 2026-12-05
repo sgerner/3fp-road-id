@@ -805,7 +805,7 @@ HERO — cinematic cover with integrated CTAs
 												href={action.href}
 												target={action.external ? '_blank' : undefined}
 												rel={action.external ? 'noopener noreferrer' : undefined}
-												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal {i ===
+												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 {i ===
 												0
 													? 'bg-primary-500 text-primary-contrast-500 shadow-lg [box-shadow:0_4px_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_50%,transparent)] hover:-translate-y-0.5 hover:[box-shadow:0_8px_28px_-4px_color-mix(in_oklab,var(--color-primary-500)_60%,transparent)]'
 													: 'text-surface-100 border [border-color:color-mix(in_oklab,var(--color-surface-50)_15%,transparent)] [background:color-mix(in_oklab,var(--color-surface-50)_10%,transparent)] hover:[background:color-mix(in_oklab,var(--color-surface-50)_18%,transparent)]'}"
@@ -2585,6 +2585,13 @@ SPONSORS — Community partners showcase
 		text-decoration: underline;
 		text-underline-offset: 2px;
 		transition: color 0.15s ease;
+	}
+
+	@media (pointer: coarse) {
+		.about-fact-link {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
 	}
 
 	.about-fact-link > span {
