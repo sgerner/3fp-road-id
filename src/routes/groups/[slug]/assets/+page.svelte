@@ -431,6 +431,12 @@
 		transition: all 200ms ease;
 	}
 
+	@media (pointer: coarse) {
+		.search-input {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.search-input:focus {
 		outline: none;
 		border-color: color-mix(in oklab, var(--color-secondary-500) 50%, transparent);
