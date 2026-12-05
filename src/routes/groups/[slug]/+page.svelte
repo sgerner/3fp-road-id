@@ -439,8 +439,15 @@
 		}).format(date);
 	}
 
+	function instagramMediaUrl(post) {
+		return post?.media_url
+			? optimizedImageUrl(post.media_url, { width: 640, height: 640, quality: 66 })
+			: '';
+	}
+
 	function instagramHasInlineMedia(post) {
-		return Boolean(post?.media_url);
+		const mediaSrc = instagramMediaUrl(post);
+		return Boolean(mediaSrc && !failedImageUrls[mediaSrc]);
 	}
 
 	// Notices via query params
@@ -2005,6 +2012,7 @@
 				{#if instagramPosts.length > 0}
 					<div class="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3">
 						{#each instagramPosts as post (post.id)}
+							{@const postMediaSrc = instagramMediaUrl(post)}
 							<article
 								class="border-surface-800 bg-surface-900 group flex flex-col justify-between border-2"
 							>
@@ -2016,12 +2024,13 @@
 								>
 									{#if instagramHasInlineMedia(post)}
 										<img
-											src={post.media_url}
+											src={postMediaSrc}
 											alt="Instagram post"
 											loading="lazy"
 											class="h-full w-full object-cover"
+											use:watchImageError={() => markImageFailed(postMediaSrc)}
 										/>
-									{:else}
+									{:else if post.embed_url}
 										<iframe
 											src={post.embed_url}
 											title="Instagram post"
@@ -2030,6 +2039,13 @@
 											allowtransparency={true}
 											class="h-full w-full border-0"
 										></iframe>
+									{:else}
+										<div
+											class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+											aria-hidden="true"
+										>
+											<BrandInstagram class="h-10 w-10" />
+										</div>
 									{/if}
 									<div
 										class="bg-surface-950/80 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
