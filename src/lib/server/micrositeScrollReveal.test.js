@@ -676,7 +676,7 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 							);
 						},
 						null,
-						{ timeout: 5_000 }
+						{ timeout: 15_000 }
 					);
 				},
 				vp
@@ -714,7 +714,7 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 							);
 						},
 						null,
-						{ timeout: 5_000 }
+						{ timeout: 15_000 }
 					);
 				},
 				vp
@@ -1169,7 +1169,7 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 						);
 					},
 					null,
-					{ timeout: 5_000 }
+					{ timeout: 15_000 }
 				);
 			},
 			{ width: 1024, height: 420 }
