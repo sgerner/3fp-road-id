@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+	HOMEPAGE_NEARBY_CANDIDATE_LIMIT,
 	containsWholeWord,
 	extractRideRegionText,
 	fetchNearbyGroups,
 	fetchNearbyRides,
 	inferRideCountry,
 	loadHomepageDiscoveryData,
-	matchNearbyRidesInMemory
+	matchNearbyRidesInMemory,
+	rankHomepageNearbyRides
 } from './proximity.js';
+import { queryRideDirectoryPage } from './rideDirectoryPage.js';
 
 test('matchNearbyRidesInMemory excludes overseas Andalusia, Spain rides, country-only ties, West Virginia vs Virginia, and Washington, DC vs WA', () => {
 	const rides = [
@@ -209,6 +212,302 @@ test('fetchNearbyGroups and fetchNearbyRides pass normalized RPC arguments and f
 	assert.equal(ridesRes.data[0].distanceMiles, 1.4);
 });
 
+test('homepage nearby ranking prioritizes 7-day local urgency (1.13 mi today over 0.55 mi Monday, and December over March) while /ride keeps distance order', async () => {
+	const nowIso = '2026-12-04T12:00:00Z';
+
+	const tempeVisitor = {
+		city: 'Tempe',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		label: 'Tempe, AZ',
+		latitude: 33.4255,
+		longitude: -111.94,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const tempeRpcRows = [
+		{
+			id: 'ride-asu-monday',
+			title: 'ASU Coffee Ride',
+			slug: 'asu-coffee-ride',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Tempe Campus',
+			start_location_address: 'Tempe, AZ',
+			start_latitude: 33.421,
+			start_longitude: -111.934,
+			next_occurrence_start: '2026-12-07T14:00:00Z',
+			next_occurrence_end: '2026-12-07T15:30:00Z',
+			image_urls: [],
+			distance_miles: 0.55,
+			match_score: 29.945
+		},
+		{
+			id: 'ride-friday-today',
+			title: 'The Friday Ride',
+			slug: 'the-friday-ride',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: 'Tempe, AZ',
+			start_latitude: 33.431,
+			start_longitude: -111.943,
+			next_occurrence_start: '2026-12-04T13:00:00Z',
+			next_occurrence_end: '2026-12-04T14:00:00Z',
+			image_urls: [],
+			distance_miles: 1.13,
+			match_score: 29.887
+		},
+		{
+			id: 'ride-wider-weekend',
+			title: 'Tucson Saturday Spin',
+			slug: 'tucson-saturday-spin',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Mercado',
+			start_location_address: 'Tucson, AZ',
+			start_latitude: 32.22,
+			start_longitude: -110.98,
+			next_occurrence_start: '2026-12-05T15:00:00Z',
+			next_occurrence_end: '2026-12-05T17:00:00Z',
+			image_urls: [],
+			distance_miles: 108.4,
+			match_score: 19.16
+		}
+	];
+
+	const tempeRpcCalls = [];
+	const toActivityRow = (rpcRow) => ({
+		...rpcRow,
+		ride_details: [{ image_urls: rpcRow.image_urls ?? [] }],
+		upcoming_occurrences: [
+			{
+				starts_at: rpcRow.next_occurrence_start,
+				ends_at: rpcRow.next_occurrence_end,
+				status: 'scheduled'
+			}
+		],
+		group: null
+	});
+	const tempeSupabase = {
+		rpc: async (fnName, params) => {
+			tempeRpcCalls.push({ fnName, params });
+			if (fnName === 'match_nearby_rides') {
+				return { data: tempeRpcRows, error: null };
+			}
+			return { data: [], error: null };
+		},
+		from: (table) =>
+			createQueryChain((state) => {
+				if (table === 'activity_events') {
+					const inFilter = state.filters.find((f) => f.op === 'in' && f.col === 'id');
+					const rows = tempeRpcRows.map(toActivityRow);
+					return {
+						data: inFilter ? rows.filter((row) => inFilter.val.includes(row.id)) : rows,
+						error: null
+					};
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const tempeHomepage = await loadHomepageDiscoveryData({
+		supabase: tempeSupabase,
+		visitorLocation: tempeVisitor,
+		siteOrigin: 'https://3fp.org',
+		nowIso
+	});
+
+	const nearbyRidesCall = tempeRpcCalls.find((call) => call.fnName === 'match_nearby_rides');
+	assert.equal(nearbyRidesCall?.params.p_limit, HOMEPAGE_NEARBY_CANDIDATE_LIMIT * 10);
+	assert.equal(tempeHomepage.rideSource, 'local');
+	assert.deepEqual(
+		tempeHomepage.localRides.map((ride) => ride.slug),
+		['the-friday-ride', 'asu-coffee-ride']
+	);
+
+	// /ride directory keeps strict proximity (distance) order
+	const tempeDirectory = await queryRideDirectoryPage(tempeSupabase, {
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation: tempeVisitor,
+		nowIso
+	});
+	assert.deepEqual(
+		tempeDirectory.rides.map((ride) => ride.slug),
+		['asu-coffee-ride', 'the-friday-ride', 'tucson-saturday-spin']
+	);
+
+	// Tucson scenario: December's Westside Community Ride beats closer March Sauer Tucson on homepage,
+	// while /ride keeps closer Sauer Tucson first.
+	const tucsonVisitor = {
+		city: 'Tucson',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		label: 'Tucson, AZ',
+		latitude: 32.2226,
+		longitude: -110.9747,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const tucsonRpcRows = [
+		{
+			id: 'ride-sauer-march',
+			title: 'Sauer Tucson',
+			slug: 'sauer-tucson',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Downtown Tucson',
+			start_location_address: 'Tucson, AZ',
+			start_latitude: 32.223,
+			start_longitude: -110.972,
+			next_occurrence_start: '2027-03-14T15:00:00Z',
+			next_occurrence_end: '2027-03-14T18:00:00Z',
+			image_urls: [],
+			distance_miles: 0.9,
+			match_score: 29.91
+		},
+		{
+			id: 'ride-westside-dec',
+			title: 'Westside Community Ride',
+			slug: 'westside-community-ride',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Mercado San Agustin',
+			start_location_address: 'Tucson, AZ',
+			start_latitude: 32.219,
+			start_longitude: -110.988,
+			next_occurrence_start: '2026-12-19T16:00:00Z',
+			next_occurrence_end: '2026-12-19T18:00:00Z',
+			image_urls: [],
+			distance_miles: 4.2,
+			match_score: 29.58
+		},
+		{
+			id: 'ride-distant-feb',
+			title: 'Phoenix Century Prep',
+			slug: 'phoenix-century-prep',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Papago Park',
+			start_location_address: 'Phoenix, AZ',
+			start_latitude: 33.45,
+			start_longitude: -111.95,
+			next_occurrence_start: '2027-02-01T15:00:00Z',
+			next_occurrence_end: '2027-02-01T19:00:00Z',
+			image_urls: [],
+			distance_miles: 112.0,
+			match_score: 18.8
+		}
+	];
+
+	const tucsonSupabase = {
+		rpc: async (fnName) => {
+			if (fnName === 'match_nearby_rides') {
+				return { data: tucsonRpcRows, error: null };
+			}
+			return { data: [], error: null };
+		},
+		from: (table) =>
+			createQueryChain((state) => {
+				if (table === 'activity_events') {
+					const inFilter = state.filters.find((f) => f.op === 'in' && f.col === 'id');
+					const rows = tucsonRpcRows.map(toActivityRow);
+					return {
+						data: inFilter ? rows.filter((row) => inFilter.val.includes(row.id)) : rows,
+						error: null
+					};
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const tucsonHomepage = await loadHomepageDiscoveryData({
+		supabase: tucsonSupabase,
+		visitorLocation: tucsonVisitor,
+		siteOrigin: 'https://3fp.org',
+		nowIso
+	});
+	assert.deepEqual(
+		tucsonHomepage.localRides.map((ride) => ride.slug),
+		['westside-community-ride', 'sauer-tucson']
+	);
+
+	const tucsonDirectory = await queryRideDirectoryPage(tucsonSupabase, {
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation: tucsonVisitor,
+		nowIso
+	});
+	assert.deepEqual(
+		tucsonDirectory.rides.map((ride) => ride.slug),
+		['sauer-tucson', 'westside-community-ride', 'phoenix-century-prep']
+	);
+
+	// Verify all 3 homepage tiers explicitly (local <=7d -> wider <=7d -> later local -> later wider),
+	// including city-match vs region-only non-coordinate fallback.
+	const rankedNonCoord = rankHomepageNearbyRides(
+		[
+			{
+				id: 'later-region',
+				slug: 'later-region',
+				startLocationAddress: 'Flagstaff, AZ',
+				nextOccurrenceStart: '2026-12-15T15:00:00Z',
+				distanceMiles: null,
+				matchScore: 3
+			},
+			{
+				id: 'later-city-mar',
+				slug: 'later-city-mar',
+				startLocationAddress: 'Tucson, AZ',
+				nextOccurrenceStart: '2027-03-01T15:00:00Z',
+				distanceMiles: null,
+				matchScore: 11
+			},
+			{
+				id: 'later-city-dec',
+				slug: 'later-city-dec',
+				startLocationAddress: 'Tucson, AZ',
+				nextOccurrenceStart: '2026-12-20T15:00:00Z',
+				distanceMiles: null,
+				matchScore: 11
+			},
+			{
+				id: 'soon-region',
+				slug: 'soon-region',
+				startLocationAddress: 'Tempe, AZ',
+				nextOccurrenceStart: '2026-12-05T15:00:00Z',
+				distanceMiles: null,
+				matchScore: 3
+			},
+			{
+				id: 'soon-city',
+				slug: 'soon-city',
+				startLocationAddress: 'Tucson, AZ',
+				nextOccurrenceStart: '2026-12-06T15:00:00Z',
+				distanceMiles: null,
+				matchScore: 11
+			}
+		],
+		{
+			city: 'Tucson',
+			stateRegion: 'AZ',
+			country: 'US',
+			hasCoordinates: false,
+			hasLocalScope: true
+		},
+		{ nowIso }
+	);
+	assert.deepEqual(
+		rankedNonCoord.map((ride) => ride.slug),
+		['soon-city', 'soon-region', 'later-city-dec', 'later-city-mar', 'later-region']
+	);
+});
+
 test('fetchNearbyGroups and fetchNearbyRides return { data: [], error } on RPC failure without calling supabase.from', async () => {
 	const rpcError = { code: 'PGRST202', message: 'RPC unavailable' };
 	let rpcCalls = 0;
@@ -254,9 +553,19 @@ test('fetchNearbyGroups and fetchNearbyRides return { data: [], error } on RPC f
 });
 
 function createQueryChain(resolveRows) {
-	/** @type {{ filters: Array<Record<string, any>>, columns?: string, limit?: number }} */
+	/**
+	 * @type {{
+	 *   filters: Array<Record<string, any>>,
+	 *   orders: Array<{ col: string, opts?: Record<string, any> }>,
+	 *   referencedLimits: Record<string, number>,
+	 *   columns?: string,
+	 *   limit?: number
+	 * }}
+	 */
 	const state = {
-		filters: []
+		filters: [],
+		orders: [],
+		referencedLimits: {}
 	};
 	const chain = {
 		select(columns) {
@@ -267,6 +576,10 @@ function createQueryChain(resolveRows) {
 			state.filters.push({ op: 'eq', col, val });
 			return chain;
 		},
+		in(col, val) {
+			state.filters.push({ op: 'in', col, val });
+			return chain;
+		},
 		not(col, op, val) {
 			state.filters.push({ op: 'not', col, subOp: op, val });
 			return chain;
@@ -275,19 +588,32 @@ function createQueryChain(resolveRows) {
 			state.filters.push({ op: 'gte', col, val });
 			return chain;
 		},
+		lte(col, val) {
+			state.filters.push({ op: 'lte', col, val });
+			return chain;
+		},
 		or(expr) {
 			state.filters.push({ op: 'or', expr });
 			return chain;
 		},
-		order() {
+		order(col, opts) {
+			state.orders.push({ col, opts });
 			return chain;
+		},
+		range(from, to) {
+			state.limit = to - from + 1;
+			return Promise.resolve(resolveRows(state));
 		},
 		limit(count, opts) {
 			if (opts?.referencedTable) {
+				state.referencedLimits[opts.referencedTable] = count;
 				return chain;
 			}
 			state.limit = count;
 			return Promise.resolve(resolveRows(state));
+		},
+		then(onFulfilled, onRejected) {
+			return Promise.resolve(resolveRows(state)).then(onFulfilled, onRejected);
 		}
 	};
 	return chain;
@@ -676,6 +1002,148 @@ test('loadHomepageDiscoveryData filters featuredRides to US timezones, verified 
 	assert.equal(homepage.localRides[0].startLocationName, 'Papago Park');
 	assert.equal(homepage.localRides[0].startLatitude, null);
 	assert.equal(homepage.localRides[0].isNoDrop, true);
+});
+
+test('loadHomepageDiscoveryData orders featuredRidesQuery chronologically so imminent high-UUID rides beat 200+ later low-UUID rides', async () => {
+	const nowIso = '2026-12-04T12:00:00Z';
+
+	const lowUuidLaterRides = Array.from({ length: 205 }, (_, index) => {
+		const seq = String(index + 1).padStart(8, '0');
+		const day = String((index % 20) + 10).padStart(2, '0');
+		return {
+			id: `${seq}-0000-4000-8000-000000000000`,
+			title: `Later Ride ${index + 1}`,
+			slug: `later-ride-${index + 1}`,
+			timezone: 'America/New_York',
+			status: 'published',
+			start_location_name: 'Central Park',
+			start_location_address: 'New York, NY, US',
+			start_latitude: 40.7851,
+			start_longitude: -73.9683,
+			next_occurrence_start: `2027-01-${day}T15:00:00Z`,
+			next_occurrence_end: `2027-01-${day}T17:00:00Z`,
+			upcoming_occurrences: [
+				{
+					starts_at: `2027-01-${day}T15:00:00Z`,
+					ends_at: `2027-01-${day}T17:00:00Z`,
+					status: 'scheduled'
+				}
+			],
+			ride_details: [{ image_urls: [] }],
+			group: null
+		};
+	});
+
+	const highUuidImminentRide = {
+		id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+		title: 'Femmes Friday',
+		slug: 'femmes-friday',
+		timezone: 'America/Los_Angeles',
+		status: 'published',
+		start_location_name: 'Ferry Building',
+		start_location_address: 'San Francisco, CA, US',
+		start_latitude: 37.7955,
+		start_longitude: -122.3937,
+		next_occurrence_start: '2026-12-04T14:30:00Z',
+		next_occurrence_end: '2026-12-04T16:00:00Z',
+		upcoming_occurrences: [
+			{
+				starts_at: '2026-12-04T16:30:00Z',
+				ends_at: '2026-12-04T18:00:00Z',
+				status: 'scheduled'
+			},
+			{
+				starts_at: '2026-12-04T14:30:00Z',
+				ends_at: '2026-12-04T16:00:00Z',
+				status: 'scheduled'
+			}
+		],
+		ride_details: [{ image_urls: [] }],
+		group: null
+	};
+
+	const allTableRows = [...lowUuidLaterRides, highUuidImminentRide];
+	/** @type {any} */
+	let recordedActivityState = null;
+
+	const supabase = {
+		rpc: async () => ({ data: [], error: null }),
+		from: (table) =>
+			createQueryChain((state) => {
+				if (table !== 'activity_events') {
+					return { data: [], error: null };
+				}
+				recordedActivityState = state;
+				const topLevelOrders = state.orders.filter((entry) => !entry.opts?.referencedTable);
+				const sorted = allTableRows.slice().sort((left, right) => {
+					for (const { col, opts } of topLevelOrders) {
+						const leftVal = left[col];
+						const rightVal = right[col];
+						if (leftVal === rightVal) continue;
+						if (leftVal === null || leftVal === undefined) {
+							return opts?.nullsFirst ? -1 : 1;
+						}
+						if (rightVal === null || rightVal === undefined) {
+							return opts?.nullsFirst ? 1 : -1;
+						}
+						const cmp = String(leftVal).localeCompare(String(rightVal));
+						return opts?.ascending === false ? -cmp : cmp;
+					}
+					return 0;
+				});
+
+				const occLimit = state.referencedLimits.upcoming_occurrences;
+				const occOrder = state.orders.find(
+					(entry) => entry.opts?.referencedTable === 'upcoming_occurrences'
+				);
+				const limited = sorted.slice(0, state.limit ?? sorted.length).map((row) => {
+					if (!Array.isArray(row.upcoming_occurrences)) return row;
+					const occs = row.upcoming_occurrences.slice();
+					if (occOrder) {
+						occs.sort((a, b) => {
+							const cmp = String(a[occOrder.col]).localeCompare(String(b[occOrder.col]));
+							return occOrder.opts?.ascending === false ? -cmp : cmp;
+						});
+					}
+					return {
+						...row,
+						upcoming_occurrences: occLimit ? occs.slice(0, occLimit) : occs
+					};
+				});
+				return { data: limited, error: null };
+			})
+	};
+
+	const homepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso
+	});
+
+	assert.ok(recordedActivityState);
+	assert.deepEqual(recordedActivityState.orders, [
+		{ col: 'starts_at', opts: { referencedTable: 'upcoming_occurrences', ascending: true } },
+		{ col: 'next_occurrence_start', opts: { ascending: true, nullsFirst: true } },
+		{ col: 'id', opts: { ascending: true } }
+	]);
+	assert.equal(recordedActivityState.referencedLimits.upcoming_occurrences, 1);
+	assert.equal(recordedActivityState.limit, 200);
+
+	assert.equal(homepage.rideSource, 'featured');
+	assert.equal(homepage.localRides[0]?.slug, 'femmes-friday');
+	assert.equal(homepage.localRides[0]?.nextOccurrenceStart, '2026-12-04T14:30:00Z');
 });
 
 test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacific/Pago_Pago, and Pacific/Saipan US territory rides', async () => {
