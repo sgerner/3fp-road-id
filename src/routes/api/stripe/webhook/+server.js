@@ -7,7 +7,8 @@ import {
 } from '#lib/server/donations';
 import {
 	finalizeDomainOrderByCheckoutSessionId,
-	finalizeDomainOrderByPaymentIntentId
+	finalizeDomainOrderByPaymentIntentId,
+	syncDomainPaymentMethodFromStripeEvent
 } from '#lib/server/groupSiteDomains';
 import {
 	STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
@@ -251,7 +252,10 @@ export const POST = async (requestEvent) => {
 			'invoice.paid',
 			'invoice.payment_failed',
 			'customer.subscription.updated',
-			'customer.subscription.deleted'
+			'customer.subscription.deleted',
+			'customer.updated',
+			'payment_method.attached',
+			'setup_intent.succeeded'
 		]);
 		if (!handledEventTypes.has(event.type)) {
 			return json({ received: true, ignored: true });
@@ -516,6 +520,21 @@ export const POST = async (requestEvent) => {
 				});
 				return json({ error: 'Webhook processing failed.' }, { status: 500 });
 			}
+		}
+
+		if (
+			event.type === 'customer.updated' ||
+			event.type === 'payment_method.attached' ||
+			event.type === 'setup_intent.succeeded'
+		) {
+			const serviceSupabase = createServiceSupabaseClient();
+			if (!serviceSupabase) {
+				return json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured.' }, { status: 500 });
+			}
+			await syncDomainPaymentMethodFromStripeEvent({
+				serviceSupabase,
+				event
+			});
 		}
 
 		return json({ received: true });

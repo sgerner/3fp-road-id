@@ -101,6 +101,7 @@ function buildPresenceFixture({ initialView = 'profile', customSitePages = null 
 			admin: false
 		},
 		turnstileEnabled: false,
+		customDomainIngressEnabled: true,
 		micrositeSlug: 'southerntierbike',
 		availableGroups: [
 			{
@@ -156,6 +157,7 @@ function buildEmailFixture() {
 				dns_records: []
 			}
 		],
+		customDomainIngressEnabled: true,
 		siteDomains: [],
 		emailHistory: [
 			{

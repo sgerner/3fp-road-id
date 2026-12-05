@@ -133,6 +133,7 @@ function buildPresenceStudioFixture({ initialView = 'profile' } = {}) {
 			admin: false
 		},
 		turnstileEnabled: false,
+		customDomainIngressEnabled: true,
 		micrositeSlug: 'southerntierbike',
 		availableGroups: [
 			{

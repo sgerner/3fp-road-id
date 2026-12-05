@@ -80,25 +80,28 @@ export function extractMicrositeSlugFromHostname(hostname) {
 	return '';
 }
 
+const CANONICAL_PUBLIC_ORIGIN = 'https://3fp.org';
+
 export function buildMicrositeUrl(slug, requestUrl) {
 	const safeSlug = normalizeMicrositeSlug(slug);
 	if (!safeSlug) return '';
-	if (!requestUrl) return `https://${safeSlug}.${ROOT_DOMAIN}`;
+	const encodedSlug = encodeURIComponent(safeSlug);
+	if (!requestUrl) return `${CANONICAL_PUBLIC_ORIGIN}/${encodedSlug}`;
 
 	const url = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
 	const host = normalizeHostname(url.hostname);
 	const protocol = url.protocol || 'https:';
 	const port = url.port ? `:${url.port}` : '';
 
-	if (host === ROOT_DOMAIN || host === `www.${ROOT_DOMAIN}`) {
-		return `https://${safeSlug}.${ROOT_DOMAIN}`;
+	if (host.endsWith('.localhost')) {
+		return `${protocol}//localhost${port}/${encodedSlug}`;
 	}
 
 	if (host === 'localhost' || host === '127.0.0.1') {
-		return `${protocol}//${safeSlug}.localhost${port}`;
+		return `${url.origin}/${encodedSlug}`;
 	}
 
-	return `${url.origin}/${encodeURIComponent(safeSlug)}`;
+	return `${CANONICAL_PUBLIC_ORIGIN}/${encodedSlug}`;
 }
 
 export function isReservedMicrositeSlug(value) {
@@ -114,6 +117,10 @@ export function shouldSkipMicrositeRouting(pathname) {
 		pathname.startsWith('/site/') ||
 		pathname.startsWith('/favicon')
 	) {
+		return true;
+	}
+	const firstSegment = cleanText(pathname).replace(/^\/+/, '').split('/')[0]?.toLowerCase() || '';
+	if (firstSegment && RESERVED_MICROSITE_SLUGS.has(firstSegment)) {
 		return true;
 	}
 	return /\.[a-z0-9]+$/i.test(pathname);

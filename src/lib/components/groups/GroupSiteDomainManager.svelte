@@ -19,7 +19,11 @@
 		parseDomainReturnParams,
 		stripDomainReturnQueryParams
 	} from '#lib/groups/domainOrderStatus';
-	import { isReservedMicrositeSlug, normalizeMicrositeSlug } from '#lib/microsites/host';
+	import {
+		buildMicrositeUrl,
+		isReservedMicrositeSlug,
+		normalizeMicrositeSlug
+	} from '#lib/microsites/host';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -29,7 +33,8 @@
 		liveUrl = '',
 		initialDomains = [],
 		initialOrders = [],
-		domainReturn = null
+		domainReturn = null,
+		customDomainIngressEnabled = false
 	} = $props();
 
 	const uid = $props.id();
@@ -71,7 +76,14 @@
 
 	const normalizedSlug = $derived(normalizeSlug(slug));
 	const normalizedCurrentSlug = $derived(normalizeMicrositeSlug(currentSlug));
-	const includedUrl = $derived(String(liveUrl || normalizedSlug || 'yourgroup').replace(/\/$/, ''));
+	const canonicalIncludedUrl = $derived(
+		buildMicrositeUrl(normalizedCurrentSlug || normalizedSlug || group?.slug || 'yourgroup') ||
+			'https://3fp.org'
+	);
+	const includedUrl = $derived(String(liveUrl || canonicalIncludedUrl).replace(/\/$/, ''));
+	const includedHref = $derived(
+		liveUrl && /^https?:\/\//i.test(String(liveUrl)) ? String(liveUrl) : canonicalIncludedUrl
+	);
 	const visibleOrders = $derived(filterVisibleDomainOrders(orders));
 
 	function normalizeSlug(value) {
@@ -482,7 +494,7 @@
 			</div>
 			<a
 				class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
-				href={liveUrl || `/${normalizedSlug}`}
+				href={includedHref}
 				target="_blank"
 				rel="noreferrer"
 				><span class="truncate">{includedUrl}</span><IconExternalLink class="h-4 w-4 shrink-0" /></a
@@ -516,26 +528,48 @@
 			<div>
 				<h2 class="text-surface-50! text-xl font-black uppercase">Connect a domain you own</h2>
 				<p class="text-surface-300 mt-1 text-sm">
-					Enter the plain domain—no https:// or page path.
+					{#if customDomainIngressEnabled}
+						Enter the plain domain—no https:// or page path.
+					{:else}
+						New custom domain connections are paused while custom-domain HTTPS routing finishes
+						rollout.
+					{/if}
 				</p>
 			</div>
-			<div class="flex flex-col gap-1.5">
-				<label for="{uid}-existing-domain" class={eyebrowLabelClass}>Existing domain</label>
-				<div class="flex flex-col gap-2 sm:flex-row">
-					<input
-						id="{uid}-existing-domain"
-						class="{fieldControlClass} min-w-0 flex-1"
-						bind:value={existingDomain}
-						placeholder="yourgroup.org"
-						inputmode="url"
-					/><button
-						class="btn preset-filled-primary-500"
-						type="button"
-						onclick={attachDomain}
-						disabled={loading}>Connect</button
-					>
+			{#if customDomainIngressEnabled}
+				<div class="flex flex-col gap-1.5">
+					<label for="{uid}-existing-domain" class={eyebrowLabelClass}>Existing domain</label>
+					<div class="flex flex-col gap-2 sm:flex-row">
+						<input
+							id="{uid}-existing-domain"
+							class="{fieldControlClass} min-w-0 flex-1"
+							bind:value={existingDomain}
+							placeholder="yourgroup.org"
+							inputmode="url"
+						/><button
+							class="btn preset-filled-primary-500"
+							type="button"
+							onclick={attachDomain}
+							disabled={loading}>Connect</button
+						>
+					</div>
 				</div>
-			</div>
+			{:else}
+				<div
+					class="border-surface-600 bg-surface-950 text-surface-200 grid gap-2 border p-3.5 text-sm"
+					role="status"
+				>
+					<p class="m-0 leading-snug">
+						Share your live included address today:
+						<a
+							class="text-primary-400 font-bold wrap-anywhere underline"
+							href={canonicalIncludedUrl}
+							target="_blank"
+							rel="noreferrer">{canonicalIncludedUrl}</a
+						>. Existing domains below can still be verified, renewed, or removed.
+					</p>
+				</div>
+			{/if}
 			{#if notice}
 				<div
 					class="bg-success-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
@@ -806,19 +840,52 @@
 				Find and buy a domain
 			</summary>
 			<div class="border-surface-800 border-t-2 p-4">
-				<DomainPurchasePanel
-					groupSlug={group.slug}
-					initialSearchQuery={currentSlug || group.slug || ''}
-					defaultContact={{
-						email: group.public_contact_email || group.contact_email || '',
-						city: group.city || '',
-						state: group.state_region || '',
-						country: 'US'
-					}}
-					returnPath={`/groups/${group.slug}/manage/presence?view=address&domain_payment=return`}
-					title="Find a domain"
-					onOrderUpdated={handleOrderUpdated}
-				/>
+				{#if customDomainIngressEnabled}
+					<DomainPurchasePanel
+						groupSlug={group.slug}
+						initialSearchQuery={currentSlug || group.slug || ''}
+						defaultContact={{
+							email: group.public_contact_email || group.contact_email || '',
+							city: group.city || '',
+							state: group.state_region || '',
+							country: 'US'
+						}}
+						returnPath={`/groups/${group.slug}/manage/presence?view=address&domain_payment=return`}
+						title="Find a domain"
+						onOrderUpdated={handleOrderUpdated}
+					/>
+				{:else}
+					<div
+						data-testid="domain-purchase-paused-notice"
+						role="status"
+						class="border-warning-500 bg-surface-950 grid gap-3 border-2 p-4 text-sm"
+					>
+						<div class="flex items-start gap-2.5">
+							<IconTriangleAlert
+								class="text-warning-500 mt-0.5 h-5 w-5 shrink-0"
+								aria-hidden="true"
+							/>
+							<div class="grid min-w-0 gap-1.5">
+								<p class="text-surface-50 m-0 font-bold uppercase">
+									Custom domain checkout is temporarily paused
+								</p>
+								<p class="text-surface-200 m-0 leading-snug">
+									New domain purchases are paused while custom-domain HTTPS routing finishes
+									rollout. Your club’s included website address works right now at no cost:
+								</p>
+							</div>
+						</div>
+						<a
+							class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
+							href={canonicalIncludedUrl}
+							target="_blank"
+							rel="noreferrer"
+						>
+							<span class="truncate">{canonicalIncludedUrl}</span>
+							<IconExternalLink class="h-4 w-4 shrink-0" />
+						</a>
+					</div>
+				{/if}
 			</div>
 		</details>
 	</LandmarkAside>
