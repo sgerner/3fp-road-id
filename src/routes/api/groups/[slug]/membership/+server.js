@@ -1,4 +1,5 @@
 import { json, error } from '@sveltejs/kit';
+import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
 	applyZeroPaymentMembership,
 	membershipTierRequiresPayment,
@@ -12,6 +13,14 @@ export const POST = async ({ params, cookies, request }) => {
 	const auth = await requireMembershipUser(cookies, params.slug);
 	if (!auth.ok) throw error(auth.status, auth.error);
 	const { serviceSupabase, group, userId } = auth;
+
+	const isClaimed = await getGroupClaimStatus(serviceSupabase, group.id);
+	if (isClaimed !== true) {
+		throw error(
+			409,
+			'Online membership is unavailable until this group has been claimed by an organizer.'
+		);
+	}
 
 	const body = await request.json().catch(() => null);
 	const { tier_id, interval_unit, custom_amount_cents } = body ?? {};

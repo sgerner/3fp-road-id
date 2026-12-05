@@ -1,18 +1,111 @@
 <script>
+	import { onDestroy } from 'svelte';
 	import CoordinatePinPicker from '#lib/components/map/CoordinatePinPicker.svelte';
+	import { isValidLatLng } from '#lib/map/leaflet';
 
+	/**
+	 * @type {{
+	 *   eventDetails: Record<string, any>,
+	 *   timezoneOptions?: string[],
+	 *   showDateTimeFields?: boolean,
+	 *   timezoneManuallySelected?: boolean,
+	 *   onTimezoneManualChange?: () => any,
+	 *   onEventDetailsChange?: (patch: Record<string, any>) => any
+	 * }}
+	 */
 	let {
 		eventDetails,
 		timezoneOptions = [],
 		showDateTimeFields = false,
+		timezoneManuallySelected = $bindable(false),
+		onTimezoneManualChange = undefined,
 		onEventDetailsChange = () => {}
 	} = $props();
 
 	let geocodeRevision = $state(0);
+	let localTimezoneManuallySelected = $state(false);
+	/** @type {AbortController | null} */
+	let timezoneAbortController = null;
+	let timezoneLookupSeq = 0;
+
+	const isTimezoneLocked = $derived(
+		Boolean(timezoneManuallySelected || localTimezoneManuallySelected)
+	);
+
+	$effect(() => {
+		if (!timezoneManuallySelected) {
+			localTimezoneManuallySelected = false;
+		} else {
+			timezoneAbortController?.abort();
+			timezoneAbortController = null;
+		}
+	});
+
+	onDestroy(() => {
+		timezoneAbortController?.abort();
+		timezoneAbortController = null;
+	});
 
 	function handleAddressBlur() {
 		if ((eventDetails?.locationName || '').trim()) {
 			geocodeRevision += 1;
+		}
+	}
+
+	/**
+	 * @param {string} nextTimezone
+	 */
+	function handleManualTimezoneSelect(nextTimezone) {
+		timezoneManuallySelected = true;
+		localTimezoneManuallySelected = true;
+		timezoneAbortController?.abort();
+		timezoneAbortController = null;
+		timezoneLookupSeq += 1;
+		onTimezoneManualChange?.();
+		onEventDetailsChange({ timezone: nextTimezone });
+	}
+
+	/**
+	 * @param {number | string | null | undefined} latitude
+	 * @param {number | string | null | undefined} longitude
+	 */
+	async function resolveTimezoneForCoordinates(latitude, longitude) {
+		if (
+			latitude == null ||
+			longitude == null ||
+			latitude === '' ||
+			longitude === '' ||
+			!isValidLatLng(latitude, longitude) ||
+			isTimezoneLocked
+		) {
+			timezoneAbortController?.abort();
+			timezoneAbortController = null;
+			timezoneLookupSeq += 1;
+			return;
+		}
+
+		timezoneAbortController?.abort();
+		const controller = new AbortController();
+		timezoneAbortController = controller;
+		const seq = ++timezoneLookupSeq;
+
+		try {
+			const response = await fetch(
+				`/api/timezone?latitude=${encodeURIComponent(String(latitude))}&longitude=${encodeURIComponent(String(longitude))}`,
+				{ signal: controller.signal }
+			);
+			const payload = await response.json().catch(() => ({}));
+			if (!response.ok || seq !== timezoneLookupSeq || isTimezoneLocked) return;
+			const resolvedTimezone = String(payload?.data?.timezone ?? '').trim();
+			if (resolvedTimezone && resolvedTimezone !== eventDetails?.timezone) {
+				onEventDetailsChange({ timezone: resolvedTimezone });
+			}
+		} catch (error) {
+			if (/** @type {any} */ (error)?.name === 'AbortError') return;
+		} finally {
+			if (timezoneAbortController === controller) {
+				timezoneAbortController = null;
+			}
 		}
 	}
 </script>
@@ -45,7 +138,7 @@
 				id="event-timezone"
 				class="select preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 				value={eventDetails.timezone}
-				onchange={(e) => onEventDetailsChange({ timezone: e.currentTarget.value })}
+				onchange={(e) => handleManualTimezoneSelect(e.currentTarget.value)}
 			>
 				{#each timezoneOptions as tz}
 					<option value={tz}>{tz}</option>
@@ -91,8 +184,9 @@
 			{geocodeRevision}
 			pinnedZoom={13}
 			canvasClass="h-64 w-full"
-			onCoordinatesChange={({ latitudeText, longitudeText }) => {
+			onCoordinatesChange={({ latitude, longitude, latitudeText, longitudeText }) => {
 				onEventDetailsChange({ latitude: latitudeText, longitude: longitudeText });
+				void resolveTimezoneForCoordinates(latitude ?? latitudeText, longitude ?? longitudeText);
 			}}
 			onPlaceSelect={({ formattedAddress, name }) => {
 				const candidate = formattedAddress || name;

@@ -15,8 +15,29 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { fade, scale } from 'svelte/transition';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	let { slug = '', buckets = [] } = $props();
+
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	function photoTileUrl(href) {
+		return optimizedImageUrl(href, { width: 480, height: 480, quality: 66 });
+	}
+
+	function photoStageUrl(href) {
+		return optimizedImageUrl(href, { width: 1600, quality: 72 });
+	}
+
+	function photoThumbUrl(href) {
+		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
+	}
 
 	const PANEL_KEYS = new Set(['links', 'files', 'all']);
 	const DEFAULT_PREVIEW_COUNT = 3;
@@ -251,41 +272,71 @@
 								{#if bucket.slug === 'photos'}
 									<div class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
 										{#each items as asset, index (asset.href ?? index)}
+											{@const tileSrc = photoTileUrl(asset.href)}
 											<button
 												type="button"
-												class="group border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition"
+												class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition"
 												onclick={() => openPhotoLightbox(bucket, { index, mode: 'single' })}
 												in:fade={{ duration: 160 }}
 											>
-												<img
-													src={asset.href}
-													alt={asset.title}
-													class="h-full w-full object-cover"
-												/>
-												<div
-													class="bg-surface-950/75 text-primary-500 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
-												>
-													<IconImage class="h-5 w-5" />
-												</div>
+												{#if tileSrc && !failedImageUrls[tileSrc]}
+													<img
+														src={tileSrc}
+														alt={asset.title}
+														class="h-full w-full object-cover"
+														loading="lazy"
+														decoding="async"
+														use:watchImageError={() => markImageFailed(tileSrc)}
+													/>
+													<div
+														class="bg-surface-950/75 text-primary-500 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
+													>
+														<IconImage class="h-5 w-5" />
+													</div>
+												{:else}
+													<div
+														class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+													>
+														<IconImage class="h-6 w-6" aria-hidden="true" />
+														<span class="sr-only">{asset.title || 'Photo unavailable'}</span>
+													</div>
+												{/if}
 											</button>
 										{/each}
 									</div>
 								{:else}
 									<ul class="border-surface-800 m-0 list-none border-t p-0">
-										{#each items as asset, idx (asset.href ?? idx)}
+										{#each items as asset, idx (asset.id ?? (asset.href || idx))}
 											<li class="border-surface-800 border-b" in:fade={{ duration: 160 }}>
-												<a
-													href={asset.href}
-													target="_blank"
-													rel="noopener noreferrer"
-													class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
-												>
-													<span class="flex min-w-0 items-center gap-3">
-														<Icon class="h-4 w-4 shrink-0" />
-														<span class="truncate">{asset.title}</span>
-													</span>
-													<IconExternalLink class="h-4 w-4 shrink-0" />
-												</a>
+												{#if asset.isUnavailable}
+													<div
+														aria-disabled="true"
+														class="bg-surface-950 text-surface-300 flex items-center justify-between gap-3 rounded-none px-3 py-3 text-sm font-bold opacity-80"
+													>
+														<span class="flex min-w-0 items-center gap-3">
+															<Icon class="text-surface-400 h-4 w-4 shrink-0" />
+															<span class="truncate">{asset.title}</span>
+														</span>
+														<span
+															class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase"
+														>
+															Unavailable
+														</span>
+													</div>
+												{:else}
+													<a
+														href={asset.href}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
+													>
+														<span class="flex min-w-0 items-center gap-3">
+															<Icon class="h-4 w-4 shrink-0" />
+															<span class="truncate">{asset.title}</span>
+														</span>
+														<IconExternalLink class="h-4 w-4 shrink-0" />
+													</a>
+												{/if}
 											</li>
 										{/each}
 									</ul>
@@ -391,34 +442,66 @@
 											</span>
 										</div>
 										<div class="flex flex-col gap-2">
-											{#each matches as asset, idx (asset.href ?? idx)}
+											{#each matches as asset, idx (asset.id ?? (asset.href || idx))}
 												{@const FileIcon = getFileIcon(asset)}
-												<a
-													href={asset.href}
-													target="_blank"
-													rel="noopener noreferrer"
-													class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-3 border p-3 transition hover:no-underline"
-													in:fade={{ duration: 170 }}
-												>
+												{#if asset.isUnavailable}
 													<div
-														class="bg-secondary-500 text-surface-50 flex h-10 w-10 shrink-0 items-center justify-center"
+														aria-disabled="true"
+														class="bg-surface-950 border-surface-800 text-surface-300 flex items-center gap-3 rounded-none border p-3 opacity-80"
+														in:fade={{ duration: 170 }}
 													>
-														<FileIcon class="h-5 w-5" />
+														<div
+															class="bg-surface-900 text-surface-400 border-surface-800 flex h-10 w-10 shrink-0 items-center justify-center rounded-none border"
+														>
+															<FileIcon class="h-5 w-5" />
+														</div>
+														<div class="min-w-0 flex-1">
+															<div class="truncate text-sm font-black">{asset.title}</div>
+															{#if asset.file_name}
+																<div class="text-xs opacity-75">
+																	{formatFileName(asset.file_name)}
+																</div>
+															{/if}
+															{#if asset.description}
+																<div class="mt-1 line-clamp-2 text-xs opacity-80">
+																	{asset.description}
+																</div>
+															{/if}
+														</div>
+														<span
+															class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase"
+														>
+															Unavailable
+														</span>
 													</div>
-													<div class="min-w-0 flex-1">
-														<div class="truncate text-sm font-black">{asset.title}</div>
-														{#if asset.file_name}
-															<div class="text-xs opacity-75">
-																{formatFileName(asset.file_name)}
-															</div>
-														{/if}
-														{#if asset.description}
-															<div class="mt-1 line-clamp-2 text-xs opacity-80">
-																{asset.description}
-															</div>
-														{/if}
-													</div>
-												</a>
+												{:else}
+													<a
+														href={asset.href}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-3 border p-3 transition hover:no-underline"
+														in:fade={{ duration: 170 }}
+													>
+														<div
+															class="bg-secondary-500 text-surface-50 flex h-10 w-10 shrink-0 items-center justify-center"
+														>
+															<FileIcon class="h-5 w-5" />
+														</div>
+														<div class="min-w-0 flex-1">
+															<div class="truncate text-sm font-black">{asset.title}</div>
+															{#if asset.file_name}
+																<div class="text-xs opacity-75">
+																	{formatFileName(asset.file_name)}
+																</div>
+															{/if}
+															{#if asset.description}
+																<div class="mt-1 line-clamp-2 text-xs opacity-80">
+																	{asset.description}
+																</div>
+															{/if}
+														</div>
+													</a>
+												{/if}
 											{/each}
 										</div>
 									</div>
@@ -437,9 +520,10 @@
 					{#if openBucket.slug === 'photos'}
 						<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
 							{#each matches as asset, idx (asset.href ?? idx)}
+								{@const tileSrc = photoTileUrl(asset.href)}
 								<button
 									type="button"
-									class="group border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2"
+									class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2"
 									onclick={() => {
 										photoLightboxAssets = matches;
 										photoLightboxIndex = matches.indexOf(asset);
@@ -447,41 +531,84 @@
 										photoLightboxOpen = true;
 									}}
 								>
-									<img src={asset.href} alt={asset.title} class="h-full w-full object-cover" />
-									<div
-										class="bg-surface-950/75 text-primary-500 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
-									>
-										<IconImage class="h-6 w-6" />
-									</div>
+									{#if tileSrc && !failedImageUrls[tileSrc]}
+										<img
+											src={tileSrc}
+											alt={asset.title}
+											class="h-full w-full object-cover"
+											loading="lazy"
+											decoding="async"
+											use:watchImageError={() => markImageFailed(tileSrc)}
+										/>
+										<div
+											class="bg-surface-950/75 text-primary-500 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
+										>
+											<IconImage class="h-6 w-6" />
+										</div>
+									{:else}
+										<div
+											class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+										>
+											<IconImage class="h-6 w-6" aria-hidden="true" />
+											<span class="sr-only">{asset.title || 'Photo unavailable'}</span>
+										</div>
+									{/if}
 								</button>
 							{/each}
 						</div>
 					{:else}
 						<div class="flex flex-col gap-2">
-							{#each matches as asset, idx (asset.href ?? idx)}
+							{#each matches as asset, idx (asset.id ?? (asset.href || idx))}
 								{@const FileIcon = getFileIcon(asset)}
-								<a
-									href={asset.href}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-4 border p-4 transition hover:no-underline"
-								>
+								{#if asset.isUnavailable}
 									<div
-										class="bg-secondary-500 text-surface-50 flex h-12 w-12 shrink-0 items-center justify-center"
+										aria-disabled="true"
+										class="bg-surface-950 border-surface-800 text-surface-300 flex items-center gap-4 rounded-none border p-4 opacity-80"
 									>
-										<FileIcon class="h-6 w-6" />
+										<div
+											class="bg-surface-900 text-surface-400 border-surface-800 flex h-12 w-12 shrink-0 items-center justify-center rounded-none border"
+										>
+											<FileIcon class="h-6 w-6" />
+										</div>
+										<div class="min-w-0 flex-1">
+											<div class="text-base font-black">{asset.title}</div>
+											{#if asset.file_name}
+												<div class="text-xs opacity-75">{formatFileName(asset.file_name)}</div>
+											{/if}
+											{#if asset.description}
+												<div class="mt-1 line-clamp-2 text-xs opacity-80">{asset.description}</div>
+											{/if}
+										</div>
+										<span
+											class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2.5 py-1 text-[0.68rem] font-black tracking-[0.16em] uppercase"
+										>
+											Unavailable
+										</span>
 									</div>
-									<div class="min-w-0 flex-1">
-										<div class="text-base font-black">{asset.title}</div>
-										{#if asset.file_name}
-											<div class="text-xs opacity-75">{formatFileName(asset.file_name)}</div>
-										{/if}
-										{#if asset.description}
-											<div class="mt-1 line-clamp-2 text-xs opacity-80">{asset.description}</div>
-										{/if}
-									</div>
-									<IconExternalLink class="h-4 w-4 shrink-0" />
-								</a>
+								{:else}
+									<a
+										href={asset.href}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-4 border p-4 transition hover:no-underline"
+									>
+										<div
+											class="bg-secondary-500 text-surface-50 flex h-12 w-12 shrink-0 items-center justify-center"
+										>
+											<FileIcon class="h-6 w-6" />
+										</div>
+										<div class="min-w-0 flex-1">
+											<div class="text-base font-black">{asset.title}</div>
+											{#if asset.file_name}
+												<div class="text-xs opacity-75">{formatFileName(asset.file_name)}</div>
+											{/if}
+											{#if asset.description}
+												<div class="mt-1 line-clamp-2 text-xs opacity-80">{asset.description}</div>
+											{/if}
+										</div>
+										<IconExternalLink class="h-4 w-4 shrink-0" />
+									</a>
+								{/if}
 							{/each}
 						</div>
 					{/if}
@@ -552,9 +679,10 @@
 					class="grid grid-cols-2 gap-3 overflow-auto p-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
 				>
 					{#each photoLightboxAssets as asset, index (asset.href ?? index)}
+						{@const gridSrc = photoTileUrl(asset.href)}
 						<button
 							type="button"
-							class="aspect-square cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+							class="bg-surface-900 aspect-square cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
 							index
 								? 'border-primary-500'
 								: 'border-surface-800'}"
@@ -563,17 +691,49 @@
 								photoLightboxMode = 'single';
 							}}
 						>
-							<img src={asset.href} alt={asset.title} class="h-full w-full object-cover" />
+							{#if gridSrc && !failedImageUrls[gridSrc]}
+								<img
+									src={gridSrc}
+									alt={asset.title}
+									class="h-full w-full object-cover"
+									loading="lazy"
+									decoding="async"
+									use:watchImageError={() => markImageFailed(gridSrc)}
+								/>
+							{:else}
+								<div
+									class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+								>
+									<IconImage class="h-6 w-6" aria-hidden="true" />
+									<span class="sr-only">{asset.title || 'Photo unavailable'}</span>
+								</div>
+							{/if}
 						</button>
 					{/each}
 				</div>
 			{:else}
+				{@const stageAsset = photoLightboxAssets[photoLightboxIndex]}
+				{@const stageSrc = photoStageUrl(stageAsset?.href)}
 				<div class="relative flex min-h-0 items-center justify-center">
-					<img
-						src={photoLightboxAssets[photoLightboxIndex]?.href}
-						alt={photoLightboxAssets[photoLightboxIndex]?.title}
-						class="h-full w-full object-contain"
-					/>
+					{#if stageSrc && !failedImageUrls[stageSrc]}
+						<img
+							src={stageSrc}
+							alt={stageAsset?.title}
+							class="h-full w-full object-contain"
+							use:watchImageError={() => markImageFailed(stageSrc)}
+						/>
+					{:else}
+						<div
+							class="bg-surface-900 border-surface-500 text-surface-300 flex h-64 w-full max-w-lg flex-col items-center justify-center gap-3 border-2 p-6 text-center"
+							role="img"
+							aria-label={stageAsset?.title || 'Photo unavailable'}
+						>
+							<IconImage class="text-primary-500 h-10 w-10" aria-hidden="true" />
+							<span class="text-xs font-black tracking-[0.18em] uppercase">
+								{stageAsset?.title || 'Photo unavailable'}
+							</span>
+						</div>
+					{/if}
 					{#if photoLightboxAssets.length > 1}
 						<button
 							type="button"
@@ -597,16 +757,31 @@
 
 			<div class="flex gap-2 overflow-x-auto pt-1">
 				{#each photoLightboxAssets as asset, index (asset.href ?? index)}
+					{@const thumbSrc = photoThumbUrl(asset.href)}
 					<button
 						type="button"
-						class="h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+						class="bg-surface-900 h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
 						index
 							? 'border-primary-500 opacity-100'
 							: 'border-surface-800 opacity-60 hover:opacity-100'}"
 						onclick={() => (photoLightboxIndex = index)}
 						aria-label={`Show image ${index + 1}`}
 					>
-						<img src={asset.href} alt={asset.title} class="h-full w-full object-cover" />
+						{#if thumbSrc && !failedImageUrls[thumbSrc]}
+							<img
+								src={thumbSrc}
+								alt={asset.title}
+								class="h-full w-full object-cover"
+								loading="lazy"
+								use:watchImageError={() => markImageFailed(thumbSrc)}
+							/>
+						{:else}
+							<div
+								class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+							>
+								<IconImage class="h-4 w-4" aria-hidden="true" />
+							</div>
+						{/if}
 					</button>
 				{/each}
 			</div>

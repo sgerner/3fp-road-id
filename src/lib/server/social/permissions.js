@@ -66,8 +66,15 @@ export async function isGroupClaimed(supabase, groupId) {
 	return (count ?? 0) > 0;
 }
 
-export async function canManageGroupSocial(requestSupabase, userId, groupId) {
-	if (!requestSupabase || !userId || !groupId) return false;
+export async function canManageGroupSocial(
+	requestSupabase,
+	userId,
+	groupId,
+	{ isAdmin = false } = {}
+) {
+	if (!userId || !groupId) return false;
+	if (isAdmin === true) return true;
+	if (!requestSupabase) return false;
 	const { data, error } = await requestSupabase
 		.from('group_members')
 		.select('user_id')
@@ -92,7 +99,7 @@ export async function requireGroupSocialManager(cookies, groupSlug) {
 	const group = await loadGroupBySlug(auth.requestSupabase, groupSlug);
 	if (!group) return { ok: false, status: 404, error: 'Group not found.' };
 
-	const claimed = await isGroupClaimed(auth.requestSupabase, group.id);
+	const claimed = await isGroupClaimed(auth.serviceSupabase ?? auth.requestSupabase, group.id);
 	if (!claimed) {
 		return {
 			ok: false,
@@ -103,7 +110,9 @@ export async function requireGroupSocialManager(cookies, groupSlug) {
 		};
 	}
 
-	const canManage = await canManageGroupSocial(auth.requestSupabase, auth.userId, group.id);
+	const canManage = await canManageGroupSocial(auth.requestSupabase, auth.userId, group.id, {
+		isAdmin: auth.isAdmin
+	});
 	if (!canManage) {
 		return {
 			ok: false,
