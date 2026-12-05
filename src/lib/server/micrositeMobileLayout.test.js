@@ -400,9 +400,16 @@ before(async () => {
 		return id;
 	};
 
+	/** @type {import('vite').ViteDevServer | null} */
 	let vite = null;
+
 	const server = http.createServer(async (req, res) => {
 		try {
+			if (!vite) {
+				res.statusCode = 503;
+				res.end('Vite not ready');
+				return;
+			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname.startsWith('/__test/')) {
 				const id = url.searchParams.get('id') || '';
@@ -554,7 +561,6 @@ before(async () => {
 		],
 		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
-
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,

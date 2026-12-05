@@ -414,7 +414,7 @@ before(async () => {
 			noDiscovery: true
 		},
 		plugins: [createStubPlugin(), svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 
 	const fixtures = new Map();
