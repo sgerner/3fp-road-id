@@ -196,6 +196,24 @@ commit_deployment_state() {
 	return 0
 }
 
+sync_3fp_microsite_config() {
+	if ! grep -Eq '^[[:space:]]*SUPABASE_SERVICE_ROLE_KEY[[:space:]]*[:=][[:space:]]*[^[:space:]#]+' /etc/3fp/production.env; then
+		return 0
+	fi
+	if [[ ! -f "$repository_path/scripts/publish-3fp-site.mjs" ]]; then
+		return 0
+	fi
+	docker run --rm \
+		--network supabase_default \
+		--env-file /etc/3fp/build.env \
+		--env-file /etc/3fp/production.env \
+		-v "$repository_path/scripts:/app/scripts:ro" \
+		-v "$repository_path/src:/app/src:ro" \
+		--entrypoint node \
+		"$image_name" \
+		/app/scripts/publish-3fp-site.mjs --allow-missing-group
+}
+
 verify_health() {
 	local dump_headers_file="${1:-}"
 	local healthy=false
@@ -564,6 +582,10 @@ run_post_checkout() {
 		rollback_tag_pinned=false
 		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2 || true
 		exit 1
+	fi
+
+	if ! sync_3fp_microsite_config; then
+		printf 'Warning: failed to sync 3-feet-please site config via scripts/publish-3fp-site.mjs; runtime config normalization remains active.\n' >&2 || true
 	fi
 
 	if ! commit_deployment_state; then

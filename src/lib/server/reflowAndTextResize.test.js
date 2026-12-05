@@ -556,6 +556,7 @@ const EXTRA_ROUTE_FIXTURES = {
 		useLearnLayout: false,
 		data: {
 			group: ROUTE_FIXTURES['/groups/tempe-bicycle-action-group'].data.group,
+			is_claimed: true,
 			current_user_id: null,
 			current_user_email: '',
 			current_user_profile: null,

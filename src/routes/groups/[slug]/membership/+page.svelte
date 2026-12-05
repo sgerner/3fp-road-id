@@ -3,6 +3,8 @@
 	import { tick, untrack } from 'svelte';
 	import { refreshPageData, replaceShallowState } from '#lib/client/navigation';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
+	import IconFlag from '@lucide/svelte/icons/flag';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
@@ -26,6 +28,7 @@
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		buildMembershipReturnPath,
@@ -88,9 +91,40 @@
 	})();
 
 	const group = $derived(data?.group || null);
+	const isClaimed = $derived(Boolean(data?.is_claimed));
 	const program = $derived(data?.program_data?.program || null);
 	const stripeConnection = $derived(data?.program_data?.stripe_connection || null);
 	const tiers = $derived(Array.isArray(data?.program_data?.tiers) ? data.program_data.tiers : []);
+	const hasJoinableProgram = $derived(
+		Boolean(isClaimed && program && program.enabled !== false && tiers.length > 0)
+	);
+
+	/**
+	 * @param {any} value
+	 */
+	function safeHttpUrl(value) {
+		const trimmed = String(value || '').trim();
+		if (!trimmed) return '';
+		const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+		try {
+			const parsed = new URL(candidate);
+			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+			return parsed.toString();
+		} catch {
+			return '';
+		}
+	}
+
+	const externalWebsiteUrl = $derived(safeHttpUrl(group?.website_url));
+	const joinInstructions = $derived(
+		String(group?.how_to_join_instructions || group?.membership_info || '').trim()
+	);
+	const groupProfileHref = $derived(
+		group?.slug ? `/groups/${encodeURIComponent(group.slug)}` : '/groups'
+	);
+	const claimGroupHref = $derived(
+		group?.slug ? `/groups/${encodeURIComponent(group.slug)}?claim=1#claim-heading` : '/groups'
+	);
 	const formFields = $derived(
 		Array.isArray(data?.program_data?.form_fields) ? data.program_data.form_fields : []
 	);
@@ -1586,6 +1620,14 @@
 		const icons = [IconHeart, IconStar, IconCrown, IconShield, IconZap];
 		return icons[index % icons.length];
 	}
+
+	const heroStatusLabel = $derived.by(() => {
+		if (!isClaimed) return 'Unclaimed directory listing';
+		if (!hasJoinableProgram) {
+			return currentMembership ? 'Active membership' : 'Membership not yet available';
+		}
+		return `${tiers.length} tier${tiers.length === 1 ? '' : 's'}`;
+	});
 </script>
 
 <PageTitle
@@ -1608,22 +1650,24 @@
 					</div>
 				{/if}
 				<div class="min-w-0 space-y-1">
-					<div class="flex flex-wrap items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2.5">
 						<span
-							class="chip preset-filled-secondary-500 text-[0.65rem] font-semibold tracking-[0.2em] uppercase"
+							class="chip preset-filled-secondary-500 text-[0.65rem] font-bold tracking-[0.2em] uppercase"
 						>
 							Membership
 						</span>
-						<span class="text-surface-300 text-xs"
-							>{tiers.length} tier{tiers.length === 1 ? '' : 's'}</span
+						<span class="text-surface-300 text-[0.7rem] font-semibold tracking-[0.14em] uppercase"
+							>{heroStatusLabel}</span
 						>
 					</div>
-					<h1 class="text-2xl font-extrabold tracking-tight text-white lg:text-3xl">
+					<h1
+						class="text-primary-500! text-2xl font-black tracking-wide uppercase italic lg:text-3xl"
+					>
 						{group?.name}
 					</h1>
 				</div>
 			</div>
-			<a href="/groups/{group?.slug}" class="btn preset-outlined-surface-500 hero-back">
+			<a href={groupProfileHref} class="btn preset-outlined-surface-500 hero-back">
 				<IconArrowLeft class="h-4 w-4" />
 				Back to group
 			</a>
@@ -1645,17 +1689,7 @@
 		</div>
 	{/if}
 
-	{#if !program || program.enabled === false}
-		<!-- Empty State -->
-		<section class="empty-state" in:fade={{ duration: 400, delay: 100 }}>
-			<div class="empty-icon">
-				<IconUsers class="h-10 w-10" />
-			</div>
-			<h2 class="empty-title">Membership Unavailable</h2>
-			<p class="empty-description">No membership program is currently available for this group.</p>
-			<a href="/groups/{group?.slug}" class="btn preset-outlined-surface-500">Return to Group</a>
-		</section>
-	{:else if currentMembership}
+	{#if currentMembership}
 		<!-- Active Membership -->
 		<section class="active-membership-card" in:fade={{ duration: 400, delay: 100 }}>
 			<div class="card-accent-bar"></div>
@@ -1700,7 +1734,7 @@
 			{/if}
 
 			<!-- Tier Selection for Change -->
-			{#if tiers.length > 0}
+			{#if hasJoinableProgram && tiers.length > 0}
 				<div class="change-tiers-section">
 					<h3 class="h3">Change Tier</h3>
 					<p class="change-tiers-subtitle">
@@ -1869,7 +1903,7 @@
 				</div>
 			{/if}
 
-			{#if shouldShowUpgradeCheckout}
+			{#if hasJoinableProgram && shouldShowUpgradeCheckout}
 				<div class="upgrade-checkout-section">
 					<div class="summary-box">
 						<div class="summary-row">
@@ -2001,7 +2035,7 @@
 
 			<!-- Actions -->
 			<div class="active-actions">
-				{#if canScheduleTierChangeAtRenewal}
+				{#if hasJoinableProgram && canScheduleTierChangeAtRenewal}
 					<button
 						class="btn preset-filled-primary-500"
 						onclick={requestTierChangeToSelectedTier}
@@ -2016,13 +2050,15 @@
 					</button>
 				{/if}
 				{#if currentMembership.cancel_at_period_end}
-					<button
-						class="btn preset-filled-primary-500"
-						onclick={renewCurrentMembership}
-						disabled={memberActionBusy || busy}
-					>
-						Renew Membership
-					</button>
+					{#if hasJoinableProgram}
+						<button
+							class="btn preset-filled-primary-500"
+							onclick={renewCurrentMembership}
+							disabled={memberActionBusy || busy}
+						>
+							Renew Membership
+						</button>
+					{/if}
 				{:else}
 					<button
 						class="btn preset-outlined-warning-500"
@@ -2092,6 +2128,181 @@
 											})}</span
 										>
 									{/if}
+								</div>
+							</div>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+	{:else if !hasJoinableProgram}
+		<!-- Handoff Panel for Unclaimed or Tierless Clubs -->
+		<section
+			class="membership-handoff-panel"
+			data-testid="membership-handoff-panel"
+			aria-labelledby="membership-handoff-heading"
+			in:fade={{ duration: 300 }}
+		>
+			<div class="handoff-main">
+				<p class="handoff-eyebrow">
+					{externalWebsiteUrl || joinInstructions ? 'External club membership' : 'Club membership'}
+				</p>
+				<h2 class="handoff-heading text-surface-50!" id="membership-handoff-heading">
+					How to join {group?.name || 'this group'}
+				</h2>
+
+				{#if joinInstructions}
+					<AutoLinkText
+						text={joinInstructions}
+						className="handoff-instructions"
+						linkClass="handoff-inline-link"
+					/>
+				{/if}
+
+				<p class="handoff-copy">
+					{#if !isClaimed}
+						Online memberships aren't managed on 3 Feet Please because this club profile hasn't been
+						claimed yet.
+						{#if externalWebsiteUrl}
+							Visit
+							<a
+								href={externalWebsiteUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="handoff-inline-link">{externalWebsiteUrl}</a
+							>
+							for membership and participation details.
+						{:else if !joinInstructions}
+							View the group profile for verified club details.
+						{/if}
+					{:else}
+						Online membership tiers haven't been published on 3 Feet Please yet.
+						{#if externalWebsiteUrl}
+							Visit
+							<a
+								href={externalWebsiteUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="handoff-inline-link">{externalWebsiteUrl}</a
+							>
+							for membership and participation details.
+						{/if}
+					{/if}
+				</p>
+
+				<div class="handoff-actions">
+					{#if externalWebsiteUrl}
+						<a
+							href={externalWebsiteUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="btn preset-filled-primary-500 handoff-primary-cta"
+						>
+							<span>Visit Official Website</span>
+							<span aria-hidden="true">→</span>
+						</a>
+						<a
+							href={groupProfileHref}
+							class="btn preset-outlined-surface-500 handoff-secondary-cta"
+						>
+							View Group Profile
+						</a>
+					{:else}
+						<a href={groupProfileHref} class="btn preset-filled-primary-500 handoff-primary-cta">
+							<span>View Group Profile</span>
+							<IconArrowRight class="h-4 w-4" />
+						</a>
+					{/if}
+				</div>
+			</div>
+
+			{#if !isClaimed}
+				<div class="handoff-claim-bar">
+					<div class="handoff-claim-info">
+						<IconFlag class="handoff-claim-icon h-4 w-4 shrink-0" aria-hidden="true" />
+						<div>
+							<p class="handoff-claim-title">Represent {group?.name || 'this group'}?</p>
+							<p class="handoff-claim-subtitle">
+								Claim this group to publish membership tiers and receive member signups on 3 Feet
+								Please.
+							</p>
+						</div>
+					</div>
+					<a href={claimGroupHref} class="btn preset-outlined-surface-500 handoff-claim-cta">
+						Claim Group
+					</a>
+				</div>
+			{/if}
+		</section>
+
+		{#if myMemberships.length > 0}
+			<section class="history-section" in:fade={{ duration: 400, delay: 200 }}>
+				<div class="card-accent-bar"></div>
+				<div class="section-header">
+					<div class="section-icon-ring small">
+						<IconClock class="h-4 w-4 text-white" />
+					</div>
+					<h2 class="section-title">Membership History</h2>
+				</div>
+				<div class="history-list">
+					{#each myMemberships as membership (membership.id)}
+						{@const tier = tiers.find((t) => t.id === membership.tier_id)}
+						<div class="history-item">
+							<div class="history-icon">
+								<IconUser class="h-4 w-4" />
+							</div>
+							<div class="history-content">
+								<div class="history-title">
+									<span class="history-tier">{tier?.name || 'Membership'}</span>
+									<span class="status-chip {membership.status}">{membership.status}</span>
+								</div>
+								<div class="history-meta">
+									<span>{getMembershipTierSummary(tier, membership)}</span>
+									{#if membership.started_at}
+										<span
+											>Started {new Date(membership.started_at).toLocaleDateString(undefined, {
+												month: 'short',
+												day: 'numeric',
+												year: 'numeric'
+											})}</span
+										>
+									{/if}
+								</div>
+							</div>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+
+		{#if currentUserId && myApplications.length > 0}
+			<section class="history-section" in:fade={{ duration: 400, delay: 300 }}>
+				<div class="card-accent-bar"></div>
+				<div class="section-header">
+					<div class="section-icon-ring small">
+						<IconClock class="h-4 w-4 text-white" />
+					</div>
+					<h2 class="section-title">Application History</h2>
+				</div>
+				<div class="history-list">
+					{#each myApplications as app (app.id)}
+						<div class="history-item">
+							<div class="history-icon">
+								<IconSend class="h-4 w-4" />
+							</div>
+							<div class="history-content">
+								<div class="history-title">
+									<span>Application Submitted</span>
+									<span class="status-chip {app.status}">{app.status}</span>
+								</div>
+								<div class="history-meta">
+									<span
+										>{new Date(app.submitted_at).toLocaleDateString(undefined, {
+											month: 'short',
+											day: 'numeric',
+											year: 'numeric'
+										})}</span
+									>
 								</div>
 							</div>
 						</div>
@@ -2885,25 +3096,24 @@
 	.hero-logo {
 		width: 4rem;
 		height: 4rem;
-		border-radius: 1rem;
+		border-radius: 0;
 		object-fit: cover;
-		box-shadow:
-			0 4px 12px -2px rgba(0, 0, 0, 0.3),
-			0 0 0 2px rgba(255, 255, 255, 0.1);
+		border: 1px solid var(--color-surface-700);
 	}
 
 	@media (min-width: 768px) {
 		.hero-logo {
-			width: 5rem;
-			height: 5rem;
+			width: 4.5rem;
+			height: 4.5rem;
 		}
 	}
 
 	.hero-logo-placeholder {
 		width: 4rem;
 		height: 4rem;
-		border-radius: 1rem;
-		background: linear-gradient(135deg, var(--color-primary-500), var(--color-secondary-500));
+		border-radius: 0;
+		background: var(--color-surface-950);
+		border: 1px solid var(--color-surface-700);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -2911,8 +3121,8 @@
 
 	@media (min-width: 768px) {
 		.hero-logo-placeholder {
-			width: 5rem;
-			height: 5rem;
+			width: 4.5rem;
+			height: 4.5rem;
 		}
 	}
 
@@ -2935,6 +3145,11 @@
 		align-items: center;
 		gap: 0.5rem;
 		align-self: flex-start;
+		border-radius: 0;
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
 	}
 
 	@media (min-width: 640px) {
@@ -2972,8 +3187,7 @@
 	.tier-selection-card,
 	.policy-card,
 	.join-card,
-	.history-section,
-	.empty-state {
+	.history-section {
 		position: relative;
 		overflow: hidden;
 		border-radius: 0;
@@ -3446,6 +3660,12 @@
 		transition: border-color 160ms ease;
 	}
 
+	@media (pointer: coarse) {
+		.form-field input {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.form-field input:focus {
 		outline: none;
 		border-color: var(--color-primary-500);
@@ -3855,35 +4075,167 @@
 		color: color-mix(in oklab, white 50%, transparent);
 	}
 
-	/* ── Empty State ── */
-	.empty-state {
-		text-align: center;
-		padding: 3rem 1.5rem;
+	/* ── Handoff Panel (Unclaimed / Tierless) ── */
+	.membership-handoff-panel {
+		width: 100%;
+		border-radius: 0;
+		background: var(--color-surface-900);
+		border: 1px solid var(--color-surface-800);
+		border-top: 4px solid var(--color-primary-500);
+		animation: card-in 300ms ease both;
 	}
 
-	.empty-icon {
-		width: 4.5rem;
-		height: 4.5rem;
-		border-radius: 1.25rem;
-		background: color-mix(in oklab, var(--color-surface-800) 90%, transparent);
-		color: var(--color-primary-400);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		margin: 0 auto 1.25rem;
+	.handoff-main {
+		padding: 1.5rem;
 	}
 
-	.empty-title {
-		font-size: 1.25rem;
+	@media (min-width: 640px) {
+		.handoff-main {
+			padding: 2rem;
+		}
+	}
+
+	.handoff-eyebrow {
+		font-size: 0.75rem;
 		font-weight: 800;
-		color: white;
+		letter-spacing: 0.18em;
+		text-transform: uppercase;
+		color: var(--color-primary-500);
 		margin-bottom: 0.5rem;
 	}
 
-	.empty-description {
-		font-size: 0.875rem;
-		color: color-mix(in oklab, white 55%, transparent);
+	.handoff-heading {
+		font-size: clamp(1.5rem, 3vw, 1.875rem);
+		font-weight: 900;
+		font-style: italic;
+		text-transform: uppercase;
+		letter-spacing: 0.025em;
+		line-height: 1.15;
+		margin-bottom: 0.75rem;
+	}
+
+	:global(.handoff-instructions) {
+		font-size: 0.9375rem;
+		line-height: 1.65;
+		color: var(--color-surface-100);
+		max-width: 48rem;
+		margin-bottom: 0.75rem;
+		white-space: pre-line;
+	}
+
+	.handoff-copy {
+		font-size: 0.9375rem;
+		line-height: 1.65;
+		color: var(--color-surface-200);
+		max-width: 48rem;
 		margin-bottom: 1.5rem;
+	}
+
+	:global(.handoff-inline-link) {
+		color: var(--color-primary-500);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		word-break: break-word;
+	}
+
+	:global(.handoff-inline-link:hover) {
+		opacity: 0.85;
+	}
+
+	.handoff-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+	}
+
+	.handoff-primary-cta,
+	.handoff-secondary-cta,
+	.handoff-claim-cta {
+		border-radius: 0;
+		font-size: 0.75rem;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.handoff-primary-cta {
+		padding: 0.75rem 1.25rem;
+		color: var(--color-surface-950);
+	}
+
+	.handoff-secondary-cta {
+		padding: 0.75rem 1.25rem;
+	}
+
+	.handoff-claim-bar {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		padding: 1rem 1.5rem;
+		border-top: 1px solid var(--color-surface-800);
+		background: var(--color-surface-950);
+	}
+
+	@media (min-width: 640px) {
+		.handoff-claim-bar {
+			flex-direction: row;
+			align-items: center;
+			justify-content: space-between;
+			padding: 1rem 2rem;
+		}
+	}
+
+	.handoff-claim-info {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.75rem;
+	}
+
+	@media (min-width: 640px) {
+		.handoff-claim-info {
+			align-items: center;
+		}
+	}
+
+	:global(.handoff-claim-icon) {
+		color: var(--color-primary-500);
+		margin-top: 0.125rem;
+	}
+
+	@media (min-width: 640px) {
+		:global(.handoff-claim-icon) {
+			margin-top: 0;
+		}
+	}
+
+	.handoff-claim-title {
+		font-size: 0.75rem;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--color-surface-50);
+	}
+
+	.handoff-claim-subtitle {
+		font-size: 0.75rem;
+		color: var(--color-surface-300);
+		margin-top: 0.125rem;
+	}
+
+	.handoff-claim-cta {
+		padding: 0.5rem 1rem;
+		align-self: flex-start;
+		flex-shrink: 0;
+	}
+
+	@media (min-width: 640px) {
+		.handoff-claim-cta {
+			align-self: center;
+		}
 	}
 
 	.empty-mini {
@@ -3929,7 +4281,7 @@
 		.policy-card,
 		.join-card,
 		.history-section,
-		.empty-state,
+		.membership-handoff-panel,
 		.status-banner {
 			animation: none;
 			transform: none;

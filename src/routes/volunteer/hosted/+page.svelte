@@ -1,4 +1,5 @@
 <script>
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCalendar from '@lucide/svelte/icons/calendar';
 	import IconClipboardList from '@lucide/svelte/icons/clipboard-list';
 	import IconCopyPlus from '@lucide/svelte/icons/copy-plus';
@@ -13,6 +14,7 @@
 
 	/** @type {string[]} */
 	let deletedEventIds = $state([]);
+	let activeTab = $state(/** @type {'upcoming' | 'drafts' | 'past'} */ ('upcoming'));
 	/** @type {HTMLDialogElement | null} */
 	let deleteDialogEl = $state(null);
 	/** @type {Record<string, any> | null} */
@@ -28,6 +30,7 @@
 
 	const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	const timeFormatter = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+	const currentTime = new Date();
 
 	function parseDate(value) {
 		if (!value) return null;
@@ -51,22 +54,94 @@
 		return `${timeFormatter.format(start)} – ${timeFormatter.format(end)}`;
 	}
 
-	function statusPreset(status) {
-		switch ((status ?? '').toLowerCase()) {
-			case 'published':
-				return 'chip preset-tonal-success rounded-none';
-			case 'draft':
-				return 'chip preset-tonal-warning rounded-none';
-			case 'cancelled':
-				return 'chip preset-tonal-error rounded-none';
-			default:
-				return 'chip preset-tonal-surface rounded-none';
-		}
-	}
-
 	function isDraftEvent(event) {
 		return (event?.status ?? '').toLowerCase() === 'draft';
 	}
+
+	function isCancelledEvent(event) {
+		const status = (event?.status ?? '').toLowerCase();
+		return status === 'cancelled' || status === 'canceled';
+	}
+
+	function isEndedEvent(event, now = currentTime) {
+		const end = parseDate(event?.event_end) ?? parseDate(event?.event_start);
+		return Boolean(end && end < now);
+	}
+
+	function statusTag(event) {
+		if (isDraftEvent(event)) {
+			return {
+				label: 'Draft',
+				cls: 'bg-warning-500 text-surface-950'
+			};
+		}
+		if (isCancelledEvent(event)) {
+			return {
+				label: 'Cancelled',
+				cls: 'bg-error-500 text-surface-950'
+			};
+		}
+		if (isEndedEvent(event)) {
+			return {
+				label: 'Past',
+				cls: 'border border-surface-500 bg-surface-900 text-surface-200'
+			};
+		}
+		if ((event?.status ?? '').toLowerCase() === 'published') {
+			return {
+				label: 'Published',
+				cls: 'bg-success-500 text-surface-950'
+			};
+		}
+		return {
+			label: event?.status ?? 'Unknown',
+			cls: 'bg-surface-800 text-surface-50'
+		};
+	}
+
+	const upcomingHostedEvents = $derived(
+		hostedEvents
+			.filter((event) => !isDraftEvent(event) && !isCancelledEvent(event) && !isEndedEvent(event))
+			.sort((a, b) => {
+				const aStart = parseDate(a?.event_start)?.getTime() ?? Infinity;
+				const bStart = parseDate(b?.event_start)?.getTime() ?? Infinity;
+				return aStart - bStart;
+			})
+	);
+
+	const draftHostedEvents = $derived(hostedEvents.filter((event) => isDraftEvent(event)));
+
+	const pastAndCancelledHostedEvents = $derived(
+		hostedEvents
+			.filter((event) => !isDraftEvent(event) && (isCancelledEvent(event) || isEndedEvent(event)))
+			.sort((a, b) => {
+				const aStart = parseDate(a?.event_start)?.getTime() ?? 0;
+				const bStart = parseDate(b?.event_start)?.getTime() ?? 0;
+				return bStart - aStart;
+			})
+	);
+
+	const statusTabs = $derived([
+		{
+			key: /** @type {const} */ ('upcoming'),
+			label: 'Upcoming',
+			count: upcomingHostedEvents.length
+		},
+		{ key: /** @type {const} */ ('drafts'), label: 'Drafts', count: draftHostedEvents.length },
+		{
+			key: /** @type {const} */ ('past'),
+			label: 'Past & Cancelled',
+			count: pastAndCancelledHostedEvents.length
+		}
+	]);
+
+	const visibleEvents = $derived(
+		activeTab === 'drafts'
+			? draftHostedEvents
+			: activeTab === 'past'
+				? pastAndCancelledHostedEvents
+				: upcomingHostedEvents
+	);
 
 	function openDeleteDialog(event) {
 		if (!event?.id) return;
@@ -121,117 +196,287 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<section class="mx-auto w-full max-w-5xl space-y-6">
-	<header class="space-y-3">
-		<div class="flex flex-wrap items-center justify-between gap-3">
-			<div class="space-y-1">
-				<h1 class="m-0 text-3xl font-bold">Hosted Volunteer Events</h1>
-				<p class="text-surface-600-400 text-sm">
+<div
+	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-var(--app-header-height))] flex-col overflow-hidden"
+>
+	<!-- COMPACT SECONDARY HERO -->
+	<header class="bg-surface-950 border-surface-800 border-b-2">
+		<div
+			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:flex-row lg:items-end lg:px-14 lg:py-10"
+		>
+			<div class="flex flex-col gap-3">
+				<p
+					class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
+				>
+					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+					<span>Host Tools</span>
+				</p>
+				<h1
+					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+				>
+					Hosted Volunteer Events
+				</h1>
+				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium">
 					View and manage every volunteer event you host or oversee.
 				</p>
 			</div>
-			<a href="/volunteer/new" class="btn preset-outlined-secondary-500 rounded-none">
+
+			<a
+				href="/volunteer/new"
+				class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 self-start px-6 py-3 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition lg:self-end"
+			>
 				<IconPlus class="h-4 w-4" />
-				Create Event
+				<span>Create Event</span>
 			</a>
 		</div>
 	</header>
 
-	{#if hostedEvents.length === 0}
-		<div class="border-surface-300-700 bg-surface-100-900 border p-6 text-center">
-			<h2 class="text-xl font-semibold">No hosted events yet</h2>
-			<p class="text-surface-600-400 mt-2 text-sm">
-				Create a volunteer event to start collecting signups and managing shifts.
-			</p>
-		</div>
-	{:else}
-		<ul class="space-y-3">
-			{#each hostedEvents as event (event.id)}
-				<li class="border-surface-300-700 bg-surface-100-900 border p-4">
-					<div class="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-						<div class="space-y-2">
-							<div class="flex flex-wrap items-center gap-2">
-								<span class={statusPreset(event.status)}>
-									{event.status ?? 'unknown'}
-								</span>
-								{#if event.hostGroup?.name}
-									<span class="chip preset-tonal-tertiary rounded-none">{event.hostGroup.name}</span
-									>
-								{/if}
-							</div>
-							<a
-								href={`/volunteer/${event.slug}`}
-								class="text-secondary-800-200 text-xl font-semibold hover:underline"
-							>
-								{event.title}
-							</a>
-							<div class="text-surface-700-300 flex flex-wrap items-center gap-3 text-sm">
-								<span class="inline-flex items-center gap-1.5">
-									<IconCalendar class="h-4 w-4" />
-									{eventDateRange(event)}
-								</span>
-								{#if eventTimeRange(event)}
-									<span>{eventTimeRange(event)}</span>
-								{/if}
-							</div>
-						</div>
-						<div class="flex flex-wrap items-center gap-2 md:justify-end">
-							<a
-								class="btn btn-sm preset-tonal-surface rounded-none"
-								href={`/volunteer/${event.slug}`}
-							>
-								View
-							</a>
-							<a
-								class="btn btn-sm preset-outlined-primary-500 rounded-none"
-								href={`/volunteer/${event.slug}/edit`}
-							>
-								<IconSquarePen class="h-4 w-4" />
-								Edit
-							</a>
-							<a
-								class="btn btn-sm preset-outlined-secondary-500 rounded-none"
-								href={`/volunteer/new?clone=${encodeURIComponent(event.slug || event.id)}`}
-							>
-								<IconCopyPlus class="h-4 w-4" />
-								Clone
-							</a>
-							<a
-								class="btn btn-sm preset-tonal-tertiary rounded-none"
-								href={`/volunteer/${event.slug}/manage`}
-							>
-								<IconClipboardList class="h-4 w-4" />
-								Manage
-							</a>
-							{#if isDraftEvent(event)}
-								<button
-									type="button"
-									class="btn btn-sm border-error-500 bg-error-500 text-surface-950 hover:bg-error-400 rounded-none border font-bold"
-									aria-label={`Delete draft ${event.title || 'Untitled event'}`}
-									onclick={() => openDeleteDialog(event)}
+	<section
+		class="flex flex-1 flex-col gap-8 px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
+		aria-labelledby="hosted-events-list-heading"
+	>
+		<h2 id="hosted-events-list-heading" class="sr-only">Hosted event roster by status</h2>
+
+		{#if hostedEvents.length === 0}
+			<div class="border-surface-50 flex flex-col gap-5 border-t-2 py-10">
+				<p class="text-tertiary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+					Organizer workspace
+				</p>
+				<h3
+					class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-4xl"
+				>
+					No hosted events yet
+				</h3>
+				<p class="text-surface-300 m-0 max-w-xl text-base leading-relaxed">
+					Create a volunteer event to start collecting signups and managing shifts.
+				</p>
+				<div>
+					<a
+						href="/volunteer/new"
+						class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+					>
+						<IconPlus class="h-4 w-4" />
+						<span>Create Event</span>
+						<IconArrowRight
+							class="h-4 w-4 motion-safe:transition motion-safe:group-hover:translate-x-1"
+						/>
+					</a>
+				</div>
+			</div>
+		{:else}
+			<!-- CLIENT STATUS TABS -->
+			<div
+				class="border-surface-800 flex flex-wrap gap-2 border-b-2 sm:gap-6"
+				role="group"
+				aria-label="Filter hosted events by status"
+			>
+				{#each statusTabs as tab (tab.key)}
+					{@const isActive = activeTab === tab.key}
+					<button
+						type="button"
+						aria-pressed={isActive}
+						class="-mb-0.5 inline-flex min-h-11 cursor-pointer items-center gap-2.5 border-b-4 px-3 py-3 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition sm:px-4 sm:text-sm {isActive
+							? 'border-primary-500 text-primary-500'
+							: 'text-surface-300 hover:text-surface-50 border-transparent'}"
+						onclick={() => (activeTab = tab.key)}
+					>
+						<span>{tab.label}</span>
+						<span
+							class="px-2 py-0.5 text-xs font-black tabular-nums {isActive
+								? 'bg-primary-500 text-surface-950'
+								: 'bg-surface-800 text-surface-200'}"
+						>
+							{tab.count}
+						</span>
+					</button>
+				{/each}
+			</div>
+
+			{#if visibleEvents.length === 0}
+				<div class="border-surface-800 flex flex-col gap-3 border-t py-8">
+					<h3 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
+						{#if activeTab === 'drafts'}
+							No draft events
+						{:else if activeTab === 'past'}
+							No past or cancelled events
+						{:else}
+							No upcoming hosted events
+						{/if}
+					</h3>
+					<p class="text-surface-300 m-0 max-w-xl text-sm leading-relaxed">
+						{#if activeTab === 'drafts'}
+							Unpublished event drafts you save will appear here until you publish or delete them.
+						{:else if activeTab === 'past'}
+							Completed and cancelled volunteer events will appear here for reference or cloning.
+						{:else if draftHostedEvents.length > 0}
+							You have {draftHostedEvents.length} unpublished draft{draftHostedEvents.length === 1
+								? ''
+								: 's'} ready to finish in the Drafts tab.
+						{:else}
+							Start a new volunteer event or clone a previous setup when you are ready to schedule
+							shifts.
+						{/if}
+					</p>
+				</div>
+			{:else}
+				<ul class="border-surface-50 divide-surface-800 m-0 list-none divide-y border-t-2 p-0">
+					{#each visibleEvents as event, i (event.id)}
+						{@const badge = statusTag(event)}
+						{@const draft = isDraftEvent(event)}
+						{@const cancelled = isCancelledEvent(event)}
+						<li class="flex flex-col gap-5 py-6 lg:flex-row lg:items-start lg:justify-between">
+							<div class="flex min-w-0 flex-1 gap-4 sm:gap-6">
+								<span
+									class="text-tertiary-500 w-9 shrink-0 text-2xl leading-none font-black italic tabular-nums sm:w-12 sm:text-3xl"
 								>
-									<IconTrash class="h-4 w-4" />
-									Delete
-								</button>
-							{/if}
-						</div>
-					</div>
-				</li>
-			{/each}
-		</ul>
-	{/if}
+									{String(i + 1).padStart(2, '0')}
+								</span>
+
+								<div class="flex min-w-0 flex-1 flex-col gap-2.5">
+									<div class="flex flex-wrap items-center gap-2">
+										<span
+											class="{badge.cls} px-2.5 py-1 text-xs font-black tracking-[0.14em] uppercase"
+										>
+											{badge.label}
+										</span>
+										{#if event.hostGroup?.name}
+											<span
+												class="bg-secondary-500 text-surface-50 px-2.5 py-1 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												{event.hostGroup.name}
+											</span>
+										{/if}
+									</div>
+
+									<a
+										href={draft ? `/volunteer/${event.slug}/edit` : `/volunteer/${event.slug}`}
+										class="text-surface-50 hover:text-primary-500 block min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase italic hover:no-underline motion-safe:transition sm:text-2xl"
+									>
+										{event.title}
+									</a>
+
+									<div
+										class="text-surface-300 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-bold tracking-wide uppercase"
+									>
+										<span class="text-primary-500 inline-flex items-center gap-1.5">
+											<IconCalendar class="h-4 w-4 shrink-0" />
+											{eventDateRange(event)}
+										</span>
+										{#if eventTimeRange(event)}
+											<span>{eventTimeRange(event)}</span>
+										{/if}
+									</div>
+								</div>
+							</div>
+
+							<div
+								class="flex shrink-0 flex-wrap items-center gap-2.5 pl-13 sm:pl-18 lg:justify-end lg:pl-0"
+							>
+								{#if draft}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}/edit`}
+									>
+										<IconSquarePen class="h-4 w-4" />
+										<span>Edit</span>
+									</a>
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/new?clone=${encodeURIComponent(event.slug || event.id)}`}
+									>
+										<IconCopyPlus class="h-4 w-4" />
+										<span>Clone</span>
+									</a>
+									<button
+										type="button"
+										class="border-error-500 text-surface-50 hover:bg-error-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase motion-safe:transition"
+										aria-label={`Delete draft ${event.title || 'Untitled event'}`}
+										onclick={() => openDeleteDialog(event)}
+									>
+										<IconTrash class="h-4 w-4" />
+										<span>Delete</span>
+									</button>
+								{:else if activeTab === 'upcoming'}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}/manage`}
+									>
+										<IconClipboardList class="h-4 w-4" />
+										<span>Manage</span>
+									</a>
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}/edit`}
+									>
+										<IconSquarePen class="h-4 w-4" />
+										<span>Edit</span>
+									</a>
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}`}
+									>
+										<span>View</span>
+									</a>
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/new?clone=${encodeURIComponent(event.slug || event.id)}`}
+									>
+										<IconCopyPlus class="h-4 w-4" />
+										<span>Clone</span>
+									</a>
+								{:else}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/new?clone=${encodeURIComponent(event.slug || event.id)}`}
+									>
+										<IconCopyPlus class="h-4 w-4" />
+										<span>Clone</span>
+									</a>
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}/manage`}
+									>
+										<IconClipboardList class="h-4 w-4" />
+										<span>Manage</span>
+									</a>
+									{#if cancelled}
+										<a
+											class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+											href={`/volunteer/${event.slug}/edit`}
+										>
+											<IconSquarePen class="h-4 w-4" />
+											<span>Edit</span>
+										</a>
+									{/if}
+									<a
+										class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={`/volunteer/${event.slug}`}
+									>
+										<span>View</span>
+									</a>
+								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		{/if}
+	</section>
 
 	<dialog
 		bind:this={deleteDialogEl}
 		onclose={handleDialogClose}
 		aria-labelledby="delete-draft-dialog-title"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 rounded-none border-2 border-t-4 p-6 open:flex"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
 	>
-		<div class="space-y-2">
+		<div class="flex flex-col gap-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 				Confirm draft deletion
 			</p>
-			<h2 id="delete-draft-dialog-title" class="text-surface-50! m-0 text-2xl font-black uppercase">
+			<h2
+				id="delete-draft-dialog-title"
+				class="text-surface-50! m-0 text-2xl font-black uppercase italic"
+			>
 				Delete draft event?
 			</h2>
 			<p class="text-surface-300 m-0 text-sm leading-relaxed">
@@ -245,7 +490,7 @@
 		{#if deleteError}
 			<p
 				role="alert"
-				class="border-error-500 bg-error-500 text-surface-950 m-0 rounded-none border p-3 text-sm font-semibold"
+				class="border-error-500 bg-error-500 text-surface-950 m-0 border p-3 text-sm font-semibold"
 			>
 				{deleteError}
 			</p>
@@ -254,7 +499,7 @@
 		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button
 				type="button"
-				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 min-h-11 rounded-none border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition"
 				onclick={closeDeleteDialog}
 				disabled={Boolean(deletingId)}
 			>
@@ -262,7 +507,7 @@
 			</button>
 			<button
 				type="button"
-				class="bg-error-500 text-surface-950 hover:bg-error-400 inline-flex min-h-11 items-center gap-2 rounded-none px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+				class="bg-error-500 text-surface-950 hover:bg-error-400 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition"
 				onclick={confirmDeleteDraft}
 				disabled={Boolean(deletingId)}
 			>
@@ -276,4 +521,4 @@
 			</button>
 		</div>
 	</dialog>
-</section>
+</div>
