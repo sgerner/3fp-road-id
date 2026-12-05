@@ -14,7 +14,7 @@ function safeTrim(value) {
 /**
  * @param {any} value
  */
-export function normalizeShiftActionId(value) {
+function normalizeShiftActionId(value) {
 	if (value === null || value === undefined) return null;
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	const trimmed = String(value).trim();
