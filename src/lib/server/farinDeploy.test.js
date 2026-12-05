@@ -256,15 +256,48 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.match(ciYaml, /^ {2}build:\s*$/m);
 	assert.match(ciYaml, /^ {2}tests:\s*$/m);
 
+	const jobsSectionIndex = ciYaml.indexOf('\njobs:\n');
+	assert.notEqual(jobsSectionIndex, -1, 'Expected jobs: section in .github/workflows/ci.yml');
+	const jobsYaml = ciYaml.slice(jobsSectionIndex + '\njobs:\n'.length);
+	/** @type {Map<string, string>} */
+	const jobSections = new Map();
+	for (const match of jobsYaml.matchAll(/^ {2}([a-z0-9-]+):\n((?: {4}.*\n|\n)*)/gm)) {
+		jobSections.set(match[1], match[2]);
+	}
+
+	for (const ciJobName of ['verify', 'build', 'tests']) {
+		const jobSection = jobSections.get(ciJobName);
+		assert.ok(jobSection, `Expected ${ciJobName} job in .github/workflows/ci.yml`);
+		assert.doesNotMatch(
+			jobSection,
+			/^\s+environment\s*:/m,
+			`Expected ${ciJobName} job to omit environment`
+		);
+		assert.doesNotMatch(
+			jobSection,
+			/\bFARIN_DEPLOY_KEY\b/,
+			`Expected ${ciJobName} job to omit FARIN_DEPLOY_KEY`
+		);
+	}
+
 	const deploySectionIndex = ciYaml.indexOf('\n  deploy-farin:\n');
 	assert.notEqual(deploySectionIndex, -1, 'Expected deploy-farin job in .github/workflows/ci.yml');
-	const deploySection = ciYaml.slice(deploySectionIndex);
+	const preDeployYaml = ciYaml.slice(0, deploySectionIndex);
+	assert.doesNotMatch(preDeployYaml, /^\s*environment\s*:/m);
+	assert.doesNotMatch(preDeployYaml, /\bFARIN_DEPLOY_KEY\b/);
+
+	const deploySection = jobSections.get('deploy-farin');
+	assert.ok(deploySection, 'Expected parsed deploy-farin job body in .github/workflows/ci.yml');
 
 	assert.match(
 		deploySection,
 		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
 	);
 	assert.match(deploySection, /^\s+needs: \[verify, build, tests\]\s*$/m);
+	assert.match(
+		deploySection,
+		/^ {4}environment:\n {6}name: production\n {6}url: https:\/\/3fp\.org\s*$/m
+	);
 	assert.match(
 		deploySection,
 		/^\s+concurrency:\n\s+group: farin-production-deploy\n\s+cancel-in-progress: false\s*$/m
@@ -276,6 +309,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.doesNotMatch(deploySection, /\bref:/);
 	assert.doesNotMatch(deploySection, /rev-parse/);
 	assert.doesNotMatch(deploySection, /\brelease\b/);
+	assert.match(deploySection, /^\s+FARIN_DEPLOY_KEY: \$\{\{ secrets\.FARIN_DEPLOY_KEY \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_REF: \$\{\{ github\.ref \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_SHA: \$\{\{ github\.sha \}\}\s*$/m);
 });
