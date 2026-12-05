@@ -24,13 +24,58 @@ import {
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const wikiRoot = path.join(repoRoot, 'docs', '3ftwiki');
 
+const VIRTUAL_SVELTEKIT_MODULES = {
+	'$app/env': 'export const browser = false; export const dev = false;',
+	'$app/env/private': `
+		export const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
+		export const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
+		export const TURNSTILE_ENABLED = process.env.TURNSTILE_ENABLED ?? '';
+		export const GOOGLE_AI_API_KEY = process.env.GOOGLE_AI_API_KEY ?? '';
+		export const GEMINI_API_KEY = process.env.GEMINI_API_KEY ?? '';
+	`,
+	'$app/env/public': `
+		export const PUBLIC_SUPABASE_URL = process.env.PUBLIC_SUPABASE_URL ?? '';
+		export const PUBLIC_SUPABASE_ANON_KEY = process.env.PUBLIC_SUPABASE_ANON_KEY ?? '';
+		export const PUBLIC_URL_BASE = process.env.PUBLIC_URL_BASE ?? 'https://3fp.org';
+		export const PUBLIC_TURNSTILE_SITE_KEY = process.env.PUBLIC_TURNSTILE_SITE_KEY ?? '';
+		export const PUBLIC_STRIPE_PUBLISHABLE_KEY = process.env.PUBLIC_STRIPE_PUBLISHABLE_KEY ?? '';
+	`
+};
+
 async function createIsolatedSsrViteServer() {
 	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-learn-archive-vite-'));
 	const vite = await createServer({
 		root: repoRoot,
 		cacheDir,
+		configFile: false,
 		logLevel: 'silent',
 		optimizeDeps: { noDiscovery: true },
+		resolve: {
+			alias: {
+				$lib: path.join(repoRoot, 'src', 'lib'),
+				'#lib': path.join(repoRoot, 'src', 'lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'learn-safety-archives-ssr-stubs',
+				resolveId(id) {
+					if (Object.hasOwn(VIRTUAL_SVELTEKIT_MODULES, id)) {
+						return `\0${id}`;
+					}
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = /** @type {keyof typeof VIRTUAL_SVELTEKIT_MODULES} */ (id.slice(1));
+						if (Object.hasOwn(VIRTUAL_SVELTEKIT_MODULES, key)) {
+							return VIRTUAL_SVELTEKIT_MODULES[key];
+						}
+					}
+					return null;
+				}
+			}
+		],
 		server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 		appType: 'custom'
 	});

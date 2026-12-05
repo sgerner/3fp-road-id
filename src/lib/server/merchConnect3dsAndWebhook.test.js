@@ -1715,8 +1715,9 @@ before(async () => {
 				await sharedBrowser.close().catch(() => {});
 				sharedBrowser = null;
 			}
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 			rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};
