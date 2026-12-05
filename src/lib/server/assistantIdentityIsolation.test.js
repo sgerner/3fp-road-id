@@ -222,7 +222,7 @@ before(async () => {
 			},
 			svelte({ preprocess: vitePreprocess() })
 		],
-		server: { middlewareMode: true, hmr: false, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 
 	/** @type {import('playwright').Browser | null} */
