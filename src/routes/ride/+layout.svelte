@@ -1,5 +1,6 @@
 <script>
 	import { page } from '$app/state';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconPlus from '@lucide/svelte/icons/plus';
@@ -42,8 +43,7 @@
 </script>
 
 {#if !isWidgetFrame}
-	<nav
-		aria-label="Ride secondary navigation"
+	<BreadcrumbNav
 		class="bg-surface-950 text-surface-50 border-surface-800 -mx-4 -mt-4 mb-4 flex flex-wrap items-center justify-between gap-1.5 border-b-2 px-3 py-2 sm:gap-3 sm:px-10 sm:py-3 lg:px-14"
 	>
 		<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
@@ -81,21 +81,20 @@
 			</a>
 
 			{#if currentRideSlug}
-				<span class="text-tertiary-500 hidden px-1 text-xs font-black sm:inline" aria-hidden="true"
-					>/</span
-				>
+				<span class="text-tertiary-500 px-1 text-xs font-black" aria-hidden="true">/</span>
 				{#if isManageRoute}
 					<a
 						href={`/ride/${currentRideSlug}`}
 						title={currentRideTitle}
-						class="text-surface-200 hover:bg-surface-800 hover:text-primary-300 hidden min-h-11 items-center gap-2 px-3 py-2 text-xs font-bold tracking-[0.14em] uppercase transition hover:no-underline sm:inline-flex"
+						class="text-surface-200 hover:bg-surface-800 hover:text-primary-300 inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-bold tracking-[0.08em] uppercase transition hover:no-underline sm:gap-2 sm:px-3 sm:tracking-[0.14em]"
 					>
-						<span class="max-w-[16rem] truncate">{currentRideTitle}</span>
+						<span class="max-w-[12rem] truncate sm:max-w-[16rem]">{currentRideTitle}</span>
 					</a>
 				{:else}
 					<span
 						title={currentRideTitle}
-						class="text-surface-200 hidden max-w-[18rem] truncate text-xs font-bold tracking-[0.14em] uppercase sm:inline"
+						aria-current="page"
+						class="text-surface-200 max-w-[12rem] truncate text-xs font-bold tracking-[0.08em] uppercase sm:max-w-[18rem] sm:tracking-[0.14em]"
 					>
 						{currentRideTitle}
 					</span>
@@ -123,17 +122,17 @@
 					<a
 						href={`/ride/${currentRideSlug}/manage`}
 						aria-current={isManageRoute ? 'page' : undefined}
-						class="hidden min-h-11 items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.18em] whitespace-nowrap uppercase transition hover:no-underline sm:inline-flex {isManageRoute
+						class="inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-black tracking-[0.08em] whitespace-nowrap uppercase transition hover:no-underline sm:gap-2 sm:px-3.5 sm:tracking-[0.18em] {isManageRoute
 							? 'bg-primary-400 text-surface-950'
 							: 'border-surface-50 text-surface-50 hover:bg-primary-400 hover:border-primary-400 hover:text-surface-950 border-2'}"
 					>
-						<IconSquarePen class="h-4 w-4 shrink-0" />
+						<IconSquarePen class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
 						<span>Manage Ride</span>
 					</a>
 				{/if}
 			</div>
 		{/if}
-	</nav>
+	</BreadcrumbNav>
 {/if}
 
 {@render children()}
