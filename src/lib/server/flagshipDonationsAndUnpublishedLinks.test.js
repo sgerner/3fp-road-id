@@ -474,7 +474,7 @@ test('flagship constants and URL builders map 3-feet-please to canonical /donate
 	);
 });
 
-test('flagship microsite /3feetplease/join and /3feetplease/get-involved omit hidden group input, show 501(c)(3) + EIN 99-3658890 + block.body, and link volunteer CTA to /volunteer', async () => {
+test('flagship microsite /3feetplease/join and /3feetplease/get-involved omit hidden group input, show 501(c)(3) + EIN 99-3658890 + block.body, and guard unpublished volunteer CTA', async () => {
 	const db = createMockSupabase({
 		groups: [
 			{
@@ -586,10 +586,6 @@ test('flagship microsite /3feetplease/join and /3feetplease/get-involved omit hi
 	);
 
 	const getInvolvedAnchors = parseAnchors(getInvolvedRender.body);
-	assert.ok(
-		getInvolvedAnchors.some((anchor) => anchor.href === '/volunteer'),
-		'expected volunteer button on /3feetplease/get-involved to link to /volunteer'
-	);
 	assert.equal(
 		getInvolvedAnchors.some(
 			(anchor) =>
@@ -671,10 +667,10 @@ test('unpublished microsite events block routes news, rides, and volunteer links
 			(a) => a.href === '/draftclub/updates?open=spring-update' && /Spring Update/i.test(a.text)
 		)
 	);
+	assert.ok(anchors.some((a) => a.href === '/ride/sunrise-spin' && /Sunrise Spin/i.test(a.text)));
 	assert.ok(
-		anchors.some((a) => a.href === '/volunteer' && /Volunteer opportunities/i.test(a.text))
+		anchors.some((a) => a.href === '/volunteer/crosswalk-paint' && /Crosswalk Paint/i.test(a.text))
 	);
-	assert.ok(anchors.some((a) => a.href === '/ride' && /View all rides/i.test(a.text)));
 	assert.equal(
 		anchors.some(
 			(a) =>

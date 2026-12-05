@@ -196,6 +196,10 @@ export function deriveMicrositeCapabilities(site = {}) {
 	const hasVolunteerEvents = Boolean(
 		Array.isArray(s.volunteerEvents) && s.volunteerEvents.length > 0
 	);
+	const volunteerGroupHref =
+		groupSlug && isGroupPublished && hasVolunteerEvents
+			? `/volunteer/groups/${encodeURIComponent(groupSlug)}`
+			: '';
 	const hasNewsPosts = Boolean(Array.isArray(s.newsPosts) && s.newsPosts.length > 0);
 	const hasUpcomingEvents = Boolean(hasRides || hasVolunteerEvents || hasNewsPosts);
 	const hasCalendarContent = Boolean(
@@ -205,6 +209,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 	return {
 		isClaimed,
 		ownerCount,
+		isGroupPublished,
 		hasMembership,
 		membershipCtaLabel,
 		hasDonation,
@@ -215,6 +220,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 		externalWebsiteUrl,
 		contactLinks,
 		groupProfileHref,
+		volunteerGroupHref,
 		hasContactLinks,
 		hasContact,
 		homeHasContactBlock,
@@ -565,11 +571,10 @@ export function resolveMicrositeActionHref(
 
 	if (!internalized) {
 		if (block?.type === 'volunteer') {
-			internalized = groupSlug
-				? isGroupPublished
+			internalized =
+				groupSlug && isGroupPublished && caps.hasVolunteerEvents
 					? `/volunteer/groups/${encodeURIComponent(groupSlug)}`
-					: '/volunteer'
-				: '/volunteer';
+					: '';
 		} else if (block?.type === 'updates') {
 			internalized = '/updates';
 		} else if (block?.type === 'resources') {
@@ -592,11 +597,6 @@ export function resolveMicrositeActionHref(
 		const [pathnamePart, searchPart = ''] = pathPart.split('?', 2);
 		const normalizedConfiguredPath = normalizeMicrositePathname(pathnamePart).toLowerCase();
 		if (
-			normalizedConfiguredPath === `/volunteer/groups/${encodedSlug}` ||
-			normalizedConfiguredPath === `/volunteer/groups/${lowerSlug}`
-		) {
-			internalized = `/volunteer${searchPart ? `?${searchPart}` : ''}${hashPart ? `#${hashPart}` : ''}`;
-		} else if (
 			normalizedConfiguredPath === `/groups/${encodedSlug}/news` ||
 			normalizedConfiguredPath === `/groups/${lowerSlug}/news`
 		) {
@@ -621,6 +621,14 @@ export function resolveMicrositeActionHref(
 		const [pathAndQuery, rawHash = ''] = internalized.split('#', 2);
 		const [rawPath] = pathAndQuery.split('?', 1);
 		const normalizedPath = normalizeMicrositePathname(rawPath);
+		if (
+			group?.slug &&
+			normalizedPath.toLowerCase() ===
+				`/volunteer/groups/${encodeURIComponent(group.slug).toLowerCase()}` &&
+			(!isGroupPublished || !caps.hasVolunteerEvents)
+		) {
+			return '';
+		}
 		const relativePath = getRelativeMicrositePath(normalizedPath, resolvedBase);
 		const lowerHash = rawHash ? `#${rawHash.toLowerCase()}` : '';
 

@@ -62,4 +62,10 @@
 	</div>
 {/if}
 
-<VolunteerEventsExplorer {...explorerProps} {title} {description} showCreateButton={false} />
+<VolunteerEventsExplorer
+	{...explorerProps}
+	{title}
+	{description}
+	scopedClub={Boolean(group)}
+	showCreateButton={false}
+/>
