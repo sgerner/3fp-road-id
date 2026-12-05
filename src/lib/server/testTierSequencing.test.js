@@ -139,7 +139,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	);
 	assert.equal(
 		pkg.scripts['test:browser'],
-		'node scripts/run-test-tier.mjs browser --test-concurrency=2'
+		'node scripts/run-test-tier.mjs browser --test-concurrency=1'
 	);
 	assert.equal(
 		pkg.scripts['test:integration'],
