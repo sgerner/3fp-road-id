@@ -481,13 +481,20 @@ function coerceBoolean(value, fallback = false) {
 	return fallback;
 }
 
+const TEMPLATE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeTemplateId(value) {
+	const raw = safeTrim(value);
+	return TEMPLATE_UUID_RE.test(raw) ? raw : null;
+}
+
 /**
  * @param {Record<string, any>} [template]
  * @param {number} [index]
  */
 export function normalizeEmailTemplate(template = {}, index = 0) {
 	return {
-		id: template.id ?? `template-${index + 1}`,
+		id: normalizeTemplateId(template.id),
 		name: safeTrim(template.name) || `Reminder ${index + 1}`,
 		templateType: safeTrim(template.template_type ?? template.templateType) || 'reminder',
 		sendOffsetMinutes: toInteger(
@@ -503,12 +510,32 @@ export function normalizeEmailTemplate(template = {}, index = 0) {
  * @param {Record<string, any>} [payload]
  */
 export function normalizeRidePayload(payload = {}) {
+	const startLocationName = safeTrim(payload.startLocationName ?? payload.start_location_name);
+	const startLocationAddress =
+		safeTrim(payload.startLocationAddress ?? payload.start_location_address) || null;
+	const hasStartLocation = Boolean(startLocationName || startLocationAddress);
+	const rawStartLat = hasStartLocation
+		? toNumber(payload.startLatitude ?? payload.start_latitude)
+		: null;
+	const rawStartLng = hasStartLocation
+		? toNumber(payload.startLongitude ?? payload.start_longitude)
+		: null;
+	const startLatitude = rawStartLat !== null && rawStartLng !== null ? rawStartLat : null;
+	const startLongitude = rawStartLat !== null && rawStartLng !== null ? rawStartLng : null;
+
+	const endLocationName = safeTrim(payload.endLocationName ?? payload.end_location_name) || null;
+	const endLocationAddress =
+		safeTrim(payload.endLocationAddress ?? payload.end_location_address) || null;
+	const hasEndLocation = Boolean(endLocationName || endLocationAddress);
+	const rawEndLat = hasEndLocation ? toNumber(payload.endLatitude ?? payload.end_latitude) : null;
+	const rawEndLng = hasEndLocation ? toNumber(payload.endLongitude ?? payload.end_longitude) : null;
+	const endLatitude = rawEndLat !== null && rawEndLng !== null ? rawEndLat : null;
+	const endLongitude = rawEndLat !== null && rawEndLng !== null ? rawEndLng : null;
+
 	const submittedTimezone = safeTrim(payload.timezone);
 	const canonicalTimezone =
-		resolveTimezoneFromCoordinates(
-			payload.startLatitude ?? payload.start_latitude,
-			payload.startLongitude ?? payload.start_longitude
-		) || normalizeTimezone(submittedTimezone);
+		resolveTimezoneFromCoordinates(startLatitude, startLongitude) ||
+		normalizeTimezone(submittedTimezone);
 
 	return {
 		activity: {
@@ -521,11 +548,10 @@ export function normalizeRidePayload(payload = {}) {
 			is_host: coerceBoolean(payload.isHost ?? payload.is_host, true),
 			starts_at: toZonedIso(payload.startsAt ?? payload.starts_at, canonicalTimezone),
 			ends_at: toZonedIso(payload.endsAt ?? payload.ends_at, canonicalTimezone),
-			start_location_name: safeTrim(payload.startLocationName ?? payload.start_location_name),
-			start_location_address:
-				safeTrim(payload.startLocationAddress ?? payload.start_location_address) || null,
-			start_latitude: toNumber(payload.startLatitude ?? payload.start_latitude),
-			start_longitude: toNumber(payload.startLongitude ?? payload.start_longitude),
+			start_location_name: startLocationName,
+			start_location_address: startLocationAddress,
+			start_latitude: startLatitude,
+			start_longitude: startLongitude,
 			contact_email: safeTrim(payload.contactEmail ?? payload.contact_email) || null,
 			contact_phone: safeTrim(payload.contactPhone ?? payload.contact_phone) || null,
 			host_group_id: safeTrim(payload.hostGroupId ?? payload.host_group_id) || null
@@ -534,11 +560,10 @@ export function normalizeRidePayload(payload = {}) {
 			image_urls: normalizeUrlList(payload.imageUrls ?? payload.image_urls),
 			participant_visibility:
 				safeTrim(payload.participantVisibility ?? payload.participant_visibility) || 'public',
-			end_location_name: safeTrim(payload.endLocationName ?? payload.end_location_name) || null,
-			end_location_address:
-				safeTrim(payload.endLocationAddress ?? payload.end_location_address) || null,
-			end_latitude: toNumber(payload.endLatitude ?? payload.end_latitude),
-			end_longitude: toNumber(payload.endLongitude ?? payload.end_longitude),
+			end_location_name: endLocationName,
+			end_location_address: endLocationAddress,
+			end_latitude: endLatitude,
+			end_longitude: endLongitude,
 			estimated_distance_miles: toNumber(
 				payload.estimatedDistanceMiles ?? payload.estimated_distance_miles
 			),

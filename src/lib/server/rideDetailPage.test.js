@@ -124,6 +124,7 @@ after(async () => {
 /**
  * @param {{
  *   slug?: string;
+ *   sourceEventId?: string | null;
  *   hostUserId?: string | null;
  *   hostGroupId?: string | null;
  *   group?: { slug: string; name: string } | null;
@@ -136,6 +137,7 @@ after(async () => {
  */
 function buildRidePageData({
 	slug = 'dawn-to-dusk',
+	sourceEventId = null,
 	hostUserId = null,
 	hostGroupId = null,
 	group = null,
@@ -165,6 +167,7 @@ function buildRidePageData({
 				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
 				start_latitude: 33.4323,
 				start_longitude: -111.9428,
+				source_event_id: sourceEventId,
 				host_user_id: hostUserId,
 				host_group_id: hostGroupId,
 				group
@@ -645,4 +648,76 @@ test('SSR treats map coordinates as a pair and falls back to both series coordin
 		classTokens(el.attribs?.class).has('accessible-map-shell')
 	);
 	assert.equal(overriddenMaps.length, 0);
+});
+
+test('SSR activates showLocalRsvp, SmsPreferencesSheet, local roster copy, and organizer attribution after claiming an imported ride', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+
+	// Before claim: imported ride has source_event_id, no host, and external_event_url
+	const unclaimedImportedData = buildRidePageData({
+		slug: 'the-friday-ride',
+		sourceEventId: 'weeklyrides-the-friday-ride',
+		hostUserId: null,
+		currentUser: { id: 'organizer-1', email: 'taylor@3fp.org' },
+		rideDetails: {
+			external_event_url: 'https://www.meetup.com/friday-ride/events/999/',
+			external_group_url: null,
+			external_organizer_name: 'Friday Night Crew'
+		}
+	});
+	const beforeRender = render(RidePage, { props: { data: unclaimedImportedData } });
+	assert.match(beforeRender.body, /Registration for this ride is hosted externally\./);
+	assert.equal(
+		beforeRender.body.includes('Checking your optional ride text alert preferences…'),
+		false,
+		'Unclaimed external ride must not render SmsPreferencesSheet'
+	);
+	assert.equal(beforeRender.body.includes('No RSVPs yet for the selected occurrence.'), false);
+
+	// After claim: host_user_id is set, external_event_url is cleared, external_group_url & external_organizer_name remain
+	const claimedImportedData = buildRidePageData({
+		slug: 'the-friday-ride',
+		sourceEventId: 'weeklyrides-the-friday-ride',
+		hostUserId: 'organizer-1',
+		currentUser: { id: 'organizer-1', email: 'taylor@3fp.org' },
+		canManage: true,
+		rideDetails: {
+			external_event_url: null,
+			external_group_url: 'https://www.meetup.com/friday-ride/events/999/',
+			external_organizer_name: 'Friday Night Crew'
+		}
+	});
+	const afterRender = render(RidePage, { props: { data: claimedImportedData } });
+	const afterDoc = parseDocument(afterRender.body);
+
+	// 1. SmsPreferencesSheet renders when showLocalRsvp && currentUser
+	assert.match(afterRender.body, /Checking your optional ride text alert preferences…/);
+
+	// 2. Local RSVP controls render in desktop occurrence actions bar
+	const desktopBars = findElements(
+		afterDoc,
+		(el) => el.attribs?.['data-testid'] === 'desktop-occurrence-actions'
+	);
+	assert.equal(desktopBars.length, 1);
+	assert.match(getTextContent(desktopBars[0]), /RSVP/);
+
+	// 3. Empty roster shows local copy instead of external/unclaimed copy
+	assert.match(afterRender.body, /No RSVPs yet for the selected occurrence\./);
+	assert.equal(
+		afterRender.body.includes('Registration for this ride is hosted externally.'),
+		false
+	);
+	assert.equal(
+		afterRender.body.includes('This ride is unclaimed and does not collect RSVPs on 3FP yet.'),
+		false
+	);
+
+	// 4. External organizer attribution remains intact while external event link CTA is removed
+	assert.match(afterRender.body, /External host: Friday Night Crew/);
+	assert.doesNotMatch(
+		afterRender.body,
+		/href="https:\/\/www\.meetup\.com\/friday-ride\/events\/999\/"/
+	);
 });
