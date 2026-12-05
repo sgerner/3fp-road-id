@@ -685,7 +685,7 @@
 		const hadLocalOrServerAuth =
 			hasAuthenticatedSinceSignOut || Boolean(user?.id) || hasServerAuthenticatedState();
 		signOutEpoch += 1;
-		beginServerSessionSignOut('', { broadcast: false });
+		beginServerSessionSignOut('', { broadcast: false, revokeStoredTokens: false });
 		sessionReconciler.cancel();
 		showUserMenu = false;
 		showMobileMenu = false;

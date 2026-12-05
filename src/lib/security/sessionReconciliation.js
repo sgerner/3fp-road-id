@@ -160,17 +160,25 @@ export function createSessionCookieCoordinator({
 	 * @param {string[]} tokens
 	 */
 	function applyRemoteSignOut(tokens) {
+		const newerSessionRemainsAllowed = Boolean(
+			tokens.length > 0 && latestAllowedAccessToken && !tokens.includes(latestAllowedAccessToken)
+		);
 		logoutEpoch += 1;
 		hasBroadcastSignOutInCycle = true;
 		for (const token of tokens) {
 			recordRevokedToken(token);
 		}
 		for (const token of activePostTokenCounts.keys()) {
-			recordRevokedToken(token);
+			if (!newerSessionRemainsAllowed || token !== latestAllowedAccessToken) {
+				recordRevokedToken(token);
+			}
 		}
 		if (!tokens.length || tokens.includes(latestAllowedAccessToken)) {
 			latestAllowedAccessToken = '';
 			allowedTokenRevision += 1;
+		}
+		if (newerSessionRemainsAllowed) {
+			return;
 		}
 		for (const listener of remoteSignOutListeners) {
 			try {
