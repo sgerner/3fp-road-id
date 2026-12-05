@@ -363,7 +363,7 @@ export async function reconcileRegistrarDomainState({
 				registrarOrder: null,
 				accountDomain: null,
 				expiresAtIso: null,
-				autoRenew: true
+				autoRenew: false
 			};
 		}
 
@@ -395,7 +395,7 @@ export async function reconcileRegistrarDomainState({
 						? accountDomain.renew
 						: typeof domainEntry?.autoRenew === 'boolean'
 							? domainEntry.autoRenew
-							: true;
+							: false;
 				return {
 					state: 'purchased_by_us',
 					vercelOrderId: resolvedOrderId,
@@ -431,7 +431,7 @@ export async function reconcileRegistrarDomainState({
 								fallbackDomain?.expiresAt && Number.isFinite(Number(fallbackDomain.expiresAt))
 									? new Date(Number(fallbackDomain.expiresAt)).toISOString()
 									: null,
-							autoRenew: typeof fallbackDomain?.renew === 'boolean' ? fallbackDomain.renew : true
+							autoRenew: typeof fallbackDomain?.renew === 'boolean' ? fallbackDomain.renew : false
 						};
 					}
 				}
@@ -470,7 +470,7 @@ export async function reconcileRegistrarDomainState({
 				accountDomain?.expiresAt && Number.isFinite(Number(accountDomain.expiresAt))
 					? new Date(Number(accountDomain.expiresAt)).toISOString()
 					: null,
-			autoRenew: typeof accountDomain?.renew === 'boolean' ? accountDomain.renew : true
+			autoRenew: typeof accountDomain?.renew === 'boolean' ? accountDomain.renew : false
 		};
 	}
 	if (accountDomain) {
@@ -2205,7 +2205,7 @@ async function completePurchasedDomainOrderAttachment({
 	years,
 	vercelOrderId = null,
 	expiresAtIso = null,
-	autoRenew = true,
+	autoRenew = false,
 	stripeConnectedAccountId = null,
 	stripeCustomerId = null,
 	paymentIntentId = null,
@@ -2257,7 +2257,7 @@ async function completePurchasedDomainOrderAttachment({
 	const fulfilledAtIso = nowDate.toISOString();
 	const renewsAtIso = cleanText(expiresAtIso) || addUtcYearsIso(years, nowDate);
 	const renewalFees = claimedOrder.price_snapshot?.fees?.renewal || null;
-	const resolvedAutoRenew = autoRenew !== false;
+	const resolvedAutoRenew = autoRenew === true;
 	const resolvedVercelOrderId =
 		cleanText(vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
 
@@ -2534,7 +2534,7 @@ async function fulfillDomainOrderAfterPayment({
 	let domainAlreadyPurchased = false;
 	/** @type {string | null} */
 	let reconciledExpiresAtIso = null;
-	let reconciledAutoRenew = true;
+	let reconciledAutoRenew = false;
 	let registrarPurchaseStarted = false;
 	let registrarPurchaseSucceeded = false;
 
@@ -2626,7 +2626,7 @@ async function fulfillDomainOrderAfterPayment({
 				}
 				domainAlreadyPurchased = true;
 				reconciledExpiresAtIso = reconciled.expiresAtIso || null;
-				reconciledAutoRenew = reconciled.autoRenew !== false;
+				reconciledAutoRenew = reconciled.autoRenew === true;
 				const nextOrderId = candidateOrderId;
 				if (nextOrderId && nextOrderId !== vercelOrderId) {
 					vercelOrderId = nextOrderId;
@@ -4609,7 +4609,7 @@ export async function recoverOrRefundDomainOrder({
 				years,
 				vercelOrderId: reconciledOrderId,
 				expiresAtIso: reconciled.expiresAtIso || null,
-				autoRenew: reconciled.autoRenew !== false,
+				autoRenew: reconciled.autoRenew === true,
 				stripeConnectedAccountId: verifiedPayment.stripeConnectedAccountId,
 				stripeCustomerId: verifiedPayment.stripeCustomerId,
 				paymentIntentId: verifiedPayment.paymentIntentId,
@@ -4733,7 +4733,7 @@ export async function recoverOrRefundDomainOrder({
 			const registration = await buyDomainFn({
 				domain,
 				years,
-				autoRenew: true,
+				autoRenew: false,
 				expectedPriceCents: claimedOrder.base_price_cents,
 				contactInformation: claimedOrder.contact_information || {}
 			});

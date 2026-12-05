@@ -1505,9 +1505,9 @@ test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically on
 	assert.equal(savedDomain.domain, 'desertspokes.bike');
 	assert.equal(savedDomain.source, 'registered');
 	assert.equal(savedDomain.status, 'provisioning');
-	assert.equal(savedDomain.auto_renew, true);
-	assert.equal(savedDomain.renewal_enabled, true);
-	assert.equal(savedDomain.renewal_status, 'active');
+	assert.equal(savedDomain.auto_renew, false);
+	assert.equal(savedDomain.renewal_enabled, false);
+	assert.equal(savedDomain.renewal_status, 'paused');
 	assert.equal(savedDomain.stripe_payment_method_id, 'pm_card_visa');
 	assert.ok(savedDomain.renews_at, 'expected renews_at to be populated on fulfillment');
 
@@ -1515,17 +1515,33 @@ test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically on
 	const approxOneYearAheadMs = Date.now() + 360 * 24 * 60 * 60 * 1000;
 	assert.ok(renewsAtMs > approxOneYearAheadMs, 'expected renews_at roughly one year ahead');
 
-	// Verify /api/cron/domain-renewals query shape matches fulfilled domains when due.
+	// New purchases stay out of the renewal charge query until a group opts in.
 	const dueWindowIso = new Date(renewsAtMs + 24 * 60 * 60 * 1000).toISOString();
-	const { data: dueDomains } = await supabase
+	const { data: defaultRenewalDomains } = await supabase
 		.from('group_site_domains')
 		.select('*')
 		.eq('source', 'registered')
 		.eq('renewal_enabled', true)
 		.eq('auto_renew', true)
 		.lte('renews_at', dueWindowIso);
-	assert.equal(dueDomains.length, 1);
-	assert.equal(dueDomains[0].domain, 'desertspokes.bike');
+	assert.equal(defaultRenewalDomains.length, 0);
+
+	await setDomainAutoRenewForGroup({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		domain: 'desertspokes.bike',
+		autoRenew: true,
+		deps: { updateVercelDomainAutoRenew: async () => ({ ok: true }) }
+	});
+	const { data: optedInDomains } = await supabase
+		.from('group_site_domains')
+		.select('*')
+		.eq('source', 'registered')
+		.eq('renewal_enabled', true)
+		.eq('auto_renew', true)
+		.lte('renews_at', dueWindowIso);
+	assert.equal(optedInDomains.length, 1);
+	assert.equal(optedInDomains[0].domain, 'desertspokes.bike');
 });
 
 test('POST /api/groups/[slug]/domains/finalize-payment-intent enforces manager auth and group ownership and surfaces failed orders', async () => {
