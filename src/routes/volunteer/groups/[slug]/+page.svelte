@@ -68,6 +68,7 @@
 	{...explorerProps}
 	{title}
 	{description}
+	scopedClub={Boolean(group)}
 	showCreateButton={false}
 	{groupProfileHref}
 	groupName={group?.name ?? ''}

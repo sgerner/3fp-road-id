@@ -36,6 +36,7 @@
 		user: _user = null,
 		title = 'Volunteer',
 		description = 'Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in.',
+		scopedClub = false,
 		showCreateButton = true,
 		createButtonHref = '/volunteer/new',
 		groupProfileHref = '',
@@ -92,7 +93,11 @@
 	let eventType = $state(initialUrlState.eventType);
 	let view = $state(initialUrlState.view);
 	let mobileFiltersOpen = $state(
-		Boolean(initialUrlState.location || initialUrlState.hostGroupId || initialUrlState.eventType)
+		Boolean(
+			initialUrlState.location ||
+			(!untrack(() => scopedClub) && initialUrlState.hostGroupId) ||
+			initialUrlState.eventType
+		)
 	);
 	let viewerTimezone = $state('UTC');
 	/** @type {HTMLElement | null} */
@@ -101,13 +106,15 @@
 	let searchDebounceTimer;
 	let locationDebounceTimer;
 
+	const effectiveHostGroupId = $derived(scopedClub ? '' : hostGroupId);
+
 	const hasActiveFilters = $derived(
 		Boolean(
 			searchInput.trim() ||
 			appliedSearch.trim() ||
 			locationInput.trim() ||
 			locationQ.trim() ||
-			hostGroupId ||
+			effectiveHostGroupId ||
 			eventType
 		)
 	);
@@ -240,7 +247,7 @@
 
 	const normalizedSearch = $derived(appliedSearch.trim().toLowerCase());
 	const normalizedLocation = $derived(locationQ.trim().toLowerCase());
-	const selectedHostId = $derived(hostGroupId?.trim() ? hostGroupId.trim() : '');
+	const selectedHostId = $derived(effectiveHostGroupId?.trim() ? effectiveHostGroupId.trim() : '');
 	const selectedEventType = $derived(eventType?.trim() ? eventType.trim() : '');
 
 	const currentTime = new Date();
@@ -323,7 +330,7 @@
 		const nextUrl = applyVolunteerUrlState(currentUrl, {
 			search: appliedSearch,
 			location: locationQ,
-			hostGroupId,
+			hostGroupId: scopedClub ? '' : hostGroupId,
 			eventType,
 			view,
 			monthDate: calendarReference,
@@ -343,9 +350,11 @@
 		appliedSearch = restored.search;
 		locationInput = restored.location;
 		locationQ = restored.location;
-		hostGroupId = restored.hostGroupId;
+		hostGroupId = scopedClub ? '' : restored.hostGroupId;
 		eventType = restored.eventType;
-		mobileFiltersOpen = Boolean(restored.location || restored.hostGroupId || restored.eventType);
+		mobileFiltersOpen = Boolean(
+			restored.location || (!scopedClub && restored.hostGroupId) || restored.eventType
+		);
 		view = restored.view;
 		if (restored.monthDate) {
 			calendarReference = restored.monthDate;
@@ -478,92 +487,98 @@
 </script>
 
 <div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-hidden">
-	<!-- HERO -->
-	<section
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
-		aria-labelledby="volunteer-hero-heading"
-	>
-		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+	{#if !scopedClub}
+		<!-- HERO -->
+		<section
+			class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
+			aria-labelledby="volunteer-hero-heading"
 		>
-			<div class="flex flex-col gap-3">
-				<p
-					class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
-				>
-					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
-					<span>Show up for safer streets</span>
-				</p>
-
-				<h1
-					id="volunteer-hero-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
-				>
-					{#if title === 'Volunteer'}
-						A little time can move a <span class="text-primary-500">whole community.</span>
-					{:else}
-						{title}
-					{/if}
-				</h1>
-				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
-					{description}
-				</p>
-			</div>
-
-			<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
-				<a
-					href="#volunteer-directory"
-					class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-				>
-					Find an opportunity
-					<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
-				</a>
-				{#if showCreateButton}
-					<a
-						href={createButtonHref}
-						class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+			<div
+				class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			>
+				<div class="flex flex-col gap-3">
+					<p
+						class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
 					>
-						<IconPlus class="h-4 w-4" /> Create an event
+						<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+						<span>Show up for safer streets</span>
+					</p>
+
+					<h1
+						id="volunteer-hero-heading"
+						class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					>
+						{#if title === 'Volunteer'}
+							A little time can move a <span class="text-primary-500">whole community.</span>
+						{:else}
+							{title}
+						{/if}
+					</h1>
+					<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
+						{description}
+					</p>
+				</div>
+
+				<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
+					<a
+						href="#volunteer-directory"
+						class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+					>
+						Find an opportunity
+						<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
 					</a>
-				{/if}
+					{#if showCreateButton}
+						<a
+							href={createButtonHref}
+							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+						>
+							<IconPlus class="h-4 w-4" /> Create an event
+						</a>
+					{/if}
+				</div>
 			</div>
-		</div>
 
-		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
-		>
-			<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
+			<div
+				class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
+			>
+				<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
 
-			<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
-				{#each heroStats as stat, idx (stat.label)}
-					<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
-						<div class="flex flex-col gap-0.5">
-							<span class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-								0{idx + 1} / Metric
-							</span>
-							<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
-								{stat.label}
+				<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
+					{#each heroStats as stat, idx (stat.label)}
+						<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
+							<div class="flex flex-col gap-0.5">
+								<span class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
+									0{idx + 1} / Metric
+								</span>
+								<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
+									{stat.label}
+								</span>
+							</div>
+							<span
+								class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
+							>
+								{stat.value}
 							</span>
 						</div>
-						<span
-							class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-						>
-							{stat.value}
-						</span>
-					</div>
-				{/each}
+					{/each}
+				</div>
 			</div>
-		</div>
-	</section>
+		</section>
+	{/if}
 
 	<!-- OPPORTUNITY FINDER -->
 	{#if hasUpcomingEvents}
 		<section
-			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {scopedClub
+				? 'border-t-2'
+				: ''}"
 			aria-label="Filter volunteer opportunities"
 		>
 			<div class="grid gap-3">
 				<div
-					class="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
+					class="grid gap-3 {scopedClub
+						? 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]'
+						: 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'}"
 				>
 					<div class="border-surface-700 bg-surface-950 flex border-2">
 						<input
@@ -625,17 +640,19 @@
 							/>
 						</div>
 
-						<select
-							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
-							aria-label="Filter by host group"
-							bind:value={hostGroupId}
-							onchange={handleSelectFilterChange}
-						>
-							<option value="">All groups</option>
-							{#each hostGroups as host (host.id)}
-								<option value={String(host.id)}>{host.name}</option>
-							{/each}
-						</select>
+						{#if !scopedClub}
+							<select
+								class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+								aria-label="Filter by host group"
+								bind:value={hostGroupId}
+								onchange={handleSelectFilterChange}
+							>
+								<option value="">All groups</option>
+								{#each hostGroups as host (host.id)}
+									<option value={String(host.id)}>{host.name}</option>
+								{/each}
+							</select>
+						{/if}
 
 						<select
 							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
@@ -668,7 +685,10 @@
 	<!-- RESULTS + DIRECTORY -->
 	<section
 		id="volunteer-directory"
-		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
+		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12 {scopedClub &&
+		!hasUpcomingEvents
+			? 'border-surface-800 border-t-2'
+			: ''}"
 		bind:this={directoryTopEl}
 		aria-labelledby="directory-heading"
 	>
@@ -680,8 +700,13 @@
 					id="directory-heading"
 					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
 				>
-					Event listings
+					{scopedClub && title !== 'Volunteer' ? title : 'Event listings'}
 				</h2>
+				{#if scopedClub && description}
+					<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed sm:text-base">
+						{description}
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4">
@@ -728,7 +753,7 @@
 								No upcoming shifts scheduled
 							</h3>
 							<p class="text-surface-300 m-0 max-w-2xl text-lg leading-relaxed">
-								{#if groupProfileHref}
+								{#if groupProfileHref || scopedClub}
 									All scheduled event shifts{groupName ? ` for ${groupName}` : ''} have wrapped up for
 									now. Pitch in today through ongoing roles on Get Involved, or return to the group profile
 									for rides, updates, and contact links.
