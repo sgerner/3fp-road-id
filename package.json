@@ -17,6 +17,7 @@
 		"test:server-sanitizer": "node --no-experimental-require-module scripts/check-server-sanitizer.mjs",
 		"test:node-server": "node scripts/test-node-server.mjs && node scripts/test-node-membership-handoff.mjs",
 		"prepare": "svelte-kit sync",
+		"publish:3fp-site": "node scripts/publish-3fp-site.mjs",
 		"seed:rides": "node scripts/seed-rides.mjs",
 		"import:weeklyrides": "node scripts/import-weeklyrides.mjs",
 		"import:btwphx": "node scripts/import-btwphx.mjs",
