@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
-	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
@@ -25,6 +25,15 @@
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
+	const assistantContext = getAssistantContext();
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'learn-library',
+			categorySlug: data?.category?.slug || '',
+			categoryName: data?.category?.name || ''
+		}));
+	});
 
 	/** @type {string} */
 	let searchQuery = $state(untrack(() => data?.initialQuery ?? ''));
@@ -680,107 +689,107 @@
 	</div>
 
 	<!-- ═══════════════════════════════════════════════
-	     NAVIGATOR & SUBCATEGORY FILTER BAND
+	     SUBCATEGORY FILTER BAND
 	═══════════════════════════════════════════════ -->
-	<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
-		<div class="flex flex-col gap-6">
-			<LearnNavigator categorySlug={data.category.slug} categoryName={data.category.name} />
-
-			{#if data.canEdit}
-				<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">
-					<summary
-						class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
-					>
-						<IconSparkles class="h-4 w-4" />
-						<span>Add subcategory</span>
-					</summary>
-					<div class="border-surface-800 border-t-2 p-5">
-						<form
-							method="POST"
-							action="?/createSubcategory"
-							use:enhance
-							class="flex max-w-md flex-col gap-3 sm:flex-row"
+	{#if data.canEdit || subcategories.length > 0 || hasFallbackGroup}
+		<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
+			<div class="flex flex-col gap-6">
+				{#if data.canEdit}
+					<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">
+						<summary
+							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
 						>
-							<input
-								type="text"
-								name="name"
-								class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus-visible:outline-primary-500 h-12 w-full border-2 px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-								placeholder="e.g. Response Templates"
-								required
-							/>
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-12 shrink-0 items-center justify-center gap-2 px-6 text-xs font-black tracking-wider uppercase transition"
+							<IconSparkles class="h-4 w-4" />
+							<span>Add subcategory</span>
+						</summary>
+						<div class="border-surface-800 border-t-2 p-5">
+							<form
+								method="POST"
+								action="?/createSubcategory"
+								use:enhance
+								class="flex max-w-md flex-col gap-3 sm:flex-row"
 							>
-								<IconPlus class="h-4 w-4" />
-								Add
+								<input
+									type="text"
+									name="name"
+									class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus-visible:outline-primary-500 h-12 w-full border-2 px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+									placeholder="e.g. Response Templates"
+									required
+								/>
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-12 shrink-0 items-center justify-center gap-2 px-6 text-xs font-black tracking-wider uppercase transition"
+								>
+									<IconPlus class="h-4 w-4" />
+									Add
+								</button>
+							</form>
+							{#if form?.error}
+								<p class="bg-tertiary-500 text-surface-950 m-0 mt-3 px-4 py-2 text-sm font-bold">
+									{form.error}
+								</p>
+							{/if}
+						</div>
+					</details>
+				{/if}
+
+				{#if subcategories.length > 0 || hasFallbackGroup}
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							aria-pressed={activeSubcategory === 'all'}
+							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
+							'all'
+								? 'bg-primary-500 text-surface-950'
+								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+							onclick={() => (activeSubcategory = 'all')}
+						>
+							All
+						</button>
+						{#if groups.some((g) => g.id === 'uncategorized' && g.articles.length > 0)}
+							<button
+								type="button"
+								aria-pressed={activeSubcategory === 'uncategorized'}
+								class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
+								'uncategorized'
+									? 'bg-primary-500 text-surface-950'
+									: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+								onclick={() => (activeSubcategory = 'uncategorized')}
+							>
+								General
 							</button>
-						</form>
-						{#if form?.error}
-							<p class="bg-tertiary-500 text-surface-950 m-0 mt-3 px-4 py-2 text-sm font-bold">
-								{form.error}
-							</p>
+						{/if}
+						{#each subcategories as sub}
+							<button
+								type="button"
+								aria-pressed={activeSubcategory === sub.slug}
+								class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
+								sub.slug
+									? 'bg-primary-500 text-surface-950'
+									: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+								onclick={() => (activeSubcategory = sub.slug)}
+							>
+								{sub.name}
+							</button>
+						{/each}
+						{#if hasFallbackGroup}
+							<button
+								type="button"
+								aria-pressed={activeSubcategory === 'other-guides'}
+								class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
+								'other-guides'
+									? 'bg-primary-500 text-surface-950'
+									: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+								onclick={() => (activeSubcategory = 'other-guides')}
+							>
+								Other guides
+							</button>
 						{/if}
 					</div>
-				</details>
-			{/if}
-
-			{#if subcategories.length > 0 || hasFallbackGroup}
-				<div class="flex flex-wrap items-center gap-2">
-					<button
-						type="button"
-						aria-pressed={activeSubcategory === 'all'}
-						class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-						'all'
-							? 'bg-primary-500 text-surface-950'
-							: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-						onclick={() => (activeSubcategory = 'all')}
-					>
-						All
-					</button>
-					{#if groups.some((g) => g.id === 'uncategorized' && g.articles.length > 0)}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === 'uncategorized'}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							'uncategorized'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = 'uncategorized')}
-						>
-							General
-						</button>
-					{/if}
-					{#each subcategories as sub}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === sub.slug}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							sub.slug
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = sub.slug)}
-						>
-							{sub.name}
-						</button>
-					{/each}
-					{#if hasFallbackGroup}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === 'other-guides'}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							'other-guides'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = 'other-guides')}
-						>
-							Other guides
-						</button>
-					{/if}
-				</div>
-			{/if}
+				{/if}
+			</div>
 		</div>
-	</div>
+	{/if}
 
 	<!-- ═══════════════════════════════════════════════
 	     REORDER HINT BANNER
