@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
+import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
 import {
 	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
@@ -622,10 +623,13 @@ function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery }) {
 					fallbackExcerpt: cardExcerpt
 				});
 
+	const matchedHref = resolveLearnSectionHref(article, snippetSource.matched_heading);
+
 	return {
 		score: Number(score.toFixed(3)),
 		card_excerpt: cardExcerpt,
 		matched_heading: snippetSource.matched_heading,
+		matched_href: matchedHref,
 		matched_snippet: snippetSource.matched_snippet || cardExcerpt
 	};
 }
@@ -700,6 +704,7 @@ function rankLearnSearchCatalog({
 				...lightweightArticle,
 				card_excerpt: evaluation.card_excerpt,
 				matched_heading: evaluation.matched_heading,
+				matched_href: evaluation.matched_href,
 				matched_snippet: evaluation.matched_snippet
 			},
 			score: evaluation.score
