@@ -5,17 +5,9 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { compile, parse } from 'svelte/compiler';
 import {
-	DIGITAL_ROAD_ID_ALPHABET,
-	DIGITAL_ROAD_ID_CODE_PATTERN,
-	DIGITAL_ROAD_ID_PREFIX,
-	DIGITAL_ROAD_ID_RANDOM_LENGTH,
-	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
-	QR_V3_M_MAX_BYTES,
 	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
 	ensureRoadIdProfileExists,
-	formatPublicResponderProfile,
-	generateDigitalRoadIdCode,
 	isDigitalRoadIdCode,
 	isDigitalRoadIdIssuanceAvailable,
 	issueDigitalRoadIdCodeForUser,
@@ -27,13 +19,15 @@ import {
 } from './roadId.js';
 import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
 import * as profileHydration from '../utils/profileHydration.js';
-import { encodeQrMatrix, renderPrintableQrSheetSvg, renderQrSvg } from '../utils/qr.js';
+import { renderPrintableQrSheetSvg, renderQrSvg } from '../utils/qr.js';
 import {
 	ALLERGY_OPTIONS,
 	BLOOD_TYPE_OPTIONS,
+	DIGITAL_ROAD_ID_ALPHABET,
+	DIGITAL_ROAD_ID_PREFIX,
+	DIGITAL_ROAD_ID_RANDOM_LENGTH,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 	MEDICATION_OPTIONS,
-	ROAD_ID_STRING_FIELDS,
-	hasBloodTypeChanged,
 	isValidRoadIdEmail,
 	normalizeMedicationItem,
 	normalizeRoadIdProfile,
@@ -56,6 +50,10 @@ import {
 	toggleMedicalPreset,
 	validateUnifiedProfileForm
 } from '../utils/profileWorkspace.js';
+
+const DIGITAL_CODE_REGEX = new RegExp(
+	`^${DIGITAL_ROAD_ID_PREFIX}[${DIGITAL_ROAD_ID_ALPHABET}]{${DIGITAL_ROAD_ID_RANDOM_LENGTH}}$`
+);
 
 const readSource = (relativePath) =>
 	fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
@@ -125,7 +123,7 @@ test('pickRoadIdProfileFields trims allowed strings and rejects invalid payloads
 	assert.equal(pickRoadIdProfileFields({ full_name: 'x'.repeat(201) }), null);
 });
 
-test('formatPublicResponderProfile omits user_id while preserving responder fields and ownership', () => {
+test('lookupRoadIdCode omits user_id while preserving responder fields and ownership', async () => {
 	const raw = {
 		user_id: '00000000-0000-0000-0000-000000000099',
 		full_name: 'Maya Chen',
@@ -143,15 +141,52 @@ test('formatPublicResponderProfile omits user_id while preserving responder fiel
 			}
 		]
 	};
+	const serviceSupabase = {
+		from() {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				single() {
+					return Promise.resolve({
+						data: {
+							code: 'BAND0001',
+							profile_id: raw.user_id,
+							profile: raw
+						},
+						error: null
+					});
+				}
+			};
+		}
+	};
 
-	const publicView = formatPublicResponderProfile(raw, false);
+	const publicRes = await lookupRoadIdCode({
+		serviceSupabase,
+		rawCode: 'BAND0001',
+		viewerUserId: null
+	});
+	const publicView = publicRes.profile;
 	assert.ok(publicView);
 	assert.equal('user_id' in publicView, false);
 	assert.equal('profile_id' in publicView.emergency_contacts[0], false);
+	assert.equal(publicView.full_name, 'Maya Chen');
+	assert.equal(publicView.phone, '4805550101');
+	assert.equal(publicView.blood_type, 'A+');
+	assert.equal(publicView.allergies, 'Latex');
+	assert.equal(publicView.medication, 'Albuterol');
 	assert.equal(publicView.claimed, true);
 	assert.equal(publicView.is_owner, false);
 
-	const ownerView = formatPublicResponderProfile(raw, true);
+	const ownerRes = await lookupRoadIdCode({
+		serviceSupabase,
+		rawCode: 'BAND0001',
+		viewerUserId: raw.user_id
+	});
+	const ownerView = ownerRes.profile;
 	assert.ok(ownerView);
 	assert.equal('user_id' in ownerView, false);
 	assert.equal(ownerView.claimed, true);
@@ -478,7 +513,7 @@ function createStatefulRoadIdDb(initial = {}) {
 					.trim()
 					.toLowerCase();
 				const cap = Math.max(1, Number(args.max_digital_codes) || 5);
-				if (!ownerId || !DIGITAL_ROAD_ID_CODE_PATTERN.test(candidate)) {
+				if (!ownerId || !DIGITAL_CODE_REGEX.test(candidate)) {
 					return Promise.resolve({
 						data: [{ status: 'invalid', code: candidate, profile_id: null }],
 						error: null
@@ -681,21 +716,36 @@ function createStatefulRoadIdDb(initial = {}) {
 	};
 }
 
-test('generateDigitalRoadIdCode creates 80-bit base32 qr- codes within the 42-byte Version 3 Level M QR budget', () => {
+test('issueDigitalRoadIdCodeForUser creates 80-bit base32 qr- codes within the 42-byte Version 3 Level M QR budget', async () => {
 	assert.equal(DIGITAL_ROAD_ID_ALPHABET.length, 32);
 	assert.equal(new Set(DIGITAL_ROAD_ID_ALPHABET).size, 32);
 	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH, 16);
 	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH * Math.log2(DIGITAL_ROAD_ID_ALPHABET.length), 80);
-	assert.equal(QR_V3_M_MAX_BYTES, 42);
+
+	const budgetDb = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-qr-budget',
+				full_name: 'Maya Chen',
+				phone: '+14805550101'
+			}
+		]
+	});
 
 	const generated = new Set();
 	for (let i = 0; i < 100; i += 1) {
-		const code = generateDigitalRoadIdCode();
+		const issued = await issueDigitalRoadIdCodeForUser({
+			serviceSupabase: budgetDb,
+			userId: 'rider-qr-budget',
+			maxDigitalCodes: 100
+		});
+		assert.equal(issued.ok, true);
+		const code = String(issued.code || '');
 		generated.add(code);
 		assert.ok(code.startsWith(DIGITAL_ROAD_ID_PREFIX));
 		assert.equal(code.length, DIGITAL_ROAD_ID_PREFIX.length + DIGITAL_ROAD_ID_RANDOM_LENGTH);
 		assert.equal(code.length, 19);
-		assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test(code), true);
+		assert.equal(DIGITAL_CODE_REGEX.test(code), true);
 		assert.equal(ROAD_ID_CODE_PATTERN.test(code), true);
 		assert.equal(isDigitalRoadIdCode(code), true);
 		assert.equal(isDigitalRoadIdCode(`https://3fp.org/roadid/${code}`), true);
@@ -704,24 +754,20 @@ test('generateDigitalRoadIdCode creates 80-bit base32 qr- codes within the 42-by
 		assert.equal(targetUrl, `https://3fp.org/roadid/${code}`);
 		assert.equal(
 			Buffer.byteLength(targetUrl, 'utf8'),
-			QR_V3_M_MAX_BYTES,
+			42,
 			`Expected ${targetUrl} to use the full 42-byte Version 3 Level M capacity`
 		);
-		const matrix = encodeQrMatrix(targetUrl);
-		// QR Version 3 has 17 + 4 * 3 = 29 modules per side
-		assert.equal(matrix.version, 3);
-		assert.equal(matrix.size, 29);
+		// QR Version 3 has 17 + 4 * 3 = 29 modules per side + 2 * 4 quiet zone = 37x37 viewBox
+		assert.match(renderQrSvg(targetUrl), /viewBox="0 0 37 37"/);
 
-		// Confirm 43 bytes steps up to Version 4 (33 modules), proving 16 suffix chars is tight
-		const overBudgetMatrix = encodeQrMatrix(`${targetUrl}a`);
-		assert.equal(overBudgetMatrix.version, 4);
-		assert.equal(overBudgetMatrix.size, 33);
+		// Confirm 43 bytes steps up to Version 4 (33 modules + 2 * 4 quiet zone = 41x41 viewBox)
+		assert.match(renderQrSvg(`${targetUrl}a`), /viewBox="0 0 41 41"/);
 	}
 	assert.equal(generated.size, 100);
 
-	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-23456789'), false);
-	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-0123456789abcdef'), false);
-	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('QR-23456789abcdefgh'), false);
+	assert.equal(DIGITAL_CODE_REGEX.test('qr-23456789'), false);
+	assert.equal(DIGITAL_CODE_REGEX.test('qr-0123456789abcdef'), false);
+	assert.equal(DIGITAL_CODE_REGEX.test('QR-23456789abcdefgh'), false);
 	assert.equal(isDigitalRoadIdCode('3feetpls'), false);
 	assert.equal(isDigitalRoadIdCode('BAND0001'), false);
 	assert.equal(isDigitalRoadIdCode('qr-'), false);
@@ -752,7 +798,7 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 	});
 	assert.equal(first.ok, true);
 	assert.equal(first.status, 201);
-	assert.ok(first.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(first.code));
+	assert.ok(first.code && DIGITAL_CODE_REGEX.test(first.code));
 	assert.equal(first.profile?.full_name, 'Elena Vance');
 	assert.equal(first.profile?.phone, '+14805550177');
 	assert.equal(first.codes?.length, 3);
@@ -1097,23 +1143,38 @@ test('unlinkRoadIdCodeForUser permanently deletes qr- rows while resetting physi
 });
 
 test('local vector QR generator builds valid finder/timing patterns and standalone SVG sheets without external URLs', () => {
-	const matrix = encodeQrMatrix('https://3fp.org/roadid/3feetpls');
-	assert.ok(matrix.size >= 25);
-	// Top-left finder corners and center must be dark; separator ring must be light
-	assert.equal(matrix.modules[0][0], 1);
-	assert.equal(matrix.modules[0][6], 1);
-	assert.equal(matrix.modules[6][0], 1);
-	assert.equal(matrix.modules[3][3], 1);
-	assert.equal(matrix.modules[7][7], 0);
-	// Dark module is always set at (size - 8, 8)
-	assert.equal(matrix.modules[matrix.size - 8][8], 1);
-
 	const singleSvg = renderQrSvg('https://3fp.org/roadid/3feetpls', {
 		label: 'Scan <Emergency> & "ID"'
 	});
 	assert.match(singleSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
 	assert.match(singleSvg, /Scan &lt;Emergency&gt; &amp; &quot;ID&quot;/);
 	assert.doesNotMatch(singleSvg, /<image|<script|xlink:href/i);
+
+	const viewBoxMatch = singleSvg.match(/viewBox="0 0 (\d+) \1"/);
+	assert.ok(viewBoxMatch);
+	const quiet = 4;
+	const size = Number(viewBoxMatch[1]) - quiet * 2;
+	assert.ok(size >= 25);
+
+	const modules = Array.from({ length: size }, () => Array(size).fill(0));
+	const pathMatch = singleSvg.match(/<path d="([^"]+)"/);
+	assert.ok(pathMatch);
+	for (const runMatch of pathMatch[1].matchAll(/M(\d+) (\d+)h(\d+)v1h-\d+z/g)) {
+		const c0 = Number(runMatch[1]) - quiet;
+		const r = Number(runMatch[2]) - quiet;
+		const run = Number(runMatch[3]);
+		for (let dx = 0; dx < run; dx += 1) {
+			modules[r][c0 + dx] = 1;
+		}
+	}
+	// Top-left finder corners and center must be dark; separator ring must be light
+	assert.equal(modules[0][0], 1);
+	assert.equal(modules[0][6], 1);
+	assert.equal(modules[6][0], 1);
+	assert.equal(modules[3][3], 1);
+	assert.equal(modules[7][7], 0);
+	// Dark module is always set at (size - 8, 8)
+	assert.equal(modules[size - 8][8], 1);
 
 	const sheetSvg = renderPrintableQrSheetSvg({
 		codes: ['BAND0001', 'SPARE002'],
@@ -1140,11 +1201,18 @@ test('normalizeRoadIdProfile sets empty string defaults for missing or nullable 
 		medication: ''
 	});
 
+	const stringFields = /** @type {const} */ ([
+		'full_name',
+		'phone',
+		'blood_type',
+		'allergies',
+		'medication'
+	]);
 	const signedInEmpty = normalizeRoadIdProfile(undefined, { id: 'user-123' });
 	assert.equal(signedInEmpty.user_id, 'user-123');
 	assert.equal(signedInEmpty.claimed, true);
 	assert.equal(signedInEmpty.is_owner, true);
-	for (const field of ROAD_ID_STRING_FIELDS) {
+	for (const field of stringFields) {
 		assert.equal(signedInEmpty[field], '');
 	}
 
@@ -1168,7 +1236,7 @@ test('normalizeRoadIdProfile sets empty string defaults for missing or nullable 
 	assert.equal(nullableDbProfile.allergies, '');
 	assert.equal(nullableDbProfile.medication, '');
 	assert.deepEqual(nullableDbProfile.emergency_contacts, [{ id: 'c1', contact_name: 'Alex' }]);
-	for (const field of ROAD_ID_STRING_FIELDS) {
+	for (const field of stringFields) {
 		assert.equal(typeof nullableDbProfile[field], 'string');
 	}
 
@@ -1188,18 +1256,6 @@ test('normalizeRoadIdProfile sets empty string defaults for missing or nullable 
 	assert.equal(otherOwnersProfile.user_id, null);
 	assert.equal(otherOwnersProfile.claimed, true);
 	assert.equal(otherOwnersProfile.is_owner, false);
-});
-
-test('hasBloodTypeChanged skips unchanged picker blurs and detects selections or clears', () => {
-	assert.equal(hasBloodTypeChanged('O+', 'O+'), false);
-	assert.equal(hasBloodTypeChanged('', ''), false);
-	assert.equal(hasBloodTypeChanged(null, ''), false);
-	assert.equal(hasBloodTypeChanged(undefined, ''), false);
-
-	assert.equal(hasBloodTypeChanged('O+', 'A-'), true);
-	assert.equal(hasBloodTypeChanged('', 'AB+'), true);
-	assert.equal(hasBloodTypeChanged(null, 'B+'), true);
-	assert.equal(hasBloodTypeChanged('O+', ''), true);
 });
 
 test('isValidRoadIdEmail accepts plus-tagged and 5+ char TLD addresses and rejects malformed input', () => {
@@ -1479,7 +1535,7 @@ function ensureRoadIdRouteHooks() {
 	});
 }
 
-test('formatPublicResponderProfile, seed helpers, and GET /api/v1/code/[code] never expose @-containing full_name emails', async () => {
+test('lookupRoadIdCode, seed helpers, and GET /api/v1/code/[code] never expose @-containing full_name emails', async () => {
 	const emailProfile = {
 		user_id: 'user-email-1',
 		full_name: 'private.rider+magic@3fp.org',
@@ -1489,9 +1545,57 @@ test('formatPublicResponderProfile, seed helpers, and GET /api/v1/code/[code] ne
 		medication: 'Albuterol',
 		emergency_contacts: []
 	};
+	const emailLookupStub = {
+		from(/** @type {string} */ table) {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				single() {
+					return Promise.resolve({
+						data: {
+							code: 'BAND0001',
+							profile_id: emailProfile.user_id,
+							profile: emailProfile
+						},
+						error: null
+					});
+				},
+				maybeSingle() {
+					return Promise.resolve({
+						data:
+							table === 'profiles'
+								? {
+										full_name: 'private.rider+magic@3fp.org',
+										phone: '+14805550101',
+										emergency_contact_name: null,
+										emergency_contact_phone: null
+									}
+								: null,
+						error: null
+					});
+				}
+			};
+		}
+	};
 
-	assert.equal(formatPublicResponderProfile(emailProfile, false)?.full_name, '');
-	assert.equal(formatPublicResponderProfile(emailProfile, true)?.full_name, '');
+	const publicLookup = await lookupRoadIdCode({
+		serviceSupabase: emailLookupStub,
+		rawCode: 'BAND0001',
+		viewerUserId: null
+	});
+	const ownerLookup = await lookupRoadIdCode({
+		serviceSupabase: emailLookupStub,
+		rawCode: 'BAND0001',
+		viewerUserId: 'user-email-1'
+	});
+	assert.equal(publicLookup.profile?.full_name, '');
+	assert.equal(publicLookup.profile?.is_owner, false);
+	assert.equal(ownerLookup.profile?.full_name, '');
+	assert.equal(ownerLookup.profile?.is_owner, true);
 
 	// Seed helpers also avoid persisting email-valued fallback names
 	/** @type {any[]} */
