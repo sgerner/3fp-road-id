@@ -33,7 +33,7 @@
 <div
 	class={preview
 		? 'bg-surface-950 text-surface-50 border-surface-500 @container flex min-w-0 flex-col border-2'
-		: '@container flex min-w-0 flex-col gap-10'}
+		: '@container flex min-w-0 flex-col gap-6 sm:gap-10'}
 >
 	{#if preview}
 		<div
@@ -54,43 +54,55 @@
 	{/if}
 
 	<div
-		class={preview ? 'grid grid-cols-1 gap-8 p-6' : 'grid grid-cols-1 gap-12 @[48rem]:grid-cols-2'}
+		class={preview
+			? 'grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6'
+			: 'grid grid-cols-1 gap-4 @[48rem]:grid-cols-2 @[48rem]:gap-12'}
 	>
-		<div class="flex min-w-0 flex-col gap-5">
-			<h3 class="text-surface-50! m-0 min-w-0 text-2xl font-black wrap-anywhere uppercase">
+		<div class="flex min-w-0 flex-col gap-1.5 sm:gap-5">
+			<h3
+				class="text-surface-50! m-0 min-w-0 text-lg font-black wrap-anywhere uppercase sm:text-2xl"
+			>
 				Emergency Information
 			</h3>
 			<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
-				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div
+					class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-1.5 sm:items-center sm:py-3.5"
+				>
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Name</span>
-					<strong class="min-w-0 text-right text-lg font-black wrap-anywhere">
+					<strong class="min-w-0 text-right text-base font-black wrap-anywhere sm:text-lg">
 						{fullName || 'Not provided'}
 					</strong>
 				</div>
 
-				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div
+					class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-1.5 sm:items-center sm:py-3.5"
+				>
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Phone</span>
 					{#if rawPhone && dialablePhone}
 						<a
 							href={`tel:${dialablePhone}`}
-							class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-3.5 py-2 text-base font-black whitespace-nowrap transition"
+							class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-3 py-1.5 text-sm font-black whitespace-nowrap transition sm:px-3.5 sm:py-2 sm:text-base"
 						>
 							<IconPhone class="h-4 w-4 shrink-0" />
 							{formatPhoneNumber(rawPhone)}
 						</a>
 					{:else if rawPhone}
-						<span class="text-base font-black wrap-anywhere">{rawPhone}</span>
+						<span class="text-sm font-black wrap-anywhere sm:text-base">{rawPhone}</span>
 					{:else}
 						<span class="text-surface-300 text-sm">Not provided</span>
 					{/if}
 				</div>
 
-				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div
+					class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-1.5 sm:items-center sm:py-3.5"
+				>
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 						Blood Type
 					</span>
 					{#if bloodType}
-						<strong class="bg-tertiary-500 text-surface-950 px-3 py-1 text-base font-black">
+						<strong
+							class="bg-tertiary-500 text-surface-950 px-2.5 py-0.5 text-sm font-black sm:px-3 sm:py-1 sm:text-base"
+						>
 							{bloodType}
 						</strong>
 					{:else}
@@ -98,12 +110,14 @@
 					{/if}
 				</div>
 
-				<div class="flex items-start justify-between gap-4 py-3.5">
+				<div class="flex items-start justify-between gap-4 py-1.5 sm:py-3.5">
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 						Allergies
 					</span>
 					{#if allergiesText}
-						<strong class="max-w-[70%] min-w-0 text-right font-bold break-words">
+						<strong
+							class="max-w-[70%] min-w-0 text-right text-sm font-bold break-words sm:text-base"
+						>
 							{allergiesText}
 						</strong>
 					{:else}
@@ -111,12 +125,14 @@
 					{/if}
 				</div>
 
-				<div class="flex items-start justify-between gap-4 py-3.5">
+				<div class="flex items-start justify-between gap-4 py-1.5 sm:py-3.5">
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 						Medication
 					</span>
 					{#if medicationText}
-						<strong class="max-w-[70%] min-w-0 text-right font-bold break-words">
+						<strong
+							class="max-w-[70%] min-w-0 text-right text-sm font-bold break-words sm:text-base"
+						>
 							{medicationText}
 						</strong>
 					{:else}
@@ -126,18 +142,22 @@
 			</div>
 		</div>
 
-		<div class="flex min-w-0 flex-col gap-5">
-			<h3 class="text-surface-50! m-0 min-w-0 text-2xl font-black wrap-anywhere uppercase">
+		<div class="flex min-w-0 flex-col gap-1.5 sm:gap-5">
+			<h3
+				class="text-surface-50! m-0 min-w-0 text-lg font-black wrap-anywhere uppercase sm:text-2xl"
+			>
 				Emergency Contacts
 			</h3>
-			<div class="border-surface-50 border-t-2 pt-3">
+			<div class="border-surface-50 border-t-2 pt-1.5 sm:pt-3">
 				{#if visibleContacts.length}
 					<ul class="divide-surface-800 m-0 list-none divide-y p-0">
 						{#each visibleContacts as contact, idx (contact.id ?? `${contact.contact_name}-${idx}`)}
 							{@const contactPhone = normalizePhoneNumber(contact.contact_phone)}
-							<li class="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1">
+							<li
+								class="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 sm:gap-3 sm:py-3.5 sm:first:pt-1"
+							>
 								<div class="min-w-0">
-									<strong class="block font-black wrap-anywhere uppercase">
+									<strong class="block text-sm font-black wrap-anywhere uppercase sm:text-base">
 										{contact.contact_name || 'Emergency Contact'}
 									</strong>
 									{#if contact.contact_relationship}
@@ -149,7 +169,7 @@
 								{#if contactPhone}
 									<a
 										href={`tel:${contactPhone}`}
-										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-sm font-black whitespace-nowrap uppercase transition"
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-3.5 py-1.5 text-sm font-black whitespace-nowrap uppercase transition sm:px-4 sm:py-2"
 									>
 										<IconPhone class="h-4 w-4 shrink-0" />
 										{formatPhoneNumber(contact.contact_phone)}
@@ -161,7 +181,7 @@
 						{/each}
 					</ul>
 				{:else}
-					<p class="text-surface-300 m-0 py-2 text-sm">No emergency contacts provided.</p>
+					<p class="text-surface-300 m-0 py-1.5 text-sm sm:py-2">No emergency contacts provided.</p>
 				{/if}
 			</div>
 		</div>

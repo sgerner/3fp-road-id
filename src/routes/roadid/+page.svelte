@@ -2,7 +2,6 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconContact from '@lucide/svelte/icons/contact';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
-	import IconUserCircle2 from '@lucide/svelte/icons/circle-user-round';
 	import CrashResponse from '#lib/components/CrashResponse.svelte';
 	import AlertSystem from '#lib/components/AlertSystem.svelte';
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
@@ -59,13 +58,34 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-4 pt-2">
-					<a
-						href="/profile#road-id"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-700 hover:text-surface-50 dark:hover:bg-surface-50 dark:hover:text-surface-950 inline-flex min-h-11 items-center gap-2.5 px-6 py-3 text-sm font-black tracking-wide uppercase transition"
-					>
-						<span>Manage Emergency ID</span>
-						<IconArrowRight class="h-4 w-4 shrink-0" />
-					</a>
+					{#if currentUser}
+						<a
+							href="/profile#road-id"
+							class="bg-primary-500 text-surface-950 hover:bg-secondary-700 hover:text-surface-50 dark:hover:bg-surface-50 dark:hover:text-surface-950 inline-flex min-h-11 items-center gap-2.5 px-7 py-4 text-sm font-black tracking-wide uppercase transition"
+						>
+							<span>Manage Emergency ID</span>
+							<IconArrowRight class="h-4 w-4 shrink-0" />
+						</a>
+					{:else}
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-secondary-700 hover:text-surface-50 dark:hover:bg-surface-50 dark:hover:text-surface-950 inline-flex min-h-11 items-center gap-2.5 px-7 py-4 text-sm font-black tracking-wide uppercase transition"
+							onclick={(event) => {
+								event.stopPropagation();
+								window.dispatchEvent(
+									new CustomEvent('open-login', {
+										detail: {
+											returnTo: '/profile#road-id',
+											message: 'Sign in to manage your Emergency ID and linked bracelets.'
+										}
+									})
+								);
+							}}
+						>
+							<span>Sign in for Emergency ID</span>
+							<IconArrowRight class="h-4 w-4 shrink-0" />
+						</button>
+					{/if}
 					<a
 						href="/roadid/3feetpls"
 						class="border-surface-950-50 text-surface-950-50 hover:bg-secondary-500 hover:border-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition"
@@ -93,8 +113,8 @@
 							Rider Safety &amp; Linked Bracelets
 						</h2>
 						<p class="text-surface-800-200 m-0 text-sm leading-relaxed">
-							Edit your blood type, allergies, medications, emergency contacts, and backup vector QR
-							stickers in your unified profile.
+							Edit your blood type, allergies, medications, emergency contacts, and printable QR
+							labels in your unified profile.
 							{#if safetySummary}
 								Currently saved:
 								<strong class="text-surface-950-50">
@@ -134,15 +154,14 @@
 						<strong class="text-tertiary-700 dark:text-tertiary-500 uppercase"
 							>Production Update:</strong
 						>
-						New wristband orders are paused while we evaluate tariff impacts. Existing bracelets and printable
-						QR stickers stay fully supported.
+						New wristband orders are paused; existing bracelets and digital QR stickers remain active.
 					</p>
 				{:else}
 					<div class="flex min-w-0 flex-col gap-3">
 						<span
 							class="bg-tertiary-500 text-surface-950 self-start px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
 						>
-							Important Update
+							Production Update
 						</span>
 						<h2
 							id="roadid-update-heading"
@@ -150,40 +169,12 @@
 						>
 							New wristband orders paused
 						</h2>
-						<ul
-							class="text-surface-800-200 m-0 list-inside list-disc space-y-2 pl-1 text-sm leading-relaxed"
-						>
-							<li>
-								<strong class="text-surface-950-50">New orders paused</strong> while we evaluate tariff
-								impacts
-							</li>
-							<li>Existing bracelets &amp; profiles stay fully supported</li>
-							<li>
-								Generate a digital QR code &amp; print vector stickers anytime from your Emergency
-								ID workspace
-							</li>
-							<li>We’ll post updates as soon as production resumes</li>
-						</ul>
+						<p class="text-surface-800-200 m-0 text-sm leading-relaxed">
+							New silicone wristband orders are paused while we evaluate tariff impacts. Existing In
+							Case bracelets remain fully supported, and any rider can mint a free digital
+							<code class="font-mono font-bold">qr-</code> code for helmet, frame, or wallet stickers.
+						</p>
 					</div>
-
-					<button
-						type="button"
-						class="border-surface-950-50 text-surface-950-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center gap-2 self-start border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-						onclick={(event) => {
-							event.stopPropagation();
-							window.dispatchEvent(
-								new CustomEvent('open-login', {
-									detail: {
-										returnTo: '/roadid',
-										message: 'Sign in to view your linked bracelets and manage your Emergency ID.'
-									}
-								})
-							);
-						}}
-					>
-						<IconUserCircle2 class="h-4 w-4 shrink-0" />
-						Rider Sign In
-					</button>
 				{/if}
 			</aside>
 		</div>
@@ -219,12 +210,9 @@
 				<ul
 					class="border-surface-200-800 text-surface-800-200 m-0 list-inside list-disc space-y-2.5 border-t pt-5 text-base leading-relaxed"
 				>
-					<li>
-						Durable silicone wristband or printable vector QR sticker with a unique roadside code
-					</li>
-					<li>Scan with any phone camera to open your roadside responder screen</li>
-					<li>Shows blood type, allergies, medications, and tap-to-call emergency contacts</li>
-					<li>Enables first responders and fellow riders to act quickly and accurately</li>
+					<li>Scans with any phone camera—no app or responder login required</li>
+					<li>Opens a compact read-only responder card with one-tap call links</li>
+					<li>Works across existing In Case wristbands and self-printed vector QR labels</li>
 				</ul>
 			</div>
 
@@ -257,8 +245,7 @@
 						<strong class="text-secondary-700 dark:text-primary-500"
 							>1. Claim a bracelet or generate a digital QR code:</strong
 						>
-						Scan an In Case wristband, enter its code, or mint a printable
-						<code class="font-mono font-bold">qr-</code> sticker code in one click inside
+						Link an In Case code or mint a <code class="font-mono font-bold">qr-</code> code in
 						<a
 							href="/profile#road-id"
 							class="text-secondary-700 dark:text-primary-500 font-bold underline"
@@ -267,17 +254,15 @@
 					</p>
 					<p class="m-0">
 						<strong class="text-secondary-700 dark:text-primary-500"
-							>2. Complete medical details &amp; print stickers:</strong
+							>2. Save medical details &amp; contacts:</strong
 						>
-						Update emergency overrides, allergies, medications, and contacts in one place—then print vector
-						QR labels for helmets, bike frames, or wallet cards.
+						Keep emergency overrides, allergies, medications, and contacts updated in one workspace.
 					</p>
 					<p class="m-0">
 						<strong class="text-secondary-700 dark:text-primary-500"
-							>3. Instant roadside access:</strong
+							>3. Print or retire codes anytime:</strong
 						>
-						Scanning your wristband or printed sticker opens the fast read-only responder card immediately,
-						and unlinking a retired sticker permanently disables its QR URL.
+						Download vector QR sheets locally, and unlink retired stickers to disable their URLs.
 					</p>
 				</div>
 			</div>
@@ -301,7 +286,7 @@
 			</summary>
 			<div class="px-4 pb-4">
 				<div class="mt-4">
-					<CrashResponse />
+					<CrashResponse showHeader={false} />
 				</div>
 			</div>
 		</details>
@@ -311,7 +296,7 @@
 			</summary>
 			<div class="px-4 pb-4">
 				<div class="mt-4">
-					<AlertSystem />
+					<AlertSystem showHeader={false} />
 				</div>
 			</div>
 		</details>
