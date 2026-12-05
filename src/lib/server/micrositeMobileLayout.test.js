@@ -400,7 +400,9 @@ before(async () => {
 		return id;
 	};
 
+	/** @type {import('vite').ViteDevServer | null} */
 	let vite = null;
+
 	const server = http.createServer(async (req, res) => {
 		try {
 			if (!vite) {

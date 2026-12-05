@@ -1365,9 +1365,17 @@ test('Road ID checklists pair adaptive foreground and surface tokens across colo
 		assert.match(detailsClass, /\bborder-surface-700-300\b/);
 		assert.match(summaryClass, /\btext-surface-950-50\b/);
 	}
-	assert.match(roadIdLanding, /<div class="mt-4">\s*<CrashResponse \/>\s*<\/div>/);
-	assert.match(roadIdLanding, /<div class="mt-4">\s*<AlertSystem \/>\s*<\/div>/);
+	assert.match(
+		roadIdLanding,
+		/<div class="mt-4">\s*<CrashResponse showHeader=\{false\} \/>\s*<\/div>/
+	);
+	assert.match(
+		roadIdLanding,
+		/<div class="mt-4">\s*<AlertSystem showHeader=\{false\} \/>\s*<\/div>/
+	);
 
+	assert.match(crashResponse, /let\s*\{\s*showHeader\s*=\s*true\s*\}\s*=\s*\$props\(\)/);
+	assert.match(alertSystem, /let\s*\{\s*showHeader\s*=\s*true\s*\}\s*=\s*\$props\(\)/);
 	assert.match(
 		crashResponse,
 		/<div class="[^"]*\bbg-surface-50-950\b[^"]*\btext-surface-950-50\b[^"]*">/
@@ -1376,6 +1384,72 @@ test('Road ID checklists pair adaptive foreground and surface tokens across colo
 		alertSystem,
 		/<div class="[^"]*\bbg-surface-50-950\b[^"]*\btext-surface-950-50\b[^"]*">/
 	);
+});
+
+test('Emergency ID routes deduplicate QR/sign-in/alert controls and compact /roadid/[code] scan chrome', () => {
+	const rootLayout = readSource('../../routes/+layout.svelte');
+	const profilePage = readSource('../../routes/profile/+page.svelte');
+	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
+	const codePage = readSource('../../routes/roadid/[code]/+page.svelte');
+	const hostHelper = readSource('../microsites/host.js');
+
+	// Root shell routing stays unchanged while /roadid/* scans omit assistant and header Log in
+	assert.match(hostHelper, /export function resolveRootLayoutWrapperMode\(/);
+	assert.doesNotMatch(hostHelper, /\/roadid/);
+	assert.match(
+		rootLayout,
+		/const isRoadIdScanRoute = \$derived\(\/\^\\\/roadid\\\/\[\^\/\]\+\/\.test\(page\.url\.pathname\)\)/
+	);
+	assert.match(rootLayout, /\{#if !isRoadIdScanRoute\}\s*<LazyGlobalAssistant\b/);
+	assert.match(rootLayout, /\{:else if !isRoadIdScanRoute\}\s*<button[\s\S]*?>[\s\S]*?Log in/);
+
+	// #panel-road-id renders one Generate Digital QR Code button, one bg-error-500 claimError alert, and prerequisite note
+	const qrButtons = [...profilePage.matchAll(/Generate Digital QR Code/g)];
+	assert.equal(qrButtons.length, 1);
+	const claimErrorAlerts = [...profilePage.matchAll(/\{#if claimError\}[\s\S]*?\{claimError\}/g)];
+	assert.equal(claimErrorAlerts.length, 1);
+	assert.match(claimErrorAlerts[0][0], /\bbg-error-500\b/);
+	assert.doesNotMatch(claimErrorAlerts[0][0], /\bbg-tertiary-500\b/);
+	assert.doesNotMatch(profilePage, /No bracelets or digital QR codes linked yet/);
+	assert.match(
+		profilePage,
+		/Claim a bracelet or generate a digital[\s\S]*?qr-[\s\S]*?unlock printable sticker sheets/i
+	);
+
+	// Signed-out /profile#road-id keeps Log in / Register as sole sign-in CTA targeting /profile#road-id
+	assert.doesNotMatch(profilePage, /Sign in for Emergency ID/);
+	const profileOpenLogin = [...profilePage.matchAll(/new CustomEvent\('open-login'/g)];
+	assert.equal(profileOpenLogin.length, 1);
+	assert.match(
+		profilePage,
+		/hash === '#road-id' \|\| hash === '#safety'\s*\?\s*'\/profile#road-id'/
+	);
+
+	// Signed-out /roadid exposes one sign-in action targeting /profile#road-id and removes Rider Sign In
+	assert.doesNotMatch(roadIdLanding, /Rider Sign In/);
+	assert.doesNotMatch(roadIdLanding, /returnTo:\s*'\/roadid'/);
+	const landingOpenLogin = [...roadIdLanding.matchAll(/new CustomEvent\('open-login'/g)];
+	assert.equal(landingOpenLogin.length, 1);
+	assert.match(roadIdLanding, /returnTo:\s*'\/profile#road-id'/);
+
+	// /roadid/[code] replaces slogan hero with compact Code bar, gates Tabs, moves isOwner below card, and uses bg-error-500 alerts
+	assert.doesNotMatch(codePage, /Every rider is/);
+	assert.match(codePage, /Code: \{code\}/);
+	const notFoundIdx = codePage.indexOf('{#if notFound}');
+	const unclaimedIdx = codePage.indexOf('{:else if !isClaimed}');
+	const tabsIdx = codePage.indexOf('<Tabs ');
+	assert.ok(notFoundIdx >= 0 && unclaimedIdx > notFoundIdx && tabsIdx > unclaimedIdx);
+	const responderCardIdx = codePage.indexOf('<RoadIdResponderCard');
+	const isOwnerIdx = codePage.indexOf('{#if isOwner}');
+	assert.ok(responderCardIdx >= 0 && isOwnerIdx > responderCardIdx);
+	const codeErrorAlerts = [...codePage.matchAll(/\{#if errorMessage\}[\s\S]*?\{errorMessage\}/g)];
+	assert.equal(codeErrorAlerts.length, 3);
+	for (const [alertBlock] of codeErrorAlerts) {
+		assert.match(alertBlock, /\bbg-error-500\b/);
+		assert.doesNotMatch(alertBlock, /\bbg-tertiary-500\b/);
+	}
+	assert.match(codePage, /<CrashResponse showHeader=\{false\} \/>/);
+	assert.match(codePage, /<AlertSystem showHeader=\{false\} \/>/);
 });
 
 let roadIdHooksRegistered = false;
