@@ -1,6 +1,11 @@
+import { createHmac } from 'node:crypto';
+import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import * as env from '$app/env/private';
 import { shouldAutoUpdateExistingDnsRecord } from '#lib/server/emailDomainRules';
+import { timingSafeStringEqual } from '#lib/server/security';
 import { Vercel } from '@vercel/sdk';
+
+export const DOMAIN_OWNERSHIP_TXT_LABEL = '_3fp-verify';
 
 function cleanText(value) {
 	if (value === null || value === undefined) return '';
@@ -53,14 +58,12 @@ function getTeamContext() {
 	};
 }
 
-function getProjectIdOrName() {
-	const projectIdOrName =
-		cleanText(env.VERCEL_MICROSITE_PROJECT_ID || process.env.VERCEL_MICROSITE_PROJECT_ID) ||
-		cleanText(env.VERCEL_PROJECT_ID || process.env.VERCEL_PROJECT_ID);
-	if (!projectIdOrName) {
-		throw new Error('VERCEL_MICROSITE_PROJECT_ID (or VERCEL_PROJECT_ID) is not configured.');
-	}
-	return projectIdOrName;
+function getDomainVerifySecret() {
+	return (
+		cleanText(env.DOMAIN_VERIFY_SECRET || process.env.DOMAIN_VERIFY_SECRET) ||
+		cleanText(env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+		'3fp-domain-ownership-v1'
+	);
 }
 
 function mapVerificationToDns(verification = []) {
@@ -170,95 +173,165 @@ function sameDnsRecordKey(existing, next) {
 	return existingType === nextType && existingName === nextName;
 }
 
-export async function addDomainToMicrositeProject(domain) {
-	const vercel = getVercelClient();
+function isDnsLookupMissingOrTransientError(error) {
+	const code = cleanText(error?.code).toUpperCase();
+	return [
+		'ENODATA',
+		'ENOTFOUND',
+		'ETIMEOUT',
+		'ESERVFAIL',
+		'EREFUSED',
+		'EAI_AGAIN',
+		'EBADRESP',
+		'ECANCELLED'
+	].includes(code);
+}
+
+/**
+ * Builds the expected `_3fp-verify.<domain>` DNS `TXT` record for first-party
+ * domain ownership verification, preserving an existing `_3fp-verify` token if
+ * one was already persisted for the domain.
+ *
+ * @param {{
+ *   domain: string,
+ *   groupId?: string | null,
+ *   existingVerification?: any[],
+ *   token?: string | null
+ * }} options
+ */
+export function buildDomainOwnershipTxtRecord({
+	domain,
+	groupId = '',
+	existingVerification = [],
+	token = ''
+}) {
 	const normalized = assertDomain(domain);
-	const response = await vercel.projects.addProjectDomain({
-		idOrName: getProjectIdOrName(),
-		...getTeamContext(),
-		requestBody: {
-			name: normalized
+	const recordDomain = `${DOMAIN_OWNERSHIP_TXT_LABEL}.${normalized}`;
+	let expectedValue = cleanText(token);
+
+	if (!expectedValue && Array.isArray(existingVerification)) {
+		for (const item of existingVerification) {
+			const itemType = cleanText(item?.type).toUpperCase();
+			const itemDomain = normalizeDnsName(item?.domain || item?.name);
+			const itemValue = cleanText(item?.value);
+			if (
+				itemType === 'TXT' &&
+				itemValue &&
+				(itemDomain === recordDomain || itemDomain === DOMAIN_OWNERSHIP_TXT_LABEL)
+			) {
+				expectedValue = itemValue;
+				break;
+			}
 		}
+	}
+
+	if (!expectedValue) {
+		const digest = createHmac('sha256', getDomainVerifySecret())
+			.update(`${cleanText(groupId).toLowerCase()}:${normalized}`)
+			.digest('hex')
+			.slice(0, 32);
+		expectedValue = `3fp-verify=${digest}`;
+	}
+
+	return {
+		type: 'TXT',
+		domain: recordDomain,
+		value: expectedValue,
+		reason: 'Verifies domain ownership for 3 Feet Please.'
+	};
+}
+
+/**
+ * Verifies domain ownership by querying DNS `TXT` records at `_3fp-verify.<domain>`.
+ *
+ * @param {string} domain
+ * @param {{
+ *   groupId?: string | null,
+ *   verification?: any[],
+ *   expectedValue?: string | null,
+ *   resolveTxt?: (hostname: string) => Promise<Array<string[] | string>>
+ * }} [options]
+ */
+export async function verifyDomainOwnershipTxt(domain, options = {}) {
+	const normalized = assertDomain(domain);
+	const expectedRecord = buildDomainOwnershipTxtRecord({
+		domain: normalized,
+		groupId: options.groupId,
+		existingVerification: options.verification,
+		token: options.expectedValue
 	});
+	const resolveTxtFn =
+		options.resolveTxt || /** @type {any} */ (globalThis).__domainTestResolveTxt || dnsResolveTxt;
+
+	/** @type {Array<string[] | string>} */
+	let txtAnswers = [];
+	try {
+		const resolved = await resolveTxtFn(expectedRecord.domain);
+		txtAnswers = Array.isArray(resolved) ? resolved : [];
+	} catch (error) {
+		if (!isDnsLookupMissingOrTransientError(error)) {
+			throw error;
+		}
+		txtAnswers = [];
+	}
+
+	const flattenedValues = txtAnswers
+		.map((entry) =>
+			Array.isArray(entry)
+				? entry
+						.map((chunk) => String(chunk ?? ''))
+						.join('')
+						.trim()
+				: cleanText(entry)
+		)
+		.map((val) => val.replace(/^"(.*)"$/, '$1').trim())
+		.filter(Boolean);
+
+	const verified = flattenedValues.some((candidate) =>
+		timingSafeStringEqual(candidate, expectedRecord.value)
+	);
+	const verification = verified ? [] : [expectedRecord];
 
 	return {
 		domain: normalized,
-		projectId: response.projectId || getProjectIdOrName(),
-		verified: response.verified === true,
-		verification: response.verification || [],
-		dnsRecords: mapVerificationToDns(response.verification || [])
+		projectId: null,
+		verified,
+		expectedRecord,
+		verification,
+		dnsRecords: mapVerificationToDns(verification)
 	};
+}
+
+export async function addDomainToMicrositeProject(domain, options = {}) {
+	return verifyDomainOwnershipTxt(domain, options);
 }
 
 export async function removeDomainFromMicrositeProject(domain) {
-	const vercel = getVercelClient();
 	const normalized = assertDomain(domain);
-	await vercel.projects.removeProjectDomain({
-		idOrName: getProjectIdOrName(),
-		domain: normalized,
-		...getTeamContext()
-	});
 	return { domain: normalized };
 }
 
-export async function verifyMicrositeProjectDomain(domain) {
-	const vercel = getVercelClient();
-	const normalized = assertDomain(domain);
-	const response = await vercel.projects.verifyProjectDomain({
-		idOrName: getProjectIdOrName(),
-		domain: normalized,
-		...getTeamContext()
-	});
-	const domainDetails = await vercel.projects
-		.getProjectDomain({
-			idOrName: getProjectIdOrName(),
-			domain: normalized,
-			...getTeamContext()
-		})
-		.catch(() => null);
-	const verification = Array.isArray(domainDetails?.verification) ? domainDetails.verification : [];
-	return {
-		domain: normalized,
-		verified: domainDetails ? domainDetails.verified === true : response.verified === true,
-		verification,
-		dnsRecords: mapVerificationToDns(verification)
-	};
+export async function verifyMicrositeProjectDomain(domain, options = {}) {
+	return verifyDomainOwnershipTxt(domain, options);
 }
 
-export async function getMicrositeProjectDomain(domain) {
-	const vercel = getVercelClient();
-	const normalized = assertDomain(domain);
-	const response = await vercel.projects.getProjectDomain({
-		idOrName: getProjectIdOrName(),
-		domain: normalized,
-		...getTeamContext()
-	});
-	const verification = Array.isArray(response?.verification) ? response.verification : [];
-	return {
-		domain: normalized,
-		verified: response?.verified === true,
-		verification,
-		dnsRecords: mapVerificationToDns(verification)
-	};
+export async function getMicrositeProjectDomain(domain, options = {}) {
+	return verifyDomainOwnershipTxt(domain, options);
 }
 
-export async function getDomainConfigForProject(domain) {
-	const vercel = getVercelClient();
+export async function getDomainConfigForProject(domain, options = {}) {
 	const normalized = assertDomain(domain);
-	const response = await vercel.domains.getDomainConfig({
-		domain: normalized,
-		projectIdOrName: getProjectIdOrName(),
-		...getTeamContext()
-	});
+	const verified =
+		typeof options?.verified === 'boolean'
+			? options.verified
+			: (await verifyDomainOwnershipTxt(normalized, options)).verified;
 	return {
 		domain: normalized,
-		configuredBy: response.configuredBy || null,
-		acceptedChallenges: Array.isArray(response.acceptedChallenges)
-			? response.acceptedChallenges
-			: [],
-		recommendedIPv4: Array.isArray(response.recommendedIPv4) ? response.recommendedIPv4 : [],
-		recommendedCNAME: Array.isArray(response.recommendedCNAME) ? response.recommendedCNAME : [],
-		misconfigured: response.misconfigured === true
+		configuredBy: verified ? 'TXT' : null,
+		acceptedChallenges: ['dns-01'],
+		recommendedIPv4: [],
+		recommendedCNAME: [],
+		misconfigured: !verified
 	};
 }
 
@@ -301,7 +374,7 @@ export async function getDomainPriceQuote(domain, years = 1) {
 export async function buyDomainWithVercel({
 	domain,
 	years = 1,
-	autoRenew = true,
+	autoRenew = false,
 	expectedPriceCents,
 	contactInformation
 }) {
@@ -331,7 +404,7 @@ export async function buyDomainWithVercel({
 	};
 }
 
-function isVercelNotFoundError(error) {
+export function isVercelNotFoundError(error) {
 	const status = Number(error?.status || error?.statusCode || error?.data$?.status || 0);
 	if (status === 404) return true;
 	const code = cleanText(error?.code || error?.data$?.code).toLowerCase();
@@ -512,10 +585,5 @@ export async function upsertDnsRecordsForVercelDomain({ domain, records = [] }) 
 }
 
 export async function listProjectDomains() {
-	const vercel = getVercelClient();
-	const response = await vercel.projects.getProjectDomains({
-		idOrName: getProjectIdOrName(),
-		...getTeamContext()
-	});
-	return Array.isArray(response?.domains) ? response.domains : [];
+	return [];
 }

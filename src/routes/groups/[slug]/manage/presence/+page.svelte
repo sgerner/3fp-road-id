@@ -3987,6 +3987,7 @@
 					initialDomains={data.siteDomains || []}
 					initialOrders={data.siteDomainOrders || []}
 					domainReturn={data.domainReturn || null}
+					customDomainIngressEnabled={Boolean(data.customDomainIngressEnabled)}
 				/>
 			</TabPanelShell>
 

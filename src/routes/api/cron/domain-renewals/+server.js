@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import * as env from '$app/env/private';
+import { getCronSecretVerifier } from '#lib/server/activities';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { getStripeClient } from '#lib/server/stripe';
@@ -11,15 +13,36 @@ function cleanText(value) {
 	return String(value).trim();
 }
 
-function isAuthorized(request) {
-	const expected =
+async function isAuthorized(request) {
+	const providedSecret =
+		cleanText(request.headers.get('authorization')).replace(/^Bearer\s+/i, '') ||
+		cleanText(request.headers.get('x-cron-secret')) ||
+		cleanText(request.headers.get('x-vercel-cron-secret')) ||
+		'';
+	if (!providedSecret) return false;
+
+	const expectedEnv =
 		cleanText(env.CRON_SECRET) ||
 		cleanText(env.CRON_AUTH_TOKEN) ||
 		cleanText(env.VERCEL_CRON_SECRET);
-	if (!expected) return false;
-	const authHeader = cleanText(request.headers.get('authorization')).replace(/^Bearer\s+/i, '');
-	const cronHeader = cleanText(request.headers.get('x-vercel-cron-secret'));
-	return timingSafeStringEqual(authHeader, expected) || timingSafeStringEqual(cronHeader, expected);
+	if (expectedEnv && timingSafeStringEqual(providedSecret, expectedEnv)) {
+		return true;
+	}
+
+	return getCronSecretVerifier('domain_renewals', providedSecret);
+}
+
+function buildRenewalChargeIdempotencyKey({ domainRow, amountCents, paymentMethodId }) {
+	const domainId = cleanText(domainRow?.id) || 'domain';
+	const seed = [
+		domainId,
+		cleanText(domainRow?.domain).toLowerCase(),
+		cleanText(domainRow?.renews_at) || 'initial',
+		String(amountCents),
+		cleanText(paymentMethodId)
+	].join(':');
+	const digest = createHash('sha256').update(seed).digest('hex').slice(0, 32);
+	return `domain-renewal-${domainId}-${digest}`;
 }
 
 function plusOneYearIso(value) {
@@ -76,8 +99,8 @@ async function sendRenewalFailureEmail({ fetch, to, domain, reason }) {
 	);
 }
 
-export async function POST({ request, fetch }) {
-	if (!isAuthorized(request)) {
+async function handleRenewalCron({ request, fetch }) {
+	if (!(await isAuthorized(request))) {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
@@ -117,7 +140,8 @@ export async function POST({ request, fetch }) {
 			cleanText(domainRow.stripe_connected_account_id) || defaultConnectedAccountId;
 		const stripeOptions = stripeConnectedAccountId
 			? { stripeAccount: stripeConnectedAccountId }
-			: undefined;
+			: {};
+		let capturedPaymentIntentId = '';
 
 		try {
 			if (!(amountCents > 0) || !customerId || !paymentMethodId || !(baseRenewalCents > 0)) {
@@ -127,7 +151,12 @@ export async function POST({ request, fetch }) {
 				throw new Error('Missing Stripe connected account for renewal billing.');
 			}
 
-			await stripe.paymentIntents.create(
+			const idempotencyKey = buildRenewalChargeIdempotencyKey({
+				domainRow,
+				amountCents,
+				paymentMethodId
+			});
+			const paymentIntent = await stripe.paymentIntents.create(
 				{
 					amount: amountCents,
 					currency: 'usd',
@@ -144,8 +173,14 @@ export async function POST({ request, fetch }) {
 						group_id: cleanText(domainRow.group_id)
 					}
 				},
-				stripeOptions
+				{
+					...stripeOptions,
+					idempotencyKey
+				}
 			);
+			if (paymentIntent?.id && (!paymentIntent.status || paymentIntent.status === 'succeeded')) {
+				capturedPaymentIntentId = cleanText(paymentIntent.id);
+			}
 
 			const renewal = await renewDomainWithVercel({
 				domain,
@@ -171,13 +206,43 @@ export async function POST({ request, fetch }) {
 				event_type: 'renewal_completed',
 				payload: {
 					domain,
-					renewalOrderId
+					renewalOrderId,
+					paymentIntentId: capturedPaymentIntentId || null
 				}
 			});
 			renewed += 1;
 			results.push({ domain, status: 'renewed' });
 		} catch (error) {
-			const reason = error?.message || 'Renewal charge failed.';
+			let reason = error?.message || 'Renewal charge failed.';
+			let refunded = false;
+			let refundId = '';
+			let refundError = '';
+
+			if (capturedPaymentIntentId) {
+				try {
+					const refund = await stripe.refunds.create(
+						{
+							payment_intent: capturedPaymentIntentId,
+							reason: 'requested_by_customer',
+							metadata: {
+								context: 'group_site_domain_renewal_failed',
+								domain,
+								group_id: cleanText(domainRow.group_id)
+							}
+						},
+						{
+							...stripeOptions,
+							idempotencyKey: `domain-renewal-refund-${capturedPaymentIntentId}`
+						}
+					);
+					refunded = true;
+					refundId = cleanText(refund?.id);
+				} catch (refundErr) {
+					refundError = cleanText(refundErr?.message) || 'Automatic refund failed.';
+					reason = `${reason} (Refund error: ${refundError})`;
+				}
+			}
+
 			failed += 1;
 			await updateVercelDomainAutoRenew({ domain, autoRenew: false }).catch(() => null);
 			await serviceSupabase
@@ -199,13 +264,23 @@ export async function POST({ request, fetch }) {
 				processing_status: 'failed',
 				error_message: reason,
 				payload: {
-					domain
+					domain,
+					paymentIntentId: capturedPaymentIntentId || null,
+					refunded,
+					refundId: refundId || null,
+					refundError: refundError || null
 				}
 			});
 
 			const to = await lookupReceiptEmail(serviceSupabase, domainRow);
 			await sendRenewalFailureEmail({ fetch, to, domain, reason }).catch(() => null);
-			results.push({ domain, status: 'failed', error: reason });
+			results.push({
+				domain,
+				status: 'failed',
+				error: reason,
+				refunded,
+				...(refundId ? { refundId } : {})
+			});
 		}
 	}
 
@@ -217,3 +292,6 @@ export async function POST({ request, fetch }) {
 		results
 	});
 }
+
+export const GET = handleRenewalCron;
+export const POST = handleRenewalCron;

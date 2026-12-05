@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as env from '$app/env/private';
 import { PUBLIC_URL_BASE } from '$app/env/public';
 import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
+import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { autoProvisionEmailSenderForRegisteredDomain } from '#lib/server/groupEmailDomains';
 import { getStripeClient } from '#lib/server/stripe';
@@ -14,6 +15,7 @@ import {
 	getVercelDomain,
 	getVercelDomainAvailability,
 	getVercelDomainOrder,
+	isVercelNotFoundError,
 	normalizeDomain,
 	removeDomainFromMicrositeProject,
 	searchBulkDomainAvailability,
@@ -42,6 +44,33 @@ function cleanText(value) {
 
 function cleanLower(value) {
 	return cleanText(value).toLowerCase();
+}
+
+/**
+ * Returns `true` only when `CUSTOM_DOMAIN_INGRESS_ENABLED` is explicitly set to `'true'`.
+ * Defaults to `false` (fail-closed) until Farin custom-host TLS ingress is ready.
+ *
+ * @param {any} [overrideValue]
+ */
+export function isCustomDomainIngressEnabled(overrideValue) {
+	const raw =
+		overrideValue !== undefined
+			? overrideValue
+			: (env.CUSTOM_DOMAIN_INGRESS_ENABLED ?? process.env.CUSTOM_DOMAIN_INGRESS_ENABLED ?? '');
+	return cleanLower(raw) === 'true';
+}
+
+/**
+ * Builds a clear user-facing explanation when custom-domain checkout or attachment
+ * is paused while Farin TLS ingress finishes rollout.
+ *
+ * @param {any} [group]
+ * @param {any} [requestUrl]
+ */
+export function buildCustomDomainIngressUnavailableMessage(group = null, requestUrl = null) {
+	const slug = normalizeMicrositeSlug(group?.microsite_slug || group?.slug);
+	const includedUrl = slug ? buildMicrositeUrl(slug, requestUrl) : 'https://3fp.org';
+	return `Custom domain purchases and connections are temporarily paused while custom-domain HTTPS routing finishes rollout. Your included website address (${includedUrl}) is live today.`;
 }
 
 /**
@@ -715,7 +744,7 @@ export async function attachExistingDomainToGroup({
 
 	const { data: existingDomainRow, error: existingDomainError } = await serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id,source')
+		.select('id,group_id,source,verification')
 		.eq('domain', normalizedDomain)
 		.maybeSingle();
 	if (existingDomainError) throw existingDomainError;
@@ -729,12 +758,22 @@ export async function attachExistingDomainToGroup({
 	}
 
 	const addDomainFn = deps.addDomainToMicrositeProject || addDomainToMicrositeProject;
-	const getProjectDomainFn = deps.getMicrositeProjectDomain || getMicrositeProjectDomain;
+	const getProjectDomainFn = deps.getMicrositeProjectDomain;
 	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
+	const verifyOptions = {
+		groupId: group?.id || null,
+		verification: existingDomainRow?.verification || [],
+		...(deps.resolveTxt ? { resolveTxt: deps.resolveTxt } : {})
+	};
 
-	const addedProjectDomain = await addDomainFn(normalizedDomain);
-	const projectDomain = await getProjectDomainFn(normalizedDomain).catch(() => addedProjectDomain);
-	const config = await getDomainConfigFn(normalizedDomain).catch(() => null);
+	const addedProjectDomain = await addDomainFn(normalizedDomain, verifyOptions);
+	const projectDomain = getProjectDomainFn
+		? await getProjectDomainFn(normalizedDomain, verifyOptions).catch(() => addedProjectDomain)
+		: addedProjectDomain;
+	const config = await getDomainConfigFn(normalizedDomain, {
+		...verifyOptions,
+		verified: projectDomain.verified === true
+	}).catch(() => null);
 	const status = resolveDomainStatus({
 		source: 'existing',
 		verified: projectDomain.verified === true,
@@ -774,11 +813,11 @@ export async function attachExistingDomainToGroup({
 					: 'Domain added. Complete DNS verification',
 			steps:
 				status === 'active'
-					? ['Your domain is verified in Vercel and now attached to this microsite.']
+					? ['Your _3fp-verify DNS TXT record is verified and attached to this microsite.']
 					: [
-							'Add the DNS verification record below in your DNS provider.',
+							'Add the _3fp-verify DNS TXT record below in your DNS provider.',
 							'After DNS propagates, click Verify in the domain manager.',
-							'Once verified, SSL will provision automatically in Vercel.'
+							'Your included https://3fp.org address stays live throughout.'
 						],
 			records: projectDomain.dnsRecords
 		}
@@ -803,7 +842,7 @@ export async function verifyAttachedDomainForGroup({
 	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 	let existingDomainQuery = serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id,source')
+		.select('id,group_id,source,verification')
 		.eq('domain', normalizedDomain);
 	if (cleanText(groupId)) {
 		existingDomainQuery = existingDomainQuery.eq('group_id', cleanText(groupId));
@@ -816,12 +855,22 @@ export async function verifyAttachedDomainForGroup({
 	}
 
 	const verifyDomainFn = deps.verifyMicrositeProjectDomain || verifyMicrositeProjectDomain;
-	const getProjectDomainFn = deps.getMicrositeProjectDomain || getMicrositeProjectDomain;
+	const getProjectDomainFn = deps.getMicrositeProjectDomain;
 	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
+	const verifyOptions = {
+		groupId: existingDomain.group_id,
+		verification: existingDomain.verification || [],
+		...(deps.resolveTxt ? { resolveTxt: deps.resolveTxt } : {})
+	};
 
-	await verifyDomainFn(normalizedDomain);
-	const projectDomain = await getProjectDomainFn(normalizedDomain);
-	const config = await getDomainConfigFn(normalizedDomain).catch(() => null);
+	const verifiedDomain = await verifyDomainFn(normalizedDomain, verifyOptions);
+	const projectDomain = getProjectDomainFn
+		? await getProjectDomainFn(normalizedDomain, verifyOptions)
+		: verifiedDomain;
+	const config = await getDomainConfigFn(normalizedDomain, {
+		...verifyOptions,
+		verified: projectDomain.verified === true
+	}).catch(() => null);
 	const status = resolveDomainStatus({
 		source: existingDomain.source,
 		verified: projectDomain.verified === true,
@@ -834,6 +883,7 @@ export async function verifyAttachedDomainForGroup({
 			vercel_verified: status === 'active',
 			verification: projectDomain.verification || [],
 			dns_config: config || {},
+			last_error: null,
 			updated_at: new Date().toISOString()
 		})
 		.eq('id', existingDomain.id)
@@ -844,12 +894,25 @@ export async function verifyAttachedDomainForGroup({
 	return data;
 }
 
-export async function deleteAttachedDomainForGroup({ serviceSupabase, groupId, domain }) {
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId: any,
+ *   domain: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function deleteAttachedDomainForGroup({
+	serviceSupabase,
+	groupId,
+	domain,
+	deps = {}
+}) {
 	const normalizedDomain = normalizeDomain(domain);
 	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id,domain')
+		.select('id,group_id,domain,source,auto_renew')
 		.eq('group_id', groupId)
 		.eq('domain', normalizedDomain)
 		.maybeSingle();
@@ -858,7 +921,24 @@ export async function deleteAttachedDomainForGroup({ serviceSupabase, groupId, d
 		throw createHttpError('Domain is not attached to this group.', 404);
 	}
 
-	await removeDomainFromMicrositeProject(normalizedDomain).catch(() => null);
+	const isRegisteredDomain = cleanLower(existingDomain.source) === 'registered';
+	if (isRegisteredDomain) {
+		const updateAutoRenewFn = deps.updateVercelDomainAutoRenew || updateVercelDomainAutoRenew;
+		try {
+			await updateAutoRenewFn({
+				domain: normalizedDomain,
+				autoRenew: false
+			});
+		} catch (error) {
+			if (!isVercelNotFoundError(error)) {
+				throw error;
+			}
+		}
+	}
+
+	const removeProjectDomainFn =
+		deps.removeDomainFromMicrositeProject || removeDomainFromMicrositeProject;
+	await removeProjectDomainFn(normalizedDomain).catch(() => null);
 
 	const { error: deleteError } = await serviceSupabase
 		.from('group_site_domains')
@@ -872,7 +952,9 @@ export async function deleteAttachedDomainForGroup({ serviceSupabase, groupId, d
 		provider: 'system',
 		event_type: 'domain_removed',
 		payload: {
-			domain: normalizedDomain
+			domain: normalizedDomain,
+			source: existingDomain.source || null,
+			registrar_auto_renew_disabled: isRegisteredDomain
 		}
 	});
 
@@ -2145,7 +2227,7 @@ async function completePurchasedDomainOrderAttachment({
 
 	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id')
+		.select('id,group_id,verification')
 		.eq('domain', domain)
 		.maybeSingle();
 	if (existingDomainError) throw existingDomainError;
@@ -2156,8 +2238,16 @@ async function completePurchasedDomainOrderAttachment({
 		throw new Error('Domain is already connected to another group.');
 	}
 
-	const projectDomain = await addDomainFn(domain);
-	const config = await getDomainConfigFn(domain).catch(() => null);
+	const verifyOptions = {
+		groupId: claimedOrder.group_id,
+		verification: existingDomain?.verification || [],
+		...(deps.resolveTxt ? { resolveTxt: deps.resolveTxt } : {})
+	};
+	const projectDomain = await addDomainFn(domain, verifyOptions);
+	const config = await getDomainConfigFn(domain, {
+		...verifyOptions,
+		verified: projectDomain.verified === true
+	}).catch(() => null);
 	const status = resolveDomainStatus({
 		source: 'registered',
 		verified: projectDomain.verified === true,
@@ -2575,7 +2665,7 @@ async function fulfillDomainOrderAfterPayment({
 			const registration = await buyDomainFn({
 				domain,
 				years,
-				autoRenew: true,
+				autoRenew: false,
 				expectedPriceCents: claimedOrder.base_price_cents,
 				contactInformation
 			});
@@ -5664,4 +5754,143 @@ export async function createDomainBillingPortalSession({
 		{ stripeAccount: stripeConnectedAccountId }
 	);
 	return cleanText(session.url);
+}
+
+/**
+ * Extracts a string ID from a Stripe expandable object or string field.
+ *
+ * @param {any} value
+ */
+function extractStripeId(value) {
+	if (typeof value === 'string') return cleanText(value);
+	if (value && typeof value === 'object') return cleanText(value.id);
+	return '';
+}
+
+/**
+ * Synchronizes updated Stripe customer payment methods (such as card updates made in
+ * Stripe Billing Portal) onto registered `group_site_domains` rows while enforcing
+ * connected-account isolation.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   event: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function syncDomainPaymentMethodFromStripeEvent({
+	serviceSupabase,
+	event,
+	deps = {}
+}) {
+	if (!serviceSupabase || !event?.type) {
+		return { ok: true, matched: false, updated: 0 };
+	}
+
+	const eventType = cleanText(event.type);
+	const eventObject = event?.data?.object;
+	const eventAccountId = cleanText(event?.account);
+
+	let customerId = '';
+	let candidatePaymentMethodId = '';
+
+	if (eventType === 'customer.updated') {
+		customerId = extractStripeId(eventObject?.id);
+		candidatePaymentMethodId =
+			extractStripeId(eventObject?.invoice_settings?.default_payment_method) ||
+			extractStripeId(eventObject?.default_source);
+	} else if (eventType === 'setup_intent.succeeded') {
+		customerId = extractStripeId(eventObject?.customer);
+		candidatePaymentMethodId = extractStripeId(eventObject?.payment_method);
+	} else if (eventType === 'payment_method.attached') {
+		customerId = extractStripeId(eventObject?.customer);
+		candidatePaymentMethodId = extractStripeId(eventObject?.id);
+	} else {
+		return { ok: true, matched: false, updated: 0 };
+	}
+
+	if (!customerId) {
+		return { ok: true, matched: false, updated: 0 };
+	}
+
+	const { data: matchingRows, error: queryError } = await serviceSupabase
+		.from('group_site_domains')
+		.select(
+			'id,group_id,domain,source,stripe_customer_id,stripe_payment_method_id,stripe_connected_account_id'
+		)
+		.eq('stripe_customer_id', customerId)
+		.eq('source', 'registered');
+	if (queryError) throw queryError;
+
+	const eligibleRows = (Array.isArray(matchingRows) ? matchingRows : []).filter((row) => {
+		const rowAccountId = cleanText(row?.stripe_connected_account_id);
+		if (rowAccountId) {
+			return Boolean(eventAccountId) && rowAccountId === eventAccountId;
+		}
+		return !eventAccountId;
+	});
+
+	if (!eligibleRows.length) {
+		return { ok: true, matched: false, updated: 0 };
+	}
+
+	let resolvedPaymentMethodId = candidatePaymentMethodId;
+	if (eventType === 'payment_method.attached') {
+		const getStripeFn = deps.getStripeClient || getStripeClient;
+		const stripe = getStripeFn();
+		const targetAccountId =
+			eventAccountId || cleanText(eligibleRows[0]?.stripe_connected_account_id);
+		const customer = await stripe.customers
+			.retrieve(customerId, targetAccountId ? { stripeAccount: targetAccountId } : undefined)
+			.catch(() => null);
+		const customerDefaultPm = extractStripeId(
+			/** @type {any} */ (customer)?.invoice_settings?.default_payment_method
+		);
+		if (customerDefaultPm) {
+			resolvedPaymentMethodId = customerDefaultPm;
+		}
+	}
+
+	if (!resolvedPaymentMethodId) {
+		return { ok: true, matched: true, updated: 0 };
+	}
+
+	const nowIso = (deps.now instanceof Date ? deps.now : new Date()).toISOString();
+	let updated = 0;
+
+	for (const row of eligibleRows) {
+		if (cleanText(row.stripe_payment_method_id) === resolvedPaymentMethodId) {
+			continue;
+		}
+		const { error: updateError } = await serviceSupabase
+			.from('group_site_domains')
+			.update({
+				stripe_payment_method_id: resolvedPaymentMethodId,
+				updated_at: nowIso
+			})
+			.eq('id', row.id);
+		if (updateError) throw updateError;
+		updated += 1;
+
+		await serviceSupabase.from('group_site_domain_events').insert({
+			group_id: row.group_id || null,
+			domain_id: row.id,
+			provider: 'stripe',
+			event_type: 'domain_payment_method_synced',
+			external_event_id: cleanText(event.id) || null,
+			payload: {
+				domain: cleanText(row.domain),
+				stripe_event_type: eventType,
+				previous_payment_method_id: cleanText(row.stripe_payment_method_id) || null,
+				next_payment_method_id: resolvedPaymentMethodId
+			}
+		});
+	}
+
+	return {
+		ok: true,
+		matched: true,
+		updated,
+		paymentMethodId: resolvedPaymentMethodId
+	};
 }

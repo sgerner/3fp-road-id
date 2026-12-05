@@ -2,6 +2,8 @@ import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import {
 	attachExistingDomainToGroup,
+	buildCustomDomainIngressUnavailableMessage,
+	isCustomDomainIngressEnabled,
 	listGroupSiteDomainOrders,
 	listGroupSiteDomains,
 	resolveDomainRouteErrorStatus
@@ -31,12 +33,18 @@ export async function GET({ cookies, params }) {
 	}
 }
 
-export async function POST({ cookies, params, request }) {
+export async function POST({ cookies, params, request, url }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
 	if (!auth.ok) return json({ error: auth.error }, { status: auth.status });
 
 	const bodyResult = await readJsonBody(request, { maxBytes: 32 * 1024 });
 	if (!bodyResult.ok) return json({ error: bodyResult.error }, { status: bodyResult.status });
+	if (!isCustomDomainIngressEnabled()) {
+		return json(
+			{ error: buildCustomDomainIngressUnavailableMessage(auth.group, url) },
+			{ status: 503 }
+		);
+	}
 	const payload = bodyResult.value && typeof bodyResult.value === 'object' ? bodyResult.value : {};
 	try {
 		const result = await attachExistingDomainToGroup({
