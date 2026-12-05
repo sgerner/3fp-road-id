@@ -680,13 +680,25 @@
 				suggestedMatch.bankFeedItemId ||
 				suggestedMatch.bank_feed_item_id ||
 				suggestedMatch.feedItem?.id ||
+				(suggestedMatch.source === 'feed' ? suggestedMatch.id : '') ||
 				'';
+			const linkedFeedEntryId = proposedFeedId
+				? suggestedMatch.matched_entry_id ||
+					suggestedMatch.matchedEntryId ||
+					(recommendation?.candidates || []).find(
+						(item) => item?.source === 'feed' && item?.id === proposedFeedId
+					)?.matched_entry_id ||
+					feedItems.find((item) => item.id === proposedFeedId)?.matched_entry_id ||
+					''
+				: '';
 			const proposedEntryId =
 				suggestedMatch.entryId ||
 				suggestedMatch.entry_id ||
 				suggestedMatch.ledgerEntryId ||
 				suggestedMatch.ledger_entry_id ||
 				suggestedMatch.entry?.id ||
+				(suggestedMatch.source === 'ledger' ? suggestedMatch.id : '') ||
+				linkedFeedEntryId ||
 				'';
 			const matchConfidence = suggestedMatch.confidence ?? recommendation?.confidence ?? null;
 			const extracted = makeLine(
@@ -727,7 +739,7 @@
 	}
 
 	/** @type {any} */
-	const handleEnhanceWorkspace = enhanceWorkspace;
+	const handleEnhanceWorkspace = enhanceWorkspace();
 
 	function enhanceWorkspace() {
 		return ({ submitter, cancel }) => {
@@ -748,7 +760,7 @@
 			}
 			return async ({ result, update }) => {
 				try {
-					await applyFormUpdate(update);
+					await applyFormUpdate(update, { navigate: false });
 					if (result?.type === 'success') {
 						if (kind === 'analyze') {
 							applyAnalysis(result.data?.analysis || {});
@@ -882,29 +894,43 @@
 	function chooseSuggestedCandidate(line, candidate) {
 		const suggested = candidate.suggestedMatch || candidate.suggested_match || candidate;
 		const candidateId = suggested.id || candidate.id;
+		const source = suggested.source || candidate.source || candidate.type || '';
 		const feedId =
 			suggested.feedItemId ||
 			suggested.feed_item_id ||
 			suggested.bankFeedItemId ||
 			suggested.bank_feed_item_id ||
-			(candidate.type === 'feed' ||
+			(source === 'feed' ||
 			candidate.kind === 'feed_item' ||
 			feedItems.some((item) => item.id === candidateId)
 				? candidateId
 				: '');
+		const linkedFeedEntryId = feedId
+			? candidate.matched_entry_id ||
+				suggested.matched_entry_id ||
+				candidate.matchedEntryId ||
+				suggested.matchedEntryId ||
+				feedItems.find((item) => item.id === feedId)?.matched_entry_id ||
+				''
+			: '';
 		const entryId =
 			suggested.entryId ||
 			suggested.entry_id ||
 			suggested.ledgerEntryId ||
 			suggested.ledger_entry_id ||
-			(candidate.type === 'ledger' ||
+			(source === 'ledger' ||
 			candidate.kind === 'ledger_entry' ||
 			ledgerEntries.some((entry) => entry.id === candidateId)
 				? candidateId
-				: '');
+				: '') ||
+			linkedFeedEntryId;
 		if (feedId) line.feedItemId = feedId;
 		if (entryId) line.entryId = entryId;
-		line.matchReason = candidate.reason || suggested.reason || line.matchReason;
+		line.matchReason =
+			candidate.reason ||
+			suggested.reason ||
+			(Array.isArray(candidate.reasons) ? candidate.reasons.join(', ') : '') ||
+			line.matchReason;
 		line.matchConfidence = candidate.confidence ?? suggested.confidence ?? line.matchConfidence;
 		workspaceDirty = true;
 		// Keep the line outstanding. The user must explicitly mark it Matched to approve clearing.
@@ -1313,7 +1339,15 @@
 												<select
 													class="select preset-tonal-surface text-xs"
 													bind:value={line.feedItemId}
-													onchange={markWorkspaceDirty}
+													onchange={() => {
+														if (line.feedItemId) {
+															const matchedEntryId =
+																feedItems.find((item) => item.id === line.feedItemId)
+																	?.matched_entry_id || '';
+															if (matchedEntryId) line.entryId = matchedEntryId;
+														}
+														markWorkspaceDirty();
+													}}
 												>
 													<option value="">No feed match</option>
 													{#each workspaceFeedCandidates as item (item.id)}

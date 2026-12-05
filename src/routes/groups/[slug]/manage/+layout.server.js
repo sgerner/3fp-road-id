@@ -49,8 +49,9 @@ export const load = async ({ params, cookies, fetch, url }) => {
 		isAdmin = false;
 	}
 
-	// Check ownership
+	// Check ownership and group-admin membership
 	let isOwner = false;
+	let isGroupAdmin = false;
 	let isSocialManager = false;
 	try {
 		const { data: memberRows } = await supabase
@@ -61,12 +62,14 @@ export const load = async ({ params, cookies, fetch, url }) => {
 			.in('role', ['owner', 'admin']);
 
 		isOwner = (memberRows ?? []).some((r) => r.role === 'owner');
+		isGroupAdmin = (memberRows ?? []).some((r) => r.role === 'admin');
 		isSocialManager = (memberRows ?? []).length > 0;
 	} catch {
 		isOwner = false;
+		isGroupAdmin = false;
 	}
 
-	const canEdit = isAdmin || isOwner;
+	const canEdit = isAdmin || isOwner || isGroupAdmin;
 	const canManageSocial = (isAdmin || isSocialManager) && group !== null;
 	let assetSummary = { buckets: 3, assets: 0 };
 

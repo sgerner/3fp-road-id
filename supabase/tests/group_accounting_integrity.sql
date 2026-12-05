@@ -125,14 +125,76 @@ begin
 	if not exists(select 1 from group_accounting_audit_events where group_id=g and event_type='void')
 		or not exists(select 1 from group_accounting_audit_events where group_id=g and event_type='reconcile')
 		or not exists(select 1 from group_accounting_audit_events where group_id=g and event_type='reopen_reconciliation') then raise exception 'Atomic audit records missing'; end if;
-	if has_function_privilege('anon','public.group_accounting_post_entry(uuid,jsonb,jsonb)','execute') or has_function_privilege('authenticated','public.group_accounting_reconcile(uuid,uuid,date,integer,uuid[],uuid)','execute') then raise exception 'Privileged RPC is client callable'; end if;
+	-- Verify category edits preserve receipt attachments and matched_entry_id links while rejecting role swaps.
+	declare
+		expense_alt uuid := gen_random_uuid();
+		edit_feed_id uuid := gen_random_uuid();
+		receipt_id uuid := gen_random_uuid();
+		edit_entry jsonb;
+		edit_entry_id uuid;
+		expense_line_id uuid;
+		cash_line_id uuid;
+	begin
+		insert into public.group_accounting_accounts(id,group_id,code,name,kind,subtype,normal_side,display_group)
+		values(expense_alt,g,'5090','Alternate Expense','expense','other','debit','Expenses');
+		insert into public.group_accounting_bank_feed_items(id,group_id,account_id,provider,source_transaction_id,transaction_date,description,amount_cents,currency,status,matched_entry_id)
+		values(edit_feed_id,g,cash_followup,'mercury','merc-edit-1','2026-05-05','Helmet purchase',-2400,'usd','needs_review',null);
+		edit_entry:=public.group_accounting_post_entry(g,jsonb_build_object('entry_date','2026-05-05','entry_type','bank_feed','source','bank_feed','source_id',edit_feed_id,'description','Helmet purchase','currency','usd','metadata',jsonb_build_object('provider','mercury','feed_account_id',cash_followup,'feed_category_account_id',expense_followup)),
+			jsonb_build_array(jsonb_build_object('account_id',expense_followup,'debit_cents',2400,'credit_cents',0),jsonb_build_object('account_id',cash_followup,'debit_cents',0,'credit_cents',2400)));
+		edit_entry_id:=(edit_entry->>'id')::uuid;
+		insert into public.group_accounting_receipts(id,group_id,entry_id,feed_item_id,object_path,file_name,mime_type)
+		values(receipt_id,g,edit_entry_id,edit_feed_id,g||'/entries/'||edit_entry_id||'/helmet.pdf','helmet.pdf','application/pdf');
+		select id into expense_line_id from public.group_accounting_lines where entry_id=edit_entry_id and account_id=expense_followup;
+		select id into cash_line_id from public.group_accounting_lines where entry_id=edit_entry_id and account_id=cash_followup;
+		failed:=false;
+		begin
+			perform public.group_accounting_update_transaction(g,edit_entry_id,jsonb_build_object('entry_date','2026-05-05','description','Swapped roles'),
+				jsonb_build_array(jsonb_build_object('lineId',expense_line_id,'accountId',cash_followup),jsonb_build_object('lineId',cash_line_id,'accountId',expense_followup)));
+		exception when others then
+			if sqlerrm like 'Cannot swap payment and category account roles%' then failed:=true; else raise; end if;
+		end;
+		if not failed then raise exception 'group_accounting_update_transaction permitted a cash-to-category role swap'; end if;
+		perform public.group_accounting_update_transaction(g,edit_entry_id,jsonb_build_object('entry_date','2026-05-05','description','Helmet recategorized'),
+			jsonb_build_array(jsonb_build_object('lineId',expense_line_id,'accountId',expense_alt),jsonb_build_object('lineId',cash_line_id,'accountId',cash_followup)));
+		if (select account_id from public.group_accounting_lines where id=expense_line_id)<>expense_alt
+			or (select account_id from public.group_accounting_lines where id=cash_line_id)<>cash_followup
+			or (select matched_entry_id from public.group_accounting_bank_feed_items where id=edit_feed_id)<>edit_entry_id
+			or (select entry_id from public.group_accounting_receipts where id=receipt_id)<>edit_entry_id then
+			raise exception 'Category edit broke line roles, feed match, or receipt link';
+		end if;
+	end;
+	if exists (
+		select 1
+		from unnest(array[
+			'public.is_group_accounting_manager(uuid)',
+			'public.group_accounting_post_entry(uuid,jsonb,jsonb)',
+			'public.group_accounting_post_entry_idempotent(uuid,uuid,jsonb,jsonb)',
+			'public.group_accounting_public_snapshot(jsonb,jsonb)',
+			'public.group_accounting_update_transaction(uuid,uuid,jsonb,jsonb)',
+			'public.group_accounting_reconcile(uuid,uuid,date,integer,uuid[],uuid)',
+			'public.group_accounting_complete_reconciliation(uuid,uuid,date,integer,uuid[],uuid[],jsonb,uuid)',
+			'public.group_accounting_save_reconciliation_draft(uuid,uuid,uuid,date,date,integer,integer,jsonb,text,jsonb,uuid,uuid[],uuid[])',
+			'public.group_accounting_close_reconciliation(uuid,uuid,uuid[],uuid[],uuid)',
+			'public.group_accounting_reopen_reconciliation(uuid,uuid,uuid,text)',
+			'public.claim_group_accounting_provider_sync(uuid,text,uuid,text,boolean,integer)',
+			'public.finish_group_accounting_provider_sync(uuid,text,integer,integer,integer,integer,text,text)',
+			'public.sync_group_accounting_feed_items(jsonb)',
+			'public.resolve_group_accounting_provider_correction(uuid,uuid,text,uuid)',
+			'public.refresh_group_accounting_mercury_feed_raw(uuid,uuid,jsonb)',
+			'public.post_group_accounting_mercury_internal_transfer_pair(uuid,uuid,uuid)'
+		]) as fn(sig)
+		where has_function_privilege('anon', fn.sig, 'execute')
+			or has_function_privilege('authenticated', fn.sig, 'execute')
+	) then raise exception 'Privileged RPC is client callable'; end if;
 	if exists (
 		select 1
 		from unnest(array[
 			'group_accounting_accounts','group_accounting_audit_events','group_accounting_bank_connections',
 			'group_accounting_bank_feed_items','group_accounting_budgets','group_accounting_entries',
 			'group_accounting_exports','group_accounting_lines','group_accounting_provider_accounts',
-			'group_accounting_receipts','group_accounting_reconciliations','group_accounting_settings'
+			'group_accounting_receipts','group_accounting_reconciliation_line_decisions',
+			'group_accounting_reconciliation_line_matches','group_accounting_reconciliation_statement_lines',
+			'group_accounting_reconciliations','group_accounting_settings','group_accounting_sync_runs'
 		]) as t(name)
 		cross join unnest(array['SELECT','INSERT','UPDATE','DELETE']) as p(privilege)
 		where has_table_privilege('anon',format('public.%I',t.name),p.privilege)
@@ -144,13 +206,17 @@ begin
 			'group_accounting_accounts','group_accounting_audit_events','group_accounting_bank_connections',
 			'group_accounting_bank_feed_items','group_accounting_budgets','group_accounting_entries',
 			'group_accounting_exports','group_accounting_lines','group_accounting_provider_accounts',
-			'group_accounting_receipts','group_accounting_reconciliations','group_accounting_settings'
+			'group_accounting_receipts','group_accounting_reconciliation_line_decisions',
+			'group_accounting_reconciliation_line_matches','group_accounting_reconciliation_statement_lines',
+			'group_accounting_reconciliations','group_accounting_settings','group_accounting_sync_runs'
 		])
 	) then raise exception 'Private accounting tables retain client policies'; end if;
 	if has_column_privilege('anon','public.group_accounting_public_reports','share_token','SELECT')
 		or has_column_privilege('anon','public.group_accounting_public_reports','published_by_user_id','SELECT')
 		or has_column_privilege('authenticated','public.group_accounting_public_reports','share_token','SELECT')
 		or has_column_privilege('authenticated','public.group_accounting_public_reports','published_by_user_id','SELECT')
+		or has_table_privilege('anon','public.group_accounting_public_reports','INSERT')
+		or has_table_privilege('authenticated','public.group_accounting_public_reports','UPDATE')
 		or not has_column_privilege('anon','public.group_accounting_public_reports','slug','SELECT')
 		or not has_column_privilege('anon','public.group_accounting_public_reports','snapshot','SELECT') then raise exception 'Public report columns are misconfigured'; end if;
 end;

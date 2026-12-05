@@ -273,6 +273,7 @@ function endOfMonthIso(date) {
 }
 
 const ACCOUNTING_REPORT_PERIOD_LABELS = {
+	all: 'All time',
 	this_month: 'This month',
 	last_month: 'Last month',
 	this_quarter: 'This quarter',
@@ -298,6 +299,13 @@ export function resolveAccountingReportWindow(url, now = new Date(), fiscalYearS
 	const previousQuarterStart = new Date(quarterYear, quarterMonth - 3, 1);
 
 	switch (period) {
+		case 'all':
+			return {
+				period: 'all',
+				label: ACCOUNTING_REPORT_PERIOD_LABELS.all,
+				from: '1900-01-01',
+				to: today
+			};
 		case 'this_month':
 			return {
 				period,
@@ -1794,7 +1802,17 @@ export async function buildAccountingReport(supabase, groupId, options = {}) {
 			lines.push(...lineRows);
 		}
 	}
-	return buildAccountingReportFromRows(accounts ?? [], entries, lines, from, to);
+	const effectiveFrom =
+		options.period === 'all' && entries.length
+			? entries.reduce(
+					(earliest, entry) =>
+						entry.entry_date && (!earliest || entry.entry_date < earliest)
+							? entry.entry_date
+							: earliest,
+					''
+				) || from
+			: from;
+	return buildAccountingReportFromRows(accounts ?? [], entries, lines, effectiveFrom, to);
 }
 
 export async function loadAccountingDashboard(auth, url) {
@@ -1819,10 +1837,7 @@ export async function loadAccountingDashboard(auth, url) {
 		1,
 		Number.parseInt(url?.searchParams?.get('bankReviewPage') || '1', 10) || 1
 	);
-	const report = await buildAccountingReport(auth.serviceSupabase, auth.group.id, {
-		from: reportWindow.from,
-		to: reportWindow.to
-	});
+	const report = await buildAccountingReport(auth.serviceSupabase, auth.group.id, reportWindow);
 
 	const { count: bankReviewTotal = 0, error: bankReviewCountError } = await auth.serviceSupabase
 		.from('group_accounting_bank_feed_items')
@@ -2108,7 +2123,7 @@ export async function loadAccountingDashboard(auth, url) {
 		fiscal_year_to: fiscalYearWindow(year, fiscalYearStartMonth).to,
 		report_period_key: reportWindow.period,
 		report_period_label: reportWindow.label,
-		report_from: reportWindow.from,
+		report_from: reportWindow.period === 'all' ? report.from : reportWindow.from,
 		report_to: reportWindow.to,
 		report_filter_active: Boolean(
 			url?.searchParams?.get('period') ||
@@ -2136,11 +2151,15 @@ export async function publishSnapshot(auth, formData) {
 	const visibility = visibilityFromFormData(formData);
 	let budgets = [];
 	if (visibility.budgets) {
+		const budgetFiscalYear = fiscalYearStartYear(
+			from,
+			Number(settings?.fiscal_year_start_month || 1)
+		);
 		const { data, error: budgetsError } = await auth.serviceSupabase
 			.from('group_accounting_budgets')
 			.select('*, account:group_accounting_accounts(code,name,kind)')
 			.eq('group_id', auth.group.id)
-			.eq('year', Number(from.slice(0, 4)));
+			.eq('year', budgetFiscalYear);
 		if (budgetsError) throw new Error(budgetsError.message);
 		budgets = data ?? [];
 	}
@@ -2265,7 +2284,7 @@ export async function updateTransaction(auth, formData) {
 
 	const { data: lines, error: linesError } = await auth.serviceSupabase
 		.from('group_accounting_lines')
-		.select('id,account_id')
+		.select('id,account_id,debit_cents,credit_cents')
 		.eq('group_id', auth.group.id)
 		.eq('entry_id', entry.id);
 	if (linesError) throw new Error(linesError.message);
@@ -2284,6 +2303,18 @@ export async function updateTransaction(auth, formData) {
 		const selectedAccount = accountsById.get(line.accountId);
 		if (!selectedAccount || selectedAccount.is_archived) {
 			throw new Error('Choose a valid account.');
+		}
+		const existingAccount = accountsById.get(existingLine.account_id);
+		const existingIsCash = existingAccount && ['asset', 'liability'].includes(existingAccount.kind);
+		const selectedIsCash = ['asset', 'liability'].includes(selectedAccount.kind);
+		if (
+			existingAccount &&
+			(existingIsCash !== selectedIsCash ||
+				(!existingIsCash && selectedAccount.kind !== existingAccount.kind))
+		) {
+			throw new Error(
+				'Cannot swap payment and category account roles or change money direction. Void this transaction and record a new entry instead.'
+			);
 		}
 		lineAccountUpdates.push({
 			lineId: existingLine.id,
@@ -3523,6 +3554,24 @@ export async function buildAccountingReportCsv(auth, options = {}) {
 	pushAccountRows('asset', report.assets, false);
 	pushAccountRows('liability', report.liabilities, false);
 	pushAccountRows('equity', report.equity, false);
+	const explicitEquityCents = (report.equity ?? []).reduce(
+		(sum, account) => sum + Number(account.balance_cents || 0),
+		0
+	);
+	const retainedCents = Number(report.totals?.equity_cents || 0) - explicitEquityCents;
+	if (retainedCents !== 0) {
+		rows.push(
+			[
+				csvEscape('equity'),
+				csvEscape('equity'),
+				'',
+				csvEscape('Retained activity'),
+				csvEscape('Equity'),
+				retainedCents,
+				retainedCents
+			].join(',')
+		);
+	}
 
 	await auth.serviceSupabase.from('group_accounting_exports').insert({
 		group_id: auth.group.id,
