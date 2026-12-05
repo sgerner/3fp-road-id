@@ -2,13 +2,15 @@
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 
-	/** @type {{ site?: Record<string, any> | null }} */
-	let { site = null } = $props();
+	/** @type {{ site?: Record<string, any> | null; basePath?: string }} */
+	let { site = null, basePath = undefined } = $props();
 
 	/** @type {any} */
 	const group = $derived(site?.group ?? null);
 	/** @type {any} */
 	const config = $derived(site?.siteConfig ?? null);
+	/** @type {string} */
+	const resolvedBasePath = $derived(basePath ?? site?.basePath ?? '');
 	/** @type {boolean} */
 	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
 	/** @type {boolean} */
@@ -49,6 +51,7 @@
 	{#if config?.footer_blurb}
 		<AutoLinkText
 			text={config.footer_blurb}
+			basePath={resolvedBasePath}
 			className="footer-blurb wrap-anywhere"
 			linkClass="footer-link wrap-anywhere"
 		/>
