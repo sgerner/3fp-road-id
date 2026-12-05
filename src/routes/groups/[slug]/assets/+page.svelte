@@ -15,6 +15,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { resolveActiveThumbnailScrollLeft } from '#lib/groups/assets.js';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -36,6 +37,32 @@
 	let lightboxIndex = $state(0);
 	/** @type {Record<string, any>[]} */
 	let lightboxItems = $state([]);
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	const groupLogoSrc = $derived(
+		data.group?.logo_url
+			? optimizedImageUrl(data.group.logo_url, { width: 160, height: 160, quality: 68 })
+			: ''
+	);
+	const showGroupLogo = $derived(Boolean(groupLogoSrc && !failedImageUrls[groupLogoSrc]));
+
+	function photoThumbSrc(href) {
+		return optimizedImageUrl(href, { width: 640, height: 640, quality: 66 });
+	}
+
+	function lightboxStageSrc(href) {
+		return optimizedImageUrl(href, { width: 1600, quality: 72 });
+	}
+
+	function lightboxThumbSrc(href) {
+		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
+	}
 
 	/**
 	 * @param {HTMLElement | null} container
@@ -140,17 +167,18 @@
 			class="relative z-10 flex flex-col gap-6 p-6 @[48rem]:flex-row @[48rem]:items-start @[48rem]:justify-between"
 		>
 			<div class="flex min-w-0 flex-wrap items-start gap-4 sm:flex-nowrap">
-				{#if data.group?.logo_url}
+				{#if showGroupLogo}
 					<img
-						src={data.group.logo_url}
+						src={groupLogoSrc}
 						alt="{data.group.name} logo"
-						class="h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-lg ring-2 ring-white/10 lg:h-20 lg:w-20"
+						class="border-surface-500 bg-surface-900 h-16 w-16 flex-shrink-0 border-2 object-cover lg:h-20 lg:w-20"
+						use:watchImageError={() => markImageFailed(groupLogoSrc)}
 					/>
 				{:else}
 					<div
-						class="hero-logo-placeholder flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-lg lg:h-20 lg:w-20"
+						class="bg-surface-900 border-surface-500 text-primary-500 flex h-16 w-16 flex-shrink-0 items-center justify-center border-2 lg:h-20 lg:w-20"
 					>
-						<IconUsers class="h-8 w-8 text-white/60" />
+						<IconUsers class="h-8 w-8" aria-hidden="true" />
 					</div>
 				{/if}
 
@@ -255,15 +283,31 @@
 				{#if activeAssets.length > 0}
 					<div class="photo-grid">
 						{#each activeAssets as asset, index (asset.id)}
+							{@const thumbSrc = photoThumbSrc(asset.href)}
 							<button
 								type="button"
 								class="photo-card group"
+								aria-label={asset.title || `View photo ${index + 1}`}
 								onclick={() => openLightbox(index)}
 								in:fade={{ duration: 180, delay: index * 30 }}
 							>
-								<img src={asset.href} alt={asset.title} loading="lazy" />
+								{#if thumbSrc && !failedImageUrls[thumbSrc]}
+									<img
+										src={thumbSrc}
+										alt={asset.title || ''}
+										loading="lazy"
+										use:watchImageError={() => markImageFailed(thumbSrc)}
+									/>
+								{:else}
+									<div
+										class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+									>
+										<IconImage class="h-8 w-8" aria-hidden="true" />
+										<span class="sr-only">{asset.title || `Photo ${index + 1}`}</span>
+									</div>
+								{/if}
 								<div class="photo-overlay">
-									<IconImage class="h-6 w-6 text-white" />
+									<IconImage class="h-6 w-6 text-white" aria-hidden="true" />
 								</div>
 							</button>
 						{/each}
@@ -364,6 +408,8 @@
 	}}
 >
 	{#if lightboxItems.length}
+		{@const activeStageItem = lightboxItems[lightboxIndex]}
+		{@const activeStageSrc = lightboxStageSrc(activeStageItem?.href)}
 		<div class="lightbox-panel">
 			<div class="lightbox-toolbar">
 				<div class="lightbox-counter">
@@ -381,11 +427,25 @@
 			</div>
 
 			<div class="lightbox-stage">
-				<img
-					src={lightboxItems[lightboxIndex]?.href}
-					alt={lightboxItems[lightboxIndex]?.title}
-					class="lightbox-image"
-				/>
+				{#if activeStageSrc && !failedImageUrls[activeStageSrc]}
+					<img
+						src={activeStageSrc}
+						alt={activeStageItem?.title || ''}
+						class="lightbox-image"
+						use:watchImageError={() => markImageFailed(activeStageSrc)}
+					/>
+				{:else}
+					<div
+						class="bg-surface-900 border-surface-700 text-primary-500 flex h-full max-h-[28rem] w-full max-w-xl flex-col items-center justify-center gap-3 border-2 p-6"
+					>
+						<IconImage class="h-12 w-12" aria-hidden="true" />
+						{#if activeStageItem?.title}
+							<span class="text-surface-300 text-center text-sm font-bold wrap-anywhere">
+								{activeStageItem.title}
+							</span>
+						{/if}
+					</div>
+				{/if}
 				{#if lightboxItems.length > 1}
 					<button
 						type="button"
@@ -409,6 +469,7 @@
 			{#if lightboxItems.length > 1}
 				<div bind:this={lightboxThumbnailsEl} class="lightbox-thumbnails">
 					{#each lightboxItems as asset, index}
+						{@const miniSrc = lightboxThumbSrc(asset.href)}
 						<button
 							type="button"
 							class="thumbnail {index === lightboxIndex ? 'active' : ''}"
@@ -416,7 +477,19 @@
 							aria-label={`View image ${index + 1}`}
 							aria-current={index === lightboxIndex ? 'true' : undefined}
 						>
-							<img src={asset.href} alt={asset.title} />
+							{#if miniSrc && !failedImageUrls[miniSrc]}
+								<img
+									src={miniSrc}
+									alt={asset.title || ''}
+									use:watchImageError={() => markImageFailed(miniSrc)}
+								/>
+							{:else}
+								<span
+									class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+								>
+									<IconImage class="h-5 w-5" aria-hidden="true" />
+								</span>
+							{/if}
 						</button>
 					{/each}
 				</div>
@@ -431,14 +504,6 @@
 		background: color-mix(in oklab, var(--color-primary-500) 12%, var(--color-surface-950) 88%);
 		border: 1px solid color-mix(in oklab, var(--color-primary-500) 20%, transparent);
 		animation: hero-in 500ms ease both;
-	}
-
-	.hero-logo-placeholder {
-		background: linear-gradient(
-			135deg,
-			var(--color-primary-500) 0%,
-			var(--color-secondary-500) 100%
-		);
 	}
 
 	.hero-tabs-wrapper {
@@ -527,17 +592,15 @@
 		aspect-ratio: 1;
 		position: relative;
 		overflow: hidden;
-		border-radius: 1rem;
-		background: color-mix(in oklab, var(--color-surface-900) 80%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 10%, transparent);
+		border-radius: 0;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-700);
 		cursor: pointer;
-		transition: all 250ms ease;
+		transition: border-color 200ms ease;
 	}
 
 	.photo-card:hover {
-		transform: scale(1.02);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 30%, transparent);
-		box-shadow: 0 8px 24px -8px color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
+		border-color: var(--color-primary-500);
 	}
 
 	.photo-card img {
@@ -725,12 +788,13 @@
 	.thumbnail {
 		flex: 0 0 4rem;
 		height: 4rem;
-		border-radius: 0.5rem;
+		border-radius: 0;
 		overflow: hidden;
-		border: 2px solid transparent;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-700);
 		transition: all 150ms ease;
 		cursor: pointer;
-		opacity: 0.6;
+		opacity: 0.7;
 	}
 
 	.thumbnail:hover {
