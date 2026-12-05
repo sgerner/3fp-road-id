@@ -51,7 +51,9 @@ before(async () => {
 		logLevel: 'error',
 		server: {
 			middlewareMode: true,
-			hmr: false
+			hmr: false,
+			ws: false,
+			watch: null
 		},
 		resolve: {
 			alias: {
