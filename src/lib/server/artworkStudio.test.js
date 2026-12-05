@@ -257,9 +257,10 @@ test('authoring forms and CoverMediaField defer AI catalogs until studio modal d
 		'utf8'
 	);
 	assert.match(socialManagerSource, /socialTones/);
-	assert.match(
-		socialManagerSource,
-		/import\(\s*['"]#lib\/components\/ai\/ArtworkStudioModal\.svelte['"]\s*\)/
+	assert.equal(
+		socialManagerSource.includes('ArtworkStudioModal'),
+		false,
+		'GroupSocialManager must not import or stack ArtworkStudioModal'
 	);
 });
 
