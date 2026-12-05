@@ -629,7 +629,7 @@ async function getGroupsHarness() {
 				include: []
 			},
 			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-			server: { middlewareMode: true, hmr: false, watch: null }
+			server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 		});
 
 		const appHtml = `<!doctype html>

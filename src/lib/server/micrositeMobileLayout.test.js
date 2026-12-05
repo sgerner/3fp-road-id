@@ -392,6 +392,13 @@ before(async () => {
 		`
 	};
 
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void | Promise<void>} */
+	let handleRequest = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Vite not ready');
+	};
+	const server = http.createServer((req, res) => handleRequest(req, res));
+
 	const vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: MICROSITE_VITE_CACHE_DIR,
@@ -433,7 +440,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 
 	const fixtures = new Map();
@@ -444,7 +451,7 @@ before(async () => {
 		return id;
 	};
 
-	const server = http.createServer(async (req, res) => {
+	handleRequest = async (req, res) => {
 		try {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname.startsWith('/__test/')) {
@@ -544,7 +551,7 @@ before(async () => {
 			res.statusCode = 500;
 			res.end(String(err?.stack || err));
 		}
-	});
+	};
 
 	await new Promise((resolveListen) =>
 		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
