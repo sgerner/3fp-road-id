@@ -1,0 +1,833 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { build as buildVite } from 'vite';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+const SVG_COVER =
+	'data:image/svg+xml,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="768" height="432" viewBox="0 0 768 432"><rect width="768" height="432" fill="#18181b"/><rect width="384" height="216" fill="#facc15"/></svg>'
+	);
+
+const EIGHT_TOPICS = [
+	['Advocacy & Policy', 'advocacy-policy'],
+	['Bike Infrastructure', 'bike-infrastructure'],
+	['Community Organizing', 'community-organizing'],
+	['Crash Response', 'crash-response'],
+	['Education', 'education'],
+	['Group Rides', 'group-rides'],
+	['Media & Messaging', 'media-messaging'],
+	['Safety Skills', 'safety-skills']
+];
+
+const LEARN_ARTICLES_FIXTURE = Array.from({ length: 73 }, (_, index) => {
+	const [catName, catSlug] = EIGHT_TOPICS[index % EIGHT_TOPICS.length];
+	return {
+		id: `learn-art-${index + 1}`,
+		slug: `guide-${index + 1}`,
+		title: `Field Guide ${String(index + 1).padStart(2, '0')}: Safe Passing & Corridor Action`,
+		summary:
+			'Practical community guidance for safer overtaking distances, group ride leadership, and local street design improvements.',
+		category_name: catName,
+		category_slug: catSlug,
+		cover_image_url: index % 2 === 0 ? SVG_COVER : null,
+		updated_at: '2026-03-15T12:00:00Z'
+	};
+});
+
+const LEARN_INDEX_DATA = {
+	currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+	featuredReport: {
+		sourceCount: 52,
+		stepCount: 7,
+		templateCount: 26,
+		quickPdfUrl: '/files/safer-cycling-one-page-guide.pdf',
+		posters: [
+			{
+				id: '01-give-people-space-poster-v9-page-01',
+				src: SVG_COVER,
+				alt: 'Give people space campaign poster'
+			},
+			{
+				id: '03-a-person-on-a-bike-poster-v9-page-01',
+				src: SVG_COVER,
+				alt: 'A person on a bike campaign poster'
+			},
+			{
+				id: '05-light-the-ride-poster-v9-page-01',
+				src: SVG_COVER,
+				alt: 'Light the ride campaign poster'
+			}
+		]
+	},
+	articles: LEARN_ARTICLES_FIXTURE
+};
+
+const GHOST_BIKES_DATA = {
+	currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+	canEdit: true,
+	siteOrigin: 'https://3fp.org',
+	article: {
+		id: 'article-ghost-bikes',
+		slug: 'ghost-bikes',
+		title: 'Ghost Bikes & Roadside Memorial Stewardship',
+		summary:
+			'How cycling communities honor fallen riders, coordinate with families, and advocate for lasting corridor safety improvements.',
+		category_name: 'Advocacy & Policy',
+		category_slug: 'advocacy-policy',
+		cover_image_url: SVG_COVER,
+		coverImageAlt: 'Ghost bike memorial illustration',
+		last_revision_number: 4,
+		updated_at: '2026-03-15T12:00:00Z',
+		estimatedReadMinutes: 6,
+		authorProfile: { full_name: 'Tempe Street Safety Collective' },
+		keyTakeaways: [
+			'Always center the wishes and timeline of the rider’s family before installing or relocating a memorial.',
+			'Pair memorial maintenance with documented corridor safety requests.'
+		],
+		headings: [
+			{ id: 'family-first-coordination', text: 'Family-First Coordination', depth: 2 },
+			{ id: 'installation-and-stewardship', text: 'Installation & Ongoing Stewardship', depth: 2 },
+			{ id: 'corridor-safety-advocacy', text: 'Connecting Memorials to Corridor Safety', depth: 2 }
+		],
+		bodyHtml: `
+			<h2 id="family-first-coordination">Family-First Coordination</h2>
+			<p>Every roadside memorial starts with listening to the family.</p>
+			<h2 id="installation-and-stewardship">Installation &amp; Ongoing Stewardship</h2>
+			<p>Choose durable white finishes and keep curb ramps clear.</p>
+			<h2 id="corridor-safety-advocacy">Connecting Memorials to Corridor Safety</h2>
+			<p>Pair memorials with concrete corridor safety improvements.</p>
+		`,
+		assets: [],
+		comments: [],
+		revisions: [
+			{
+				id: 'rev-4',
+				revision_number: 4,
+				created_at: '2026-03-15T12:00:00Z',
+				authorProfile: { full_name: 'Tempe Street Safety Collective' }
+			}
+		]
+	},
+	relatedArticles: [
+		{
+			id: 'rel-1',
+			slug: 'safe-passing-ordinances',
+			title: 'Drafting a Municipal Safe-Passing Ordinance',
+			summary: 'Model statutory language and enforcement benchmarks for 3-foot passing buffers.'
+		}
+	]
+};
+
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+/** @type {{ origin: string, close: () => Promise<void> } | null} */
+let sharedHarness = null;
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function getSharedBrowserOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		sharedBrowser = await chromium.launch({ headless: true, args: launchArgs });
+		return sharedBrowser;
+	} catch {
+		/** @type {string[]} */
+		const candidates = [];
+		const cacheDirs = [
+			process.env.PLAYWRIGHT_BROWSERS_PATH,
+			join(homedir(), '.cache/ms-playwright')
+		];
+		for (const baseDir of cacheDirs) {
+			if (!baseDir || !existsSync(baseDir)) continue;
+			for (const entry of readdirSync(baseDir).sort().reverse()) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					candidates.push(
+						join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					candidates.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+					candidates.push(join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		}
+		candidates.push(
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		);
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright test');
+			return null;
+		}
+		sharedBrowser = await chromium.launch({ headless: true, executablePath, args: launchArgs });
+		return sharedBrowser;
+	}
+}
+
+before(async () => {
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'learn-sticky-targets-vite-'));
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.__ROUTE_HREF || globalThis.location?.href || 'http://127.0.0.1/learn');
+				},
+				get data() {
+					return globalThis.__PAGE_DATA || {};
+				},
+				state: {},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+			export async function preloadData() {}
+			export async function preloadCode() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:learn-sticky-harness': `
+			import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
+			import '/src/app.css';
+			import RootLayout from '/src/routes/+layout.svelte';
+			import LearnLayout from '/src/routes/learn/+layout.svelte';
+			import LearnIndexPage from '/src/routes/learn/+page.svelte';
+			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
+
+			const ROUTES = {
+				'/learn': LearnIndexPage,
+				'/learn/ghost-bikes': LearnArticlePage
+			};
+
+			let activeInstance = null;
+
+			globalThis.__mountLearnRoute = async ({ routeKey, pathname, data }) => {
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				window.scrollTo(0, 0);
+				window.history.replaceState(null, '', pathname);
+				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				globalThis.__PAGE_DATA = data;
+
+				const RouteComponent = ROUTES[routeKey];
+				const pageSnippet = createRawSnippet(() => ({
+					render: () => '<div data-learn-leaf></div>',
+					setup(target) {
+						const leaf = mount(RouteComponent, { target, props: { data, form: null } });
+						return () => unmount(leaf);
+					}
+				}));
+
+				const learnSnippet = createRawSnippet(() => ({
+					render: () => '<div data-learn-slot></div>',
+					setup(target) {
+						const learn = mount(LearnLayout, { target, props: { children: pageSnippet } });
+						return () => unmount(learn);
+					}
+				}));
+
+				flushSync(() => {
+					activeInstance = mount(RootLayout, {
+						target: appTarget,
+						props: {
+							data: {
+								user: data?.currentUser ?? null,
+								userProfile: null,
+								ownedGroups: [],
+								claimedCodes: [],
+								isMicrosite: false,
+								turnstileEnabled: false
+							},
+							children: learnSnippet
+						}
+					});
+				});
+
+				await tick();
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			};
+
+			window.__LEARN_HARNESS_READY = true;
+		`
+	};
+
+	const buildResult = await buildVite({
+		root: ROOT_DIR,
+		cacheDir: clientCacheDir,
+		configFile: false,
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'learn-sticky-targets-virtuals',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:learn-sticky-harness',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'harness.js',
+					assetFileNames: 'harness.[ext]'
+				}
+			}
+		}
+	});
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult[0].output
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+
+	const appHtml = `<!doctype html>
+<html lang="en" class="dark" data-theme="3fp">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="stylesheet" href="/__harness.css" />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script type="module" src="/__harness.js"></script>
+</body>
+</html>`;
+
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url || '/', 'http://127.0.0.1');
+		if (url.pathname === '/__harness.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(harnessJs);
+			return;
+		}
+		if (url.pathname === '/__harness.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(harnessCss);
+			return;
+		}
+		if (url.pathname === '/api/learn/search') {
+			res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+			res.end(
+				JSON.stringify({
+					query: url.searchParams.get('q') || '',
+					articles: LEARN_ARTICLES_FIXTURE.slice(0, 6)
+				})
+			);
+			return;
+		}
+		if (url.pathname.endsWith('.webp') || url.pathname.endsWith('.png')) {
+			res.writeHead(200, { 'content-type': 'image/svg+xml' });
+			res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+			return;
+		}
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(appHtml);
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const addr = server.address();
+	const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+	sharedHarness = {
+		origin: `http://127.0.0.1:${port}`,
+		close: async () => {
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+			rmSync(clientCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close();
+		sharedBrowser = null;
+	}
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+test('Learn routes preserve Lane Lines square geometry (zero rounded-* classes) and progressive Show more', () => {
+	for (const relPath of [
+		'src/routes/learn/+page.svelte',
+		'src/routes/learn/[slug]/+page.svelte',
+		'src/lib/components/learn/ArticleAssistant.svelte',
+		'src/lib/components/learn/LearnNavigator.svelte'
+	]) {
+		const source = readFileSync(resolve(ROOT_DIR, relPath), 'utf8');
+		assert.equal(
+			/\brounded(?:-[a-z0-9[\]]+)?\b/.test(source),
+			false,
+			`${relPath} introduces zero rounded-* classes`
+		);
+	}
+
+	const learnIndexSource = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+page.svelte'), 'utf8');
+	assert.match(learnIndexSource, /const pageSize = 12;/);
+	assert.match(learnIndexSource, /function showMoreArticles\(\)\s*\{\s*visibleCount \+= pageSize;/);
+});
+
+test('/learn splits sticky #library search row from normal-flow topic filters (<30% sticky height on 320x568 and 375x667)', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		await page.goto(`${sharedHarness.origin}/learn`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		for (const vp of [
+			{ width: 375, height: 667 },
+			{ width: 320, height: 568 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.evaluate(
+				async (payload) => {
+					const fn = Reflect.get(globalThis, '__mountLearnRoute');
+					await fn(payload);
+				},
+				{ routeKey: '/learn', pathname: '/learn', data: LEARN_INDEX_DATA }
+			);
+
+			// 1. Hero link to #library scrolls #library below sticky .app-header with topic filters visible underneath
+			await page.locator('a[href="#library"]').click();
+			const heroJumpMetrics = await page.evaluate(() => {
+				const header = document.querySelector('.app-header');
+				const library = document.getElementById('library');
+				const topicGroup = document.querySelector(
+					'[aria-label="Topic filters and category pages"]'
+				);
+				if (!header || !library || !topicGroup) return null;
+				const headerRect = header.getBoundingClientRect();
+				const libraryRect = library.getBoundingClientRect();
+				const topicRect = topicGroup.getBoundingClientRect();
+				return {
+					insideLibrary: library.contains(topicGroup),
+					headerBottom: headerRect.bottom,
+					libraryTop: libraryRect.top,
+					libraryBottom: libraryRect.bottom,
+					topicTop: topicRect.top,
+					viewportHeight: window.innerHeight
+				};
+			});
+			assert.ok(heroJumpMetrics);
+			assert.equal(heroJumpMetrics.insideLibrary, false, 'topic filters live outside #library');
+			assert.ok(
+				heroJumpMetrics.libraryTop >= heroJumpMetrics.headerBottom - 1,
+				`Expected #library top (${heroJumpMetrics.libraryTop}) >= headerBottom (${heroJumpMetrics.headerBottom}) at ${vp.width}x${vp.height}`
+			);
+			assert.ok(
+				heroJumpMetrics.topicTop >= heroJumpMetrics.libraryBottom - 1 &&
+					heroJumpMetrics.topicTop < heroJumpMetrics.viewportHeight,
+				`Expected topic filters visible directly beneath #library at ${vp.width}x${vp.height}`
+			);
+
+			// 2. All 8 topic filter buttons and 8 /learn/category/[slug] links are keyboard-focusable in normal flow
+			const topicControls = await page.evaluate(() => {
+				const group = document.querySelector('[aria-label="Topic filters and category pages"]');
+				if (!group) return null;
+				const buttons = Array.from(group.querySelectorAll('button'));
+				const links = Array.from(group.querySelectorAll('a[href^="/learn/category/"]'));
+				for (const el of [...buttons, ...links]) {
+					if (el instanceof HTMLElement) {
+						el.focus({ preventScroll: true });
+						if (document.activeElement !== el) {
+							return { focusFailed: el.textContent || el.getAttribute('aria-label') || 'unknown' };
+						}
+					}
+				}
+				return {
+					buttonCount: buttons.length,
+					linkCount: links.length,
+					focusFailed: null
+				};
+			});
+			assert.deepEqual(topicControls, {
+				buttonCount: 9, // "All topics" + 8 topic filter buttons
+				linkCount: 8,
+				focusFailed: null
+			});
+
+			// 3. Activate a topic filter, scroll to y=2600 (after expanding articles so page height > 3200px), and check sticky height < 30%
+			await page
+				.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
+				.click();
+			await page
+				.locator('[aria-label="Topic filters and category pages"] button', {
+					hasText: 'All topics'
+				})
+				.click();
+			await page.locator('button', { hasText: 'Show more articles' }).click();
+			await page
+				.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
+				.click();
+
+			// Reset back to All topics first to test y=2600 scroll on full list, then also verify with active Reset button
+			await page.locator('#library button', { hasText: 'Reset' }).click();
+			await page.locator('button', { hasText: 'Show more articles' }).click();
+			await page.evaluate(() => window.scrollTo(0, 2600));
+
+			const scrollMetrics = await page.evaluate(() => {
+				const header = document.querySelector('.app-header');
+				const library = document.getElementById('library');
+				const topicGroup = document.querySelector(
+					'[aria-label="Topic filters and category pages"]'
+				);
+				const topicBand = topicGroup?.parentElement;
+				if (!header || !library || !topicGroup || !topicBand) return null;
+				const headerRect = header.getBoundingClientRect();
+				const libraryRect = library.getBoundingClientRect();
+				const topicRect = topicGroup.getBoundingClientRect();
+				return {
+					scrollY: window.scrollY,
+					headerPosition: window.getComputedStyle(header).position,
+					libraryPosition: window.getComputedStyle(library).position,
+					topicBandPosition: window.getComputedStyle(topicBand).position,
+					libraryPinnedBelowHeader: Math.abs(libraryRect.top - headerRect.bottom) <= 1.5,
+					combinedStickyBottom: libraryRect.bottom,
+					combinedRatio: libraryRect.bottom / window.innerHeight,
+					topicTop: topicRect.top
+				};
+			});
+			assert.ok(scrollMetrics);
+			assert.equal(scrollMetrics.scrollY, 2600);
+			assert.equal(scrollMetrics.headerPosition, 'sticky');
+			assert.equal(scrollMetrics.libraryPosition, 'sticky');
+			assert.equal(scrollMetrics.topicBandPosition, 'static');
+			assert.equal(scrollMetrics.libraryPinnedBelowHeader, true);
+			assert.ok(
+				scrollMetrics.combinedRatio < 0.3,
+				`Expected combined sticky ratio < 0.30 at ${vp.width}x${vp.height}, got ${scrollMetrics.combinedRatio.toFixed(3)} (${scrollMetrics.combinedStickyBottom}px)`
+			);
+			assert.ok(
+				scrollMetrics.topicTop < 0,
+				`Expected normal-flow topic filters to scroll above viewport top at y=2600 (top=${scrollMetrics.topicTop})`
+			);
+
+			await page.evaluate(() => window.scrollTo(0, 3000));
+			const topicBottomAt3000 = await page.evaluate(() => {
+				const topicGroup = document.querySelector(
+					'[aria-label="Topic filters and category pages"]'
+				);
+				return topicGroup ? topicGroup.getBoundingClientRect().bottom : 0;
+			});
+			assert.ok(
+				topicBottomAt3000 < 0,
+				`Expected normal-flow topic filters completely scrolled offscreen by y=3000 (bottom=${topicBottomAt3000})`
+			);
+		}
+
+		// 4. With active filter + Reset button and simulated 300px virtual keyboard on 375x667 (375x367 visible viewport),
+		//    matching article cards remain visible below #library.
+		await page.setViewportSize({ width: 375, height: 367 });
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn', pathname: '/learn', data: LEARN_INDEX_DATA }
+		);
+		await page
+			.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
+			.click();
+		await page.evaluate(() => {
+			const cardsSection = document.querySelector('section[aria-labelledby="library-heading"]');
+			if (cardsSection) {
+				const rect = cardsSection.getBoundingClientRect();
+				window.scrollBy(0, rect.top + 120);
+			}
+		});
+		const keyboardMetrics = await page.evaluate(() => {
+			const library = document.getElementById('library');
+			const resetBtn = library?.querySelector('button');
+			const firstVisibleCard = Array.from(
+				document.querySelectorAll('section[aria-labelledby="library-heading"] a[href^="/learn/"]')
+			).find((card) => {
+				const r = card.getBoundingClientRect();
+				return (
+					r.bottom > (library?.getBoundingClientRect().bottom ?? 0) && r.top < window.innerHeight
+				);
+			});
+			if (!library || !resetBtn) return null;
+			const libRect = library.getBoundingClientRect();
+			return {
+				libraryBottom: libRect.bottom,
+				remainingSpaceBelowSticky: window.innerHeight - libRect.bottom,
+				hasResetButton: (resetBtn.textContent || '').trim() === 'Reset',
+				hasVisibleCard: Boolean(firstVisibleCard)
+			};
+		});
+		assert.ok(keyboardMetrics);
+		assert.equal(keyboardMetrics.hasResetButton, true);
+		assert.ok(
+			keyboardMetrics.remainingSpaceBelowSticky >= 180,
+			`Expected >=180px visible space below #library with 300px keyboard on 375x667, got ${keyboardMetrics.remainingSpaceBelowSticky}px`
+		);
+		assert.equal(keyboardMetrics.hasVisibleCard, true);
+	} finally {
+		await context.close();
+	}
+});
+
+test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category measure >= 44px under pointer: coarse across 320px-390px and stay compact on desktop', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	// Coarse pointer context (mobile touch)
+	const coarseContext = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await coarseContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+
+		for (const width of [320, 375, 390]) {
+			await page.setViewportSize({ width, height: 667 });
+
+			// Check LearnNavigator & topic filter controls on /learn
+			await page.evaluate(
+				async (payload) => {
+					const fn = Reflect.get(globalThis, '__mountLearnRoute');
+					await fn(payload);
+				},
+				{ routeKey: '/learn', pathname: '/learn', data: LEARN_INDEX_DATA }
+			);
+
+			const learnIndexHeights = await page.evaluate(() => {
+				const navSection = document.querySelector(
+					'section[aria-labelledby="learn-navigator-title"]'
+				);
+				const navButtons = Array.from(navSection?.querySelectorAll('button') ?? []);
+				const topicControls = Array.from(
+					document.querySelectorAll(
+						'[aria-label="Topic filters and category pages"] :is(button, a)'
+					)
+				);
+				return [...navButtons, ...topicControls].map((el) => ({
+					label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
+					height: el.getBoundingClientRect().height
+				}));
+			});
+			assert.ok(learnIndexHeights.length >= 20);
+			for (const item of learnIndexHeights) {
+				assert.ok(
+					item.height >= 44 - 0.05,
+					`Expected "${item.label}" on /learn at ${width}px (pointer: coarse) to be >= 44px, got ${item.height}px`
+				);
+			}
+
+			// Check ArticleAssistant, #learn-toc-mobile-list links, and View category on /learn/ghost-bikes
+			await page.evaluate(
+				async (payload) => {
+					const fn = Reflect.get(globalThis, '__mountLearnRoute');
+					await fn(payload);
+				},
+				{ routeKey: '/learn/ghost-bikes', pathname: '/learn/ghost-bikes', data: GHOST_BIKES_DATA }
+			);
+
+			// Open mobile TOC accordion so links are visible and measurable
+			await page.evaluate(() => {
+				const mobileToc = document.querySelector('details.xl\\:hidden');
+				if (mobileToc) mobileToc.setAttribute('open', '');
+			});
+
+			const articleControlHeights = await page.evaluate(() => {
+				const assistantSection = document.querySelector(
+					'section[aria-labelledby="article-assistant-title"]'
+				);
+				const assistantButtons = Array.from(assistantSection?.querySelectorAll('button') ?? []);
+				const mobileTocLinks = Array.from(document.querySelectorAll('#learn-toc-mobile-list a'));
+				const viewCategoryLink = Array.from(
+					document.querySelectorAll('section[aria-labelledby="related-heading"] a')
+				).find((el) => (el.textContent || '').includes('View category'));
+				const targets = [
+					...assistantButtons,
+					...mobileTocLinks,
+					...(viewCategoryLink ? [viewCategoryLink] : [])
+				];
+				return targets.map((el) => ({
+					label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
+					height: el.getBoundingClientRect().height
+				}));
+			});
+			assert.ok(
+				articleControlHeights.length >= 7,
+				'measured Ask, starter prompts, TOC links, and View category'
+			);
+			for (const item of articleControlHeights) {
+				assert.ok(
+					item.height >= 44 - 0.05,
+					`Expected "${item.label}" on /learn/ghost-bikes at ${width}px (pointer: coarse) to be >= 44px, got ${item.height}px`
+				);
+			}
+		}
+	} finally {
+		await coarseContext.close();
+	}
+
+	// Fine pointer context (desktop mouse) preserves compact sizing (< 44px on View category & Ask)
+	const fineContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+
+	try {
+		await fineContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await fineContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/ghost-bikes`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/ghost-bikes', pathname: '/learn/ghost-bikes', data: GHOST_BIKES_DATA }
+		);
+
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), false);
+		const desktopViewCategoryHeight = await page.evaluate(() => {
+			const link = Array.from(
+				document.querySelectorAll('section[aria-labelledby="related-heading"] a')
+			).find((el) => (el.textContent || '').includes('View category'));
+			return link ? link.getBoundingClientRect().height : 0;
+		});
+		assert.ok(
+			desktopViewCategoryHeight > 20 && desktopViewCategoryHeight < 44,
+			`Expected View category to stay compact (< 44px) on fine pointer, got ${desktopViewCategoryHeight}px`
+		);
+	} finally {
+		await fineContext.close();
+	}
+});

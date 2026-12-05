@@ -8,6 +8,7 @@
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -28,6 +29,28 @@
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
 
+	/**
+	 * @param {unknown} rawParam
+	 * @param {any[]} [subList]
+	 * @returns {string}
+	 */
+	function resolveCategorySubcategoryParam(rawParam, subList = data?.subcategories ?? []) {
+		const normalized = String(rawParam ?? '')
+			.trim()
+			.toLowerCase();
+		if (!normalized || normalized === 'all') return 'all';
+		const matched = (subList ?? []).find(
+			(sub) =>
+				String(sub?.slug || '')
+					.trim()
+					.toLowerCase() === normalized
+		);
+		if (matched?.slug) return String(matched.slug).trim();
+		if (normalized === 'uncategorized' || normalized === 'general') return 'uncategorized';
+		if (normalized === 'other-guides') return 'other-guides';
+		return 'all';
+	}
+
 	/** @type {string} */
 	let searchQuery = $state(untrack(() => data?.initialQuery ?? ''));
 	/** @type {string} */
@@ -36,7 +59,13 @@
 	let serverSearchResults = $state(untrack(() => data?.initialSearchResults ?? null));
 	let searching = $state(false);
 	let searchError = $state('');
-	let activeSubcategory = $state('all');
+	let activeSubcategory = $state(
+		untrack(
+			() =>
+				data?.initialSubcategory ||
+				resolveCategorySubcategoryParam(page.url?.searchParams?.get('subcategory'))
+		)
+	);
 	/** @type {any} */
 	let isReordering = $state(false);
 	/** @type {SvelteSet<string>} */
@@ -77,7 +106,12 @@
 			lastServerData = data;
 			localSubcategories = null;
 			localArticles = null;
-			activeSubcategory = 'all';
+			activeSubcategory =
+				data?.initialSubcategory ||
+				resolveCategorySubcategoryParam(
+					page.url?.searchParams?.get('subcategory'),
+					data?.subcategories ?? []
+				);
 		}
 	});
 
@@ -101,9 +135,10 @@
 	});
 
 	/**
-	 * @param {string} nextQuery
+	 * @param {string} [nextQuery]
+	 * @param {string} [nextSubcategory]
 	 */
-	function syncCategoryQueryUrl(nextQuery) {
+	function syncCategoryQueryUrl(nextQuery = searchQuery, nextSubcategory = activeSubcategory) {
 		if (!browser || !routerReady) return;
 		const nextUrl = new URL(window.location.href);
 		const trimmed = nextQuery.trim();
@@ -112,16 +147,46 @@
 		} else {
 			nextUrl.searchParams.delete('q');
 		}
+		const normalizedSub = resolveCategorySubcategoryParam(nextSubcategory, subcategories);
+		if (normalizedSub && normalizedSub !== 'all') {
+			nextUrl.searchParams.set('subcategory', normalizedSub);
+		} else {
+			nextUrl.searchParams.delete('subcategory');
+		}
 		if (nextUrl.href !== window.location.href) {
 			replaceState(nextUrl, { ...page.state });
 		}
 	}
 
 	/**
+	 * @param {string} nextSubcategory
+	 */
+	function selectSubcategory(nextSubcategory) {
+		const resolved = resolveCategorySubcategoryParam(nextSubcategory, subcategories);
+		activeSubcategory = resolved;
+		syncCategoryQueryUrl(searchQuery, resolved);
+	}
+
+	/**
+	 * @param {any} article
+	 */
+	function resolveArticleCardHref(article) {
+		if (
+			hasSearchFilter &&
+			serverSearchResults !== null &&
+			typeof article?.matched_href === 'string' &&
+			isSafeInternalPath(article.matched_href)
+		) {
+			return article.matched_href;
+		}
+		return `/learn/${article.slug}`;
+	}
+
+	/**
 	 * @param {string} trimmedQuery
 	 */
 	async function runCategorySearch(trimmedQuery) {
-		syncCategoryQueryUrl(trimmedQuery);
+		syncCategoryQueryUrl(trimmedQuery, activeSubcategory);
 		const controller = new AbortController();
 		activeController = controller;
 		searching = true;
@@ -130,7 +195,8 @@
 		try {
 			const params = new URLSearchParams({
 				q: trimmedQuery,
-				categorySlug: data.category.slug
+				categorySlug: data.category.slug,
+				limit: '80'
 			});
 			const response = await fetch(`/api/learn/search?${params.toString()}`, {
 				signal: controller.signal
@@ -196,10 +262,24 @@
 
 	onMount(() => {
 		routerReady = true;
+		const urlSubcategory = resolveCategorySubcategoryParam(
+			new URL(window.location.href).searchParams.get('subcategory'),
+			subcategories
+		);
+		if (urlSubcategory !== activeSubcategory) {
+			activeSubcategory = urlSubcategory;
+		}
 	});
 
 	afterNavigate(() => {
 		routerReady = true;
+		const urlSubcategory = resolveCategorySubcategoryParam(
+			page.url.searchParams.get('subcategory'),
+			subcategories
+		);
+		if (urlSubcategory !== activeSubcategory) {
+			activeSubcategory = urlSubcategory;
+		}
 		const urlQuery = page.url.searchParams.get('q') ?? '';
 		if (urlQuery !== searchQuery) {
 			searchQuery = urlQuery;
@@ -228,27 +308,62 @@
 		return articles;
 	});
 
-	const searchStatusText = $derived.by(() => {
-		if (!hasSearchFilter) return '';
-		if (searching) return `Searching ${data.category.name}…`;
-		if (searchError) return searchError;
-		const count = filteredArticles.length;
-		return `${count} ${count === 1 ? 'result' : 'results'} in ${data.category.name}${activeQuery ? ` for “${activeQuery}”` : ''}`;
-	});
+	/** @type {any[]} */
+	const catalogGroups = $derived(
+		groupCategoryLearnArticles(articles, subcategories, { canEdit: Boolean(data.canEdit) })
+	);
 
 	/** @type {any[]} */
 	const groups = $derived(
 		groupCategoryLearnArticles(filteredArticles, subcategories, { canEdit: Boolean(data.canEdit) })
 	);
-	const hasFallbackGroup = $derived(groups.some((g) => g.isFallback && g.articles.length > 0));
+
+	const showGeneralFilter = $derived(
+		articles.some((article) => !String(article?.subcategory_slug || '').trim()) ||
+			activeSubcategory === 'uncategorized' ||
+			Boolean(data.canEdit) ||
+			groups.some((g) => g.id === 'uncategorized' && g.articles.length > 0)
+	);
+
+	const hasFallbackGroup = $derived(
+		catalogGroups.some((g) => g.isFallback && g.articles.length > 0) ||
+			groups.some((g) => g.isFallback && g.articles.length > 0) ||
+			activeSubcategory === 'other-guides'
+	);
+
+	const subcategoryCounts = $derived.by(() => {
+		/** @type {Record<string, number>} */
+		const counts = {
+			all: filteredArticles.length,
+			uncategorized: 0,
+			'other-guides': 0
+		};
+		for (const sub of subcategories) {
+			if (sub?.slug) counts[sub.slug] = 0;
+		}
+		for (const article of filteredArticles) {
+			const rawSlug = String(article?.subcategory_slug || '').trim();
+			if (!rawSlug) {
+				counts.uncategorized += 1;
+			} else if (knownSubcategorySlugs.has(rawSlug)) {
+				counts[rawSlug] = (counts[rawSlug] ?? 0) + 1;
+			} else {
+				counts['other-guides'] += 1;
+			}
+		}
+		return counts;
+	});
 
 	/** @type {any[]} */
 	const visibleGroups = $derived(
 		activeSubcategory === 'all'
-			? groups.filter((g) => g.articles.length > 0 || (data.canEdit && g.subcategory))
+			? groups.filter(
+					(g) => g.articles.length > 0 || (!hasSearchFilter && data.canEdit && g.subcategory)
+				)
 			: groups.filter(
 					(g) =>
-						g.id === activeSubcategory && (g.articles.length > 0 || (data.canEdit && g.subcategory))
+						g.id === activeSubcategory &&
+						(g.articles.length > 0 || (!hasSearchFilter && data.canEdit && g.subcategory))
 				)
 	);
 
@@ -256,14 +371,46 @@
 	const totalArticles = $derived(articles.length);
 	/** @type {number} */
 	const totalSubcategories = $derived(subcategories.length);
+	const totalCategoryMatches = $derived(filteredArticles.length);
 	const visibleArticleCount = $derived(
 		visibleGroups.reduce((sum, group) => sum + (group.articles?.length ?? 0), 0)
 	);
 	const activeSubcategoryLabel = $derived.by(() => {
 		if (activeSubcategory === 'all') return data.category.name;
 		if (activeSubcategory === 'uncategorized') return 'General';
+		if (activeSubcategory === 'other-guides') return 'Other guides';
 		return subcategories.find((sub) => sub.slug === activeSubcategory)?.name || activeSubcategory;
 	});
+
+	const matchingSiblingGroupLabels = $derived.by(() => {
+		if (!hasSearchFilter || activeSubcategory === 'all') return [];
+		/** @type {string[]} */
+		const labels = [];
+		if (activeSubcategory !== 'uncategorized' && (subcategoryCounts.uncategorized ?? 0) > 0) {
+			labels.push('General');
+		}
+		for (const sub of subcategories) {
+			if (sub?.slug && sub.slug !== activeSubcategory && (subcategoryCounts[sub.slug] ?? 0) > 0) {
+				labels.push(sub.name || sub.slug);
+			}
+		}
+		if (activeSubcategory !== 'other-guides' && (subcategoryCounts['other-guides'] ?? 0) > 0) {
+			labels.push('Other guides');
+		}
+		return labels;
+	});
+
+	const searchStatusText = $derived.by(() => {
+		if (!hasSearchFilter) return '';
+		if (searching) return `Searching ${activeSubcategoryLabel}…`;
+		if (searchError) return searchError;
+		const queryClause = activeQuery ? ` for “${activeQuery}”` : '';
+		if (activeSubcategory !== 'all') {
+			return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'result' : 'results'} in ${activeSubcategoryLabel}${queryClause} · ${totalCategoryMatches} ${totalCategoryMatches === 1 ? 'match' : 'matches'} across all ${data.category.name}`;
+		}
+		return `${totalCategoryMatches} ${totalCategoryMatches === 1 ? 'result' : 'results'} in ${data.category.name}${queryClause}`;
+	});
+
 	const categoryFilterKey = $derived(
 		`${hasSearchFilter ? activeQuery : ''}|${activeSubcategory}|${searching ? '1' : '0'}|${searchError}`
 	);
@@ -271,10 +418,15 @@
 		if (searching) return '';
 		if (searchError) return searchError;
 		if (hasSearchFilter) {
-			if (visibleArticleCount === 0) {
-				return `0 results in ${activeSubcategoryLabel}${activeQuery ? ` for “${activeQuery}”` : ''}. No articles found.`;
+			const queryClause = activeQuery ? ` for “${activeQuery}”` : '';
+			if (activeSubcategory !== 'all') {
+				const categoryClause = `${totalCategoryMatches} ${totalCategoryMatches === 1 ? 'match' : 'matches'} across all ${data.category.name}`;
+				return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'result' : 'results'} in ${activeSubcategoryLabel}${queryClause}. ${categoryClause}.`;
 			}
-			return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'result' : 'results'} in ${activeSubcategoryLabel}${activeQuery ? ` for “${activeQuery}”` : ''}`;
+			if (visibleArticleCount === 0) {
+				return `0 results in ${data.category.name}${queryClause}. No articles found.`;
+			}
+			return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'result' : 'results'} in ${data.category.name}${queryClause}`;
 		}
 		if (visibleArticleCount === 0) {
 			return `0 guides in ${activeSubcategoryLabel}. No articles found.`;
@@ -345,6 +497,7 @@
 	function enterReorderMode() {
 		if (hasSearchFilter) return;
 		activeSubcategory = 'all';
+		syncCategoryQueryUrl(searchQuery, 'all');
 		isReordering = true;
 		reorderAnnouncement =
 			'Reorder mode active. Use Position, Section, Move up, and Move down controls to organize guides and subcategories.';
@@ -428,7 +581,7 @@
 			165
 		)
 	);
-	const seoCanonical = $derived(buildCanonicalUrl(page.url));
+	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['q', 'subcategory']));
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
@@ -477,12 +630,37 @@
 />
 
 <!-- ── Article card snippet ───────────────────────────────────────────── -->
+{#snippet subcategoryFilterButton(filterId, label, count)}
+	{@const isActive = activeSubcategory === filterId}
+	<button
+		type="button"
+		aria-pressed={isActive}
+		class="group inline-flex min-h-9 items-center gap-2.5 py-1.5 pr-2 pl-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11 {isActive
+			? 'bg-primary-500 text-surface-950'
+			: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+		onclick={() => selectSubcategory(filterId)}
+	>
+		<span>{label}</span>
+		<span
+			class="inline-flex h-5 min-w-5 items-center justify-center px-1 text-xs font-black tabular-nums transition {isActive
+				? count > 0
+					? 'bg-surface-950 text-primary-500'
+					: 'text-surface-950'
+				: count > 0
+					? 'bg-primary-500 text-surface-950 group-hover:bg-surface-950 group-hover:text-primary-500'
+					: 'text-surface-300 group-hover:text-surface-950'}"
+		>
+			{count}
+		</span>
+	</button>
+{/snippet}
+
 {#snippet articleCard(article, index = 0, sectionCount = 1)}
 	<div
 		class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-primary-500 hover:text-surface-950 relative flex h-full flex-col justify-between border-2 transition"
 	>
 		<a
-			href={`/learn/${article.slug}`}
+			href={resolveArticleCardHref(article)}
 			class="focus-visible:outline-primary-500 flex flex-1 flex-col justify-between hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 		>
 			{#if article.cover_image_url && !failedCardCoverUrls.has(article.cover_image_url)}
@@ -736,57 +914,29 @@
 				</details>
 			{/if}
 
-			{#if subcategories.length > 0 || hasFallbackGroup}
-				<div class="flex flex-wrap items-center gap-2">
-					<button
-						type="button"
-						aria-pressed={activeSubcategory === 'all'}
-						class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-						'all'
-							? 'bg-primary-500 text-surface-950'
-							: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-						onclick={() => (activeSubcategory = 'all')}
-					>
-						All
-					</button>
-					{#if groups.some((g) => g.id === 'uncategorized' && g.articles.length > 0)}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === 'uncategorized'}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							'uncategorized'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = 'uncategorized')}
-						>
-							General
-						</button>
+			{#if subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
+				<div
+					class="flex flex-wrap items-center gap-2.5"
+					role="group"
+					aria-label="Filter by subcategory"
+				>
+					{@render subcategoryFilterButton('all', 'All', subcategoryCounts.all ?? 0)}
+					{#if showGeneralFilter}
+						{@render subcategoryFilterButton(
+							'uncategorized',
+							'General',
+							subcategoryCounts.uncategorized ?? 0
+						)}
 					{/if}
-					{#each subcategories as sub}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === sub.slug}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							sub.slug
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = sub.slug)}
-						>
-							{sub.name}
-						</button>
+					{#each subcategories as sub (sub.slug)}
+						{@render subcategoryFilterButton(sub.slug, sub.name, subcategoryCounts[sub.slug] ?? 0)}
 					{/each}
 					{#if hasFallbackGroup}
-						<button
-							type="button"
-							aria-pressed={activeSubcategory === 'other-guides'}
-							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
-							'other-guides'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
-							onclick={() => (activeSubcategory = 'other-guides')}
-						>
-							Other guides
-						</button>
+						{@render subcategoryFilterButton(
+							'other-guides',
+							'Other guides',
+							subcategoryCounts['other-guides'] ?? 0
+						)}
 					{/if}
 				</div>
 			{/if}
@@ -993,22 +1143,71 @@
 		{#if visibleGroups.length === 0}
 			<div class="border-surface-50 flex flex-col items-start gap-5 border-t-2 pt-10">
 				<span class="bg-primary-500 text-surface-950 flex h-14 w-14 items-center justify-center">
-					<IconBookOpen class="h-7 w-7" />
+					<IconBookOpen class="h-7 w-7" aria-hidden="true" />
 				</span>
-				<h3 class="text-surface-50! m-0 text-3xl font-black uppercase italic">No articles found</h3>
-				<p class="text-surface-300 m-0 max-w-md text-base leading-relaxed">
-					Try clearing your search, or use Create article in the navigation bar above to publish the
-					first guide for this category.
+				<h3 class="text-surface-50! m-0 text-2xl font-black uppercase italic sm:text-3xl">
+					{#if hasSearchFilter && activeSubcategory !== 'all'}
+						No matches in {activeSubcategoryLabel}{activeQuery ? ` for “${activeQuery}”` : ''}
+					{:else if hasSearchFilter}
+						No matches in {data.category.name}{activeQuery ? ` for “${activeQuery}”` : ''}
+					{:else if activeSubcategory !== 'all'}
+						No guides in {activeSubcategoryLabel}
+					{:else}
+						No articles found
+					{/if}
+				</h3>
+				<p class="text-surface-300 m-0 max-w-xl text-base leading-relaxed">
+					{#if hasSearchFilter && activeSubcategory !== 'all' && totalCategoryMatches > 0}
+						{totalCategoryMatches} matching {totalCategoryMatches === 1 ? 'guide is' : 'guides are'} available
+						{#if matchingSiblingGroupLabels.length > 0}
+							in {matchingSiblingGroupLabels.join(', ')} under {data.category.name}.
+						{:else}
+							across {data.category.name}.
+						{/if}
+					{:else if hasSearchFilter && activeSubcategory !== 'all'}
+						No matching guides were found in {activeSubcategoryLabel} or across {data.category
+							.name}. Try clearing the subcategory filter or searching with broader terms.
+					{:else if !hasSearchFilter && activeSubcategory !== 'all'}
+						No guides are assigned to {activeSubcategoryLabel} yet. Clear the subcategory filter to browse
+						all guides in {data.category.name}.
+					{:else}
+						Try clearing your search, or use Create article in the navigation bar above to publish
+						the first guide for this category.
+					{/if}
 				</p>
-				{#if searchQuery}
-					<div class="flex flex-wrap gap-3 pt-2">
-						<button
-							type="button"
-							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-2 px-6 py-3 text-sm font-black uppercase transition"
-							onclick={clearCategorySearch}
-						>
-							Clear search
-						</button>
+				{#if hasSearchFilter || activeSubcategory !== 'all'}
+					<div class="flex flex-wrap items-center gap-3 pt-2">
+						{#if hasSearchFilter && activeSubcategory !== 'all' && totalCategoryMatches > 0}
+							<button
+								type="button"
+								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+								onclick={() => selectSubcategory('all')}
+							>
+								<span>
+									Show {totalCategoryMatches}
+									{totalCategoryMatches === 1 ? 'match' : 'matches'} across all {data.category.name}
+								</span>
+								<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+							</button>
+						{/if}
+						{#if activeSubcategory !== 'all'}
+							<button
+								type="button"
+								class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+								onclick={() => selectSubcategory('all')}
+							>
+								Clear subcategory filter
+							</button>
+						{/if}
+						{#if hasSearchFilter}
+							<button
+								type="button"
+								class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+								onclick={clearCategorySearch}
+							>
+								Clear search
+							</button>
+						{/if}
 					</div>
 				{/if}
 			</div>
