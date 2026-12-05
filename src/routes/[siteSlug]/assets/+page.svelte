@@ -1,53 +1,157 @@
 <script>
+	import { onMount, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconFolderOpen from '@lucide/svelte/icons/folder-open';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconSearch from '@lucide/svelte/icons/search';
-	import { page } from '$app/state';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
-		buildGroupAssetSearchHref,
 		cleanGroupAssetSearchQuery,
 		filterGroupAssetsByQuery,
 		parseGroupAssetSearchParams
 	} from '#lib/groups/assets';
 	import { optimizedImageUrl } from '#lib/media/optimized';
+	import {
+		applyMicrositeResourceFilterUrlState,
+		buildMicrositeChildHref,
+		isSameOriginMicrositeHref,
+		normalizeMicrositeResourcePanel,
+		parseMicrositeResourceFilterState
+	} from '#lib/microsites/capabilities';
 	import { fade } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 
+	const ALLOWED_MICROSITE_PANELS = ['all', 'files', 'links'];
+
 	const site = $derived(data.site);
-	const group = $derived(site.group);
 	const basePath = $derived(data.basePath ?? site?.basePath ?? '');
-	const assetsBaseHref = $derived(`${basePath}/assets`);
+	const group = $derived(site.group);
+	const assetsBaseHref = $derived(buildMicrositeChildHref(basePath, '/assets'));
 	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
 
-	const ALLOWED_MICROSITE_CATEGORIES = ['all', 'files', 'links'];
+	/**
+	 * @param {{ get: (name: string) => string | null } | URLSearchParams | string | null | undefined} searchInput
+	 * @returns {{ panel: 'all' | 'files' | 'links'; query: string }}
+	 */
+	function parseFilterFromSearch(searchInput) {
+		const params =
+			typeof searchInput === 'string'
+				? new URLSearchParams(searchInput)
+				: (searchInput ?? undefined);
+		const parsedBucketOrPanel = parseGroupAssetSearchParams(params, {
+			defaultCategory: 'all',
+			allowedCategories: ALLOWED_MICROSITE_PANELS
+		});
+		if (parsedBucketOrPanel.hasExplicitCategory || parsedBucketOrPanel.q) {
+			return {
+				panel: normalizeMicrositeResourcePanel(parsedBucketOrPanel.category),
+				query: parsedBucketOrPanel.q
+			};
+		}
+		return parseMicrositeResourceFilterState(searchInput);
+	}
 
-	const urlFilter = $derived(
-		parseGroupAssetSearchParams(page.url.searchParams, {
-			defaultCategory: data.category || 'all',
-			allowedCategories: ALLOWED_MICROSITE_CATEGORIES
-		})
-	);
+	const initialFilterState = untrack(() => {
+		const rawServerPanel = data?.initialPanel ?? data?.category;
+		const rawServerQuery = data?.initialQuery ?? data?.q;
+		if (rawServerPanel !== undefined || rawServerQuery !== undefined) {
+			return {
+				panel: normalizeMicrositeResourcePanel(rawServerPanel),
+				query: cleanGroupAssetSearchQuery(rawServerQuery)
+			};
+		}
+		try {
+			return parseFilterFromSearch(page.url?.searchParams);
+		} catch {
+			return { panel: /** @type {'all' | 'files' | 'links'} */ ('all'), query: '' };
+		}
+	});
 
-	const activeCategory = $derived(
-		urlFilter.hasExplicitCategory ? urlFilter.category : data.category || urlFilter.category
-	);
+	let searchQuery = $state(initialFilterState.query);
+	/** @type {'all' | 'files' | 'links'} */
+	let activePanel = $state(initialFilterState.panel);
 
-	const serverQuery = $derived(
-		typeof data.q === 'string'
-			? cleanGroupAssetSearchQuery(data.q)
-			: cleanGroupAssetSearchQuery(page.url.searchParams.get('q'))
-	);
+	$effect(() => {
+		const rawServerPanel = data?.initialPanel ?? data?.category;
+		const rawServerQuery = data?.initialQuery ?? data?.q;
+		const serverPanel =
+			rawServerPanel !== undefined ? normalizeMicrositeResourcePanel(rawServerPanel) : undefined;
+		const serverQuery =
+			rawServerQuery !== undefined ? cleanGroupAssetSearchQuery(rawServerQuery) : undefined;
+		if (serverPanel !== undefined) {
+			activePanel = serverPanel;
+		}
+		if (serverQuery !== undefined) {
+			searchQuery = serverQuery;
+		}
+	});
 
-	let searchQuery = $derived(serverQuery);
+	/**
+	 * @param {{ panel?: 'all' | 'files' | 'links'; query?: string }} [next]
+	 */
+	function syncFilterUrl({ panel = activePanel, query = searchQuery } = {}) {
+		if (typeof window === 'undefined') return;
+		const nextUrl = applyMicrositeResourceFilterUrlState(window.location.href, {
+			panel,
+			query
+		});
+		nextUrl.searchParams.delete('bucket');
+		if (nextUrl.href === window.location.href) return;
+		Promise.resolve(goto(nextUrl, buildShallowReplaceGotoOptions({}))).catch(() => {});
+		if (window.location.href !== nextUrl.href && window.history?.replaceState) {
+			window.history.replaceState(window.history.state, '', nextUrl.toString());
+		}
+	}
+
+	/**
+	 * @param {'all' | 'files' | 'links'} nextPanel
+	 */
+	function setPanel(nextPanel) {
+		const normalizedPanel = normalizeMicrositeResourcePanel(nextPanel);
+		activePanel = normalizedPanel;
+		syncFilterUrl({ panel: normalizedPanel, query: searchQuery });
+	}
+
+	function handleSearchInput() {
+		syncFilterUrl({ panel: activePanel, query: searchQuery });
+	}
+
+	/**
+	 * @param {SubmitEvent} event
+	 */
+	function handleSearchSubmit(event) {
+		event.preventDefault();
+		syncFilterUrl({ panel: activePanel, query: searchQuery });
+	}
+
+	function clearSearch() {
+		searchQuery = '';
+		syncFilterUrl({ panel: activePanel, query: '' });
+	}
+
+	onMount(() => {
+		const syncFromLocation = () => {
+			const parsed = parseFilterFromSearch(window.location.search);
+			activePanel = parsed.panel;
+			searchQuery = parsed.query;
+		};
+		syncFromLocation();
+		window.addEventListener('popstate', syncFromLocation);
+		return () => {
+			window.removeEventListener('popstate', syncFromLocation);
+		};
+	});
 
 	const IMAGE_EXTENSIONS = /\.(avif|bmp|gif|heic|heif|ico|jpe?g|jfif|png|svg|webp)$/i;
 
@@ -59,6 +163,12 @@
 		const mime = String(asset?.mime_type || '').toLowerCase();
 		if (mime.startsWith('image/')) return true;
 		return IMAGE_EXTENSIONS.test(getAssetName(asset));
+	}
+
+	function isPdfAsset(asset) {
+		const mime = String(asset?.mime_type || '').toLowerCase();
+		if (mime === 'application/pdf') return true;
+		return /\.pdf(?:$|[?#])/i.test(String(asset?.file_name || asset?.href || ''));
 	}
 
 	function normalizeAssets(buckets) {
@@ -84,38 +194,54 @@
 		return { links, files };
 	}
 
-	function categoryHref(categorySlug) {
-		return buildGroupAssetSearchHref(assetsBaseHref, {
-			category: categorySlug,
-			q: searchQuery,
-			omitAllCategory: true
+	function getCurrentOrigin() {
+		try {
+			if (page.url?.origin) return page.url.origin;
+		} catch {
+			// Fallback when rendered outside SvelteKit page state context
+		}
+		try {
+			if (site?.siteUrl) return new URL(site.siteUrl).origin;
+		} catch {
+			// Ignore malformed siteUrl
+		}
+		return 'https://3fp.org';
+	}
+
+	/**
+	 * @param {any} href
+	 */
+	function shouldOpenInCurrentTab(href) {
+		return isSameOriginMicrositeHref(href, {
+			basePath,
+			origin: getCurrentOrigin()
 		});
 	}
 
-	const clearSearchHref = $derived(
-		buildGroupAssetSearchHref(assetsBaseHref, {
-			category: activeCategory,
-			q: '',
-			omitAllCategory: true
-		})
-	);
-
-	const hasActiveQuery = $derived(Boolean(searchQuery.trim() || serverQuery));
+	/**
+	 * @param {'all' | 'files' | 'links'} panel
+	 */
+	function buildFilterHref(panel) {
+		const assetsPath = buildMicrositeChildHref(basePath, '/assets');
+		const nextUrl = applyMicrositeResourceFilterUrlState(`https://3fp.org${assetsPath}`, {
+			panel,
+			query: searchQuery
+		});
+		return `${nextUrl.pathname}${nextUrl.search}`;
+	}
 
 	const normalized = $derived(normalizeAssets(site.assetBuckets));
 	const filteredLinks = $derived(filterGroupAssetsByQuery(normalized.links, searchQuery));
 	const filteredFiles = $derived(filterGroupAssetsByQuery(normalized.files, searchQuery));
-	const showLinks = $derived(activeCategory === 'all' || activeCategory === 'links');
-	const showFiles = $derived(activeCategory === 'all' || activeCategory === 'files');
-	const visibleLinks = $derived(showLinks ? filteredLinks : []);
-	const visibleFiles = $derived(showFiles ? filteredFiles : []);
 	const totalCount = $derived(normalized.links.length + normalized.files.length);
-
-	const categoryTabs = $derived([
-		{ slug: 'all', label: 'All', count: totalCount },
-		{ slug: 'files', label: 'Files', count: normalized.files.length },
-		{ slug: 'links', label: 'Links', count: normalized.links.length }
-	]);
+	const hasSearchQuery = $derived(Boolean(searchQuery.trim()));
+	const showLinksSection = $derived(
+		(activePanel === 'all' || activePanel === 'links') && filteredLinks.length > 0
+	);
+	const showFilesSection = $derived(
+		(activePanel === 'all' || activePanel === 'files') && filteredFiles.length > 0
+	);
+	const hasVisibleResults = $derived(showLinksSection || showFilesSection);
 </script>
 
 <PageTitle
@@ -162,72 +288,73 @@
 	</section>
 
 	<section class="mx-auto w-full max-w-5xl px-4 py-5 md:px-6">
-		<div class="glass-card border-surface-500/20 space-y-4 rounded-2xl border p-4">
-			<nav aria-label="Resource categories" class="category-tabs flex flex-wrap gap-2">
-				{#each categoryTabs as tab (tab.slug)}
-					{@const isActive = activeCategory === tab.slug}
-					<a
-						href={categoryHref(tab.slug)}
-						class="category-tab {isActive ? 'is-active' : ''}"
-						aria-current={isActive ? 'page' : undefined}
-					>
-						<span>{tab.label}</span>
-						<span class="category-tab-count">{tab.count}</span>
-					</a>
-				{/each}
-			</nav>
-
-			<form method="GET" action={assetsBaseHref} class="flex flex-col gap-2">
-				<label for="microsite-asset-search" class="search-label">
-					Search {activeCategory === 'files'
-						? 'files'
-						: activeCategory === 'links'
-							? 'links'
-							: 'links and files'}
-				</label>
-				{#if activeCategory !== 'all'}
-					<input type="hidden" name="bucket" value={activeCategory} />
+		<div class="glass-card border-surface-500/20 rounded-2xl border p-4">
+			<form method="GET" action={assetsBaseHref} onsubmit={handleSearchSubmit}>
+				{#if activePanel !== 'all'}
+					<input type="hidden" name="panel" value={activePanel} />
 				{/if}
-				<div class="flex flex-col gap-2 sm:flex-row">
-					<div class="relative min-w-0 flex-1">
-						<IconSearch
-							class="search-icon pointer-events-none absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2"
-							aria-hidden="true"
-						/>
-						<input
-							id="microsite-asset-search"
-							name="q"
-							type="search"
-							placeholder="Search {activeCategory === 'files'
-								? 'files'
-								: activeCategory === 'links'
-									? 'links'
-									: 'links and files'}..."
-							bind:value={searchQuery}
-							class="search-input min-h-11 w-full rounded-xl border py-3 pr-4 pl-10 text-base focus:ring-2 focus:outline-none"
-						/>
-					</div>
-					<div class="flex flex-wrap items-center gap-2">
-						<button type="submit" class="btn preset-filled-primary-500 min-h-11">Search</button>
-						{#if hasActiveQuery}
-							<a
-								href={clearSearchHref}
-								onclick={() => {
-									searchQuery = '';
-								}}
-								class="btn preset-tonal-surface min-h-11"
-							>
-								Clear
-							</a>
-						{/if}
-					</div>
+				<div class="search-shell flex min-h-11 items-center rounded-xl border px-3.5">
+					<IconSearch class="search-icon h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+					<label class="sr-only" for="assets-search">Search links and files</label>
+					<input
+						id="assets-search"
+						name="q"
+						type="search"
+						placeholder="Search links and files..."
+						bind:value={searchQuery}
+						oninput={handleSearchInput}
+						class="search-input min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-base focus:ring-0 focus:outline-none"
+					/>
+					{#if searchQuery}
+						<button
+							type="button"
+							onclick={clearSearch}
+							class="clear-search-btn min-h-11 shrink-0 rounded-lg px-2.5 text-xs font-semibold transition-colors"
+						>
+							Clear
+						</button>
+					{/if}
 				</div>
 			</form>
+
+			<div
+				class="mt-3 flex flex-wrap items-center gap-2"
+				role="group"
+				aria-label="Filter resources by type"
+			>
+				<button
+					type="button"
+					aria-pressed={activePanel === 'all'}
+					onclick={() => setPanel('all')}
+					class="filter-pill min-h-11 rounded-full border px-4 text-xs font-semibold transition-colors"
+					class:filter-pill-active={activePanel === 'all'}
+				>
+					All ({totalCount})
+				</button>
+				<button
+					type="button"
+					aria-pressed={activePanel === 'files'}
+					onclick={() => setPanel('files')}
+					class="filter-pill min-h-11 rounded-full border px-4 text-xs font-semibold transition-colors"
+					class:filter-pill-active={activePanel === 'files'}
+				>
+					Files ({normalized.files.length})
+				</button>
+				<button
+					type="button"
+					aria-pressed={activePanel === 'links'}
+					onclick={() => setPanel('links')}
+					class="filter-pill min-h-11 rounded-full border px-4 text-xs font-semibold transition-colors"
+					class:filter-pill-active={activePanel === 'links'}
+				>
+					Links ({normalized.links.length})
+				</button>
+			</div>
 		</div>
 	</section>
 
 	<section class="mx-auto w-full max-w-5xl space-y-5 px-4 pb-8 md:px-6">
-		{#if visibleLinks.length}
+		{#if showLinksSection}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
@@ -236,14 +363,19 @@
 						</div>
 						<h2 class="section-title">Links</h2>
 					</div>
-					<span class="section-count">{visibleLinks.length}</span>
+					<span class="section-count">
+						{hasSearchQuery
+							? `${filteredLinks.length} of ${normalized.links.length}`
+							: filteredLinks.length}
+					</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each visibleLinks as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'link'}-${index}`)}
+					{#each filteredLinks as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'link'}-${index}`)}
+						{@const sameOrigin = shouldOpenInCurrentTab(asset.href)}
 						<a
 							href={asset.href}
-							target="_blank"
-							rel="noopener noreferrer"
+							target={sameOrigin ? undefined : '_blank'}
+							rel={sameOrigin ? undefined : 'noopener noreferrer'}
 							class="resource-row link-row"
 							data-scroll-reveal="stagger"
 						>
@@ -253,18 +385,23 @@
 									<AutoLinkText
 										text={asset.description}
 										plainText
+										{basePath}
 										className="resource-subtext block line-clamp-2 text-sm"
 									/>
 								{/if}
 							</div>
-							<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
+							{#if sameOrigin}
+								<IconArrowRight class="resource-action h-4 w-4" aria-hidden="true" />
+							{:else}
+								<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
+							{/if}
 						</a>
 					{/each}
 				</div>
 			</div>
 		{/if}
 
-		{#if visibleFiles.length}
+		{#if showFilesSection}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
@@ -273,15 +410,19 @@
 						</div>
 						<h2 class="section-title">Files</h2>
 					</div>
-					<span class="section-count">{visibleFiles.length}</span>
+					<span class="section-count">
+						{hasSearchQuery
+							? `${filteredFiles.length} of ${normalized.files.length}`
+							: filteredFiles.length}
+					</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each visibleFiles as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'file'}-${index}`)}
+					{#each filteredFiles as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'file'}-${index}`)}
 						<a
 							href={asset.href}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="resource-row file-row"
+							class="resource-row file-row sm:items-center"
 							data-scroll-reveal="stagger"
 						>
 							<div class="min-w-0 flex-1">
@@ -290,6 +431,7 @@
 									<AutoLinkText
 										text={asset.description}
 										plainText
+										{basePath}
 										className="resource-subtext mt-0.5 block line-clamp-2 text-sm"
 									/>
 								{/if}
@@ -308,14 +450,19 @@
 									{/if}
 								</p>
 							</div>
-							<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
+							<span
+								class="file-action-label inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold sm:text-sm"
+							>
+								<IconFileText class="h-4 w-4" aria-hidden="true" />
+								<span>{isPdfAsset(asset) ? 'Open PDF' : 'Open file'}</span>
+							</span>
 						</a>
 					{/each}
 				</div>
 			</div>
 		{/if}
 
-		{#if !visibleLinks.length && !visibleFiles.length}
+		{#if !hasVisibleResults}
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-12 text-center">
 				<div
 					class="bg-surface-500/12 mx-auto flex h-16 w-16 items-center justify-center rounded-full"
@@ -323,19 +470,47 @@
 					<IconFolderOpen class="text-surface-700-200 h-7 w-7" aria-hidden="true" />
 				</div>
 				<h2 class="text-surface-950-50 mt-4 text-xl font-bold">
-					{searchQuery
-						? activeCategory === 'files'
-							? 'No matching files'
-							: activeCategory === 'links'
-								? 'No matching links'
-								: 'No matching resources'
-						: 'No resources yet'}
+					{hasSearchQuery || activePanel !== 'all' ? 'No matching resources' : 'No resources yet'}
 				</h2>
 				<p class="text-surface-700-300 mt-2 text-sm">
-					{searchQuery
-						? 'Try a different search term.'
-						: 'Links and files will appear here once they are added.'}
+					{hasSearchQuery
+						? 'Try a different search term or switch resource filters.'
+						: activePanel !== 'all'
+							? 'No items in this filter yet. Switch back to All to browse every shared resource.'
+							: 'Links and files will appear here once they are added.'}
 				</p>
+			</div>
+		{/if}
+
+		{#if activePanel === 'files' && hasSearchQuery && filteredLinks.length > 0}
+			<div class="pt-1 text-center">
+				<a
+					href={buildFilterHref('links')}
+					onclick={(event) => {
+						event.preventDefault();
+						setPanel('links');
+					}}
+					class="cross-panel-link text-sm font-medium underline underline-offset-4 transition-colors"
+				>
+					Show {filteredLinks.length} matching {filteredLinks.length === 1
+						? `page link in Links (${filteredLinks[0].title})`
+						: 'page links in Links'}
+				</a>
+			</div>
+		{:else if activePanel === 'links' && hasSearchQuery && filteredFiles.length > 0}
+			<div class="pt-1 text-center">
+				<a
+					href={buildFilterHref('files')}
+					onclick={(event) => {
+						event.preventDefault();
+						setPanel('files');
+					}}
+					class="cross-panel-link text-sm font-medium underline underline-offset-4 transition-colors"
+				>
+					Show {filteredFiles.length} matching {filteredFiles.length === 1
+						? `file in Files (${filteredFiles[0].title})`
+						: 'files in Files'}
+				</a>
 			</div>
 		{/if}
 	</section>
@@ -396,93 +571,104 @@
 		background: color-mix(in oklab, var(--color-surface-950) 84%, transparent);
 	}
 
-	.category-tab {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
-		min-height: 2.5rem;
-		padding: 0.4rem 0.85rem;
-		border-radius: 0.75rem;
-		font-size: 0.8125rem;
-		font-weight: 700;
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 24%, transparent);
-		background: color-mix(in oklab, var(--color-surface-50) 72%, transparent);
-		color: color-mix(in oklab, var(--color-surface-950) 82%, transparent);
+	.search-shell {
+		border-color: color-mix(in oklab, var(--color-surface-500) 24%, transparent);
+		background: color-mix(in oklab, var(--color-surface-50) 88%, transparent);
 		transition:
-			background-color 150ms ease,
-			border-color 150ms ease,
-			color 150ms ease;
+			border-color 160ms ease,
+			box-shadow 160ms ease;
 	}
 
-	.category-tab.is-active {
-		background: color-mix(in oklab, var(--color-primary-500) 20%, var(--color-surface-50));
-		border-color: color-mix(in oklab, var(--color-primary-500) 55%, transparent);
-		color: color-mix(in oklab, var(--color-surface-950) 96%, transparent);
-	}
-
-	.category-tab-count {
-		font-size: 0.72rem;
-		font-variant-numeric: tabular-nums;
-		padding: 0.1rem 0.45rem;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--color-surface-500) 14%, transparent);
-	}
-
-	:global([data-color-mode='dark']) .category-tab {
-		background: color-mix(in oklab, var(--color-surface-900) 82%, transparent);
-		border-color: color-mix(in oklab, var(--color-surface-200) 18%, transparent);
-		color: color-mix(in oklab, var(--color-surface-50) 84%, transparent);
-	}
-
-	:global([data-color-mode='dark']) .category-tab.is-active {
-		background: color-mix(in oklab, var(--color-primary-500) 24%, var(--color-surface-900));
-		border-color: color-mix(in oklab, var(--color-primary-400) 55%, transparent);
-		color: color-mix(in oklab, var(--color-surface-50) 98%, transparent);
-	}
-
-	:global([data-color-mode='dark']) .category-tab-count {
-		background: color-mix(in oklab, var(--color-surface-50) 12%, transparent);
-	}
-
-	.search-label {
-		font-size: 0.75rem;
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: color-mix(in oklab, var(--color-surface-950) 72%, transparent);
-	}
-
-	:global([data-color-mode='dark']) .search-label {
-		color: color-mix(in oklab, var(--color-surface-50) 76%, transparent);
+	.search-shell:focus-within {
+		border-color: var(--color-primary-500);
+		box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary-500) 24%, transparent);
 	}
 
 	.search-input {
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 24%, transparent);
-		background: color-mix(in oklab, var(--color-surface-50) 86%, transparent);
 		color: color-mix(in oklab, var(--color-surface-950) 90%, transparent);
+	}
+
+	.search-input::-webkit-search-cancel-button {
+		-webkit-appearance: none;
+		appearance: none;
+		display: none;
 	}
 
 	.search-input::placeholder {
 		color: color-mix(in oklab, var(--color-surface-950) 45%, transparent);
 	}
 
-	.search-input:focus {
-		border-color: var(--color-primary-500);
+	.search-icon {
+		color: color-mix(in oklab, var(--color-surface-950) 48%, transparent);
 	}
 
-	.search-icon {
-		color: color-mix(in oklab, var(--color-surface-950) 45%, transparent);
+	.clear-search-btn {
+		color: color-mix(in oklab, var(--color-surface-950) 68%, transparent);
+	}
+
+	.clear-search-btn:hover {
+		background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 92%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .search-shell {
+		background: color-mix(in oklab, var(--color-surface-900) 88%, transparent);
+		border-color: color-mix(in oklab, var(--color-surface-200) 22%, transparent);
 	}
 
 	:global([data-color-mode='dark']) .search-input {
-		background: color-mix(in oklab, var(--color-surface-900) 88%, transparent);
-		border-color: color-mix(in oklab, var(--color-surface-200) 22%, transparent);
 		color: color-mix(in oklab, var(--color-surface-50) 92%, transparent);
 	}
 
 	:global([data-color-mode='dark']) .search-input::placeholder,
 	:global([data-color-mode='dark']) .search-icon {
 		color: color-mix(in oklab, var(--color-surface-50) 50%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .clear-search-btn {
+		color: color-mix(in oklab, var(--color-surface-50) 72%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .clear-search-btn:hover {
+		background: color-mix(in oklab, var(--color-surface-50) 12%, transparent);
+		color: color-mix(in oklab, var(--color-surface-50) 95%, transparent);
+	}
+
+	.filter-pill {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
+		border-color: color-mix(in oklab, var(--color-primary-500) 22%, var(--color-surface-500) 16%);
+		background: color-mix(in oklab, var(--color-primary-500) 8%, var(--color-surface-50) 92%);
+		color: color-mix(in oklab, var(--color-surface-950) 82%, transparent);
+	}
+
+	.filter-pill:hover {
+		background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50) 86%);
+	}
+
+	.filter-pill.filter-pill-active {
+		border-color: var(--color-primary-600, var(--color-primary-500));
+		background: var(--color-primary-600, var(--color-primary-500));
+		color: #ffffff;
+		box-shadow: 0 1px 2px color-mix(in oklab, var(--color-primary-900, #000) 22%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .filter-pill {
+		border-color: color-mix(in oklab, var(--color-primary-400) 24%, var(--color-surface-200) 16%);
+		background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-900) 86%);
+		color: color-mix(in oklab, var(--color-surface-50) 86%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .filter-pill:hover {
+		background: color-mix(in oklab, var(--color-primary-500) 22%, var(--color-surface-900) 78%);
+	}
+
+	:global([data-color-mode='dark']) .filter-pill.filter-pill-active {
+		border-color: var(--color-primary-500);
+		background: var(--color-primary-500);
+		color: #ffffff;
 	}
 
 	.section-head {
@@ -603,6 +789,20 @@
 		color: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
 	}
 
+	.file-action-label {
+		color: var(--color-primary-700, var(--color-primary-600));
+	}
+
+	.cross-panel-link {
+		color: var(--color-primary-700, var(--color-primary-600));
+		text-decoration-color: color-mix(in oklab, var(--color-primary-500) 45%, transparent);
+	}
+
+	.cross-panel-link:hover {
+		color: var(--color-primary-800, var(--color-primary-700));
+		text-decoration-color: var(--color-primary-600, var(--color-primary-500));
+	}
+
 	:global([data-color-mode='dark']) .resource-title {
 		color: color-mix(in oklab, var(--color-surface-50) 92%, transparent);
 	}
@@ -610,5 +810,10 @@
 	:global([data-color-mode='dark']) .resource-subtext,
 	:global([data-color-mode='dark']) .resource-action {
 		color: color-mix(in oklab, var(--color-surface-50) 68%, transparent);
+	}
+
+	:global([data-color-mode='dark']) .file-action-label,
+	:global([data-color-mode='dark']) .cross-panel-link {
+		color: var(--color-primary-300, var(--color-primary-200));
 	}
 </style>

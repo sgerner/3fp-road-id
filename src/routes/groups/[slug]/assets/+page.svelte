@@ -293,7 +293,7 @@
 						id="group-asset-search"
 						name="q"
 						type="search"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
+						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
 						placeholder="Search {activeCategory === 'all'
 							? 'photos, files, and links'
 							: activeBucket?.label?.toLowerCase() || 'assets'}..."
@@ -638,6 +638,13 @@
 		white-space: nowrap;
 	}
 
+	@media (pointer: coarse) {
+		.search-input {
+			font-size: max(16px, 1rem);
+		}
+	}
+
+	/* Photo Grid */
 	.photo-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));

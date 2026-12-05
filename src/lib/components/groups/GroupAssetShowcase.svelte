@@ -19,7 +19,7 @@
 	import { tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 
-	let { slug = '', buckets = [] } = $props();
+	let { slug = '', groupSlug = '', buckets = [] } = $props();
 
 	const DEFAULT_PREVIEW_COUNT = 3;
 	const PHOTO_PREVIEW_COUNT = 12;
@@ -32,7 +32,8 @@
 	let photoLightboxIndex = $state(0);
 	let photoLightboxMode = $state('single');
 
-	const assetsPageBasePath = $derived(`/groups/${slug}/assets`);
+	const resolvedGroupSlug = $derived(slug || groupSlug || '');
+	const assetsPageBasePath = $derived(`/groups/${resolvedGroupSlug}/assets`);
 
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;

@@ -844,15 +844,17 @@ test('SSR renders filtered microsite and group assets routes with search values 
 	});
 	assert.equal(micrositeData.category, 'files');
 	assert.equal(micrositeData.q, 'Bylaws');
+	assert.equal(micrositeData.initialPanel, 'files');
+	assert.equal(micrositeData.initialQuery, 'Bylaws');
 
 	const micrositeSsr = render(MicrositeAssetsPage, { props: { data: micrositeData } });
-	assert.match(micrositeSsr.body, /id="microsite-asset-search"[^>]*value="Bylaws"/);
+	assert.match(micrositeSsr.body, /id="assets-search"[^>]*value="Bylaws"/);
 	assert.doesNotMatch(micrositeSsr.body, /<h2 class="section-title[^"]*">Links<\/h2>/);
 	assert.match(micrositeSsr.body, /Club Bylaws 2026/);
 	assert.doesNotMatch(micrositeSsr.body, /Ride Waiver Form/);
-	assert.match(micrositeSsr.body, /href="\/biketempe\/assets\?q=Bylaws"/);
-	assert.match(micrositeSsr.body, /href="\/biketempe\/assets\?bucket=links&amp;q=Bylaws"/);
-	assert.match(micrositeSsr.body, /href="\/biketempe\/assets\?bucket=files"[^>]*>\s*Clear/);
+	assert.match(micrositeSsr.body, /aria-pressed="true"[^>]*>\s*Files \(2\)/);
+	assert.match(micrositeSsr.body, /href="\/biketempe\/assets\?panel=links&amp;q=Bylaws"/);
+	assert.match(micrositeSsr.body, /class="clear-search-btn[^"]*"[^>]*>\s*Clear/);
 
 	// Criterion 5: Visiting /groups/tempe-bicycle-action-group/assets?bucket=files&q=Bylaws filters initial render and preserves q=Bylaws on category tabs
 	currentSsrUrl = new URL(
