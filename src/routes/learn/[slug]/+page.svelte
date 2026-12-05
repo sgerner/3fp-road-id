@@ -404,6 +404,7 @@
 			165
 		)
 	);
+	const hasVisibleCoverImage = $derived(Boolean(data.article.cover_image_url));
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['revision']));
 	const seoImage = $derived(resolveSeoImageUrl(data.article.cover_image_url, page.url.origin));
 	const optimizedArticleImage = $derived(
@@ -498,12 +499,14 @@
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<div class="@container">
 		<header
-			class="bg-primary-500 text-surface-950 {data.article.cover_image_url
+			class="bg-primary-500 text-surface-950 rounded-none {hasVisibleCoverImage
 				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
-				: ''}"
+				: 'grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]'}"
 		>
 			<div
-				class="flex min-w-0 flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+				class="flex min-w-0 flex-col justify-between px-6 sm:px-10 lg:px-14 {hasVisibleCoverImage
+					? 'gap-8 pt-10 pb-12 lg:pt-14 lg:pb-16'
+					: 'gap-6 pt-8 pb-9 lg:pt-10 lg:pb-11'}"
 			>
 				<div class="flex flex-wrap items-center gap-2">
 					<span
@@ -552,7 +555,7 @@
 				</div>
 			</div>
 
-			{#if data.article.cover_image_url}
+			{#if hasVisibleCoverImage}
 				<div
 					class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] @[52rem]:border-t-0 @[52rem]:border-l-[3px]"
 				>
@@ -589,6 +592,17 @@
 						></span>
 						<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
 					</div>
+				</div>
+			{:else}
+				<div
+					class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-col items-center justify-between border-l-[3px] py-4"
+					aria-hidden="true"
+				>
+					<span class="text-sm leading-none font-black italic sm:text-lg">3FT</span>
+					<span
+						class="my-3 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
+					></span>
+					<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
 				</div>
 			{/if}
 		</header>

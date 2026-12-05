@@ -24,8 +24,12 @@ Thumbs.db
 !.env.example
 *.log
 
-# Non-build repository directories
-docs
+# Non-build repository directories (preserve docs/3ftwiki archive binaries/CSVs)
+docs/*
+!docs/3ftwiki/
+docs/3ftwiki/**/*.md
+docs/3ftwiki/**/*.html
+docs/3ftwiki/**/*.json
 supabase
 scripts
 ops/*
