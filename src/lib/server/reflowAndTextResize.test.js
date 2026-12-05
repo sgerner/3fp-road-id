@@ -115,7 +115,7 @@ function buildFixtures() {
 			entry: '/src/routes/get-involved/+page.svelte',
 			useLearnLayout: false,
 			data: {
-				turnstileEnabled: false,
+				turnstileEnabled: true,
 				prefill: { fullName: '', email: '', phone: '' },
 				opportunities: [
 					{
@@ -150,7 +150,7 @@ function buildFixtures() {
 			entry: '/src/routes/auth/confirm/+page.svelte',
 			useLearnLayout: false,
 			data: {
-				turnstileEnabled: false
+				turnstileEnabled: true
 			}
 		},
 		'/privacy': {
@@ -194,7 +194,7 @@ function buildFixtures() {
 			data: {
 				code: '3FEETPLS',
 				notFound: false,
-				turnstileEnabled: false,
+				turnstileEnabled: true,
 				qrData: {
 					profile: {
 						claimed: true,
@@ -377,7 +377,7 @@ function buildFixtures() {
 				is_claimed: true,
 				has_owner: true,
 				owners_count: 2,
-				turnstileEnabled: false,
+				turnstileEnabled: true,
 				donations_enabled: true,
 				selected: {
 					group_types: ['Advocacy Organization', 'Social Ride Club'],
@@ -548,6 +548,66 @@ function buildFixtures() {
 /** @type {Record<string, { pathname: string, entry: string, useLearnLayout: boolean, data: Record<string, unknown> }>} */
 const ROUTE_FIXTURES = buildFixtures();
 const ALL_FOURTEEN_ROUTES = Object.keys(ROUTE_FIXTURES);
+/** @type {Record<string, { pathname: string, entry: string, useLearnLayout: boolean, data: Record<string, unknown> }>} */
+const EXTRA_ROUTE_FIXTURES = {
+	'/groups/tempe-bicycle-action-group/membership': {
+		pathname: '/groups/tempe-bicycle-action-group/membership',
+		entry: '/src/routes/groups/[slug]/membership/+page.svelte',
+		useLearnLayout: false,
+		data: {
+			group: ROUTE_FIXTURES['/groups/tempe-bicycle-action-group'].data.group,
+			current_user_id: null,
+			current_user_email: '',
+			current_user_profile: null,
+			turnstile_enabled: true,
+			turnstileEnabled: true,
+			my_memberships: [],
+			my_applications: [],
+			my_tier_change_requests: [],
+			program_data: {
+				program: {
+					id: 'prog-tbag',
+					group_id: 'group-tbag',
+					enabled: true,
+					access_mode: 'public',
+					contribution_mode: 'paid',
+					default_tier_id: 'tier-supporter',
+					policy_markdown:
+						'Memberships sustain commuter light giveaways, safe-passing signage, and neighborhood rides.',
+					policy_version: 1
+				},
+				stripe_connection: {
+					connected: true,
+					charges_enabled: true
+				},
+				tiers: [
+					{
+						id: 'tier-supporter',
+						name: 'Annual Sustaining Supporter',
+						description: 'Supports commuter lights, yard signs, and monthly advocacy rides.',
+						billing_type: 'recurring',
+						amount_cents: 500,
+						monthly_amount_cents: 500,
+						annual_amount_cents: 5000,
+						allow_custom_amount: false
+					},
+					{
+						id: 'tier-community',
+						name: 'Community Rider',
+						description: 'Open community tier for East Valley riders.',
+						billing_type: 'free',
+						amount_cents: 0,
+						monthly_amount_cents: 0,
+						annual_amount_cents: 0,
+						allow_custom_amount: false
+					}
+				],
+				form_fields: []
+			}
+		}
+	}
+};
+const ALL_HARNESS_ROUTES = [...ALL_FOURTEEN_ROUTES, ...Object.keys(EXTRA_ROUTE_FIXTURES)];
 
 /** @type {import('playwright').Browser | null} */
 let sharedBrowser = null;
@@ -588,10 +648,11 @@ async function getSharedBrowserOrSkip(t) {
 let sharedHarness = null;
 
 before(async () => {
-	const routeImports = ALL_FOURTEEN_ROUTES.map(
-		(routeKey, idx) => `import Route_${idx} from '${ROUTE_FIXTURES[routeKey].entry}';`
+	const routeImports = ALL_HARNESS_ROUTES.map(
+		(routeKey, idx) =>
+			`import Route_${idx} from '${(ROUTE_FIXTURES[routeKey] || EXTRA_ROUTE_FIXTURES[routeKey]).entry}';`
 	).join('\n');
-	const routeMapEntries = ALL_FOURTEEN_ROUTES.map(
+	const routeMapEntries = ALL_HARNESS_ROUTES.map(
 		(routeKey, idx) => `${JSON.stringify(routeKey)}: Route_${idx}`
 	).join(',\n');
 
@@ -621,14 +682,14 @@ before(async () => {
 		'$app/env/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
-			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '3x00000000000000000000FF';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
 		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
-			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '3x00000000000000000000FF';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
@@ -646,8 +707,30 @@ before(async () => {
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance() {
-				return { destroy() {} };
+			export function enhance(formElement, submit) {
+				const onSubmit = async (event) => {
+					event.preventDefault();
+					if (typeof submit !== 'function') return;
+					let cancelled = false;
+					const formData = new FormData(formElement);
+					await submit({
+						action: new URL(formElement.action || window.location.href),
+						formData,
+						formElement,
+						controller: new AbortController(),
+						submitter: event.submitter ?? null,
+						cancel: () => {
+							cancelled = true;
+						}
+					});
+					if (cancelled) return;
+				};
+				formElement.addEventListener('submit', onSubmit);
+				return {
+					destroy() {
+						formElement.removeEventListener('submit', onSubmit);
+					}
+				};
 			}
 		`,
 		'virtual:reflow-harness-entry': `
@@ -660,6 +743,50 @@ before(async () => {
 
 			const ROUTE_COMPONENTS = {
 				${routeMapEntries}
+			};
+
+			let nextTurnstileId = 1;
+			const activeTurnstileWidgets = new Map();
+			globalThis.__turnstileRenderLog = [];
+			window.turnstile = {
+				render(element, options) {
+					const id = 'mock-turnstile-' + nextTurnstileId++;
+					const box = document.createElement('button');
+					box.type = 'button';
+					box.textContent = 'Verify human';
+					box.setAttribute('data-mock-turnstile-iframe', options.size || 'flexible');
+					if (options.size === 'compact') {
+						box.style.cssText =
+							'display:block;width:150px;min-width:150px;height:140px;box-sizing:border-box;padding:8px;background:#18181b;color:#fafafa;border:1px solid #52525b;';
+					} else {
+						box.style.cssText =
+							'display:block;width:100%;min-width:300px;height:65px;box-sizing:border-box;padding:8px;background:#18181b;color:#fafafa;border:1px solid #52525b;';
+					}
+					element.innerHTML = '';
+					element.appendChild(box);
+					activeTurnstileWidgets.set(id, { element, options, box });
+					globalThis.__turnstileRenderLog.push({
+						id,
+						size: options.size,
+						slotWidth: element.getBoundingClientRect().width
+					});
+					return id;
+				},
+				execute(id) {
+					const widget = activeTurnstileWidgets.get(id);
+					if (!widget) return;
+					queueMicrotask(() => {
+						if (!activeTurnstileWidgets.has(id)) return;
+						widget.options['before-interactive-callback']?.();
+					});
+				},
+				remove(id) {
+					const widget = activeTurnstileWidgets.get(id);
+					if (widget) {
+						widget.box.remove();
+						activeTurnstileWidgets.delete(id);
+					}
+				}
 			};
 
 			let activeInstance = null;
@@ -739,7 +866,7 @@ before(async () => {
 								ownedGroups: [],
 								claimedCodes: data?.claimedCodes ?? [],
 								isMicrosite: false,
-								turnstileEnabled: false
+								turnstileEnabled: data?.turnstileEnabled !== false
 							},
 							children: rootChildren
 						}
@@ -1110,9 +1237,10 @@ async function createIsolatedPage(context) {
 	/**
 	 * @param {string} routeKey
 	 * @param {string} fontScale
+	 * @param {{ pathname?: string, useLearnLayout?: boolean, data?: Record<string, unknown> }} [override]
 	 */
-	const renderRoute = async (routeKey, fontScale) => {
-		const cfg = ROUTE_FIXTURES[routeKey];
+	const renderRoute = async (routeKey, fontScale, override) => {
+		const cfg = ROUTE_FIXTURES[routeKey] || EXTRA_ROUTE_FIXTURES[routeKey];
 		if (!cfg) {
 			throw new Error(`Unknown route fixture: ${routeKey}`);
 		}
@@ -1127,9 +1255,9 @@ async function createIsolatedPage(context) {
 			},
 			{
 				routeKey,
-				pathname: cfg.pathname,
-				useLearnLayout: cfg.useLearnLayout,
-				data: cfg.data,
+				pathname: override?.pathname ?? cfg.pathname,
+				useLearnLayout: override?.useLearnLayout ?? cfg.useLearnLayout,
+				data: override?.data ?? cfg.data,
 				fontScale
 			}
 		);
@@ -1423,6 +1551,290 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
 		});
 		assert.equal(triptychCols, 3, 'Expected 3-column Get involved triptych on desktop 100%');
+	} finally {
+		await context.close();
+	}
+});
+
+test('mounted Turnstile slots select compact (<300px) vs flexible (>=300px) with zero overflow, unclipped membership join card, and scrollable dvh mobile login modal', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+	try {
+		const { page, renderRoute } = await createIsolatedPage(context);
+
+		const unclaimedRoadIdData = {
+			...ROUTE_FIXTURES['/roadid/3feetpls'].data,
+			qrData: { profile: { claimed: false, is_owner: false } }
+		};
+		const unclaimedGroupData = {
+			...ROUTE_FIXTURES['/groups/tempe-bicycle-action-group'].data,
+			is_claimed: false,
+			has_owner: false,
+			owners_count: 0
+		};
+
+		/**
+		 * @returns {Promise<{ slotWidth: number, slotSize: string | null, interactive: string | null, iframeWidth: number, iframeHeight: number }>}
+		 */
+		const inspectMountedTurnstileSlot = async () => {
+			await page.waitForSelector('[data-turnstile-slot][data-turnstile-interactive="true"]', {
+				timeout: 5_000
+			});
+			return page.evaluate(() => {
+				const slot = document.querySelector('[data-turnstile-slot]');
+				const iframe = slot?.querySelector('[data-mock-turnstile-iframe]');
+				if (!(slot instanceof HTMLElement) || !(iframe instanceof HTMLElement)) {
+					throw new Error('Expected mounted Turnstile slot and mock iframe');
+				}
+				const slotRect = slot.getBoundingClientRect();
+				const iframeRect = iframe.getBoundingClientRect();
+				return {
+					slotWidth: slotRect.width,
+					slotSize: slot.getAttribute('data-turnstile-size'),
+					interactive: slot.getAttribute('data-turnstile-interactive'),
+					iframeWidth: Math.round(iframeRect.width),
+					iframeHeight: Math.round(iframeRect.height)
+				};
+			});
+		};
+
+		// 1. 320x568: /get-involved, /auth/confirm, /roadid/[code], /groups/[slug], /groups/[slug]/membership, and mobile modal all measure <300px -> compact (150x140) with 0px overflow
+		await page.setViewportSize({ width: 320, height: 568 });
+
+		await renderRoute('/get-involved', '100%');
+		await page.locator('input[name="opportunityIds"]').first().check();
+		await page.locator('#fullName').fill('Jordan Rider');
+		await page.locator('#email').fill('jordan@example.org');
+		await page.locator('#interest-submission-form button[type="submit"]').click();
+		const getInvolved320 = await inspectMountedTurnstileSlot();
+		assert.ok(getInvolved320.slotWidth < 300);
+		assert.equal(getInvolved320.slotSize, 'compact');
+		assert.equal(getInvolved320.iframeWidth, 150);
+		assert.equal(getInvolved320.iframeHeight, 140);
+		const getInvolvedReport320 = await auditPageLayout(page);
+		assert.equal(getInvolvedReport320.documentScrollWidth, 320);
+		assert.deepEqual(getInvolvedReport320.clippedElements, []);
+
+		await renderRoute('/auth/confirm', '100%');
+		await page.locator('#resend-email').fill('jordan@example.org');
+		await page.locator('#main-content form button[type="submit"]').click();
+		const authConfirm320 = await inspectMountedTurnstileSlot();
+		assert.ok(authConfirm320.slotWidth < 300);
+		assert.equal(authConfirm320.slotSize, 'compact');
+		const authConfirmReport320 = await auditPageLayout(page);
+		assert.equal(authConfirmReport320.documentScrollWidth, 320);
+		assert.deepEqual(authConfirmReport320.clippedElements, []);
+
+		await renderRoute('/roadid/3feetpls', '100%', { data: unclaimedRoadIdData });
+		await page.locator('#claim-email').fill('jordan@example.org');
+		await page.locator('#main-content form button[type="submit"]').click();
+		const roadId320 = await inspectMountedTurnstileSlot();
+		assert.ok(roadId320.slotWidth < 300);
+		assert.equal(roadId320.slotSize, 'compact');
+		const roadIdReport320 = await auditPageLayout(page);
+		assert.equal(roadIdReport320.documentScrollWidth, 320);
+		assert.deepEqual(roadIdReport320.clippedElements, []);
+
+		// 2. Across 320x568, 360x800, 375x667, and 768x1024: verify /groups/[slug]/membership, /groups/[slug] claim card, /roadid/[code], and header login modal/popover
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 },
+			{ width: 768, height: 1024 }
+		]) {
+			await page.setViewportSize(vp);
+
+			// Guest membership page: scrollWidth === clientWidth, .join-card overflow is visible, compact when <300px
+			await renderRoute('/groups/tempe-bicycle-action-group/membership', '100%');
+			await page.locator('#membership-contact-name').fill('Jordan Rider');
+			await page.locator('#membership-contact-email').fill('jordan@example.org');
+			await page.getByTestId('guest-magic-link-submit').click();
+			const membershipSlot = await inspectMountedTurnstileSlot();
+			const expectedMembershipSize = membershipSlot.slotWidth < 300 ? 'compact' : 'flexible';
+			assert.equal(
+				membershipSlot.slotSize,
+				expectedMembershipSize,
+				`Expected ${expectedMembershipSize} on membership at ${vp.width}x${vp.height} (slotWidth=${membershipSlot.slotWidth})`
+			);
+			if (vp.width <= 375) {
+				assert.equal(membershipSlot.slotSize, 'compact');
+				assert.equal(membershipSlot.iframeWidth, 150);
+				assert.equal(membershipSlot.iframeHeight, 140);
+			}
+			const joinCardOverflow = await page.evaluate(() => {
+				const card = document.querySelector('.join-card');
+				return card ? window.getComputedStyle(card).overflowX : null;
+			});
+			assert.equal(joinCardOverflow, 'visible');
+			const membershipReport = await auditPageLayout(page);
+			assert.equal(
+				membershipReport.documentScrollWidth,
+				vp.width,
+				`Expected membership scrollWidth === ${vp.width} at ${vp.width}x${vp.height}`
+			);
+			assert.deepEqual(membershipReport.clippedElements, []);
+			assert.deepEqual(membershipReport.zeroPxGridColumns, []);
+
+			// Unclaimed group claim card
+			await renderRoute('/groups/tempe-bicycle-action-group', '100%', {
+				data: unclaimedGroupData
+			});
+			await page.getByRole('button', { name: 'Claim Group' }).click();
+			await page.locator('#claim-email').fill('organizer@example.org');
+			await page.getByRole('button', { name: 'Send Magic Link' }).click();
+			const groupClaimSlot = await inspectMountedTurnstileSlot();
+			assert.equal(
+				groupClaimSlot.slotSize,
+				groupClaimSlot.slotWidth < 300 ? 'compact' : 'flexible'
+			);
+			if (vp.width <= 375) {
+				assert.equal(groupClaimSlot.slotSize, 'compact');
+			}
+			const groupClaimReport = await auditPageLayout(page);
+			assert.equal(groupClaimReport.documentScrollWidth, vp.width);
+			assert.deepEqual(groupClaimReport.clippedElements, []);
+
+			// Header login modal (<768px) or w-80 desktop popover (768x1024)
+			await renderRoute('/', '100%');
+			await page
+				.locator('header button')
+				.filter({ hasText: /Log in/i })
+				.first()
+				.click();
+			const visibleLoginEmail = page.locator('header input[type="email"]:visible');
+			await visibleLoginEmail.fill('rider@3fp.org');
+			await page.locator('header form:visible button[type="submit"]').click();
+			const headerSlot = await inspectMountedTurnstileSlot();
+			const expectedHeaderSize = headerSlot.slotWidth < 300 ? 'compact' : 'flexible';
+			assert.equal(
+				headerSlot.slotSize,
+				expectedHeaderSize,
+				`Expected ${expectedHeaderSize} in header login at ${vp.width}x${vp.height} (slotWidth=${headerSlot.slotWidth})`
+			);
+			if (vp.width === 320 || vp.width === 360 || vp.width === 768) {
+				assert.equal(headerSlot.slotSize, 'compact');
+				assert.equal(headerSlot.iframeWidth, 150);
+				assert.equal(headerSlot.iframeHeight, 140);
+			} else if (vp.width === 375) {
+				assert.equal(headerSlot.slotSize, 'flexible');
+				assert.equal(headerSlot.iframeHeight, 65);
+			}
+			const headerFormOverflow = await page.evaluate(() => {
+				const forms = Array.from(document.querySelectorAll('header form'));
+				const activeForm = forms.find(
+					(el) => el instanceof HTMLElement && el.getClientRects().length > 0
+				);
+				if (!(activeForm instanceof HTMLElement)) return null;
+				return {
+					clientWidth: activeForm.clientWidth,
+					scrollWidth: activeForm.scrollWidth,
+					docScrollWidth: document.documentElement.scrollWidth,
+					docClientWidth: document.documentElement.clientWidth
+				};
+			});
+			assert.ok(headerFormOverflow);
+			assert.ok(
+				headerFormOverflow.scrollWidth <= headerFormOverflow.clientWidth + 1,
+				`Expected zero horizontal overflow inside header login form at ${vp.width}x${vp.height}: ${JSON.stringify(headerFormOverflow)}`
+			);
+			assert.equal(headerFormOverflow.docScrollWidth, headerFormOverflow.docClientWidth);
+		}
+
+		// 3. 375x667 /roadid/[code] preserves flexible (65px height) when slot >= 300px
+		await page.setViewportSize({ width: 375, height: 667 });
+		await renderRoute('/roadid/3feetpls', '100%', { data: unclaimedRoadIdData });
+		await page.locator('#claim-email').fill('jordan@example.org');
+		await page.locator('#main-content form button[type="submit"]').click();
+		const roadId375 = await inspectMountedTurnstileSlot();
+		assert.ok(
+			roadId375.slotWidth >= 300,
+			`Expected slot >=300px on /roadid at 375px, got ${roadId375.slotWidth}`
+		);
+		assert.equal(roadId375.slotSize, 'flexible');
+		assert.equal(roadId375.iframeHeight, 65);
+		const roadIdReport375 = await auditPageLayout(page);
+		assert.equal(roadIdReport375.documentScrollWidth, 375);
+		assert.deepEqual(roadIdReport375.clippedElements, []);
+
+		// 4. Membership page also passes 1280x800 @ 200% text resize with zero 0px grid tracks
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await renderRoute('/groups/tempe-bicycle-action-group/membership', '200%');
+		const membership200Report = await auditPageLayout(page);
+		assert.ok(membership200Report.documentScrollWidth <= membership200Report.viewportWidth);
+		assert.deepEqual(membership200Report.clippedElements, []);
+		assert.deepEqual(membership200Report.zeroPxGridColumns, []);
+
+		// 5. Short mobile viewport (360x260 simulating virtual keyboard): mobile login modal bounds height to calc(100dvh - 2rem), scrolls vertically, and scrolls interactive Turnstile into view
+		await page.setViewportSize({ width: 360, height: 260 });
+		await renderRoute('/', '100%');
+		await page
+			.locator('header button')
+			.filter({ hasText: /Log in/i })
+			.first()
+			.click();
+		await page.locator('#login-email-m').fill('rider@3fp.org');
+		await page.locator('header form:visible button[type="submit"]').click();
+		await inspectMountedTurnstileSlot();
+		await page.waitForTimeout(50);
+
+		const modalScrollMetrics = await page.evaluate(() => {
+			const form = document.querySelector('#login-email-m')?.closest('form');
+			const slot = form?.querySelector('[data-turnstile-slot]');
+			const submitBtn = form?.querySelector('button[type="submit"]');
+			if (
+				!(form instanceof HTMLElement) ||
+				!(slot instanceof HTMLElement) ||
+				!(submitBtn instanceof HTMLElement)
+			) {
+				return null;
+			}
+			const style = window.getComputedStyle(form);
+			const formRectBefore = form.getBoundingClientRect();
+			const slotRectAfterAutoScroll = slot.getBoundingClientRect();
+			const scrollTopAfterInteractive = form.scrollTop;
+
+			form.scrollTop = form.scrollHeight;
+			const submitRectAtBottom = submitBtn.getBoundingClientRect();
+			const formRectAtBottom = form.getBoundingClientRect();
+
+			return {
+				overflowY: style.overflowY,
+				overscrollBehaviorY: style.overscrollBehaviorY,
+				formHeight: formRectBefore.height,
+				maxExpectedHeight: window.innerHeight - 32,
+				clientHeight: form.clientHeight,
+				scrollHeight: form.scrollHeight,
+				scrollTopAfterInteractive,
+				slotVisibleInModal:
+					slotRectAfterAutoScroll.bottom <= formRectBefore.bottom + 2 &&
+					slotRectAfterAutoScroll.top >= formRectBefore.top - 2,
+				submitReachableByScroll:
+					submitRectAtBottom.bottom <= formRectAtBottom.bottom + 2 &&
+					submitRectAtBottom.top >= formRectAtBottom.top - 2
+			};
+		});
+		assert.ok(modalScrollMetrics, 'Expected mobile login form metrics');
+		assert.equal(modalScrollMetrics.overflowY, 'auto');
+		assert.equal(modalScrollMetrics.overscrollBehaviorY, 'contain');
+		assert.ok(
+			modalScrollMetrics.formHeight <= modalScrollMetrics.maxExpectedHeight + 1,
+			`Expected modal height (${modalScrollMetrics.formHeight}) <= calc(100dvh - 2rem) (${modalScrollMetrics.maxExpectedHeight})`
+		);
+		assert.ok(
+			modalScrollMetrics.scrollHeight > modalScrollMetrics.clientHeight,
+			`Expected mobile login modal to overflow vertically when constrained (${modalScrollMetrics.scrollHeight} > ${modalScrollMetrics.clientHeight})`
+		);
+		assert.ok(
+			modalScrollMetrics.scrollTopAfterInteractive > 0 && modalScrollMetrics.slotVisibleInModal,
+			`Expected scrollIntoView({ block: 'nearest' }) to reveal interactive Turnstile inside modal: ${JSON.stringify(modalScrollMetrics)}`
+		);
+		assert.equal(
+			modalScrollMetrics.submitReachableByScroll,
+			true,
+			'Expected Send Magic Link button to be reachable by scrolling modal'
+		);
 	} finally {
 		await context.close();
 	}
