@@ -1205,20 +1205,83 @@ export async function upsertActivityRelations(
 		}
 	}
 
-	await supabase.from('activity_email_templates').delete().eq('activity_event_id', activityEventId);
-	if (emailTemplates.length) {
-		const { error } = await supabase.from('activity_email_templates').insert(
-			emailTemplates.map((template) => ({
-				activity_event_id: activityEventId,
-				template_type: template.templateType,
-				name: template.name,
-				send_offset_minutes: template.sendOffsetMinutes,
-				subject: template.subject,
-				body: template.body,
-				is_active: template.isActive
-			}))
-		);
+	if (!emailTemplates.length) {
+		const { error } = await supabase
+			.from('activity_email_templates')
+			.delete()
+			.eq('activity_event_id', activityEventId);
 		if (error) throw error;
+	} else {
+		const { data: existingTemplates, error: existingTemplatesError } = await supabase
+			.from('activity_email_templates')
+			.select('id')
+			.eq('activity_event_id', activityEventId);
+		if (existingTemplatesError) throw existingTemplatesError;
+
+		const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+		const existingIdByLower = new Map();
+		for (const row of asArray(existingTemplates)) {
+			const persistedId = safeTrim(row?.id);
+			if (persistedId) {
+				existingIdByLower.set(persistedId.toLowerCase(), persistedId);
+			}
+		}
+
+		const matchedLowerIds = new Set();
+		const templatesToInsert = [];
+		const nowIso = new Date().toISOString();
+
+		for (const template of emailTemplates) {
+			const candidateId = safeTrim(template?.id);
+			const lowerId = candidateId.toLowerCase();
+			if (
+				uuidPattern.test(candidateId) &&
+				existingIdByLower.has(lowerId) &&
+				!matchedLowerIds.has(lowerId)
+			) {
+				const persistedId = existingIdByLower.get(lowerId);
+				matchedLowerIds.add(lowerId);
+				const { error } = await supabase
+					.from('activity_email_templates')
+					.update({
+						template_type: template.templateType,
+						name: template.name,
+						send_offset_minutes: template.sendOffsetMinutes,
+						subject: template.subject,
+						body: template.body,
+						is_active: template.isActive,
+						updated_at: nowIso
+					})
+					.eq('id', persistedId)
+					.eq('activity_event_id', activityEventId);
+				if (error) throw error;
+			} else {
+				templatesToInsert.push({
+					activity_event_id: activityEventId,
+					template_type: template.templateType,
+					name: template.name,
+					send_offset_minutes: template.sendOffsetMinutes,
+					subject: template.subject,
+					body: template.body,
+					is_active: template.isActive
+				});
+			}
+		}
+
+		if (templatesToInsert.length) {
+			const { error } = await supabase.from('activity_email_templates').insert(templatesToInsert);
+			if (error) throw error;
+		}
+
+		for (const [lowerId, persistedId] of existingIdByLower.entries()) {
+			if (matchedLowerIds.has(lowerId)) continue;
+			const { error } = await supabase
+				.from('activity_email_templates')
+				.delete()
+				.eq('activity_event_id', activityEventId)
+				.eq('id', persistedId);
+			if (error) throw error;
+		}
 	}
 }
 

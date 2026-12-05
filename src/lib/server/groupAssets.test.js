@@ -46,3 +46,88 @@ test('public asset buckets exclude unsafe legacy URLs', () => {
 		['https://example.org/resource']
 	);
 });
+
+test('legacy group-assets rows fall back to metadata.source_url and mark unrecoverable files unavailable', () => {
+	/** @type {any[]} */
+	const buckets = groupGroupAssetsByBucket([
+		{
+			id: 'tbag-pdf-legacy',
+			title: 'Tempe Bike Map',
+			asset_kind: 'file',
+			bucket_id: 'group-assets',
+			mime_type: 'application/pdf',
+			file_name: 'Tempe-Bike-Map.pdf',
+			file_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/groups/tbag/files/map.pdf',
+			metadata: {
+				bucket: 'files',
+				source_url: 'https://www.biketempe.org/wp-content/uploads/2023/12/Tempe-Bike-Map.pdf'
+			}
+		},
+		{
+			id: 'tbag-pdf-farin-empty',
+			title: 'Club Bylaws',
+			asset_kind: 'file',
+			bucket_id: 'group-assets',
+			mime_type: 'application/pdf',
+			file_name: 'Bylaws.pdf',
+			file_url:
+				'https://supabase.3fp.org/storage/v1/object/public/group-assets/groups/tbag/files/bylaws.pdf',
+			metadata: {
+				bucket: 'files',
+				source_url: 'https://www.biketempe.org/wp-content/uploads/2020/01/Bylaws.pdf'
+			}
+		},
+		{
+			id: 'unrecoverable-pdf',
+			title: 'Legacy Waiver Without Source',
+			asset_kind: 'file',
+			bucket_id: 'group-assets',
+			mime_type: 'application/pdf',
+			file_name: 'waiver.pdf',
+			file_url:
+				'https://supabase.3fp.org/storage/v1/object/public/group-assets/groups/other/files/waiver.pdf',
+			metadata: { bucket: 'files' }
+		},
+		{
+			id: 'unrecoverable-photo',
+			title: 'Dead Storage Photo',
+			asset_kind: 'file',
+			bucket_id: 'group-assets',
+			mime_type: 'image/jpeg',
+			file_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/groups/other/photos/dead.jpg',
+			metadata: { bucket: 'photos' }
+		}
+	]);
+
+	const filesBucket = buckets.find((bucket) => bucket.slug === 'files');
+	assert.ok(filesBucket);
+	assert.deepEqual(
+		filesBucket.document_assets.map((asset) => ({
+			id: asset.id,
+			href: asset.href,
+			isUnavailable: asset.isUnavailable
+		})),
+		[
+			{
+				id: 'tbag-pdf-legacy',
+				href: 'https://www.biketempe.org/wp-content/uploads/2023/12/Tempe-Bike-Map.pdf',
+				isUnavailable: false
+			},
+			{
+				id: 'tbag-pdf-farin-empty',
+				href: 'https://www.biketempe.org/wp-content/uploads/2020/01/Bylaws.pdf',
+				isUnavailable: false
+			},
+			{
+				id: 'unrecoverable-pdf',
+				href: '',
+				isUnavailable: true
+			}
+		]
+	);
+
+	const photosBucket = buckets.find((bucket) => bucket.slug === 'photos');
+	assert.equal(photosBucket, undefined);
+});

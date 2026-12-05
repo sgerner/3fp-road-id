@@ -13,6 +13,7 @@ import {
 	isTempeBicycleActionGroup,
 	TBAG_FOLLOW_CALENDAR_REVISION
 } from './tempeBicycleActionGroup.js';
+import { ensureThreeFeetPleasePages, isThreeFeetPleaseGroup } from './threeFeetPlease.js';
 
 export const GROUP_SITE_THEME_OPTIONS = [
 	{ value: '3fp', label: '3FP' },
@@ -353,6 +354,8 @@ export function normalizeGroupSiteConfig(value, { group = null } = {}) {
 			group: group || {},
 			homeBlocks: pageBlocks
 		});
+	} else if (isThreeFeetPleaseGroup(group)) {
+		sitePages = ensureThreeFeetPleasePages(sitePages);
 	}
 	const homePageBlocks = sitePages[0]?.blocks || pageBlocks;
 	const anyPageHasRideCalendar = sitePages.some((page) =>

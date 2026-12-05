@@ -516,6 +516,28 @@ try {
 	});
 	assert.equal(distinctSingleHopRes.status, 400);
 
+	const archivePdfRes = await fetch(
+		`${baseUrl}/api/learn/archive/nycc.ride_.leader.training.manual.final_.jul12_3.pdf`,
+		{ headers: { host: '3fp.org' } }
+	);
+	assert.equal(
+		archivePdfRes.status,
+		200,
+		`Expected /api/learn/archive PDF to return HTTP 200, got ${archivePdfRes.status}${formatLogs()}`
+	);
+	assert.equal(archivePdfRes.headers.get('content-type'), 'application/pdf');
+	assert.equal(archivePdfRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+	const archivePdfBytes = Buffer.from(await archivePdfRes.arrayBuffer());
+	assert.equal(archivePdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+
+	const archiveDisallowedRes = await fetch(`${baseUrl}/api/learn/archive/index.md`, {
+		headers: { host: '3fp.org' }
+	});
+	assert.ok(
+		archiveDisallowedRes.status === 400 || archiveDisallowedRes.status === 404,
+		`Expected disallowed archive extension to return 400 or 404, got ${archiveDisallowedRes.status}`
+	);
+
 	await new Promise((resolveVerify, rejectVerify) => {
 		const verifyChild = spawn(
 			'bash',

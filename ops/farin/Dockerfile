@@ -11,13 +11,14 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY tsconfig.json vite.config.ts ./
 COPY static ./static
 COPY src ./src
+COPY docs/3ftwiki ./docs/3ftwiki
 
 ENV DEPLOY_TARGET=node
 ENV NODE_ENV=production
 
 # Build-time values are mounted as a BuildKit secret and are not saved in a layer.
 RUN --mount=type=secret,id=production_env,target=/app/.env,required=true npm run build
-RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules/.vite
+RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules/.vite && chmod -R a-w,a+rX ./docs/3ftwiki
 
 FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 LABEL org.3fp.service="web"
@@ -31,6 +32,7 @@ ENV PORT=3000
 COPY --from=build --chown=node:node /app/build ./build
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki
 
 ARG GIT_COMMIT=unknown
 ARG BUILD_CREATED=unknown
