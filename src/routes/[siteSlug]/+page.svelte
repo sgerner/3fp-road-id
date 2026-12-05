@@ -18,6 +18,7 @@
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
+	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -91,7 +92,9 @@
 	/** @type {any} */
 	const heroBlock = $derived(pageBlocks.find((block) => block.type === 'hero') || null);
 	/** @type {any} */
-	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
+	const isAdvocacySite = $derived(isFlagshipGroupSlug(group?.slug));
+	/** @type {any} */
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
 	/** @type {any} */
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	/** @type {any} */
@@ -1235,7 +1238,9 @@ HERO — cinematic cover with integrated CTAs
 			>
 				<div class="donate-card">
 					<form method="GET" action="/donate">
-						<input type="hidden" name="group" value={group.slug} />
+						{#if !isFlagshipGroup}
+							<input type="hidden" name="group" value={group.slug} />
+						{/if}
 						<div class="donate-header">
 							<div class="flex items-start gap-3">
 								<div class="donate-icon">
@@ -1246,6 +1251,9 @@ HERO — cinematic cover with integrated CTAs
 										<p class="donate-label">{block.eyebrow}</p>
 									{/if}
 									<h2 class="donate-title">{block.title || 'Support our work'}</h2>
+									{#if isFlagshipGroup}
+										<p class="donate-tax-meta">501(c)(3) Nonprofit · EIN {MAIN_ORG_EIN}</p>
+									{/if}
 									{#if block.body}
 										<AutoLinkText
 											text={block.body}
@@ -2377,6 +2385,16 @@ SPONSORS — Community partners showcase
 	}
 	:global([data-color-mode='dark']) .donate-title {
 		color: var(--color-surface-100);
+	}
+	.donate-tax-meta {
+		margin-top: 0.15rem;
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		color: var(--color-surface-600);
+	}
+	:global([data-color-mode='dark']) .donate-tax-meta {
+		color: var(--color-surface-300);
 	}
 	:global(.donate-body),
 	:global(.section-intro-body) {
