@@ -25,6 +25,7 @@ test(
 			});
 
 		run(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
+		run(databaseUrl, `drop database if exists ${databaseName} with (force);`);
 		run(databaseUrl, `create database ${databaseName};`);
 		url.pathname = `/${databaseName}`;
 
@@ -46,7 +47,7 @@ test(
 				/proximity database checks passed/
 			);
 		} finally {
-			run(databaseUrl, `drop database ${databaseName};`);
+			run(databaseUrl, `drop database if exists ${databaseName} with (force);`);
 		}
 	}
 );
