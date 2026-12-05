@@ -271,7 +271,11 @@
 		Array.isArray(data?.membership_tiers) ? data.membership_tiers : []
 	);
 	const myMemberships = $derived(Array.isArray(data?.my_memberships) ? data.my_memberships : []);
-	const membershipEnabled = $derived(Boolean(membershipProgram?.enabled === true));
+	const membershipEnabled = $derived(
+		Boolean(
+			data?.is_claimed === true && membershipProgram?.enabled === true && membershipTiers.length > 0
+		)
+	);
 	const hasCurrentMembership = $derived(
 		myMemberships.some((membership) =>
 			['active', 'past_due', 'paused'].includes(membership?.status)
@@ -310,7 +314,7 @@
 	let donationStartAmount = $state(25);
 
 	const headerMembershipCta = $derived(
-		membershipEnabled && data.group?.slug
+		(membershipEnabled || hasCurrentMembership) && data.group?.slug
 			? {
 					href: `/groups/${encodeURIComponent(data.group.slug)}/membership`,
 					label: followLoading && canInstantFollow ? 'Following...' : membershipCtaLabel,

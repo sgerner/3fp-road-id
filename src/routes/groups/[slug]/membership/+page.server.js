@@ -1,6 +1,7 @@
 import * as privateEnv from '$app/env/private';
 import { error } from '@sveltejs/kit';
 import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
+import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
 	buildMembershipHandoffEnvSource,
 	resolveMembershipViewerContactState
@@ -43,10 +44,16 @@ export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 		throw error(404, 'Group not found.');
 	}
 
-	const programData = await safeJson(
-		fetch(`/api/groups/${encodeURIComponent(slug)}/membership/program?include_inactive=false`),
-		null
-	);
+	const serviceSupabase = createServiceSupabaseClient();
+	const [programData, claimStatus] = await Promise.all([
+		safeJson(
+			fetch(`/api/groups/${encodeURIComponent(slug)}/membership/program?include_inactive=false`),
+			null
+		),
+		serviceSupabase
+			? getGroupClaimStatus(serviceSupabase, group.id).catch(() => false)
+			: Promise.resolve(false)
+	]);
 
 	let paymentRedirect = null;
 	if (redirectStatus === 'failed') {
@@ -185,21 +192,19 @@ export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 
 		const activeMembership =
 			myMemberships.find((row) => ['active', 'past_due', 'paused'].includes(row?.status)) || null;
-		if (activeMembership?.id) {
-			const serviceSupabase = createServiceSupabaseClient();
-			if (serviceSupabase) {
-				const { data: billingRow } = await serviceSupabase
-					.from('group_membership_billing')
-					.select('stripe_subscription_id')
-					.eq('membership_id', activeMembership.id)
-					.maybeSingle();
-				hasStripeSubscription = Boolean(billingRow?.stripe_subscription_id);
-			}
+		if (activeMembership?.id && serviceSupabase) {
+			const { data: billingRow } = await serviceSupabase
+				.from('group_membership_billing')
+				.select('stripe_subscription_id')
+				.eq('membership_id', activeMembership.id)
+				.maybeSingle();
+			hasStripeSubscription = Boolean(billingRow?.stripe_subscription_id);
 		}
 	}
 
 	return {
 		group,
+		is_claimed: claimStatus === true,
 		program_data: programData,
 		my_applications: myApplications,
 		my_memberships: myMemberships,

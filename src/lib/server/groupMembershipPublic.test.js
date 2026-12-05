@@ -67,6 +67,7 @@ test('getPublicMembershipProgram enforces visibility predicates, public projecti
 			},
 			error: null
 		}),
+		group_members: () => ({ count: 1, error: null }),
 		donation_accounts: () => ({
 			data: {
 				id: 'acct_row_1',
@@ -255,6 +256,7 @@ test('getPublicMembershipProgram exposes enabled private_request program and act
 			},
 			error: null
 		}),
+		group_members: () => ({ count: 1, error: null }),
 		donation_accounts: () => ({
 			data: {
 				id: 'acct_private',
@@ -460,6 +462,7 @@ test('resolveMembershipProgramForViewer routes anonymous callers to public servi
 			data: { id: 'group_1', slug: 'public-club', name: 'Public Club', is_published: true },
 			error: null
 		}),
+		group_members: () => ({ count: 1, error: null }),
 		donation_accounts: () => ({ data: null, error: null }),
 		group_membership_programs: () => ({
 			data: {
@@ -514,6 +517,7 @@ test('resolveMembershipProgramForViewer keeps signed-in riders on requestSupabas
 		serviceSupabase,
 		groupSlug: 'invite-club',
 		includeInactive: true,
+		getGroupClaimStatusFn: async () => true,
 		loadGroupBySlugFn: async (client, slug) => {
 			assert.equal(client, requestSupabase);
 			assert.equal(slug, 'invite-club');
@@ -649,4 +653,137 @@ test('resolveMembershipProgramForViewer preserves inactive tiers and stripe_acco
 		}
 	});
 	assert.deepEqual(capturedBundleOptions, { includeInactive: false });
+});
+
+test('getPublicMembershipProgram and resolveMembershipProgramForViewer hide unclaimed and zero-tier programs for non-managers', async () => {
+	const unclaimedSupabase = createSupabaseStub({
+		groups: () => ({
+			data: {
+				id: 'group_unclaimed',
+				slug: '3-feet-cycling-olathe-ks',
+				name: '3 Feet Cycling',
+				is_published: true
+			},
+			error: null
+		}),
+		group_members: () => ({ count: 0, error: null }),
+		donation_accounts: () => ({ data: null, error: null }),
+		group_membership_programs: () => ({
+			data: {
+				id: 'prog_unclaimed',
+				group_id: 'group_unclaimed',
+				enabled: true,
+				access_mode: 'public',
+				cta_label: 'Follow'
+			},
+			error: null
+		}),
+		group_membership_tiers: () => {
+			assert.fail('tiers must not be queried when group is unclaimed');
+		},
+		group_membership_form_fields: () => {
+			assert.fail('form_fields must not be queried when group is unclaimed');
+		}
+	});
+
+	const unclaimedPublic = await getPublicMembershipProgram(
+		unclaimedSupabase,
+		'3-feet-cycling-olathe-ks'
+	);
+	assert.equal(unclaimedPublic.ok, true);
+	assert.ok(unclaimedPublic.ok);
+	assert.equal(unclaimedPublic.data.program, null);
+	assert.deepEqual(unclaimedPublic.data.tiers, []);
+	assert.deepEqual(unclaimedPublic.data.form_fields, []);
+
+	const zeroTierClaimedSupabase = createSupabaseStub({
+		groups: () => ({
+			data: {
+				id: 'group_zero_tiers',
+				slug: 'phoenix-bikes-arlington-va',
+				name: 'Phoenix Bikes',
+				is_published: true
+			},
+			error: null
+		}),
+		group_members: () => ({ count: 1, error: null }),
+		donation_accounts: () => ({ data: null, error: null }),
+		group_membership_programs: () => ({
+			data: {
+				id: 'prog_zero_tiers',
+				group_id: 'group_zero_tiers',
+				enabled: true,
+				access_mode: 'public',
+				cta_label: 'Follow'
+			},
+			error: null
+		}),
+		group_membership_tiers: () => ({ data: [], error: null }),
+		group_membership_form_fields: () => ({
+			data: [{ id: 'field_1', program_id: 'prog_zero_tiers', label: 'Why?', active: true }],
+			error: null
+		})
+	});
+
+	const zeroTierPublic = await getPublicMembershipProgram(
+		zeroTierClaimedSupabase,
+		'phoenix-bikes-arlington-va'
+	);
+	assert.equal(zeroTierPublic.ok, true);
+	assert.ok(zeroTierPublic.ok);
+	assert.equal(zeroTierPublic.data.program, null);
+	assert.deepEqual(zeroTierPublic.data.tiers, []);
+	assert.deepEqual(zeroTierPublic.data.form_fields, []);
+
+	const riderUnclaimed = await resolveMembershipProgramForViewer({
+		viewer: { userId: 'rider_1', isAdmin: false, requestSupabase: {} },
+		serviceSupabase: {},
+		groupSlug: '3-feet-cycling-olathe-ks',
+		getGroupClaimStatusFn: async () => false,
+		loadGroupBySlugFn: async () => ({
+			id: 'group_unclaimed',
+			slug: '3-feet-cycling-olathe-ks',
+			name: '3 Feet Cycling'
+		}),
+		isGroupManagerFn: async () => false,
+		loadDonationAccountFn: async () => null,
+		loadProgramFn: async () =>
+			assert.fail('loadProgramFn should not run for unclaimed non-manager'),
+		loadProgramBundleFn: async () =>
+			assert.fail('loadProgramBundleFn should not run for unclaimed non-manager')
+	});
+	assert.equal(riderUnclaimed.ok, true);
+	assert.ok(riderUnclaimed.ok);
+	assert.equal(riderUnclaimed.data.program, null);
+	assert.deepEqual(riderUnclaimed.data.tiers, []);
+
+	const riderZeroTiers = await resolveMembershipProgramForViewer({
+		viewer: { userId: 'rider_1', isAdmin: false, requestSupabase: {} },
+		serviceSupabase: {},
+		groupSlug: 'claimed-empty-club',
+		getGroupClaimStatusFn: async () => true,
+		loadGroupBySlugFn: async () => ({
+			id: 'group_empty',
+			slug: 'claimed-empty-club',
+			name: 'Claimed Empty Club'
+		}),
+		isGroupManagerFn: async () => false,
+		loadDonationAccountFn: async () => null,
+		loadProgramFn: async () => ({
+			id: 'prog_empty',
+			group_id: 'group_empty',
+			enabled: true,
+			access_mode: 'public'
+		}),
+		ensureDefaultApplicationFieldsFn: async () => {},
+		loadProgramBundleFn: async () => ({
+			tiers: [],
+			fields: [{ id: 'field_1', active: true }]
+		})
+	});
+	assert.equal(riderZeroTiers.ok, true);
+	assert.ok(riderZeroTiers.ok);
+	assert.equal(riderZeroTiers.data.program, null);
+	assert.deepEqual(riderZeroTiers.data.tiers, []);
+	assert.deepEqual(riderZeroTiers.data.form_fields, []);
 });

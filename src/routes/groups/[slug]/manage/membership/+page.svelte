@@ -47,7 +47,7 @@
 		'Enter a non-negative amount with up to two decimals (maximum $21,474,836.47).';
 	/** @type {any} */
 	const DEFAULT_PROGRAM = {
-		enabled: true,
+		enabled: false,
 		access_mode: 'public',
 		cta_label: 'Follow',
 		contribution_mode: 'donation',
