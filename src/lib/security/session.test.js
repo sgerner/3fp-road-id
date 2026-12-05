@@ -1344,4 +1344,46 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 		'Conditional DELETE fallback must leave a newer session cookie intact'
 	);
 	conditionalOnlyTabA.close();
+
+	// 6. Delayed storage removal for an older token after a newer sign-in is already allowed preserves the newer token.
+	/** @type {any} */
+	let storageListener = null;
+	const outOfOrderWindow = /** @type {any} */ ({
+		addEventListener(type, fn) {
+			if (type === 'storage') storageListener = fn;
+		},
+		localStorage: {
+			length: 1,
+			key: (/** @type {number} */ idx) => (idx === 0 ? 'sb-test-auth-token' : null),
+			getItem: () => JSON.stringify({ access_token: 'tok-new-sign-in' })
+		}
+	});
+	const outOfOrderTabA = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: outOfOrderWindow
+	});
+	let outOfOrderRemoteSignOuts = 0;
+	outOfOrderTabA.onRemoteSignOut(() => {
+		outOfOrderRemoteSignOuts += 1;
+	});
+	outOfOrderTabA.allowToken('tok-new-sign-in');
+	assert.ok(storageListener, 'Expected storage listener registration');
+	storageListener({
+		key: 'sb-test-auth-token',
+		oldValue: JSON.stringify({ access_token: 'tok-cross-tab' }),
+		newValue: null
+	});
+	assert.equal(
+		outOfOrderRemoteSignOuts,
+		0,
+		'Stale removal event for an older token must not trigger remote sign-out after a newer token is allowed'
+	);
+	const newerSyncResult = await outOfOrderTabA.sync(
+		{ access_token: 'tok-new-sign-in' },
+		async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+		true
+	);
+	assert.deepEqual(newerSyncResult, { ok: true, outcome: 'synced', status: 200 });
+	outOfOrderTabA.close();
 });

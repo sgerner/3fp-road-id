@@ -1,11 +1,6 @@
 export const CRON_APPROVED_STATUSES = new Set(['approved', 'confirmed', 'checked_in']);
 
-export const SKIPPED_SCHEDULED_HOUR_STATUSES = new Set([
-	'no_show',
-	'cancelled',
-	'declined',
-	'waitlisted'
-]);
+const SKIPPED_SCHEDULED_HOUR_STATUSES = new Set(['no_show', 'cancelled', 'declined', 'waitlisted']);
 
 export const MANAGED_ALLOWED_EMAIL_TYPES = new Set([
 	'reminder',
@@ -162,53 +157,6 @@ export function deriveManagedVolunteerStatus(assignments = []) {
 	if (statuses.includes('declined')) return 'declined';
 	if (statuses.includes('cancelled')) return 'cancelled';
 	return 'pending';
-}
-
-/**
- * @param {any} volunteer
- * @returns {boolean}
- */
-export function hasCheckedInAssignment(volunteer) {
-	return (volunteer?.assignments ?? []).some(
-		(assignment) => normalizeAssignmentStatus(assignment?.status) === 'checked_in'
-	);
-}
-
-/**
- * @param {any[]} [volunteers]
- */
-export function computeVolunteerCounts(volunteers = []) {
-	const list = Array.isArray(volunteers) ? volunteers : [];
-	const hours = list.reduce((sum, volunteer) => {
-		const value = Number(volunteer?.scheduledHours ?? 0);
-		return sum + (Number.isFinite(value) ? value : 0);
-	}, 0);
-	return {
-		total: list.length,
-		approved: list.filter((v) => v?.status === 'approved').length,
-		checkedIn: list.filter((v) => hasCheckedInAssignment(v)).length,
-		pending: list.filter((v) => v?.status === 'pending').length,
-		waitlisted: list.filter((v) => v?.status === 'waitlisted').length,
-		declined: list.filter((v) => v?.status === 'declined').length,
-		cancelled: list.filter((v) => v?.status === 'cancelled').length,
-		noShow: list.filter((v) => v?.status === 'no_show').length,
-		attending: list.filter((v) => Boolean(v?.attended)).length,
-		hours: Math.round(hours * 100) / 100
-	};
-}
-
-/**
- * @param {any} volunteer
- * @param {string[]} [targetStatuses]
- * @returns {boolean}
- */
-export function volunteerMatchesTargetStatuses(volunteer, targetStatuses = ['approved']) {
-	if (!volunteer || !Array.isArray(targetStatuses) || !targetStatuses.length) return false;
-	if (targetStatuses.includes(volunteer.status)) return true;
-	if (targetStatuses.includes('checked_in') && hasCheckedInAssignment(volunteer)) {
-		return true;
-	}
-	return false;
 }
 
 /**

@@ -3559,6 +3559,12 @@
 		transition: border-color 160ms ease;
 	}
 
+	@media (pointer: coarse) {
+		.form-field input {
+			font-size: max(16px, 1rem);
+		}
+	}
+
 	.form-field input:focus {
 		outline: none;
 		box-shadow: none;
@@ -3614,6 +3620,14 @@
 		color: var(--color-surface-50);
 		color-scheme: dark;
 		transition: border-color 160ms ease;
+	}
+
+	@media (pointer: coarse) {
+		.custom-field input:not([type='checkbox']):not([type='radio']),
+		.custom-field select,
+		.custom-field textarea {
+			font-size: max(16px, 1rem);
+		}
 	}
 
 	.custom-field select {
