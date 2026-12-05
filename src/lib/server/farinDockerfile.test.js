@@ -174,14 +174,25 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 	const removeViteCacheIndex = buildLines.findIndex(
 		(line) => line.startsWith('RUN ') && line.includes('node_modules/.vite')
 	);
+	const chmodWikiIndex = buildLines.findIndex(
+		(line) => line.startsWith('RUN ') && line.includes('chmod -R a-w,a+rX ./docs/3ftwiki')
+	);
+	assert.ok(
+		buildLines.some((line) => /^COPY\s+docs\/3ftwiki\s+\.\/docs\/3ftwiki$/.test(line)),
+		'Expected explicit COPY docs/3ftwiki ./docs/3ftwiki in build stage'
+	);
 	assert.ok(pruneIndex >= buildRunIndex, 'Expected npm prune --omit=dev after npm run build');
 	assert.ok(
 		removeViteCacheIndex >= buildRunIndex,
 		'Expected node_modules/.vite cleanup after npm run build'
 	);
+	assert.ok(
+		chmodWikiIndex >= buildRunIndex,
+		'Expected read-only chmod on docs/3ftwiki in build stage'
+	);
 });
 
-test('ops/farin/Dockerfile runtime stage ships only build, pruned node_modules, and package.json', () => {
+test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, package.json, and read-only docs/3ftwiki', () => {
 	const stages = parseStages(dockerfile);
 	const runtimeLines = stages.get('runtime');
 	assert.ok(runtimeLines, 'Expected a runtime stage in ops/farin/Dockerfile');
@@ -190,7 +201,8 @@ test('ops/farin/Dockerfile runtime stage ships only build, pruned node_modules, 
 	assert.deepEqual(runtimeCopies, [
 		'COPY --from=build --chown=node:node /app/build ./build',
 		'COPY --from=build --chown=node:node /app/node_modules ./node_modules',
-		'COPY --from=build --chown=node:node /app/package.json ./package.json'
+		'COPY --from=build --chown=node:node /app/package.json ./package.json',
+		'COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki'
 	]);
 	assert.ok(
 		!runtimeLines.some((line) => line.includes('/app/static') || line.includes('./static')),
@@ -200,12 +212,16 @@ test('ops/farin/Dockerfile runtime stage ships only build, pruned node_modules, 
 	assert.ok(runtimeLines.includes('CMD ["node", "build/index.js"]'));
 });
 
-test('.dockerignore excludes non-build paths while preserving ops/farin/Dockerfile and build inputs', () => {
+test('.dockerignore excludes non-build paths while preserving ops/farin/Dockerfile, docs/3ftwiki archives, and build inputs', () => {
 	const lines = dockerignore.split(/\r?\n/);
 	const trimmed = new Set(lines.map((line) => line.trim()));
 
 	for (const requiredEntry of [
-		'docs',
+		'docs/*',
+		'!docs/3ftwiki/',
+		'docs/3ftwiki/**/*.md',
+		'docs/3ftwiki/**/*.html',
+		'docs/3ftwiki/**/*.json',
 		'supabase',
 		'scripts',
 		'.github',
@@ -221,6 +237,8 @@ test('.dockerignore excludes non-build paths while preserving ops/farin/Dockerfi
 	for (const ignoredPath of [
 		'docs/design-language.md',
 		'docs/3ftwiki/index.md',
+		'docs/3ftwiki/home.html',
+		'docs/3ftwiki/alt-text-manifest.json',
 		'supabase/config.toml',
 		'supabase/migrations/20261124041500_learn_search_reclassify_and_report_guard.sql',
 		'scripts/test-db.mjs',
@@ -255,7 +273,9 @@ test('.dockerignore excludes non-build paths while preserving ops/farin/Dockerfi
 		'src/app.html',
 		'src/hooks.server.js',
 		'src/routes/api/health/+server.js',
-		'static/favicon.ico'
+		'static/favicon.ico',
+		'docs/3ftwiki/nycc.ride_.leader.training.manual.final_.jul12_3.pdf',
+		'docs/3ftwiki/education/crash_response.png'
 	]) {
 		assert.equal(
 			isDockerIgnored(lines, includedPath),
