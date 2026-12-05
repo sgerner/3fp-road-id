@@ -957,8 +957,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			assert.equal(bareBody.mode, 'learn-library');
 			assert.equal(
 				bareBody.recommendations[0]?.url,
-				'/learn/safe-passing-laws',
-				`Expected /learn/safe-passing-laws ranked #1 for bare pathname ${barePathname}, got: ${bareBody.recommendations.map((r) => r.url).join(', ')}`
+				'/learn/safe-passing-laws?state=UT#utah',
+				`Expected /learn/safe-passing-laws?state=UT#utah ranked #1 for bare pathname ${barePathname}, got: ${bareBody.recommendations.map((r) => r.url).join(', ')}`
 			);
 			assert.equal(bareBody.recommendations[0].articleId, null);
 			assert.equal(bareBody.recommendations[0].id, 'safe-passing-laws');
@@ -1005,8 +1005,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.equal(suggestedBody.mode, 'learn-library');
 		assert.equal(
 			suggestedBody.recommendations[0]?.url,
-			'/learn/safe-passing-laws',
-			`Expected /learn/safe-passing-laws ranked #1 in Education scope, got: ${suggestedBody.recommendations.map((r) => r.url).join(', ')}`
+			'/learn/safe-passing-laws?state=CO#colorado',
+			`Expected /learn/safe-passing-laws?state=CO#colorado ranked #1 in Education scope, got: ${suggestedBody.recommendations.map((r) => r.url).join(', ')}`
 		);
 		assert.equal(suggestedBody.recommendations[0].articleId, null);
 		assert.equal(suggestedBody.recommendations[0].id, 'safe-passing-laws');
@@ -1055,8 +1055,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.equal(retainedBody.mode, 'learn-library');
 		assert.equal(
 			retainedBody.recommendations[0]?.url,
-			'/learn/safe-passing-laws',
-			`Expected /learn/safe-passing-laws ranked #1 on directory page, got: ${retainedBody.recommendations.map((r) => r.url).join(', ')}`
+			'/learn/safe-passing-laws?state=NM#new-mexico',
+			`Expected /learn/safe-passing-laws?state=NM#new-mexico ranked #1 on directory page, got: ${retainedBody.recommendations.map((r) => r.url).join(', ')}`
 		);
 		assert.equal(retainedBody.recommendations[0].articleId, null);
 		assert.match(retainedBody.recommendations[0].subtitle, /Education · New Mexico \(NM\)/);
@@ -1104,8 +1104,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			assert.equal(fullRouteLearnBody.mode, 'learn-library');
 			assert.equal(
 				fullRouteLearnBody.recommendations[0]?.url,
-				'/learn/safe-passing-laws',
-				`Expected full POST /api/ai/assistant -> /api/learn/ai path to rank /learn/safe-passing-laws #1, got: ${fullRouteLearnBody.recommendations.map((r) => r.url).join(', ')}`
+				'/learn/safe-passing-laws?state=NM#new-mexico',
+				`Expected full POST /api/ai/assistant -> /api/learn/ai path to rank /learn/safe-passing-laws?state=NM#new-mexico #1, got: ${fullRouteLearnBody.recommendations.map((r) => r.url).join(', ')}`
 			);
 			assert.equal(fullRouteLearnBody.recommendations[0].articleId, null);
 			assert.equal(fullRouteLearnBody.recommendations[0].id, 'safe-passing-laws');
@@ -1157,8 +1157,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			assert.equal(discoverRouteBody.mode, 'discover');
 			assert.equal(
 				discoverRouteBody.recommendations[0]?.url,
-				'/learn/safe-passing-laws',
-				`Expected POST /api/ai/assistant discover fallback to rank /learn/safe-passing-laws #1, got: ${discoverRouteBody.recommendations.map((r) => r.url).join(', ')}`
+				'/learn/safe-passing-laws?state=UT#utah',
+				`Expected POST /api/ai/assistant discover fallback to rank /learn/safe-passing-laws?state=UT#utah #1, got: ${discoverRouteBody.recommendations.map((r) => r.url).join(', ')}`
 			);
 			assert.equal(discoverRouteBody.recommendations[0].articleId, null);
 			assert.equal(discoverRouteBody.recommendations[0].id, 'safe-passing-laws');
@@ -1212,8 +1212,8 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		});
 		assert.equal(
 			stateLawTurn.recommendations[0]?.url,
-			'/learn/safe-passing-laws',
-			`Expected /learn/safe-passing-laws ranked #1 in #181 search_guides turn, got: ${stateLawTurn.recommendations.map((r) => r.url).join(', ')}`
+			'/learn/safe-passing-laws?state=UT#utah',
+			`Expected /learn/safe-passing-laws?state=UT#utah ranked #1 in #181 search_guides turn, got: ${stateLawTurn.recommendations.map((r) => r.url).join(', ')}`
 		);
 		assert.equal(stateLawTurn.recommendations[0].articleId, null);
 		assert.equal(stateLawTurn.recommendations[0].id, 'safe-passing-laws');
