@@ -712,8 +712,27 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 	assert.match(groupsLayoutSource, /groupContext\.volunteerGroupHref/);
 	assert.match(groupsLayoutSource, /groupContext\.manageGroupHref/);
 
+	const zeroEventsGroupNavContext = resolveGroupsLayoutContext({
+		layoutData: { groupsNavOwnedGroups: [], groupsNavHasUpcomingVolunteerEvents: false },
+		pageData: {
+			group: {
+				id: 'group_tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group'
+			},
+			can_edit: true
+		},
+		pathname: '/groups/tempe-bicycle-action-group/news'
+	});
+	assert.equal(zeroEventsGroupNavContext.volunteerGroupHref, '');
+	assert.equal(zeroEventsGroupNavContext.hasUpcomingVolunteerEvents, false);
+
 	const derivedGroupNavContext = resolveGroupsLayoutContext({
-		layoutData: { groupsNavOwnedGroups: [] },
+		layoutData: {
+			groupsNavOwnedGroups: [],
+			groupsNavVolunteerSlug: 'tempe-bicycle-action-group',
+			groupsNavHasUpcomingVolunteerEvents: true
+		},
 		pageData: {
 			group: {
 				id: 'group_tbag',

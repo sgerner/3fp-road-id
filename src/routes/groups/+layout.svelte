@@ -56,14 +56,17 @@
 					href: groupContext.groupNewsHref,
 					icon: IconNewspaper,
 					match: 'prefix'
-				},
-				{
+				}
+			);
+
+			if (groupContext.volunteerGroupHref) {
+				primaryItems.push({
 					label: 'Volunteer Opportunities',
 					href: groupContext.volunteerGroupHref,
 					icon: IconHandHeart,
 					tone: 'tertiary'
-				}
-			);
+				});
+			}
 
 			if (currentGroupCanEdit) {
 				primaryItems.push({
