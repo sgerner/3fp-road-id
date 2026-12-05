@@ -12,9 +12,13 @@
 		getHostGroupStatus
 	} from '#lib/groups/hostGroupDirectory';
 	import {
+		COMBOBOX_FLIP_THRESHOLD_PX,
 		getComboboxAriaState,
 		getComboboxStatusMessage,
-		shouldCloseComboboxOnFocusOut
+		measureComboboxPlacement,
+		observeComboboxViewport,
+		shouldCloseComboboxOnFocusOut,
+		shouldCloseComboboxOnWindowClick
 	} from '#lib/ui/formControlHelpers';
 
 	let {
@@ -59,6 +63,9 @@
 	/** @type {number | null} */
 	let listboxMaxHeight = $state(null);
 	let openUpward = $state(false);
+	const showListboxFooter = $derived(
+		listboxMaxHeight === null || listboxMaxHeight >= COMBOBOX_FLIP_THRESHOLD_PX
+	);
 
 	const listboxId = $derived(`${inputId}-listbox`);
 
@@ -199,46 +206,26 @@
 	/** @param {MouseEvent} event */
 	function handleWindowClick(event) {
 		if (!isOpen || !containerEl) return;
-		if (event.target instanceof Node && !containerEl.contains(event.target)) {
+		if (shouldCloseComboboxOnWindowClick(containerEl, event.target)) {
 			isOpen = false;
 		}
 	}
 
 	function updateListboxPlacement() {
 		if (typeof window === 'undefined' || !comboboxBarEl) return;
-		const anchorRect = comboboxBarEl.getBoundingClientRect();
-		const headerEl = document.querySelector('.app-header');
-		const headerBottom = headerEl ? Math.max(0, headerEl.getBoundingClientRect().bottom) : 0;
-		const actionBarEl = document.getElementById('volunteer-form-action-bar');
-		let bottomLimit = window.innerHeight - 12;
-		if (actionBarEl) {
-			const barRect = actionBarEl.getBoundingClientRect();
-			if (barRect.height > 0 && barRect.top < window.innerHeight && barRect.bottom > 0) {
-				bottomLimit = Math.min(bottomLimit, barRect.top - 8);
-			}
-		}
-		const preferredCap = window.innerWidth < 640 ? 224 : 320;
-		const spaceBelow = bottomLimit - anchorRect.bottom - 4;
-		const spaceAbove = anchorRect.top - headerBottom - 12;
-		if (spaceBelow < 160 && spaceAbove > spaceBelow) {
-			openUpward = true;
-			listboxMaxHeight = Math.max(120, Math.min(preferredCap, Math.floor(spaceAbove)));
-		} else {
-			openUpward = false;
-			listboxMaxHeight = Math.max(96, Math.min(preferredCap, Math.floor(spaceBelow)));
-		}
+		const placement = measureComboboxPlacement(comboboxBarEl, {
+			mobileMaxHeight: 224,
+			desktopMaxHeight: 320,
+			menuGap: 4
+		});
+		openUpward = placement.openUpward;
+		listboxMaxHeight = placement.maxHeight;
 	}
 
 	$effect(() => {
 		if (!isOpen || typeof window === 'undefined') return;
 		updateListboxPlacement();
-		const handleViewportUpdate = () => updateListboxPlacement();
-		window.addEventListener('resize', handleViewportUpdate, { passive: true });
-		window.addEventListener('scroll', handleViewportUpdate, { passive: true });
-		return () => {
-			window.removeEventListener('resize', handleViewportUpdate);
-			window.removeEventListener('scroll', handleViewportUpdate);
-		};
+		return observeComboboxViewport(updateListboxPlacement);
 	});
 
 	function openDropdown() {
@@ -588,10 +575,10 @@
 
 		{#if comboboxAria.isListboxOpen}
 			<div
-				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-30 flex max-h-56 flex-col border-2 sm:max-h-80 {openUpward
+				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-[65] flex max-h-56 flex-col border-2 sm:max-h-80 {openUpward
 					? 'bottom-full mb-1'
 					: 'mt-1'}"
-				style:max-height={listboxMaxHeight ? `${listboxMaxHeight}px` : undefined}
+				style:max-height={listboxMaxHeight !== null ? `${listboxMaxHeight}px` : undefined}
 			>
 				<div
 					id={listboxId}
@@ -652,15 +639,17 @@
 						</button>
 					{/each}
 				</div>
-				<div
-					aria-hidden="true"
-					class="border-surface-800 bg-surface-950 text-surface-300 flex shrink-0 flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
-				>
-					<span>{hostMatchCountMessage}</span>
-					{#if filteredResult.totalMatches > visibleGroups.length}
-						<span class="text-primary-500 font-semibold">Type to narrow</span>
-					{/if}
-				</div>
+				{#if showListboxFooter}
+					<div
+						aria-hidden="true"
+						class="border-surface-800 bg-surface-950 text-surface-300 flex shrink-0 flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
+					>
+						<span>{hostMatchCountMessage}</span>
+						{#if filteredResult.totalMatches > visibleGroups.length}
+							<span class="text-primary-500 font-semibold">Type to narrow</span>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -669,7 +658,7 @@
 			aria-live="polite"
 			aria-atomic="true"
 			class={comboboxAria.showEmptyStatus
-				? `border-primary-500 bg-surface-950 text-surface-300 absolute right-0 left-0 z-30 border-2 px-4 py-3 text-sm ${openUpward ? 'bottom-full mb-1' : 'mt-1'}`
+				? `border-primary-500 bg-surface-950 text-surface-300 absolute right-0 left-0 z-[65] border-2 px-4 py-3 text-sm ${openUpward ? 'bottom-full mb-1' : 'mt-1'}`
 				: 'sr-only'}
 		>
 			{hostStatusMessage}

@@ -6,9 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createOpenAiTextProviderClient } from './ai/openai.js';
 import {
 	extractReconciliationStatement,
-	matchReconciliationStatement,
 	matchReconciliationStatementWithAi,
-	RECONCILIATION_AI_LIMITS,
 	suggestReconciliationResolutions
 } from './groupAccountingReconciliationAi.js';
 
@@ -230,10 +228,18 @@ test('statement uploads reject mismatched MIME signatures and files above the li
 		extractReconciliationStatement(mislabeled, { client: ai.client, model: ai.model }),
 		/file type does not match/
 	);
-	assert.equal(RECONCILIATION_AI_LIMITS.maxUploadBytes, 10 * 1024 * 1024);
+	const maxUploadBytes = 10 * 1024 * 1024;
+	const atLimit = await extractReconciliationStatement(
+		{
+			...fakePdfFile(),
+			size: maxUploadBytes
+		},
+		{ client: ai.client, model: ai.model }
+	);
+	assert.equal(atLimit.ending_balance_cents, 35_000);
 	const tooLarge = {
 		...fakePdfFile(),
-		size: RECONCILIATION_AI_LIMITS.maxUploadBytes + 1
+		size: maxUploadBytes + 1
 	};
 	await assert.rejects(
 		extractReconciliationStatement(tooLarge, { client: ai.client, model: ai.model }),
@@ -241,7 +247,7 @@ test('statement uploads reject mismatched MIME signatures and files above the li
 	);
 });
 
-test('matching respects signed amounts, account lines, normal side, duplicates, and one-to-one assignment', () => {
+test('matching respects signed amounts, account lines, normal side, duplicates, and one-to-one assignment', async () => {
 	const statementLines = [
 		{
 			line_id: 's1',
@@ -273,7 +279,7 @@ test('matching respects signed amounts, account lines, normal side, duplicates, 
 			]
 		}
 	];
-	const result = matchReconciliationStatement({
+	const result = await matchReconciliationStatementWithAi({
 		statementLines,
 		feedRows,
 		ledgerRows,
@@ -288,7 +294,7 @@ test('matching respects signed amounts, account lines, normal side, duplicates, 
 	assert.equal(result.lines[0].suggested_match, null);
 	assert.equal(result.lines[0].needs_review, true);
 
-	const duplicate = matchReconciliationStatement({
+	const duplicate = await matchReconciliationStatementWithAi({
 		statementLines,
 		feedRows: [feedRows[0], { ...feedRows[0], id: 'f2' }]
 	});
@@ -300,7 +306,7 @@ test('matching respects signed amounts, account lines, normal side, duplicates, 
 	assert.equal(duplicate.duplicate_feed_groups[0].count, 2);
 });
 
-test('ledger matching requires the requested account line and applies credit normal-side polarity', () => {
+test('ledger matching requires the requested account line and applies credit normal-side polarity', async () => {
 	const input = {
 		statementLines: [
 			{
@@ -323,15 +329,18 @@ test('ledger matching requires the requested account line and applies credit nor
 			}
 		]
 	};
-	const correctSide = matchReconciliationStatement({
+	const correctSide = await matchReconciliationStatementWithAi({
 		...input,
 		accountId: 'card-liability',
 		normalSide: 'credit'
 	});
 	assert.equal(correctSide.lines[0].candidates[0].amount_cents, 1800);
-	const wrongAccount = matchReconciliationStatement({ ...input, accountId: 'checking' });
+	const wrongAccount = await matchReconciliationStatementWithAi({
+		...input,
+		accountId: 'checking'
+	});
 	assert.equal(wrongAccount.lines[0].candidates.length, 0);
-	const voidEntry = matchReconciliationStatement({
+	const voidEntry = await matchReconciliationStatementWithAi({
 		...input,
 		accountId: 'card-liability',
 		normalSide: 'credit',
@@ -488,7 +497,7 @@ test('resolution suggestions classify pending feed rows, missing ledger entries,
 	);
 });
 
-test('feed account filtering stays disabled in matchReconciliationStatement and enabled in suggestReconciliationResolutions', () => {
+test('feed account filtering stays disabled in matchReconciliationStatementWithAi and enabled in suggestReconciliationResolutions', async () => {
 	const statementLines = [
 		{
 			line_id: 's-account-parity',
@@ -508,7 +517,7 @@ test('feed account filtering stays disabled in matchReconciliationStatement and 
 		status: 'posted'
 	};
 
-	const matchResult = matchReconciliationStatement({
+	const matchResult = await matchReconciliationStatementWithAi({
 		statementLines,
 		feedRows: [savingsFeedRow],
 		accountId: 'checking',
@@ -584,9 +593,20 @@ test('lazy AI setup throws for statement extraction when unconfigured and falls 
 			}
 		]
 	};
-	const deterministic = matchReconciliationStatement(ambiguousInput);
 	const fallback = await matchReconciliationStatementWithAi(ambiguousInput);
-	assert.deepEqual(fallback, deterministic);
+	const noAiMatches = await matchReconciliationStatementWithAi(ambiguousInput, {
+		client: {
+			async generateContent() {
+				return { text: JSON.stringify({ matches: [] }) };
+			}
+		},
+		model: { provider: 'openai', model: 'gpt-6-luna' }
+	});
+	assert.deepEqual(fallback, noAiMatches);
+	assert.deepEqual(
+		fallback.lines[0].candidates.map((candidate) => candidate.id),
+		['f-alpha', 'f-beta']
+	);
 	assert.equal(fallback.lines[0].suggested_match, null);
 	assert.equal(fallback.lines[0].needs_review, true);
 });
