@@ -1,21 +1,58 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '../media/lazyImage.js';
 import { isOptimizableImageHost, optimizedImageUrl, watchImageError } from '../media/optimized.js';
 
 function createMockImage({
 	src = 'https://club.example.org/logo.png',
+	srcset = '',
+	sizes = '',
 	complete = false,
-	naturalWidth = 0
+	naturalWidth = 0,
+	dataset = {}
 } = {}) {
 	const listeners = new Map();
+	const attributes = new Map();
+	if (src) attributes.set('src', src);
+	if (srcset) attributes.set('srcset', srcset);
+	if (sizes) attributes.set('sizes', sizes);
+	for (const [key, val] of Object.entries(dataset)) {
+		const attrName = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
+		attributes.set(attrName, String(val));
+	}
 	return {
-		src,
-		currentSrc: src,
+		_src: src,
+		get src() {
+			return this._src;
+		},
+		set src(value) {
+			this._src = value;
+			attributes.set('src', value);
+		},
+		srcset,
+		sizes,
+		get currentSrc() {
+			return this._src;
+		},
 		complete,
 		naturalWidth,
-		dataset: {},
+		dataset: /** @type {Record<string, string | undefined>} */ ({ ...dataset }),
 		getAttribute(name) {
-			return name === 'src' ? this.src : null;
+			return attributes.has(name) ? attributes.get(name) : null;
+		},
+		setAttribute(name, value) {
+			attributes.set(name, String(value));
+			if (name === 'srcset') this.srcset = String(value);
+			if (name === 'sizes') this.sizes = String(value);
+		},
+		removeAttribute(name) {
+			attributes.delete(name);
+			if (name === 'srcset') this.srcset = '';
+			if (name === 'sizes') this.sizes = '';
+			if (name.startsWith('data-')) {
+				const camel = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+				delete this.dataset[camel];
+			}
 		},
 		addEventListener(type, handler) {
 			const set = listeners.get(type) ?? new Set();
@@ -133,4 +170,103 @@ test('watchImageError ignores pending or loaded images until an error event occu
 	loadedAction.destroy();
 	pendingImage.dispatchError();
 	assert.deepEqual(failedUrls, ['https://club.example.org/logo.ico']);
+});
+
+test('watchImageError clears srcset and sizes before applying fallbackSrc or callbacks and resets on navigation', () => {
+	const responsiveImg = createMockImage({
+		src: '/api/media/image?src=https%3A%2F%2Fvhrvkhrvdtzgpagcmkzd.supabase.co%2Fstorage%2Fv1%2Fobject%2Fpublic%2Fride-media%2Fbroken.jpg&width=800',
+		srcset:
+			'/api/media/image?src=broken&width=480 480w, /api/media/image?src=broken&width=800 800w',
+		sizes: '(min-width: 1024px) 31vw, 50vw',
+		complete: false,
+		naturalWidth: 0
+	});
+
+	let observedDuringCallback = null;
+	const action = watchImageError(responsiveImg, {
+		fallbackSrc: '/images/default-ride.webp',
+		onError: (node) => {
+			observedDuringCallback = {
+				srcset: node.srcset,
+				sizes: node.sizes,
+				srcsetAttr: node.getAttribute('srcset'),
+				sizesAttr: node.getAttribute('sizes')
+			};
+		}
+	});
+
+	responsiveImg.complete = true;
+	responsiveImg.naturalWidth = 0;
+	responsiveImg.dispatchError();
+
+	assert.deepEqual(observedDuringCallback, {
+		srcset: '',
+		sizes: '',
+		srcsetAttr: null,
+		sizesAttr: null
+	});
+	assert.equal(responsiveImg.src, '/images/default-ride.webp');
+	assert.equal(responsiveImg.dataset.fallback, '1');
+
+	// Simulate client-side navigation to a new image URL
+	responsiveImg.src = '/api/media/image?src=https%3A%2F%2Ffiles.cdn.printful.com%2Fnext.png';
+	responsiveImg.complete = false;
+	responsiveImg.naturalWidth = 0;
+	let secondErrorFired = false;
+	action.update({
+		fallbackSrc: '/images/default-ride.webp',
+		onError: () => {
+			secondErrorFired = true;
+		}
+	});
+	assert.equal(responsiveImg.dataset.fallback, undefined);
+
+	responsiveImg.complete = true;
+	responsiveImg.naturalWidth = 0;
+	responsiveImg.dispatchError();
+	assert.equal(secondErrorFired, true);
+	assert.equal(responsiveImg.src, '/images/default-ride.webp');
+
+	action.destroy();
+});
+
+test('watchImageError preserves error handling when paired with lazyImage', () => {
+	const lazyNode = createMockImage({
+		src: LAZY_IMAGE_PLACEHOLDER,
+		complete: true,
+		naturalWidth: 1,
+		dataset: {
+			src: '/api/media/image?src=https%3A%2F%2Fvhrvkhrvdtzgpagcmkzd.supabase.co%2Fstorage%2Fv1%2Fobject%2Fpublic%2Fgroup-assets%2Flazy.jpg&width=800',
+			srcset: '/api/media/image?src=lazy&width=480 480w, /api/media/image?src=lazy&width=800 800w',
+			sizes: '50vw'
+		}
+	});
+
+	let errorCount = 0;
+	// Without IntersectionObserver in Node, lazyImage immediately loads data-src/data-srcset/data-sizes
+	const errorAction = watchImageError(lazyNode, {
+		fallbackSrc: '/images/default-ride.webp',
+		onError: () => {
+			errorCount += 1;
+		}
+	});
+	assert.equal(errorCount, 0);
+
+	const lazyAction = lazyImage(lazyNode);
+	assert.equal(lazyNode.dataset.src, undefined);
+	assert.equal(lazyNode.sizes, '50vw');
+	assert.ok(lazyNode.srcset.includes('800w'));
+
+	// Now simulate HTTP 502 error on the lazy-loaded image
+	lazyNode.complete = true;
+	lazyNode.naturalWidth = 0;
+	lazyNode.dispatchError();
+
+	assert.equal(errorCount, 1);
+	assert.equal(lazyNode.src, '/images/default-ride.webp');
+	assert.equal(lazyNode.srcset, '');
+	assert.equal(lazyNode.sizes, '');
+
+	lazyAction.destroy?.();
+	errorAction.destroy();
 });
