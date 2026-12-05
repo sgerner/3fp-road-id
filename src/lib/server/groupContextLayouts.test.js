@@ -555,3 +555,63 @@ test('SecondarySectionNav uses square corners, WCAG AA border-surface-500, and m
 	assert.doesNotMatch(navRender.body, /\brounded-/);
 	assert.doesNotMatch(navRender.body, /\bbackdrop-blur\b/);
 });
+
+test('resolveGroupsLayoutContext exposes isManageRoute and Groups layout applies max-md:hidden only on /groups/[slug]/manage routes', () => {
+	const publicCtx = resolveGroupsLayoutContext({
+		layoutData: { groupsNavOwnedGroups: [sampleGroup] },
+		pageData: { group: sampleGroup },
+		pathname: '/groups/tempe-bicycle-action-group/news'
+	});
+	assert.equal(publicCtx.isManageRoute, false);
+
+	const rootManageCtx = resolveGroupsLayoutContext({
+		layoutData: { groupsNavOwnedGroups: [sampleGroup] },
+		pageData: { group: sampleGroup },
+		pathname: '/groups/tempe-bicycle-action-group/manage'
+	});
+	assert.equal(rootManageCtx.isManageRoute, true);
+
+	const nestedManageCtx = resolveGroupsLayoutContext({
+		layoutData: { groupsNavOwnedGroups: [sampleGroup] },
+		pageData: { group: sampleGroup },
+		pathname: '/groups/tempe-bicycle-action-group/manage/accounting'
+	});
+	assert.equal(nestedManageCtx.isManageRoute, true);
+
+	mockPageState.url = new URL('https://3fp.org/groups/tempe-bicycle-action-group/news');
+	mockPageState.data = { group: sampleGroup };
+	const publicRender = render(GroupsLayout, {
+		props: {
+			data: { groupsNavOwnedGroups: [sampleGroup] },
+			children: sampleChildren
+		}
+	});
+	const publicNavTag = publicRender.body.match(
+		/<nav\b[^>]*aria-label="Groups secondary navigation"[^>]*>/
+	)?.[0];
+	assert.ok(publicNavTag);
+	assert.doesNotMatch(publicNavTag, /\bmax-md:hidden\b/);
+
+	mockPageState.url = new URL(
+		'https://3fp.org/groups/tempe-bicycle-action-group/manage/accounting'
+	);
+	mockPageState.data = { group: sampleGroup, is_owner: true };
+	const manageRender = render(GroupsLayout, {
+		props: {
+			data: { groupsNavOwnedGroups: [sampleGroup] },
+			children: sampleChildren
+		}
+	});
+	const manageNavTag = manageRender.body.match(
+		/<nav\b[^>]*aria-label="Groups secondary navigation"[^>]*>/
+	)?.[0];
+	assert.ok(manageNavTag);
+	assert.match(manageNavTag, /\bmax-md:hidden\b/);
+	const manageLinks = parseNavLinks(manageRender.body, 'Groups secondary navigation');
+	assert.ok(
+		manageLinks.some(
+			(item) =>
+				item.href === '/groups/tempe-bicycle-action-group/manage' && item.ariaCurrent === 'page'
+		)
+	);
+});

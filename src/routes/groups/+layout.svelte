@@ -109,6 +109,7 @@
 	ariaLabel="Groups secondary navigation"
 	sections={navSections}
 	{pathname}
+	hideOnMobile={groupContext.isManageRoute}
 />
 
 {@render children()}

@@ -13,6 +13,7 @@
 	import { page } from '$app/state';
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	/** @type {Record<string, any>} */
@@ -149,6 +150,7 @@
 		<!-- Tab Navigation -->
 		<div class="hero-tabs-wrapper border-t border-white/10 px-6">
 			<nav
+				use:horizontalScrollAlign={activeBucket?.slug ?? activeSlug}
 				class="manage-tabs flex items-stretch gap-1 overflow-x-auto py-1"
 				aria-label="Asset categories"
 			>
@@ -158,7 +160,7 @@
 					<a
 						href="/groups/{data.group.slug}/assets?bucket={bucket.slug}"
 						data-sveltekit-preload-data="hover"
-						class="tab-link group flex items-center gap-2.5 rounded-xl px-4 py-3 text-sm font-medium transition-all
+						class="tab-link group flex shrink-0 items-center gap-2.5 rounded-xl px-4 py-3 text-sm font-medium transition-all
 							{isActive
 							? 'bg-white/10 text-white shadow-sm'
 							: 'text-white/60 hover:bg-white/5 hover:text-white/90'}"
@@ -394,15 +396,6 @@
 
 	.hero-tabs-wrapper {
 		background: rgba(0, 0, 0, 0.2);
-	}
-
-	.manage-tabs {
-		scrollbar-width: none;
-		-ms-overflow-style: none;
-	}
-
-	.manage-tabs::-webkit-scrollbar {
-		display: none;
 	}
 
 	.tab-link {

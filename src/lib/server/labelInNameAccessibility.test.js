@@ -698,7 +698,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 	let sharedBrowser = null;
 	sharedHarness = {
