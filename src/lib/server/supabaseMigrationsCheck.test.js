@@ -143,6 +143,106 @@ test('resolveBaseRef follows priority order and fails closed when refs are missi
 		assert.equal(explicit.ref, 'origin/release');
 	}
 
+	const explicitOnPush = resolveBaseRef({
+		cwd: workDir,
+		baseRef: 'HEAD',
+		env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_BEFORE: 'not-a-hex-sha' }
+	});
+	assert.equal(explicitOnPush.ok, true);
+	if (explicitOnPush.ok) {
+		assert.equal(explicitOnPush.ref, 'HEAD');
+	}
+
+	const initialMainSha = git(workDir, ['rev-parse', 'HEAD']);
+	writeMigration(workDir, '20261126000000_second_main_commit.sql', 'select 2;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Second main commit']);
+	git(workDir, ['push', 'origin', 'main']);
+
+	const fromPushBefore = resolveBaseRef({
+		cwd: workDir,
+		env: {
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: initialMainSha,
+			GITHUB_BASE_REF: ''
+		}
+	});
+	assert.equal(fromPushBefore.ok, true);
+	if (fromPushBefore.ok) {
+		assert.equal(fromPushBefore.ref, initialMainSha);
+		assert.equal(fromPushBefore.sha, initialMainSha);
+	}
+
+	for (const zeroSha of ['0'.repeat(40), '0'.repeat(64), '']) {
+		const fromPushFallback = resolveBaseRef({
+			cwd: workDir,
+			env: {
+				GITHUB_EVENT_NAME: 'push',
+				GITHUB_EVENT_BEFORE: zeroSha
+			}
+		});
+		assert.equal(fromPushFallback.ok, true);
+		if (fromPushFallback.ok) {
+			assert.equal(fromPushFallback.ref, 'HEAD~1');
+			assert.equal(fromPushFallback.sha, initialMainSha);
+		}
+	}
+
+	for (const malformedBefore of [
+		'main',
+		'origin/main',
+		'HEAD~1',
+		'-flag',
+		'1234567',
+		initialMainSha.toUpperCase(),
+		'g'.repeat(40),
+		'a'.repeat(50),
+		`${initialMainSha} extra`
+	]) {
+		const badPush = resolveBaseRef({
+			cwd: workDir,
+			env: {
+				GITHUB_EVENT_NAME: 'push',
+				GITHUB_EVENT_BEFORE: malformedBefore
+			}
+		});
+		assert.equal(badPush.ok, false, `Expected "${malformedBefore}" to fail`);
+		if (!badPush.ok) {
+			assert.match(badPush.error, /invalid GITHUB_EVENT_BEFORE/);
+		}
+	}
+
+	// Verify 64-character SHA-256 commit resolution on push
+	const sha256Dir = path.join(root, 'sha256-repo');
+	fs.mkdirSync(sha256Dir, { recursive: true });
+	git(sha256Dir, ['init', '--object-format=sha256', '--initial-branch=main']);
+	configureGitIdentity(sha256Dir);
+	writeMigration(sha256Dir, '20261120120000_sha256_init.sql', 'select 1;\n');
+	git(sha256Dir, ['add', '.']);
+	git(sha256Dir, ['commit', '-m', 'Initial sha256 migration']);
+	const sha256Before = git(sha256Dir, ['rev-parse', 'HEAD']);
+	assert.equal(sha256Before.length, 64);
+	writeMigration(sha256Dir, '20261121120000_sha256_next.sql', 'select 2;\n');
+	git(sha256Dir, ['add', '.']);
+	git(sha256Dir, ['commit', '-m', 'Next sha256 migration']);
+
+	const resolvedSha256 = resolveBaseRef({
+		cwd: sha256Dir,
+		env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_BEFORE: sha256Before }
+	});
+	assert.equal(resolvedSha256.ok, true);
+	if (resolvedSha256.ok) {
+		assert.equal(resolvedSha256.ref, sha256Before);
+		assert.equal(resolvedSha256.sha, sha256Before);
+	}
+	const sha256Check = checkSupabaseMigrations({
+		cwd: sha256Dir,
+		env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_BEFORE: sha256Before },
+		now: FIXED_NOW
+	});
+	assert.equal(sha256Check.ok, true, sha256Check.errors.join('\n'));
+	assert.deepEqual(sha256Check.addedFiles, ['20261121120000_sha256_next.sql']);
+
 	const missingExplicit = resolveBaseRef({
 		cwd: workDir,
 		baseRef: 'origin/does-not-exist',
@@ -713,6 +813,331 @@ test('CI pull_request merge-commit workflow (--filter=blob:none --unshallow) res
 	});
 	assert.equal(deletedRes.ok, false);
 	assert.ok(deletedRes.errors.some((e) => /Deleted committed migration/.test(e)));
+});
+
+test('CI main push workflow (--filter=blob:none --deepen=1) compares against GITHUB_EVENT_BEFORE or HEAD~1 and blocks bad pushes', (t) => {
+	const { originDir, root, workDir } = createMigrationFixture(t);
+	const originUrl = pathToFileURLString(originDir);
+	const ciWorkflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+	assert.match(ciWorkflow, /if:\s*github\.event_name == 'push'/);
+	assert.match(ciWorkflow, /GITHUB_EVENT_BEFORE:\s*\$\{\{\s*github\.event\.before\s*\}\}/);
+	assert.match(ciWorkflow, /GITHUB_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/);
+	assert.match(ciWorkflow, /GITHUB_EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/);
+	assert.match(
+		ciWorkflow,
+		/git fetch --no-tags --filter=blob:none --deepen=1 origin "\$GITHUB_SHA"/
+	);
+
+	/**
+	 * Creates a depth-1 main checkout (with local `main` and `origin/main` pointing at `commitSha`,
+	 * matching `actions/checkout` on a `push` to `refs/heads/main`).
+	 * @param {string} name
+	 * @param {string} commitSha
+	 */
+	function createMainPushShallowCheckout(name, commitSha) {
+		const dir = path.join(root, name);
+		fs.mkdirSync(dir, { recursive: true });
+		git(dir, ['init', '--initial-branch=main']);
+		git(dir, ['remote', 'add', 'origin', originUrl]);
+		git(dir, ['fetch', '--no-tags', '--depth=1', 'origin', commitSha]);
+		git(dir, ['checkout', '-B', 'main', 'FETCH_HEAD']);
+		git(dir, ['update-ref', 'refs/remotes/origin/main', commitSha]);
+		assert.equal(git(dir, ['rev-parse', '--is-shallow-repository']), 'true');
+		return dir;
+	}
+
+	const pushStepMatch = ciWorkflow.match(
+		/- name: Fetch prior commit for migration checks\n {8}if: github\.event_name == 'push'\n {8}env:\n {10}GITHUB_EVENT_BEFORE: \$\{\{ github\.event\.before \}\}\n {10}GITHUB_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(pushStepMatch, 'Expected push fetch step in .github/workflows/ci.yml');
+	const pushFetchScript = pushStepMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	/**
+	 * Runs the exact `Fetch prior commit for migration checks` bash script from `.github/workflows/ci.yml`.
+	 * @param {string} dir
+	 * @param {string} headSha
+	 * @param {string} beforeSha
+	 */
+	function runCiPushFetchStep(dir, headSha, beforeSha) {
+		return spawnSync('bash', ['-eo', 'pipefail', '-c', pushFetchScript], {
+			cwd: dir,
+			encoding: 'utf8',
+			env: {
+				PATH: process.env.PATH,
+				GITHUB_SHA: headSha,
+				GITHUB_EVENT_BEFORE: beforeSha
+			}
+		});
+	}
+
+	/**
+	 * Runs the CI push fetch step and asserts it exits 0.
+	 * @param {string} dir
+	 * @param {string} headSha
+	 * @param {string} beforeSha
+	 */
+	function fetchPushPriorLikeCi(dir, headSha, beforeSha) {
+		const res = runCiPushFetchStep(dir, headSha, beforeSha);
+		assert.equal(res.status, 0, res.stderr);
+	}
+
+	// M0 -> M1 (valid forward squash merge onto main)
+	const m0Sha = git(workDir, ['rev-parse', 'HEAD']);
+	writeMigration(workDir, '20261126000000_first_squash.sql', 'select 10;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Squash merge PR 1']);
+	git(workDir, ['push', 'origin', 'main']);
+	const m1Sha = git(workDir, ['rev-parse', 'HEAD']);
+
+	// 1. Before deepening, depth-1 push checkout must NEVER resolve local `main` or `origin/main`
+	const undeepenedDir = createMainPushShallowCheckout('push-undeepened', m1Sha);
+	for (const badSha of ['main', '--upload-pack=evil', m1Sha.toUpperCase(), `${m1Sha}\nextra`]) {
+		const badHeadFetch = runCiPushFetchStep(undeepenedDir, badSha, m0Sha);
+		assert.equal(badHeadFetch.status, 1);
+		assert.match(badHeadFetch.stderr, /Invalid GITHUB_SHA/);
+	}
+	for (const badBefore of [
+		'--upload-pack=evil',
+		'refs/heads/main',
+		m0Sha.toUpperCase(),
+		`${m0Sha}\n--upload-pack=evil`
+	]) {
+		const badBeforeFetch = runCiPushFetchStep(undeepenedDir, m1Sha, badBefore);
+		assert.equal(badBeforeFetch.status, 1);
+		assert.match(badBeforeFetch.stderr, /Invalid GITHUB_EVENT_BEFORE/);
+	}
+	// Because invalid SHAs are rejected before any `git fetch`, `undeepenedDir` still lacks `HEAD~1`
+	const undeepenedResolved = resolveBaseRef({
+		cwd: undeepenedDir,
+		env: { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_BEFORE: m0Sha, GITHUB_BASE_REF: '' }
+	});
+	assert.equal(undeepenedResolved.ok, false);
+	const undeepenedCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: undeepenedDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: '0'.repeat(40),
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(undeepenedCli.status, 1);
+	assert.match(undeepenedCli.stderr, /could not resolve push base ref "HEAD~1"/);
+
+	// Explicit --base-ref HEAD still passes on depth-1 push checkouts (e.g. CI `tests` job)
+	const explicitHeadOnPush = spawnSync(process.execPath, [SCRIPT_PATH, '--base-ref', 'HEAD'], {
+		cwd: undeepenedDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(explicitHeadOnPush.status, 0, explicitHeadOnPush.stderr);
+
+	// 2. Valid forward push passes with GITHUB_EVENT_BEFORE and with all-zero 40/64-hex SHAs (HEAD~1)
+	const validPushDir = createMainPushShallowCheckout('push-valid', m1Sha);
+	fetchPushPriorLikeCi(validPushDir, m1Sha, m0Sha);
+	const validPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: validPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m0Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(validPushCli.status, 0, validPushCli.stderr);
+	assert.match(validPushCli.stdout, new RegExp(`1 new after ${m0Sha}`));
+
+	for (const zeroBefore of ['0'.repeat(40), '0'.repeat(64)]) {
+		const zeroPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+			cwd: validPushDir,
+			encoding: 'utf8',
+			env: {
+				PATH: process.env.PATH,
+				GITHUB_EVENT_NAME: 'push',
+				GITHUB_EVENT_BEFORE: zeroBefore,
+				GITHUB_BASE_REF: '',
+				GIT_NO_LAZY_FETCH: '1'
+			}
+		});
+		assert.equal(zeroPushCli.status, 0, zeroPushCli.stderr);
+		assert.match(zeroPushCli.stdout, /1 new after HEAD~1/);
+	}
+
+	// Self-comparison on push (GITHUB_EVENT_BEFORE === HEAD) exits 1
+	const selfCompareCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: validPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m1Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(selfCompareCli.status, 1);
+	assert.match(selfCompareCli.stderr, /refusing to compare HEAD against itself/);
+
+	// 3. Multi-commit forward push where GITHUB_EVENT_BEFORE precedes HEAD~1
+	writeMigration(workDir, '20261127000000_second_forward.sql', 'select 11;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Forward commit M2']);
+	git(workDir, ['push', 'origin', 'main']);
+	const m2Sha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const multiPushDir = createMainPushShallowCheckout('push-multi', m2Sha);
+	fetchPushPriorLikeCi(multiPushDir, m2Sha, m0Sha);
+	const multiPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: multiPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m0Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(multiPushCli.status, 0, multiPushCli.stderr);
+	assert.match(multiPushCli.stdout, new RegExp(`2 new after ${m0Sha}`));
+
+	// 4. Back-to-back stale squash merge onto main (20261126120000 <= M2 20261127000000) exits 1
+	writeMigration(workDir, '20261126120000_stale_squash_merge.sql', 'select 12;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Stale squash merge PR 2']);
+	git(workDir, ['push', 'origin', 'main']);
+	const stalePushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const stalePushDir = createMainPushShallowCheckout('push-stale', stalePushSha);
+	fetchPushPriorLikeCi(stalePushDir, stalePushSha, m2Sha);
+	const stalePushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: stalePushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m2Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(stalePushCli.status, 1);
+	assert.match(
+		stalePushCli.stderr,
+		/Out-of-order migration "supabase\/migrations\/20261126120000_stale_squash_merge\.sql": version 20261126120000 must be strictly greater than 20261127000000/
+	);
+	assert.match(
+		stalePushCli.stderr,
+		/git mv supabase\/migrations\/20261126120000_stale_squash_merge\.sql/
+	);
+
+	// Also caught when GITHUB_EVENT_BEFORE is all-zero via HEAD~1 fallback
+	const staleZeroCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: stalePushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: '0'.repeat(40),
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(staleZeroCli.status, 1);
+	assert.match(staleZeroCli.stderr, /Out-of-order migration/);
+
+	// 5. Edited, renamed, and deleted prior migrations on shallow main pushes exit 1
+	git(workDir, ['reset', '--hard', m2Sha]);
+	writeMigration(workDir, '20261120120000_create_initial_tables.sql', '-- mutated on push\n');
+	git(workDir, ['add', '-A']);
+	git(workDir, ['commit', '-m', 'Edit prior migration']);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const editedPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const editedPushDir = createMainPushShallowCheckout('push-edited', editedPushSha);
+	fetchPushPriorLikeCi(editedPushDir, editedPushSha, m2Sha);
+	const editedPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: editedPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m2Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(editedPushCli.status, 1);
+	assert.match(
+		editedPushCli.stderr,
+		/Edited committed migration "supabase\/migrations\/20261120120000_create_initial_tables\.sql"/
+	);
+
+	git(workDir, ['reset', '--hard', m2Sha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261124041500_add_item_status.sql',
+		'supabase/migrations/20261128010000_add_item_status.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Rename prior migration']);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const renamedPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const renamedPushDir = createMainPushShallowCheckout('push-renamed', renamedPushSha);
+	fetchPushPriorLikeCi(renamedPushDir, renamedPushSha, m2Sha);
+	const renamedPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: renamedPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m2Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(renamedPushCli.status, 1);
+	assert.match(
+		renamedPushCli.stderr,
+		/Renamed committed migration "supabase\/migrations\/20261124041500_add_item_status\.sql" -> "supabase\/migrations\/20261128010000_add_item_status\.sql"/
+	);
+
+	git(workDir, ['reset', '--hard', m2Sha]);
+	git(workDir, ['rm', 'supabase/migrations/20261120120000_create_initial_tables.sql']);
+	git(workDir, ['commit', '-m', 'Delete prior migration']);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const deletedPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const deletedPushDir = createMainPushShallowCheckout('push-deleted', deletedPushSha);
+	fetchPushPriorLikeCi(deletedPushDir, deletedPushSha, m2Sha);
+	const deletedPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: deletedPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: m2Sha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(deletedPushCli.status, 1);
+	assert.match(
+		deletedPushCli.stderr,
+		/Deleted committed migration "supabase\/migrations\/20261120120000_create_initial_tables\.sql"/
+	);
 });
 
 /**

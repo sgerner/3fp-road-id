@@ -32,6 +32,32 @@ jobs:
           else
             git fetch --no-tags --filter=blob:none origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
           fi
+      - name: Fetch prior commit for migration checks
+        if: github.event_name == 'push'
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          if [[ ! "$GITHUB_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            printf 'Invalid GITHUB_SHA for migration check.\n' >&2
+            exit 1
+          fi
+          if [ -n "$GITHUB_EVENT_BEFORE" ] && [[ ! "$GITHUB_EVENT_BEFORE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            printf 'Invalid GITHUB_EVENT_BEFORE for migration check.\n' >&2
+            exit 1
+          fi
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --no-tags --filter=blob:none --deepen=1 origin "$GITHUB_SHA"
+          fi
+          if [ -n "$GITHUB_EVENT_BEFORE" ] && [[ ! "$GITHUB_EVENT_BEFORE" =~ ^(0{40}|0{64})$ ]]; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+                git fetch --no-tags --filter=blob:none --depth=1 origin "$GITHUB_EVENT_BEFORE"
+              else
+                git fetch --no-tags --filter=blob:none origin "$GITHUB_EVENT_BEFORE"
+              fi
+            fi
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -47,6 +73,8 @@ jobs:
       - run: npm run check:migrations
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
       - run: npm run lint:prettier
       - run: npm run lint:js
       - name: Lint Svelte and check types in parallel
