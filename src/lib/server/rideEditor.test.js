@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { parseDocument } from 'htmlparser2';
-import { createServer as createViteServer } from 'vite';
+import { chromium } from 'playwright';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
 	applyRideHostingMode,
@@ -1317,6 +1320,17 @@ test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, v
 	assert.match(editorSource, /geocodeOccurrence\('end'\)/);
 	assert.match(editorSource, /rideDraftFingerprint\(buildPayload\(\)\)/);
 
+	// Mobile layout contracts: no unlayered 2rem chip/btn-sm min-height override, 2x2 mobile tabs, and square sticky action bar
+	assert.doesNotMatch(editorSource, /min-height:\s*2rem/);
+	const [, afterActionBarId] = editorSource.split('id="ride-editor-action-bar"');
+	const [actionBarBlock] = (afterActionBarId || '').split('<style>');
+	assert.ok(actionBarBlock, 'Expected #ride-editor-action-bar markup');
+	assert.match(actionBarBlock, /sticky bottom-0 z-20/);
+	assert.match(actionBarBlock, /md:mr-32/);
+	assert.match(actionBarBlock, /xl:hidden/);
+	assert.doesNotMatch(actionBarBlock, /\brounded-/);
+	assert.doesNotMatch(actionBarBlock, /\bpreset-tonal-/);
+
 	const { render } = await vite.ssrLoadModule('svelte/server');
 	const { default: RideEditor } = await vite.ssrLoadModule(
 		'/src/lib/components/ride/RideEditor.svelte'
@@ -1373,6 +1387,811 @@ test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, v
 	assert.ok(manageTabButtons.some((label) => label.includes('Hosts and Participants')));
 	assert.ok(manageTabButtons.some((label) => label.includes('Email Participants')));
 	assert.ok(manageTabButtons.some((label) => label.includes('Edit One Occurrence')));
+
+	const asides = findElements(doc, (el) => el.name === 'aside');
+	assert.equal(asides.length, 1);
+	assert.equal(asides[0].attribs?.['aria-label'], 'Ride Muse');
+
+	const manageTabGroup = findElements(
+		doc,
+		(el) => el.attribs?.['aria-label'] === 'Ride management sections'
+	)[0];
+	assert.ok(manageTabGroup, 'Expected Ride management sections group');
+	assert.match(manageTabGroup.attribs?.class || '', /\bgrid-cols-2\b/);
+	assert.match(manageTabGroup.attribs?.class || '', /\bsm:flex\b/);
+
+	const contactIdx = body.indexOf('>Contact</h2>');
+	const bottomSaveIdx = body.indexOf('Ready to update this ride?');
+	const deleteIdx = body.indexOf('Delete this ride series');
+	const asideIdx = body.indexOf('aria-label="Ride Muse"');
+	const stickyBarIdx = body.indexOf('id="ride-editor-action-bar"');
+	assert.ok(contactIdx > 0, 'Expected Contact heading in SSR output');
+	assert.ok(contactIdx < bottomSaveIdx, 'Expected Contact above desktop bottom save card');
+	assert.ok(bottomSaveIdx < deleteIdx, 'Expected desktop bottom save card above Delete card');
+	assert.ok(deleteIdx < asideIdx, 'Expected Contact and Delete before Ride Muse aside');
+	assert.ok(asideIdx < stickyBarIdx, 'Expected #ride-editor-action-bar after the grid');
+});
+
+/**
+ * @param {any} t
+ * @returns {Promise<import('playwright').Browser | null>}
+ */
+async function launchChromiumForRideEditor(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-webgl',
+		'--disable-dev-shm-usage',
+		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND, MAP i.pravatar.cc ~NOTFOUND'
+	];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch {
+		const pwDirs = [
+			process.env.PLAYWRIGHT_BROWSERS_PATH,
+			join(homedir(), '.cache/ms-playwright'),
+			'/home/jules/.cache/ms-playwright',
+			'/opt/ms-playwright'
+		].filter((dir) => typeof dir === 'string' && dir.length > 0);
+		/** @type {string[]} */
+		const candidates = [];
+		for (const dir of pwDirs) {
+			candidates.push(
+				join(
+					/** @type {string} */ (dir),
+					'chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell'
+				)
+			);
+		}
+		candidates.push(
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		);
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for RideEditor mobile layout test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touch targets across 43 chips and Remove, 2x2 tabs, Contact order, and sticky save bar', async (t) => {
+	const browser = await launchChromiumForRideEditor(t);
+	if (!browser) return;
+
+	const difficultyLevels = [
+		{ id: 'diff-1', slug: 'easy', name: 'Easy' },
+		{ id: 'diff-2', slug: 'casual', name: 'Casual' },
+		{ id: 'diff-3', slug: 'moderate', name: 'Moderate' },
+		{ id: 'diff-4', slug: 'spirited', name: 'Spirited' },
+		{ id: 'diff-5', slug: 'challenging', name: 'Challenging' }
+	];
+	const disciplines = [
+		{ id: 'disc-1', slug: 'road', name: 'Road' },
+		{ id: 'disc-2', slug: 'gravel', name: 'Gravel' },
+		{ id: 'disc-3', slug: 'mountain', name: 'Mountain' },
+		{ id: 'disc-4', slug: 'commuter', name: 'Commuter' },
+		{ id: 'disc-5', slug: 'social', name: 'Social' },
+		{ id: 'disc-6', slug: 'family', name: 'Family' },
+		{ id: 'disc-7', slug: 'cargo', name: 'Cargo' },
+		{ id: 'disc-8', slug: 'adaptive', name: 'Adaptive' },
+		{ id: 'disc-9', slug: 'bikepacking', name: 'Bikepacking' },
+		{ id: 'disc-10', slug: 'cyclocross', name: 'Cyclocross' },
+		{ id: 'disc-11', slug: 'fixed-gear', name: 'Fixed Gear' }
+	];
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'http://127.0.0.1';
+			export const PUBLIC_MAPTILER_API_KEY = '';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'http://127.0.0.1';
+			export const PUBLIC_MAPTILER_API_KEY = '';
+		`,
+		'$app/navigation': `
+			export const goto = async (url, opts) => {
+				const win = /** @type {any} */ (window);
+				win.__NAVIGATIONS = win.__NAVIGATIONS || [];
+				win.__NAVIGATIONS.push({ url: String(url), opts });
+			};
+			export const beforeNavigate = () => {};
+			export const afterNavigate = () => {};
+			export const onNavigate = () => {};
+			export const replaceState = () => {};
+			export const pushState = () => {};
+			export const invalidate = async () => {};
+			export const refreshAll = async () => {};
+			export const invalidateAll = async () => {};
+			export const preloadData = async () => {};
+			export const preloadCode = async () => {};
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/');
+				},
+				params: {},
+				data: {}
+			};
+		`,
+		'virtual:ride-editor-mobile-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+
+			mount(RideEditor, {
+				target: document.getElementById('app'),
+				props: window.__FIXTURE_PROPS
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	/** @type {import('http').Server | null} */
+	let server = null;
+
+	try {
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'ride-editor-mobile-virtuals',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) return virtualModules[key];
+						}
+						return null;
+					}
+				},
+				tailwindcss(),
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-editor-mobile-harness',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult[0].output
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		let harnessJs = '';
+		let harnessCss = '';
+		for (const item of outputs) {
+			if (item.type === 'chunk' && item.fileName === 'harness.js') {
+				harnessJs = item.code;
+			} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+				harnessCss =
+					typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+			}
+		}
+		assert.ok(harnessJs, 'Expected harness.js build output');
+		assert.ok(harnessCss, 'Expected harness.css build output');
+
+		/** @type {Map<string, any>} */
+		const fixtures = new Map();
+		/** @type {any[]} */
+		const savedPayloads = [];
+
+		fixtures.set('new', {
+			pageTitle: 'Create a Ride',
+			pageDescription: 'Build a public ride page with RSVP and recurring schedules.',
+			manageMode: false,
+			difficultyLevels,
+			disciplines,
+			hostGroups: [],
+			currentUser: { id: 'host-1', email: 'host@3fp.org' },
+			currentProfile: { email: 'host@3fp.org', phone: '602-555-0144' }
+		});
+
+		fixtures.set('manage', {
+			pageTitle: 'Manage Desert Sunrise',
+			pageDescription: 'Edit the series, tune reminders, and keep riders informed.',
+			manageMode: true,
+			difficultyLevels,
+			disciplines,
+			hostGroups: [],
+			currentUser: { id: 'host-1', email: 'host@3fp.org' },
+			initialRide: {
+				activity: {
+					id: 'ride-manage-mobile-1',
+					slug: 'desert-sunrise',
+					title: 'Desert Sunrise',
+					status: 'published',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-11-25T15:00:00.000Z',
+					ends_at: '2026-11-25T17:00:00.000Z',
+					start_location_name: 'Tempe Beach Park',
+					start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+					start_latitude: 33.4305,
+					start_longitude: -111.9431,
+					contact_email: 'host@3fp.org',
+					contact_phone: '480-555-0199',
+					host_user_id: 'host-1'
+				},
+				rideDetails: {
+					participant_visibility: 'public',
+					is_no_drop: true,
+					end_location_name: 'Papago Park',
+					end_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+					end_latitude: 33.4555,
+					end_longitude: -111.9486,
+					external_event_url: 'https://www.meetup.com/3fp-desert-sunrise/',
+					external_organizer_name: '3FP Desert Crew'
+				},
+				recurrenceRule: {
+					frequency: 'monthly',
+					interval_count: 1,
+					by_weekdays: [6],
+					by_set_positions: [1],
+					starts_on: '2026-11-25'
+				},
+				hosts: [
+					{
+						userId: 'cohost-1',
+						profile: { fullName: 'Jordan CoHost', email: 'jordan.cohost@3fp.org' }
+					}
+				],
+				occurrences: [
+					{
+						id: 'occ-mobile-1',
+						status: 'scheduled',
+						starts_at: '2026-12-05T15:00:00.000Z',
+						ends_at: '2026-12-05T17:00:00.000Z',
+						timezone: 'America/Phoenix',
+						title_override: 'First Saturday Roll',
+						start_location_name: 'Tempe Beach Park',
+						start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+						start_latitude: 33.4305,
+						start_longitude: -111.9431,
+						end_location_name: 'Papago Park',
+						end_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+						end_latitude: 33.4555,
+						end_longitude: -111.9486,
+						rsvps: []
+					}
+				]
+			}
+		});
+
+		server = http.createServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/harness.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(harnessJs);
+				return;
+			}
+			if (url.pathname === '/harness.css') {
+				res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+				res.end(harnessCss);
+				return;
+			}
+			if (url.pathname.startsWith('/api/rides')) {
+				/** @type {Buffer[]} */
+				const chunks = [];
+				req.on('data', (chunk) => chunks.push(chunk));
+				req.on('end', () => {
+					const raw = Buffer.concat(chunks).toString('utf8');
+					const parsed = raw ? JSON.parse(raw) : {};
+					savedPayloads.push({ method: req.method, pathname: url.pathname, body: parsed });
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(
+						JSON.stringify({
+							data: {
+								activity: {
+									id: 'ride-manage-mobile-1',
+									slug: 'desert-sunrise',
+									title: parsed?.activity?.title || 'Desert Sunrise'
+								}
+							}
+						})
+					);
+				});
+				return;
+			}
+			if (url.pathname.startsWith('/api/')) {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: {} }));
+				return;
+			}
+			const mode = url.searchParams.get('mode') || 'new';
+			const serialized = JSON.stringify(fixtures.get(mode) || fixtures.get('new')).replace(
+				/</g,
+				'\\u003c'
+			);
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(`<!doctype html>
+<html lang="en" class="dark" data-theme="3fp" data-mode="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/harness.css" />
+</head>
+<body style="margin:0">
+	<div class="app-shell min-h-dvh">
+		<main id="main-content" tabindex="-1" class="min-w-0 p-4">
+			<div id="app"></div>
+		</main>
+		<div class="assistant-lane-root hidden md:fixed md:right-4 md:bottom-4 md:z-[80] md:block" style="width:112px;height:44px"></div>
+	</div>
+	<script>window.__FIXTURE_PROPS = ${serialized};</script>
+	<script type="module" src="/harness.js"></script>
+</body>
+</html>`);
+		});
+
+		await new Promise((resolveListen) => {
+			/** @type {import('http').Server} */ (server).listen(0, '127.0.0.1', () =>
+				resolveListen(undefined)
+			);
+		});
+		const addr = server.address();
+		const port = typeof addr === 'object' && addr ? addr.port : 0;
+		const origin = `http://127.0.0.1:${port}`;
+
+		for (const viewport of [
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			const context = await browser.newContext({
+				viewport,
+				hasTouch: true,
+				isMobile: true
+			});
+			const page = await context.newPage();
+
+			// ── A. /ride/new mode on mobile viewport ──
+			await page.goto(`${origin}/ride/new?mode=new`, { waitUntil: 'domcontentloaded' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+			await page.locator('#ride-external-event-url').fill('https://www.bikereg.com/sunrise-loop');
+			await page.locator('#ride-external-organizer-name').fill('Tempe Morning Riders');
+			await page.getByLabel('Recurring ride').check();
+			await page.getByLabel('Pattern').selectOption('monthly');
+
+			const newRideMetrics = await page.evaluate(() => {
+				const vw = window.innerWidth;
+				const vh = window.innerHeight;
+				const docScrollWidth = document.documentElement.scrollWidth;
+
+				/** @param {Element | null} el */
+				const measureRow = (el) => {
+					if (!el || !el.parentElement) return null;
+					const inputRect = el.getBoundingClientRect();
+					const rowRect = el.parentElement.getBoundingClientRect();
+					const btn = el.parentElement.querySelector('button');
+					const btnRect = btn ? btn.getBoundingClientRect() : null;
+					return {
+						inputWidth: inputRect.width,
+						inputHeight: inputRect.height,
+						rowWidth: rowRect.width,
+						stackedAboveButton: btnRect ? btnRect.top >= inputRect.bottom - 1 : false,
+						buttonHeight: btnRect ? btnRect.height : 0
+					};
+				};
+
+				const extUrl = measureRow(document.getElementById('ride-external-event-url'));
+				const extOrg = measureRow(document.getElementById('ride-external-organizer-name'));
+				const startAddrInput = document.querySelector('input[placeholder="123 Main St, City, ST"]');
+				const endAddrInput = document.querySelector('input[placeholder="Optional finish address"]');
+				const startAddr = measureRow(startAddrInput);
+				const endAddr = measureRow(endAddrInput);
+
+				const chips = Array.from(document.querySelectorAll('#main-content button.chip'));
+				const undersizedChips = chips
+					.map((chip) => {
+						const rect = chip.getBoundingClientRect();
+						return {
+							label: (chip.textContent || '').trim(),
+							width: Math.round(rect.width * 10) / 10,
+							height: Math.round(rect.height * 10) / 10
+						};
+					})
+					.filter((item) => item.height < 43.5 || item.width < 43.5);
+
+				const actionBar = document.getElementById('ride-editor-action-bar');
+				const actionRect = actionBar ? actionBar.getBoundingClientRect() : null;
+				const actionBtn = actionBar ? actionBar.querySelector('button') : null;
+				const actionBtnRect = actionBtn ? actionBtn.getBoundingClientRect() : null;
+
+				const desktopSaveHeading = Array.from(document.querySelectorAll('h2')).find((h) =>
+					(h.textContent || '').includes('Ready to publish this ride?')
+				);
+				const desktopSaveSection = desktopSaveHeading?.closest('section') ?? null;
+				const desktopSaveDisplay = desktopSaveSection
+					? getComputedStyle(desktopSaveSection).display
+					: null;
+
+				const contactHeading = Array.from(document.querySelectorAll('h2')).find(
+					(h) => (h.textContent || '').trim() === 'Contact'
+				);
+				const contactSection = contactHeading?.closest('section') ?? null;
+				const aside = document.querySelector('aside[aria-label="Ride Muse"]');
+				const contactRect = contactSection ? contactSection.getBoundingClientRect() : null;
+				const asideRect = aside ? aside.getBoundingClientRect() : null;
+
+				return {
+					vw,
+					vh,
+					docScrollWidth,
+					extUrl,
+					extOrg,
+					startAddr,
+					endAddr,
+					chipCount: chips.length,
+					undersizedChips,
+					actionBottomDelta: actionRect ? Math.abs(actionRect.bottom - vh) : 999,
+					actionBtnHeight: actionBtnRect ? actionBtnRect.height : 0,
+					desktopSaveDisplay,
+					contactAboveAside:
+						contactRect && asideRect ? contactRect.bottom <= asideRect.top + 1 : false
+				};
+			});
+
+			assert.ok(
+				newRideMetrics.docScrollWidth <= viewport.width,
+				`Expected zero horizontal overflow on /ride/new at ${viewport.width}x${viewport.height}, got ${newRideMetrics.docScrollWidth}`
+			);
+			for (const [name, row] of Object.entries({
+				extUrl: newRideMetrics.extUrl,
+				extOrg: newRideMetrics.extOrg,
+				startAddr: newRideMetrics.startAddr,
+				endAddr: newRideMetrics.endAddr
+			})) {
+				assert.ok(row, `Expected ${name} row at ${viewport.width}x${viewport.height}`);
+				assert.ok(
+					Math.abs(row.inputWidth - row.rowWidth) <= 1.5 && row.inputWidth >= 240,
+					`Expected ${name} input to span full row width at ${viewport.width}px, got ${row.inputWidth}/${row.rowWidth}`
+				);
+				assert.equal(
+					row.stackedAboveButton,
+					true,
+					`Expected ${name} input to stack above its button at ${viewport.width}px`
+				);
+				assert.ok(row.inputHeight >= 43.5, `Expected ${name} input >= 44px tall`);
+				assert.ok(row.buttonHeight >= 43.5, `Expected ${name} button >= 44px tall`);
+			}
+			assert.equal(
+				newRideMetrics.chipCount,
+				43,
+				`Expected 43 rendered button.chip controls at ${viewport.width}x${viewport.height}`
+			);
+			assert.deepEqual(
+				newRideMetrics.undersizedChips,
+				[],
+				`Expected all 43 chips >= 44x44px at ${viewport.width}x${viewport.height}`
+			);
+			assert.ok(
+				newRideMetrics.actionBottomDelta <= 1.5,
+				`Expected #ride-editor-action-bar pinned to bottom at ${viewport.width}x${viewport.height}, delta=${newRideMetrics.actionBottomDelta}`
+			);
+			assert.ok(newRideMetrics.actionBtnHeight >= 43.5);
+			assert.equal(newRideMetrics.desktopSaveDisplay, 'none');
+			assert.equal(newRideMetrics.contactAboveAside, true);
+
+			if (process.env.RIDE_EDITOR_SCREENSHOT_DIR) {
+				await page.locator('#ride-external-event-url').scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: resolve(
+						process.env.RIDE_EDITOR_SCREENSHOT_DIR,
+						`ride-new-external-rows-${viewport.width}x${viewport.height}.png`
+					)
+				});
+				await page.getByRole('group', { name: 'Riding disciplines' }).scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: resolve(
+						process.env.RIDE_EDITOR_SCREENSHOT_DIR,
+						`ride-new-chips-${viewport.width}x${viewport.height}.png`
+					)
+				});
+			}
+
+			// ── B. /ride/[slug]/manage mode on mobile viewport ──
+			await page.goto(`${origin}/ride/desert-sunrise/manage?mode=manage`, {
+				waitUntil: 'domcontentloaded'
+			});
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			if (process.env.RIDE_EDITOR_SCREENSHOT_DIR) {
+				await page.screenshot({
+					path: resolve(
+						process.env.RIDE_EDITOR_SCREENSHOT_DIR,
+						`ride-manage-tabs-${viewport.width}x${viewport.height}.png`
+					)
+				});
+			}
+
+			// Scroll mid-form to confirm sticky bar remains pinned while editing Contact
+			await page.evaluate(() => window.scrollTo(0, 1400));
+			const manageDetailsMetrics = await page.evaluate(() => {
+				const vw = window.innerWidth;
+				const vh = window.innerHeight;
+				const docScrollWidth = document.documentElement.scrollWidth;
+
+				const tabGroup = document.querySelector('[aria-label="Ride management sections"]');
+				const tabGroupRect = tabGroup ? tabGroup.getBoundingClientRect() : null;
+				const tabRects = tabGroup
+					? Array.from(tabGroup.querySelectorAll('button')).map((btn) => {
+							const r = btn.getBoundingClientRect();
+							return {
+								text: (btn.textContent || '').trim(),
+								top: Math.round(r.top * 10) / 10,
+								bottom: Math.round(r.bottom * 10) / 10,
+								left: Math.round(r.left * 10) / 10,
+								right: Math.round(r.right * 10) / 10,
+								height: Math.round(r.height * 10) / 10
+							};
+						})
+					: [];
+
+				const contactHeading = Array.from(document.querySelectorAll('h2')).find(
+					(h) => (h.textContent || '').trim() === 'Contact'
+				);
+				const deleteHeading = Array.from(document.querySelectorAll('h2')).find((h) =>
+					(h.textContent || '').includes('Delete this ride series')
+				);
+				const contactSection = contactHeading?.closest('section') ?? null;
+				const deleteSection = deleteHeading?.closest('section') ?? null;
+				const aside = document.querySelector('aside[aria-label="Ride Muse"]');
+				const actionBar = document.getElementById('ride-editor-action-bar');
+
+				const contactRect = contactSection ? contactSection.getBoundingClientRect() : null;
+				const deleteRect = deleteSection ? deleteSection.getBoundingClientRect() : null;
+				const asideRect = aside ? aside.getBoundingClientRect() : null;
+				const actionRect = actionBar ? actionBar.getBoundingClientRect() : null;
+
+				return {
+					vw,
+					vh,
+					docScrollWidth,
+					tabGroupHeight: tabGroupRect ? tabGroupRect.height : 999,
+					tabRects,
+					contactBeforeDelete:
+						contactRect && deleteRect ? contactRect.bottom <= deleteRect.top + 1 : false,
+					deleteBeforeAside:
+						deleteRect && asideRect ? deleteRect.bottom <= asideRect.top + 1 : false,
+					actionBottomDelta: actionRect ? Math.abs(actionRect.bottom - vh) : 999
+				};
+			});
+
+			assert.ok(manageDetailsMetrics.docScrollWidth <= viewport.width);
+			assert.equal(manageDetailsMetrics.tabRects.length, 4);
+			// Verify 2x2 grid geometry: row 1 (tabs 0 & 1), row 2 (tabs 2 & 3), total height halved (~92-112px vs 191px)
+			assert.ok(
+				Math.abs(manageDetailsMetrics.tabRects[0].top - manageDetailsMetrics.tabRects[1].top) <= 1
+			);
+			assert.ok(manageDetailsMetrics.tabRects[1].left > manageDetailsMetrics.tabRects[0].right);
+			assert.ok(
+				Math.abs(manageDetailsMetrics.tabRects[2].top - manageDetailsMetrics.tabRects[3].top) <= 1
+			);
+			assert.ok(manageDetailsMetrics.tabRects[3].left > manageDetailsMetrics.tabRects[2].right);
+			assert.ok(manageDetailsMetrics.tabRects[2].top > manageDetailsMetrics.tabRects[0].bottom);
+			assert.ok(
+				manageDetailsMetrics.tabGroupHeight <= 125,
+				`Expected 2x2 mobile tab group <= 125px tall at ${viewport.width}px, got ${manageDetailsMetrics.tabGroupHeight}`
+			);
+			for (const tab of manageDetailsMetrics.tabRects) {
+				assert.ok(tab.height >= 43.5, `Expected tab "${tab.text}" >= 44px tall`);
+			}
+			assert.equal(manageDetailsMetrics.contactBeforeDelete, true);
+			assert.equal(manageDetailsMetrics.deleteBeforeAside, true);
+			assert.ok(manageDetailsMetrics.actionBottomDelta <= 1.5);
+
+			// Switch to Hosts and Participants tab: action bar gated off, co-host input stacked, Remove >= 44px
+			await page.getByRole('button', { name: 'Hosts and Participants' }).click();
+			assert.equal(await page.locator('#ride-editor-action-bar').count(), 0);
+			const hostsMetrics = await page.evaluate(() => {
+				const docScrollWidth = document.documentElement.scrollWidth;
+				const cohostInput = document.querySelector('input[placeholder="cohost@example.com"]');
+				const row = cohostInput?.parentElement ?? null;
+				const addBtn = row?.querySelector('button') ?? null;
+				const removeBtn = Array.from(document.querySelectorAll('button.btn-sm')).find(
+					(btn) => (btn.textContent || '').trim() === 'Remove'
+				);
+				const inputRect = cohostInput ? cohostInput.getBoundingClientRect() : null;
+				const rowRect = row ? row.getBoundingClientRect() : null;
+				const addRect = addBtn ? addBtn.getBoundingClientRect() : null;
+				const removeRect = removeBtn ? removeBtn.getBoundingClientRect() : null;
+				return {
+					docScrollWidth,
+					inputWidth: inputRect ? inputRect.width : 0,
+					rowWidth: rowRect ? rowRect.width : 0,
+					stackedAboveAdd: inputRect && addRect ? addRect.top >= inputRect.bottom - 1 : false,
+					removeWidth: removeRect ? removeRect.width : 0,
+					removeHeight: removeRect ? removeRect.height : 0
+				};
+			});
+			assert.ok(hostsMetrics.docScrollWidth <= viewport.width);
+			assert.ok(
+				Math.abs(hostsMetrics.inputWidth - hostsMetrics.rowWidth) <= 1.5 &&
+					hostsMetrics.inputWidth >= 240
+			);
+			assert.equal(hostsMetrics.stackedAboveAdd, true);
+			assert.ok(
+				hostsMetrics.removeHeight >= 43.5 && hostsMetrics.removeWidth >= 43.5,
+				`Expected co-host Remove button >= 44x44px, got ${hostsMetrics.removeWidth}x${hostsMetrics.removeHeight}`
+			);
+
+			// Switch to Email Participants tab: action bar remains gated off
+			await page.getByRole('button', { name: 'Email Participants' }).click();
+			assert.equal(await page.locator('#ride-editor-action-bar').count(), 0);
+
+			// Switch to Edit One Occurrence tab: action bar gated off, override address rows stack full width
+			await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
+			assert.equal(await page.locator('#ride-editor-action-bar').count(), 0);
+			await page.getByLabel('Occurrence').selectOption('occ-mobile-1');
+			const occurrenceMetrics = await page.evaluate(() => {
+				const docScrollWidth = document.documentElement.scrollWidth;
+				const labels = Array.from(document.querySelectorAll('label'));
+				/** @param {string} labelText */
+				const measureOverride = (labelText) => {
+					const label = labels.find((el) => (el.textContent || '').includes(labelText));
+					const input = label?.querySelector('input') ?? null;
+					const row = input?.parentElement ?? null;
+					const btn = row?.querySelector('button') ?? null;
+					if (!input || !row || !btn) return null;
+					const inputRect = input.getBoundingClientRect();
+					const rowRect = row.getBoundingClientRect();
+					const btnRect = btn.getBoundingClientRect();
+					return {
+						inputWidth: inputRect.width,
+						rowWidth: rowRect.width,
+						stacked: btnRect.top >= inputRect.bottom - 1,
+						btnHeight: btnRect.height
+					};
+				};
+				return {
+					docScrollWidth,
+					startOverride: measureOverride('Start address override'),
+					endOverride: measureOverride('End address override')
+				};
+			});
+			assert.ok(occurrenceMetrics.docScrollWidth <= viewport.width);
+			for (const [name, row] of Object.entries({
+				startOverride: occurrenceMetrics.startOverride,
+				endOverride: occurrenceMetrics.endOverride
+			})) {
+				assert.ok(row, `Expected ${name} row`);
+				assert.ok(Math.abs(row.inputWidth - row.rowWidth) <= 1.5 && row.inputWidth >= 240);
+				assert.equal(row.stacked, true);
+				assert.ok(row.btnHeight >= 43.5);
+			}
+
+			// Return to Series Details, edit Contact fields, and save via sticky #ride-editor-action-bar
+			await page.getByRole('button', { name: 'Series Details' }).click();
+			await page.getByLabel('Reply-to email').fill('mobile-host@3fp.org');
+			await page.getByLabel('Phone').fill('602-555-0188');
+			if (process.env.RIDE_EDITOR_SCREENSHOT_DIR) {
+				await page.getByLabel('Reply-to email').scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: resolve(
+						process.env.RIDE_EDITOR_SCREENSHOT_DIR,
+						`ride-manage-contact-sticky-${viewport.width}x${viewport.height}.png`
+					)
+				});
+			}
+			const beforeCount = savedPayloads.length;
+			await page.locator('#ride-editor-action-bar button').click();
+			await page.waitForFunction((expected) => {
+				const win = /** @type {any} */ (window);
+				return (win.__NAVIGATIONS?.length ?? 0) >= expected;
+			}, 1);
+			assert.equal(savedPayloads.length, beforeCount + 1);
+			const latestSave = savedPayloads[savedPayloads.length - 1];
+			assert.equal(latestSave.method, 'PUT');
+			assert.equal(latestSave.body.contactEmail, 'mobile-host@3fp.org');
+			assert.equal(latestSave.body.contactPhone, '602-555-0188');
+
+			await context.close();
+		}
+
+		// ── C. Tablet (768x1024) GlobalAssistant clearance & Desktop (1280x800) sticky-rail switch ──
+		const responsiveContext = await browser.newContext({ viewport: { width: 768, height: 1024 } });
+		const responsivePage = await responsiveContext.newPage();
+		await responsivePage.goto(`${origin}/ride/desert-sunrise/manage?mode=manage`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await responsivePage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		const tabletClearance = await responsivePage.evaluate(() => {
+			const actionBar = document.getElementById('ride-editor-action-bar');
+			const assistant = document.querySelector('.assistant-lane-root');
+			if (!actionBar || !assistant) return null;
+			const actionRect = actionBar.getBoundingClientRect();
+			const assistantRect = assistant.getBoundingClientRect();
+			return {
+				actionRight: actionRect.right,
+				assistantLeft: assistantRect.left
+			};
+		});
+		assert.ok(tabletClearance, 'Expected action bar and assistant root at 768x1024');
+		assert.ok(
+			tabletClearance.actionRight <= tabletClearance.assistantLeft,
+			`Expected md:mr-32 to clear GlobalAssistant (${tabletClearance.actionRight} <= ${tabletClearance.assistantLeft})`
+		);
+
+		await responsivePage.setViewportSize({ width: 1280, height: 800 });
+		const desktopState = await responsivePage.evaluate(() => {
+			const actionBar = document.getElementById('ride-editor-action-bar');
+			const desktopSaveHeading = Array.from(document.querySelectorAll('h2')).find((h) =>
+				(h.textContent || '').includes('Ready to update this ride?')
+			);
+			const desktopSaveSection = desktopSaveHeading?.closest('section') ?? null;
+			return {
+				actionBarDisplay: actionBar ? getComputedStyle(actionBar).display : null,
+				desktopSaveDisplay: desktopSaveSection ? getComputedStyle(desktopSaveSection).display : null
+			};
+		});
+		assert.equal(desktopState.actionBarDisplay, 'none');
+		assert.equal(desktopState.desktopSaveDisplay, 'block');
+
+		await responsiveContext.close();
+	} finally {
+		if (server) {
+			await new Promise((resolveClose) =>
+				/** @type {import('http').Server} */ (server).close(() => resolveClose(undefined))
+			);
+		}
+		await browser.close();
+	}
 });
 
 test('rideMutations computes recurrence starts_on and cutoffStart in venue timezone and omits hostIds when unspecified', async () => {

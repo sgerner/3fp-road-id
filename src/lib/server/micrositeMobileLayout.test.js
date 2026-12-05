@@ -392,6 +392,23 @@ before(async () => {
 		`
 	};
 
+	const fixtures = new Map();
+	let nextFixtureId = 1;
+	const registerFixture = (payload) => {
+		const id = String(nextFixtureId++);
+		fixtures.set(id, payload);
+		return id;
+	};
+
+	const server = http.createServer();
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
 	const vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: MICROSITE_VITE_CACHE_DIR,
@@ -433,18 +450,10 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 
-	const fixtures = new Map();
-	let nextFixtureId = 1;
-	const registerFixture = (payload) => {
-		const id = String(nextFixtureId++);
-		fixtures.set(id, payload);
-		return id;
-	};
-
-	const server = http.createServer(async (req, res) => {
+	server.on('request', async (req, res) => {
 		try {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname.startsWith('/__test/')) {
@@ -546,20 +555,14 @@ before(async () => {
 		}
 	});
 
-	await new Promise((resolveListen) =>
-		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
-	);
-	const address = server.address();
-	if (!address || typeof address === 'string') {
-		throw new Error('Expected TCP server address');
-	}
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(resolveClose));
 		}
 	};
 });
