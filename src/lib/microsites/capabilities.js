@@ -395,13 +395,19 @@ export function resolveMicrositeActionHref(
 	const group = site?.group && typeof site.group === 'object' ? site.group : {};
 	const isTbagSite = cleanText(siteConfig.site_variant).toLowerCase() === 'tbag';
 	const resolvedBase = cleanText(basePath || site?.basePath);
+	const groupSlug = cleanText(group?.slug);
+	const isGroupPublished = group?.is_published !== false;
 
 	const configured = cleanText(block?.button_url || block?.href);
 	let internalized = isTbagSite ? mapTbagLegacyUrl(configured) : configured;
 
 	if (!internalized) {
 		if (block?.type === 'volunteer') {
-			internalized = group?.slug ? `/volunteer/groups/${encodeURIComponent(group.slug)}` : '';
+			internalized = groupSlug
+				? isGroupPublished
+					? `/volunteer/groups/${encodeURIComponent(groupSlug)}`
+					: '/volunteer'
+				: '/volunteer';
 		} else if (block?.type === 'updates') {
 			internalized = '/updates';
 		} else if (block?.type === 'resources') {
@@ -416,6 +422,23 @@ export function resolveMicrositeActionHref(
 						currentPathname,
 						basePath: resolvedBase
 					});
+		}
+	} else if (!isGroupPublished && groupSlug) {
+		const encodedSlug = encodeURIComponent(groupSlug).toLowerCase();
+		const lowerSlug = groupSlug.toLowerCase();
+		const [pathPart, hashPart = ''] = internalized.split('#', 2);
+		const [pathnamePart, searchPart = ''] = pathPart.split('?', 2);
+		const normalizedConfiguredPath = normalizeMicrositePathname(pathnamePart).toLowerCase();
+		if (
+			normalizedConfiguredPath === `/volunteer/groups/${encodedSlug}` ||
+			normalizedConfiguredPath === `/volunteer/groups/${lowerSlug}`
+		) {
+			internalized = `/volunteer${searchPart ? `?${searchPart}` : ''}${hashPart ? `#${hashPart}` : ''}`;
+		} else if (
+			normalizedConfiguredPath === `/groups/${encodedSlug}/news` ||
+			normalizedConfiguredPath === `/groups/${lowerSlug}/news`
+		) {
+			internalized = `/updates${searchPart ? `?${searchPart}` : ''}${hashPart ? `#${hashPart}` : ''}`;
 		}
 	}
 
@@ -439,15 +462,26 @@ export function resolveMicrositeActionHref(
 		const relativePath = getRelativeMicrositePath(normalizedPath, resolvedBase);
 		const lowerHash = rawHash ? `#${rawHash.toLowerCase()}` : '';
 
+		const isPlatformGlobalPath =
+			normalizedPath === '/volunteer' ||
+			normalizedPath.startsWith('/volunteer/') ||
+			normalizedPath === '/donate' ||
+			normalizedPath.startsWith('/donate/') ||
+			normalizedPath === '/groups' ||
+			normalizedPath.startsWith('/groups/') ||
+			normalizedPath === '/ride' ||
+			normalizedPath.startsWith('/ride/');
+
 		const isMicrositePage = Boolean(
-			relativePath === '/' ||
-			MICROSITE_BUILTIN_CHILD_PATHS.has(relativePath) ||
-			(Array.isArray(siteConfig.site_pages) &&
-				siteConfig.site_pages.some(
-					(page) =>
-						page?.slug &&
-						(relativePath === `/${page.slug}` || relativePath.startsWith(`/${page.slug}/`))
-				))
+			!isPlatformGlobalPath &&
+			(relativePath === '/' ||
+				MICROSITE_BUILTIN_CHILD_PATHS.has(relativePath) ||
+				(Array.isArray(siteConfig.site_pages) &&
+					siteConfig.site_pages.some(
+						(page) =>
+							page?.slug &&
+							(relativePath === `/${page.slug}` || relativePath.startsWith(`/${page.slug}/`))
+					)))
 		);
 
 		if (relativePath === '/join' && lowerHash === '#donate') {

@@ -4,7 +4,8 @@ import {
 	ANONYMITY_NOTICE,
 	GROUP_TAX_NOTICE,
 	MAIN_ORG_DONATION_ACCOUNT_ID,
-	MAIN_ORG_TAX_NOTICE
+	MAIN_ORG_TAX_NOTICE,
+	isFlagshipGroupSlug
 } from '#lib/donations/constants';
 import {
 	createRequestSupabaseClient,
@@ -62,14 +63,22 @@ function formatCents(cents, currency = 'usd') {
 
 function buildDonatePathForRecipient(recipient, search = '') {
 	const query = String(search || '').trim();
-	if (recipient?.type === 'group' && recipient?.group?.slug) {
+	if (
+		recipient?.type === 'group' &&
+		recipient?.group?.slug &&
+		!isFlagshipGroupSlug(recipient.group.slug)
+	) {
 		return `/groups/${encodeURIComponent(recipient.group.slug)}/donate${query ? `?${query}` : ''}`;
 	}
 	return `/donate${query ? `?${query}` : ''}`;
 }
 
 function buildDonateSuccessPathForRecipient(recipient) {
-	if (recipient?.type === 'group' && recipient?.group?.slug) {
+	if (
+		recipient?.type === 'group' &&
+		recipient?.group?.slug &&
+		!isFlagshipGroupSlug(recipient.group.slug)
+	) {
 		return `/donate/success?group=${encodeURIComponent(recipient.group.slug)}`;
 	}
 	return '/donate/success';
@@ -249,9 +258,13 @@ export async function clearDonationAccountConnection(accountId) {
 	}
 }
 
-export async function getDonationRecipient({ recipientType, groupSlug }) {
-	const supabase = await getServiceSupabase();
-	const target = recipientType === 'group' ? 'group' : 'main';
+export async function getDonationRecipient(
+	{ recipientType, groupSlug },
+	{ supabaseClient = null } = {}
+) {
+	const supabase = supabaseClient || (await getServiceSupabase());
+	const slug = cleanText(groupSlug);
+	const target = recipientType === 'group' && !isFlagshipGroupSlug(slug) ? 'group' : 'main';
 
 	if (target === 'main') {
 		const { data: donationAccount, error: accountError } = await supabase
@@ -268,16 +281,16 @@ export async function getDonationRecipient({ recipientType, groupSlug }) {
 		};
 	}
 
-	const slug = cleanText(groupSlug);
 	if (!slug) throw new Error('Group slug is required.');
 
 	const { data: group, error: groupError } = await supabase
 		.from('groups')
 		.select('id,slug,name,public_contact_email,is_published')
 		.eq('slug', slug)
+		.eq('is_published', true)
 		.maybeSingle();
 	if (groupError) throw new Error(groupError.message);
-	if (!group) throw new Error('Group not found.');
+	if (!group || group.is_published !== true) throw new Error('Group not found.');
 
 	const { count: ownerCount, error: ownerError } = await supabase
 		.from('group_members')
@@ -1204,8 +1217,16 @@ async function resolveGroupOwnerEmails(supabase, groupId) {
 	return Array.from(new Set(profileRows.map((row) => normalizeEmail(row.email)).filter(Boolean)));
 }
 
+function isFlagshipDonationRow(donationRow) {
+	return Boolean(
+		donationRow?.recipient_type === 'organization' ||
+		donationRow?.donation_account_id === MAIN_ORG_DONATION_ACCOUNT_ID ||
+		isFlagshipGroupSlug(donationRow?.recipient_slug)
+	);
+}
+
 async function resolveRecipientEmails(supabase, donationRow) {
-	if (donationRow.recipient_type === 'organization') {
+	if (isFlagshipDonationRow(donationRow)) {
 		const { data: adminRows, error: adminError } = await supabase
 			.from('profiles')
 			.select('email')
@@ -1224,8 +1245,7 @@ async function resolveRecipientEmails(supabase, donationRow) {
 
 function buildDonorEmailContent(donationRow) {
 	const amount = formatCents(donationRow.amount_total_cents, donationRow.currency);
-	const taxNotice =
-		donationRow.recipient_type === 'organization' ? MAIN_ORG_TAX_NOTICE : GROUP_TAX_NOTICE;
+	const taxNotice = isFlagshipDonationRow(donationRow) ? MAIN_ORG_TAX_NOTICE : GROUP_TAX_NOTICE;
 	const htmlParts = [
 		`Thanks for your donation to <strong>${donationRow.recipient_display_name}</strong>.`,
 		`<strong>Amount:</strong> ${amount}`,
@@ -1667,4 +1687,12 @@ export async function finalizeDonationByPaymentIntentId(
 	});
 }
 
-export { cleanText, normalizeAmountToCents, buildConnectReturnPath };
+export {
+	cleanText,
+	normalizeAmountToCents,
+	buildConnectReturnPath,
+	buildDonatePathForRecipient,
+	buildDonateSuccessPathForRecipient,
+	buildDonorEmailContent,
+	resolveRecipientEmails
+};

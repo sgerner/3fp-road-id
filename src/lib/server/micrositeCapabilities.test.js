@@ -436,3 +436,124 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 	assert.equal(explicitlyPublished.hasMembership, true);
 	assert.equal(explicitlyPublished.hasContact, true);
 });
+
+test('resolveMicrositeActionHref routes volunteer and news links on unpublished microsites to /volunteer and ${basePath}/updates', () => {
+	const unpublishedSite = {
+		basePath: '/3feetplease',
+		group: {
+			slug: '3-feet-please',
+			name: '3 Feet Please',
+			is_published: false,
+			website_url: 'https://3fp.org',
+			public_contact_email: 'hi@3fp.org'
+		},
+		siteConfig: {
+			site_pages: [
+				{
+					id: 'home',
+					is_home: true,
+					slug: '',
+					blocks: [{ type: 'hero' }]
+				},
+				{
+					id: 'page-get-involved',
+					slug: 'get-involved',
+					blocks: [{ type: 'hero' }, { type: 'volunteer' }]
+				}
+			]
+		},
+		trust: { isClaimed: true, ownerCount: 1 },
+		donationEnabled: true
+	};
+	const unpublishedCaps = deriveMicrositeCapabilities(unpublishedSite);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'volunteer' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease/get-involved',
+				basePath: '/3feetplease'
+			}
+		),
+		'/volunteer'
+	);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/volunteer/groups/3-feet-please' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease/get-involved',
+				basePath: '/3feetplease'
+			}
+		),
+		'/volunteer'
+	);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news?open=launch' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates?open=launch'
+	);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'updates' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates'
+	);
+
+	// Host-mounted unpublished microsite (basePath: '')
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news' },
+			{
+				site: { ...unpublishedSite, basePath: '' },
+				capabilities: unpublishedCaps,
+				currentPathname: '/get-involved',
+				basePath: ''
+			}
+		),
+		'/updates'
+	);
+
+	// Published microsite continues linking to group-scoped volunteer and news routes
+	const publishedSite = {
+		...unpublishedSite,
+		basePath: '/biketempe',
+		group: {
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			is_published: true
+		}
+	};
+	const publishedCaps = deriveMicrositeCapabilities(publishedSite);
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'volunteer' },
+			{
+				site: publishedSite,
+				capabilities: publishedCaps,
+				currentPathname: '/biketempe',
+				basePath: '/biketempe'
+			}
+		),
+		'/volunteer/groups/tempe-bicycle-action-group'
+	);
+});
