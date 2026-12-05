@@ -1,9 +1,13 @@
-import { toZonedIso } from '#lib/calendar/zonedDateTime.js';
+import {
+	getZonedDateTimeParts,
+	resolveCivilDateTimeToUtcDate,
+	toZonedIso
+} from '#lib/calendar/zonedDateTime.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
 
-export { toZonedIso };
+export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, toZonedIso };
 
-function safeTrim(value) {
+export function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
 }
@@ -294,13 +298,13 @@ export function resolveExternalRideMetadata(activity, rideDetails) {
 	return extractLegacyExternalRideMetadata(activity);
 }
 
-function toIso(value) {
+export function toIso(value) {
 	if (!value) return null;
 	const date = value instanceof Date ? value : new Date(value);
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function toNumber(value) {
+export function toNumber(value) {
 	if (typeof value === 'number' && Number.isFinite(value)) return value;
 	if (typeof value === 'string' && value.trim()) {
 		const parsed = Number(value);
@@ -309,7 +313,7 @@ function toNumber(value) {
 	return null;
 }
 
-function toInteger(value) {
+export function toInteger(value) {
 	const parsed = toNumber(value);
 	return parsed === null ? null : Math.round(parsed);
 }

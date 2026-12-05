@@ -1,10 +1,5 @@
 import { eventLocation } from '#lib/calendar/links.js';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
-import {
-	getZonedDateTimeParts,
-	resolveCivilDateTimeToUtcDate,
-	toZonedIso
-} from '#lib/calendar/zonedDateTime.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
 import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
@@ -14,6 +9,7 @@ import {
 } from '#lib/server/supabaseClient.js';
 import {
 	extractLegacyExternalRideMetadata,
+	getZonedDateTimeParts,
 	insertRideDetailsCompat,
 	isMissingExternalRideColumnsError,
 	isValidExternalEventUrlInput,
@@ -21,7 +17,13 @@ import {
 	normalizeExternalEventUrl,
 	normalizeRidePayload,
 	omitExternalRideDetailColumns,
+	resolveCivilDateTimeToUtcDate,
 	resolveExternalRideMetadata,
+	safeTrim,
+	toInteger,
+	toIso,
+	toNumber,
+	toZonedIso,
 	updateRideDetailsCompat
 } from '#lib/server/ridePayload.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones.js';
@@ -71,11 +73,6 @@ const ACTIVITY_SELECT = `
 	contact_phone
 `;
 
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
-
 function slugify(value) {
 	return safeTrim(value)
 		.toLowerCase()
@@ -89,38 +86,8 @@ function asArray(value) {
 	return Array.isArray(value) ? value : [];
 }
 
-function toIso(value) {
-	if (!value) return null;
-	const date = value instanceof Date ? value : new Date(value);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
 function normalizeOccurrenceStartKey(value) {
 	return toIso(value) || safeTrim(value);
-}
-
-function toNumber(value) {
-	if (typeof value === 'number' && Number.isFinite(value)) return value;
-	if (typeof value === 'string' && value.trim()) {
-		const parsed = Number(value);
-		if (Number.isFinite(parsed)) return parsed;
-	}
-	return null;
-}
-
-function toInteger(value) {
-	const parsed = toNumber(value);
-	return parsed === null ? null : Math.round(parsed);
-}
-
-function coerceBoolean(value, fallback = false) {
-	if (typeof value === 'boolean') return value;
-	if (typeof value === 'string') {
-		const normalized = value.trim().toLowerCase();
-		if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
-		if (['false', '0', 'no', 'off'].includes(normalized)) return false;
-	}
-	return fallback;
 }
 
 function uniq(values) {
