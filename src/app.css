@@ -235,16 +235,40 @@ body::after {
 
 @layer components {
 	@media (pointer: coarse) {
-		.app-shell :is(button, a, label):is(.btn, .btn-sm, .btn-icon, .chip, .chip-icon) {
+		:is(.app-shell, .microsite-shell)
+			:is(button, a, label):is(.btn, .btn-sm, .btn-icon, .chip, .chip-icon) {
 			min-width: 2.75rem;
 			min-height: 2.75rem;
 		}
 
-		.app-shell summary {
+		:is(.app-shell, .microsite-shell) summary {
 			min-width: 2.75rem;
 			min-height: 2.75rem;
 			align-content: center;
 		}
+	}
+}
+
+@media (pointer: coarse) {
+	:root
+		:is(.app-shell, .admin-shell, .microsite-shell, .ride-widget-shell)
+		:is(
+			input:not(
+				[type='hidden' i],
+				[type='checkbox' i],
+				[type='radio' i],
+				[type='range' i],
+				[type='color' i],
+				[type='file' i],
+				[type='button' i],
+				[type='submit' i],
+				[type='reset' i],
+				[type='image' i]
+			),
+			select,
+			textarea
+		) {
+		font-size: max(16px, 1rem);
 	}
 }
 
