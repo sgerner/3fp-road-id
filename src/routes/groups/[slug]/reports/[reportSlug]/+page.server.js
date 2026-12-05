@@ -6,7 +6,7 @@ export const load = async ({ params }) => {
 	if (!supabase) return { error: 'Reports are unavailable.' };
 	const { data: group } = await supabase
 		.from('groups')
-		.select('id,slug,name,logo_url')
+		.select('id,slug,name,logo_url,is_published')
 		.eq('slug', params.slug)
 		.maybeSingle();
 	if (!group) return { error: 'Group not found.' };
