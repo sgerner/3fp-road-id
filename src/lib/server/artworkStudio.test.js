@@ -402,6 +402,11 @@ test('CoverMediaField and ArtworkStudioModal enforce WCAG AA light-mode contrast
 		/\.cover-media-field[\s\S]*?:global\(:is\(\.btn,\s*\.btn-icon\):is\(\.preset-tonal-surface,\s*\[class\*='preset-outlined'\]\)\)\s*\{[\s\S]*?color:\s*var\(--color-surface-50\);/,
 		'CoverMediaField must scope dark-asphalt secondary button colors'
 	);
+	assert.match(
+		coverFieldSource,
+		/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.cover-media-field\s+:global\(:is\(\.btn,\s*\.btn-icon,\s*\.cover-media-dropzone\)\)\s*\{\s*transition:\s*none;\s*\}/,
+		'CoverMediaField must disable button and dropzone transitions under prefers-reduced-motion: reduce'
+	);
 });
 
 const SAMPLE_COVER_DATA_URL =
