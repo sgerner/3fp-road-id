@@ -280,20 +280,55 @@ exit 1
 	);
 
 	let acceptDirectSpoof = false;
+	let acceptEdgeSpoof = false;
+	let rejectAllCfConnectingIp = false;
+	let edgeAntiSpoofFailureMode = 'none';
+	let sawDirectRegionCfConnectingIp = false;
+	let sawDirectRateLimitCfConnectingIp = false;
 	let createIntentCount = 0;
 	const server = http.createServer((req, res) => {
 		req.resume();
+		const xff = String(req.headers['x-forwarded-for'] || '');
+		const hasCfConnectingIp = req.headers['cf-connecting-ip'] !== undefined;
 		res.setHeader('permissions-policy', 'camera=(), geolocation=(), microphone=()');
 		res.setHeader('cache-control', 'no-store');
 		res.setHeader('content-type', 'application/json');
 		if (req.url === '/api/health') {
+			const isDirectHealth = !rejectAllCfConnectingIp && xff.includes('172.70.42.10');
+			if (!isDirectHealth && hasCfConnectingIp) {
+				res.statusCode = 403;
+				res.setHeader('content-type', 'text/plain; charset=UTF-8');
+				res.end('error code: 1000');
+				return;
+			}
 			res.statusCode = 200;
 			res.end(JSON.stringify({ ok: true }));
 			return;
 		}
 		if (req.url === '/api/location/region') {
-			const xff = String(req.headers['x-forwarded-for'] || '');
-			const isDirectProbe = xff.includes('172.70.42.10') && xff.includes('203.0.113.13');
+			const isDirectProbe =
+				!rejectAllCfConnectingIp && xff.includes('172.70.42.10') && xff.includes('203.0.113.13');
+			const isEdgeAntiSpoofProbe = !isDirectProbe && xff.includes('198.51.100.13');
+			if (!isDirectProbe && hasCfConnectingIp) {
+				res.statusCode = 403;
+				res.setHeader('content-type', 'text/plain; charset=UTF-8');
+				res.end('error code: 1000');
+				return;
+			}
+			if (isDirectProbe && hasCfConnectingIp) {
+				sawDirectRegionCfConnectingIp = true;
+			}
+			if (isEdgeAntiSpoofProbe && edgeAntiSpoofFailureMode === 'http-403') {
+				res.statusCode = 403;
+				res.setHeader('content-type', 'text/plain; charset=UTF-8');
+				res.end('error code: 1000');
+				return;
+			}
+			if (isEdgeAntiSpoofProbe && edgeAntiSpoofFailureMode === 'invalid-json') {
+				res.statusCode = 200;
+				res.end('not-valid-json');
+				return;
+			}
 			res.statusCode = 200;
 			if (isDirectProbe && acceptDirectSpoof) {
 				res.end(JSON.stringify({ stateCode: 'ZZ', source: 'request_header' }));
@@ -303,10 +338,23 @@ exit 1
 				res.end(JSON.stringify({ stateCode: 'OR', source: 'ip_lookup' }));
 				return;
 			}
+			if (isEdgeAntiSpoofProbe && acceptEdgeSpoof) {
+				res.end(JSON.stringify({ stateCode: 'ZZ', source: 'request_header' }));
+				return;
+			}
 			res.end(JSON.stringify({ stateCode: 'AZ', source: 'request_header' }));
 			return;
 		}
 		if (req.method === 'POST' && req.url === '/api/donations/create-payment-intent') {
+			if (rejectAllCfConnectingIp && hasCfConnectingIp) {
+				res.statusCode = 403;
+				res.setHeader('content-type', 'text/plain; charset=UTF-8');
+				res.end('error code: 1000');
+				return;
+			}
+			if (!rejectAllCfConnectingIp && hasCfConnectingIp) {
+				sawDirectRateLimitCfConnectingIp = true;
+			}
 			createIntentCount += 1;
 			if (createIntentCount > 12) {
 				res.statusCode = 429;
@@ -362,6 +410,18 @@ exit 1
 		const port = addr.port;
 		const localTarget = `http://127.0.0.1:${port}`;
 
+		// Simulated public Cloudflare edge rejects CF-Connecting-IP with HTTP 403 (Error 1000)
+		const cfBlockedRes = await fetch(`${localTarget}/api/location/region`, {
+			headers: {
+				accept: 'application/json',
+				'cf-connecting-ip': '198.51.100.13',
+				'cf-ipcountry': 'US',
+				'cf-region-code': 'ZZ'
+			}
+		});
+		assert.equal(cfBlockedRes.status, 403);
+		assert.equal(await cfBlockedRes.text(), 'error code: 1000');
+
 		const passRun = await runIngressScript([
 			localTarget,
 			'--origin-ip',
@@ -374,8 +434,44 @@ exit 1
 		assert.equal(passRun.code, 0, passRun.stderr);
 		assert.match(passRun.stdout, /\[PASS\] container-probe/);
 		assert.match(passRun.stdout, /\[PASS\] edge-region/);
+		assert.match(passRun.stdout, /\[PASS\] edge-anti-spoof/);
 		assert.match(passRun.stdout, /\[PASS\] direct-bypass/);
 		assert.match(passRun.stdout, /\[PASS\] rate-limit/);
+		assert.equal(sawDirectRegionCfConnectingIp, true);
+		assert.equal(sawDirectRateLimitCfConnectingIp, true);
+
+		// Edge-only --verify-rate-limit (without --origin-ip) omits CF-Connecting-IP so Cloudflare does not return 403
+		rejectAllCfConnectingIp = true;
+		createIntentCount = 0;
+		const edgeRateLimitRun = await runIngressScript([
+			localTarget,
+			'--verify-rate-limit',
+			'--skip-header-matrix'
+		]);
+		assert.equal(edgeRateLimitRun.code, 0, edgeRateLimitRun.stderr);
+		assert.match(edgeRateLimitRun.stdout, /\[PASS\] edge-anti-spoof/);
+		assert.match(edgeRateLimitRun.stdout, /\[PASS\] rate-limit/);
+		rejectAllCfConnectingIp = false;
+
+		// Non-200 HTTP and invalid JSON on edge anti-spoof probe report distinctly from CF-Region-Code=ZZ spoofing
+		edgeAntiSpoofFailureMode = 'http-403';
+		const edge403Run = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(edge403Run.code, 1);
+		assert.match(edge403Run.stderr, /edge anti-spoof probe expected HTTP 200, got status=403/);
+		assert.doesNotMatch(edge403Run.stderr, /accepted spoofed CF-Region-Code=ZZ/);
+
+		edgeAntiSpoofFailureMode = 'invalid-json';
+		const edgeInvalidJsonRun = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(edgeInvalidJsonRun.code, 1);
+		assert.match(edgeInvalidJsonRun.stderr, /edge anti-spoof probe returned invalid JSON/);
+		assert.doesNotMatch(edgeInvalidJsonRun.stderr, /accepted spoofed CF-Region-Code=ZZ/);
+		edgeAntiSpoofFailureMode = 'none';
+
+		acceptEdgeSpoof = true;
+		const edgeSpoofAcceptedRun = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(edgeSpoofAcceptedRun.code, 1);
+		assert.match(edgeSpoofAcceptedRun.stderr, /edge path accepted spoofed CF-Region-Code=ZZ/);
+		acceptEdgeSpoof = false;
 
 		// Regression detection when direct origin accepts spoofed headers or container misses XFF_DEPTH=2
 		acceptDirectSpoof = true;

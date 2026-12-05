@@ -312,6 +312,26 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.match(deploySection, /^\s+FARIN_DEPLOY_KEY: \$\{\{ secrets\.FARIN_DEPLOY_KEY \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_REF: \$\{\{ github\.ref \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_SHA: \$\{\{ github\.sha \}\}\s*$/m);
+
+	const sshDeployIndex = deploySection.indexOf('3fp-deploy@45.142.194.24');
+	assert.notEqual(sshDeployIndex, -1, 'Expected SSH deploy target in deploy-farin');
+	const postDeploySection = deploySection.slice(sshDeployIndex + '3fp-deploy@45.142.194.24'.length);
+
+	assert.match(
+		postDeploySection,
+		/^\s+- name: Verify external Farin ingress and host headers\s*$/m
+	);
+	assert.match(postDeploySection, /max_attempts=\d+/);
+	assert.match(
+		postDeploySection,
+		/ops\/farin\/verify-host-headers\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org/
+	);
+	assert.match(
+		postDeploySection,
+		/ops\/farin\/verify-farin-ingress\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org --origin-ip 45\.142\.194\.24 --skip-header-matrix/
+	);
+	assert.doesNotMatch(deploySection, /--check-container/);
+	assert.doesNotMatch(deploySection, /--verify-rate-limit/);
 });
 
 test('Farin deployment shell scripts pass bash syntax checks and reject non-main refs with exit code 2', () => {
