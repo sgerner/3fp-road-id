@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,25 @@ import {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const wikiRoot = path.join(repoRoot, 'docs', '3ftwiki');
+
+async function createIsolatedSsrViteServer() {
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-learn-archive-vite-'));
+	const vite = await createServer({
+		root: repoRoot,
+		cacheDir,
+		logLevel: 'silent',
+		optimizeDeps: { noDiscovery: true },
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+		appType: 'custom'
+	});
+	return {
+		vite,
+		async close() {
+			await vite.close();
+			fs.rmSync(cacheDir, { recursive: true, force: true });
+		}
+	};
+}
 
 /**
  * Walk `docs/3ftwiki` and collect relative paths with allowlisted archive extensions.
@@ -123,17 +143,12 @@ test('/api/media/image resolves learn-media/imports/* and learn-media/optimized/
 	process.env.PUBLIC_SUPABASE_URL = process.env.PUBLIC_SUPABASE_URL || 'https://supabase.3fp.org';
 	process.env.PUBLIC_SUPABASE_ANON_KEY = process.env.PUBLIC_SUPABASE_ANON_KEY || 'anon-test-key';
 
-	const vite = await createServer({
-		root: repoRoot,
-		logLevel: 'silent',
-		server: { middlewareMode: true },
-		appType: 'custom'
-	});
+	const ssrHarness = await createIsolatedSsrViteServer();
 	const originalFetch = globalThis.fetch;
 	let remoteFetchCalls = 0;
 
 	try {
-		const { GET: getMediaImage } = await vite.ssrLoadModule(
+		const { GET: getMediaImage } = await ssrHarness.vite.ssrLoadModule(
 			'/src/routes/api/media/image/+server.js'
 		);
 
@@ -172,7 +187,7 @@ test('/api/media/image resolves learn-media/imports/* and learn-media/optimized/
 		assert.equal(remoteFetchCalls, 0);
 	} finally {
 		globalThis.fetch = originalFetch;
-		await vite.close();
+		await ssrHarness.close();
 	}
 });
 
@@ -420,15 +435,10 @@ test('POST /api/learn/assets maps missing learn-media storage bucket errors to H
 	process.env.PUBLIC_SUPABASE_ANON_KEY = 'test-anon-key';
 	process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
 
-	const vite = await createServer({
-		root: repoRoot,
-		logLevel: 'silent',
-		server: { middlewareMode: true },
-		appType: 'custom'
-	});
+	const ssrHarness = await createIsolatedSsrViteServer();
 
 	try {
-		const { POST: postLearnAsset } = await vite.ssrLoadModule(
+		const { POST: postLearnAsset } = await ssrHarness.vite.ssrLoadModule(
 			'/src/routes/api/learn/assets/+server.js'
 		);
 
@@ -464,7 +474,7 @@ test('POST /api/learn/assets maps missing learn-media storage bucket errors to H
 		const payload = await res.json();
 		assert.match(payload.error, /learn-media storage bucket is not provisioned/i);
 	} finally {
-		await vite.close();
+		await ssrHarness.close();
 		await new Promise((resolveClose) => mockSupabase.close(() => resolveClose(undefined)));
 		if (prevPublicUrl === undefined) delete process.env.PUBLIC_SUPABASE_URL;
 		else process.env.PUBLIC_SUPABASE_URL = prevPublicUrl;
