@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
+import { rewriteLearnWikiArchiveUrl } from '#lib/learn/wikiArchive.js';
 import {
 	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
@@ -955,10 +956,17 @@ export async function searchLearnArticles({
 		limit
 	});
 
+	const rewrittenRanked = ranked.map((article) => ({
+		...article,
+		cover_image_url: article?.cover_image_url
+			? rewriteLearnWikiArchiveUrl(article.cover_image_url) || article.cover_image_url
+			: (article?.cover_image_url ?? null)
+	}));
+
 	return {
 		query: parsed.sanitized,
-		articles: ranked,
-		total: ranked.length
+		articles: rewrittenRanked,
+		total: rewrittenRanked.length
 	};
 }
 

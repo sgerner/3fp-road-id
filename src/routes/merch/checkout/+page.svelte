@@ -72,6 +72,8 @@
 	let quotePending = $state(false);
 	/** @type {any} */
 	let quoteError = $state('');
+	/** @type {boolean} */
+	let quoteRetryable = $state(true);
 	/** @type {any} */
 	let submitError = $state('');
 	/** @type {any} */
@@ -214,6 +216,17 @@
 	const hasManualItems = $derived(cartItems.some((line) => line.partnerProvider !== 'printful'));
 	/** @type {any} */
 	const hasPrintfulItems = $derived(cartItems.some((line) => line.partnerProvider === 'printful'));
+	const printfulFulfillmentAvailable = $derived(data?.printfulFulfillmentAvailable !== false);
+	const printfulLiveQuoteReady = $derived(
+		Boolean(quote?.printful?.addressReady && (quote?.printful?.options?.length ?? 0) > 0)
+	);
+	const printfulCheckoutPaused = $derived(
+		Boolean(
+			hasPrintfulItems &&
+			!printfulLiveQuoteReady &&
+			(!printfulFulfillmentAvailable || (quoteError && !quoteRetryable))
+		)
+	);
 	/** @type {any} */
 	const selectedManualMethod = $derived(
 		manualMethods.find((method) => method.id === manualFulfillmentMethodId) || null
@@ -319,6 +332,8 @@
 		isCheckoutDetailsComplete(
 			{
 				canCheckout: Boolean(data?.canCheckout),
+				printfulFulfillmentAvailable,
+				quote,
 				cartItems,
 				manualMethods,
 				customerEmail,
@@ -347,6 +362,7 @@
 	const checkoutController = createMerchCheckoutController({
 		getInput: () => ({
 			canCheckout: Boolean(data?.canCheckout),
+			printfulFulfillmentAvailable,
 			cartItems,
 			manualMethods,
 			customerName,
@@ -370,6 +386,7 @@
 			quoteLoading = next.quoteLoading;
 			quotePending = next.quotePending;
 			quoteError = next.quoteError;
+			quoteRetryable = next.quoteRetryable !== false;
 			submitError = next.submitError;
 			submitSuccess = next.submitSuccess;
 			submitting = next.submitting;
@@ -853,9 +870,11 @@
 							? 'Calculating…'
 							: quote
 								? formatCurrency(quote.totalCents)
-								: quoteError
-									? 'Unavailable'
-									: formatCurrency(displayTotalCents)}
+								: printfulCheckoutPaused
+									? 'Paused'
+									: quoteError
+										? 'Unavailable'
+										: formatCurrency(displayTotalCents)}
 					</p>
 				</div>
 				<a
@@ -865,20 +884,48 @@
 					View summary
 				</a>
 			</div>
-			{#if quoteError}
+			{#if printfulCheckoutPaused}
+				<div class="flex flex-col gap-2">
+					<div
+						class="bg-warning-500 text-surface-950 p-3 text-xs font-black uppercase"
+						role="alert"
+					>
+						<p class="m-0">Apparel checkout temporarily paused — your cart is saved</p>
+						<p class="m-0 mt-1 font-medium normal-case">
+							No payment will be collected until live carrier fulfillment resumes.
+						</p>
+					</div>
+					<div class="grid grid-cols-2 gap-2">
+						<a
+							href="/merch"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+						>
+							Browse the shop
+						</a>
+						<a
+							href="/donate"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+						>
+							Donate to street safety
+						</a>
+					</div>
+				</div>
+			{:else if quoteError}
 				<div
 					class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-2 p-3 text-xs font-black uppercase"
 					role="alert"
 				>
 					<span class="min-w-0 flex-1">{quoteError}</span>
-					<button
-						type="button"
-						class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
-						disabled={quoteLoading || cartControlsDisabled}
-						onclick={retryShippingRates}
-					>
-						Retry shipping rates
-					</button>
+					{#if quoteRetryable}
+						<button
+							type="button"
+							class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
+							disabled={quoteLoading || cartControlsDisabled}
+							onclick={retryShippingRates}
+						>
+							Retry shipping rates
+						</button>
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -1377,6 +1424,15 @@
 									</label>
 								{/each}
 							</div>
+						{:else if printfulCheckoutPaused}
+							<div
+								class="border-surface-800 border-l-tertiary-500 bg-surface-900 border-2 border-l-4 p-5"
+							>
+								<p class="text-surface-200 m-0 text-sm leading-relaxed">
+									Apparel print fulfillment is temporarily paused while our team reconnects our
+									print partner. Your cart and address are saved on this device.
+								</p>
+							</div>
 						{:else if hasCompleteUsShippingAddress && quoteLoading}
 							<div
 								class="border-surface-700 bg-surface-900 text-surface-300 flex items-center gap-3 border-2 p-4 text-sm"
@@ -1636,20 +1692,47 @@
 							<span>Updating totals…</span>
 						</div>
 					{/if}
-					{#if quoteError}
+					{#if printfulCheckoutPaused}
+						<div class="flex flex-col gap-3">
+							<div class="bg-warning-500 text-surface-950 p-4" role="alert">
+								<p class="m-0 text-xs leading-snug font-black tracking-wide uppercase">
+									Apparel checkout temporarily paused — your cart is saved
+								</p>
+								<p class="text-surface-950 m-0 mt-1.5 text-xs font-medium">
+									No payment will be collected until live carrier fulfillment resumes.
+								</p>
+							</div>
+							<div class="grid grid-cols-2 gap-3">
+								<a
+									href="/merch"
+									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+								>
+									Browse the shop
+								</a>
+								<a
+									href="/donate"
+									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+								>
+									Donate to street safety
+								</a>
+							</div>
+						</div>
+					{:else if quoteError}
 						<div
 							class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-3 p-4 text-xs font-black uppercase"
 							role="alert"
 						>
 							<span class="min-w-0 flex-1">{quoteError}</span>
-							<button
-								type="button"
-								class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
-								disabled={quoteLoading || cartControlsDisabled}
-								onclick={retryShippingRates}
-							>
-								Retry shipping rates
-							</button>
+							{#if quoteRetryable}
+								<button
+									type="button"
+									class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
+									disabled={quoteLoading || cartControlsDisabled}
+									onclick={retryShippingRates}
+								>
+									Retry shipping rates
+								</button>
+							{/if}
 						</div>
 					{/if}
 					{#if submitError}
@@ -1695,6 +1778,10 @@
 								<span class="font-bold tabular-nums">
 									{#if quote?.printful?.selectedOption}
 										{formatCurrency(displayPrintfulFeeCents)}
+									{:else if printfulCheckoutPaused}
+										<span class="text-warning-500 text-xs font-bold tracking-wider uppercase"
+											>Paused</span
+										>
 									{:else if quoteError}
 										<span class="text-warning-500 text-xs uppercase">Unavailable</span>
 									{:else if hasCompleteUsShippingAddress}

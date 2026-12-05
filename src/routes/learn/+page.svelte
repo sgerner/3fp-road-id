@@ -1,11 +1,12 @@
 <script>
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
 	import { buildLearnCardExcerpt } from '#lib/learn/readingAid';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { applyLearnUrlState, parseLearnUrlState } from '#lib/url/directoryUrlState';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -19,6 +20,8 @@
 	const report = $derived(data.featuredReport);
 
 	const pageSize = 12;
+	/** @type {SvelteSet<string>} */
+	const failedCardCoverUrls = new SvelteSet();
 	const articles = $derived(data?.articles ?? []);
 	const categories = $derived(
 		Array.from(new Set(articles.map((article) => article.category_name).filter(Boolean))).sort()
@@ -589,11 +592,13 @@
 				class="border-surface-800 grid grid-cols-1 border-t-2 border-l-2 @[38rem]:grid-cols-2 @[60rem]:grid-cols-3"
 			>
 				{#each filteredArticles.slice(0, visibleCount) as article, index (article.id ?? article.slug)}
+					{@const showCardCover =
+						Boolean(article.cover_image_url) && !failedCardCoverUrls.has(article.cover_image_url)}
 					<a
 						class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 flex h-full min-w-0 flex-col justify-between border-r-2 border-b-2 transition hover:no-underline"
 						href={resolveArticleCardHref(article)}
 					>
-						{#if article.cover_image_url}
+						{#if showCardCover}
 							<div
 								class="border-surface-800 relative aspect-[16/9] w-full overflow-hidden border-b-2"
 							>
@@ -609,6 +614,7 @@
 									width="768"
 									height="432"
 									decoding="async"
+									use:watchImageError={() => failedCardCoverUrls.add(article.cover_image_url)}
 								/>
 								<span
 									class="bg-primary-500 text-surface-950 absolute top-0 left-0 px-3 py-1.5 text-xs font-black tracking-[0.2em] uppercase"
@@ -625,7 +631,7 @@
 									>
 										{String(index + 1).padStart(2, '0')}
 									</span>
-									{#if !article.cover_image_url}
+									{#if !showCardCover}
 										<span
 											class="bg-secondary-500 text-surface-50 px-2.5 py-1 text-xs font-black tracking-[0.18em] wrap-anywhere uppercase"
 										>
