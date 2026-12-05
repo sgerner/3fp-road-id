@@ -39,7 +39,8 @@
 		"lint:prettier": "prettier --check --cache --cache-strategy content --cache-location .cache/prettier .",
 		"lint:js": "eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .",
 		"lint:svelte": "eslint --no-error-on-unmatched-pattern --max-warnings=0 '**/*.svelte' '**/*.svelte.js' '**/*.svelte.ts'",
-		"audit": "npm audit"
+		"audit": "npm audit --omit=dev",
+		"audit:all": "npm audit"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
@@ -95,7 +96,7 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"overrides": {
-		"dompurify": "3.4.18",
+		"dompurify": "3.5.1",
 		"htmlparser2": "12.0.0",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
