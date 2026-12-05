@@ -164,3 +164,30 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=40 \
             3fp-deploy@45.142.194.24
+      - name: Verify external Farin ingress and host headers
+        run: |
+          run_with_retries() {
+            local label="$1"
+            shift
+            local max_attempts=5
+            local retry_delay_seconds=5
+            local attempt
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              if "$@"; then
+                return 0
+              fi
+              if ((attempt < max_attempts)); then
+                printf '%s attempt %d/%d failed; retrying in %ss.\n' \
+                  "$label" "$attempt" "$max_attempts" "$retry_delay_seconds" >&2
+                sleep "$retry_delay_seconds"
+              fi
+            done
+            printf '%s failed after %d attempts. Leaving 3fp-web running without rollback; inspect Caddy (/root/wazi2/ops/Caddyfile) and Cloudflare edge routing.\n' \
+              "$label" "$max_attempts" >&2
+            return 1
+          }
+
+          run_with_retries 'Host header verification' \
+            bash ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
+          run_with_retries 'Farin ingress verification' \
+            bash ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --skip-header-matrix
