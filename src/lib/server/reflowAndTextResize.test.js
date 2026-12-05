@@ -1605,10 +1605,37 @@ function buildMembershipRouteFixtures() {
 	];
 
 	return {
+		unclaimedHandoff: {
+			pathname: '/groups/tempe-bicycle-action-group/membership',
+			data: {
+				group: {
+					...group,
+					website_url: 'https://biketempe.example.org/membership/how-to-join-and-volunteer',
+					how_to_join_instructions:
+						'Join rides at https://biketempe.example.org/calendar/first-friday-community-rollout or email membership@biketempe.example.org.'
+				},
+				is_claimed: false,
+				turnstile_enabled: false,
+				current_user_id: null,
+				current_user_email: '',
+				current_user_profile: null,
+				program_data: {
+					group,
+					program: null,
+					tiers: [],
+					stripe_connection: null,
+					form_fields: []
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
 		guestFree: {
 			pathname: '/groups/tempe-bicycle-action-group/membership',
 			data: {
 				group,
+				is_claimed: true,
 				turnstile_enabled: false,
 				current_user_id: null,
 				current_user_email: '',
@@ -1629,6 +1656,7 @@ function buildMembershipRouteFixtures() {
 			pathname: '/groups/tempe-bicycle-action-group/membership?tier=tier-custom',
 			data: {
 				group,
+				is_claimed: true,
 				turnstile_enabled: false,
 				current_user_id: null,
 				current_user_email: '',
@@ -1649,6 +1677,7 @@ function buildMembershipRouteFixtures() {
 			pathname: '/groups/tempe-bicycle-action-group/membership?tier=tier-custom',
 			data: {
 				group,
+				is_claimed: true,
 				turnstile_enabled: false,
 				currentUser: { id: 'user-rider', email: 'rider@3fp.org' },
 				current_user_id: 'user-rider',
@@ -1674,6 +1703,7 @@ function buildMembershipRouteFixtures() {
 			pathname: '/groups/tempe-bicycle-action-group/membership',
 			data: {
 				group,
+				is_claimed: true,
 				turnstile_enabled: false,
 				currentUser: { id: 'user-applicant', email: 'applicant@3fp.org' },
 				current_user_id: 'user-applicant',
@@ -1703,6 +1733,7 @@ function buildMembershipRouteFixtures() {
 			pathname: '/groups/tempe-bicycle-action-group/membership',
 			data: {
 				group,
+				is_claimed: true,
 				turnstile_enabled: false,
 				currentUser: { id: 'user-member', email: 'member@3fp.org' },
 				current_user_id: 'user-member',
@@ -1778,8 +1809,9 @@ test('membership page contains mobile grids, sibling custom inputs, Current badg
 				);
 			};
 
-			// 1. Guest free, guest paid (with custom amount), and signed-in join states
+			// 1. Unclaimed handoff, guest free, guest paid (with custom amount), and signed-in join states
 			for (const [stateName, variant] of /** @type {const} */ ([
+				['unclaimedHandoff', fixtures.unclaimedHandoff],
 				['guestFree', fixtures.guestFree],
 				['guestPaid', fixtures.guestPaid],
 				['joinCustom', fixtures.joinCustom]
