@@ -2,6 +2,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import safetyReport from '../content/safetyReport.json' with { type: 'json' };
 import { sanitizeAltText } from '#lib/learn/altText.js';
 import { extractMarkdownHeadings, renderLearnMarkdown } from '#lib/learn/markdown.js';
+import { resolveLearnAssetArchiveUrl, rewriteLearnWikiArchiveUrl } from '#lib/learn/wikiArchive.js';
 import {
 	THREE_FEET_LAWS,
 	THREE_FEET_LAWS_LAST_REVIEWED,
@@ -298,8 +299,12 @@ export async function enrichLearnArticleCards(supabase, rows = []) {
 			article_embedding: _embedding,
 			...lightweight
 		} = item;
+		const rewrittenCover = lightweight.cover_image_url
+			? rewriteLearnWikiArchiveUrl(lightweight.cover_image_url) || lightweight.cover_image_url
+			: (lightweight.cover_image_url ?? null);
 		return {
 			...lightweight,
+			cover_image_url: rewrittenCover,
 			card_excerpt
 		};
 	});
@@ -1076,17 +1081,41 @@ export async function buildLearnArticleView(
 		markdown: article?.body_markdown || ''
 	});
 
-	const matchingCoverAsset = article?.cover_image_url
-		? (assets || []).find((asset) => asset?.public_url === article.cover_image_url)
+	const rawCoverImageUrl = safeTrim(article?.cover_image_url);
+	const normalizedAssets = (assets || []).map((asset) => {
+		const archiveUrl = resolveLearnAssetArchiveUrl(asset);
+		return {
+			...asset,
+			public_url: archiveUrl || asset?.public_url || null,
+			uploadedByProfile: profiles.get(asset.uploaded_by_user_id) ?? null
+		};
+	});
+	const rewrittenCoverFromUrl = rawCoverImageUrl
+		? rewriteLearnWikiArchiveUrl(rawCoverImageUrl)
 		: null;
+	const matchingCoverAsset = rawCoverImageUrl
+		? (assets || []).find((asset, idx) => {
+				const normalizedUrl = normalizedAssets[idx]?.public_url;
+				return (
+					asset?.public_url === rawCoverImageUrl ||
+					(rewrittenCoverFromUrl && normalizedUrl === rewrittenCoverFromUrl)
+				);
+			})
+		: null;
+	const resolvedCoverImageUrl =
+		rewrittenCoverFromUrl ||
+		(matchingCoverAsset ? resolveLearnAssetArchiveUrl(matchingCoverAsset) : null) ||
+		article?.cover_image_url ||
+		null;
 	const coverImageAlt =
 		sanitizeAltText(matchingCoverAsset?.alt_text || '', {
 			fileName: matchingCoverAsset?.file_name || '',
-			imageUrl: article?.cover_image_url || ''
+			imageUrl: resolvedCoverImageUrl || rawCoverImageUrl
 		}) || safeTrim(article?.title);
 
 	return {
 		...article,
+		cover_image_url: resolvedCoverImageUrl,
 		coverImageAlt,
 		bodyHtml,
 		headings,
@@ -1097,6 +1126,9 @@ export async function buildLearnArticleView(
 		editorProfile: profiles.get(article?.updated_by_user_id) ?? null,
 		revisions: (revisions || []).map((revision) => ({
 			...revision,
+			cover_image_url: revision?.cover_image_url
+				? rewriteLearnWikiArchiveUrl(revision.cover_image_url) || revision.cover_image_url
+				: (revision?.cover_image_url ?? null),
 			authorProfile: profiles.get(revision.created_by_user_id) ?? null
 		})),
 		comments: await Promise.all(
@@ -1106,9 +1138,6 @@ export async function buildLearnArticleView(
 				bodyHtml: await renderLearnMarkdown(comment.body_markdown || '')
 			}))
 		),
-		assets: (assets || []).map((asset) => ({
-			...asset,
-			uploadedByProfile: profiles.get(asset.uploaded_by_user_id) ?? null
-		}))
+		assets: normalizedAssets
 	};
 }

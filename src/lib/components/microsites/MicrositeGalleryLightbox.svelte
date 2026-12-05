@@ -1,14 +1,19 @@
 <script>
 	import { onMount } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
+	import IconImage from '@lucide/svelte/icons/image';
 	import IconX from '@lucide/svelte/icons/x';
+	import { watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let { images = [], startIndex = 0, onClose = () => {} } = $props();
 	let dialog;
 	let closeButton;
 	let imageIndex = $state(0);
+	/** @type {SvelteSet<string>} */
+	const failedLightboxHrefs = new SvelteSet();
 
 	onMount(() => {
 		imageIndex = Math.max(0, Math.min(startIndex, images.length - 1));
@@ -69,11 +74,20 @@
 			</button>
 		</div>
 		<div class="lightbox-stage">
-			<img
-				src={images[imageIndex]?.href}
-				alt={images[imageIndex]?.title || ''}
-				class="lightbox-image"
-			/>
+			{#if images[imageIndex]?.href && !failedLightboxHrefs.has(images[imageIndex].href)}
+				<img
+					src={images[imageIndex]?.href}
+					alt={images[imageIndex]?.title || ''}
+					class="lightbox-image"
+					use:watchImageError={() =>
+						images[imageIndex]?.href && failedLightboxHrefs.add(images[imageIndex].href)}
+				/>
+			{:else}
+				<div class="text-surface-300 flex flex-col items-center justify-center gap-2 p-6 text-sm">
+					<IconImage class="h-8 w-8 opacity-75" />
+					<span>Photo unavailable</span>
+				</div>
+			{/if}
 			{#if images.length > 1}
 				<button
 					type="button"
@@ -91,7 +105,7 @@
 		</div>
 		{#if images.length > 1}
 			<div class="lightbox-thumbnails" role="group" aria-label="Choose a photo">
-				{#each images as image, index}
+				{#each images as image, index (image.id ?? (image.href || index))}
 					<button
 						type="button"
 						class="thumbnail {index === imageIndex ? 'active' : ''}"
@@ -99,7 +113,17 @@
 						aria-label="View image {index + 1}"
 						aria-current={index === imageIndex ? 'true' : undefined}
 					>
-						<img src={image.href} alt="" />
+						{#if image?.href && !failedLightboxHrefs.has(image.href)}
+							<img
+								src={image.href}
+								alt=""
+								use:watchImageError={() => failedLightboxHrefs.add(image.href)}
+							/>
+						{:else}
+							<span class="text-surface-300 flex h-full w-full items-center justify-center">
+								<IconImage class="h-4 w-4 opacity-75" />
+							</span>
+						{/if}
 					</button>
 				{/each}
 			</div>
