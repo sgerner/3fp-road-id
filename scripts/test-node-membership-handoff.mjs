@@ -461,7 +461,20 @@ function applyPostgrestFilters(rows, searchParams) {
 	return filtered;
 }
 
-function formatPostgrestResponse(rows, headers, status = 200) {
+function formatPostgrestResponse(rows, headers, status = 200, method = 'GET') {
+	const prefer = String(headers.get('prefer') || '');
+	const wantsExactCount = /\\bcount=exact\\b/i.test(prefer);
+	const baseHeaders = {
+		'content-type': 'application/json; charset=utf-8',
+		...(wantsExactCount
+			? {
+					'content-range': rows.length > 0 ? \`0-\${rows.length - 1}/\${rows.length}\` : '*/0'
+				}
+			: {})
+	};
+	if (method === 'HEAD') {
+		return new Response(null, { status, headers: baseHeaders });
+	}
 	const accept = String(headers.get('accept') || '');
 	if (accept.includes('application/vnd.pgrst.object+json')) {
 		if (rows.length !== 1) {
@@ -474,18 +487,18 @@ function formatPostgrestResponse(rows, headers, status = 200) {
 				}),
 				{
 					status: 406,
-					headers: { 'content-type': 'application/json; charset=utf-8' }
+					headers: baseHeaders
 				}
 			);
 		}
 		return new Response(JSON.stringify(rows[0]), {
 			status,
-			headers: { 'content-type': 'application/json; charset=utf-8' }
+			headers: baseHeaders
 		});
 	}
 	return new Response(JSON.stringify(rows), {
 		status,
-		headers: { 'content-type': 'application/json; charset=utf-8' }
+		headers: baseHeaders
 	});
 }
 
@@ -571,7 +584,18 @@ globalThis.fetch = async (input, init) => {
 			group_membership_application_answers: state.applicationAnswers,
 			group_memberships: [],
 			group_membership_tier_change_requests: [],
-			group_members: [],
+			group_members: [
+				{
+					group_id: '11111111-1111-4111-8111-111111111111',
+					user_id: '99999999-9999-4999-8999-999999999991',
+					role: 'owner'
+				},
+				{
+					group_id: '22222222-2222-4222-8222-222222222222',
+					user_id: '99999999-9999-4999-8999-999999999992',
+					role: 'owner'
+				}
+			],
 			donation_accounts: [],
 			group_site_configs: [],
 			group_site_pages: [],
@@ -582,7 +606,7 @@ globalThis.fetch = async (input, init) => {
 		};
 		const sourceRows = tables[table] ?? [];
 		const matched = applyPostgrestFilters(sourceRows, url.searchParams);
-		return formatPostgrestResponse(matched, req.headers, 200);
+		return formatPostgrestResponse(matched, req.headers, 200, req.method);
 	}
 
 	return new Response(JSON.stringify({}), {

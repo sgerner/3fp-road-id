@@ -48,7 +48,11 @@ function escapeAssistantHtml(value) {
 
 function cleanInternalPathCandidate(rawPath) {
 	const collapsed = '/' + String(rawPath || '').replace(/^\/+/, '');
-	const normalized = collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : '/';
+	const suffixIndex = collapsed.search(/[?#]/);
+	const rawPathname = suffixIndex >= 0 ? collapsed.slice(0, suffixIndex) : collapsed;
+	const suffix = suffixIndex >= 0 ? collapsed.slice(suffixIndex) : '';
+	const cleanPathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') : '/';
+	const normalized = `${cleanPathname}${suffix}`;
 	if (PLACEHOLDER_LEARN_PATH_PATTERN.test(normalized)) return '';
 	return isSafeInternalPath(normalized) ? normalized : '';
 }

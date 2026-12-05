@@ -2,6 +2,7 @@
 	import { navigateAfterMutation } from '#lib/client/navigation';
 	import { onMount } from 'svelte';
 	import {
+		DEFAULT_RIDE_EMAIL_TEMPLATES,
 		DEFAULT_RIDE_FORM,
 		MONTH_POSITION_OPTIONS,
 		RIDE_TIMEZONES,
@@ -10,6 +11,7 @@
 		WEEKDAY_OPTIONS
 	} from '#lib/rides/constants';
 	import { formatRideSchedule, getTimezoneShortName } from '#lib/calendar/monthGrid';
+	import { isValidLatLng, parseCoordinate } from '#lib/map/leaflet';
 	import {
 		applyRideHostingMode,
 		buildOccurrenceDraft,
@@ -333,11 +335,55 @@
 		};
 	}
 
+	function restoreDefaultEmailTemplates() {
+		form = {
+			...form,
+			emailTemplates: DEFAULT_RIDE_EMAIL_TEMPLATES.map((template, index) => ({
+				id: `new-template-${index + 1}`,
+				...template,
+				isActive: true
+			}))
+		};
+	}
+
+	function updateSeriesLocationField(prefix, field, value) {
+		const latKey = prefix === 'start' ? 'startLatitude' : 'endLatitude';
+		const lngKey = prefix === 'start' ? 'startLongitude' : 'endLongitude';
+		form = {
+			...form,
+			[field]: value,
+			[latKey]: '',
+			[lngKey]: ''
+		};
+	}
+
 	function updateTitle(value) {
 		form = { ...form, title: value };
 		if (!slugTouched) {
 			form = { ...form, slug: slugify(value) };
 		}
+	}
+
+	const MAX_FINISH_DISTANCE_KM = 500;
+
+	function haversineDistanceKm(startLat, startLng, endLat, endLng) {
+		if (!isValidLatLng(startLat, startLng) || !isValidLatLng(endLat, endLng)) {
+			return null;
+		}
+		const lat1 = (Number(parseCoordinate(startLat)) * Math.PI) / 180;
+		const lat2 = (Number(parseCoordinate(endLat)) * Math.PI) / 180;
+		const dLat = lat2 - lat1;
+		const dLng =
+			((Number(parseCoordinate(endLng)) - Number(parseCoordinate(startLng))) * Math.PI) / 180;
+		const sinLat = Math.sin(dLat / 2);
+		const sinLng = Math.sin(dLng / 2);
+		const a = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+		return 2 * 6371 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+	}
+
+	function isWithinFinishDistance(startLat, startLng, endLat, endLng) {
+		const distanceKm = haversineDistanceKm(startLat, startLng, endLat, endLng);
+		return distanceKm === null || distanceKm <= MAX_FINISH_DISTANCE_KM;
 	}
 
 	async function geocodeLocation(query) {
@@ -362,8 +408,8 @@
 		const query =
 			prefix === 'start'
 				? form.startLocationAddress || form.startLocationName
-				: form.endLocationAddress || form.endLocationName;
-		if (!query) return;
+				: safeTrim(form.endLocationAddress);
+		if (!safeTrim(query)) return;
 
 		geocodeLoading = prefix;
 		geocodeError = '';
@@ -381,6 +427,16 @@
 					timezone
 				};
 			} else {
+				if (
+					!isWithinFinishDistance(
+						form.startLatitude,
+						form.startLongitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					throw new Error('Matched finish location is more than 500 km from the start location.');
+				}
 				form = {
 					...form,
 					endLocationAddress: form.endLocationAddress || match.label,
@@ -396,54 +452,99 @@
 	}
 
 	async function ensureGeocodedForm() {
-		let nextForm = form;
+		let nextForm = { ...form };
 		let didUpdate = false;
+		let warningMessage = '';
 
-		if (
-			safeTrim(nextForm.startLocationAddress || nextForm.startLocationName) &&
-			(nextForm.startLatitude === '' ||
-				nextForm.startLatitude == null ||
-				nextForm.startLongitude === '' ||
-				nextForm.startLongitude == null)
-		) {
-			const match = await geocodeLocation(
-				nextForm.startLocationAddress || nextForm.startLocationName
-			);
-			if (match) {
-				const timezone =
-					(await resolveTimezoneForCoordinates(match.latitude, match.longitude)) ||
-					nextForm.timezone;
-				nextForm = {
-					...nextForm,
-					startLocationAddress: nextForm.startLocationAddress || match.label,
-					startLatitude: match.latitude,
-					startLongitude: match.longitude,
-					timezone
-				};
+		const startQuery = safeTrim(nextForm.startLocationAddress || nextForm.startLocationName);
+		if (!startQuery) {
+			if (
+				(nextForm.startLatitude !== '' && nextForm.startLatitude != null) ||
+				(nextForm.startLongitude !== '' && nextForm.startLongitude != null)
+			) {
+				nextForm.startLatitude = '';
+				nextForm.startLongitude = '';
 				didUpdate = true;
+			}
+		} else if (
+			nextForm.startLatitude === '' ||
+			nextForm.startLatitude == null ||
+			nextForm.startLongitude === '' ||
+			nextForm.startLongitude == null
+		) {
+			try {
+				const match = await geocodeLocation(startQuery);
+				if (match) {
+					const timezone =
+						(await resolveTimezoneForCoordinates(match.latitude, match.longitude).catch(
+							() => null
+						)) || nextForm.timezone;
+					nextForm = {
+						...nextForm,
+						startLocationAddress: nextForm.startLocationAddress || match.label,
+						startLatitude: match.latitude,
+						startLongitude: match.longitude,
+						timezone
+					};
+					didUpdate = true;
+				}
+			} catch (error) {
+				warningMessage =
+					error instanceof Error && error.message
+						? error.message
+						: 'Unable to geocode location right now.';
 			}
 		}
 
-		if (
-			safeTrim(nextForm.endLocationAddress || nextForm.endLocationName) &&
-			(nextForm.endLatitude === '' ||
-				nextForm.endLatitude == null ||
-				nextForm.endLongitude === '' ||
-				nextForm.endLongitude == null)
-		) {
-			const match = await geocodeLocation(nextForm.endLocationAddress || nextForm.endLocationName);
-			if (match) {
+		const endAddress = safeTrim(nextForm.endLocationAddress);
+		if (!endAddress) {
+			if (
+				(nextForm.endLatitude !== '' && nextForm.endLatitude != null) ||
+				(nextForm.endLongitude !== '' && nextForm.endLongitude != null)
+			) {
 				nextForm = {
 					...nextForm,
-					endLocationAddress: nextForm.endLocationAddress || match.label,
-					endLatitude: match.latitude,
-					endLongitude: match.longitude
+					endLatitude: '',
+					endLongitude: ''
 				};
 				didUpdate = true;
+			}
+		} else if (
+			nextForm.endLatitude === '' ||
+			nextForm.endLatitude == null ||
+			nextForm.endLongitude === '' ||
+			nextForm.endLongitude == null
+		) {
+			try {
+				const match = await geocodeLocation(endAddress);
+				if (
+					match &&
+					isWithinFinishDistance(
+						nextForm.startLatitude,
+						nextForm.startLongitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					nextForm = {
+						...nextForm,
+						endLatitude: match.latitude,
+						endLongitude: match.longitude
+					};
+					didUpdate = true;
+				}
+			} catch (error) {
+				if (!warningMessage) {
+					warningMessage =
+						error instanceof Error && error.message
+							? error.message
+							: 'Unable to geocode location right now.';
+				}
 			}
 		}
 
 		if (didUpdate) form = nextForm;
+		if (warningMessage) geocodeError = warningMessage;
 		return nextForm;
 	}
 
@@ -456,8 +557,12 @@
 			const targetRideId = rideId || createdRideId;
 			const isUpdatingExisting = manageMode || Boolean(targetRideId);
 			const endpoint = isUpdatingExisting ? `/api/rides/${targetRideId}` : '/api/rides';
-			await ensureGeocodedForm();
-			const payload = buildPayload();
+			const geocodedForm = await ensureGeocodedForm();
+			const payload = buildRideSavePayload(geocodedForm, {
+				sponsorshipGroupId,
+				sponsorshipMessage,
+				cancelPendingSponsorship
+			});
 			if (isUpdatingExisting && applyFromOccurrenceStart) {
 				payload.cutoffStart = applyFromOccurrenceStart;
 			}
@@ -552,7 +657,7 @@
 				: isUpdatingExisting
 					? 'Ride updated.'
 					: 'Ride created.';
-			if (slug) {
+			if (slug && !geocodeError) {
 				try {
 					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
 						replace: isUpdatingExisting
@@ -841,12 +946,32 @@
 		};
 	}
 
+	function resolveOccurrenceReferenceStartCoords(draft) {
+		if (isValidLatLng(draft?.startLatitude, draft?.startLongitude)) {
+			return { latitude: draft.startLatitude, longitude: draft.startLongitude };
+		}
+		if (!safeTrim(draft?.startLocationAddress || draft?.startLocationName)) {
+			if (isValidLatLng(form.startLatitude, form.startLongitude)) {
+				return { latitude: form.startLatitude, longitude: form.startLongitude };
+			}
+			if (
+				isValidLatLng(initialRide?.activity?.start_latitude, initialRide?.activity?.start_longitude)
+			) {
+				return {
+					latitude: initialRide.activity.start_latitude,
+					longitude: initialRide.activity.start_longitude
+				};
+			}
+		}
+		return null;
+	}
+
 	async function geocodeOccurrence(prefix) {
 		if (!occurrenceDraft) return;
 		const query =
 			prefix === 'start'
 				? occurrenceDraft.startLocationAddress || occurrenceDraft.startLocationName
-				: occurrenceDraft.endLocationAddress || occurrenceDraft.endLocationName;
+				: safeTrim(occurrenceDraft.endLocationAddress);
 		if (!safeTrim(query)) return;
 
 		occurrenceGeocodeLoading = prefix;
@@ -862,6 +987,18 @@
 					startLongitude: match.longitude
 				};
 			} else {
+				const refStart = resolveOccurrenceReferenceStartCoords(occurrenceDraft);
+				if (
+					refStart &&
+					!isWithinFinishDistance(
+						refStart.latitude,
+						refStart.longitude,
+						match.latitude,
+						match.longitude
+					)
+				) {
+					throw new Error('Matched finish location is more than 500 km from the start location.');
+				}
 				occurrenceDraft = {
 					...occurrenceDraft,
 					endLocationAddress: occurrenceDraft.endLocationAddress || match.label,
@@ -901,19 +1038,28 @@
 			}
 		}
 
-		const endQuery = safeTrim(nextDraft.endLocationAddress || nextDraft.endLocationName);
-		if (!endQuery) {
+		const endAddress = safeTrim(nextDraft.endLocationAddress);
+		if (!endAddress) {
 			if (nextDraft.endLatitude !== null || nextDraft.endLongitude !== null) {
 				nextDraft.endLatitude = null;
 				nextDraft.endLongitude = null;
 				didUpdate = true;
 			}
 		} else if (nextDraft.endLatitude == null || nextDraft.endLongitude == null) {
-			const match = await geocodeLocation(endQuery).catch(() => null);
-			if (match) {
+			const match = await geocodeLocation(endAddress).catch(() => null);
+			const refStart = resolveOccurrenceReferenceStartCoords(nextDraft);
+			if (
+				match &&
+				(!refStart ||
+					isWithinFinishDistance(
+						refStart.latitude,
+						refStart.longitude,
+						match.latitude,
+						match.longitude
+					))
+			) {
 				nextDraft = {
 					...nextDraft,
-					endLocationAddress: nextDraft.endLocationAddress || match.label,
 					endLatitude: match.latitude,
 					endLongitude: match.longitude
 				};
@@ -1773,14 +1919,30 @@
 							</label>
 							<label class="block min-w-0 md:col-span-2">
 								<span class="label mb-1">Start location</span>
-								<input class="input" bind:value={form.startLocationName} placeholder="Meet at..." />
+								<input
+									class="input"
+									value={form.startLocationName}
+									oninput={(event) =>
+										updateSeriesLocationField(
+											'start',
+											'startLocationName',
+											event.currentTarget.value
+										)}
+									placeholder="Meet at..."
+								/>
 							</label>
 							<label class="block min-w-0 md:col-span-2">
 								<span class="label mb-1">Start address</span>
 								<div class="flex flex-wrap gap-2">
 									<input
 										class="input min-w-0 flex-1"
-										bind:value={form.startLocationAddress}
+										value={form.startLocationAddress}
+										oninput={(event) =>
+											updateSeriesLocationField(
+												'start',
+												'startLocationAddress',
+												event.currentTarget.value
+											)}
 										placeholder="123 Main St, City, ST"
 									/>
 									<button
@@ -1797,7 +1959,9 @@
 								<span class="label mb-1">End location</span>
 								<input
 									class="input"
-									bind:value={form.endLocationName}
+									value={form.endLocationName}
+									oninput={(event) =>
+										updateSeriesLocationField('end', 'endLocationName', event.currentTarget.value)}
 									placeholder="Optional finish point"
 								/>
 							</label>
@@ -1806,7 +1970,13 @@
 								<div class="flex flex-wrap gap-2">
 									<input
 										class="input min-w-0 flex-1"
-										bind:value={form.endLocationAddress}
+										value={form.endLocationAddress}
+										oninput={(event) =>
+											updateSeriesLocationField(
+												'end',
+												'endLocationAddress',
+												event.currentTarget.value
+											)}
 										placeholder="Optional finish address"
 									/>
 									<button
@@ -2090,17 +2260,35 @@
 					<div class="editor-section-header flex-wrap">
 						<div class="editor-section-icon"><IconMail class="h-4 w-4" /></div>
 						<h2 class="editor-section-title">Reminder Emails</h2>
-						<button
-							type="button"
-							class="btn btn-sm preset-outlined-secondary-500 ml-auto min-h-11 gap-1"
-							onclick={addEmailTemplate}
-						>
-							<IconPlus class="h-3.5 w-3.5" />
-							Add template
-						</button>
+						<div class="ml-auto flex flex-wrap items-center gap-2">
+							{#if !form.emailTemplates.length}
+								<button
+									type="button"
+									class="btn btn-sm border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-11 gap-1 border"
+									onclick={restoreDefaultEmailTemplates}
+								>
+									<IconUndo2 class="h-3.5 w-3.5" aria-hidden="true" />
+									Restore default reminder
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="btn btn-sm border-surface-300 text-surface-50 hover:bg-surface-800 min-h-11 gap-1 border"
+								onclick={addEmailTemplate}
+							>
+								<IconPlus class="h-3.5 w-3.5" aria-hidden="true" />
+								Add template
+							</button>
+						</div>
 					</div>
 					<div class="p-5 pt-4">
 						<div class="space-y-4">
+							{#if !form.emailTemplates.length}
+								<p class="text-sm opacity-70">
+									No reminder emails configured. Add a custom template or restore the default
+									day-before reminder.
+								</p>
+							{/if}
 							{#each form.emailTemplates as template (template.id)}
 								<div class="border-surface-500 min-w-0 border p-4">
 									<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -2716,6 +2904,10 @@
 	/* ── Section cards ── */
 	.editor-section {
 		overflow: hidden;
+	}
+
+	.editor-section:has(:global([role='combobox'][aria-expanded='true'])) {
+		overflow: visible;
 	}
 
 	.editor-section :global(.btn) {

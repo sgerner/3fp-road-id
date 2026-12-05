@@ -62,7 +62,7 @@
 		<button
 			bind:this={openBtnEl}
 			type="button"
-			class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.18em] uppercase transition"
+			class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
 			onclick={() => openGuide('', openBtnEl)}
 		>
 			<span>Ask the library</span>

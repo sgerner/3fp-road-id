@@ -24,12 +24,7 @@ const SAFE_ERRORS = {
 	sync_failed: 'The provider sync failed. It will retry automatically.'
 };
 
-export function providerSyncBackoffMs(consecutiveFailures) {
-	const failures = Math.max(1, Math.floor(Number(consecutiveFailures) || 1));
-	return Math.min(5 * 60_000 * 2 ** Math.min(failures - 1, 8), 24 * 60 * 60_000);
-}
-
-export function sanitizeProviderSyncError(error, provider) {
+function sanitizeProviderSyncError(error, provider) {
 	const name = String(error?.name || '');
 	const type = String(error?.type || '');
 	const code = String(error?.code || '');

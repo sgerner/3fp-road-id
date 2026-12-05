@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { MAIN_ORG_DONATION_ACCOUNT_ID, isFlagshipGroupSlug } from '#lib/donations/constants';
 import { supabase } from '#lib/supabaseClient';
 import { listGroupAssetBuckets, getGroupAssetsReadClient } from '#lib/server/groupAssets';
 import { listPublishedGroupNewsSummaries, loadGroupNewsArchive } from '#lib/server/groupNews';
@@ -16,16 +17,13 @@ import {
 import {
 	buildMicrositeChildHref,
 	deriveMicrositeCapabilities,
-	resolveMicrositeActionHref
+	resolveMicrositeActionHref,
+	scopeGroupAssetBuckets
 } from '#lib/microsites/capabilities';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { buildMicrositeThemeStyle, normalizePalette } from '#lib/microsites/theme';
 import { THREE_FEET_PLEASE_COLORS } from '#lib/microsites/threeFeetPlease';
-import {
-	isTbagLegacyUrl,
-	mapTbagLegacyUrl,
-	TBAG_COLORS
-} from '#lib/microsites/tempeBicycleActionGroup';
+import { mapTbagLegacyUrl, TBAG_COLORS } from '#lib/microsites/tempeBicycleActionGroup';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	getPublicMembershipProgram,
@@ -810,11 +808,24 @@ async function loadGroupByMicrositeSlug(normalizedSlug, rawSlug, supabaseClient 
 }
 
 /**
- * @param {string} groupId
+ * @param {string | Record<string, any>} groupOrId
  * @param {any} [supabaseClient]
  */
-async function loadDonationEnabled(groupId, supabaseClient = null) {
+async function loadDonationEnabled(groupOrId, supabaseClient = null) {
 	const db = supabaseClient ?? pickGroupSiteClient();
+	const group = groupOrId && typeof groupOrId === 'object' ? groupOrId : null;
+	const groupId = group ? group.id : groupOrId;
+	if (isFlagshipGroupSlug(group?.slug)) {
+		const { data: mainAccount } = await db
+			.from('donation_accounts')
+			.select('stripe_account_id,charges_enabled')
+			.eq('id', MAIN_ORG_DONATION_ACCOUNT_ID)
+			.maybeSingle();
+		if (mainAccount?.stripe_account_id && mainAccount?.charges_enabled) {
+			return true;
+		}
+	}
+	if (!groupId) return false;
 	const { data } = await db
 		.from('donation_accounts')
 		.select('stripe_account_id,charges_enabled')
@@ -1108,24 +1119,11 @@ function buildActionButtons(group, primaryCta, { basePath = '', capabilities }) 
 	return actions.slice(0, 3);
 }
 
-function internalizeTbagAssetBuckets(assetBuckets = []) {
-	const mapAsset = (asset) => {
-		if (!asset?.isLink) return asset;
-		const sourceHref = cleanText(asset?.metadata?.source_url) || asset.href;
-		if (!isTbagLegacyUrl(sourceHref)) return asset;
-		const href = mapTbagLegacyUrl(sourceHref);
-		return { ...asset, href, external_url: href };
-	};
-	const mapAssets = (assets = []) => assets.map(mapAsset);
-
-	return assetBuckets.map((bucket) => ({
-		...bucket,
-		assets: mapAssets(bucket.assets),
-		image_assets: mapAssets(bucket.image_assets),
-		file_assets: mapAssets(bucket.file_assets),
-		document_assets: mapAssets(bucket.document_assets),
-		link_assets: mapAssets(bucket.link_assets)
-	}));
+function internalizeTbagAssetBuckets(assetBuckets = [], basePath = '') {
+	return scopeGroupAssetBuckets(assetBuckets, {
+		basePath,
+		internalizeTbag: true
+	});
 }
 
 /**
@@ -1136,6 +1134,7 @@ function internalizeTbagAssetBuckets(assetBuckets = []) {
  *   search?: string,
  *   openSlug?: string,
  *   clampPage?: boolean,
+ *   basePath?: string,
  *   supabaseClient?: any
  * }} [options]
  */
@@ -1147,6 +1146,7 @@ export async function loadMicrositeNewsArchive(
 		search = '',
 		openSlug = '',
 		clampPage = false,
+		basePath = '',
 		supabaseClient = null
 	} = {}
 ) {
@@ -1158,7 +1158,8 @@ export async function loadMicrositeNewsArchive(
 		page,
 		pageSize,
 		search,
-		openSlug
+		openSlug,
+		basePath
 	});
 }
 
@@ -1336,7 +1337,7 @@ async function loadGroupMicrositeUncached({
 		needsMembership
 			? loadMembershipSummary(fetchImpl, group.slug, { useServiceClient: !supabaseClient })
 			: Promise.resolve(EMPTY_MEMBERSHIP),
-		needsDonation ? loadDonationEnabled(group.id, db).catch(() => false) : Promise.resolve(false),
+		needsDonation ? loadDonationEnabled(group, db).catch(() => false) : Promise.resolve(false),
 		needsTaxonomy
 			? loadGroupTaxonomy(fetchImpl, group.id)
 			: Promise.resolve({ audiences: [], disciplines: [], skills: [] }),
@@ -1345,7 +1346,9 @@ async function loadGroupMicrositeUncached({
 			? loadInstagramPostsForGroup({ serviceSupabase: db, group }).catch(() => EMPTY_INSTAGRAM_FEED)
 			: Promise.resolve(EMPTY_INSTAGRAM_FEED)
 	]);
-	const assetBuckets = isTbagSite ? internalizeTbagAssetBuckets(rawAssetBuckets) : rawAssetBuckets;
+	const assetBuckets = isTbagSite
+		? internalizeTbagAssetBuckets(rawAssetBuckets, basePath)
+		: scopeGroupAssetBuckets(rawAssetBuckets, { basePath });
 
 	const widgetRides = buildMicrositeRideWidgetRides({
 		allRides,
@@ -1460,6 +1463,10 @@ async function loadGroupMicrositeUncached({
 		membershipTiers: membership.tiers,
 		membershipFormFields: membership.formFields,
 		donationEnabled,
-		donationUrl: donationEnabled ? `/donate?group=${encodeURIComponent(group.slug)}` : ''
+		donationUrl: donationEnabled
+			? isFlagshipGroupSlug(group.slug)
+				? '/donate'
+				: `/donate?group=${encodeURIComponent(group.slug)}`
+			: ''
 	};
 }

@@ -1,35 +1,38 @@
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
+import { isFlagshipGroupSlug } from '#lib/donations/constants';
 import { cleanGroupAssetBucket } from '#lib/groups/assets';
+import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities';
+import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { getGroupAssetsReadClient, listGroupAssetBuckets } from '#lib/server/groupAssets';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 
 export const load = async ({ params, cookies, url }) => {
+	const requestedSlug = String(params.slug || '').trim();
+	const { accessToken, user } = await resolveVerifiedSession(cookies);
+	const isAuthenticated = Boolean(accessToken && user?.id);
+
+	if (!isAuthenticated && isFlagshipGroupSlug(requestedSlug)) {
+		throw redirect(308, `/3feetplease/assets${url.search || ''}`);
+	}
+
 	const supabase = getGroupAssetsReadClient();
 	const { data: group, error: groupError } = await supabase
 		.from('groups')
-		.select('id,slug,name,logo_url,is_published')
-		.eq('slug', params.slug)
+		.select('id,slug,microsite_slug,name,logo_url,is_published')
+		.eq('slug', requestedSlug)
 		.maybeSingle();
 
 	if (groupError) throw error(500, groupError.message);
-	if (!group) throw error(404, 'Group not found.');
-
-	const buckets = await listGroupAssetBuckets(supabase, group.id, { includeEmpty: true }).catch(
-		(err) => {
-			throw error(500, err?.message || 'Failed to load assets.');
+	if (!group) {
+		if (isFlagshipGroupSlug(requestedSlug)) {
+			throw redirect(308, `/3feetplease/assets${url.search || ''}`);
 		}
-	);
-	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
-	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');
+		throw error(404, 'Group not found.');
+	}
 
-	const bucketParam = cleanGroupAssetBucket(url.searchParams.get('bucket'));
-	const hasBucketParam = bucketsWithAssets.some((bucket) => bucket.slug === bucketParam);
-	const activeBucket = hasBucketParam ? bucketParam : bucketsWithAssets[0].slug;
-
-	const { accessToken, user } = await resolveVerifiedSession(cookies);
 	let canEdit = false;
-	if (accessToken && user?.id) {
+	if (isAuthenticated) {
 		try {
 			const requestSupabase = createRequestSupabaseClient(accessToken);
 			const { data: profile } = await requestSupabase
@@ -55,6 +58,33 @@ export const load = async ({ params, cookies, url }) => {
 			canEdit = false;
 		}
 	}
+
+	if (!canEdit) {
+		if (isFlagshipGroupSlug(group.slug || requestedSlug)) {
+			throw redirect(308, `/3feetplease/assets${url.search || ''}`);
+		}
+		if (group.is_published !== true) {
+			throw error(404, 'Group not found.');
+		}
+	}
+
+	const rawBuckets = await listGroupAssetBuckets(supabase, group.id, { includeEmpty: true }).catch(
+		(err) => {
+			throw error(500, err?.message || 'Failed to load assets.');
+		}
+	);
+	const normalizedMicrositeSlug = normalizeMicrositeSlug(group.microsite_slug);
+	const basePath = normalizedMicrositeSlug ? `/${encodeURIComponent(normalizedMicrositeSlug)}` : '';
+	const buckets = scopeGroupAssetBuckets(rawBuckets, {
+		basePath,
+		internalizeTbag: Boolean(normalizedMicrositeSlug)
+	});
+	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
+	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');
+
+	const bucketParam = cleanGroupAssetBucket(url.searchParams.get('bucket'));
+	const hasBucketParam = bucketsWithAssets.some((bucket) => bucket.slug === bucketParam);
+	const activeBucket = hasBucketParam ? bucketParam : bucketsWithAssets[0].slug;
 
 	return {
 		group,

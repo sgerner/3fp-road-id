@@ -599,12 +599,27 @@
 	const activePrintfulStatus = $derived(
 		cleanText(form?.printfulStatus) || (!form ? cleanText(data.printfulStatus) : '')
 	);
+	const printfulReconnectRequired = $derived.by(() => {
+		if (activePrintfulStatus === 'connected') return false;
+		if (data?.printfulReconnectRequired === true) return true;
+		const account = data?.printfulAccount;
+		if (!account) return false;
+		if (account.disconnected_at) return true;
+		if (account.refresh_token_expires_at) {
+			const expMs = Date.parse(account.refresh_token_expires_at);
+			if (Number.isFinite(expMs) && expMs <= Date.now()) return true;
+		}
+		return /refresh[_\s-]*token|invalid_grant|not connected for this merch store|re-?authorize/i.test(
+			cleanText(account.last_error)
+		);
+	});
 	const hasPageNotice = $derived(
 		Boolean(
 			form?.error ||
 			form?.success ||
 			(!form && data.updated && updateMessages[data.updated]) ||
-			activePrintfulStatus
+			activePrintfulStatus ||
+			printfulReconnectRequired
 		)
 	);
 </script>
@@ -678,7 +693,7 @@
 
 			{#if activePrintfulStatus === 'connected'}
 				<AdminNotice tone="success" title="Printful Connected">
-					Printful connected successfully. Choose a store below to sync your catalog.
+					Printful connected successfully. Catalog sync and live carrier rates are active.
 				</AdminNotice>
 			{:else if activePrintfulStatus === 'disconnected'}
 				<AdminNotice tone="warning" title="Printful Disconnected">
@@ -687,6 +702,23 @@
 			{:else if activePrintfulStatus === 'error'}
 				<AdminNotice tone="error" title="Printful Connection Failed">
 					Printful connection failed{data.printfulReason ? `: ${data.printfulReason}` : '.'}
+				</AdminNotice>
+			{:else if printfulReconnectRequired}
+				<AdminNotice tone="error" title="Printful Reconnection Required">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<span>
+							Printful authorization has expired or disconnected. Apparel checkout is paused until
+							an administrator reconnects Printful{data.printfulAccount?.last_error
+								? ` (${data.printfulAccount.last_error})`
+								: '.'}
+						</span>
+						<a
+							class="btn btn-sm preset-filled-primary-500 shrink-0"
+							href="/api/merch/partners/printful/start?recipient=main"
+						>
+							Reconnect Printful
+						</a>
+					</div>
 				</AdminNotice>
 			{/if}
 		</div>
@@ -764,15 +796,21 @@
 								<div class="min-w-[16rem] flex-1 text-sm">
 									<div class="flex items-center gap-2 font-black uppercase">
 										<span
-											class="h-2.5 w-2.5 shrink-0 {data.printfulAccount?.connected_at
-												? 'bg-success-500'
-												: 'bg-surface-400'}"
+											class="h-2.5 w-2.5 shrink-0 {printfulReconnectRequired
+												? 'bg-error-500'
+												: data.printfulAccount?.connected_at &&
+													  !data.printfulAccount?.disconnected_at
+													? 'bg-success-500'
+													: 'bg-surface-400'}"
 											aria-hidden="true"
 										></span>
 										<span>
-											{data.printfulAccount?.connected_at
-												? 'Printful Connected'
-												: 'Printful Not Connected'}
+											{printfulReconnectRequired
+												? 'Printful Reconnection Required'
+												: data.printfulAccount?.connected_at &&
+													  !data.printfulAccount?.disconnected_at
+													? 'Printful Connected'
+													: 'Printful Not Connected'}
 										</span>
 									</div>
 									{#if data.printfulAccount?.connected_at}
@@ -809,7 +847,7 @@
 									>
 										{data.printfulAccount?.connected_at ? 'Reconnect Printful' : 'Connect Printful'}
 									</a>
-									{#if data.printfulAccount?.connected_at}
+									{#if data.printfulAccount?.connected_at && !data.printfulAccount?.disconnected_at}
 										<form
 											method="POST"
 											action="?/disconnectPrintful"
@@ -823,7 +861,7 @@
 								</div>
 							</div>
 
-							{#if data.printfulAccount?.connected_at}
+							{#if data.printfulAccount?.connected_at && !data.printfulAccount?.disconnected_at}
 								<form
 									method="POST"
 									action="?/savePrintfulSettings"
