@@ -591,6 +591,27 @@ function signedLedgerAmount(row, accountId = null, normalSide = null) {
 	return Number.isSafeInteger(amount) ? amount : null;
 }
 
+/**
+ * @param {any} row
+ * @param {string | null} [normalSide]
+ */
+function signedFeedAmount(row, normalSide = null) {
+	const amount = Number(row?.amount_cents);
+	if (!Number.isSafeInteger(amount)) return null;
+	return normalSide === 'credit' ? -amount : amount;
+}
+
+function areLinkedCandidates(left, right) {
+	if (!left || !right || left.source === right.source) return false;
+	if (left.source === 'feed' && right.source === 'ledger') {
+		return Boolean(left.matched_entry_id && left.matched_entry_id === right.id);
+	}
+	if (left.source === 'ledger' && right.source === 'feed') {
+		return Boolean(right.matched_entry_id && right.matched_entry_id === left.id);
+	}
+	return false;
+}
+
 function canonicalDuplicateKey(row) {
 	const date = validIsoDate(dateOf(row)) || '';
 	const amount = Number(row?.amount_cents);
@@ -631,7 +652,7 @@ function evaluateStatementCandidates({
 			const amount =
 				source === 'ledger'
 					? signedLedgerAmount(row, accountId, normalSide)
-					: Number(row?.amount_cents);
+					: signedFeedAmount(row, normalSide);
 			if (amount === null || !Number.isSafeInteger(amount) || amount === 0) continue;
 			const currency = normalizeCurrency(row?.currency);
 			if (line.currency && currency && line.currency !== currency) continue;
@@ -775,7 +796,10 @@ export function matchReconciliationStatement({
 
 	const feedDuplicateCounts = new Map();
 	for (const row of feedRows) {
-		const key = canonicalDuplicateKey(row);
+		const key = canonicalDuplicateKey({
+			...row,
+			amount_cents: signedFeedAmount(row, normalSide)
+		});
 		feedDuplicateCounts.set(key, (feedDuplicateCounts.get(key) || 0) + 1);
 	}
 	const ledgerDuplicateCounts = new Map();
@@ -795,13 +819,15 @@ export function matchReconciliationStatement({
 				(row, index) =>
 					(row?.id ?? row?.client_id ?? `${candidate.source}-${index + 1}`) === candidate.id
 			);
-			const normalizedSource =
-				candidate.source === 'ledger' && sourceRow
-					? {
-							...sourceRow,
-							amount_cents: signedLedgerAmount(sourceRow, accountId, normalSide)
-						}
-					: sourceRow;
+			const normalizedSource = sourceRow
+				? {
+						...sourceRow,
+						amount_cents:
+							candidate.source === 'ledger'
+								? signedLedgerAmount(sourceRow, accountId, normalSide)
+								: signedFeedAmount(sourceRow, normalSide)
+					}
+				: sourceRow;
 			return (counts.get(canonicalDuplicateKey(normalizedSource || {})) || 0) > 1;
 		});
 		if (sameSource.length) {
@@ -811,8 +837,18 @@ export function matchReconciliationStatement({
 				candidate.reasons.push('duplicate source transaction');
 			}
 		}
-		const top = item.candidates[0];
-		const runnerUp = item.candidates[1];
+		const first = item.candidates[0];
+		const linkedFeedPartner =
+			first?.source === 'ledger'
+				? item.candidates.find(
+						(candidate) =>
+							areLinkedCandidates(first, candidate) && candidate.confidence === first.confidence
+					)
+				: null;
+		const top = linkedFeedPartner || first;
+		const runnerUp = item.candidates.find(
+			(candidate) => candidate !== top && !areLinkedCandidates(top, candidate)
+		);
 		const hasCloseAlternative = runnerUp && top.confidence - runnerUp.confidence < 0.05;
 		if (
 			top &&
@@ -844,9 +880,32 @@ export function matchReconciliationStatement({
 	for (const proposal of proposals) {
 		const candidate = proposal.candidate;
 		const key = `${candidate.source}:${candidate.id}`;
-		if (contestedIds.has(key) || assignedSourceIds.has(key)) continue;
+		const linkedFeedId =
+			candidate.source === 'ledger'
+				? (proposal.candidates.find((entry) => areLinkedCandidates(candidate, entry))?.id ??
+					feedRows.find((row) => row?.matched_entry_id === candidate.id)?.id ??
+					null)
+				: null;
+		const linkedEntryId = candidate.source === 'feed' ? candidate.matched_entry_id || null : null;
+		const partnerKey = linkedFeedId
+			? `feed:${linkedFeedId}`
+			: linkedEntryId
+				? `ledger:${linkedEntryId}`
+				: null;
+		if (
+			contestedIds.has(key) ||
+			assignedSourceIds.has(key) ||
+			(partnerKey && (contestedIds.has(partnerKey) || assignedSourceIds.has(partnerKey)))
+		) {
+			continue;
+		}
 		assignedSourceIds.add(key);
-		suggestedByLine.set(proposal.lineIndex, candidate);
+		if (partnerKey) assignedSourceIds.add(partnerKey);
+		suggestedByLine.set(proposal.lineIndex, {
+			...candidate,
+			feedItemId: candidate.source === 'feed' ? candidate.id : linkedFeedId,
+			entryId: candidate.source === 'ledger' ? candidate.id : linkedEntryId
+		});
 	}
 
 	const outputLines = candidatesByLine.map((item) => {
@@ -862,6 +921,8 @@ export function matchReconciliationStatement({
 				? {
 						source: candidate.source,
 						id: candidate.id,
+						feedItemId: candidate.feedItemId ?? null,
+						entryId: candidate.entryId ?? null,
 						confidence: candidate.confidence,
 						reason: candidate.reasons.join(', ')
 					}
@@ -873,7 +934,10 @@ export function matchReconciliationStatement({
 	});
 	const duplicateFeedGroups = new Map();
 	for (let index = 0; index < feedRows.length; index += 1) {
-		const key = canonicalDuplicateKey(feedRows[index]);
+		const key = canonicalDuplicateKey({
+			...feedRows[index],
+			amount_cents: signedFeedAmount(feedRows[index], normalSide)
+		});
 		const ids = duplicateFeedGroups.get(key) || [];
 		ids.push(feedRows[index]?.id ?? feedRows[index]?.client_id ?? `feed-${index + 1}`);
 		duplicateFeedGroups.set(key, ids);
@@ -1031,6 +1095,8 @@ export async function matchReconciliationStatementWithAi(input = {}, options = {
 		aiMatches.set(String(target.line.line_id), {
 			source: candidate.source,
 			id: candidate.id,
+			feedItemId: candidate.source === 'feed' ? candidate.id : null,
+			entryId: candidate.source === 'ledger' ? candidate.id : (candidate.matched_entry_id ?? null),
 			confidence: Math.min(0.9, confidence),
 			reason: asText(match.reason, 300) || 'Descriptions may refer to the same transaction.',
 			ai_assisted: true
@@ -1174,6 +1240,12 @@ export function suggestReconciliationResolutions({
 		}
 		if (exactLedger.length) {
 			const duplicate = exactLedger.length > 1;
+			const hasLinkedFeed = exactLedger.some((entry) =>
+				feedRows.some((feed) => feed?.matched_entry_id === entry.id)
+			);
+			if (!duplicate && (hasLinkedFeed || (normalSide === 'credit' && lineAmount > 0))) {
+				continue;
+			}
 			suggestions.push({
 				statement_line_id: lineId,
 				kind: duplicate ? 'possible_duplicate' : 'missing_feed_item',

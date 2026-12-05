@@ -40,6 +40,36 @@ async function readPage(factory, requestedPage) {
 	return { data: result.data ?? [], total, page, total_pages: totalPages, page_size: PAGE_SIZE };
 }
 
+export function applyLedgerSourceFilter(query, sourceValue) {
+	const source = String(sourceValue || '')
+		.trim()
+		.toLowerCase();
+	if (!source || source === 'all') return query;
+	switch (source) {
+		case 'opening_balance':
+			return query.eq('entry_type', 'opening_balance');
+		case 'mercury':
+			return query
+				.eq('source', 'bank_feed')
+				.or('metadata->>provider.eq.mercury,metadata->>mercury_internal_transfer.eq.true');
+		case 'stripe':
+			return query
+				.eq('source', 'bank_feed')
+				.in('metadata->>provider', ['stripe', 'stripe_financial_connections']);
+		case 'bank_csv':
+			return query
+				.eq('source', 'bank_feed')
+				.eq('metadata->>provider', 'manual')
+				.like('metadata->>source_transaction_id', 'csv:%');
+		case 'manual':
+			return query.or(
+				'and(source.eq.manual,entry_type.neq.opening_balance),and(source.eq.bank_feed,metadata->>provider.eq.manual,metadata->>source_transaction_id.like.manual:%)'
+			);
+		default:
+			return query.eq('source', source);
+	}
+}
+
 export async function loadAccountingHistory(db, groupId, params) {
 	const filters = accountingHistoryFilters(params);
 	const ledger = () => {
@@ -55,7 +85,7 @@ export async function loadAccountingHistory(db, groupId, params) {
 			.eq('group_id', groupId);
 		if (filters.ledger.q) query = query.ilike('description', literalPattern(filters.ledger.q));
 		if (filters.ledger.account) query = query.eq('filter_lines.account_id', filters.ledger.account);
-		if (filters.ledger.source) query = query.eq('source', filters.ledger.source);
+		if (filters.ledger.source) query = applyLedgerSourceFilter(query, filters.ledger.source);
 		if (filters.ledger.from) query = query.gte('entry_date', filters.ledger.from);
 		if (filters.ledger.to) query = query.lte('entry_date', filters.ledger.to);
 		return query.order('entry_date', { ascending: false }).order('id', { ascending: false });

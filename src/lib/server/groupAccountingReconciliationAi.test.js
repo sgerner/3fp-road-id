@@ -590,3 +590,75 @@ test('lazy AI setup throws for statement extraction when unconfigured and falls 
 	assert.equal(fallback.lines[0].suggested_match, null);
 	assert.equal(fallback.lines[0].needs_review, true);
 });
+
+test('credit-card charges match negative feed rows at exact confidence, emit feedItemId and entryId, and suppress false missing_feed_item warnings', () => {
+	const statementLines = [
+		{
+			line_id: 'card-charge-1',
+			transaction_date: '2026-08-12',
+			description: 'BIKE HELMET SHOP',
+			amount_cents: 8400,
+			currency: 'USD'
+		}
+	];
+	const feedRows = [
+		{
+			id: 'feed-card-1',
+			account_id: 'card-liability',
+			transaction_date: '2026-08-12',
+			description: 'BIKE HELMET SHOP',
+			amount_cents: -8400,
+			currency: 'USD',
+			status: 'posted',
+			matched_entry_id: 'entry-card-1'
+		}
+	];
+	const ledgerRows = [
+		{
+			id: 'entry-card-1',
+			entry_date: '2026-08-12',
+			description: 'BIKE HELMET SHOP',
+			currency: 'USD',
+			status: 'posted',
+			lines: [
+				{ account_id: 'supplies', debit_cents: 8400, credit_cents: 0 },
+				{ account_id: 'card-liability', debit_cents: 0, credit_cents: 8400 }
+			]
+		}
+	];
+
+	const matched = matchReconciliationStatement({
+		statementLines,
+		feedRows,
+		ledgerRows,
+		accountId: 'card-liability',
+		normalSide: 'credit'
+	});
+	assert.equal(matched.lines[0].needs_review, false);
+	assert.deepEqual(matched.lines[0].suggested_match, {
+		source: 'feed',
+		id: 'feed-card-1',
+		feedItemId: 'feed-card-1',
+		entryId: 'entry-card-1',
+		confidence: 0.99,
+		reason: 'exact signed amount, same date, similar description'
+	});
+
+	const linkedResolutions = suggestReconciliationResolutions({
+		statementLines,
+		feedRows,
+		ledgerRows,
+		accountId: 'card-liability',
+		normalSide: 'credit'
+	});
+	assert.deepEqual(linkedResolutions.suggestions, []);
+
+	const manualCardResolutions = suggestReconciliationResolutions({
+		statementLines,
+		feedRows: [],
+		ledgerRows,
+		accountId: 'card-liability',
+		normalSide: 'credit'
+	});
+	assert.deepEqual(manualCardResolutions.suggestions, []);
+});
