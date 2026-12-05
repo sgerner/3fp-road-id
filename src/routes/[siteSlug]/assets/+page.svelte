@@ -377,38 +377,69 @@
 					</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each filteredFiles as asset}
-						<a
-							href={asset.href}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="resource-row file-row sm:items-center"
-							data-scroll-reveal="stagger"
-						>
-							<div class="min-w-0 flex-1">
-								<h3 class="resource-title">{asset.title}</h3>
-								<p class="resource-subtext mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-									{#if asset.file_name}
-										<span>{asset.file_name}</span>
-									{/if}
-									{#if asset.sizeLabel}
-										<span>{asset.sizeLabel}</span>
-									{/if}
-									{#if asset.createdLabel}
-										<span>{asset.createdLabel}</span>
-									{/if}
-									{#if asset.bucketName}
-										<span>{asset.bucketName}</span>
-									{/if}
-								</p>
-							</div>
-							<span
-								class="file-action-label inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold sm:text-sm"
+					{#each filteredFiles as asset, idx (asset.id ?? `${asset.title}-${idx}`)}
+						{#if asset.isUnavailable}
+							<div
+								aria-disabled="true"
+								class="resource-row file-row file-row-unavailable"
+								data-scroll-reveal="stagger"
 							>
-								<IconFileText class="h-4 w-4" />
-								<span>{isPdfAsset(asset) ? 'Open PDF' : 'Open file'}</span>
-							</span>
-						</a>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<h3 class="resource-title resource-title-unavailable">{asset.title}</h3>
+										<span class="unavailable-badge">Unavailable</span>
+									</div>
+									<p
+										class="resource-subtext resource-subtext-unavailable mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs"
+									>
+										{#if asset.file_name}
+											<span>{asset.file_name}</span>
+										{/if}
+										{#if asset.sizeLabel}
+											<span>{asset.sizeLabel}</span>
+										{/if}
+										{#if asset.createdLabel}
+											<span>{asset.createdLabel}</span>
+										{/if}
+										{#if asset.bucketName}
+											<span>{asset.bucketName}</span>
+										{/if}
+									</p>
+								</div>
+							</div>
+						{:else}
+							<a
+								href={asset.href}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="resource-row file-row sm:items-center"
+								data-scroll-reveal="stagger"
+							>
+								<div class="min-w-0 flex-1">
+									<h3 class="resource-title">{asset.title}</h3>
+									<p class="resource-subtext mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+										{#if asset.file_name}
+											<span>{asset.file_name}</span>
+										{/if}
+										{#if asset.sizeLabel}
+											<span>{asset.sizeLabel}</span>
+										{/if}
+										{#if asset.createdLabel}
+											<span>{asset.createdLabel}</span>
+										{/if}
+										{#if asset.bucketName}
+											<span>{asset.bucketName}</span>
+										{/if}
+									</p>
+								</div>
+								<span
+									class="file-action-label inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold sm:text-sm"
+								>
+									<IconFileText class="h-4 w-4" />
+									<span>{isPdfAsset(asset) ? 'Open PDF' : 'Open file'}</span>
+								</span>
+							</a>
+						{/if}
 					{/each}
 				</div>
 			</div>
@@ -767,5 +798,41 @@
 	:global([data-color-mode='dark']) .file-action-label,
 	:global([data-color-mode='dark']) .cross-panel-link {
 		color: var(--color-primary-300, var(--color-primary-200));
+	}
+
+	.file-row-unavailable,
+	:global([data-color-mode='dark']) .file-row-unavailable {
+		border-radius: 0;
+		background: var(--color-surface-950);
+		border: 1px solid var(--color-surface-800);
+		cursor: default;
+	}
+
+	.file-row-unavailable:hover {
+		transform: none;
+		border-color: var(--color-surface-800);
+	}
+
+	h3.resource-title-unavailable,
+	:global([data-color-mode='dark']) h3.resource-title-unavailable {
+		color: var(--color-surface-50) !important;
+	}
+
+	.resource-subtext-unavailable,
+	:global([data-color-mode='dark']) .resource-subtext-unavailable {
+		color: var(--color-surface-300);
+	}
+
+	.unavailable-badge {
+		flex-shrink: 0;
+		border-radius: 0;
+		border: 1px solid var(--color-surface-700);
+		background: var(--color-surface-900);
+		color: var(--color-surface-300);
+		padding: 0.15rem 0.5rem;
+		font-size: 0.65rem;
+		font-weight: 900;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
 	}
 </style>
