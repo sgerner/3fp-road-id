@@ -1497,6 +1497,8 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	@media (max-width: 767px) {
+		.microsite-shell.site-tbag,
+		.microsite-shell.site-tbag[data-color-mode='dark'],
 		.microsite-shell.site-tbag.microsite-bg--cinematic {
 			background-attachment: scroll;
 			background-size:
@@ -1505,7 +1507,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 				160% 130%,
 				135% 125%,
 				100% 100%;
-			animation-duration: 40s;
+			animation: none;
 		}
 
 		.microsite-shell.site-tbag::before,
@@ -1522,6 +1524,8 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.microsite-shell.site-tbag,
+		.microsite-shell.site-tbag[data-color-mode='dark'],
 		.microsite-shell.site-tbag.microsite-bg--cinematic,
 		.microsite-shell.site-tbag::before {
 			animation: none;
@@ -1650,6 +1654,8 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	@media (max-width: 767px) {
+		.microsite-shell.site-advocacy,
+		.microsite-shell.site-advocacy[data-color-mode='dark'],
 		.microsite-shell.site-advocacy.microsite-bg--void,
 		.microsite-shell.site-advocacy.microsite-bg--cinematic,
 		.microsite-shell.site-advocacy.microsite-bg--aurora,
@@ -1661,7 +1667,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 				160% 130%,
 				135% 125%,
 				100% 100%;
-			animation-duration: 42s;
+			animation: none;
 		}
 
 		.microsite-shell.site-advocacy::before,
@@ -1678,6 +1684,8 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.microsite-shell.site-advocacy,
+		.microsite-shell.site-advocacy[data-color-mode='dark'],
 		.microsite-shell.site-advocacy.microsite-bg--void,
 		.microsite-shell.site-advocacy.microsite-bg--cinematic,
 		.microsite-shell.site-advocacy.microsite-bg--aurora,
