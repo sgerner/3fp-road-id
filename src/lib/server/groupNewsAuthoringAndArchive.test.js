@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
 import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
 	buildGroupUpdateEmailSnapshot,
@@ -431,6 +436,820 @@ test('editor, management route, and public archive templates enforce visibility,
 		archiveViewSource.indexOf('<style>')
 	);
 	assert.doesNotMatch(groupVariantMarkup, /\brounded-/);
+
+	// Updates Studio mobile wrapping, bounded delete dialog, and AI assistant placement above title
+	const learnEditorSource = readRepoFile('src/lib/components/learn/LearnEditor.svelte');
+	assert.match(managePageSource, /max-h-\[calc\(100dvh-2rem\)\]/);
+	assert.match(managePageSource, /overflow-y-auto/);
+	assert.match(managePageSource, /open:flex open:flex-col/);
+	assert.ok(
+		editorSource.indexOf('class="ai-assistant"') < editorSource.indexOf('id="update-title-field"'),
+		'AI assistant panel must stay positioned above the title field'
+	);
+	assert.match(editorSource, /flex-basis:\s*auto/);
+	assert.match(managePageSource, /@media\s*\(pointer:\s*coarse\)/);
+	assert.match(editorSource, /@media\s*\(pointer:\s*coarse\)/);
+	assert.match(learnEditorSource, /@media\s*\(pointer:\s*coarse\)/);
+});
+
+/**
+ * @param {any} t
+ */
+async function launchNewsStudioChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+function buildNewsStudioLayoutFixture() {
+	const group = {
+		id: 'group-tbag',
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'tbag',
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'United States',
+		logo_url: ''
+	};
+
+	const unbrokenDialogTitle =
+		'EmergencyRioSaladoMultiUsePathDetourAndMillAvenueBridgeNightLightingSchedule2026WithZeroSpacesInHeadlineForDialogOverflowCheck';
+
+	const posts = Array.from({ length: 128 }, (_, idx) => {
+		const dayNum = String((idx % 28) + 1).padStart(2, '0');
+		if (idx === 0) {
+			return {
+				id: 'post-active-pub',
+				slug: 'rio-salado-lighting-update',
+				title: 'Rio Salado Multi-Use Path Lighting & Wayfinding Upgrade Schedule',
+				summary: 'City crews begin installing low-glare LED path lighting next Monday.',
+				preview_text: 'City crews begin installing low-glare LED path lighting next Monday.',
+				body_markdown: 'Roll out at **8:00 AM** from Tempe Beach Park.',
+				is_published: true,
+				is_private: false,
+				published_at: '2026-11-28T18:00:00.000Z',
+				updated_at: '2026-11-28T18:00:00.000Z',
+				created_at: '2026-11-28T18:00:00.000Z'
+			};
+		}
+		if (idx === 1) {
+			return {
+				id: 'post-unbroken-title',
+				slug: 'unbroken-corridor-detour-headline',
+				title: unbrokenDialogTitle,
+				summary:
+					'Long unbroken corridor notice verifying mobile row wrapping and modal dialog bounds across 320px and 568x320 viewports.',
+				preview_text:
+					'Long unbroken corridor notice verifying mobile row wrapping and modal dialog bounds across 320px and 568x320 viewports.',
+				body_markdown: 'Detour signs posted along the south bank.',
+				is_published: true,
+				is_private: true,
+				published_at: '2026-11-27T18:00:00.000Z',
+				updated_at: '2026-11-27T18:00:00.000Z',
+				created_at: '2026-11-27T18:00:00.000Z'
+			};
+		}
+		if (idx === 2) {
+			return {
+				id: 'post-draft-3',
+				slug: 'winter-solstice-ride-draft',
+				title: 'Winter Solstice Luminary Roll Draft Notes',
+				summary: 'Route marshals meet 30 minutes early for light checks.',
+				preview_text: 'Route marshals meet 30 minutes early for light checks.',
+				body_markdown: 'Bring spare rechargeable tail lights.',
+				is_published: false,
+				is_private: false,
+				published_at: null,
+				updated_at: '2026-11-26T18:00:00.000Z',
+				created_at: '2026-11-26T18:00:00.000Z'
+			};
+		}
+		return {
+			id: `post-archive-${idx + 1}`,
+			slug: `archive-update-${idx + 1}`,
+			title: `Archive Community Update #${idx + 1}`,
+			summary: 'Monthly safe streets update.',
+			preview_text: 'Monthly safe streets update.',
+			body_markdown: 'Community update body.',
+			is_published: true,
+			is_private: false,
+			published_at: `2025-06-${dayNum}T12:00:00.000Z`,
+			updated_at: `2025-06-${dayNum}T12:00:00.000Z`,
+			created_at: `2025-06-${dayNum}T12:00:00.000Z`
+		};
+	});
+
+	const selectedPost = posts[0];
+
+	return {
+		group,
+		is_admin: true,
+		can_manage_social: true,
+		sponsorship_requests: [],
+		posts,
+		memberEmailCount: 142,
+		memberEmailCountsByStatus: {
+			active: 142,
+			past_due: 19,
+			cancelled: 34
+		},
+		emailAudienceStatusOptions: ['active', 'past_due', 'cancelled'],
+		selectedPost,
+		selectedSlug: selectedPost.slug,
+		initialValues: {
+			postId: selectedPost.id,
+			title: selectedPost.title,
+			slug: selectedPost.slug,
+			summary: selectedPost.summary,
+			bodyMarkdown: selectedPost.body_markdown,
+			isPrivate: false,
+			emailAudienceStatuses: ['active']
+		}
+	};
+}
+
+test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568 viewports, full-width post rows, non-colliding footer buttons, scrollable 568x320 dialogs, and 44px coarse-pointer targets across all 10 control groups', async (t) => {
+	const browser = await launchNewsStudioChromiumOrSkip(t);
+	if (!browser) return;
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/groups/tempe-bicycle-action-group/manage/news');
+				},
+				data: {
+					turnstileEnabled: false
+				}
+			};
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'$app/navigation': `
+			export function beforeNavigate() {}
+			export function afterNavigate() {}
+			export async function refreshAll() {}
+			export function replaceState(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+			export async function goto(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+		`,
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'virtual:NewsStudioShell.svelte': `
+			<script>
+				import ManageLayout from '/src/routes/groups/[slug]/manage/+layout.svelte';
+				import ManageNewsPage from '/src/routes/groups/[slug]/manage/news/+page.svelte';
+				let { data } = $props();
+			</script>
+			<ManageLayout {data}>
+				<ManageNewsPage {data} form={null} />
+			</ManageLayout>
+		`,
+		'virtual:news-studio-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import NewsStudioShell from 'virtual:NewsStudioShell.svelte';
+			mount(NewsStudioShell, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	const fixtureData = buildNewsStudioLayoutFixture();
+	const tempCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-news-studio-layout-'));
+
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
+	let handleRequest = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Starting');
+	};
+	const server = http.createServer((req, res) => handleRequest(req, res));
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		await browser.close();
+		fs.rmSync(tempCacheDir, { recursive: true, force: true });
+		throw new Error('Expected TCP server address');
+	}
+
+	const vite = await createViteServer({
+		root: repoRoot,
+		cacheDir: tempCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': path.resolve(repoRoot, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			noDiscovery: true,
+			include: ['@toast-ui/editor']
+		},
+		plugins: [
+			{
+				name: 'news-studio-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, watch: null, hmr: { server } }
+	});
+
+	handleRequest = async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/groups/tempe-bicycle-action-group/manage/news') {
+				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div class="app-shell">
+		<main id="main-content" tabindex="-1" class="min-w-0 p-4">
+			<div id="app"></div>
+		</main>
+	</div>
+	<script>window.__FIXTURE_DATA = ${serialized};</script>
+	<script type="module" src="/@id/__x00__virtual:news-studio-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(/** @type {any} */ (err)?.stack || err));
+		}
+	};
+
+	const testUrl = `http://127.0.0.1:${address.port}/groups/tempe-bicycle-action-group/manage/news`;
+
+	try {
+		const coarseContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true
+		});
+		await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await coarseContext.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		await page.goto(testUrl, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
+			timeout: 20_000
+		});
+		await page
+			.locator('[role="group"][aria-label="Editor format"] button')
+			.first()
+			.waitFor({ state: 'visible', timeout: 20_000 });
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+
+		const coarsePointerActive = await page.evaluate(
+			() => window.matchMedia('(pointer: coarse)').matches
+		);
+		assert.equal(coarsePointerActive, true, 'Expected coarse pointer media query in touch context');
+
+		/**
+		 * @param {string} stateLabel
+		 */
+		const assertZeroHorizontalScroll = async (stateLabel) => {
+			const metrics = await page.evaluate(() => {
+				const viewportWidth = window.innerWidth;
+				const docScrollWidth = document.documentElement.scrollWidth;
+				const main = document.getElementById('main-content');
+				const scope = document.querySelector('.news-manage');
+				if (!main || !scope) {
+					throw new Error('Missing #main-content or .news-manage');
+				}
+				const offending = [...scope.querySelectorAll('*')]
+					.filter((el) => {
+						if (el.classList.contains('sr-only')) return false;
+						if (el.closest('[hidden], dialog:not([open])')) return false;
+						const style = getComputedStyle(el);
+						if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')
+							return false;
+						if (el.closest('.learn-editor')) return false;
+						const rect = el.getBoundingClientRect();
+						return rect.width > 0 && (rect.right > viewportWidth + 0.5 || rect.left < -0.5);
+					})
+					.slice(0, 5)
+					.map((el) => {
+						const r = el.getBoundingClientRect();
+						return {
+							tag: el.tagName,
+							className: typeof el.className === 'string' ? el.className : '',
+							text: (el.textContent || '').trim().slice(0, 40),
+							left: Math.round(r.left * 10) / 10,
+							right: Math.round(r.right * 10) / 10
+						};
+					});
+
+				return {
+					viewportWidth,
+					docScrollWidth,
+					mainScrollWidth: main.scrollWidth,
+					mainClientWidth: main.clientWidth,
+					offending
+				};
+			});
+
+			assert.equal(
+				metrics.docScrollWidth,
+				metrics.viewportWidth,
+				`Expected 0px horizontal scroll (docScrollWidth === ${metrics.viewportWidth}) in ${stateLabel}, got ${metrics.docScrollWidth}`
+			);
+			assert.ok(
+				metrics.mainScrollWidth <= metrics.mainClientWidth + 1,
+				`Expected #main-content scrollWidth <= ${metrics.mainClientWidth} in ${stateLabel}, got ${metrics.mainScrollWidth}`
+			);
+			assert.deepEqual(
+				metrics.offending,
+				[],
+				`Expected zero overflowing elements in ${stateLabel}: ${JSON.stringify(metrics.offending)}`
+			);
+		};
+
+		const mobileViewports = [
+			{ width: 375, height: 667 },
+			{ width: 360, height: 800 },
+			{ width: 320, height: 568 }
+		];
+
+		for (const vp of mobileViewports) {
+			await page.setViewportSize(vp);
+			const vpLabel = `${vp.width}x${vp.height}`;
+
+			// 1. Default state: closed dialog stays hidden, 3-digit badge fits, rows stack full-width, footer buttons never collide
+			const layoutMetrics = await page.evaluate(() => {
+				const dialog = /** @type {HTMLDialogElement | null} */ (
+					document.querySelector('.news-manage dialog')
+				);
+				const countBadge = document.querySelector('.updates-count');
+				const header = document.querySelector('.updates-header');
+				const aiSection = document.querySelector('.ai-assistant');
+				const titleField = document.getElementById('update-title-field');
+				const postRows = [...document.querySelectorAll('.post-row')];
+				const audienceSection = document.querySelector('.audience-section');
+				const editorCard = document.querySelector('.editor-card');
+				const footerActions = document.querySelector('.footer-actions');
+				const footerBtns = footerActions ? [...footerActions.querySelectorAll('button')] : [];
+
+				if (
+					!dialog ||
+					!countBadge ||
+					!header ||
+					!aiSection ||
+					!titleField ||
+					!postRows.length ||
+					!audienceSection ||
+					!editorCard ||
+					!footerActions
+				) {
+					throw new Error('Missing expected Updates Studio elements');
+				}
+
+				const cardRect = editorCard.getBoundingClientRect();
+				const footerActionsRect = footerActions.getBoundingClientRect();
+				const buttonBoxes = footerBtns.map((btn) => {
+					const r = btn.getBoundingClientRect();
+					return {
+						label: (btn.textContent || '').trim() || btn.getAttribute('aria-label') || '',
+						left: r.left,
+						right: r.right,
+						top: r.top,
+						bottom: r.bottom,
+						width: r.width,
+						height: r.height,
+						whiteSpace: getComputedStyle(btn).whiteSpace,
+						insideCard: r.left >= cardRect.left - 0.5 && r.right <= cardRect.right + 0.5
+					};
+				});
+
+				/** @type {string[]} */
+				const collisions = [];
+				for (let i = 0; i < buttonBoxes.length; i += 1) {
+					for (let j = i + 1; j < buttonBoxes.length; j += 1) {
+						const a = buttonBoxes[i];
+						const b = buttonBoxes[j];
+						const overlapsX = a.left < b.right - 0.5 && b.left < a.right - 0.5;
+						const overlapsY = a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+						if (overlapsX && overlapsY) {
+							collisions.push(`${a.label} <-> ${b.label}`);
+						}
+					}
+				}
+
+				const rowChecks = postRows.map((row) => {
+					const link = row.querySelector('.post-card-link');
+					const date = row.querySelector('.post-date');
+					const body = row.querySelector('.post-body');
+					const meta = row.querySelector('.post-meta');
+					if (!link || !date || !body || !meta) {
+						throw new Error('Missing post row sub-elements');
+					}
+					const bodyRect = body.getBoundingClientRect();
+					const dateRect = date.getBoundingClientRect();
+					const metaRect = meta.getBoundingClientRect();
+					const linkRect = link.getBoundingClientRect();
+					return {
+						rowDirection: getComputedStyle(row).flexDirection,
+						linkDirection: getComputedStyle(link).flexDirection,
+						dateDirection: getComputedStyle(date).flexDirection,
+						rowClientWidth: row.clientWidth,
+						bodyWidth: bodyRect.width,
+						dateAboveBody: dateRect.bottom <= bodyRect.top + 1,
+						metaBelowLink: metaRect.top >= linkRect.bottom - 1
+					};
+				});
+
+				const audienceContent = audienceSection.querySelector('.audience-content');
+				if (!audienceContent) {
+					throw new Error('Missing .audience-content');
+				}
+				const audienceStyle = getComputedStyle(audienceSection);
+				const expectedNaturalAudienceHeight =
+					audienceContent.getBoundingClientRect().height +
+					parseFloat(audienceStyle.paddingTop) +
+					parseFloat(audienceStyle.paddingBottom) +
+					parseFloat(audienceStyle.borderTopWidth) +
+					parseFloat(audienceStyle.borderBottomWidth);
+
+				return {
+					closedDialogDisplay: getComputedStyle(dialog).display,
+					countText: (countBadge.textContent || '').trim(),
+					headerWrap: getComputedStyle(header).flexWrap,
+					aiAboveTitle:
+						aiSection.getBoundingClientRect().bottom <= titleField.getBoundingClientRect().top + 1,
+					audienceFlexBasis: audienceStyle.flexBasis,
+					audienceHeight: audienceSection.getBoundingClientRect().height,
+					expectedNaturalAudienceHeight,
+					footerActionsWidth: footerActionsRect.width,
+					buttonBoxes,
+					collisions,
+					rowChecks
+				};
+			});
+
+			assert.equal(
+				layoutMetrics.closedDialogDisplay,
+				'none',
+				`Closed delete dialog must stay hidden on ${vpLabel}`
+			);
+			assert.equal(layoutMetrics.countText, '128', 'Expected 3-digit updates count badge');
+			assert.equal(layoutMetrics.headerWrap, 'wrap');
+			assert.equal(layoutMetrics.aiAboveTitle, true, 'AI assistant must remain above title field');
+			assert.equal(layoutMetrics.audienceFlexBasis, 'auto');
+			assert.ok(
+				Math.abs(layoutMetrics.audienceHeight - layoutMetrics.expectedNaturalAudienceHeight) <= 1.5,
+				`Expected .audience-section height (${layoutMetrics.audienceHeight}px) to match natural content height (${layoutMetrics.expectedNaturalAudienceHeight}px) on ${vpLabel}`
+			);
+
+			for (const rowCheck of layoutMetrics.rowChecks) {
+				assert.equal(rowCheck.rowDirection, 'column', `Expected stacked .post-row on ${vpLabel}`);
+				assert.equal(
+					rowCheck.linkDirection,
+					'column',
+					`Expected stacked .post-card-link on ${vpLabel}`
+				);
+				assert.equal(
+					rowCheck.dateDirection,
+					'row',
+					`Expected horizontal top-strip .post-date on ${vpLabel}`
+				);
+				assert.ok(
+					Math.abs(rowCheck.bodyWidth - rowCheck.rowClientWidth) <= 1,
+					`Expected full-width .post-body (${rowCheck.rowClientWidth}px) on ${vpLabel}, got ${rowCheck.bodyWidth}px`
+				);
+				assert.equal(rowCheck.dateAboveBody, true);
+				assert.equal(rowCheck.metaBelowLink, true);
+			}
+
+			assert.deepEqual(
+				layoutMetrics.buttonBoxes.map((b) => b.label),
+				['Delete post', 'Unpublish to draft', 'Update published post']
+			);
+			assert.deepEqual(
+				layoutMetrics.collisions,
+				[],
+				`Expected zero footer button collisions on ${vpLabel}`
+			);
+			for (const btnBox of layoutMetrics.buttonBoxes) {
+				assert.equal(
+					btnBox.insideCard,
+					true,
+					`Expected ${btnBox.label} inside .editor-card borders on ${vpLabel}`
+				);
+				if (btnBox.label !== 'Delete post') {
+					assert.equal(btnBox.whiteSpace, 'normal');
+					assert.ok(
+						Math.abs(btnBox.width - layoutMetrics.footerActionsWidth) <= 1,
+						`Expected full readable width (${layoutMetrics.footerActionsWidth}px) for ${btnBox.label} on ${vpLabel}, got ${btnBox.width}px`
+					);
+				}
+			}
+
+			await assertZeroHorizontalScroll(`${vpLabel} (default state)`);
+
+			// 2. Open AI assistant panel and verify 0px horizontal scroll + 44px targets across all 10 control groups
+			await page.locator('.ai-header button').click();
+			await page.locator('#news-ai-panel').waitFor({ state: 'visible' });
+			await assertZeroHorizontalScroll(`${vpLabel} (AI assistant open)`);
+
+			const touchTargets = await page.evaluate(() => {
+				/** @type {{ group: string, selector: string }[]} */
+				const specs = [
+					{ group: '1:header-actions', selector: '.btn-new, .btn-toggle' },
+					{ group: '2:inline-post-delete', selector: '.btn-delete-inline' },
+					{ group: '3:show-more-posts', selector: '.btn-show-more' },
+					{ group: '4:ai-header-and-clear', selector: '.ai-header button, .ai-clear-btn' },
+					{ group: '5:ai-quick-prompts', selector: '.quick-prompt' },
+					{
+						group: '6:ai-style-and-send',
+						selector: '.ai-style-select select, .ai-send-btn'
+					},
+					{ group: '7:update-title-input', selector: '#update-title-input' },
+					{
+						group: '8:visibility-and-audience-switches',
+						selector: '.visibility-toggle, .audience-toggle'
+					},
+					{ group: '9:recipient-status-chips', selector: '.status-chip' },
+					{
+						group: '10:editor-format-toggles',
+						selector: '.learn-editor-shell [role="group"][aria-label="Editor format"] button'
+					}
+				];
+
+				return specs.map(({ group, selector }) => {
+					const elements = [...document.querySelectorAll(selector)];
+					return {
+						group,
+						count: elements.length,
+						boxes: elements.map((el) => {
+							const r = el.getBoundingClientRect();
+							return {
+								text:
+									(el.textContent || '').trim().slice(0, 30) ||
+									el.getAttribute('aria-label') ||
+									el.id,
+								width: Math.round(r.width * 100) / 100,
+								height: Math.round(r.height * 100) / 100
+							};
+						})
+					};
+				});
+			});
+
+			assert.equal(touchTargets.length, 10, 'Expected all 10 control groups checked');
+			for (const entry of touchTargets) {
+				assert.ok(entry.count >= 1, `Expected visible controls for ${entry.group} on ${vpLabel}`);
+				for (const box of entry.boxes) {
+					assert.ok(
+						box.width >= 43.9 && box.height >= 43.9,
+						`Expected >=44x44px coarse target in ${entry.group} (${box.text}) on ${vpLabel}, got ${box.width}x${box.height}`
+					);
+				}
+			}
+
+			// Close AI assistant before dialog check
+			await page.locator('.ai-header button').click();
+
+			// 3. Open native delete confirmation modal on the post with an unbroken headline and verify wrapping & bounds
+			await page.locator('.btn-delete-inline').nth(1).click();
+			await page.locator('dialog[open]').waitFor({ state: 'visible' });
+			await assertZeroHorizontalScroll(`${vpLabel} (delete dialog open)`);
+
+			const dialogCheck = await page.evaluate(() => {
+				const dialog = /** @type {HTMLDialogElement | null} */ (
+					document.querySelector('dialog[open]')
+				);
+				const titleP = dialog?.querySelector('.dialog-target-title');
+				const dialogBtns = dialog ? [...dialog.querySelectorAll('button')] : [];
+				if (!dialog || !titleP || dialogBtns.length !== 2) {
+					throw new Error('Missing open delete dialog elements');
+				}
+				const dRect = dialog.getBoundingClientRect();
+				const tRect = titleP.getBoundingClientRect();
+				const [cancelRect, deleteRect] = dialogBtns.map((b) => b.getBoundingClientRect());
+				const overlaps =
+					cancelRect.left < deleteRect.right - 0.5 &&
+					deleteRect.left < cancelRect.right - 0.5 &&
+					cancelRect.top < deleteRect.bottom - 0.5 &&
+					deleteRect.top < cancelRect.bottom - 0.5;
+				return {
+					dialogFitsViewport: dRect.left >= 0 && dRect.right <= window.innerWidth + 0.5,
+					titleFitsDialog: tRect.right <= dRect.right - 2 && tRect.height > 32,
+					buttonsFitDialog:
+						cancelRect.left >= dRect.left &&
+						cancelRect.right <= dRect.right &&
+						deleteRect.left >= dRect.left &&
+						deleteRect.right <= dRect.right,
+					buttonsMin44:
+						cancelRect.width >= 43.9 &&
+						cancelRect.height >= 43.9 &&
+						deleteRect.width >= 43.9 &&
+						deleteRect.height >= 43.9,
+					overlaps
+				};
+			});
+
+			assert.equal(dialogCheck.dialogFitsViewport, true, `Dialog must fit ${vpLabel}`);
+			assert.equal(
+				dialogCheck.titleFitsDialog,
+				true,
+				`Unbroken title must wrap inside dialog on ${vpLabel}`
+			);
+			assert.equal(dialogCheck.buttonsFitDialog, true, `Dialog buttons must fit ${vpLabel}`);
+			assert.equal(dialogCheck.buttonsMin44, true, `Dialog buttons must be >=44px on ${vpLabel}`);
+			assert.equal(dialogCheck.overlaps, false, `Dialog buttons must not collide on ${vpLabel}`);
+
+			await page.locator('dialog[open] button', { hasText: 'Cancel' }).click();
+			await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+		}
+
+		// 4. Verify short landscape 568x320 viewport bounds and scrolls native <dialog>
+		await page.setViewportSize({ width: 568, height: 320 });
+		await page.locator('.btn-delete-inline').nth(1).click();
+		await page.locator('dialog[open]').waitFor({ state: 'visible' });
+
+		const landscapeDialog = await page.evaluate(() => {
+			const dialog = /** @type {HTMLDialogElement | null} */ (
+				document.querySelector('dialog[open]')
+			);
+			if (!dialog) throw new Error('Expected open dialog at 568x320');
+			const style = getComputedStyle(dialog);
+			const rectBefore = dialog.getBoundingClientRect();
+			const isScrollable = dialog.scrollHeight > dialog.clientHeight;
+			dialog.scrollTop = dialog.scrollHeight;
+			const deleteBtn = [...dialog.querySelectorAll('button')].find((b) =>
+				(b.textContent || '').includes('Delete permanently')
+			);
+			if (!deleteBtn) throw new Error('Missing Delete permanently button');
+			const btnRect = deleteBtn.getBoundingClientRect();
+			const dialogRect = dialog.getBoundingClientRect();
+			return {
+				overflowY: style.overflowY,
+				top: rectBefore.top,
+				bottom: rectBefore.bottom,
+				height: rectBefore.height,
+				isScrollable,
+				deleteVisibleAfterScroll:
+					btnRect.top >= dialogRect.top - 0.5 && btnRect.bottom <= dialogRect.bottom + 0.5
+			};
+		});
+
+		assert.equal(landscapeDialog.overflowY, 'auto');
+		assert.ok(landscapeDialog.top >= 0, `Expected dialog top >= 0, got ${landscapeDialog.top}`);
+		assert.ok(
+			landscapeDialog.bottom <= 320.5 && landscapeDialog.height <= 288.5,
+			`Expected dialog bounded within 568x320 (<=288px), got height=${landscapeDialog.height}, bottom=${landscapeDialog.bottom}`
+		);
+		assert.equal(landscapeDialog.isScrollable, true, 'Expected 568x320 dialog to scroll');
+		assert.equal(
+			landscapeDialog.deleteVisibleAfterScroll,
+			true,
+			'Expected Delete permanently button reachable by scrolling 568x320 dialog'
+		);
+
+		await coarseContext.close();
+
+		// 5. Verify desktop (>640px) fine-pointer layout and compact control heights remain unchanged
+		const desktopContext = await browser.newContext({
+			viewport: { width: 1024, height: 768 },
+			hasTouch: false,
+			isMobile: false
+		});
+		await desktopContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const desktopPage = await desktopContext.newPage();
+		await desktopPage.goto(testUrl, { waitUntil: 'load' });
+		await desktopPage.waitForFunction(
+			() => Boolean(/** @type {any} */ (window).__TEST_READY),
+			null,
+			{ timeout: 20_000 }
+		);
+		await desktopPage
+			.locator('[role="group"][aria-label="Editor format"] button')
+			.first()
+			.waitFor({ state: 'visible', timeout: 20_000 });
+
+		const desktopMetrics = await desktopPage.evaluate(() => {
+			const row = document.querySelector('.post-row');
+			const link = document.querySelector('.post-card-link');
+			const footer = document.querySelector('.editor-footer');
+			const deleteInline = document.querySelector('.btn-delete-inline');
+			const formatBtn = document.querySelector(
+				'.learn-editor-shell [role="group"][aria-label="Editor format"] button'
+			);
+			const switchLabel = document.querySelector('.visibility-toggle');
+			if (!row || !link || !footer || !deleteInline || !formatBtn || !switchLabel) {
+				throw new Error('Missing desktop Updates Studio elements');
+			}
+			return {
+				coarseMatches: window.matchMedia('(pointer: coarse)').matches,
+				rowDirection: getComputedStyle(row).flexDirection,
+				linkDirection: getComputedStyle(link).flexDirection,
+				footerDirection: getComputedStyle(footer).flexDirection,
+				deleteInlineHeight: deleteInline.getBoundingClientRect().height,
+				formatBtnHeight: formatBtn.getBoundingClientRect().height,
+				switchHeight: switchLabel.getBoundingClientRect().height
+			};
+		});
+
+		assert.equal(desktopMetrics.coarseMatches, false);
+		assert.equal(desktopMetrics.rowDirection, 'row');
+		assert.equal(desktopMetrics.linkDirection, 'row');
+		assert.equal(desktopMetrics.footerDirection, 'row');
+		assert.equal(desktopMetrics.deleteInlineHeight, 36);
+		assert.ok(desktopMetrics.formatBtnHeight < 36);
+		assert.equal(desktopMetrics.switchHeight, 26);
+
+		await desktopContext.close();
+	} finally {
+		await browser.close();
+		await vite.close();
+		await new Promise((resolveClose) => {
+			server.closeAllConnections?.();
+			server.close(() => resolveClose(undefined));
+		});
+		fs.rmSync(tempCacheDir, { recursive: true, force: true });
+	}
 });
 
 /**
