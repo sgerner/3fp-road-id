@@ -31,6 +31,9 @@
 	import {
 		getComboboxAriaState,
 		getComboboxStatusMessage,
+		getComboboxViewportBounds,
+		measureComboboxPlacement,
+		observeComboboxViewport,
 		resolveComboboxBlurCommit
 	} from '#lib/ui/formControlHelpers';
 
@@ -108,9 +111,72 @@
 	let stateInputValue = $state('');
 	let stateTouched = $state(false);
 	let stateOpen = $state(false);
+	let stateOpenUpward = $state(false);
+	/** @type {number | null} */
+	let stateListboxMaxHeight = $state(null);
 	let stateHighlightedCode = $state('');
 	let stateHighlightInteracted = $state(false);
 	const stateListboxId = 'state-listbox';
+
+	function getStateControlElement() {
+		if (typeof document === 'undefined') return null;
+		return (
+			document.getElementById('state-control') ||
+			document.getElementById('state')?.closest('[data-part="control"]') ||
+			document.getElementById('state')
+		);
+	}
+
+	function getStateComboboxBoundary() {
+		if (typeof window === 'undefined') {
+			return 'clipping-ancestors';
+		}
+		const headerEl = document.querySelector('.app-header');
+		const bounds = getComboboxViewportBounds({
+			viewportWidth: window.innerWidth,
+			viewportHeight: window.innerHeight,
+			visualViewport: window.visualViewport || null,
+			headerRect: headerEl?.getBoundingClientRect?.() || null,
+			topPadding: 8,
+			bottomPadding: 8
+		});
+		return {
+			x: bounds.x,
+			y: bounds.y,
+			width: bounds.width,
+			height: bounds.height
+		};
+	}
+
+	function updateStateListboxPlacement() {
+		if (typeof window === 'undefined') return;
+		const controlEl = getStateControlElement();
+		if (!controlEl) return;
+		const placement = measureComboboxPlacement(controlEl, {
+			preferredMaxHeight: 256,
+			menuGap: 4
+		});
+		stateOpenUpward = placement.openUpward;
+		stateListboxMaxHeight = placement.maxHeight;
+	}
+
+	$effect(() => {
+		if (!stateOpen || typeof window === 'undefined') return;
+		updateStateListboxPlacement();
+		return observeComboboxViewport(updateStateListboxPlacement);
+	});
+
+	/** @type {any} */
+	const stateComboboxPositioning = $derived({
+		placement: stateOpenUpward ? 'top' : 'bottom',
+		flip: true,
+		slide: false,
+		sameWidth: true,
+		fitViewport: true,
+		gutter: 4,
+		overflowPadding: 8,
+		boundary: getStateComboboxBoundary
+	});
 	/** @type {any} */
 	let postalCode = $state('');
 	let postalTouched = $state(false);
@@ -454,6 +520,7 @@
 	/** @type {any} */
 	const onStateOpenChange = (event) => {
 		if (event?.open) {
+			updateStateListboxPlacement();
 			stateOpen = true;
 			if (event?.reason !== 'input-change') {
 				stateItems = usStates;
@@ -490,6 +557,7 @@
 		}
 		stateItems = filterUsStateOptions(trimmed, usStates);
 		if (event?.reason === 'input-change') {
+			updateStateListboxPlacement();
 			stateOpen = true;
 		}
 		stateHighlightedCode = stateItems[0]?.code ?? '';
@@ -1076,11 +1144,13 @@
 							<div class="flex min-w-0 flex-col gap-1.5">
 								<Combobox
 									ids={{
+										control: 'state-control',
 										input: 'state',
 										label: 'state-label',
 										content: stateListboxId,
 										item: (code) => `state-option-${code}`
 									}}
+									positioning={stateComboboxPositioning}
 									collection={stateCollection}
 									highlightedValue={stateHighlightedCode || null}
 									value={normalizedStateRegion ? [normalizedStateRegion] : []}
@@ -1107,6 +1177,7 @@
 										State <span class="text-tertiary-500 font-black">*</span>
 									</Combobox.Label>
 									<Combobox.Control
+										id="state-control"
 										class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-stretch"
 									>
 										<Combobox.Input
@@ -1139,7 +1210,10 @@
 										<Combobox.Positioner class={stateComboboxAria.isListboxOpen ? '' : 'hidden'}>
 											<Combobox.Content
 												hidden={!stateComboboxAria.isListboxOpen}
-												class="bg-surface-950 border-primary-500 z-50 max-h-64 overflow-auto border-2 p-1 {stateComboboxAria.isListboxOpen
+												style={stateListboxMaxHeight !== null
+													? `max-height: ${stateListboxMaxHeight}px;`
+													: undefined}
+												class="bg-surface-950 border-primary-500 z-[65] max-h-64 overflow-auto border-2 p-1 {stateComboboxAria.isListboxOpen
 													? ''
 													: 'hidden'}"
 											>
