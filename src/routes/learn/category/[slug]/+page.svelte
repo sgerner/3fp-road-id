@@ -1,5 +1,6 @@
 <script>
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
@@ -10,6 +11,7 @@
 		groupCategoryLearnArticles,
 		isStaticLearnCatalogFallbackId
 	} from '#lib/learn/readingAid';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -39,6 +41,8 @@
 	let activeSubcategory = $state('all');
 	/** @type {any} */
 	let isReordering = $state(false);
+	/** @type {SvelteSet<string>} */
+	const failedCardCoverUrls = new SvelteSet();
 
 	/** @type {ReturnType<typeof setTimeout> | null} */
 	let debounceTimer = null;
@@ -485,12 +489,19 @@
 			href={`/learn/${article.slug}`}
 			class="focus-visible:outline-primary-500 flex flex-1 flex-col justify-between hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 		>
-			{#if article.cover_image_url}
+			{#if article.cover_image_url && !failedCardCoverUrls.has(article.cover_image_url)}
 				<div class="border-surface-800 aspect-[16/9] overflow-hidden border-b-2">
 					<img
 						class="h-full w-full object-cover"
-						src={article.cover_image_url}
+						src={optimizedImageUrl(article.cover_image_url, {
+							width: 768,
+							height: 432,
+							quality: 64
+						})}
 						alt={article.title}
+						loading="lazy"
+						decoding="async"
+						use:watchImageError={() => failedCardCoverUrls.add(article.cover_image_url)}
 					/>
 				</div>
 			{/if}

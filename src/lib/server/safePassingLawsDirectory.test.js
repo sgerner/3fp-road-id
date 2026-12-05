@@ -20,9 +20,14 @@ import { rankLearnNavigationCandidates } from './learnAiCore.js';
 import {
 	SAFE_PASSING_LAWS_FALLBACK_ID,
 	SAFE_PASSING_LAWS_SLUG,
+	SAFE_PASSING_LAWS_SOURCE_PATH,
+	SAFETY_REPORT_SLUG,
+	SAFETY_REPORT_SOURCE_PATH,
 	assertEditableLearnArticle,
 	buildSafePassingLawsCatalogEntry,
 	isProtectedLearnCatalogSlug,
+	isSafePassingLawsCatalogArticle,
+	mergeSafePassingLawsIntoCatalog,
 	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
@@ -560,6 +565,122 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			['safer-cycling-better-messages', 'safe-passing-laws']
 		);
 		assert.deepEqual(mergeStaticLearnCatalogEntries([], { categorySlug: 'mechanics' }), []);
+
+		assert.equal(isSafePassingLawsCatalogArticle({ slug: '  SAFE-PASSING-LAWS  ' }), true);
+		assert.equal(
+			isSafePassingLawsCatalogArticle({
+				slug: 'legacy-passing-slug',
+				import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH
+			}),
+			true
+		);
+		assert.equal(isSafePassingLawsCatalogArticle(null), false);
+
+		// Existing DB row with empty reading-aid fields falls back to static card defaults and enforces national/safety metadata
+		const mergedWithSparseDbRow = mergeSafePassingLawsIntoCatalog([
+			{
+				id: 'db-laws-uuid-1',
+				slug: 'legacy-passing-slug',
+				import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH,
+				title: 'State Safe-Passing Laws',
+				summary: null,
+				reader_summary: '',
+				key_takeaways: [],
+				card_excerpt: '',
+				content_type: 'reference',
+				geo_scope: 'state',
+				geo_city: 'Phoenix',
+				geo_state: 'AZ',
+				sort_order: 4
+			}
+		]);
+		assert.equal(mergedWithSparseDbRow.length, 1);
+		assert.equal(mergedWithSparseDbRow[0].id, 'db-laws-uuid-1');
+		assert.equal(mergedWithSparseDbRow[0].slug, SAFE_PASSING_LAWS_SLUG);
+		assert.equal(mergedWithSparseDbRow[0].content_type, 'safety');
+		assert.equal(mergedWithSparseDbRow[0].geo_scope, 'national');
+		assert.equal(mergedWithSparseDbRow[0].geo_city, null);
+		assert.equal(mergedWithSparseDbRow[0].geo_state, null);
+		assert.equal(mergedWithSparseDbRow[0].summary, entry.card.summary);
+		assert.equal(mergedWithSparseDbRow[0].reader_summary, entry.card.reader_summary);
+		assert.deepEqual(mergedWithSparseDbRow[0].key_takeaways, entry.card.key_takeaways);
+		assert.equal(mergedWithSparseDbRow[0].sort_order, 4);
+		assert.ok(mergedWithSparseDbRow[0].card_excerpt.length > 20);
+
+		// Existing DB row with custom takeaways and summary preserves custom overrides and recomputes card_excerpt
+		const customTakeaways = [
+			'Confirm state statute amendments before publishing campaign signage.',
+			'Check whether municipal ordinances establish wider local passing buffers.'
+		];
+		const customSummary =
+			'Updated statutory directory of US bicycle passing clearance laws and lane-change rules.';
+		const mergedWithCustomDbRow = mergeSafePassingLawsIntoCatalog(
+			[
+				{
+					id: 'other-guide-uuid',
+					slug: 'group-ride-etiquette',
+					title: 'Group Ride Etiquette'
+				},
+				{
+					id: 'db-laws-uuid-2',
+					slug: SAFE_PASSING_LAWS_SLUG,
+					title: 'State Safe-Passing Laws',
+					summary: customSummary,
+					reader_summary: 'Custom reader summary for state overtaking statutes.',
+					key_takeaways: customTakeaways,
+					card_excerpt: ''
+				}
+			],
+			{ categorySlug: 'education' }
+		);
+		assert.deepEqual(
+			mergedWithCustomDbRow.map((item) => item.id),
+			['other-guide-uuid', 'db-laws-uuid-2']
+		);
+		assert.equal(mergedWithCustomDbRow[1].summary, customSummary);
+		assert.equal(
+			mergedWithCustomDbRow[1].reader_summary,
+			'Custom reader summary for state overtaking statutes.'
+		);
+		assert.deepEqual(mergedWithCustomDbRow[1].key_takeaways, customTakeaways);
+		assert.equal(mergedWithCustomDbRow[1].card_excerpt, customSummary);
+
+		// Fallback ordering inserts immediately after an existing safety report row, or at index 0 when absent
+		const mergedAfterReport = mergeSafePassingLawsIntoCatalog([
+			{ id: 'lead-guide', slug: 'crash-response', title: 'Crash Response' },
+			{
+				id: 'db-report-uuid',
+				slug: SAFETY_REPORT_SLUG,
+				import_source_path: SAFETY_REPORT_SOURCE_PATH,
+				title: 'Safer Cycling, Better Messages'
+			},
+			{ id: 'trailing-guide', slug: 'night-riding', title: 'Night Riding' }
+		]);
+		assert.deepEqual(
+			mergedAfterReport.map((item) => item.slug),
+			['crash-response', SAFETY_REPORT_SLUG, SAFE_PASSING_LAWS_SLUG, 'night-riding']
+		);
+		assert.equal(mergedAfterReport[2].id, SAFE_PASSING_LAWS_FALLBACK_ID);
+
+		const mergedWithoutReport = mergeSafePassingLawsIntoCatalog([
+			{ id: 'lead-guide', slug: 'crash-response', title: 'Crash Response' }
+		]);
+		assert.deepEqual(
+			mergedWithoutReport.map((item) => item.slug),
+			[SAFE_PASSING_LAWS_SLUG, 'crash-response']
+		);
+		assert.deepEqual(
+			mergeSafePassingLawsIntoCatalog(
+				[{ id: 'mech-guide', slug: 'chain-care', title: 'Chain Care' }],
+				{ categorySlug: 'mechanics' }
+			).map((item) => item.slug),
+			['chain-care']
+		);
+		assert.equal(
+			mergeSafePassingLawsIntoCatalog(/** @type {any} */ (null), { categorySlug: 'education' })[0]
+				.id,
+			SAFE_PASSING_LAWS_FALLBACK_ID
+		);
 	});
 
 	test('GET /api/learn/search returns safe-passing-laws with matched state snippets without DB rows', async () => {

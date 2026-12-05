@@ -436,3 +436,115 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 	assert.equal(explicitlyPublished.hasMembership, true);
 	assert.equal(explicitlyPublished.hasContact, true);
 });
+
+test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[slug] links unless published with active shifts while preserving custom button_url', () => {
+	const volunteerBlock = {
+		type: 'volunteer',
+		eyebrow: 'Volunteer',
+		title: 'Put your skills behind safer streets',
+		button_label: 'See volunteer opportunities'
+	};
+
+	// 1. Unpublished group (e.g. 3-feet-please) even if volunteerEvents array is non-empty -> ''
+	assert.equal(
+		resolveMicrositeActionHref(volunteerBlock, {
+			site: {
+				group: { slug: '3-feet-please', name: '3 Feet Please', is_published: false },
+				siteConfig: { site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }] },
+				volunteerEvents: [{ id: 'vol-1', slug: 'video-editing', title: 'Video editing' }],
+				basePath: '/3feetplease'
+			},
+			currentPathname: '/3feetplease/get-involved',
+			basePath: '/3feetplease',
+			origin: 'https://3fp.org'
+		}),
+		''
+	);
+
+	// 2. Published group with zero volunteer shifts -> ''
+	assert.equal(
+		resolveMicrositeActionHref(volunteerBlock, {
+			site: {
+				group: { slug: 'mesa-velo', name: 'Mesa Velo', is_published: true },
+				siteConfig: { site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }] },
+				volunteerEvents: [],
+				basePath: '/mesavelo'
+			},
+			currentPathname: '/mesavelo',
+			basePath: '/mesavelo',
+			origin: 'https://3fp.org'
+		}),
+		''
+	);
+
+	// 3. Explicit /volunteer/groups/<slug> link when unpublished or 0 shifts -> ''
+	assert.equal(
+		resolveMicrositeActionHref(
+			{
+				type: 'call_to_action',
+				button_label: 'Volunteer',
+				button_url: '/volunteer/groups/mesa-velo'
+			},
+			{
+				site: {
+					group: { slug: 'mesa-velo', name: 'Mesa Velo', is_published: true },
+					siteConfig: { site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }] },
+					volunteerEvents: [],
+					basePath: '/mesavelo'
+				},
+				currentPathname: '/mesavelo',
+				basePath: '/mesavelo',
+				origin: 'https://3fp.org'
+			}
+		),
+		''
+	);
+
+	// 4. Published group with >=1 volunteer shift -> /volunteer/groups/<slug>
+	assert.equal(
+		resolveMicrositeActionHref(volunteerBlock, {
+			site: {
+				group: { slug: 'mesa-velo', name: 'Mesa Velo', is_published: true },
+				siteConfig: { site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }] },
+				volunteerEvents: [{ id: 'vol-1', slug: 'bike-valet', title: 'Bike Valet' }],
+				basePath: '/mesavelo'
+			},
+			currentPathname: '/mesavelo',
+			basePath: '/mesavelo',
+			origin: 'https://3fp.org'
+		}),
+		'/volunteer/groups/mesa-velo'
+	);
+
+	// 5. Custom button_url on volunteer block (e.g. TBAG /biketempe/take-action -> /join) is preserved
+	const tbagConfig = buildTempeBicycleActionGroupSite({
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ'
+	});
+	const takeActionPage = tbagConfig.site_pages.find((page) => page.slug === 'take-action');
+	assert.ok(takeActionPage);
+	const tbagVolunteerBlock = takeActionPage.blocks.find((block) => block.type === 'volunteer');
+	assert.ok(tbagVolunteerBlock);
+	assert.equal(
+		resolveMicrositeActionHref(tbagVolunteerBlock, {
+			site: {
+				group: {
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					is_published: true,
+					public_contact_email: 'info@biketempe.org'
+				},
+				siteConfig: tbagConfig,
+				volunteerEvents: [],
+				basePath: '/biketempe',
+				trust: { isClaimed: true, ownerCount: 1 }
+			},
+			currentPage: takeActionPage,
+			currentPathname: '/biketempe/take-action',
+			basePath: '/biketempe',
+			origin: 'https://3fp.org'
+		}),
+		'/biketempe/join'
+	);
+});

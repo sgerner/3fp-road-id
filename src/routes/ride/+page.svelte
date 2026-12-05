@@ -16,7 +16,7 @@
 	import { navigating, page as appPage } from '$app/state';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
-	import { getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
+	import { DEFAULT_RIDE_IMAGE_URL, getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
 	import {
 		applyRideUrlState,
@@ -219,7 +219,9 @@
 	const rawHeroImage = $derived(
 		heroRide ? getCustomRideImage(heroRide, { width: 1200, height: 736, quality: 68 }) : ''
 	);
-	const heroImageUrl = $derived(rawHeroImage && !failedImageUrls[rawHeroImage] ? rawHeroImage : '');
+	const heroImageUrl = $derived(
+		rawHeroImage ? (failedImageUrls[rawHeroImage] ? DEFAULT_RIDE_IMAGE_URL : rawHeroImage) : ''
+	);
 
 	const hasExplicitFilters = $derived(
 		Boolean(
@@ -665,7 +667,8 @@
 			height: 432,
 			quality: 64
 		});
-		return url && !failedImageUrls[url] ? url : '';
+		if (!url) return '';
+		return failedImageUrls[url] ? DEFAULT_RIDE_IMAGE_URL : url;
 	}
 
 	/**
@@ -772,7 +775,10 @@
 					width="1200"
 					height="736"
 					fetchpriority="high"
-					use:watchImageError={() => markImageFailed(rawHeroImage)}
+					use:watchImageError={{
+						fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+						onError: () => markImageFailed(rawHeroImage)
+					}}
 				/>
 				<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
 
@@ -1241,6 +1247,10 @@
 				>
 					{#each rides as ride, i (ride.id ?? ride.slug)}
 						{@const cardTzBadge = rideTimezoneBadge(ride)}
+						{@const hasCardImage = hasCustomRideImage(ride)}
+						{@const rawCardImg = hasCardImage
+							? getCustomRideImage(ride, { width: 768, height: 432, quality: 64 })
+							: ''}
 						{@const cardImg = cardImageUrl(ride)}
 						{@const cardLevels = nonDefaultDifficulties(ride)}
 						{@const cardDisciplines = nonDefaultDisciplines(ride)}
@@ -1259,17 +1269,20 @@
 						<article
 							class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 relative flex h-full flex-col border-r border-b transition"
 						>
-							{#if cardImg}
+							{#if hasCardImage}
 								<div class="bg-surface-900 relative aspect-[16/10] w-full overflow-hidden">
 									<img
-										src={cardImg}
+										src={cardImg || DEFAULT_RIDE_IMAGE_URL}
 										alt={ride.title}
 										class="h-full w-full object-cover"
 										loading="lazy"
 										width="768"
 										height="432"
 										decoding="async"
-										use:watchImageError={() => markImageFailed(cardImg)}
+										use:watchImageError={{
+											fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+											onError: () => markImageFailed(rawCardImg)
+										}}
 									/>
 									<span
 										class="bg-primary-500 text-surface-950 absolute top-0 left-0 inline-flex max-w-full flex-wrap items-center gap-1.5 px-3 py-1.5 text-xs leading-snug font-black tracking-[0.12em] wrap-anywhere uppercase"
@@ -1298,7 +1311,7 @@
 									<span class="text-tertiary-500 text-xl font-black italic tabular-nums">
 										{String((currentPage - 1) * ridesPerPage + i + 1).padStart(2, '0')}
 									</span>
-									{#if !cardImg}
+									{#if !hasCardImage}
 										<span
 											class="bg-primary-500 text-surface-950 inline-flex max-w-full flex-wrap items-center gap-1.5 px-2.5 py-1 text-xs leading-snug font-black wrap-anywhere uppercase"
 										>

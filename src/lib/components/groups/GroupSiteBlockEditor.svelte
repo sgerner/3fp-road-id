@@ -114,12 +114,10 @@
 	function heroPreviewActions(heroBlock) {
 		const configuredHeroLabel = String(heroBlock?.button_label || '').trim();
 		if (configuredHeroLabel) {
-			const actions = [configuredHeroLabel];
-			if (isThreeFeetPlease && isHomePage) actions.push('Find your community');
-			return actions;
+			return [configuredHeroLabel];
 		}
 		if (!isHomePage) return [];
-		if (isThreeFeetPlease) return ['Explore safety resources', 'Find your community'];
+		if (isThreeFeetPlease) return ['Explore safety resources'];
 		const actions = [];
 		const primaryCta = selectPrimaryCta(group, buildContactLinks(group));
 		if (primaryCta?.label) {
@@ -933,6 +931,9 @@
 											{block.eyebrow}
 										</p>
 										<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+										{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+												{block.body}
+											</p>{/if}
 									</div>
 									<div class="grid gap-2 {isPhonePreview ? 'grid-cols-1' : 'sm:grid-cols-3'}">
 										{#each ['Saturday ride', 'Volunteer day', 'Latest update'] as item, itemIndex}<div
@@ -954,6 +955,9 @@
 											{block.eyebrow}
 										</p>
 										<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+										{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+												{block.body}
+											</p>{/if}
 									</div>
 									<div class="card preset-tonal-surface flex items-center gap-3 p-4">
 										<IconImage class="h-6 w-6 shrink-0 opacity-60" />
@@ -971,6 +975,9 @@
 												{block.eyebrow}
 											</p>
 											<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+											{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+													{block.body}
+												</p>{/if}
 										</div>
 									</div>
 									<div class="card preset-tonal-surface grid gap-2 p-3">
@@ -993,6 +1000,9 @@
 											{block.eyebrow}
 										</p>
 										<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+										{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+												{block.body}
+											</p>{/if}
 									</div>
 									<div class="flex flex-wrap gap-2">
 										<span class="btn preset-tonal-primary"><IconMail class="h-4 w-4" /> Email</span
@@ -1008,6 +1018,9 @@
 											{block.eyebrow}
 										</p>
 										<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+										{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+												{block.body}
+											</p>{/if}
 									</div>
 									{#if (config.sponsor_items || []).length}<div
 											class="grid grid-cols-2 gap-2 {isPhonePreview ? '' : 'sm:grid-cols-4'}"
@@ -1029,6 +1042,9 @@
 											{block.eyebrow}
 										</p>
 										<h2 class="text-2xl font-bold">{blockHeading(block)}</h2>
+										{#if block.body}<p class="mt-1 text-sm break-words opacity-65">
+												{block.body}
+											</p>{/if}
 									</div>
 									<p class="card preset-tonal-warning p-3 text-sm">
 										This publishes after fundraising is enabled for the group.
@@ -1233,7 +1249,7 @@
 								</button>
 							{/if}
 						</div>
-					{:else if selectedBlock.type === 'text' || actionBlockTypes.includes(selectedBlock.type)}
+					{:else}
 						<label class="label"
 							><span>Body</span><textarea
 								class="textarea min-h-32"
