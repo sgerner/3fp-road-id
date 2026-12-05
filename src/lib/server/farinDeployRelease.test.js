@@ -241,7 +241,14 @@ function writeMarker(line) {
 }
 
 const state = loadState();
-state.calls.push({ bin: 'docker', args });
+state.calls.push({
+	bin: 'docker',
+	args,
+	env: {
+		GIT_COMMIT: process.env.GIT_COMMIT ?? null,
+		BUILD_CREATED: process.env.BUILD_CREATED ?? null
+	}
+});
 
 if (args[0] === 'inspect') {
 	const formatIndex = args.indexOf('--format');
@@ -847,6 +854,16 @@ test('successful fast-forward deploy pins 3fp-road-id:rollback before build and 
 					call.args[3] === '3fp-road-id:rollback'
 			)
 		);
+		const buildCall = state.calls.find(
+			(call) =>
+				call.bin === 'docker' &&
+				call.args[0] === 'compose' &&
+				call.args.includes('build') &&
+				call.args.at(-1) === 'web'
+		);
+		assert.ok(buildCall, 'Expected docker compose build web call');
+		assert.equal(buildCall.env?.GIT_COMMIT, targetCommit);
+		assert.match(buildCall.env?.BUILD_CREATED ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 	} finally {
 		harness.cleanup();
 	}
