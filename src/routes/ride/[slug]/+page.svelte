@@ -3,8 +3,9 @@
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import { getRideImages } from '#lib/rides/media';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
@@ -44,6 +45,8 @@
 	const leadRideImage = $derived.by(
 		() => optimizedImageUrl(rideImageSources[0], { width: 1200, height: 576, quality: 68 }) || null
 	);
+	/** @type {SvelteSet<string>} */
+	const failedRideImages = new SvelteSet();
 	const occurrences = $derived.by(() => ride?.occurrences ?? []);
 	let rsvpLoadingId = $state('');
 	let rsvpError = $state('');
@@ -770,12 +773,15 @@
 
 		<div class="bg-surface-950 relative min-h-[24rem] sm:min-h-[30rem]">
 			<img
-				src={leadRideImage || '/images/default-ride.webp'}
+				src={leadRideImage && !failedRideImages.has(leadRideImage)
+					? leadRideImage
+					: '/images/default-ride.webp'}
 				alt={activity?.title || 'Ride'}
 				class="absolute inset-0 h-full w-full object-cover"
 				width="1200"
 				height="576"
 				fetchpriority="high"
+				use:watchImageError={() => leadRideImage && failedRideImages.add(leadRideImage)}
 			/>
 
 			<!-- Signature: the 3-foot ruler -->
@@ -1457,19 +1463,24 @@
 				</div>
 			</div>
 			<div class="grid gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-				<div class="bg-surface-900 border-surface-800 min-h-72 overflow-hidden border">
-					<img
-						src={rideImages[1]}
-						alt={`${activity?.title || 'Ride'} photo 2`}
-						class="h-full w-full object-cover"
-						loading="lazy"
-						width="768"
-						height="512"
-						decoding="async"
-					/>
-				</div>
+				{#if rideImages[1] && !failedRideImages.has(rideImages[1])}
+					<div class="bg-surface-900 border-surface-800 min-h-72 overflow-hidden border">
+						<img
+							src={rideImages[1]}
+							alt={`${activity?.title || 'Ride'} photo 2`}
+							class="h-full w-full object-cover"
+							loading="lazy"
+							width="768"
+							height="512"
+							decoding="async"
+							use:watchImageError={() => rideImages[1] && failedRideImages.add(rideImages[1])}
+						/>
+					</div>
+				{/if}
 				<div class="grid gap-4 sm:grid-cols-2">
-					{#each rideImages.slice(2) as imageUrl, index (imageUrl)}
+					{#each rideImages
+						.slice(2)
+						.filter((url) => url && !failedRideImages.has(url)) as imageUrl, index (imageUrl)}
 						<div class="bg-surface-900 border-surface-800 overflow-hidden border">
 							<img
 								src={imageUrl}
@@ -1479,6 +1490,7 @@
 								width="768"
 								height="512"
 								decoding="async"
+								use:watchImageError={() => failedRideImages.add(imageUrl)}
 							/>
 						</div>
 					{/each}

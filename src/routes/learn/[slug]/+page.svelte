@@ -1,5 +1,6 @@
 <script>
 	import { tick, untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
@@ -7,7 +8,7 @@
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconMessageSquareText from '@lucide/svelte/icons/message-square-text';
 	import IconListTree from '@lucide/svelte/icons/list-tree';
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
@@ -290,6 +291,16 @@
 			cleanups.push(() => resizeObserver.disconnect());
 		}
 
+		const proseImages = Array.from(container.querySelectorAll('img'));
+		proseImages.forEach((img) => {
+			if (img.dataset.learnImgGuarded === 'true') return;
+			img.dataset.learnImgGuarded = 'true';
+			const watcher = watchImageError(img, (failedEl) => {
+				failedEl.hidden = true;
+			});
+			cleanups.push(() => watcher.destroy());
+		});
+
 		return () => {
 			cleanups.forEach((fn) => fn());
 		};
@@ -344,6 +355,11 @@
 				`${seoTitle} in the 3 Feet Please learn library, with explanations, examples, and practical guidance.`,
 			165
 		)
+	);
+	/** @type {SvelteSet<string>} */
+	const failedCoverImageUrls = new SvelteSet();
+	const hasVisibleCoverImage = $derived(
+		Boolean(data.article.cover_image_url) && !failedCoverImageUrls.has(data.article.cover_image_url)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['revision']));
 	const seoImage = $derived(resolveSeoImageUrl(data.article.cover_image_url, page.url.origin));
@@ -436,12 +452,14 @@
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<div class="@container">
 		<header
-			class="bg-primary-500 text-surface-950 {data.article.cover_image_url
+			class="bg-primary-500 text-surface-950 rounded-none {hasVisibleCoverImage
 				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
-				: ''}"
+				: 'grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]'}"
 		>
 			<div
-				class="flex min-w-0 flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+				class="flex min-w-0 flex-col justify-between px-6 sm:px-10 lg:px-14 {hasVisibleCoverImage
+					? 'gap-8 pt-10 pb-12 lg:pt-14 lg:pb-16'
+					: 'gap-6 pt-8 pb-9 lg:pt-10 lg:pb-11'}"
 			>
 				<div class="flex flex-wrap items-center gap-2">
 					<span
@@ -490,7 +508,7 @@
 				</div>
 			</div>
 
-			{#if data.article.cover_image_url}
+			{#if hasVisibleCoverImage}
 				<div
 					class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] @[52rem]:border-t-0 @[52rem]:border-l-[3px]"
 				>
@@ -501,6 +519,9 @@
 						width="1200"
 						height="600"
 						decoding="async"
+						use:watchImageError={() =>
+							data.article.cover_image_url &&
+							failedCoverImageUrls.add(data.article.cover_image_url)}
 					/>
 					<!-- Signature: the 3-foot ruler -->
 					<div
@@ -513,6 +534,17 @@
 						></span>
 						<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
 					</div>
+				</div>
+			{:else}
+				<div
+					class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-col items-center justify-between border-l-[3px] py-4"
+					aria-hidden="true"
+				>
+					<span class="text-sm leading-none font-black italic sm:text-lg">3FT</span>
+					<span
+						class="my-3 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
+					></span>
+					<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
 				</div>
 			{/if}
 		</header>

@@ -4,7 +4,8 @@
 	import { buildAbsoluteUrl, limitSeoText, resolveSeoImageUrl } from '#lib/seo';
 	import { getRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { SvelteSet } from 'svelte/reactivity';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBike from '@lucide/svelte/icons/bike';
@@ -49,6 +50,11 @@
 		heroGroup?.cover_photo_url
 			? optimizedImageUrl(heroGroup.cover_photo_url, { width: 1200, height: 736, quality: 68 })
 			: ''
+	);
+	/** @type {SvelteSet<string>} */
+	const failedMediaKeys = new SvelteSet();
+	const showCustomHeroImage = $derived(
+		Boolean(heroImageSmall) && !failedMediaKeys.has(`hero:${heroImageSmall}`)
 	);
 	const nextRideImage = $derived(
 		nextRide
@@ -261,8 +267,10 @@
 
 			<div class="bg-surface-950 relative min-h-[12rem] sm:min-h-[30rem]">
 				<img
-					src={heroImageSmall || '/images/default-ride.webp'}
-					srcset={heroImageSmall ? `${heroImageSmall} 768w, ${heroImageLarge} 1200w` : undefined}
+					src={showCustomHeroImage ? heroImageSmall : '/images/default-ride.webp'}
+					srcset={showCustomHeroImage
+						? `${heroImageSmall} 768w, ${heroImageLarge} 1200w`
+						: undefined}
 					sizes="(min-width: 1024px) 50vw, 100vw"
 					alt={heroGroup
 						? `Cyclists from ${heroGroup.name}`
@@ -271,6 +279,8 @@
 					width="1200"
 					height="736"
 					fetchpriority="high"
+					use:watchImageError={() =>
+						heroImageSmall && failedMediaKeys.add(`hero:${heroImageSmall}`)}
 				/>
 
 				<!-- Signature: the 3-foot ruler -->
@@ -358,6 +368,7 @@
 				{#if shownGroups.length}
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each shownGroups as group, index (group.id ?? group.slug)}
+							{@const groupImageSrc = group.logo_url || group.cover_photo_url}
 							<li class="border-surface-800 border-b">
 								<a
 									href={`/groups/${group.slug}`}
@@ -371,9 +382,9 @@
 									<span
 										class="bg-surface-50 text-surface-950 flex h-14 w-14 shrink-0 items-center justify-center p-1.5 sm:h-16 sm:w-16"
 									>
-										{#if group.logo_url || group.cover_photo_url}
+										{#if groupImageSrc && !failedMediaKeys.has(`group:${groupImageSrc}`)}
 											<img
-												src={optimizedImageUrl(group.logo_url || group.cover_photo_url, {
+												src={optimizedImageUrl(groupImageSrc, {
 													width: 128,
 													height: 128,
 													quality: 68
@@ -383,6 +394,7 @@
 												width="64"
 												height="64"
 												loading="lazy"
+												use:watchImageError={() => failedMediaKeys.add(`group:${groupImageSrc}`)}
 											/>
 										{:else}
 											<IconUsersRound class="h-6 w-6" />
@@ -446,12 +458,16 @@
 						class="bg-secondary-800 relative aspect-[16/10] w-full shrink-0 overflow-hidden lg:aspect-auto lg:flex-1"
 					>
 						<img
-							src={nextRideImage}
+							src={nextRideImage && !failedMediaKeys.has(`ride:${nextRideImage}`)
+								? nextRideImage
+								: '/images/default-ride.webp'}
 							alt={nextRide.title}
 							class="absolute inset-0 h-full w-full object-cover"
 							width="768"
 							height="432"
 							loading="lazy"
+							use:watchImageError={() =>
+								nextRideImage && failedMediaKeys.add(`ride:${nextRideImage}`)}
 						/>
 						<span
 							class="bg-primary-500 text-surface-950 absolute top-0 left-0 px-4 py-2 text-xs font-black tracking-[0.2em] uppercase"

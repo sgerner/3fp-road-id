@@ -2,7 +2,8 @@
 	import IconImage from '@lucide/svelte/icons/image';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { fade } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
@@ -13,7 +14,13 @@
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
-	const galleryImages = $derived(site.photoBucket?.image_assets || []);
+	/** @type {SvelteSet<string>} */
+	const failedGalleryHrefs = new SvelteSet();
+	const galleryImages = $derived(
+		(site.photoBucket?.image_assets || []).filter(
+			(image) => image?.href && !failedGalleryHrefs.has(image.href)
+		)
+	);
 	const galleryImageSizes =
 		'(min-width: 1440px) 300px, (min-width: 1024px) 31vw, (min-width: 640px) 31vw, calc(50vw - 1.5rem)';
 	const photoCountLabel = $derived(
@@ -97,7 +104,7 @@
 			</div>
 		{:else}
 			<div class="gallery-grid">
-				{#each galleryImages as image, i}
+				{#each galleryImages as image, i (image.id ?? image.href)}
 					<button
 						type="button"
 						onclick={() => openLightbox(i)}
@@ -114,6 +121,7 @@
 								loading="eager"
 								fetchpriority="high"
 								decoding="async"
+								use:watchImageError={() => failedGalleryHrefs.add(image.href)}
 							/>
 						{:else}
 							<img
@@ -126,6 +134,7 @@
 								loading="lazy"
 								decoding="async"
 								use:lazyImage
+								use:watchImageError={() => failedGalleryHrefs.add(image.href)}
 							/>
 						{/if}
 						<noscript>
