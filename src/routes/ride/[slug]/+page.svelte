@@ -1,14 +1,15 @@
 <script>
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
-	import { getRideImages } from '#lib/rides/media';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { DEFAULT_RIDE_IMAGE_URL, getRideImages } from '#lib/rides/media';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
+	import IconImage from '@lucide/svelte/icons/image';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconRoute from '@lucide/svelte/icons/route';
@@ -34,14 +35,30 @@
 	const ride = $derived.by(() => data?.ride ?? null);
 	const activity = $derived.by(() => ride?.activity ?? null);
 	const rideDetails = $derived.by(() => ride?.rideDetails ?? {});
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string | null | undefined} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
 	const rideImageSources = $derived.by(() => getRideImages(rideDetails));
 	const rideImages = $derived.by(() =>
 		rideImageSources.map((image) =>
 			optimizedImageUrl(image, { width: 768, height: 512, quality: 64 })
 		)
 	);
-	const leadRideImage = $derived.by(
+	const rawLeadRideImage = $derived.by(
 		() => optimizedImageUrl(rideImageSources[0], { width: 1200, height: 576, quality: 68 }) || null
+	);
+	const leadRideImage = $derived.by(() =>
+		rawLeadRideImage && !failedImageUrls[rawLeadRideImage]
+			? rawLeadRideImage
+			: DEFAULT_RIDE_IMAGE_URL
 	);
 	const occurrences = $derived.by(() => ride?.occurrences ?? []);
 	let rsvpLoadingId = $state('');
@@ -487,11 +504,13 @@
 			return;
 		}
 		const headerOffset = () => {
-			const raw = getComputedStyle(document.documentElement).getPropertyValue(
-				'--app-header-height'
-			);
+			const shell = document.querySelector('.app-shell');
+			const shellRaw = shell ? getComputedStyle(shell).getPropertyValue('--app-header-height') : '';
+			const raw =
+				shellRaw ||
+				getComputedStyle(document.documentElement).getPropertyValue('--app-header-height');
 			const parsed = Number.parseFloat(raw);
-			return Number.isFinite(parsed) ? parsed : 73;
+			return Number.isFinite(parsed) && parsed > 0 ? parsed : 73;
 		};
 		const updateStickyBar = () => {
 			if (!heroRsvpEl) {
@@ -502,7 +521,7 @@
 		};
 		updateStickyBar();
 		const observer = new IntersectionObserver(updateStickyBar, {
-			rootMargin: '-73px 0px 0px 0px',
+			rootMargin: `-${Math.round(headerOffset())}px 0px 0px 0px`,
 			threshold: [0, 1]
 		});
 		observer.observe(heroRsvpEl);
@@ -928,12 +947,16 @@
 
 		<div class="bg-surface-950 relative min-h-[24rem] sm:min-h-[30rem]">
 			<img
-				src={leadRideImage || '/images/default-ride.webp'}
+				src={leadRideImage || DEFAULT_RIDE_IMAGE_URL}
 				alt={activity?.title || 'Ride'}
 				class="absolute inset-0 h-full w-full object-cover"
 				width="1200"
 				height="576"
 				fetchpriority="high"
+				use:watchImageError={{
+					fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+					onError: () => markImageFailed(rawLeadRideImage)
+				}}
 			/>
 
 			<!-- Signature: the 3-foot ruler -->
@@ -1630,29 +1653,57 @@
 				</div>
 			</div>
 			<div class="grid gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-				<div class="bg-surface-900 border-surface-800 min-h-72 overflow-hidden border">
-					<img
-						src={rideImages[1]}
-						alt={`${activity?.title || 'Ride'} photo 2`}
-						class="h-full w-full object-cover"
-						loading="lazy"
-						width="768"
-						height="512"
-						decoding="async"
-					/>
+				<div
+					class="bg-surface-900 border-surface-800 flex min-h-72 items-center justify-center overflow-hidden border"
+				>
+					{#if rideImages[1] && !failedImageUrls[rideImages[1]]}
+						<img
+							src={rideImages[1]}
+							alt={`${activity?.title || 'Ride'} photo 2`}
+							class="h-full w-full object-cover"
+							loading="lazy"
+							width="768"
+							height="512"
+							decoding="async"
+							use:watchImageError={() => markImageFailed(rideImages[1])}
+						/>
+					{:else}
+						<div
+							class="text-surface-300 flex flex-col items-center justify-center gap-2 p-6 text-center"
+							role="img"
+							aria-label={`${activity?.title || 'Ride'} photo 2 unavailable`}
+						>
+							<IconImage class="text-primary-500 h-8 w-8" aria-hidden="true" />
+							<span class="text-xs font-bold tracking-[0.18em] uppercase">Photo unavailable</span>
+						</div>
+					{/if}
 				</div>
 				<div class="grid gap-4 sm:grid-cols-2">
-					{#each rideImages.slice(2) as imageUrl, index (imageUrl)}
+					{#each rideImages.slice(2) as imageUrl, index (`${imageUrl}-${index}`)}
 						<div class="bg-surface-900 border-surface-800 overflow-hidden border">
-							<img
-								src={imageUrl}
-								alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
-								class="h-56 w-full object-cover"
-								loading="lazy"
-								width="768"
-								height="512"
-								decoding="async"
-							/>
+							{#if imageUrl && !failedImageUrls[imageUrl]}
+								<img
+									src={imageUrl}
+									alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
+									class="h-56 w-full object-cover"
+									loading="lazy"
+									width="768"
+									height="512"
+									decoding="async"
+									use:watchImageError={() => markImageFailed(imageUrl)}
+								/>
+							{:else}
+								<div
+									class="text-surface-300 flex h-56 w-full flex-col items-center justify-center gap-2 p-4 text-center"
+									role="img"
+									aria-label={`${activity?.title || 'Ride'} photo ${index + 3} unavailable`}
+								>
+									<IconImage class="text-primary-500 h-7 w-7" aria-hidden="true" />
+									<span class="text-xs font-bold tracking-[0.18em] uppercase">
+										Photo unavailable
+									</span>
+								</div>
+							{/if}
 						</div>
 					{/each}
 				</div>

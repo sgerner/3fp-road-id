@@ -49,17 +49,32 @@ export function watchImageError(node, options) {
 	let current = options;
 	let reportedSrc = '';
 
+	function getFallbackSrc(config) {
+		if (!config) return '';
+		return typeof config === 'string' ? config : config.fallbackSrc || '';
+	}
+
+	function clearResponsiveSources() {
+		if ('srcset' in node) node.srcset = '';
+		if ('sizes' in node) node.sizes = '';
+		node.removeAttribute?.('srcset');
+		node.removeAttribute?.('sizes');
+	}
+
 	function applyFallback() {
 		if (!current) return;
-		const currentSrc = node.currentSrc || node.src || '';
+		if (node.dataset?.src) return;
+		const currentSrc = node.currentSrc || node.src || node.getAttribute?.('src') || '';
 		if (currentSrc && currentSrc === reportedSrc) return;
 		reportedSrc = currentSrc;
+
+		clearResponsiveSources();
 
 		if (typeof current === 'function') {
 			current(node);
 			return;
 		}
-		const fallbackSrc = typeof current === 'string' ? current : current.fallbackSrc;
+		const fallbackSrc = getFallbackSrc(current);
 		if (fallbackSrc && !node.dataset?.fallback) {
 			if (node.dataset) node.dataset.fallback = '1';
 			node.src = fallbackSrc;
@@ -70,6 +85,7 @@ export function watchImageError(node, options) {
 	}
 
 	function checkBroken() {
+		if (node.dataset?.src) return;
 		const hasSrc =
 			!('src' in node) || Boolean(node.currentSrc || node.src || node.getAttribute?.('src'));
 		if (hasSrc && node.complete && node.naturalWidth === 0) {
@@ -87,6 +103,13 @@ export function watchImageError(node, options) {
 	return {
 		update(nextOptions) {
 			current = nextOptions;
+			const fallbackSrc = getFallbackSrc(current);
+			if (fallbackSrc && node.dataset?.fallback) {
+				const rawSrc = node.getAttribute?.('src') || node.src || '';
+				if (rawSrc && rawSrc !== fallbackSrc && !String(node.src || '').endsWith(fallbackSrc)) {
+					delete node.dataset.fallback;
+				}
+			}
 			checkBroken();
 		},
 		destroy() {

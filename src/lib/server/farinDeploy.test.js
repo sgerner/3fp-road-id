@@ -66,6 +66,7 @@ function git(cwd, args, env) {
  *   authorDir: string;
  *   checkoutDir: string;
  *   stateFile: string;
+ *   etcDir: string;
  *   dockerLogFile: string;
  *   gitEnv: Record<string, string | undefined>;
  *   runDeploy: (ref: string, sha: string, extraEnv?: Record<string, string>) => import('node:child_process').SpawnSyncReturns<string>;
@@ -182,11 +183,9 @@ exec /usr/bin/install "\${args[@]}"
 			'exec 9>/run/lock/3fp-farin-release-deploy.lock',
 			`exec 9>'${lockFile}'`
 		);
-		harnessScript = replaceExactOnce(
-			harnessScript,
-			'! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env',
-			`! -r '${join(etcDir, 'build.env')}' || ! -r '${join(etcDir, 'production.env')}'`
-		);
+		harnessScript = harnessScript
+			.replaceAll('/etc/3fp/build.env', `'${join(etcDir, 'build.env')}'`)
+			.replaceAll('/etc/3fp/production.env', `'${join(etcDir, 'production.env')}'`);
 		writeFileSync(harnessScriptPath, harnessScript, { mode: 0o755 });
 		chmodSync(harnessScriptPath, 0o755);
 
@@ -231,6 +230,7 @@ exec /usr/bin/install "\${args[@]}"
 			originDir,
 			authorDir,
 			checkoutDir,
+			etcDir,
 			stateFile,
 			dockerLogFile,
 			gitEnv,
@@ -256,15 +256,48 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.match(ciYaml, /^ {2}build:\s*$/m);
 	assert.match(ciYaml, /^ {2}tests:\s*$/m);
 
+	const jobsSectionIndex = ciYaml.indexOf('\njobs:\n');
+	assert.notEqual(jobsSectionIndex, -1, 'Expected jobs: section in .github/workflows/ci.yml');
+	const jobsYaml = ciYaml.slice(jobsSectionIndex + '\njobs:\n'.length);
+	/** @type {Map<string, string>} */
+	const jobSections = new Map();
+	for (const match of jobsYaml.matchAll(/^ {2}([a-z0-9-]+):\n((?: {4}.*\n|\n)*)/gm)) {
+		jobSections.set(match[1], match[2]);
+	}
+
+	for (const ciJobName of ['verify', 'build', 'tests']) {
+		const jobSection = jobSections.get(ciJobName);
+		assert.ok(jobSection, `Expected ${ciJobName} job in .github/workflows/ci.yml`);
+		assert.doesNotMatch(
+			jobSection,
+			/^\s+environment\s*:/m,
+			`Expected ${ciJobName} job to omit environment`
+		);
+		assert.doesNotMatch(
+			jobSection,
+			/\bFARIN_DEPLOY_KEY\b/,
+			`Expected ${ciJobName} job to omit FARIN_DEPLOY_KEY`
+		);
+	}
+
 	const deploySectionIndex = ciYaml.indexOf('\n  deploy-farin:\n');
 	assert.notEqual(deploySectionIndex, -1, 'Expected deploy-farin job in .github/workflows/ci.yml');
-	const deploySection = ciYaml.slice(deploySectionIndex);
+	const preDeployYaml = ciYaml.slice(0, deploySectionIndex);
+	assert.doesNotMatch(preDeployYaml, /^\s*environment\s*:/m);
+	assert.doesNotMatch(preDeployYaml, /\bFARIN_DEPLOY_KEY\b/);
+
+	const deploySection = jobSections.get('deploy-farin');
+	assert.ok(deploySection, 'Expected parsed deploy-farin job body in .github/workflows/ci.yml');
 
 	assert.match(
 		deploySection,
 		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
 	);
 	assert.match(deploySection, /^\s+needs: \[verify, build, tests\]\s*$/m);
+	assert.match(
+		deploySection,
+		/^ {4}environment:\n {6}name: production\n {6}url: https:\/\/3fp\.org\s*$/m
+	);
 	assert.match(
 		deploySection,
 		/^\s+concurrency:\n\s+group: farin-production-deploy\n\s+cancel-in-progress: false\s*$/m
@@ -276,6 +309,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.doesNotMatch(deploySection, /\bref:/);
 	assert.doesNotMatch(deploySection, /rev-parse/);
 	assert.doesNotMatch(deploySection, /\brelease\b/);
+	assert.match(deploySection, /^\s+FARIN_DEPLOY_KEY: \$\{\{ secrets\.FARIN_DEPLOY_KEY \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_REF: \$\{\{ github\.ref \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_SHA: \$\{\{ github\.sha \}\}\s*$/m);
 
@@ -451,4 +485,31 @@ test('deploy-release.sh deploys fast-forward main and revert commits while rejec
 			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c4Revert);
 		}
 	);
+});
+
+test('ops/farin/deploy-release.sh runs scripts/publish-3fp-site.mjs after health checks when SUPABASE_SERVICE_ROLE_KEY is set', () => {
+	withFarinDeployHarness(({ authorDir, dockerLogFile, etcDir, gitEnv, runDeploy }) => {
+		mkdirSync(join(authorDir, 'scripts'), { recursive: true });
+		mkdirSync(join(authorDir, 'src'), { recursive: true });
+		writeFileSync(join(authorDir, 'scripts/publish-3fp-site.mjs'), '// sync stub\n');
+		writeFileSync(join(authorDir, 'src/index.js'), '// src stub\n');
+		writeFileSync(
+			join(etcDir, 'production.env'),
+			'NODE_ENV=production\nSUPABASE_SERVICE_ROLE_KEY=test-service-role-secret\n',
+			{ mode: 0o600 }
+		);
+
+		git(authorDir, ['add', '.'], gitEnv);
+		git(authorDir, ['commit', '-m', 'Add publish-3fp-site sync'], gitEnv);
+		const c2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+		git(authorDir, ['push', 'origin', 'HEAD:refs/heads/main'], gitEnv);
+
+		const result = runDeploy('refs/heads/main', c2);
+		assert.equal(result.status, 0, result.stderr);
+		const dockerLog = readFileSync(dockerLogFile, 'utf8');
+		assert.match(
+			dockerLog,
+			/run --rm --network supabase_default .*\/app\/scripts\/publish-3fp-site\.mjs --allow-missing-group/
+		);
+	});
 });
