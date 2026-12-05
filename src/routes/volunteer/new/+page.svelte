@@ -17,6 +17,7 @@
 	import { buildVolunteerCommunicationsContextSnapshot } from '#lib/volunteer/communications-ai';
 	import { VOLUNTEER_MERGE_TAGS } from '#lib/volunteer/merge-tags';
 	import {
+		buildShiftPayload,
 		ensureArray,
 		ensureDefaultEmail,
 		mapEmailRecordToFormDetails,
@@ -24,6 +25,11 @@
 		mapOpportunityRecordToFormDetails,
 		mapQuestionRecordToFormDetails
 	} from '#lib/components/volunteer/form-utils';
+	import {
+		isCompleteModernCivilDateTime,
+		rebaseVolunteerScheduleByStartDelta,
+		toZonedIso
+	} from '#lib/calendar/zonedDateTime';
 	import {
 		FALLBACK_TIMEZONES,
 		statusOptions,
@@ -108,7 +114,9 @@
 		return sanitizeVolunteerOpportunityType(value, opportunityTypeOptions);
 	}
 
-	let timezoneOptions = $state(FALLBACK_TIMEZONES);
+	let baseTimezones = $state(FALLBACK_TIMEZONES);
+	let timezoneManuallySelected = $state(false);
+	let lastValidEventStart = $state('');
 	let hostGroupTouched = $state(false);
 	let eventDetails = $state({
 		title: '',
@@ -133,6 +141,11 @@
 		registerNotifications: true,
 		cancelNotifications: true
 	});
+	const timezoneOptions = $derived(
+		eventDetails.timezone && !baseTimezones.includes(eventDetails.timezone)
+			? [eventDetails.timezone, ...baseTimezones]
+			: baseTimezones
+	);
 
 	let lastEventDefaults = $state({
 		timezone: initialTimezone,
@@ -264,10 +277,16 @@
 				);
 				resolvedSlug = rawSlugBase ? await ensureUniqueEventSlug(rawSlugBase) : '';
 			}
-			mergeEventDetails({ ...merged.eventPatch, slug: resolvedSlug }, { slugSource: null });
+			mergeEventDetails(
+				{ ...merged.eventPatch, slug: resolvedSlug },
+				{ slugSource: null, skipShiftTimePropagation: true }
+			);
 		}
 
 		opportunities = merged.opportunities;
+		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
+			? eventDetails.eventStart
+			: lastValidEventStart;
 		customQuestions = merged.customQuestions;
 		eventEmails = merged.eventEmails;
 		if (merged.openSections.capacityOpen) capacityOpen = true;
@@ -306,6 +325,10 @@
 		customQuestions = JSON.parse(JSON.stringify(aiAppliedSnapshot.customQuestions));
 		eventEmails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventEmails));
 		isDirty = aiAppliedSnapshot.isDirty;
+		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
+			? eventDetails.eventStart
+			: '';
+		timezoneManuallySelected = false;
 		lastEventDefaults = {
 			timezone: eventDetails.timezone,
 			locationName: eventDetails.locationName,
@@ -390,8 +413,14 @@
 			propagateShiftDefaults(prevDefaults);
 		}
 
-		if ('eventStart' in normalizedPatch || 'eventEnd' in normalizedPatch) {
-			propagateShiftTimes(prevEventDetails, next);
+		if (
+			!options.skipShiftTimePropagation &&
+			('eventStart' in normalizedPatch || 'eventEnd' in normalizedPatch)
+		) {
+			const explicitEventEndChanged =
+				'eventEnd' in normalizedPatch &&
+				String(normalizedPatch.eventEnd ?? '') !== String(prevEventDetails.eventEnd ?? '');
+			propagateShiftTimes(prevEventDetails, next, explicitEventEndChanged);
 		}
 
 		if (options.slugSource === null) return;
@@ -549,41 +578,22 @@
 		}
 	}
 
-	function propagateShiftTimes(previous = {}, next = {}) {
-		const prevStart = previous.eventStart;
-		const prevEnd = previous.eventEnd;
-		const nextStart = next.eventStart;
-		const nextEnd = next.eventEnd;
-		if (!nextStart && !nextEnd) return;
-
-		let updated = false;
-		const alignedOpportunities = opportunities.map((opportunity) => {
-			let shiftsChanged = false;
-			const nextShifts = opportunity.shifts.map((shift) => {
-				const candidate = { ...shift };
-				if (nextStart && (!shift.startsAt || shift.startsAt === prevStart)) {
-					candidate.startsAt = nextStart;
-				}
-				if (nextEnd && (!shift.endsAt || shift.endsAt === prevEnd)) {
-					candidate.endsAt = nextEnd;
-				}
-
-				if (candidate.startsAt !== shift.startsAt || candidate.endsAt !== shift.endsAt) {
-					shiftsChanged = true;
-					return candidate;
-				}
-				return shift;
-			});
-
-			if (shiftsChanged) {
-				updated = true;
-				return { ...opportunity, shifts: nextShifts };
-			}
-			return opportunity;
+	function propagateShiftTimes(previous = {}, next = {}, explicitEventEndChanged = false) {
+		const rebased = rebaseVolunteerScheduleByStartDelta({
+			prevEventStart: lastValidEventStart || previous.eventStart || '',
+			prevEventEnd: previous.eventEnd || '',
+			nextEventStart: next.eventStart || '',
+			nextEventEnd: next.eventEnd || '',
+			explicitEventEndChanged,
+			timezone: next.timezone || 'UTC',
+			opportunities
 		});
-
-		if (updated) {
-			opportunities = alignedOpportunities;
+		lastValidEventStart = rebased.nextAnchorStart;
+		if (rebased.eventEnd !== (eventDetails.eventEnd || '')) {
+			eventDetails = { ...eventDetails, eventEnd: rebased.eventEnd };
+		}
+		if (rebased.opportunities !== opportunities) {
+			opportunities = rebased.opportunities;
 		}
 	}
 
@@ -828,11 +838,12 @@
 		};
 	}
 
-	function mapClonedOpportunities(items) {
+	function mapClonedOpportunities(items, fallbackTimezone = '') {
 		return ensureArray(items).map((opportunity) => {
 			const mapped = mapOpportunityRecordToFormDetails(
 				opportunity,
-				ensureArray(opportunity?.shifts ?? [])
+				ensureArray(opportunity?.shifts ?? []),
+				fallbackTimezone
 			);
 			const id = crypto.randomUUID();
 			const remappedShifts = mapped.shifts.map((shift) => ({
@@ -864,6 +875,7 @@
 		sponsorshipGroupId =
 			clonedGroup && clonedStatus === HOST_GROUP_STATUS.EXTERNAL ? String(clonedGroup.id) : '';
 		sponsorshipMessage = '';
+		timezoneManuallySelected = false;
 
 		const detailPatch = {
 			...mappedEvent,
@@ -882,9 +894,15 @@
 			waitlistEnabled: mappedEvent.waitlistEnabled ?? true
 		};
 
-		mergeEventDetails(detailPatch, { slugSource: mappedEvent.title || '' });
+		mergeEventDetails(detailPatch, {
+			slugSource: mappedEvent.title || '',
+			skipShiftTimePropagation: true
+		});
 
-		const clonedOpportunities = mapClonedOpportunities(bundle.opportunities ?? []);
+		const clonedOpportunities = mapClonedOpportunities(
+			bundle.opportunities ?? [],
+			mappedEvent.timezone
+		);
 		const idMap = new Map();
 		for (let i = 0; i < (bundle.opportunities ?? []).length; i += 1) {
 			const originalId = bundle.opportunities[i]?.id;
@@ -894,6 +912,9 @@
 			}
 		}
 		opportunities = clonedOpportunities;
+		lastValidEventStart = isCompleteModernCivilDateTime(detailPatch.eventStart)
+			? detailPatch.eventStart
+			: '';
 
 		customQuestions = ensureArray(bundle.customQuestions ?? []).map((question, index) => {
 			const mapped = mapQuestionRecordToFormDetails(question);
@@ -975,7 +996,8 @@
 	onMount(() => {
 		try {
 			if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
-				timezoneOptions = Intl.supportedValuesOf('timeZone');
+				const supportedZones = Intl.supportedValuesOf('timeZone');
+				baseTimezones = supportedZones;
 				const userZone = (() => {
 					try {
 						return Intl.DateTimeFormat().resolvedOptions()?.timeZone;
@@ -983,17 +1005,18 @@
 						return null;
 					}
 				})();
-				if (!timezoneOptions.includes(eventDetails.timezone)) {
+				if (!supportedZones.includes(eventDetails.timezone)) {
 					const fallbackTimezone =
-						userZone && timezoneOptions.includes(userZone) ? userZone : timezoneOptions[0];
+						userZone && supportedZones.includes(userZone) ? userZone : supportedZones[0];
 					updateEventDetails(
 						{ timezone: fallbackTimezone },
 						{ markDirty: false, slugSource: null }
 					);
 				} else if (
 					userZone &&
-					timezoneOptions.includes(userZone) &&
-					eventDetails.timezone === initialTimezone
+					supportedZones.includes(userZone) &&
+					eventDetails.timezone === initialTimezone &&
+					!timezoneManuallySelected
 				) {
 					updateEventDetails({ timezone: userZone }, { markDirty: false, slugSource: null });
 				}
@@ -1029,17 +1052,6 @@
 		if (value === null || value === undefined || value === '') return null;
 		const n = Number(value);
 		return Number.isFinite(n) ? n : null;
-	}
-
-	function toIso(value) {
-		if (!value) return null;
-		try {
-			const date = new Date(value);
-			if (Number.isNaN(date.getTime())) return null;
-			return date.toISOString();
-		} catch {
-			return null;
-		}
 	}
 
 	function isDuplicateEventSlugError(error) {
@@ -1229,9 +1241,44 @@
 
 			updateEventDetails({ status: normalizedStatus }, { markDirty: false });
 
-			const eventStartIso = toIso(eventDetails.eventStart);
+			const activeTimezone = eventDetails.timezone || 'UTC';
+			for (let oppIdx = 0; oppIdx < opportunities.length; oppIdx += 1) {
+				const opp = opportunities[oppIdx];
+				const oppShifts = opp?.shifts ?? [];
+				for (let shiftIdx = 0; shiftIdx < oppShifts.length; shiftIdx += 1) {
+					const shift = oppShifts[shiftIdx];
+					const rawStart = String(shift?.startsAt ?? '').trim();
+					const rawEnd = String(shift?.endsAt ?? '').trim();
+					if (!rawStart && !rawEnd) continue;
+					const shiftTz = shift?.timezone || activeTimezone;
+					const checkPayload = buildShiftPayload(
+						{ ...shift, startsAt: rawStart, endsAt: rawEnd, timezone: shiftTz },
+						undefined,
+						shiftTz
+					);
+					const startsMs = checkPayload.starts_at ? Date.parse(checkPayload.starts_at) : Number.NaN;
+					if (!Number.isFinite(startsMs)) {
+						throw new Error(
+							`Shift ${shiftIdx + 1} in “${opp.title.trim()}” needs a valid start date and time.`
+						);
+					}
+					const endsMs = checkPayload.ends_at ? Date.parse(checkPayload.ends_at) : Number.NaN;
+					if (!Number.isFinite(endsMs)) {
+						throw new Error(
+							`Shift ${shiftIdx + 1} in “${opp.title.trim()}” needs an end date and time.`
+						);
+					}
+					if (endsMs <= startsMs) {
+						throw new Error(
+							`Shift ${shiftIdx + 1} in “${opp.title.trim()}” end time must be after its start time.`
+						);
+					}
+				}
+			}
+
+			const eventStartIso = toZonedIso(eventDetails.eventStart, activeTimezone);
 			if (!eventStartIso) throw new Error('Event start is invalid.');
-			let eventEndIso = toIso(eventDetails.eventEnd);
+			let eventEndIso = toZonedIso(eventDetails.eventEnd, activeTimezone);
 			const eventStartMs = Date.parse(eventStartIso);
 			const eventEndMs = eventEndIso ? Date.parse(eventEndIso) : Number.NaN;
 			if (!Number.isFinite(eventEndMs) || eventEndMs <= eventStartMs) {
@@ -1622,6 +1669,7 @@
 			bind:rolesOpen
 			bind:questionsOpen
 			bind:remindersOpen
+			bind:timezoneManuallySelected
 			onEventDetailsChange={updateEventDetails}
 			onHostGroupChange={handleHostGroupChange}
 			onSponsorshipChange={handleSponsorshipChange}

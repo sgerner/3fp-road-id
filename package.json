@@ -17,6 +17,7 @@
 		"test:server-sanitizer": "node --no-experimental-require-module scripts/check-server-sanitizer.mjs",
 		"test:node-server": "node scripts/test-node-server.mjs && node scripts/test-node-membership-handoff.mjs",
 		"prepare": "svelte-kit sync",
+		"publish:3fp-site": "node scripts/publish-3fp-site.mjs",
 		"seed:rides": "node scripts/seed-rides.mjs",
 		"import:weeklyrides": "node scripts/import-weeklyrides.mjs",
 		"import:btwphx": "node scripts/import-btwphx.mjs",
@@ -100,7 +101,6 @@
 		"minimatch": "11.0.10",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
-		"minimatch": "11.0.10",
 		"tar": "8.0.5",
 		"ws": "8.23.1"
 	}
