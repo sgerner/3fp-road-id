@@ -435,4 +435,39 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 	assert.equal(explicitlyPublished.groupProfileHref, '/groups/tempe-bicycle-action-group');
 	assert.equal(explicitlyPublished.hasMembership, true);
 	assert.equal(explicitlyPublished.hasContact, true);
+
+	const unclaimedWithBackfilledFollowerTier = deriveMicrositeCapabilities({
+		group: {
+			slug: '3-feet-cycling-olathe-ks',
+			name: '3 Feet Cycling',
+			website_url: 'https://3feetcycling.com',
+			how_to_join_instructions: 'Annual club dues are $25 via https://3feetcycling.com/join',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 },
+		membershipProgram: { enabled: true, default_tier_id: 'tier-follower', cta_label: 'Follow' },
+		membershipTiers: [
+			{
+				id: 'tier-follower',
+				name: 'Follower',
+				billing_type: 'one_time',
+				amount_cents: 0,
+				is_active: true
+			}
+		],
+		donationEnabled: false
+	});
+
+	assert.equal(unclaimedWithBackfilledFollowerTier.isClaimed, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.hasMembership, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.hasFollowOptions, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.canShowFollowNav, false);
+	assert.equal(
+		unclaimedWithBackfilledFollowerTier.groupProfileHref,
+		'/groups/3-feet-cycling-olathe-ks'
+	);
 });

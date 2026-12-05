@@ -151,7 +151,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 
 	const membershipTiers = Array.isArray(s.membershipTiers) ? s.membershipTiers : [];
 	const hasMembership = Boolean(
-		s?.membershipProgram?.enabled === true && membershipTiers.length > 0
+		isClaimed && s?.membershipProgram?.enabled === true && membershipTiers.length > 0
 	);
 	const defaultMembershipCtaLabel =
 		s?.membershipProgram?.access_mode === 'private_request' ? 'Request Membership' : 'Follow';
