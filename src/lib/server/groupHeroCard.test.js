@@ -82,7 +82,7 @@ test('volunteer group route renders GroupHeroCard in a full-bleed wrapper with c
 	assert.doesNotMatch(source, /max-w-7xl/);
 	assert.match(
 		source,
-		/<GroupHeroCard\s+\{group\}\s+canEdit=\{false\}\s+\{contactLinks\}\s+\{primaryCta\}\s*\/>/
+		/<GroupHeroCard\s+\{group\}\s+canEdit=\{false\}\s+\{contactLinks\}\s+\{primaryCta\}\s+profileHref=""\s*\/>/
 	);
 });
 

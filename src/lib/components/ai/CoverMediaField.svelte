@@ -388,4 +388,10 @@
 		border-color: var(--color-primary-500);
 		background: color-mix(in oklab, var(--color-surface-800) 55%, var(--color-surface-950));
 	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.cover-media-field :global(:is(.btn, .btn-icon, .cover-media-dropzone)) {
+			transition: none;
+		}
+	}
 </style>

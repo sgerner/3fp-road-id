@@ -800,6 +800,7 @@ test('resolveMembershipProgramForViewer enriches manager stripe_connection with 
 		serviceSupabase: store,
 		groupSlug: 'metro-velo',
 		includeInactive: true,
+		getGroupClaimStatusFn: async () => true,
 		loadGroupBySlugFn: async () => ({
 			id: 'group-1',
 			slug: 'metro-velo',
@@ -3101,6 +3102,35 @@ test('membership policy markdown sanitizes HTML and coordinated membership, micr
 	assert.equal(publicMembershipPage.includes('consumeMembershipAutoJoinHandoff'), true);
 	assert.equal(publicMembershipPage.includes('submitMembershipMagicLinkHandoff'), true);
 	assert.equal(publicMembershipPage.includes('clearMembershipHandoff'), true);
+	assert.equal(publicMembershipPage.includes('data-testid="membership-handoff-panel"'), true);
+	assert.equal(publicMembershipPage.includes('No tiers have been published yet'), true);
+	assert.ok(
+		publicMembershipPage.indexOf('{#if currentMembership}') <
+			publicMembershipPage.indexOf('{:else if !hasJoinableProgram}'),
+		'existing members must render active membership and cancellation before unclaimed/tierless handoff'
+	);
+
+	const groupProfilePage = fs.readFileSync(
+		path.resolve('src/routes/groups/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.equal(
+		groupProfilePage.includes(
+			'data?.is_claimed === true && membershipProgram?.enabled === true && membershipTiers.length > 0'
+		),
+		true
+	);
+	assert.equal(
+		groupProfilePage.includes('(membershipEnabled || hasCurrentMembership) && data.group?.slug'),
+		true
+	);
+
+	const claimApiRoute = fs.readFileSync(
+		path.resolve('src/routes/api/groups/[slug]/claim/+server.js'),
+		'utf8'
+	);
+	assert.equal(claimApiRoute.includes('invalidateGroupSnapshotCache'), true);
+	assert.equal(claimApiRoute.includes('invalidateMicrositePageCache(group.id)'), true);
 
 	const micrositeJoinPage = fs.readFileSync(
 		path.resolve('src/routes/[siteSlug]/join/+page.svelte'),
@@ -3110,6 +3140,12 @@ test('membership policy markdown sanitizes HTML and coordinated membership, micr
 	assert.equal(micrositeJoinPage.includes('{@html policyHtml}'), true);
 	assert.equal(micrositeJoinPage.includes('{#if capabilities.groupProfileHref}'), true);
 	assert.equal(micrositeJoinPage.includes('isPrivateMembership'), true);
+	assert.equal(
+		micrositeJoinPage.includes(
+			"{capabilities.hasMembership ? 'Direct channels' : 'Verified club links'}"
+		),
+		true
+	);
 
 	const rootLayout = fs.readFileSync(path.resolve('src/routes/+layout.svelte'), 'utf8');
 	assert.equal(rootLayout.includes('resolveRegisteredLoginMembershipContact'), true);

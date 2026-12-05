@@ -1521,7 +1521,13 @@ function findEditorTestChromium() {
 			}
 		}
 	}
-	return [...candidates, '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => existsSync(p));
+	return [
+		...candidates,
+		'/usr/bin/google-chrome',
+		'/usr/bin/google-chrome-stable',
+		'/usr/bin/chromium',
+		'/usr/bin/chromium-browser'
+	].find((p) => existsSync(p));
 }
 
 test('RideEditor skips finish geocoding when endLocationAddress is blank and rejects finish matches >500km from start on series and occurrence saves', async (t) => {
@@ -1834,6 +1840,397 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 	} finally {
 		if (server) await new Promise((resolvePromise) => server?.close(resolvePromise));
 		await browser.close();
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+});
+
+test('normalizeEmailTemplate preserves valid UUIDs and normalizeRidePayload clears blank coordinates and updates canonicalTimezone', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { normalizeEmailTemplate, normalizeRidePayload } = await vite.ssrLoadModule(
+		'#lib/server/ridePayload.js'
+	);
+
+	// 1. Valid UUIDs are preserved; temporary client IDs normalize to null
+	const validUuid = '11111111-2222-4333-8444-555555555555';
+	assert.equal(normalizeEmailTemplate({ id: validUuid, name: '24h' }, 0).id, validUuid);
+	assert.equal(normalizeEmailTemplate({ id: 'new-template-1', name: '24h' }, 0).id, null);
+	assert.equal(normalizeEmailTemplate({ id: 'template-1700000000', name: '24h' }, 0).id, null);
+	assert.equal(normalizeEmailTemplate({ name: '24h' }, 0).id, null);
+
+	// 2. Populated start coordinates resolve canonicalTimezone (Denver overrides stale Phoenix)
+	const denverPayload = normalizeRidePayload({
+		title: 'Front Range Climb',
+		slug: 'front-range-climb',
+		timezone: 'America/Phoenix',
+		startsAt: '2026-11-15T08:00',
+		endsAt: '2026-11-15T10:00',
+		startLocationName: 'Confluence Park',
+		startLocationAddress: '2250 15th St, Denver, CO',
+		startLatitude: 39.7549,
+		startLongitude: -105.0085,
+		endLocationName: 'Golden Square',
+		endLocationAddress: '1100 Washington Ave, Golden, CO',
+		endLatitude: 39.7555,
+		endLongitude: -105.2211
+	});
+	assert.equal(denverPayload.activity.timezone, 'America/Denver');
+	assert.equal(denverPayload.activity.starts_at, '2026-11-15T15:00:00.000Z');
+	assert.equal(denverPayload.activity.start_latitude, 39.7549);
+	assert.equal(denverPayload.activity.start_longitude, -105.0085);
+	assert.equal(denverPayload.ride.end_latitude, 39.7555);
+	assert.equal(denverPayload.ride.end_longitude, -105.2211);
+
+	// 3. Clearing start or end text clears stale coordinates and falls back to submitted timezone instead of stale pin timezone
+	const clearedPayload = normalizeRidePayload({
+		title: 'Cleared Endpoints Spin',
+		slug: 'cleared-endpoints-spin',
+		timezone: 'America/Phoenix',
+		startsAt: '2026-11-15T08:00',
+		endsAt: '2026-11-15T10:00',
+		startLocationName: '   ',
+		startLocationAddress: '',
+		startLatitude: 39.7549,
+		startLongitude: -105.0085,
+		endLocationName: '',
+		endLocationAddress: '   ',
+		endLatitude: 39.7555,
+		endLongitude: -105.2211
+	});
+	assert.equal(clearedPayload.activity.start_latitude, null);
+	assert.equal(clearedPayload.activity.start_longitude, null);
+	assert.equal(clearedPayload.ride.end_latitude, null);
+	assert.equal(clearedPayload.ride.end_longitude, null);
+	assert.equal(clearedPayload.activity.timezone, 'America/Phoenix');
+
+	// 4. One-sided coordinate pairs normalize to null
+	const halfPairPayload = normalizeRidePayload({
+		title: 'Half Pair Spin',
+		slug: 'half-pair-spin',
+		timezone: 'America/Phoenix',
+		startsAt: '2026-11-15T08:00',
+		endsAt: '2026-11-15T10:00',
+		startLocationName: 'Civic Space Park',
+		startLatitude: 33.4526,
+		startLongitude: '',
+		endLocationName: 'Papago Park',
+		endLatitude: '',
+		endLongitude: -111.9487
+	});
+	assert.equal(halfPairPayload.activity.start_latitude, null);
+	assert.equal(halfPairPayload.activity.start_longitude, null);
+	assert.equal(halfPairPayload.ride.end_latitude, null);
+	assert.equal(halfPairPayload.ride.end_longitude, null);
+});
+
+test('RideEditor in headless Chromium restores default reminders, preserves empty template saves, clears stale venue coordinates, and saves cleanly when /api/geocode returns 429 or 502', async (t) => {
+	const { DEFAULT_RIDE_EMAIL_TEMPLATES } = await import('#lib/rides/constants.js');
+
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage'
+	];
+	let browser = null;
+	try {
+		browser = await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const executablePath = findEditorTestChromium();
+		if (executablePath) {
+			browser = await chromium.launch({ headless: true, executablePath, args: launchArgs });
+		}
+	}
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-editor-save-state-'));
+	/** @type {Record<string, string>} */
+	const browserVirtuals = {
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/ride/the-friday-ride/manage'),
+				params: { slug: 'the-friday-ride' },
+				data: {}
+			};
+		`,
+		'$app/env': `export const browser = true; export const dev = false;`,
+		'$app/environment': `export const browser = true; export const dev = false; export const building = false; export const version = 'test';`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+		`,
+		'$app/navigation': `
+			export const goto = async (url) => {
+				window.__NAVIGATED_TO = String(url);
+			};
+			export const invalidate = async () => {};
+			export const invalidateAll = async () => {};
+			export const refreshAll = async () => {};
+		`,
+		'virtual:mount-ride-editor': `
+			import { mount } from 'svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+			mount(RideEditor, {
+				target: document.getElementById('app'),
+				props: window.__EDITOR_PROPS
+			});
+			window.__EDITOR_READY = true;
+		`
+	};
+
+	const buildResult = await buildVite({
+		root: ROOT_DIR,
+		cacheDir: clientCacheDir,
+		publicDir: false,
+		configFile: false,
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'ride-editor-browser-virtuals',
+				resolveId(id) {
+					if (id in browserVirtuals) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in browserVirtuals) return browserVirtuals[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() })
+		],
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:mount-ride-editor',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'editor-harness.js',
+					assetFileNames: 'editor-harness.[ext]'
+				}
+			}
+		}
+	});
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult[0].output
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'editor-harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'editor-harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+	assert.ok(harnessJs, 'Expected in-memory editor-harness.js bundle');
+
+	/** @type {Record<string, any>} */
+	const initialEditorProps = {
+		pageTitle: 'Manage Ride',
+		manageMode: true,
+		currentUser: { id: 'organizer-1', email: 'taylor@3fp.org' },
+		difficultyLevels: [],
+		ridingDisciplines: [],
+		hostGroups: [],
+		initialRide: {
+			activity: {
+				id: 'ride-friday',
+				slug: 'the-friday-ride',
+				title: 'The Friday Ride',
+				summary: 'Weekly evening social roll',
+				description: 'Bring front and rear lights.',
+				status: 'published',
+				timezone: 'America/Phoenix',
+				starts_at: '2026-12-11T02:00:00.000Z',
+				ends_at: '2026-12-11T04:00:00.000Z',
+				start_location_name: 'Civic Space Park',
+				start_location_address: '424 N Central Ave, Phoenix, AZ',
+				start_latitude: 33.4526,
+				start_longitude: -112.074,
+				host_user_id: 'organizer-1',
+				host_group_id: null
+			},
+			rideDetails: {
+				participant_visibility: 'public',
+				is_no_drop: true,
+				end_location_name: 'Pedal Haus Brewery',
+				end_location_address: '730 S Mill Ave, Tempe, AZ',
+				end_latitude: 33.4232,
+				end_longitude: -111.9399,
+				external_event_url: null,
+				external_organizer_name: 'Friday Night Crew'
+			},
+			recurrenceRule: null,
+			exclusions: [],
+			emailTemplates: [],
+			hosts: [],
+			occurrences: []
+		}
+	};
+
+	const server = createHttpServer((req, res) => {
+		const url = req.url || '/';
+		if (url === '/editor-harness.js') {
+			res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+			res.end(harnessJs);
+			return;
+		}
+		if (url === '/editor-harness.css') {
+			res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+			res.end(harnessCss);
+			return;
+		}
+		if (url === '/' || url.startsWith('/?')) {
+			const serialized = JSON.stringify(initialEditorProps).replace(/</g, '\\u003c');
+			const rawHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," />${harnessCss ? '<link rel="stylesheet" href="/editor-harness.css" />' : ''}</head><body><div id="app"></div><script>window.__EDITOR_PROPS = ${serialized};</script><script type="module" src="/editor-harness.js"></script></body></html>`;
+			res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+			res.end(rawHtml);
+			return;
+		}
+		res.writeHead(404);
+		res.end('Not found');
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+	const baseUrl = `http://127.0.0.1:${address.port}`;
+
+	try {
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+		let geocodeStatus = 429;
+		let geocodeErrorBody = 'Geocode rate limit exceeded.';
+		/** @type {Array<Record<string, any>>} */
+		const savedPayloads = [];
+
+		await page.route('**/api/geocode**', async (route) => {
+			await route.fulfill({
+				status: geocodeStatus,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: geocodeErrorBody })
+			});
+		});
+
+		await page.route('**/api/rides/ride-friday', async (route) => {
+			const body = JSON.parse(route.request().postData() || '{}');
+			savedPayloads.push(body);
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						activity: { id: 'ride-friday', slug: 'the-friday-ride' }
+					}
+				})
+			});
+		});
+
+		await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() => /** @type {any} */ (window).__EDITOR_READY === true, null, {
+			timeout: 30000
+		});
+		assert.deepEqual(pageErrors, []);
+
+		// 1. Empty emailTemplates shows "Restore default reminder", and saving without clicking it preserves emailTemplates: []
+		const restoreBtn = page.getByRole('button', { name: 'Restore default reminder' });
+		await restoreBtn.waitFor({ state: 'visible' });
+
+		const saveBtn = page.getByRole('button', { name: /Save changes/i }).first();
+		await saveBtn.click();
+		await page.waitForFunction(
+			() => /** @type {any} */ (window).__NAVIGATED_TO === '/ride/the-friday-ride'
+		);
+		assert.equal(savedPayloads.length, 1);
+		assert.deepEqual(savedPayloads[0].emailTemplates, []);
+		assert.equal(savedPayloads[0].startLatitude, 33.4526);
+		assert.equal(savedPayloads[0].endLatitude, 33.4232);
+
+		// 2. Clicking "Restore default reminder" populates DEFAULT_RIDE_EMAIL_TEMPLATES and hides the restore button
+		await restoreBtn.click();
+		assert.equal(await restoreBtn.count(), 0);
+		const subjectInput = page.getByLabel('Subject').first();
+		assert.equal(await subjectInput.inputValue(), DEFAULT_RIDE_EMAIL_TEMPLATES[0].subject);
+
+		// 3. Editing series Start location invalidates stale start coordinates, clearing End location + End address clears end coordinates,
+		//    setting External registration link works after claiming, and 429 /api/geocode shows warning without aborting saveRide!
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__NAVIGATED_TO = null;
+		});
+		const startNameInput = page.locator('input[placeholder="Meet at..."]');
+		await startNameInput.fill('Margaret T. Hance Park');
+		const endNameInput = page.locator('input[placeholder="Optional finish point"]');
+		await endNameInput.fill('');
+		const endAddressInput = page.locator('input[placeholder="Optional finish address"]');
+		await endAddressInput.fill('');
+		const externalUrlInput = page.locator('#ride-external-event-url');
+		await externalUrlInput.fill('https://lu.ma/friday-ride-special');
+
+		await saveBtn.click();
+		for (let i = 0; i < 60 && savedPayloads.length < 2; i += 1) {
+			await page.waitForTimeout(50);
+		}
+		assert.equal(savedPayloads.length, 2);
+		assert.equal(
+			savedPayloads[1].startLatitude,
+			'',
+			'Editing series start location must clear stale startLatitude before geocode'
+		);
+		assert.equal(savedPayloads[1].startLongitude, '');
+		assert.equal(
+			savedPayloads[1].endLatitude,
+			'',
+			'Clearing end location and address must clear endLatitude'
+		);
+		assert.equal(savedPayloads[1].endLongitude, '');
+		assert.equal(savedPayloads[1].externalEventUrl, 'https://lu.ma/friday-ride-special');
+		assert.equal(savedPayloads[1].emailTemplates.length, 1);
+		assert.equal(
+			savedPayloads[1].emailTemplates[0].sendOffsetMinutes,
+			DEFAULT_RIDE_EMAIL_TEMPLATES[0].sendOffsetMinutes
+		);
+		await page.getByText('Geocode rate limit exceeded.').waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => /** @type {any} */ (window).__NAVIGATED_TO), null);
+
+		// 4. Verify 502 upstream geocode error also warns without aborting saveRide
+		geocodeStatus = 502;
+		geocodeErrorBody = 'Upstream geocoder unavailable.';
+		await saveBtn.click();
+		for (let i = 0; i < 60 && savedPayloads.length < 3; i += 1) {
+			await page.waitForTimeout(50);
+		}
+		assert.equal(savedPayloads.length, 3);
+		await page.getByText('Upstream geocoder unavailable.').waitFor({ state: 'visible' });
+		assert.deepEqual(pageErrors, []);
+
+		await context.close();
+	} finally {
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		if (browser) await browser.close();
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 });
