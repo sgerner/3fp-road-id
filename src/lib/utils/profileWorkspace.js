@@ -17,7 +17,7 @@ const NONE_KNOWN_TOKENS = new Set([
  * @param {any} value
  * @returns {string}
  */
-export function canonicalizeComparablePhone(value) {
+function canonicalizeComparablePhone(value) {
 	const raw = value === null || value === undefined ? '' : String(value).trim();
 	if (!raw) return '';
 	return normalizeE164PhoneNumber(raw) || normalizePhoneNumber(raw) || raw;
@@ -30,7 +30,7 @@ export function canonicalizeComparablePhone(value) {
  * @param {{ isPhone?: boolean }} [options]
  * @returns {boolean}
  */
-export function hasDistinctOverrideValue(primaryValue, candidateValue, { isPhone = false } = {}) {
+function hasDistinctOverrideValue(primaryValue, candidateValue, { isPhone = false } = {}) {
 	if (isPhone) {
 		const candidate = canonicalizeComparablePhone(candidateValue);
 		if (!candidate) return false;
@@ -41,27 +41,6 @@ export function hasDistinctOverrideValue(primaryValue, candidateValue, { isPhone
 	if (!candidate) return false;
 	const primary = String(primaryValue ?? '').trim();
 	return candidate !== primary;
-}
-
-/**
- * @param {{
- *   primaryName?: any,
- *   primaryPhone?: any,
- *   roadIdName?: any,
- *   roadIdPhone?: any
- * }} [params]
- * @returns {boolean}
- */
-export function shouldEnableEmergencyIdentityOverride({
-	primaryName = '',
-	primaryPhone = '',
-	roadIdName = '',
-	roadIdPhone = ''
-} = {}) {
-	return (
-		hasDistinctOverrideValue(primaryName, roadIdName, { isPhone: false }) ||
-		hasDistinctOverrideValue(primaryPhone, roadIdPhone, { isPhone: true })
-	);
 }
 
 /**
@@ -187,7 +166,7 @@ export function shouldEnableSeparateSmsPhone({ primaryPhone = '', smsPhone = '' 
  * @param {any} value
  * @returns {boolean}
  */
-export function isNoneKnownItem(value) {
+function isNoneKnownItem(value) {
 	const normalized = String(value ?? '')
 		.trim()
 		.replace(/\s+/g, ' ')
