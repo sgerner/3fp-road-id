@@ -649,7 +649,7 @@ before(async () => {
 				'src/lib/components/groups/GroupAssetManager.svelte'
 			]
 		},
-		server: { middlewareMode: true, hmr: { server }, watch: null },
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null },
 		resolve: {
 			alias: {
 				'#lib': resolve(ROOT_DIR, 'src/lib'),
