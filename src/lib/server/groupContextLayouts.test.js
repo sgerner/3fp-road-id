@@ -615,13 +615,20 @@ test('Groups and Volunteer layouts omit broken public links for unpublished grou
 	};
 
 	const publicCtx = resolveGroupsLayoutContext({
-		layoutData: { isAdmin: false, ownedGroups: [] },
-		pageData: { group: unpublishedGroup },
+		layoutData: {
+			isAdmin: false,
+			ownedGroups: [],
+			groupsNavVolunteerGroupId: unpublishedGroup.id,
+			groupsNavVolunteerSlug: unpublishedGroup.slug,
+			groupsNavHasUpcomingVolunteerEvents: true
+		},
+		pageData: { group: unpublishedGroup, hasUpcomingVolunteerEvents: true },
 		pathname: '/groups/unpublished-draft-club/reports/2026-q1'
 	});
 	assert.equal(publicCtx.groupProfileHref, '');
 	assert.equal(publicCtx.groupNewsHref, '');
 	assert.equal(publicCtx.volunteerGroupHref, '');
+	assert.equal(publicCtx.hasUpcomingVolunteerEvents, true);
 	assert.equal(publicCtx.currentGroupCanEdit, false);
 
 	mockPageState.url = new URL('https://3fp.org/groups/unpublished-draft-club/reports/2026-q1');

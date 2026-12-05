@@ -11,7 +11,8 @@
 	const { data } = $props();
 
 	const group = $derived(data?.group ?? null);
-	const groupProfileHref = $derived(buildGroupProfileHref(group?.slug));
+	const isGroupPublished = $derived(Boolean(group && group.is_published !== false));
+	const groupProfileHref = $derived(isGroupPublished ? buildGroupProfileHref(group?.slug) : '');
 	const contactLinks = $derived(buildContactLinks(group));
 	const primaryCta = $derived(selectPrimaryCta(group, contactLinks));
 	const explorerProps = $derived(buildVolunteerExplorerProps(data));
@@ -60,7 +61,7 @@
 
 {#if group}
 	<div class="-mx-4 -mt-4 mb-4">
-		<GroupHeroCard {group} canEdit={false} {contactLinks} {primaryCta} />
+		<GroupHeroCard {group} canEdit={false} {contactLinks} {primaryCta} profileHref="" />
 	</div>
 {/if}
 
@@ -70,6 +71,8 @@
 	{description}
 	scopedClub={Boolean(group)}
 	showCreateButton={false}
+	showHero={false}
+	scopedGroupSlug={group?.slug}
 	{groupProfileHref}
 	groupName={group?.name ?? ''}
 />

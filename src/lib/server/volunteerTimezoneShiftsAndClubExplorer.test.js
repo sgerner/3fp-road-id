@@ -987,15 +987,21 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 		country: 'US',
 		is_claimed: true
 	};
+
+	const upcomingStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const upcomingEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
 	const upcomingEvent = {
-		id: 'evt-upcoming-club',
-		slug: 'tempe-canal-cleanup',
-		title: 'Tempe Canal Cleanup',
-		event_start: '2099-05-15T15:00:00.000Z',
-		event_end: '2099-05-15T18:00:00.000Z',
+		id: 'evt-club-1',
+		slug: 'tempe-bike-valet',
+		title: 'Tempe Bike Valet',
+		event_start: upcomingStart,
+		event_end: upcomingEnd,
 		timezone: 'America/Phoenix',
-		host_group_id: 'group-tbag',
-		event_type_slug: 'ride'
+		host_group_id: clubGroup.id,
+		event_type_slug: 'ride',
+		status: 'published'
 	};
 
 	const emptyClubRendered = render(VolunteerGroupPage, {

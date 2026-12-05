@@ -544,7 +544,7 @@ test('volunteer hub and group +page.server.js loaders preserve route contracts a
 		/** @param {any} err */ (err) => err?.status === 404
 	);
 
-	const pastIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+	const endedRecentIso = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
 	const groupPageMock = createFetchMock((url) => {
 		if (url.startsWith('/api/v1/groups?slug=eq.phx-spokes')) {
 			return { body: { data: groupRow, error: null } };
@@ -556,8 +556,8 @@ test('volunteer hub and group +page.server.js loaders preserve route contracts a
 						makeEventRow({
 							id: 'grp-ended-ev',
 							host_group_id: 'group-7',
-							event_start: pastIso,
-							event_end: pastIso
+							event_start: endedRecentIso,
+							event_end: endedRecentIso
 						}),
 						makeEventRow({
 							id: 'grp-ev',
@@ -578,7 +578,7 @@ test('volunteer hub and group +page.server.js loaders preserve route contracts a
 	);
 	assert.equal(groupData.group.slug, 'phx-spokes');
 	assert.deepEqual(
-		groupData.events.map((e) => e.id),
+		groupData.events.map((event) => event.id),
 		['grp-ev']
 	);
 	assert.equal(groupData.hostGroups.length, 1);

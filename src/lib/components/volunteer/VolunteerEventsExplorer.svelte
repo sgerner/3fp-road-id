@@ -39,9 +39,14 @@
 		scopedClub = false,
 		showCreateButton = true,
 		createButtonHref = '/volunteer/new',
+		showHero = true,
+		scopedGroupSlug = '',
 		groupProfileHref = '',
 		groupName = ''
 	} = $props();
+
+	const normalizedScopedGroupSlug = $derived(String(scopedGroupSlug ?? '').trim());
+	const isGroupScoped = $derived(Boolean(scopedClub || normalizedScopedGroupSlug));
 
 	const events = $derived((eventsData ?? []).filter(Boolean));
 	const hostGroups = $derived((hostGroupsData ?? []).filter(Boolean));
@@ -95,7 +100,8 @@
 	let mobileFiltersOpen = $state(
 		Boolean(
 			initialUrlState.location ||
-			(!untrack(() => scopedClub) && initialUrlState.hostGroupId) ||
+			(!untrack(() => Boolean(scopedClub || String(scopedGroupSlug ?? '').trim())) &&
+				initialUrlState.hostGroupId) ||
 			initialUrlState.eventType
 		)
 	);
@@ -106,7 +112,7 @@
 	let searchDebounceTimer;
 	let locationDebounceTimer;
 
-	const effectiveHostGroupId = $derived(scopedClub ? '' : hostGroupId);
+	const effectiveHostGroupId = $derived(isGroupScoped ? '' : hostGroupId);
 
 	const hasActiveFilters = $derived(
 		Boolean(
@@ -121,7 +127,10 @@
 
 	function scrollToDirectory() {
 		if (!directoryTopEl) return;
-		directoryTopEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		const reducedMotion =
+			typeof window !== 'undefined' &&
+			Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+		directoryTopEl.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
 	}
 
 	function handleSearchInput() {
@@ -264,18 +273,17 @@
 		sortedEvents.filter((e) => {
 			const start = parseEventDate(e?.event_start);
 			const end = parseEventDate(e?.event_end) ?? start;
-			if (!start || !end || end < currentTime) return false;
-			return true;
+			return Boolean(start && end && end >= currentTime);
 		})
 	);
 	const hasUpcomingEvents = $derived(upcomingEvents.length > 0);
-
+	const isUnfilteredEmpty = $derived(!hasUpcomingEvents);
 	const filteredEvents = $derived(
 		upcomingEvents.filter((e) => {
 			if (normalizedSearch && !e._search.includes(normalizedSearch)) return false;
 			if (normalizedLocation && !e._loc.includes(normalizedLocation)) return false;
 
-			if (selectedHostId) {
+			if (!isGroupScoped && selectedHostId) {
 				if (!e.host_group_id || String(e.host_group_id) !== String(selectedHostId)) return false;
 			}
 			if (selectedEventType && e.event_type_slug !== selectedEventType) return false;
@@ -330,7 +338,7 @@
 		const nextUrl = applyVolunteerUrlState(currentUrl, {
 			search: appliedSearch,
 			location: locationQ,
-			hostGroupId: scopedClub ? '' : hostGroupId,
+			hostGroupId: isGroupScoped ? '' : hostGroupId,
 			eventType,
 			view,
 			monthDate: calendarReference,
@@ -350,10 +358,10 @@
 		appliedSearch = restored.search;
 		locationInput = restored.location;
 		locationQ = restored.location;
-		hostGroupId = scopedClub ? '' : restored.hostGroupId;
+		hostGroupId = isGroupScoped ? '' : restored.hostGroupId;
 		eventType = restored.eventType;
 		mobileFiltersOpen = Boolean(
-			restored.location || (!scopedClub && restored.hostGroupId) || restored.eventType
+			restored.location || (!isGroupScoped && restored.hostGroupId) || restored.eventType
 		);
 		view = restored.view;
 		if (restored.monthDate) {
@@ -481,16 +489,20 @@
 
 	const heroStats = $derived([
 		{ value: totalUpcoming, label: 'Upcoming events', tone: 'text-primary-500' },
-		{ value: hostGroups.length, label: 'Host groups', tone: 'text-tertiary-500' },
+		...(!isGroupScoped
+			? [{ value: hostGroups.length, label: 'Host groups', tone: 'text-tertiary-500' }]
+			: []),
 		{ value: opportunities.length, label: 'Open roles', tone: 'text-primary-500' }
 	]);
 </script>
 
 <div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-hidden">
-	{#if !scopedClub}
-		<!-- HERO -->
+	<!-- HERO -->
+	{#if showHero && !scopedClub}
 		<section
-			class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
+			class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 {!isUnfilteredEmpty
+				? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]'
+				: ''}"
 			aria-labelledby="volunteer-hero-heading"
 		>
 			<div
@@ -519,64 +531,70 @@
 					</p>
 				</div>
 
-				<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
-					<a
-						href="#volunteer-directory"
-						class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-					>
-						Find an opportunity
-						<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
-					</a>
-					{#if showCreateButton}
+				{#if !isUnfilteredEmpty}
+					<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
 						<a
-							href={createButtonHref}
-							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							href="#volunteer-directory"
+							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>
-							<IconPlus class="h-4 w-4" /> Create an event
+							Find an opportunity
+							<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
 						</a>
-					{/if}
-				</div>
+						{#if showCreateButton}
+							<a
+								href={createButtonHref}
+								class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							>
+								<IconPlus class="h-4 w-4" /> Create an event
+							</a>
+						{/if}
+					</div>
+				{/if}
 			</div>
 
-			<div
-				class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
-			>
-				<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
+			{#if !isUnfilteredEmpty}
+				<div
+					class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
+				>
+					<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
 
-				<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
-					{#each heroStats as stat, idx (stat.label)}
-						<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
-							<div class="flex flex-col gap-0.5">
-								<span class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-									0{idx + 1} / Metric
-								</span>
-								<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
-									{stat.label}
+					<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
+						{#each heroStats as stat, idx (stat.label)}
+							<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
+								<div class="flex flex-col gap-0.5">
+									<span
+										class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+									>
+										0{idx + 1} / Metric
+									</span>
+									<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
+										{stat.label}
+									</span>
+								</div>
+								<span
+									class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
+								>
+									{stat.value}
 								</span>
 							</div>
-							<span
-								class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-							>
-								{stat.value}
-							</span>
-						</div>
-					{/each}
+						{/each}
+					</div>
 				</div>
-			</div>
+			{/if}
 		</section>
 	{/if}
 
 	<!-- OPPORTUNITY FINDER -->
 	{#if hasUpcomingEvents}
 		<section
-			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {scopedClub
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
 				? 'border-t-2'
 				: ''}"
 			aria-label="Filter volunteer opportunities"
 		>
 			<div class="grid gap-3">
 				<div
-					class="grid gap-3 {scopedClub
+					class="grid gap-3 {isGroupScoped
 						? 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]'
 						: 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'}"
 				>
@@ -587,7 +605,9 @@
 							aria-label="Search volunteer opportunities"
 							bind:value={searchInput}
 							oninput={handleSearchInput}
-							placeholder="Find by title, host, or description…"
+							placeholder={isGroupScoped
+								? 'Find by title or description…'
+								: 'Find by title, host, or description…'}
 							onkeydown={(event) => {
 								if (event.key === 'Enter') {
 									event.preventDefault();
@@ -640,7 +660,7 @@
 							/>
 						</div>
 
-						{#if !scopedClub}
+						{#if !isGroupScoped}
 							<select
 								class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
 								aria-label="Filter by host group"
@@ -700,9 +720,9 @@
 					id="directory-heading"
 					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
 				>
-					{scopedClub && title !== 'Volunteer' ? title : 'Event listings'}
+					{isGroupScoped && title !== 'Volunteer' ? title : 'Event listings'}
 				</h2>
-				{#if scopedClub && description}
+				{#if isGroupScoped && description}
 					<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed sm:text-base">
 						{description}
 					</p>
@@ -710,30 +730,32 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4">
-				<p class="text-surface-300 m-0 text-xs font-bold tracking-wide uppercase tabular-nums">
-					{totalUpcoming} upcoming event{totalUpcoming === 1 ? '' : 's'}
-				</p>
 				<LiveStatusRegion message={volunteerStatusMessage} announceKey={volunteerFilterKey} />
-				<div class="border-surface-700 flex shrink-0 border-2">
-					{#each ['list', 'calendar', 'map'] as mode (mode)}
-						<button
-							type="button"
-							class={`px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
-								view === mode
-									? 'bg-primary-500 text-surface-950'
-									: 'bg-surface-950 text-surface-50 hover:bg-surface-800'
-							}`}
-							aria-pressed={view === mode}
-							onclick={() => selectView(mode)}
-						>
-							{mode}
-						</button>
-					{/each}
-				</div>
+				{#if !isUnfilteredEmpty}
+					<p class="text-surface-300 m-0 text-xs font-bold tracking-wide uppercase tabular-nums">
+						{totalUpcoming} upcoming event{totalUpcoming === 1 ? '' : 's'}
+					</p>
+					<div class="border-surface-700 flex shrink-0 border-2">
+						{#each ['list', 'calendar', 'map'] as mode (mode)}
+							<button
+								type="button"
+								class={`px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
+									view === mode
+										? 'bg-primary-500 text-surface-950'
+										: 'bg-surface-950 text-surface-50 hover:bg-surface-800'
+								}`}
+								aria-pressed={view === mode}
+								onclick={() => selectView(mode)}
+							>
+								{mode}
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		</div>
 
-		{#if view === 'list'}
+		{#if isUnfilteredEmpty || view === 'list'}
 			<div transition:slide={{ duration: 200 }}>
 				{#if filteredEvents.length === 0}
 					{#if !hasUpcomingEvents}
@@ -753,7 +775,7 @@
 								No upcoming shifts scheduled
 							</h3>
 							<p class="text-surface-300 m-0 max-w-2xl text-lg leading-relaxed">
-								{#if groupProfileHref || scopedClub}
+								{#if groupProfileHref || isGroupScoped}
 									All scheduled event shifts{groupName ? ` for ${groupName}` : ''} have wrapped up for
 									now. Pitch in today through ongoing roles on Get Involved, or return to the group profile
 									for rides, updates, and contact links.
@@ -903,7 +925,7 @@
 											<div class="flex items-center gap-1.5">
 												<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
 												<span class="font-bold">Hosted by</span>
-												{#if hostGroup && hostGroup.slug}
+												{#if hostGroup && hostGroup.slug && !scopedClub && hostGroup.slug !== normalizedScopedGroupSlug}
 													<a
 														class="text-surface-50 decoration-primary-500 hover:text-primary-500 inline-flex min-h-6 items-center font-bold underline decoration-2 underline-offset-4 pointer-coarse:min-h-11"
 														href={`/volunteer/groups/${hostGroup.slug}`}
@@ -1058,29 +1080,25 @@
 												<span class="sr-only">{calendarDayFormat.format(day.date)}</span>
 											</div>
 											<div class="mt-1 flex flex-col gap-1 overflow-y-auto">
-												{#if day.items.length === 0}
-													<p class="text-surface-300 m-0 text-[11px] opacity-50">No events</p>
-												{:else}
-													{#each day.items.slice(0, 3) as event (event.id)}
-														{@const chipTzBadge = eventTimezoneBadge(event)}
-														<a
-															class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
-															href={`/volunteer/${event.slug}`}
-														>
-															<span class="shrink-0 font-mono text-[10px] tabular-nums">
-																{eventStartTime(event)}
+												{#each day.items.slice(0, 3) as event (event.id)}
+													{@const chipTzBadge = eventTimezoneBadge(event)}
+													<a
+														class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
+														href={`/volunteer/${event.slug}`}
+													>
+														<span class="shrink-0 font-mono text-[10px] tabular-nums">
+															{eventStartTime(event)}
+														</span>
+														{#if chipTzBadge}
+															<span
+																class="bg-surface-950 text-primary-500 shrink-0 px-1 py-0.5 text-[9px] leading-none font-black tracking-wider uppercase"
+															>
+																{chipTzBadge}
 															</span>
-															{#if chipTzBadge}
-																<span
-																	class="bg-surface-950 text-primary-500 shrink-0 px-1 py-0.5 text-[9px] leading-none font-black tracking-wider uppercase"
-																>
-																	{chipTzBadge}
-																</span>
-															{/if}
-															<span class="min-w-0 truncate">{event.title}</span>
-														</a>
-													{/each}
-												{/if}
+														{/if}
+														<span class="min-w-0 truncate">{event.title}</span>
+													</a>
+												{/each}
 											</div>
 											{#if day.items.length > 3}
 												<CalendarDayOverflow

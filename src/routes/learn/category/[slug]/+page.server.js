@@ -7,9 +7,63 @@ import {
 import { sanitizeLearnSearchQuery, searchLearnArticles } from '#lib/server/learnSearch.js';
 import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 
+function resolveInitialSubcategory(
+	rawSubcategory,
+	subcategories = [],
+	articles = [],
+	canEdit = false
+) {
+	const normalized = String(rawSubcategory ?? '')
+		.trim()
+		.toLowerCase();
+	if (!normalized || normalized === 'all') return 'all';
+
+	const matchedSub = (subcategories ?? []).find(
+		(sub) =>
+			String(sub?.slug || '')
+				.trim()
+				.toLowerCase() === normalized
+	);
+	if (matchedSub?.slug) return String(matchedSub.slug).trim();
+
+	const knownSlugs = new Set(
+		(subcategories ?? [])
+			.map((sub) =>
+				String(sub?.slug || '')
+					.trim()
+					.toLowerCase()
+			)
+			.filter(Boolean)
+	);
+
+	if (normalized === 'uncategorized' || normalized === 'general') {
+		const hasGeneral = (articles ?? []).some(
+			(article) => !String(article?.subcategory_slug || '').trim()
+		);
+		if (hasGeneral || canEdit || knownSlugs.size > 0) {
+			return 'uncategorized';
+		}
+	}
+
+	if (normalized === 'other-guides') {
+		const hasOtherGuides = (articles ?? []).some((article) => {
+			const subSlug = String(article?.subcategory_slug || '')
+				.trim()
+				.toLowerCase();
+			return Boolean(subSlug) && !knownSlugs.has(subSlug);
+		});
+		if (hasOtherGuides) {
+			return 'other-guides';
+		}
+	}
+
+	return 'all';
+}
+
 export const load = async ({ params, cookies, url }) => {
 	const { user, supabase } = await getLearnClient(cookies);
 	const initialQuery = sanitizeLearnSearchQuery(url.searchParams.get('q') ?? '');
+	const rawSubcategory = url.searchParams.get('subcategory') ?? '';
 
 	const { data: category, error: categoryError } = await supabase
 		.from('learn_categories')
@@ -44,7 +98,8 @@ export const load = async ({ params, cookies, url }) => {
 			? searchLearnArticles({
 					supabase,
 					query: initialQuery,
-					categorySlug: category.slug
+					categorySlug: category.slug,
+					limit: 80
 				})
 			: Promise.resolve(null)
 	]);
@@ -55,6 +110,13 @@ export const load = async ({ params, cookies, url }) => {
 	const visibleRawArticles = (rawArticles ?? []).filter((row) => !isPlaceholderLearnArticle(row));
 	const enriched = await enrichLearnArticleCards(supabase, visibleRawArticles);
 	const articles = mergeStaticLearnCatalogEntries(enriched, { categorySlug: category.slug });
+	const canEdit = Boolean(user);
+	const initialSubcategory = resolveInitialSubcategory(
+		rawSubcategory,
+		subcategories ?? [],
+		articles,
+		canEdit
+	);
 
 	return {
 		currentUser: user ?? null,
@@ -62,8 +124,9 @@ export const load = async ({ params, cookies, url }) => {
 		subcategories: subcategories ?? [],
 		articles,
 		initialQuery,
+		initialSubcategory,
 		initialSearchResults: searchResult ? searchResult.articles : null,
-		canEdit: Boolean(user)
+		canEdit
 	};
 };
 
