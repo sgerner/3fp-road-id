@@ -66,6 +66,7 @@
 	{...explorerProps}
 	{title}
 	{description}
+	scopedClub={Boolean(group)}
 	showCreateButton={false}
 	showHero={false}
 	scopedGroupSlug={group?.slug}

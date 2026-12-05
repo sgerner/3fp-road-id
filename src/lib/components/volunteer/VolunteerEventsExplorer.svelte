@@ -36,6 +36,7 @@
 		user: _user = null,
 		title = 'Volunteer',
 		description = 'Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in.',
+		scopedClub = false,
 		showCreateButton = true,
 		createButtonHref = '/volunteer/new',
 		showHero = true,
@@ -43,7 +44,7 @@
 	} = $props();
 
 	const normalizedScopedGroupSlug = $derived(String(scopedGroupSlug ?? '').trim());
-	const isGroupScoped = $derived(Boolean(normalizedScopedGroupSlug));
+	const isGroupScoped = $derived(Boolean(scopedClub || normalizedScopedGroupSlug));
 
 	const events = $derived((eventsData ?? []).filter(Boolean));
 	const hostGroups = $derived((hostGroupsData ?? []).filter(Boolean));
@@ -97,7 +98,7 @@
 	let mobileFiltersOpen = $state(
 		Boolean(
 			initialUrlState.location ||
-			(!untrack(() => Boolean(String(scopedGroupSlug ?? '').trim())) &&
+			(!untrack(() => Boolean(scopedClub || String(scopedGroupSlug ?? '').trim())) &&
 				initialUrlState.hostGroupId) ||
 			initialUrlState.eventType
 		)
@@ -109,13 +110,15 @@
 	let searchDebounceTimer;
 	let locationDebounceTimer;
 
+	const effectiveHostGroupId = $derived(isGroupScoped ? '' : hostGroupId);
+
 	const hasActiveFilters = $derived(
 		Boolean(
 			searchInput.trim() ||
 			appliedSearch.trim() ||
 			locationInput.trim() ||
 			locationQ.trim() ||
-			(!isGroupScoped && hostGroupId) ||
+			effectiveHostGroupId ||
 			eventType
 		)
 	);
@@ -251,7 +254,7 @@
 
 	const normalizedSearch = $derived(appliedSearch.trim().toLowerCase());
 	const normalizedLocation = $derived(locationQ.trim().toLowerCase());
-	const selectedHostId = $derived(hostGroupId?.trim() ? hostGroupId.trim() : '');
+	const selectedHostId = $derived(effectiveHostGroupId?.trim() ? effectiveHostGroupId.trim() : '');
 	const selectedEventType = $derived(eventType?.trim() ? eventType.trim() : '');
 
 	const currentTime = new Date();
@@ -332,7 +335,7 @@
 		const nextUrl = applyVolunteerUrlState(currentUrl, {
 			search: appliedSearch,
 			location: locationQ,
-			hostGroupId,
+			hostGroupId: isGroupScoped ? '' : hostGroupId,
 			eventType,
 			view,
 			monthDate: calendarReference,
@@ -352,7 +355,7 @@
 		appliedSearch = restored.search;
 		locationInput = restored.location;
 		locationQ = restored.location;
-		hostGroupId = restored.hostGroupId;
+		hostGroupId = isGroupScoped ? '' : restored.hostGroupId;
 		eventType = restored.eventType;
 		mobileFiltersOpen = Boolean(
 			restored.location || (!isGroupScoped && restored.hostGroupId) || restored.eventType
@@ -492,7 +495,7 @@
 
 <div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-hidden">
 	<!-- HERO -->
-	{#if showHero}
+	{#if showHero && !scopedClub}
 		<section
 			class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 {!isUnfilteredEmpty
 				? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]'
@@ -581,7 +584,9 @@
 	<!-- OPPORTUNITY FINDER -->
 	{#if !isUnfilteredEmpty}
 		<section
-			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
+				? 'border-t-2'
+				: ''}"
 			aria-label="Filter volunteer opportunities"
 		>
 			<div class="grid gap-3">
@@ -709,8 +714,13 @@
 					id="directory-heading"
 					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
 				>
-					Event listings
+					{isGroupScoped && title !== 'Volunteer' ? title : 'Event listings'}
 				</h2>
+				{#if isGroupScoped && description}
+					<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed sm:text-base">
+						{description}
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4">
@@ -764,8 +774,8 @@
 								No upcoming volunteer opportunities match your current search or filters. Clear
 								filters to see all scheduled events.
 							{:else if isGroupScoped}
-								This group has no upcoming volunteer shifts scheduled right now. Check back soon or
-								explore ongoing ways to help across the community.
+								This group does not have any upcoming volunteer events scheduled right now. Browse
+								opportunities across all groups or host a new volunteer event.
 							{:else}
 								No volunteer shifts are scheduled right now. Organize a community volunteer event or
 								explore ongoing ways to help below.
@@ -775,27 +785,34 @@
 							{#if hasActiveFilters}
 								<button
 									type="button"
-									class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
+									class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
 									onclick={clearVolunteerFilters}
 								>
 									Clear filters
 								</button>
 							{/if}
-							{#if showCreateButton && (!showHero || isUnfilteredEmpty)}
+							{#if isGroupScoped}
 								<a
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+									href="/volunteer"
+								>
+									Browse volunteer events
+									<IconArrowRight class="h-4 w-4" />
+								</a>
+								<a
+									class="border-surface-50 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 									href={createButtonHref}
 								>
 									<IconPlus class="h-4 w-4" />
 									Create an event
 								</a>
-							{:else if isUnfilteredEmpty && isGroupScoped}
+							{:else if showCreateButton && (!showHero || isUnfilteredEmpty)}
 								<a
-									class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-									href="/get-involved"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+									href={createButtonHref}
 								>
-									Visit Get Involved
-									<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+									<IconPlus class="h-4 w-4" />
+									Create an event
 								</a>
 							{/if}
 						</div>
@@ -871,7 +888,7 @@
 											<div class="flex items-center gap-1.5">
 												<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
 												<span class="font-bold">Hosted by</span>
-												{#if hostGroup && hostGroup.slug && hostGroup.slug !== normalizedScopedGroupSlug}
+												{#if hostGroup && hostGroup.slug && !scopedClub && hostGroup.slug !== normalizedScopedGroupSlug}
 													<a
 														class="text-surface-50 decoration-primary-500 hover:text-primary-500 inline-flex min-h-6 items-center font-bold underline decoration-2 underline-offset-4 pointer-coarse:min-h-11"
 														href={`/volunteer/groups/${hostGroup.slug}`}

@@ -11,7 +11,8 @@ export const load = async ({ parent, url }) => {
 		page,
 		pageSize: ARCHIVE_PAGE_SIZE,
 		search,
-		openSlug
+		openSlug,
+		basePath: parentData.site.basePath || ''
 	});
 	const initialOpenSlug = archive.openPost?.slug || '';
 
