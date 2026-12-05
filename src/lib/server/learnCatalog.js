@@ -8,11 +8,14 @@ import {
 	THREE_FEET_LAW_STATUS_LABELS
 } from '#lib/microsites/laws.js';
 import {
+	SAFE_PASSING_LAWS_FALLBACK_ID,
+	SAFETY_REPORT_FALLBACK_ID,
 	buildLearnCardExcerpt,
 	estimateReadMinutes,
 	filterDistinctLearnTakeaways,
 	generateLearnReadingAid,
 	isGenericLearnPlaceholder,
+	isStaticLearnCatalogFallbackId,
 	stripWikiDirectives
 } from '#lib/learn/readingAid.js';
 import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.js';
@@ -27,29 +30,17 @@ export const SAFETY_REPORT_SLUG = 'safer-cycling-better-messages';
 export const SAFETY_REPORT_SOURCE_PATH = 'src/lib/content/safetyReport.json';
 export const SAFETY_REPORT_CATEGORY_SLUG = 'education';
 export const SAFETY_REPORT_CATEGORY_NAME = 'Education';
-export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
 
 export const SAFE_PASSING_LAWS_SLUG = 'safe-passing-laws';
 export const SAFE_PASSING_LAWS_SOURCE_PATH = 'src/lib/microsites/laws.js';
 export const SAFE_PASSING_LAWS_CATEGORY_SLUG = 'education';
 export const SAFE_PASSING_LAWS_CATEGORY_NAME = 'Education';
-export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
 
-const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
-	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+export { SAFE_PASSING_LAWS_FALLBACK_ID, SAFETY_REPORT_FALLBACK_ID, isStaticLearnCatalogFallbackId };
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
-}
-
-export function isStaticLearnCatalogFallbackId(id) {
-	const clean = safeTrim(id);
-	return (
-		clean === SAFETY_REPORT_FALLBACK_ID ||
-		clean === SAFE_PASSING_LAWS_FALLBACK_ID ||
-		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(clean)
-	);
 }
 
 /**

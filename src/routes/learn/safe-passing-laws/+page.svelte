@@ -2,7 +2,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
@@ -26,15 +26,6 @@
 	import IconX from '@lucide/svelte/icons/x';
 
 	let { data } = $props();
-	const assistantContext = getAssistantContext();
-
-	$effect(() => {
-		return assistantContext.register(() => ({
-			mode: 'learn-library',
-			categorySlug: data?.article?.category_slug || 'education',
-			categoryName: data?.article?.category_name || 'Education'
-		}));
-	});
 
 	const initialUrlState = untrack(() =>
 		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)
@@ -493,6 +484,14 @@
 			</div>
 		</section>
 	{/if}
+
+	<!-- READING COMPANION -->
+	<div class="bg-surface-950 border-surface-800 border-b-2 px-6 py-6 sm:px-10 lg:px-12">
+		<ArticleAssistant
+			articleSlug={data?.article?.slug || 'safe-passing-laws'}
+			articleTitle={data?.article?.title || 'State Safe-Passing Laws'}
+		/>
+	</div>
 
 	<!-- DIRECTORY CONTROLS + LIST -->
 	<section

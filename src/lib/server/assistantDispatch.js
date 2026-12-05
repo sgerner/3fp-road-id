@@ -54,12 +54,7 @@ function inferLearnArticleSlug(pathname) {
 	if (!match) return '';
 	const slug = safeDecodeSegment(match[1]).trim();
 	if (!slug) return '';
-	const reserved = new Set([
-		'new',
-		'category',
-		'safer-cycling-better-messages',
-		'safe-passing-laws'
-	]);
+	const reserved = new Set(['new', 'category', 'safer-cycling-better-messages']);
 	if (reserved.has(slug.toLowerCase())) return '';
 	return slug.slice(0, 180);
 }
@@ -163,11 +158,7 @@ function resolveAssistantDispatch(payload = {}) {
 				articleId: explicitArticleId
 			};
 		}
-		if (
-			/^\/learn\/?$/i.test(pathname) ||
-			/^\/learn\/category\/[^/]+\/?$/i.test(pathname) ||
-			/^\/learn\/safe-passing-laws\/?$/i.test(pathname)
-		) {
+		if (/^\/learn\/?$/i.test(pathname) || /^\/learn\/category\/[^/]+\/?$/i.test(pathname)) {
 			const categorySlug = explicitCategorySlug || inferLearnCategorySlug(pathname);
 			return {
 				mode: 'learn-library',
@@ -325,6 +316,21 @@ function copySafeHeaders(response) {
 	return headers;
 }
 
+/**
+ * @param {Response | null | undefined} response
+ */
+function buildUpstreamErrorInit(response) {
+	const rawStatus = typeof response?.status === 'number' ? response.status : 503;
+	const status = rawStatus === 502 ? 503 : rawStatus;
+	return {
+		status,
+		headers: {
+			'cache-control': 'no-store',
+			...copySafeHeaders(response)
+		}
+	};
+}
+
 export async function dispatchContextualAssistantRequest({
 	event,
 	payload,
@@ -364,7 +370,7 @@ export async function dispatchContextualAssistantRequest({
 		if (!response.ok) {
 			return json(
 				{ error: data.error || 'The library guide is unavailable right now.', mode: target.mode },
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		const recommendations = Array.isArray(data.articles)
@@ -435,7 +441,7 @@ export async function dispatchContextualAssistantRequest({
 					error: data.error || 'The article assistant is unavailable right now.',
 					mode: target.mode
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		return json(
@@ -472,7 +478,7 @@ export async function dispatchContextualAssistantRequest({
 						sources: []
 					}
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		return json(
@@ -535,7 +541,7 @@ export async function dispatchContextualAssistantRequest({
 					error: data.error || 'The writing assistant could not complete that request.',
 					mode: 'learn-write'
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 
@@ -626,7 +632,7 @@ export async function dispatchContextualAssistantRequest({
 					error: data.error || 'Unable to generate ride draft right now.',
 					mode: 'ride-write'
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		const followUpQuestions = Array.isArray(data.follow_up_questions)
@@ -705,7 +711,7 @@ export async function dispatchContextualAssistantRequest({
 					error: data.error || 'Unable to generate an event draft right now.',
 					mode: 'volunteer-write'
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		const followUpQuestions = Array.isArray(data.follow_up_questions)
@@ -770,7 +776,7 @@ export async function dispatchContextualAssistantRequest({
 					error: data.error || 'The design assistant is unavailable right now.',
 					mode: 'group-site-write'
 				},
-				{ status: response.status, headers: copySafeHeaders(response) }
+				buildUpstreamErrorInit(response)
 			);
 		}
 		return json(

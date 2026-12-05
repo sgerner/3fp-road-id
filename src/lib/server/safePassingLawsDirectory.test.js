@@ -645,18 +645,23 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.match(newMexicoCatalogChunk.chunk_text, /66-3-702/);
 	});
 
-	test('current assistant dispatch entry points reserve safe-passing-laws, retain Learn scope, and rank it across the combined #181 corpus', async () => {
+	test('assistant dispatch routes /learn/safe-passing-laws through learn-article mode with ArticleAssistant while retaining #1 learn-library ranking on /learn and /learn/category/education', async () => {
 		assert.equal(shouldSkipArticleFeedbackInsert(SAFE_PASSING_LAWS_FALLBACK_ID), true);
 
-		// Verify /learn/safe-passing-laws/+page.svelte registers learn-library (Education) scope in assistantContext
+		// Verify /learn/safe-passing-laws/+page.svelte mounts ArticleAssistant with data.article
 		const lawsPageSource = readRepoFile('src/routes/learn/safe-passing-laws/+page.svelte');
 		assert.match(
 			lawsPageSource,
-			/assistantContext\.register\(\(\)\s*=>\s*\(\{\s*mode:\s*'learn-library',\s*categorySlug:\s*data\?\.article\?\.category_slug\s*\|\|\s*'education',\s*categoryName:\s*data\?\.article\?\.category_name\s*\|\|\s*'Education'\s*\}\)\)/
+			/import ArticleAssistant from '#lib\/components\/learn\/ArticleAssistant\.svelte';/
 		);
+		assert.match(lawsPageSource, /<ArticleAssistant[\s\S]*articleSlug=\{data\?\.article\?\.slug/);
+		assert.doesNotMatch(lawsPageSource, /mode:\s*'learn-library'/);
 
 		const corpusSupabase = loadRealWikiCorpusSupabase();
 		const { POST: assistantRoutePost } = await ssrLoad('/src/routes/api/ai/assistant/+server.js');
+		const { POST: safetyReportAskPost } = await ssrLoad(
+			'/src/routes/api/learn/safety-report/ask/+server.js'
+		);
 		const privateEnvModule = await ssrLoad('$app/env/private');
 
 		/**
@@ -678,81 +683,70 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			};
 		};
 
-		// 1. Slug-reservation guard on the actual current dispatch entry points (POST /api/ai/assistant & dispatchContextualAssistantRequest):
-		//    mode: 'learn-article' on /learn/safe-passing-laws (with or without query/hash) must NOT infer 'safe-passing-laws' as an articleSlug,
-		//    returning 400 ('Choose an article to ask about.') without invoking learnAi, whereas a real article path (/learn/crash-response) infers 'crash-response'.
-		let learnAiInvocations = 0;
-		for (const reservedPathname of [
+		// 1. /learn/safe-passing-laws (with or without ?state=UT#utah, and both auto/explicit learn-article mode)
+		//    dispatches to learn-article mode with articleSlug: 'safe-passing-laws'.
+		for (const lawsPathname of [
 			'/learn/safe-passing-laws',
 			'/learn/safe-passing-laws?state=UT#utah'
 		]) {
-			const reservedDispatchPayload = {
-				mode: 'learn-article',
-				pathname: reservedPathname,
-				messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
-			};
-			const reservedDelegated = await dispatchContextualAssistantRequest({
-				event: buildAssistantRouteEvent(reservedDispatchPayload, '127.0.0.43'),
-				payload: reservedDispatchPayload,
-				byteLength: JSON.stringify(reservedDispatchPayload).length,
-				handlers: {
-					learnAi: async () => {
-						learnAiInvocations += 1;
-						return new Response('{}', { status: 200 });
+			for (const modeOption of [undefined, 'learn-article']) {
+				/** @type {any} */
+				let forwardedLearnPayload = null;
+				const dispatchPayload = {
+					...(modeOption ? { mode: modeOption } : {}),
+					pathname: lawsPathname,
+					messages: [{ role: 'user', content: 'What passing clearance does Utah require?' }]
+				};
+				const delegated = await dispatchContextualAssistantRequest({
+					event: buildAssistantRouteEvent(dispatchPayload, '127.0.0.43'),
+					payload: dispatchPayload,
+					byteLength: JSON.stringify(dispatchPayload).length,
+					handlers: {
+						learnAi: async (subEvent) => {
+							forwardedLearnPayload = await subEvent.request.json();
+							return new Response(
+								JSON.stringify({
+									answer:
+										'Utah Code § 41-6a-706.5 prohibits operating a motor vehicle within three feet of a vulnerable user.',
+									article: { slug: 'safe-passing-laws', title: 'State Safe-Passing Laws' }
+								}),
+								{ status: 200, headers: { 'content-type': 'application/json' } }
+							);
+						}
 					}
-				}
-			});
-			assert.ok(reservedDelegated, `handles learn-article dispatch for ${reservedPathname}`);
-			assert.equal(reservedDelegated.status, 400);
-			assert.deepEqual(await reservedDelegated.json(), {
-				error: 'Choose an article to ask about.'
-			});
-
-			const reservedRouteResponse = await assistantRoutePost(
-				buildAssistantRouteEvent(reservedDispatchPayload, '127.0.0.44')
-			);
-			assert.equal(reservedRouteResponse.status, 400);
-			assert.deepEqual(await reservedRouteResponse.json(), {
-				error: 'Choose an article to ask about.'
-			});
-		}
-		assert.equal(
-			learnAiInvocations,
-			0,
-			'never forwards reserved safe-passing-laws slug to learnAi'
-		);
-
-		/** @type {any} */
-		let inferredCrashArticlePayload = null;
-		const crashArticleDispatchPayload = {
-			mode: 'learn-article',
-			pathname: '/learn/crash-response',
-			messages: [{ role: 'user', content: 'What should I do right after a crash?' }]
-		};
-		const crashArticleDelegated = await dispatchContextualAssistantRequest({
-			event: buildAssistantRouteEvent(crashArticleDispatchPayload, '127.0.0.45'),
-			payload: crashArticleDispatchPayload,
-			byteLength: JSON.stringify(crashArticleDispatchPayload).length,
-			handlers: {
-				learnAi: async (subEvent) => {
-					inferredCrashArticlePayload = await subEvent.request.json();
-					return new Response(
-						JSON.stringify({
-							answer: 'Move out of traffic and call emergency services.',
-							article: { slug: 'crash-response', title: 'Crash Response' }
-						}),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					);
-				}
+				});
+				assert.ok(
+					delegated,
+					`dispatches ${lawsPathname} (${modeOption || 'auto'}) to learn-article`
+				);
+				assert.equal(delegated.status, 200);
+				assert.deepEqual(forwardedLearnPayload, {
+					action: 'ask',
+					question: 'What passing clearance does Utah require?',
+					articleSlug: 'safe-passing-laws'
+				});
+				const delegatedBody = await delegated.json();
+				assert.equal(delegatedBody.mode, 'learn-article');
+				assert.equal(delegatedBody.article?.slug, 'safe-passing-laws');
+				assert.match(delegatedBody.reply, /Utah Code § 41-6a-706\.5/);
 			}
+		}
+
+		// Reserved non-article routes (/learn/new, /learn/category, /learn/safer-cycling-better-messages) still reject empty articleSlug
+		const reservedNewPayload = {
+			mode: 'learn-article',
+			pathname: '/learn/new',
+			messages: [{ role: 'user', content: 'Explain this' }]
+		};
+		const reservedNewRes = await dispatchContextualAssistantRequest({
+			event: buildAssistantRouteEvent(reservedNewPayload, '127.0.0.44'),
+			payload: reservedNewPayload,
+			byteLength: JSON.stringify(reservedNewPayload).length,
+			handlers: { learnAi: async () => new Response('{}', { status: 200 }) }
 		});
-		assert.ok(crashArticleDelegated);
-		assert.equal(crashArticleDelegated.status, 200);
-		assert.deepEqual(inferredCrashArticlePayload, {
-			action: 'ask',
-			question: 'What should I do right after a crash?',
-			articleSlug: 'crash-response'
-		});
+		assert.ok(reservedNewRes);
+		assert.equal(reservedNewRes.status, 400);
+		assert.deepEqual(await reservedNewRes.json(), { error: 'Choose an article to ask about.' });
 
 		/**
 		 * Runs the real #181-integrated Learn retrieval + navigation ranking pipeline over the full 73-article wiki corpus + static catalog.
@@ -804,54 +798,26 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			);
 		};
 
-		// 2. Bare pathname dispatch on /learn/safe-passing-laws (and query/hash deep links) resolves mode: 'learn-library'
-		//    (NOT 'learn-article' or 'discover') and ranks /learn/safe-passing-laws #1 across the full 73-article corpus.
-		for (const barePathname of [
-			'/learn/safe-passing-laws',
-			'/learn/safe-passing-laws?state=UT#utah'
-		]) {
-			/** @type {any} */
-			let bareForwardedBody = null;
-			const barePayload = {
-				pathname: barePathname,
-				messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
-			};
-			const bareDispatched = await dispatchContextualAssistantRequest({
-				event: buildAssistantRouteEvent(barePayload, '127.0.0.46'),
-				payload: barePayload,
-				byteLength: JSON.stringify(barePayload).length,
-				handlers: {
-					learnAi: async (subEvent) => {
-						bareForwardedBody = await subEvent.request.clone().json();
-						return realCorpusLearnNavigationHandler(subEvent);
-					}
-				}
-			});
-			assert.ok(bareDispatched, `dispatches ${barePathname} to learn-library`);
-			assert.deepEqual(bareForwardedBody, {
-				action: 'navigate',
-				question: 'What is the Utah 3 feet passing law?'
-			});
-			const bareBody = await bareDispatched.json();
-			assert.equal(bareBody.mode, 'learn-library');
-			assert.equal(
-				bareBody.recommendations[0]?.url,
-				'/learn/safe-passing-laws',
-				`Expected /learn/safe-passing-laws ranked #1 for bare pathname ${barePathname}, got: ${bareBody.recommendations.map((r) => r.url).join(', ')}`
-			);
-			assert.equal(bareBody.recommendations[0].articleId, null);
-			assert.equal(bareBody.recommendations[0].id, 'safe-passing-laws');
-			assert.match(bareBody.recommendations[0].subtitle, /Education · Utah \(UT\)/);
-			assert.match(bareBody.recommendations[0].reason, /41-6a-706\.5/);
-			assert.match(
-				bareBody.recommendations[0].reason,
-				/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
-			);
-		}
+		// 2. Category discovery on /learn and /learn/category/education continues ranking /learn/safe-passing-laws #1 in learn-library mode
+		const learnRootPayload = {
+			pathname: '/learn',
+			messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
+		};
+		const learnRootDispatched = await dispatchContextualAssistantRequest({
+			event: buildAssistantRouteEvent(learnRootPayload, '127.0.0.46'),
+			payload: learnRootPayload,
+			byteLength: JSON.stringify(learnRootPayload).length,
+			handlers: { learnAi: realCorpusLearnNavigationHandler }
+		});
+		assert.ok(learnRootDispatched, 'dispatches /learn to learn-library');
+		const learnRootBody = await learnRootDispatched.json();
+		assert.equal(learnRootBody.mode, 'learn-library');
+		assert.equal(learnRootBody.recommendations[0]?.url, '/learn/safe-passing-laws');
+		assert.equal(learnRootBody.recommendations[0].articleId, null);
+		assert.equal(learnRootBody.recommendations[0].id, 'safe-passing-laws');
+		assert.match(learnRootBody.recommendations[0].subtitle, /Education · Utah \(UT\)/);
+		assert.match(learnRootBody.recommendations[0].reason, /41-6a-706\.5/);
 
-		// 3. Registered Learn scope (Education) from /learn/category/education and on /learn/safe-passing-laws itself
-		//    retains mode: 'learn-library' + categorySlug: 'education' + categoryName: 'Education' and ranks /learn/safe-passing-laws #1
-		//    ahead of competing Education & Policies guides across Utah, Colorado, and New Mexico queries.
 		const learnLibraryEnvelope = buildModeRequestBody({
 			mode: 'learn-library',
 			pathname: '/learn/category/education',
@@ -893,9 +859,34 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.match(suggestedBody.recommendations[0].reason, /42-4-1003\(1\)\(b\)/);
 		assert.match(suggestedBody.recommendations[0].reason, /at least a three-foot separation/i);
 
-		const directoryPageEnvelope = buildModeRequestBody({
-			mode: 'learn-library',
+		// 3. Full HTTP entry-point execution:
+		//    (a) POST /api/ai/assistant on /learn/safe-passing-laws -> POST /api/learn/ai (action: 'ask', articleSlug: 'safe-passing-laws')
+		//        grounds answers in the 51-jurisdiction statutory dataset for Utah & 4-foot states with HTTP 200;
+		//    (b) POST /api/ai/assistant on /learn/category/education -> POST /api/learn/ai (action: 'navigate')
+		//        ranks /learn/safe-passing-laws #1;
+		//    (c) Upstream OpenAI failures on /api/learn/ai and /api/learn/safety-report/ask return HTTP 503 JSON (never 502)
+		//        with cache-control: no-store and preserve report sections.
+		const safePassingArticleEnvelope = buildModeRequestBody({
+			mode: 'learn-article',
 			pathname: '/learn/safe-passing-laws',
+			pageConfig: {
+				mode: 'learn-article',
+				articleSlug: 'safe-passing-laws',
+				articleTitle: 'State Safe-Passing Laws'
+			},
+			conversationMessages: [
+				{
+					id: 'msg-ut-pa',
+					mode: 'learn-article',
+					role: 'user',
+					content:
+						'What passing clearance does Utah require, and which states require at least 4 feet like Pennsylvania?'
+				}
+			]
+		});
+		const educationDiscoveryEnvelope = buildModeRequestBody({
+			mode: 'learn-library',
+			pathname: '/learn/category/education',
 			pageConfig: {
 				mode: 'learn-library',
 				categorySlug: 'education',
@@ -910,47 +901,22 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 				}
 			]
 		});
-		/** @type {any} */
-		let forwardedDirectoryBody = null;
-		const retainedLearnScope = await dispatchContextualAssistantRequest({
-			event: buildAssistantRouteEvent(directoryPageEnvelope, '127.0.0.48'),
-			payload: directoryPageEnvelope,
-			byteLength: JSON.stringify(directoryPageEnvelope).length,
-			handlers: {
-				learnAi: async (subEvent) => {
-					forwardedDirectoryBody = await subEvent.request.clone().json();
-					return realCorpusLearnNavigationHandler(subEvent);
-				}
-			}
-		});
-		assert.ok(retainedLearnScope, 'retains Learn dispatch on /learn/safe-passing-laws');
-		assert.deepEqual(forwardedDirectoryBody, {
-			action: 'navigate',
-			question: 'How does New Mexico handle overtaking a bicycle?',
-			categorySlug: 'education',
-			categoryName: 'Education'
-		});
-		const retainedBody = await retainedLearnScope.json();
-		assert.equal(retainedBody.mode, 'learn-library');
-		assert.equal(
-			retainedBody.recommendations[0]?.url,
-			'/learn/safe-passing-laws',
-			`Expected /learn/safe-passing-laws ranked #1 on directory page, got: ${retainedBody.recommendations.map((r) => r.url).join(', ')}`
-		);
-		assert.equal(retainedBody.recommendations[0].articleId, null);
-		assert.match(retainedBody.recommendations[0].subtitle, /Education · New Mexico \(NM\)/);
-		assert.match(retainedBody.recommendations[0].reason, /66-3-702|66-7-310/);
 
-		// 3b. Full HTTP entry-point execution (POST /api/ai/assistant -> dispatchContextualAssistantRequest -> POST /api/learn/ai -> navigateLearnArticles)
-		//     verifies end-to-end Learn-scope retention, low reader reasoning effort, and #181 ranked retrieval on /learn/safe-passing-laws.
 		const originalFetch = globalThis.fetch;
 		/** @type {any[]} */
 		const openAiRequests = [];
+		let failUpstream = false;
 		globalThis.fetch = /** @type {typeof fetch} */ (
 			async (input, init) => {
 				const url =
 					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 				if (url === 'https://api.openai.com/v1/responses') {
+					if (failUpstream) {
+						return new Response(JSON.stringify({ error: { message: 'Upstream outage' } }), {
+							status: 500,
+							headers: { 'content-type': 'application/json' }
+						});
+					}
 					const parsed = JSON.parse(String(init?.body || '{}'));
 					openAiRequests.push(parsed);
 					const schemaName = parsed?.text?.format?.name;
@@ -959,9 +925,13 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 							? JSON.stringify({
 									search_query: 'New Mexico bicycle overtaking safe passing law 66-3-702 66-7-310'
 								})
-							: JSON.stringify({
-									text: 'Open State Safe-Passing Laws for New Mexico overtaking rules under §§ 66-7-310 and 66-3-702.'
-								});
+							: schemaName === 'learn_article_answer'
+								? JSON.stringify({
+										text: 'Utah Code § 41-6a-706.5 requires at least 3 feet of clearance, while states such as Pennsylvania (75 Pa.C.S. § 3303(a)(3)) require at least 4 feet.'
+									})
+								: JSON.stringify({
+										text: 'Open State Safe-Passing Laws for New Mexico overtaking rules under §§ 66-7-310 and 66-3-702.'
+									});
 					return new Response(
 						JSON.stringify({
 							output: [{ type: 'message', content: [{ type: 'output_text', text: outputText }] }]
@@ -975,8 +945,26 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		globalThis.__SAFE_PASSING_TEST_SUPABASE = corpusSupabase;
 		privateEnvModule.__setTestOpenAiKey('test-safe-passing-route-key');
 		try {
+			const fullArticleResponse = await assistantRoutePost(
+				buildAssistantRouteEvent(safePassingArticleEnvelope, '127.0.0.50')
+			);
+			assert.equal(fullArticleResponse.status, 200);
+			const fullArticleBody = await fullArticleResponse.json();
+			assert.equal(fullArticleBody.mode, 'learn-article');
+			assert.deepEqual(fullArticleBody.article, {
+				slug: 'safe-passing-laws',
+				title: 'State Safe-Passing Laws'
+			});
+			assert.match(fullArticleBody.reply, /Utah Code § 41-6a-706\.5/);
+			assert.match(fullArticleBody.reply, /Pennsylvania/);
+			assert.equal(openAiRequests.length, 1);
+			assert.equal(openAiRequests[0]?.text?.format?.name, 'learn_article_answer');
+			assert.match(JSON.stringify(openAiRequests[0]?.input || ''), /Utah \(UT\)/);
+			assert.match(JSON.stringify(openAiRequests[0]?.input || ''), /Pennsylvania \(PA\)/);
+
+			openAiRequests.length = 0;
 			const fullRouteLearnResponse = await assistantRoutePost(
-				buildAssistantRouteEvent(directoryPageEnvelope, '127.0.0.51')
+				buildAssistantRouteEvent(educationDiscoveryEnvelope, '127.0.0.51')
 			);
 			assert.equal(fullRouteLearnResponse.status, 200);
 			const fullRouteLearnBody = await fullRouteLearnResponse.json();
@@ -993,6 +981,44 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			assert.equal(openAiRequests.length, 2);
 			assert.deepEqual(openAiRequests[0].reasoning, { effort: 'low' });
 			assert.deepEqual(openAiRequests[1].reasoning, { effort: 'low' });
+
+			// Verify HTTP 503 JSON (with cache-control: no-store) when upstream AI fails on /api/learn/ai & /api/learn/safety-report/ask
+			failUpstream = true;
+			const failedArticleResponse = await assistantRoutePost(
+				buildAssistantRouteEvent(safePassingArticleEnvelope, '127.0.0.52')
+			);
+			assert.equal(failedArticleResponse.status, 503);
+			assert.equal(failedArticleResponse.headers.get('cache-control'), 'no-store');
+			const failedArticleJson = await failedArticleResponse.json();
+			assert.equal(
+				failedArticleJson.error,
+				'The AI request could not be completed. Please try again.'
+			);
+
+			const failedReportDirect = await safetyReportAskPost({
+				url: new URL('https://3fp.org/api/learn/safety-report/ask'),
+				cookies: { get: () => undefined },
+				getClientAddress: () => '127.0.0.53',
+				request: new Request('https://3fp.org/api/learn/safety-report/ask', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						origin: 'https://3fp.org'
+					},
+					body: JSON.stringify({
+						question: 'What safe passing messages work best for drivers?',
+						history: []
+					})
+				})
+			});
+			assert.equal(failedReportDirect.status, 503);
+			assert.equal(failedReportDirect.headers.get('cache-control'), 'no-store');
+			const failedReportJson = await failedReportDirect.json();
+			assert.equal(
+				failedReportJson.error,
+				'The report assistant could not answer right now. Please try again.'
+			);
+			assert.ok(Array.isArray(failedReportJson.sections) && failedReportJson.sections.length > 0);
 		} finally {
 			privateEnvModule.__setTestOpenAiKey('');
 			delete globalThis.__SAFE_PASSING_TEST_SUPABASE;
@@ -1005,9 +1031,9 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			mode: 'discover',
 			pathname: '/learn/safe-passing-laws',
 			pageConfig: {
-				mode: 'learn-library',
-				categorySlug: 'education',
-				categoryName: 'Education'
+				mode: 'learn-article',
+				articleSlug: 'safe-passing-laws',
+				articleTitle: 'State Safe-Passing Laws'
 			},
 			conversationMessages: [
 				{
