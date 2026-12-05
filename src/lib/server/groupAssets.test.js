@@ -273,8 +273,9 @@ test('GroupAssetShowcase mounts native <dialog> modals inside .app-shell without
 		(el) => el.name === 'input' && el.attribs?.id === 'resource-search'
 	);
 	assert.equal(searchInputs.length, 1);
-	assert.match(searchInputs[0].attribs?.class || '', /\btext-base\b/);
-	assert.doesNotMatch(searchInputs[0].attribs?.class || '', /\btext-sm\b/);
+	assert.match(searchInputs[0].attribs?.class || '', /\btext-sm\b/);
+	assert.match(searchInputs[0].attribs?.class || '', /\bpointer-coarse:text-base\b/);
+	assert.doesNotMatch(searchInputs[0].attribs?.class || '', /(?:^|\s)text-base(?:\s|$)/);
 
 	const viewAllControls = findElements(
 		closedDoc,
@@ -397,7 +398,7 @@ test('Group profile and shared assets routes enforce 44px touch targets, 16px se
 	);
 	assert.equal(assetsSearchInputs.length, 1);
 	assert.match(assetsSearchInputs[0].attribs?.class || '', /\bsearch-input\b/);
-	assert.match(assetsSearchInputs[0].attribs?.class || '', /\btext-base\b/);
+	assert.match(assetsSearchInputs[0].attribs?.class || '', /\bpointer-coarse:text-base\b/);
 	const assetsDialogs = findElements(assetsDoc, (el) => el.name === 'dialog');
 	assert.equal(assetsDialogs.length, 1);
 	assert.equal('open' in (assetsDialogs[0].attribs || {}), false);
@@ -406,8 +407,11 @@ test('Group profile and shared assets routes enforce 44px touch targets, 16px se
 		path.join(repoRoot, 'src/routes/groups/[slug]/assets/+page.svelte'),
 		'utf8'
 	);
-	assert.doesNotMatch(assetsPageSource, /font-size:\s*0\.9375rem/);
-	assert.match(assetsPageSource, /\.search-input\s*\{[\s\S]*?font-size:\s*1rem;/);
+	assert.match(assetsPageSource, /\.search-input\s*\{[\s\S]*?font-size:\s*0\.9375rem;/);
+	assert.match(
+		assetsPageSource,
+		/@media\s*\(pointer:\s*coarse\)\s*\{\s*\.search-input\s*\{\s*font-size:\s*max\(16px,\s*1rem\);/
+	);
 	assert.doesNotMatch(assetsPageSource, /width:\s*2\.5rem/);
 	assert.doesNotMatch(assetsPageSource, /height:\s*2\.5rem/);
 	assert.match(

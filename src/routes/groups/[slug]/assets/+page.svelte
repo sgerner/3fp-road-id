@@ -238,7 +238,7 @@
 					/>
 					<input
 						type="search"
-						class="search-input text-base"
+						class="search-input pointer-coarse:text-base"
 						placeholder="Search {activeBucket.label.toLowerCase()}..."
 						bind:value={searchQuery}
 					/>
@@ -476,7 +476,7 @@
 		background: color-mix(in oklab, var(--color-surface-900) 90%, black 10%);
 		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
 		border-radius: 1rem;
-		font-size: 1rem;
+		font-size: 0.9375rem;
 		color: inherit;
 		transition: all 200ms ease;
 	}

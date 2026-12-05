@@ -368,7 +368,7 @@
 				<input
 					id="resource-search"
 					type="search"
-					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-h-11 w-full border-0 py-3 pr-4 pl-11 text-base font-medium focus:outline-none"
+					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-h-11 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none pointer-coarse:text-base"
 					placeholder="Search photos, links, and files..."
 					bind:value={quickSearch}
 				/>
