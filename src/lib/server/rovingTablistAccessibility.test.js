@@ -208,7 +208,21 @@ function buildMembershipFixture() {
 			stripe_connection: null,
 			form_fields: []
 		},
-		applications: [],
+		applications: [
+			{
+				id: 'app-long-email',
+				status: 'submitted',
+				submitted_at: '2026-04-02T14:00:00Z',
+				policy_version_accepted: 1,
+				selected_tier: { id: 'tier-1', name: 'Club Supporter' },
+				applicant_profile: {
+					full_name: 'Christopher Montgomery-Fitzgerald',
+					email: 'christopher.montgomery-fitzgerald@eastvalleybicycles.org',
+					phone: '607-555-0188'
+				},
+				answers: []
+			}
+		],
 		members: [
 			{
 				id: 'member-1',
@@ -680,7 +694,7 @@ before(async () => {
 </head>
 <body style="margin:0">
 	<div class="app-shell">
-		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+		<main id="main-content" tabindex="-1" class="min-w-0 p-4">
 			<button id="before-workspace-probe" type="button" class="sr-only">Focus before workspace</button>
 			<div id="app"></div>
 		</main>
@@ -1586,6 +1600,12 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			assert.equal(await page.locator('#membership-panel-members').getAttribute('hidden'), '');
 			assert.equal(await page.locator('[data-testid="unsaved-setup-tag"]').count(), 0);
 			assert.equal(await page.locator('[data-testid="save-program-and-tiers"]').isDisabled(), true);
+			assert.equal(
+				await page
+					.locator('.unified-save-bar')
+					.evaluate((el) => window.getComputedStyle(el).position),
+				'static'
+			);
 
 			await page
 				.locator('input[aria-label="Tier name for Club Supporter"]')
@@ -1614,6 +1634,172 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				false
 			);
 
+			// Restore clean state so we can verify mobile email wrapping, 44px tel:/mailto: targets,
+			// and dirty sticky save behavior from Program Options & Stage New Tier at 360x800 and 375x667
+			await page
+				.locator('input[aria-label="Tier name for Sustaining Rider"]')
+				.fill('Club Supporter');
+			assert.equal(await page.locator('[data-testid="save-program-and-tiers"]').isDisabled(), true);
+
+			for (const viewport of [
+				{ width: 360, height: 800 },
+				{ width: 375, height: 667 }
+			]) {
+				await page.setViewportSize(viewport);
+				await page.locator('#membership-tab-members').click();
+
+				// Expand member row so both member and application tel:/mailto: links are mounted
+				const memberHeader = page.locator('.member-row-header').first();
+				if ((await memberHeader.getAttribute('aria-expanded')) !== 'true') {
+					await memberHeader.click();
+				}
+
+				const membersMobileAudit = await page.evaluate(() => {
+					const docEl = document.documentElement;
+					const emailEl = document.querySelector('.application-email');
+					const appCard = emailEl?.closest('.card');
+					if (!(emailEl instanceof HTMLElement) || !(appCard instanceof HTMLElement)) {
+						return null;
+					}
+					const emailRect = emailEl.getBoundingClientRect();
+					const cardRect = appCard.getBoundingClientRect();
+					const emailText = (emailEl.textContent || '').trim();
+					const telHeights = Array.from(document.querySelectorAll('a[href^="tel:"]')).map(
+						(el) => el.getBoundingClientRect().height
+					);
+					const mailHeights = Array.from(document.querySelectorAll('a[href^="mailto:"]')).map(
+						(el) => el.getBoundingClientRect().height
+					);
+					return {
+						scrollWidth: docEl.scrollWidth,
+						clientWidth: docEl.clientWidth,
+						emailLength: emailText.length,
+						emailOverflowWrap: window.getComputedStyle(emailEl).overflowWrap,
+						clippedPx: Math.max(
+							0,
+							emailRect.right - cardRect.right,
+							cardRect.left - emailRect.left
+						),
+						telHeights,
+						mailHeights
+					};
+				});
+				assert.ok(membersMobileAudit, 'Expected .application-email inside .card');
+				assert.equal(membersMobileAudit.emailLength, 56);
+				assert.equal(membersMobileAudit.emailOverflowWrap, 'anywhere');
+				assert.equal(
+					membersMobileAudit.scrollWidth,
+					membersMobileAudit.clientWidth,
+					`Expected 0px horizontal overflow on manage/membership at ${viewport.width}x${viewport.height}`
+				);
+				assert.equal(
+					membersMobileAudit.clippedPx,
+					0,
+					`Expected 0px .application-email clipping at ${viewport.width}x${viewport.height}`
+				);
+				assert.ok(membersMobileAudit.telHeights.length >= 2);
+				for (const h of membersMobileAudit.telHeights) {
+					assert.ok(h >= 44, `Expected tel: link height >= 44px, got ${h}px`);
+				}
+				for (const h of membersMobileAudit.mailHeights) {
+					assert.ok(h >= 44, `Expected mailto: link height >= 44px, got ${h}px`);
+				}
+
+				// Switch to Program and Tiers and verify clean static -> dirty sticky from Program Options & Stage New Tier
+				await page.locator('#membership-tab-program').click();
+				await page.evaluate(() => window.scrollTo(0, 0));
+				assert.equal(
+					await page
+						.locator('.unified-save-bar')
+						.evaluate((el) => window.getComputedStyle(el).position),
+					'static'
+				);
+
+				// Edit Program Options -> pins .unified-save-bar.dirty at bottom of viewport
+				await page.locator('#setting-cta').fill('Join Ride Club');
+				const programOptionsPin = await page.evaluate(() => {
+					const bar = document.querySelector('.unified-save-bar.dirty');
+					if (!(bar instanceof HTMLElement)) return null;
+					const style = window.getComputedStyle(bar);
+					const rect = bar.getBoundingClientRect();
+					return {
+						position: style.position,
+						bottom: style.bottom,
+						zIndex: style.zIndex,
+						pinnedAtViewportBottom: Math.abs(rect.bottom - window.innerHeight) <= 1.5
+					};
+				});
+				assert.deepEqual(programOptionsPin, {
+					position: 'sticky',
+					bottom: '0px',
+					zIndex: '30',
+					pinnedAtViewportBottom: true
+				});
+
+				// Reset Program Options to clean, then edit Stage New Tier -> also pins .unified-save-bar.dirty
+				await page.locator('#setting-cta').fill('Join Club');
+				assert.equal(
+					await page
+						.locator('.unified-save-bar')
+						.evaluate((el) => window.getComputedStyle(el).position),
+					'static'
+				);
+
+				await page.evaluate(() => window.scrollTo(0, 0));
+				await page.locator('input[aria-label="New tier name"]').fill('Trail Patron');
+				const stageNewTierPin = await page.evaluate(() => {
+					const bar = document.querySelector('.unified-save-bar.dirty');
+					if (!(bar instanceof HTMLElement)) return null;
+					const rect = bar.getBoundingClientRect();
+					return Math.abs(rect.bottom - window.innerHeight) <= 1.5;
+				});
+				assert.equal(stageNewTierPin, true);
+
+				// Scroll to Stage Custom Question & GroupStripePaymentCard and verify neither is covered
+				const bottomClearance = await page.evaluate(() => {
+					const newQuestionInput = document.getElementById('new-question-label');
+					const stripeCard = document.querySelector('[data-testid="group-stripe-payment-card"]');
+					const bar = document.querySelector('.unified-save-bar.dirty');
+					if (
+						!(newQuestionInput instanceof HTMLElement) ||
+						!(stripeCard instanceof HTMLElement) ||
+						!(bar instanceof HTMLElement)
+					) {
+						return null;
+					}
+					const scrollMarginBottom = window.getComputedStyle(newQuestionInput).scrollMarginBottom;
+					newQuestionInput.scrollIntoView({ block: 'end' });
+					const qRect = newQuestionInput.getBoundingClientRect();
+					const barRectAtQuestion = bar.getBoundingClientRect();
+					const questionClear = qRect.bottom <= barRectAtQuestion.top + 0.5;
+
+					window.scrollTo(0, document.documentElement.scrollHeight);
+					const stripeRect = stripeCard.getBoundingClientRect();
+					const barRectAtBottom = bar.getBoundingClientRect();
+					const stripeClear = stripeRect.bottom <= barRectAtBottom.top + 0.5;
+
+					return {
+						scrollMarginBottom,
+						questionClear,
+						stripeClear,
+						scrollWidth: document.documentElement.scrollWidth,
+						clientWidth: document.documentElement.clientWidth
+					};
+				});
+				assert.deepEqual(bottomClearance, {
+					scrollMarginBottom: '112px',
+					questionClear: true,
+					stripeClear: true,
+					scrollWidth: viewport.width,
+					clientWidth: viewport.width
+				});
+
+				// Reset Stage New Tier for next viewport iteration
+				await page.locator('input[aria-label="New tier name"]').fill('');
+			}
+
+			await page.setViewportSize({ width: 1280, height: 900 });
+			await page.locator('#membership-tab-program').focus();
 			await page.keyboard.press('Home');
 			assert.equal(await page.evaluate(() => document.activeElement?.id), 'membership-tab-members');
 
