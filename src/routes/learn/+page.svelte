@@ -403,19 +403,19 @@
 				<div class="flex flex-wrap gap-3">
 					<a
 						href="/learn/safer-cycling-better-messages"
-						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>Explore the report <IconArrowRight class="h-4 w-4 shrink-0" /></a
 					>
 					<a
 						href="/learn/safer-cycling-better-messages?mode=campaign#campaign-gallery"
-						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>Get the templates</a
 					>
 					<a
 						href={report.quickPdfUrl}
 						target="_blank"
 						rel="noopener"
-						class="text-surface-950 inline-flex items-center gap-1 px-2 py-3 text-sm font-bold underline"
+						class="text-surface-950 inline-flex items-center gap-1 px-2 py-3 text-sm font-bold underline pointer-coarse:min-h-11"
 						>One-page guide (PDF) <IconArrowUpRight class="h-4 w-4 shrink-0" /></a
 					>
 				</div>
@@ -446,12 +446,12 @@
 		</div>
 	</section>
 
-	<!-- COMBINED SEARCH & TOPIC TOOLBAR -->
+	<!-- STICKY SEARCH BAR -->
 	<div
 		id="library"
 		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 scroll-mt-[var(--app-header-height)] border-b-2 px-4 py-3 sm:px-10 lg:px-12"
 	>
-		<div class="flex min-w-0 flex-col gap-3">
+		<div class="flex min-w-0 flex-col gap-2">
 			<div class="flex flex-wrap items-center gap-2">
 				<label class="relative block min-w-0 flex-1">
 					<span
@@ -479,59 +479,64 @@
 				{/if}
 			</div>
 
-			<div
-				class="flex flex-wrap items-center gap-1.5"
-				role="group"
-				aria-label="Topic filters and category pages"
-			>
-				<button
-					type="button"
-					aria-pressed={category === 'all'}
-					class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {category ===
-					'all'
-						? 'bg-primary-500 border-primary-500 text-surface-950'
-						: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
-					onclick={() => handleCategoryChange('all')}
-				>
-					All topics
-				</button>
-
-				{#each categoryPairs as [catName, catSlug] (catSlug)}
-					{@const isSelected = category.toLowerCase() === catName.toLowerCase()}
-					<div
-						class="inline-flex max-w-full min-w-0 items-stretch border-2 {isSelected
-							? 'border-primary-500'
-							: 'border-surface-700'}"
-					>
-						<button
-							type="button"
-							aria-pressed={isSelected}
-							class="min-h-9 min-w-0 px-3 py-1.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 {isSelected
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
-							onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
-						>
-							{catName}
-						</button>
-						<a
-							href={`/learn/category/${catSlug}`}
-							aria-label={`Open ${catName} category page`}
-							title={`Open ${catName} category page`}
-							class="inline-flex min-h-9 shrink-0 items-center justify-center border-l-2 px-2.5 transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
-								? 'bg-tertiary-500 border-surface-950 text-surface-950 hover:bg-secondary-500 hover:text-surface-50'
-								: 'bg-surface-950 border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950'}"
-						>
-							<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-						</a>
-					</div>
-				{/each}
-			</div>
-
 			{#if searchError}
 				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold" role="alert">
 					{searchError}
 				</p>
 			{/if}
+		</div>
+	</div>
+
+	<!-- TOPIC FILTERS -->
+	<div
+		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-3.5 sm:px-10 sm:py-4 lg:px-12"
+	>
+		<div
+			class="flex flex-wrap items-center gap-1.5"
+			role="group"
+			aria-label="Topic filters and category pages"
+		>
+			<button
+				type="button"
+				aria-pressed={category === 'all'}
+				class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {category ===
+				'all'
+					? 'bg-primary-500 border-primary-500 text-surface-950'
+					: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
+				onclick={() => handleCategoryChange('all')}
+			>
+				All topics
+			</button>
+
+			{#each categoryPairs as [catName, catSlug] (catSlug)}
+				{@const isSelected = category.toLowerCase() === catName.toLowerCase()}
+				<div
+					class="inline-flex max-w-full min-w-0 items-stretch border-2 {isSelected
+						? 'border-primary-500'
+						: 'border-surface-700'}"
+				>
+					<button
+						type="button"
+						aria-pressed={isSelected}
+						class="min-h-9 min-w-0 px-3 py-1.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 {isSelected
+							? 'bg-primary-500 text-surface-950'
+							: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+						onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
+					>
+						{catName}
+					</button>
+					<a
+						href={`/learn/category/${catSlug}`}
+						aria-label={`Open ${catName} category page`}
+						title={`Open ${catName} category page`}
+						class="inline-flex min-h-9 shrink-0 items-center justify-center border-l-2 px-2.5 transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
+							? 'bg-tertiary-500 border-surface-950 text-surface-950 hover:bg-secondary-500 hover:text-surface-50'
+							: 'bg-surface-950 border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950'}"
+					>
+						<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					</a>
+				</div>
+			{/each}
 		</div>
 	</div>
 	<div class="bg-surface-900 px-6 py-5 sm:px-10 lg:px-12">
@@ -671,7 +676,7 @@
 				<p class="text-surface-300 m-0 text-base">Try a broader search or explore all topics.</p>
 				<button
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 px-7 py-4 text-sm font-black tracking-wide uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 px-7 py-4 text-sm font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
 					onclick={clearLearnFilters}
 				>
 					Clear filters
