@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import test from 'node:test';
-import { publishThreeFeetPleaseSite } from '../../../scripts/publish-3fp-site.mjs';
+import {
+	main as runPublishThreeFeetPleaseCli,
+	parsePublishThreeFeetPleaseArgs,
+	publishThreeFeetPleaseSite,
+	readEnvValue
+} from '../../../scripts/publish-3fp-site.mjs';
 import { normalizeGroupSiteConfig } from '../microsites/config.js';
 import {
 	buildThreeFeetPleaseSite,
@@ -233,6 +239,164 @@ test('publishThreeFeetPleaseSite upserts canonical 3-feet-please site_pages with
 		upsertedPayload.page_blocks.some((block) => block.button_url === 'https://3fp.org'),
 		false
 	);
+});
+
+test('readEnvValue and parsePublishThreeFeetPleaseArgs handle export lines, quotes, comments, overrides, and --env-file -', () => {
+	const mergedEnv = [
+		'# build.env',
+		'PUBLIC_SUPABASE_URL="https://stale.supabase.co"',
+		'SUPABASE_SERVICE_ROLE_KEY="stale-key"',
+		'',
+		'# production.env',
+		'export PUBLIC_SUPABASE_URL = "https://supabase.3fp.org" # public endpoint',
+		"  export SUPABASE_URL: 'http://kong:8000' # internal docker network",
+		'export SUPABASE_SERVICE_ROLE_KEY="role#key#prod" # inline comment after quote',
+		'CLEARED_SECRET="initial"',
+		'export CLEARED_SECRET="" # explicitly cleared'
+	].join('\n');
+
+	assert.equal(readEnvValue(mergedEnv, 'PUBLIC_SUPABASE_URL'), 'https://supabase.3fp.org');
+	assert.equal(readEnvValue(mergedEnv, 'SUPABASE_URL'), 'http://kong:8000');
+	assert.equal(readEnvValue(mergedEnv, 'SUPABASE_SERVICE_ROLE_KEY'), 'role#key#prod');
+	assert.equal(readEnvValue(mergedEnv, 'CLEARED_SECRET'), '');
+
+	assert.deepEqual(
+		parsePublishThreeFeetPleaseArgs([
+			'--env-file',
+			'-',
+			'--env-file=/etc/3fp/production.env',
+			'--allow-missing-group'
+		]),
+		{
+			envFiles: ['-', '/etc/3fp/production.env'],
+			allowMissingGroup: true
+		}
+	);
+});
+
+test('publish-3fp-site main() reads --env-file - from stdin, strips quotes/export/comments, and rewrites SUPABASE_URL', async () => {
+	/** @type {Array<{ url: string; method: string; apikey: string | null; auth: string | null; body: any }>} */
+	const requests = [];
+	/** @type {typeof fetch} */
+	const mockFetch = async (input, init) => {
+		const req = input instanceof Request ? input : new Request(String(input), init);
+		const rawBody = req.method === 'POST' || req.method === 'PATCH' ? await req.text() : '';
+		const parsedBody = rawBody ? JSON.parse(rawBody) : null;
+		requests.push({
+			url: req.url,
+			method: req.method,
+			apikey: req.headers.get('apikey'),
+			auth: req.headers.get('authorization'),
+			body: parsedBody
+		});
+
+		const parsedUrl = new URL(req.url);
+		const wantsSingleObject = (req.headers.get('accept') || '').includes(
+			'application/vnd.pgrst.object+json'
+		);
+
+		if (parsedUrl.pathname === '/rest/v1/groups' && req.method === 'GET') {
+			const groupRow = { id: 'group-3fp', slug: '3-feet-please', name: '3 Feet Please' };
+			return new Response(JSON.stringify(wantsSingleObject ? groupRow : [groupRow]), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+
+		if (parsedUrl.pathname === '/rest/v1/group_site_configs' && req.method === 'GET') {
+			return new Response(JSON.stringify([{ group_id: 'group-3fp', sections: { join: true } }]), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+
+		if (parsedUrl.pathname === '/rest/v1/group_site_configs' && req.method === 'POST') {
+			const row = Array.isArray(parsedBody) ? parsedBody[0] : parsedBody;
+			const saved = {
+				group_id: row.group_id,
+				published: row.published,
+				updated_at: row.updated_at,
+				site_pages: row.site_pages
+			};
+			return new Response(JSON.stringify(wantsSingleObject ? saved : [saved]), {
+				status: 201,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+
+		return new Response('Not found', { status: 404 });
+	};
+
+	const stdinContent = [
+		'PUBLIC_SUPABASE_URL="https://old-origin.supabase.co"',
+		'',
+		'export PUBLIC_SUPABASE_URL="https://supabase.3fp.org" # public origin',
+		"export SUPABASE_URL='http://kong:8000' # internal kong",
+		'export SUPABASE_SERVICE_ROLE_KEY="svc-key#123" # secret'
+	].join('\n');
+
+	const summary = await runPublishThreeFeetPleaseCli(
+		['--env-file', '-'],
+		{
+			PUBLIC_SUPABASE_URL: '""',
+			SUPABASE_SERVICE_ROLE_KEY: "'' # empty quoted env"
+		},
+		{
+			stdin: Readable.from([stdinContent]),
+			fetch: mockFetch
+		}
+	);
+
+	assert.equal(summary.group, '3-feet-please');
+	assert.equal(summary.published, true);
+	assert.deepEqual(summary.pages, [
+		'home',
+		'laws',
+		'safety-tips',
+		'advocacy',
+		'get-involved',
+		'about'
+	]);
+	assert.equal(requests.length, 3);
+	for (const recorded of requests) {
+		assert.equal(new URL(recorded.url).origin, 'http://kong:8000');
+		assert.equal(recorded.apikey, 'svc-key#123');
+		assert.equal(recorded.auth, 'Bearer svc-key#123');
+	}
+	assert.equal(requests[2].body.background_style, 'cinematic');
+
+	// Verify process.env quote/comment stripping and --allow-missing-group via rewritten SUPABASE_URL
+	/** @type {string[]} */
+	const envRunUrls = [];
+	const missingSummary = await runPublishThreeFeetPleaseCli(
+		['--env-file', '-', '--allow-missing-group'],
+		{
+			PUBLIC_SUPABASE_URL: '"https://supabase.3fp.org" # quoted in process.env',
+			SUPABASE_URL: "'http://kong-env:8000' # internal",
+			SUPABASE_SERVICE_ROLE_KEY: "'env-role-secret' # comment"
+		},
+		{
+			stdin: Readable.from(['']),
+			fetch: async (input, init) => {
+				const req = input instanceof Request ? input : new Request(String(input), init);
+				envRunUrls.push(req.url);
+				assert.equal(req.headers.get('apikey'), 'env-role-secret');
+				return new Response(JSON.stringify([]), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+		}
+	);
+
+	assert.deepEqual(missingSummary, {
+		group: '3-feet-please',
+		skipped: true,
+		reason: 'group_not_found',
+		pages: []
+	});
+	assert.equal(envRunUrls.length, 1);
+	assert.equal(new URL(envRunUrls[0]).origin, 'http://kong-env:8000');
 });
 
 test('3 Feet Please law directory contains the complete workbook snapshot', () => {

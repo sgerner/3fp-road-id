@@ -197,21 +197,23 @@ commit_deployment_state() {
 }
 
 sync_3fp_microsite_config() {
-	if ! grep -Eq '^[[:space:]]*SUPABASE_SERVICE_ROLE_KEY[[:space:]]*[:=][[:space:]]*[^[:space:]#]+' /etc/3fp/production.env; then
+	if ! grep -Eq "^[[:space:]]*(export[[:space:]]+)?SUPABASE_SERVICE_ROLE_KEY[[:space:]]*[:=][[:space:]]*(\"[^\"]*[^\"[:space:]][^\"]*\"|'[^']*[^'[:space:]][^']*'|[^[:space:]#\"']+)" /etc/3fp/production.env; then
 		return 0
 	fi
 	if [[ ! -f "$repository_path/scripts/publish-3fp-site.mjs" ]]; then
 		return 0
 	fi
-	docker run --rm \
+	{
+		cat /etc/3fp/build.env
+		printf '\n'
+		cat /etc/3fp/production.env
+	} | docker run --rm -i \
 		--network supabase_default \
-		--env-file /etc/3fp/build.env \
-		--env-file /etc/3fp/production.env \
 		-v "$repository_path/scripts:/app/scripts:ro" \
 		-v "$repository_path/src:/app/src:ro" \
 		--entrypoint node \
 		"$image_name" \
-		/app/scripts/publish-3fp-site.mjs --allow-missing-group
+		-- /app/scripts/publish-3fp-site.mjs --env-file - --allow-missing-group
 }
 
 verify_health() {
@@ -587,7 +589,7 @@ run_post_checkout() {
 	fi
 
 	if ! sync_3fp_microsite_config; then
-		printf 'Warning: failed to sync 3-feet-please site config via scripts/publish-3fp-site.mjs; runtime config normalization remains active.\n' >&2 || true
+		rollback 'Failed to sync 3-feet-please site config' 1
 	fi
 
 	if ! commit_deployment_state; then
