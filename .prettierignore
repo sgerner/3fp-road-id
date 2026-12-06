@@ -7,3 +7,15 @@ yarn.lock
 .cache/
 .eslintcache
 .prettiercache
+
+# Binary assets and SQL
+*.pdf
+*.pptx
+*.png
+*.webp
+*.jpg
+*.jpeg
+*.gif
+*.svg
+*.ico
+*.sql
