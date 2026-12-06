@@ -131,14 +131,6 @@
 	<div class="flex flex-col gap-1 text-xs font-bold tracking-[0.16em] uppercase opacity-80">
 		<span>Loading SMS preferences…</span>
 	</div>
-{:else if smsState.mode === 'unsubscribed'}
-	<div class={`${statusStripeClass} flex flex-col gap-1 border-l-4 py-1 pl-4 text-sm`}>
-		<div class="font-black uppercase">SMS is opted out for this number</div>
-		<p class="m-0 text-xs leading-relaxed opacity-90">
-			Reply START from the mobile number you used to opt in to rejoin, then manage categories in
-			your <a class={linkClass} href="/profile">Profile</a>.
-		</p>
-	</div>
 {:else if smsState.mode === 'blocked'}
 	<div class={`${statusStripeClass} flex flex-col gap-1 border-l-4 py-1 pl-4 text-sm`}>
 		<div class="font-black uppercase">SMS cannot be enabled for this number</div>
@@ -152,7 +144,7 @@
 		<p class="m-0 text-xs leading-relaxed opacity-90">
 			Your selected text updates are active{preferences?.phone
 				? ` for the number ending in ${preferences.phone.slice(-4)}`
-				: ''}. Manage SMS choices in your <a class={linkClass} href="/profile">Profile</a>.
+				: ''}. Manage SMS choices in your <a class={linkClass} href="/profile#sms">Profile</a>.
 		</p>
 		{#if successMessage}
 			<p class={`${successClass} m-0 mt-2`} role="status">{successMessage}</p>
@@ -160,6 +152,19 @@
 	</div>
 {:else}
 	<div class="flex flex-col gap-4">
+		{#if smsState.mode === 'unsubscribed'}
+			<div
+				class={`${statusStripeClass} flex flex-col gap-1 border-l-4 py-1 pl-4 text-sm`}
+				role="status"
+			>
+				<div class="font-black uppercase">SMS opted out via STOP</div>
+				<p class="m-0 text-xs leading-relaxed opacity-90">
+					Reply START from your mobile phone or re-check consent below to resume text alerts, or
+					manage categories in your <a class={linkClass} href="/profile#sms">Profile</a>.
+				</p>
+			</div>
+		{/if}
+
 		<div class="flex flex-col gap-1">
 			{#if eyebrow}
 				<p class={`${eyebrowClass} m-0`}>{eyebrow}</p>
@@ -180,7 +185,7 @@
 			{#if smsState.activeCategories.length > 0}
 				<p class="m-0 text-xs opacity-85">
 					Already active: {smsState.activeCategories.map((item) => item.label).join('; ')}. Manage
-					in <a class={linkClass} href="/profile">Profile</a>.
+					in <a class={linkClass} href="/profile#sms">Profile</a>.
 				</p>
 			{/if}
 		</div>
@@ -231,6 +236,10 @@
 					aria-describedby={phoneError ? phoneErrorId : undefined}
 					oninput={(event) => onPhoneChange(event.currentTarget.value)}
 				/>
+				<span class="text-xs leading-snug opacity-85">
+					Separate from your emergency profile phone. US numbers are saved in E.164 format for
+					delivery.
+				</span>
 				{#if phoneError}
 					<p id={phoneErrorId} class={`${alertClass} m-0`} role="alert">{phoneError}</p>
 				{/if}

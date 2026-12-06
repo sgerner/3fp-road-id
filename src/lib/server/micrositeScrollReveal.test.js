@@ -212,16 +212,10 @@ function buildPartnerSiteFixture({ postCount = 48, photoCount = 12, assetCount =
 	};
 }
 
-/** @type {import('playwright').Browser | null} */
-let sharedBrowser = null;
-
 /**
  * @param {any} t
  */
 async function launchChromiumOrSkip(t) {
-	if (sharedBrowser?.isConnected()) {
-		return sharedBrowser;
-	}
 	const launchArgs = [
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
@@ -231,11 +225,10 @@ async function launchChromiumOrSkip(t) {
 		'--disable-webgl2'
 	];
 	try {
-		sharedBrowser = await chromium.launch({
+		return await chromium.launch({
 			headless: true,
 			args: launchArgs
 		});
-		return sharedBrowser;
 	} catch {
 		const candidates = [
 			'/usr/bin/google-chrome',
@@ -248,12 +241,11 @@ async function launchChromiumOrSkip(t) {
 			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
 			return null;
 		}
-		sharedBrowser = await chromium.launch({
+		return await chromium.launch({
 			headless: true,
 			executablePath,
 			args: launchArgs
 		});
-		return sharedBrowser;
 	}
 }
 
@@ -521,11 +513,25 @@ before(async () => {
 		}
 	};
 
+	/** @type {import('playwright').Browser | null} */
+	let sharedBrowser = null;
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
+		/** @param {any} t */
+		async getBrowser(t) {
+			if (!sharedBrowser || !sharedBrowser.isConnected()) {
+				sharedBrowser = await launchChromiumOrSkip(t);
+			}
+			return sharedBrowser;
+		},
 		async close() {
+			if (sharedBrowser) {
+				await sharedBrowser.close().catch(() => {});
+				sharedBrowser = null;
+			}
 			await vite.close();
 			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
@@ -608,10 +614,6 @@ async function withReadyPage(context, url, fn, viewport) {
 }
 
 after(async () => {
-	if (sharedBrowser) {
-		await sharedBrowser.close().catch(() => {});
-		sharedBrowser = null;
-	}
 	if (sharedHarness) {
 		await sharedHarness.close();
 		sharedHarness = null;
@@ -640,13 +642,27 @@ test('scrollReveal and microsite layout preserve threshold, selector, focus-with
 		/:global\(\.microsite-shell\s+\.microsite-scroll-reveal:focus-within\)/
 	);
 	assert.match(layoutSource, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+	const mobileScrollBackgroundBlocks =
+		layoutSource.match(/\{[^{}]*background-attachment:\s*scroll;[^{}]*\}/g) || [];
+	assert.ok(
+		mobileScrollBackgroundBlocks.length >= 2,
+		'Expected mobile scroll-attached background rules for tenant and advocacy shells'
+	);
+	for (const block of mobileScrollBackgroundBlocks) {
+		assert.match(
+			block,
+			/\banimation:\s*none;/,
+			'Mobile scroll-attached microsite backgrounds must disable non-composited background-position animations so tall sections reveal without main-thread repaint stalls'
+		);
+	}
 });
 
 test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile viewports', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
 	const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
+
 	try {
 		const viewports = [
 			{ width: 640, height: 400 },
@@ -752,10 +768,11 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 });
 
 test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shift+Tab focus opacity, and post-blur permanence across templates', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
 	const context = await browser.newContext({ viewport: { width: 1024, height: 420 } });
+
 	try {
 		const partnerData = buildPartnerSiteFixture({ postCount: 10, photoCount: 10, assetCount: 5 });
 
@@ -1203,7 +1220,7 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 });
 
 test('Playwright verifies prefers-reduced-motion: reduce and JavaScript-disabled rendering keep all sections and staggered cards at opacity 1', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
 	const partnerData = buildPartnerSiteFixture({ postCount: 12, photoCount: 10, assetCount: 6 });

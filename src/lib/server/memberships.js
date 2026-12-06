@@ -294,7 +294,12 @@ function resolveAbsoluteUrl(path, requestUrl = null) {
 	return base ? `${base}${route}` : route;
 }
 
-function ownerPaymentEmailsEnabled(metadata, groupId) {
+function normalizeProfileMetadata(existing) {
+	if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return {};
+	return { ...existing };
+}
+
+export function isOwnerPaymentEmailsEnabled(metadata, groupId) {
 	const prefs =
 		metadata &&
 		typeof metadata === 'object' &&
@@ -312,6 +317,256 @@ function ownerPaymentEmailsEnabled(metadata, groupId) {
 	const groupPref = paymentPrefs[groupId];
 	if (groupPref === false) return false;
 	return true;
+}
+
+function ownerPaymentEmailsEnabled(metadata, groupId) {
+	return isOwnerPaymentEmailsEnabled(metadata, groupId);
+}
+
+/**
+ * @param {{
+ *   cookies: any,
+ *   groupSlug: string,
+ *   serviceSupabase?: any,
+ *   resolveSessionImpl?: typeof resolveVerifiedSession
+ * }} options
+ * @returns {Promise<
+ *   | { ok: false, status: number, error: string }
+ *   | {
+ *       ok: true,
+ *       data: {
+ *         group: { id: string, slug: string, name: string },
+ *         isAuthenticated: boolean,
+ *         isOwner: boolean,
+ *         paymentEmailsEnabled: boolean | null,
+ *         studioHref: string
+ *       }
+ *     }
+ * >}
+ */
+export async function loadGroupOwnerPaymentEmailStatus({
+	cookies,
+	groupSlug,
+	serviceSupabase = undefined,
+	resolveSessionImpl = resolveVerifiedSession
+}) {
+	const resolvedService =
+		serviceSupabase !== undefined ? serviceSupabase : createServiceSupabaseClient();
+	if (!resolvedService) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Email preferences are temporarily unavailable.'
+		};
+	}
+
+	const slug = cleanText(groupSlug, 120);
+	if (!slug) {
+		return { ok: false, status: 404, error: 'Group not found.' };
+	}
+
+	const { data: group, error: groupError } = await resolvedService
+		.from('groups')
+		.select('id,slug,name')
+		.eq('slug', slug)
+		.maybeSingle();
+	if (groupError) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Email preferences are temporarily unavailable.'
+		};
+	}
+	if (!group?.id) {
+		return { ok: false, status: 404, error: 'Group not found.' };
+	}
+
+	const studioHref = `/groups/${encodeURIComponent(group.slug)}/manage/membership?view=program`;
+	const { accessToken, user } = await resolveSessionImpl(cookies);
+	if (!accessToken || !user?.id) {
+		return {
+			ok: true,
+			data: {
+				group: { id: group.id, slug: group.slug, name: group.name },
+				isAuthenticated: false,
+				isOwner: false,
+				paymentEmailsEnabled: null,
+				studioHref
+			}
+		};
+	}
+
+	const { data: membership, error: memberError } = await resolvedService
+		.from('group_members')
+		.select('user_id,role')
+		.eq('group_id', group.id)
+		.eq('user_id', user.id)
+		.eq('role', 'owner')
+		.maybeSingle();
+	if (memberError) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Email preferences are temporarily unavailable.'
+		};
+	}
+
+	const isOwner = Boolean(membership?.user_id);
+	if (!isOwner) {
+		return {
+			ok: true,
+			data: {
+				group: { id: group.id, slug: group.slug, name: group.name },
+				isAuthenticated: true,
+				isOwner: false,
+				paymentEmailsEnabled: null,
+				studioHref
+			}
+		};
+	}
+
+	const { data: profile, error: profileError } = await resolvedService
+		.from('profiles')
+		.select('user_id,metadata')
+		.eq('user_id', user.id)
+		.maybeSingle();
+	if (profileError) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Email preferences are temporarily unavailable.'
+		};
+	}
+
+	return {
+		ok: true,
+		data: {
+			group: { id: group.id, slug: group.slug, name: group.name },
+			isAuthenticated: true,
+			isOwner: true,
+			paymentEmailsEnabled: isOwnerPaymentEmailsEnabled(profile?.metadata, group.id),
+			studioHref
+		}
+	};
+}
+
+/**
+ * @param {{
+ *   cookies: any,
+ *   groupSlug: string,
+ *   enabled?: boolean | null,
+ *   serviceSupabase?: any,
+ *   resolveSessionImpl?: typeof resolveVerifiedSession
+ * }} options
+ * @returns {Promise<
+ *   | { ok: false, status: number, error: string }
+ *   | {
+ *       ok: true,
+ *       data: {
+ *         group: { id: string, slug: string, name: string },
+ *         enabled: boolean,
+ *         paymentEmailsEnabled: boolean,
+ *         owner_payment_emails_enabled: boolean,
+ *         unsubscribed: boolean
+ *       }
+ *     }
+ * >}
+ */
+export async function setGroupOwnerPaymentEmailsPreference({
+	cookies,
+	groupSlug,
+	enabled = null,
+	serviceSupabase = undefined,
+	resolveSessionImpl = resolveVerifiedSession
+}) {
+	const { accessToken, user } = await resolveSessionImpl(cookies);
+	if (!accessToken || !user?.id) {
+		return { ok: false, status: 401, error: 'Sign in to change your email preferences.' };
+	}
+
+	const resolvedService =
+		serviceSupabase !== undefined ? serviceSupabase : createServiceSupabaseClient();
+	if (!resolvedService) {
+		return { ok: false, status: 503, error: 'Email preferences are temporarily unavailable.' };
+	}
+
+	const slug = cleanText(groupSlug, 120);
+	if (!slug) {
+		return { ok: false, status: 404, error: 'Group not found.' };
+	}
+
+	const { data: group, error: groupError } = await resolvedService
+		.from('groups')
+		.select('id,slug,name')
+		.eq('slug', slug)
+		.maybeSingle();
+	if (groupError) {
+		return { ok: false, status: 503, error: 'Email preferences are temporarily unavailable.' };
+	}
+	if (!group?.id) {
+		return { ok: false, status: 404, error: 'Group not found.' };
+	}
+
+	const { data: membership, error: memberError } = await resolvedService
+		.from('group_members')
+		.select('user_id,role')
+		.eq('group_id', group.id)
+		.eq('user_id', user.id)
+		.eq('role', 'owner')
+		.maybeSingle();
+	if (memberError) {
+		return { ok: false, status: 503, error: 'Email preferences are temporarily unavailable.' };
+	}
+	if (!membership?.user_id) {
+		return { ok: false, status: 403, error: 'Only group owners can change this email preference.' };
+	}
+
+	const { data: profile, error: profileError } = await resolvedService
+		.from('profiles')
+		.select('user_id,metadata')
+		.eq('user_id', user.id)
+		.maybeSingle();
+	if (profileError) {
+		return { ok: false, status: 503, error: 'Email preferences are temporarily unavailable.' };
+	}
+
+	const currentEnabled = isOwnerPaymentEmailsEnabled(profile?.metadata, group.id);
+	const nextEnabled = typeof enabled === 'boolean' ? enabled : !currentEnabled;
+
+	const metadata = normalizeProfileMetadata(profile?.metadata);
+	if (!metadata.notification_preferences || typeof metadata.notification_preferences !== 'object') {
+		metadata.notification_preferences = {};
+	}
+	const notificationPrefs = metadata.notification_preferences;
+	if (
+		!notificationPrefs.membership_owner_payment_emails ||
+		typeof notificationPrefs.membership_owner_payment_emails !== 'object'
+	) {
+		notificationPrefs.membership_owner_payment_emails = {};
+	}
+	notificationPrefs.membership_owner_payment_emails[group.id] = nextEnabled;
+
+	const { error: updateError } = await resolvedService.from('profiles').upsert(
+		{
+			user_id: user.id,
+			metadata
+		},
+		{ onConflict: 'user_id' }
+	);
+	if (updateError) {
+		return { ok: false, status: 503, error: 'Unable to update your email preferences.' };
+	}
+
+	return {
+		ok: true,
+		data: {
+			group: { id: group.id, slug: group.slug, name: group.name },
+			enabled: nextEnabled,
+			paymentEmailsEnabled: nextEnabled,
+			owner_payment_emails_enabled: nextEnabled,
+			unsubscribed: !nextEnabled
+		}
+	};
 }
 
 function isPaymentOwnerNotice(tags) {
@@ -2180,7 +2435,19 @@ async function ensureClaimedGroupForEnrollment(serviceSupabase, groupId) {
 /**
  * @returns {Promise<
  *   | { ok: false, status: number, error: string }
- *   | { ok: true, data: { group: any, program: any, tiers: any[], form_fields: any[], stripe_connection: any, can_manage: boolean } }
+ *   | {
+ *       ok: true,
+ *       data: {
+ *         group: any,
+ *         program: any,
+ *         tiers: any[],
+ *         form_fields: any[],
+ *         stripe_connection: any,
+ *         can_manage: boolean,
+ *         is_owner?: boolean,
+ *         owner_payment_emails_enabled?: boolean | null
+ *       }
+ *     }
  * >}
  */
 export async function getMembershipProgramForViewer({
@@ -2195,7 +2462,7 @@ export async function getMembershipProgramForViewer({
 		return getPublicMembershipProgram(serviceSupabase, groupSlug);
 	}
 
-	return resolveMembershipProgramForViewer({
+	const result = await resolveMembershipProgramForViewer({
 		viewer,
 		serviceSupabase,
 		groupSlug,
@@ -2210,6 +2477,36 @@ export async function getMembershipProgramForViewer({
 		ensureDefaultApplicationFieldsFn: ensureDefaultApplicationFields,
 		loadProgramBundleFn: loadProgramBundle
 	});
+
+	if (result.ok && result.data?.can_manage && result.data?.group?.id) {
+		const { data: ownerRow } = await serviceSupabase
+			.from('group_members')
+			.select('user_id')
+			.eq('group_id', result.data.group.id)
+			.eq('user_id', viewer.userId)
+			.eq('role', 'owner')
+			.maybeSingle();
+		const viewerIsOwner = Boolean(ownerRow?.user_id);
+		let ownerPaymentPref = true;
+		if (viewerIsOwner) {
+			const { data: ownerProfile } = await serviceSupabase
+				.from('profiles')
+				.select('metadata')
+				.eq('user_id', viewer.userId)
+				.maybeSingle();
+			ownerPaymentPref = isOwnerPaymentEmailsEnabled(ownerProfile?.metadata, result.data.group.id);
+		}
+		return {
+			...result,
+			data: {
+				...result.data,
+				is_owner: viewerIsOwner,
+				owner_payment_emails_enabled: viewerIsOwner ? ownerPaymentPref : null
+			}
+		};
+	}
+
+	return result;
 }
 
 export async function updateMembershipProgram({ cookies, groupSlug, payload }) {
@@ -5866,13 +6163,19 @@ async function sendMembershipCampaignNowInternal({
 				/\/+$/,
 				''
 			);
+			const headerOrigin = cleanText(
+				originBaseUrl || PUBLIC_URL_BASE || 'https://3fp.org',
+				2000
+			).replace(/\/+$/, '');
 			const recipientReason =
 				recipient.kind === 'subscriber'
 					? `You are receiving this email because you subscribed to email updates from ${group.name}.`
 					: `You are receiving this email because you are a member of ${group.name}.`;
 			let unsubscribePath = '';
+			let subscriberUnsubscribeUrl = '';
 			if (recipient.kind === 'subscriber' && recipient.subscriber?.unsubscribe_token) {
 				unsubscribePath = `/api/groups/${encodeURIComponent(group.slug)}/email/unsubscribe/${encodeURIComponent(recipient.subscriber.unsubscribe_token)}`;
+				subscriberUnsubscribeUrl = headerOrigin ? `${headerOrigin}${unsubscribePath}` : '';
 			} else if (recipient.kind === 'membership') {
 				const memberToken = createMemberCampaignUnsubscribeToken({
 					groupId: group.id,
@@ -5916,6 +6219,7 @@ async function sendMembershipCampaignNowInternal({
 						text: textBody,
 						fromAddress: senderConfig.fromEmailAddress,
 						replyTo: senderConfig.replyToEmail || null,
+						unsubscribeUrl: subscriberUnsubscribeUrl || undefined,
 						originBaseUrl,
 						branding: {
 							wrap: false,
@@ -5934,6 +6238,7 @@ async function sendMembershipCampaignNowInternal({
 							subject: subject || `${group.name} Membership Update`,
 							html: htmlBody,
 							text: textBody,
+							unsubscribeUrl: subscriberUnsubscribeUrl || undefined,
 							tags: [
 								{ Name: 'context', Value: 'membership-campaign-send' },
 								{ Name: 'membership_email_id', Value: String(emailCampaign.id) }

@@ -15,6 +15,7 @@ import {
 	normalizeRfc5322OrBareFromAddress,
 	resolveSenderSelection
 } from '#lib/server/emailDomainRules';
+import { buildListUnsubscribeHeaders } from '#lib/server/groupEmailUnsubscribe';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { selectAwsSesCredentials } from '#lib/server/awsSesCredentials.js';
 import {
@@ -976,6 +977,7 @@ export async function getGroupEmailSenderConfig(
  *   html?: string,
  *   text?: string,
  *   replyTo?: string | null,
+ *   unsubscribeUrl?: string | null,
  *   fromAddress: string,
  *   fromName?: string | null,
  *   tags?: Array<{ Name: string, Value: string }>,
@@ -990,6 +992,7 @@ export async function sendGroupManagedEmail({
 	html,
 	text,
 	replyTo,
+	unsubscribeUrl = null,
 	fromAddress,
 	fromName = null,
 	tags = [],
@@ -1050,6 +1053,7 @@ export async function sendGroupManagedEmail({
 				})
 			: String(text).trim()
 		: '';
+	const listUnsubscribeHeaders = buildListUnsubscribeHeaders(unsubscribeUrl);
 
 	const response = await client.send(
 		new SendEmailCommand({
@@ -1077,7 +1081,8 @@ export async function sendGroupManagedEmail({
 									Charset: 'UTF-8'
 								}
 							: undefined
-					}
+					},
+					Headers: listUnsubscribeHeaders.length ? listUnsubscribeHeaders : undefined
 				}
 			},
 			EmailTags: Array.isArray(tags) && tags.length ? tags : undefined
