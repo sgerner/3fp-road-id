@@ -545,68 +545,6 @@ function normalizeSignatureCandidates(value) {
 	return [...candidates];
 }
 
-/**
- * Supports a direct bearer/secret header and HMAC-SHA256 signatures. The
- * latter allows a webhook provider to sign the exact raw request body.
- *
- * @param {any} request
- * @param {any} rawBody
- * @param {any} secret
- * @param {{ directHeaders?: string[], signatureHeaders?: string[] }} [options]
- */
-export function verifyWebhookRequest(
-	request,
-	rawBody,
-	secret,
-	{ directHeaders = [], signatureHeaders = [] } = {}
-) {
-	const configuredSecret = cleanText(secret);
-	if (!configuredSecret) return false;
-
-	const authorization = cleanText(request?.headers?.get('authorization'));
-	const bearer = authorization.replace(/^Bearer\s+/i, '');
-	if (bearer && timingSafeStringEqual(bearer, configuredSecret)) return true;
-
-	for (const headerName of directHeaders) {
-		const supplied = request?.headers?.get(headerName);
-		if (supplied && timingSafeStringEqual(supplied, configuredSecret)) return true;
-	}
-
-	const body = Buffer.isBuffer(rawBody) ? rawBody : String(rawBody ?? '');
-	const expected = createHmac('sha256', configuredSecret).update(body).digest();
-	const expectedHex = expected.toString('hex');
-	const expectedBase64 = expected.toString('base64');
-	const expectedBase64Url = expected.toString('base64url');
-	for (const headerName of signatureHeaders) {
-		const supplied = request?.headers?.get(headerName);
-		for (const candidate of normalizeSignatureCandidates(supplied)) {
-			if (
-				timingSafeStringEqual(candidate, expectedHex) ||
-				timingSafeStringEqual(candidate, expectedBase64) ||
-				timingSafeStringEqual(candidate, expectedBase64Url)
-			) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-export function verifyVercelWebhookRequest(request, rawBody, secret) {
-	const configuredSecret = cleanText(secret);
-	if (!configuredSecret) return false;
-	const signature = request.headers.get('x-vercel-signature');
-	if (signature) {
-		const expected = createHmac('sha1', configuredSecret).update(rawBody).digest('hex');
-		if (timingSafeStringEqual(signature, expected)) return true;
-	}
-	return verifyWebhookRequest(request, rawBody, configuredSecret, {
-		directHeaders: ['x-vercel-webhook-secret'],
-		signatureHeaders: ['x-vercel-signature', 'x-webhook-signature']
-	});
-}
-
 function signalWireSignatureCandidates(digest) {
 	return [digest.toString('hex'), digest.toString('base64'), digest.toString('base64url')];
 }
