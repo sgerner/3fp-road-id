@@ -1,3 +1,4 @@
+import { resolveDonateAgainHref } from '#lib/donations/constants';
 import {
 	finalizeDonationByPaymentIntentId,
 	finalizeDonationBySessionId
@@ -19,7 +20,7 @@ export const load = async ({ url, fetch }) => {
 	const sessionId = (url.searchParams.get('session_id') || '').trim();
 	const paymentIntentId = (url.searchParams.get('payment_intent') || '').trim();
 	const groupSlug = (url.searchParams.get('group') || '').trim().toLowerCase();
-	const donateAgainHref = groupSlug ? `/groups/${encodeURIComponent(groupSlug)}/donate` : '/donate';
+	const donateAgainHref = resolveDonateAgainHref(groupSlug);
 	if (!sessionId && !paymentIntentId) {
 		return {
 			ok: false,
@@ -40,10 +41,12 @@ export const load = async ({ url, fetch }) => {
 	}
 
 	const donation = result?.donation || null;
+	const resolvedDonateAgainHref =
+		donation?.recipient_type === 'organization' ? '/donate' : donateAgainHref;
 	return {
 		ok: true,
 		paid: result?.paid === true,
-		donateAgainHref,
+		donateAgainHref: resolvedDonateAgainHref,
 		donation: donation
 			? {
 					recipientDisplayName: donation.recipient_display_name,

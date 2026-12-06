@@ -2920,7 +2920,7 @@
 		<!-- UNIFIED STICKY PRIMARY SAVE BAR -->
 		<section
 			id="profile-sticky-save-bar"
-			class={`bg-surface-900 text-surface-50 sticky bottom-0 z-30 mt-auto flex flex-col items-stretch justify-between gap-3 border-t-4 px-6 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4 sm:px-10 md:pr-28 lg:pr-32 lg:pl-14 ${
+			class={`bg-surface-900 text-surface-50 sticky bottom-0 z-30 mt-auto flex flex-col items-stretch justify-between gap-3 border-t-4 px-6 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4 sm:px-10 lg:px-14 ${
 				saveError
 					? 'border-t-error-500'
 					: hasUnsavedChanges

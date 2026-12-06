@@ -1,7 +1,8 @@
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import {
 	ANONYMITY_NOTICE,
 	GROUP_TAX_NOTICE,
+	isFlagshipGroupSlug,
 	resolveDonationPrefill
 } from '#lib/donations/constants';
 import { getDonationRecipient } from '#lib/server/donations';
@@ -9,6 +10,17 @@ import { resolveStripePublishableKey } from '#lib/server/stripe';
 
 export const load = async ({ params, url }) => {
 	const groupSlug = String(params.slug || '').trim();
+	if (isFlagshipGroupSlug(groupSlug)) {
+		const forwarded = new URLSearchParams(url.searchParams);
+		for (const key of ['group', 'groupSlug', 'g']) {
+			if (isFlagshipGroupSlug(forwarded.get(key))) {
+				forwarded.delete(key);
+			}
+		}
+		const query = forwarded.toString();
+		throw redirect(308, query ? `/donate?${query}` : '/donate');
+	}
+
 	const prefill = resolveDonationPrefill(url.searchParams);
 
 	let recipient = null;
@@ -50,7 +62,8 @@ export const load = async ({ params, url }) => {
 						? {
 								id: recipient.group.id,
 								slug: recipient.group.slug,
-								name: recipient.group.name
+								name: recipient.group.name,
+								is_published: recipient.group.is_published !== false
 							}
 						: null,
 					donationEnabled,

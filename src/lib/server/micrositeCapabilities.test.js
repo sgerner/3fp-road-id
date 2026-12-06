@@ -435,6 +435,131 @@ test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published
 	assert.equal(explicitlyPublished.groupProfileHref, '/groups/tempe-bicycle-action-group');
 	assert.equal(explicitlyPublished.hasMembership, true);
 	assert.equal(explicitlyPublished.hasContact, true);
+
+	const unclaimedWithBackfilledFollowerTier = deriveMicrositeCapabilities({
+		group: {
+			slug: '3-feet-cycling-olathe-ks',
+			name: '3 Feet Cycling',
+			website_url: 'https://3feetcycling.com',
+			how_to_join_instructions: 'Annual club dues are $25 via https://3feetcycling.com/join',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 },
+		membershipProgram: { enabled: true, default_tier_id: 'tier-follower', cta_label: 'Follow' },
+		membershipTiers: [
+			{
+				id: 'tier-follower',
+				name: 'Follower',
+				billing_type: 'one_time',
+				amount_cents: 0,
+				is_active: true
+			}
+		],
+		donationEnabled: false
+	});
+
+	assert.equal(unclaimedWithBackfilledFollowerTier.isClaimed, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.hasMembership, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.hasFollowOptions, false);
+	assert.equal(unclaimedWithBackfilledFollowerTier.canShowFollowNav, false);
+	assert.equal(
+		unclaimedWithBackfilledFollowerTier.groupProfileHref,
+		'/groups/3-feet-cycling-olathe-ks'
+	);
+});
+
+test('resolveMicrositeActionHref rewrites explicit unpublished /groups/[slug]/news links to microsite /updates and preserves platform paths', () => {
+	const unpublishedSite = {
+		basePath: '/3feetplease',
+		group: {
+			slug: '3-feet-please',
+			name: '3 Feet Please',
+			is_published: false,
+			website_url: 'https://3fp.org',
+			public_contact_email: 'hi@3fp.org'
+		},
+		siteConfig: {
+			site_pages: [
+				{
+					id: 'home',
+					is_home: true,
+					slug: '',
+					blocks: [{ type: 'hero' }]
+				},
+				{
+					id: 'page-get-involved',
+					slug: 'get-involved',
+					blocks: [{ type: 'hero' }, { type: 'volunteer' }]
+				},
+				{
+					id: 'page-volunteer',
+					slug: 'volunteer',
+					blocks: [{ type: 'hero' }]
+				}
+			]
+		},
+		trust: { isClaimed: true, ownerCount: 1 },
+		donationEnabled: true
+	};
+	const unpublishedCaps = deriveMicrositeCapabilities(unpublishedSite);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news?open=launch' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates?open=launch'
+	);
+
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'updates' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease',
+				basePath: '/3feetplease'
+			}
+		),
+		'/3feetplease/updates'
+	);
+
+	// Host-mounted unpublished microsite (basePath: '')
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/groups/3-feet-please/news' },
+			{
+				site: { ...unpublishedSite, basePath: '' },
+				capabilities: unpublishedCaps,
+				currentPathname: '/get-involved',
+				basePath: ''
+			}
+		),
+		'/updates'
+	);
+
+	// Platform global path '/volunteer' is never rewritten as a microsite child page
+	assert.equal(
+		resolveMicrositeActionHref(
+			{ type: 'call_to_action', button_url: '/volunteer' },
+			{
+				site: unpublishedSite,
+				capabilities: unpublishedCaps,
+				currentPathname: '/3feetplease/get-involved',
+				basePath: '/3feetplease'
+			}
+		),
+		'/volunteer'
+	);
 });
 
 test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[slug] links unless published with active shifts while preserving custom button_url', () => {
