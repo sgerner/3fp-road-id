@@ -148,7 +148,7 @@ function createDeployHarness(options = {}) {
 			healthPollSeconds = 2,
 			localHealthDelaySeconds = 0,
 			publicHealthDelaySeconds = 0,
-			lockWaitSeconds = 60
+			lockWaitSeconds = 1800
 		} = scriptOptions;
 		/** @type {Array<[string, string]>} */
 		const replacements = [
@@ -176,7 +176,7 @@ function createDeployHarness(options = {}) {
 				'readonly public_health_delay_seconds=5',
 				`readonly public_health_delay_seconds=${publicHealthDelaySeconds}`
 			],
-			['readonly lock_wait_seconds=60', `readonly lock_wait_seconds=${lockWaitSeconds}`],
+			['readonly lock_wait_seconds=1800', `readonly lock_wait_seconds=${lockWaitSeconds}`],
 			['sleep 2', `sleep ${healthPollSeconds}`]
 		];
 		let rewritten = originalScript;
@@ -240,6 +240,9 @@ function createDeployHarness(options = {}) {
 		dockerBehavior: {
 			failBuild: false,
 			pauseDuringBuildMs: 0,
+			resetUpCountOnBuild: false,
+			/** @type {Record<string, string> | null} */
+			imageByCommit: null,
 			failFirstUp: false,
 			targetHealthSequence: ['healthy'],
 			rollbackHealthSequence: ['healthy'],
@@ -253,6 +256,8 @@ function createDeployHarness(options = {}) {
 		curlBehavior: {
 			failTargetCurl: false,
 			failTargetCurlCount: 0,
+			/** @type {string[]} */
+			failForImages: [],
 			failRollbackCurl: false,
 			signalParentAfterTargetSuccess: '',
 			...curlBehavior
@@ -430,6 +435,9 @@ if (args[0] === 'compose') {
 	if (subcommand === 'build') {
 		saveState(state);
 		writeMarker('build-started');
+		if (process.env.GIT_COMMIT) {
+			writeMarker('build-started:' + process.env.GIT_COMMIT);
+		}
 		if (state.dockerBehavior.pauseDuringBuildMs > 0) {
 			await new Promise((resolve) => setTimeout(resolve, state.dockerBehavior.pauseDuringBuildMs));
 		}
@@ -437,6 +445,16 @@ if (args[0] === 'compose') {
 		if (refreshed.dockerBehavior.failBuild || composeContent.includes('INVALID_BUILD_COMPOSE')) {
 			fs.writeSync(2, 'compose build failed\\n');
 			process.exit(1);
+		}
+		const commitImageId =
+			process.env.GIT_COMMIT && refreshed.dockerBehavior.imageByCommit
+				? refreshed.dockerBehavior.imageByCommit[process.env.GIT_COMMIT]
+				: '';
+		if (commitImageId) {
+			refreshed.builtImageId = commitImageId;
+		}
+		if (refreshed.dockerBehavior.resetUpCountOnBuild) {
+			refreshed.upCount = 0;
 		}
 		refreshed.tags['3fp-road-id:farin'] = refreshed.builtImageId;
 		if (!refreshed.availableImages.includes(refreshed.builtImageId)) {
@@ -514,9 +532,13 @@ const isRollbackContainer = state.container.image !== state.builtImageId && stat
 if (!isRollbackContainer) {
 	state.targetCurlCount = (state.targetCurlCount || 0) + 1;
 }
+const failForImages = Array.isArray(state.curlBehavior.failForImages)
+	? state.curlBehavior.failForImages
+	: [];
 const shouldFail = isRollbackContainer
 	? state.curlBehavior.failRollbackCurl
 	: state.curlBehavior.failTargetCurl ||
+		failForImages.includes(state.container.image) ||
 		state.targetCurlCount <= (state.curlBehavior.failTargetCurlCount || 0);
 const tmp = statePath + '.' + process.pid + '.tmp';
 fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
@@ -642,7 +664,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 			healthPollSeconds = 0.05,
 			localHealthDelaySeconds = 0,
 			publicHealthDelaySeconds = 0,
-			lockWaitSeconds = 60
+			lockWaitSeconds = 1800
 		} = scriptOptions;
 		const rewritten = rewriteSandboxScript({
 			healthAttempts,
@@ -834,7 +856,13 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
 	assert.doesNotMatch(scriptSource, /FARIN_DEPLOY_/);
 	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:rollback'/);
-	assert.match(scriptSource, /readonly lock_wait_seconds=60/);
+	assert.match(scriptSource, /readonly lock_wait_seconds=1800/);
+	assert.doesNotMatch(scriptSource, /readonly lock_wait_seconds=60\b/);
+	assert.match(
+		scriptSource,
+		/-- \/app\/scripts\/publish-3fp-site\.mjs --env-file - --allow-missing-group/
+	);
+	assert.match(scriptSource, /rollback 'Failed to sync 3-feet-please site config' 1/);
 	assert.match(scriptSource, /readonly local_health_attempts=10/);
 	assert.match(scriptSource, /readonly public_health_attempts=12/);
 	assert.match(scriptSource, /flock -w "\$lock_wait_seconds" 9/);
@@ -848,6 +876,10 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 
 	const agentsDoc = fs.readFileSync(AGENTS_DOC, 'utf8');
 	assert.ok(!agentsDoc.includes('Merge one pull request at a time'));
+	assert.match(agentsDoc, /farin-production-deploy-\$\{\{ github\.run_id \}\}/);
+	assert.match(agentsDoc, /lock_wait_seconds=1800/);
+	assert.match(agentsDoc, /Deployed refs\/heads\/main at/);
+	assert.match(agentsDoc, /--refresh-script/);
 	assert.match(agentsDoc, /ancestor of `refs\/heads\/main`/);
 	assert.match(agentsDoc, /\/usr\/local\/sbin\/deploy-3fp-release/);
 	assert.match(agentsDoc, /\bshellcheck\b/);
@@ -856,6 +888,12 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	}
 
 	const farinReadme = fs.readFileSync(FARIN_README, 'utf8');
+	assert.match(farinReadme, /farin-production-deploy-\$\{\{ github\.run_id \}\}/);
+	assert.match(farinReadme, /readonly lock_wait_seconds=1800/);
+	assert.match(farinReadme, /Deployed refs\/heads\/main at/);
+	assert.match(farinReadme, /--refresh-script/);
+	assert.match(farinReadme, /--env-file -/);
+	assert.match(farinReadme, /`3-feet-please` microsite synchronization/);
 	assert.match(farinReadme, /ancestor of `FETCH_HEAD`/);
 	assert.match(farinReadme, /\/usr\/local\/sbin\/deploy-3fp-release/);
 	assert.match(farinReadme, /\bshellcheck\b/);
@@ -867,8 +905,11 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	}
 
 	const ciWorkflow = fs.readFileSync(CI_WORKFLOW, 'utf8');
-	assert.match(ciWorkflow, /group:\s*farin-production-deploy/);
+	assert.match(ciWorkflow, /group:\s*farin-production-deploy-\$\{\{\s*github\.run_id\s*\}\}/);
 	assert.match(ciWorkflow, /cancel-in-progress:\s*false/);
+	assert.match(ciWorkflow, /timeout-minutes:\s*35/);
+	assert.match(ciWorkflow, /ServerAliveCountMax=65/);
+	assert.match(ciWorkflow, /Deployed refs\/heads\/main at/);
 });
 
 test('deploy-release.sh preserves ref allowlisting, git check-ref-format, and 40-hex SHA checks', async () => {
@@ -1143,6 +1184,201 @@ test('deploy-release.sh waits on lock teardown before acquiring lock and exits 1
 			longHolder.kill('SIGTERM');
 			await longHolderClosed;
 		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh serializes concurrent four-commit bursts under lock_wait_seconds=1800 and converges to tip', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			pauseDuringBuildMs: 60,
+			resetUpCountOnBuild: true
+		}
+	});
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+		const c4 = harness.pushOriginCommit({ version: 'v4' });
+		const c5 = harness.pushOriginCommit({ version: 'v5' });
+		/** @type {Record<string, string>} */
+		const imageByCommit = {
+			[c2]: 'sha256:' + '2'.repeat(64),
+			[c3]: 'sha256:' + '3'.repeat(64),
+			[c4]: 'sha256:' + '4'.repeat(64),
+			[c5]: 'sha256:' + '5'.repeat(64)
+		};
+		harness.updateMockState((state) => {
+			state.dockerBehavior.imageByCommit = imageByCommit;
+		});
+
+		const results = await Promise.all([
+			harness.runDeploy({ sha: c2 }),
+			harness.runDeploy({ sha: c3 }),
+			harness.runDeploy({ sha: c4 }),
+			harness.runDeploy({ sha: c5 })
+		]);
+
+		for (const res of results) {
+			assert.equal(res.code, 0, `Expected exit 0 across 4-commit burst, got stderr: ${res.stderr}`);
+			assert.doesNotMatch(res.stderr, /A Farin 3fp deployment is already running\./);
+		}
+		assert.match(results[3].stdout, new RegExp(`Deployed refs/heads/main at ${c5}\\.`));
+		for (const [idx, sha] of /** @type {const} */ ([
+			[0, c2],
+			[1, c3],
+			[2, c4]
+		])) {
+			const out = results[idx].stdout;
+			const deployedExact = out.includes(`Deployed refs/heads/main at ${sha}.`);
+			const skippedSuperseded = out.includes(`Skipping commit ${sha}; newer commit `);
+			assert.ok(
+				deployedExact || skippedSuperseded,
+				`Expected burst commit ${sha} to deploy or skip cleanly, got: ${out}`
+			);
+		}
+
+		assert.equal(harness.readStoredCommit(), c5);
+		assert.equal(harness.readCheckoutHead(), c5);
+		assert.equal(harness.readCheckoutVersion(), 'v5');
+		assert.equal(harness.readMockState().container.image, imageByCommit[c5]);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh converges to tip and skips queued older commits without rebuilding when tests finish out of order', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			pauseDuringBuildMs: 120,
+			resetUpCountOnBuild: true
+		}
+	});
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+		const c4 = harness.pushOriginCommit({ version: 'v4' });
+		const c5 = harness.pushOriginCommit({ version: 'v5' });
+		const c5Image = 'sha256:' + '5'.repeat(64);
+		const markerFile = path.join(harness.rootDir, 'out-of-order-markers.log');
+
+		harness.updateMockState((state) => {
+			state.dockerBehavior.imageByCommit = {
+				[c2]: 'sha256:' + '2'.repeat(64),
+				[c3]: 'sha256:' + '3'.repeat(64),
+				[c4]: 'sha256:' + '4'.repeat(64),
+				[c5]: c5Image
+			};
+		});
+
+		// Faster tip c5 acquires the Farin host lock first while slower older runs queue on flock.
+		const tipPromise = harness.runDeploy({
+			sha: c5,
+			extraEnv: { FARIN_TEST_MARKER_FILE: markerFile }
+		});
+		await waitForMarker(markerFile, `build-started:${c5}`);
+
+		const [r4, r2, r3, r5] = await Promise.all([
+			harness.runDeploy({ sha: c4 }),
+			harness.runDeploy({ sha: c2 }),
+			harness.runDeploy({ sha: c3 }),
+			tipPromise
+		]);
+
+		assert.equal(r5.code, 0, r5.stderr);
+		assert.match(r5.stdout, new RegExp(`Deployed refs/heads/main at ${c5}\\.`));
+
+		for (const [res, sha] of /** @type {const} */ ([
+			[r4, c4],
+			[r2, c2],
+			[r3, c3]
+		])) {
+			assert.equal(res.code, 0, res.stderr);
+			assert.equal(res.stdout, `Skipping commit ${sha}; newer commit ${c5} is already deployed.\n`);
+		}
+
+		const finalState = harness.readMockState();
+		const buildCalls = finalState.calls.filter(
+			(/** @type {{ bin: string; args: string[] }} */ call) =>
+				call.bin === 'docker' && call.args[0] === 'compose' && call.args.includes('build')
+		);
+		assert.equal(buildCalls.length, 1, 'Expected only tip commit c5 to run docker compose build');
+		assert.equal(harness.readStoredCommit(), c5);
+		assert.equal(harness.readCheckoutHead(), c5);
+		assert.equal(finalState.container.image, c5Image);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh preserves healthy intermediate commits on last-successful-commit when a later queued commit fails health checks', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			pauseDuringBuildMs: 90,
+			resetUpCountOnBuild: true
+		}
+	});
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2-intermediate-1' });
+		const c3 = harness.pushOriginCommit({ version: 'v3-intermediate-2' });
+		const c4Broken = harness.pushOriginCommit({ version: 'v4-broken-tip' });
+
+		const c2Image = 'sha256:' + '2'.repeat(64);
+		const c3Image = 'sha256:' + '3'.repeat(64);
+		const c4Image = 'sha256:' + '4'.repeat(64);
+		const markerFile = path.join(harness.rootDir, 'intermediate-rollback-markers.log');
+
+		harness.updateMockState((state) => {
+			state.dockerBehavior.imageByCommit = {
+				[c2]: c2Image,
+				[c3]: c3Image,
+				[c4Broken]: c4Image
+			};
+			state.curlBehavior.failForImages = [c4Image];
+			state.curlBehavior.failRollbackCurl = false;
+		});
+
+		// Queue c2 -> c3 -> c4Broken across active flock handoffs.
+		const p2 = harness.runDeploy({
+			sha: c2,
+			extraEnv: { FARIN_TEST_MARKER_FILE: markerFile }
+		});
+		await waitForMarker(markerFile, `build-started:${c2}`);
+
+		const p3 = harness.runDeploy({
+			sha: c3,
+			extraEnv: { FARIN_TEST_MARKER_FILE: markerFile }
+		});
+		await waitForMarker(markerFile, `build-started:${c3}`);
+
+		const p4 = harness.runDeploy({
+			sha: c4Broken,
+			extraEnv: { FARIN_TEST_MARKER_FILE: markerFile }
+		});
+
+		const [res2, res3, res4] = await Promise.all([p2, p3, p4]);
+
+		assert.equal(res2.code, 0, res2.stderr);
+		assert.match(res2.stdout, new RegExp(`Deployed refs/heads/main at ${c2}\\.`));
+		assert.equal(res3.code, 0, res3.stderr);
+		assert.match(res3.stdout, new RegExp(`Deployed refs/heads/main at ${c3}\\.`));
+
+		assert.equal(res4.code, 1);
+		assert.match(res4.stderr, /Deployment health check failed; restoring the previous image\./);
+		assert.match(
+			res4.stderr,
+			/Rollback succeeded; restored container passed health verification\./
+		);
+
+		assert.equal(harness.readStoredCommit(), c3);
+		assert.equal(harness.readCheckoutHead(), c3);
+		assert.equal(harness.readCheckoutVersion(), 'v3-intermediate-2');
+
+		const afterRollback = harness.readMockState();
+		assert.equal(afterRollback.container.image, c3Image);
+		assert.equal(afterRollback.tags['3fp-road-id:farin'], c3Image);
+		assert.equal(afterRollback.tags['3fp-road-id:rollback'], c2Image);
+		assert.equal(afterRollback.availableImages.includes(c4Image), false);
 	} finally {
 		harness.cleanup();
 	}

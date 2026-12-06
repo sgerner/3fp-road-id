@@ -344,12 +344,12 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [verify, build, tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     environment:
       name: production
       url: https://3fp.org
     concurrency:
-      group: farin-production-deploy
+      group: farin-production-deploy-${{ github.run_id }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -367,10 +367,13 @@ jobs:
           KNOWN_HOSTS
           chmod 0600 "$RUNNER_TEMP/farin-ssh/known_hosts"
       - name: Deploy the checked commit
+        id: deploy
         env:
           DEPLOY_REF: ${{ github.ref }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
+          set -o pipefail
+          ssh_output="$RUNNER_TEMP/farin-ssh/deploy-output.log"
           printf '%s\n%s\n' "$DEPLOY_REF" "$DEPLOY_SHA" | ssh -T \
             -i "$RUNNER_TEMP/farin-ssh/id_ed25519" \
             -o BatchMode=yes \
@@ -379,10 +382,23 @@ jobs:
             -o UserKnownHostsFile="$RUNNER_TEMP/farin-ssh/known_hosts" \
             -o ConnectTimeout=15 \
             -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=40 \
-            3fp-deploy@45.142.194.24
+            -o ServerAliveCountMax=65 \
+            3fp-deploy@45.142.194.24 | tee "$ssh_output"
+          if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output"; then
+            printf 'deployed=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'deployed=false\n' >> "$GITHUB_OUTPUT"
+          fi
       - name: Verify external Farin ingress and host headers
+        if: steps.deploy.outputs.deployed == 'true'
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
         run: |
+          if ! grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$RUNNER_TEMP/farin-ssh/deploy-output.log"; then
+            printf 'Commit %s was not newly deployed; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
+            exit 0
+          fi
+
           run_with_retries() {
             local label="$1"
             shift

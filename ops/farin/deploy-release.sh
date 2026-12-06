@@ -13,7 +13,7 @@ readonly local_health_attempts=10
 readonly local_health_delay_seconds=2
 readonly public_health_attempts=12
 readonly public_health_delay_seconds=5
-readonly lock_wait_seconds=60
+readonly lock_wait_seconds=1800
 readonly image_name='3fp-road-id:farin'
 readonly rollback_image_name='3fp-road-id:rollback'
 
