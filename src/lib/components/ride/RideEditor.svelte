@@ -34,7 +34,6 @@
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
-	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
@@ -43,7 +42,6 @@
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
-		getContextualModeDefaults,
 		rideDraftFingerprint,
 		verifyAppliedFingerprint,
 		verifyBaseFingerprint
@@ -1205,7 +1203,6 @@
 	let geocodeLoading = $state('');
 	let geocodeError = $state('');
 	const assistantContext = getAssistantContext();
-	const rideMuseStarters = getContextualModeDefaults('ride-write').starterPrompts;
 	/** @type {HTMLButtonElement | null} */
 	let rideMuseBtnEl = $state(null);
 	/** @type {{ form: any, slugTouched: boolean } | null} */
@@ -1479,7 +1476,7 @@
 	}
 </script>
 
-<div class="mx-auto w-full max-w-7xl min-w-0 space-y-6">
+<div class="mx-auto w-full max-w-7xl min-w-0 space-y-6 pb-24 xl:pb-0">
 	<!-- ── Hero ── -->
 	<section class="editor-hero border-primary-500 relative overflow-hidden border-t-4">
 		<div
@@ -1562,13 +1559,17 @@
 
 	{#if manageMode}
 		<div class="min-w-0">
-			<div class="flex flex-wrap gap-1" role="group" aria-label="Ride management sections">
+			<div
+				class="grid grid-cols-2 gap-1 sm:flex sm:flex-wrap"
+				role="group"
+				aria-label="Ride management sections"
+			>
 				{#each manageSections as section (section.id)}
 					{@const active = activeManageTab === section.id}
 					{@const Icon = section.icon}
 					<button
 						type="button"
-						class={`flex min-h-11 items-center gap-1.5 rounded-none! border-b-2 px-3 py-2.5 text-sm font-black tracking-wide uppercase transition-colors ${
+						class={`flex min-h-11 min-w-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-left text-xs font-black tracking-wide uppercase transition-colors sm:px-3 sm:py-2.5 sm:text-sm ${
 							active
 								? 'border-primary-500 bg-primary-500 text-surface-950'
 								: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'
@@ -1577,7 +1578,7 @@
 						onclick={() => (activeManageTab = section.id)}
 					>
 						<Icon class="h-4 w-4 shrink-0" />
-						<span>{section.label}</span>
+						<span class="min-w-0 leading-tight">{section.label}</span>
 					</button>
 				{/each}
 			</div>
@@ -1753,11 +1754,11 @@
 									<label class="label" for="ride-external-event-url"
 										>External registration link</label
 									>
-									<div class="flex min-w-0 gap-2">
+									<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 										<input
 											id="ride-external-event-url"
 											type="url"
-											class="input min-w-0 flex-1"
+											class="input min-h-11 w-full min-w-0 sm:flex-1"
 											bind:value={form.externalEventUrl}
 											placeholder="https://www.meetup.com/..."
 										/>
@@ -1776,10 +1777,10 @@
 									<label class="label" for="ride-external-organizer-name"
 										>External organizer name</label
 									>
-									<div class="flex min-w-0 gap-2">
+									<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 										<input
 											id="ride-external-organizer-name"
-											class="input min-w-0 flex-1"
+											class="input min-h-11 w-full min-w-0 sm:flex-1"
 											bind:value={form.externalOrganizerName}
 											placeholder="Club or host name"
 										/>
@@ -1933,9 +1934,9 @@
 							</label>
 							<label class="block min-w-0 md:col-span-2">
 								<span class="label mb-1">Start address</span>
-								<div class="flex flex-wrap gap-2">
+								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
-										class="input min-w-0 flex-1"
+										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										value={form.startLocationAddress}
 										oninput={(event) =>
 											updateSeriesLocationField(
@@ -1967,9 +1968,9 @@
 							</label>
 							<label class="block min-w-0">
 								<span class="label mb-1">End address</span>
-								<div class="flex flex-wrap gap-2">
+								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
-										class="input min-w-0 flex-1"
+										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										value={form.endLocationAddress}
 										oninput={(event) =>
 											updateSeriesLocationField(
@@ -2365,7 +2366,24 @@
 					</div>
 				</section>
 
-				<section class="card preset-tonal-primary min-w-0 p-5">
+				<section class="editor-section card preset-tonal-surface">
+					<div class="editor-section-header">
+						<div class="editor-section-icon"><IconMail class="h-4 w-4" /></div>
+						<h2 class="editor-section-title">Contact</h2>
+					</div>
+					<div class="grid grid-cols-1 gap-3 p-5 pt-4 md:grid-cols-2">
+						<label class="block min-w-0">
+							<span class="label mb-1">Reply-to email</span>
+							<input class="input" bind:value={form.contactEmail} />
+						</label>
+						<label class="block min-w-0">
+							<span class="label mb-1">Phone</span>
+							<input class="input" bind:value={form.contactPhone} />
+						</label>
+					</div>
+				</section>
+
+				<section class="card preset-tonal-primary hidden min-w-0 p-5 xl:block">
 					<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
 						<div class="min-w-0">
 							<h2 class="text-lg font-semibold">
@@ -2436,9 +2454,9 @@
 									Owners and admins of the attached organization already inherit access.
 								</p>
 							</div>
-							<div class="flex flex-wrap gap-2">
+							<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 								<input
-									class="input min-w-0 flex-1"
+									class="input min-h-11 w-full min-w-0 sm:flex-1"
 									bind:value={newHostEmail}
 									placeholder="cohost@example.com"
 								/>
@@ -2707,9 +2725,9 @@
 									</label>
 									<label class="block min-w-0 md:col-span-2">
 										<span class="label mb-1">Start address override</span>
-										<div class="flex flex-wrap gap-2">
+										<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 											<input
-												class="input min-w-0 flex-1"
+												class="input min-h-11 w-full min-w-0 sm:flex-1"
 												value={occurrenceDraft.startLocationAddress}
 												oninput={(event) =>
 													updateOccurrenceLocationField(
@@ -2743,9 +2761,9 @@
 									</label>
 									<label class="block min-w-0">
 										<span class="label mb-1">End address override</span>
-										<div class="flex flex-wrap gap-2">
+										<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 											<input
-												class="input min-w-0 flex-1"
+												class="input min-h-11 w-full min-w-0 sm:flex-1"
 												value={occurrenceDraft.endLocationAddress}
 												oninput={(event) =>
 													updateOccurrenceLocationField(
@@ -2797,83 +2815,64 @@
 
 		{#if !manageMode || activeManageTab === 'details'}
 			<LandmarkAside
-				ariaLabel="Ride Muse and contact"
+				ariaLabel="Ride Muse"
 				class="order-2 min-w-0 space-y-5 xl:sticky xl:top-24 xl:order-2 xl:self-start"
 			>
 				<!-- AI Intake -->
-				<section class="ai-panel card overflow-hidden">
-					<div class="ai-panel-header p-4 pb-3">
-						<div class="flex items-center justify-between gap-2">
-							<div class="flex items-center gap-2">
-								<IconSparkles class="h-4 w-4" />
-								<span class="text-sm font-bold tracking-[0.18em] uppercase">Ride Muse</span>
-							</div>
-							<span class="text-[11px] font-bold tracking-wider uppercase opacity-80">AI Draft</span
-							>
-						</div>
-					</div>
-					<div class="space-y-3 p-4">
-						<p class="text-surface-300 m-0 text-xs leading-relaxed">
-							Describe your route, meetup, timing, and pace in the 3FP Assistant. Ride Muse previews
-							all changes before applying them to your form.
-						</p>
-						<button
-							bind:this={rideMuseBtnEl}
-							type="button"
-							class="btn preset-filled-primary-500 min-h-11 w-full justify-between gap-2"
-							onclick={() => openRideMuse('', rideMuseBtnEl)}
-						>
-							<span class="inline-flex items-center gap-1.5">
-								<IconSparkles class="h-3.5 w-3.5" />
-								Open Ride Muse
-							</span>
-							<IconArrowRight class="h-4 w-4" />
-						</button>
-						<div class="grid grid-cols-1 gap-1.5" aria-label="Ride Muse starter prompts">
-							{#each rideMuseStarters as starter}
-								<button
-									type="button"
-									class="border-surface-700 bg-surface-900 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-0 border px-3 py-2 text-left text-xs font-semibold break-words transition"
-									onclick={(event) => openRideMuse(starter, event.currentTarget)}
-								>
-									{starter}
-								</button>
-							{/each}
-						</div>
-						{#if aiUndoConflictMessage}
-							<p class="text-surface-300 m-0 text-xs" role="status">{aiUndoConflictMessage}</p>
-						{:else if aiAppliedSnapshot}
-							<button
-								type="button"
-								class="btn btn-sm preset-tonal-surface min-h-11 w-full gap-1.5"
-								onclick={undoRideAiProposal}
-							>
-								<IconUndo2 class="h-3.5 w-3.5" />
-								Undo Ride Muse draft
-							</button>
-						{/if}
-					</div>
-				</section>
-
-				<section class="editor-section card preset-tonal-surface">
-					<div class="editor-section-header">
-						<div class="editor-section-icon"><IconMail class="h-4 w-4" /></div>
-						<h2 class="editor-section-title">Contact</h2>
-					</div>
-					<div class="grid grid-cols-1 gap-3 p-5 pt-4">
-						<label class="block min-w-0">
-							<span class="label mb-1">Reply-to email</span>
-							<input class="input" bind:value={form.contactEmail} />
-						</label>
-						<label class="block min-w-0">
-							<span class="label mb-1">Phone</span>
-							<input class="input" bind:value={form.contactPhone} />
-						</label>
-					</div>
-				</section>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<button
+						bind:this={rideMuseBtnEl}
+						type="button"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2"
+						onclick={() => openRideMuse('', rideMuseBtnEl)}
+					>
+						<IconSparkles class="h-4 w-4" />
+						<span>Ride Muse</span>
+					</button>
+				</div>
 			</LandmarkAside>
 		{/if}
 	</div>
+
+	{#if !manageMode || activeManageTab === 'details'}
+		<div
+			id="ride-editor-action-bar"
+			class="card border-primary-500 bg-surface-950 text-surface-50 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4 xl:hidden"
+		>
+			<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
+				<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">
+					<p class="text-surface-50 m-0 font-bold">
+						{#if !currentUser}
+							Log in to save your ride
+						{:else if saving}
+							Saving…
+						{:else if manageMode}
+							Ready to update this ride?
+						{:else}
+							Ready to publish this ride?
+						{/if}
+					</p>
+					<p class="text-surface-300 m-0 text-xs">
+						Status: <strong class="text-surface-50 capitalize">{form.status}</strong>
+					</p>
+				</div>
+				<button
+					type="button"
+					class="btn preset-filled-primary-500 flex min-h-11 w-full min-w-0 items-center justify-center gap-2 px-4 py-2 text-sm sm:w-auto sm:shrink-0"
+					onclick={saveRide}
+					disabled={!currentUser || saving}
+				>
+					{#if saving}
+						<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+						<span>Saving…</span>
+					{:else}
+						<IconSave class="h-4 w-4 shrink-0" />
+						<span>{manageMode ? 'Save changes' : 'Create ride'}</span>
+					{/if}
+				</button>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -2945,27 +2944,10 @@
 		background-clip: unset;
 	}
 
-	/* ── AI panel ── */
-	.ai-panel {
-		border: 2px solid var(--color-secondary-500);
-		background: var(--color-surface-950);
-	}
-
-	.ai-panel-header {
-		border-bottom: 2px solid var(--color-secondary-500);
-		background: var(--color-secondary-500);
-		color: var(--color-surface-50);
-	}
-
 	@media (prefers-reduced-motion: reduce) {
 		:global(.animate-spin),
 		:global(.animate-ping) {
 			animation: none;
 		}
-	}
-
-	button.chip,
-	button.btn-sm {
-		min-height: 2rem;
 	}
 </style>

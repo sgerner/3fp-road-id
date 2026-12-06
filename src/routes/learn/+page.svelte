@@ -4,7 +4,7 @@
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
-	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { buildLearnCardExcerpt } from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { isSafeInternalPath } from '#lib/security/navigation';
@@ -17,7 +17,14 @@
 	import IconSearch from '@lucide/svelte/icons/search';
 
 	const { data } = $props();
+	const assistantContext = getAssistantContext();
 	const report = $derived(data.featuredReport);
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'learn-library'
+		}));
+	});
 
 	const pageSize = 12;
 	/** @type {SvelteSet<string>} */
@@ -554,9 +561,6 @@
 				</div>
 			{/each}
 		</div>
-	</div>
-	<div class="bg-surface-900 px-6 py-5 sm:px-10 lg:px-12">
-		<LearnNavigator />
 	</div>
 
 	<!-- ARTICLES DIRECTORY -->

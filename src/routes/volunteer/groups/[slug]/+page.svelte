@@ -2,6 +2,7 @@
 	import GroupHeroCard from '#lib/components/groups/GroupHeroCard.svelte';
 	import VolunteerEventsExplorer from '#lib/components/volunteer/VolunteerEventsExplorer.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
+	import { buildGroupProfileHref } from '#lib/groups/groupContext.js';
 	import { buildVolunteerExplorerProps } from '#lib/volunteer/event-utils.js';
 	import { page } from '$app/state';
 	import { buildCanonicalUrl, cleanSeoText, limitSeoText } from '#lib/seo';
@@ -10,6 +11,8 @@
 	const { data } = $props();
 
 	const group = $derived(data?.group ?? null);
+	const isGroupPublished = $derived(Boolean(group && group.is_published !== false));
+	const groupProfileHref = $derived(isGroupPublished ? buildGroupProfileHref(group?.slug) : '');
 	const contactLinks = $derived(buildContactLinks(group));
 	const primaryCta = $derived(selectPrimaryCta(group, contactLinks));
 	const explorerProps = $derived(buildVolunteerExplorerProps(data));
@@ -70,4 +73,6 @@
 	showCreateButton={false}
 	showHero={false}
 	scopedGroupSlug={group?.slug}
+	{groupProfileHref}
+	groupName={group?.name ?? ''}
 />

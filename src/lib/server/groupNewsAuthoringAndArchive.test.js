@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
+import { resolveLocalSupabaseApiStatus } from '../../../scripts/test-db.mjs';
 import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
 	buildGroupUpdateEmailSnapshot,
@@ -106,9 +107,15 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 		origin: 'https://3fp.org',
 		audienceStatuses: ['active', 'past_due', 'cancelled']
 	});
-	assert.doesNotMatch(privateSnapshot.bodyMarkdown, /\/groups\/tempe-bicycle-action-group\/news/);
-	assert.equal('action_url' in privateSnapshot.audienceFilters, false);
-	assert.equal('action_label' in privateSnapshot.audienceFilters, false);
+	assert.match(
+		privateSnapshot.bodyMarkdown,
+		/https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/news\?open=board-meeting-notes/
+	);
+	assert.equal(
+		privateSnapshot.audienceFilters.action_url,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
+	assert.equal(privateSnapshot.audienceFilters.action_label, 'Read the member update');
 	assert.equal(privateSnapshot.audienceFilters.is_private, true);
 	assert.deepEqual(privateSnapshot.audienceFilters.statuses, ['active', 'past_due', 'cancelled']);
 
@@ -116,9 +123,15 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 		body_template: privateSnapshot.bodyMarkdown,
 		audience_filters: privateSnapshot.audienceFilters
 	});
-	assert.equal(renderedPrivateEmail.branding.actionUrl, undefined);
-	assert.equal(renderedPrivateEmail.branding.actionLabel, undefined);
-	assert.doesNotMatch(renderedPrivateEmail.html, /\/groups\/tempe-bicycle-action-group\/news/);
+	assert.equal(
+		renderedPrivateEmail.branding.actionUrl,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
+	assert.equal(renderedPrivateEmail.branding.actionLabel, 'Read the member update');
+	assert.match(
+		renderedPrivateEmail.html,
+		/https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/news\?open=board-meeting-notes/
+	);
 
 	/** @type {any[]} */
 	const statusFiltersQueried = [];
@@ -294,7 +307,10 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 	assert.equal(insertedCampaigns[0].scheduled_at, null);
 	assert.equal(insertedCampaigns[0].audience_filters.queue_state, 'staging');
 	assert.deepEqual(insertedCampaigns[0].audience_filters.statuses, ['past_due', 'cancelled']);
-	assert.equal('action_url' in insertedCampaigns[0].audience_filters, false);
+	assert.equal(
+		insertedCampaigns[0].audience_filters.action_url,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
 	assert.equal(activatedCampaignUpdates.length, 1);
 	assert.equal(activatedCampaignUpdates[0].status, 'scheduled');
 	assert.equal(activatedCampaignUpdates[0].audience_filters.queue_state, 'ready');
@@ -1753,33 +1769,6 @@ test('overlapping cron runs and provider-success status-write failures never rep
 
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
 
-/**
- * Resolves live local Supabase REST API credentials when `.cache/supabase-local` is running.
- */
-function resolveLocalSupabaseApiStatus() {
-	try {
-		const raw = execFileSync(
-			process.platform === 'win32' ? 'npx.cmd' : 'npx',
-			['supabase', '--workdir', '.cache/supabase-local', 'status', '-o', 'json'],
-			{
-				cwd: repoRoot,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'ignore']
-			}
-		);
-		const parsed = JSON.parse(raw);
-		if (parsed?.API_URL && parsed?.SERVICE_ROLE_KEY) {
-			return {
-				apiUrl: String(parsed.API_URL),
-				serviceRoleKey: String(parsed.SERVICE_ROLE_KEY)
-			};
-		}
-	} catch {
-		// Fall through when local Supabase PostgREST container is not running.
-	}
-	return null;
-}
-
 test(
 	'live local Supabase PostgREST (api.max_rows=1000) queues and delivers published group update to all >1,000 eligible members',
 	{ skip: !databaseUrl },
@@ -1788,9 +1777,8 @@ test(
 		const parsedDbUrl = new URL(databaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 
-		const apiStatus = resolveLocalSupabaseApiStatus();
+		const apiStatus = resolveLocalSupabaseApiStatus(t);
 		if (!apiStatus) {
-			t.skip('Local Supabase API status unavailable');
 			return;
 		}
 

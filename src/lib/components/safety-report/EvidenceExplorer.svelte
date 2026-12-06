@@ -1,13 +1,12 @@
 <script>
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	/** @type {{ report: Record<string, any>, outcome?: string, originChapterId?: string, onNavigate?: (target: string) => void, onAsk?: (question: string) => void }} */
+	/** @type {{ report: Record<string, any>, outcome?: string, originChapterId?: string, onNavigate?: (target: string) => void }} */
 	let {
 		report,
 		outcome = $bindable('All'),
 		originChapterId = '',
-		onNavigate = undefined,
-		onAsk = undefined
+		onNavigate = undefined
 	} = $props();
 
 	let motionDuration = $state(140);
@@ -214,12 +213,6 @@
 								? `Return to ${chapterTarget.number ? `${chapterTarget.shortLabel}: ` : ''}${chapterTarget.cleanTitle} →`
 								: `Read in report (${chapterTarget.number ? `${chapterTarget.shortLabel}: ` : ''}${chapterTarget.cleanTitle}) →`}</a
 						>
-						{#if onAsk}<button
-								type="button"
-								onclick={() =>
-									onAsk(`What does ${source.id} tell us, and what are its limitations?`)}
-								>Ask about {source.id} →</button
-							>{/if}
 					</div>
 					{#if chapters.length > 1}
 						<div class="citing-chapters" aria-label={`All chapters citing ${source.id}`}>
@@ -624,21 +617,13 @@
 			background-color 140ms ease,
 			border-color 140ms ease;
 	}
-	.links a,
-	.links button {
+	.links a {
 		display: inline-flex;
 		align-items: center;
 		box-sizing: border-box;
 		min-height: 44px;
 		padding: 0.5rem 0.25rem;
 		text-align: left;
-	}
-	.links button {
-		color: var(--ee-purple);
-		border: 0;
-		background: none;
-		text-decoration: underline;
-		text-underline-offset: 0.2em;
 	}
 	.interval {
 		margin-top: 3.5rem;

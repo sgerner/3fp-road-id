@@ -44,7 +44,7 @@ curl -sS -D - "https://3fp.org/api/groups/${GROUP_SLUG}/membership/program" | aw
 
 Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render.mjs /opt/3fp-supabase/auth-email-templates`. The generator uses the shared 3 Feet Please email layout. On Farin, merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
 
-From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
+From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code. Locally (with `shellcheck` and Docker Compose installed), `npm run check` type-checks `ops/farin/supabase-auth/render.mjs` against `src/lib/email/branding.js`, and `npm run check:farin` renders the templates into a temporary directory, validates `ops/farin/supabase-auth/docker-compose.override.yml` with `docker compose config --quiet`, and verifies `GOTRUE_MAILER_TEMPLATES_*` filename and healthcheck parity.
 
 ## Merch checkout & durable refund rollout readiness
 
@@ -172,10 +172,12 @@ When cutting over or updating the gatekeeper itself on `45.142.194.24`, first up
 sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
 ```
 
-Verify workflow, proxy/header coordination, and deployment script changes locally with:
+Verify workflow, Supabase Auth email templates/Compose overrides, proxy/header coordination, and deployment script changes locally (requires `shellcheck`—for example `brew install shellcheck` on macOS or `sudo apt-get install shellcheck` on Ubuntu/Debian—plus Docker with `docker compose` and `docker buildx`):
 
 ```sh
 bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-farin-ingress.sh ops/farin/verify-host-headers.sh
+shellcheck ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-farin-ingress.sh ops/farin/verify-host-headers.sh
+npm run check
 npm run check:farin
 npm run test:farin
 DEPLOY_TARGET=node npm run build && npm run test:node-server
