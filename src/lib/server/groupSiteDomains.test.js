@@ -199,10 +199,16 @@ registerHooks({
 const { __setMockGroupSiteAuth } = await import(authMockModuleUrl);
 const { __setDomainTestPrivateEnv } = await import(privateEnvModuleUrl);
 const {
+	applyDomainOrderUpdate,
+	buildSiteDomainDnsRecords,
 	deriveDomainReturnBanner,
 	describeDomainOrder,
+	describeSiteDomainStatus,
 	filterVisibleDomainOrders,
+	mergeDomainOrder,
 	parseDomainReturnParams,
+	reconcileDomainOrderReturn,
+	recoverDomainOrder,
 	stripDomainReturnQueryParams,
 	validateDomainContactInformation
 } = await import('#lib/groups/domainOrderStatus.js');
@@ -256,6 +262,8 @@ const { POST: postDomainRenewalsCron } =
 const { createServiceSupabaseClient } = await import('./supabaseClient.js');
 const { default: DomainPurchasePanel } =
 	await import('#lib/components/groups/DomainPurchasePanel.svelte');
+const { default: DomainOrderSidebarSection } =
+	await import('#lib/components/groups/DomainOrderSidebarSection.svelte');
 const { default: GroupSiteDomainManager } =
 	await import('#lib/components/groups/GroupSiteDomainManager.svelte');
 const { default: EmailStudioPage } =
@@ -1062,6 +1070,357 @@ test('domainOrderStatus helpers validate registrar contacts, parse return params
 		tone: 'error',
 		message: 'Registrar rejected postal code.'
 	});
+});
+
+test('domainOrderStatus DNS/status builders and parameterized return/recovery controllers preserve Presence and Email Studio contracts', async () => {
+	assert.deepEqual(describeSiteDomainStatus({ status: 'active', source: 'registered' }), {
+		label: 'Live',
+		tone: 'success',
+		className: 'bg-success-500 text-surface-950'
+	});
+	assert.deepEqual(
+		describeSiteDomainStatus({ status: 'active', source: 'registered' }, { variant: 'tonal' }),
+		{
+			label: 'Live',
+			tone: 'success',
+			className: 'preset-tonal-success'
+		}
+	);
+	assert.deepEqual(describeSiteDomainStatus({ status: 'failed', source: 'existing' }), {
+		label: 'Failed',
+		tone: 'error',
+		className: 'bg-error-500 text-surface-950'
+	});
+	assert.deepEqual(
+		describeSiteDomainStatus(
+			{ status: 'provisioning', source: 'registered' },
+			{ variant: 'tonal' }
+		),
+		{
+			label: 'Provisioning',
+			tone: 'warning',
+			className: 'preset-tonal-warning'
+		}
+	);
+	assert.deepEqual(describeSiteDomainStatus({ status: 'pending_dns', source: 'existing' }), {
+		label: 'DNS needed',
+		tone: 'warning',
+		className: 'bg-warning-500 text-surface-950'
+	});
+
+	const sampleDomainRow = {
+		domain: 'desertspokes.bike',
+		status: 'pending_dns',
+		verification: [
+			{
+				type: 'txt',
+				domain: '_3fp-verify.desertspokes.bike.',
+				value: '3fp-verify=abc123.',
+				reason: 'Confirms domain ownership.'
+			},
+			{
+				type: 'TXT',
+				domain: '_3fp-verify.desertspokes.bike',
+				value: '3fp-verify=abc123',
+				reason: 'Duplicate without trailing dot.'
+			}
+		],
+		dns_config: {
+			recommendedIPv4: [
+				{ rank: 2, value: ['198.51.100.20'] },
+				{ rank: 1, value: ['198.51.100.10'] }
+			],
+			recommendedCNAME: [{ rank: 1, value: 'cname.3fp.org.' }]
+		}
+	};
+	assert.deepEqual(buildSiteDomainDnsRecords({ ...sampleDomainRow, status: 'active' }), []);
+	assert.deepEqual(buildSiteDomainDnsRecords(sampleDomainRow), [
+		{
+			type: 'TXT',
+			host: '_3fp-verify',
+			name: '_3fp-verify.desertspokes.bike',
+			value: '3fp-verify=abc123',
+			reason: 'Confirms domain ownership.'
+		},
+		{
+			type: 'A',
+			host: '@',
+			name: 'desertspokes.bike',
+			value: '198.51.100.10',
+			reason: 'Routes this address to the website.'
+		}
+	]);
+	assert.deepEqual(
+		sampleDomainRow.dns_config.recommendedIPv4.map((item) => item.rank),
+		[2, 1],
+		'DNS builder should not mutate caller recommendedIPv4 order'
+	);
+	assert.deepEqual(
+		buildSiteDomainDnsRecords(
+			{
+				...sampleDomainRow,
+				dns_config: {
+					...sampleDomainRow.dns_config,
+					configuredBy: 'CNAME'
+				}
+			},
+			{ includeRoutingRecords: true }
+		)[1],
+		{
+			type: 'CNAME',
+			host: '@',
+			name: 'desertspokes.bike',
+			value: 'cname.3fp.org',
+			reason: 'Routes this address to the website.'
+		}
+	);
+	assert.deepEqual(buildSiteDomainDnsRecords(sampleDomainRow, { includeRoutingRecords: false }), [
+		{
+			type: 'TXT',
+			host: '_3fp-verify',
+			name: '_3fp-verify.desertspokes.bike',
+			value: '3fp-verify=abc123',
+			reason: 'Confirms domain ownership.'
+		}
+	]);
+
+	const initialOrders = [
+		{ id: 'ord-1', requested_domain: 'first.bike', status: 'registering' },
+		{ id: 'ord-2', requested_domain: 'second.bike', status: 'failed', last_error: 'Timeout' }
+	];
+	const merged = mergeDomainOrder(initialOrders, {
+		id: 'ord-2',
+		requested_domain: 'second.bike',
+		status: 'registered'
+	});
+	assert.deepEqual(
+		merged.map((item) => `${item.id}:${item.status}`),
+		['ord-2:registered', 'ord-1:registering']
+	);
+
+	/** @type {any[]} */
+	let trackedOrders = [...initialOrders];
+	/** @type {{ tone: string, message: string } | null} */
+	let trackedBanner = null;
+	let refreshCalls = 0;
+	await applyDomainOrderUpdate({
+		result: {
+			ok: true,
+			reason: 'registered',
+			domain: 'second.bike',
+			order: { id: 'ord-2', requested_domain: 'second.bike', status: 'registered' }
+		},
+		getOrders: () => trackedOrders,
+		setOrders: (next) => {
+			trackedOrders = next;
+		},
+		setBanner: (next) => {
+			trackedBanner = next;
+		},
+		refresh: async () => {
+			refreshCalls += 1;
+		}
+	});
+	assert.equal(refreshCalls, 1);
+	assert.equal(trackedOrders[0].status, 'registered');
+	assert.deepEqual(trackedBanner, {
+		tone: 'success',
+		message: 'second.bike is registered and provisioning now.'
+	});
+
+	// Idle mount: Presence Studio refreshes always, Email Studio skips idle refresh
+	let presenceIdleRefreshes = 0;
+	const presenceIdle = await reconcileDomainOrderReturn({
+		groupSlug: 'desert spokes',
+		encodeSlug: true,
+		alwaysRefresh: true,
+		href: 'https://3fp.org/groups/desert%20spokes/manage/presence?view=address',
+		refresh: async () => {
+			presenceIdleRefreshes += 1;
+		}
+	});
+	assert.equal(presenceIdle.handled, false);
+	assert.equal(presenceIdleRefreshes, 1);
+
+	let emailIdleRefreshes = 0;
+	const emailIdle = await reconcileDomainOrderReturn({
+		groupSlug: 'desert spokes',
+		encodeSlug: false,
+		alwaysRefresh: false,
+		href: 'https://3fp.org/groups/desert%20spokes/manage/email?view=compose',
+		refresh: async () => {
+			emailIdleRefreshes += 1;
+		}
+	});
+	assert.equal(emailIdle.handled, false);
+	assert.equal(emailIdleRefreshes, 0);
+
+	// Active payment return: encodeSlug=true vs encodeSlug=false preserve exact studio fetch URLs and query params
+	/** @type {string[]} */
+	const fetchedUrls = [];
+	/** @type {string[]} */
+	const replacedUrls = [];
+	let emailReturnDetected = false;
+	await reconcileDomainOrderReturn({
+		groupSlug: 'desert spokes/club',
+		encodeSlug: true,
+		alwaysRefresh: true,
+		preserveParams: { view: 'address' },
+		href: 'https://3fp.org/groups/desert/manage/presence?domain_payment=return&payment_intent=pi_pres_1&redirect_status=succeeded',
+		refresh: async () => {},
+		getOrders: () => [{ id: 'ord-p', requested_domain: 'club.bike', status: 'registered' }],
+		replaceUrl: (url) => replacedUrls.push(`${url.pathname}${url.search}`),
+		fetchImpl: /** @type {any} */ (
+			async (url) => {
+				fetchedUrls.push(String(url));
+				return new Response(
+					JSON.stringify({
+						data: {
+							ok: true,
+							reason: 'registered',
+							domain: 'club.bike',
+							order: { id: 'ord-p', requested_domain: 'club.bike', status: 'registered' }
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+		)
+	});
+	await reconcileDomainOrderReturn({
+		groupSlug: 'desert spokes/club',
+		encodeSlug: false,
+		alwaysRefresh: false,
+		preserveParams: { view: 'senders' },
+		href: 'https://3fp.org/groups/desert/manage/email?domain_payment=return&payment_intent=pi_email_1&redirect_status=succeeded',
+		onReturnDetected: () => {
+			emailReturnDetected = true;
+		},
+		refresh: async () => {},
+		getOrders: () => [{ id: 'ord-e', requested_domain: 'mail.bike', status: 'registering' }],
+		replaceUrl: (url) => replacedUrls.push(`${url.pathname}${url.search}`),
+		fetchImpl: /** @type {any} */ (
+			async (url) => {
+				fetchedUrls.push(String(url));
+				return new Response(JSON.stringify({ error: 'Temporary Stripe error.' }), {
+					status: 502,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+		)
+	});
+	assert.equal(emailReturnDetected, true);
+	assert.deepEqual(fetchedUrls, [
+		'/api/groups/desert%20spokes%2Fclub/domains/finalize-payment-intent',
+		'/api/groups/desert spokes/club/domains/finalize-payment-intent'
+	]);
+	assert.deepEqual(replacedUrls, [
+		'/groups/desert/manage/presence?view=address',
+		'/groups/desert/manage/email?view=senders'
+	]);
+
+	// Order recovery: refund prompt cancellation, stale error clearing, encodeSlug URLs, and error propagation
+	/** @type {string[]} */
+	const confirmPrompts = [];
+	/** @type {string[]} */
+	const recoverUrls = [];
+	/** @type {string[]} */
+	const busyStates = [];
+	let feedbackCleared = 0;
+	let surfacedError = '';
+
+	const cancelledRefund = await recoverDomainOrder(
+		{ id: 'ord-ref-1', domain: 'stranded.bike' },
+		'refund',
+		{
+			groupSlug: 'desert spokes',
+			confirmImpl: (message) => {
+				confirmPrompts.push(message);
+				return false;
+			},
+			clearFeedback: () => {
+				feedbackCleared += 1;
+			},
+			fetchImpl: /** @type {any} */ (
+				async (url) => {
+					recoverUrls.push(String(url));
+					return new Response('{}', { status: 200 });
+				}
+			)
+		}
+	);
+	assert.equal(cancelledRefund.cancelled, true);
+	assert.equal(confirmPrompts.length, 1);
+	assert.match(confirmPrompts[0], /Check registrar status for stranded\.bike/);
+	assert.equal(feedbackCleared, 0);
+	assert.equal(recoverUrls.length, 0);
+
+	const confirmedRefund = await recoverDomainOrder(
+		{ id: 'ord-ref-1', domain: 'stranded.bike' },
+		'refund',
+		{
+			groupSlug: 'desert spokes',
+			encodeSlug: true,
+			confirmImpl: () => true,
+			clearFeedback: () => {
+				feedbackCleared += 1;
+			},
+			setBusy: (key) => busyStates.push(key),
+			getOrders: () => trackedOrders,
+			setOrders: (next) => {
+				trackedOrders = next;
+			},
+			setBanner: (next) => {
+				trackedBanner = next;
+			},
+			fetchImpl: /** @type {any} */ (
+				async (url) => {
+					recoverUrls.push(String(url));
+					return new Response(
+						JSON.stringify({
+							data: {
+								ok: true,
+								reason: 'order_refunded',
+								domain: 'stranded.bike',
+								order: {
+									id: 'ord-ref-1',
+									requested_domain: 'stranded.bike',
+									status: 'refunded'
+								}
+							}
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
+			)
+		}
+	);
+	assert.equal(confirmedRefund.ok, true);
+	assert.equal(feedbackCleared, 1);
+	assert.deepEqual(busyStates, ['ord-ref-1:refund', '']);
+	assert.equal(recoverUrls[0], '/api/groups/desert%20spokes/domains/orders/ord-ref-1/recover');
+
+	const failedRetry = await recoverDomainOrder({ id: 'ord-ref-2', domain: 'retry.bike' }, 'retry', {
+		groupSlug: 'desert spokes',
+		encodeSlug: false,
+		setBusy: (key) => busyStates.push(key),
+		onError: (msg) => {
+			surfacedError = msg;
+		},
+		fetchImpl: /** @type {any} */ (
+			async (url) => {
+				recoverUrls.push(String(url));
+				return new Response(JSON.stringify({ error: 'Registrar unavailable.' }), {
+					status: 503,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+		)
+	});
+	assert.equal(failedRetry.ok, false);
+	assert.equal(recoverUrls[1], '/api/groups/desert spokes/domains/orders/ord-ref-2/recover');
+	assert.equal(surfacedError, 'Registrar unavailable.');
+	assert.equal(busyStates.at(-1), '');
 });
 
 test('createDomainPaymentIntentForGroup reuses modifiable checkout_pending orders and blocks in-flight collisions', async () => {
@@ -9609,7 +9968,10 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 							domain: '_3fp-verify.rides.desertspokes.org',
 							value: '3fp-verify=abc123def456'
 						}
-					]
+					],
+					dns_config: {
+						recommendedIPv4: [{ rank: 1, value: ['198.51.100.42'] }]
+					}
 				}
 			],
 			initialOrders: [
@@ -9629,6 +9991,19 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 	assert.match(presencePaused.body, /https:\/\/3fp\.org\/desertspokes/);
 	assert.match(presencePaused.body, /Refund payment/);
 	assert.match(presencePaused.body, /_3fp-verify/);
+	assert.match(presencePaused.body, /Name: @/);
+	assert.match(presencePaused.body, /198\.51\.100\.42/);
+	assert.match(
+		presencePaused.body,
+		/<span class="text-surface-50[^"]*min-w-0[^"]*wrap-anywhere[^"]*">stranded\.bike<\/span>/
+	);
+	assert.ok(
+		presencePaused.body.indexOf('Domain order status') <
+			presencePaused.body.indexOf('Domain setup, translated') &&
+			presencePaused.body.indexOf('Domain setup, translated') <
+				presencePaused.body.indexOf('Find and buy a domain'),
+		'Presence Studio sidebar must render the setup guide between domain orders and purchase drawer'
+	);
 
 	const emailPaused = render(EmailStudioPage, {
 		props: {
@@ -9660,7 +10035,10 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 								domain: '_3fp-verify.desertspokes.bike',
 								value: '3fp-verify=siteverify999'
 							}
-						]
+						],
+						dns_config: {
+							recommendedIPv4: [{ rank: 1, value: ['198.51.100.42'] }]
+						}
 					},
 					{
 						id: 'dom-active',
@@ -9693,6 +10071,12 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 	assert.match(emailPaused.body, /Provisioning/);
 	assert.match(emailPaused.body, /Live/);
 	assert.match(emailPaused.body, /_3fp-verify\.desertspokes\.bike/);
+	assert.doesNotMatch(emailPaused.body, /198\.51\.100\.42/);
+	assert.match(
+		emailPaused.body,
+		/<span class="text-surface-50 font-bold">stranded-email\.bike<\/span>/
+	);
+	assert.match(emailPaused.body, /Need a domain\?/);
 	assert.match(emailPaused.body, /Refund payment/);
 	const emailVerifyButtons = [...emailPaused.body.matchAll(/>\s*Verify\s*<\/button>/g)];
 	assert.equal(
@@ -9700,6 +10084,30 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 		1,
 		'expected Verify button on non-active website domain and hidden on active website domain'
 	);
+
+	const sidebarHtml = render(DomainOrderSidebarSection, {
+		props: {
+			group: { slug: 'desert-spokes', public_contact_email: 'hello@desertspokes.org' },
+			purchaseOpen: true,
+			returnBanner: {
+				tone: 'warning',
+				message: 'Payment received for desertspokes.bike. Domain registration is in progress.'
+			},
+			visibleOrders: filterVisibleDomainOrders([
+				{ id: 'ord-side-1', requested_domain: 'desertspokes.bike', status: 'registering' }
+			]),
+			customDomainIngressEnabled: false,
+			purchaseSummary: 'Need a domain?',
+			pausedNoticeTestId: 'email-domain-purchase-paused-notice',
+			pausedCopy: 'Temporarily paused.',
+			includedUrl: 'https://3fp.org/desertspokes'
+		}
+	});
+	assert.doesNotMatch(sidebarHtml.body, /preset-tonal-/);
+	assert.match(sidebarHtml.body, /role="status"/);
+	assert.match(sidebarHtml.body, /Payment received for desertspokes\.bike/);
+	assert.match(sidebarHtml.body, /<details\b[^>]*open/);
+	assert.match(sidebarHtml.body, /data-testid="email-domain-purchase-paused-notice"/);
 });
 
 test('POST /api/vercel/webhook is cleanly retired with HTTP 410 Gone without requiring VERCEL_WEBHOOK_SECRET', async () => {

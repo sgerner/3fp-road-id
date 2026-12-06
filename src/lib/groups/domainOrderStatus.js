@@ -439,4 +439,426 @@ export function deriveDomainReturnBanner({
 	return null;
 }
 
+/**
+ * @param {any} value
+ * @returns {string}
+ */
+function trimTrailingDot(value) {
+	return cleanText(value).replace(/\.$/, '');
+}
+
+/**
+ * @param {any} host
+ * @param {string} domain
+ * @returns {string}
+ */
+function formatRelativeDnsHost(host, domain) {
+	const cleanHost = trimTrailingDot(host).toLowerCase();
+	const cleanDomain = trimTrailingDot(domain).toLowerCase();
+	if (cleanHost === cleanDomain) return '@';
+	return cleanHost.endsWith(`.${cleanDomain}`)
+		? cleanHost.slice(0, -(cleanDomain.length + 1))
+		: trimTrailingDot(host);
+}
+
+/**
+ * @param {any} groupSlug
+ * @param {boolean} [encodeSlug]
+ * @returns {string}
+ */
+function formatGroupSlugSegment(groupSlug, encodeSlug = true) {
+	const slug = cleanText(groupSlug);
+	return encodeSlug ? encodeURIComponent(slug) : slug;
+}
+
+/**
+ * @param {any} row
+ * @param {{ variant?: 'solid' | 'tonal' }} [options]
+ * @returns {{ label: string, tone: 'success' | 'warning' | 'error', className: string }}
+ */
+export function describeSiteDomainStatus(row, options = {}) {
+	const tonal = options?.variant === 'tonal';
+	const status = cleanLower(row?.status);
+	if (status === 'active') {
+		return {
+			label: 'Live',
+			tone: 'success',
+			className: tonal ? 'preset-tonal-success' : 'bg-success-500 text-surface-950'
+		};
+	}
+	if (status === 'failed') {
+		return {
+			label: 'Failed',
+			tone: 'error',
+			className: tonal ? 'preset-tonal-error' : 'bg-error-500 text-surface-950'
+		};
+	}
+	if (cleanLower(row?.source) === 'registered') {
+		return {
+			label: 'Provisioning',
+			tone: 'warning',
+			className: tonal ? 'preset-tonal-warning' : 'bg-warning-500 text-surface-950'
+		};
+	}
+	return {
+		label: 'DNS needed',
+		tone: 'warning',
+		className: tonal ? 'preset-tonal-warning' : 'bg-warning-500 text-surface-950'
+	};
+}
+
+/**
+ * @typedef {{
+ *   type: string,
+ *   host: string,
+ *   name: string,
+ *   value: string,
+ *   reason: string
+ * }} SiteDomainDnsRecord
+ */
+
+/**
+ * @param {any} row
+ * @param {{ includeRoutingRecords?: boolean }} [options]
+ * @returns {SiteDomainDnsRecord[]}
+ */
+export function buildSiteDomainDnsRecords(row, options = {}) {
+	const includeRoutingRecords = options?.includeRoutingRecords !== false;
+	const domain = cleanLower(row?.domain);
+	if (!domain || cleanLower(row?.status) === 'active') return [];
+
+	/** @type {SiteDomainDnsRecord[]} */
+	const records = [];
+	const seen = new Set();
+
+	/**
+	 * @param {any} type
+	 * @param {any} rawRecordName
+	 * @param {any} rawValue
+	 * @param {any} [rawReason]
+	 */
+	const add = (type, rawRecordName, rawValue, rawReason = '') => {
+		const normalizedType = cleanText(type).toUpperCase() || 'TXT';
+		const normalizedName = trimTrailingDot(rawRecordName || domain);
+		const normalizedHost = formatRelativeDnsHost(normalizedName, domain);
+		const normalizedValue = trimTrailingDot(rawValue);
+		const normalizedReason = cleanText(rawReason);
+		const dedupeTarget = includeRoutingRecords ? normalizedHost : normalizedName;
+		const key = `${normalizedType}|${dedupeTarget}|${normalizedValue}`;
+		if (!normalizedValue || seen.has(key)) return;
+		seen.add(key);
+		records.push({
+			type: normalizedType,
+			host: normalizedHost,
+			name: normalizedName,
+			value: normalizedValue,
+			reason: normalizedReason
+		});
+	};
+
+	const verificationItems = Array.isArray(row?.verification) ? row.verification : [];
+	for (const record of verificationItems) {
+		add(
+			record?.type || 'TXT',
+			record?.domain || record?.name || domain,
+			record?.value,
+			record?.reason
+		);
+	}
+
+	if (includeRoutingRecords) {
+		const config = row?.dns_config && typeof row.dns_config === 'object' ? row.dns_config : {};
+		const recommendedIPv4 = Array.isArray(config.recommendedIPv4)
+			? [...config.recommendedIPv4]
+			: [];
+		const recommendedCNAME = Array.isArray(config.recommendedCNAME)
+			? [...config.recommendedCNAME]
+			: [];
+		const ipv4 = recommendedIPv4.sort(
+			(left, right) => Number(left?.rank || 999) - Number(right?.rank || 999)
+		)[0]?.value?.[0];
+		const cname = recommendedCNAME.sort(
+			(left, right) => Number(left?.rank || 999) - Number(right?.rank || 999)
+		)[0]?.value;
+		if (cleanText(config.configuredBy).toUpperCase() === 'CNAME' && cname) {
+			add('CNAME', domain, cname, 'Routes this address to the website.');
+		} else if (ipv4) {
+			add('A', domain, ipv4, 'Routes this address to the website.');
+		} else if (cname) {
+			add('CNAME', domain, cname, 'Routes this address to the website.');
+		}
+	}
+
+	return records;
+}
+
+/**
+ * @param {any[]} [orders]
+ * @param {any} [nextOrder]
+ * @returns {any[]}
+ */
+export function mergeDomainOrder(orders = [], nextOrder = null) {
+	const current = Array.isArray(orders) ? orders : [];
+	if (!nextOrder || typeof nextOrder !== 'object') return [...current];
+	return [nextOrder, ...current.filter((item) => item?.id !== nextOrder.id)];
+}
+
+/**
+ * @param {{
+ *   result?: any,
+ *   getOrders?: () => any[],
+ *   setOrders?: (orders: any[]) => void,
+ *   setBanner?: (banner: { tone: 'success' | 'warning' | 'error', message: string }) => void,
+ *   refresh?: () => Promise<any>
+ * }} [options]
+ */
+export async function applyDomainOrderUpdate({
+	result = null,
+	getOrders = () => [],
+	setOrders = undefined,
+	setBanner = undefined,
+	refresh = undefined
+} = {}) {
+	if (result?.order) {
+		const nextOrders = mergeDomainOrder(getOrders(), result.order);
+		if (setOrders) {
+			setOrders(nextOrders);
+		}
+		const nextBanner = deriveDomainReturnBanner({
+			finalizeResult: result,
+			orders: nextOrders
+		});
+		if (nextBanner && setBanner) {
+			setBanner(nextBanner);
+		}
+	}
+	if (refresh) {
+		await refresh();
+	}
+}
+
+/**
+ * @param {{
+ *   groupSlug?: string,
+ *   encodeSlug?: boolean,
+ *   domainReturn?: Record<string, any> | null,
+ *   href?: string | null,
+ *   alwaysRefresh?: boolean,
+ *   preserveParams?: Record<string, string | null | undefined>,
+ *   onReturnDetected?: () => void,
+ *   refresh?: () => Promise<any>,
+ *   getOrders?: () => any[],
+ *   setBanner?: (banner: { tone: 'success' | 'warning' | 'error', message: string }) => void,
+ *   replaceUrl?: (cleanUrl: URL) => any,
+ *   fetchImpl?: typeof fetch
+ * }} [options]
+ */
+export async function reconcileDomainOrderReturn({
+	groupSlug = '',
+	encodeSlug = true,
+	domainReturn = null,
+	href = undefined,
+	alwaysRefresh = false,
+	preserveParams = {},
+	onReturnDetected = undefined,
+	refresh = undefined,
+	getOrders = () => [],
+	setBanner = undefined,
+	replaceUrl = undefined,
+	fetchImpl = undefined
+} = {}) {
+	const resolvedHref =
+		href !== undefined
+			? cleanText(href)
+			: typeof window !== 'undefined'
+				? window.location.href
+				: '';
+	if (!resolvedHref) {
+		if (alwaysRefresh && refresh) {
+			await refresh();
+		}
+		return {
+			handled: false,
+			finalizeResult: null,
+			banner: null,
+			cleanUrl: null
+		};
+	}
+
+	const returnParams = parseDomainReturnParams(resolvedHref);
+	const shouldHandleReturn = returnParams.hasDomainReturn || Boolean(domainReturn?.openPurchase);
+	if (!shouldHandleReturn) {
+		if (alwaysRefresh && refresh) {
+			await refresh();
+		}
+		return {
+			handled: false,
+			finalizeResult: null,
+			banner: null,
+			cleanUrl: null
+		};
+	}
+
+	if (onReturnDetected) {
+		onReturnDetected();
+	}
+
+	/** @type {Record<string, any> | null} */
+	let finalizeResult = domainReturn?.finalizeResult || null;
+	const runFetch = fetchImpl || fetch;
+	if (returnParams.paymentIntentId && !domainReturn?.reconciled) {
+		try {
+			const slugSegment = formatGroupSlugSegment(groupSlug, encodeSlug);
+			const response = await runFetch(
+				`/api/groups/${slugSegment}/domains/finalize-payment-intent`,
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ payment_intent_id: returnParams.paymentIntentId })
+				}
+			);
+			const payload = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				throw new Error(payload?.error || 'Request failed.');
+			}
+			finalizeResult = payload?.data || null;
+		} catch (/** @type {any} */ cause) {
+			finalizeResult = {
+				ok: false,
+				reason: 'reconcile_error',
+				error: cause?.message || 'Unable to verify domain payment.'
+			};
+		}
+	}
+
+	if (refresh) {
+		await refresh();
+	}
+
+	const nextBanner = deriveDomainReturnBanner({
+		finalizeResult,
+		returnParams: returnParams.hasDomainReturn ? returnParams : domainReturn?.returnParams || null,
+		orders: getOrders()
+	});
+	if (nextBanner && setBanner) {
+		setBanner(nextBanner);
+	}
+
+	/** @type {URL | null} */
+	let cleanUrl = null;
+	if (returnParams.hasDomainReturn) {
+		cleanUrl = stripDomainReturnQueryParams(resolvedHref, preserveParams);
+		if (replaceUrl) {
+			await replaceUrl(cleanUrl);
+		}
+	}
+
+	return {
+		handled: true,
+		finalizeResult,
+		banner: nextBanner,
+		cleanUrl
+	};
+}
+
+/**
+ * @param {any} orderItem
+ * @param {'retry' | 'refund'} action
+ * @param {{
+ *   groupSlug?: string,
+ *   encodeSlug?: boolean,
+ *   confirmImpl?: (message: string) => boolean,
+ *   clearFeedback?: () => void,
+ *   setBusy?: (busyKey: string) => void,
+ *   getOrders?: () => any[],
+ *   setOrders?: (orders: any[]) => void,
+ *   refresh?: () => Promise<any>,
+ *   setBanner?: (banner: { tone: 'success' | 'warning' | 'error', message: string }) => void,
+ *   onError?: (message: string) => void,
+ *   fetchImpl?: typeof fetch
+ * }} [options]
+ */
+export async function recoverDomainOrder(
+	orderItem,
+	action,
+	{
+		groupSlug = '',
+		encodeSlug = true,
+		confirmImpl = undefined,
+		clearFeedback = undefined,
+		setBusy = undefined,
+		getOrders = () => [],
+		setOrders = undefined,
+		refresh = undefined,
+		setBanner = undefined,
+		onError = undefined,
+		fetchImpl = undefined
+	} = {}
+) {
+	if (!orderItem?.id) {
+		return { ok: false, skipped: true, cancelled: false, result: null };
+	}
+	const runConfirm = confirmImpl || (typeof confirm === 'function' ? confirm : null);
+	if (
+		action === 'refund' &&
+		runConfirm &&
+		!runConfirm(
+			`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
+		)
+	) {
+		return { ok: false, skipped: false, cancelled: true, result: null };
+	}
+
+	if (clearFeedback) {
+		clearFeedback();
+	}
+
+	const runFetch = fetchImpl || fetch;
+	try {
+		if (setBusy) {
+			setBusy(`${orderItem.id}:${action}`);
+		}
+		const slugSegment = formatGroupSlugSegment(groupSlug, encodeSlug);
+		const response = await runFetch(
+			`/api/groups/${slugSegment}/domains/orders/${encodeURIComponent(orderItem.id)}/recover`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action })
+			}
+		);
+		const payload = await response.json().catch(() => ({}));
+		const result = payload?.data || null;
+		if (result?.order && setOrders) {
+			setOrders(mergeDomainOrder(getOrders(), result.order));
+		}
+		if (refresh) {
+			await refresh();
+		}
+		if (result) {
+			const nextBanner = deriveDomainReturnBanner({
+				finalizeResult: result,
+				orders: getOrders()
+			});
+			if (nextBanner && setBanner) {
+				setBanner(nextBanner);
+			}
+		}
+		if (!response.ok) {
+			throw new Error(payload?.error || result?.error || 'Unable to recover domain order.');
+		}
+		return { ok: true, skipped: false, cancelled: false, result };
+	} catch (/** @type {any} */ cause) {
+		const message = cause?.message || 'Unable to recover domain order.';
+		if (onError) {
+			onError(message);
+		}
+		return { ok: false, skipped: false, cancelled: false, result: null, error: message };
+	} finally {
+		if (setBusy) {
+			setBusy('');
+		}
+	}
+}
+
 export { DOMAIN_RETURN_QUERY_PARAMS };

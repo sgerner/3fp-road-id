@@ -21,9 +21,8 @@
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconSettings from '@lucide/svelte/icons/settings-2';
-	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
+	import DomainOrderSidebarSection from '#lib/components/groups/DomainOrderSidebarSection.svelte';
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
@@ -33,10 +32,14 @@
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import {
+		applyDomainOrderUpdate,
+		buildSiteDomainDnsRecords,
 		deriveDomainReturnBanner,
+		describeSiteDomainStatus,
 		filterVisibleDomainOrders,
 		parseDomainReturnParams,
-		stripDomainReturnQueryParams
+		reconcileDomainOrderReturn,
+		recoverDomainOrder
 	} from '#lib/groups/domainOrderStatus';
 	import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
 	import {
@@ -380,51 +383,8 @@
 		}
 	}
 
-	/**
-	 * @param {any} row
-	 */
-	function siteDomainStatusBadge(row) {
-		if (row?.status === 'active') {
-			return { label: 'Live', className: 'preset-tonal-success' };
-		}
-		if (row?.status === 'failed') {
-			return { label: 'Failed', className: 'preset-tonal-error' };
-		}
-		if (row?.source === 'registered') {
-			return { label: 'Provisioning', className: 'preset-tonal-warning' };
-		}
-		return { label: 'DNS needed', className: 'preset-tonal-warning' };
-	}
-
-	/**
-	 * @param {any} row
-	 */
-	function siteDomainDnsRecords(row) {
-		const domain = String(row?.domain || '')
-			.trim()
-			.toLowerCase();
-		if (!domain || row?.status === 'active') return [];
-		const items = Array.isArray(row?.verification) ? row.verification : [];
-		/** @type {Array<{ type: string, name: string, value: string, reason: string }>} */
-		const records = [];
-		const seen = new Set();
-		for (const item of items) {
-			const type = String(item?.type || 'TXT')
-				.trim()
-				.toUpperCase();
-			const rawName = String(item?.domain || item?.name || domain)
-				.trim()
-				.replace(/\.$/, '');
-			const value = String(item?.value || '')
-				.trim()
-				.replace(/\.$/, '');
-			const reason = String(item?.reason || '').trim();
-			const key = `${type}|${rawName}|${value}`;
-			if (!value || seen.has(key)) continue;
-			seen.add(key);
-			records.push({ type, name: rawName, value, reason });
-		}
-		return records;
+	async function refreshSiteDomainsAndSenders() {
+		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
 	}
 
 	/**
@@ -440,7 +400,7 @@
 				`/api/groups/${encodeURIComponent(group.slug)}/domains/${encodeURIComponent(domain)}/verify`,
 				{ method: 'POST' }
 			);
-			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+			await refreshSiteDomainsAndSenders();
 			senderNotice =
 				updated?.status === 'active'
 					? `${domain} ownership verified.`
@@ -456,20 +416,17 @@
 	 * @param {any} result
 	 */
 	async function handleDomainOrderUpdated(result) {
-		if (result?.order) {
-			siteDomainOrders = [
-				result.order,
-				...siteDomainOrders.filter((item) => item?.id !== result.order.id)
-			];
-			const nextBanner = deriveDomainReturnBanner({
-				finalizeResult: result,
-				orders: siteDomainOrders
-			});
-			if (nextBanner) {
+		await applyDomainOrderUpdate({
+			result,
+			getOrders: () => siteDomainOrders,
+			setOrders: (nextOrders) => {
+				siteDomainOrders = nextOrders;
+			},
+			setBanner: (nextBanner) => {
 				domainReturnBanner = nextBanner;
-			}
-		}
-		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+			},
+			refresh: refreshSiteDomainsAndSenders
+		});
 	}
 
 	/**
@@ -477,98 +434,48 @@
 	 * @param {'retry' | 'refund'} action
 	 */
 	async function recoverSiteDomainOrder(orderItem, action) {
-		if (!orderItem?.id) return;
-		if (
-			action === 'refund' &&
-			!confirm(
-				`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
-			)
-		) {
-			return;
-		}
-		senderNotice = '';
-		senderError = '';
-		try {
-			domainOrderRecoveryBusy = `${orderItem.id}:${action}`;
-			const response = await fetch(
-				`/api/groups/${encodeURIComponent(group.slug)}/domains/orders/${encodeURIComponent(orderItem.id)}/recover`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ action })
-				}
-			);
-			const payload = await response.json().catch(() => ({}));
-			const result = payload?.data || null;
-			if (result?.order) {
-				siteDomainOrders = [
-					result.order,
-					...siteDomainOrders.filter((item) => item?.id !== result.order.id)
-				];
+		await recoverDomainOrder(orderItem, action, {
+			groupSlug: group.slug,
+			encodeSlug: true,
+			clearFeedback: () => {
+				senderNotice = '';
+				senderError = '';
+			},
+			setBusy: (busyKey) => {
+				domainOrderRecoveryBusy = busyKey;
+			},
+			getOrders: () => siteDomainOrders,
+			setOrders: (nextOrders) => {
+				siteDomainOrders = nextOrders;
+			},
+			refresh: refreshSiteDomainsAndSenders,
+			setBanner: (nextBanner) => {
+				domainReturnBanner = nextBanner;
+			},
+			onError: (message) => {
+				senderError = message;
 			}
-			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-			if (result) {
-				const nextBanner = deriveDomainReturnBanner({
-					finalizeResult: result,
-					orders: siteDomainOrders
-				});
-				if (nextBanner) {
-					domainReturnBanner = nextBanner;
-				}
-			}
-			if (!response.ok) {
-				throw new Error(payload?.error || result?.error || 'Unable to recover domain order.');
-			}
-		} catch (cause) {
-			senderError = cause?.message || 'Unable to recover domain order.';
-		} finally {
-			domainOrderRecoveryBusy = '';
-		}
+		});
 	}
 
 	async function reconcileEmailDomainReturn() {
-		if (typeof window === 'undefined') return;
-		const returnParams = parseDomainReturnParams(window.location.href);
-		const shouldHandleReturn =
-			returnParams.hasDomainReturn || Boolean(data.domainReturn?.openPurchase);
-		if (!shouldHandleReturn) return;
-
-		activeView = 'senders';
-		domainPurchaseOpen = true;
-
-		/** @type {any} */
-		let finalizeResult = data.domainReturn?.finalizeResult || null;
-		if (returnParams.paymentIntentId && !data.domainReturn?.reconciled) {
-			try {
-				finalizeResult = await api(`/api/groups/${group.slug}/domains/finalize-payment-intent`, {
-					method: 'POST',
-					body: JSON.stringify({ payment_intent_id: returnParams.paymentIntentId })
-				});
-			} catch (cause) {
-				finalizeResult = {
-					ok: false,
-					reason: 'reconcile_error',
-					error: cause?.message || 'Unable to verify domain payment.'
-				};
-			}
-		}
-
-		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-
-		const nextBanner = deriveDomainReturnBanner({
-			finalizeResult,
-			returnParams: returnParams.hasDomainReturn
-				? returnParams
-				: data.domainReturn?.returnParams || null,
-			orders: siteDomainOrders
+		await reconcileDomainOrderReturn({
+			groupSlug: group.slug,
+			encodeSlug: false,
+			domainReturn: data.domainReturn || null,
+			alwaysRefresh: false,
+			preserveParams: { view: 'senders' },
+			onReturnDetected: () => {
+				activeView = 'senders';
+				domainPurchaseOpen = true;
+			},
+			refresh: refreshSiteDomainsAndSenders,
+			getOrders: () => siteDomainOrders,
+			setBanner: (nextBanner) => {
+				domainReturnBanner = nextBanner;
+			},
+			replaceUrl: (cleanUrl) => void replaceShallowState(cleanUrl)
 		});
-		if (nextBanner) {
-			domainReturnBanner = nextBanner;
-		}
-		if (returnParams.hasDomainReturn) {
-			const cleanUrl = stripDomainReturnQueryParams(window.location.href, { view: 'senders' });
-			void replaceShallowState(cleanUrl);
-		}
 	}
 
 	async function saveDraft() {
@@ -1427,8 +1334,10 @@
 						</p>
 						<div class="grid gap-2.5">
 							{#each registeredSiteDomains as siteDomain (siteDomain.domain)}
-								{@const siteBadge = siteDomainStatusBadge(siteDomain)}
-								{@const siteRecords = siteDomainDnsRecords(siteDomain)}
+								{@const siteBadge = describeSiteDomainStatus(siteDomain, { variant: 'tonal' })}
+								{@const siteRecords = buildSiteDomainDnsRecords(siteDomain, {
+									includeRoutingRecords: false
+								})}
 								<article
 									data-testid="email-site-domain-card"
 									class="card preset-tonal-surface grid gap-2.5 p-3.5"
@@ -1605,145 +1514,23 @@
 					<li>3. Click Verify. DNS can take a little time.</li>
 				</ol>
 			</div>
-			{#if domainReturnBanner}
-				<div
-					role={domainReturnBanner.tone === 'error' ? 'alert' : 'status'}
-					class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {domainReturnBanner.tone ===
-					'success'
-						? 'bg-success-500'
-						: domainReturnBanner.tone === 'warning'
-							? 'bg-warning-500'
-							: 'bg-error-500'}"
-				>
-					{#if domainReturnBanner.tone === 'success'}
-						<IconCheck class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{:else if domainReturnBanner.tone === 'warning'}
-						<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{:else}
-						<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{/if}
-					<p class="m-0 min-w-0 leading-snug">{domainReturnBanner.message}</p>
-				</div>
-			{/if}
-			{#if visibleDomainOrders.length}
-				<section
-					aria-label="Domain registration orders"
-					class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid gap-3 border border-t-4 p-4"
-				>
-					<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
-						Domain order status
-					</p>
-					<div class="grid gap-2">
-						{#each visibleDomainOrders as orderItem (orderItem.id)}
-							<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<span class="text-surface-50 font-bold">{orderItem.domain}</span>
-									<span
-										class="badge {orderItem.tone === 'success'
-											? 'bg-success-500 text-surface-950'
-											: orderItem.tone === 'warning'
-												? 'bg-warning-500 text-surface-950'
-												: 'bg-error-500 text-surface-950'}"
-									>
-										{orderItem.badgeLabel}
-									</span>
-								</div>
-								<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
-								{#if orderItem.canRetry || orderItem.canRefund}
-									<div class="mt-1 flex flex-wrap gap-1.5">
-										{#if orderItem.canRetry}
-											<button
-												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-												type="button"
-												onclick={() => void recoverSiteDomainOrder(orderItem, 'retry')}
-												disabled={Boolean(domainOrderRecoveryBusy)}
-											>
-												<IconRefresh
-													class="h-3.5 w-3.5 {domainOrderRecoveryBusy === `${orderItem.id}:retry`
-														? 'motion-safe:animate-spin'
-														: ''}"
-												/>
-												{domainOrderRecoveryBusy === `${orderItem.id}:retry`
-													? 'Checking…'
-													: 'Reconcile / retry'}
-											</button>
-										{/if}
-										{#if orderItem.canRefund}
-											<button
-												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-												type="button"
-												onclick={() => void recoverSiteDomainOrder(orderItem, 'refund')}
-												disabled={Boolean(domainOrderRecoveryBusy)}
-											>
-												{domainOrderRecoveryBusy === `${orderItem.id}:refund`
-													? 'Refunding…'
-													: 'Refund payment'}
-											</button>
-										{/if}
-									</div>
-								{/if}
-							</article>
-						{/each}
-					</div>
-				</section>
-			{/if}
-			<details
-				bind:open={domainPurchaseOpen}
-				class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
-			>
-				<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
-					Need a domain?
-				</summary>
-				<div class="border-surface-800 border-t-2 p-4">
-					{#if customDomainIngressEnabled}
-						<DomainPurchasePanel
-							groupSlug={group.slug}
-							initialSearchQuery={group.slug || ''}
-							defaultContact={{
-								email: group.public_contact_email || group.contact_email || '',
-								city: group.city || '',
-								state: group.state_region || '',
-								country: 'US'
-							}}
-							returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
-							title="Find a domain"
-							onOrderUpdated={handleDomainOrderUpdated}
-						/>
-					{:else}
-						<div
-							data-testid="email-domain-purchase-paused-notice"
-							role="status"
-							class="border-warning-500 bg-surface-950 grid gap-3 border-2 p-4 text-sm"
-						>
-							<div class="flex items-start gap-2.5">
-								<IconTriangleAlert
-									class="text-warning-500 mt-0.5 h-5 w-5 shrink-0"
-									aria-hidden="true"
-								/>
-								<div class="grid min-w-0 gap-1.5">
-									<p class="text-surface-50 m-0 font-bold uppercase">
-										Custom domain checkout is temporarily paused
-									</p>
-									<p class="text-surface-200 m-0 leading-snug">
-										New domain purchases are paused while custom-domain HTTPS routing finishes
-										rollout. Your club’s included website address is live today, and you can verify
-										any existing domain on this page:
-									</p>
-								</div>
-							</div>
-							<a
-								class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
-								href={includedMicrositeUrl}
-								target="_blank"
-								rel="noreferrer"
-							>
-								<span class="truncate">{includedMicrositeUrl}</span>
-								<IconExternalLink class="h-4 w-4 shrink-0" />
-							</a>
-						</div>
-					{/if}
-				</div>
-			</details>
+			<DomainOrderSidebarSection
+				{group}
+				bind:purchaseOpen={domainPurchaseOpen}
+				returnBanner={domainReturnBanner}
+				visibleOrders={visibleDomainOrders}
+				orderRecoveryBusy={domainOrderRecoveryBusy}
+				{customDomainIngressEnabled}
+				initialSearchQuery={group.slug || ''}
+				returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
+				purchaseSummary="Need a domain?"
+				domainLabelClass=""
+				pausedNoticeTestId="email-domain-purchase-paused-notice"
+				pausedCopy="New domain purchases are paused while custom-domain HTTPS routing finishes rollout. Your club’s included website address is live today, and you can verify any existing domain on this page:"
+				includedUrl={includedMicrositeUrl}
+				onOrderUpdated={handleDomainOrderUpdated}
+				onRecoverOrder={recoverSiteDomainOrder}
+			/>
 			<a
 				class="btn preset-tonal-surface"
 				href={`/groups/${group.slug}/manage/presence?view=address`}
