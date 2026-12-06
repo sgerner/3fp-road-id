@@ -257,6 +257,8 @@ const { default: GroupSiteDomainManager } =
 	await import('#lib/components/groups/GroupSiteDomainManager.svelte');
 const { default: EmailStudioPage } =
 	await import('../../routes/groups/[slug]/manage/email/+page.svelte');
+const { load: loadEmailStudioPage } =
+	await import('../../routes/groups/[slug]/manage/email/+page.server.js');
 
 const validContact = {
 	firstName: 'Maya',
@@ -2355,7 +2357,8 @@ test('GroupSiteDomainManager gates registered vs external controls, hides Verify
 						status: 'registering'
 					}
 				}
-			}
+			},
+			customDomainIngressEnabled: true
 		}
 	});
 
@@ -9687,19 +9690,23 @@ test('first-party _3fp-verify DNS TXT verification works without VERCEL_MICROSIT
 	}
 });
 
-test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_INGRESS_ENABLED=false, link to https://3fp.org/<slug>, and Email Studio renders website domain status cards + Verify controls', () => {
-	const presencePaused = render(GroupSiteDomainManager, {
+test('Presence Studio and Email Studio consolidate website domains: flat paused notice without repeated URLs or disclosures, active ingress restore, owner-only /manage/presence links, and legacy return redirect', async () => {
+	const groupFixture = {
+		id: 'group-1',
+		slug: 'desert-spokes',
+		microsite_slug: 'desertspokes',
+		name: 'Desert Spokes',
+		public_contact_email: 'hello@desertspokes.org'
+	};
+
+	// 1. Presence Studio paused WITH existing domains and stranded orders
+	const presencePausedWithDomains = render(GroupSiteDomainManager, {
 		props: {
-			group: {
-				id: 'group-1',
-				slug: 'desert-spokes',
-				microsite_slug: 'desertspokes',
-				name: 'Desert Spokes',
-				public_contact_email: 'hello@desertspokes.org'
-			},
+			group: groupFixture,
 			slug: 'desertspokes',
 			currentSlug: 'desertspokes',
 			liveUrl: 'https://3fp.org/desertspokes',
+			customDomainIngressEnabled: false,
 			initialDomains: [
 				{
 					id: 'dom-pending',
@@ -9727,27 +9734,102 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 			]
 		}
 	});
-	assert.doesNotMatch(presencePaused.body, /domain-purchase-panel/);
-	assert.match(presencePaused.body, /data-testid="domain-purchase-paused-notice"/);
-	assert.match(presencePaused.body, /https:\/\/3fp\.org\/desertspokes/);
-	assert.match(presencePaused.body, /Refund payment/);
-	assert.match(presencePaused.body, /_3fp-verify/);
+	assert.doesNotMatch(presencePausedWithDomains.body, /preset-tonal-/);
+	assert.doesNotMatch(presencePausedWithDomains.body, /domain-purchase-panel/);
+	assert.doesNotMatch(presencePausedWithDomains.body, /Find and buy a domain/);
+	assert.doesNotMatch(presencePausedWithDomains.body, /Connect a domain you own/);
+	assert.equal(
+		[...presencePausedWithDomains.body.matchAll(/data-testid="domain-purchase-paused-notice"/g)]
+			.length,
+		1
+	);
+	assert.equal(
+		[...presencePausedWithDomains.body.matchAll(/>https:\/\/3fp\.org\/desertspokes</g)].length,
+		1,
+		'expected includedUrl text to render once when custom-domain ingress is paused'
+	);
+	assert.equal(
+		[...presencePausedWithDomains.body.matchAll(/href="https:\/\/3fp\.org\/desertspokes"/g)].length,
+		1,
+		'expected includedUrl link to render once when custom-domain ingress is paused'
+	);
+	assert.match(presencePausedWithDomains.body, /Domain setup, translated/);
+	assert.match(presencePausedWithDomains.body, /Refund payment/);
+	assert.match(presencePausedWithDomains.body, /_3fp-verify/);
+	assert.equal(
+		[...presencePausedWithDomains.body.matchAll(/>\s*Verify\s*<\/button>/g)].length,
+		1,
+		'expected existing pending domain Verify control to remain available during pause'
+	);
 
-	const emailPaused = render(EmailStudioPage, {
+	// 2. Presence Studio paused WITHOUT connected domains: hides setup guide and renders zero <details>
+	const presencePausedEmpty = render(GroupSiteDomainManager, {
 		props: {
-			data: {
-				group: {
-					id: 'group-1',
-					slug: 'desert-spokes',
-					microsite_slug: 'desertspokes',
-					name: 'Desert Spokes'
-				},
+			group: groupFixture,
+			slug: 'desertspokes',
+			currentSlug: 'desertspokes',
+			liveUrl: 'https://3fp.org/desertspokes',
+			customDomainIngressEnabled: false,
+			initialDomains: [],
+			initialOrders: []
+		}
+	});
+	assert.doesNotMatch(presencePausedEmpty.body, /preset-tonal-/);
+	assert.doesNotMatch(presencePausedEmpty.body, /domain-purchase-panel/);
+	assert.doesNotMatch(presencePausedEmpty.body, /<details\b/);
+	assert.doesNotMatch(presencePausedEmpty.body, /Domain setup, translated/);
+	assert.doesNotMatch(presencePausedEmpty.body, /Connect a domain you own/);
+	assert.equal(
+		[...presencePausedEmpty.body.matchAll(/data-testid="domain-purchase-paused-notice"/g)].length,
+		1
+	);
+	assert.equal(
+		[...presencePausedEmpty.body.matchAll(/>https:\/\/3fp\.org\/desertspokes</g)].length,
+		1
+	);
+
+	// 3. Presence Studio active (`customDomainIngressEnabled: true`): restores connect form, 3-step guide, and DomainPurchasePanel
+	const presenceActive = render(GroupSiteDomainManager, {
+		props: {
+			group: groupFixture,
+			slug: 'desertspokes',
+			currentSlug: 'desertspokes',
+			liveUrl: 'https://3fp.org/desertspokes',
+			customDomainIngressEnabled: true,
+			initialDomains: [],
+			initialOrders: []
+		}
+	});
+	assert.doesNotMatch(presenceActive.body, /preset-tonal-/);
+	assert.doesNotMatch(presenceActive.body, /data-testid="domain-purchase-paused-notice"/);
+	assert.match(presenceActive.body, /Connect a domain you own/);
+	assert.match(presenceActive.body, /Domain setup, translated/);
+	assert.match(presenceActive.body, /Find and buy a domain/);
+	assert.match(presenceActive.body, /domain-purchase-panel/);
+
+	// 4. Email Studio SSR (`view=senders`) for claimed group-admin vs owner under both paused and active ingress flags
+	for (const ingressFlag of [false, true]) {
+		__setDomainTestPrivateEnv(ingressFlag ? { CUSTOM_DOMAIN_INGRESS_ENABLED: 'true' } : {});
+		try {
+			const sharedEmailData = {
+				group: groupFixture,
 				defaultActionUrl: 'https://3fp.org/groups/desert-spokes',
-				includedMicrositeUrl: 'https://3fp.org/desertspokes',
-				customDomainIngressEnabled: false,
 				initialView: 'senders',
 				audienceSummary: { active: 10, past_due: 0, cancelled: 0, newsletter: 5 },
-				senderDomains: [],
+				senderDomains: [
+					{
+						id: 'ses-sender-1',
+						domain: 'desertspokes.bike',
+						from_name: 'Desert Spokes',
+						from_email_address: 'hello@desertspokes.bike',
+						formatted_from_address: 'Desert Spokes <hello@desertspokes.bike>',
+						is_default: true,
+						ses_verified_for_sending: true,
+						ses_dkim_status: 'success',
+						ses_mail_from_status: 'success',
+						dns_records: []
+					}
+				],
 				emailHistory: [],
 				welcomeFailures: [],
 				siteDomains: [
@@ -9755,54 +9837,204 @@ test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_IN
 						id: 'dom-prov',
 						domain: 'desertspokes.bike',
 						source: 'registered',
-						status: 'provisioning',
-						auto_renew: true,
-						verification: [
-							{
-								type: 'TXT',
-								domain: '_3fp-verify.desertspokes.bike',
-								value: '3fp-verify=siteverify999'
-							}
-						]
+						status: 'provisioning'
 					},
 					{
 						id: 'dom-active',
 						domain: 'live.desertspokes.org',
 						source: 'existing',
-						status: 'active',
-						verification: []
-					}
-				],
-				siteDomainOrders: [
-					{
-						id: 'ord-email-1',
-						requested_domain: 'stranded-email.bike',
-						status: 'failed',
-						total_cents: 1576,
-						paid_at: '2026-12-01T00:00:00Z'
+						status: 'active'
 					}
 				]
-			}
+			};
+
+			const adminRender = render(EmailStudioPage, {
+				props: {
+					data: {
+						...sharedEmailData,
+						canManageSiteDomains: false
+					}
+				}
+			});
+			const adminSendersPanel =
+				adminRender.body.split('id="email-panel-senders"')[1] || adminRender.body;
+			assert.doesNotMatch(
+				adminSendersPanel,
+				/preset-tonal-/,
+				'Sender setup panel must avoid preset-tonal-* classes'
+			);
+			assert.match(adminSendersPanel, /Add a sending address/);
+			assert.match(adminSendersPanel, /Use a website domain/);
+			assert.match(adminSendersPanel, /desertspokes\.bike · purchased here/);
+			assert.match(adminSendersPanel, /live\.desertspokes\.org/);
+			assert.doesNotMatch(adminRender.body, /email-site-domain-card/);
+			assert.doesNotMatch(adminRender.body, /domain-purchase-panel/);
+			assert.doesNotMatch(adminRender.body, /Need a domain\?/);
+			assert.doesNotMatch(adminRender.body, /email-domain-purchase-paused-notice/);
+			assert.doesNotMatch(adminRender.body, /Domain order status/);
+			assert.doesNotMatch(adminRender.body, /Refund payment/);
+			assert.doesNotMatch(adminRender.body, /Reconcile \/ retry/);
+			assert.doesNotMatch(
+				adminRender.body,
+				/\/manage\/presence/,
+				'claimed group admin must not see /manage/presence links in Newsletter Studio'
+			);
+			assert.equal(
+				[...adminSendersPanel.matchAll(/>\s*Verify\s*<\/button>/g)].length,
+				1,
+				'expected only the SES sender Verify button and zero website Verify buttons'
+			);
+
+			const adminNoSendersRender = render(EmailStudioPage, {
+				props: {
+					data: {
+						...sharedEmailData,
+						senderDomains: [],
+						canManageSiteDomains: false
+					}
+				}
+			});
+			assert.equal(
+				[...adminNoSendersRender.body.matchAll(/>\s*Verify\s*<\/button>/g)].length,
+				0,
+				'expected zero Verify buttons when only website domains exist and no SES senders exist'
+			);
+
+			const ownerRender = render(EmailStudioPage, {
+				props: {
+					data: {
+						...sharedEmailData,
+						canManageSiteDomains: true
+					}
+				}
+			});
+			const ownerSendersPanel =
+				ownerRender.body.split('id="email-panel-senders"')[1] || ownerRender.body;
+			assert.doesNotMatch(ownerSendersPanel, /preset-tonal-/);
+			assert.match(
+				ownerSendersPanel,
+				/href="\/groups\/desert-spokes\/manage\/presence\?view=address"/,
+				'group owner must see working /manage/presence?view=address link'
+			);
+			assert.doesNotMatch(ownerRender.body, /email-site-domain-card/);
+			assert.doesNotMatch(ownerRender.body, /domain-purchase-panel/);
+			assert.doesNotMatch(ownerRender.body, /Need a domain\?/);
+			assert.doesNotMatch(ownerRender.body, /Refund payment/);
+		} finally {
+			__setDomainTestPrivateEnv({});
 		}
+	}
+
+	// 5. Email Studio +page.server.js load: sets canManageSiteDomains, omits siteDomainOrders, and redirects legacy ?domain_payment=return for owners only
+	/** @type {string[]} */
+	const queriedTables = [];
+	const baseStub = createDomainSupabaseStub({
+		group_site_domains: [
+			{
+				id: 'dom-1',
+				group_id: 'group-1',
+				domain: 'desertspokes.bike',
+				source: 'registered',
+				status: 'active',
+				stripe_customer_id: 'cus_secret_123',
+				verification: [{ type: 'TXT', value: '3fp-verify=secret' }]
+			}
+		],
+		group_site_domain_orders: [
+			{
+				id: 'ord-1',
+				group_id: 'group-1',
+				requested_domain: 'desertspokes.bike',
+				status: 'failed'
+			}
+		]
 	});
-	assert.doesNotMatch(emailPaused.body, /domain-purchase-panel/);
-	assert.match(emailPaused.body, /data-testid="email-domain-purchase-paused-notice"/);
-	assert.match(emailPaused.body, /https:\/\/3fp\.org\/desertspokes/);
-	assert.equal(
-		[...emailPaused.body.matchAll(/data-testid="email-site-domain-card"/g)].length,
-		2,
-		'expected website domain status cards in Email Studio'
-	);
-	assert.match(emailPaused.body, /Provisioning/);
-	assert.match(emailPaused.body, /Live/);
-	assert.match(emailPaused.body, /_3fp-verify\.desertspokes\.bike/);
-	assert.match(emailPaused.body, /Refund payment/);
-	const emailVerifyButtons = [...emailPaused.body.matchAll(/>\s*Verify\s*<\/button>/g)];
-	assert.equal(
-		emailVerifyButtons.length,
-		1,
-		'expected Verify button on non-active website domain and hidden on active website domain'
-	);
+	const origFrom = baseStub.from.bind(baseStub);
+	baseStub.from = (/** @type {string} */ tableName) => {
+		queriedTables.push(tableName);
+		return origFrom(tableName);
+	};
+	globalThis.__domainTestServiceSupabase = baseStub;
+	try {
+		const emptyCookies = { get: () => undefined };
+
+		// Non-owner claimed group admin (`can_edit: false, can_manage_group: true`)
+		const adminLoadData = await loadEmailStudioPage(
+			/** @type {any} */ ({
+				parent: async () => ({
+					group: groupFixture,
+					is_owner: false,
+					is_admin: false,
+					is_group_admin: true,
+					can_edit: false,
+					can_manage_group: true
+				}),
+				cookies: emptyCookies,
+				url: new URL(
+					'https://3fp.org/groups/desert-spokes/manage/email?view=senders&domain_payment=return'
+				)
+			})
+		);
+		assert.equal(adminLoadData.canManageSiteDomains, false);
+		assert.equal('siteDomainOrders' in adminLoadData, false);
+		assert.equal(
+			queriedTables.includes('group_site_domain_orders'),
+			false,
+			'Newsletter Studio loader must stop querying group_site_domain_orders'
+		);
+		assert.equal(adminLoadData.siteDomains.length, 1);
+		assert.equal(adminLoadData.siteDomains[0].domain, 'desertspokes.bike');
+		assert.equal('stripe_customer_id' in adminLoadData.siteDomains[0], false);
+		assert.equal('verification' in adminLoadData.siteDomains[0], false);
+
+		// Owner normal visit (`can_edit: true`)
+		const ownerLoadData = await loadEmailStudioPage(
+			/** @type {any} */ ({
+				parent: async () => ({
+					group: groupFixture,
+					is_owner: true,
+					is_admin: false,
+					can_edit: true,
+					can_manage_group: true
+				}),
+				cookies: emptyCookies,
+				url: new URL('https://3fp.org/groups/desert-spokes/manage/email?view=senders')
+			})
+		);
+		assert.equal(ownerLoadData.canManageSiteDomains, true);
+		assert.equal('siteDomainOrders' in ownerLoadData, false);
+
+		// Owner legacy `?domain_payment=return` visit redirects 303 to `/groups/[slug]/manage/presence?view=address...`
+		/** @type {any} */
+		let caughtRedirect = null;
+		try {
+			await loadEmailStudioPage(
+				/** @type {any} */ ({
+					parent: async () => ({
+						group: groupFixture,
+						is_owner: true,
+						is_admin: false,
+						can_edit: true,
+						can_manage_group: true
+					}),
+					cookies: emptyCookies,
+					url: new URL(
+						'https://3fp.org/groups/desert-spokes/manage/email?view=senders&domain_payment=return&payment_intent=pi_legacy_1'
+					)
+				})
+			);
+		} catch (err) {
+			caughtRedirect = err;
+		}
+		assert.ok(caughtRedirect, 'expected 303 redirect on legacy domain_payment=return for owner');
+		assert.equal(caughtRedirect.status, 303);
+		assert.equal(
+			caughtRedirect.location,
+			'/groups/desert-spokes/manage/presence?view=address&domain_payment=return&payment_intent=pi_legacy_1'
+		);
+	} finally {
+		delete globalThis.__domainTestServiceSupabase;
+	}
 });
 
 test('POST /api/vercel/webhook is cleanly retired with HTTP 410 Gone without requiring VERCEL_WEBHOOK_SECRET', async () => {

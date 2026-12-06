@@ -51,7 +51,9 @@
 	let domains = $state(untrack(() => (Array.isArray(initialDomains) ? [...initialDomains] : [])));
 	/** @type {any[]} */
 	let orders = $state(untrack(() => (Array.isArray(initialOrders) ? [...initialOrders] : [])));
-	let purchaseDetailsOpen = $state(untrack(() => Boolean(domainReturn?.openPurchase)));
+	let purchaseDetailsOpen = $state(
+		untrack(() => Boolean(customDomainIngressEnabled && domainReturn?.openPurchase))
+	);
 	/** @type {{ tone: 'success' | 'warning' | 'error', message: string } | null} */
 	let returnBanner = $state(
 		untrack(() =>
@@ -193,7 +195,7 @@
 		}
 		const returnParams = parseDomainReturnParams(window.location.href);
 		const shouldHandleReturn = returnParams.hasDomainReturn || Boolean(domainReturn?.openPurchase);
-		if (shouldHandleReturn) {
+		if (shouldHandleReturn && customDomainIngressEnabled) {
 			purchaseDetailsOpen = true;
 		}
 
@@ -524,19 +526,14 @@
 			</div>
 		</section>
 
-		<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
-			<div>
-				<h2 class="text-surface-50! text-xl font-black uppercase">Connect a domain you own</h2>
-				<p class="text-surface-300 mt-1 text-sm">
-					{#if customDomainIngressEnabled}
+		{#if customDomainIngressEnabled}
+			<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
+				<div>
+					<h2 class="text-surface-50! text-xl font-black uppercase">Connect a domain you own</h2>
+					<p class="text-surface-300 mt-1 text-sm">
 						Enter the plain domain—no https:// or page path.
-					{:else}
-						New custom domain connections are paused while custom-domain HTTPS routing finishes
-						rollout.
-					{/if}
-				</p>
-			</div>
-			{#if customDomainIngressEnabled}
+					</p>
+				</div>
 				<div class="flex flex-col gap-1.5">
 					<label for="{uid}-existing-domain" class={eyebrowLabelClass}>Existing domain</label>
 					<div class="flex flex-col gap-2 sm:flex-row">
@@ -554,41 +551,26 @@
 						>
 					</div>
 				</div>
-			{:else}
-				<div
-					class="border-surface-600 bg-surface-950 text-surface-200 grid gap-2 border p-3.5 text-sm"
-					role="status"
-				>
-					<p class="m-0 leading-snug">
-						Share your live included address today:
-						<a
-							class="text-primary-400 font-bold wrap-anywhere underline"
-							href={canonicalIncludedUrl}
-							target="_blank"
-							rel="noreferrer">{canonicalIncludedUrl}</a
-						>. Existing domains below can still be verified, renewed, or removed.
-					</p>
-				</div>
-			{/if}
-			{#if notice}
-				<div
-					class="bg-success-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
-					role="status"
-				>
-					<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>{notice}</span>
-				</div>
-			{/if}
-			{#if error}
-				<div
-					class="bg-error-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
-					role="alert"
-				>
-					<IconCircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>{error}</span>
-				</div>
-			{/if}
-		</section>
+			</section>
+		{/if}
+		{#if notice}
+			<div
+				class="bg-success-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
+				role="status"
+			>
+				<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{notice}</span>
+			</div>
+		{/if}
+		{#if error}
+			<div
+				class="bg-error-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
+				role="alert"
+			>
+				<IconCircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{error}</span>
+			</div>
+		{/if}
 
 		{#if loading && domains.length === 0}
 			<div class="border-surface-700 bg-surface-900 text-surface-300 border p-5 text-sm">
@@ -730,7 +712,7 @@
 		{/each}
 	</div>
 
-	<LandmarkAside class="grid content-start gap-4" ariaLabelledby="domain-setup-title">
+	<LandmarkAside class="grid content-start gap-4" ariaLabel="Domain setup and status">
 		{#if returnBanner}
 			<div
 				role={returnBanner.tone === 'error' ? 'alert' : 'status'}
@@ -815,32 +797,34 @@
 			</section>
 		{/if}
 
-		<div class="border-surface-700 bg-surface-900 border-t-secondary-500 border border-t-4 p-4">
-			<div class="flex items-center gap-2">
-				<IconBadgeCheck class="text-primary-500 h-5 w-5" />
-				<p id="domain-setup-title" class="text-surface-50 m-0 font-bold uppercase">
-					Domain setup, translated
+		{#if customDomainIngressEnabled || domains.length > 0}
+			<div class="border-surface-700 bg-surface-900 border-t-secondary-500 border border-t-4 p-4">
+				<div class="flex items-center gap-2">
+					<IconBadgeCheck class="text-primary-500 h-5 w-5" />
+					<p id="domain-setup-title" class="text-surface-50 m-0 font-bold uppercase">
+						Domain setup, translated
+					</p>
+				</div>
+				<ol class="text-surface-50 mt-3 grid gap-2 text-sm">
+					<li>1. Connect the domain here.</li>
+					<li>2. Copy the DNS records to your provider.</li>
+					<li>3. Come back and click Verify.</li>
+				</ol>
+				<p class="text-surface-300 mt-3 mb-0 text-xs">
+					DNS updates can take a little while. Your included address stays live throughout.
 				</p>
 			</div>
-			<ol class="text-surface-50 mt-3 grid gap-2 text-sm">
-				<li>1. Connect the domain here.</li>
-				<li>2. Copy the DNS records to your provider.</li>
-				<li>3. Come back and click Verify.</li>
-			</ol>
-			<p class="text-surface-300 mt-3 mb-0 text-xs">
-				DNS updates can take a little while. Your included address stays live throughout.
-			</p>
-		</div>
+		{/if}
 
-		<details
-			bind:open={purchaseDetailsOpen}
-			class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
-		>
-			<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
-				Find and buy a domain
-			</summary>
-			<div class="border-surface-800 border-t-2 p-4">
-				{#if customDomainIngressEnabled}
+		{#if customDomainIngressEnabled}
+			<details
+				bind:open={purchaseDetailsOpen}
+				class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
+			>
+				<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
+					Find and buy a domain
+				</summary>
+				<div class="border-surface-800 border-t-2 p-4">
 					<DomainPurchasePanel
 						groupSlug={group.slug}
 						initialSearchQuery={currentSlug || group.slug || ''}
@@ -854,39 +838,26 @@
 						title="Find a domain"
 						onOrderUpdated={handleOrderUpdated}
 					/>
-				{:else}
-					<div
-						data-testid="domain-purchase-paused-notice"
-						role="status"
-						class="border-warning-500 bg-surface-950 grid gap-3 border-2 p-4 text-sm"
-					>
-						<div class="flex items-start gap-2.5">
-							<IconTriangleAlert
-								class="text-warning-500 mt-0.5 h-5 w-5 shrink-0"
-								aria-hidden="true"
-							/>
-							<div class="grid min-w-0 gap-1.5">
-								<p class="text-surface-50 m-0 font-bold uppercase">
-									Custom domain checkout is temporarily paused
-								</p>
-								<p class="text-surface-200 m-0 leading-snug">
-									New domain purchases are paused while custom-domain HTTPS routing finishes
-									rollout. Your club’s included website address works right now at no cost:
-								</p>
-							</div>
-						</div>
-						<a
-							class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
-							href={canonicalIncludedUrl}
-							target="_blank"
-							rel="noreferrer"
-						>
-							<span class="truncate">{canonicalIncludedUrl}</span>
-							<IconExternalLink class="h-4 w-4 shrink-0" />
-						</a>
-					</div>
-				{/if}
+				</div>
+			</details>
+		{:else}
+			<div
+				data-testid="domain-purchase-paused-notice"
+				role="status"
+				class="border-warning-500 bg-surface-900 border-t-warning-500 flex items-start gap-3 border border-t-4 p-4 text-sm"
+			>
+				<IconTriangleAlert class="text-warning-500 mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+				<div class="grid min-w-0 gap-1.5">
+					<p class="text-surface-50 m-0 font-bold uppercase">
+						Custom domains are temporarily paused
+					</p>
+					<p class="text-surface-200 m-0 leading-snug">
+						New domain connections and purchases are paused while custom-domain HTTPS routing
+						finishes rollout. Your included website address stays live at no cost, and any existing
+						domains can still be verified, renewed, or removed.
+					</p>
+				</div>
 			</div>
-		</details>
+		{/if}
 	</LandmarkAside>
 </div>
