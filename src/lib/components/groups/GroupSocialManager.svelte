@@ -176,14 +176,7 @@
 	let aiSelectedStateCode = $state('');
 	/** @type {any} */
 	let aiSelectedBikeVibeId = $state('');
-	/** @type {any} */
-	let socialStudioComponent = $state(null);
-	let socialStudioLoading = $state(false);
-	let socialStudioOpen = $state(false);
-	/** @type {any} */
-	let socialStudioCandidates = $state([]);
-	/** @type {any} */
-	let socialStudioTriggerEl = $state(null);
+	let aiDraftOpen = $state(false);
 	/** @type {any} */
 	const composerPreviewHasImage = $derived.by(() => Boolean(getDraftPreviewImage()?.url));
 	/** @type {any} */
@@ -425,35 +418,6 @@
 		};
 	}
 
-	async function openSocialArtworkStudio() {
-		if (composerReadOnly || socialStudioLoading) return;
-		if (!socialStudioComponent) {
-			socialStudioLoading = true;
-			try {
-				const mod = await import('#lib/components/ai/ArtworkStudioModal.svelte');
-				socialStudioComponent = mod.default;
-			} catch (loadError) {
-				showActionError(loadError?.message || 'Unable to load artwork studio.');
-				return;
-			} finally {
-				socialStudioLoading = false;
-			}
-		}
-		socialStudioOpen = true;
-	}
-
-	function applySocialStudioImage(generated) {
-		const uploaded = normalizeGeneratedSocialImage(generated, `ai-social-studio-${Date.now()}`);
-		if (!uploaded?.url) return;
-		const imageEntry = {
-			...uploaded,
-			aspect_ratio: composerAspectRatio(),
-			platform: 'instagram,facebook'
-		};
-		rememberGeneratedImage(imageEntry);
-		selectGeneratedImage(imageEntry);
-	}
-
 	/**
 	 * @param {any} value
 	 */
@@ -572,6 +536,7 @@
 		queuedMediaFiles = [];
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
+		aiDraftOpen = false;
 		mobilePreviewOpen = false;
 	}
 
@@ -585,6 +550,7 @@
 		composerReadOnly = false;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
+		aiDraftOpen = false;
 		aiPromptInput = '';
 		aiConversation = [];
 		queuedMediaFiles = [];
@@ -620,11 +586,11 @@
 	}
 
 	function closeComposerModal() {
-		socialStudioOpen = false;
 		if (composerDialog?.open) composerDialog.close();
 		composerReadOnly = false;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
+		aiDraftOpen = false;
 		aiPromptInput = '';
 		aiConversation = [];
 		queuedMediaFiles = [];
@@ -639,6 +605,7 @@
 		composerReadOnly = true;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
+		aiDraftOpen = false;
 		composerCaption = post?.caption || '';
 		composerPostTarget = normalizePostTarget(post?.post_target);
 		composerPlatforms = Array.isArray(post?.platforms) ? [...post.platforms] : [];
@@ -1639,6 +1606,7 @@
 		}
 
 		clearFeedback();
+		aiDraftOpen = true;
 		generatingAi = true;
 		aiConversation = [...aiConversation, { role: 'user', content: userMessage }];
 		aiPromptInput = '';
@@ -1942,7 +1910,6 @@
 	 */
 	function openInlineReply(comment) {
 		activeReplyCommentId = comment.id;
-		void generateReplyDraft(comment);
 	}
 
 	/**
@@ -2354,9 +2321,7 @@
 													>
 												</div>
 												<div class="mt-1 space-y-1 overflow-y-auto">
-													{#if day.items.length === 0}
-														<p class="text-surface-500 text-[11px]">Open slot</p>
-													{:else}
+													{#if day.items.length > 0}
 														{#each day.items.slice(0, 3) as post}
 															<button
 																type="button"
@@ -2436,8 +2401,6 @@
 													</button>
 												{/each}
 											</div>
-										{:else}
-											<p class="text-surface-500 mt-1 text-[11px]">Open slot</p>
 										{/if}
 									</div>
 								{/each}
@@ -2479,9 +2442,7 @@
 																	></button
 																>
 															</div>
-															{#if slot.posts.length === 0}
-																<div class="text-surface-600-400 text-[10px]">Open slot</div>
-															{:else}
+															{#if slot.posts.length > 0}
 																{#each slot.posts as post}
 																	<button
 																		type="button"
@@ -2530,9 +2491,7 @@
 												>
 											</div>
 											<div class="min-w-0 flex-1">
-												{#if slot.posts.length === 0}
-													<div class="text-surface-600-400 text-xs">Open slot</div>
-												{:else}
+												{#if slot.posts.length > 0}
 													{#each slot.posts as post}
 														<button
 															type="button"
@@ -2741,16 +2700,9 @@
 				<dialog
 					bind:this={composerDialog}
 					class="composer-dialog"
-					class:composer-dialog--studio-open={socialStudioOpen}
 					aria-labelledby="social-composer-title"
-					oncancel={(event) => {
-						if (socialStudioOpen) event.preventDefault();
-					}}
-					onclose={() => {
-						if (!socialStudioOpen) closeComposerModal();
-					}}
-					onclick={(event) =>
-						event.target === event.currentTarget && !socialStudioOpen && closeComposerModal()}
+					onclose={closeComposerModal}
+					onclick={(event) => event.target === event.currentTarget && closeComposerModal()}
 				>
 					<div class="composer-panel">
 						<!-- Header -->
@@ -2821,7 +2773,7 @@
 								<div class="field-group">
 									<div class="field-label">Post Type</div>
 									<div
-										class="bg-surface-200-800/70 border-surface-500/40 grid w-full grid-cols-2 items-center overflow-hidden rounded-lg border"
+										class="bg-surface-200-800/70 border-surface-500/40 grid w-full grid-cols-2 items-center overflow-hidden border"
 									>
 										{#each POST_TARGETS as target}
 											<button
@@ -2835,255 +2787,6 @@
 										{/each}
 									</div>
 								</div>
-
-								<!-- AI Quick Draft Panel -->
-								<section class="ai-draft-panel" class:ai-draft-panel--active={generatingAi}>
-									<div class="ai-draft-panel__body">
-										<div class="ai-draft-panel__thread">
-											{#if aiConversation.length === 0}
-												<div class="ai-draft-panel__welcome">
-													<div class="ai-draft-panel__bubble">
-														<div class="ai-draft-panel__bubble-header">
-															<div class="ai-draft-panel__bubble-avatar">
-																<IconSparkles class="h-3.5 w-3.5" />
-															</div>
-															<div class="ai-draft-panel__bubble-meta">
-																<span class="ai-draft-panel__bubble-label">AI Assistant</span>
-																<span class="ai-draft-panel__bubble-kicker">
-																	{composerAspectRatio()} image
-																</span>
-															</div>
-														</div>
-														<p class="ai-draft-panel__bubble-text">
-															{#if isComposerStoryTarget()}
-																Describe the story in plain language. Include the angle, emotional
-																energy, and what text should live in the image.
-															{:else}
-																Describe the post in plain language. Include the angle, emotional
-																energy, and what you want people to do next.
-															{/if}
-														</p>
-													</div>
-												</div>
-											{:else}
-												<div class="ai-draft-panel__messages">
-													{#each aiConversation as message}
-														<div
-															class="ai-draft-panel__message"
-															class:ai-draft-panel__message--user={message.role === 'user'}
-															class:ai-draft-panel__message--assistant={message.role ===
-																'assistant'}
-														>
-															<div class="ai-draft-panel__message-avatar">
-																{#if message.role === 'assistant'}
-																	<IconSparkles class="h-4 w-4" />
-																{:else}
-																	<span class="ai-draft-panel__message-avatar-text">You</span>
-																{/if}
-															</div>
-															<div class="ai-draft-panel__message-content">
-																<p class="ai-draft-panel__message-text">{message.content}</p>
-															</div>
-														</div>
-													{/each}
-													{#if generatingAi}
-														<div class="ai-draft-panel__message ai-draft-panel__message--assistant">
-															<div class="ai-draft-panel__message-avatar">
-																<IconSparkles class="h-4 w-4" />
-															</div>
-															<div class="ai-draft-panel__message-content">
-																<div class="ai-draft-panel__typing">
-																	<span></span>
-																	<span></span>
-																	<span></span>
-																</div>
-															</div>
-														</div>
-													{/if}
-												</div>
-											{/if}
-										</div>
-										{#if aiConversation.length > 0 && !composerReadOnly}
-											<div class="ai-draft-panel__thread-actions">
-												<button
-													type="button"
-													class="ai-draft-panel__clear-btn"
-													onclick={resetAiConversation}
-													title="Clear conversation"
-												>
-													<IconRefreshCw class="h-4 w-4" />
-													<span>Clear</span>
-												</button>
-											</div>
-										{/if}
-										<div class="ai-draft-panel__composer">
-											<textarea
-												class="composer-textarea ai-draft-panel__textarea"
-												bind:value={aiPromptInput}
-												onkeydown={handleAiPromptKeydown}
-												placeholder={aiConversation.length
-													? isComposerStoryTarget()
-														? 'Reply with changes to story wording or image direction...'
-														: 'Reply with changes to the caption or image...'
-													: isComposerStoryTarget()
-														? 'Example: Make a story slide that says "3 feet is the law" with a bold rider-rights call to action.'
-														: 'Example: Write a rebellious caption about why the 3-foot passing law is legal and enforceable, and end with a rider-rights call to action.'}
-												rows="3"
-												disabled={composerReadOnly}></textarea>
-											<button
-												type="button"
-												class="ai-draft-panel__send-btn"
-												onclick={generateAiAssistedContent}
-												disabled={generatingAi || composerReadOnly || !aiPromptInput.trim()}
-												aria-label="Send message"
-											>
-												{#if generatingAi}
-													<IconLoader class="h-4 w-4 animate-spin" />
-												{:else}
-													<IconSend class="h-4 w-4" />
-												{/if}
-											</button>
-										</div>
-										{#if aiConversation.length > 0}
-											<p class="ai-draft-panel__composer-hint">
-												Press Enter to send, Shift+Enter for new line
-											</p>
-										{/if}
-										<!-- AI Settings Row -->
-										<div class="ai-settings-panel">
-											<div class="ai-settings-row">
-												<!-- Voice / Tone (Social Copywriting) -->
-												<div class="ai-setting">
-													<label class="ai-setting__label" for="ai-tone"
-														>Voice · caption & image</label
-													>
-													<select
-														id="ai-tone"
-														class="ai-setting__select"
-														bind:value={aiToneId}
-														disabled={composerReadOnly}
-													>
-														{#each AI_TONE_OPTIONS as tone (tone.id)}
-															<option value={tone.id}>{tone.label}</option>
-														{/each}
-													</select>
-												</div>
-
-												<!-- Shared Style, State, and Bike Theme Controls -->
-												<ArtworkStyleFields
-													compact
-													bind:styleId={aiStyleId}
-													bind:stateCode={aiSelectedStateCode}
-													bind:bikeVibeId={aiSelectedBikeVibeId}
-													disabled={composerReadOnly}
-													showStyleDescription={false}
-													idPrefix="social-ai-style"
-													buildContext={buildSocialArtworkContext}
-												/>
-
-												<!-- Model Toggle -->
-												<div class="ai-setting ai-setting--model">
-													<span class="ai-setting__label">Model</span>
-													<div class="ai-model-toggle">
-														{#each SOCIAL_IMAGE_GENERATION_MODELS as option (option.id)}
-															<button
-																type="button"
-																class="ai-model-toggle__btn"
-																class:ai-model-toggle__btn--active={aiImageModelId === option.id}
-																onclick={() => (aiImageModelId = option.id)}
-																disabled={composerReadOnly}
-															>
-																{option.label}
-															</button>
-														{/each}
-													</div>
-												</div>
-												{#if !isComposerStoryTarget()}
-													<div class="ai-setting ai-setting--switch">
-														<label class="ai-setting__label" for="composer-ai-add-page-text">
-															Image Text
-														</label>
-														<label class="ai-switch">
-															<input
-																id="composer-ai-add-page-text"
-																type="checkbox"
-																bind:checked={composerAiAddPageText}
-																disabled={composerReadOnly}
-															/>
-															<span class="ai-switch__track" aria-hidden="true">
-																<span class="ai-switch__thumb"></span>
-															</span>
-														</label>
-													</div>
-												{/if}
-											</div>
-										</div>
-
-										{#if selectedAiStyle?.description}
-											<p class="ai-tone-hint">{selectedAiStyle.description}</p>
-										{/if}
-										<!-- Voice guidance hint (social copywriting only) -->
-										{#if selectedAiTone?.guidance}
-											<p class="ai-tone-hint">{selectedAiTone.guidance}</p>
-										{/if}
-									</div>
-
-									{#if aiGeneratedImages.length > 0}
-										<div class="ai-generated-history">
-											<div class="ai-generated-history__header">
-												<span class="field-label-sm">Recent AI Images</span>
-												<span class="ai-generated-history__hint">
-													Selecting one makes it the active post image.
-												</span>
-											</div>
-											<div class="ai-generated-history__grid">
-												{#each aiGeneratedImages as item}
-													{@const selected = item?.url === aiSelectedImageUrl}
-													<div
-														class="ai-generated-history__card"
-														class:ai-generated-history__card--selected={selected}
-													>
-														<button
-															type="button"
-															class="ai-generated-history__preview"
-															onclick={() => selectGeneratedImage(item)}
-															disabled={composerReadOnly}
-														>
-															<img
-																src={item.url}
-																alt={item.file_name || 'Generated image'}
-																class="ai-generated-history__image"
-															/>
-														</button>
-														<div class="ai-generated-history__actions">
-															<button
-																type="button"
-																class="ai-generated-history__btn"
-																onclick={() => selectGeneratedImage(item)}
-																disabled={composerReadOnly || selected}
-															>
-																{selected ? 'Active' : 'Use'}
-															</button>
-															<button
-																type="button"
-																class="ai-generated-history__icon-btn"
-																onclick={() => removeGeneratedImage(item.url)}
-																disabled={composerReadOnly}
-																aria-label="Remove image"
-																title="Remove image"
-															>
-																<IconTrash2 class="h-4 w-4" />
-															</button>
-														</div>
-													</div>
-												{/each}
-											</div>
-										</div>
-									{/if}
-								</section>
-
-								<!-- Section divider -->
-								<div class="composer-divider"><span>Post Details</span></div>
 
 								<!-- Platforms -->
 								<div class="field-group">
@@ -3133,26 +2836,7 @@
 
 								<!-- Media Uploads -->
 								<div class="field-group">
-									<div class="flex flex-wrap items-center justify-between gap-2">
-										<div class="field-label">Media</div>
-										{#if !composerReadOnly}
-											<button
-												bind:this={socialStudioTriggerEl}
-												type="button"
-												class="btn btn-sm preset-tonal-surface gap-1.5 text-xs"
-												disabled={socialStudioLoading}
-												onclick={openSocialArtworkStudio}
-											>
-												{#if socialStudioLoading}
-													<IconLoader class="h-3.5 w-3.5 animate-spin" />
-													<span>Opening studio…</span>
-												{:else}
-													<IconSparkles class="h-3.5 w-3.5" />
-													<span>Create cover art</span>
-												{/if}
-											</button>
-										{/if}
-									</div>
+									<div class="field-label">Media</div>
 									<FileUploadTrigger
 										variant="dropzone"
 										inputId="composer-media-input"
@@ -3249,6 +2933,270 @@
 										</div>
 									</div>
 								</div>
+
+								<!-- Collapsed AI Draft Disclosure -->
+								<details class="ai-draft-disclosure" bind:open={aiDraftOpen}>
+									<summary class="ai-draft-disclosure__summary">
+										<span class="ai-draft-disclosure__title">
+											<IconSparkles class="h-4 w-4 shrink-0" aria-hidden="true" />
+											<span>Draft with AI</span>
+										</span>
+										<span class="ai-draft-disclosure__meta" aria-hidden="true">
+											<span class="ai-draft-disclosure__kicker">
+												Caption &amp; {composerAspectRatio()} artwork
+											</span>
+											<span class="ai-draft-disclosure__chevron">
+												<IconChevronRight class="h-4 w-4 shrink-0" />
+											</span>
+										</span>
+									</summary>
+									<section class="ai-draft-panel" class:ai-draft-panel--active={generatingAi}>
+										<div class="ai-draft-panel__body">
+											<div class="ai-draft-panel__thread">
+												{#if aiConversation.length === 0}
+													<div class="ai-draft-panel__welcome">
+														<div class="ai-draft-panel__bubble">
+															<div class="ai-draft-panel__bubble-header">
+																<div class="ai-draft-panel__bubble-avatar">
+																	<IconSparkles class="h-3.5 w-3.5" />
+																</div>
+																<div class="ai-draft-panel__bubble-meta">
+																	<span class="ai-draft-panel__bubble-label">AI Assistant</span>
+																	<span class="ai-draft-panel__bubble-kicker">
+																		{composerAspectRatio()} image
+																	</span>
+																</div>
+															</div>
+															<p class="ai-draft-panel__bubble-text">
+																{#if isComposerStoryTarget()}
+																	Describe the story in plain language. Include the angle, emotional
+																	energy, and what text should live in the image.
+																{:else}
+																	Describe the post in plain language. Include the angle, emotional
+																	energy, and what you want people to do next.
+																{/if}
+															</p>
+														</div>
+													</div>
+												{:else}
+													<div class="ai-draft-panel__messages">
+														{#each aiConversation as message}
+															<div
+																class="ai-draft-panel__message"
+																class:ai-draft-panel__message--user={message.role === 'user'}
+																class:ai-draft-panel__message--assistant={message.role ===
+																	'assistant'}
+															>
+																<div class="ai-draft-panel__message-avatar">
+																	{#if message.role === 'assistant'}
+																		<IconSparkles class="h-4 w-4" />
+																	{:else}
+																		<span class="ai-draft-panel__message-avatar-text">You</span>
+																	{/if}
+																</div>
+																<div class="ai-draft-panel__message-content">
+																	<p class="ai-draft-panel__message-text">{message.content}</p>
+																</div>
+															</div>
+														{/each}
+														{#if generatingAi}
+															<div
+																class="ai-draft-panel__message ai-draft-panel__message--assistant"
+															>
+																<div class="ai-draft-panel__message-avatar">
+																	<IconSparkles class="h-4 w-4" />
+																</div>
+																<div class="ai-draft-panel__message-content">
+																	<div class="ai-draft-panel__typing">
+																		<span></span>
+																		<span></span>
+																		<span></span>
+																	</div>
+																</div>
+															</div>
+														{/if}
+													</div>
+												{/if}
+											</div>
+											{#if aiConversation.length > 0 && !composerReadOnly}
+												<div class="ai-draft-panel__thread-actions">
+													<button
+														type="button"
+														class="ai-draft-panel__clear-btn"
+														onclick={resetAiConversation}
+														title="Clear conversation"
+													>
+														<IconRefreshCw class="h-4 w-4" />
+														<span>Clear</span>
+													</button>
+												</div>
+											{/if}
+											<div class="ai-draft-panel__composer">
+												<textarea
+													class="composer-textarea ai-draft-panel__textarea"
+													bind:value={aiPromptInput}
+													onkeydown={handleAiPromptKeydown}
+													placeholder={aiConversation.length
+														? isComposerStoryTarget()
+															? 'Reply with changes to story wording or image direction...'
+															: 'Reply with changes to the caption or image...'
+														: isComposerStoryTarget()
+															? 'Example: Make a story slide that says "3 feet is the law" with a bold rider-rights call to action.'
+															: 'Example: Write a rebellious caption about why the 3-foot passing law is legal and enforceable, and end with a rider-rights call to action.'}
+													rows="3"
+													disabled={composerReadOnly}></textarea>
+												<button
+													type="button"
+													class="ai-draft-panel__send-btn"
+													onclick={generateAiAssistedContent}
+													disabled={generatingAi || composerReadOnly || !aiPromptInput.trim()}
+													aria-label="Send message"
+												>
+													{#if generatingAi}
+														<IconLoader class="h-4 w-4 animate-spin" />
+													{:else}
+														<IconSend class="h-4 w-4" />
+													{/if}
+												</button>
+											</div>
+											{#if aiConversation.length > 0}
+												<p class="ai-draft-panel__composer-hint">
+													Press Enter to send, Shift+Enter for new line
+												</p>
+											{/if}
+											<!-- AI Settings Row -->
+											<div class="ai-settings-panel">
+												<div class="ai-settings-row">
+													<!-- Voice / Tone (Social Copywriting) -->
+													<div class="ai-setting">
+														<label class="ai-setting__label" for="ai-tone"
+															>Voice · caption & image</label
+														>
+														<select
+															id="ai-tone"
+															class="ai-setting__select"
+															bind:value={aiToneId}
+															disabled={composerReadOnly}
+														>
+															{#each AI_TONE_OPTIONS as tone (tone.id)}
+																<option value={tone.id}>{tone.label}</option>
+															{/each}
+														</select>
+													</div>
+
+													<!-- Shared Style, State, and Bike Theme Controls -->
+													<ArtworkStyleFields
+														compact
+														bind:styleId={aiStyleId}
+														bind:stateCode={aiSelectedStateCode}
+														bind:bikeVibeId={aiSelectedBikeVibeId}
+														disabled={composerReadOnly}
+														showStyleDescription={false}
+														idPrefix="social-ai-style"
+														buildContext={buildSocialArtworkContext}
+													/>
+
+													<!-- Model Toggle -->
+													<div class="ai-setting ai-setting--model">
+														<span class="ai-setting__label">Model</span>
+														<div class="ai-model-toggle">
+															{#each SOCIAL_IMAGE_GENERATION_MODELS as option (option.id)}
+																<button
+																	type="button"
+																	class="ai-model-toggle__btn"
+																	class:ai-model-toggle__btn--active={aiImageModelId === option.id}
+																	onclick={() => (aiImageModelId = option.id)}
+																	disabled={composerReadOnly}
+																>
+																	{option.label}
+																</button>
+															{/each}
+														</div>
+													</div>
+													{#if !isComposerStoryTarget()}
+														<div class="ai-setting ai-setting--switch">
+															<label class="ai-setting__label" for="composer-ai-add-page-text">
+																Image Text
+															</label>
+															<label class="ai-switch">
+																<input
+																	id="composer-ai-add-page-text"
+																	type="checkbox"
+																	bind:checked={composerAiAddPageText}
+																	disabled={composerReadOnly}
+																/>
+																<span class="ai-switch__track" aria-hidden="true">
+																	<span class="ai-switch__thumb"></span>
+																</span>
+															</label>
+														</div>
+													{/if}
+												</div>
+											</div>
+
+											{#if selectedAiStyle?.description}
+												<p class="ai-tone-hint">{selectedAiStyle.description}</p>
+											{/if}
+											<!-- Voice guidance hint (social copywriting only) -->
+											{#if selectedAiTone?.guidance}
+												<p class="ai-tone-hint">{selectedAiTone.guidance}</p>
+											{/if}
+										</div>
+
+										{#if aiGeneratedImages.length > 0}
+											<div class="ai-generated-history">
+												<div class="ai-generated-history__header">
+													<span class="field-label-sm">Recent AI Images</span>
+													<span class="ai-generated-history__hint">
+														Selecting one makes it the active post image.
+													</span>
+												</div>
+												<div class="ai-generated-history__grid">
+													{#each aiGeneratedImages as item}
+														{@const selected = item?.url === aiSelectedImageUrl}
+														<div
+															class="ai-generated-history__card"
+															class:ai-generated-history__card--selected={selected}
+														>
+															<button
+																type="button"
+																class="ai-generated-history__preview"
+																onclick={() => selectGeneratedImage(item)}
+																disabled={composerReadOnly}
+															>
+																<img
+																	src={item.url}
+																	alt={item.file_name || 'Generated image'}
+																	class="ai-generated-history__image"
+																/>
+															</button>
+															<div class="ai-generated-history__actions">
+																<button
+																	type="button"
+																	class="ai-generated-history__btn"
+																	onclick={() => selectGeneratedImage(item)}
+																	disabled={composerReadOnly || selected}
+																>
+																	{selected ? 'Active' : 'Use'}
+																</button>
+																<button
+																	type="button"
+																	class="ai-generated-history__icon-btn"
+																	onclick={() => removeGeneratedImage(item.url)}
+																	disabled={composerReadOnly}
+																	aria-label="Remove image"
+																	title="Remove image"
+																>
+																	<IconTrash2 class="h-4 w-4" />
+																</button>
+															</div>
+														</div>
+													{/each}
+												</div>
+											</div>
+										{/if}
+									</section>
+								</details>
 							</div>
 							<!-- /composer-form -->
 
@@ -3302,7 +3250,7 @@
 											<div class="composer-preview__placeholder">
 												<IconImage class="h-10 w-10" />
 												<span class="mt-2 text-center text-xs"
-													>Image appears here after generation</span
+													>Upload or generate an image to preview</span
 												>
 											</div>
 										{/if}
@@ -3388,27 +3336,6 @@
 					</div>
 					<!-- /composer-panel -->
 				</dialog>
-			{/if}
-
-			{#if socialStudioComponent}
-				{@const SocialStudio = socialStudioComponent}
-				<SocialStudio
-					bind:open={socialStudioOpen}
-					bind:candidates={socialStudioCandidates}
-					target="group"
-					storageBucket="group-social-media"
-					aspectRatio={composerAspectRatio()}
-					heading="Create post artwork"
-					description="Generate textless social visuals, compare candidates from this session, and apply the one you want."
-					currentImageUrl={aiSelectedImageUrl || composerMedia[0]?.url || ''}
-					returnFocusEl={socialStudioTriggerEl}
-					stacked={true}
-					buildContext={buildSocialArtworkContext}
-					onApply={applySocialStudioImage}
-					onClose={() => {
-						socialStudioOpen = false;
-					}}
-				/>
 			{/if}
 
 			<section class="space-y-3">
@@ -3914,15 +3841,6 @@
 		background: rgb(0 0 0 / 85%);
 	}
 
-	.composer-dialog--studio-open::backdrop {
-		background: transparent;
-	}
-
-	.composer-dialog--studio-open .composer-panel {
-		opacity: 0;
-		pointer-events: none;
-	}
-
 	.composer-panel {
 		max-height: 95dvh;
 		display: flex;
@@ -4077,18 +3995,72 @@
 		}
 	}
 
-	/* ─── AI Draft Panel ─── */
+	/* ─── AI Draft Disclosure & Panel ─── */
+	.ai-draft-disclosure {
+		border: 1px solid var(--color-surface-700);
+		background: var(--color-surface-950);
+	}
+
+	.ai-draft-disclosure__summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		min-height: 2.75rem;
+		padding: 0.625rem 0.875rem;
+		background: var(--color-surface-900);
+		color: var(--color-surface-50);
+		font-size: 0.8125rem;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		cursor: pointer;
+		list-style: none;
+		user-select: none;
+		transition: background 0.15s;
+	}
+
+	.ai-draft-disclosure__summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.ai-draft-disclosure__summary:hover {
+		background: var(--color-surface-800);
+	}
+
+	.ai-draft-disclosure[open] .ai-draft-disclosure__summary {
+		border-bottom: 1px solid var(--color-surface-700);
+	}
+
+	.ai-draft-disclosure__title {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--color-primary-400);
+	}
+
+	.ai-draft-disclosure__meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--color-surface-300);
+		font-size: 0.6875rem;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+	}
+
+	.ai-draft-disclosure__chevron {
+		display: inline-flex;
+		align-items: center;
+		transition: transform 0.15s ease;
+	}
+
+	.ai-draft-disclosure[open] .ai-draft-disclosure__chevron {
+		transform: rotate(90deg);
+	}
+
 	.ai-draft-panel {
-		border-radius: 1rem;
-		border: 1px solid color-mix(in oklab, var(--color-surface-400) 12%, transparent);
-		background: linear-gradient(
-			145deg,
-			color-mix(in oklab, var(--color-surface-900) 95%, var(--color-primary-500) 5%),
-			color-mix(in oklab, var(--color-surface-950) 90%, transparent)
-		);
-		box-shadow:
-			0 1px 2px color-mix(in oklab, black 5%, transparent),
-			inset 0 1px 0 color-mix(in oklab, white 3%, transparent);
+		background: var(--color-surface-950);
 		transition: box-shadow 0.3s;
 	}
 
@@ -4397,7 +4369,8 @@
 		background: color-mix(in oklab, var(--color-surface-800) 80%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
 		color: var(--color-surface-100);
-		min-width: 10rem;
+		min-width: min(10rem, 100%);
+		max-width: 100%;
 	}
 
 	.ai-style-description {
@@ -4408,25 +4381,6 @@
 	}
 
 	/* ─── Field helpers ─── */
-	.composer-divider {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		color: var(--color-surface-500);
-		font-size: 0.6875rem;
-		font-weight: 600;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-	}
-
-	.composer-divider::before,
-	.composer-divider::after {
-		content: '';
-		flex: 1;
-		height: 1px;
-		background: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
-	}
-
 	.field-group {
 		display: flex;
 		flex-direction: column;
@@ -6469,6 +6423,18 @@
 	@media (min-width: 641px) and (max-width: 1023px) {
 		.ai-style-grid {
 			grid-template-columns: repeat(3, 1fr);
+		}
+	}
+
+	@media (pointer: coarse) {
+		.ai-style-select,
+		.composer-input,
+		.composer-textarea,
+		.reply-textarea,
+		.ai-setting__select,
+		.ai-select,
+		.ai-conditional-field__select {
+			font-size: max(16px, 1rem);
 		}
 	}
 </style>

@@ -47,7 +47,7 @@
 		'Enter a non-negative amount with up to two decimals (maximum $21,474,836.47).';
 	/** @type {any} */
 	const DEFAULT_PROGRAM = {
-		enabled: true,
+		enabled: false,
 		access_mode: 'public',
 		cta_label: 'Follow',
 		contribution_mode: 'donation',
@@ -3310,6 +3310,20 @@
 	.policy-textarea:focus {
 		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	@media (pointer: coarse) {
+		.search-input input,
+		.filters-row .select,
+		.review-notes-textarea,
+		.form-field input,
+		.form-field select,
+		.setting-input,
+		.setting-select,
+		.tier-input,
+		.policy-textarea {
+			font-size: max(16px, 1rem);
+		}
 	}
 
 	.tier-list,

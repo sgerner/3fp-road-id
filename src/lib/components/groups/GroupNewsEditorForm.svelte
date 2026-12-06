@@ -318,6 +318,10 @@
 				}
 
 				if (result?.type === 'failure') {
+					const nextSlug = result?.data?.editingSlug || result?.data?.post?.slug || '';
+					if (nextSlug && result?.data?.post) {
+						formSlug = nextSlug;
+					}
 					onActionResult?.(result?.data ?? null);
 				}
 
@@ -1134,6 +1138,13 @@
 
 	.ai-input-area textarea::placeholder {
 		color: var(--color-surface-400);
+	}
+
+	@media (pointer: coarse) {
+		.ai-style-select select,
+		.ai-input-area textarea {
+			font-size: max(16px, 1rem);
+		}
 	}
 
 	.ai-send-btn {

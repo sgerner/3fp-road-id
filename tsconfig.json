@@ -1,6 +1,6 @@
 {
 	"extends": "$app/tsconfig",
-	"include": ["src", "scripts/**/*.mjs", "*"],
+	"include": ["src", "scripts/**/*.mjs", "ops/**/*.mjs", "*"],
 	"exclude": ["src/service-worker"],
 	"compilerOptions": {
 		"allowJs": true,

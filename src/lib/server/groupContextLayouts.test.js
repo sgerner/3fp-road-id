@@ -150,7 +150,7 @@ test('groupContext path builders encode slugs and handle blank values safely', (
 	assert.equal(buildGroupManageHref('   '), '');
 });
 
-test('Groups layout renders group link and Volunteer Opportunities across profile, subpages, donate, and loaded reports', () => {
+test('Groups layout omits Volunteer Opportunities when zero upcoming events exist and renders it when upcoming events exist across profile, subpages, donate, and loaded reports', () => {
 	const routeCases = [
 		{
 			pathname: '/groups/tempe-bicycle-action-group',
@@ -207,11 +207,14 @@ test('Groups layout renders group link and Volunteer Opportunities across profil
 		mockPageState.url = new URL(`https://3fp.org${routeCase.pathname}`);
 		mockPageState.data = routeCase.pageData;
 
-		const { body } = render(GroupsLayout, {
+		const zeroEventRender = render(GroupsLayout, {
 			props: {
 				data: {
 					groupsNavUser: null,
 					groupsNavOwnedGroups: [],
+					groupsNavVolunteerGroupId: sampleGroup.id,
+					groupsNavVolunteerSlug: sampleGroup.slug,
+					groupsNavHasUpcomingVolunteerEvents: false,
 					isAdmin: false,
 					ownedGroups: []
 				},
@@ -219,9 +222,56 @@ test('Groups layout renders group link and Volunteer Opportunities across profil
 			}
 		});
 
-		const links = parseNavLinks(body, 'Groups secondary navigation');
+		const zeroEventLinks = parseNavLinks(zeroEventRender.body, 'Groups secondary navigation');
 		assert.deepEqual(
-			links.map((item) => ({ href: item.href, text: item.text, ariaCurrent: item.ariaCurrent })),
+			zeroEventLinks.map((item) => ({
+				href: item.href,
+				text: item.text,
+				ariaCurrent: item.ariaCurrent
+			})),
+			[
+				{ href: '/groups', text: 'Browse Groups', ariaCurrent: null },
+				{ href: '/groups/new', text: 'Add Group', ariaCurrent: null },
+				{
+					href: '/groups/tempe-bicycle-action-group',
+					text: 'Tempe Bicycle Action Group',
+					ariaCurrent:
+						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group' ? 'page' : null
+				},
+				{
+					href: '/groups/tempe-bicycle-action-group/news',
+					text: 'Updates',
+					ariaCurrent:
+						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group/news'
+							? 'page'
+							: null
+				}
+			],
+			`expected Volunteer Opportunities omitted on zero-event ${routeCase.pathname}`
+		);
+
+		const upcomingRender = render(GroupsLayout, {
+			props: {
+				data: {
+					groupsNavUser: null,
+					groupsNavOwnedGroups: [],
+					groupsNavVolunteerGroupId: sampleGroup.id,
+					groupsNavVolunteerSlug: sampleGroup.slug,
+					groupsNavHasUpcomingVolunteerEvents: true,
+					isAdmin: false,
+					ownedGroups: []
+				},
+				children: sampleChildren
+			}
+		});
+
+		const upcomingLinks = parseNavLinks(upcomingRender.body, 'Groups secondary navigation');
+		assert.deepEqual(
+			upcomingLinks.map((item) => ({
+				href: item.href,
+				text: item.text,
+				ariaCurrent: item.ariaCurrent
+			})),
 			[
 				{ href: '/groups', text: 'Browse Groups', ariaCurrent: null },
 				{ href: '/groups/new', text: 'Add Group', ariaCurrent: null },
@@ -245,7 +295,7 @@ test('Groups layout renders group link and Volunteer Opportunities across profil
 					ariaCurrent: null
 				}
 			],
-			`unexpected secondary nav links on ${routeCase.pathname}`
+			`expected Volunteer Opportunities rendered on upcoming-event ${routeCase.pathname}`
 		);
 	}
 });
@@ -434,7 +484,7 @@ test('Groups layout hides Manage Group from non-owner social managers on /social
 		);
 		assert.equal(
 			links.some((item) => item.href === '/volunteer/groups/tempe-bicycle-action-group'),
-			true
+			false
 		);
 	}
 });
@@ -554,4 +604,76 @@ test('SecondarySectionNav uses square corners, WCAG AA border-surface-500, and m
 	assert.doesNotMatch(navRender.body, /\bborder-surface-700\b/);
 	assert.doesNotMatch(navRender.body, /\brounded-/);
 	assert.doesNotMatch(navRender.body, /\bbackdrop-blur\b/);
+});
+
+test('Groups and Volunteer layouts omit broken public links for unpublished groups while preserving Manage Group for editors', () => {
+	const unpublishedGroup = {
+		...sampleGroup,
+		slug: 'unpublished-draft-club',
+		name: 'Unpublished Draft Club',
+		is_published: false
+	};
+
+	const publicCtx = resolveGroupsLayoutContext({
+		layoutData: {
+			isAdmin: false,
+			ownedGroups: [],
+			groupsNavVolunteerGroupId: unpublishedGroup.id,
+			groupsNavVolunteerSlug: unpublishedGroup.slug,
+			groupsNavHasUpcomingVolunteerEvents: true
+		},
+		pageData: { group: unpublishedGroup, hasUpcomingVolunteerEvents: true },
+		pathname: '/groups/unpublished-draft-club/reports/2026-q1'
+	});
+	assert.equal(publicCtx.groupProfileHref, '');
+	assert.equal(publicCtx.groupNewsHref, '');
+	assert.equal(publicCtx.volunteerGroupHref, '');
+	assert.equal(publicCtx.hasUpcomingVolunteerEvents, true);
+	assert.equal(publicCtx.currentGroupCanEdit, false);
+
+	mockPageState.url = new URL('https://3fp.org/groups/unpublished-draft-club/reports/2026-q1');
+	mockPageState.data = { group: unpublishedGroup, report: { slug: '2026-q1' } };
+	const publicRender = render(GroupsLayout, {
+		props: {
+			data: {
+				groupsNavUser: null,
+				groupsNavOwnedGroups: [],
+				isAdmin: false,
+				ownedGroups: []
+			},
+			children: sampleChildren
+		}
+	});
+	const publicLinks = parseNavLinks(publicRender.body, 'Groups secondary navigation');
+	assert.deepEqual(
+		publicLinks.map((item) => item.href),
+		['/groups', '/groups/new']
+	);
+
+	// Manager on /groups/unpublished-draft-club/manage sees Manage Group, but zero broken public links
+	mockPageState.url = new URL('https://3fp.org/groups/unpublished-draft-club/manage');
+	mockPageState.data = { group: unpublishedGroup, is_owner: true };
+	const ownerRender = render(GroupsLayout, {
+		props: {
+			data: {
+				groupsNavUser: { id: 'owner-1' },
+				groupsNavOwnedGroups: [unpublishedGroup],
+				isAdmin: false,
+				ownedGroups: [unpublishedGroup]
+			},
+			children: sampleChildren
+		}
+	});
+	const ownerLinks = parseNavLinks(ownerRender.body, 'Groups secondary navigation');
+	assert.deepEqual(
+		ownerLinks.map((item) => item.href),
+		['/groups', '/groups/new', '/groups/unpublished-draft-club/manage']
+	);
+
+	const volunteerUnpublishedCtx = resolveVolunteerLayoutGroupContext({
+		layoutData: {},
+		pageData: { group: unpublishedGroup },
+		pathname: '/volunteer/groups/unpublished-draft-club'
+	});
+	assert.equal(volunteerUnpublishedCtx.groupProfileHref, '');
 });

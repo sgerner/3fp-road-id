@@ -116,6 +116,31 @@ export async function POST(event) {
 				});
 
 			if (uploadResult.error) {
+				const errText = `${uploadResult.error.message || ''} ${uploadResult.error.error || ''}`
+					.trim()
+					.toLowerCase();
+				const errStatus = Number(
+					/** @type {any} */ (uploadResult.error).statusCode ??
+						/** @type {any} */ (uploadResult.error).status ??
+						0
+				);
+				const isMissingBucket =
+					errText.includes('bucket not found') ||
+					errText.includes('nosuchbucket') ||
+					(errText.includes('bucket') &&
+						(errText.includes('not found') ||
+							errText.includes('does not exist') ||
+							errStatus === 400 ||
+							errStatus === 404));
+				if (isMissingBucket) {
+					return json(
+						{
+							error:
+								'Learn media uploads are temporarily unavailable while the learn-media storage bucket is not provisioned.'
+						},
+						{ status: 503 }
+					);
+				}
 				return json({ error: uploadResult.error.message }, { status: 500 });
 			}
 

@@ -1,5 +1,6 @@
 import { safeHttpUrl, safeNavigationUrl } from '../security/urls.js';
 import { hasGroupSiteBlock } from './blocks.js';
+import { RESERVED_MICROSITE_SLUGS } from './host.js';
 import { isTbagLegacyUrl, mapTbagLegacyUrl } from './tempeBicycleActionGroup.js';
 
 const SOCIAL_LINK_KEYS = Object.freeze([
@@ -151,7 +152,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 
 	const membershipTiers = Array.isArray(s.membershipTiers) ? s.membershipTiers : [];
 	const hasMembership = Boolean(
-		s?.membershipProgram?.enabled === true && membershipTiers.length > 0
+		isClaimed && s?.membershipProgram?.enabled === true && membershipTiers.length > 0
 	);
 	const defaultMembershipCtaLabel =
 		s?.membershipProgram?.access_mode === 'private_request' ? 'Request Membership' : 'Follow';
@@ -195,6 +196,10 @@ export function deriveMicrositeCapabilities(site = {}) {
 	const hasVolunteerEvents = Boolean(
 		Array.isArray(s.volunteerEvents) && s.volunteerEvents.length > 0
 	);
+	const volunteerGroupHref =
+		groupSlug && isGroupPublished && hasVolunteerEvents
+			? `/volunteer/groups/${encodeURIComponent(groupSlug)}`
+			: '';
 	const hasNewsPosts = Boolean(Array.isArray(s.newsPosts) && s.newsPosts.length > 0);
 	const hasUpcomingEvents = Boolean(hasRides || hasVolunteerEvents || hasNewsPosts);
 	const hasCalendarContent = Boolean(
@@ -204,6 +209,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 	return {
 		isClaimed,
 		ownerCount,
+		isGroupPublished,
 		hasMembership,
 		membershipCtaLabel,
 		hasDonation,
@@ -214,6 +220,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 		externalWebsiteUrl,
 		contactLinks,
 		groupProfileHref,
+		volunteerGroupHref,
 		hasContactLinks,
 		hasContact,
 		homeHasContactBlock,
@@ -229,22 +236,183 @@ export function deriveMicrositeCapabilities(site = {}) {
 	};
 }
 
+function normalizeMicrositeBasePath(basePath = '') {
+	const raw = cleanText(basePath).replace(/\/+$/, '');
+	if (!raw || raw === '/') return '';
+	return raw.startsWith('/') ? raw : `/${raw}`;
+}
+
+function hasReservedPlatformPrefix(pathname = '') {
+	const firstSegment = cleanText(pathname).split('/').filter(Boolean)[0]?.toLowerCase() || '';
+	return Boolean(firstSegment && RESERVED_MICROSITE_SLUGS.has(firstSegment));
+}
+
 export function buildMicrositeChildHref(basePath = '', path = '/') {
-	const cleanBase = cleanText(basePath).replace(/\/+$/, '');
+	const cleanBase = normalizeMicrositeBasePath(basePath);
 	const raw = cleanText(path);
 	if (!raw) return cleanBase || '/';
-	if (raw.startsWith('#')) return raw;
+	if (raw.startsWith('#') || raw.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+		return raw;
+	}
 
 	const [pathAndQuery, rawHash = ''] = raw.split('#', 2);
 	const hash = rawHash ? `#${rawHash}` : '';
-	if (!pathAndQuery || pathAndQuery === '/') {
-		return `${cleanBase || '/'}${hash}`;
+	const queryIndex = pathAndQuery.indexOf('?');
+	const rawPathname = queryIndex === -1 ? pathAndQuery : pathAndQuery.slice(0, queryIndex);
+	const query = queryIndex === -1 ? '' : pathAndQuery.slice(queryIndex);
+
+	if (!rawPathname || rawPathname === '/') {
+		return `${cleanBase || '/'}${query}${hash}`;
 	}
-	const normalizedChild = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
-	if (cleanBase && (normalizedChild === cleanBase || normalizedChild.startsWith(`${cleanBase}/`))) {
-		return `${normalizedChild}${hash}`;
+
+	const normalizedPathname = rawPathname.startsWith('/') ? rawPathname : `/${rawPathname}`;
+	if (hasReservedPlatformPrefix(normalizedPathname)) {
+		return `${normalizedPathname}${query}${hash}`;
 	}
-	return `${cleanBase}${normalizedChild}${hash}`;
+	if (
+		cleanBase &&
+		(normalizedPathname === cleanBase || normalizedPathname.startsWith(`${cleanBase}/`))
+	) {
+		return `${normalizedPathname}${query}${hash}`;
+	}
+	return `${cleanBase}${normalizedPathname}${query}${hash}`;
+}
+
+export function scopeMicrositeHref(href, basePath = '') {
+	const raw = cleanText(href);
+	if (!raw) return '';
+	if (!raw.startsWith('/') || raw.startsWith('//')) return raw;
+	return buildMicrositeChildHref(basePath, raw);
+}
+
+/**
+ * @param {any[]} [assetBuckets]
+ * @param {{ basePath?: string; internalizeTbag?: boolean }} [options]
+ */
+export function scopeGroupAssetBuckets(
+	assetBuckets = [],
+	{ basePath = '', internalizeTbag = false } = {}
+) {
+	const cleanBase = normalizeMicrositeBasePath(basePath);
+	const mapAsset = (asset) => {
+		if (!asset?.isLink) return asset;
+		const sourceHref = cleanText(asset?.metadata?.source_url);
+		const currentHref = cleanText(asset.href || asset.external_url);
+		let nextHref = currentHref;
+		if (internalizeTbag) {
+			if (isTbagLegacyUrl(currentHref)) {
+				nextHref = mapTbagLegacyUrl(currentHref);
+			} else if ((!currentHref || currentHref === '/assets') && isTbagLegacyUrl(sourceHref)) {
+				nextHref = mapTbagLegacyUrl(sourceHref);
+			}
+		}
+		const scopedHref = scopeMicrositeHref(nextHref, cleanBase);
+		if (!scopedHref || (scopedHref === asset.href && scopedHref === asset.external_url)) {
+			return asset;
+		}
+		return {
+			...asset,
+			href: scopedHref,
+			external_url: scopedHref
+		};
+	};
+	const mapAssets = (assets = []) => (Array.isArray(assets) ? assets.map(mapAsset) : assets);
+
+	return (Array.isArray(assetBuckets) ? assetBuckets : []).map((bucket) => ({
+		...bucket,
+		assets: mapAssets(bucket.assets),
+		image_assets: mapAssets(bucket.image_assets),
+		file_assets: mapAssets(bucket.file_assets),
+		document_assets: mapAssets(bucket.document_assets),
+		link_assets: mapAssets(bucket.link_assets)
+	}));
+}
+
+/**
+ * @param {any} value
+ * @returns {'all' | 'files' | 'links'}
+ */
+export function normalizeMicrositeResourcePanel(value) {
+	const normalized = cleanText(value).toLowerCase();
+	if (normalized === 'files' || normalized === 'links') {
+		return normalized;
+	}
+	return 'all';
+}
+
+/**
+ * @param {{ get: (name: string) => string | null } | URLSearchParams | URL | { searchParams?: { get: (name: string) => string | null } } | string | null | undefined} [input]
+ * @returns {{ panel: 'all' | 'files' | 'links'; query: string }}
+ */
+export function parseMicrositeResourceFilterState(input) {
+	const searchParams =
+		input && typeof input === 'object' && typeof (/** @type {any} */ (input).get) === 'function'
+			? /** @type {{ get: (name: string) => string | null }} */ (input)
+			: input &&
+				  typeof input === 'object' &&
+				  typeof (/** @type {any} */ (input).searchParams?.get) === 'function'
+				? /** @type {{ get: (name: string) => string | null }} */ (
+						/** @type {any} */ (input).searchParams
+					)
+				: typeof input === 'string'
+					? new URLSearchParams(input)
+					: new URLSearchParams();
+
+	return {
+		panel: normalizeMicrositeResourcePanel(searchParams.get('panel')),
+		query: cleanText(searchParams.get('q'))
+	};
+}
+
+/**
+ * @param {URL | string} urlInput
+ * @param {{ panel?: string; query?: string }} [state]
+ * @returns {URL}
+ */
+export function applyMicrositeResourceFilterUrlState(urlInput, { panel = 'all', query = '' } = {}) {
+	const nextUrl =
+		urlInput instanceof URL
+			? new URL(urlInput.toString())
+			: new URL(String(urlInput || DEFAULT_ORIGIN), DEFAULT_ORIGIN);
+	const normalizedPanel = normalizeMicrositeResourcePanel(panel);
+	const normalizedQuery = cleanText(query);
+
+	if (normalizedPanel === 'all') {
+		nextUrl.searchParams.delete('panel');
+	} else {
+		nextUrl.searchParams.set('panel', normalizedPanel);
+	}
+
+	if (normalizedQuery) {
+		nextUrl.searchParams.set('q', normalizedQuery);
+	} else {
+		nextUrl.searchParams.delete('q');
+	}
+
+	return nextUrl;
+}
+
+/**
+ * @param {any} href
+ * @param {{ basePath?: string; origin?: string }} [options]
+ */
+export function isSameOriginMicrositeHref(href, { basePath = '', origin = DEFAULT_ORIGIN } = {}) {
+	const raw = cleanText(href);
+	if (!raw) return false;
+	if (raw.startsWith('#')) return true;
+	if (raw.startsWith('/') && !raw.startsWith('//')) return true;
+	if (!/^https?:\/\//i.test(raw)) return false;
+
+	try {
+		const currentOrigin = new URL(origin || DEFAULT_ORIGIN).origin;
+		const parsedTarget = new URL(raw);
+		if (parsedTarget.origin !== currentOrigin) return false;
+		const cleanBase = normalizeMicrositeBasePath(basePath);
+		if (!cleanBase) return true;
+		return parsedTarget.pathname === cleanBase || parsedTarget.pathname.startsWith(`${cleanBase}/`);
+	} catch {
+		return false;
+	}
 }
 
 function getRelativeMicrositePath(pathname, basePath = '') {
@@ -395,13 +563,18 @@ export function resolveMicrositeActionHref(
 	const group = site?.group && typeof site.group === 'object' ? site.group : {};
 	const isTbagSite = cleanText(siteConfig.site_variant).toLowerCase() === 'tbag';
 	const resolvedBase = cleanText(basePath || site?.basePath);
+	const groupSlug = cleanText(group?.slug);
+	const isGroupPublished = group?.is_published !== false;
 
 	const configured = cleanText(block?.button_url || block?.href);
 	let internalized = isTbagSite ? mapTbagLegacyUrl(configured) : configured;
 
 	if (!internalized) {
 		if (block?.type === 'volunteer') {
-			internalized = group?.slug ? `/volunteer/groups/${encodeURIComponent(group.slug)}` : '';
+			internalized =
+				groupSlug && isGroupPublished && caps.hasVolunteerEvents
+					? `/volunteer/groups/${encodeURIComponent(groupSlug)}`
+					: '';
 		} else if (block?.type === 'updates') {
 			internalized = '/updates';
 		} else if (block?.type === 'resources') {
@@ -416,6 +589,18 @@ export function resolveMicrositeActionHref(
 						currentPathname,
 						basePath: resolvedBase
 					});
+		}
+	} else if (!isGroupPublished && groupSlug) {
+		const encodedSlug = encodeURIComponent(groupSlug).toLowerCase();
+		const lowerSlug = groupSlug.toLowerCase();
+		const [pathPart, hashPart = ''] = internalized.split('#', 2);
+		const [pathnamePart, searchPart = ''] = pathPart.split('?', 2);
+		const normalizedConfiguredPath = normalizeMicrositePathname(pathnamePart).toLowerCase();
+		if (
+			normalizedConfiguredPath === `/groups/${encodedSlug}/news` ||
+			normalizedConfiguredPath === `/groups/${lowerSlug}/news`
+		) {
+			internalized = `/updates${searchPart ? `?${searchPart}` : ''}${hashPart ? `#${hashPart}` : ''}`;
 		}
 	}
 
@@ -436,18 +621,37 @@ export function resolveMicrositeActionHref(
 		const [pathAndQuery, rawHash = ''] = internalized.split('#', 2);
 		const [rawPath] = pathAndQuery.split('?', 1);
 		const normalizedPath = normalizeMicrositePathname(rawPath);
+		if (
+			group?.slug &&
+			normalizedPath.toLowerCase() ===
+				`/volunteer/groups/${encodeURIComponent(group.slug).toLowerCase()}` &&
+			(!isGroupPublished || !caps.hasVolunteerEvents)
+		) {
+			return '';
+		}
 		const relativePath = getRelativeMicrositePath(normalizedPath, resolvedBase);
 		const lowerHash = rawHash ? `#${rawHash.toLowerCase()}` : '';
 
+		const isPlatformGlobalPath =
+			normalizedPath === '/volunteer' ||
+			normalizedPath.startsWith('/volunteer/') ||
+			normalizedPath === '/donate' ||
+			normalizedPath.startsWith('/donate/') ||
+			normalizedPath === '/groups' ||
+			normalizedPath.startsWith('/groups/') ||
+			normalizedPath === '/ride' ||
+			normalizedPath.startsWith('/ride/');
+
 		const isMicrositePage = Boolean(
-			relativePath === '/' ||
-			MICROSITE_BUILTIN_CHILD_PATHS.has(relativePath) ||
-			(Array.isArray(siteConfig.site_pages) &&
-				siteConfig.site_pages.some(
-					(page) =>
-						page?.slug &&
-						(relativePath === `/${page.slug}` || relativePath.startsWith(`/${page.slug}/`))
-				))
+			!isPlatformGlobalPath &&
+			(relativePath === '/' ||
+				MICROSITE_BUILTIN_CHILD_PATHS.has(relativePath) ||
+				(Array.isArray(siteConfig.site_pages) &&
+					siteConfig.site_pages.some(
+						(page) =>
+							page?.slug &&
+							(relativePath === `/${page.slug}` || relativePath.startsWith(`/${page.slug}/`))
+					)))
 		);
 
 		if (relativePath === '/join' && lowerHash === '#donate') {
