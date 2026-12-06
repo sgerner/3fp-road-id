@@ -14,6 +14,16 @@ function staleEmailCampaignCutoff(now = new Date(), leaseMs = EMAIL_CAMPAIGN_CLA
 	return new Date(timestamp - leaseMs).toISOString();
 }
 
+function isMissingAudienceFiltersColumnError(error) {
+	const code = String(error?.code || '').trim();
+	const message = String(error?.message || error?.details || '').trim();
+	return (
+		code === '42703' ||
+		code === 'PGRST204' ||
+		/audience_filters.*does not exist|could not find.*audience_filters/i.test(message)
+	);
+}
+
 export async function recoverStaleEmailCampaignClaims({
 	serviceSupabase,
 	now = new Date(),
@@ -22,12 +32,24 @@ export async function recoverStaleEmailCampaignClaims({
 	const recoveryTime = now instanceof Date ? now : new Date(now);
 	const updatedAt = recoveryTime.toISOString();
 	const staleBefore = staleEmailCampaignCutoff(recoveryTime, leaseMs);
-	const { data, error } = await serviceSupabase
-		.from('group_membership_emails')
-		.update({ status: 'failed', updated_at: updatedAt })
-		.eq('status', 'sending')
-		.lt('updated_at', staleBefore)
-		.select('id');
+	const runRecoveryQuery = async (excludeGroupUpdates) => {
+		let query = serviceSupabase
+			.from('group_membership_emails')
+			.update({ status: 'failed', updated_at: updatedAt })
+			.eq('status', 'sending')
+			.lt('updated_at', staleBefore);
+		if (excludeGroupUpdates && typeof query.or === 'function') {
+			query = query.or(
+				'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
+			);
+		}
+		return query.select('id');
+	};
+
+	let { data, error } = await runRecoveryQuery(true);
+	if (error && isMissingAudienceFiltersColumnError(error)) {
+		({ data, error } = await runRecoveryQuery(false));
+	}
 	if (error) throw new Error(error.message);
 	return data || [];
 }
