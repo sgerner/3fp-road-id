@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
-FROM node:24-bookworm-slim AS build
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 LABEL org.3fp.service="web"
 
 WORKDIR /app
@@ -20,7 +20,7 @@ ENV NODE_ENV=production
 RUN --mount=type=secret,id=production_env,target=/app/.env,required=true npm run build
 RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules/.vite && chmod -R a-w,a+rX ./docs/3ftwiki
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 LABEL org.3fp.service="web"
 
 WORKDIR /app
@@ -33,6 +33,14 @@ COPY --from=build --chown=node:node /app/build ./build
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki
+
+ARG GIT_COMMIT=unknown
+ARG BUILD_CREATED=unknown
+LABEL org.opencontainers.image.source="https://github.com/sgerner/3fp-road-id"
+LABEL org.opencontainers.image.revision="${GIT_COMMIT}"
+LABEL org.opencontainers.image.created="${BUILD_CREATED}"
+LABEL org.opencontainers.image.base.name="docker.io/library/node:24-bookworm-slim"
+LABEL org.opencontainers.image.base.digest="sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f"
 
 USER node
 

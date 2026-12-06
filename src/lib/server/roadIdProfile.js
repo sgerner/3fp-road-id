@@ -3,7 +3,7 @@ import { isDigitalRoadIdCode } from '#lib/utils/roadId.js';
 
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 export const ALLOWED_BLOOD_TYPES = new Set(['', ...BLOOD_TYPE_OPTIONS]);
-export const ROAD_ID_CODE_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
+const ROAD_ID_CODE_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
 
 const MAX_NAME_LENGTH = 200;
 const MAX_PHONE_LENGTH = 64;
@@ -34,7 +34,7 @@ function sanitizePublicRiderName(value, maxLength = MAX_NAME_LENGTH) {
 	return cleaned;
 }
 
-export function normalizeMedicationToken(value) {
+function normalizeMedicationToken(value) {
 	const trimmed = String(value ?? '').trim();
 	if (!trimmed) return '';
 	return trimmed.toLowerCase() === 'asprin' ? 'Aspirin' : trimmed;
@@ -561,210 +561,6 @@ export async function upsertOwnProfileRow(
 	}
 
 	return result;
-}
-
-/**
- * Saves road_id_profiles and emergency_contacts using the authenticated user's
- * RLS-bound Supabase client. Always ensures road_id_profiles exists first so
- * emergency_contacts RLS policies pass even when zero bracelets are claimed.
- * @param {any} supabase
- * @param {string} userId
- * @param {{
- *   fullName?: any,
- *   phone?: any,
- *   safety?: any,
- *   existingRoadId?: Record<string, any> | null,
- *   existingContacts?: Record<string, any>[],
- *   allowBlankIdentity?: boolean
- * }} [options]
- */
-export async function saveUnifiedRiderSafety(
-	supabase,
-	userId,
-	{ safety, existingRoadId = undefined, existingContacts = undefined } = {}
-) {
-	let currentRoadId = existingRoadId;
-	let currentContacts = existingContacts;
-
-	const hasSafetyObject = Boolean(safety) && typeof safety === 'object' && !Array.isArray(safety);
-	const hasContactsList =
-		typeof safety?.hasContactsList === 'boolean'
-			? safety.hasContactsList
-			: hasSafetyObject && Array.isArray(safety.emergency_contacts);
-
-	if (currentRoadId === undefined || (hasContactsList && currentContacts === undefined)) {
-		const loaded = await loadRiderSafetyState(supabase, userId);
-		if (currentRoadId === undefined) currentRoadId = loaded.roadIdProfile;
-		if (currentContacts === undefined) currentContacts = loaded.emergencyContacts;
-	}
-
-	const hasEmergencyName =
-		typeof safety?.hasEmergencyName === 'boolean'
-			? safety.hasEmergencyName
-			: hasSafetyObject &&
-				Object.prototype.hasOwnProperty.call(safety, 'full_name') &&
-				safety.full_name !== undefined;
-	const rawEmergencyName =
-		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_full_name')
-			? safety.emergency_full_name
-			: safety?.full_name;
-
-	const hasEmergencyPhone =
-		typeof safety?.hasEmergencyPhone === 'boolean'
-			? safety.hasEmergencyPhone
-			: hasSafetyObject &&
-				Object.prototype.hasOwnProperty.call(safety, 'phone') &&
-				safety.phone !== undefined;
-	const rawEmergencyPhone =
-		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_phone')
-			? safety.emergency_phone
-			: safety?.phone;
-
-	const hasBloodType =
-		typeof safety?.hasBloodType === 'boolean'
-			? safety.hasBloodType
-			: Boolean(safety?.hasMedicalFields) ||
-				(hasSafetyObject &&
-					Object.prototype.hasOwnProperty.call(safety, 'blood_type') &&
-					safety.blood_type !== undefined);
-	const hasAllergies =
-		typeof safety?.hasAllergies === 'boolean'
-			? safety.hasAllergies
-			: Boolean(safety?.hasMedicalFields) ||
-				(hasSafetyObject &&
-					Object.prototype.hasOwnProperty.call(safety, 'allergies') &&
-					safety.allergies !== undefined);
-	const hasMedication =
-		typeof safety?.hasMedication === 'boolean'
-			? safety.hasMedication
-			: Boolean(safety?.hasMedicalFields) ||
-				(hasSafetyObject &&
-					Object.prototype.hasOwnProperty.call(safety, 'medication') &&
-					safety.medication !== undefined);
-
-	/** @type {Record<string, any>} */
-	const roadIdColumns = {};
-	if (hasEmergencyName) {
-		roadIdColumns.full_name = sanitizePublicRiderName(rawEmergencyName, MAX_NAME_LENGTH);
-	}
-	if (hasEmergencyPhone) {
-		roadIdColumns.phone = normalizeContactPhoneInput(rawEmergencyPhone);
-	}
-	if (hasBloodType) {
-		roadIdColumns.blood_type = cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH);
-	}
-	if (hasAllergies) {
-		roadIdColumns.allergies = cleanText(safety.allergies, MAX_MEDICAL_TEXT_LENGTH);
-	}
-	if (hasMedication) {
-		roadIdColumns.medication = formatMedicationList(safety.medication);
-	}
-
-	const hasRoadIdColumnUpdates = Object.keys(roadIdColumns).length > 0;
-	const needsParentRoadIdRow =
-		!currentRoadId &&
-		hasContactsList &&
-		Array.isArray(safety?.emergency_contacts) &&
-		safety.emergency_contacts.length > 0;
-
-	let savedRoadId = currentRoadId ?? null;
-	if (hasRoadIdColumnUpdates) {
-		const roadIdResult = await supabase
-			.from('road_id_profiles')
-			.upsert({ user_id: userId, ...roadIdColumns }, { onConflict: 'user_id' })
-			.select('user_id,full_name,phone,blood_type,allergies,medication')
-			.single();
-		if (roadIdResult.error) throw roadIdResult.error;
-		savedRoadId = roadIdResult.data;
-	} else if (needsParentRoadIdRow) {
-		const initResult = await supabase
-			.from('road_id_profiles')
-			.upsert({ user_id: userId }, { onConflict: 'user_id', ignoreDuplicates: true })
-			.select('user_id,full_name,phone,blood_type,allergies,medication')
-			.single();
-		if (initResult.error) {
-			if (initResult.error.code === 'PGRST116') {
-				const existingRes = await supabase
-					.from('road_id_profiles')
-					.select('user_id,full_name,phone,blood_type,allergies,medication')
-					.eq('user_id', userId)
-					.maybeSingle();
-				if (existingRes.error) throw existingRes.error;
-				savedRoadId = existingRes.data ?? null;
-			} else {
-				throw initResult.error;
-			}
-		} else {
-			savedRoadId = initResult.data;
-		}
-	}
-
-	let savedContacts = sortEmergencyContacts(currentContacts ?? []);
-	if (hasContactsList) {
-		const ownedById = new Map(
-			(currentContacts ?? [])
-				.filter((row) => row?.id !== null && row?.id !== undefined)
-				.map((row) => [String(row.id), row])
-		);
-
-		const retainedIds = new Set();
-		for (const item of safety.emergency_contacts) {
-			if (item.id !== null && item.id !== undefined && ownedById.has(String(item.id))) {
-				retainedIds.add(String(item.id));
-			}
-		}
-
-		const idsToDelete = [...ownedById.keys()].filter((idKey) => !retainedIds.has(idKey));
-		for (const idKey of idsToDelete) {
-			const target = ownedById.get(idKey);
-			if (!target) continue;
-			const deleteRes = await supabase
-				.from('emergency_contacts')
-				.delete()
-				.eq('id', target.id)
-				.eq('profile_id', userId);
-			if (deleteRes.error) throw deleteRes.error;
-		}
-
-		const finalContacts = [];
-		for (const item of safety.emergency_contacts) {
-			const idKey = item.id !== null && item.id !== undefined ? String(item.id) : null;
-			const contactFields = {
-				contact_name: item.contact_name,
-				contact_phone: item.contact_phone,
-				contact_relationship: item.contact_relationship
-			};
-			const target = idKey ? ownedById.get(idKey) : undefined;
-			if (idKey && target) {
-				const updateRes = await supabase
-					.from('emergency_contacts')
-					.update(contactFields)
-					.eq('id', target.id)
-					.eq('profile_id', userId)
-					.select('id,profile_id,contact_name,contact_phone,contact_relationship')
-					.single();
-				if (updateRes.error) throw updateRes.error;
-				finalContacts.push(updateRes.data);
-			} else {
-				const insertRes = await supabase
-					.from('emergency_contacts')
-					.insert({
-						profile_id: userId,
-						...contactFields
-					})
-					.select('id,profile_id,contact_name,contact_phone,contact_relationship')
-					.single();
-				if (insertRes.error) throw insertRes.error;
-				finalContacts.push(insertRes.data);
-			}
-		}
-		savedContacts = sortEmergencyContacts(finalContacts);
-	}
-
-	return {
-		roadIdProfile: savedRoadId,
-		emergencyContacts: savedContacts
-	};
 }
 
 /**

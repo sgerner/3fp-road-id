@@ -55,12 +55,7 @@ registerHooks({
 	}
 });
 
-const {
-	STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS,
-	reconcileMerchRefundByPaymentIntentId,
-	reconcileMerchStripeRefundEvent,
-	refundMerchOrder
-} = await import('./merch.js');
+const { reconcileMerchStripeRefundEvent, refundMerchOrder } = await import('./merch.js');
 
 const execFileAsync = promisify(execFile);
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
@@ -102,7 +97,7 @@ test(
 		};
 
 		runSync(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
-		runSync(databaseUrl, `drop database if exists ${dbName};`);
+		runSync(databaseUrl, `drop database if exists ${dbName} with (force);`);
 		runSync(databaseUrl, `create database ${dbName};`);
 		url.pathname = `/${dbName}`;
 		const testDbUrl = url.toString();
@@ -813,7 +808,7 @@ test(
 				}
 			};
 			const t0 = new Date('2026-11-29T00:00:00.000Z');
-			const t25h = new Date(t0.getTime() + STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS + 7_200_000);
+			const t25h = new Date(t0.getTime() + 25 * 60 * 60 * 1000);
 			await assert.rejects(
 				async () =>
 					refundMerchOrder({
@@ -896,7 +891,7 @@ test(
 			//      and preserves `checkout_state = 'refunded'` against late payment replay.
 			//    - `admit_merch_checkout_attempt` re-admits unbound unpaid `canceled` drafts to `status = 'pending'`, `checkout_state = 'admitted'`,
 			//      while bound `canceled` orders stay `status = 'canceled'` and `checkout_state = 'canceled'`.
-			//    - `reconcileMerchRefundByPaymentIntentId` reconciles paginated Stripe refunds through `reconcile_merch_stripe_refund`.
+			//    - `reconcileMerchStripeRefundEvent` reconciles paginated Stripe refunds through `reconcile_merch_stripe_refund`.
 			const orderCanceledUnboundId = '00000000-0000-0000-0000-000000000209';
 			const orderCanceledBoundId = '00000000-0000-0000-0000-000000000210';
 			const orderCheckoutStateRefundId = '00000000-0000-0000-0000-000000000211';
@@ -966,69 +961,57 @@ test(
 			assert.equal(blockedBoundCancel.status, 'canceled');
 			assert.equal(blockedBoundCancel.checkout_state, 'canceled');
 
-			const pgPiAdapter = {
-				...pgSupabase,
-				from(/** @type {string} */ table) {
-					assert.equal(table, 'merch_orders');
-					return {
-						select() {
-							return {
-								eq(/** @type {string} */ col, /** @type {string} */ val) {
-									assert.equal(col, 'stripe_payment_intent_id');
+			const piReconcileRes = await reconcileMerchStripeRefundEvent(
+				{
+					type: 'charge.refunded',
+					account: 'acct_main',
+					data: {
+						object: {
+							id: 'ch_db_211',
+							object: 'charge',
+							payment_intent: 'pi_db_211',
+							refunds: { object: 'list', data: [], has_more: true }
+						}
+					}
+				},
+				{
+					supabase: pgSupabase,
+					stripeClient: {
+						refunds: {
+							async list(/** @type {any} */ params) {
+								if (!params.starting_after) {
 									return {
-										async maybeSingle() {
-											const raw = await runAsync(
-												testDbUrl,
-												`set role service_role; select to_jsonb(merch_orders.*) from public.merch_orders where stripe_payment_intent_id = ${sqlLiteral(val)} limit 1;`
-											);
-											const line = raw.split('\n').pop() || '';
-											return { data: line ? JSON.parse(line) : null, error: null };
-										}
+										data: [
+											{
+												id: 're_db_211_a',
+												object: 'refund',
+												payment_intent: 'pi_db_211',
+												amount: 1800,
+												status: 'succeeded',
+												metadata: { order_id: orderCheckoutStateRefundId }
+											}
+										],
+										has_more: true
 									};
 								}
-							};
-						}
-					};
-				}
-			};
-
-			const piReconcileRes = await reconcileMerchRefundByPaymentIntentId('pi_db_211', {
-				supabase: pgPiAdapter,
-				stripeClient: {
-					refunds: {
-						async list(/** @type {any} */ params) {
-							if (!params.starting_after) {
 								return {
 									data: [
 										{
-											id: 're_db_211_a',
+											id: 're_db_211_b',
 											object: 'refund',
 											payment_intent: 'pi_db_211',
-											amount: 1800,
+											amount: 1200,
 											status: 'succeeded',
 											metadata: { order_id: orderCheckoutStateRefundId }
 										}
 									],
-									has_more: true
+									has_more: false
 								};
 							}
-							return {
-								data: [
-									{
-										id: 're_db_211_b',
-										object: 'refund',
-										payment_intent: 'pi_db_211',
-										amount: 1200,
-										status: 'succeeded',
-										metadata: { order_id: orderCheckoutStateRefundId }
-									}
-								],
-								has_more: false
-							};
 						}
 					}
 				}
-			});
+			);
 			assert.equal(piReconcileRes.ok, true);
 			assert.equal(piReconcileRes.refunded, true);
 			assert.equal(piReconcileRes.refundedAmountCents, 3000);
@@ -1047,11 +1030,7 @@ test(
 			assert.equal(afterCheckoutReplay.payment_status, 'refunded');
 			assert.equal(afterCheckoutReplay.checkout_state, 'refunded');
 		} finally {
-			runSync(
-				databaseUrl,
-				`select pg_terminate_backend(pid) from pg_stat_activity where datname = '${dbName}' and pid <> pg_backend_pid();`
-			);
-			runSync(databaseUrl, `drop database if exists ${dbName};`);
+			runSync(databaseUrl, `drop database if exists ${dbName} with (force);`);
 		}
 	}
 );
