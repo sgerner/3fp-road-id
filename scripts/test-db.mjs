@@ -179,7 +179,7 @@ export function verifySupabaseTestSqlInventory(options = {}) {
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {boolean}
  */
-function isCiEnvironment(env = process.env) {
+export function isCiEnvironment(env = process.env) {
 	const raw = env?.CI;
 	if (!raw) return false;
 	const normalized = String(raw).trim().toLowerCase();

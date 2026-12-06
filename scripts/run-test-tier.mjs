@@ -14,9 +14,11 @@ const TEST_SUITE_DIRECTORIES = ['src/lib/server', 'src/lib/security'];
 const PLAYWRIGHT_IMPORT_PATTERN =
 	/^\s*import\s+(?:[^;\r\n]*?\s+from\s+)?['"]playwright['"]|\bimport\(\s*['"]playwright['"]\s*\)/m;
 const WEBHOOK_ENV_PATTERN =
-	/\bprocess\.env(?:\.(?:ACCOUNTING_TEST_WEBHOOK_URL|ACCOUNTING_TEST_WEBHOOK_SECRET)\b|\[['"](?:ACCOUNTING_TEST_WEBHOOK_URL|ACCOUNTING_TEST_WEBHOOK_SECRET)['"]\])/;
+	/\bprocess\.env(?:\.(?:ACCOUNTING_TEST_WEBHOOK_URL|ACCOUNTING_TEST_WEBHOOK_SECRET|ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET)\b|\[['"](?:ACCOUNTING_TEST_WEBHOOK_URL|ACCOUNTING_TEST_WEBHOOK_SECRET|ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET)['"]\])/;
 const DATABASE_ENV_PATTERN =
 	/\bprocess\.env(?:\.(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b|\[['"](?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)['"]\])/;
+const STRIPE_WEBHOOK_ROUTE_IMPORT_PATTERN =
+	/^\s*import\s+(?:[^;\r\n]*?\s+from\s+)?['"][^'"]*routes\/api\/stripe\/webhook\/\+server\.js['"]|\bimport\(\s*['"][^'"]*routes\/api\/stripe\/webhook\/\+server\.js['"]\s*\)/m;
 
 /**
  * Classifies a `.test.js` source string into its isolated execution phase.
@@ -69,6 +71,32 @@ export function discoverTestSuiteFiles(rootDir = DEFAULT_ROOT_DIR) {
 	}
 
 	return discovered;
+}
+
+/**
+ * Discovers all `.test.js` suites that exercise `/api/stripe/webhook` either via live
+ * `ACCOUNTING_TEST_*` webhook environment probes or by importing `routes/api/stripe/webhook/+server.js`.
+ *
+ * @param {string} [rootDir]
+ * @returns {string[]}
+ */
+export function discoverStripeWebhookSuites(rootDir = DEFAULT_ROOT_DIR) {
+	const webhookPartition = new Set(partitionTestSuites(rootDir).webhook);
+	/** @type {string[]} */
+	const suites = [];
+
+	for (const relativePath of discoverTestSuiteFiles(rootDir)) {
+		if (webhookPartition.has(relativePath)) {
+			suites.push(relativePath);
+			continue;
+		}
+		const source = fs.readFileSync(path.join(rootDir, relativePath), 'utf8');
+		if (STRIPE_WEBHOOK_ROUTE_IMPORT_PATTERN.test(source)) {
+			suites.push(relativePath);
+		}
+	}
+
+	return suites;
 }
 
 /**
