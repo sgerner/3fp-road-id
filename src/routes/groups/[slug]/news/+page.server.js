@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import {
+	canViewerReadPrivateGroupNews,
 	getGroupBySlug,
 	getGroupNewsClient,
 	getGroupNewsPublicReadClient,
@@ -23,12 +24,17 @@ export const load = async ({ params, cookies, url }) => {
 		throw error(404, 'Group not found.');
 	}
 
+	const canReadPrivate = isAuthenticated
+		? await canViewerReadPrivateGroupNews(supabase, group.id, user.id)
+		: false;
+
 	const { page, search, openSlug } = parseGroupNewsArchiveSearchParams(url.searchParams);
 	const micrositeSlug = normalizeMicrositeSlug(group.microsite_slug);
 	const basePath = micrositeSlug ? `/${encodeURIComponent(micrositeSlug)}` : '';
 
 	const archive = await loadGroupNewsArchive(readClient, group.id, {
 		isPublic: !isAuthenticated,
+		includePrivate: canReadPrivate,
 		clampPage: true,
 		page,
 		pageSize: ARCHIVE_PAGE_SIZE,

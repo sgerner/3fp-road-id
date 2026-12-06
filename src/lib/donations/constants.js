@@ -1,4 +1,5 @@
 export const MAIN_ORG_DONATION_ACCOUNT_ID = 'main';
+export const MAIN_ORG_GROUP_SLUG = '3-feet-please';
 export const MAIN_ORG_NAME = '3 Feet Please';
 export const MAIN_ORG_LEGAL_NAME = 'CycleSafe Coalition';
 export const MAIN_ORG_EIN = '99-3658890';
@@ -8,6 +9,18 @@ function cleanDonationGroupSlug(value) {
 	return String(value || '')
 		.trim()
 		.toLowerCase();
+}
+
+export function isFlagshipGroupSlug(value) {
+	return cleanDonationGroupSlug(value) === MAIN_ORG_GROUP_SLUG;
+}
+
+export function resolveDonateAgainHref(groupSlug) {
+	const cleaned = cleanDonationGroupSlug(groupSlug);
+	if (!cleaned || isFlagshipGroupSlug(cleaned)) {
+		return '/donate';
+	}
+	return `/groups/${encodeURIComponent(cleaned)}/donate`;
 }
 
 export function resolveDonationGroupSlug(searchParams) {

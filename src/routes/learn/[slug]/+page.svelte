@@ -1,8 +1,9 @@
 <script>
 	import { tick, untrack } from 'svelte';
+	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
-	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -25,11 +26,21 @@
 	} from '#lib/seo';
 
 	const { data, form } = $props();
+	const assistantContext = getAssistantContext();
 	let showVersionHistory = $state(false);
 	let tocExpanded = $state(false);
 	let tocAnnouncement = $state('');
 	let failedCoverUrl = $state('');
 	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	$effect(() => {
+		if (data?.viewingRevision) return;
+		return assistantContext.register(() => ({
+			mode: 'learn-article',
+			articleSlug: data?.article?.slug || '',
+			articleTitle: data?.article?.title || ''
+		}));
+	});
 
 	$effect(() => {
 		const slug = data?.article?.slug ?? '';
@@ -354,6 +365,26 @@
 		};
 	}
 
+	function realignHashScrollTarget() {
+		if (typeof window === 'undefined' || !proseEl) return;
+		const rawHash = (window.location.hash || page.url?.hash || '').replace(/^#+/, '').trim();
+		if (!rawHash) return;
+		let decodedId = rawHash;
+		try {
+			decodedId = decodeURIComponent(rawHash).trim();
+		} catch {
+			/* Keep rawHash if malformed percent-encoding */
+		}
+		if (!decodedId) return;
+		const target = document.getElementById(decodedId);
+		if (!target || !proseEl.contains(target)) return;
+		focusScrollTarget(target, { scroll: true, focus: false, behavior: 'instant' });
+		if (/^H[1-6]$/i.test(target.tagName) && target.id) {
+			activeHeadingId = target.id;
+		}
+		onScroll();
+	}
+
 	$effect(() => {
 		const content = data.article.bodyHtml;
 		let cancelled = false;
@@ -364,11 +395,17 @@
 			if (!cancelled && content) {
 				cleanupProse = enhanceLearnProse(proseEl);
 				setupScrollSpy();
+				realignHashScrollTarget();
 				onScroll();
 			}
 		});
+		const handleHashChange = () => {
+			realignHashScrollTarget();
+		};
+		window.addEventListener('hashchange', handleHashChange);
 		return () => {
 			cancelled = true;
+			window.removeEventListener('hashchange', handleHashChange);
 			cleanupProse?.();
 			observer?.disconnect();
 		};
@@ -499,7 +536,7 @@
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<div class="@container">
 		<header
-			class="bg-primary-500 text-surface-950 rounded-none {hasVisibleCoverImage
+			class="bg-primary-500 text-surface-950 {hasVisibleCoverImage
 				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
 				: 'grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]'}"
 		>
@@ -649,10 +686,6 @@
 			class:article-page-root--with-toc={outline.allHeadings.length > 0}
 		>
 			<div class="article-main">
-				{#if !data.viewingRevision}
-					<ArticleAssistant articleSlug={data.article.slug} articleTitle={data.article.title} />
-				{/if}
-
 				<!-- ── MOBILE-ONLY TOC ACCORDION ──────────────────────────────── -->
 				{#if outline.allHeadings.length}
 					<details class="border-surface-800 bg-surface-950 border-2 xl:hidden">
@@ -672,7 +705,7 @@
 						>
 							{#each visibleTocHeadings as heading (heading.id)}
 								<a
-									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold wrap-anywhere transition hover:no-underline"
+									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 flex items-center px-3 py-2 text-sm font-bold wrap-anywhere transition hover:no-underline pointer-coarse:min-h-11"
 									href={`#${heading.id}`}
 									onclick={() => {
 										const el = document.querySelector('details.xl\\:hidden');
@@ -700,11 +733,7 @@
 				{/if}
 
 				<!-- ── ARTICLE BODY ────────────────────────────────────────────── -->
-				<div
-					class="learn-article-body {!data.viewingRevision
-						? 'border-surface-800 border-t-2 pt-8'
-						: ''}"
-				>
+				<div class="learn-article-body">
 					{#key data.article.bodyHtml}
 						<div class="prose prose-invert learn-prose max-w-none" bind:this={proseEl}>
 							{@html data.article.bodyHtml}
@@ -803,7 +832,7 @@
 					</div>
 					<a
 						href={`/learn/category/${data.article.category_slug}`}
-						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 text-sm font-black uppercase hover:no-underline"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 text-sm font-black uppercase hover:no-underline pointer-coarse:min-h-11"
 					>
 						View category <IconArrowRight class="h-4 w-4 shrink-0" />
 					</a>
@@ -879,7 +908,7 @@
 								</p>
 							{/if}
 							<button
-								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 self-start px-7 py-3 text-sm font-black tracking-wide uppercase transition"
+								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 self-start px-7 py-3 text-sm font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
 								type="submit"
 							>
 								Post comment
@@ -975,7 +1004,7 @@
 								</a>
 								{#if data.canEdit}
 									<a
-										class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 border-2 px-4 py-2 text-xs font-black tracking-wider uppercase transition hover:no-underline"
+										class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center border-2 px-4 py-2 text-xs font-black tracking-wider uppercase transition hover:no-underline pointer-coarse:min-h-11"
 										href={`/learn/${data.article.slug}/edit?fromRevision=${revision.id}`}
 									>
 										Open this revision in editor
@@ -1105,7 +1134,9 @@
 	.learn-prose :global(h1),
 	.learn-prose :global(h2),
 	.learn-prose :global(h3),
-	.learn-prose :global(h4) {
+	.learn-prose :global(h4),
+	.learn-prose :global(h5),
+	.learn-prose :global(h6) {
 		text-align: left;
 		scroll-margin-top: 8rem;
 		overflow-wrap: anywhere;
