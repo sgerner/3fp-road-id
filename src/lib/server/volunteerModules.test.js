@@ -587,6 +587,152 @@ test('CommunicationsStep.svelte server render preserves immediate and scheduled 
 	assert.equal(findButtonsByText(eventFormDoc, 'Add scheduled email').length, 1);
 });
 
+test('VolunteerEventForm.svelte renders matching status copy in #volunteer-form-status-note and #volunteer-form-action-bar across create and edit states', async () => {
+	const { default: VolunteerEventForm } =
+		await import('../components/volunteer/VolunteerEventForm.svelte');
+
+	const baseEventDetails = {
+		title: '',
+		slug: '',
+		summary: '',
+		description: '',
+		eventTypeSlug: 'ride',
+		hostGroupId: '',
+		status: 'draft',
+		maxVolunteers: '',
+		requireSignupApproval: false,
+		waitlistEnabled: true,
+		eventStart: '',
+		eventEnd: '',
+		timezone: 'America/Phoenix',
+		locationName: '',
+		locationAddress: '',
+		latitude: '',
+		longitude: '',
+		contactEmail: '',
+		contactPhone: ''
+	};
+
+	const normalizeText = (/** @type {any} */ node) => getDomText(node).replace(/\s+/g, ' ').trim();
+
+	const extractStatusTexts = (/** @type {Record<string, any>} */ props) => {
+		const rendered = render(VolunteerEventForm, {
+			props: {
+				eventDetails: baseEventDetails,
+				eventTypeOptions: [{ value: 'ride', label: 'Ride' }],
+				statusOptions: [
+					{ value: 'draft', label: 'Draft' },
+					{ value: 'published', label: 'Published' }
+				],
+				timezoneOptions: ['America/Phoenix'],
+				opportunityTypeOptions: [{ value: 'coordination', label: 'Coordination' }],
+				fieldTypeOptions: [{ value: 'text', label: 'Short text' }],
+				emailTypeOptions: ['reminder'],
+				...props
+			}
+		});
+		const doc = parseDocument(rendered.body);
+		const statusNote = findDomElements(
+			doc,
+			(el) => el.attribs?.id === 'volunteer-form-status-note'
+		)[0];
+		const actionBar = findDomElements(
+			doc,
+			(el) => el.attribs?.id === 'volunteer-form-action-bar'
+		)[0];
+		assert.ok(statusNote, 'expected #volunteer-form-status-note');
+		assert.ok(actionBar, 'expected #volunteer-form-action-bar');
+		assert.match(statusNote.attribs?.class ?? '', /\bsm:hidden\b/);
+		assert.match(actionBar.attribs?.class ?? '', /\bsticky\b/);
+
+		const desktopStatusWrapper = findDomElements(
+			actionBar,
+			(el) =>
+				el.name === 'div' &&
+				/\bhidden\b/.test(el.attribs?.class ?? '') &&
+				/\bsm:block\b/.test(el.attribs?.class ?? '')
+		)[0];
+		assert.ok(
+			desktopStatusWrapper,
+			'expected desktop status wrapper inside #volunteer-form-action-bar'
+		);
+
+		const mobileText = normalizeText(statusNote);
+		const desktopText = normalizeText(desktopStatusWrapper);
+		assert.equal(mobileText, desktopText, 'expected mobile and desktop status text to match');
+		return mobileText;
+	};
+
+	const incompleteCreate = extractStatusTexts({
+		mode: 'create',
+		eventDetails: baseEventDetails
+	});
+	assert.match(incompleteCreate, /Complete required fields to publish/);
+	assert.match(incompleteCreate, /Enter an event title and start date\/time/);
+
+	const readyCreate = extractStatusTexts({
+		mode: 'create',
+		eventDetails: {
+			...baseEventDetails,
+			title: 'Canal Cleanup',
+			eventStart: '2026-12-12T09:00'
+		}
+	});
+	assert.match(readyCreate, /Ready to publish/);
+	assert.match(readyCreate, /Publish immediately or save a draft/);
+
+	const cleanEdit = extractStatusTexts({
+		mode: 'edit',
+		persistedStatus: 'published',
+		isDirty: false,
+		saving: false,
+		eventDetails: {
+			...baseEventDetails,
+			title: 'Canal Cleanup',
+			status: 'draft',
+			eventStart: '2026-12-12T09:00'
+		}
+	});
+	assert.match(cleanEdit, /All changes saved/);
+	assert.match(cleanEdit, /Current status: published/);
+	assert.match(cleanEdit, /Pending status change to draft/);
+
+	const dirtyEdit = extractStatusTexts({
+		mode: 'edit',
+		persistedStatus: 'draft',
+		isDirty: true,
+		saving: false,
+		eventDetails: {
+			...baseEventDetails,
+			title: 'Canal Cleanup',
+			status: 'draft',
+			eventStart: '2026-12-12T09:00'
+		}
+	});
+	assert.match(dirtyEdit, /Unsaved changes — save explicitly when ready/);
+
+	for (const [saveIntent, persistedStatus, expectedCopy] of [
+		['draft', 'draft', /Saving draft…/],
+		['unpublish', 'published', /Unpublishing event…/],
+		['publish', 'draft', /Publishing event…/],
+		['save', 'published', /Saving changes…/]
+	]) {
+		const savingText = extractStatusTexts({
+			mode: 'edit',
+			persistedStatus,
+			saving: true,
+			saveIntent,
+			eventDetails: {
+				...baseEventDetails,
+				title: 'Canal Cleanup',
+				status: persistedStatus,
+				eventStart: '2026-12-12T09:00'
+			}
+		});
+		assert.match(savingText, /** @type {RegExp} */ (expectedCopy));
+	}
+});
+
 test('saveVolunteerEventGraph cleans up committed child rows over /api/v1 when removed after lost POST and failed recovery GET', async () => {
 	const { createPersistedSnapshot } = await import('../volunteer/reconcile.js');
 	const { createDraftOpportunity, createDraftShift } =

@@ -1,4 +1,7 @@
 <script>
+	import { enhance } from '$app/forms';
+	import { afterNavigate } from '$app/navigation';
+	import { onMount, tick } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import MapPin from '@lucide/svelte/icons/map-pin';
@@ -11,6 +14,7 @@
 	import AlertCircle from '@lucide/svelte/icons/circle-alert';
 	import CheckCircle2 from '@lucide/svelte/icons/circle-check';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
 	const { data, form } = $props();
 
@@ -23,6 +27,72 @@
 
 	/** @type {any} */
 	let openReschedule = $state(null);
+	/** @type {HTMLDialogElement | null} */
+	let cancelDialogEl = $state(null);
+	/** @type {{ event: Record<string, any>, record: Record<string, any> } | null} */
+	let pendingCancel = $state(null);
+	/** @type {any} */
+	let pendingActionId = $state(null);
+	let isCancelling = $state(false);
+
+	const showFeedbackBanner = $derived(Boolean(feedback && (user || feedback.type === 'error')));
+
+	function prefersReducedMotion() {
+		return (
+			typeof window !== 'undefined' &&
+			Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+		);
+	}
+
+	async function scrollHighlightedShiftIntoView() {
+		if (typeof document === 'undefined' || !user || !highlightedShiftId) return;
+		await tick();
+		const target = document.getElementById(`shift-${highlightedShiftId}`);
+		if (!target) return;
+		target.scrollIntoView({
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+			block: 'center'
+		});
+	}
+
+	onMount(() => {
+		scrollHighlightedShiftIntoView();
+	});
+
+	afterNavigate(() => {
+		scrollHighlightedShiftIntoView();
+	});
+
+	function openCancelDialog(eventObj, record) {
+		if (!record?.id) return;
+		pendingCancel = { event: eventObj, record };
+		cancelDialogEl?.showModal();
+	}
+
+	function closeCancelDialog() {
+		if (isCancelling) return;
+		cancelDialogEl?.close();
+	}
+
+	function handleCancelDialogClose() {
+		if (!isCancelling) {
+			pendingCancel = null;
+		}
+	}
+
+	function enhanceShiftAction(assignmentId, onSuccess) {
+		return () => {
+			pendingActionId = assignmentId;
+			return async ({ update }) => {
+				try {
+					await update();
+					onSuccess?.();
+				} finally {
+					pendingActionId = null;
+				}
+			};
+		};
+	}
 
 	function toggleReschedule(id) {
 		openReschedule = openReschedule === id ? null : id;
@@ -197,7 +267,7 @@
 	</header>
 
 	<!-- FEEDBACK BANNERS -->
-	{#if feedback}
+	{#if showFeedbackBanner && feedback}
 		<div
 			class="border-surface-950 flex items-center gap-3 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14 {feedbackClasses(
 				feedback.type
@@ -337,7 +407,8 @@
 									{#each entry.assignments as record (record.id)}
 										{@const chip = statusChip(record)}
 										<div
-											class={`py-5 ${isHighlighted(record.id) ? 'bg-secondary-500/20 px-4' : ''}`}
+											id="shift-{record.id}"
+											class={`scroll-mt-28 py-5 ${isHighlighted(record.id) ? 'bg-surface-900 border-primary-500 border-l-4 px-4' : ''}`}
 										>
 											<div
 												class="flex flex-col gap-4 md:flex-row md:items-start md:justify-between"
@@ -389,40 +460,47 @@
 												<div class="flex shrink-0 flex-col items-start gap-2 md:items-end">
 													<div class="flex flex-wrap gap-3">
 														{#if record.canUncancel}
-															<form method="POST" action="?/uncancel">
+															<form
+																method="POST"
+																action="?/uncancel"
+																use:enhance={enhanceShiftAction(record.id)}
+															>
 																<input type="hidden" name="assignment_id" value={record.id} />
 																<button
 																	type="submit"
-																	class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
+																	class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase disabled:opacity-40 motion-safe:transition"
+																	disabled={pendingActionId === record.id}
 																>
 																	Re-activate
 																</button>
 															</form>
 														{:else}
-															{#if !record.assignment.confirmed_at && !record.assignment.cancelled_at}
-																<form method="POST" action="?/confirm">
+															{#if record.canConfirm}
+																<form
+																	method="POST"
+																	action="?/confirm"
+																	use:enhance={enhanceShiftAction(record.id)}
+																>
 																	<input type="hidden" name="assignment_id" value={record.id} />
 																	<button
 																		type="submit"
-																		class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
-																		disabled={!record.canConfirm}
+																		class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase disabled:opacity-40 motion-safe:transition"
+																		disabled={pendingActionId === record.id}
 																	>
 																		<Check class="size-4 shrink-0" />
 																		Confirm
 																	</button>
 																</form>
 															{/if}
-															{#if !record.assignment.cancelled_at}
-																<form method="POST" action="?/cancel">
-																	<input type="hidden" name="assignment_id" value={record.id} />
-																	<button
-																		type="submit"
-																		class="border-tertiary-500 text-tertiary-400 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
-																		disabled={!record.canCancel}
-																	>
-																		Cancel
-																	</button>
-																</form>
+															{#if record.canCancel && !record.assignment.cancelled_at}
+																<button
+																	type="button"
+																	class="border-tertiary-500 text-surface-50 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase disabled:opacity-40 motion-safe:transition"
+																	disabled={pendingActionId === record.id}
+																	onclick={() => openCancelDialog(entry.event, record)}
+																>
+																	Cancel
+																</button>
 															{/if}
 														{/if}
 													</div>
@@ -430,11 +508,11 @@
 											</div>
 
 											<!-- Reschedule panel -->
-											{#if !record.assignment.cancelled_at}
+											{#if record.canReschedule && !record.assignment.cancelled_at && availableOptions(entry, record).length}
 												<div class="border-surface-800 mt-4 border-t pt-1">
 													<button
 														type="button"
-														class="text-surface-300 hover:text-primary-500 flex min-h-11 w-full items-center justify-between gap-2 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition"
+														class="text-surface-300 hover:text-primary-500 flex min-h-11 w-full items-center justify-between gap-2 py-2.5 text-xs font-black tracking-[0.16em] uppercase motion-safe:transition"
 														aria-expanded={isRescheduleOpen(record.id)}
 														onclick={() => toggleReschedule(record.id)}
 													>
@@ -450,46 +528,44 @@
 													</button>
 
 													{#if isRescheduleOpen(record.id)}
-														{#if availableOptions(entry, record).length}
-															<form
-																method="POST"
-																action="?/reschedule"
-																class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end"
-															>
-																<input type="hidden" name="assignment_id" value={record.id} />
-																<div class="flex min-w-0 flex-1 flex-col gap-1.5">
-																	<label
-																		class="text-primary-500 text-xs font-bold tracking-[0.2em] uppercase"
-																		for={`reschedule-${record.id}`}
-																	>
-																		Choose a new shift
-																	</label>
-																	<select
-																		id={`reschedule-${record.id}`}
-																		class="border-surface-50 bg-surface-900 text-surface-50 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2.5 text-base font-medium"
-																		name="new_shift_id"
-																		required
-																	>
-																		<option value="" disabled selected>Select a shift…</option>
-																		{#each availableOptions(entry, record) as option (option.shift.id)}
-																			<option value={option.shift.id}>
-																				{optionLabel(option, entry.event)}
-																			</option>
-																		{/each}
-																	</select>
-																</div>
-																<button
-																	type="submit"
-																	class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
+														<form
+															method="POST"
+															action="?/reschedule"
+															use:enhance={enhanceShiftAction(record.id, () => {
+																if (openReschedule === record.id) openReschedule = null;
+															})}
+															class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end"
+														>
+															<input type="hidden" name="assignment_id" value={record.id} />
+															<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+																<label
+																	class="text-primary-500 text-xs font-bold tracking-[0.2em] uppercase"
+																	for={`reschedule-${record.id}`}
 																>
-																	Update shift
-																</button>
-															</form>
-														{:else}
-															<p class="text-surface-300 m-0 mt-3 text-xs">
-																No alternate shifts are currently available for this event.
-															</p>
-														{/if}
+																	Choose a new shift
+																</label>
+																<select
+																	id={`reschedule-${record.id}`}
+																	class="border-surface-50 bg-surface-900 text-surface-50 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2.5 text-base font-medium"
+																	name="new_shift_id"
+																	required
+																>
+																	<option value="" disabled selected>Select a shift…</option>
+																	{#each availableOptions(entry, record) as option (option.shift.id)}
+																		<option value={option.shift.id}>
+																			{optionLabel(option, entry.event)}
+																		</option>
+																	{/each}
+																</select>
+															</div>
+															<button
+																type="submit"
+																class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-5 py-2.5 text-xs font-black tracking-wide uppercase disabled:opacity-40 motion-safe:transition"
+																disabled={pendingActionId === record.id}
+															>
+																Update shift
+															</button>
+														</form>
 													{/if}
 												</div>
 											{/if}
@@ -553,7 +629,10 @@
 								>
 									{#each entry.assignments as record (record.id)}
 										{@const chip = statusChip(record)}
-										<li class="flex items-center justify-between gap-3 py-3">
+										<li
+											id={record.id ? `shift-${record.id}` : undefined}
+											class={`flex scroll-mt-28 items-center justify-between gap-3 py-3 ${isHighlighted(record.id) ? 'bg-surface-900 border-primary-500 border-l-4 px-4' : ''}`}
+										>
 											<div class="flex min-w-0 flex-col gap-0.5">
 												<p class="text-surface-50 m-0 text-sm font-bold uppercase">
 													{record.opportunity.title}
@@ -581,4 +660,76 @@
 			</section>
 		{/if}
 	</div>
+
+	<dialog
+		bind:this={cancelDialogEl}
+		onclose={handleCancelDialogClose}
+		aria-labelledby="cancel-shift-dialog-title"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
+	>
+		<div class="flex flex-col gap-2">
+			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+				Confirm cancellation
+			</p>
+			<h2
+				id="cancel-shift-dialog-title"
+				class="text-surface-50! m-0 text-2xl font-black uppercase italic"
+			>
+				Cancel this shift?
+			</h2>
+			<p class="text-surface-300 m-0 text-sm leading-relaxed">
+				Release your spot for <strong class="text-surface-50"
+					>{pendingCancel?.record?.opportunity?.title ?? 'this volunteer role'}</strong
+				>{#if pendingCancel?.event?.title}
+					at <strong class="text-surface-50">{pendingCancel.event.title}</strong>{/if}?
+				{#if pendingCancel?.record?.shift}
+					<span class="text-primary-500 mt-2 block text-xs font-bold tracking-wide uppercase">
+						{formatShiftRange(pendingCancel.record.shift, pendingCancel.event)}
+					</span>
+				{/if}
+			</p>
+		</div>
+
+		<div class="flex flex-wrap items-center justify-end gap-3">
+			<button
+				type="button"
+				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition"
+				onclick={closeCancelDialog}
+				disabled={isCancelling}
+			>
+				Keep shift
+			</button>
+			<form
+				method="POST"
+				action="?/cancel"
+				use:enhance={() => {
+					isCancelling = true;
+					return async ({ update }) => {
+						try {
+							await update();
+							cancelDialogEl?.close();
+							pendingCancel = null;
+						} finally {
+							isCancelling = false;
+						}
+					};
+				}}
+			>
+				<input type="hidden" name="assignment_id" value={pendingCancel?.record?.id ?? ''} />
+				<button
+					type="submit"
+					class="bg-error-500 text-surface-950 hover:bg-error-400 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase disabled:opacity-50 motion-safe:transition"
+					disabled={isCancelling || !pendingCancel?.record?.id}
+				>
+					{#if isCancelling}
+						<LoaderCircle class="size-4 motion-safe:animate-spin" />
+						<span>Cancelling…</span>
+					{:else}
+						<XCircle class="size-4" />
+						<span>Cancel shift</span>
+					{/if}
+				</button>
+			</form>
+		</div>
+	</dialog>
 </div>

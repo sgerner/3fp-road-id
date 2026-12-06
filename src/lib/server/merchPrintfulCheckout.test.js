@@ -921,14 +921,14 @@ test('guardrails hold across security.js, printful.js, merch-sync-printful, and 
 	assert.doesNotMatch(checkoutSource, /\brounded-/);
 });
 
-const {
-	buildCheckoutSnapshot,
-	createMerchCheckoutController,
-	validateCheckoutInput,
-	STALE_PREPARATION_MESSAGE,
-	STALE_SUBMISSION_MESSAGE,
-	STALE_HOSTED_REDIRECT_MESSAGE
-} = await import('../merch/checkoutController.js');
+const { createMerchCheckoutController } = await import('../merch/checkoutController.js');
+
+const STALE_PREPARATION_MESSAGE =
+	'Your checkout details changed while loading payment fields. Review your updated total and continue to payment.';
+const STALE_SUBMISSION_MESSAGE =
+	'Your checkout details changed while confirming payment. Review your updated total and submit again.';
+const STALE_HOSTED_REDIRECT_MESSAGE =
+	'Your checkout details changed before redirecting to Stripe Checkout. Review your updated total and try again.';
 
 test('checkoutController normalizes US state codes and surfaces invalid state queries', () => {
 	const baseInput = {
@@ -942,25 +942,31 @@ test('checkoutController normalizes US state codes and surfaces invalid state qu
 		stateInputValue: 'Oregon',
 		postalCode: '97201'
 	};
-	assert.equal(validateCheckoutInput(baseInput), '');
-	assert.equal(buildCheckoutSnapshot(baseInput).payload.shippingAddress.state, 'OR');
+	let activeInput = { ...baseInput };
+	const controller = createMerchCheckoutController({
+		getInput: () => activeInput,
+		getPaymentElementHost: () => null
+	});
+	try {
+		assert.equal(controller.validateForm(), '');
+		assert.equal(controller.captureSnapshot().payload.shippingAddress.state, 'OR');
 
-	assert.equal(
-		validateCheckoutInput({
+		activeInput = {
 			...baseInput,
 			stateRegion: '',
 			stateInputValue: 'Ontario'
-		}),
-		'Select a valid United States state or territory.'
-	);
-	assert.equal(
-		validateCheckoutInput({
+		};
+		assert.equal(controller.validateForm(), 'Select a valid United States state or territory.');
+
+		activeInput = {
 			...baseInput,
 			stateRegion: '',
 			stateInputValue: ''
-		}),
-		'Complete the United States shipping address.'
-	);
+		};
+		assert.equal(controller.validateForm(), 'Complete the United States shipping address.');
+	} finally {
+		controller.destroy();
+	}
 });
 
 /**

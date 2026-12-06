@@ -5,6 +5,7 @@ import {
 } from '#lib/server/ai/models.js';
 import { extractMarkdownHeadings } from '#lib/learn/markdown.js';
 import { buildLearnCardExcerpt, generateLearnReadingAid } from '#lib/learn/readingAid.js';
+import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
 import { buildHybridArticleCandidates } from '#lib/server/learnRecommendations.js';
 import { extractMatchedSnippet } from '#lib/server/learnSearch.js';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security.js';
@@ -519,6 +520,7 @@ export async function navigateLearnArticles({
 					matched_heading: entry.best_chunk_heading || null,
 					matched_snippet: ''
 				};
+		const matchedHref = resolveLearnSectionHref(article, snippet.matched_heading);
 		return {
 			id: article.id,
 			slug: article.slug,
@@ -530,6 +532,7 @@ export async function navigateLearnArticles({
 			category_name: article.category_name,
 			cross_category_supplement: Boolean(entry.crossCategorySupplement),
 			matched_heading: snippet.matched_heading,
+			matched_href: matchedHref,
 			matched_snippet: snippet.matched_snippet
 		};
 	});
@@ -564,6 +567,7 @@ export async function navigateLearnArticles({
 			category_name,
 			cross_category_supplement,
 			matched_heading,
+			matched_href,
 			matched_snippet
 		}) => ({
 			id,
@@ -574,6 +578,7 @@ export async function navigateLearnArticles({
 			category_name,
 			...(cross_category_supplement ? { cross_category_supplement: true } : {}),
 			...(matched_heading ? { matched_heading } : {}),
+			...(matched_href ? { matched_href } : {}),
 			...(matched_snippet ? { matched_snippet } : {})
 		})
 	);

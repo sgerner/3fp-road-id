@@ -479,10 +479,7 @@
 		</p>
 	{/if}
 
-	<div
-		id="volunteer-form-status-note"
-		class="border-surface-300-700 bg-surface-50-950/70 min-w-0 space-y-0.5 border p-3 text-sm sm:hidden"
-	>
+	{#snippet formStatusContent()}
 		{#if isEditMode}
 			<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
 				{#if saving}
@@ -527,59 +524,23 @@
 				Enter an event title and start date/time at the top of the form.
 			</p>
 		{/if}
+	{/snippet}
+
+	<div
+		id="volunteer-form-status-note"
+		class="border-surface-300-700 bg-surface-50-950/70 min-w-0 space-y-0.5 border p-3 text-sm sm:hidden"
+	>
+		{@render formStatusContent()}
 	</div>
 
 	<!-- ── Compact Persistent Action Bar ── -->
 	<div
 		id="volunteer-form-action-bar"
-		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4 md:mr-32 2xl:mr-0"
+		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4"
 	>
 		<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
 			<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">
-				{#if isEditMode}
-					<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
-						{#if saving}
-							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
-							<span>
-								{#if saveIntent === 'draft'}
-									Saving draft…
-								{:else if saveIntent === 'unpublish'}
-									Unpublishing event…
-								{:else if saveIntent === 'publish' && normalizedPersistedStatus !== 'published'}
-									Publishing event…
-								{:else}
-									Saving changes…
-								{/if}
-							</span>
-						{:else if isDirty}
-							<span>Unsaved changes — save explicitly when ready</span>
-						{:else}
-							<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
-							<span>All changes saved</span>
-						{/if}
-					</p>
-					<p class="text-surface-600-400 m-0 text-xs">
-						Current status: <strong class="text-surface-800-200 capitalize"
-							>{normalizedPersistedStatus}</strong
-						>
-						{#if isPublishedLifecycle && eventDetails?.status && eventDetails.status !== normalizedPersistedStatus}
-							<span>
-								· Pending status change to
-								<strong class="text-surface-800-200 capitalize">{eventDetails.status}</strong>
-							</span>
-						{/if}
-					</p>
-				{:else if isFormValid}
-					<p class="text-surface-800-200 m-0 font-medium">Ready to publish</p>
-					<p class="text-surface-600-400 m-0 text-xs">
-						Publish immediately or save a draft — optional sections can be updated anytime.
-					</p>
-				{:else}
-					<p class="text-surface-800-200 m-0 font-medium">Complete required fields to publish</p>
-					<p class="text-surface-600-400 m-0 text-xs">
-						Enter an event title and start date/time at the top of the form.
-					</p>
-				{/if}
+				{@render formStatusContent()}
 			</div>
 
 			<div

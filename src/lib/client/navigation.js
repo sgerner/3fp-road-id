@@ -1,6 +1,12 @@
 import { goto, refreshAll } from '$app/navigation';
 import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 import {
+	alignHorizontalScroll,
+	computeHorizontalCenterScrollLeft,
+	horizontalScrollAlign,
+	resolveHorizontalScrollBehavior
+} from '#lib/client/horizontalScrollAlign.js';
+import {
 	buildClientGotoOptions,
 	buildDeferredFormUpdateOptions,
 	buildShallowQueryUrl,
@@ -24,13 +30,17 @@ export const {
 } = helpers;
 
 export {
+	alignHorizontalScroll,
 	buildClientGotoOptions,
 	buildDeferredFormUpdateOptions,
 	buildShallowQueryUrl,
 	buildShallowReplaceGotoOptions,
+	computeHorizontalCenterScrollLeft,
 	createClientNavigationHelpers,
 	focusScrollTarget,
 	guardUnsavedNavigation,
+	horizontalScrollAlign,
 	isElementVisibleAndFocusable,
-	isNonShallowNavigation
+	isNonShallowNavigation,
+	resolveHorizontalScrollBehavior
 };

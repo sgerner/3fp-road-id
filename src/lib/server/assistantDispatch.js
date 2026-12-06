@@ -6,6 +6,8 @@ import {
 	summarizeVolunteerDraft,
 	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
+import { normalizeAssistantHref } from '#lib/ai/assistantMessage.js';
+import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
 import { isStaticLearnCatalogFallbackId } from '#lib/server/learnCatalog.js';
 
 export const MAX_ASSISTANT_ENVELOPE_BYTES = 128 * 1024;
@@ -396,6 +398,12 @@ export async function dispatchContextualAssistantRequest({
 						const matchedSnippet =
 							typeof article.matched_snippet === 'string' ? article.matched_snippet.trim() : '';
 						const summary = article.summary ? String(article.summary) : null;
+						const fallbackUrl = `/learn/${encodeURIComponent(String(article.slug))}`;
+						const candidateHref =
+							typeof article.matched_href === 'string' && article.matched_href.trim()
+								? article.matched_href.trim()
+								: resolveLearnSectionHref(article, matchedHeading);
+						const resolvedUrl = normalizeAssistantHref(candidateHref) || fallbackUrl;
 						return {
 							id: persistedArticleId || String(article.slug),
 							articleId: persistedArticleId,
@@ -404,7 +412,7 @@ export async function dispatchContextualAssistantRequest({
 							subtitle,
 							summary,
 							reason: matchedSnippet || summary || 'Relevant article in the Learn library.',
-							url: `/learn/${encodeURIComponent(String(article.slug))}`
+							url: resolvedUrl
 						};
 					})
 			: [];

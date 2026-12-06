@@ -2,7 +2,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
@@ -26,6 +26,15 @@
 	import IconX from '@lucide/svelte/icons/x';
 
 	let { data } = $props();
+	const assistantContext = getAssistantContext();
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'learn-article',
+			articleSlug: data?.article?.slug || 'safe-passing-laws',
+			articleTitle: data?.article?.title || 'State Safe-Passing Laws'
+		}));
+	});
 
 	const initialUrlState = untrack(() =>
 		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)
@@ -192,10 +201,9 @@
 	}
 
 	/**
-	 * @param {Event & { currentTarget: HTMLInputElement }} event
+	 * @param {string} nextQuery
 	 */
-	function handleQueryInput(event) {
-		const nextQuery = event.currentTarget.value;
+	function updateLawQuery(nextQuery) {
 		lawQuery = nextQuery;
 		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
 			query: nextQuery,
@@ -209,6 +217,17 @@
 			expandedSlug: nextSlug
 		});
 		syncUrlState({ query: nextQuery, filter: lawFilter, slug: nextSlug });
+	}
+
+	/**
+	 * @param {Event & { currentTarget: HTMLInputElement }} event
+	 */
+	function handleQueryInput(event) {
+		updateLawQuery(event.currentTarget.value);
+	}
+
+	function clearLawQuery() {
+		updateLawQuery('');
 	}
 
 	/**
@@ -485,14 +504,6 @@
 		</section>
 	{/if}
 
-	<!-- READING COMPANION -->
-	<div class="bg-surface-950 border-surface-800 border-b-2 px-6 py-6 sm:px-10 lg:px-12">
-		<ArticleAssistant
-			articleSlug={data?.article?.slug || 'safe-passing-laws'}
-			articleTitle={data?.article?.title || 'State Safe-Passing Laws'}
-		/>
-	</div>
-
 	<!-- DIRECTORY CONTROLS + LIST -->
 	<section
 		id="laws-directory"
@@ -542,17 +553,13 @@
 							placeholder="Try UT, NY, DC, Virginia, 4 feet, or 41-6a-706.5"
 							autocomplete="off"
 							spellcheck="false"
-							class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-sm font-semibold focus:ring-0 focus:outline-none sm:text-base"
+							class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full scroll-mt-[calc(var(--app-header-height,5rem)+5rem)] border-0 bg-transparent px-3 py-2.5 text-sm font-semibold focus:ring-0 focus:outline-none sm:text-base"
 						/>
 						{#if lawQuery}
 							<button
 								type="button"
 								aria-label="Clear law search"
-								onclick={() => {
-									lawQuery = '';
-									expandedSlug = '';
-									syncUrlState({ query: '', filter: lawFilter, slug: '' });
-								}}
+								onclick={clearLawQuery}
 								class="text-surface-300 hover:bg-surface-800 hover:text-primary-500 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center transition"
 							>
 								<IconX class="h-4 w-4" />

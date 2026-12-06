@@ -1,5 +1,6 @@
 <script>
 	import { page } from '$app/state';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
 	import { resolveGroupManageSectionTitle } from '#lib/seo';
 	import IconGlobe from '@lucide/svelte/icons/earth';
@@ -32,6 +33,19 @@
 		(data.sponsorship_requests ?? []).filter((req) => req?.status === 'pending').length
 	);
 
+	const canEdit = $derived(
+		data.can_edit !== undefined
+			? Boolean(data.can_edit)
+			: data.is_owner !== undefined || data.is_admin !== undefined
+				? Boolean(data.is_owner || data.is_admin)
+				: true
+	);
+	const canManageGroup = $derived(
+		data.can_manage_group !== undefined
+			? Boolean(data.can_manage_group)
+			: Boolean(canEdit || data.is_group_admin || data.is_social_manager || data.can_manage_social)
+	);
+
 	const allTabs = $derived([
 		{
 			id: 'overview',
@@ -40,42 +54,54 @@
 			href: `/groups/${slug}/manage`,
 			badge: pendingSponsorshipCount > 0 ? pendingSponsorshipCount : null
 		},
-		{
-			id: 'presence',
-			label: 'Public Presence',
-			icon: IconGlobe,
-			href: `/groups/${slug}/manage/presence`
-		},
-		{
-			id: 'membership',
-			label: 'Membership',
-			icon: IconIdCard,
-			href: `/groups/${slug}/manage/membership`
-		},
-		{
-			id: 'accounting',
-			label: 'Accounting',
-			icon: IconWalletCards,
-			href: `/groups/${slug}/manage/accounting`
-		},
-		{
-			id: 'email',
-			label: 'Email',
-			icon: IconMail,
-			href: `/groups/${slug}/manage/email`
-		},
-		{
-			id: 'assets',
-			label: 'Assets',
-			icon: IconFolderOpen,
-			href: `/groups/${slug}/manage/assets`
-		},
-		{
-			id: 'news',
-			label: 'Updates',
-			icon: IconNewspaper,
-			href: `/groups/${slug}/manage/news`
-		},
+		...(canEdit
+			? [
+					{
+						id: 'presence',
+						label: 'Public Presence',
+						icon: IconGlobe,
+						href: `/groups/${slug}/manage/presence`
+					}
+				]
+			: []),
+		...(canManageGroup
+			? [
+					{
+						id: 'membership',
+						label: 'Membership',
+						icon: IconIdCard,
+						href: `/groups/${slug}/manage/membership`
+					},
+					{
+						id: 'accounting',
+						label: 'Accounting',
+						icon: IconWalletCards,
+						href: `/groups/${slug}/manage/accounting`
+					},
+					{
+						id: 'email',
+						label: 'Email',
+						icon: IconMail,
+						href: `/groups/${slug}/manage/email`
+					}
+				]
+			: []),
+		...(canEdit
+			? [
+					{
+						id: 'assets',
+						label: 'Assets',
+						icon: IconFolderOpen,
+						href: `/groups/${slug}/manage/assets`
+					},
+					{
+						id: 'news',
+						label: 'Updates',
+						icon: IconNewspaper,
+						href: `/groups/${slug}/manage/news`
+					}
+				]
+			: []),
 		...(data.can_manage_social
 			? [
 					{
@@ -183,6 +209,7 @@
 			<!-- Navigation tabs (horizontally scrollable on mobile) -->
 			<div class="border-surface-800 bg-surface-950 border-t-2">
 				<nav
+					use:horizontalScrollAlign={pathname}
 					class="flex items-stretch gap-0 overflow-x-auto"
 					aria-label="Group management sections"
 				>

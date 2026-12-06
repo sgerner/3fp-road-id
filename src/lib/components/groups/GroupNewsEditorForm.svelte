@@ -318,6 +318,10 @@
 				}
 
 				if (result?.type === 'failure') {
+					const nextSlug = result?.data?.editingSlug || result?.data?.post?.slug || '';
+					if (nextSlug && result?.data?.post) {
+						formSlug = nextSlug;
+					}
 					onActionResult?.(result?.data ?? null);
 				}
 
@@ -767,6 +771,12 @@
 </form>
 
 <style>
+	.editor-form,
+	.editor-card,
+	.content-section {
+		min-width: 0;
+	}
+
 	.editor-card {
 		background: var(--color-surface-900);
 		border: 2px solid var(--color-surface-800);
@@ -809,12 +819,14 @@
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;
+		min-width: 0;
 	}
 
 	.form-field {
 		display: flex;
 		flex-direction: column;
 		gap: 0.375rem;
+		min-width: 0;
 	}
 
 	.form-label {
@@ -839,6 +851,7 @@
 
 	/* AI Assistant */
 	.ai-assistant {
+		min-width: 0;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-surface-800);
 		border-top: 4px solid var(--color-secondary-500);
@@ -846,18 +859,26 @@
 
 	.ai-header {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
+		min-width: 0;
 		padding: 0.875rem 1rem;
 		border-bottom: 2px solid var(--color-surface-800);
 		background: var(--color-surface-900);
+	}
+
+	.ai-header .btn {
+		max-width: 100%;
+		white-space: normal;
 	}
 
 	.ai-header-left {
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
+		min-width: 0;
 	}
 
 	.ai-avatar {
@@ -875,6 +896,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.125rem;
+		min-width: 0;
 	}
 
 	.ai-subtitle {
@@ -885,8 +907,11 @@
 
 	.ai-chat-toolbar {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
+		gap: 0.5rem;
+		min-width: 0;
 		padding: 0.5rem 1rem;
 		border-bottom: 1px solid var(--color-surface-800);
 	}
@@ -894,6 +919,7 @@
 	.ai-clear-btn {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 0.375rem;
 		padding: 0.25rem 0.5rem;
 		font-size: 0.7rem;
@@ -946,10 +972,14 @@
 	}
 
 	.quick-prompt {
+		display: flex;
+		align-items: center;
 		width: 100%;
 		padding: 0.625rem 0.875rem;
 		font-size: 0.8125rem;
 		text-align: left;
+		white-space: normal;
+		overflow-wrap: anywhere;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-surface-700);
 		color: var(--color-surface-50);
@@ -1071,12 +1101,16 @@
 
 	.ai-style-select {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.625rem;
+		min-width: 0;
 		margin-bottom: 0.625rem;
 	}
 
 	.ai-style-select select {
+		max-width: 100%;
+		min-width: 0;
 		padding: 0.375rem 0.625rem;
 		font-size: 0.75rem;
 		font-weight: 700;
@@ -1109,6 +1143,7 @@
 	.ai-input-area {
 		display: flex;
 		gap: 0.5rem;
+		min-width: 0;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-surface-500);
 		padding: 0.5rem;
@@ -1120,6 +1155,7 @@
 
 	.ai-input-area textarea {
 		flex: 1;
+		min-width: 0;
 		min-height: 2.5rem;
 		max-height: 6rem;
 		padding: 0;
@@ -1189,6 +1225,7 @@
 
 	/* Visibility Card */
 	.visibility-card {
+		min-width: 0;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-surface-700);
 		padding: 1rem;
@@ -1200,8 +1237,10 @@
 
 	.visibility-header {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.875rem;
+		min-width: 0;
 	}
 
 	.visibility-icon {
@@ -1227,8 +1266,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.125rem;
-		flex: 1;
+		flex: 1 1 7.5rem;
 		min-width: 0;
+		overflow-wrap: break-word;
 	}
 
 	.visibility-title {
@@ -1250,17 +1290,22 @@
 		position: relative;
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		flex-shrink: 0;
+		margin-left: auto;
 		cursor: pointer;
 	}
 
 	.visibility-toggle input,
 	.audience-toggle input {
 		position: absolute;
+		inset: 0;
 		opacity: 0;
-		width: 1px;
-		height: 1px;
+		width: 100%;
+		height: 100%;
 		margin: 0;
+		cursor: pointer;
+		z-index: 1;
 	}
 
 	.switch-track {
@@ -1313,6 +1358,7 @@
 
 	.audience-section {
 		flex: 1 1 20rem;
+		min-width: 0;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-surface-700);
 		padding: 0.875rem 1rem;
@@ -1326,19 +1372,23 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
+		min-width: 0;
 	}
 
 	.audience-header {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
+		min-width: 0;
 	}
 
 	.audience-header-left {
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
+		min-width: 0;
 	}
 
 	.audience-icon {
@@ -1356,6 +1406,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.125rem;
+		min-width: 0;
 	}
 
 	.audience-title {
@@ -1398,6 +1449,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem;
+		min-width: 0;
 	}
 
 	.status-chip {
@@ -1405,6 +1457,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
+		max-width: 100%;
 		padding: 0.4rem 0.65rem;
 		background: var(--color-surface-900);
 		border: 2px solid var(--color-surface-600);
@@ -1418,10 +1471,13 @@
 
 	.status-chip input {
 		position: absolute;
+		inset: 0;
 		opacity: 0;
-		width: 1px;
-		height: 1px;
+		width: 100%;
+		height: 100%;
 		margin: 0;
+		cursor: pointer;
+		z-index: 1;
 	}
 
 	.status-chip:hover {
@@ -1468,6 +1524,7 @@
 		align-items: center;
 		gap: 0.5rem;
 		flex-wrap: wrap;
+		min-width: 0;
 	}
 
 	.btn-delete-icon {
@@ -1492,6 +1549,34 @@
 		margin-top: 0.5rem;
 	}
 
+	@media (pointer: coarse) {
+		.visibility-toggle,
+		.audience-toggle {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.ai-clear-btn,
+		.status-chip,
+		.quick-prompt,
+		.ai-style-select select,
+		#update-title-input {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.ai-send-btn {
+			width: 2.75rem;
+			height: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.ai-input-area textarea {
+			min-height: 2.75rem;
+		}
+	}
+
 	@media (max-width: 640px) {
 		.editor-body {
 			padding: 0.875rem;
@@ -1502,17 +1587,46 @@
 			padding: 0.875rem;
 		}
 
+		.visibility-card {
+			padding: 0.875rem;
+		}
+
+		.visibility-header {
+			gap: 0.625rem;
+		}
+
 		.editor-footer {
 			flex-direction: column;
 			align-items: stretch;
 		}
 
+		.audience-section {
+			flex: 0 0 auto;
+			flex-basis: auto;
+			width: 100%;
+			min-width: 0;
+		}
+
 		.footer-actions {
-			justify-content: stretch;
+			flex-direction: column;
+			align-items: stretch;
+			width: 100%;
+			min-width: 0;
 		}
 
 		.footer-actions .btn {
-			flex: 1;
+			flex: 0 0 auto;
+			width: 100%;
+			max-width: 100%;
+			min-width: 0;
+			white-space: normal;
+			text-align: center;
+			justify-content: center;
+		}
+
+		.footer-actions .btn-delete-icon {
+			align-self: flex-start;
+			flex: 0 0 auto;
 		}
 	}
 </style>

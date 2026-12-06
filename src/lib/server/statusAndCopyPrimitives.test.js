@@ -443,7 +443,7 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 			2,
 			/\blet\s+copied\b|\bcopyTimer\b|\bcopyValue\b/
 		],
-		['src/routes/groups/[slug]/manage/email/+page.svelte', 1, /\bcopiedDns\b|\bcopyDns\b/],
+		['src/routes/groups/[slug]/manage/email/+page.svelte', 2, /\bcopiedDns\b|\bcopyDns\b/],
 		['src/routes/admin/signature/+page.svelte', 1, /\blet\s+copied\b|\bcopyTimer\b|\bcopyHtml\b/],
 		['src/routes/admin/groups/outreach/+page.svelte', 2, /\bcopiedGroupId\b|\bcopyClaimLink\b/]
 	];

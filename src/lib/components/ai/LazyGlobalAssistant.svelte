@@ -43,20 +43,19 @@
 	{@const Assistant = assistantComponent}
 	<Assistant {userId} {pathname} initialOpen={true} />
 {:else}
-	<div class="assistant-lane-root md:fixed md:right-4 md:bottom-4 md:z-[80]">
+	<div class="assistant-lane-root relative">
 		<button
 			bind:this={triggerBtnEl}
 			type="button"
-			class="group border-surface-950-50/10 text-surface-950-50/60 hover:bg-surface-950-50/10 hover:text-surface-950-50 md:border-primary-500 md:bg-secondary-500 md:text-surface-50 md:hover:bg-primary-500 md:hover:text-surface-950 inline-flex h-9 items-center justify-center gap-1 rounded-lg border bg-transparent px-2 text-xs font-medium shadow-none transition-colors disabled:opacity-60 md:h-auto md:min-h-10 md:min-w-10 md:gap-1.5 md:rounded-none md:border-2 md:px-3 md:py-2 md:font-black md:tracking-[0.16em] md:uppercase pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+			class="group border-primary-500 bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 text-xs font-black tracking-[0.16em] uppercase shadow-none transition-colors disabled:opacity-60 sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 			onclick={handleTriggerClick}
 			disabled={loading}
 		>
 			<IconSparkles
-				class="md:text-primary-500 md:group-hover:text-surface-950 h-3.5 w-3.5 shrink-0 text-current"
+				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
 				aria-hidden="true"
 			/>
-			<span
-				class="text-[11px] font-medium tracking-wide uppercase md:text-xs md:font-black md:tracking-[0.16em]"
+			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs"
 				>{buttonBadge}</span
 			>
 			<span class="sr-only">{triggerSuffix}</span>

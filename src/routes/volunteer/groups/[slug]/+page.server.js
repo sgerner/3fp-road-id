@@ -40,7 +40,7 @@ export const load = async (event) => {
 
 	const directoryData = await loadVolunteerDirectoryData(fetch, {
 		hostGroup: groupRow,
-		filterEndedEvents: false,
+		filterEndedEvents: true,
 		abortOnEventsError: false
 	});
 

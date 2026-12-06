@@ -45,27 +45,31 @@
 		];
 
 		if (currentGroupSlug) {
-			primaryItems.push(
-				{
+			if (groupContext.groupProfileHref) {
+				primaryItems.push({
 					label: groupContext.currentGroupName,
 					href: groupContext.groupProfileHref,
 					icon: IconUsers
-				},
-				{
+				});
+			}
+			if (groupContext.groupNewsHref) {
+				primaryItems.push({
 					label: 'Updates',
 					href: groupContext.groupNewsHref,
 					icon: IconNewspaper,
 					match: 'prefix'
-				},
-				{
+				});
+			}
+			if (groupContext.volunteerGroupHref) {
+				primaryItems.push({
 					label: 'Volunteer Opportunities',
 					href: groupContext.volunteerGroupHref,
 					icon: IconHandHeart,
 					tone: 'tertiary'
-				}
-			);
+				});
+			}
 
-			if (currentGroupCanEdit) {
+			if (currentGroupCanEdit && groupContext.manageGroupHref) {
 				primaryItems.push({
 					label: 'Manage Group',
 					href: groupContext.manageGroupHref,
@@ -109,6 +113,7 @@
 	ariaLabel="Groups secondary navigation"
 	sections={navSections}
 	{pathname}
+	hideOnMobile={groupContext.isManageRoute}
 />
 
 {@render children()}
