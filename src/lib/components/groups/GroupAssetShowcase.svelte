@@ -106,7 +106,11 @@
 		if (photoLightboxDialog && !photoLightboxDialog.open) {
 			photoLightboxDialog.showModal();
 		}
-		syncThumbnailStripScroll(photoLightboxThumbnailsEl, photoLightboxIndex, photoLightboxAssets.length);
+		syncThumbnailStripScroll(
+			photoLightboxThumbnailsEl,
+			photoLightboxIndex,
+			photoLightboxAssets.length
+		);
 	}
 
 	/**
@@ -128,11 +132,7 @@
 		syncThumbnailStripScroll(container, index, total);
 		let cancelled = false;
 		void tick().then(() => {
-			if (
-				cancelled ||
-				!photoLightboxDialog?.open ||
-				photoLightboxThumbnailsEl !== container
-			)
+			if (cancelled || !photoLightboxDialog?.open || photoLightboxThumbnailsEl !== container)
 				return;
 			syncThumbnailStripScroll(container, photoLightboxIndex, photoLightboxAssets.length);
 		});
