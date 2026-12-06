@@ -1011,128 +1011,61 @@ export async function claimBraceletForUser({
 		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
 	}
 
-	if (typeof serviceSupabase.rpc === 'function') {
-		const cleanedSeedPhone = cleanText(seedPhone, MAX_PHONE_LENGTH);
-		const safeSeedPhone = isValidSafetyPhoneInput(cleanedSeedPhone)
-			? normalizeContactPhoneInput(cleanedSeedPhone)
-			: null;
-		const rpcRes = await serviceSupabase.rpc('claim_road_id_code', {
-			target_code: code,
-			claimant_user_id: userId,
-			seed_full_name: sanitizePublicRiderName(seedFullName, MAX_NAME_LENGTH) || null,
-			seed_phone: safeSeedPhone
-		});
-		if (!rpcRes.error) {
-			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
-			const outcome = row?.status || '';
-			if (outcome === 'claimed' || outcome === 'already_owned') {
-				try {
-					await reconcileClaimSafetyProfile(userSupabase, userId, {
-						checkWriteErrors: false
-					});
-				} catch (err) {
-					console.warn('Unable to reconcile rider safety data after bracelet claim:', err);
-				}
-				return {
-					ok: true,
-					code: row?.code || code,
-					alreadyOwned: outcome === 'already_owned'
-				};
-			}
-			if (outcome === 'conflict') {
-				return {
-					ok: false,
-					status: 409,
-					reason: 'already_claimed',
-					error: 'This bracelet has already been claimed.'
-				};
-			}
-			if (outcome === 'not_found') {
-				return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
-			}
-			if (outcome === 'invalid') {
-				return { ok: false, status: 400, reason: 'invalid_code', error: 'Invalid bracelet code.' };
-			}
-			return {
-				ok: false,
-				status: 500,
-				reason: 'claim_error',
-				error: 'Unable to claim bracelet.'
-			};
-		}
-		const missingRpcFn = rpcRes.error?.code === 'PGRST202' || rpcRes.error?.code === '42883';
-		if (!missingRpcFn) {
-			return {
-				ok: false,
-				status: 500,
-				reason: 'claim_error',
-				error: 'Unable to claim bracelet.'
-			};
-		}
+	const cleanedSeedPhone = cleanText(seedPhone, MAX_PHONE_LENGTH);
+	const safeSeedPhone = isValidSafetyPhoneInput(cleanedSeedPhone)
+		? normalizeContactPhoneInput(cleanedSeedPhone)
+		: null;
+	const rpcRes = await serviceSupabase.rpc('claim_road_id_code', {
+		target_code: code,
+		claimant_user_id: userId,
+		seed_full_name: sanitizePublicRiderName(seedFullName, MAX_NAME_LENGTH) || null,
+		seed_phone: safeSeedPhone
+	});
+	if (rpcRes.error) {
+		return {
+			ok: false,
+			status: 500,
+			reason: 'claim_error',
+			error: 'Unable to claim bracelet.'
+		};
 	}
 
-	const qrLookup = await serviceSupabase
-		.from('qr_codes')
-		.select('code,profile_id')
-		.eq('code', code)
-		.maybeSingle();
-
-	if (qrLookup.error) {
-		return { ok: false, status: 500, reason: 'lookup_error', error: 'Unable to verify bracelet.' };
+	const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+	const outcome = row?.status || '';
+	if (outcome === 'claimed' || outcome === 'already_owned') {
+		try {
+			await reconcileClaimSafetyProfile(userSupabase, userId, {
+				checkWriteErrors: false
+			});
+		} catch (err) {
+			console.warn('Unable to reconcile rider safety data after bracelet claim:', err);
+		}
+		return {
+			ok: true,
+			code: row?.code || code,
+			alreadyOwned: outcome === 'already_owned'
+		};
 	}
-	if (!qrLookup.data) {
+	if (outcome === 'conflict') {
+		return {
+			ok: false,
+			status: 409,
+			reason: 'already_claimed',
+			error: 'This bracelet has already been claimed.'
+		};
+	}
+	if (outcome === 'not_found') {
 		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
 	}
-	if (qrLookup.data.profile_id && qrLookup.data.profile_id !== userId) {
-		return {
-			ok: false,
-			status: 409,
-			reason: 'already_claimed',
-			error: 'This bracelet has already been claimed.'
-		};
+	if (outcome === 'invalid') {
+		return { ok: false, status: 400, reason: 'invalid_code', error: 'Invalid bracelet code.' };
 	}
-
-	const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
-		checkWriteErrors: true
-	});
-	if (!safetySync.ok) {
-		return safetySync;
-	}
-
-	if (qrLookup.data.profile_id === userId) {
-		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
-	}
-
-	const claimRes = await serviceSupabase
-		.from('qr_codes')
-		.update({ profile_id: userId })
-		.eq('code', code)
-		.is('profile_id', null)
-		.select('code,profile_id')
-		.maybeSingle();
-
-	if (claimRes.error) {
-		return { ok: false, status: 500, reason: 'claim_error', error: 'Unable to claim bracelet.' };
-	}
-
-	if (!claimRes.data) {
-		const recheck = await serviceSupabase
-			.from('qr_codes')
-			.select('code,profile_id')
-			.eq('code', code)
-			.maybeSingle();
-		if (recheck.data?.profile_id === userId) {
-			return { ok: true, code, alreadyOwned: true };
-		}
-		return {
-			ok: false,
-			status: 409,
-			reason: 'already_claimed',
-			error: 'This bracelet has already been claimed.'
-		};
-	}
-
-	return { ok: true, code, alreadyOwned: false };
+	return {
+		ok: false,
+		status: 500,
+		reason: 'claim_error',
+		error: 'Unable to claim bracelet.'
+	};
 }
 
 /**
