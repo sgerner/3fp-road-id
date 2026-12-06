@@ -28,7 +28,8 @@ export const load = async ({ fetch, cookies, parent, url }) => {
 		const groupIds = basicGroups.map((g) => g.id).filter(Boolean);
 		if (groupIds.length > 0) {
 			const fullGroups = await fetchList(fetch, 'groups', {
-				select: 'id,slug,name,tagline,city,state_region,country,logo_url,cover_photo_url',
+				select:
+					'id,slug,name,tagline,city,state_region,country,logo_url,cover_photo_url,social_links,is_published',
 				id: `in.(${groupIds.join(',')})`,
 				order: 'name.asc'
 			}).catch(() => []);

@@ -1,9 +1,11 @@
 <script>
 	import { page } from '$app/state';
 	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
+	import { isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
 	import { resolveGroupManageSectionTitle } from '#lib/seo';
 	import IconGlobe from '@lucide/svelte/icons/earth';
+	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
 	import IconRss from '@lucide/svelte/icons/rss';
 	import IconLayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -20,6 +22,8 @@
 	let { children, data } = $props();
 
 	const slug = $derived(data.group?.slug ?? '');
+	const isPublished = $derived(data.group?.is_published !== false);
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(slug));
 	const micrositeSlug = $derived(
 		normalizeMicrositeSlug(data.group?.microsite_slug || data.group?.slug || '')
 	);
@@ -163,6 +167,13 @@
 							>
 								Group Dashboard
 							</span>
+							{#if !isPublished}
+								<span
+									class="badge preset-filled-warning-500 text-surface-950 rounded-none text-[0.65rem] font-black uppercase"
+								>
+									Unpublished
+								</span>
+							{/if}
 							{#if data.is_admin}
 								<span
 									class="badge preset-filled-warning-500 flex items-center gap-1 text-[0.65rem] font-semibold"
@@ -183,16 +194,43 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2">
-					<a
-						href="/groups/{slug}"
-						class="btn preset-outlined-primary-500 hover:preset-filled-primary-500 flex items-center justify-center gap-2 text-sm font-semibold transition-all duration-150"
-						target="_blank"
-						rel="noreferrer"
-					>
-						<IconExternalLink class="h-4 w-4" />
-						Directory Page
-					</a>
-					{#if micrositeSlug}
+					{#if isPublished}
+						<a
+							href="/groups/{slug}"
+							class="btn preset-outlined-primary-500 hover:preset-filled-primary-500 flex items-center justify-center gap-2 text-sm font-semibold transition-all duration-150"
+							target="_blank"
+							rel="noreferrer"
+						>
+							<IconExternalLink class="h-4 w-4" />
+							Directory Page
+						</a>
+					{:else}
+						<span
+							class="border-warning-500 bg-warning-500 text-surface-950 inline-flex items-center gap-1.5 border px-3 py-2 text-xs font-black tracking-[0.14em] uppercase"
+						>
+							Unpublished
+						</span>
+						{#if canEdit}
+							<form
+								method="POST"
+								action={`/groups/${encodeURIComponent(slug)}/manage/presence?/republish`}
+							>
+								<input
+									type="hidden"
+									name="return_to"
+									value={pathname || `/groups/${slug}/manage`}
+								/>
+								<button
+									type="submit"
+									class="btn preset-filled-primary-500 text-surface-950 flex items-center justify-center gap-2 rounded-none text-sm font-black"
+								>
+									<IconRefresh class="h-4 w-4" />
+									<span>Republish Group</span>
+								</button>
+							</form>
+						{/if}
+					{/if}
+					{#if micrositeSlug && (isPublished || isFlagshipGroup)}
 						<a
 							href="/{micrositeSlug}"
 							class="btn border-surface-700 bg-surface-950 text-surface-100 hover:bg-surface-800 flex items-center justify-center gap-2 border text-sm font-semibold transition-all duration-150"

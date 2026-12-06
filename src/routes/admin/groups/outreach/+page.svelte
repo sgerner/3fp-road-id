@@ -175,7 +175,7 @@
 		const items = [];
 		if (group.public_contact_email) items.push({ key: 'email', label: 'Email' });
 		for (const [platform, url] of Object.entries(group.social_links || {})) {
-			if (!url) continue;
+			if (!url || platform === 'cover_photo_alt' || platform === 'instagram_posts') continue;
 			items.push({ key: platform, label: platform });
 		}
 		return items;
@@ -189,7 +189,10 @@
 	}
 
 	function hasSocials(group) {
-		return Object.values(group.social_links || {}).some(Boolean);
+		return Object.entries(group.social_links || {}).some(
+			([platform, url]) =>
+				platform !== 'cover_photo_alt' && platform !== 'instagram_posts' && Boolean(url)
+		);
 	}
 
 	function openImageModal(group, target) {
@@ -623,7 +626,7 @@
 
 		{#if hasSocials(group)}
 			<div class="flex flex-wrap gap-2 pt-2">
-				{#each Object.entries(group.social_links || {}).filter(([, url]) => Boolean(url) && !String(url).includes('instagram.com/p/')) as [platform, url]}
+				{#each Object.entries(group.social_links || {}).filter(([platform, url]) => platform !== 'cover_photo_alt' && platform !== 'instagram_posts' && Boolean(url) && !String(url).includes('instagram.com/p/')) as [platform, url]}
 					<button
 						type="button"
 						class="btn btn-sm preset-outlined-surface-500"

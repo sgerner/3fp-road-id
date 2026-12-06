@@ -1,3 +1,51 @@
+import { LEARN_ALT_TEXT_MAX_LENGTH, sanitizeAltText } from '#lib/learn/altText.js';
+
+export const RESERVED_GROUP_SOCIAL_LINK_KEYS = new Set(['cover_photo_alt', 'instagram_posts']);
+
+/**
+ * @param {unknown} key
+ * @returns {boolean}
+ */
+export function isReservedGroupSocialLinkKey(key) {
+	return RESERVED_GROUP_SOCIAL_LINK_KEYS.has(
+		String(key ?? '')
+			.trim()
+			.toLowerCase()
+	);
+}
+
+/**
+ * Sanitize group cover alt text to at most 150 characters.
+ * @param {unknown} value
+ * @param {{ imageUrl?: string }} [options]
+ * @returns {string}
+ */
+export function sanitizeGroupCoverAlt(value, { imageUrl = '' } = {}) {
+	return sanitizeAltText(value, {
+		maxLength: LEARN_ALT_TEXT_MAX_LENGTH,
+		imageUrl
+	});
+}
+
+/**
+ * Resolve custom cover alt text from group.social_links.cover_photo_alt with fallback to "{name} cover".
+ * @param {Record<string, any> | null | undefined} group
+ * @param {string} [fallbackName]
+ * @returns {string}
+ */
+export function resolveGroupCoverAlt(group, fallbackName = '') {
+	const rawAlt =
+		group?.social_links && typeof group.social_links === 'object'
+			? group.social_links.cover_photo_alt
+			: '';
+	const customAlt = sanitizeGroupCoverAlt(rawAlt, {
+		imageUrl: String(group?.cover_photo_url || '')
+	});
+	if (customAlt) return customAlt;
+	const baseName = String(fallbackName || group?.name || 'Cycling Group').trim() || 'Cycling Group';
+	return `${baseName} cover`;
+}
+
 const SOCIAL_LINK_FIELDS = [
 	'instagram',
 	'facebook',
@@ -11,6 +59,29 @@ const SOCIAL_LINK_FIELDS = [
 	'discord',
 	'linkedin'
 ];
+
+/**
+ * Apply or clear cover_photo_alt inside a social_links object.
+ * @param {Record<string, any> | null | undefined} socialLinks
+ * @param {{ coverAlt?: unknown, hasCover?: boolean, imageUrl?: string }} [options]
+ * @returns {Record<string, any>}
+ */
+export function applyGroupCoverAltToSocialLinks(
+	socialLinks,
+	{ coverAlt = '', hasCover = true, imageUrl = '' } = {}
+) {
+	const next =
+		socialLinks && typeof socialLinks === 'object' && !Array.isArray(socialLinks)
+			? { ...socialLinks }
+			: {};
+	delete next.cover_photo_alt;
+	if (!hasCover) return next;
+	const sanitized = sanitizeGroupCoverAlt(coverAlt, { imageUrl });
+	if (sanitized) {
+		next.cover_photo_alt = sanitized;
+	}
+	return next;
+}
 
 function parseInstagramPostUrls(raw) {
 	const lines = String(raw || '')

@@ -179,10 +179,11 @@ export async function load({ cookies, url }) {
 			const history = outreachMap.get(g.id) || [];
 			const lastContact = history.length ? history[0] : null;
 			const hasEmail = Boolean(g.public_contact_email);
-			const socialLinks = g.social_links || {};
-			const hasSocial = Object.values(socialLinks).some(Boolean);
-			const contactsCount =
-				(hasEmail ? 1 : 0) + Object.values(socialLinks).filter((value) => Boolean(value)).length;
+			const socialEntries = Object.entries(g.social_links || {}).filter(
+				([key, value]) => key !== 'cover_photo_alt' && key !== 'instagram_posts' && Boolean(value)
+			);
+			const hasSocial = socialEntries.length > 0;
+			const contactsCount = (hasEmail ? 1 : 0) + socialEntries.length;
 			const outreachStatus = enrichment?.outreach_status || 'pending';
 			const hasLogo = Boolean(g.logo_url);
 			const hasCoverPhoto = Boolean(g.cover_photo_url);

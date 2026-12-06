@@ -4,6 +4,11 @@ import {
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
+import {
+	applyGroupCoverAltToSocialLinks,
+	isReservedGroupSocialLinkKey,
+	sanitizeGroupCoverAlt
+} from '#lib/groups/socialLinks.js';
 import { mirrorRemoteImageToStorage as mirrorPreparedRemoteImage } from '#lib/server/remoteImages';
 import { enforceRateLimit, readFormData } from '#lib/server/security';
 import { fail, redirect } from '@sveltejs/kit';
@@ -140,8 +145,21 @@ function normalizeSocialHandle(value, platform) {
 /**
  * @param {any} socialLinks
  */
+function stripReservedSocialKeys(socialLinks) {
+	if (!socialLinks || typeof socialLinks !== 'object' || Array.isArray(socialLinks)) return {};
+	return Object.fromEntries(
+		Object.entries(socialLinks).filter(
+			([key, value]) =>
+				!isReservedGroupSocialLinkKey(key) && typeof value === 'string' && Boolean(value.trim())
+		)
+	);
+}
+
+/**
+ * @param {any} socialLinks
+ */
 function normalizedSocialMap(socialLinks) {
-	const links = socialLinks && typeof socialLinks === 'object' ? socialLinks : {};
+	const links = stripReservedSocialKeys(socialLinks);
 	return {
 		instagram: normalizeSocialHandle(links.instagram, 'instagram'),
 		facebook: normalizeSocialHandle(links.facebook, 'facebook')
@@ -389,16 +407,37 @@ export const actions = {
 			form.get('typical_activity_day_time')?.toString().trim() || null;
 		const incoming_logo_url = form.get('logo_url')?.toString().trim() || '';
 		const incoming_cover_url = form.get('cover_photo_url')?.toString().trim() || '';
+		const raw_cover_alt = form.get('cover_photo_alt')?.toString() ?? '';
+		const sanitized_cover_alt = incoming_cover_url
+			? sanitizeGroupCoverAlt(raw_cover_alt, { imageUrl: incoming_cover_url })
+			: '';
 		/** @type {any} */
 		const social_links = (() => {
 			const raw = form.get('social_links')?.toString().trim();
-			if (!raw) return null;
-			try {
-				return JSON.parse(raw);
-			} catch {
-				return null;
+			let parsed = {};
+			if (raw) {
+				try {
+					const candidate = JSON.parse(raw);
+					if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+						parsed = stripReservedSocialKeys(candidate);
+					}
+				} catch {
+					parsed = {};
+				}
 			}
+			const withCoverAlt = applyGroupCoverAltToSocialLinks(parsed, {
+				coverAlt: sanitized_cover_alt,
+				hasCover: Boolean(incoming_cover_url),
+				imageUrl: incoming_cover_url
+			});
+			return Object.keys(withCoverAlt).length ? withCoverAlt : null;
 		})();
+		values.ai_instagram = form.get('ai_instagram')?.toString() ?? '';
+		values.ai_facebook = form.get('ai_facebook')?.toString() ?? '';
+		values.ai_website = form.get('ai_website')?.toString() ?? '';
+		values.cover_photo_alt = sanitized_cover_alt;
+		values.suggested_website_url = suggested_website_url;
+		values.social_links = social_links ? JSON.stringify(social_links) : '';
 		const allow_duplicate_override = form.get('allow_duplicate_override')?.toString() === '1';
 
 		if (!name || !state_region || !country) {
@@ -503,6 +542,10 @@ export const actions = {
 			) {
 				updates.cover_photo_url = incoming_cover_url;
 			}
+		}
+		if (incoming_cover_url && !updates.cover_photo_url && social_links?.cover_photo_alt) {
+			const cleanedSocials = applyGroupCoverAltToSocialLinks(social_links, { hasCover: false });
+			updates.social_links = Object.keys(cleanedSocials).length ? cleanedSocials : null;
 		}
 		if (Object.keys(updates).length) {
 			await requestSupabase.from('groups').update(updates).eq('id', group_id);

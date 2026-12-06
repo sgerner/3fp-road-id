@@ -43,7 +43,7 @@ export async function loadOwnedGroups(fetchImpl, userId) {
 	if (!groupIds.length) return [];
 
 	const groupRows = await fetchList(fetchImpl, 'groups', {
-		select: 'id,slug,name',
+		select: 'id,slug,name,is_published',
 		id: `in.(${groupIds.join(',')})`,
 		order: 'name.asc'
 	}).catch((err) => {
@@ -56,7 +56,8 @@ export async function loadOwnedGroups(fetchImpl, userId) {
 			.map((row) => ({
 				id: row?.id ?? null,
 				slug: row?.slug ?? null,
-				name: row?.name ?? 'Untitled group'
+				name: row?.name ?? 'Untitled group',
+				is_published: row?.is_published !== false
 			}))
 			.filter((row) => row.slug),
 		(row) => row.id ?? row.slug

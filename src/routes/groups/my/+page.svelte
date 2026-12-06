@@ -7,6 +7,8 @@
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconCrown from '@lucide/svelte/icons/crown';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
+	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
+	import { resolveGroupCoverAlt } from '#lib/groups/contactLinks.js';
 	import { fade } from 'svelte/transition';
 
 	const { data } = $props();
@@ -187,7 +189,7 @@
 								{#if group.cover_photo_url}
 									<img
 										src={group.cover_photo_url}
-										alt="{group.name} cover"
+										alt={resolveGroupCoverAlt(group, group.name || 'Group')}
 										loading="lazy"
 										class="absolute inset-0 h-full w-full object-cover"
 									/>
@@ -207,6 +209,13 @@
 								>
 									{String(i + 1).padStart(2, '0')}
 								</span>
+								{#if group.is_published === false}
+									<span
+										class="bg-warning-500 text-surface-950 absolute top-0 right-0 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase"
+									>
+										Unpublished
+									</span>
+								{/if}
 							</div>
 
 							<!-- Identity + tagline -->
@@ -259,13 +268,30 @@
 
 						<!-- Actions -->
 						<div class="border-surface-800 grid grid-cols-2 border-t-2">
-							<a
-								class="border-surface-800 text-surface-50 hover:bg-secondary-500 flex items-center justify-center gap-2 border-r py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
-								href={`/groups/${group.slug}`}
-							>
-								<IconExternalLink class="h-3.5 w-3.5" />
-								View
-							</a>
+							{#if group.is_published === false}
+								<form
+									method="POST"
+									action={`/groups/${encodeURIComponent(group.slug)}/manage/presence?/republish`}
+									class="border-surface-800 flex border-r"
+								>
+									<input type="hidden" name="return_to" value="/groups/my" />
+									<button
+										type="submit"
+										class="bg-surface-950 text-warning-400 hover:bg-warning-500 hover:text-surface-950 flex w-full items-center justify-center gap-2 px-2 py-3.5 text-xs font-black tracking-[0.14em] uppercase transition"
+									>
+										<IconRefresh class="h-3.5 w-3.5 shrink-0" />
+										<span>Republish Group</span>
+									</button>
+								</form>
+							{:else}
+								<a
+									class="border-surface-800 text-surface-50 hover:bg-secondary-500 flex items-center justify-center gap-2 border-r py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
+									href={`/groups/${group.slug}`}
+								>
+									<IconExternalLink class="h-3.5 w-3.5" />
+									View
+								</a>
+							{/if}
 							<a
 								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 flex items-center justify-center gap-2 py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 								href={`/groups/${group.slug}/manage`}

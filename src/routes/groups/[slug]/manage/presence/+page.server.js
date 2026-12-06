@@ -293,6 +293,7 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 		directoryUrl,
 		initialView,
 		saved: (url.searchParams.get('saved') || '').trim(),
+		republished: (url.searchParams.get('republished') || '').trim(),
 		generated: (url.searchParams.get('generated') || '').trim(),
 		reset: (url.searchParams.get('reset') || '').trim()
 	};
@@ -343,5 +344,37 @@ export const actions = {
 		invalidateMicrositePageCache(groupId);
 		invalidateGroupSnapshotCache({ groupId, slug: group?.slug || params.slug });
 		throw redirect(303, '/groups/my');
+	},
+	republish: async ({ params, request, cookies }) => {
+		const auth = await requirePresenceManager(cookies, params.slug);
+		if (!auth.ok) return auth.response;
+
+		const { slug, group, groupId, supabase } = auth;
+		const parsedForm = await readFormData(request, { maxBytes: 64 * 1024 }).catch(() => ({
+			ok: false,
+			value: null
+		}));
+		const rawReturnTo =
+			parsedForm.ok && parsedForm.value
+				? String(parsedForm.value.get('return_to') || '').trim()
+				: '';
+
+		const { error: republishError } = await supabase
+			.from('groups')
+			.update({
+				is_published: true,
+				updated_at: new Date().toISOString()
+			})
+			.eq('id', groupId);
+		if (republishError) return fail(500, { error: republishError.message });
+
+		invalidateMicrositePageCache(groupId);
+		invalidateGroupSnapshotCache({ groupId, slug: group?.slug || slug });
+
+		const safeReturnTo =
+			rawReturnTo.startsWith('/groups/') && !rawReturnTo.startsWith('//')
+				? rawReturnTo
+				: `/groups/${encodeURIComponent(slug)}/manage/presence?republished=1`;
+		throw redirect(303, safeReturnTo);
 	}
 };
