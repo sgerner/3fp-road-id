@@ -95,7 +95,16 @@ try {
 	}
 
 	const stubOrigin = `http://127.0.0.1:${stubAddress.port}`;
-	const webhookSecret = `webhook-test-${randomBytes(24).toString('hex')}`;
+	const webhookSecret =
+		baseEnv.STRIPE_WEBHOOK_SECRET?.trim() || `webhook-test-${randomBytes(24).toString('hex')}`;
+	const configuredConnectSecret = baseEnv.STRIPE_CONNECT_WEBHOOK_SECRET?.trim() || '';
+	let connectWebhookSecret =
+		configuredConnectSecret && configuredConnectSecret !== webhookSecret
+			? configuredConnectSecret
+			: `webhook-connect-test-${randomBytes(24).toString('hex')}`;
+	while (connectWebhookSecret === webhookSecret) {
+		connectWebhookSecret = `webhook-connect-test-${randomBytes(24).toString('hex')}`;
+	}
 
 	process.env.PUBLIC_SUPABASE_URL = stubOrigin;
 	process.env.PUBLIC_SUPABASE_ANON_KEY =
@@ -103,7 +112,7 @@ try {
 	process.env.SUPABASE_SERVICE_ROLE_KEY = `service-role-test-${randomBytes(16).toString('hex')}`;
 	process.env.STRIPE_SECRET_KEY = `stripe-key-test-${randomBytes(16).toString('hex')}`;
 	process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
-	process.env.STRIPE_CONNECT_WEBHOOK_SECRET = '';
+	process.env.STRIPE_CONNECT_WEBHOOK_SECRET = connectWebhookSecret;
 
 	viteServer = await createServer({
 		cacheDir: WEBHOOK_VITE_CACHE_DIR,
@@ -115,6 +124,7 @@ try {
 			port: 0,
 			strictPort: false,
 			hmr: false,
+			ws: false,
 			watch: null
 		}
 	});
@@ -130,17 +140,22 @@ try {
 	const [command, ...args] =
 		cliArgs.length > 0
 			? cliArgs
-			: [
-					process.execPath,
-					'--test',
-					'--test-concurrency=2',
-					...(await import('./run-test-tier.mjs')).partitionTestSuites().webhook
-				];
+			: await (async () => {
+					const { discoverStripeWebhookSuites, partitionTestSuites } =
+						await import('./run-test-tier.mjs');
+					return [
+						process.execPath,
+						'--test',
+						'--test-concurrency=2',
+						...new Set([...partitionTestSuites().webhook, ...discoverStripeWebhookSuites()])
+					];
+				})();
 
 	const { code, signal } = await spawnCommand(command, args, {
 		...baseEnv,
 		ACCOUNTING_TEST_WEBHOOK_URL: webhookUrl,
-		ACCOUNTING_TEST_WEBHOOK_SECRET: webhookSecret
+		ACCOUNTING_TEST_WEBHOOK_SECRET: webhookSecret,
+		ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET: connectWebhookSecret
 	});
 
 	if (signal) {

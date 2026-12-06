@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import Stripe from 'stripe';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { isCiEnvironment } from '../../../scripts/test-db.mjs';
 
 const authMockModuleUrl =
 	'data:text/javascript,' +
@@ -3142,12 +3143,38 @@ test('finalizeDomainOrderByPaymentIntentId propagates DB errors, marks canceled 
 const webhookTargetUrl = /** @type {any} */ (process.env.ACCOUNTING_TEST_WEBHOOK_URL);
 /** @type {string} */
 const webhookSigningKey = /** @type {any} */ (process.env.ACCOUNTING_TEST_WEBHOOK_SECRET);
+/** @type {string} */
+const webhookConnectSigningKey = /** @type {any} */ (
+	process.env.ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET
+);
 
 test(
 	'POST /api/stripe/webhook returns 500 instead of 200 when a group_site_domain_order PaymentIntent webhook hits a database error',
-	{ skip: !webhookTargetUrl?.trim() || !webhookSigningKey?.trim() },
+	{
+		skip:
+			!isCiEnvironment() &&
+			!webhookTargetUrl?.trim() &&
+			!webhookSigningKey?.trim() &&
+			!webhookConnectSigningKey?.trim()
+	},
 	async () => {
-		assert.ok(webhookTargetUrl?.trim() && webhookSigningKey?.trim());
+		const trimmedTargetUrl = webhookTargetUrl?.trim() || '';
+		const trimmedSigningKey = webhookSigningKey?.trim() || '';
+		const trimmedConnectSigningKey = webhookConnectSigningKey?.trim() || '';
+		assert.ok(
+			trimmedTargetUrl && trimmedSigningKey && trimmedConnectSigningKey,
+			'ACCOUNTING_TEST_WEBHOOK_URL, ACCOUNTING_TEST_WEBHOOK_SECRET, and ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET must all be set.'
+		);
+		assert.notEqual(
+			trimmedSigningKey,
+			trimmedConnectSigningKey,
+			'ACCOUNTING_TEST_WEBHOOK_SECRET and ACCOUNTING_TEST_CONNECT_WEBHOOK_SECRET must be distinct.'
+		);
+		const targetUrl = new URL(trimmedTargetUrl);
+		assert.ok(
+			['localhost', '127.0.0.1', '[::1]'].includes(targetUrl.hostname),
+			'Domain webhook smoke tests must use a local development server.'
+		);
 		const payload = JSON.stringify({
 			id: 'evt_domain_order_db_failure_probe',
 			object: 'event',
@@ -3168,9 +3195,9 @@ test(
 		});
 		const header = Stripe.webhooks.generateTestHeaderString({
 			payload,
-			secret: webhookSigningKey
+			secret: trimmedSigningKey
 		});
-		const response = await fetch(new URL(webhookTargetUrl), {
+		const response = await fetch(targetUrl, {
 			method: 'POST',
 			headers: {
 				'content-type': 'application/json',
@@ -3182,6 +3209,57 @@ test(
 			response.status,
 			500,
 			'expected domain webhook failure to return 500 so Stripe retries delivery'
+		);
+
+		const connectPayload = JSON.stringify({
+			id: 'evt_domain_order_connect_db_failure_probe',
+			object: 'event',
+			account: 'acct_domain_connect_probe',
+			type: 'payment_intent.succeeded',
+			livemode: false,
+			data: {
+				object: {
+					id: 'pi_domain_connect_db_failure_probe',
+					object: 'payment_intent',
+					status: 'succeeded',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: 'group-1',
+						domain: 'connect-probe.bike'
+					}
+				}
+			}
+		});
+		const connectHeader = Stripe.webhooks.generateTestHeaderString({
+			payload: connectPayload,
+			secret: trimmedConnectSigningKey
+		});
+		const connectResponse = await fetch(targetUrl, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				'stripe-signature': connectHeader
+			},
+			body: connectPayload
+		});
+		assert.equal(
+			connectResponse.status,
+			500,
+			'expected Connect-signed domain webhook to pass fallback signature verification and return 500 on DB failure'
+		);
+
+		const tamperedConnectResponse = await fetch(targetUrl, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				'stripe-signature': connectHeader
+			},
+			body: connectPayload + ' '
+		});
+		assert.equal(
+			tamperedConnectResponse.status,
+			400,
+			'expected tampered Connect-signed domain webhook payload to be rejected with 400'
 		);
 	}
 );
