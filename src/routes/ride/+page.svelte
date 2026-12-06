@@ -112,6 +112,8 @@
 
 	/** @type {HTMLElement | null} */
 	let rideListEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let ridePaginationNavEl = $state(null);
 	let scrollToCardsAfterNav = $state(false);
 	let scrollNavigationToken = 0;
 
@@ -391,10 +393,20 @@
 		};
 	});
 
+	function isFocusInsideRidePagination() {
+		return Boolean(
+			ridePaginationNavEl &&
+			typeof document !== 'undefined' &&
+			document.activeElement instanceof Node &&
+			ridePaginationNavEl.contains(document.activeElement)
+		);
+	}
+
 	$effect(() => {
 		if (!scrollToCardsAfterNav) return;
 		if (navigating.to !== null) return;
 		scrollToCardsAfterNav = false;
+		if (isFocusInsideRidePagination()) return;
 		setTimeout(() => scrollToRideCards(), 10);
 	});
 
@@ -403,7 +415,7 @@
 	});
 
 	function scrollToRideCards() {
-		if (!rideListEl) return;
+		if (!rideListEl || isFocusInsideRidePagination()) return;
 		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 		rideListEl.scrollIntoView({
 			behavior: reduceMotion ? 'instant' : 'smooth',
@@ -595,7 +607,9 @@
 	 * @param {number} nextPage
 	 */
 	function changeRidePage(nextPage) {
-		if (!Number.isFinite(nextPage)) return;
+		if (!Number.isFinite(nextPage) || navigating.to !== null) return;
+		if (nextPage < currentPage && currentPage <= 1) return;
+		if (nextPage > currentPage && currentPage >= totalPages) return;
 		cancelPendingApply();
 		const clamped = Math.min(Math.max(Math.trunc(nextPage), 1), totalPages);
 		if (clamped === currentPage) {
@@ -1481,6 +1495,7 @@
 
 				{#if totalPages > 1}
 					<nav
+						bind:this={ridePaginationNavEl}
 						class="border-surface-800 flex items-center justify-end border-t-2 pt-6"
 						aria-label="Ride pages"
 					>
@@ -1490,9 +1505,9 @@
 						>
 							<button
 								type="button"
-								class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-11 cursor-pointer px-3 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em]"
+								class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-11 cursor-pointer px-3 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:px-5 sm:tracking-[0.16em]"
 								onclick={() => changeRidePage(currentPage - 1)}
-								disabled={currentPage <= 1 || navigating.to !== null}
+								aria-disabled={currentPage <= 1 || navigating.to !== null}
 							>
 								Previous
 							</button>
@@ -1510,9 +1525,9 @@
 							</span>
 							<button
 								type="button"
-								class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-11 cursor-pointer px-3 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em]"
+								class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-11 cursor-pointer px-3 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:px-5 sm:tracking-[0.16em]"
 								onclick={() => changeRidePage(currentPage + 1)}
-								disabled={currentPage >= totalPages || navigating.to !== null}
+								aria-disabled={currentPage >= totalPages || navigating.to !== null}
 							>
 								Next
 							</button>

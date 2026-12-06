@@ -647,8 +647,11 @@
 						<button
 							type="button"
 							aria-label="Previous ride page"
-							disabled={pageNumber <= 1}
-							onclick={() => (pageNumber -= 1)}
+							aria-disabled={pageNumber <= 1}
+							onclick={() => {
+								if (pageNumber <= 1) return;
+								pageNumber -= 1;
+							}}
 						>
 							<IconChevronLeft class="h-3.5 w-3.5" />
 						</button>
@@ -656,8 +659,11 @@
 						<button
 							type="button"
 							aria-label="Next ride page"
-							disabled={pageNumber >= totalPages}
-							onclick={() => (pageNumber += 1)}
+							aria-disabled={pageNumber >= totalPages}
+							onclick={() => {
+								if (pageNumber >= totalPages) return;
+								pageNumber += 1;
+							}}
 						>
 							<IconChevronRight class="h-3.5 w-3.5" />
 						</button>
@@ -1459,12 +1465,13 @@
 			border-color 140ms,
 			color 140ms;
 	}
-	.pagination button:hover:not(:disabled) {
+	.pagination button:hover:not(:disabled):not([aria-disabled='true']) {
 		border-color: var(--widget-accent);
 		color: var(--widget-accent);
 	}
-	.pagination button:disabled {
-		opacity: 0.35;
+	.pagination button:disabled,
+	.pagination button[aria-disabled='true'] {
+		opacity: 0.4;
 		cursor: not-allowed;
 	}
 	.pagination span {

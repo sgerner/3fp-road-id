@@ -102,6 +102,8 @@
 	let showMapLightbox = $state(false);
 	/** @type {HTMLElement | undefined} */
 	let groupCardsEl = $state();
+	/** @type {HTMLElement | undefined} */
+	let groupPaginationNavEl = $state();
 	let scrollToCardsAfterSearch = $state(false);
 	let scrollNavigationToken = 0;
 
@@ -189,7 +191,9 @@
 	 * @param {number} p
 	 */
 	function setPage(p) {
-		if (!Number.isFinite(p)) return;
+		if (!Number.isFinite(p) || navigating.to !== null) return;
+		if (p < page && page <= 1) return;
+		if (p > page && page >= totalPages) return;
 		cancelPendingApply();
 		const nextPage = Math.min(Math.max(Math.trunc(p), 1), totalPages);
 		if (nextPage === page) {
@@ -288,8 +292,17 @@
 		applyFilters(true);
 	}
 
+	function isFocusInsideGroupPagination() {
+		return Boolean(
+			groupPaginationNavEl &&
+			typeof document !== 'undefined' &&
+			document.activeElement instanceof Node &&
+			groupPaginationNavEl.contains(document.activeElement)
+		);
+	}
+
 	function scrollToGroupCards() {
-		if (!groupCardsEl) return;
+		if (!groupCardsEl || isFocusInsideGroupPagination()) return;
 		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 		groupCardsEl.scrollIntoView({
 			behavior: reduceMotion ? 'instant' : 'smooth',
@@ -513,6 +526,7 @@
 		if (!scrollToCardsAfterSearch) return;
 		if (navigating.to !== null) return;
 		scrollToCardsAfterSearch = false;
+		if (isFocusInsideGroupPagination()) return;
 		setTimeout(() => scrollToGroupCards(), 10);
 	});
 
@@ -1197,6 +1211,7 @@
 				? Math.min(rangeStart + data.groups.length - 1, data.totalGroups)
 				: 0}
 			<nav
+				bind:this={groupPaginationNavEl}
 				class="border-surface-800 mt-12 flex flex-col items-center justify-between gap-4 border-t-2 pt-6 sm:flex-row"
 				aria-label="Group pages"
 			>
@@ -1208,8 +1223,8 @@
 				<div class="border-surface-50 flex max-w-full items-stretch border-[3px]">
 					<button
 						type="button"
-						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-						disabled={page <= 1 || navigating.to !== null}
+						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						aria-disabled={page <= 1 || navigating.to !== null}
 						onclick={() => setPage(page - 1)}
 					>
 						Previous
@@ -1228,8 +1243,8 @@
 					</span>
 					<button
 						type="button"
-						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-						disabled={page >= totalPages || navigating.to !== null}
+						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						aria-disabled={page >= totalPages || navigating.to !== null}
 						onclick={() => setPage(page + 1)}
 					>
 						Next
