@@ -121,8 +121,9 @@ registerHooks({
  * Lightweight in-memory Supabase stub supporting select/eq/in/lt/is/order/limit/maybeSingle/single/update/upsert/insert.
  *
  * @param {Record<string, Array<Record<string, any>>>} [seed]
+ * @param {{ updateErrorTables?: string[] }} [options]
  */
-function createMockSupabase(seed = {}) {
+function createMockSupabase(seed = {}, { updateErrorTables = [] } = {}) {
 	/** @type {Record<string, Array<Record<string, any>>>} */
 	const tables = {};
 	for (const [name, rows] of Object.entries(seed)) {
@@ -157,6 +158,9 @@ function createMockSupabase(seed = {}) {
 
 			if (mode === 'update') {
 				writes += 1;
+				if (updateErrorTables.includes(table)) {
+					return { data: null, error: { message: 'Simulated database update failure.' } };
+				}
 				const updated = matched.map((row) => {
 					Object.assign(row, payload);
 					return { ...row };
@@ -345,12 +349,52 @@ const newsletterUnsubscribeApi =
 const emailV1Api = await import('../../routes/api/v1/email/+server.ts');
 const { sendGroupManagedEmail } = await import('./groupEmailDomains.js');
 const { attemptGroupSubscriberWelcome } = await import('./groupSubscriberWelcome.js');
+const { createMemberCampaignUnsubscribeToken } = await import('./emailUnsubscribeTokens.js');
+const { executeGroupNewsletterUnsubscribe } = await import('./groupEmailUnsubscribe.js');
 const { getMembershipProgramForViewer, sendMembershipEmailCampaignNow } =
 	await import('./memberships.js');
 const { handle: serverHandle } = await import('../../hooks.server.js');
 
 const VALID_TOKEN_A = '11111111-2222-4333-8444-555555555555';
 const VALID_TOKEN_B = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+test('member campaign unsubscribe reports unavailable if its subscriber row cannot be updated', async () => {
+	const db = createMockSupabase(
+		{
+			groups: [{ id: 'group-1', slug: 'tempe-riders', name: 'Tempe Riders' }],
+			profiles: [{ user_id: 'member-1', metadata: {} }],
+			group_email_subscribers: [
+				{
+					id: 'subscriber-1',
+					group_id: 'group-1',
+					email: 'member@example.org',
+					status: 'subscribed'
+				}
+			]
+		},
+		{ updateErrorTables: ['group_email_subscribers'] }
+	);
+	const token = createMemberCampaignUnsubscribeToken({
+		groupId: 'group-1',
+		groupSlug: 'tempe-riders',
+		userId: 'member-1',
+		email: 'member@example.org'
+	});
+
+	const result = await executeGroupNewsletterUnsubscribe({
+		serviceSupabase: db,
+		slug: 'tempe-riders',
+		token
+	});
+
+	assert.equal(result.ok, false);
+	assert.equal(result.status, 503);
+	assert.equal(
+		db.tables.profiles[0].metadata.notification_preferences.membership_campaign_emails['group-1'],
+		false
+	);
+	assert.equal(db.tables.group_email_subscribers[0].status, 'subscribed');
+});
 
 test('owner payment unsubscribe GET/POST and Membership Studio PATCH toggle membership_owner_payment_emails in place', async () => {
 	const db = createMockSupabase({

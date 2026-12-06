@@ -439,11 +439,19 @@ export async function executeGroupNewsletterUnsubscribe({
 		}
 
 		if (validation.memberTarget?.email) {
-			await serviceSupabase
+			const { error: subscriberError } = await serviceSupabase
 				.from('group_email_subscribers')
 				.update({ status: 'unsubscribed', unsubscribed_at: nowIso, updated_at: nowIso })
 				.eq('group_id', validation.group.id)
 				.eq('email', validation.memberTarget.email);
+			if (subscriberError) {
+				return {
+					ok: false,
+					status: 503,
+					code: 'unavailable',
+					error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
+				};
+			}
 		}
 
 		return {
