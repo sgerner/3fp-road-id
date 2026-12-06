@@ -259,7 +259,13 @@ test('unfiltered empty /volunteer hides filters, zero-stat strip, view toggles, 
 		doc,
 		(el) => el.name === 'a' && el.attribs.href === '/get-involved'
 	);
-	assert.equal(getInvolvedLinks.length, 1, 'Expected /get-involved footer link to remain intact');
+	assert.equal(
+		getInvolvedLinks.length,
+		2,
+		'Expected empty-state Explore open roles CTA and /get-involved footer link'
+	);
+	assert.ok(getInvolvedLinks.some((el) => /Explore open roles/i.test(getText(el))));
+	assert.ok(getInvolvedLinks.some((el) => /Visit Get Involved/i.test(getText(el))));
 
 	const liveRegions = findTags(doc, (el) => el.attribs.role === 'status');
 	assert.equal(liveRegions.length, 1, 'Expected LiveStatusRegion to stay mounted');
