@@ -310,10 +310,16 @@ function createMockSupabase(seed = {}, { updateErrorTables = [] } = {}) {
 			},
 			async maybeSingle() {
 				const res = execute();
-				return { data: res.data[0] ?? null, error: res.error };
+				if (res.error || !res.data) {
+					return { data: null, error: res.error };
+				}
+				return { data: res.data[0] ?? null, error: null };
 			},
 			async single() {
 				const res = execute();
+				if (res.error || !res.data) {
+					return { data: null, error: res.error };
+				}
 				if (!res.data[0]) {
 					return { data: null, error: { message: 'Row not found' } };
 				}
