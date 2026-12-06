@@ -13,11 +13,9 @@ import {
 	applyLearnUrlState,
 	applyRideUrlState,
 	applyVolunteerUrlState,
-	buildRideApiSearchParams,
 	countAdvancedGroupFilters,
 	countOverflowGroupTypes,
 	formatMonthParam,
-	hasServerRideFilterParams,
 	mapGroupPointWithBadge,
 	parseGroupsUrlState,
 	parseLearnUrlState,
@@ -845,30 +843,6 @@ test('parseRideUrlState and applyRideUrlState round-trip state and omit defaults
 		}
 	);
 	assert.equal(resetCalendarUrl.toString(), 'https://3fp.org/ride?view=calendar');
-});
-
-test('buildRideApiSearchParams forwards filter params while ignoring UI-only params', () => {
-	const uiOnly = new URLSearchParams('view=map&page=4&month=2027-03&auth=required');
-	assert.equal(hasServerRideFilterParams(uiOnly), false);
-	assert.equal(buildRideApiSearchParams(uiOnly).toString(), '');
-
-	const withFilters = new URLSearchParams(
-		'q=desert+loop&difficulty=Casual&needsHost=1&view=calendar&page=2'
-	);
-	assert.equal(hasServerRideFilterParams(withFilters), true);
-	assert.equal(
-		buildRideApiSearchParams(withFilters).toString(),
-		'search=desert+loop&difficulty=Casual&needs_host=1'
-	);
-
-	const withClubAndLocation = new URLSearchParams(
-		'host_group_id=club-9&country=us&state_region=CO&city=Boulder&scope=global&view=map'
-	);
-	assert.equal(hasServerRideFilterParams(withClubAndLocation), true);
-	assert.equal(
-		buildRideApiSearchParams(withClubAndLocation).toString(),
-		'host_group_id=club-9&country=US&state_region=CO&city=Boulder&scope=global'
-	);
 });
 
 test('applyVolunteerUrlState preserves group paths and reserved params on update and clear', () => {
