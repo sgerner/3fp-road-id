@@ -1170,14 +1170,15 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 	}
 
 	const learnLayout = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+layout.svelte'), 'utf8');
+	assert.match(learnLayout, /<SecondarySectionNav/);
 	assert.match(learnLayout, /<FullBleedShell/);
-	assert.match(learnLayout, /aria-label="Learn secondary navigation"/);
+	assert.match(learnLayout, /ariaLabel="Learn secondary navigation"/);
 	assert.match(learnLayout, /Return to current version/);
 	assert.equal(learnLayout.includes('@container'), false);
 
 	const learnIndexRoute = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+page.svelte'), 'utf8');
 	assert.match(learnIndexRoute, /@\[52rem\]:grid-cols-\[minmax\(0,1\.35fr\)_minmax\(0,0\.65fr\)\]/);
-	assert.match(learnIndexRoute, /aria-label="Topic filters and category pages"/);
+	assert.match(learnIndexRoute, /aria-label="Topic filters"/);
 
 	for (const seoRoute of [
 		'src/routes/+page.svelte',

@@ -136,7 +136,20 @@ test('groupCategoryLearnArticles places legacy unmatched subcategory guides into
 			{ id: 'other-guides', label: 'Other guides', isFallback: true, count: 1 }
 		]
 	);
+	assert.equal(groups[0].showHeader, true);
 	assert.equal(groups[3].articles[0].title, 'Legacy Zoning Memo');
+
+	const generalOnlyGroups = groupCategoryLearnArticles(
+		[{ id: '10', title: 'Welcome to 3 Feet Please', subcategory_slug: null }],
+		[],
+		{ canEdit: true }
+	);
+	assert.equal(generalOnlyGroups.length, 1);
+	assert.equal(generalOnlyGroups[0].id, 'uncategorized');
+	assert.equal(generalOnlyGroups[0].showHeader, false);
+
+	const emptyZeroSubGroups = groupCategoryLearnArticles([], [], { canEdit: true });
+	assert.deepEqual(emptyZeroSubGroups, []);
 });
 
 test('buildLearnArticleView skips unused HTML renders and filters duplicate takeaways dynamically', async () => {
