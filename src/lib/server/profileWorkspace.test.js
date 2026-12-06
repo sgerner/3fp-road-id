@@ -14,8 +14,8 @@ import {
 	partitionPresetAndCustomItems,
 	reconcileProfileSaveResponse,
 	removeMedicalItem,
+	resolveEmergencyIdentityState,
 	serializeProfileWorkspaceDraft,
-	shouldEnableEmergencyIdentityOverride,
 	shouldEnableSeparateSmsPhone,
 	toggleMedicalNoneKnown,
 	toggleMedicalPreset,
@@ -677,46 +677,37 @@ function createWorkspaceMockSupabase({
 
 test('override switches stay off across reloads when saved values match Section 01 and enable only when distinct', () => {
 	// Matching saved values keep override OFF so edits in Section 01 continue syncing to Section 05
-	assert.equal(
-		shouldEnableEmergencyIdentityOverride({
-			primaryName: 'Maya Chen',
-			primaryPhone: '(480) 555-0101',
-			roadIdName: 'Maya Chen',
-			roadIdPhone: '+14805550101'
-		}),
-		false
+	const matching = resolveEmergencyIdentityState(
+		{ full_name: 'Maya Chen', phone: '+14805550101' },
+		{ full_name: 'Maya Chen', phone: '(480) 555-0101' }
 	);
+	assert.equal(matching.emergencyNameOverridden, false);
+	assert.equal(matching.emergencyPhoneOverridden, false);
 
-	// Blank Road ID fields also inherit from Section 01
-	assert.equal(
-		shouldEnableEmergencyIdentityOverride({
-			primaryName: 'Maya Chen',
-			primaryPhone: '(480) 555-0101',
-			roadIdName: '',
-			roadIdPhone: ''
-		}),
-		false
+	// Unset Road ID fields also inherit from Section 01
+	const inherited = resolveEmergencyIdentityState(
+		{ full_name: null, phone: null },
+		{ full_name: 'Maya Chen', phone: '(480) 555-0101' }
 	);
+	assert.equal(inherited.emergencyNameOverridden, false);
+	assert.equal(inherited.emergencyPhoneOverridden, false);
+	assert.equal(inherited.emergencyFullName, 'Maya Chen');
+	assert.equal(inherited.emergencyPhone, '(480) 555-0101');
 
 	// Distinct legal name or emergency phone turns override ON
-	assert.equal(
-		shouldEnableEmergencyIdentityOverride({
-			primaryName: 'Maya',
-			primaryPhone: '(480) 555-0101',
-			roadIdName: 'Maya L. Chen',
-			roadIdPhone: '+14805550101'
-		}),
-		true
+	const distinctName = resolveEmergencyIdentityState(
+		{ full_name: 'Maya L. Chen', phone: '+14805550101' },
+		{ full_name: 'Maya', phone: '(480) 555-0101' }
 	);
-	assert.equal(
-		shouldEnableEmergencyIdentityOverride({
-			primaryName: 'Maya Chen',
-			primaryPhone: '(480) 555-0101',
-			roadIdName: 'Maya Chen',
-			roadIdPhone: '+16025550199'
-		}),
-		true
+	assert.equal(distinctName.emergencyNameOverridden, true);
+	assert.equal(distinctName.emergencyPhoneOverridden, false);
+
+	const distinctPhone = resolveEmergencyIdentityState(
+		{ full_name: 'Maya Chen', phone: '+16025550199' },
+		{ full_name: 'Maya Chen', phone: '(480) 555-0101' }
 	);
+	assert.equal(distinctPhone.emergencyNameOverridden, false);
+	assert.equal(distinctPhone.emergencyPhoneOverridden, true);
 
 	// SMS separate phone switch
 	assert.equal(

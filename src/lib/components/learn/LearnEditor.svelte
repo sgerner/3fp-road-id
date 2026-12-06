@@ -287,6 +287,27 @@
 </div>
 
 <style>
+	.learn-editor-shell,
+	.learn-editor {
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	.learn-editor-shell [role='group'][aria-label='Editor format'] {
+		flex-wrap: wrap;
+		max-width: 100%;
+	}
+
+	@media (pointer: coarse) {
+		.learn-editor-shell [role='group'][aria-label='Editor format'] button {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+	}
+
 	.learn-editor :global(.toastui-editor-contents),
 	.learn-editor :global(.toastui-editor-defaultUI .ProseMirror) {
 		font-size: 16px;

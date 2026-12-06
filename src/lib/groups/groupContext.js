@@ -274,6 +274,7 @@ export function resolveGroupsLayoutContext({
 		volunteerGroupHref,
 		hasUpcomingVolunteerEvents,
 		manageGroupHref,
+		isManageRoute,
 		ownedGroups,
 		currentGroupCanEdit
 	};

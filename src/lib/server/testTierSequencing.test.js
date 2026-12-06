@@ -44,6 +44,14 @@ test('partitionTestSuites partitions every server and security test file once in
 		'Expected merchConnectDatabase.test.js in database phase'
 	);
 	assert.ok(
+		partitions.browser.includes('src/lib/server/groupNewsAuthoringAndArchive.test.js'),
+		'Expected groupNewsAuthoringAndArchive.test.js in browser phase'
+	);
+	assert.ok(
+		partitions.database.includes('src/lib/server/groupNewsDatabase.test.js'),
+		'Expected groupNewsDatabase.test.js in database phase'
+	);
+	assert.ok(
 		partitions.database.includes('src/lib/server/donationCrossProcessDatabase.test.js'),
 		'Expected donationCrossProcessDatabase.test.js in database phase'
 	);

@@ -1,6 +1,10 @@
 <script>
 	import { setContext, untrack } from 'svelte';
 	import {
+		alignHorizontalScroll,
+		horizontalScrollAlign
+	} from '#lib/client/horizontalScrollAlign.js';
+	import {
 		ROVING_TABLIST_CONTEXT_KEY,
 		resolveAccessibleTabListName,
 		resolveEnabledTabFallback,
@@ -131,7 +135,7 @@
 			const fallbackTarget = orderedTabStates.find(
 				(item) => item.value === resolvedActiveValue && !item.disabled
 			);
-			fallbackTarget?.el?.focus();
+			fallbackTarget?.el?.focus({ preventScroll: true });
 		}
 	});
 
@@ -185,7 +189,10 @@
 			if (nextValue !== undefined) {
 				onSelect?.(nextValue);
 			}
-			nextEl?.focus();
+			nextEl?.focus({ preventScroll: true });
+			if (resolvedOrientation === 'horizontal' && elementRef && nextEl) {
+				alignHorizontalScroll(elementRef, { target: nextEl });
+			}
 		}
 	};
 
@@ -194,6 +201,10 @@
 
 <div
 	bind:this={elementRef}
+	use:horizontalScrollAlign={{
+		key: `${resolvedActiveValue ?? ''}::${registeredTabs.length}`,
+		enabled: resolvedOrientation === 'horizontal'
+	}}
 	role="tablist"
 	aria-orientation={ariaOrientationAttr}
 	class={className}
