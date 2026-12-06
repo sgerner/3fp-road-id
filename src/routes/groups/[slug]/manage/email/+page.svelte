@@ -38,6 +38,7 @@
 		parseDomainReturnParams,
 		stripDomainReturnQueryParams
 	} from '#lib/groups/domainOrderStatus';
+	import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
@@ -188,6 +189,7 @@
 	let senderBusy = $state(false);
 	/** @type {any} */
 	let verifyingSenderId = $state('');
+	let verifyingSiteDomain = $state('');
 	/** @type {any} */
 	let senderNotice = $state('');
 	/** @type {any} */
@@ -247,6 +249,14 @@
 					label: row?.source === 'registered' ? `${row.domain} · purchased here` : row?.domain || ''
 				}))
 			: []
+	);
+	const customDomainIngressEnabled = $derived(Boolean(data.customDomainIngressEnabled));
+	const includedMicrositeUrl = $derived(
+		data.includedMicrositeUrl ||
+			buildMicrositeUrl(
+				normalizeMicrositeSlug(group.microsite_slug || group.slug || 'yourgroup')
+			) ||
+			'https://3fp.org'
 	);
 	const visibleDomainOrders = $derived(filterVisibleDomainOrders(siteDomainOrders));
 
@@ -367,6 +377,78 @@
 		}
 		if (Array.isArray(domainData?.orders)) {
 			siteDomainOrders = domainData.orders;
+		}
+	}
+
+	/**
+	 * @param {any} row
+	 */
+	function siteDomainStatusBadge(row) {
+		if (row?.status === 'active') {
+			return { label: 'Live', className: 'preset-tonal-success' };
+		}
+		if (row?.status === 'failed') {
+			return { label: 'Failed', className: 'preset-tonal-error' };
+		}
+		if (row?.source === 'registered') {
+			return { label: 'Provisioning', className: 'preset-tonal-warning' };
+		}
+		return { label: 'DNS needed', className: 'preset-tonal-warning' };
+	}
+
+	/**
+	 * @param {any} row
+	 */
+	function siteDomainDnsRecords(row) {
+		const domain = String(row?.domain || '')
+			.trim()
+			.toLowerCase();
+		if (!domain || row?.status === 'active') return [];
+		const items = Array.isArray(row?.verification) ? row.verification : [];
+		/** @type {Array<{ type: string, name: string, value: string, reason: string }>} */
+		const records = [];
+		const seen = new Set();
+		for (const item of items) {
+			const type = String(item?.type || 'TXT')
+				.trim()
+				.toUpperCase();
+			const rawName = String(item?.domain || item?.name || domain)
+				.trim()
+				.replace(/\.$/, '');
+			const value = String(item?.value || '')
+				.trim()
+				.replace(/\.$/, '');
+			const reason = String(item?.reason || '').trim();
+			const key = `${type}|${rawName}|${value}`;
+			if (!value || seen.has(key)) continue;
+			seen.add(key);
+			records.push({ type, name: rawName, value, reason });
+		}
+		return records;
+	}
+
+	/**
+	 * @param {string} domain
+	 */
+	async function verifySiteDomain(domain) {
+		if (!domain) return;
+		senderNotice = '';
+		senderError = '';
+		try {
+			verifyingSiteDomain = domain;
+			const updated = await api(
+				`/api/groups/${encodeURIComponent(group.slug)}/domains/${encodeURIComponent(domain)}/verify`,
+				{ method: 'POST' }
+			);
+			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
+			senderNotice =
+				updated?.status === 'active'
+					? `${domain} ownership verified.`
+					: `Checked ${domain}. DNS propagation is still in progress.`;
+		} catch (cause) {
+			senderError = cause?.message || 'Unable to verify website domain.';
+		} finally {
+			verifyingSiteDomain = '';
 		}
 	}
 
@@ -1298,6 +1380,34 @@
 		active={activeView === 'senders'}
 	>
 		<div class="grid content-start gap-4">
+			{#snippet dnsRecordCopyControl(
+				/** @type {string} */ recordType,
+				/** @type {string} */ recordName,
+				/** @type {string} */ recordValue
+			)}
+				<ManageActionRow>
+					<CopyStatusButton
+						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+						value={recordName}
+						label="Copy name"
+						copiedLabel="Copied name"
+						ariaLabel={`Copy name for ${recordType} DNS record ${recordName}`}
+						successMessage={`Copied ${recordType} DNS hostname ${recordName}.`}
+						errorMessage="Unable to copy that DNS hostname."
+						onError={() => (senderError = 'Unable to copy that DNS hostname.')}
+					/>
+					<CopyStatusButton
+						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+						value={recordValue}
+						label="Copy value"
+						copiedLabel="Copied value"
+						ariaLabel={`Copy value for ${recordType} DNS record ${recordName}`}
+						successMessage={`Copied ${recordType} DNS value for ${recordName}.`}
+						errorMessage="Unable to copy that DNS value."
+						onError={() => (senderError = 'Unable to copy that DNS value.')}
+					/>
+				</ManageActionRow>
+			{/snippet}
 			<div class="card preset-tonal-surface grid gap-4 p-4 sm:p-5">
 				<div>
 					<h2 class="h4">Add a sending address</h2>
@@ -1310,7 +1420,83 @@
 						{senderNotice}
 					</div>{/if}{#if senderError}<div class="preset-tonal-error p-3 text-sm" role="alert">
 						{senderError}
-					</div>{/if}{#if registeredSiteDomains.length}<ManageActionRow>
+					</div>{/if}{#if registeredSiteDomains.length}
+					<section aria-label="Website domains" class="grid gap-2.5">
+						<p class="m-0 text-xs font-bold tracking-[0.18em] uppercase opacity-70">
+							Website domains
+						</p>
+						<div class="grid gap-2.5">
+							{#each registeredSiteDomains as siteDomain (siteDomain.domain)}
+								{@const siteBadge = siteDomainStatusBadge(siteDomain)}
+								{@const siteRecords = siteDomainDnsRecords(siteDomain)}
+								<article
+									data-testid="email-site-domain-card"
+									class="card preset-tonal-surface grid gap-2.5 p-3.5"
+								>
+									<ManageCardHeader
+										as="div"
+										title={siteDomain.domain}
+										titleClass="font-semibold"
+										align="start"
+									>
+										{#snippet badges()}
+											<span class="badge {siteBadge.className}">{siteBadge.label}</span>
+											{#if siteDomain.source === 'registered' && siteDomain.auto_renew}
+												<span class="badge preset-tonal-surface">Auto-renew</span>
+											{/if}
+										{/snippet}
+										<p class="m-0 mt-1 text-xs opacity-60">
+											{siteDomain.source === 'registered' ? 'Purchased here' : 'Connected domain'}
+										</p>
+										{#snippet actions()}
+											{#if siteDomain.status !== 'active'}
+												<button
+													class="btn btn-sm preset-tonal-surface"
+													type="button"
+													onclick={() => void verifySiteDomain(siteDomain.domain)}
+													disabled={verifyingSiteDomain === siteDomain.domain}
+												>
+													<IconRefresh
+														class="h-4 w-4 {verifyingSiteDomain === siteDomain.domain
+															? 'motion-safe:animate-spin'
+															: ''}"
+													/>
+													Verify
+												</button>
+											{/if}
+										{/snippet}
+									</ManageCardHeader>
+									{#if siteDomain.last_error}
+										<div class="preset-tonal-error p-2.5 text-xs" role="alert">
+											{siteDomain.last_error}
+										</div>
+									{/if}
+									{#if siteRecords.length}
+										<details class="card preset-tonal-warning">
+											<summary class="cursor-pointer p-3 text-xs font-semibold">
+												DNS steps ({siteRecords.length})
+											</summary>
+											<div class="grid gap-2 px-3 pb-3">
+												{#each siteRecords as record}
+													<div
+														class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
+													>
+														<span class="font-mono font-bold">{record.type}</span>
+														<div class="grid min-w-0 gap-1">
+															<p class="font-mono break-all">{record.name}</p>
+															<p class="font-mono break-all opacity-60">{record.value}</p>
+														</div>
+														{@render dnsRecordCopyControl(record.type, record.name, record.value)}
+													</div>
+												{/each}
+											</div>
+										</details>
+									{/if}
+								</article>
+							{/each}
+						</div>
+					</section>
+					<ManageActionRow>
 						{#snippet lead()}
 							<select class="select" bind:value={selectedSiteDomain}
 								><option value="">Use a website domain…</option
@@ -1403,28 +1589,7 @@
 												<p class="font-mono break-all">{record.name}</p>
 												<p class="font-mono break-all opacity-60">{record.value}</p>
 											</div>
-											<ManageActionRow>
-												<CopyStatusButton
-													class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
-													value={record.name}
-													label="Copy name"
-													copiedLabel="Copied name"
-													ariaLabel={`Copy name for ${record.type} DNS record ${record.name}`}
-													successMessage={`Copied ${record.type} DNS hostname ${record.name}.`}
-													errorMessage="Unable to copy that DNS hostname."
-													onError={() => (senderError = 'Unable to copy that DNS hostname.')}
-												/>
-												<CopyStatusButton
-													class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
-													value={record.value}
-													label="Copy value"
-													copiedLabel="Copied value"
-													ariaLabel={`Copy value for ${record.type} DNS record ${record.name}`}
-													successMessage={`Copied ${record.type} DNS value for ${record.name}.`}
-													errorMessage="Unable to copy that DNS value."
-													onError={() => (senderError = 'Unable to copy that DNS value.')}
-												/>
-											</ManageActionRow>
+											{@render dnsRecordCopyControl(record.type, record.name, record.value)}
 										</div>{/each}
 								</div>
 							</details>{/if}
@@ -1530,19 +1695,53 @@
 					Need a domain?
 				</summary>
 				<div class="border-surface-800 border-t-2 p-4">
-					<DomainPurchasePanel
-						groupSlug={group.slug}
-						initialSearchQuery={group.slug || ''}
-						defaultContact={{
-							email: group.public_contact_email || group.contact_email || '',
-							city: group.city || '',
-							state: group.state_region || '',
-							country: 'US'
-						}}
-						returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
-						title="Find a domain"
-						onOrderUpdated={handleDomainOrderUpdated}
-					/>
+					{#if customDomainIngressEnabled}
+						<DomainPurchasePanel
+							groupSlug={group.slug}
+							initialSearchQuery={group.slug || ''}
+							defaultContact={{
+								email: group.public_contact_email || group.contact_email || '',
+								city: group.city || '',
+								state: group.state_region || '',
+								country: 'US'
+							}}
+							returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
+							title="Find a domain"
+							onOrderUpdated={handleDomainOrderUpdated}
+						/>
+					{:else}
+						<div
+							data-testid="email-domain-purchase-paused-notice"
+							role="status"
+							class="border-warning-500 bg-surface-950 grid gap-3 border-2 p-4 text-sm"
+						>
+							<div class="flex items-start gap-2.5">
+								<IconTriangleAlert
+									class="text-warning-500 mt-0.5 h-5 w-5 shrink-0"
+									aria-hidden="true"
+								/>
+								<div class="grid min-w-0 gap-1.5">
+									<p class="text-surface-50 m-0 font-bold uppercase">
+										Custom domain checkout is temporarily paused
+									</p>
+									<p class="text-surface-200 m-0 leading-snug">
+										New domain purchases are paused while custom-domain HTTPS routing finishes
+										rollout. Your club’s included website address is live today, and you can verify
+										any existing domain on this page:
+									</p>
+								</div>
+							</div>
+							<a
+								class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
+								href={includedMicrositeUrl}
+								target="_blank"
+								rel="noreferrer"
+							>
+								<span class="truncate">{includedMicrositeUrl}</span>
+								<IconExternalLink class="h-4 w-4 shrink-0" />
+							</a>
+						</div>
+					{/if}
 				</div>
 			</details>
 			<a

@@ -129,6 +129,24 @@ test('dispatchContextualAssistantRequest infers contextual modes from pathname a
 	assert.equal(articleTarget.mode, 'learn-article');
 	assert.equal(articleTarget.delegated?.body?.articleSlug, 'safe-passing-basics');
 
+	const lawsDirectoryTarget = await inspectContextualDispatch({
+		pathname: '/learn/safe-passing-laws'
+	});
+	assert.equal(lawsDirectoryTarget.mode, 'learn-article');
+	assert.equal(lawsDirectoryTarget.delegated?.body?.action, 'ask');
+	assert.equal(lawsDirectoryTarget.delegated?.body?.articleSlug, 'safe-passing-laws');
+
+	const lawsStateTarget = await inspectContextualDispatch({
+		pathname: '/learn/safe-passing-laws?state=UT#utah'
+	});
+	assert.equal(lawsStateTarget.mode, 'learn-article');
+	assert.equal(lawsStateTarget.delegated?.body?.articleSlug, 'safe-passing-laws');
+
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/learn/safe-passing-laws?revision=rev-1' })).mode,
+		'discover'
+	);
+
 	// Viewing an older article revision omits current-article mode
 	assert.equal(
 		(await inspectContextualDispatch({ pathname: '/learn/safe-passing-basics?revision=rev-2' }))
@@ -1391,4 +1409,111 @@ test('in-flight user-to-user and user-to-guest identity-switch regressions preve
 		userBReply
 	]);
 	assert.equal(mockStorage.get(userBLocationKey), 'Sedona, AZ');
+});
+
+test('dispatchContextualAssistantRequest and AI endpoints return HTTP 503 JSON with cache-control no-store instead of 502 while preserving error text and report sections', async () => {
+	const handlers = {
+		learnAi: async (subEvent) => {
+			const body = await subEvent.request.json();
+			const status = body.question.includes('legacy-502') ? 502 : 503;
+			return json(
+				{ error: 'The AI request could not be completed. Please try again.' },
+				{ status, headers: { 'cache-control': 'no-store' } }
+			);
+		},
+		safetyReportAsk: async (subEvent) => {
+			const body = await subEvent.request.json();
+			const status = body.question.includes('legacy-502') ? 502 : 503;
+			return json(
+				{
+					error: 'The report assistant could not answer right now. Please try again.',
+					sections: [
+						{ id: 'chapter-4', title: '4. Passing Encounters' },
+						{ id: 'chapter-7', title: '7. Message Framing' }
+					]
+				},
+				{ status }
+			);
+		}
+	};
+
+	for (const suffix of ['503', 'legacy-502']) {
+		const navFailRes = /** @type {Response} */ (
+			await dispatchContextualAssistantRequest({
+				event: createMockEvent(),
+				payload: {
+					pathname: '/learn/category/stories',
+					messages: [{ role: 'user', content: `Stories prompt (${suffix})` }]
+				},
+				byteLength: 200,
+				handlers
+			})
+		);
+		assert.equal(navFailRes.status, 503);
+		assert.equal(navFailRes.headers.get('cache-control'), 'no-store');
+		const navFailData = await navFailRes.json();
+		assert.equal(navFailData.mode, 'learn-library');
+		assert.equal(navFailData.error, 'The AI request could not be completed. Please try again.');
+
+		const articleFailRes = /** @type {Response} */ (
+			await dispatchContextualAssistantRequest({
+				event: createMockEvent(),
+				payload: {
+					pathname: '/learn/safe-passing-laws',
+					messages: [{ role: 'user', content: `Utah clearance (${suffix})` }]
+				},
+				byteLength: 200,
+				handlers
+			})
+		);
+		assert.equal(articleFailRes.status, 503);
+		assert.equal(articleFailRes.headers.get('cache-control'), 'no-store');
+		const articleFailData = await articleFailRes.json();
+		assert.equal(articleFailData.mode, 'learn-article');
+		assert.equal(articleFailData.error, 'The AI request could not be completed. Please try again.');
+
+		const reportFailRes = /** @type {Response} */ (
+			await dispatchContextualAssistantRequest({
+				event: createMockEvent(),
+				payload: {
+					mode: 'safety-report',
+					messages: [{ role: 'user', content: `Passing messages (${suffix})` }]
+				},
+				byteLength: 200,
+				handlers
+			})
+		);
+		assert.equal(reportFailRes.status, 503);
+		assert.equal(reportFailRes.headers.get('cache-control'), 'no-store');
+		const reportFailData = await reportFailRes.json();
+		assert.equal(reportFailData.mode, 'safety-report');
+		assert.equal(
+			reportFailData.error,
+			'The report assistant could not answer right now. Please try again.'
+		);
+		assert.deepEqual(reportFailData.reportEvidence.sections, [
+			{ id: 'chapter-4', title: '4. Passing Encounters' },
+			{ id: 'chapter-7', title: '7. Message Framing' }
+		]);
+	}
+
+	const repoRoot = path.resolve(import.meta.dirname, '../../..');
+	const learnAiRouteSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/api/learn/ai/+server.js'),
+		'utf8'
+	);
+	const safetyReportRouteSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/api/learn/safety-report/ask/+server.js'),
+		'utf8'
+	);
+	assert.doesNotMatch(learnAiRouteSource, /\b502\b/);
+	assert.match(
+		learnAiRouteSource,
+		/return fail\('The AI request could not be completed\. Please try again\.',\s*503\);/
+	);
+	assert.doesNotMatch(safetyReportRouteSource, /\b502\b/);
+	assert.match(
+		safetyReportRouteSource,
+		/return fail\(\s*'The report assistant could not answer right now\. Please try again\.',\s*503,\s*sections\s*\);/
+	);
 });

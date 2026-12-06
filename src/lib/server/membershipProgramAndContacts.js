@@ -118,32 +118,49 @@ function normalizeProfilePayload(profile) {
 }
 
 const SCOPED_CONTACT_COLUMNS = ['contact_full_name', 'contact_email', 'contact_phone'];
+const APPLICATION_BILLING_COLUMNS = ['billing_interval', 'custom_amount_cents'];
 
 /**
  * @param {Record<string, any> | null | undefined} payload
+ * @param {string[]} columns
  */
-export function stripScopedContactColumns(payload) {
+function stripColumns(payload, columns) {
 	if (!payload || typeof payload !== 'object') return payload;
 	const next = { ...payload };
-	for (const column of SCOPED_CONTACT_COLUMNS) {
+	for (const column of columns) {
 		delete next[column];
 	}
 	return next;
 }
 
 /**
+ * @param {Record<string, any> | null | undefined} payload
+ */
+export function stripScopedContactColumns(payload) {
+	return stripColumns(payload, SCOPED_CONTACT_COLUMNS);
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} payload
+ */
+export function stripApplicationBillingColumns(payload) {
+	return stripColumns(payload, APPLICATION_BILLING_COLUMNS);
+}
+
+/**
  * @param {any} error
+ * @param {string[]} columns
  * @returns {boolean}
  */
-export function isMissingScopedContactColumnError(error) {
+function isMissingColumnsError(error, columns) {
 	if (!error) return false;
 	const code = cleanText(error?.code || '', 32).toUpperCase();
 	const text = [error?.message, error?.details, error?.hint]
 		.filter((part) => typeof part === 'string' && part.trim())
 		.join(' ')
 		.toLowerCase();
-	const mentionsContactColumn = SCOPED_CONTACT_COLUMNS.some((column) => text.includes(column));
-	if (!mentionsContactColumn) return false;
+	const mentionsColumn = columns.some((column) => text.includes(column));
+	if (!mentionsColumn) return false;
 	if (code === 'PGRST204' || code === '42703') return true;
 	return (
 		text.includes('schema cache') ||
@@ -153,20 +170,46 @@ export function isMissingScopedContactColumnError(error) {
 }
 
 /**
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function isMissingScopedContactColumnError(error) {
+	return isMissingColumnsError(error, SCOPED_CONTACT_COLUMNS);
+}
+
+/**
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function isMissingApplicationBillingColumnError(error) {
+	return isMissingColumnsError(error, APPLICATION_BILLING_COLUMNS);
+}
+
+/**
  * @param {any} serviceSupabase
  * @param {string} tableName
  * @param {Record<string, any>} payload
  */
 export async function insertWithScopedContactFallback(serviceSupabase, tableName, payload) {
-	const first = await serviceSupabase.from(tableName).insert(payload).select('*').single();
-	if (!first.error || !isMissingScopedContactColumnError(first.error)) {
-		return first;
+	let currentPayload = payload;
+	let result = await serviceSupabase.from(tableName).insert(currentPayload).select('*').single();
+	for (let attempt = 0; attempt < 2 && result.error; attempt += 1) {
+		const missingApplicationBilling =
+			tableName === 'group_membership_applications' &&
+			isMissingApplicationBillingColumnError(result.error);
+		const missingScopedContact = isMissingScopedContactColumnError(result.error);
+		if (!missingApplicationBilling && !missingScopedContact) {
+			break;
+		}
+		if (missingApplicationBilling) {
+			currentPayload = stripApplicationBillingColumns(currentPayload) || {};
+		}
+		if (missingScopedContact) {
+			currentPayload = stripScopedContactColumns(currentPayload) || {};
+		}
+		result = await serviceSupabase.from(tableName).insert(currentPayload).select('*').single();
 	}
-	return serviceSupabase
-		.from(tableName)
-		.insert(stripScopedContactColumns(payload))
-		.select('*')
-		.single();
+	return result;
 }
 
 /**

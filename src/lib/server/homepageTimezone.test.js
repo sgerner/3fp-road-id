@@ -228,7 +228,8 @@ before(async () => {
 		`
 	};
 
-	const clientCacheDir = mkdtempSync(join(tmpdir(), 'homepage-tz-client-vite-'));
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
+	/** @type {Awaited<ReturnType<typeof buildVite>>} */
 	let clientBuild;
 	try {
 		clientBuild = await buildVite({
@@ -311,7 +312,10 @@ ${ssrResult.head}
 		origin: `http://127.0.0.1:${address.port}`,
 		ssrHtml: ssrResult.body,
 		ssrHead: ssrResult.head,
-		close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+		close: () => {
+			server.closeAllConnections?.();
+			return new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		}
 	};
 });
 

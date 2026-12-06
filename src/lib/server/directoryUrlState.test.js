@@ -570,30 +570,37 @@ async function getGroupsHarness() {
 			}
 		};
 
-		const buildResult = await buildVite({
-			root: ROOT_DIR,
-			configFile: false,
-			logLevel: 'error',
-			resolve: {
-				alias: {
-					'#lib': resolve(ROOT_DIR, 'src/lib')
-				}
-			},
-			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-			build: {
-				write: false,
-				minify: false,
-				cssCodeSplit: false,
-				rollupOptions: {
-					input: 'virtual:directory-harness-entry',
-					output: {
-						codeSplitting: false,
-						entryFileNames: 'harness.js',
-						assetFileNames: 'harness.[ext]'
+		const buildCacheDir = mkdtempSync(join(tmpdir(), 'vite-directory-build-'));
+		let buildResult;
+		try {
+			buildResult = await buildVite({
+				root: ROOT_DIR,
+				cacheDir: buildCacheDir,
+				configFile: false,
+				logLevel: 'error',
+				resolve: {
+					alias: {
+						'#lib': resolve(ROOT_DIR, 'src/lib')
+					}
+				},
+				plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+				build: {
+					write: false,
+					minify: false,
+					cssCodeSplit: false,
+					rollupOptions: {
+						input: 'virtual:directory-harness-entry',
+						output: {
+							codeSplitting: false,
+							entryFileNames: 'harness.js',
+							assetFileNames: 'harness.[ext]'
+						}
 					}
 				}
-			}
-		});
+			});
+		} finally {
+			rmSync(buildCacheDir, { recursive: true, force: true });
+		}
 
 		const outputs = Array.isArray(buildResult)
 			? buildResult[0].output
@@ -741,6 +748,7 @@ async function getGroupsHarness() {
 			baseUrl: `http://127.0.0.1:${address.port}`,
 			async close() {
 				await viteSsr.close();
+				server.closeAllConnections?.();
 				await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 				rmSync(ssrCacheDir, { recursive: true, force: true });
 			}

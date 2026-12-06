@@ -16,6 +16,7 @@ import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { resolveOwnerInviteTtlMinutes } from '#lib/server/groupOwnerInvites';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection.js';
 import {
+	isCustomDomainIngressEnabled,
 	listGroupSiteDomainOrders,
 	listGroupSiteDomains,
 	reconcileDomainPaymentReturn
@@ -242,6 +243,7 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 		siteDomains,
 		siteDomainOrders,
 		domainReturn,
+		customDomainIngressEnabled: isCustomDomainIngressEnabled(),
 		group_types: groupTypes,
 		audience_focuses: audienceFocusesResponse?.data ?? [],
 		riding_disciplines: ridingDisciplinesResponse?.data ?? [],

@@ -78,9 +78,12 @@ export const handle = async ({ event, resolve }) => {
 	}
 
 	const normalizedHost = resolveRequestHostname(event);
-	const slugFromSubdomain = extractMicrositeSlugFromHostname(normalizedHost);
+	const skipMicrositeRouting = shouldSkipMicrositeRouting(pathname);
+	const slugFromSubdomain = skipMicrositeRouting
+		? ''
+		: extractMicrositeSlugFromHostname(normalizedHost);
 	const slugFromCustomDomain =
-		!slugFromSubdomain && !shouldSkipMicrositeRouting(pathname)
+		!slugFromSubdomain && !skipMicrositeRouting
 			? await lookupCustomDomainMicrositeSlug(normalizedHost)
 			: '';
 	const micrositeSlug = slugFromSubdomain || slugFromCustomDomain;

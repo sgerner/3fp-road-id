@@ -52,7 +52,7 @@ function mapAiError(error) {
 		return fail('AI writing tools are not configured right now.', 503);
 	if (error?.code === 'INVALID_INPUT') return fail(error.message, 400);
 	console.error('Learn AI request failed', error);
-	return fail('The AI request could not be completed. Please try again.', 502);
+	return fail('The AI request could not be completed. Please try again.', 503);
 }
 
 /**

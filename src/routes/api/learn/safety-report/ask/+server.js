@@ -44,7 +44,7 @@ export async function POST(event) {
 		console.warn('Safety report assistant request failed.');
 		return fail(
 			'The report assistant could not answer right now. Please try again.',
-			502,
+			503,
 			sections
 		);
 	}

@@ -1,4 +1,6 @@
+import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
 import {
+	isCustomDomainIngressEnabled,
 	listGroupSiteDomainOrders,
 	listGroupSiteDomains,
 	reconcileDomainPaymentReturn
@@ -99,12 +101,19 @@ export const load = async ({ parent, cookies, url, fetch }) => {
 			? 'senders'
 			: 'compose';
 
+	const micrositeSlug = normalizeMicrositeSlug(
+		parentData.group?.microsite_slug || parentData.group?.slug
+	);
+	const includedMicrositeUrl = buildMicrositeUrl(micrositeSlug, url);
+
 	return {
 		group: parentData.group,
 		defaultActionUrl: new URL(
 			`/groups/${encodeURIComponent(parentData.group.slug)}`,
 			url.origin
 		).toString(),
+		includedMicrositeUrl,
+		customDomainIngressEnabled: isCustomDomainIngressEnabled(),
 		senderDomains: senderDomainsResult?.ok ? senderDomainsResult.data : [],
 		emailHistory: emailHistoryResult?.ok ? emailHistoryResult.data : [],
 		siteDomains,

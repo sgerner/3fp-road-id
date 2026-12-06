@@ -242,7 +242,7 @@
 				'stripe',
 				'bank_csv',
 				'reversal',
-				...transactionEntries.map((entry) => String(entry.source || entry.entry_type || 'manual'))
+				...transactionEntries.map((entry) => canonicalTransactionSource(entry))
 			])
 		].sort()
 	);
@@ -676,6 +676,92 @@
 		};
 	}
 
+	function canonicalTransactionSource(entry) {
+		const entryType = String(entry?.entry_type || '')
+			.trim()
+			.toLowerCase();
+		const rawSource = String(entry?.source || '')
+			.trim()
+			.toLowerCase();
+		const metadata = entry?.metadata && typeof entry.metadata === 'object' ? entry.metadata : {};
+		const provider = String(metadata.provider || '')
+			.trim()
+			.toLowerCase();
+		const sourceTxId = String(metadata.source_transaction_id || '')
+			.trim()
+			.toLowerCase();
+		if (entryType === 'opening_balance' || rawSource === 'opening_balance') {
+			return 'opening_balance';
+		}
+		if (
+			rawSource === 'mercury' ||
+			(rawSource === 'bank_feed' &&
+				(provider === 'mercury' ||
+					metadata.mercury_internal_transfer === true ||
+					String(metadata.mercury_internal_transfer) === 'true'))
+		) {
+			return 'mercury';
+		}
+		if (
+			rawSource === 'stripe' ||
+			(rawSource === 'bank_feed' &&
+				(provider === 'stripe' || provider === 'stripe_financial_connections'))
+		) {
+			return 'stripe';
+		}
+		if (
+			rawSource === 'bank_csv' ||
+			(rawSource === 'bank_feed' && provider === 'manual' && sourceTxId.startsWith('csv:'))
+		) {
+			return 'bank_csv';
+		}
+		if (rawSource === 'bank_feed' && provider === 'manual' && sourceTxId.startsWith('manual:')) {
+			return 'manual';
+		}
+		return rawSource || entryType || 'manual';
+	}
+
+	function transactionEditLineLabel(entry, line, index) {
+		const isDebit = Number(line?.debit_cents || 0) > 0;
+		const isCredit = Number(line?.credit_cents || 0) > 0;
+		const kind =
+			line?.account?.kind ||
+			accounts.find((account) => account.id === line?.account_id)?.kind ||
+			'';
+		const isCashRole = ['asset', 'liability'].includes(kind);
+		const entryType = String(entry?.entry_type || '')
+			.trim()
+			.toLowerCase();
+
+		if (entryType === 'transfer') {
+			if (isDebit) return 'Transferred to';
+			if (isCredit) return 'Paid from';
+		}
+		if (entryType === 'opening_balance') {
+			if (isCashRole) return 'Account';
+			if (kind === 'equity') return 'Opening balance equity';
+		}
+		if (entryType === 'expense') {
+			if (!isCashRole && isDebit) return 'Category';
+			if (isCashRole && isCredit) return 'Paid from';
+		}
+		if (['income', 'donation', 'membership'].includes(entryType)) {
+			if (isCashRole && isDebit) return 'Deposited to';
+			if (!isCashRole && isCredit) return 'Category';
+		}
+		if (!isCashRole && ['income', 'expense'].includes(kind)) {
+			return 'Category';
+		}
+		if (isCashRole && isCredit) {
+			return 'Paid from';
+		}
+		if (isCashRole && isDebit) {
+			return 'Deposited to';
+		}
+		if (isDebit) return `Debit account ${index + 1}`;
+		if (isCredit) return `Credit account ${index + 1}`;
+		return `Account ${index + 1}`;
+	}
 	function groupAccountsByKind(list) {
 		return accountKinds.reduce((result, kind) => {
 			const grouped = new Map();
@@ -3119,12 +3205,7 @@
 										<div class="grid gap-4 sm:grid-cols-2">
 											{#each entry.lines ?? [] as line, index}
 												{@const lineDraft = getEditingTransactionLine(line.id)}
-												{@const lineLabel =
-													index === 0
-														? 'Where did it come from?'
-														: index === 1
-															? 'Category'
-															: `Account ${index + 1}`}
+												{@const lineLabel = transactionEditLineLabel(entry, line, index)}
 												<div class="flex flex-col gap-1.5">
 													<span class="text-surface-700-300 text-xs font-semibold">
 														{lineLabel}

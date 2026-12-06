@@ -1,6 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { isFlagshipGroupSlug } from '#lib/donations/constants';
-import { cleanGroupAssetBucket } from '#lib/groups/assets';
+import { parseGroupAssetSearchParams } from '#lib/groups/assets';
 import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { getGroupAssetsReadClient, listGroupAssetBuckets } from '#lib/server/groupAssets';
@@ -82,14 +82,17 @@ export const load = async ({ params, cookies, url }) => {
 	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
 	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');
 
-	const bucketParam = cleanGroupAssetBucket(url.searchParams.get('bucket'));
-	const hasBucketParam = bucketsWithAssets.some((bucket) => bucket.slug === bucketParam);
-	const activeBucket = hasBucketParam ? bucketParam : bucketsWithAssets[0].slug;
+	const { category, q } = parseGroupAssetSearchParams(url.searchParams, {
+		defaultCategory: 'all'
+	});
+	const hasBucketMatch = bucketsWithAssets.some((bucket) => bucket.slug === category);
+	const activeBucket = category === 'all' || !hasBucketMatch ? 'all' : category;
 
 	return {
 		group,
 		buckets: bucketsWithAssets,
 		active_bucket: activeBucket,
+		q,
 		can_edit: canEdit
 	};
 };
