@@ -97,8 +97,12 @@ const { POST: postUpdatePaymentIntent } =
 	await import('../../routes/api/merch/update-payment-intent/+server.js');
 const { POST: postCreateCheckoutSession } =
 	await import('../../routes/api/merch/create-checkout-session/+server.js');
-const { STALE_PREPARATION_MESSAGE, STALE_SUBMISSION_MESSAGE, STALE_HOSTED_REDIRECT_MESSAGE } =
-	await import('../merch/checkoutController.js');
+const STALE_PREPARATION_MESSAGE =
+	'Your checkout details changed while loading payment fields. Review your updated total and continue to payment.';
+const STALE_SUBMISSION_MESSAGE =
+	'Your checkout details changed while confirming payment. Review your updated total and submit again.';
+const STALE_HOSTED_REDIRECT_MESSAGE =
+	'Your checkout details changed before redirecting to Stripe Checkout. Review your updated total and try again.';
 
 const originalFetch = globalThis.fetch;
 
