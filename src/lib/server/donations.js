@@ -206,11 +206,41 @@ export async function upsertDonationAccountForMain(stripeAccount) {
 	if (error) throw new Error(error.message);
 }
 
-export async function upsertDonationAccountForGroup(group, stripeAccount) {
-	const supabase = await getServiceSupabase();
+export async function getGroupDonationAccount(group, supabaseOverride = null) {
+	if (!group?.id) return null;
+	const supabase = supabaseOverride || (await getServiceSupabase());
+	const { data, error } = await supabase
+		.from('donation_accounts')
+		.select(
+			'id,group_id,stripe_account_id,stripe_account_email,charges_enabled,payouts_enabled,connected_at'
+		)
+		.eq('group_id', group.id)
+		.maybeSingle();
+	if (error) throw new Error(error.message);
+	return data ?? null;
+}
+
+export async function upsertDonationAccountForGroup(group, stripeAccount, supabaseOverride = null) {
+	const supabase = supabaseOverride || (await getServiceSupabase());
 	const accountId = cleanText(stripeAccount?.id);
 	if (!accountId) throw new Error('Stripe account id is required.');
 	if (!group?.id) throw new Error('Group is required.');
+
+	const existingAccount = await getGroupDonationAccount(group, supabase);
+	const existingStripeAccountId = cleanText(existingAccount?.stripe_account_id);
+	if (existingStripeAccountId && existingStripeAccountId !== accountId) {
+		const guard = await checkGroupStripeDisconnectAllowed(group, supabase);
+		if (!guard.can_disconnect) {
+			const swapError = /** @type {Error & { code?: string }} */ (
+				new Error(
+					guard.block_reason ||
+						'Cannot replace Stripe account while active paid tiers or subscriptions exist.'
+				)
+			);
+			swapError.code = 'active_membership_billing';
+			throw swapError;
+		}
+	}
 
 	const { error } = await supabase.from('donation_accounts').upsert(
 		{
