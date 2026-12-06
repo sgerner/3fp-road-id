@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 export const MIGRATION_FILENAME_PATTERN = /^\d{14}_[a-z0-9_]+\.sql$/;
 const MIGRATIONS_SUBDIR = 'supabase/migrations';
+const HEX_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const ZERO_COMMIT_SHA_PATTERN = /^(?:0{40}|0{64})$/;
 
 /**
  * @typedef {{
@@ -135,6 +137,29 @@ export function resolveBaseRef({ cwd, baseRef, env = process.env }) {
 			};
 		}
 		return { ok: true, ref: trimmed, sha };
+	}
+
+	if ((env.GITHUB_EVENT_NAME ?? '').trim() === 'push') {
+		const githubEventBefore = (env.GITHUB_EVENT_BEFORE ?? '').trim();
+		if (githubEventBefore && !HEX_COMMIT_SHA_PATTERN.test(githubEventBefore)) {
+			return {
+				ok: false,
+				error: `Supabase migration check failed: invalid GITHUB_EVENT_BEFORE "${githubEventBefore}". Expected a 40- or 64-character lowercase hex commit SHA.`
+			};
+		}
+
+		const pushBaseRef =
+			!githubEventBefore || ZERO_COMMIT_SHA_PATTERN.test(githubEventBefore)
+				? 'HEAD~1'
+				: githubEventBefore;
+		const sha = resolveCommitSha(cwd, pushBaseRef);
+		if (!sha) {
+			return {
+				ok: false,
+				error: `Supabase migration check failed: could not resolve push base ref "${pushBaseRef}". Deepen HEAD by one commit or fetch the prior commit first (for example: git fetch --no-tags --filter=blob:none --deepen=1 origin HEAD).`
+			};
+		}
+		return { ok: true, ref: pushBaseRef, sha };
 	}
 
 	/** @type {string[]} */
@@ -312,6 +337,8 @@ export function checkSupabaseMigrations(options = {}) {
 	}
 	const repoRoot = topLevelResult.stdout.toString('utf8').trim();
 	const headSha = resolveCommitSha(repoRoot, 'HEAD');
+	const isPushEvent =
+		options.baseRef === undefined && (env.GITHUB_EVENT_NAME ?? '').trim() === 'push';
 
 	const resolvedBase = resolveBaseRef({
 		cwd: repoRoot,
@@ -468,6 +495,12 @@ export function checkSupabaseMigrations(options = {}) {
 			maxBaseVersion = version;
 			maxBaseFile = baseName;
 		}
+	}
+
+	if (isPushEvent && (!headSha || resolvedBase.sha === headSha)) {
+		errors.push(
+			`Supabase migration check failed: push base ref "${resolvedBase.ref}" resolved to HEAD (${headSha ?? 'unknown'}); refusing to compare HEAD against itself.`
+		);
 	}
 
 	/** @type {Map<string, string[]>} */
