@@ -1,4 +1,4 @@
-import { fetchList } from '#lib/server/internalApi';
+import { fetchList, fetchSingle } from '#lib/server/internalApi';
 
 function uniqueBy(items, keyFn) {
 	const seen = new Set();
@@ -136,4 +136,105 @@ export async function loadManagedVolunteerEvents(
 	}
 
 	return sortEventsForManagement(Array.from(eventMap.values())).slice(0, limit);
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} event
+ * @param {Date} now
+ * @returns {boolean}
+ */
+export function isUpcomingOrOngoingVolunteerEvent(event, now = new Date()) {
+	if (!event || typeof event !== 'object') return false;
+	const endDate = event.event_end ? new Date(event.event_end) : null;
+	if (endDate && !Number.isNaN(endDate.getTime())) {
+		return endDate >= now;
+	}
+	const startDate = event.event_start ? new Date(event.event_start) : null;
+	if (startDate && !Number.isNaN(startDate.getTime())) {
+		return startDate >= now;
+	}
+	return false;
+}
+
+/**
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string | null | undefined} groupSlug
+ * @param {{ now?: Date }} [options]
+ * @returns {Promise<{
+ *   groupId: string | number | null,
+ *   groupSlug: string | null,
+ *   hasUpcomingVolunteerEvents: boolean
+ * }>}
+ */
+export async function loadGroupUpcomingVolunteerStatus(
+	fetchImpl,
+	groupSlug,
+	{ now = new Date() } = {}
+) {
+	const rawSlug = typeof groupSlug === 'string' ? groupSlug.trim() : '';
+	if (!rawSlug) {
+		return {
+			groupId: null,
+			groupSlug: null,
+			hasUpcomingVolunteerEvents: false
+		};
+	}
+
+	const normalizedSlug = rawSlug.toLowerCase();
+	let groupRow = await fetchSingle(fetchImpl, 'groups', {
+		select: 'id,slug',
+		slug: `eq.${normalizedSlug}`,
+		single: 'maybe'
+	}).catch((err) => {
+		console.warn('Failed to resolve group for volunteer nav status', err);
+		return null;
+	});
+
+	if (!groupRow && rawSlug !== normalizedSlug) {
+		groupRow = await fetchSingle(fetchImpl, 'groups', {
+			select: 'id,slug',
+			slug: `eq.${rawSlug}`,
+			single: 'maybe'
+		}).catch((err) => {
+			console.warn('Failed to resolve case-preserved group for volunteer nav status', err);
+			return null;
+		});
+	}
+
+	if (!groupRow?.id) {
+		return {
+			groupId: null,
+			groupSlug: normalizedSlug,
+			hasUpcomingVolunteerEvents: false
+		};
+	}
+
+	const resolvedNow = now instanceof Date ? now : new Date(now);
+	const horizon = new Date(resolvedNow);
+	horizon.setDate(horizon.getDate() - 7);
+
+	const eventRows = await fetchList(fetchImpl, 'volunteer-events', {
+		select: 'id,event_start,event_end,host_group_id',
+		status: 'eq.published',
+		host_group_id: `eq.${groupRow.id}`,
+		event_start: `gte.${horizon.toISOString()}`,
+		order: 'event_start.asc',
+		limit: '50'
+	}).catch((err) => {
+		console.warn('Failed to load upcoming group volunteer events for section nav', err);
+		return [];
+	});
+
+	const hasUpcomingVolunteerEvents = eventRows.some((row) =>
+		isUpcomingOrOngoingVolunteerEvent(row, resolvedNow)
+	);
+
+	return {
+		groupId: groupRow.id ?? null,
+		groupSlug:
+			typeof groupRow.slug === 'string' && groupRow.slug.trim()
+				? groupRow.slug.trim()
+				: normalizedSlug,
+		hasUpcomingVolunteerEvents
+	};
 }

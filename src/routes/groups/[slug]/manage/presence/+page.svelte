@@ -3368,9 +3368,9 @@
 			>
 				<!-- CUSTOM WEBSITE: AI ASSISTANT, ANNOUNCEMENT, NEW RIDER NOTE, FAQ & PARTNERS -->
 				<section
-					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
+					class="border-surface-700 bg-surface-900 border-t-secondary-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-4 sm:p-5"
 				>
-					<div>
+					<div class="min-w-0">
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							AI Website Designer
 						</p>
@@ -3380,11 +3380,7 @@
 							can publish them with the bar below.
 						</p>
 					</div>
-					<GroupSiteAiAssistant
-						canUndo={Boolean(aiUndoSnapshot) && !aiUndoConflictMessage}
-						undoConflictMessage={aiUndoConflictMessage}
-						onundo={() => void undoAiProposal()}
-					/>
+					<GroupSiteAiAssistant />
 				</section>
 
 				<div class="grid gap-4 xl:grid-cols-2">

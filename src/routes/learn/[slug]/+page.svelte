@@ -3,7 +3,7 @@
 	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
-	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -26,11 +26,21 @@
 	} from '#lib/seo';
 
 	const { data, form } = $props();
+	const assistantContext = getAssistantContext();
 	let showVersionHistory = $state(false);
 	let tocExpanded = $state(false);
 	let tocAnnouncement = $state('');
 	let failedCoverUrl = $state('');
 	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	$effect(() => {
+		if (data?.viewingRevision) return;
+		return assistantContext.register(() => ({
+			mode: 'learn-article',
+			articleSlug: data?.article?.slug || '',
+			articleTitle: data?.article?.title || ''
+		}));
+	});
 
 	$effect(() => {
 		const slug = data?.article?.slug ?? '';
@@ -526,7 +536,7 @@
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<div class="@container">
 		<header
-			class="bg-primary-500 text-surface-950 rounded-none {hasVisibleCoverImage
+			class="bg-primary-500 text-surface-950 {hasVisibleCoverImage
 				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
 				: 'grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]'}"
 		>
@@ -676,10 +686,6 @@
 			class:article-page-root--with-toc={outline.allHeadings.length > 0}
 		>
 			<div class="article-main">
-				{#if !data.viewingRevision}
-					<ArticleAssistant articleSlug={data.article.slug} articleTitle={data.article.title} />
-				{/if}
-
 				<!-- ── MOBILE-ONLY TOC ACCORDION ──────────────────────────────── -->
 				{#if outline.allHeadings.length}
 					<details class="border-surface-800 bg-surface-950 border-2 xl:hidden">
@@ -727,11 +733,7 @@
 				{/if}
 
 				<!-- ── ARTICLE BODY ────────────────────────────────────────────── -->
-				<div
-					class="learn-article-body {!data.viewingRevision
-						? 'border-surface-800 border-t-2 pt-8'
-						: ''}"
-				>
+				<div class="learn-article-body">
 					{#key data.article.bodyHtml}
 						<div class="prose prose-invert learn-prose max-w-none" bind:this={proseEl}>
 							{@html data.article.bodyHtml}
