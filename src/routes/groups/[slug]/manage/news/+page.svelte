@@ -384,7 +384,7 @@
 	<dialog
 		bind:this={deleteDialogEl}
 		aria-labelledby="delete-update-dialog-title"
-		class="border-surface-700 border-t-primary-500 bg-surface-900 text-surface-50 backdrop:bg-surface-950/80 m-auto w-[min(100%-2rem,28rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
+		class="border-surface-700 border-t-primary-500 bg-surface-900 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[min(100%-2rem,28rem)] overflow-y-auto border-2 border-t-4 p-0 open:flex open:flex-col"
 		onclose={() => {
 			deleteTarget = null;
 		}}
@@ -394,7 +394,7 @@
 			}
 		}}
 	>
-		<div class="flex items-start gap-4 p-5">
+		<div class="flex shrink-0 items-start gap-4 p-5">
 			<div
 				class="bg-error-500 text-surface-950 flex h-11 w-11 shrink-0 items-center justify-center"
 				aria-hidden="true"
@@ -412,14 +412,14 @@
 			</div>
 		</div>
 
-		<div class="border-surface-800 bg-surface-950 mx-5 mb-5 border-2 px-4 py-3">
-			<p class="text-surface-50 m-0 text-sm font-bold break-words">
+		<div class="border-surface-800 bg-surface-950 mx-5 mb-5 min-w-0 shrink-0 border-2 px-4 py-3">
+			<p class="dialog-target-title text-surface-50 m-0 text-sm font-bold break-words">
 				“{deleteTarget?.title || ''}”
 			</p>
 		</div>
 
 		<div
-			class="border-surface-800 bg-surface-950 flex items-center justify-end gap-3 border-t-2 px-5 py-4"
+			class="border-surface-800 bg-surface-950 flex shrink-0 flex-wrap items-center justify-end gap-3 border-t-2 px-5 py-4"
 		>
 			<button
 				class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 border-2 text-xs font-black uppercase"
@@ -428,16 +428,16 @@
 			>
 				Cancel
 			</button>
-			<form method="POST" use:enhance={handleDeleteEnhance}>
+			<form class="max-w-full" method="POST" use:enhance={handleDeleteEnhance}>
 				<input type="hidden" name="postId" value={deleteTarget?.id || ''} />
 				<input type="hidden" name="activeEditSlug" value={editingSlug} />
 				<input type="hidden" name="intent" value="delete" />
 				<button
-					class="btn bg-error-500 text-surface-950 hover:bg-error-400 gap-2 text-xs font-black uppercase"
+					class="btn bg-error-500 text-surface-950 hover:bg-error-400 max-w-full gap-2 text-xs font-black whitespace-normal uppercase"
 					type="submit"
 					disabled={deletingPost || !deleteTarget?.id}
 				>
-					<IconTrash2 class="h-4 w-4" />
+					<IconTrash2 class="h-4 w-4 shrink-0" />
 					<span>{deletingPost ? 'Deleting…' : 'Delete permanently'}</span>
 				</button>
 			</form>
@@ -448,6 +448,8 @@
 <style>
 	.news-manage {
 		max-width: 72rem;
+		width: 100%;
+		min-width: 0;
 		margin: 0 auto;
 		display: flex;
 		flex-direction: column;
@@ -456,6 +458,7 @@
 
 	/* Updates Card */
 	.updates-card {
+		min-width: 0;
 		background: var(--color-surface-900);
 		border: 2px solid var(--color-surface-800);
 		border-top: 4px solid var(--color-secondary-500);
@@ -463,6 +466,7 @@
 
 	.updates-header {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
@@ -475,9 +479,11 @@
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
+		min-width: 0;
 	}
 
 	.updates-icon {
+		flex-shrink: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -489,8 +495,10 @@
 
 	.updates-title-group {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.625rem;
+		min-width: 0;
 	}
 
 	.updates-count {
@@ -504,6 +512,7 @@
 
 	.updates-header-right {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
 	}
@@ -620,6 +629,7 @@
 		font-size: 0.9375rem;
 		font-weight: 800;
 		line-height: 1.3;
+		overflow-wrap: anywhere;
 		display: -webkit-box;
 		line-clamp: 2;
 		-webkit-line-clamp: 2;
@@ -631,6 +641,7 @@
 		font-size: 0.8125rem;
 		opacity: 0.8;
 		line-height: 1.4;
+		overflow-wrap: anywhere;
 		display: -webkit-box;
 		line-clamp: 2;
 		-webkit-line-clamp: 2;
@@ -777,13 +788,61 @@
 		color: var(--color-surface-300);
 	}
 
+	.dialog-target-title {
+		overflow-wrap: anywhere;
+	}
+
+	@media (pointer: coarse) {
+		.btn-new,
+		.btn-toggle,
+		.btn-delete-inline,
+		.btn-show-more {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+			justify-content: center;
+		}
+	}
+
 	@media (max-width: 640px) {
 		.updates-header {
 			padding: 0.875rem 1rem;
 		}
 
+		.post-row {
+			flex-direction: column;
+		}
+
+		.post-card-link {
+			flex-direction: column;
+			width: 100%;
+		}
+
+		.post-date {
+			width: 100%;
+			flex-direction: row;
+			align-items: center;
+			justify-content: flex-start;
+			gap: 0.375rem;
+			padding: 0.5rem 0.875rem;
+			border-right: none;
+			border-bottom: 1px solid var(--color-surface-800);
+		}
+
+		.post-day {
+			font-size: 0.875rem;
+		}
+
+		.post-body {
+			width: 100%;
+			padding: 0.75rem 0.875rem;
+		}
+
 		.post-meta {
-			padding: 0.5rem 0.75rem;
+			width: 100%;
+			justify-content: space-between;
+			flex-wrap: wrap;
+			padding: 0.5rem 0.875rem;
+			border-top: 1px solid var(--color-surface-800);
 		}
 	}
 </style>
