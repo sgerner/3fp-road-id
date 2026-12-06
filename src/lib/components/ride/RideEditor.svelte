@@ -1708,7 +1708,6 @@
 										{sponsorshipGroupId}
 										{sponsorshipMessage}
 										{activeSponsorshipRequest}
-										immediateSponsorshipMode={manageMode}
 										eventType="ride"
 										eventId={effectiveRideId || ''}
 										label="Organization (optional)"
