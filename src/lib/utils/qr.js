@@ -377,7 +377,7 @@ function scorePenalty(modules) {
 	return penalty;
 }
 
-export function encodeQrMatrix(text) {
+function encodeQrMatrix(text) {
 	const normalized = String(text ?? '');
 	if (!normalized) {
 		throw new Error('QR content cannot be empty.');
@@ -479,7 +479,7 @@ function escapeXml(value) {
 		.replace(/'/g, '&#39;');
 }
 
-export function buildQrPathData(modules, offsetX = 0, offsetY = 0) {
+function buildQrPathData(modules, offsetX = 0, offsetY = 0) {
 	const parts = [];
 	for (let r = 0; r < modules.length; r += 1) {
 		const row = modules[r];
