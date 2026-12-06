@@ -1,7 +1,5 @@
 <script>
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
-	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
-	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { verifyAppliedFingerprint, verifyBaseFingerprint } from '#lib/ai/assistantHelpers.js';
 	import {
@@ -199,7 +197,7 @@
 		if (editor.setMarkdown?.(nextMarkdown)) {
 			appliedText = editor.getMarkdown?.() ?? nextMarkdown;
 			altAuditProposals = [];
-			altAuditMessage = `Updated alt text on ${replacements.length} image(s). Use Undo below to revert.`;
+			altAuditMessage = `Updated alt text on ${replacements.length} image(s). Use Undo draft in the assistant to revert.`;
 		} else {
 			appliedPrevious = null;
 			appliedText = null;
@@ -299,80 +297,20 @@
 	}
 </script>
 
-<section
-	class="border-surface-500/30 bg-surface-900 space-y-3 border-t-2 p-4 sm:p-5"
-	aria-labelledby="writing-assistant-title"
->
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div class="flex min-w-0 items-start gap-3">
-			<span
-				class="bg-primary-500 text-surface-950 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center"
-				aria-hidden="true"
-			>
-				<IconSparkles class="h-4 w-4" />
-			</span>
-			<div class="min-w-0">
-				<h2 id="writing-assistant-title" class="text-sm font-black tracking-wide uppercase">
-					{heading}
-				</h2>
-				<p class="text-surface-300 text-xs leading-relaxed">
-					Draft revisions, takeaway previews, and saved-article questions open in the 3FP Assistant
-					so you can review changes before applying.
-				</p>
-			</div>
-		</div>
+<div class="space-y-3">
+	<div class="flex flex-wrap items-center gap-2">
 		<button
 			bind:this={openBtnEl}
 			type="button"
-			class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition"
+			class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2"
 			onclick={() => openStudio({ triggerEl: openBtnEl })}
 		>
-			<span>Open writing assistant</span>
-			<IconArrowRight class="h-3.5 w-3.5" />
-		</button>
-	</div>
-
-	<div class="flex flex-wrap gap-2">
-		<button
-			type="button"
-			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition"
-			onclick={(event) =>
-				openStudio({
-					prompt: 'Make this clearer and more welcoming for first-time riders',
-					triggerEl: event.currentTarget
-				})}
-		>
-			Suggest a draft
+			<IconSparkles class="h-4 w-4" />
+			<span>{heading}</span>
 		</button>
 		<button
 			type="button"
-			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition"
-			onclick={(event) =>
-				openStudio({
-					prompt: 'Preview key takeaways for my current draft',
-					learnAction: 'takeaways',
-					triggerEl: event.currentTarget
-				})}
-		>
-			Preview takeaways
-		</button>
-		{#if canAsk}
-			<button
-				type="button"
-				class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition"
-				onclick={(event) =>
-					openStudio({
-						prompt: 'Summarize what the saved article covers so far',
-						learnAction: 'ask',
-						triggerEl: event.currentTarget
-					})}
-			>
-				Ask about saved article
-			</button>
-		{/if}
-		<button
-			type="button"
-			class="border-secondary-500 bg-secondary-500 text-surface-950 hover:border-primary-500 hover:bg-primary-500 border-2 px-3 py-1.5 text-xs font-bold tracking-wide uppercase transition disabled:opacity-50"
+			class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-11 gap-2 border-2"
 			disabled={altAuditPending}
 			onclick={runAltAudit}
 		>
@@ -478,29 +416,4 @@
 			{/if}
 		</div>
 	{/if}
-
-	{#if undoConflictMessage}
-		<p class="text-surface-300 m-0 text-xs" role="status">{undoConflictMessage}</p>
-	{:else if appliedPrevious !== null || summaryPrevious !== null}
-		<div class="flex flex-wrap items-center gap-2 pt-1">
-			{#if appliedPrevious !== null}
-				<button
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition"
-					type="button"
-					onclick={undoDraft}
-				>
-					<IconUndo2 class="h-3.5 w-3.5" /> Undo applied suggestion
-				</button>
-			{/if}
-			{#if summaryPrevious !== null}
-				<button
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition"
-					type="button"
-					onclick={undoSummaryProposal}
-				>
-					<IconUndo2 class="h-3.5 w-3.5" /> Undo applied summary
-				</button>
-			{/if}
-		</div>
-	{/if}
-</section>
+</div>

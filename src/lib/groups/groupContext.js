@@ -108,16 +108,100 @@ export function resolveOwnedGroupsList(layoutData = null, pageData = null) {
 }
 
 /**
+ * @param {unknown} candidate
+ * @param {Date} now
+ * @returns {boolean}
+ */
+function isUpcomingContextVolunteerEvent(candidate, now) {
+	if (!candidate || typeof candidate !== 'object') return false;
+	const record = /** @type {Record<string, any>} */ (candidate);
+	const hasEnd =
+		record.event_end !== null && record.event_end !== undefined && record.event_end !== '';
+	const hasStart =
+		record.event_start !== null && record.event_start !== undefined && record.event_start !== '';
+
+	if (hasEnd) {
+		const endDate = new Date(record.event_end);
+		if (!Number.isNaN(endDate.getTime())) {
+			return endDate >= now;
+		}
+	}
+	if (hasStart) {
+		const startDate = new Date(record.event_start);
+		if (!Number.isNaN(startDate.getTime())) {
+			return startDate >= now;
+		}
+	}
+	return !hasEnd && !hasStart;
+}
+
+/**
  * @param {{
  *   layoutData?: Record<string, any> | null,
  *   pageData?: Record<string, any> | null,
- *   pathname?: string
+ *   currentGroupSlug: string | null,
+ *   currentGroupId: string | number | null,
+ *   now?: Date
+ * }} options
+ * @returns {boolean}
+ */
+function resolveGroupHasUpcomingVolunteerEvents({
+	layoutData = null,
+	pageData = null,
+	currentGroupSlug,
+	currentGroupId,
+	now = new Date()
+}) {
+	if (!currentGroupSlug) return false;
+
+	if (typeof pageData?.hasUpcomingVolunteerEvents === 'boolean') {
+		return pageData.hasUpcomingVolunteerEvents;
+	}
+	if (typeof pageData?.has_upcoming_volunteer_events === 'boolean') {
+		return pageData.has_upcoming_volunteer_events;
+	}
+
+	/** @type {boolean | null} */
+	let layoutFlag = null;
+	if (typeof layoutData?.groupsNavHasUpcomingVolunteerEvents === 'boolean') {
+		const navSlug = cleanGroupSlugSegment(layoutData.groupsNavVolunteerSlug).toLowerCase();
+		const navGroupId = layoutData.groupsNavVolunteerGroupId ?? null;
+		const idMatches =
+			navGroupId !== null &&
+			currentGroupId !== null &&
+			String(navGroupId) === String(currentGroupId);
+		const slugMatches = !navSlug || navSlug === currentGroupSlug.toLowerCase();
+		if (idMatches || slugMatches) {
+			layoutFlag = layoutData.groupsNavHasUpcomingVolunteerEvents;
+		}
+	} else if (typeof layoutData?.hasUpcomingVolunteerEvents === 'boolean') {
+		layoutFlag = layoutData.hasUpcomingVolunteerEvents;
+	}
+
+	if (Array.isArray(pageData?.volunteer_events)) {
+		const pageHasUpcoming = pageData.volunteer_events.some((event) =>
+			isUpcomingContextVolunteerEvent(event, now)
+		);
+		if (pageHasUpcoming) return true;
+		return layoutFlag === true;
+	}
+
+	return layoutFlag === true;
+}
+
+/**
+ * @param {{
+ *   layoutData?: Record<string, any> | null,
+ *   pageData?: Record<string, any> | null,
+ *   pathname?: string,
+ *   now?: Date
  * }} [options]
  */
 export function resolveGroupsLayoutContext({
 	layoutData = null,
 	pageData = null,
-	pathname = ''
+	pathname = '',
+	now = new Date()
 } = {}) {
 	const ownedGroups = resolveOwnedGroupsList(layoutData, pageData);
 	const currentGroup = normalizeGroupContextRecord(
@@ -129,13 +213,22 @@ export function resolveGroupsLayoutContext({
 	);
 	const currentGroupSlug = currentGroup?.slug ?? null;
 	const currentGroupId = currentGroup?.id ?? null;
+	const hasUpcomingVolunteerEvents = resolveGroupHasUpcomingVolunteerEvents({
+		layoutData,
+		pageData,
+		currentGroupSlug,
+		currentGroupId,
+		now
+	});
 	const isCurrentGroupPublished = Boolean(currentGroup && currentGroup.is_published !== false);
 	const groupProfileHref =
 		currentGroupSlug && isCurrentGroupPublished ? buildGroupProfileHref(currentGroupSlug) : '';
 	const groupNewsHref =
 		currentGroupSlug && isCurrentGroupPublished ? buildGroupNewsHref(currentGroupSlug) : '';
 	const volunteerGroupHref =
-		currentGroupSlug && isCurrentGroupPublished ? buildVolunteerGroupHref(currentGroupSlug) : '';
+		currentGroupSlug && isCurrentGroupPublished && hasUpcomingVolunteerEvents
+			? buildVolunteerGroupHref(currentGroupSlug)
+			: '';
 	const manageGroupHref = currentGroupSlug ? buildGroupManageHref(currentGroupSlug) : '';
 	const rawManageHref = currentGroupSlug ? `/groups/${currentGroupSlug}/manage` : '';
 
@@ -179,6 +272,7 @@ export function resolveGroupsLayoutContext({
 		groupProfileHref,
 		groupNewsHref,
 		volunteerGroupHref,
+		hasUpcomingVolunteerEvents,
 		manageGroupHref,
 		isManageRoute,
 		ownedGroups,
