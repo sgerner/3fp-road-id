@@ -101,6 +101,7 @@
 		"minimatch": "11.0.10",
 		"postcss-selector-parser": "7.1.6",
 		"cross-spawn": "7.1.2",
+		"minimatch": "11.0.10",
 		"tar": "8.0.5",
 		"ws": "8.23.1"
 	}
