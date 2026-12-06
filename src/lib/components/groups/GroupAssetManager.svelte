@@ -17,6 +17,7 @@
 	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
+	import IconSave from '@lucide/svelte/icons/check';
 	import { enhance } from '$app/forms';
 	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { completeFormUpdate } from '#lib/client/navigation';
@@ -64,7 +65,7 @@
 					bg: 'bg-secondary-500/15'
 				};
 			default:
-				return { component: IconFile, color: 'text-surface-400', bg: 'bg-surface-500/15' };
+				return { component: IconFile, color: 'text-surface-300', bg: 'bg-surface-800' };
 		}
 	}
 
@@ -80,19 +81,16 @@
 	let linkTitle = $state('');
 	let linkUrl = $state('');
 	let linkDescription = $state('');
-	let showLinkForm = $state(false);
 	let pendingUploadBucket = $state('');
 	let pendingDeleteAssetId = $state('');
 	let pendingAddLink = $state(false);
-	let pendingLinkUpdateAssetId = $state('');
-	let lightboxOpen = $state(false);
-	/** @type {any} */
+	let pendingUpdateAssetId = $state('');
+
+	/** @type {HTMLDialogElement | null} */
+	let lightboxDialog = $state(null);
+	/** @type {any[]} */
 	let lightboxItems = $state([]);
 	let lightboxIndex = $state(0);
-	/** @type {any} */
-	let lightboxTrigger = null;
-	/** @type {any} */
-	let lightboxCloseButton = $state(null);
 
 	$effect(() => {
 		if (form?.success) {
@@ -100,8 +98,8 @@
 		}
 	});
 
-	function getBucket(slug) {
-		return buckets.find((b) => b.slug === slug) || { assets: [], asset_count: 0 };
+	function getBucket(bucketSlug) {
+		return buckets.find((b) => b.slug === bucketSlug) || { assets: [], asset_count: 0 };
 	}
 
 	function getActiveBucket() {
@@ -125,7 +123,6 @@
 		linkTitle = '';
 		linkUrl = '';
 		linkDescription = '';
-		showLinkForm = false;
 	}
 
 	function enhanceUpload(bucketSlug) {
@@ -183,15 +180,16 @@
 		};
 	}
 
-	function enhanceUpdateLink(assetId) {
+	function enhanceUpdateAsset(assetId, bucketSlug) {
 		return () => {
-			activeTab = 'links';
+			activeTab = bucketSlug;
 			successNotice = '';
-			pendingLinkUpdateAssetId = assetId;
+			pendingUpdateAssetId = assetId;
 
 			return async ({ result, update }) => {
-				pendingLinkUpdateAssetId = '';
+				pendingUpdateAssetId = '';
 				await completeFormUpdate(update, result, {
+					reset: false,
 					onSuccess: () => {
 						successNotice = result.data?.success || 'Saved.';
 					}
@@ -200,55 +198,34 @@
 		};
 	}
 
-	async function openLightbox(bucketAssets, imageAssetId, trigger) {
+	async function openLightbox(bucketAssets, imageAssetId) {
 		const images = (bucketAssets || []).filter((asset) => asset.isImage && asset.href);
 		if (!images.length) return;
 		const index = images.findIndex((asset) => asset.id === imageAssetId);
-		lightboxTrigger = trigger;
 		lightboxItems = images;
 		lightboxIndex = index >= 0 ? index : 0;
-		lightboxOpen = true;
 		await tick();
-		lightboxCloseButton?.focus();
+		if (lightboxDialog && !lightboxDialog.open) {
+			lightboxDialog.showModal();
+		}
 	}
 
 	function closeLightbox() {
-		const trigger = lightboxTrigger;
-		lightboxTrigger = null;
-		lightboxOpen = false;
+		if (lightboxDialog?.open) {
+			lightboxDialog.close();
+		} else {
+			handleLightboxClose();
+		}
+	}
+
+	function handleLightboxClose() {
 		lightboxItems = [];
 		lightboxIndex = 0;
-		void tick().then(() => trigger?.focus());
 	}
 
 	function handleLightboxKeydown(event) {
-		if (event.key === 'Escape') {
-			closeLightbox();
-			return;
-		}
 		if (event.key === 'ArrowLeft') previousLightboxImage();
 		if (event.key === 'ArrowRight') nextLightboxImage();
-		if (event.key !== 'Tab') return;
-
-		const focusable = Array.from(
-			event.currentTarget.querySelectorAll(
-				'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-			)
-		).filter((element) => element.getClientRects().length > 0);
-		if (!focusable.length) {
-			event.preventDefault();
-			return;
-		}
-
-		const first = focusable[0];
-		const last = focusable[focusable.length - 1];
-		if (event.shiftKey && document.activeElement === first) {
-			event.preventDefault();
-			last.focus();
-		} else if (!event.shiftKey && document.activeElement === last) {
-			event.preventDefault();
-			first.focus();
-		}
 	}
 
 	function previousLightboxImage() {
@@ -262,51 +239,61 @@
 	}
 </script>
 
-<div class="assets-manager space-y-6">
+<div class="assets-manager flex flex-col gap-6">
 	<!-- Notifications -->
 	{#if successNotice}
 		<section
-			class="border-success-500/30 bg-success-500/10 rounded-2xl border p-4 text-sm"
-			in:slide={{ duration: 250 }}
+			aria-label="Success notice"
+			class="bg-success-500 text-surface-950 border-surface-950 border-2 p-4 text-sm font-bold"
+			role="status"
+			in:slide={{ duration: 200 }}
 		>
-			<div class="flex items-center gap-2">
-				<IconCheckCircle class="text-success-500 h-4 w-4" />
-				{successNotice}
+			<div class="flex items-center gap-2.5">
+				<IconCheckCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{successNotice}</span>
 			</div>
 		</section>
 	{/if}
 
 	{#if form?.error}
 		<section
-			class="border-error-500/30 bg-error-500/10 rounded-2xl border p-4 text-sm"
-			in:slide={{ duration: 250 }}
+			aria-label="Error notice"
+			class="bg-error-500 text-surface-950 border-surface-950 border-2 p-4 text-sm font-bold"
+			role="alert"
+			in:slide={{ duration: 200 }}
 		>
-			<div class="flex items-center gap-2">
-				<IconAlertCircle class="text-error-500 h-4 w-4" />
-				{form.error}
+			<div class="flex items-center gap-2.5">
+				<IconAlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{form.error}</span>
 			</div>
 		</section>
 	{/if}
 
 	<!-- Tabs -->
-	<section class="tabs-wrapper" in:fade={{ duration: 300, delay: 100 }}>
+	<section class="tabs-wrapper" aria-label="Asset buckets" in:fade={{ duration: 250 }}>
 		<div
 			use:horizontalScrollAlign={activeTab}
-			class="bg-surface-200-800/50 flex gap-1 overflow-x-auto rounded-xl p-1"
+			class="border-surface-800 bg-surface-950 flex gap-0 overflow-x-auto border-b-2"
 		>
-			{#each buckets as bucket}
+			{#each buckets as bucket (bucket.slug)}
 				{@const Icon = iconForBucket(bucket.slug)}
 				{@const isActive = activeTab === bucket.slug}
 				<button
 					type="button"
+					aria-pressed={isActive}
 					data-scroll-active={isActive ? 'true' : undefined}
-					class="tab-button flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2.5 text-xs font-medium whitespace-nowrap transition-all sm:gap-2 sm:px-4 sm:text-sm
-						{isActive ? 'bg-surface-50-950 shadow-sm' : 'hover:bg-surface-300-700/30 text-surface-600-400'}"
+					class="tab-button flex shrink-0 cursor-pointer items-center gap-1.5 border-b-4 px-2 py-2.5 text-[0.65rem] font-black tracking-[0.04em] whitespace-nowrap uppercase transition-colors sm:gap-2 sm:px-5 sm:py-3 sm:text-sm sm:tracking-[0.14em]
+						{isActive
+						? 'border-primary-500 bg-surface-900 text-primary-500'
+						: 'text-surface-300 hover:border-surface-600 hover:bg-surface-900 hover:text-surface-50 border-transparent'}"
 					onclick={() => (activeTab = bucket.slug)}
 				>
-					<Icon class="h-4 w-4" />
+					<Icon class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span>{bucket.label}</span>
-					<span class="tab-count bg-surface-400-600/30 rounded-full px-2 py-0.5 text-xs">
+					<span
+						class="tab-count px-2 py-0.5 text-xs font-black
+							{isActive ? 'bg-primary-500 text-surface-950' : 'bg-surface-800 text-surface-200'}"
+					>
 						{bucket.asset_count || 0}
 					</span>
 				</button>
@@ -318,43 +305,55 @@
 	{#key activeTab}
 		{@const bucket = getActiveBucket()}
 		{@const Icon = iconForBucket(activeTab)}
-		{@const iconBgClass =
+		{@const accentBorderClass =
 			activeTab === 'photos'
-				? 'bg-secondary-500/15 text-secondary-400'
+				? 'border-t-secondary-500'
 				: activeTab === 'links'
-					? 'bg-tertiary-500/15 text-tertiary-400'
-					: 'bg-primary-500/15 text-primary-400'}
-		{@const emptyIconClass =
+					? 'border-t-tertiary-500'
+					: 'border-t-primary-500'}
+		{@const badgeClass =
 			activeTab === 'photos'
-				? 'bg-secondary-500/10 text-secondary-400/50'
+				? 'bg-secondary-500 text-surface-50'
 				: activeTab === 'links'
-					? 'bg-tertiary-500/10 text-tertiary-400/50'
-					: 'bg-primary-500/10 text-primary-400/50'}
-		<section class="bucket-content space-y-4" in:fade={{ duration: 200 }}>
+					? 'bg-tertiary-500 text-surface-950'
+					: 'bg-primary-500 text-surface-950'}
+		<section
+			class="bucket-content flex flex-col gap-5"
+			aria-labelledby={`manage-bucket-heading-${activeTab}`}
+			in:fade={{ duration: 200 }}
+		>
 			<!-- Upload/Add Section -->
-			<div class="card preset-tonal-surface p-5">
-				<div class="flex items-center gap-3">
-					<div class="flex h-10 w-10 items-center justify-center rounded-xl {iconBgClass}">
-						<Icon class="h-5 w-5" />
-					</div>
-					<div class="flex-1">
-						<h3 class="font-semibold">{bucket.label}</h3>
-						<p class="text-xs opacity-60">{bucket.description}</p>
+			<div class="border-surface-800 bg-surface-900 border-2 border-t-4 {accentBorderClass} p-5">
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="flex min-w-0 items-center gap-3">
+						<div class="flex h-10 w-10 shrink-0 items-center justify-center {badgeClass}">
+							<Icon class="h-5 w-5" aria-hidden="true" />
+						</div>
+						<div class="min-w-0">
+							<h2
+								id={`manage-bucket-heading-${activeTab}`}
+								class="text-surface-50! m-0 text-lg font-black uppercase"
+							>
+								{bucket.label}
+							</h2>
+							<p class="text-surface-300 m-0 text-xs">{bucket.description}</p>
+						</div>
 					</div>
 					{#if bucket.asset_count > 0}
 						<a
 							href={`/groups/${slug}/assets?bucket=${bucket.slug}`}
 							target="_blank"
-							class="btn btn-sm preset-outlined-surface-500"
+							rel="noopener noreferrer"
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex items-center gap-2 border-2 px-3 py-2 text-xs font-black uppercase"
 						>
-							<IconExternalLink class="h-3.5 w-3.5" />
-							View Public
+							<IconExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>View Public</span>
 						</a>
 					{/if}
 				</div>
 
 				<!-- Upload/Add Form -->
-				<div class="mt-4">
+				<div class="mt-5">
 					{#if activeTab === 'links'}
 						<form
 							method="POST"
@@ -362,46 +361,73 @@
 							class="flex flex-col gap-3"
 							use:enhance={enhanceAddLink()}
 						>
-							<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-								<div class="flex flex-1 flex-col gap-2 sm:flex-row">
+							<div class="grid gap-3 sm:grid-cols-2">
+								<div class="flex flex-col gap-1.5">
+									<label
+										for="add-link-title"
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									>
+										Title
+									</label>
 									<input
+										id="add-link-title"
 										type="text"
 										name="title"
 										bind:value={linkTitle}
-										placeholder="Title (e.g., Volunteer Waiver)"
-										class="input preset-tonal-surface flex-1 text-sm"
+										placeholder="Volunteer Waiver"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus:outline-none"
 										required
 									/>
+								</div>
+								<div class="flex flex-col gap-1.5">
+									<label
+										for="add-link-url"
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									>
+										URL
+									</label>
 									<input
+										id="add-link-url"
 										type="url"
 										name="external_url"
 										bind:value={linkUrl}
-										placeholder="https://..."
-										class="input preset-tonal-surface flex-1 font-mono text-sm"
+										placeholder="https://example.org/waiver"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 font-mono text-sm focus:outline-none"
 										required
+									/>
+								</div>
+							</div>
+							<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+								<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+									<label
+										for="add-link-description"
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									>
+										Description (optional)
+									</label>
+									<input
+										id="add-link-description"
+										type="text"
+										name="description"
+										bind:value={linkDescription}
+										placeholder="Short summary for visitors"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus:outline-none"
 									/>
 								</div>
 								<button
 									type="submit"
-									class="btn btn-sm preset-filled-tertiary-500 shrink-0"
+									class="btn preset-filled-primary-500 min-h-11 shrink-0 px-6 py-2.5 text-xs font-black uppercase"
 									disabled={pendingAddLink}
 								>
 									{#if pendingAddLink}
-										<IconLoaderCircle class="h-4 w-4 animate-spin" />
-										Adding...
+										<IconLoaderCircle class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+										<span>Adding...</span>
 									{:else}
-										<IconPlus class="h-4 w-4" />
-										Add
+										<IconPlus class="h-4 w-4" aria-hidden="true" />
+										<span>Add</span>
 									{/if}
 								</button>
 							</div>
-							<input
-								type="text"
-								name="description"
-								bind:value={linkDescription}
-								placeholder="Optional description for visitors"
-								class="input preset-tonal-surface w-full text-sm"
-							/>
 						</form>
 					{:else}
 						<form
@@ -421,7 +447,7 @@
 										: 'application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip'}
 									disabled={pendingUploadBucket === activeTab}
 									resetOnSelect={false}
-									class="upload-zone border-surface-400-600/40 hover:border-secondary-500/60 hover:bg-surface-200-800/30 transition-colors {pendingUploadBucket ===
+									class="upload-zone border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-surface-900 transition-colors {pendingUploadBucket ===
 									activeTab
 										? 'is-uploading'
 										: ''}"
@@ -432,11 +458,14 @@
 									}}
 								>
 									{#if pendingUploadBucket === activeTab}
-										<IconLoaderCircle class="h-5 w-5 animate-spin opacity-70" aria-hidden="true" />
+										<IconLoaderCircle
+											class="h-5 w-5 opacity-80 motion-safe:animate-spin"
+											aria-hidden="true"
+										/>
 									{:else}
-										<IconUpload class="h-5 w-5 opacity-50" aria-hidden="true" />
+										<IconUpload class="h-5 w-5 opacity-70" aria-hidden="true" />
 									{/if}
-									<span class="text-center text-sm opacity-70">
+									<span class="text-center text-sm font-bold">
 										{#if pendingUploadBucket === activeTab}
 											Uploading...
 										{:else}
@@ -445,7 +474,7 @@
 												: 'Drop files here or click to upload'}
 										{/if}
 									</span>
-									<span class="text-xs opacity-50">
+									<span class="text-surface-300 text-xs">
 										{activeTab === 'photos'
 											? 'JPG, PNG, WEBP up to 25MB'
 											: 'PDF, DOC, XLS, PPT, TXT up to 25MB'}
@@ -459,9 +488,9 @@
 
 			<!-- Assets List -->
 			{#if bucket.assets.length > 0}
-				<div class="space-y-3">
+				<div class="flex flex-col gap-3">
 					<div class="flex items-center justify-between">
-						<h3 class="text-sm font-semibold opacity-70">
+						<h3 class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
 							{formatCount(bucket)}
 						</h3>
 					</div>
@@ -469,66 +498,30 @@
 					{#if activeTab === 'links'}
 						<div class="flex flex-col gap-3">
 							{#each bucket.assets as asset (asset.id)}
+								{@const isSaving = pendingUpdateAssetId === asset.id}
+								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
-									class="card preset-tonal-surface p-3.5 transition-all duration-200 hover:-translate-y-px hover:shadow-lg"
+									class="border-surface-800 bg-surface-900 border-2 p-4"
 									animate:flip={{ duration: 200 }}
 								>
-									<div class="flex items-start gap-3">
-										<!-- Icon -->
-										<div
-											class="bg-tertiary-500/15 text-tertiary-400 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-										>
-											<IconLink class="h-4 w-4" />
+									<div class="mb-3 flex items-center justify-between gap-3">
+										<div class="flex min-w-0 items-center gap-2.5">
+											<div
+												class="bg-tertiary-500 text-surface-950 flex h-8 w-8 shrink-0 items-center justify-center"
+											>
+												<IconLink class="h-4 w-4" aria-hidden="true" />
+											</div>
+											<a
+												href={asset.href}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="text-surface-50 hover:text-primary-500 inline-flex min-w-0 items-center gap-1.5 truncate text-sm font-bold hover:underline"
+											>
+												<span class="truncate">{asset.title}</span>
+												<IconExternalLink class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+											</a>
 										</div>
 
-										<!-- Inputs row -->
-										<div
-											class="flex min-w-0 flex-1 flex-col items-stretch gap-2 sm:flex-row sm:items-center"
-										>
-											<form
-												method="POST"
-												action="?/updateLink"
-												class="min-w-0 flex-1"
-												use:enhance={enhanceUpdateLink(asset.id)}
-											>
-												<input type="hidden" name="asset_id" value={asset.id} />
-												<input
-													type="text"
-													name="title"
-													value={asset.title || ''}
-													class="input preset-tonal-surface w-full min-w-0 text-sm font-medium sm:max-w-[14rem]"
-													disabled={pendingDeleteAssetId === asset.id}
-													onchange={(event) => event.currentTarget.form?.requestSubmit()}
-													placeholder="Title"
-													required
-												/>
-											</form>
-											<form
-												method="POST"
-												action="?/updateLink"
-												class="min-w-0 flex-1"
-												use:enhance={enhanceUpdateLink(asset.id)}
-											>
-												<input type="hidden" name="asset_id" value={asset.id} />
-												<input
-													type="url"
-													name="external_url"
-													value={asset.href || ''}
-													class="input preset-tonal-surface text-tertiary-400 w-full min-w-0 font-mono text-xs"
-													disabled={pendingDeleteAssetId === asset.id}
-													onchange={(event) => event.currentTarget.form?.requestSubmit()}
-													placeholder="https://..."
-													required
-												/>
-											</form>
-
-											<!-- Saving indicator -->
-											{#if pendingLinkUpdateAssetId === asset.id}
-												<span class="text-tertiary-400 text-xs whitespace-nowrap">Saving...</span>
-											{/if}
-										</div>
-
-										<!-- Delete button at the end -->
 										<form
 											method="POST"
 											action="?/deleteAsset"
@@ -538,170 +531,305 @@
 											<input type="hidden" name="asset_id" value={asset.id} />
 											<button
 												type="submit"
-												class="btn btn-icon btn-sm preset-filled-error-500"
-												disabled={pendingDeleteAssetId === asset.id}
+												class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
+												disabled={isDeleting || isSaving}
 												onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-												aria-label="Remove asset"
+												aria-label={`Remove ${asset.title}`}
 											>
-												{#if pendingDeleteAssetId === asset.id}
-													<IconLoaderCircle class="h-3.5 w-3.5 animate-spin" />
+												{#if isDeleting}
+													<IconLoaderCircle
+														class="h-4 w-4 motion-safe:animate-spin"
+														aria-hidden="true"
+													/>
 												{:else}
-													<IconTrash2 class="h-3.5 w-3.5" />
+													<IconTrash2 class="h-4 w-4" aria-hidden="true" />
 												{/if}
 											</button>
 										</form>
 									</div>
 
-									<!-- Description row -->
-									<div class="mt-2 pl-11">
-										<form
-											method="POST"
-											action="?/updateLink"
-											class="contents"
-											use:enhance={enhanceUpdateLink(asset.id)}
-										>
-											<input type="hidden" name="asset_id" value={asset.id} />
-											<input
-												type="text"
-												name="description"
-												value={asset.description || ''}
-												class="input preset-tonal-surface w-full text-xs"
-												disabled={pendingDeleteAssetId === asset.id}
-												onchange={(event) => event.currentTarget.form?.requestSubmit()}
-												placeholder="Optional description"
-											/>
-										</form>
-									</div>
+									<form
+										method="POST"
+										action="?/updateAsset"
+										class="flex flex-col gap-3"
+										use:enhance={enhanceUpdateAsset(asset.id, 'links')}
+									>
+										<input type="hidden" name="asset_id" value={asset.id} />
+										<div class="grid gap-3 sm:grid-cols-2">
+											<div class="flex flex-col gap-1">
+												<label
+													for={`link-title-${asset.id}`}
+													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Title
+												</label>
+												<input
+													id={`link-title-${asset.id}`}
+													type="text"
+													name="title"
+													value={asset.title || ''}
+													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-sm font-medium focus:outline-none"
+													disabled={isDeleting || isSaving}
+													placeholder="Title"
+													required
+												/>
+											</div>
+											<div class="flex flex-col gap-1">
+												<label
+													for={`link-url-${asset.id}`}
+													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													URL
+												</label>
+												<input
+													id={`link-url-${asset.id}`}
+													type="url"
+													name="external_url"
+													value={asset.external_url || asset.href || ''}
+													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 font-mono text-xs focus:outline-none"
+													disabled={isDeleting || isSaving}
+													placeholder="https://..."
+													required
+												/>
+											</div>
+										</div>
+										<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+											<div class="flex min-w-0 flex-1 flex-col gap-1">
+												<label
+													for={`link-description-${asset.id}`}
+													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Description
+												</label>
+												<input
+													id={`link-description-${asset.id}`}
+													type="text"
+													name="description"
+													value={asset.description || ''}
+													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-xs focus:outline-none"
+													disabled={isDeleting || isSaving}
+													placeholder="Optional description"
+												/>
+											</div>
+											<button
+												type="submit"
+												class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 shrink-0 border-2 px-4 py-2 text-xs font-black uppercase"
+												disabled={isDeleting || isSaving}
+											>
+												{#if isSaving}
+													<IconLoaderCircle
+														class="h-3.5 w-3.5 motion-safe:animate-spin"
+														aria-hidden="true"
+													/>
+													<span>Saving...<span class="sr-only"> {asset.title}</span></span>
+												{:else}
+													<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
+													<span>Save<span class="sr-only"> {asset.title}</span></span>
+												{/if}
+											</button>
+										</div>
+									</form>
 								</div>
 							{/each}
 						</div>
 					{:else if activeTab === 'photos'}
 						<!-- Photos Grid Layout -->
-						<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+						<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
 							{#each bucket.assets as asset (asset.id)}
+								{@const isSaving = pendingUpdateAssetId === asset.id}
+								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
-									class="asset-card card preset-tonal-surface group relative overflow-hidden"
+									class="asset-card border-surface-800 bg-surface-900 group relative flex flex-col overflow-hidden border-2"
 									animate:flip={{ duration: 200 }}
 								>
 									<!-- Asset Preview -->
-									<div class="bg-surface-200-800/50 aspect-video overflow-hidden">
+									<div
+										class="bg-surface-950 border-surface-800 aspect-video overflow-hidden border-b-2"
+									>
 										{#if asset.isImage && asset.href}
 											<button
 												type="button"
 												class="h-full w-full cursor-zoom-in"
 												aria-label={`Preview ${asset.title}`}
-												onclick={(event) =>
-													openLightbox(bucket.assets, asset.id, event.currentTarget)}
+												onclick={() => openLightbox(bucket.assets, asset.id)}
 											>
 												<img
 													src={asset.href}
 													alt={asset.title}
-													class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+													class="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-105"
 												/>
 											</button>
 										{:else}
 											<div class="flex h-full w-full items-center justify-center">
-												<Icon class="h-10 w-10 opacity-30" />
+												<Icon class="h-10 w-10 opacity-30" aria-hidden="true" />
 											</div>
 										{/if}
 									</div>
 
-									<!-- Asset Info -->
-									<div class="p-3">
-										<div class="flex items-start gap-2">
-											<a
-												href={asset.href}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="block min-w-0 flex-1 truncate font-medium hover:underline"
-											>
-												{asset.title}
-											</a>
+									<!-- Asset Info & Metadata Form -->
+									<div class="flex flex-1 flex-col gap-3 p-3.5">
+										<div class="flex items-center justify-between gap-2">
+											<div class="min-w-0 flex-1">
+												<a
+													href={asset.href}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="text-surface-300 hover:text-primary-500 inline-flex max-w-full items-center gap-1 truncate text-xs font-bold hover:underline"
+												>
+													<span class="truncate">{asset.file_name || asset.title}</span>
+													<IconExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+												</a>
+												{#if asset.sizeLabel}
+													<div class="text-surface-300 text-[11px]">{asset.sizeLabel}</div>
+												{/if}
+											</div>
 											<form
 												method="POST"
 												action="?/deleteAsset"
+												class="shrink-0"
 												use:enhance={enhanceDelete(asset.id, activeTab)}
 											>
 												<input type="hidden" name="asset_id" value={asset.id} />
 												<button
 													type="submit"
-													class="btn btn-icon btn-sm preset-filled-error-500 shrink-0"
-													disabled={pendingDeleteAssetId === asset.id}
+													class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
+													disabled={isDeleting || isSaving}
 													onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-													aria-label="Remove asset"
+													aria-label={`Remove ${asset.title}`}
 												>
-													{#if pendingDeleteAssetId === asset.id}
-														<IconLoaderCircle class="h-3.5 w-3.5 animate-spin" />
+													{#if isDeleting}
+														<IconLoaderCircle
+															class="h-3.5 w-3.5 motion-safe:animate-spin"
+															aria-hidden="true"
+														/>
 													{:else}
-														<IconTrash2 class="h-3.5 w-3.5" />
+														<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
 													{/if}
 												</button>
 											</form>
 										</div>
-										{#if asset.description}
-											<p class="mt-0.5 line-clamp-1 text-xs opacity-60">{asset.description}</p>
-										{/if}
-										{#if asset.sizeLabel}
-											<div class="flex items-center gap-2 text-[10px] opacity-50">
-												<span>{asset.sizeLabel}</span>
+
+										<form
+											method="POST"
+											action="?/updateAsset"
+											class="flex flex-col gap-2.5"
+											use:enhance={enhanceUpdateAsset(asset.id, 'photos')}
+										>
+											<input type="hidden" name="asset_id" value={asset.id} />
+											<div class="flex flex-col gap-1">
+												<label
+													for={`photo-title-${asset.id}`}
+													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Title
+												</label>
+												<input
+													id={`photo-title-${asset.id}`}
+													type="text"
+													name="title"
+													value={asset.title || ''}
+													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-1.5 text-sm font-medium focus:outline-none"
+													disabled={isDeleting || isSaving}
+													placeholder="Photo title"
+													required
+												/>
 											</div>
-										{/if}
+											<div class="flex flex-col gap-1">
+												<label
+													for={`photo-description-${asset.id}`}
+													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Description
+												</label>
+												<input
+													id={`photo-description-${asset.id}`}
+													type="text"
+													name="description"
+													value={asset.description || ''}
+													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-1.5 text-xs focus:outline-none"
+													disabled={isDeleting || isSaving}
+													placeholder="Optional caption or description"
+												/>
+											</div>
+											<div class="flex justify-end">
+												<button
+													type="submit"
+													class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 border-2 px-4 py-1.5 text-xs font-black uppercase"
+													disabled={isDeleting || isSaving}
+												>
+													{#if isSaving}
+														<IconLoaderCircle
+															class="h-3.5 w-3.5 motion-safe:animate-spin"
+															aria-hidden="true"
+														/>
+														<span>Saving...<span class="sr-only"> {asset.title}</span></span>
+													{:else}
+														<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
+														<span>Save<span class="sr-only"> {asset.title}</span></span>
+													{/if}
+												</button>
+											</div>
+										</form>
 									</div>
 								</div>
 							{/each}
 						</div>
 					{:else}
-						<!-- Files Horizontal Layout -->
+						<!-- Files List Layout -->
 						<div class="flex flex-col gap-3">
 							{#each bucket.assets as asset (asset.id)}
-								{@const fileIcon = getFileIcon(asset.title)}
+								{@const fileIcon = getFileIcon(asset.file_name || asset.title)}
 								{@const FileIconComponent = fileIcon.component}
+								{@const isSaving = pendingUpdateAssetId === asset.id}
+								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
-									class="card preset-tonal-surface p-3 transition-all duration-200 hover:-translate-y-px hover:shadow-lg"
+									class="border-surface-800 bg-surface-900 border-2 p-4"
 									animate:flip={{ duration: 200 }}
 								>
-									<div class="flex items-center gap-3">
-										<!-- File Preview/Icon -->
-										{#if asset.thumbnailHref}
-											<a
-												href={asset.href}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="bg-surface-200-800/50 h-12 w-12 shrink-0 overflow-hidden rounded-lg"
-											>
-												<img
-													src={asset.thumbnailHref}
-													alt={asset.title}
-													class="h-full w-full object-cover"
-												/>
-											</a>
-										{:else}
-											<div
-												class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg {fileIcon.bg}"
-											>
-												<FileIconComponent class="h-6 w-6 {fileIcon.color}" />
-											</div>
-										{/if}
+									<div class="mb-3 flex items-center justify-between gap-3">
+										<div class="flex min-w-0 items-center gap-3">
+											{#if asset.thumbnailHref}
+												<a
+													href={asset.href}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="bg-surface-950 border-surface-800 h-11 w-11 shrink-0 overflow-hidden border"
+												>
+													<img
+														src={asset.thumbnailHref}
+														alt={asset.title}
+														class="h-full w-full object-cover"
+													/>
+												</a>
+											{:else}
+												<div
+													class="flex h-11 w-11 shrink-0 items-center justify-center {fileIcon.bg}"
+												>
+													<FileIconComponent class="h-5 w-5 {fileIcon.color}" aria-hidden="true" />
+												</div>
+											{/if}
 
-										<!-- File Info -->
-										<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-											<a
-												href={asset.href}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="truncate text-sm font-medium hover:underline"
-											>
-												{asset.title}
-											</a>
-											{#if asset.description}
-												<p class="truncate text-xs opacity-60">{asset.description}</p>
-											{/if}
-											{#if asset.sizeLabel}
-												<span class="text-[10px] opacity-50">{asset.sizeLabel}</span>
-											{/if}
+											<div class="flex min-w-0 flex-col">
+												<a
+													href={asset.href}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="text-surface-50 hover:text-primary-500 inline-flex items-center gap-1.5 truncate text-sm font-bold hover:underline"
+												>
+													<span class="truncate">{asset.title}</span>
+													<IconExternalLink class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+												</a>
+												<div class="text-surface-300 flex flex-wrap gap-2 text-xs">
+													{#if asset.file_name}
+														<span class="truncate">{asset.file_name}</span>
+													{/if}
+													{#if asset.sizeLabel}
+														<span>{asset.sizeLabel}</span>
+													{/if}
+												</div>
+											</div>
 										</div>
 
-										<!-- Delete Button -->
 										<form
 											method="POST"
 											action="?/deleteAsset"
@@ -711,19 +839,82 @@
 											<input type="hidden" name="asset_id" value={asset.id} />
 											<button
 												type="submit"
-												class="btn btn-icon btn-sm preset-filled-error-500"
-												disabled={pendingDeleteAssetId === asset.id}
+												class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
+												disabled={isDeleting || isSaving}
 												onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-												aria-label="Remove asset"
+												aria-label={`Remove ${asset.title}`}
 											>
-												{#if pendingDeleteAssetId === asset.id}
-													<IconLoaderCircle class="h-3.5 w-3.5 animate-spin" />
+												{#if isDeleting}
+													<IconLoaderCircle
+														class="h-4 w-4 motion-safe:animate-spin"
+														aria-hidden="true"
+													/>
 												{:else}
-													<IconTrash2 class="h-3.5 w-3.5" />
+													<IconTrash2 class="h-4 w-4" aria-hidden="true" />
 												{/if}
 											</button>
 										</form>
 									</div>
+
+									<form
+										method="POST"
+										action="?/updateAsset"
+										class="flex flex-col gap-3 sm:flex-row sm:items-end"
+										use:enhance={enhanceUpdateAsset(asset.id, 'files')}
+									>
+										<input type="hidden" name="asset_id" value={asset.id} />
+										<div class="flex min-w-0 flex-1 flex-col gap-1">
+											<label
+												for={`file-title-${asset.id}`}
+												class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											>
+												Title
+											</label>
+											<input
+												id={`file-title-${asset.id}`}
+												type="text"
+												name="title"
+												value={asset.title || ''}
+												class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-sm font-medium focus:outline-none"
+												disabled={isDeleting || isSaving}
+												placeholder="Document title"
+												required
+											/>
+										</div>
+										<div class="flex min-w-0 flex-1 flex-col gap-1">
+											<label
+												for={`file-description-${asset.id}`}
+												class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											>
+												Description
+											</label>
+											<input
+												id={`file-description-${asset.id}`}
+												type="text"
+												name="description"
+												value={asset.description || ''}
+												class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-xs focus:outline-none"
+												disabled={isDeleting || isSaving}
+												placeholder="Optional description"
+											/>
+										</div>
+										<button
+											type="submit"
+											class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 shrink-0 border-2 px-4 py-2 text-xs font-black uppercase"
+											disabled={isDeleting || isSaving}
+										>
+											{#if isSaving}
+												<IconLoaderCircle
+													class="h-3.5 w-3.5 motion-safe:animate-spin"
+													aria-hidden="true"
+												/>
+												<span>Saving...<span class="sr-only"> {asset.title}</span></span>
+											{:else}
+												<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
+												<span>Save<span class="sr-only"> {asset.title}</span></span>
+											{/if}
+										</button>
+									</form>
 								</div>
 							{/each}
 						</div>
@@ -731,16 +922,18 @@
 				</div>
 			{:else}
 				<div
-					class="card preset-tonal-surface flex flex-col items-center justify-center p-8 text-center"
+					class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 p-8 text-center"
 				>
-					<div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl {emptyIconClass}">
-						<Icon class="h-6 w-6" />
+					<div class="mb-3 flex h-12 w-12 items-center justify-center {badgeClass}">
+						<Icon class="h-6 w-6" aria-hidden="true" />
 					</div>
-					<p class="font-medium opacity-70">{bucket.emptyLabel}</p>
-					<p class="mt-1 text-xs opacity-50">
+					<p class="text-surface-50 m-0 font-bold">{bucket.emptyLabel}</p>
+					<p class="text-surface-300 m-0 mt-1 text-xs">
 						{activeTab === 'links'
-							? 'Click "Add New Link" above to get started'
-							: 'Upload files using the dropzone above'}
+							? 'Enter a title and URL above, then click Add to share a link.'
+							: activeTab === 'photos'
+								? 'Upload photos using the dropzone above.'
+								: 'Upload files using the dropzone above.'}
 					</p>
 				</div>
 			{/if}
@@ -748,94 +941,97 @@
 	{/key}
 </div>
 
-{#if lightboxOpen && lightboxItems.length}
-	<div
-		class="lightbox-backdrop"
-		role="dialog"
-		tabindex="0"
-		aria-modal="true"
-		aria-labelledby="asset-lightbox-title"
-		onclick={(event) => {
-			if (event.target === event.currentTarget) closeLightbox();
-		}}
-		onkeydown={handleLightboxKeydown}
-	>
-		<div class="lightbox-panel" role="document" tabindex="-1">
-			<div class="lightbox-toolbar">
-				<div class="text-sm opacity-70" aria-live="polite">
+<dialog
+	bind:this={lightboxDialog}
+	aria-labelledby={lightboxItems.length ? 'asset-lightbox-title' : undefined}
+	aria-label={lightboxItems.length ? undefined : 'Photo preview'}
+	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[min(100%-2rem,72rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
+	onclose={handleLightboxClose}
+	onclick={(event) => {
+		if (event.target === lightboxDialog) closeLightbox();
+	}}
+	onkeydown={handleLightboxKeydown}
+>
+	{#if lightboxItems.length}
+		{@const activeLightboxAsset = lightboxItems[lightboxIndex]}
+		<div class="flex min-h-0 flex-1 flex-col gap-4 p-5">
+			<div class="border-surface-800 flex items-center justify-between gap-4 border-b-2 pb-3">
+				<div class="text-primary-500 text-sm font-black tabular-nums" aria-live="polite">
 					{lightboxIndex + 1} / {lightboxItems.length}
 				</div>
 				<div class="flex items-center gap-2">
 					<form
 						method="POST"
 						action="?/deleteAsset"
-						use:enhance={enhanceDelete(lightboxItems[lightboxIndex]?.id, activeTab, {
+						use:enhance={enhanceDelete(activeLightboxAsset?.id, activeTab, {
 							closeOnSuccess: true
 						})}
 					>
-						<input type="hidden" name="asset_id" value={lightboxItems[lightboxIndex]?.id} />
+						<input type="hidden" name="asset_id" value={activeLightboxAsset?.id} />
 						<button
 							type="submit"
-							class="btn btn-icon btn-sm preset-filled-error-500"
-							disabled={pendingDeleteAssetId === lightboxItems[lightboxIndex]?.id}
+							class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex h-10 w-10 items-center justify-center p-2"
+							disabled={pendingDeleteAssetId === activeLightboxAsset?.id}
 							onclick={(event) => !confirm('Remove this asset?') && event.preventDefault()}
-							aria-label={`Remove ${lightboxItems[lightboxIndex]?.title || 'asset'}`}
+							aria-label={`Remove ${activeLightboxAsset?.title || 'asset'}`}
 						>
-							{#if pendingDeleteAssetId === lightboxItems[lightboxIndex]?.id}
-								<IconLoaderCircle class="h-4 w-4 animate-spin" />
+							{#if pendingDeleteAssetId === activeLightboxAsset?.id}
+								<IconLoaderCircle class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
 							{:else}
-								<IconTrash2 class="h-4 w-4" />
+								<IconTrash2 class="h-4 w-4" aria-hidden="true" />
 							{/if}
 						</button>
 					</form>
 					<button
-						bind:this={lightboxCloseButton}
 						type="button"
-						class="lightbox-close"
+						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 flex h-10 w-10 cursor-pointer items-center justify-center border-2"
 						aria-label="Close image preview"
 						onclick={closeLightbox}
 					>
-						<IconX class="h-5 w-5" />
+						<IconX class="h-5 w-5" aria-hidden="true" />
 					</button>
 				</div>
 			</div>
-			<div class="lightbox-stage">
+			<div class="relative flex min-h-0 flex-1 items-center justify-center">
 				<img
-					src={lightboxItems[lightboxIndex]?.href}
-					alt={lightboxItems[lightboxIndex]?.title}
-					class="max-h-[70vh] max-w-full rounded-3xl object-contain"
+					src={activeLightboxAsset?.href}
+					alt={activeLightboxAsset?.title}
+					class="max-h-[68dvh] max-w-full object-contain"
 				/>
 				{#if lightboxItems.length > 1}
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-left"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						aria-label="Previous image"
 						onclick={previousLightboxImage}
 					>
-						<IconChevronLeft class="h-5 w-5" />
+						<IconChevronLeft class="h-5 w-5" aria-hidden="true" />
 					</button>
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-right"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						aria-label="Next image"
 						onclick={nextLightboxImage}
 					>
-						<IconChevronRight class="h-5 w-5" />
+						<IconChevronRight class="h-5 w-5" aria-hidden="true" />
 					</button>
 				{/if}
 			</div>
-			<div class="pt-4 text-center">
-				<h2 id="asset-lightbox-title" class="font-semibold">
-					{lightboxItems[lightboxIndex]?.title}
+			<div class="border-surface-800 border-t pt-3 text-center">
+				<h2 id="asset-lightbox-title" class="text-surface-50! m-0 text-base font-bold">
+					{activeLightboxAsset?.title}
 				</h2>
+				{#if activeLightboxAsset?.description}
+					<p class="text-surface-300 m-0 mt-1 text-xs">{activeLightboxAsset.description}</p>
+				{/if}
 			</div>
 		</div>
-	</div>
-{/if}
+	{/if}
+</dialog>
 
 <style>
 	.assets-manager {
-		--manager-primary: var(--color-secondary-500);
+		--color-error-contrast-500: var(--color-surface-950);
 	}
 
 	.tab-button {
@@ -851,110 +1047,30 @@
 	}
 
 	.assets-manager :global(.upload-zone.is-uploading) {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 70%, transparent);
-		background: color-mix(in oklab, var(--color-secondary-500) 10%, var(--color-surface-900));
-		animation: uploading-pulse 900ms ease-in-out infinite;
+		border-color: var(--color-primary-500);
+		background: var(--color-surface-900);
 	}
 
 	.assets-manager :global(.upload-zone.is-dragging) {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 90%, transparent);
-		background: color-mix(in oklab, var(--color-secondary-500) 16%, var(--color-surface-900));
+		border-color: var(--color-primary-500);
+		background: var(--color-surface-900);
 	}
 
-	.asset-card {
-		transition:
-			transform 200ms ease,
-			box-shadow 200ms ease;
-	}
-
-	.asset-card:hover {
-		transform: translateY(-2px);
-		box-shadow: 0 8px 24px -8px color-mix(in oklab, var(--color-surface-500) 30%, transparent);
-	}
-
-	.lightbox-backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 80;
-		display: grid;
-		place-items: center;
-		padding: 1rem;
-		background: rgba(5, 10, 18, 0.88);
-		backdrop-filter: blur(12px);
-	}
-
-	.lightbox-panel {
-		width: min(100%, 72rem);
-		border-radius: 2rem;
-		padding: 1.25rem;
-		background: color-mix(in oklab, var(--color-surface-950) 95%, black 5%);
-		border: 1px solid color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
-	}
-
-	.lightbox-toolbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-	}
-
-	.lightbox-close,
-	.lightbox-nav {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		border-radius: 999px;
-		background: rgba(255, 255, 255, 0.08);
-		color: white;
-	}
-
-	.lightbox-close {
-		width: 2.5rem;
-		height: 2.5rem;
-	}
-
-	.lightbox-stage {
-		position: relative;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding-top: 1rem;
-	}
-
-	.lightbox-nav {
-		position: absolute;
-		top: 50%;
-		width: 2.75rem;
-		height: 2.75rem;
-		transform: translateY(-50%);
-	}
-
-	.lightbox-nav-left {
-		left: 0;
-	}
-
-	.lightbox-nav-right {
-		right: 0;
-	}
-
-	/* Line clamp utility */
-	.line-clamp-1 {
-		display: -webkit-box;
-		line-clamp: 1;
-		-webkit-line-clamp: 1;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
+	@media (prefers-reduced-motion: no-preference) {
+		.assets-manager :global(.upload-zone.is-uploading) {
+			animation: uploading-pulse 900ms ease-in-out infinite;
+		}
 	}
 
 	@keyframes uploading-pulse {
 		0% {
-			box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-secondary-500) 18%, transparent);
+			box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-primary-500) 24%, transparent);
 		}
 		70% {
-			box-shadow: 0 0 0 8px color-mix(in oklab, var(--color-secondary-500) 0%, transparent);
+			box-shadow: 0 0 0 8px color-mix(in oklab, var(--color-primary-500) 0%, transparent);
 		}
 		100% {
-			box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-secondary-500) 0%, transparent);
+			box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-primary-500) 0%, transparent);
 		}
 	}
 </style>

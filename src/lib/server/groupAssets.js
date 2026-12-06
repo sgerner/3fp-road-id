@@ -245,3 +245,109 @@ export async function removeStoredGroupAssetFiles(serviceSupabase, assets = []) 
 		console.warn('Failed to remove group asset files from storage', error);
 	}
 }
+
+/**
+ * @param {any} auth
+ * @param {FormData} formData
+ * @param {{ requireLinkOnly?: boolean }} [options]
+ * @returns {Promise<{ ok: true, data: { updated: true, success: string } } | { ok: false, status: number, error: string }>}
+ */
+export async function updateManagedGroupAsset(auth, formData, { requireLinkOnly = false } = {}) {
+	const assetId = cleanText(formData?.get('asset_id'));
+	const title = cleanText(formData?.get('title'));
+	const description = cleanText(formData?.get('description')) || null;
+
+	if (!assetId) {
+		return { ok: false, status: 400, error: 'Asset id is required.' };
+	}
+
+	try {
+		const { data: asset, error: lookupError } = await auth.serviceSupabase
+			.from('group_assets')
+			.select('id, group_id, object_path, asset_kind, mime_type')
+			.eq('group_id', auth.group.id)
+			.eq('id', assetId)
+			.maybeSingle();
+
+		if (lookupError) {
+			return { ok: false, status: 500, error: lookupError.message };
+		}
+
+		if (!asset || (requireLinkOnly && asset.asset_kind !== 'link')) {
+			return {
+				ok: false,
+				status: 404,
+				error: requireLinkOnly ? 'Link asset not found.' : 'Asset not found.'
+			};
+		}
+
+		const isLink = asset.asset_kind === 'link';
+		if (!title) {
+			return {
+				ok: false,
+				status: 400,
+				error: isLink ? 'Link title is required.' : 'Asset title is required.'
+			};
+		}
+
+		if (isLink) {
+			const externalUrl = sanitizeExternalUrl(formData?.get('external_url'));
+			if (!externalUrl) {
+				return { ok: false, status: 400, error: 'Enter a valid http(s) URL.' };
+			}
+
+			const { error: updateError } = await auth.serviceSupabase
+				.from('group_assets')
+				.update({
+					title,
+					description,
+					external_url: externalUrl
+				})
+				.eq('id', asset.id)
+				.eq('group_id', auth.group.id)
+				.eq('asset_kind', 'link');
+
+			if (updateError) {
+				return { ok: false, status: 500, error: updateError.message };
+			}
+
+			return {
+				ok: true,
+				data: {
+					updated: true,
+					success: 'Link updated successfully.'
+				}
+			};
+		}
+
+		const { error: updateError } = await auth.serviceSupabase
+			.from('group_assets')
+			.update({
+				title,
+				description
+			})
+			.eq('id', asset.id)
+			.eq('group_id', auth.group.id)
+			.eq('asset_kind', 'file');
+
+		if (updateError) {
+			return { ok: false, status: 500, error: updateError.message };
+		}
+
+		const isImage = cleanText(asset.mime_type).toLowerCase().startsWith('image/');
+		return {
+			ok: true,
+			data: {
+				updated: true,
+				success: isImage ? 'Photo updated successfully.' : 'File updated successfully.'
+			}
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			status: 500,
+			error:
+				err?.message || (requireLinkOnly ? 'Unable to update link.' : 'Unable to update asset.')
+		};
+	}
+}
