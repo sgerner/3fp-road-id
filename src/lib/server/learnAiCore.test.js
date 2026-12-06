@@ -44,7 +44,22 @@ test('AI input strings are type checked and bounded before reaching prompts', ()
 		).keyTakeaways[0],
 		'Useful'
 	);
-	assert.equal(normalizeLearnAiTextResult({ text: 'x'.repeat(20) }, 10), '');
+	assert.equal(normalizeLearnAiTextResult(null), '');
+	assert.equal(normalizeLearnAiTextResult(['bad']), '');
+	assert.equal(normalizeLearnAiTextResult('bad'), '');
+	assert.equal(normalizeLearnAiTextResult({ text: 42 }), '');
+	assert.equal(normalizeLearnAiTextResult({ text: '   ' }, 10), '');
+	const clippedUnspaced = normalizeLearnAiTextResult({ text: 'x'.repeat(20) }, 10);
+	assert.equal(clippedUnspaced, `${'x'.repeat(9)}…`);
+	assert.ok(clippedUnspaced.length <= 10);
+	const clippedSentence = normalizeLearnAiTextResult(
+		{
+			text: `${'Start with verified Stories guides first. Related guides from Education and Community supplement Stories because fewer than 5 guides are published in that category. '.repeat(5)}Extra trailing clause that pushes length past eight hundred characters without ending.`
+		},
+		800
+	);
+	assert.ok(clippedSentence.length > 0 && clippedSentence.length <= 800);
+	assert.match(clippedSentence, /supplement Stories/i);
 });
 
 test('article prompts label injected instructions as untrusted and cap source context', () => {
@@ -302,7 +317,7 @@ test('pruned Learn modules expose only active exports in the combined tree and p
 			if (specifier === '$app/env/private' || specifier === '$app/env/public') {
 				return {
 					shortCircuit: true,
-					url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const SUPABASE_SERVICE_ROLE_KEY = "service-role";'
+					url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const SUPABASE_SERVICE_ROLE_KEY = "service-role"; export const OPENAI_API_KEY = "test-learn-ai-key";'
 				};
 			}
 			if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
@@ -420,4 +435,267 @@ test('pruned Learn modules expose only active exports in the combined tree and p
 		'inferArticleIntent',
 		'isPlaceholderLearnArticle'
 	]);
+});
+
+test('navigation explanation prompt states character budget and navigateLearnArticles returns 5 ranked guides when model text exceeds 800 chars or generateJson rejects', async () => {
+	const storiesPrompt = buildLearnNavigationExplanationPrompt(
+		'Share inspiring local bike advocacy stories',
+		[
+			{
+				title: 'TBAG Winter Games',
+				slug: 'tbag-winter-games',
+				category_name: 'Stories',
+				category_slug: 'stories',
+				summary: 'Community riders in Tempe organized a winter celebration.'
+			},
+			{
+				title: 'State Safe-Passing Laws',
+				slug: 'safe-passing-laws',
+				category_name: 'Education',
+				category_slug: 'education',
+				cross_category_supplement: true,
+				summary: 'State-by-state bicycle safe-passing statutes.'
+			}
+		],
+		{ categorySlug: 'stories', categoryName: 'Stories' }
+	);
+	assert.match(
+		storiesPrompt,
+		/Keep the explanation under 650 characters \(800 characters maximum\), including any cross-category supplement disclosure\./
+	);
+	assert.match(storiesPrompt, /cross_category_supplement/);
+
+	const { navigateLearnArticles } = await import('./learnAi.js');
+	const { getContextualModeDefaults } = await import('../ai/assistantHelpers.js');
+
+	const sampleArticles = [
+		{
+			id: '11111111-1111-4111-8111-111111111101',
+			slug: 'tbag-winter-games',
+			title: 'TBAG Winter Games',
+			summary: 'Community riders organized local bike advocacy stories and neighborhood rides.',
+			body_markdown:
+				'# TBAG Winter Games\n\nLocal bike advocacy stories, commuting tips, crash support, group ride safety, and street campaigns.',
+			category_slug: 'stories',
+			category_name: 'Stories',
+			is_published: true,
+			updated_at: '2026-02-01T00:00:00Z'
+		},
+		{
+			id: '11111111-1111-4111-8111-111111111102',
+			slug: 'memorial-ride-story',
+			title: 'Memorial Ride Story',
+			summary: 'Community campaign story on safe streets, commuting, and rider support.',
+			body_markdown:
+				'# Memorial Ride Story\n\nStories of community organizing, commuting confidence, crash response, and group ride leadership.',
+			category_slug: 'stories',
+			category_name: 'Stories',
+			is_published: true,
+			updated_at: '2026-02-02T00:00:00Z'
+		},
+		{
+			id: '11111111-1111-4111-8111-111111111103',
+			slug: 'commuting-confidence-guide',
+			title: 'Commuting Confidence Guide',
+			summary: 'Everyday bike commuting routes, traffic positioning, and visibility basics.',
+			body_markdown:
+				'# Commuting Confidence Guide\n\nPractical commuting, advocacy stories, group ride etiquette, and safe street navigation.',
+			category_slug: 'commuting',
+			category_name: 'Commuting',
+			is_published: true,
+			updated_at: '2026-02-03T00:00:00Z'
+		},
+		{
+			id: '11111111-1111-4111-8111-111111111104',
+			slug: 'group-ride-leadership',
+			title: 'Group Ride Leadership',
+			summary: 'How to host welcoming no-drop rides, safety briefings, and community outreach.',
+			body_markdown:
+				'# Group Ride Leadership\n\nLeading group rides, rider stories, commuting workshops, and crash response readiness.',
+			category_slug: 'community',
+			category_name: 'Community',
+			is_published: true,
+			updated_at: '2026-02-04T00:00:00Z'
+		},
+		{
+			id: '11111111-1111-4111-8111-111111111105',
+			slug: 'crash-support-checklist',
+			title: 'Crash Support Checklist',
+			summary: 'Immediate steps and rider support resources after a collision or close pass.',
+			body_markdown:
+				'# Crash Support Checklist\n\nPost-crash support, witness documentation, commuting safety, and community advocacy.',
+			category_slug: 'support',
+			category_name: 'Support',
+			is_published: true,
+			updated_at: '2026-02-05T00:00:00Z'
+		}
+	];
+
+	function createMockLearnSupabase() {
+		const buildChain = (rows) => {
+			const chain = {
+				select: () => chain,
+				eq: () => chain,
+				neq: () => chain,
+				in: () => chain,
+				or: () => chain,
+				ilike: () => chain,
+				order: () => chain,
+				limit: () => Promise.resolve({ data: rows, error: null }),
+				then: (onFulfilled, onRejected) =>
+					Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected)
+			};
+			return chain;
+		};
+		return {
+			rpc: async () => ({ data: [], error: null }),
+			from: (table) => {
+				if (table === 'learn_articles') return buildChain(sampleArticles);
+				return buildChain([]);
+			}
+		};
+	}
+
+	const mockSupabase = createMockLearnSupabase();
+	const originalFetch = globalThis.fetch;
+	let explanationBehavior = 'overlong';
+
+	globalThis.fetch = /** @type {typeof fetch} */ (
+		async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url === 'https://api.openai.com/v1/responses') {
+				const parsed = JSON.parse(String(init?.body || '{}'));
+				const schemaName = parsed?.text?.format?.name;
+				if (schemaName === 'learn_navigation_intent') {
+					return new Response(
+						JSON.stringify({
+							output: [
+								{
+									type: 'message',
+									content: [
+										{
+											type: 'output_text',
+											text: JSON.stringify({
+												search_query: 'stories commuting group ride safety advocacy support'
+											})
+										}
+									]
+								}
+							]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				if (explanationBehavior === 'reject') {
+					return new Response(JSON.stringify({ error: { message: 'Upstream timeout' } }), {
+						status: 500,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				if (explanationBehavior === 'empty') {
+					return new Response(
+						JSON.stringify({
+							output: [
+								{
+									type: 'message',
+									content: [{ type: 'output_text', text: JSON.stringify({ text: '   ' }) }]
+								}
+							]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				const overlongExplanation = `${'Start with TBAG Winter Games and Memorial Ride Story in Stories for local advocacy narratives. Because fewer than 5 guides are published in Stories, related guides from Education, Commuting, and Community supplement this category. '.repeat(5)}Extra detail beyond eight hundred characters.`;
+				assert.ok(overlongExplanation.length > 950);
+				return new Response(
+					JSON.stringify({
+						output: [
+							{
+								type: 'message',
+								content: [
+									{
+										type: 'output_text',
+										text: JSON.stringify({ text: overlongExplanation })
+									}
+								]
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return originalFetch(input, init);
+		}
+	);
+
+	try {
+		// 1. Overlong (>800 chars) model explanation clips cleanly and keeps all 5 ranked guides
+		explanationBehavior = 'overlong';
+		const overlongRes = await navigateLearnArticles({
+			supabase: mockSupabase,
+			question: 'Share inspiring local bike advocacy stories',
+			categorySlug: 'stories',
+			categoryName: 'Stories'
+		});
+		assert.equal(overlongRes.articles.length, 5);
+		assert.ok(overlongRes.answer.length > 0 && overlongRes.answer.length <= 800);
+		assert.equal(
+			overlongRes.articles.some((item) => item.cross_category_supplement === true),
+			true
+		);
+
+		// 2. Rejected generateJson on explanation returns 5 ranked guides + deterministic supplement summary
+		explanationBehavior = 'reject';
+		const rejectedRes = await navigateLearnArticles({
+			supabase: mockSupabase,
+			question: 'Share inspiring local bike advocacy stories',
+			categorySlug: 'stories',
+			categoryName: 'Stories'
+		});
+		assert.equal(rejectedRes.articles.length, 5);
+		assert.ok(rejectedRes.answer.length > 0 && rejectedRes.answer.length <= 800);
+		assert.match(rejectedRes.answer, /Stories/);
+		assert.match(rejectedRes.answer, /fewer than 5 guides|related guides from/i);
+
+		// 3. Deterministic fallback succeeds across all 10 distinct starter prompts (/learn + 7 Learn categories)
+		const libraryPrompts = getContextualModeDefaults('learn-library').starterPrompts;
+		assert.equal(libraryPrompts.length, 3);
+		const categoryScopes = [
+			{ categorySlug: 'stories', categoryName: 'Stories' },
+			{ categorySlug: 'education', categoryName: 'Education' },
+			{ categorySlug: 'support', categoryName: 'Support' },
+			{ categorySlug: 'commuting', categoryName: 'Commuting' },
+			{ categorySlug: 'community', categoryName: 'Community' },
+			{ categorySlug: 'policies', categoryName: 'Policies' },
+			{ categorySlug: 'outreach', categoryName: 'Outreach' }
+		];
+		const tenStarterPrompts = [
+			...libraryPrompts.map((prompt) => ({ prompt, categorySlug: '', categoryName: '' })),
+			...categoryScopes.map((scope) => ({
+				prompt: getContextualModeDefaults('learn-library', scope).starterPrompts[0],
+				...scope
+			}))
+		];
+		assert.equal(tenStarterPrompts.length, 10);
+
+		for (const mode of ['reject', 'empty']) {
+			explanationBehavior = mode;
+			for (const entry of tenStarterPrompts) {
+				const res = await navigateLearnArticles({
+					supabase: mockSupabase,
+					question: entry.prompt,
+					categorySlug: entry.categorySlug,
+					categoryName: entry.categoryName
+				});
+				assert.equal(
+					res.articles.length,
+					5,
+					`Expected 5 ranked guides for starter prompt "${entry.prompt}" (${mode})`
+				);
+				assert.ok(res.answer.length > 0 && res.answer.length <= 800);
+			}
+		}
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
 });

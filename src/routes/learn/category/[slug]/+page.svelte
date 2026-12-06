@@ -6,7 +6,11 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
-	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
+	import {
+		buildLearnCardExcerpt,
+		groupCategoryLearnArticles,
+		isStaticLearnCatalogFallbackId
+	} from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
@@ -23,8 +27,6 @@
 	import { enhance } from '$app/forms';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import { buildAbsoluteUrl, buildCanonicalUrl, cleanSeoText, limitSeoText } from '#lib/seo';
-
-	const FALLBACK_REPORT_ID = '00000000-0000-4000-8000-000000003f90';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -133,7 +135,9 @@
 	);
 
 	const hasSearchFilter = $derived(Boolean(searchQuery.trim()));
-	const reorderableArticles = $derived(articles.filter((a) => a.id !== FALLBACK_REPORT_ID));
+	const reorderableArticles = $derived(
+		articles.filter((a) => !isStaticLearnCatalogFallbackId(a.id))
+	);
 
 	// Disable manual reordering whenever a search filter is active so filtered views
 	// can never overwrite full category order.
@@ -544,7 +548,7 @@
 
 	function moveArticleInSection(articleId, targetIndex, focusKey = '') {
 		if (hasSearchFilter) return;
-		const fallbackArticles = articles.filter((a) => a.id === FALLBACK_REPORT_ID);
+		const fallbackArticles = articles.filter((a) => isStaticLearnCatalogFallbackId(a.id));
 		const result = reassignAndOrderLearnArticles(reorderableArticles, subcategories, {
 			articleId,
 			targetIndex
@@ -563,7 +567,7 @@
 
 	function assignSubcategory(articleId, subcategorySlug, focusKey = '') {
 		if (hasSearchFilter) return;
-		const fallbackArticles = articles.filter((a) => a.id === FALLBACK_REPORT_ID);
+		const fallbackArticles = articles.filter((a) => isStaticLearnCatalogFallbackId(a.id));
 		const result = reassignAndOrderLearnArticles(reorderableArticles, subcategories, {
 			articleId,
 			targetSubcategorySlug: subcategorySlug
@@ -664,7 +668,7 @@
 	</button>
 {/snippet}
 
-{#snippet articleCard(article, index = 0, sectionCount = 1)}
+{#snippet articleCard(article, index = 0, sectionCount = 1, displayIndex = index)}
 	<div
 		class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-primary-500 hover:text-surface-950 relative flex h-full flex-col justify-between border-2 transition"
 	>
@@ -693,7 +697,7 @@
 					<span
 						class="text-tertiary-500 group-hover:text-secondary-500 text-3xl leading-none font-black italic tabular-nums"
 					>
-						{String(index + 1).padStart(2, '0')}
+						{String(displayIndex + 1).padStart(2, '0')}
 					</span>
 					<h3
 						class="text-surface-50! group-hover:text-surface-950! m-0 text-xl leading-tight font-black uppercase sm:text-2xl"
@@ -737,7 +741,7 @@
 		</a>
 
 		<!-- Reorder controls (Position, Section, Move up / Move down) -->
-		{#if isReordering && article.id !== FALLBACK_REPORT_ID}
+		{#if isReordering && !isStaticLearnCatalogFallbackId(article.id)}
 			<div class="border-surface-800 bg-surface-900 text-surface-50 border-t-2 p-3">
 				<PositionAssignmentBar
 					itemLabel={article.title}
@@ -981,6 +985,9 @@
 	═══════════════════════════════════════════════ -->
 	<div class="bg-surface-950 flex flex-col gap-16 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
 		{#if isReordering && !hasSearchFilter && activeSubcategory === 'all'}
+			{@const pinnedGeneralArticles = articles.filter(
+				(a) => !a.subcategory_slug && isStaticLearnCatalogFallbackId(a.id)
+			)}
 			{@const generalArticles = reorderableArticles.filter((a) => !a.subcategory_slug)}
 			<section class="flex flex-col gap-6" aria-labelledby="reorder-section-general">
 				<div class="border-surface-50 flex items-center gap-4 border-b-2 pb-4">
@@ -997,10 +1004,18 @@
 						</h2>
 					</div>
 				</div>
-				{#if generalArticles.length > 0}
+				{#if pinnedGeneralArticles.length > 0 || generalArticles.length > 0}
 					<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+						{#each pinnedGeneralArticles as article, pinnedIdx (article.id)}
+							{@render articleCard(article, pinnedIdx, pinnedGeneralArticles.length, pinnedIdx)}
+						{/each}
 						{#each generalArticles as article, idx (article.id)}
-							{@render articleCard(article, idx, generalArticles.length)}
+							{@render articleCard(
+								article,
+								idx,
+								generalArticles.length,
+								pinnedGeneralArticles.length + idx
+							)}
 						{/each}
 					</div>
 				{:else}
@@ -1139,9 +1154,20 @@
 					</div>
 
 					{#if group.articles.length > 0}
+						{@const reorderableGroupArticles = group.articles.filter(
+							(item) => !isStaticLearnCatalogFallbackId(item.id)
+						)}
 						<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
 							{#each group.articles as article, articleIndex (article.id ?? article.slug)}
-								{@render articleCard(article, articleIndex, group.articles.length)}
+								{@const reorderIndex = reorderableGroupArticles.findIndex(
+									(item) => item.id === article.id
+								)}
+								{@render articleCard(
+									article,
+									reorderIndex >= 0 ? reorderIndex : articleIndex,
+									reorderIndex >= 0 ? reorderableGroupArticles.length : group.articles.length,
+									articleIndex
+								)}
 							{/each}
 						</div>
 					{:else}

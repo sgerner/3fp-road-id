@@ -1383,23 +1383,68 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			await page.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
 			await page.waitForTimeout(300);
 
-			// If markers are clustered inside the 160px canvas at initial zoom, expand clusters or zoom in until an individual pin renders
+			const findUnobstructedModalPinPoint = () =>
+				page.evaluate(() => {
+					const dlg = document.querySelector('[role="dialog"]');
+					const shell = dlg?.querySelector('.accessible-map-shell');
+					const body = shell?.parentElement;
+					const br = body?.getBoundingClientRect();
+					const sr = shell?.getBoundingClientRect();
+					if (!br || !sr) return null;
+					const visibleTop = Math.max(br.top, sr.top);
+					const visibleBottom = Math.min(br.bottom, sr.bottom);
+					const pins = Array.from(dlg?.querySelectorAll('.map-pin-btn') ?? []);
+					for (const pin of pins) {
+						const r = pin.getBoundingClientRect();
+						const cx = Math.round(r.left + r.width / 2);
+						const cy = Math.round(r.top + r.height / 2);
+						if (
+							cy >= visibleTop + 4 &&
+							cy <= visibleBottom - 4 &&
+							cx >= sr.left + 4 &&
+							cx <= sr.right - 4
+						) {
+							const hit = document.elementFromPoint(cx, cy);
+							if (hit && (hit === pin || pin.contains(hit))) {
+								return { x: cx, y: cy };
+							}
+						}
+					}
+					return null;
+				});
+
+			// If markers are clustered inside the 160px canvas at initial zoom, expand clusters or zoom in until an unobstructed pin renders
+			let shortPinPoint = null;
 			for (let attempt = 0; attempt < 6; attempt++) {
-				const pinCount = await page.locator('[role="dialog"] .map-pin-btn').count();
-				if (pinCount > 0) break;
+				await page
+					.waitForFunction(
+						() => !document.querySelector('[role="dialog"] .leaflet-cluster-anim'),
+						undefined,
+						{ timeout: 1500 }
+					)
+					.catch(() => {});
+				shortPinPoint = await findUnobstructedModalPinPoint();
+				if (shortPinPoint) break;
 				const clusterPoint = await page.evaluate(() => {
 					const dlg = document.querySelector('[role="dialog"]');
 					const shell = dlg?.querySelector('.accessible-map-shell');
 					const body = shell?.parentElement;
-					const cl = dlg?.querySelector('.map-cluster-btn');
-					if (!cl || !body || !shell) return null;
-					cl.scrollIntoView({ block: 'center' });
-					const r = cl.getBoundingClientRect();
-					const br = body.getBoundingClientRect();
-					const cx = Math.round(r.left + r.width / 2);
-					const cy = Math.round(r.top + r.height / 2);
-					if (cy >= br.top + 2 && cy <= br.bottom - 2) {
-						return { x: cx, y: cy };
+					if (!body || !shell) return null;
+					const clusters = Array.from(dlg?.querySelectorAll('.map-cluster-btn') ?? []).filter(
+						(el) => window.getComputedStyle(el).opacity !== '0'
+					);
+					for (const cl of clusters) {
+						cl.scrollIntoView({ block: 'center' });
+						const r = cl.getBoundingClientRect();
+						const br = body.getBoundingClientRect();
+						const cx = Math.round(r.left + r.width / 2);
+						const cy = Math.round(r.top + r.height / 2);
+						if (cy >= br.top + 2 && cy <= br.bottom - 2) {
+							const hit = document.elementFromPoint(cx, cy);
+							if (hit && (hit === cl || hit.contains(cl) || cl.contains(hit))) {
+								return { x: cx, y: cy };
+							}
+						}
 					}
 					return null;
 				});
@@ -1414,32 +1459,16 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				await page.waitForTimeout(450);
 			}
 
-			// Tap a visible pin (or focus+Enter if clipped near edge) inside the constrained modal map slot
-			const shortPinPoint = await page.evaluate(() => {
-				const dlg = document.querySelector('[role="dialog"]');
-				const shell = dlg?.querySelector('.accessible-map-shell');
-				const body = shell?.parentElement;
-				const br = body?.getBoundingClientRect();
-				const sr = shell?.getBoundingClientRect();
-				if (!br || !sr) return null;
-				const visibleTop = Math.max(br.top, sr.top);
-				const visibleBottom = Math.min(br.bottom, sr.bottom);
-				const pins = Array.from(dlg?.querySelectorAll('.map-pin-btn') ?? []);
-				for (const pin of pins) {
-					const r = pin.getBoundingClientRect();
-					const cx = Math.round(r.left + r.width / 2);
-					const cy = Math.round(r.top + r.height / 2);
-					if (
-						cy >= visibleTop + 4 &&
-						cy <= visibleBottom - 4 &&
-						cx >= sr.left + 4 &&
-						cx <= sr.right - 4
-					) {
-						return { x: cx, y: cy };
-					}
-				}
-				return null;
-			});
+			await page
+				.waitForFunction(
+					() => !document.querySelector('[role="dialog"] .leaflet-cluster-anim'),
+					undefined,
+					{ timeout: 1500 }
+				)
+				.catch(() => {});
+			if (!shortPinPoint) {
+				shortPinPoint = await findUnobstructedModalPinPoint();
+			}
 			if (shortPinPoint) {
 				await page.touchscreen.tap(shortPinPoint.x, shortPinPoint.y);
 			} else {
@@ -1447,6 +1476,13 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				await modalPin.focus();
 				await page.keyboard.press('Enter');
 			}
+			await page
+				.waitForFunction(
+					() => Boolean(document.querySelector('[role="dialog"] [data-map-inspector] a')),
+					undefined,
+					{ timeout: 1500 }
+				)
+				.catch(() => {});
 			await page.waitForTimeout(250);
 
 			const shortLayout = await page.evaluate(() => {
