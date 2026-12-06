@@ -14,9 +14,12 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { fade, scale } from 'svelte/transition';
+	import { tick } from 'svelte';
+	import { fade } from 'svelte/transition';
+	import { resolveActiveThumbnailScrollLeft } from '#lib/groups/assets.js';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
+	/** @type {{ slug?: string, buckets?: Record<string, any>[] }} */
 	let { slug = '', buckets = [] } = $props();
 
 	/** @type {Record<string, boolean>} */
@@ -46,9 +49,24 @@
 	let quickSearch = $state('');
 	let hasInitializedSearch = $state(false);
 	let photoLightboxOpen = $state(false);
+	/** @type {Record<string, any>[]} */
 	let photoLightboxAssets = $state([]);
 	let photoLightboxIndex = $state(0);
+	/** @type {'single' | 'grid'} */
 	let photoLightboxMode = $state('single');
+
+	/** @type {HTMLDialogElement | null} */
+	let panelDialogEl = $state(null);
+	/** @type {HTMLDialogElement | null} */
+	let lightboxDialogEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxThumbnailsEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let panelTriggerEl = null;
+	/** @type {HTMLElement | null} */
+	let lightboxTriggerEl = null;
+	let lastOpenPanelSlug = '';
+	let isClosingPanel = false;
 
 	const panel = $derived(
 		(() => {
@@ -63,11 +81,92 @@
 			return buckets.find((bucket) => bucket.slug === panel) || null;
 		})()
 	);
+	const hasOpenModal = $derived(
+		Boolean(panel) || (photoLightboxOpen && photoLightboxAssets.length > 0)
+	);
 
 	$effect(() => {
 		if (hasInitializedSearch) return;
 		hasInitializedSearch = true;
 		quickSearch = panelQuery;
+	});
+
+	$effect(() => {
+		if (!panelDialogEl) return;
+		if (panel) {
+			if (
+				!panelTriggerEl &&
+				typeof document !== 'undefined' &&
+				document.activeElement instanceof HTMLElement &&
+				document.activeElement !== document.body &&
+				!panelDialogEl.contains(document.activeElement) &&
+				!lightboxDialogEl?.contains(document.activeElement)
+			) {
+				panelTriggerEl = document.activeElement;
+			}
+			lastOpenPanelSlug = panel;
+			if (!panelDialogEl.open) {
+				panelDialogEl.showModal();
+			}
+		} else if (panelDialogEl.open) {
+			panelDialogEl.close();
+		}
+	});
+
+	$effect(() => {
+		if (!lightboxDialogEl) return;
+		const shouldOpen = photoLightboxOpen && photoLightboxAssets.length > 0;
+		if (shouldOpen) {
+			if (!lightboxDialogEl.open) {
+				lightboxDialogEl.showModal();
+			}
+		} else if (lightboxDialogEl.open) {
+			lightboxDialogEl.close();
+		}
+	});
+
+	$effect(() => {
+		if (!hasOpenModal || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const body = document.body;
+		const prevRootOverflow = root.style.overflow;
+		const prevBodyOverflow = body.style.overflow;
+		root.style.overflow = 'hidden';
+		body.style.overflow = 'hidden';
+		return () => {
+			root.style.overflow = prevRootOverflow;
+			body.style.overflow = prevBodyOverflow;
+		};
+	});
+
+	/**
+	 * @param {HTMLElement | null} container
+	 * @param {number} index
+	 * @param {number} total
+	 */
+	function syncThumbnailStripScroll(container, index, total) {
+		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
+		if (nextScrollLeft === null || !container) return;
+		container.scrollLeft = nextScrollLeft;
+	}
+
+	$effect(() => {
+		const isOpen = photoLightboxOpen;
+		const index = photoLightboxIndex;
+		const total = photoLightboxAssets.length;
+		const mode = photoLightboxMode;
+		const container = lightboxThumbnailsEl;
+		if (!isOpen || total <= 1 || !container) return;
+		void mode;
+		syncThumbnailStripScroll(container, index, total);
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled || !photoLightboxOpen || lightboxThumbnailsEl !== container) return;
+			syncThumbnailStripScroll(container, photoLightboxIndex, photoLightboxAssets.length);
+		});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	function iconForBucket(bucketSlug) {
@@ -134,15 +233,73 @@
 		return filteredAssets(bucket, quickSearch).slice(0, count);
 	}
 
-	async function closePanel() {
-		const url = new URL(page.url.href);
-		url.searchParams.delete('panel');
-		url.searchParams.delete('q');
-		await goto(`${url.pathname}${url.search}`, { reset: false });
+	/**
+	 * @param {HTMLElement | null} savedTrigger
+	 * @param {string} closedPanelSlug
+	 */
+	function restorePanelTriggerFocus(savedTrigger, closedPanelSlug) {
+		if (typeof document === 'undefined') return;
+		if (savedTrigger && savedTrigger.isConnected) {
+			savedTrigger.focus({ preventScroll: true });
+			return;
+		}
+		const fallbackSelector =
+			closedPanelSlug && closedPanelSlug !== 'all'
+				? `[data-panel-trigger="${closedPanelSlug}"]`
+				: '[data-panel-trigger="all"], #resource-search';
+		const fallback = document.querySelector(fallbackSelector);
+		if (fallback instanceof HTMLElement) {
+			fallback.focus({ preventScroll: true });
+		}
 	}
 
+	async function closePanel() {
+		if (isClosingPanel) return;
+		isClosingPanel = true;
+		const closedPanelSlug = panel || lastOpenPanelSlug;
+		const savedTrigger = panelTriggerEl;
+		panelTriggerEl = null;
+		try {
+			const url = new URL(page.url.href);
+			url.searchParams.delete('panel');
+			url.searchParams.delete('q');
+			await goto(`${url.pathname}${url.search}`, { reset: false });
+			await tick();
+			if (panelDialogEl?.open) {
+				panelDialogEl.close();
+			}
+			restorePanelTriggerFocus(savedTrigger, closedPanelSlug);
+		} finally {
+			isClosingPanel = false;
+		}
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handlePanelDialogCancel(event) {
+		if (photoLightboxOpen) {
+			event.preventDefault();
+			event.stopPropagation();
+			closePhotoLightbox();
+			return;
+		}
+		event.preventDefault();
+		void closePanel();
+	}
+
+	function handlePanelDialogClose() {
+		if (panel && !isClosingPanel) {
+			void closePanel();
+		}
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
 	async function openSearchPanel(event) {
 		event.preventDefault();
+		panelTriggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		const url = new URL(page.url.href);
 		url.searchParams.set('panel', 'all');
 		const query = quickSearch.trim();
@@ -154,25 +311,33 @@
 		await goto(`${url.pathname}${url.search}`, { reset: false });
 	}
 
+	/**
+	 * @param {MouseEvent} event
+	 * @param {string} bucketSlug
+	 */
+	async function openBucketPanel(event, bucketSlug) {
+		event.preventDefault();
+		panelTriggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+		await goto(panelHref(bucketSlug), { reset: false });
+	}
+
 	function hasAnyMatches(query) {
 		return buckets.some((bucket) => filteredAssets(bucket, query).length > 0);
 	}
 
-	function portal(node) {
-		const target = document.body;
-		target.appendChild(node);
-		return {
-			destroy() {
-				if (node.parentNode) {
-					node.parentNode.removeChild(node);
-				}
-			}
-		};
-	}
-
-	function openPhotoLightbox(bucket, { index = 0, mode = 'single' } = {}) {
+	/**
+	 * @param {Record<string, any>} bucket
+	 * @param {{ index?: number, mode?: 'single' | 'grid', trigger?: EventTarget | null }} [options]
+	 */
+	function openPhotoLightbox(bucket, { index = 0, mode = 'single', trigger = null } = {}) {
 		const images = filteredAssets(bucket, quickSearch);
 		if (!images.length) return;
+		lightboxTriggerEl =
+			trigger instanceof HTMLElement
+				? trigger
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		photoLightboxAssets = images;
 		photoLightboxIndex = Math.max(0, Math.min(index, images.length - 1));
 		photoLightboxMode = mode;
@@ -180,10 +345,20 @@
 	}
 
 	function closePhotoLightbox() {
+		const savedTrigger = lightboxTriggerEl;
+		lightboxTriggerEl = null;
 		photoLightboxOpen = false;
 		photoLightboxAssets = [];
 		photoLightboxIndex = 0;
 		photoLightboxMode = 'single';
+		if (lightboxDialogEl?.open) {
+			lightboxDialogEl.close();
+		}
+		void tick().then(() => {
+			if (savedTrigger && savedTrigger.isConnected) {
+				savedTrigger.focus({ preventScroll: true });
+			}
+		});
 	}
 
 	function previousPhoto() {
@@ -214,14 +389,15 @@
 				<input
 					id="resource-search"
 					type="search"
-					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none"
+					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-h-11 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none pointer-coarse:text-base"
 					placeholder="Search photos, links, and files..."
 					bind:value={quickSearch}
 				/>
 			</div>
 			<a
 				href={panelHref('all')}
-				class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
+				data-panel-trigger="all"
+				class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 shrink-0 items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 				onclick={openSearchPanel}
 			>
 				<span>Search</span>
@@ -249,8 +425,9 @@
 							{#if bucket.slug === 'photos'}
 								<button
 									type="button"
-									class="text-primary-500 hover:text-surface-50 inline-flex cursor-pointer items-center gap-1.5 text-xs font-black tracking-[0.16em] uppercase"
-									onclick={() => openPhotoLightbox(bucket, { mode: 'grid' })}
+									class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 px-2 text-xs font-black tracking-[0.16em] uppercase"
+									onclick={(event) =>
+										openPhotoLightbox(bucket, { mode: 'grid', trigger: event.currentTarget })}
 								>
 									<span>View all</span>
 									<IconArrowRight class="h-3.5 w-3.5" />
@@ -258,7 +435,9 @@
 							{:else}
 								<a
 									href={panelHref(bucket.slug)}
-									class="text-primary-500 hover:text-surface-50 inline-flex items-center gap-1.5 text-xs font-black tracking-[0.16em] uppercase hover:no-underline"
+									data-panel-trigger={bucket.slug}
+									class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center gap-1.5 px-2 text-xs font-black tracking-[0.16em] uppercase hover:no-underline"
+									onclick={(event) => openBucketPanel(event, bucket.slug)}
 								>
 									<span>View all</span>
 									<IconArrowRight class="h-3.5 w-3.5" />
@@ -275,8 +454,13 @@
 											{@const tileSrc = photoTileUrl(asset.href)}
 											<button
 												type="button"
-												class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition"
-												onclick={() => openPhotoLightbox(bucket, { index, mode: 'single' })}
+												class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square min-h-11 min-w-11 cursor-pointer overflow-hidden border-2 transition"
+												onclick={(event) =>
+													openPhotoLightbox(bucket, {
+														index,
+														mode: 'single',
+														trigger: event.currentTarget
+													})}
 												in:fade={{ duration: 160 }}
 											>
 												{#if tileSrc && !failedImageUrls[tileSrc]}
@@ -328,7 +512,7 @@
 														href={asset.href}
 														target="_blank"
 														rel="noopener noreferrer"
-														class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
+														class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
 													>
 														<span class="flex min-w-0 items-center gap-3">
 															<Icon class="h-4 w-4 shrink-0" />
@@ -354,33 +538,30 @@
 	</section>
 {/if}
 
-<!-- Resources Modal -->
-{#if panel}
-	<div
-		class="fixed inset-0 z-[9999] grid place-items-center bg-black/90 p-4"
-		use:portal
-		role="dialog"
-		tabindex="0"
-		aria-modal="true"
-		aria-label="Group resources"
-		in:fade={{ duration: 200 }}
-		out:fade={{ duration: 150 }}
-		onclick={(event) => {
-			if (event.target === event.currentTarget) closePanel();
-		}}
-		onkeydown={(event) => {
-			if (event.key === 'Escape') closePanel();
-		}}
-	>
+<!-- Resources Modal (native <dialog> inside .app-shell; never display: none before showModal()) -->
+<dialog
+	bind:this={panelDialogEl}
+	aria-label="Group resources"
+	oncancel={handlePanelDialogCancel}
+	onclose={handlePanelDialogClose}
+	onclick={(event) => {
+		if (event.target === event.currentTarget) void closePanel();
+	}}
+	onkeydown={(event) => {
+		if (event.key === 'Escape' && !photoLightboxOpen) {
+			event.preventDefault();
+			void closePanel();
+		}
+	}}
+	class="bg-surface-950 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[min(92vw,48rem)] flex-col overflow-hidden border-t-4 p-0 open:flex"
+>
+	{#if panel}
 		<div
-			class="bg-surface-950 text-surface-50 border-primary-500 grid max-h-[calc(100vh-2rem)] w-[min(92vw,48rem)] grid-rows-[auto_minmax(0,1fr)] border-[3px]"
-			role="document"
-			in:scale={{ start: 0.98, duration: 180 }}
-			out:scale={{ start: 0.98, duration: 140 }}
+			class="grid max-h-[calc(100dvh-2rem)] min-h-0 w-full flex-1 grid-rows-[auto_minmax(0,1fr)]"
 		>
 			<!-- Modal Header -->
 			<div class="border-surface-800 flex items-center justify-between gap-4 border-b-2 p-5">
-				<div class="flex items-center gap-3">
+				<div class="flex min-w-0 items-center gap-3">
 					{#if openBucket}
 						{@const Icon = iconForBucket(openBucket.slug)}
 						<div
@@ -389,7 +570,7 @@
 							<Icon class="h-5 w-5" />
 						</div>
 					{/if}
-					<div>
+					<div class="min-w-0">
 						<h3 class="text-surface-50! m-0 text-xl font-black uppercase">
 							{panel === 'all' ? 'Search Results' : openBucket?.label || 'Resources'}
 						</h3>
@@ -401,11 +582,11 @@
 						{/if}
 					</div>
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex shrink-0 items-center gap-2">
 					{#if panel !== 'all' && openBucket}
 						<a
 							href={canonicalHref(openBucket.slug)}
-							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 border-2 px-3 py-2 text-xs font-black uppercase transition hover:no-underline"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black uppercase transition hover:no-underline"
 						>
 							<IconExternalLink class="h-4 w-4" />
 							<span>Open page</span>
@@ -413,7 +594,7 @@
 					{/if}
 					<button
 						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center transition"
+						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-11 min-h-11 w-11 min-w-11 cursor-pointer items-center justify-center transition"
 						onclick={closePanel}
 						aria-label="Close modal"
 					>
@@ -479,7 +660,7 @@
 														href={asset.href}
 														target="_blank"
 														rel="noopener noreferrer"
-														class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-3 border p-3 transition hover:no-underline"
+														class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 items-center gap-3 border p-3 transition hover:no-underline"
 														in:fade={{ duration: 170 }}
 													>
 														<div
@@ -523,8 +704,10 @@
 								{@const tileSrc = photoTileUrl(asset.href)}
 								<button
 									type="button"
-									class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2"
-									onclick={() => {
+									class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square min-h-11 min-w-11 cursor-pointer overflow-hidden border-2"
+									onclick={(event) => {
+										lightboxTriggerEl =
+											event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 										photoLightboxAssets = matches;
 										photoLightboxIndex = matches.indexOf(asset);
 										photoLightboxMode = 'single';
@@ -590,7 +773,7 @@
 										href={asset.href}
 										target="_blank"
 										rel="noopener noreferrer"
-										class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center gap-4 border p-4 transition hover:no-underline"
+										class="border-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 items-center gap-4 border p-4 transition hover:no-underline"
 									>
 										<div
 											class="bg-secondary-500 text-surface-50 flex h-12 w-12 shrink-0 items-center justify-center"
@@ -615,35 +798,39 @@
 				{/if}
 			</div>
 		</div>
-	</div>
-{/if}
+	{/if}
+</dialog>
 
-<!-- Photo Lightbox -->
-{#if photoLightboxOpen && photoLightboxAssets.length}
-	<div
-		class="fixed inset-0 z-[10000] grid place-items-center bg-black/95 p-3"
-		use:portal
-		role="dialog"
-		tabindex="0"
-		aria-modal="true"
-		aria-label={photoLightboxAssets[photoLightboxIndex]?.title}
-		in:fade={{ duration: 140 }}
-		out:fade={{ duration: 120 }}
-		onclick={(event) => {
-			if (event.target === event.currentTarget) closePhotoLightbox();
-		}}
-		onkeydown={(event) => {
-			if (event.key === 'Escape') closePhotoLightbox();
-			if (event.key === 'ArrowLeft') previousPhoto();
-			if (event.key === 'ArrowRight') nextPhoto();
-		}}
-	>
+<!-- Photo Lightbox (native <dialog> inside .app-shell; stacked Escape closes lightbox first) -->
+<dialog
+	bind:this={lightboxDialogEl}
+	aria-label={photoLightboxAssets[photoLightboxIndex]?.title || 'Photo viewer'}
+	oncancel={(event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		closePhotoLightbox();
+	}}
+	onclose={() => {
+		if (photoLightboxOpen) closePhotoLightbox();
+	}}
+	onclick={(event) => {
+		if (event.target === event.currentTarget) closePhotoLightbox();
+	}}
+	onkeydown={(event) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closePhotoLightbox();
+			return;
+		}
+		if (event.key === 'ArrowLeft') previousPhoto();
+		if (event.key === 'ArrowRight') nextPhoto();
+	}}
+	class="bg-surface-950 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,92rem)] flex-col overflow-hidden border-t-4 p-0 open:flex"
+>
+	{#if photoLightboxOpen && photoLightboxAssets.length}
 		<div
-			class="bg-surface-950 border-primary-500 grid max-h-[calc(100dvh-1.5rem)] w-[min(98vw,92rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 border-[3px] p-4"
-			role="document"
-			tabindex="-1"
-			in:scale={{ start: 0.98, duration: 170 }}
-			out:scale={{ start: 0.98, duration: 130 }}
+			class="grid max-h-[calc(100dvh-1.5rem)] min-h-0 w-full flex-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4"
 		>
 			<div class="border-surface-800 flex items-center justify-between gap-4 border-b pb-3">
 				<div class="text-primary-500 text-sm font-black tabular-nums">
@@ -652,7 +839,7 @@
 				<div class="flex items-center gap-2">
 					<button
 						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition"
+						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black uppercase transition"
 						onclick={() => (photoLightboxMode = photoLightboxMode === 'grid' ? 'single' : 'grid')}
 					>
 						{#if photoLightboxMode === 'grid'}
@@ -665,7 +852,7 @@
 					</button>
 					<button
 						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-9 w-9 cursor-pointer items-center justify-center"
+						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-11 min-h-11 w-11 min-w-11 cursor-pointer items-center justify-center"
 						onclick={closePhotoLightbox}
 						aria-label="Close lightbox"
 					>
@@ -682,7 +869,7 @@
 						{@const gridSrc = photoTileUrl(asset.href)}
 						<button
 							type="button"
-							class="bg-surface-900 aspect-square cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+							class="bg-surface-900 aspect-square min-h-11 min-w-11 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
 							index
 								? 'border-primary-500'
 								: 'border-surface-800'}"
@@ -737,7 +924,7 @@
 					{#if photoLightboxAssets.length > 1}
 						<button
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 min-h-11 w-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 							onclick={previousPhoto}
 							aria-label="Previous image"
 						>
@@ -745,7 +932,7 @@
 						</button>
 						<button
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 min-h-11 w-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 							onclick={nextPhoto}
 							aria-label="Next image"
 						>
@@ -755,36 +942,39 @@
 				</div>
 			{/if}
 
-			<div class="flex gap-2 overflow-x-auto pt-1">
-				{#each photoLightboxAssets as asset, index (asset.href ?? index)}
-					{@const thumbSrc = photoThumbUrl(asset.href)}
-					<button
-						type="button"
-						class="bg-surface-900 h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
-						index
-							? 'border-primary-500 opacity-100'
-							: 'border-surface-800 opacity-60 hover:opacity-100'}"
-						onclick={() => (photoLightboxIndex = index)}
-						aria-label={`Show image ${index + 1}`}
-					>
-						{#if thumbSrc && !failedImageUrls[thumbSrc]}
-							<img
-								src={thumbSrc}
-								alt={asset.title}
-								class="h-full w-full object-cover"
-								loading="lazy"
-								use:watchImageError={() => markImageFailed(thumbSrc)}
-							/>
-						{:else}
-							<div
-								class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
-							>
-								<IconImage class="h-4 w-4" aria-hidden="true" />
-							</div>
-						{/if}
-					</button>
-				{/each}
-			</div>
+			{#if photoLightboxAssets.length > 1}
+				<div bind:this={lightboxThumbnailsEl} class="relative flex gap-2 overflow-x-auto pt-1">
+					{#each photoLightboxAssets as asset, index (asset.href ?? index)}
+						{@const thumbSrc = photoThumbUrl(asset.href)}
+						<button
+							type="button"
+							class="bg-surface-900 h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+							index
+								? 'border-primary-500 opacity-100'
+								: 'border-surface-800 opacity-60 hover:opacity-100'}"
+							onclick={() => (photoLightboxIndex = index)}
+							aria-label={`Show image ${index + 1}`}
+							aria-current={photoLightboxIndex === index ? 'true' : undefined}
+						>
+							{#if thumbSrc && !failedImageUrls[thumbSrc]}
+								<img
+									src={thumbSrc}
+									alt={asset.title}
+									class="h-full w-full object-cover"
+									loading="lazy"
+									use:watchImageError={() => markImageFailed(thumbSrc)}
+								/>
+							{:else}
+								<div
+									class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+								>
+									<IconImage class="h-4 w-4" aria-hidden="true" />
+								</div>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
 		</div>
-	</div>
-{/if}
+	{/if}
+</dialog>
