@@ -28,10 +28,9 @@
 		sponsorshipGroupId = '',
 		sponsorshipMessage = '',
 		activeSponsorshipRequest = null,
-		immediateSponsorshipMode = false,
 		disabled = false,
-		eventType = 'ride',
-		eventId = '',
+		eventType: _eventType = 'ride',
+		eventId: _eventId = '',
 		label = 'Host organization (optional)',
 		helperText = 'Leave blank to host independently.',
 		inputId = 'host-organization-search',
@@ -52,7 +51,6 @@
 	let claimInFlight = $state(false);
 	let claimError = $state('');
 	let claimSuccessMessage = $state('');
-	let sponsorshipSendInFlight = $state(false);
 	let sponsorshipCancelInFlight = $state(false);
 	let sponsorshipActionError = $state('');
 	let sponsorshipActionSuccess = $state('');
@@ -164,11 +162,13 @@
 	const activeStatus = $derived(
 		pendingClaimGroup
 			? HOST_GROUP_STATUS.UNCLAIMED
-			: stagedSponsorshipGroup || activeSponsorshipRequest?.status === 'pending'
+			: stagedSponsorshipGroup
 				? HOST_GROUP_STATUS.EXTERNAL
 				: attachedGroup
 					? HOST_GROUP_STATUS.MANAGED
-					: ''
+					: activeSponsorshipRequest?.status === 'pending'
+						? HOST_GROUP_STATUS.EXTERNAL
+						: ''
 	);
 
 	const statusLegendItems = [
@@ -423,44 +423,6 @@
 		});
 	}
 
-	async function submitImmediateSponsorshipRequest() {
-		const group = stagedSponsorshipGroup;
-		if (!group?.id || !eventId || sponsorshipSendInFlight) return;
-
-		sponsorshipSendInFlight = true;
-		sponsorshipActionError = '';
-		sponsorshipActionSuccess = '';
-
-		try {
-			const response = await fetch('/api/event-sponsorship-requests', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					eventType,
-					eventId,
-					groupId: group.id,
-					message: sponsorshipMessage
-				})
-			});
-			const result = await response.json().catch(() => ({}));
-			if (!response.ok) {
-				throw new Error(result?.error || 'Unable to send sponsorship request.');
-			}
-
-			onActiveSponsorshipRequestChange(result.data ?? null);
-			onSponsorshipChange({ groupId: '', message: '' });
-			if (hostGroupId) {
-				onHostGroupChange('', { skipAutosave: true });
-			}
-			sponsorshipActionSuccess = `Sponsorship request sent to ${group.name}. This event stays under personal hosting until approved.`;
-		} catch (error) {
-			sponsorshipActionError =
-				error instanceof Error ? error.message : 'Unable to send sponsorship request.';
-		} finally {
-			sponsorshipSendInFlight = false;
-		}
-	}
-
 	async function cancelActiveSponsorship() {
 		if (!activeSponsorshipRequest?.id || sponsorshipCancelInFlight) return;
 
@@ -677,6 +639,42 @@
 		</div>
 	{/if}
 
+	{#if activeSponsorshipRequest?.status === 'pending'}
+		<div
+			class="border-surface-800 flex flex-col justify-between gap-3 border-t-2 pt-3 sm:flex-row sm:items-center"
+		>
+			<div class="min-w-0 space-y-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span aria-hidden="true" class="bg-secondary-500 inline-block h-2.5 w-2.5 shrink-0"
+					></span>
+					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+						Pending approval
+					</span>
+					<span class="text-surface-50 text-sm font-bold break-words">
+						{activeSponsorshipRequest.groupName || 'Requested organization'}
+					</span>
+				</div>
+				<p class="text-surface-300 m-0 text-xs">
+					Currently published under personal hosting while {activeSponsorshipRequest.groupName ||
+						'the organization'} reviews your sponsorship request.
+				</p>
+			</div>
+			<button
+				type="button"
+				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
+				disabled={sponsorshipCancelInFlight}
+				onclick={cancelActiveSponsorship}
+			>
+				{#if sponsorshipCancelInFlight}
+					<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
+					<span>Cancelling…</span>
+				{:else}
+					<span>Cancel request</span>
+				{/if}
+			</button>
+		</div>
+	{/if}
+
 	{#if selectedGroup}
 		{@const isShowingAttached =
 			!pendingClaimGroup && !stagedSponsorshipGroup && Boolean(attachedGroup)}
@@ -719,12 +717,20 @@
 						<p class="text-surface-200 m-0 text-xs leading-relaxed">
 							Your event will save under <strong>personal hosting</strong> right now and send a
 							sponsorship request to <strong>{stagedSponsorshipGroup.name}</strong>&apos;s managers.
-							Their organization stays hidden on public pages until a manager approves.
+							{#if activeSponsorshipRequest?.status === 'pending' && String(activeSponsorshipRequest.groupId || '') !== String(stagedSponsorshipGroup.id)}
+								Saving will replace your pending request to {activeSponsorshipRequest.groupName ||
+									'the previous organization'}.
+							{:else}
+								Their organization stays hidden on public pages until a manager approves.
+							{/if}
 						</p>
 					{:else if attachedGroup}
 						<p class="text-surface-300 m-0 text-xs">
 							{#if isPreservedCoHostAffiliation}
 								Approved host organization. Saving your edits preserves this club affiliation.
+							{:else if activeSponsorshipRequest?.status === 'pending'}
+								Saving under {attachedGroup.name} will cancel your pending sponsorship request to {activeSponsorshipRequest.groupName ||
+									'the requested organization'}.
 							{:else}
 								This event will publish directly under {attachedGroup.name}.
 							{/if}
@@ -732,19 +738,21 @@
 					{/if}
 				</div>
 				<div class="flex shrink-0 flex-wrap items-center gap-2">
-					<button
-						type="button"
-						class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
-						disabled={claimInFlight || sponsorshipSendInFlight}
-						onclick={choosePersonalHosting}
-					>
-						Host independently
-					</button>
+					{#if hostGroupId}
+						<button
+							type="button"
+							class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							disabled={claimInFlight}
+							onclick={choosePersonalHosting}
+						>
+							Host independently
+						</button>
+					{/if}
 					{#if pendingClaimGroup || stagedSponsorshipGroup}
 						<button
 							type="button"
-							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
-							disabled={claimInFlight || sponsorshipSendInFlight}
+							class="border-surface-500 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							disabled={claimInFlight}
 							onclick={cancelStaging}
 						>
 							Cancel
@@ -795,66 +803,10 @@
 					</div>
 				{/if}
 
-				{#if immediateSponsorshipMode}
-					<div>
-						<button
-							type="button"
-							class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
-							disabled={sponsorshipSendInFlight}
-							onclick={submitImmediateSponsorshipRequest}
-						>
-							{#if sponsorshipSendInFlight}
-								<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-								<span>Sending request…</span>
-							{:else}
-								<span>
-									{sponsorshipActionError
-										? 'Retry sponsorship request'
-										: 'Send sponsorship request'}
-								</span>
-							{/if}
-						</button>
-					</div>
-				{:else}
-					<p class="text-surface-300 m-0 text-xs">
-						Sponsorship request will be queued automatically when you save this event.
-					</p>
-				{/if}
-			{/if}
-		</div>
-	{:else if activeSponsorshipRequest?.status === 'pending'}
-		<div
-			class="border-surface-800 flex flex-col justify-between gap-3 border-t-2 pt-3 sm:flex-row sm:items-center"
-		>
-			<div class="min-w-0 space-y-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span aria-hidden="true" class="bg-secondary-500 inline-block h-2.5 w-2.5 shrink-0"
-					></span>
-					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
-						Pending approval
-					</span>
-					<span class="text-surface-50 text-sm font-bold break-words">
-						{activeSponsorshipRequest.groupName || 'Requested organization'}
-					</span>
-				</div>
 				<p class="text-surface-300 m-0 text-xs">
-					Currently published under personal hosting while {activeSponsorshipRequest.groupName ||
-						'the organization'} reviews your sponsorship request.
+					Sponsorship request will be queued automatically when you save this event.
 				</p>
-			</div>
-			<button
-				type="button"
-				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
-				disabled={sponsorshipCancelInFlight}
-				onclick={cancelActiveSponsorship}
-			>
-				{#if sponsorshipCancelInFlight}
-					<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-					<span>Cancelling…</span>
-				{:else}
-					<span>Cancel request</span>
-				{/if}
-			</button>
+			{/if}
 		</div>
 	{:else if activeSponsorshipRequest?.status === 'declined'}
 		<div class="border-surface-800 space-y-1 border-t-2 pt-3 text-xs">
@@ -869,7 +821,7 @@
 				<p class="text-surface-300 m-0 pl-4.5">Note: {activeSponsorshipRequest.decisionNote}</p>
 			{/if}
 		</div>
-	{:else}
+	{:else if activeSponsorshipRequest?.status !== 'pending'}
 		<p class="text-surface-700-300 m-0 text-xs">{helperText}</p>
 	{/if}
 </div>

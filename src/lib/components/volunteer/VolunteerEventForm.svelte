@@ -26,7 +26,6 @@
 	 *   sponsorshipGroupId?: string,
 	 *   sponsorshipMessage?: string,
 	 *   activeSponsorshipRequest?: any,
-	 *   immediateSponsorshipMode?: boolean,
 	 *   sponsorshipWarning?: string,
 	 *   sponsorshipRetrying?: boolean,
 	 *   eventId?: string,
@@ -84,7 +83,6 @@
 		sponsorshipGroupId = '',
 		sponsorshipMessage = '',
 		activeSponsorshipRequest = null,
-		immediateSponsorshipMode = false,
 		sponsorshipWarning = '',
 		sponsorshipRetrying = false,
 		eventId = '',
@@ -227,7 +225,6 @@
 			{sponsorshipGroupId}
 			{sponsorshipMessage}
 			{activeSponsorshipRequest}
-			{immediateSponsorshipMode}
 			{eventId}
 			showStatusField={isEditMode}
 			{currentEventTypeDescription}

@@ -155,6 +155,7 @@ registerHooks({
 
 const {
 	STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
+	authorizeAndLoadMerchConfirmation,
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
 	getPublicMerchCatalog,
@@ -5078,4 +5079,468 @@ test('Stripe webhook subscription auditor verifies all 5 merch refund events acr
 	assert.deepEqual(readyCombinedRollout.refundWebhookSubscriptions.requiredEvents, [
 		...STRIPE_MERCH_REFUND_WEBHOOK_EVENTS
 	]);
+});
+
+test('shared merch settlement helpers preserve Session and PaymentIntent parity across mismatches, full refunds, 503 guards, receipt_email backfill, and fallback dispatchJobs', async () => {
+	const sessionMismatchOrderId = '00000000-0000-4000-8000-000000000701';
+	const piRepricingOrderId = '00000000-0000-4000-8000-000000000702';
+	const piAmountReceivedOrderId = '00000000-0000-4000-8000-000000000703';
+	const sessionRefundUnboundOrderId = '00000000-0000-4000-8000-000000000704';
+	const sessionAlreadyRefundedNoPiOrderId = '00000000-0000-4000-8000-000000000705';
+	const piBlankEmailOrderId = '00000000-0000-4000-8000-000000000706';
+	const sessionOpenFallbackOrderId = '00000000-0000-4000-8000-000000000707';
+	const piProcessingFallbackOrderId = '00000000-0000-4000-8000-000000000708';
+
+	const allOrderIds = [
+		sessionMismatchOrderId,
+		piRepricingOrderId,
+		piAmountReceivedOrderId,
+		sessionRefundUnboundOrderId,
+		sessionAlreadyRefundedNoPiOrderId,
+		piBlankEmailOrderId,
+		sessionOpenFallbackOrderId,
+		piProcessingFallbackOrderId
+	];
+
+	const dbHooks = {
+		failRpcOnce: /** @type {string | undefined} */ (undefined),
+		failTableUpdateOnce: /** @type {string | undefined} */ (undefined),
+		rpcErrorCode: /** @type {string | undefined} */ (undefined)
+	};
+	const db = createMerchSupabaseMock(
+		{
+			merch_orders: [
+				{
+					id: sessionMismatchOrderId,
+					store_id: 'store-main',
+					order_number: 'M-701',
+					customer_email: 'sess701@example.org',
+					status: 'pending',
+					payment_status: 'unpaid',
+					checkout_state: 'ready',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					quote_version: 'mqv1_expected_701',
+					stripe_checkout_session_id: 'cs_701_mismatch',
+					stripe_payment_intent_id: null,
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: piRepricingOrderId,
+					store_id: 'store-main',
+					order_number: 'M-702',
+					customer_email: 'pi702@example.org',
+					status: 'pending',
+					payment_status: 'unpaid',
+					checkout_state: 'repricing',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					quote_version: 'mqv1_expected_702',
+					stripe_payment_intent_id: 'pi_702_repricing',
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: piAmountReceivedOrderId,
+					store_id: 'store-main',
+					order_number: 'M-703',
+					customer_email: 'pi703@example.org',
+					status: 'pending',
+					payment_status: 'unpaid',
+					checkout_state: 'ready',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					quote_version: 'mqv1_expected_703',
+					stripe_payment_intent_id: 'pi_703_partial_received',
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: sessionRefundUnboundOrderId,
+					store_id: 'store-main',
+					order_number: 'M-704',
+					customer_user_id: 'user-704',
+					customer_email: 'sess704@example.org',
+					status: 'pending',
+					payment_status: 'unpaid',
+					checkout_state: 'ready',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					quote_version: 'mqv1_704',
+					stripe_checkout_session_id: 'cs_704_refund_unbound',
+					stripe_payment_intent_id: null,
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: sessionAlreadyRefundedNoPiOrderId,
+					store_id: 'store-main',
+					order_number: 'M-705',
+					customer_email: 'sess705@example.org',
+					status: 'refunded',
+					payment_status: 'refunded',
+					checkout_state: 'refunded',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					stripe_checkout_session_id: 'cs_705_refunded_nopi',
+					stripe_payment_intent_id: null,
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: piBlankEmailOrderId,
+					store_id: 'store-main',
+					order_number: 'M-706',
+					customer_email: '   ',
+					status: 'pending',
+					payment_status: 'unpaid',
+					checkout_state: 'ready',
+					fulfillment_status: 'not_started',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					quote_version: 'mqv1_706',
+					stripe_payment_intent_id: 'pi_706_receipt_email',
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: sessionOpenFallbackOrderId,
+					store_id: 'store-main',
+					order_number: 'M-707',
+					customer_email: 'sess707@example.org',
+					status: 'paid',
+					payment_status: 'paid',
+					checkout_state: 'paid',
+					fulfillment_status: 'queued',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					stripe_checkout_session_id: 'cs_707_open_fallback',
+					stripe_payment_intent_id: 'pi_707',
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: piProcessingFallbackOrderId,
+					store_id: 'store-main',
+					order_number: 'M-708',
+					customer_email: 'pi708@example.org',
+					status: 'paid',
+					payment_status: 'paid',
+					checkout_state: 'paid',
+					fulfillment_status: 'queued',
+					subtotal_cents: 2500,
+					total_cents: 2500,
+					currency: 'usd',
+					stripe_payment_intent_id: 'pi_708_processing_fallback',
+					stripe_connected_account_id: 'acct_main'
+				}
+			],
+			merch_order_items: allOrderIds.map((orderId, idx) => ({
+				id: `item-70${idx + 1}`,
+				order_id: orderId,
+				product_name: '3FP Cap',
+				variant_name: 'One Size',
+				quantity: 1,
+				price_cents: 2500,
+				line_total_cents: 2500,
+				total_cents: 2500,
+				partner_provider: 'manual'
+			})),
+			merch_dispatch_jobs: [
+				{
+					id: 'job-704',
+					order_id: sessionRefundUnboundOrderId,
+					partner_provider: 'manual',
+					status: 'canceled',
+					created_at: '2026-12-01T12:00:00.000Z'
+				},
+				{
+					id: 'job-707',
+					order_id: sessionOpenFallbackOrderId,
+					partner_provider: 'manual',
+					status: 'sent',
+					created_at: '2026-12-01T12:01:00.000Z'
+				},
+				{
+					id: 'job-708',
+					order_id: piProcessingFallbackOrderId,
+					partner_provider: 'manual',
+					status: 'sent',
+					created_at: '2026-12-01T12:02:00.000Z'
+				}
+			]
+		},
+		dbHooks
+	);
+
+	const { fetchImpl } = createIdempotentEmailFetchMock(db);
+	const stripeMock = {
+		checkout: {
+			sessions: {
+				async retrieve(/** @type {string} */ sessionId) {
+					if (sessionId === 'cs_701_mismatch') {
+						return {
+							id: sessionId,
+							status: 'complete',
+							payment_status: 'paid',
+							currency: 'eur',
+							amount_total: 2400,
+							payment_intent: 'pi_701',
+							metadata: { quote_version: 'mqv1_stale_701' }
+						};
+					}
+					if (sessionId === 'cs_704_refund_unbound') {
+						return {
+							id: sessionId,
+							status: 'complete',
+							payment_status: 'paid',
+							currency: 'usd',
+							amount_total: 2500,
+							metadata: { quote_version: 'mqv1_704' },
+							payment_intent: {
+								id: 'pi_704_from_session',
+								latest_charge: {
+									id: 'ch_704',
+									object: 'charge',
+									payment_intent: 'pi_704_from_session',
+									amount: 2500,
+									amount_refunded: 2500,
+									refunded: true,
+									refunds: {
+										object: 'list',
+										has_more: false,
+										data: [
+											{
+												id: 're_704_full',
+												object: 'refund',
+												payment_intent: 'pi_704_from_session',
+												amount: 2500,
+												status: 'succeeded'
+											}
+										]
+									}
+								}
+							}
+						};
+					}
+					if (sessionId === 'cs_705_refunded_nopi') {
+						return {
+							id: sessionId,
+							status: 'complete',
+							payment_status: 'paid',
+							currency: 'usd',
+							amount_total: 2500,
+							payment_intent: null
+						};
+					}
+					return {
+						id: sessionId,
+						status: 'open',
+						payment_status: 'unpaid',
+						currency: 'usd',
+						amount_total: 2500,
+						payment_intent: 'pi_707'
+					};
+				}
+			}
+		},
+		paymentIntents: {
+			async retrieve(/** @type {string} */ piId) {
+				if (piId === 'pi_702_repricing') {
+					return {
+						id: piId,
+						status: 'succeeded',
+						currency: 'usd',
+						amount: 2500,
+						amount_received: 2500,
+						metadata: { order_id: piRepricingOrderId, quote_version: 'mqv1_expected_702' }
+					};
+				}
+				if (piId === 'pi_703_partial_received') {
+					return {
+						id: piId,
+						status: 'succeeded',
+						currency: 'usd',
+						amount: 2500,
+						amount_received: 1900,
+						metadata: { order_id: piAmountReceivedOrderId, quote_version: 'mqv1_expected_703' }
+					};
+				}
+				if (piId === 'pi_706_receipt_email') {
+					return {
+						id: piId,
+						status: 'succeeded',
+						currency: 'usd',
+						amount: 2500,
+						amount_received: 2500,
+						receipt_email: '  Receipt.Backfill@Example.ORG  ',
+						metadata: { order_id: piBlankEmailOrderId, quote_version: 'mqv1_706' }
+					};
+				}
+				return {
+					id: piId,
+					status: 'processing',
+					currency: 'usd',
+					amount: 2500,
+					amount_received: 0,
+					metadata: { order_id: piProcessingFallbackOrderId }
+				};
+			}
+		}
+	};
+
+	// 1. Mismatch recording failure returns 500 retryable=true; subsequent retry records protocol-specific details & returns 409 amount_mismatch.
+	dbHooks.failTableUpdateOnce = 'merch_orders';
+	const sessionMismatchWriteFail = await finalizeMerchOrderBySessionId(
+		'cs_701_mismatch',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(sessionMismatchWriteFail.ok, false);
+	if (!sessionMismatchWriteFail.ok) {
+		assert.equal(sessionMismatchWriteFail.status, 500);
+		assert.equal(sessionMismatchWriteFail.retryable, true);
+	}
+
+	const sessionMismatch = await finalizeMerchOrderBySessionId('cs_701_mismatch', fetchImpl, {
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(sessionMismatch.ok, false);
+	if (!sessionMismatch.ok) {
+		assert.equal(sessionMismatch.status, 409);
+		assert.equal(sessionMismatch.retryable, false);
+		assert.equal(sessionMismatch.code, 'amount_mismatch');
+		assert.match(sessionMismatch.error, /Checkout Session amount or currency/);
+	}
+	const recordedSessionMismatch = db.state.merch_orders.find((o) => o.id === sessionMismatchOrderId)
+		?.checkout_metadata?.reconciliation_mismatch;
+	assert.equal(recordedSessionMismatch?.source, 'checkout_session');
+	assert.equal(recordedSessionMismatch?.session_id, 'cs_701_mismatch');
+	assert.equal(recordedSessionMismatch?.received_amount_total, 2400);
+	assert.equal(recordedSessionMismatch?.received_currency, 'eur');
+	assert.equal(recordedSessionMismatch?.received_quote_version, 'mqv1_stale_701');
+
+	const piRepricingMismatch = await finalizeMerchOrderByPaymentIntentId(
+		'pi_702_repricing',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(piRepricingMismatch.ok, false);
+	if (!piRepricingMismatch.ok) {
+		assert.equal(piRepricingMismatch.status, 409);
+		assert.equal(piRepricingMismatch.retryable, false);
+		assert.equal(piRepricingMismatch.code, 'amount_mismatch');
+	}
+	const recordedRepricingMismatch = db.state.merch_orders.find((o) => o.id === piRepricingOrderId)
+		?.checkout_metadata?.reconciliation_mismatch;
+	assert.equal(recordedRepricingMismatch?.source, 'payment_intent');
+	assert.equal(recordedRepricingMismatch?.order_checkout_state, 'repricing');
+
+	const piReceivedMismatch = await finalizeMerchOrderByPaymentIntentId(
+		'pi_703_partial_received',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(piReceivedMismatch.ok, false);
+	if (!piReceivedMismatch.ok) {
+		assert.equal(piReceivedMismatch.status, 409);
+		assert.equal(piReceivedMismatch.code, 'amount_mismatch');
+	}
+	const recordedReceivedMismatch = db.state.merch_orders.find(
+		(o) => o.id === piAmountReceivedOrderId
+	)?.checkout_metadata?.reconciliation_mismatch;
+	assert.equal(recordedReceivedMismatch?.stripe_amount, 2500);
+	assert.equal(recordedReceivedMismatch?.stripe_amount_received, 1900);
+
+	// 2. Session unbound payment reference bind failure -> 500; successful bind + full refund -> refunded; missing refund RPC -> 503 confirmation guard.
+	harness.serviceSupabase = db;
+	harness.stripeClient = stripeMock;
+	dbHooks.failRpcOnce = 'bind_merch_order_payment_reference';
+	const sessionBindFailConfirm = await authorizeAndLoadMerchConfirmation({
+		sessionId: 'cs_704_refund_unbound',
+		user: { id: 'user-704', email: 'sess704@example.org' },
+		fetchImpl
+	});
+	assert.equal(sessionBindFailConfirm.ok, false);
+	assert.equal(sessionBindFailConfirm.status, 500);
+
+	const sessionRefundOk = await finalizeMerchOrderBySessionId('cs_704_refund_unbound', fetchImpl, {
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(sessionRefundOk.ok, true);
+	if (sessionRefundOk.ok) {
+		assert.equal(sessionRefundOk.paid, false);
+		assert.equal(sessionRefundOk.refunded, true);
+		assert.equal(sessionRefundOk.order.stripe_payment_intent_id, 'pi_704_from_session');
+		assert.equal(sessionRefundOk.order.payment_status, 'refunded');
+		assert.equal(sessionRefundOk.dispatchJobs.length, 1);
+	}
+
+	// Now that `stripe_payment_intent_id` is bound, missing `reconcile_merch_stripe_refund` RPC throws 503 and confirmation maps it to 503.
+	dbHooks.rpcErrorCode = 'PGRST202';
+	const sessionConfirmRefundRpc503 = await authorizeAndLoadMerchConfirmation({
+		sessionId: 'cs_704_refund_unbound',
+		user: { id: 'user-704', email: 'sess704@example.org' },
+		fetchImpl
+	});
+	assert.equal(sessionConfirmRefundRpc503.ok, false);
+	assert.equal(sessionConfirmRefundRpc503.status, 503);
+	assert.equal(sessionConfirmRefundRpc503.code, 'MERCH_REFUND_COORDINATION_UNAVAILABLE');
+	dbHooks.rpcErrorCode = undefined;
+
+	const alreadyRefundedNoPiRes = await finalizeMerchOrderBySessionId(
+		'cs_705_refunded_nopi',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(alreadyRefundedNoPiRes.ok, true);
+	if (alreadyRefundedNoPiRes.ok) {
+		assert.equal(alreadyRefundedNoPiRes.paid, false);
+		assert.equal(alreadyRefundedNoPiRes.refunded, true);
+		assert.deepEqual(alreadyRefundedNoPiRes.dispatchJobs, []);
+	}
+
+	// 3. PaymentIntent backfills blank customer_email from receipt_email during paid settlement.
+	const backfilledPiRes = await finalizeMerchOrderByPaymentIntentId(
+		'pi_706_receipt_email',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(backfilledPiRes.ok, true);
+	if (backfilledPiRes.ok) {
+		assert.equal(backfilledPiRes.paid, true);
+		assert.equal(backfilledPiRes.order.customer_email, 'receipt.backfill@example.org');
+	}
+
+	// 4. Non-paid fallback returns dispatchJobs=[] for Checkout Sessions vs loaded dispatchJobs for PaymentIntents.
+	const sessionFallbackRes = await finalizeMerchOrderBySessionId(
+		'cs_707_open_fallback',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(sessionFallbackRes.ok, true);
+	if (sessionFallbackRes.ok) {
+		assert.equal(sessionFallbackRes.paid, true);
+		assert.deepEqual(sessionFallbackRes.dispatchJobs, []);
+	}
+
+	const piFallbackRes = await finalizeMerchOrderByPaymentIntentId(
+		'pi_708_processing_fallback',
+		fetchImpl,
+		{ supabase: db, stripeClient: stripeMock }
+	);
+	assert.equal(piFallbackRes.ok, true);
+	if (piFallbackRes.ok) {
+		assert.equal(piFallbackRes.paid, true);
+		assert.equal(piFallbackRes.dispatchJobs.length, 1);
+		assert.equal(piFallbackRes.dispatchJobs[0].id, 'job-708');
+	}
 });

@@ -105,7 +105,14 @@
 		})
 	);
 
-	function computeFullStateSignature(details, opps, questions, emails) {
+	function computeFullStateSignature(
+		details,
+		opps,
+		questions,
+		emails,
+		stagedSponsorshipGroupId = '',
+		stagedSponsorshipMessage = ''
+	) {
 		const contentFp = volunteerDraftFingerprint({
 			eventDetails: details,
 			opportunities: opps,
@@ -122,7 +129,12 @@
 				.filter((e) => e && !e.lastSentAt && e.emailType !== 'immediate')
 				.map((e) => String(e?.id ?? ''))
 		});
-		return `${contentFp}::${entityIds}`;
+		const normalizedSponsorshipGroupId = String(stagedSponsorshipGroupId ?? '').trim();
+		const sponsorshipState = JSON.stringify({
+			sponsorshipGroupId: normalizedSponsorshipGroupId,
+			sponsorshipMessage: normalizedSponsorshipGroupId ? String(stagedSponsorshipMessage ?? '') : ''
+		});
+		return `${contentFp}::${entityIds}::${sponsorshipState}`;
 	}
 
 	let savedEventDetails = $state({ ...initialEventDetails });
@@ -131,21 +143,6 @@
 	let savedEventEmails = $state(initialEmails);
 	let hasUncommittedPartialSave = $state(false);
 
-	const savedStateSignature = $derived(
-		computeFullStateSignature(
-			savedEventDetails,
-			savedOpportunities,
-			savedCustomQuestions,
-			savedEventEmails
-		)
-	);
-	const currentStateSignature = $derived(
-		computeFullStateSignature(eventDetails, opportunities, customQuestions, eventEmails)
-	);
-	const isDirty = $derived(
-		hasUncommittedPartialSave || currentStateSignature !== savedStateSignature
-	);
-
 	let hostGroups = $state(pageData.hostGroups ?? []);
 	const initialHostGroupId = $derived(eventRecord.host_group_id ?? eventRecord.hostGroupId ?? '');
 	let sponsorshipGroupId = $state('');
@@ -153,6 +150,30 @@
 	let sponsorshipWarning = $state('');
 	let sponsorshipRetrying = $state(false);
 	let activeSponsorshipRequest = $state(pageData.activeSponsorshipRequest ?? null);
+
+	const savedStateSignature = $derived(
+		computeFullStateSignature(
+			savedEventDetails,
+			savedOpportunities,
+			savedCustomQuestions,
+			savedEventEmails,
+			'',
+			''
+		)
+	);
+	const currentStateSignature = $derived(
+		computeFullStateSignature(
+			eventDetails,
+			opportunities,
+			customQuestions,
+			eventEmails,
+			sponsorshipGroupId,
+			sponsorshipMessage
+		)
+	);
+	const isDirty = $derived(
+		hasUncommittedPartialSave || currentStateSignature !== savedStateSignature
+	);
 
 	let saving = $state(false);
 	let saveIntent = $state('save');
@@ -584,6 +605,7 @@
 				eventRecord = { ...eventRecord, ...reconciled.eventRecord };
 			}
 			const mergedDetails = { ...eventDetails, ...reconciled.eventDetails };
+			eventRecord = { ...eventRecord, host_group_id: mergedDetails.hostGroupId || null };
 			eventDetails = mergedDetails;
 			lastValidEventStart = isCompleteModernCivilDateTime(mergedDetails.eventStart)
 				? mergedDetails.eventStart
@@ -599,7 +621,41 @@
 			savedCustomQuestions = reconciled.customQuestions;
 			savedEventEmails = reconciled.eventEmails;
 
-			if (mergedDetails.hostGroupId && activeSponsorshipRequest?.status === 'pending') {
+			let sponsorshipQueued = false;
+			if (sponsorshipGroupId) {
+				let sponsorshipFailedWarning = '';
+				try {
+					const sponsorshipRes = await fetch('/api/event-sponsorship-requests', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							eventType: 'volunteer',
+							eventId,
+							groupId: sponsorshipGroupId,
+							message: sponsorshipMessage
+						})
+					});
+					const sponsorshipJson = await sponsorshipRes.json().catch(() => ({}));
+					if (!sponsorshipRes.ok) {
+						sponsorshipFailedWarning =
+							sponsorshipJson?.error || 'Unable to send sponsorship request right now.';
+					} else {
+						handleActiveSponsorshipRequestChange(sponsorshipJson?.data ?? null);
+						sponsorshipGroupId = '';
+						sponsorshipMessage = '';
+						sponsorshipWarning = '';
+						sponsorshipQueued = true;
+					}
+				} catch (sponsorshipError) {
+					sponsorshipFailedWarning =
+						sponsorshipError?.message || 'Unable to send sponsorship request right now.';
+				}
+
+				if (sponsorshipFailedWarning) {
+					sponsorshipWarning = sponsorshipFailedWarning;
+					return;
+				}
+			} else if (mergedDetails.hostGroupId && activeSponsorshipRequest?.status === 'pending') {
 				await fetch('/api/event-sponsorship-requests', {
 					method: 'DELETE',
 					headers: { 'Content-Type': 'application/json' },
@@ -608,13 +664,21 @@
 				activeSponsorshipRequest = null;
 			}
 
-			let message = 'Event changes saved.';
+			let message = sponsorshipQueued
+				? 'Event changes saved under personal hosting and sponsorship request sent.'
+				: 'Event changes saved.';
 			if (intent === 'draft') {
-				message = 'Draft saved.';
+				message = sponsorshipQueued
+					? 'Draft saved under personal hosting and sponsorship request sent.'
+					: 'Draft saved.';
 			} else if (intent === 'unpublish') {
-				message = 'Event unpublished to draft.';
+				message = sponsorshipQueued
+					? 'Event unpublished to draft under personal hosting and sponsorship request sent.'
+					: 'Event unpublished to draft.';
 			} else if (intent === 'publish') {
-				message = 'Volunteer event published.';
+				message = sponsorshipQueued
+					? 'Volunteer event published under personal hosting and sponsorship request sent.'
+					: 'Volunteer event published.';
 			}
 			saveSuccess = message;
 			notifySuccess(message);
@@ -731,7 +795,6 @@
 		{sponsorshipWarning}
 		{sponsorshipRetrying}
 		{activeSponsorshipRequest}
-		immediateSponsorshipMode={true}
 		{eventId}
 		currentEventTypeDescription={currentEventTypeDescription()}
 		{opportunities}

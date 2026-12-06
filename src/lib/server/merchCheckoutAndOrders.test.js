@@ -4399,3 +4399,363 @@ test('PR #184 coordination: multi-page listCompleteStripeRefunds, monotonic refu
 	}
 	assert.equal(globalThis.__merchTestHarness.sentEmails.length, 2);
 });
+
+test('consolidated confirmation & settlement helpers preserve 503 guards across all 4 branches, 409 vs 500 statuses, migration_pending lookups, receipt_email backfill, and fallback dispatchJobs', async () => {
+	const tables = createFixtureTables();
+	tables.merch_orders = [
+		{
+			id: 'order-parity-pi-1',
+			order_number: 'M-PARITY-PI-1',
+			store_id: 'store-main',
+			customer_user_id: null,
+			customer_email: 'guest-pi-parity@example.com',
+			customer_name: 'PI Guest',
+			subtotal_cents: 3200,
+			tax_cents: 0,
+			fulfillment_fee_cents: 0,
+			donation_cents: 0,
+			total_cents: 3200,
+			currency: 'usd',
+			status: 'pending',
+			payment_status: 'unpaid',
+			checkout_state: 'ready',
+			fulfillment_status: 'not_started',
+			stripe_connected_account_id: 'acct_main_connected',
+			stripe_payment_intent_id: 'intent_parity_1',
+			stripe_checkout_session_id: null,
+			quote_version: 'mqv1_parity_1'
+		},
+		{
+			id: 'order-parity-cs-2',
+			order_number: 'M-PARITY-CS-2',
+			store_id: 'store-main',
+			customer_user_id: 'user-cs-parity-2',
+			customer_email: 'guest-cs-parity@example.com',
+			customer_name: 'Session Guest',
+			subtotal_cents: 3200,
+			tax_cents: 0,
+			fulfillment_fee_cents: 0,
+			donation_cents: 0,
+			total_cents: 3200,
+			currency: 'usd',
+			status: 'pending',
+			payment_status: 'unpaid',
+			checkout_state: 'ready',
+			fulfillment_status: 'not_started',
+			stripe_connected_account_id: 'acct_main_connected',
+			stripe_payment_intent_id: null,
+			stripe_checkout_session_id: 'cs_parity_2',
+			quote_version: 'mqv1_parity_2'
+		},
+		{
+			id: 'order-parity-backfill-3',
+			order_number: 'M-PARITY-BACKFILL-3',
+			store_id: 'store-main',
+			customer_user_id: null,
+			customer_email: '',
+			customer_name: 'Receipt Email Guest',
+			subtotal_cents: 3200,
+			tax_cents: 0,
+			fulfillment_fee_cents: 0,
+			donation_cents: 0,
+			total_cents: 3200,
+			currency: 'usd',
+			status: 'pending',
+			payment_status: 'unpaid',
+			checkout_state: 'ready',
+			fulfillment_status: 'not_started',
+			stripe_connected_account_id: 'acct_main_connected',
+			stripe_payment_intent_id: 'intent_parity_backfill_3',
+			stripe_checkout_session_id: null,
+			quote_version: 'mqv1_parity_3'
+		}
+	];
+	tables.merch_order_items = [
+		'order-parity-pi-1',
+		'order-parity-cs-2',
+		'order-parity-backfill-3'
+	].map((orderId, idx) => ({
+		id: `item-parity-${idx + 1}`,
+		order_id: orderId,
+		product_name: '3FP High-Vis Jersey',
+		variant_name: 'Medium',
+		quantity: 1,
+		unit_price_cents: 3200,
+		line_total_cents: 3200
+	}));
+	tables.merch_dispatch_jobs = [
+		{
+			id: 'dispatch-job-pi-1',
+			order_id: 'order-parity-pi-1',
+			partner_provider: 'manual',
+			status: 'queued',
+			created_at: '2026-12-01T12:00:00.000Z'
+		},
+		{
+			id: 'dispatch-job-cs-2',
+			order_id: 'order-parity-cs-2',
+			partner_provider: 'manual',
+			status: 'queued',
+			created_at: '2026-12-01T12:01:00.000Z'
+		}
+	];
+
+	const mockDb = createMockMerchSupabase(tables);
+	globalThis.__merchTestHarness.serviceSupabase = mockDb;
+	globalThis.__merchTestHarness.requestSupabase = mockDb;
+	globalThis.__merchTestHarness.sentEmails = [];
+
+	/** @type {'refunded' | 'mismatch' | 'stripe_down' | 'processing_or_open'} */
+	let stripeMode = 'refunded';
+	globalThis.__merchTestHarness.stripeClient = {
+		paymentIntents: {
+			async retrieve(/** @type {string} */ piId) {
+				if (stripeMode === 'stripe_down' && piId !== 'intent_client_secret_check') {
+					throw new Error('Simulated Stripe API outage');
+				}
+				if (piId === 'intent_parity_backfill_3') {
+					return {
+						id: piId,
+						status: 'succeeded',
+						amount: 3200,
+						amount_received: 3200,
+						currency: 'usd',
+						client_secret: 'csecret_backfill_3',
+						receipt_email: '  Backfilled.Guest@Example.COM ',
+						metadata: { order_id: 'order-parity-backfill-3', quote_version: 'mqv1_parity_3' },
+						latest_charge: { id: 'ch_bf_3', amount: 3200, amount_refunded: 0, refunded: false }
+					};
+				}
+				if (stripeMode === 'processing_or_open') {
+					return {
+						id: piId,
+						status: 'processing',
+						amount: 3200,
+						amount_received: 0,
+						currency: 'usd',
+						client_secret: 'csecret_parity_1',
+						metadata: { order_id: 'order-parity-pi-1', quote_version: 'mqv1_parity_1' }
+					};
+				}
+				if (stripeMode === 'mismatch') {
+					return {
+						id: piId,
+						status: 'succeeded',
+						amount: 3200,
+						amount_received: 2100,
+						currency: 'usd',
+						client_secret: 'csecret_parity_1',
+						metadata: { order_id: 'order-parity-pi-1', quote_version: 'mqv1_parity_1' }
+					};
+				}
+				return {
+					id: piId,
+					status: 'succeeded',
+					amount: 3200,
+					amount_received: 3200,
+					currency: 'usd',
+					client_secret: 'csecret_parity_1',
+					metadata: { order_id: 'order-parity-pi-1', quote_version: 'mqv1_parity_1' },
+					latest_charge: {
+						id: 'ch_parity_1',
+						object: 'charge',
+						payment_intent: piId,
+						amount: 3200,
+						amount_refunded: 3200,
+						refunded: true,
+						refunds: {
+							object: 'list',
+							has_more: false,
+							data: [{ id: 're_parity_pi_1', amount: 3200, status: 'succeeded' }]
+						}
+					}
+				};
+			}
+		},
+		checkout: {
+			sessions: {
+				async retrieve(/** @type {string} */ sessionId) {
+					if (stripeMode === 'stripe_down') {
+						throw new Error('Simulated Stripe session outage');
+					}
+					if (stripeMode === 'processing_or_open') {
+						return {
+							id: sessionId,
+							status: 'open',
+							payment_status: 'unpaid',
+							amount_total: 3200,
+							currency: 'usd',
+							payment_intent: 'intent_from_cs_2'
+						};
+					}
+					if (stripeMode === 'mismatch') {
+						return {
+							id: sessionId,
+							status: 'complete',
+							payment_status: 'paid',
+							amount_total: 1800,
+							currency: 'usd',
+							payment_intent: 'intent_from_cs_2',
+							metadata: { quote_version: 'mqv1_parity_2' }
+						};
+					}
+					return {
+						id: sessionId,
+						status: 'complete',
+						payment_status: 'paid',
+						amount_total: 3200,
+						currency: 'usd',
+						metadata: { quote_version: 'mqv1_parity_2' },
+						payment_intent: {
+							id: 'intent_from_cs_2',
+							latest_charge: {
+								id: 'ch_parity_2',
+								object: 'charge',
+								payment_intent: 'intent_from_cs_2',
+								amount: 3200,
+								amount_refunded: 3200,
+								refunded: true,
+								refunds: {
+									object: 'list',
+									has_more: false,
+									data: [{ id: 're_parity_cs_2', amount: 3200, status: 'succeeded' }]
+								}
+							}
+						}
+					};
+				}
+			}
+		}
+	};
+
+	// Mint opaque guest tokens for the unsettled PI and Session orders by temporarily marking paid for lookupGuestMerchOrder, then resetting to pending/unpaid.
+	mockDb.tables.merch_orders[0].payment_status = 'paid';
+	mockDb.tables.merch_orders[1].payment_status = 'paid';
+	const piTokenLookup = await lookupGuestMerchOrder({
+		orderNumber: 'M-PARITY-PI-1',
+		email: 'guest-pi-parity@example.com'
+	});
+	const csTokenLookup = await lookupGuestMerchOrder({
+		orderNumber: 'M-PARITY-CS-2',
+		email: 'guest-cs-parity@example.com'
+	});
+	assert.equal(piTokenLookup.ok && csTokenLookup.ok, true);
+	if (!piTokenLookup.ok || !csTokenLookup.ok) return;
+	mockDb.tables.merch_orders[0].payment_status = 'unpaid';
+	mockDb.tables.merch_orders[1].payment_status = 'unpaid';
+
+	// 1. All 4 confirmation finalizer call sites map thrown 503 errors to { ok: false, status: 503, code: 'MERCH_REFUND_COORDINATION_UNAVAILABLE' }.
+	for (const runBranch of [
+		() => authorizeAndLoadMerchConfirmation({ token: piTokenLookup.guestToken }),
+		() => authorizeAndLoadMerchConfirmation({ token: csTokenLookup.guestToken }),
+		() =>
+			authorizeAndLoadMerchConfirmation({
+				paymentIntentId: 'intent_parity_1',
+				user: { id: 'admin-parity', email: 'admin@3fp.org' },
+				isAdmin: true
+			}),
+		() =>
+			authorizeAndLoadMerchConfirmation({
+				sessionId: 'cs_parity_2',
+				user: { id: 'user-cs-parity-2', email: 'guest-cs-parity@example.com' }
+			})
+	]) {
+		mockDb.failNextRpc('reconcile_merch_stripe_refund', {
+			code: 'PGRST202',
+			message:
+				'Could not find the function public.reconcile_merch_stripe_refund in the schema cache'
+		});
+		const res = await runBranch();
+		assert.equal(res.ok, false);
+		assert.equal(res.status, 503);
+		assert.equal(res.code, 'MERCH_REFUND_COORDINATION_UNAVAILABLE');
+		assert.equal(res.orderStatusHref, '/merch/orders');
+	}
+	// Reset stripe_payment_intent_id bound during guest/direct session test so cs_parity_2 stays session-routed on guest token branch!
+	mockDb.tables.merch_orders[1].stripe_payment_intent_id = null;
+
+	// 2. loadMerchConfirmationOrderByColumn maps schema skew to 503 migration_pending and generic DB errors to 500 database_error for both PI and Session.
+	for (const params of [{ paymentIntentId: 'intent_parity_1' }, { sessionId: 'cs_parity_2' }]) {
+		mockDb.failNextFrom('merch_orders', 'select', {
+			code: '42P01',
+			message: 'relation "public.merch_orders" does not exist'
+		});
+		const skewRes = await authorizeAndLoadMerchConfirmation(params);
+		assert.equal(skewRes.ok, false);
+		assert.equal(skewRes.status, 503);
+		assert.equal(skewRes.code, 'migration_pending');
+
+		mockDb.failNextFrom('merch_orders', 'select', {
+			code: 'XX000',
+			message: 'internal postgres error'
+		});
+		const dbErrRes = await authorizeAndLoadMerchConfirmation(params);
+		assert.equal(dbErrRes.ok, false);
+		assert.equal(dbErrRes.status, 500);
+		assert.equal(dbErrRes.code, 'database_error');
+	}
+
+	// 3. Guest token halts with 409 + code on non-retryable mismatch, but falls back to unsettled order on retryable 503; direct branches return failure status without code.
+	stripeMode = 'stripe_down';
+	const guestRetryablePi = await authorizeAndLoadMerchConfirmation({
+		token: piTokenLookup.guestToken
+	});
+	const guestRetryableCs = await authorizeAndLoadMerchConfirmation({
+		token: csTokenLookup.guestToken
+	});
+	assert.equal(guestRetryablePi.ok, true);
+	assert.equal(guestRetryablePi.paid, false);
+	assert.equal(guestRetryableCs.ok, true);
+	assert.equal(guestRetryableCs.paid, false);
+
+	const directFailSession = await authorizeAndLoadMerchConfirmation({
+		sessionId: 'cs_parity_2',
+		user: { id: 'user-cs-parity-2', email: 'guest-cs-parity@example.com' }
+	});
+	assert.equal(directFailSession.ok, false);
+	assert.equal(directFailSession.status, 503);
+	assert.equal('code' in directFailSession, false);
+
+	stripeMode = 'mismatch';
+	const guestMismatchPi = await authorizeAndLoadMerchConfirmation({
+		token: piTokenLookup.guestToken
+	});
+	const guestMismatchCs = await authorizeAndLoadMerchConfirmation({
+		token: csTokenLookup.guestToken
+	});
+	assert.equal(guestMismatchPi.ok, false);
+	assert.equal(guestMismatchPi.status, 409);
+	assert.equal(guestMismatchPi.code, 'amount_mismatch');
+	assert.equal(guestMismatchCs.ok, false);
+	assert.equal(guestMismatchCs.status, 409);
+	assert.equal(guestMismatchCs.code, 'amount_mismatch');
+
+	const directMismatchPi = await authorizeAndLoadMerchConfirmation({
+		paymentIntentId: 'intent_parity_1',
+		paymentIntentClientSecret: 'csecret_parity_1'
+	});
+	assert.equal(directMismatchPi.ok, false);
+	assert.equal(directMismatchPi.status, 409);
+	assert.equal('code' in directMismatchPi, false);
+
+	// 4. Fallback dispatchJobs (Session=[] vs PI=loaded) and receipt_email backfill enabling guest status token issuance on confirmation.
+	stripeMode = 'processing_or_open';
+	const csFallback = await finalizeMerchOrderBySessionId('cs_parity_2');
+	const piFallback = await finalizeMerchOrderByPaymentIntentId('intent_parity_1');
+	assert.equal(csFallback.ok && piFallback.ok, true);
+	if (csFallback.ok && piFallback.ok) {
+		assert.deepEqual(csFallback.dispatchJobs, []);
+		assert.equal(piFallback.dispatchJobs.length, 1);
+		assert.equal(piFallback.dispatchJobs[0].id, 'dispatch-job-pi-1');
+	}
+
+	stripeMode = 'refunded';
+	const backfilledConfirm = await authorizeAndLoadMerchConfirmation({
+		paymentIntentId: 'intent_parity_backfill_3',
+		paymentIntentClientSecret: 'csecret_backfill_3'
+	});
+	assert.equal(backfilledConfirm.ok, true);
+	assert.equal(backfilledConfirm.paid, true);
+	assert.equal(mockDb.tables.merch_orders[2].customer_email, 'backfilled.guest@example.com');
+	assert.match(String(backfilledConfirm.orderStatusHref), /^\/merch\/orders\?token=mgt_/);
+});
