@@ -390,12 +390,13 @@ export function validateUnifiedProfileForm(state = {}) {
 
 	const smsOverridden = state.smsPhoneOverridden === true;
 	const rawCustomSmsPhone = String(state.customSmsPhone ?? '').trim();
-	const effectiveSmsPhoneRaw = smsOverridden ? rawCustomSmsPhone : rawPrimaryPhone;
+	const usesDirectSmsPhone = smsOverridden || !rawPrimaryPhone;
+	const effectiveSmsPhoneRaw = usesDirectSmsPhone ? rawCustomSmsPhone : rawPrimaryPhone;
 	const normalizedSmsPhone = effectiveSmsPhoneRaw
 		? normalizeE164PhoneNumber(effectiveSmsPhoneRaw)
 		: '';
 
-	if (smsOverridden && rawCustomSmsPhone && !normalizedSmsPhone) {
+	if (usesDirectSmsPhone && rawCustomSmsPhone && !normalizedSmsPhone) {
 		return { ok: false, error: 'Enter a valid SMS mobile number.', targetTab: 'sms' };
 	}
 
@@ -646,6 +647,7 @@ export function serializeProfileWorkspaceDraft(state = {}) {
 	};
 
 	const emergencyState = normalizeEmergencyOverrideDraft(state);
+	const hasPrimaryPhone = Boolean(String(state.phone ?? '').trim());
 
 	return JSON.stringify({
 		fullName: String(state.fullName ?? '').trim(),
@@ -655,9 +657,10 @@ export function serializeProfileWorkspaceDraft(state = {}) {
 		interests: normalizedInterests,
 		recommendationFocus: normalizedFocus,
 		smsPhoneOverridden: Boolean(state.smsPhoneOverridden),
-		customSmsPhone: state.smsPhoneOverridden
-			? formatPhoneNumber(String(state.customSmsPhone ?? '').trim())
-			: '',
+		customSmsPhone:
+			state.smsPhoneOverridden || !hasPrimaryPhone
+				? formatPhoneNumber(String(state.customSmsPhone ?? '').trim())
+				: '',
 		smsConsent: Boolean(state.smsConsent),
 		smsRideReminders: Boolean(state.smsRideReminders),
 		smsVolunteerReminders: Boolean(state.smsVolunteerReminders),
@@ -878,8 +881,14 @@ export function reconcileProfileSaveResponse({
 		? [...payload.context.recommendation_focus]
 		: [...submitted.recommendationFocus];
 
-	let savedSmsPhoneOverridden = submitted.smsPhoneOverridden;
-	let savedCustomSmsPhone = submitted.customSmsPhone;
+	const submittedUsesSeparateSmsPhone =
+		submitted.smsPhoneOverridden ||
+		(!String(submitted.phone ?? '').trim() &&
+			Boolean(String(submitted.customSmsPhone ?? '').trim()));
+	let savedSmsPhoneOverridden = submittedUsesSeparateSmsPhone;
+	let savedCustomSmsPhone = submittedUsesSeparateSmsPhone
+		? formatPhoneNumber(submitted.customSmsPhone)
+		: '';
 	let savedSmsStatus = submitted.smsStatus;
 	let savedSmsConsent = submitted.smsConsent;
 	let savedSmsRideReminders = submitted.smsRideReminders;

@@ -35,7 +35,16 @@ registerHooks({
 	}
 });
 
-const { hasSmsInboxAccess } = await import('./sms.js');
+const {
+	enqueueSms,
+	handleSignalWireInbound,
+	hasSmsInboxAccess,
+	loadSmsThreadsForUser,
+	normalizeSmsOutboxThreadMessage,
+	resolveSmsParticipantRole
+} = await import('./sms.js');
+const { executeSmsPreferencesMutation, validateSmsPreferencesMutation } =
+	await import('./smsPreferences.js');
 
 function createSmsAccessSupabaseStub(tables = {}) {
 	return {
@@ -317,4 +326,536 @@ test('builds stable context keys for ride, volunteer, and bike valet threads', (
 		'volunteer:event-1:signup-1'
 	);
 	assert.equal(buildSmsContextKey({ bikeValetReference: 'claim-42' }), 'bike-valet:claim-42');
+});
+
+function createSmsRuntimeSupabaseStub(seed = {}) {
+	let seq = 1;
+	const nextId = (prefix) => `${prefix}-${seq++}`;
+	/** @type {Record<string, Array<Record<string, any>>>} */
+	const tables = {
+		profiles: [],
+		group_members: [],
+		activity_events: [],
+		activity_occurrences: [],
+		activity_hosts: [],
+		activity_rsvps: [],
+		volunteer_events: [],
+		volunteer_event_hosts: [],
+		volunteer_opportunities: [],
+		volunteer_opportunity_shifts: [],
+		volunteer_signups: [],
+		volunteer_signup_shifts: [],
+		sms_subscriptions: [],
+		sms_consent_events: [],
+		sms_threads: [],
+		sms_thread_members: [],
+		sms_messages: [],
+		sms_outbox: []
+	};
+	for (const [key, value] of Object.entries(seed)) {
+		tables[key] = Array.isArray(value) ? value.map((item) => ({ ...item })) : [];
+	}
+
+	return {
+		tables,
+		rpc(fnName, params = {}) {
+			return {
+				single() {
+					if (fnName === 'enqueue_sms_outbox') {
+						const existing = tables.sms_outbox.find(
+							(row) => row.dedupe_key === params.p_dedupe_key
+						);
+						if (existing) {
+							return Promise.resolve({
+								data: null,
+								error: { code: '23505', message: 'duplicate' }
+							});
+						}
+						const created = {
+							id: nextId('outbox'),
+							subscription_id: params.p_subscription_id ?? null,
+							thread_id: params.p_thread_id ?? null,
+							user_id: params.p_user_id ?? null,
+							phone_e164: params.p_phone_e164,
+							kind: params.p_kind,
+							body: params.p_body,
+							dedupe_key: params.p_dedupe_key,
+							status: 'queued',
+							created_by_user_id: params.p_created_by_user_id ?? null,
+							metadata: params.p_metadata ?? {},
+							created_at: new Date().toISOString(),
+							updated_at: new Date().toISOString()
+						};
+						tables.sms_outbox.push(created);
+						return Promise.resolve({ data: { ...created }, error: null });
+					}
+					return Promise.resolve({ data: null, error: null });
+				}
+			};
+		},
+		from(table) {
+			if (!tables[table]) tables[table] = [];
+			/** @type {Array<(row: Record<string, any>) => boolean>} */
+			const filters = [];
+			/** @type {{ col: string, asc: boolean } | null} */
+			let sortSpec = null;
+			/** @type {number | null} */
+			let rowLimit = null;
+			/** @type {'select' | 'insert' | 'update' | 'upsert'} */
+			let op = 'select';
+			let headOnly = false;
+			/** @type {any} */
+			let opPayload = null;
+			/** @type {any} */
+			let upsertOpts = null;
+
+			const getMatches = () => {
+				let rows = tables[table].filter((row) => filters.every((fn) => fn(row)));
+				if (sortSpec) {
+					const { col, asc } = sortSpec;
+					rows = [...rows].sort((a, b) => {
+						const left = String(a?.[col] ?? '');
+						const right = String(b?.[col] ?? '');
+						return asc ? left.localeCompare(right) : right.localeCompare(left);
+					});
+				}
+				if (rowLimit !== null) rows = rows.slice(0, rowLimit);
+				return rows;
+			};
+
+			const run = () => {
+				if (op === 'select') {
+					const matched = getMatches();
+					if (headOnly) {
+						return { data: null, count: matched.length, error: null };
+					}
+					return { data: matched.map((row) => ({ ...row })), error: null };
+				}
+				if (op === 'insert') {
+					const items = Array.isArray(opPayload) ? opPayload : [opPayload];
+					const inserted = items.map((item) => {
+						const record = {
+							id: item?.id ?? nextId(table),
+							status: table === 'sms_threads' ? (item?.status ?? 'open') : item?.status,
+							created_at: item?.created_at ?? new Date().toISOString(),
+							...item
+						};
+						tables[table].push(record);
+						return { ...record };
+					});
+					return { data: inserted, error: null };
+				}
+				if (op === 'upsert') {
+					const items = Array.isArray(opPayload) ? opPayload : [opPayload];
+					const conflictCols = String(upsertOpts?.onConflict || 'id')
+						.split(',')
+						.map((c) => c.trim())
+						.filter(Boolean);
+					const results = [];
+					for (const item of items) {
+						const idx = tables[table].findIndex((row) =>
+							conflictCols.every((col) => row[col] === item[col])
+						);
+						if (idx >= 0) {
+							if (!upsertOpts?.ignoreDuplicates) {
+								tables[table][idx] = { ...tables[table][idx], ...item };
+							}
+							results.push({ ...tables[table][idx] });
+						} else {
+							const record = {
+								id: item?.id ?? nextId(table),
+								created_at: item?.created_at ?? new Date().toISOString(),
+								...item
+							};
+							tables[table].push(record);
+							results.push({ ...record });
+						}
+					}
+					return { data: results, error: null };
+				}
+				if (op === 'update') {
+					const updated = [];
+					for (let i = 0; i < tables[table].length; i += 1) {
+						if (filters.every((fn) => fn(tables[table][i]))) {
+							tables[table][i] = { ...tables[table][i], ...opPayload };
+							updated.push({ ...tables[table][i] });
+						}
+					}
+					return { data: updated, error: null };
+				}
+				return { data: [], error: null };
+			};
+
+			const builder = {
+				select(_cols = '*', opts = {}) {
+					headOnly = opts?.head === true;
+					return builder;
+				},
+				insert(payload) {
+					op = 'insert';
+					opPayload = payload;
+					return builder;
+				},
+				upsert(payload, opts = {}) {
+					op = 'upsert';
+					opPayload = payload;
+					upsertOpts = opts;
+					return builder;
+				},
+				update(payload) {
+					op = 'update';
+					opPayload = payload;
+					return builder;
+				},
+				eq(col, val) {
+					filters.push((row) => row?.[col] === val);
+					return builder;
+				},
+				neq(col, val) {
+					filters.push((row) => row?.[col] !== val);
+					return builder;
+				},
+				in(col, vals) {
+					filters.push((row) => vals.includes(row?.[col]));
+					return builder;
+				},
+				gte(col, val) {
+					filters.push((row) => String(row?.[col] ?? '') >= String(val));
+					return builder;
+				},
+				contains(col, needle) {
+					filters.push((row) => {
+						const target = row?.[col];
+						if (!target || typeof target !== 'object') return false;
+						return Object.entries(needle).every(([k, v]) => target[k] === v);
+					});
+					return builder;
+				},
+				order(col, opts = {}) {
+					sortSpec = { col, asc: opts?.ascending !== false };
+					return builder;
+				},
+				limit(n) {
+					rowLimit = n;
+					return builder;
+				},
+				maybeSingle() {
+					const res = run();
+					return Promise.resolve({
+						data: Array.isArray(res.data) ? (res.data[0] ?? null) : res.data,
+						error: res.error
+					});
+				},
+				single() {
+					const res = run();
+					const item = Array.isArray(res.data) ? (res.data[0] ?? null) : res.data;
+					return Promise.resolve({
+						data: item,
+						error: item ? null : { message: 'No row returned' }
+					});
+				},
+				then(onFulfilled, onRejected) {
+					return Promise.resolve(run()).then(onFulfilled, onRejected);
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+test('loadSmsThreadsForUser merges unsettled sms_outbox rows, sanitizes email-like names, resolves roles, and attaches context links only for authorized threads', async () => {
+	const db = createSmsRuntimeSupabaseStub({
+		profiles: [
+			{ user_id: 'host-vol', full_name: 'Host Volunteer', admin: false },
+			{ user_id: 'vol-user', full_name: 'Maya Lin', email: 'maya@example.com' },
+			{
+				user_id: 'rider-email-name',
+				full_name: 'private.rider@example.com',
+				email: 'private.rider@example.com'
+			}
+		],
+		volunteer_events: [
+			{
+				id: 'vol-event-1',
+				title: 'Tempe Aid Station',
+				slug: 'tempe-aid-station',
+				host_user_id: 'host-vol',
+				status: 'published'
+			}
+		],
+		activity_events: [
+			{
+				id: 'ride-event-1',
+				title: 'Sunset Loop',
+				slug: 'sunset-loop',
+				host_user_id: 'host-vol',
+				status: 'published'
+			},
+			{
+				id: 'other-ride',
+				title: 'Private Other Ride',
+				slug: 'private-other-ride',
+				host_user_id: 'someone-else',
+				status: 'published'
+			}
+		],
+		sms_threads: [
+			{
+				id: 'thread-vol',
+				user_id: 'vol-user',
+				phone_e164: '+14805550192',
+				volunteer_event_id: 'vol-event-1',
+				volunteer_signup_id: 'signup-1',
+				context_key: 'volunteer:vol-event-1:signup-1',
+				subject: 'Volunteer: Tempe Aid Station',
+				status: 'open',
+				last_message_at: '2026-10-12T15:40:00.000Z'
+			},
+			{
+				id: 'thread-ride',
+				user_id: 'rider-email-name',
+				phone_e164: '+16025550148',
+				activity_event_id: 'ride-event-1',
+				context_key: 'ride:ride-event-1:occ-1',
+				subject: 'Ride: Sunset Loop',
+				status: 'open',
+				last_message_at: '2026-10-12T15:30:00.000Z'
+			},
+			{
+				id: 'thread-unauthorized',
+				user_id: 'vol-user',
+				phone_e164: '+16025550199',
+				activity_event_id: 'other-ride',
+				context_key: 'ride:other-ride:occ-9',
+				subject: 'Ride: Private Other Ride',
+				status: 'open',
+				last_message_at: '2026-10-12T16:00:00.000Z'
+			}
+		],
+		sms_messages: [
+			{
+				id: 'msg-1',
+				thread_id: 'thread-vol',
+				direction: 'inbound',
+				kind: 'system',
+				body: 'On my way to check-in!',
+				provider_status: 'received',
+				created_at: '2026-10-12T15:40:00.000Z'
+			},
+			{
+				id: 'msg-sent-already',
+				thread_id: 'thread-vol',
+				direction: 'outbound',
+				kind: 'admin',
+				body: 'Already delivered reply. Reply STOP to opt out.',
+				provider_message_id: 'SM_DELIVERED_1',
+				provider_status: 'delivered',
+				metadata: { outboxId: 'outbox-already-recorded' },
+				created_at: '2026-10-12T15:41:00.000Z'
+			}
+		],
+		sms_outbox: [
+			{
+				id: 'outbox-already-recorded',
+				thread_id: 'thread-vol',
+				phone_e164: '+14805550192',
+				kind: 'admin',
+				body: 'Already delivered reply. Reply STOP to opt out.',
+				status: 'sent',
+				provider_message_id: 'SM_DELIVERED_1',
+				provider_status: 'delivered',
+				created_at: '2026-10-12T15:41:00.000Z'
+			},
+			{
+				id: 'outbox-failed-1',
+				thread_id: 'thread-vol',
+				phone_e164: '+14805550192',
+				kind: 'admin',
+				body: 'Meet at tent B. Reply STOP to opt out.',
+				status: 'failed',
+				provider_status: 'failed',
+				last_error: 'Destination unreachable (30005)',
+				created_at: '2026-10-12T15:43:00.000Z'
+			},
+			{
+				id: 'outbox-queued-1',
+				thread_id: 'thread-vol',
+				phone_e164: '+14805550192',
+				kind: 'admin',
+				body: 'Queued follow-up reply. Reply STOP to opt out.',
+				status: 'queued',
+				created_at: '2026-10-12T15:45:00.000Z'
+			},
+			{
+				id: 'outbox-secret',
+				thread_id: 'thread-unauthorized',
+				phone_e164: '+16025550199',
+				kind: 'admin',
+				body: 'Secret unauthorized outbox',
+				status: 'queued',
+				created_at: '2026-10-12T16:05:00.000Z'
+			}
+		]
+	});
+
+	assert.equal(resolveSmsParticipantRole({ activity_event_id: 'r1' }), 'Rider');
+	assert.equal(resolveSmsParticipantRole({ volunteer_event_id: 'v1' }), 'Volunteer');
+	assert.equal(resolveSmsParticipantRole({ bike_valet_reference: 'BV-1' }), 'Valet guest');
+	assert.equal(resolveSmsParticipantRole({}), 'Member');
+
+	const loaded = await loadSmsThreadsForUser(db, 'host-vol', {
+		managementOnly: true,
+		managementClient: db
+	});
+	assert.equal(loaded.length, 2, 'Unauthorized thread must be filtered out');
+
+	const volThread = loaded.find((t) => t.id === 'thread-vol');
+	const rideThread = loaded.find((t) => t.id === 'thread-ride');
+	assert.ok(volThread && rideThread);
+
+	assert.equal(volThread.participant_name, 'Maya Lin');
+	assert.equal(volThread.participant_role, 'Volunteer');
+	assert.equal(volThread.formatted_phone, '(480) 555-0192');
+	assert.equal(volThread.context_title, 'Tempe Aid Station');
+	assert.equal(volThread.context_href, '/volunteer/tempe-aid-station/manage');
+	assert.equal(volThread.context_link_label, 'Open volunteer event');
+	assert.equal(
+		volThread.messages.length,
+		4,
+		'Deduplicates recorded sent outbox while merging failed and queued'
+	);
+	assert.equal(volThread.messages[2].status, 'failed');
+	assert.equal(volThread.messages[2].last_error, 'Destination unreachable (30005)');
+	assert.equal(volThread.messages[3].status, 'queued');
+	assert.equal(volThread.messages[3].outbox_id, 'outbox-queued-1');
+
+	// Email-like profile full_name must never surface as participant_name
+	assert.equal(rideThread.participant_name, '');
+	assert.equal(JSON.stringify(rideThread).includes('private.rider@example.com'), false);
+	assert.equal(rideThread.participant_role, 'Rider');
+	assert.equal(rideThread.context_href, '/ride/sunset-loop');
+	assert.equal(rideThread.context_link_label, 'Open ride');
+
+	const normalized = normalizeSmsOutboxThreadMessage(db.tables.sms_outbox[2], 'thread-vol');
+	assert.equal(normalized?.status, 'queued');
+	assert.equal(normalized?.direction, 'outbound');
+	assert.equal(normalized?.outbox_id, 'outbox-queued-1');
+});
+
+test('executeSmsPreferencesMutation closes general welcome threads and handleSignalWireInbound routes volunteer replies past open general threads to the volunteer host thread', async () => {
+	const futureShiftIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+	const db = createSmsRuntimeSupabaseStub({
+		profiles: [
+			{ user_id: 'vol-1', full_name: 'Sam Volunteer', email: 'sam@example.com', admin: false },
+			{ user_id: 'vol-host-1', full_name: 'Pat Host', email: 'pat@example.com', admin: false }
+		],
+		volunteer_events: [
+			{
+				id: 'event-open-streets',
+				title: 'Open Streets Aid',
+				slug: 'open-streets-aid',
+				host_user_id: 'vol-host-1',
+				status: 'published'
+			}
+		],
+		volunteer_opportunities: [
+			{
+				id: 'opp-1',
+				event_id: 'event-open-streets',
+				title: 'Intersection Marshal'
+			}
+		],
+		volunteer_opportunity_shifts: [
+			{
+				id: 'shift-1',
+				opportunity_id: 'opp-1',
+				starts_at: futureShiftIso
+			}
+		],
+		volunteer_signups: [
+			{
+				id: 'signup-vol-1',
+				event_id: 'event-open-streets',
+				volunteer_user_id: 'vol-1',
+				volunteer_name: 'Sam Volunteer',
+				volunteer_email: 'sam@example.com'
+			}
+		],
+		volunteer_signup_shifts: [
+			{
+				id: 'assign-1',
+				signup_id: 'signup-vol-1',
+				shift_id: 'shift-1',
+				status: 'confirmed'
+			}
+		]
+	});
+
+	// 1. Opting in queues the welcome SMS and closes the general welcome thread.
+	const prepared = await validateSmsPreferencesMutation({
+		userId: 'vol-1',
+		serviceSupabase: db,
+		body: {
+			use_separate_phone: true,
+			phone: '(480) 555-0139',
+			preserve_profile_phone: true,
+			sms_consent: true,
+			volunteer_reminders: true,
+			admin_messages: true,
+			source: 'volunteer-signup'
+		}
+	});
+	assert.equal(prepared.ok, true);
+	if (!prepared.ok) throw new Error('Expected SMS opt-in plan to validate');
+	const optInOutcome = await executeSmsPreferencesMutation({
+		plan: prepared.plan,
+		serviceSupabase: db,
+		enqueueSms: enqueueSms
+	});
+	assert.equal(optInOutcome.welcomeQueued, true);
+	const welcomeThread = db.tables.sms_threads.find((t) => t.context_key === 'general');
+	assert.ok(welcomeThread, 'Expected general welcome thread record');
+	assert.equal(welcomeThread.status, 'closed', 'Welcome thread must not remain open');
+
+	// 2. Even if a legacy open general thread exists, inbound volunteer reply routes to the volunteer event thread.
+	db.tables.sms_threads.push({
+		id: 'legacy-open-general',
+		user_id: 'vol-1',
+		phone_e164: '+14805550139',
+		context_key: 'general',
+		subject: 'SMS subscription',
+		status: 'open',
+		last_message_at: new Date().toISOString()
+	});
+
+	const inbound = await handleSignalWireInbound({
+		supabase: db,
+		payload: {
+			From: '+14805550139',
+			To: '+18556980165',
+			Body: 'Hi! Where should volunteers park tomorrow morning?',
+			MessageSid: 'SM_INBOUND_VOL_1'
+		}
+	});
+
+	assert.equal(inbound.thread.volunteer_event_id, 'event-open-streets');
+	assert.equal(inbound.thread.volunteer_signup_id, 'signup-vol-1');
+	assert.equal(inbound.thread.context_key, 'volunteer:event-open-streets:signup-vol-1');
+
+	// Host of the volunteer event now sees the volunteer's inbound reply in /messages!
+	const hostThreads = await loadSmsThreadsForUser(db, 'vol-host-1', {
+		managementOnly: true,
+		managementClient: db
+	});
+	assert.equal(hostThreads.length, 1);
+	assert.equal(hostThreads[0].id, inbound.thread.id);
+	assert.equal(hostThreads[0].participant_name, 'Sam Volunteer');
+	assert.equal(hostThreads[0].participant_role, 'Volunteer');
+	assert.equal(hostThreads[0].context_href, '/volunteer/open-streets-aid/manage');
+	assert.equal(
+		hostThreads[0].messages.some((m) =>
+			m.body.includes('Where should volunteers park tomorrow morning?')
+		),
+		true
+	);
 });

@@ -409,6 +409,27 @@ export async function executeSmsPreferencesMutation({
 				requireSubscription: true
 			});
 			welcomeQueued = result.queued === true;
+			const welcomeThread = result?.thread ?? null;
+			if (welcomeThread?.id && welcomeThread.context_key === 'general') {
+				const existingHistory = await serviceSupabase
+					.from('sms_messages')
+					.select('id')
+					.eq('thread_id', welcomeThread.id)
+					.neq('kind', 'opt_in')
+					.limit(1);
+				if (existingHistory?.error) throw existingHistory.error;
+				if (!Array.isArray(existingHistory?.data) || existingHistory.data.length === 0) {
+					const closeWelcome = await serviceSupabase
+						.from('sms_threads')
+						.update({
+							status: 'closed',
+							updated_at: new Date().toISOString()
+						})
+						.eq('id', welcomeThread.id)
+						.eq('context_key', 'general');
+					if (closeWelcome?.error) throw closeWelcome.error;
+				}
+			}
 		}
 
 		return {

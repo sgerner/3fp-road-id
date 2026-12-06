@@ -5,6 +5,7 @@ import {
 	canManageSmsThread,
 	getSmsServiceClient,
 	enqueueSms,
+	normalizeSmsOutboxThreadMessage,
 	normalizeSmsPhone,
 	resolveSmsThreadReplyKind
 } from '#lib/server/sms';
@@ -77,8 +78,18 @@ export async function POST(event) {
 			);
 		}
 
+		const normalizedMessage = result.outbox
+			? normalizeSmsOutboxThreadMessage(result.outbox, result.thread?.id || threadId)
+			: null;
+
 		return json(
-			{ queued: result.queued === true, duplicate: result.duplicate === true, threadId },
+			{
+				queued: result.queued === true,
+				duplicate: result.duplicate === true,
+				threadId: result.thread?.id || threadId,
+				outbox: result.outbox ?? null,
+				message: normalizedMessage
+			},
 			{ status: 201 }
 		);
 	} catch (error) {
