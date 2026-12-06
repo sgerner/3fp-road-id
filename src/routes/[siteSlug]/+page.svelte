@@ -2148,6 +2148,7 @@ SPONSORS — Community partners showcase
 		--tbag-paper: #f7faf8;
 		--tbag-night: #102e3a;
 		--tbag-line: rgb(21 94 117 / 0.16);
+		--tbag-control-line: rgb(21 94 117 / 0.72);
 	}
 
 	.microsite-page.site-tbag.hero-mode-bold h1 {
@@ -2184,13 +2185,22 @@ SPONSORS — Community partners showcase
 		color: var(--tbag-blue);
 	}
 	.microsite-page.site-tbag .custom-content-button,
-	.microsite-page.site-tbag .preset-filled-primary-500 {
+	.microsite-page.site-tbag .preset-filled-primary-500,
+	.microsite-page.site-tbag .donate-preset.active,
+	.microsite-page.site-tbag .donate-btn {
 		background: var(--tbag-blue);
+		border: 1px solid var(--tbag-blue);
 		color: #ffffff;
 	}
 	.microsite-page.site-tbag .custom-content-button:hover,
-	.microsite-page.site-tbag .preset-filled-primary-500:hover {
+	.microsite-page.site-tbag .preset-filled-primary-500:hover,
+	.microsite-page.site-tbag .donate-btn:hover {
 		background: var(--tbag-teal);
+		border-color: var(--tbag-teal);
+	}
+	.microsite-page.site-tbag :global(.btn.preset-tonal-surface),
+	.microsite-page.site-tbag :global(.btn.preset-outlined-surface-950-50) {
+		border: 1px solid var(--tbag-control-line);
 	}
 	.microsite-page.site-tbag .gallery-section,
 	.microsite-page.site-tbag .contact-section,
@@ -2213,6 +2223,13 @@ SPONSORS — Community partners showcase
 		--tbag-paper: #102e3a;
 		--tbag-night: #0a222c;
 		--tbag-line: rgb(139 201 207 / 0.18);
+		--tbag-control-line: #6aaab2;
+	}
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .custom-content-button,
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .preset-filled-primary-500,
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .donate-preset.active,
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .donate-btn {
+		color: #0a222c;
 	}
 	:global([data-color-mode='dark']) .microsite-page.site-tbag .custom-content-card,
 	:global([data-color-mode='dark']) .microsite-page.site-tbag .gallery-section,
@@ -2457,25 +2474,27 @@ SPONSORS — Community partners showcase
 		padding: 0.5rem 0.875rem;
 		border-radius: 0.5rem;
 		background: white;
-		border: 1px solid var(--color-surface-300);
+		border: 1px solid
+			var(--control-border-adaptive, light-dark(var(--color-surface-600), var(--color-surface-400)));
 		color: var(--color-surface-700);
 		transition: all 0.15s ease;
 	}
 	:global([data-color-mode='dark']) .donate-preset {
 		background: var(--color-surface-800);
-		border-color: var(--color-surface-700);
+		border-color: var(--color-surface-400);
 		color: var(--color-surface-200);
 	}
 	.donate-preset:hover {
 		background: var(--color-surface-50);
-		border-color: var(--color-surface-400);
+		border-color: var(--color-surface-950);
 	}
 	:global([data-color-mode='dark']) .donate-preset:hover {
 		background: var(--color-surface-700);
-		border-color: var(--color-surface-600);
+		border-color: var(--color-surface-200);
 	}
 	.donate-preset.active {
 		background: var(--color-primary-500);
+		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
 		color: var(--color-primary-contrast-500);
 	}
 	.donate-input-row {
@@ -2504,20 +2523,28 @@ SPONSORS — Community partners showcase
 		font-size: 1rem;
 		font-weight: 600;
 		background: white;
-		border: 1px solid var(--color-surface-300);
+		border: 2px solid
+			var(--control-border-adaptive, light-dark(var(--color-surface-600), var(--color-surface-400)));
 		border-radius: 0.75rem;
 		color: var(--color-surface-900);
 		transition: all 0.15s ease;
 	}
 	.donate-input:focus {
 		outline: none;
-		border-color: var(--color-primary-500);
+		border-color: var(
+			--control-border-focus,
+			light-dark(var(--color-surface-950), var(--color-primary-500))
+		);
 		background: white;
 	}
 	:global([data-color-mode='dark']) .donate-input {
 		background: var(--color-surface-800);
-		border-color: var(--color-surface-700);
+		border-color: var(--color-surface-400);
 		color: var(--color-surface-100);
+	}
+	:global([data-color-mode='dark']) .donate-input:focus {
+		background: var(--color-surface-950);
+		border-color: var(--color-primary-500);
 	}
 	:global([data-color-mode='dark']) .donate-currency {
 		color: var(--color-surface-400);
@@ -2527,6 +2554,7 @@ SPONSORS — Community partners showcase
 		align-items: center;
 		gap: 0.375rem;
 		background: var(--color-primary-500);
+		border: 1px solid light-dark(var(--color-surface-950), var(--color-primary-500));
 		color: var(--color-primary-contrast-500);
 		font-size: 0.875rem;
 		font-weight: 700;
@@ -3357,6 +3385,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		--advocacy-lime: #c4d32d;
 		--advocacy-coral: #d8795d;
 		--advocacy-line: rgb(11 37 51 / 0.14);
+		--advocacy-control-line: #55707e;
 		--advocacy-muted: #496673;
 		gap: 1.5rem;
 		padding-top: 1.5rem;
@@ -3461,7 +3490,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy .custom-content-card .input {
-		border-color: var(--advocacy-line);
+		border-color: var(--advocacy-control-line);
 		background: #f5f8f6;
 	}
 
@@ -3567,7 +3596,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		min-width: 0;
 		min-height: 2.75rem;
 		padding: 0 0.35rem 0 0.85rem;
-		border: 1px solid var(--advocacy-line);
+		border: 1px solid var(--advocacy-control-line);
 		border-radius: 0.65rem;
 		background: #fbfcf9;
 		color: var(--advocacy-blue);
@@ -3642,7 +3671,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		min-width: 2.75rem;
 		min-height: 2.75rem;
 		padding: 0.48rem 0.8rem;
-		border: 1px solid transparent;
+		border: 1px solid var(--advocacy-control-line);
 		border-radius: 999px;
 		color: var(--advocacy-muted);
 		font-size: 0.78rem;
@@ -3841,7 +3870,55 @@ EVENTS SECTION (Unified rides/volunteer/news)
 
 	:global([data-color-mode='dark']) .site-advocacy {
 		--advocacy-line: rgb(243 248 246 / 0.14);
+		--advocacy-control-line: #6f95a3;
 		--advocacy-muted: #b8cdd0;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .custom-content-card .input {
+		background: #081c28;
+		border-color: var(--advocacy-control-line);
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .custom-content-button {
+		background: var(--advocacy-lime);
+		color: var(--advocacy-ink);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search:focus-within {
+		border-color: var(--advocacy-lime);
+		box-shadow: 0 0 0 2px rgb(196 211 45 / 0.28);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search input {
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search input::placeholder {
+		color: #9ab3bd;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button span {
+		background: rgb(243 248 246 / 0.14);
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button:hover,
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button.active {
+		border-color: var(--advocacy-lime);
+		background: var(--advocacy-lime);
+		color: var(--advocacy-ink);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button:hover span,
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button.active span {
+		background: rgb(11 37 51 / 0.18);
+		color: var(--advocacy-ink);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .law-entry-source {
+		background: var(--advocacy-lime);
+		color: var(--advocacy-ink);
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy .custom-content-card,
@@ -4125,7 +4202,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy-home .gallery-header-cta {
-		border-color: var(--advocacy-line);
+		border-color: var(--advocacy-control-line);
 		background: #eef3f0;
 		color: var(--advocacy-blue);
 	}
@@ -4158,8 +4235,8 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy-home [data-site-block-type='email_signup'] .input {
-		border-color: rgb(16 32 46 / 0.18);
-		background: rgb(255 255 255 / 0.78);
+		border-color: var(--advocacy-control-line);
+		background: rgb(255 255 255 / 0.92);
 		color: var(--advocacy-ink);
 	}
 
@@ -4195,6 +4272,20 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		.custom-content-card {
 		background: linear-gradient(135deg, #123d4c 0%, #2f4938 100%);
 		color: #f3f8f6;
+	}
+
+	:global([data-color-mode='dark'])
+		.site-advocacy-home
+		[data-site-block-type='email_signup']
+		.input {
+		background: #081c28;
+		border-color: var(--advocacy-control-line);
+		color: #f3f8f6;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy-home [data-site-block-type='email_signup'] .btn {
+		background: var(--advocacy-lime);
+		color: var(--advocacy-ink);
 	}
 
 	:global([data-color-mode='dark'])
@@ -4297,7 +4388,17 @@ ABOUT FAQ — Nested accordion within About section
 		gap: 0.75rem;
 	}
 	.faq-item {
-		border: 1px solid var(--panel-border);
+		border: 1px solid
+			var(
+				--tbag-control-line,
+				var(
+					--advocacy-control-line,
+					var(
+						--control-border-adaptive,
+						light-dark(var(--color-surface-600), var(--color-surface-400))
+					)
+				)
+			);
 		border-radius: 0.75rem;
 		overflow: hidden;
 	}

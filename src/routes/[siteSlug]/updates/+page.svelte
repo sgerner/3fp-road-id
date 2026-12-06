@@ -150,7 +150,61 @@
 	}
 
 	:global(.microsite-shell.site-tbag[data-color-mode='light']) .microsite-updates-page input {
+		border-color: #2c6a7d;
+		background: #f7faf8;
 		color: #153b4d;
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='dark']) .microsite-updates-page input {
+		border-color: #6aaab2;
+		background: #0a222c;
+		color: #f4f7f5;
+	}
+
+	.microsite-updates-page :global(.btn.preset-filled-primary-500) {
+		border: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+	}
+
+	.microsite-updates-page :global(.btn.preset-tonal-surface),
+	.microsite-updates-page :global(.btn.preset-tonal-primary) {
+		border: 1px solid
+			var(--control-border-adaptive, light-dark(var(--color-surface-600), var(--color-surface-400)));
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='light'])
+		.microsite-updates-page
+		:global(.btn.preset-filled-primary-500) {
+		background: #155e75;
+		border-color: #155e75;
+		color: #ffffff;
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='dark'])
+		.microsite-updates-page
+		:global(.btn.preset-filled-primary-500) {
+		background: #8bc9cf;
+		border-color: #8bc9cf;
+		color: #0a222c;
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='light'])
+		.microsite-updates-page
+		:global(.btn.preset-tonal-surface),
+	:global(.microsite-shell.site-tbag[data-color-mode='light'])
+		.microsite-updates-page
+		:global(.btn.preset-tonal-primary) {
+		border-color: #2c6a7d;
+		color: #11333d;
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='dark'])
+		.microsite-updates-page
+		:global(.btn.preset-tonal-surface),
+	:global(.microsite-shell.site-tbag[data-color-mode='dark'])
+		.microsite-updates-page
+		:global(.btn.preset-tonal-primary) {
+		border-color: #6aaab2;
+		color: #eef7f5;
 	}
 
 	:global(.microsite-shell.site-tbag[data-color-mode='dark'])

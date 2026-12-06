@@ -3710,10 +3710,14 @@
 			display: none;
 		}
 
+		.unified-save-bar :global(.btn) {
+			padding-block: calc(0.75rem - 2px);
+			padding-inline: calc(1rem - 2px);
+		}
+
 		.unified-save-bar.dirty :global(.btn) {
 			width: 100%;
 			justify-content: center;
-			padding-block: 0.75rem;
 		}
 	}
 

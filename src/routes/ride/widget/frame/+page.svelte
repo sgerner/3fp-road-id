@@ -891,6 +891,7 @@
 		--widget-text: #0c1526;
 		--widget-text-muted: #5a6a85;
 		--widget-line: #dde3ef;
+		--widget-control-line: #64748b;
 		--widget-accent: #0e7490;
 		--widget-accent-2: #7c3aed;
 		--widget-accent-soft: rgba(14, 116, 144, 0.1);
@@ -927,6 +928,7 @@
 		--widget-text: #e0e8f5;
 		--widget-text-muted: #96aac6;
 		--widget-line: #1e344f;
+		--widget-control-line: #647fa3;
 		--widget-accent: #22d3ee;
 		--widget-accent-2: #a78bfa;
 		--widget-accent-soft: rgba(34, 211, 238, 0.12);
@@ -997,7 +999,7 @@
 		align-items: center;
 		gap: 0.18rem;
 		background: var(--widget-surface);
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		border-radius: 999px;
 		padding: 0.22rem;
 	}
@@ -1006,7 +1008,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.3rem;
-		border: none;
+		border: 1px solid var(--widget-control-line);
 		background: transparent;
 		color: var(--widget-text-muted);
 		padding: 0.3rem 0.65rem;
@@ -1016,6 +1018,7 @@
 		cursor: pointer;
 		transition:
 			background 160ms ease,
+			border-color 160ms ease,
 			color 160ms ease,
 			box-shadow 160ms ease;
 	}
@@ -1025,6 +1028,7 @@
 	}
 	.widget-tabs button.active {
 		background: var(--widget-accent);
+		border-color: var(--widget-accent);
 		color: #fff;
 		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18);
 	}
@@ -1070,7 +1074,7 @@
 		font-weight: 500;
 		padding: 0.22rem 0.55rem;
 		background: var(--widget-surface);
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		border-radius: 999px;
 		color: var(--widget-text-muted);
 		cursor: pointer;
@@ -1119,7 +1123,7 @@
 		width: 100%;
 		padding: 0.46rem 0.6rem;
 		background: var(--widget-surface);
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		border-radius: var(--widget-radius-sm);
 		font-size: 0.84rem;
 		color: var(--widget-text);
@@ -1135,7 +1139,8 @@
 	}
 	.field input:focus,
 	.field select:focus {
-		outline: none;
+		outline: 2px solid var(--widget-accent);
+		outline-offset: -1px;
 		border-color: var(--widget-accent);
 		box-shadow: 0 0 0 2px var(--widget-accent-soft);
 	}
@@ -1145,7 +1150,7 @@
 		align-items: center;
 		gap: 0.4rem;
 		background: var(--widget-surface);
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		border-radius: var(--widget-radius-sm);
 		padding: 0 0.6rem;
 		transition:
@@ -1153,6 +1158,8 @@
 			box-shadow 140ms ease;
 	}
 	.search-input-wrap:focus-within {
+		outline: 2px solid var(--widget-accent);
+		outline-offset: -1px;
 		border-color: var(--widget-accent);
 		box-shadow: 0 0 0 2px var(--widget-accent-soft);
 	}
@@ -1455,7 +1462,7 @@
 		justify-content: center;
 		width: 2rem;
 		height: 2rem;
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		background: var(--widget-surface);
 		border-radius: 50%;
 		color: var(--widget-text-muted);
@@ -1513,7 +1520,7 @@
 		font-size: 0.78rem;
 		color: var(--widget-accent);
 		background: var(--widget-accent-soft);
-		border: 1px solid color-mix(in oklab, var(--widget-accent) 25%, transparent);
+		border: 1px solid var(--widget-accent);
 		border-radius: 999px;
 		padding: 0.3rem 0.8rem;
 		cursor: pointer;
@@ -1618,7 +1625,7 @@
 		align-items: center;
 		gap: 0.2rem;
 		background: var(--widget-surface);
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		border-radius: 999px;
 		padding: 0.2rem;
 	}
@@ -1626,7 +1633,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		border: none;
+		border: 1px solid var(--widget-control-line);
 		background: transparent;
 		color: var(--widget-text-muted);
 		padding: 0.25rem 0.45rem;
@@ -1718,7 +1725,7 @@
 		font-weight: 600;
 		color: var(--widget-accent);
 		background: var(--widget-accent-soft);
-		border: 1px solid color-mix(in oklab, var(--widget-accent) 30%, transparent);
+		border: 1px solid var(--widget-accent);
 		padding: 0.15rem 0.3rem;
 		text-align: left;
 		cursor: pointer;
@@ -1846,7 +1853,7 @@
 		justify-content: center;
 		width: 1.8rem;
 		height: 1.8rem;
-		border: 1px solid var(--widget-line);
+		border: 1px solid var(--widget-control-line);
 		background: var(--widget-surface-alt);
 		border-radius: 50%;
 		cursor: pointer;

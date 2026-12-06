@@ -225,7 +225,7 @@
 									maxlength="80"
 									value={form?.orderNumber ?? ''}
 									placeholder="3FP-..."
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium uppercase focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium uppercase focus:outline-none sm:text-sm"
 								/>
 							</div>
 
@@ -245,7 +245,7 @@
 									maxlength="160"
 									value={form?.email ?? ''}
 									placeholder="rider@example.com"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								/>
 							</div>
 						</div>
@@ -299,7 +299,7 @@
 						</button>
 						<a
 							href="/merch"
-							class="group border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							class="group border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>
 							<span>Browse Store</span>
 							<IconArrowRight class="h-3.5 w-3.5 transition group-hover:translate-x-1" />

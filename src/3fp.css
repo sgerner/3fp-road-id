@@ -202,4 +202,8 @@
 	--color-surface-contrast-800: var(--color-surface-contrast-light);
 	--color-surface-contrast-900: var(--color-surface-contrast-light);
 	--color-surface-contrast-950: var(--color-surface-contrast-light);
+	--control-border-asphalt: var(--color-surface-500);
+	--control-border-panel: var(--color-surface-400);
+	--control-border-adaptive: light-dark(var(--color-surface-600), var(--color-surface-400));
+	--control-border-focus: light-dark(var(--color-surface-950), var(--color-primary-500));
 }

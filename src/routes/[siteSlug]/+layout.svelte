@@ -587,6 +587,7 @@
 
 <style>
 	.microsite-shell {
+		color-scheme: light;
 		position: relative;
 		isolation: isolate;
 		color: var(--ms-fg, var(--color-surface-50));
@@ -828,7 +829,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		--ms-footer: rgb(255 255 255 / 0.3);
 		--ms-footer-hover: rgb(255 255 255 / 0.55);
 		--ms-toggle-bg: color-mix(in oklab, var(--color-surface-950) 65%, transparent);
-		--ms-toggle-border: color-mix(in oklab, var(--color-surface-50) 14%, transparent);
+		--ms-toggle-border: var(--color-surface-400);
 		--ms-toggle-fg: rgb(255 255 255 / 0.95);
 	}
 
@@ -845,7 +846,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		--ms-footer: rgb(15 23 42 / 0.52);
 		--ms-footer-hover: rgb(15 23 42 / 0.82);
 		--ms-toggle-bg: color-mix(in oklab, white 78%, var(--color-primary-100) 22%);
-		--ms-toggle-border: color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		--ms-toggle-border: var(--color-surface-600);
 		--ms-toggle-fg: rgb(15 23 42 / 0.9);
 	}
 
@@ -1299,6 +1300,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	   content easy to scan. */
 	.microsite-shell.site-tbag,
 	.microsite-shell.site-tbag.microsite-bg--cinematic {
+		color-scheme: light;
 		--tenant-ink: #11333d;
 		--tenant-primary: #155e75;
 		--tenant-secondary: #2f7a78;
@@ -1330,6 +1332,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-tbag[data-color-mode='dark'] {
+		color-scheme: dark;
 		--tenant-ink: #eef7f5;
 		--tenant-primary: #8bc9cf;
 		--tenant-secondary: #70b8a7;
@@ -1442,9 +1445,11 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-tbag .microsite-theme-btn,
-	.microsite-shell.site-tbag .microsite-menu-btn {
-		border-color: rgb(21 94 117 / 0.16);
+	.microsite-shell.site-tbag .microsite-menu-btn,
+	.microsite-shell.site-tbag .microsite-community-link {
+		border-color: rgb(21 94 117 / 0.72);
 		background: #f3f8f6;
+		color: #11333d;
 	}
 
 	.microsite-shell.site-tbag .microsite-more-popover,
@@ -1489,9 +1494,11 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-theme-btn,
-	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-menu-btn {
-		border-color: rgb(139 201 207 / 0.2);
+	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-menu-btn,
+	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-community-link {
+		border-color: #6aaab2;
 		background: #103541;
+		color: #eef7f5;
 	}
 
 	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-more-popover,
@@ -1563,6 +1570,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	.microsite-shell.site-advocacy.microsite-bg--cinematic,
 	.microsite-shell.site-advocacy.microsite-bg--aurora,
 	.microsite-shell.site-advocacy.microsite-bg--prism {
+		color-scheme: light;
 		--advocacy-shell-ink: #0b2533;
 		--advocacy-shell-blue: #1d536b;
 		--advocacy-shell-citrus: #c4d32d;
@@ -1592,6 +1600,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-advocacy[data-color-mode='dark'] {
+		color-scheme: dark;
 		--advocacy-shell-ink: #f3f8f6;
 		--advocacy-shell-blue: #8fc5cf;
 		--advocacy-shell-citrus: #cbd77d;
@@ -1748,12 +1757,12 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	.microsite-shell.site-advocacy .microsite-theme-btn,
 	.microsite-shell.site-advocacy .microsite-menu-btn {
-		border-color: rgb(11 37 51 / 0.14);
+		border-color: #55707e;
 		background: #f4f7f3;
 	}
 
 	.microsite-shell.site-advocacy .microsite-community-link {
-		border-color: rgb(196 211 45 / 0.62);
+		border-color: #55707e;
 		background: rgb(196 211 45 / 0.16);
 		color: #0b2533;
 	}
@@ -1801,12 +1810,12 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-theme-btn,
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-menu-btn {
-		border-color: rgb(143 197 207 / 0.2);
+		border-color: #6f95a3;
 		background: #103341;
 	}
 
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-community-link {
-		border-color: rgb(203 215 125 / 0.5);
+		border-color: #cbd77d;
 		background: rgb(196 211 45 / 0.18);
 		color: #f6fbf8;
 	}
@@ -1868,15 +1877,15 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	.microsite-shell.site-advocacy-home .microsite-theme-btn,
 	.microsite-shell.site-advocacy-home .microsite-menu-btn {
-		border-color: rgb(255 255 255 / 0.42);
-		background: rgb(7 25 35 / 0.24);
+		border-color: rgb(255 255 255 / 0.72);
+		background: rgb(7 25 35 / 0.56);
 		color: #ffffff;
 		backdrop-filter: blur(10px);
 	}
 
 	.microsite-shell.site-advocacy-home .microsite-community-link {
-		border-color: rgb(196 211 45 / 0.72);
-		background: rgb(196 211 45 / 0.16);
+		border-color: #c4d32d;
+		background: rgb(7 25 35 / 0.56);
 		color: #ffffff;
 		text-shadow: 0 1px 14px rgb(0 0 0 / 0.45);
 	}
@@ -1917,8 +1926,15 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-theme-btn,
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-menu-btn {
-		border-color: rgb(255 255 255 / 0.42);
-		background: rgb(7 25 35 / 0.45);
+		border-color: #6f95a3;
+		background: #103341;
+		color: #ffffff;
+	}
+
+	.microsite-shell.site-advocacy-home[data-color-mode='dark'] .microsite-theme-btn,
+	.microsite-shell.site-advocacy-home[data-color-mode='dark'] .microsite-menu-btn {
+		border-color: rgb(255 255 255 / 0.72);
+		background: rgb(7 25 35 / 0.56);
 		color: #ffffff;
 	}
 </style>

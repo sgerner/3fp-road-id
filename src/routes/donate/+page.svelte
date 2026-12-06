@@ -1001,7 +1001,7 @@
 							<input
 								id="donation_amount"
 								type="number"
-								class="border-surface-50 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-[3px] py-3 pr-4 pl-9 text-xl font-black tabular-nums focus:outline-none disabled:opacity-50"
+								class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-[3px] py-3 pr-4 pl-9 text-xl font-black tabular-nums focus:outline-none disabled:opacity-50"
 								min="1"
 								max="25000"
 								step="0.01"
@@ -1027,7 +1027,7 @@
 								</label>
 								<input
 									id="donor_name"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 									type="text"
 									autocomplete="name"
 									maxlength="120"
@@ -1045,7 +1045,7 @@
 								</label>
 								<input
 									id="donor_email"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 									type="email"
 									autocomplete="email"
 									maxlength="160"
@@ -1069,7 +1069,7 @@
 							</label>
 							<textarea
 								id="donor_message"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
 								rows="3"
 								maxlength="1000"
 								placeholder="Share what inspires you to give…"
@@ -1080,12 +1080,12 @@
 						<!-- Anonymity checkbox -->
 						<label
 							class="flex cursor-pointer items-start gap-3 border-2 p-4 transition {requestAnonymity
-								? 'border-primary-500 bg-surface-900'
-								: 'border-surface-800 bg-surface-900 hover:border-surface-600'}"
+								? 'border-primary-500 bg-surface-950'
+								: 'border-surface-500 bg-surface-950 hover:border-primary-500'}"
 						>
 							<input
 								type="checkbox"
-								class="checkbox mt-0.5 shrink-0"
+								class="checkbox border-surface-400 bg-surface-950 checked:border-primary-500 mt-0.5 shrink-0"
 								disabled={confirmingPayment || redirecting}
 								bind:checked={requestAnonymity}
 							/>

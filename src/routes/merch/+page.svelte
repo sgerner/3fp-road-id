@@ -380,7 +380,7 @@
 					{#if featuredImage}
 						<button
 							type="button"
-							class="group bg-surface-900 relative flex min-h-[13rem] w-full flex-1 cursor-pointer items-center justify-center overflow-hidden p-6 text-left"
+							class="group focus-visible:outline-primary-500 relative flex min-h-[13rem] w-full flex-1 cursor-pointer items-center justify-center overflow-hidden p-6 text-left focus-visible:outline-2 focus-visible:-outline-offset-2"
 							onclick={() => openLightbox(featured, 0)}
 						>
 							<span
@@ -390,7 +390,7 @@
 								Featured Drop
 							</span>
 							<span
-								class="bg-surface-950 text-primary-500 border-surface-700 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t border-l px-2.5 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
+								class="bg-surface-950 text-primary-500 border-surface-400 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-2.5 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
 							>
 								<IconExpand class="h-3 w-3" aria-hidden="true" />
 								View<span class="sr-only">, </span>
@@ -599,7 +599,7 @@
 												onclick={() => openLightbox(product, index)}
 											>
 												<span
-													class="bg-surface-950 text-surface-50 border-surface-700 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.18em] uppercase"
+													class="bg-surface-950 text-surface-50 border-surface-400 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.18em] uppercase"
 												>
 													<IconExpand class="h-3 w-3" aria-hidden="true" />
 													Tap to expand<span class="sr-only">, </span>
@@ -673,7 +673,7 @@
 														aria-pressed={isSelected}
 														class="inline-flex cursor-pointer items-center justify-center border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
 															? 'border-primary-500 bg-primary-500 text-surface-950'
-															: 'border-surface-700 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
+															: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
 														onclick={() => {
 															selectedVariantIdByProduct = {
 																...selectedVariantIdByProduct,
@@ -812,7 +812,7 @@
 											</p>
 											<div class="mt-2 flex items-center">
 												<div
-													class="border-surface-700 bg-surface-950 inline-flex items-center border-2"
+													class="border-surface-400 bg-surface-950 inline-flex items-center border-2"
 												>
 													<button
 														type="button"
@@ -840,7 +840,7 @@
 										</div>
 										<button
 											type="button"
-											class="border-surface-700 text-surface-300 hover:border-primary-500 hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 cursor-pointer items-center justify-center border-2 transition pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
+											class="border-surface-400 text-surface-300 hover:border-primary-500 hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 cursor-pointer items-center justify-center border-2 transition pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 											onclick={() => removeCartLine(line.variantId)}
 											aria-label={`Remove ${line.productName}`}
 										>
@@ -876,7 +876,7 @@
 								</div>
 								<a
 									href="/donate"
-									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center gap-2 border-2 px-5 py-3 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+									class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center gap-2 border-2 px-5 py-3 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 								>
 									<IconHeart class="h-4 w-4 shrink-0" />
 									<span>Donate to street safety</span>
@@ -939,7 +939,7 @@
 					{#if data.isAdmin}
 						<a
 							href="/merch/manage"
-							class="border-surface-700 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
 						>
 							Manage Merch Store
 						</a>
@@ -1230,7 +1230,7 @@
 							class="bg-surface-900 h-16 w-16 shrink-0 cursor-pointer border-2 p-1 transition {index ===
 							activeLightboxIndex
 								? 'border-primary-500 opacity-100'
-								: 'border-surface-700 opacity-60 hover:opacity-100'}"
+								: 'border-surface-500 opacity-80 hover:opacity-100'}"
 							onclick={() => (lightboxIndex = index)}
 							aria-label={`View image ${index + 1}`}
 						>
