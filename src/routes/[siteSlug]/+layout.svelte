@@ -587,26 +587,64 @@
 
 <style>
 	.microsite-shell {
-		color-scheme: light;
 		position: relative;
 		isolation: isolate;
+		color-scheme: light;
 		color: var(--ms-fg, var(--color-surface-50));
 		font-family: var(--base-font-family);
 		font-size: var(--base-font-size);
 		line-height: var(--base-line-height);
 		font-weight: var(--base-font-weight);
 		letter-spacing: var(--base-letter-spacing);
-		/* Re-map paired app tokens so microsites don't inherit main app palette pairings. */
-		--color-primary-950-50: var(--color-primary-950);
+		/* Re-map paired app tokens so microsites don't inherit main app palette or html.dark pairings. */
+		--color-primary-50-950: var(--color-primary-50);
+		--color-primary-100-900: var(--color-primary-100);
+		--color-primary-200-800: var(--color-primary-200);
+		--color-primary-300-700: var(--color-primary-300);
+		--color-primary-400-600: var(--color-primary-400);
+		--color-primary-600-400: var(--color-primary-600);
 		--color-primary-700-300: var(--color-primary-700);
+		--color-primary-800-200: var(--color-primary-800);
+		--color-primary-900-100: var(--color-primary-900);
+		--color-primary-950-50: var(--color-primary-950);
+		--color-secondary-50-950: var(--color-secondary-50);
+		--color-secondary-100-900: var(--color-secondary-100);
+		--color-secondary-200-800: var(--color-secondary-200);
+		--color-secondary-300-700: var(--color-secondary-300);
+		--color-secondary-400-600: var(--color-secondary-400);
+		--color-secondary-600-400: var(--color-secondary-600);
 		--color-secondary-700-300: var(--color-secondary-700);
+		--color-secondary-800-200: var(--color-secondary-800);
+		--color-secondary-900-100: var(--color-secondary-900);
+		--color-secondary-950-50: var(--color-secondary-950);
+		--color-tertiary-50-950: var(--color-tertiary-50);
+		--color-tertiary-100-900: var(--color-tertiary-100);
+		--color-tertiary-200-800: var(--color-tertiary-200);
+		--color-tertiary-300-700: var(--color-tertiary-300);
+		--color-tertiary-400-600: var(--color-tertiary-400);
+		--color-tertiary-600-400: var(--color-tertiary-600);
 		--color-tertiary-700-300: var(--color-tertiary-700);
-		--color-surface-950-50: var(--color-surface-950);
-		--color-surface-800-200: var(--color-surface-800);
-		--color-surface-700-300: var(--color-surface-700);
-		--color-surface-600-400: var(--color-surface-600);
-		--color-surface-100-900: var(--color-surface-100);
+		--color-tertiary-800-200: var(--color-tertiary-800);
+		--color-tertiary-900-100: var(--color-tertiary-900);
+		--color-tertiary-950-50: var(--color-tertiary-950);
 		--color-surface-50-950: var(--color-surface-50);
+		--color-surface-100-900: var(--color-surface-100);
+		--color-surface-200-800: var(--color-surface-200);
+		--color-surface-300-700: var(--color-surface-300);
+		--color-surface-400-600: var(--color-surface-400);
+		--color-surface-600-400: var(--color-surface-600);
+		--color-surface-700-300: var(--color-surface-700);
+		--color-surface-800-200: var(--color-surface-800);
+		--color-surface-900-100: var(--color-surface-900);
+		--color-surface-950-50: var(--color-surface-950);
+		--color-surface-contrast-100-900: var(--color-surface-contrast-100);
+		--color-success-50-950: var(--color-success-50);
+		--color-success-950-50: var(--color-success-950);
+		--color-warning-50-950: var(--color-warning-50);
+		--color-warning-950-50: var(--color-warning-950);
+		--color-error-50-950: var(--color-error-50);
+		--color-error-700-300: var(--color-error-700);
+		--color-error-950-50: var(--color-error-950);
 	}
 
 	.microsite-bg--cinematic {
@@ -809,16 +847,54 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	.microsite-shell[data-color-mode='dark'] {
 		color-scheme: dark;
-		--color-primary-950-50: var(--color-primary-50);
+		--color-primary-50-950: var(--color-primary-950);
+		--color-primary-100-900: var(--color-primary-900);
+		--color-primary-200-800: var(--color-primary-800);
+		--color-primary-300-700: var(--color-primary-700);
+		--color-primary-400-600: var(--color-primary-600);
+		--color-primary-600-400: var(--color-primary-400);
 		--color-primary-700-300: var(--color-primary-300);
+		--color-primary-800-200: var(--color-primary-200);
+		--color-primary-900-100: var(--color-primary-100);
+		--color-primary-950-50: var(--color-primary-50);
+		--color-secondary-50-950: var(--color-secondary-950);
+		--color-secondary-100-900: var(--color-secondary-900);
+		--color-secondary-200-800: var(--color-secondary-800);
+		--color-secondary-300-700: var(--color-secondary-700);
+		--color-secondary-400-600: var(--color-secondary-600);
+		--color-secondary-600-400: var(--color-secondary-400);
 		--color-secondary-700-300: var(--color-secondary-300);
+		--color-secondary-800-200: var(--color-secondary-200);
+		--color-secondary-900-100: var(--color-secondary-100);
+		--color-secondary-950-50: var(--color-secondary-50);
+		--color-tertiary-50-950: var(--color-tertiary-950);
+		--color-tertiary-100-900: var(--color-tertiary-900);
+		--color-tertiary-200-800: var(--color-tertiary-800);
+		--color-tertiary-300-700: var(--color-tertiary-700);
+		--color-tertiary-400-600: var(--color-tertiary-600);
+		--color-tertiary-600-400: var(--color-tertiary-400);
 		--color-tertiary-700-300: var(--color-tertiary-300);
-		--color-surface-950-50: var(--color-surface-50);
-		--color-surface-800-200: var(--color-surface-200);
-		--color-surface-700-300: var(--color-surface-300);
-		--color-surface-600-400: var(--color-surface-400);
-		--color-surface-100-900: var(--color-surface-900);
+		--color-tertiary-800-200: var(--color-tertiary-200);
+		--color-tertiary-900-100: var(--color-tertiary-100);
+		--color-tertiary-950-50: var(--color-tertiary-50);
 		--color-surface-50-950: var(--color-surface-950);
+		--color-surface-100-900: var(--color-surface-900);
+		--color-surface-200-800: var(--color-surface-800);
+		--color-surface-300-700: var(--color-surface-700);
+		--color-surface-400-600: var(--color-surface-600);
+		--color-surface-600-400: var(--color-surface-400);
+		--color-surface-700-300: var(--color-surface-300);
+		--color-surface-800-200: var(--color-surface-200);
+		--color-surface-900-100: var(--color-surface-100);
+		--color-surface-950-50: var(--color-surface-50);
+		--color-surface-contrast-100-900: var(--color-surface-contrast-900);
+		--color-success-50-950: var(--color-success-950);
+		--color-success-950-50: var(--color-success-50);
+		--color-warning-50-950: var(--color-warning-950);
+		--color-warning-950-50: var(--color-warning-50);
+		--color-error-50-950: var(--color-error-950);
+		--color-error-700-300: var(--color-error-300);
+		--color-error-950-50: var(--color-error-50);
 		--ms-fg: rgb(248 250 252 / 0.98);
 		--ms-mark: rgb(255 255 255 / 0.96);
 		--ms-title: rgb(255 255 255 / 0.97);
@@ -948,14 +1024,13 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-mark__fallback {
-		background: linear-gradient(
-			135deg,
-			var(--color-primary-500),
-			color-mix(in oklab, var(--color-secondary-500) 85%, white 15%)
-		);
+		background: var(--color-primary-500);
 	}
 
-	.microsite-mark__initial,
+	.microsite-mark__initial {
+		color: var(--color-primary-contrast-500);
+	}
+
 	.microsite-mark__text {
 		color: var(--ms-mark);
 	}
@@ -1847,7 +1922,12 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		inset: 0 0 auto;
 		z-index: 30;
 		padding-bottom: 0.75rem;
-		background: linear-gradient(180deg, rgb(7 25 35 / 0.62), transparent);
+		background: linear-gradient(
+			180deg,
+			rgb(7 25 35 / 0.82) 0%,
+			rgb(7 25 35 / 0.54) 62%,
+			transparent 100%
+		);
 	}
 
 	.microsite-shell.site-advocacy-home .microsite-nav-offset {
@@ -1922,13 +2002,6 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	.microsite-shell.site-advocacy-home .microsite-mobile-community-link {
 		border-top-color: rgb(11 37 51 / 0.14);
 		color: #1d536b;
-	}
-
-	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-theme-btn,
-	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-menu-btn {
-		border-color: #6f95a3;
-		background: #103341;
-		color: #ffffff;
 	}
 
 	.microsite-shell.site-advocacy-home[data-color-mode='dark'] .microsite-theme-btn,
