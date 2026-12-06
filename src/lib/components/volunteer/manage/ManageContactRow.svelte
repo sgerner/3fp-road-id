@@ -68,22 +68,22 @@
 			{#if trimmedEmail}
 				<a
 					href={`mailto:${trimmedEmail}`}
-					aria-label={`Email ${name || 'volunteer'} at ${trimmedEmail}`}
 					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 min-w-11 items-center gap-2 rounded-none border-2 px-3 py-2 text-xs font-bold transition-colors hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2"
 				>
 					<IconMail class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span class="min-w-0 truncate">{trimmedEmail}</span>
+					<span class="sr-only">, email {name || 'volunteer'}</span>
 				</a>
 			{/if}
 
 			{#if trimmedPhone}
 				<a
 					href={`tel:${trimmedPhone}`}
-					aria-label={`Call ${name || 'volunteer'} at ${formatPhoneNumber(trimmedPhone)}`}
 					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 min-w-11 items-center gap-2 rounded-none border-2 px-3 py-2 text-xs font-bold tabular-nums transition-colors hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2"
 				>
 					<IconPhone class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span class="min-w-0 truncate">{formatPhoneNumber(trimmedPhone)}</span>
+					<span class="sr-only">, call {name || 'volunteer'}</span>
 				</a>
 			{/if}
 		</div>
@@ -95,13 +95,12 @@
 				<button
 					type="button"
 					aria-expanded={isEmergencyOpen}
-					aria-label={`Emergency contact for ${name || 'volunteer'}`}
 					onclick={handleToggleEmergency}
 					class="border-tertiary-400 bg-surface-950 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 w-full min-w-11 items-center justify-between gap-2 rounded-none border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:w-auto"
 				>
 					<span class="inline-flex items-center gap-2">
 						<IconShieldAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Emergency Contact</span>
+						<span>Emergency Contact<span class="sr-only"> for {name || 'volunteer'}</span></span>
 					</span>
 					<IconChevronDown
 						class={`h-4 w-4 shrink-0 transition-transform ${isEmergencyOpen ? 'rotate-180' : ''}`}
@@ -120,11 +119,14 @@
 						{#if trimmedEmergencyPhone}
 							<a
 								href={`tel:${trimmedEmergencyPhone}`}
-								aria-label={`Call emergency contact ${trimmedEmergencyName || 'for ' + name} at ${formatPhoneNumber(trimmedEmergencyPhone)}`}
 								class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 w-full min-w-11 items-center gap-2 rounded-none border-2 px-3 py-2 text-xs font-bold tabular-nums transition-colors hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 sm:w-auto"
 							>
 								<IconPhone class="h-4 w-4 shrink-0" aria-hidden="true" />
 								<span class="min-w-0 truncate">{formatPhoneNumber(trimmedEmergencyPhone)}</span>
+								<span class="sr-only"
+									>, call emergency contact {trimmedEmergencyName ||
+										`for ${name || 'volunteer'}`}</span
+								>
 							</a>
 						{/if}
 					</div>
@@ -141,11 +143,13 @@
 				{#if trimmedEmergencyPhone}
 					<a
 						href={`tel:${trimmedEmergencyPhone}`}
-						aria-label={`Call emergency contact ${trimmedEmergencyName || 'for ' + name} at ${formatPhoneNumber(trimmedEmergencyPhone)}`}
 						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 w-full min-w-11 items-center gap-2 rounded-none border-2 px-3 py-2 text-xs font-bold tabular-nums transition-colors hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 sm:w-auto"
 					>
 						<IconPhone class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span class="min-w-0 truncate">{formatPhoneNumber(trimmedEmergencyPhone)}</span>
+						<span class="sr-only"
+							>, call emergency contact {trimmedEmergencyName || `for ${name || 'volunteer'}`}</span
+						>
 					</a>
 				{/if}
 			</div>

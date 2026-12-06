@@ -82,15 +82,17 @@
 			{#each customQuestions as question, idx (question.id)}
 				<div class="card border-surface-500/15 bg-surface-200-800/20 min-w-0 border p-4 sm:p-5">
 					<div class="mb-4 flex items-center justify-between gap-2">
-						<h3 class="text-base font-bold">Question {idx + 1}</h3>
+						<h3 id={`question-heading-${question.id}`} class="text-base font-bold">
+							Question {idx + 1}
+						</h3>
 						<button
 							type="button"
 							class="btn btn-sm preset-tonal-error flex min-h-11 min-w-11 items-center justify-center gap-2"
-							aria-label={`Remove question ${idx + 1}`}
 							onclick={() => onRemoveQuestion(question.id)}
 						>
-							<IconTrash class="h-4 w-4" />
-							<span class="hidden sm:inline">Remove</span>
+							<IconTrash class="h-4 w-4" aria-hidden="true" />
+							<span class="max-sm:sr-only">Remove</span>
+							<span class="sr-only"> question {idx + 1}</span>
 						</button>
 					</div>
 					<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
@@ -125,15 +127,21 @@
 							</select>
 						</div>
 						<div class="flex min-w-0 flex-col gap-1.5">
-							<span class="text-surface-800-200 text-sm font-medium">Required?</span>
+							<span
+								id={`question-required-prompt-${question.id}`}
+								class="text-surface-800-200 text-sm font-medium">Required?</span
+							>
 							<div class="flex min-h-11 items-center gap-3">
 								<Toggle
 									name={`question-required-${question.id}`}
-									ariaLabel="Mark question as required"
+									ariaLabelledby={`question-required-prompt-${question.id} question-required-label-${question.id} question-heading-${question.id}`}
 									checked={question.isRequired}
 									onChange={(v) => onUpdateQuestion(question.id, { isRequired: v })}
 								/>
-								<span class="text-surface-800-200 text-sm">Required</span>
+								<span
+									id={`question-required-label-${question.id}`}
+									class="text-surface-800-200 text-sm">Required</span
+								>
 							</div>
 						</div>
 						<div class="flex min-w-0 flex-col gap-1.5 md:col-span-2">

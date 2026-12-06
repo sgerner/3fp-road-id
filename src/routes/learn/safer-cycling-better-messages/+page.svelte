@@ -936,9 +936,8 @@
 
 			<div class="reading-toolbar" role="region" aria-label="Chapter controls">
 				<label class="chapter-jump">
-					Chapter
+					Chapter<span class="sr-only">, jump to a report chapter</span>
 					<select
-						aria-label="Jump to a report chapter"
 						value={report.sections.find(
 							(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
 						)?.id || ''}

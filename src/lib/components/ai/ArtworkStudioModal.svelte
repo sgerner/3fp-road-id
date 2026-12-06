@@ -875,14 +875,17 @@
 									class="artwork-candidate-thumb"
 									class:artwork-candidate-thumb--selected={isSelected}
 									aria-pressed={isSelected}
-									aria-label={`Select candidate ${index + 1}: ${candidate.styleLabel}`}
 									onclick={(event) => selectSessionCandidate(candidate, index, event)}
 								>
 									<img src={candidate.url} alt="" class="aspect-[16/9] w-full object-cover" />
 									<span class="artwork-candidate-caption">
-										<span class="truncate">{candidate.styleLabel}</span>
+										<span class="truncate"
+											>{candidate.styleLabel}<span class="sr-only"
+												>, select candidate {index + 1}</span
+											></span
+										>
 										{#if isSelected}
-											<IconCheck class="text-primary-400 h-3.5 w-3.5 shrink-0" />
+											<IconCheck class="text-primary-400 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 										{/if}
 									</span>
 								</button>

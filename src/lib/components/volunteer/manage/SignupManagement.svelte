@@ -1669,10 +1669,12 @@
 						item.volunteer.emergencyContactName ||
 						item.volunteer.emergencyContactPhone
 					)}
-					{@const detailsAriaLabel =
-						item.hasMultipleShifts && group.timeLabel
-							? `${volunteerLabel} (${statusLabel(item.assignment.status)}), ${group.timeLabel} — ${isExpanded ? 'hide' : 'show'} contact details`
-							: `${volunteerLabel} (${statusLabel(item.assignment.status)}) — ${isExpanded ? 'hide' : 'show'} contact details`}
+					{@const shiftContextLabel =
+						item.shiftDetails.optionLabel ||
+						(item.hasMultipleShifts && group.timeLabel ? group.timeLabel : '')}
+					{@const detailsSrSuffix = shiftContextLabel
+						? `, ${shiftContextLabel} — ${isExpanded ? 'hide' : 'show'} contact details`
+						: ` — ${isExpanded ? 'hide' : 'show'} contact details`}
 					{@const canApprove =
 						normalizedRowStatus !== 'approved' &&
 						normalizedRowStatus !== 'checked_in' &&
@@ -1715,7 +1717,6 @@
 								type="button"
 								aria-expanded={isExpanded}
 								aria-controls={isExpanded ? detailsId : undefined}
-								aria-label={detailsAriaLabel}
 								onclick={() => toggleRow(item.key)}
 								class="hover:bg-surface-800 focus-visible:outline-primary-500 flex min-h-[44px] min-w-[44px] flex-1 items-center justify-between gap-3 px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 							>
@@ -1728,9 +1729,13 @@
 									</span>
 									<span class="min-w-0 flex-1">
 										<span class="flex flex-wrap items-center gap-1.5">
-											<span class="text-surface-50 text-sm font-black break-words">
-												{item.volunteer.name}
-											</span>
+											{#if item.volunteer.name}
+												<span class="text-surface-50 text-sm font-black break-words">
+													{item.volunteer.name}
+												</span>
+											{:else}
+												<span class="sr-only">{volunteerLabel}</span>
+											{/if}
 											{#if item.hasMultipleShifts}
 												<span
 													class="border-secondary-300 bg-surface-950 text-surface-50 border px-1.5 py-0.5 text-[10px] font-black tracking-wide uppercase"
@@ -1773,6 +1778,7 @@
 												</span>
 											{/if}
 										</span>
+										<span class="sr-only">{detailsSrSuffix}</span>
 									</span>
 								</span>
 								<IconChevronDown

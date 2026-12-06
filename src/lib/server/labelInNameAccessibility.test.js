@@ -32,20 +32,33 @@ const SVG_DATA_IMAGE =
 	);
 
 const UPDATED_SVELTE_FILES = new Set([
+	'src/lib/components/ai/ArtworkStudioModal.svelte',
 	'src/lib/components/ai/CoverMediaField.svelte',
 	'src/lib/components/ai/GlobalAssistant.svelte',
 	'src/lib/components/ai/LazyGlobalAssistant.svelte',
 	'src/lib/components/groups/GroupEmailCanvas.svelte',
+	'src/lib/components/groups/GroupNewsEditorForm.svelte',
 	'src/lib/components/groups/GroupSiteBlockEditor.svelte',
 	'src/lib/components/groups/GroupSocialManager.svelte',
 	'src/lib/components/learn/LearnMediaUploader.svelte',
 	'src/lib/components/ride/RideEditor.svelte',
 	'src/lib/components/safety-report/DesignGallery.svelte',
 	'src/lib/components/ui/PositionAssignmentBar.svelte',
+	'src/lib/components/ui/Toggle.svelte',
+	'src/lib/components/volunteer/CommunicationsStep.svelte',
+	'src/lib/components/volunteer/HostNotificationSettings.svelte',
+	'src/lib/components/volunteer/SignupQuestionsSection.svelte',
 	'src/lib/components/volunteer/manage/ManageActionButton.svelte',
+	'src/lib/components/volunteer/manage/ManageContactRow.svelte',
+	'src/lib/components/volunteer/manage/SignupManagement.svelte',
+	'src/routes/+layout.svelte',
 	'src/routes/[siteSlug]/+page.svelte',
+	'src/routes/admin/signature/+page.svelte',
 	'src/routes/groups/[slug]/manage/accounting/+page.svelte',
-	'src/routes/merch/+page.svelte'
+	'src/routes/groups/[slug]/manage/membership/+page.svelte',
+	'src/routes/learn/safer-cycling-better-messages/+page.svelte',
+	'src/routes/merch/+page.svelte',
+	'src/routes/ride/widget/+page.svelte'
 ]);
 
 const ALLOWED_TOOLBAR_PREFIX_LABELS = new Set([
@@ -138,13 +151,25 @@ async function collectControlAccessibilitySnapshot(context, page) {
 	await page.evaluate(() => {
 		let nextId = 1;
 		for (const el of document.querySelectorAll(
-			'button, a[href], [role="button"], [role="link"], [role="tab"], [role="menuitem"]'
+			'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="switch"]'
 		)) {
 			el.setAttribute('data-a11y-probe-id', String(nextId++));
 		}
 	});
 
 	const domControls = await page.evaluate(() => {
+		function isClippedSrOnly(el, style) {
+			if (!(el instanceof Element)) return false;
+			if (el.classList.contains('sr-only')) return true;
+			const cs = style || window.getComputedStyle(el);
+			return (
+				(cs.position === 'absolute' || cs.position === 'fixed') &&
+				cs.overflow === 'hidden' &&
+				parseFloat(cs.width) <= 1 &&
+				parseFloat(cs.height) <= 1
+			);
+		}
+
 		function isElementHidden(el) {
 			if (!(el instanceof Element)) return false;
 			if (el.closest('[hidden], [inert], [aria-hidden="true"], dialog:not([open])')) return true;
@@ -158,7 +183,9 @@ async function collectControlAccessibilitySnapshot(context, page) {
 			return rect.width === 0 && rect.height === 0;
 		}
 
-		function extractVisibleText(root) {
+		function extractVisibleText(root, options = {}) {
+			if (!(root instanceof Element)) return '';
+			const skipControls = Boolean(options.skipControls);
 			const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
 				acceptNode(node) {
 					const parent = node.parentElement;
@@ -170,14 +197,32 @@ async function collectControlAccessibilitySnapshot(context, page) {
 					) {
 						return NodeFilter.FILTER_REJECT;
 					}
+					if (skipControls) {
+						const nestedControl = parent.closest('input, select, textarea, button');
+						if (nestedControl && nestedControl !== root && root.contains(nestedControl)) {
+							return NodeFilter.FILTER_REJECT;
+						}
+					}
 					/** @type {HTMLElement | null} */
 					let cursor = parent;
 					while (cursor && cursor !== root) {
 						const cs = window.getComputedStyle(cursor);
-						if (cs.display === 'none' || cs.visibility === 'hidden') {
+						if (
+							cs.display === 'none' ||
+							cs.visibility === 'hidden' ||
+							isClippedSrOnly(cursor, cs)
+						) {
 							return NodeFilter.FILTER_REJECT;
 						}
 						cursor = cursor.parentElement;
+					}
+					const rootStyle = window.getComputedStyle(root);
+					if (
+						rootStyle.display === 'none' ||
+						rootStyle.visibility === 'hidden' ||
+						isClippedSrOnly(root, rootStyle)
+					) {
+						return NodeFilter.FILTER_REJECT;
 					}
 					return NodeFilter.FILTER_ACCEPT;
 				}
@@ -192,15 +237,62 @@ async function collectControlAccessibilitySnapshot(context, page) {
 			return chunks.join(' ').replace(/\s+/g, ' ').trim();
 		}
 
+		function extractReferencedLabelText(el) {
+			const labelledby = (el.getAttribute('aria-labelledby') || '').trim();
+			if (labelledby) {
+				const parts = labelledby
+					.split(/\s+/)
+					.map((id) => {
+						const target = id ? document.getElementById(id) : null;
+						if (!target || isElementHidden(target)) return '';
+						return extractVisibleText(target, { skipControls: true });
+					})
+					.filter(Boolean);
+				if (parts.length > 0) return parts.join(' ').replace(/\s+/g, ' ').trim();
+			}
+
+			if (
+				el instanceof HTMLInputElement ||
+				el instanceof HTMLSelectElement ||
+				el instanceof HTMLTextAreaElement
+			) {
+				const labels = Array.from(el.labels || []);
+				const labelParts = labels
+					.filter((lbl) => !isElementHidden(lbl))
+					.map((lbl) => extractVisibleText(lbl, { skipControls: true }))
+					.filter(Boolean);
+				if (labelParts.length > 0) return labelParts.join(' ').replace(/\s+/g, ' ').trim();
+			}
+
+			const wrappingLabel = el.closest('label');
+			if (wrappingLabel && !isElementHidden(wrappingLabel)) {
+				return extractVisibleText(wrappingLabel, { skipControls: true });
+			}
+			return '';
+		}
+
+		function resolveControlVisibleText(el) {
+			const tag = el.tagName.toLowerCase();
+			if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+				return extractReferencedLabelText(el);
+			}
+			const ownText = extractVisibleText(el);
+			if (ownText) return ownText;
+			return extractReferencedLabelText(el);
+		}
+
 		const items = [];
 		for (const el of document.querySelectorAll('[data-a11y-probe-id]')) {
 			if (isElementHidden(el)) continue;
 			items.push({
 				probeId: el.getAttribute('data-a11y-probe-id') || '',
+				id: el.id || '',
+				nameAttr: el.getAttribute('name') || '',
 				tag: el.tagName.toLowerCase(),
 				role: el.getAttribute('role') || '',
 				ariaLabel: el.getAttribute('aria-label'),
-				visibleText: extractVisibleText(el),
+				ariaLabelledby: el.getAttribute('aria-labelledby'),
+				visibleText: resolveControlVisibleText(el),
 				className: typeof el.className === 'string' ? el.className : '',
 				inAssistantLane: Boolean(el.closest('.assistant-lane-root'))
 			});
@@ -266,6 +358,9 @@ async function collectControlAccessibilitySnapshot(context, page) {
 		const axName = String(axNode?.name?.value ?? '')
 			.replace(/\s+/g, ' ')
 			.trim();
+		const axDescription = String(axNode?.description?.value ?? '')
+			.replace(/\s+/g, ' ')
+			.trim();
 		const normVisible = normalizeLabelText(ctrl.visibleText);
 		const normAxName = normalizeLabelText(axName);
 		const strippedSymbolsVisible = normVisible.replace(/^\+$/, '').trim();
@@ -274,6 +369,7 @@ async function collectControlAccessibilitySnapshot(context, page) {
 			...ctrl,
 			axRole: axNode?.role?.value || '',
 			axName,
+			axDescription,
 			normVisible: strippedSymbolsVisible,
 			normAxName,
 			containsVisibleLabel: !strippedSymbolsVisible || normAxName.includes(strippedSymbolsVisible),
@@ -588,6 +684,114 @@ before(async () => {
 				window.__BOOT_ERROR = String(err?.stack || err);
 				window.__TEST_READY = true;
 			}
+		`,
+		'virtual:audited-controls-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import Toggle from '/src/lib/components/ui/Toggle.svelte';
+			import HostNotificationSettings from '/src/lib/components/volunteer/HostNotificationSettings.svelte';
+			import SignupQuestionsSection from '/src/lib/components/volunteer/SignupQuestionsSection.svelte';
+			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+			import SignupManagement from '/src/lib/components/volunteer/manage/SignupManagement.svelte';
+			import ManageContactRow from '/src/lib/components/volunteer/manage/ManageContactRow.svelte';
+			import GroupNewsEditorForm from '/src/lib/components/groups/GroupNewsEditorForm.svelte';
+			import ArtworkStudioModal from '/src/lib/components/ai/ArtworkStudioModal.svelte';
+			import SignaturePage from '/src/routes/admin/signature/+page.svelte';
+			import RideWidgetPage from '/src/routes/ride/widget/+page.svelte';
+			import MembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
+			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+
+			try {
+				const fixture = window.__FIXTURE_DATA;
+				mount(Toggle, {
+					target: document.getElementById('mount-toggle-fallback'),
+					props: {
+						name: 'standalone-toggle',
+						ariaLabel: 'Standalone toggle',
+						checked: true
+					}
+				});
+				mount(Toggle, {
+					target: document.getElementById('mount-toggle-external-id'),
+					props: {
+						id: 'external-id-switch',
+						name: 'external-id-switch',
+						checked: false
+					}
+				});
+				mount(HostNotificationSettings, {
+					target: document.getElementById('mount-host-notifications'),
+					props: {
+						value: { register: true, cancel: false },
+						onChange: () => {}
+					}
+				});
+				mount(SignupQuestionsSection, {
+					target: document.getElementById('mount-signup-questions'),
+					props: {
+						customQuestions: fixture.customQuestions,
+						opportunities: fixture.opportunities,
+						fieldTypeOptions: ['text', 'select']
+					}
+				});
+				mount(CommunicationsStep, {
+					target: document.getElementById('mount-communications'),
+					props: fixture.communicationsProps
+				});
+				mount(SignaturePage, {
+					target: document.getElementById('mount-signature'),
+					props: { data: { profile: { full_name: 'Alex Rider', email: 'alex@3fp.org' } } }
+				});
+				mount(RideWidgetPage, {
+					target: document.getElementById('mount-ride-widget'),
+					props: { data: { organizations: [], preselectedOrganization: null } }
+				});
+				mount(GroupNewsEditorForm, {
+					target: document.getElementById('mount-group-news'),
+					props: {
+						group: fixture.group,
+						values: { title: 'Monthly Social Ride', summary: '', bodyMarkdown: 'Bring lights.' },
+						memberEmailCount: 18,
+						memberEmailCountsByStatus: { active: 18 }
+					}
+				});
+				mount(SignupManagement, {
+					target: document.getElementById('mount-signup-management'),
+					props: fixture.signupManagementProps
+				});
+				mount(ManageContactRow, {
+					target: document.getElementById('mount-collapsible-contact'),
+					props: {
+						name: 'Marco Diaz',
+						email: 'marco@example.org',
+						phone: '4805550177',
+						emergencyContactName: 'Elena Diaz',
+						emergencyContactPhone: '4805550188',
+						collapsibleEmergency: true
+					}
+				});
+				mount(MembershipPage, {
+					target: document.getElementById('mount-membership'),
+					props: { data: fixture.membershipData }
+				});
+				mount(AccountingPage, {
+					target: document.getElementById('mount-accounting'),
+					props: { data: fixture.accountingData, form: null }
+				});
+				window.__MOUNT_ARTWORK_STUDIO = () => {
+					mount(ArtworkStudioModal, {
+						target: document.getElementById('mount-artwork-studio'),
+						props: {
+							open: true,
+							candidates: fixture.artworkCandidates
+						}
+					});
+				};
+				window.__TEST_READY = true;
+			} catch (err) {
+				window.__BOOT_ERROR = String(err?.stack || err);
+				window.__TEST_READY = true;
+			}
 		`
 	};
 
@@ -683,8 +887,19 @@ before(async () => {
 				'src/lib/components/learn/LearnMediaUploader.svelte',
 				'src/lib/components/ui/PositionAssignmentBar.svelte',
 				'src/lib/components/volunteer/manage/ManageActionButton.svelte',
+				'src/lib/components/volunteer/manage/ManageContactRow.svelte',
+				'src/lib/components/volunteer/manage/SignupManagement.svelte',
+				'src/lib/components/volunteer/HostNotificationSettings.svelte',
+				'src/lib/components/volunteer/SignupQuestionsSection.svelte',
+				'src/lib/components/volunteer/CommunicationsStep.svelte',
 				'src/lib/components/groups/GroupEmailCanvas.svelte',
-				'src/lib/components/groups/GroupSiteBlockEditor.svelte'
+				'src/lib/components/groups/GroupNewsEditorForm.svelte',
+				'src/lib/components/groups/GroupSiteBlockEditor.svelte',
+				'src/lib/components/ai/ArtworkStudioModal.svelte',
+				'src/routes/admin/signature/+page.svelte',
+				'src/routes/ride/widget/+page.svelte',
+				'src/routes/groups/[slug]/manage/membership/+page.svelte',
+				'src/routes/groups/[slug]/manage/accounting/+page.svelte'
 			]
 		},
 		plugins: [
@@ -870,7 +1085,7 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 		};
 
 		// Collects static text branches, using '\0' as a placeholder where dynamic ExpressionTags appear
-		const collectVisibleTextBranches = (nodes) => {
+		const collectVisibleTextBranches = (nodes, { skipControls = false } = {}) => {
 			let branches = [''];
 			for (const child of nodes || []) {
 				if (child.type === 'Text') {
@@ -890,7 +1105,16 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 					) {
 						continue;
 					}
-					const sub = collectVisibleTextBranches(child.fragment?.nodes);
+					if (
+						skipControls &&
+						(child.name === 'input' ||
+							child.name === 'select' ||
+							child.name === 'textarea' ||
+							child.name === 'button')
+					) {
+						continue;
+					}
+					const sub = collectVisibleTextBranches(child.fragment?.nodes, { skipControls });
 					const combined = [];
 					for (const prefix of branches) {
 						for (const suffix of sub) {
@@ -899,8 +1123,10 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 					}
 					branches = combined;
 				} else if (child.type === 'IfBlock') {
-					const cons = collectVisibleTextBranches(child.consequent?.nodes);
-					const alt = child.alternate ? collectVisibleTextBranches(child.alternate.nodes) : [''];
+					const cons = collectVisibleTextBranches(child.consequent?.nodes, { skipControls });
+					const alt = child.alternate
+						? collectVisibleTextBranches(child.alternate.nodes, { skipControls })
+						: [''];
 					const sub = [...cons, ...alt];
 					const combined = [];
 					for (const prefix of branches) {
@@ -914,29 +1140,115 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 			return branches;
 		};
 
-		const visit = (node) => {
+		/** @type {Map<string, string[]>} */
+		const externalLabelsByForExpr = new Map();
+		const indexExternalLabels = (node) => {
 			if (!node || typeof node !== 'object') return;
+			if (node.type === 'RegularElement' && node.name === 'label' && !hasSrOnlyClass(node)) {
+				const forAttr = getAttr(node, 'for');
+				if (forAttr) {
+					const rawTarget = source.slice(forAttr.start, forAttr.end).replace(/^for=/, '');
+					const branches = collectVisibleTextBranches(node.fragment?.nodes, { skipControls: true });
+					const prev = externalLabelsByForExpr.get(rawTarget) || [];
+					externalLabelsByForExpr.set(rawTarget, [...prev, ...branches]);
+				}
+			}
+			for (const key of Object.keys(node)) {
+				const value = node[key];
+				if (Array.isArray(value)) value.forEach(indexExternalLabels);
+				else if (value && typeof value === 'object') indexExternalLabels(value);
+			}
+		};
+		indexExternalLabels(ast.fragment);
+
+		/**
+		 * @param {any} node
+		 * @param {any} [ancestorLabel]
+		 * @param {any} [parentElement]
+		 */
+		const visit = (node, ancestorLabel = null, parentElement = null) => {
+			if (!node || typeof node !== 'object') return;
+			const nextAncestorLabel =
+				node.type === 'RegularElement' && node.name === 'label' && !hasSrOnlyClass(node)
+					? node
+					: ancestorLabel;
+			const nextParentElement = node.type === 'RegularElement' ? node : parentElement;
+
 			if (node.type === 'RegularElement' || node.type === 'Component') {
 				const roleAttr = getAttr(node, 'role');
 				const roleText =
 					roleAttr && Array.isArray(roleAttr.value) && roleAttr.value[0]?.type === 'Text'
 						? roleAttr.value[0].data
 						: '';
+				const typeAttr = getAttr(node, 'type');
+				const typeText =
+					typeAttr && Array.isArray(typeAttr.value) && typeAttr.value[0]?.type === 'Text'
+						? typeAttr.value[0].data
+						: '';
+				const isFormOrSwitchControl =
+					(node.name === 'input' && typeText !== 'hidden') ||
+					node.name === 'select' ||
+					node.name === 'textarea' ||
+					roleText === 'switch' ||
+					(node.name === 'Toggle' && relPath !== 'src/lib/components/ui/Toggle.svelte');
 				const isInteractiveControl =
 					node.name === 'button' ||
 					node.name === 'a' ||
 					roleText === 'button' ||
 					roleText === 'link' ||
+					roleText === 'tab' ||
+					roleText === 'menuitem' ||
+					isFormOrSwitchControl ||
 					(node.name === 'ManageActionButton' && !isTruthyStaticAttr(node, 'iconOnly'));
 
 				const ariaAttr =
 					getAttr(node, 'aria-label') ||
-					(node.name === 'ManageActionButton' ? getAttr(node, 'ariaLabel') : null);
+					(node.name === 'ManageActionButton' || node.name === 'Toggle'
+						? getAttr(node, 'ariaLabel')
+						: null);
 
 				if (isInteractiveControl && ariaAttr) {
 					const rawAria = source.slice(ariaAttr.start, ariaAttr.end);
 					const line = source.slice(0, node.start).split('\n').length;
-					const visibleSegments = collectVisibleTextBranches(node.fragment?.nodes)
+
+					let candidateBranches =
+						node.name === 'input' ||
+						node.name === 'select' ||
+						node.name === 'textarea' ||
+						node.name === 'Toggle'
+							? []
+							: collectVisibleTextBranches(node.fragment?.nodes);
+
+					const idAttr = getAttr(node, 'id');
+					if (idAttr) {
+						const rawId = source.slice(idAttr.start, idAttr.end).replace(/^id=/, '');
+						const extBranches = externalLabelsByForExpr.get(rawId);
+						if (extBranches?.length) {
+							candidateBranches = [...candidateBranches, ...extBranches];
+						}
+					}
+
+					if (ancestorLabel) {
+						candidateBranches = [
+							...candidateBranches,
+							...collectVisibleTextBranches(ancestorLabel.fragment?.nodes, { skipControls: true })
+						];
+					}
+
+					if (
+						node.name === 'Toggle' &&
+						parentElement &&
+						!getAttr(node, 'ariaLabelledby') &&
+						!getAttr(node, 'id')
+					) {
+						const siblingNodes = (parentElement.fragment?.nodes || []).filter((n) => n !== node);
+						candidateBranches = [
+							...candidateBranches,
+							...collectVisibleTextBranches(siblingNodes, { skipControls: true })
+						];
+					}
+
+					const visibleSegments = candidateBranches
 						.flatMap((branch) => branch.split('\0'))
 						.map((text) => normalizeLabelText(text).replace(/^\+$/, '').trim())
 						.filter((text) => /[a-z]{2,}/i.test(text));
@@ -948,7 +1260,11 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 							ariaAttr.value[0].type === 'Text'
 								? ariaAttr.value[0].data
 								: '';
-						if (!ALLOWED_TOOLBAR_PREFIX_LABELS.has(staticAriaText)) {
+						const isExactResponsiveDuplicate =
+							Boolean(staticAriaText) &&
+							visibleSegments.length === 1 &&
+							normalizeLabelText(staticAriaText) === visibleSegments[0];
+						if (!ALLOWED_TOOLBAR_PREFIX_LABELS.has(staticAriaText) && !isExactResponsiveDuplicate) {
 							violations.push(
 								`${relPath}:${line} reintroduced aria-label (${rawAria}) on control with visible text "${visibleSegments.join(' | ')}"`
 							);
@@ -957,13 +1273,6 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 
 					const normalizedAriaRaw = normalizeLabelText(rawAria);
 					for (const segment of new Set(visibleSegments)) {
-						// SignupManagement row disclosure button uses pre-existing @const detailsAriaLabel
-						if (
-							relPath === 'src/lib/components/volunteer/manage/SignupManagement.svelte' &&
-							rawAria === 'aria-label={detailsAriaLabel}'
-						) {
-							continue;
-						}
 						if (!normalizedAriaRaw.includes(segment)) {
 							violations.push(
 								`${relPath}:${line} visible text "${segment}" is missing from ${rawAria}`
@@ -975,8 +1284,10 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 
 			for (const key of Object.keys(node)) {
 				const value = node[key];
-				if (Array.isArray(value)) value.forEach(visit);
-				else if (value && typeof value === 'object') visit(value);
+				if (Array.isArray(value))
+					value.forEach((child) => visit(child, nextAncestorLabel, nextParentElement));
+				else if (value && typeof value === 'object')
+					visit(value, nextAncestorLabel, nextParentElement);
 			}
 		};
 
@@ -1159,6 +1470,23 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 				assert.doesNotMatch(link.axName, /[↓↗]/);
 			}
 		}
+
+		// Switch to Read view on safety report and verify Chapter select starts with "Chapter"
+		await page.locator('#tab-read').click();
+		await page.locator('.chapter-jump select').waitFor({ state: 'visible' });
+		const readSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		const readFailures = readSnapshot.filter((item) => !item.containsVisibleLabel);
+		assert.deepEqual(
+			readFailures,
+			[],
+			'Expected zero SC 2.5.3 failures on /learn/safer-cycling-better-messages#read'
+		);
+		const chapterSelect = readSnapshot.find(
+			(item) => item.tag === 'select' && /^Chapter$/i.test(item.visibleText)
+		);
+		assert.ok(chapterSelect, 'Expected Chapter select on safety report Read tab');
+		assert.equal(chapterSelect.startsWithVisibleLabel, true);
+		assert.match(chapterSelect.axName, /^Chapter\s*,\s*jump to a report chapter$/i);
 
 		// 4. Partner microsite (/tempe-bicycle-action-group)
 		const tbagGroup = {
@@ -1453,9 +1781,20 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		await page.locator('.assistant-lane-root button').click();
 		await page.waitForSelector('.assistant-lane-dialog');
 		const openSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		const openFailures = openSnapshot.filter((item) => !item.containsVisibleLabel);
+		assert.deepEqual(
+			openFailures,
+			[],
+			'Expected zero SC 2.5.3 failures inside open GlobalAssistant'
+		);
 		const openToggle = openSnapshot.find((c) => /^Close 3FP assistant$/i.test(c.axName));
 		assert.ok(openToggle, 'Expected open GlobalAssistant icon-only close trigger');
 		assert.equal(openToggle.visibleText, '');
+		const assistantInput = openSnapshot.find((c) => c.id === 'assistant-message-input');
+		assert.ok(assistantInput, 'Expected #assistant-message-input in open GlobalAssistant');
+		assert.equal(assistantInput.visibleText, 'Ask 3FP Assistant');
+		assert.equal(assistantInput.startsWithVisibleLabel, true);
+		assert.match(assistantInput.axName, /^Ask 3FP Assistant\s*\(This article\)$/i);
 	} finally {
 		await context.close();
 	}
@@ -1642,5 +1981,496 @@ test('GroupEmailCanvas and GroupSiteBlockEditor expose block headings and copy a
 		assert.deepEqual(dragResult, ['hero', 'gallery', 'story']);
 	} finally {
 		await context.close();
+	}
+});
+
+test('Toggle callers, authenticated profile trigger, /ride/widget switches, GroupNewsEditorForm, SignupManagement + ManageContactRow, studio inputs, and ArtworkStudioModal expose prefix-matching accessible names with zero SC 2.5.3 failures', async (t) => {
+	const browser = await sharedHarness.getBrowser(t);
+	if (!browser) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	try {
+		// 1. Authenticated +layout.svelte profile-trigger on desktop (1280x900) and mobile (375x812)
+		const jwtHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString(
+			'base64url'
+		);
+		const exp = Math.floor(Date.now() / 1000) + 3600;
+		const jwtPayload = Buffer.from(
+			JSON.stringify({
+				sub: 'user-alex',
+				email: 'alex@3fp.org',
+				role: 'authenticated',
+				aud: 'authenticated',
+				exp
+			})
+		).toString('base64url');
+		const mockAccessToken = `${jwtHeader}.${jwtPayload}.sig`;
+		await context.addInitScript(
+			({ token, expiresAt }) => {
+				window.localStorage.setItem(
+					'sb-example-auth-token',
+					JSON.stringify({
+						access_token: token,
+						refresh_token: 'mock-refresh-token',
+						expires_in: 3600,
+						expires_at: expiresAt,
+						token_type: 'bearer',
+						user: {
+							id: 'user-alex',
+							aud: 'authenticated',
+							role: 'authenticated',
+							email: 'alex@3fp.org',
+							user_metadata: { full_name: 'Alex Rider' }
+						}
+					})
+				);
+			},
+			{ token: mockAccessToken, expiresAt: exp }
+		);
+
+		const authedHomeId = sharedHarness.registerFixture({
+			entry: 'virtual:public-home',
+			routeId: '/',
+			data: {
+				layoutData: {
+					user: { id: 'user-alex', email: 'alex@3fp.org' },
+					userProfile: { id: 1, user_id: 'user-alex', full_name: 'Alex Rider', admin: false },
+					ownedGroups: [],
+					claimedCodes: []
+				},
+				pageData: {
+					siteOrigin: 'https://3fp.org',
+					featuredGroups: [],
+					localGroups: [],
+					localRides: []
+				}
+			}
+		});
+		let { page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/?fixture=${authedHomeId}`,
+			sharedHarness.vite
+		);
+		assert.deepEqual(pageErrors, []);
+
+		const desktopAuthedSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		assert.deepEqual(
+			desktopAuthedSnapshot.filter((item) => !item.containsVisibleLabel),
+			[],
+			'Expected zero SC 2.5.3 failures on authenticated desktop header'
+		);
+		const desktopProfileTrigger = desktopAuthedSnapshot.find((item) =>
+			item.className.includes('profile-trigger')
+		);
+		assert.ok(desktopProfileTrigger, 'Expected button.profile-trigger on desktop');
+		assert.equal(desktopProfileTrigger.visibleText, 'Alex Rider');
+		assert.equal(desktopProfileTrigger.startsWithVisibleLabel, true);
+		assert.match(desktopProfileTrigger.axName, /^Alex Rider\s*,\s*open profile menu$/i);
+
+		await page.setViewportSize({ width: 375, height: 812 });
+		const mobileAuthedSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		assert.deepEqual(
+			mobileAuthedSnapshot.filter((item) => !item.containsVisibleLabel),
+			[],
+			'Expected zero SC 2.5.3 failures on authenticated mobile header'
+		);
+		const mobileProfileTrigger = mobileAuthedSnapshot.find((item) =>
+			item.className.includes('profile-trigger')
+		);
+		assert.ok(mobileProfileTrigger, 'Expected button.profile-trigger on mobile');
+		assert.equal(mobileProfileTrigger.visibleText, '');
+		assert.match(mobileProfileTrigger.axName, /^Alex Rider\s*,\s*open profile menu$/i);
+		await page.close();
+
+		// 2. Audited switches, form inputs, SignupManagement + ManageContactRow, and ArtworkStudioModal
+		await context.close();
+		const studioContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		try {
+			const group = {
+				id: 'group-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group'
+			};
+			const auditedFixtureId = sharedHarness.registerFixture({
+				entry: 'virtual:audited-controls-harness',
+				routeId: '/groups/[slug]/manage/accounting',
+				params: { slug: 'tempe-bicycle-action-group' },
+				bodyHtml: `
+					<div class="app-shell" style="padding: 1.5rem; display: grid; gap: 2rem;">
+						<section style="display:flex;gap:1.5rem;align-items:center">
+							<div id="mount-toggle-fallback"></div>
+							<div style="display:flex;gap:0.5rem;align-items:center">
+								<label for="external-id-switch">External label switch</label>
+								<div id="mount-toggle-external-id"></div>
+							</div>
+						</section>
+						<section id="mount-host-notifications"></section>
+						<section id="mount-signup-questions"></section>
+						<section id="mount-communications"></section>
+						<section id="mount-signature"></section>
+						<section id="mount-ride-widget"></section>
+						<section id="mount-group-news"></section>
+						<section id="mount-signup-management"></section>
+						<section id="mount-collapsible-contact"></section>
+						<section id="mount-membership"></section>
+						<section id="mount-accounting"></section>
+						<section id="mount-artwork-studio"></section>
+					</div>
+				`,
+				data: {
+					group,
+					opportunities: [{ id: 'opp-1', title: 'Bike Valet' }],
+					customQuestions: [
+						{
+							id: 'q-1',
+							label: 'T-shirt size',
+							fieldType: 'select',
+							isRequired: true,
+							helpText: '',
+							optionsRaw: 'S\nM\nL',
+							optionDraft: ''
+						}
+					],
+					communicationsProps: {
+						showCustomQuestionsSection: false,
+						showScheduledEmailsSection: true,
+						showSectionHeaders: false,
+						showHostNotifications: false,
+						showSentHistory: false,
+						showImmediateEmailOption: false,
+						showAiComposer: false,
+						eventDetails: {
+							title: 'Tour de Tempe',
+							eventStart: '2026-12-12T15:00:00Z',
+							eventEnd: '2026-12-12T18:00:00Z',
+							timezone: 'America/Phoenix'
+						},
+						opportunities: [],
+						emailTypeOptions: ['reminder'],
+						eventEmails: [
+							{
+								id: 'rem-1',
+								emailType: 'reminder',
+								sendOffsetMinutes: 1440,
+								requireConfirmation: true,
+								subject: 'Reminder',
+								body: 'See you soon.'
+							}
+						]
+					},
+					signupManagementProps: {
+						event: { title: 'Tour de Tempe' },
+						shifts: [
+							{
+								id: 'shift-1',
+								opportunityId: 'opp-1',
+								opportunityTitle: 'Bike Valet',
+								optionLabel: 'Morning Shift · 8:00 AM – 10:00 AM',
+								windowLabel: '8:00 AM – 10:00 AM',
+								startsAt: '2026-12-12T15:00:00Z',
+								capacity: 10
+							},
+							{
+								id: 'shift-2',
+								opportunityId: 'opp-1',
+								opportunityTitle: 'Bike Valet',
+								optionLabel: 'Afternoon Shift · 12:00 PM – 2:00 PM',
+								windowLabel: '12:00 PM – 2:00 PM',
+								startsAt: '2026-12-12T19:00:00Z',
+								capacity: 10
+							}
+						],
+						customQuestions: [
+							{ id: 'cq-1', label: 'Shirt size', field_type: 'select' },
+							{ id: 'cq-2', label: 'First aid certified', field_type: 'checkbox' }
+						],
+						volunteers: [
+							{
+								id: 'vol-1',
+								signupId: 'sig-1',
+								name: 'Jane Rider',
+								email: 'jane@example.org',
+								phone: '6025550142',
+								status: 'approved',
+								hasMultipleShifts: true,
+								shiftIds: ['shift-1', 'shift-2'],
+								emergencyContactName: 'Sam Rider',
+								emergencyContactPhone: '6025550199',
+								signup: {
+									created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+									opportunity_id: 'opp-1'
+								},
+								assignments: [
+									{
+										id: 'asg-1',
+										shiftId: 'shift-1',
+										status: 'approved',
+										confirmedAt: '2026-12-01T18:00:00Z'
+									}
+								],
+								responses: [
+									{ question_id: 'cq-1', answer: 'M' },
+									{ question_id: 'cq-2', answer: 'Yes' }
+								]
+							}
+						]
+					},
+					membershipData: {
+						slug: 'tempe-bicycle-action-group',
+						program_data: {
+							group,
+							program: { enabled: true, access_mode: 'private', contribution_mode: 'donation' },
+							tiers: [],
+							form_fields: []
+						},
+						members: [],
+						applications: [],
+						owner_payment_emails_enabled: true
+					},
+					accountingData: {
+						group,
+						settings: { currency: 'usd' },
+						year: 2026,
+						fiscal_year_label: 'FY 2026',
+						accounts: [
+							{
+								id: 'acct-checking',
+								name: 'Operating Checking',
+								code: '1010',
+								kind: 'asset',
+								display_group: 'Bank Accounts',
+								is_archived: false
+							}
+						],
+						entries: [],
+						budgets: [],
+						feed_items: [],
+						report: {
+							from: '2026-01-01',
+							to: '2026-12-31',
+							totals: {},
+							monthly: [],
+							income: [],
+							expenses: [],
+							assets: [],
+							liabilities: [],
+							equity: []
+						}
+					},
+					artworkCandidates: [
+						{ id: 'cand-1', url: SVG_DATA_IMAGE, styleLabel: 'Comic House', altText: 'Rider 1' },
+						{
+							id: 'cand-2',
+							url: SVG_DATA_IMAGE,
+							styleLabel: 'Desert Risograph',
+							altText: 'Rider 2'
+						}
+					]
+				}
+			});
+
+			({ page, pageErrors } = await gotoFixturePage(
+				studioContext,
+				`${sharedHarness.origin}/groups/tempe-bicycle-action-group/manage/accounting?tab=accounts&view=program&fixture=${auditedFixtureId}`,
+				sharedHarness.vite
+			));
+			const bootError = await page.evaluate(() => {
+				const win = /** @type {any} */ (window);
+				return win.__BOOT_ERROR || null;
+			});
+			assert.equal(bootError, null);
+			assert.deepEqual(pageErrors, []);
+
+			// Select 'select' on #new-question-type so #new-question-options textarea is also rendered
+			await page.locator('#new-question-type').selectOption('select');
+			await page.locator('#new-question-options').waitFor({ state: 'visible' });
+
+			const snapshot = await collectControlAccessibilitySnapshot(studioContext, page);
+			const failures = snapshot.filter((item) => !item.containsVisibleLabel);
+			assert.deepEqual(failures, [], 'Expected zero SC 2.5.3 failures across all audited controls');
+			const prefixFailures = snapshot.filter(
+				(item) => item.normVisible && !item.startsWithVisibleLabel
+			);
+			assert.deepEqual(
+				prefixFailures,
+				[],
+				'Expected all visibly labeled controls to start with their visible label text'
+			);
+
+			// Toggle fallback & external label id contracts
+			const fallbackToggle = snapshot.find((c) => c.nameAttr === 'standalone-toggle');
+			assert.ok(fallbackToggle);
+			assert.equal(fallbackToggle.axRole, 'switch');
+			assert.equal(fallbackToggle.axName, 'Standalone toggle');
+
+			const externalIdToggle = snapshot.find((c) => c.id === 'external-id-switch');
+			assert.ok(externalIdToggle);
+			assert.equal(externalIdToggle.axRole, 'switch');
+			assert.equal(externalIdToggle.ariaLabel, null);
+			assert.equal(externalIdToggle.axName, 'External label switch');
+
+			// HostNotificationSettings, SignupQuestionsSection, CommunicationsStep, admin/signature Toggles
+			const hostRegister = snapshot.find((c) => c.nameAttr === 'host-register');
+			const hostCancel = snapshot.find((c) => c.nameAttr === 'host-cancel');
+			assert.ok(hostRegister && hostCancel);
+			assert.equal(hostRegister.axName, 'New sign-up When a volunteer registers');
+			assert.equal(hostCancel.axName, 'Cancellation When a volunteer backs out');
+
+			const questionRequired = snapshot.find((c) => c.nameAttr === 'question-required-q-1');
+			assert.ok(questionRequired);
+			assert.equal(questionRequired.axName, 'Required? Required Question 1');
+
+			const emailConfirm = snapshot.find((c) => c.nameAttr === 'email-confirm-toggle-rem-1');
+			assert.ok(emailConfirm);
+			assert.equal(emailConfirm.axName, 'Require confirmation? Require attendance confirmation');
+
+			const sigPhone = snapshot.find((c) => c.ariaLabelledby === 'signature-show-phone-label');
+			const sigAddress = snapshot.find((c) => c.ariaLabelledby === 'signature-show-address-label');
+			assert.ok(sigPhone && sigAddress);
+			assert.match(sigPhone.axName, /^Phone\s*,\s*show on signature$/i);
+			assert.match(sigAddress.axName, /^Address\s*,\s*show on signature$/i);
+
+			// /ride/widget 4 feature-flag switches
+			for (const expectedSwitchName of [
+				'Allow end-user filters',
+				'Show Add event button',
+				'Color code by difficulty + legend',
+				'Prefix ride titles with city name'
+			]) {
+				const sw = snapshot.find((c) => c.axRole === 'switch' && c.axName === expectedSwitchName);
+				assert.ok(sw, `Expected /ride/widget switch "${expectedSwitchName}"`);
+				assert.equal(sw.startsWithVisibleLabel, true);
+			}
+
+			// GroupNewsEditorForm visibility switch (Public Update -> Private Update)
+			const newsVisibilitySwitch = snapshot.find((c) => c.nameAttr === 'isPrivate');
+			assert.ok(newsVisibilitySwitch, 'Expected GroupNewsEditorForm isPrivate switch');
+			assert.equal(newsVisibilitySwitch.axRole, 'switch');
+			assert.match(newsVisibilitySwitch.axName, /^Public Update\s*,\s*private update mode$/i);
+			assert.match(newsVisibilitySwitch.axDescription, /Published on your group's news page/i);
+
+			await page.locator('#mount-group-news .visibility-toggle').click();
+			const afterPrivateSnapshot = await collectControlAccessibilitySnapshot(studioContext, page);
+			const privateSwitch = afterPrivateSnapshot.find((c) => c.nameAttr === 'isPrivate');
+			assert.ok(privateSwitch);
+			assert.match(privateSwitch.axName, /^Private Update\s*,\s*private update mode$/i);
+			assert.match(privateSwitch.axDescription, /Members-only update/i);
+
+			// SignupManagement volunteer row disclosure badges & expanded ManageContactRow links
+			const signupRowBtn = snapshot.find((c) => c.visibleText.startsWith('Jane Rider'));
+			assert.ok(signupRowBtn, 'Expected Jane Rider disclosure button in SignupManagement');
+			assert.equal(signupRowBtn.startsWithVisibleLabel, true);
+			for (const expectedBadge of [
+				'Jane Rider',
+				'Multi-shift',
+				'Confirmed',
+				'Approved',
+				'Morning Shift',
+				'ago',
+				'2 answers',
+				'show contact details'
+			]) {
+				assert.match(
+					signupRowBtn.axName,
+					new RegExp(expectedBadge.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
+					`Expected SignupManagement row accessible name "${signupRowBtn.axName}" to include "${expectedBadge}"`
+				);
+			}
+
+			await page.getByRole('button', { name: /^Jane Rider/i }).click();
+			await page
+				.locator('#mount-collapsible-contact')
+				.getByRole('button', { name: /^Emergency Contact for Marco Diaz$/i })
+				.click();
+			const expandedSignupSnapshot = await collectControlAccessibilitySnapshot(studioContext, page);
+			assert.deepEqual(
+				expandedSignupSnapshot.filter((item) => !item.containsVisibleLabel),
+				[],
+				'Expected zero SC 2.5.3 failures with expanded SignupManagement + ManageContactRow'
+			);
+			const expandedPrefixFailures = expandedSignupSnapshot.filter(
+				(item) => item.normVisible && !item.startsWithVisibleLabel
+			);
+			assert.deepEqual(
+				expandedPrefixFailures,
+				[],
+				'Expected all expanded SignupManagement + ManageContactRow controls to start with visible label'
+			);
+			const expandedRowBtn = expandedSignupSnapshot.find((c) =>
+				c.visibleText.startsWith('Jane Rider')
+			);
+			assert.ok(expandedRowBtn);
+			assert.match(expandedRowBtn.axName, /hide contact details$/i);
+			const collapsibleEmergencyBtn = expandedSignupSnapshot.find((c) =>
+				c.visibleText.startsWith('Emergency Contact')
+			);
+			assert.ok(collapsibleEmergencyBtn);
+			assert.equal(collapsibleEmergencyBtn.startsWithVisibleLabel, true);
+			assert.match(collapsibleEmergencyBtn.axName, /^Emergency Contact for Marco Diaz$/i);
+			const mailLink = expandedSignupSnapshot.find((c) => c.visibleText === 'jane@example.org');
+			const phoneLink = expandedSignupSnapshot.find((c) => c.visibleText === '602-555-0142');
+			const emergencyPhoneLink = expandedSignupSnapshot.find(
+				(c) => c.visibleText === '602-555-0199'
+			);
+			const collapsibleEmergencyPhoneLink = expandedSignupSnapshot.find(
+				(c) => c.visibleText === '480-555-0188'
+			);
+			assert.ok(mailLink && phoneLink && emergencyPhoneLink && collapsibleEmergencyPhoneLink);
+			assert.equal(mailLink.startsWithVisibleLabel, true);
+			assert.equal(phoneLink.startsWithVisibleLabel, true);
+			assert.equal(emergencyPhoneLink.startsWithVisibleLabel, true);
+			assert.equal(collapsibleEmergencyPhoneLink.startsWithVisibleLabel, true);
+			assert.match(mailLink.axName, /^jane@example\.org\s*,\s*email Jane Rider$/i);
+			assert.match(phoneLink.axName, /^602-555-0142\s*,\s*call Jane Rider$/i);
+			assert.match(
+				emergencyPhoneLink.axName,
+				/^602-555-0199\s*,\s*call emergency contact Sam Rider$/i
+			);
+			assert.match(
+				collapsibleEmergencyPhoneLink.axName,
+				/^480-555-0188\s*,\s*call emergency contact Elena Diaz$/i
+			);
+
+			// Membership Stage Custom Question inputs
+			const newQLabel = snapshot.find((c) => c.id === 'new-question-label');
+			const newQType = snapshot.find((c) => c.id === 'new-question-type');
+			const newQOptions = snapshot.find((c) => c.id === 'new-question-options');
+			assert.ok(newQLabel && newQType && newQOptions);
+			assert.match(newQLabel.axName, /^Question label\s*,\s*application field$/i);
+			assert.match(newQType.axName, /^Field type\s*,\s*application field$/i);
+			assert.match(newQOptions.axName, /^Options \(one per line\)\s*,\s*application field$/i);
+
+			// Accounting inline account inputs
+			const acctName = snapshot.find((c) => c.id === 'account-name-acct-checking');
+			const acctCode = snapshot.find((c) => c.id === 'account-code-acct-checking');
+			const acctBucket = snapshot.find((c) => c.id === 'account-bucket-acct-checking');
+			assert.ok(acctName && acctCode && acctBucket);
+			assert.match(acctName.axName, /^Account name for Operating Checking$/i);
+			assert.match(acctCode.axName, /^Code\s*,\s*account number for Operating Checking$/i);
+			assert.match(acctBucket.axName, /^Bucket for Operating Checking$/i);
+
+			// ArtworkStudioModal session candidate thumbnails (modal dialog)
+			await page.evaluate(() => {
+				/** @type {any} */ (window).__MOUNT_ARTWORK_STUDIO();
+			});
+			await page.waitForSelector('dialog.artwork-studio-dialog[open]');
+			const studioModalSnapshot = await collectControlAccessibilitySnapshot(studioContext, page);
+			assert.deepEqual(
+				studioModalSnapshot.filter((item) => !item.containsVisibleLabel),
+				[],
+				'Expected zero SC 2.5.3 failures inside ArtworkStudioModal'
+			);
+			const cand1 = studioModalSnapshot.find((c) => c.visibleText === 'Comic House');
+			const cand2 = studioModalSnapshot.find((c) => c.visibleText === 'Desert Risograph');
+			assert.ok(cand1 && cand2);
+			assert.equal(cand1.startsWithVisibleLabel, true);
+			assert.equal(cand2.startsWithVisibleLabel, true);
+			assert.match(cand1.axName, /^Comic House\s*,\s*select candidate 1$/i);
+			assert.match(cand2.axName, /^Desert Risograph\s*,\s*select candidate 2$/i);
+		} finally {
+			await studioContext.close();
+		}
+	} finally {
+		await context.close().catch(() => {});
 	}
 });

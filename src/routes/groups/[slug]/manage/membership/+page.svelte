@@ -2460,21 +2460,23 @@
 					<h3 class="form-subtitle">Stage Custom Question</h3>
 					<div class="field-editor-grid mb-3">
 						<div class="setting-item">
-							<label class="setting-label" for="new-question-label">Question label</label>
+							<label class="setting-label" for="new-question-label">
+								Question label<span class="sr-only">, application field</span>
+							</label>
 							<input
 								id="new-question-label"
 								class="setting-input"
-								aria-label="Application field label"
 								placeholder="Question label"
 								bind:value={newField.label}
 							/>
 						</div>
 						<div class="setting-item">
-							<label class="setting-label" for="new-question-type">Field type</label>
+							<label class="setting-label" for="new-question-type">
+								Field type<span class="sr-only">, application field</span>
+							</label>
 							<select
 								id="new-question-type"
 								class="setting-select"
-								aria-label="Application field type"
 								bind:value={newField.field_type}
 							>
 								<option value="text">Text</option>
@@ -2510,12 +2512,11 @@
 						{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
 							<div class="setting-item full-width">
 								<label class="setting-label" for="new-question-options">
-									Options (one per line)
+									Options (one per line)<span class="sr-only">, application field</span>
 								</label>
 								<textarea
 									id="new-question-options"
 									class="setting-input w-full"
-									aria-label="Application field options"
 									placeholder="Options (one per line)"
 									bind:value={newField.options_text}
 									rows="3"></textarea>
@@ -2583,10 +2584,13 @@
 					>
 						<label class="flex min-h-11 cursor-pointer items-start justify-between gap-4">
 							<span class="min-w-0 space-y-1">
-								<span class="block text-sm font-semibold">
+								<span id="owner-payment-alerts-label" class="block text-sm font-semibold">
 									Email me membership payment alerts
 								</span>
-								<span class="text-surface-300 block text-xs leading-relaxed">
+								<span
+									id="owner-payment-alerts-desc"
+									class="text-surface-300 block text-xs leading-relaxed"
+								>
 									Receive owner email notifications when member payments succeed, fail, or renew for
 									{groupInfo?.name || 'this group'}.
 								</span>
@@ -2595,7 +2599,8 @@
 								<input
 									type="checkbox"
 									role="switch"
-									aria-label="Email me membership payment alerts"
+									aria-labelledby="owner-payment-alerts-label"
+									aria-describedby="owner-payment-alerts-desc"
 									aria-checked={ownerPaymentEmailsEnabled}
 									checked={ownerPaymentEmailsEnabled}
 									disabled={savingOwnerPaymentEmails}
