@@ -1,11 +1,7 @@
 <script>
 	import { beforeNavigate } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
-	import {
-		guardUnsavedNavigation,
-		replaceShallowQueryParam,
-		replaceShallowState
-	} from '#lib/client/navigation';
+	import { guardUnsavedNavigation, replaceShallowQueryParam } from '#lib/client/navigation';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import IconCheck from '@lucide/svelte/icons/check';
@@ -21,9 +17,7 @@
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconSettings from '@lucide/svelte/icons/settings-2';
-	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
@@ -32,13 +26,6 @@
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
-	import {
-		deriveDomainReturnBanner,
-		filterVisibleDomainOrders,
-		parseDomainReturnParams,
-		stripDomainReturnQueryParams
-	} from '#lib/groups/domainOrderStatus';
-	import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
@@ -52,8 +39,13 @@
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
+	const uid = $props.id();
+	const eyebrowLabelClass = 'text-surface-300 text-xs font-bold tracking-[0.18em] uppercase';
+	const fieldControlClass =
+		'input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 border-2';
 	/** @type {any} */
 	const group = $derived(data.group ?? {});
+	const canManageSiteDomains = $derived(Boolean(data.canManageSiteDomains));
 	/** @type {any} */
 	const clone = (value) => structuredClone(value);
 	/** @type {any} */
@@ -147,22 +139,7 @@
 	/** @type {any} */
 	let senderDomains = $state(untrack(() => clone(data.senderDomains || [])));
 	/** @type {any[]} */
-	let siteDomains = $state(untrack(() => clone(data.siteDomains || [])));
-	/** @type {any[]} */
-	let siteDomainOrders = $state(untrack(() => clone(data.siteDomainOrders || [])));
-	let domainPurchaseOpen = $state(untrack(() => Boolean(data.domainReturn?.openPurchase)));
-	/** @type {{ tone: 'success' | 'warning' | 'error', message: string } | null} */
-	let domainReturnBanner = $state(
-		untrack(() =>
-			data.domainReturn
-				? deriveDomainReturnBanner({
-						finalizeResult: data.domainReturn.finalizeResult,
-						returnParams: data.domainReturn.returnParams,
-						orders: Array.isArray(data.siteDomainOrders) ? data.siteDomainOrders : []
-					})
-				: null
-		)
-	);
+	const siteDomains = $derived(Array.isArray(data.siteDomains) ? data.siteDomains : []);
 	/** @type {any} */
 	let emailHistory = $state(untrack(() => clone(data.emailHistory || [])));
 	/** @type {any} */
@@ -189,12 +166,10 @@
 	let senderBusy = $state(false);
 	/** @type {any} */
 	let verifyingSenderId = $state('');
-	let verifyingSiteDomain = $state('');
 	/** @type {any} */
 	let senderNotice = $state('');
 	/** @type {any} */
 	let senderError = $state('');
-	let domainOrderRecoveryBusy = $state('');
 	/** @type {any} */
 	let retryingWelcomeId = $state('');
 	/** @type {any} */
@@ -250,15 +225,6 @@
 				}))
 			: []
 	);
-	const customDomainIngressEnabled = $derived(Boolean(data.customDomainIngressEnabled));
-	const includedMicrositeUrl = $derived(
-		data.includedMicrositeUrl ||
-			buildMicrositeUrl(
-				normalizeMicrositeSlug(group.microsite_slug || group.slug || 'yourgroup')
-			) ||
-			'https://3fp.org'
-	);
-	const visibleDomainOrders = $derived(filterVisibleDomainOrders(siteDomainOrders));
 
 	/**
 	 * @param {any} path
@@ -367,207 +333,6 @@
 				senderDomains.find((row) => row.is_default && row.ses_verified_for_sending)?.id ||
 				senderDomains.find((row) => row.ses_verified_for_sending)?.id ||
 				'';
-		}
-	}
-
-	async function refreshSiteDomains() {
-		const domainData = await api(`/api/groups/${group.slug}/domains`);
-		if (Array.isArray(domainData?.domains)) {
-			siteDomains = domainData.domains;
-		}
-		if (Array.isArray(domainData?.orders)) {
-			siteDomainOrders = domainData.orders;
-		}
-	}
-
-	/**
-	 * @param {any} row
-	 */
-	function siteDomainStatusBadge(row) {
-		if (row?.status === 'active') {
-			return { label: 'Live', className: 'preset-tonal-success' };
-		}
-		if (row?.status === 'failed') {
-			return { label: 'Failed', className: 'preset-tonal-error' };
-		}
-		if (row?.source === 'registered') {
-			return { label: 'Provisioning', className: 'preset-tonal-warning' };
-		}
-		return { label: 'DNS needed', className: 'preset-tonal-warning' };
-	}
-
-	/**
-	 * @param {any} row
-	 */
-	function siteDomainDnsRecords(row) {
-		const domain = String(row?.domain || '')
-			.trim()
-			.toLowerCase();
-		if (!domain || row?.status === 'active') return [];
-		const items = Array.isArray(row?.verification) ? row.verification : [];
-		/** @type {Array<{ type: string, name: string, value: string, reason: string }>} */
-		const records = [];
-		const seen = new Set();
-		for (const item of items) {
-			const type = String(item?.type || 'TXT')
-				.trim()
-				.toUpperCase();
-			const rawName = String(item?.domain || item?.name || domain)
-				.trim()
-				.replace(/\.$/, '');
-			const value = String(item?.value || '')
-				.trim()
-				.replace(/\.$/, '');
-			const reason = String(item?.reason || '').trim();
-			const key = `${type}|${rawName}|${value}`;
-			if (!value || seen.has(key)) continue;
-			seen.add(key);
-			records.push({ type, name: rawName, value, reason });
-		}
-		return records;
-	}
-
-	/**
-	 * @param {string} domain
-	 */
-	async function verifySiteDomain(domain) {
-		if (!domain) return;
-		senderNotice = '';
-		senderError = '';
-		try {
-			verifyingSiteDomain = domain;
-			const updated = await api(
-				`/api/groups/${encodeURIComponent(group.slug)}/domains/${encodeURIComponent(domain)}/verify`,
-				{ method: 'POST' }
-			);
-			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-			senderNotice =
-				updated?.status === 'active'
-					? `${domain} ownership verified.`
-					: `Checked ${domain}. DNS propagation is still in progress.`;
-		} catch (cause) {
-			senderError = cause?.message || 'Unable to verify website domain.';
-		} finally {
-			verifyingSiteDomain = '';
-		}
-	}
-
-	/**
-	 * @param {any} result
-	 */
-	async function handleDomainOrderUpdated(result) {
-		if (result?.order) {
-			siteDomainOrders = [
-				result.order,
-				...siteDomainOrders.filter((item) => item?.id !== result.order.id)
-			];
-			const nextBanner = deriveDomainReturnBanner({
-				finalizeResult: result,
-				orders: siteDomainOrders
-			});
-			if (nextBanner) {
-				domainReturnBanner = nextBanner;
-			}
-		}
-		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-	}
-
-	/**
-	 * @param {any} orderItem
-	 * @param {'retry' | 'refund'} action
-	 */
-	async function recoverSiteDomainOrder(orderItem, action) {
-		if (!orderItem?.id) return;
-		if (
-			action === 'refund' &&
-			!confirm(
-				`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
-			)
-		) {
-			return;
-		}
-		senderNotice = '';
-		senderError = '';
-		try {
-			domainOrderRecoveryBusy = `${orderItem.id}:${action}`;
-			const response = await fetch(
-				`/api/groups/${encodeURIComponent(group.slug)}/domains/orders/${encodeURIComponent(orderItem.id)}/recover`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ action })
-				}
-			);
-			const payload = await response.json().catch(() => ({}));
-			const result = payload?.data || null;
-			if (result?.order) {
-				siteDomainOrders = [
-					result.order,
-					...siteDomainOrders.filter((item) => item?.id !== result.order.id)
-				];
-			}
-			await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-			if (result) {
-				const nextBanner = deriveDomainReturnBanner({
-					finalizeResult: result,
-					orders: siteDomainOrders
-				});
-				if (nextBanner) {
-					domainReturnBanner = nextBanner;
-				}
-			}
-			if (!response.ok) {
-				throw new Error(payload?.error || result?.error || 'Unable to recover domain order.');
-			}
-		} catch (cause) {
-			senderError = cause?.message || 'Unable to recover domain order.';
-		} finally {
-			domainOrderRecoveryBusy = '';
-		}
-	}
-
-	async function reconcileEmailDomainReturn() {
-		if (typeof window === 'undefined') return;
-		const returnParams = parseDomainReturnParams(window.location.href);
-		const shouldHandleReturn =
-			returnParams.hasDomainReturn || Boolean(data.domainReturn?.openPurchase);
-		if (!shouldHandleReturn) return;
-
-		activeView = 'senders';
-		domainPurchaseOpen = true;
-
-		/** @type {any} */
-		let finalizeResult = data.domainReturn?.finalizeResult || null;
-		if (returnParams.paymentIntentId && !data.domainReturn?.reconciled) {
-			try {
-				finalizeResult = await api(`/api/groups/${group.slug}/domains/finalize-payment-intent`, {
-					method: 'POST',
-					body: JSON.stringify({ payment_intent_id: returnParams.paymentIntentId })
-				});
-			} catch (cause) {
-				finalizeResult = {
-					ok: false,
-					reason: 'reconcile_error',
-					error: cause?.message || 'Unable to verify domain payment.'
-				};
-			}
-		}
-
-		await Promise.allSettled([refreshSiteDomains(), refreshSenders()]);
-
-		const nextBanner = deriveDomainReturnBanner({
-			finalizeResult,
-			returnParams: returnParams.hasDomainReturn
-				? returnParams
-				: data.domainReturn?.returnParams || null,
-			orders: siteDomainOrders
-		});
-		if (nextBanner) {
-			domainReturnBanner = nextBanner;
-		}
-		if (returnParams.hasDomainReturn) {
-			const cleanUrl = stripDomainReturnQueryParams(window.location.href, { view: 'senders' });
-			void replaceShallowState(cleanUrl);
 		}
 	}
 
@@ -851,13 +616,9 @@
 	onMount(() => {
 		const urlObj = new URL(window.location.href);
 		const requestedView = urlObj.searchParams.get('view');
-		const returnParams = parseDomainReturnParams(urlObj);
 		if (views.some((view) => view.id === requestedView)) {
 			activeView = requestedView;
-		} else if (returnParams.hasDomainReturn || data.domainReturn?.openPurchase) {
-			activeView = 'senders';
 		}
-		void reconcileEmailDomainReturn();
 		/** @type {any} */
 		const warn = (event) => {
 			if (!dirty || busy) return;
@@ -1374,7 +1135,7 @@
 	</TabPanelShell>
 
 	<TabPanelShell
-		class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)]"
+		class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,0.7fr)]"
 		panelId="email-panel-senders"
 		tabId="email-view-senders"
 		active={activeView === 'senders'}
@@ -1387,7 +1148,7 @@
 			)}
 				<ManageActionRow>
 					<CopyStatusButton
-						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+						class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 w-full border-2 sm:w-auto"
 						value={recordName}
 						label="Copy name"
 						copiedLabel="Copied name"
@@ -1397,7 +1158,7 @@
 						onError={() => (senderError = 'Unable to copy that DNS hostname.')}
 					/>
 					<CopyStatusButton
-						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+						class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 w-full border-2 sm:w-auto"
 						value={recordValue}
 						label="Copy value"
 						copiedLabel="Copied value"
@@ -1408,132 +1169,98 @@
 					/>
 				</ManageActionRow>
 			{/snippet}
-			<div class="card preset-tonal-surface grid gap-4 p-4 sm:p-5">
+			<section
+				class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
+			>
 				<div>
-					<h2 class="h4">Add a sending address</h2>
-					<p class="text-sm opacity-65">
+					<h2 class="text-surface-50! text-xl font-black uppercase">Add a sending address</h2>
+					<p class="text-surface-300 mt-1 text-sm">
 						Use an inbox your members recognize. We’ll translate the technical DNS status into clear
 						steps.
 					</p>
 				</div>
-				{#if senderNotice}<div class="preset-tonal-success p-3 text-sm" role="status">
-						{senderNotice}
-					</div>{/if}{#if senderError}<div class="preset-tonal-error p-3 text-sm" role="alert">
-						{senderError}
-					</div>{/if}{#if registeredSiteDomains.length}
-					<section aria-label="Website domains" class="grid gap-2.5">
-						<p class="m-0 text-xs font-bold tracking-[0.18em] uppercase opacity-70">
-							Website domains
-						</p>
-						<div class="grid gap-2.5">
-							{#each registeredSiteDomains as siteDomain (siteDomain.domain)}
-								{@const siteBadge = siteDomainStatusBadge(siteDomain)}
-								{@const siteRecords = siteDomainDnsRecords(siteDomain)}
-								<article
-									data-testid="email-site-domain-card"
-									class="card preset-tonal-surface grid gap-2.5 p-3.5"
+				{#if senderNotice}
+					<div
+						class="bg-success-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
+						role="status"
+					>
+						<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{senderNotice}</span>
+					</div>
+				{/if}
+				{#if senderError}
+					<div
+						class="bg-error-500 text-surface-950 flex items-center gap-2 px-4 py-3 text-sm font-medium"
+						role="alert"
+					>
+						<IconCircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{senderError}</span>
+					</div>
+				{/if}
+				{#if registeredSiteDomains.length}
+					<div class="flex flex-col gap-1.5">
+						<label for="{uid}-sender-site-domain" class={eyebrowLabelClass}>
+							Use a website domain
+						</label>
+						<ManageActionRow>
+							{#snippet lead()}
+								<select
+									id="{uid}-sender-site-domain"
+									class="select border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 border-2 font-mono text-sm"
+									bind:value={selectedSiteDomain}
 								>
-									<ManageCardHeader
-										as="div"
-										title={siteDomain.domain}
-										titleClass="font-semibold"
-										align="start"
-									>
-										{#snippet badges()}
-											<span class="badge {siteBadge.className}">{siteBadge.label}</span>
-											{#if siteDomain.source === 'registered' && siteDomain.auto_renew}
-												<span class="badge preset-tonal-surface">Auto-renew</span>
-											{/if}
-										{/snippet}
-										<p class="m-0 mt-1 text-xs opacity-60">
-											{siteDomain.source === 'registered' ? 'Purchased here' : 'Connected domain'}
-										</p>
-										{#snippet actions()}
-											{#if siteDomain.status !== 'active'}
-												<button
-													class="btn btn-sm preset-tonal-surface"
-													type="button"
-													onclick={() => void verifySiteDomain(siteDomain.domain)}
-													disabled={verifyingSiteDomain === siteDomain.domain}
-												>
-													<IconRefresh
-														class="h-4 w-4 {verifyingSiteDomain === siteDomain.domain
-															? 'motion-safe:animate-spin'
-															: ''}"
-													/>
-													Verify
-												</button>
-											{/if}
-										{/snippet}
-									</ManageCardHeader>
-									{#if siteDomain.last_error}
-										<div class="preset-tonal-error p-2.5 text-xs" role="alert">
-											{siteDomain.last_error}
-										</div>
-									{/if}
-									{#if siteRecords.length}
-										<details class="card preset-tonal-warning">
-											<summary class="cursor-pointer p-3 text-xs font-semibold">
-												DNS steps ({siteRecords.length})
-											</summary>
-											<div class="grid gap-2 px-3 pb-3">
-												{#each siteRecords as record}
-													<div
-														class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
-													>
-														<span class="font-mono font-bold">{record.type}</span>
-														<div class="grid min-w-0 gap-1">
-															<p class="font-mono break-all">{record.name}</p>
-															<p class="font-mono break-all opacity-60">{record.value}</p>
-														</div>
-														{@render dnsRecordCopyControl(record.type, record.name, record.value)}
-													</div>
-												{/each}
-											</div>
-										</details>
-									{/if}
-								</article>
-							{/each}
-						</div>
-					</section>
-					<ManageActionRow>
-						{#snippet lead()}
-							<select class="select" bind:value={selectedSiteDomain}
-								><option value="">Use a website domain…</option
-								>{#each registeredSiteDomains as domain}<option value={domain.domain}
-										>{domain.label}</option
-									>{/each}</select
+									<option value="">Use a website domain…</option>
+									{#each registeredSiteDomains as domain (domain.domain)}
+										<option value={domain.domain}>{domain.label}</option>
+									{/each}
+								</select>
+							{/snippet}
+							<button
+								class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+								type="button"
+								disabled={!selectedSiteDomain}
+								onclick={applySelectedSiteDomain}
 							>
-						{/snippet}
-						<button
-							class="btn preset-tonal-primary"
-							type="button"
-							disabled={!selectedSiteDomain}
-							onclick={applySelectedSiteDomain}>Use</button
-						>
-					</ManageActionRow>{/if}
+								Use
+							</button>
+						</ManageActionRow>
+					</div>
+				{/if}
 				<div class="grid gap-3 sm:grid-cols-2">
-					<label class="label"
-						><span>From name</span><input
-							class="input"
+					<div class="flex flex-col gap-1.5">
+						<label for="{uid}-sender-from-name" class={eyebrowLabelClass}>From name</label>
+						<input
+							id="{uid}-sender-from-name"
+							class={fieldControlClass}
 							bind:value={senderForm.from_name}
 							placeholder={group.name}
-						/></label
-					><label class="label"
-						><span>From and reply-to email</span><input
-							class="input"
+						/>
+					</div>
+					<div class="flex flex-col gap-1.5">
+						<label for="{uid}-sender-from-email" class={eyebrowLabelClass}>
+							From and reply-to email
+						</label>
+						<input
+							id="{uid}-sender-from-email"
+							class="{fieldControlClass} font-mono"
 							type="email"
 							bind:value={senderForm.sender_email}
 							placeholder="organizers@yourgroup.org"
-						/></label
-					>
+						/>
+					</div>
 				</div>
 				<ManageActionRow>
 					{#snippet lead()}
-						<label class="flex cursor-pointer items-center gap-2 text-sm"
-							><input class="checkbox" type="checkbox" bind:checked={senderForm.is_default} /> Make default
-							sender</label
+						<label
+							class="text-surface-50 flex cursor-pointer items-center gap-2.5 text-sm select-none"
 						>
+							<input
+								class="checkbox border-surface-400 bg-surface-950 checked:border-secondary-500 checked:bg-secondary-500 border-2"
+								type="checkbox"
+								bind:checked={senderForm.is_default}
+							/>
+							<span>Make default sender</span>
+						</label>
 					{/snippet}
 					<button
 						class="btn preset-filled-primary-500"
@@ -1542,213 +1269,133 @@
 						disabled={senderBusy}><IconGlobe class="h-4 w-4" /> Add sender</button
 					>
 				</ManageActionRow>
-			</div>
+			</section>
 			<div class="grid gap-3">
-				{#each senderDomains as sender}<article class="card preset-tonal-surface grid gap-3 p-4">
+				{#each senderDomains as sender (sender.id || sender.domain)}
+					<article class="border-surface-700 bg-surface-900 grid gap-3 border p-4 sm:p-5">
 						<ManageCardHeader
 							as="div"
 							title={sender.formatted_from_address || sender.from_email_address || sender.domain}
-							titleClass="font-semibold"
+							titleClass="text-surface-50 font-bold"
 							align="start"
 						>
 							{#snippet badges()}
-								{#if sender.is_default}<span class="badge preset-tonal-surface">Default</span
-									>{/if}<span
+								{#if sender.is_default}
+									<span class="badge border-surface-500 bg-surface-950 text-surface-50 border">
+										Default
+									</span>
+								{/if}
+								<span
 									class="badge {sender.ses_verified_for_sending
-										? 'preset-tonal-success'
-										: 'preset-tonal-warning'}"
-									>{sender.ses_verified_for_sending ? 'Ready to send' : 'Needs verification'}</span
+										? 'bg-success-500 text-surface-950'
+										: 'bg-warning-500 text-surface-950'}"
 								>
+									{sender.ses_verified_for_sending ? 'Ready to send' : 'Needs verification'}
+								</span>
 							{/snippet}
-							<p class="m-0 mt-1 text-xs opacity-60">
+							<p class="text-surface-300 m-0 mt-1 font-mono text-xs">
 								DKIM: {sender.ses_dkim_status || 'pending'} · MAIL FROM: {sender.ses_mail_from_status ||
 									'pending'}
 							</p>
 							{#snippet actions()}
 								<button
-									class="btn btn-sm preset-tonal-surface"
+									class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 									type="button"
 									onclick={() => verifySender(sender.id)}
 									disabled={verifyingSenderId === sender.id}
-									><IconRefresh
-										class="h-4 w-4 {verifyingSenderId === sender.id ? 'animate-spin' : ''}"
-									/> Verify</button
 								>
+									<IconRefresh
+										class="h-4 w-4 {verifyingSenderId === sender.id
+											? 'motion-safe:animate-spin'
+											: ''}"
+									/>
+									Verify
+								</button>
 							{/snippet}
 						</ManageCardHeader>
-						{#if sender.dns_records?.length}<details class="card preset-tonal-warning">
-								<summary class="cursor-pointer p-3 text-sm font-semibold"
-									>DNS steps ({sender.dns_records.length})</summary
-								>
+						{#if sender.dns_records?.length}
+							<details class="border-warning-500 bg-surface-950 border-2">
+								<summary class="text-surface-50 cursor-pointer p-3 text-sm font-bold uppercase">
+									DNS steps ({sender.dns_records.length})
+								</summary>
 								<div class="grid gap-2 px-3 pb-3">
-									{#each sender.dns_records as record}<div
-											class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
+									{#each sender.dns_records as record}
+										<div
+											class="border-surface-700 bg-surface-900 grid gap-2 border p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
 										>
-											<span class="font-mono font-bold">{record.type}</span>
+											<span class="text-primary-500 font-mono font-bold">{record.type}</span>
 											<div class="grid min-w-0 gap-1">
-												<p class="font-mono break-all">{record.name}</p>
-												<p class="font-mono break-all opacity-60">{record.value}</p>
+												<p class="text-surface-50 m-0 font-mono break-all">{record.name}</p>
+												<p class="text-surface-300 m-0 font-mono break-all">{record.value}</p>
 											</div>
 											{@render dnsRecordCopyControl(record.type, record.name, record.value)}
-										</div>{/each}
+										</div>
+									{/each}
 								</div>
-							</details>{/if}
-					</article>{/each}
+							</details>
+						{/if}
+					</article>
+				{/each}
 			</div>
 		</div>
 		<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-sender-setup-title">
-			<div class="card preset-tonal-primary p-4">
-				<p id="email-sender-setup-title" class="font-semibold">What happens next?</p>
-				<ol class="mt-3 grid gap-2 text-sm">
-					<li>1. Add the address members should see.</li>
-					<li>2. Copy any DNS records to your domain provider.</li>
-					<li>3. Click Verify. DNS can take a little time.</li>
-				</ol>
-			</div>
-			{#if domainReturnBanner}
-				<div
-					role={domainReturnBanner.tone === 'error' ? 'alert' : 'status'}
-					class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {domainReturnBanner.tone ===
-					'success'
-						? 'bg-success-500'
-						: domainReturnBanner.tone === 'warning'
-							? 'bg-warning-500'
-							: 'bg-error-500'}"
-				>
-					{#if domainReturnBanner.tone === 'success'}
-						<IconCheck class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{:else if domainReturnBanner.tone === 'warning'}
-						<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{:else}
-						<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-					{/if}
-					<p class="m-0 min-w-0 leading-snug">{domainReturnBanner.message}</p>
-				</div>
-			{/if}
-			{#if visibleDomainOrders.length}
-				<section
-					aria-label="Domain registration orders"
-					class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid gap-3 border border-t-4 p-4"
-				>
-					<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
-						Domain order status
-					</p>
-					<div class="grid gap-2">
-						{#each visibleDomainOrders as orderItem (orderItem.id)}
-							<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<span class="text-surface-50 font-bold">{orderItem.domain}</span>
-									<span
-										class="badge {orderItem.tone === 'success'
-											? 'bg-success-500 text-surface-950'
-											: orderItem.tone === 'warning'
-												? 'bg-warning-500 text-surface-950'
-												: 'bg-error-500 text-surface-950'}"
-									>
-										{orderItem.badgeLabel}
-									</span>
-								</div>
-								<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
-								{#if orderItem.canRetry || orderItem.canRefund}
-									<div class="mt-1 flex flex-wrap gap-1.5">
-										{#if orderItem.canRetry}
-											<button
-												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-												type="button"
-												onclick={() => void recoverSiteDomainOrder(orderItem, 'retry')}
-												disabled={Boolean(domainOrderRecoveryBusy)}
-											>
-												<IconRefresh
-													class="h-3.5 w-3.5 {domainOrderRecoveryBusy === `${orderItem.id}:retry`
-														? 'motion-safe:animate-spin'
-														: ''}"
-												/>
-												{domainOrderRecoveryBusy === `${orderItem.id}:retry`
-													? 'Checking…'
-													: 'Reconcile / retry'}
-											</button>
-										{/if}
-										{#if orderItem.canRefund}
-											<button
-												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-												type="button"
-												onclick={() => void recoverSiteDomainOrder(orderItem, 'refund')}
-												disabled={Boolean(domainOrderRecoveryBusy)}
-											>
-												{domainOrderRecoveryBusy === `${orderItem.id}:refund`
-													? 'Refunding…'
-													: 'Refund payment'}
-											</button>
-										{/if}
-									</div>
-								{/if}
-							</article>
-						{/each}
-					</div>
-				</section>
-			{/if}
-			<details
-				bind:open={domainPurchaseOpen}
-				class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
+			<section
+				class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
 			>
-				<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
-					Need a domain?
-				</summary>
-				<div class="border-surface-800 border-t-2 p-4">
-					{#if customDomainIngressEnabled}
-						<DomainPurchasePanel
-							groupSlug={group.slug}
-							initialSearchQuery={group.slug || ''}
-							defaultContact={{
-								email: group.public_contact_email || group.contact_email || '',
-								city: group.city || '',
-								state: group.state_region || '',
-								country: 'US'
-							}}
-							returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
-							title="Find a domain"
-							onOrderUpdated={handleDomainOrderUpdated}
-						/>
-					{:else}
-						<div
-							data-testid="email-domain-purchase-paused-notice"
-							role="status"
-							class="border-warning-500 bg-surface-950 grid gap-3 border-2 p-4 text-sm"
+				<h3
+					id="email-sender-setup-title"
+					class="text-surface-50! m-0 text-sm font-black tracking-wider uppercase"
+				>
+					What happens next?
+				</h3>
+				<ol class="m-0 flex flex-col gap-3 p-0 text-sm">
+					<li class="flex items-start gap-3">
+						<span
+							class="border-surface-500 bg-surface-950 text-primary-500 flex h-6 w-6 shrink-0 items-center justify-center border font-mono text-xs font-bold"
+							aria-hidden="true">1</span
 						>
-							<div class="flex items-start gap-2.5">
-								<IconTriangleAlert
-									class="text-warning-500 mt-0.5 h-5 w-5 shrink-0"
-									aria-hidden="true"
-								/>
-								<div class="grid min-w-0 gap-1.5">
-									<p class="text-surface-50 m-0 font-bold uppercase">
-										Custom domain checkout is temporarily paused
-									</p>
-									<p class="text-surface-200 m-0 leading-snug">
-										New domain purchases are paused while custom-domain HTTPS routing finishes
-										rollout. Your club’s included website address is live today, and you can verify
-										any existing domain on this page:
-									</p>
-								</div>
-							</div>
-							<a
-								class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
-								href={includedMicrositeUrl}
-								target="_blank"
-								rel="noreferrer"
-							>
-								<span class="truncate">{includedMicrositeUrl}</span>
-								<IconExternalLink class="h-4 w-4 shrink-0" />
-							</a>
-						</div>
-					{/if}
-				</div>
-			</details>
-			<a
-				class="btn preset-tonal-surface"
-				href={`/groups/${group.slug}/manage/presence?view=address`}
-				><IconExternalLink class="h-4 w-4" /> Website domains</a
-			>
+						<p class="text-surface-300 m-0 leading-snug">
+							Add the sender name and email address your club members will recognize in their inbox.
+						</p>
+					</li>
+					<li class="flex items-start gap-3">
+						<span
+							class="border-surface-500 bg-surface-950 text-primary-500 flex h-6 w-6 shrink-0 items-center justify-center border font-mono text-xs font-bold"
+							aria-hidden="true">2</span
+						>
+						<p class="text-surface-300 m-0 leading-snug">
+							Copy the generated DKIM and MAIL FROM DNS records into your domain registrar.
+						</p>
+					</li>
+					<li class="flex items-start gap-3">
+						<span
+							class="border-surface-500 bg-surface-950 text-primary-500 flex h-6 w-6 shrink-0 items-center justify-center border font-mono text-xs font-bold"
+							aria-hidden="true">3</span
+						>
+						<p class="text-surface-300 m-0 leading-snug">
+							Click Verify to confirm DNS propagation and unlock club-wide newsletter delivery.
+						</p>
+					</li>
+				</ol>
+			</section>
+			<section class="border-surface-700 bg-surface-900 grid gap-3 border p-4 sm:p-5">
+				<h3 class="text-surface-50! m-0 text-xs font-bold tracking-[0.18em] uppercase">
+					Website domains
+				</h3>
+				<p class="text-surface-300 m-0 text-sm leading-snug">
+					Group owners manage website addresses, custom domain DNS, and domain orders in Presence
+					Studio.
+				</p>
+				{#if canManageSiteDomains}
+					<a
+						class="btn preset-outlined-surface-500 border-surface-500 text-surface-50 w-fit max-w-full border-2"
+						href={`/groups/${group.slug}/manage/presence?view=address`}
+					>
+						<IconExternalLink class="h-4 w-4 shrink-0" />
+						<span>Website domains</span>
+					</a>
+				{/if}
+			</section>
 		</LandmarkAside>
 	</TabPanelShell>
 </div>

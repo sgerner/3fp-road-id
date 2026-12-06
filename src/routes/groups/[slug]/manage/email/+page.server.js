@@ -1,10 +1,6 @@
-import { buildMicrositeUrl, normalizeMicrositeSlug } from '#lib/microsites/host';
-import {
-	isCustomDomainIngressEnabled,
-	listGroupSiteDomainOrders,
-	listGroupSiteDomains,
-	reconcileDomainPaymentReturn
-} from '#lib/server/groupSiteDomains';
+import { redirect } from '@sveltejs/kit';
+import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
+import { listGroupSiteDomains } from '#lib/server/groupSiteDomains';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { listGroupEmailSendingDomains } from '#lib/server/groupEmailDomains';
 import { listGroupSubscriberWelcomeFailures } from '#lib/server/groupSubscriberWelcome';
@@ -52,25 +48,35 @@ async function loadAudienceSummary(serviceSupabase, groupId) {
 	};
 }
 
-export const load = async ({ parent, cookies, url, fetch }) => {
+export const load = async ({ parent, cookies, url }) => {
 	const parentData = await parent();
-	const canManageGroup = Boolean(
-		parentData.can_manage_group || parentData.is_owner || parentData.is_admin
-	);
+	const canManageSiteDomains =
+		parentData.can_edit !== undefined
+			? Boolean(parentData.can_edit)
+			: Boolean(parentData.is_owner || parentData.is_admin);
+
+	const returnParams = parseDomainReturnParams(url.searchParams);
+	if (returnParams.hasDomainReturn && canManageSiteDomains) {
+		const targetParams = new URLSearchParams();
+		targetParams.set('view', 'address');
+		for (const [key, value] of url.searchParams.entries()) {
+			if (key === 'view') continue;
+			targetParams.append(key, value);
+		}
+		throw redirect(
+			303,
+			`/groups/${encodeURIComponent(parentData.group.slug)}/manage/presence?${targetParams.toString()}`
+		);
+	}
+
+	const canManageGroup = Boolean(parentData.can_manage_group || canManageSiteDomains);
 	const serviceSupabase = canManageGroup ? createServiceSupabaseClient() : null;
-	const domainReturn = await reconcileDomainPaymentReturn({
-		serviceSupabase,
-		group: parentData.group,
-		searchParams: url.searchParams,
-		fetch
-	});
 
 	const [
 		senderDomainsResult,
 		emailHistoryResult,
 		audienceSummary,
-		siteDomains,
-		siteDomainOrders,
+		rawSiteDomains,
 		welcomeFailuresResult
 	] = await Promise.all([
 		listGroupEmailSendingDomains({
@@ -83,42 +89,38 @@ export const load = async ({ parent, cookies, url, fetch }) => {
 		}),
 		loadAudienceSummary(serviceSupabase, parentData.group.id),
 		serviceSupabase
-			? listGroupSiteDomains(serviceSupabase, parentData.group.id).catch(() => [])
-			: [],
-		serviceSupabase
-			? listGroupSiteDomainOrders(serviceSupabase, parentData.group.id, 20).catch(() => [])
-			: [],
+			? listGroupSiteDomains(serviceSupabase, parentData.group.id).catch(
+					() => /** @type {any[]} */ ([])
+				)
+			: Promise.resolve(/** @type {any[]} */ ([])),
 		listGroupSubscriberWelcomeFailures({
 			cookies,
 			groupSlug: parentData.group.slug
 		})
 	]);
 
-	const requestedView = (url.searchParams.get('view') || '').trim();
-	const initialView = EMAIL_STUDIO_VIEWS.has(requestedView)
-		? requestedView
-		: domainReturn?.openPurchase
-			? 'senders'
-			: 'compose';
+	const siteDomains = (Array.isArray(rawSiteDomains) ? rawSiteDomains : [])
+		.filter((row) => Boolean(row?.domain))
+		.map((row) => ({
+			id: row.id,
+			domain: row.domain,
+			source: row.source,
+			status: row.status
+		}));
 
-	const micrositeSlug = normalizeMicrositeSlug(
-		parentData.group?.microsite_slug || parentData.group?.slug
-	);
-	const includedMicrositeUrl = buildMicrositeUrl(micrositeSlug, url);
+	const requestedView = (url.searchParams.get('view') || '').trim();
+	const initialView = EMAIL_STUDIO_VIEWS.has(requestedView) ? requestedView : 'compose';
 
 	return {
 		group: parentData.group,
+		canManageSiteDomains,
 		defaultActionUrl: new URL(
 			`/groups/${encodeURIComponent(parentData.group.slug)}`,
 			url.origin
 		).toString(),
-		includedMicrositeUrl,
-		customDomainIngressEnabled: isCustomDomainIngressEnabled(),
 		senderDomains: senderDomainsResult?.ok ? senderDomainsResult.data : [],
 		emailHistory: emailHistoryResult?.ok ? emailHistoryResult.data : [],
 		siteDomains,
-		siteDomainOrders,
-		domainReturn,
 		initialView,
 		audienceSummary,
 		welcomeFailures: welcomeFailuresResult?.ok ? welcomeFailuresResult.data : []

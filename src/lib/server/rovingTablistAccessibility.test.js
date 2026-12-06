@@ -1550,8 +1550,9 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				'nav[aria-label="Newsletter workspace"] [role="tablist"][aria-label="Newsletter workspace views"]';
 			await assertTabListContract(page, emailTablist);
 
-			// Lazy check: neither Email preview iframe nor DomainPurchasePanel is mounted on initial `compose` view
+			// Lazy check: neither Email preview iframe nor Sender setup panel is mounted on initial `compose` view
 			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
+			assert.equal(await page.locator('#email-panel-senders #email-sender-setup-title').count(), 0);
 			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
 
 			await assertRovingKeyboardNavigation(page, emailTablist, [
@@ -1562,18 +1563,19 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				'email-view-senders'
 			]);
 
-			// Activate `review` via ArrowRight -> Email preview iframe mounts; DomainPurchasePanel still absent
+			// Activate `review` via ArrowRight -> Email preview iframe mounts; Sender setup panel still absent
 			await page.locator('#email-view-compose').focus();
 			await page.keyboard.press('ArrowRight');
 			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-review');
 			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 1);
-			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
+			assert.equal(await page.locator('#email-panel-senders #email-sender-setup-title').count(), 0);
 
-			// Jump to `senders` via End -> Email preview iframe unmounts; DomainPurchasePanel mounts
+			// Jump to `senders` via End -> Email preview iframe unmounts; Sender setup panel mounts without DomainPurchasePanel
 			await page.keyboard.press('End');
 			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-senders');
 			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
-			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 1);
+			assert.equal(await page.locator('#email-panel-senders #email-sender-setup-title').count(), 1);
+			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
 
 			if (saveScreenshots) {
 				await page.screenshot({ path: '/tmp/newsletter-studio-tablist.png' });
