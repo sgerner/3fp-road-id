@@ -1835,7 +1835,7 @@
 				<div class="stripe-retry">
 					<button
 						type="button"
-						class="btn preset-outlined-surface-500"
+						class="btn preset-outlined-surface-500 whitespace-normal"
 						onclick={resetRedirectCheckoutBlock}
 					>
 						Try Another Payment Method
@@ -1872,8 +1872,7 @@
 			{#if selectedTierMonthlyCents && selectedTierAnnualCents}
 				{@const savings = calculateSavings(selectedTierMonthlyCents, selectedTierAnnualCents)}
 				{#if savings > 0}
-					<span class="chip preset-filled-success-500 absolute -top-2 right-2">Save {savings}%</span
-					>
+					<span class="chip preset-filled-success-500 mt-1 self-center">Save {savings}%</span>
 				{/if}
 			{/if}
 		</button>
@@ -1895,7 +1894,6 @@
 				{disabled}
 				readonly={disabled}
 				value={selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
-				onclick={(event) => event.stopPropagation()}
 				oninput={(event) => handleCustomAmountTyping(selectedBillingInterval, event)}
 			/>
 			<span class="custom-suffix"
@@ -1925,6 +1923,7 @@
 		{#each tiers as tier, i (tier.id)}
 			{@const isCurrent = mode === 'upgrade' && currentTierId === tier.id}
 			{@const isSelected = selectedTierId === tier.id}
+			{@const isHighlighted = isSelected && (!isCurrent || hasSelectedMembershipChange)}
 			{@const isLockedOut = lockPrivateApplication && isApplicationTierLocked && !isSelected}
 			{@const allowsCustomForSelected =
 				mode === 'upgrade' ? Boolean(tier.allow_custom_amount) : selectedTierAllowsCustom}
@@ -1935,110 +1934,118 @@
 				tier.monthly_amount_cents || tier.amount_cents,
 				tier.annual_amount_cents
 			)}
-			<button
-				type="button"
-				class="tier-card"
+			<div
+				class="tier-card-shell"
 				class:current={isCurrent}
-				class:selected={isSelected && (!isCurrent || hasSelectedMembershipChange)}
+				class:selected={isHighlighted}
 				class:locked-out={isLockedOut}
-				onclick={() => selectTier(tier)}
-				disabled={disabled || isLockedOut}
-				aria-disabled={isLockedOut}
 			>
-				{#if lockPrivateApplication && isSelected && isApplicationTierLocked}
-					<span class="chip preset-filled-primary-500 absolute -top-2 right-3">
-						{hasPendingPrivateApplication ? 'Requested' : 'Approved'}
-					</span>
-				{:else if showPopularBadge && i === 1 && tiers.length > 1}
-					<span class="chip preset-filled-secondary-500 absolute -top-2 right-3">Popular</span>
-				{/if}
-				<div class="tier-card-header">
-					<div class="tier-icon bg-primary-500 text-surface-950">
-						<TierIcon class="h-4 w-4 text-white" />
-					</div>
-					<div class="tier-info">
-						<div class="tier-name">{tier.name}</div>
-						{#if tier.description}
-							<div class="tier-description">{tier.description}</div>
+				<button
+					type="button"
+					class="tier-card"
+					class:current={isCurrent}
+					class:selected={isHighlighted}
+					class:locked-out={isLockedOut}
+					aria-pressed={isSelected}
+					onclick={() => selectTier(tier)}
+					disabled={disabled || isLockedOut}
+					aria-disabled={isLockedOut}
+				>
+					<div class="tier-card-header">
+						<div class="tier-icon bg-primary-500 text-surface-950">
+							<TierIcon class="h-4 w-4 text-white" />
+						</div>
+						<div class="tier-info">
+							<div class="tier-name">{tier.name}</div>
+							{#if tier.description}
+								<div class="tier-description">{tier.description}</div>
+							{/if}
+						</div>
+						{#if isCurrent}
+							<span class="current-badge">Current</span>
+						{:else if lockPrivateApplication && isSelected && isApplicationTierLocked}
+							<span class="chip preset-filled-primary-500 ml-auto shrink-0 self-start">
+								{hasPendingPrivateApplication ? 'Requested' : 'Approved'}
+							</span>
+						{:else if showPopularBadge && i === 1 && tiers.length > 1}
+							<span class="chip preset-filled-secondary-500 ml-auto shrink-0 self-start"
+								>Popular</span
+							>
 						{/if}
 					</div>
-				</div>
 
-				<div class="tier-pricing">
-					<div class="tier-price-row">
-						{#if isSelected && allowsCustomForSelected}
-							{@const customValue =
-								selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
-							{@const customCents = customValue ? Math.round(parseFloat(customValue) * 100) : 0}
-							{#if customCents > 0}
-								<span class="tier-price">{formatMembershipPrice(customCents)}</span>
+					<div class="tier-pricing">
+						<div class="tier-price-row">
+							{#if isSelected && allowsCustomForSelected}
+								{@const customValue =
+									selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
+								{@const customCents = customValue ? Math.round(parseFloat(customValue) * 100) : 0}
+								{#if customCents > 0}
+									<span class="tier-price">{formatMembershipPrice(customCents)}</span>
+									<span class="tier-period"
+										>{tier.billing_type === 'one_time'
+											? ' one-time'
+											: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
+									>
+								{:else}
+									<span class="tier-price"
+										>{mode === 'upgrade' ? 'Custom amount' : 'Enter amount'}</span
+									>
+								{/if}
+							{:else if mode !== 'upgrade' && tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
+								<span class="tier-price">Custom</span>
 								<span class="tier-period"
 									>{tier.billing_type === 'one_time'
 										? ' one-time'
 										: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 								>
-							{:else}
-								<span class="tier-price"
-									>{mode === 'upgrade' ? 'Custom amount' : 'Enter amount'}</span
-								>
-							{/if}
-						{:else if mode !== 'upgrade' && tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
-							<span class="tier-price">Custom</span>
-							<span class="tier-period"
-								>{tier.billing_type === 'one_time'
-									? ' one-time'
-									: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
-							>
-						{:else if isFreeOrOneTimeMembershipTier(tier)}
-							<span class="tier-price">Free</span>
-						{:else if tier.billing_type === 'one_time'}
-							{#if mode === 'upgrade'}
-								<span class="tier-price">{monthlyPrice}</span>
-								{#if monthlyPrice !== 'Free'}
-									<span class="tier-period">one-time</span>
+							{:else if isFreeOrOneTimeMembershipTier(tier)}
+								<span class="tier-price">Free</span>
+							{:else if tier.billing_type === 'one_time'}
+								{#if mode === 'upgrade'}
+									<span class="tier-price">{monthlyPrice}</span>
+									{#if monthlyPrice !== 'Free'}
+										<span class="tier-period">one-time</span>
+									{/if}
+								{:else}
+									<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
 								{/if}
 							{:else}
-								<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
-							{/if}
-						{:else}
-							<span class="tier-price"
-								>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-									? annualPrice
-									: monthlyPrice}</span
-							>
-							{#if mode !== 'upgrade' || (selectedBillingInterval === 'year' && annualPrice !== 'Free') || monthlyPrice !== 'Free'}
-								<span class="tier-period"
-									>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-										? 'year'
-										: 'month'}</span
+								<span class="tier-price"
+									>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
+										? annualPrice
+										: monthlyPrice}</span
 								>
-							{/if}
-						{/if}
-					</div>
-					{#if tier.billing_type !== 'one_time' && selectedBillingInterval === 'month' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
-						<div class="tier-annual-option">
-							or {annualPrice}/year
-							{#if savings > 0}
-								<span
-									class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
-									>Save {savings}% annually</span
-								>
+								{#if mode !== 'upgrade' || (selectedBillingInterval === 'year' && annualPrice !== 'Free') || monthlyPrice !== 'Free'}
+									<span class="tier-period"
+										>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
+											? 'year'
+											: 'month'}</span
+									>
+								{/if}
 							{/if}
 						</div>
-					{/if}
-				</div>
+						{#if tier.billing_type !== 'one_time' && selectedBillingInterval === 'month' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
+							<div class="tier-annual-option">
+								or {annualPrice}/year
+								{#if savings > 0}
+									<span
+										class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
+										>Save {savings}% annually</span
+									>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				</button>
 
 				{#if isSelected && allowsCustomForSelected}
 					{@render customAmountInputWrapper(
-						lockPrivateApplication && isApplicationCustomAmountLocked,
+						disabled || (lockPrivateApplication && isApplicationCustomAmountLocked),
 						tier.billing_type
 					)}
 				{/if}
-
-				{#if isCurrent}
-					<span class="current-badge">Current</span>
-				{/if}
-			</button>
+			</div>
 		{/each}
 	</div>
 {/snippet}
@@ -2074,14 +2081,14 @@
 						>
 					</div>
 					<h1
-						class="text-primary-500! text-2xl font-black tracking-wide uppercase italic lg:text-3xl"
+						class="text-primary-500! text-2xl font-black tracking-wide [overflow-wrap:anywhere] uppercase italic lg:text-3xl"
 					>
 						{group?.name}
 					</h1>
 				</div>
 			</div>
 			<a href={groupProfileHref} class="btn preset-outlined-surface-500 hero-back">
-				<IconArrowLeft class="h-4 w-4" />
+				<IconArrowLeft class="h-4 w-4 shrink-0" />
 				Back to group
 			</a>
 		</div>
@@ -2252,7 +2259,7 @@
 
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 w-full"
+						class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
 						onclick={submitInlinePayment}
 						disabled={busy ||
 							preparingPayment ||
@@ -2262,9 +2269,9 @@
 							!paymentFormComplete}
 					>
 						{#if busy}
-							<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+							<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 						{:else}
-							<IconCreditCard class="h-5 w-5" />
+							<IconCreditCard class="h-5 w-5 shrink-0" />
 						{/if}
 						Pay & Upgrade
 					</button>
@@ -2275,14 +2282,14 @@
 			<div class="active-actions">
 				{#if hasJoinableProgram && canScheduleTierChangeAtRenewal}
 					<button
-						class="btn preset-filled-primary-500"
+						class="btn preset-filled-primary-500 px-4 whitespace-normal sm:px-7"
 						onclick={requestTierChangeToSelectedTier}
 						disabled={memberActionBusy || busy}
 					>
 						{#if memberActionBusy}
-							<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+							<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 						{:else}
-							<IconRefreshCw class="h-5 w-5" />
+							<IconRefreshCw class="h-5 w-5 shrink-0" />
 						{/if}
 						Change Tier at Renewal
 					</button>
@@ -2825,7 +2832,7 @@
 
 										{#if magicLinkSentEmail}
 											<div class="notice" role="status" data-testid="guest-magic-link-sent">
-												<IconCheckCircle class="h-5 w-5" />
+												<IconCheckCircle class="h-5 w-5 shrink-0" />
 												<div>
 													<p class="notice-title">Check your email to finish</p>
 													<p class="notice-text">
@@ -2841,7 +2848,7 @@
 										<button
 											type="submit"
 											data-testid="guest-magic-link-submit"
-											class="btn preset-filled-primary-500 w-full px-7 py-4 text-center whitespace-normal"
+											class="btn preset-filled-primary-500 w-full px-4 py-4 text-center whitespace-normal sm:px-7"
 											disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 										>
 											{#if guestMagicLinkBusy}
@@ -2986,6 +2993,21 @@
 																oninput={(e) =>
 																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
 															/>
+														{:else if field.field_type === 'phone'}
+															<input
+																id={`custom-field-${field.id}`}
+																type="tel"
+																inputmode="tel"
+																autocomplete="tel"
+																aria-labelledby={`custom-field-label-${field.id}`}
+																aria-describedby={field.help_text
+																	? `custom-field-help-${field.id}`
+																	: undefined}
+																placeholder="(555) 123-4567"
+																value={answers[field.id] || ''}
+																oninput={(e) =>
+																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+															/>
 														{:else}
 															<input
 																id={`custom-field-${field.id}`}
@@ -3008,14 +3030,14 @@
 
 									<button
 										type="button"
-										class="btn preset-filled-primary-500 w-full px-7 py-4"
+										class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
 										onclick={submitApplication}
 										disabled={busy || customAmountInvalidForPaid}
 									>
 										{#if busy}
-											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 										{:else}
-											<IconSend class="h-5 w-5" />
+											<IconSend class="h-5 w-5 shrink-0" />
 										{/if}
 										Submit Application
 									</button>
@@ -3028,7 +3050,7 @@
 									{#if canCompletePrivatePayment}
 										<button
 											type="button"
-											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
 											onclick={submitInlinePayment}
 											disabled={busy ||
 												preparingPayment ||
@@ -3037,16 +3059,16 @@
 												!paymentFormComplete}
 										>
 											{#if busy}
-												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+												<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 											{:else}
-												<IconCreditCard class="h-5 w-5" />
+												<IconCreditCard class="h-5 w-5 shrink-0" />
 											{/if}
 											Complete Payment
 										</button>
 									{:else if requiresPayment}
 										<button
 											type="button"
-											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
 											onclick={submitInlinePayment}
 											disabled={busy ||
 												preparingPayment ||
@@ -3055,23 +3077,23 @@
 												!paymentFormComplete}
 										>
 											{#if busy}
-												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+												<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 											{:else}
-												<IconCreditCard class="h-5 w-5" />
+												<IconCreditCard class="h-5 w-5 shrink-0" />
 											{/if}
 											Pay & Join
 										</button>
 									{:else}
 										<button
 											type="button"
-											class="btn preset-filled-primary-500 w-full px-7 py-4"
+											class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
 											onclick={() => joinNow()}
 											disabled={busy}
 										>
 											{#if busy}
-												<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+												<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 											{:else}
-												<IconCheckCircle class="h-5 w-5" />
+												<IconCheckCircle class="h-5 w-5 shrink-0" />
 											{/if}
 											{currentPrice <= 0 ? 'Join Free' : 'Join'}
 										</button>
@@ -3141,11 +3163,22 @@
 		--color-error-contrast-500: var(--color-surface-950);
 		container-type: inline-size;
 		max-width: 72rem;
+		min-width: 0;
 		margin: 0 auto;
 		padding: 1rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
+	}
+
+	.membership-page :global(.btn) {
+		max-width: 100%;
+		white-space: normal;
+		text-align: center;
+	}
+
+	.membership-page :global(.btn > svg) {
+		flex-shrink: 0;
 	}
 
 	.membership-page :global(.btn[class*='preset-outlined-']) {
@@ -3198,6 +3231,7 @@
 	.hero-logo {
 		width: 4rem;
 		height: 4rem;
+		flex-shrink: 0;
 		border-radius: 0;
 		object-fit: cover;
 		border: 1px solid var(--color-surface-700);
@@ -3213,6 +3247,7 @@
 	.hero-logo-placeholder {
 		width: 4rem;
 		height: 4rem;
+		flex-shrink: 0;
 		border-radius: 0;
 		background: var(--color-surface-950);
 		border: 1px solid var(--color-surface-700);
@@ -3308,6 +3343,7 @@
 		font-size: 0.9375rem;
 		line-height: 1.65;
 		color: var(--color-surface-100);
+		overflow-wrap: anywhere;
 	}
 
 	.policy-markdown-body :global(p + p),
@@ -3392,11 +3428,13 @@
 		font-weight: 700;
 		color: white;
 		letter-spacing: -0.01em;
+		overflow-wrap: anywhere;
 	}
 
 	.section-subtitle {
 		font-size: 0.8125rem;
 		color: color-mix(in oklab, white 55%, transparent);
+		overflow-wrap: anywhere;
 	}
 
 	/* ── Layout ── */
@@ -3435,14 +3473,21 @@
 		padding-bottom: 0;
 	}
 
+	@media (max-width: 359px) {
+		.billing-toggle {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
 	.billing-option {
 		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		gap: 0.25rem;
+		min-width: 0;
 		padding: 0.875rem;
-
+		text-align: center;
 		border: 2px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
 		background: color-mix(in oklab, var(--color-surface-950) 70%, transparent);
 		cursor: pointer;
@@ -3498,32 +3543,57 @@
 		}
 	}
 
+	.tier-card-shell {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		border-radius: 0;
+		border: 2px solid var(--color-surface-800);
+		background: var(--color-surface-950);
+		transition:
+			border-color 200ms ease,
+			background-color 200ms ease;
+	}
+
+	.tier-card-shell:hover {
+		border-color: var(--color-primary-500);
+	}
+
+	.tier-card-shell.selected {
+		border-color: var(--color-primary-500);
+		background: var(--color-surface-900);
+	}
+
+	.tier-card-shell.current {
+		border-color: var(--color-success-500);
+		background: color-mix(in oklab, var(--color-success-500) 10%, var(--color-surface-950));
+	}
+
 	.tier-card {
 		position: relative;
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
+		width: 100%;
+		min-width: 0;
 		padding: 1rem;
 		border-radius: 0;
-		border: 2px solid var(--color-surface-800);
-		background: var(--color-surface-950);
+		border: 0;
+		background: transparent;
 		text-align: left;
 		cursor: pointer;
 		transition: all 200ms ease;
 	}
 
-	.tier-card:hover {
-		border-color: var(--color-primary-500);
+	.tier-card:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -2px;
 	}
 
-	.tier-card.selected {
-		border-color: var(--color-primary-500);
-		background: var(--color-surface-900);
-	}
-
+	.tier-card.selected,
 	.tier-card.current {
-		border-color: var(--color-success-500);
-		background: color-mix(in oklab, var(--color-success-500) 10%, var(--color-surface-950));
+		background: transparent;
 	}
 
 	.popular-badge {
@@ -3543,8 +3613,10 @@
 
 	.tier-card-header {
 		display: flex;
-		align-items: center;
-		gap: 0.75rem;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		gap: 0.5rem 0.75rem;
+		min-width: 0;
 	}
 
 	.tier-icon {
@@ -3558,7 +3630,7 @@
 	}
 
 	.tier-info {
-		flex: 1;
+		flex: 1 1 8rem;
 		min-width: 0;
 	}
 
@@ -3566,24 +3638,29 @@
 		font-size: 1rem;
 		font-weight: 700;
 		color: white;
+		overflow-wrap: anywhere;
 	}
 
 	.tier-description {
 		font-size: 0.75rem;
 		color: color-mix(in oklab, white 55%, transparent);
 		line-height: 1.4;
+		overflow-wrap: anywhere;
 	}
 
 	.tier-pricing {
 		display: flex;
 		flex-direction: column;
 		gap: 0.25rem;
+		min-width: 0;
 	}
 
 	.tier-price-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: baseline;
 		gap: 0.25rem;
+		min-width: 0;
 	}
 
 	.tier-price {
@@ -3601,8 +3678,10 @@
 		font-size: 0.75rem;
 		color: color-mix(in oklab, white 55%, transparent);
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
+		min-width: 0;
 	}
 
 	.tier-savings {
@@ -3615,9 +3694,12 @@
 	}
 
 	.current-badge {
-		position: absolute;
-		top: 0.5rem;
-		right: 0.75rem;
+		flex-shrink: 0;
+		margin-left: auto;
+		padding: 0.125rem 0.375rem;
+		border: 1px solid var(--color-success-500);
+		background: var(--color-surface-950);
+		border-radius: 0;
 		font-size: 0.625rem;
 		font-weight: 700;
 		text-transform: uppercase;
@@ -3626,38 +3708,66 @@
 	}
 
 	/* ── Custom Amount Input ── */
+	.custom-amount-wrapper {
+		display: flex;
+		flex-direction: column;
+		gap: 0.375rem;
+		min-width: 0;
+		padding: 0 1rem 1rem;
+	}
+
 	.custom-amount-input {
 		display: flex;
 		align-items: center;
 		gap: 0.375rem;
-		padding: 0.5rem;
-		background: color-mix(in oklab, var(--color-surface-950) 90%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 25%, transparent);
-		border-radius: 0.75rem;
+		min-width: 0;
+		padding: 0.5rem 0.75rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		border-radius: 0;
+	}
+
+	.custom-amount-input:focus-within {
+		border-color: var(--color-primary-500);
 	}
 
 	.custom-prefix,
 	.custom-suffix {
+		flex-shrink: 0;
 		font-size: 0.875rem;
-		color: color-mix(in oklab, white 60%, transparent);
+		color: var(--color-surface-300);
 	}
 
 	.custom-input {
-		flex: 1;
+		flex: 1 1 0%;
+		width: 100%;
 		min-width: 0;
+		padding: 0.25rem 0.375rem;
 		background: transparent;
-		border: none;
+		border: 0;
+		border-radius: 0;
+		box-shadow: none;
 		font-size: 1rem;
-		color: white;
+		color: var(--color-surface-50);
+		color-scheme: dark;
 		text-align: center;
 	}
 
 	.custom-input:focus {
 		outline: none;
+		box-shadow: none;
 	}
 
 	.custom-input::placeholder {
-		color: color-mix(in oklab, white 30%, transparent);
+		color: var(--color-surface-400);
+		opacity: 1;
+	}
+
+	.custom-minimum {
+		margin: 0;
+		font-size: 0.75rem;
+		color: var(--color-surface-300);
+		overflow-wrap: anywhere;
 	}
 
 	/* ── Join Card ── */
@@ -3680,8 +3790,10 @@
 
 	.summary-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
+		gap: 0.5rem;
 	}
 
 	.summary-label {
@@ -3690,9 +3802,11 @@
 	}
 
 	.summary-value {
+		min-width: 0;
 		font-size: 0.875rem;
 		font-weight: 600;
 		color: white;
+		overflow-wrap: anywhere;
 	}
 
 	.summary-value.price {
@@ -3753,12 +3867,15 @@
 
 	.form-field input {
 		width: 100%;
+		min-width: 0;
 		padding: 0.75rem 1rem;
-		background: var(--color-surface-950);
+		background-color: var(--color-surface-950);
 		border: 2px solid var(--color-surface-500);
 		border-radius: 0;
+		box-shadow: none;
 		font-size: 0.9375rem;
-		color: white;
+		color: var(--color-surface-50);
+		color-scheme: dark;
 		transition: border-color 160ms ease;
 	}
 
@@ -3770,11 +3887,13 @@
 
 	.form-field input:focus {
 		outline: none;
+		box-shadow: none;
 		border-color: var(--color-primary-500);
 	}
 
 	.form-field input::placeholder {
-		color: color-mix(in oklab, white 35%, transparent);
+		color: var(--color-surface-400);
+		opacity: 1;
 	}
 
 	/* ── Custom Fields ── */
@@ -3788,19 +3907,75 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.375rem;
+		min-width: 0;
 	}
 
 	.custom-field .field-label {
 		font-size: 0.8125rem;
 		font-weight: 600;
-		color: white;
+		color: var(--color-surface-50);
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.field-help {
 		font-size: 0.75rem;
-		color: color-mix(in oklab, white 50%, transparent);
+		color: var(--color-surface-300);
 		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.custom-field input:not([type='checkbox']):not([type='radio']),
+	.custom-field select,
+	.custom-field textarea {
+		width: 100%;
+		min-width: 0;
+		min-height: 2.75rem;
+		padding: 0.75rem 1rem;
+		background-color: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		border-radius: 0;
+		box-shadow: none;
+		font-size: 0.9375rem;
+		color: var(--color-surface-50);
+		color-scheme: dark;
+		transition: border-color 160ms ease;
+	}
+
+	@media (pointer: coarse) {
+		.custom-field input:not([type='checkbox']):not([type='radio']),
+		.custom-field select,
+		.custom-field textarea {
+			font-size: max(16px, 1rem);
+		}
+	}
+
+	.custom-field select {
+		padding-right: 2.5rem;
+	}
+
+	.custom-field select option {
+		background-color: var(--color-surface-950);
+		color: var(--color-surface-50);
+	}
+
+	.custom-field textarea {
+		min-height: 6rem;
+		resize: vertical;
+	}
+
+	.custom-field input:not([type='checkbox']):not([type='radio']):focus,
+	.custom-field select:focus,
+	.custom-field textarea:focus {
+		outline: none;
+		box-shadow: none;
+		border-color: var(--color-primary-500);
+	}
+
+	.custom-field input:not([type='checkbox']):not([type='radio'])::placeholder,
+	.custom-field textarea::placeholder {
+		color: var(--color-surface-400);
+		opacity: 1;
 	}
 
 	.checkbox-group {
@@ -3810,32 +3985,46 @@
 	}
 
 	.checkbox-item {
+		position: relative;
 		display: flex;
 		align-items: center;
 		gap: 0.625rem;
+		min-height: 2.75rem;
+		min-width: 0;
 		cursor: pointer;
-		padding: 0.5rem;
-		border-radius: 0.5rem;
-		transition: background 150ms ease;
+		padding: 0.5rem 0.75rem;
+		border: 2px solid var(--color-surface-800);
+		border-radius: 0;
+		background-color: var(--color-surface-950);
+		transition:
+			background-color 150ms ease,
+			border-color 150ms ease;
 	}
 
 	.checkbox-item:hover {
-		background: color-mix(in oklab, var(--color-surface-800) 50%, transparent);
+		background-color: var(--color-surface-900);
+		border-color: var(--color-surface-500);
 	}
 
 	.checkbox-item input {
 		position: absolute;
 		opacity: 0;
-		width: 0;
-		height: 0;
+		width: 1px;
+		height: 1px;
+		margin: 0;
+		background-color: var(--color-surface-950);
+		border-color: var(--color-surface-500);
+		border-radius: 0;
+		color: var(--color-surface-50);
+		color-scheme: dark;
 	}
 
 	.checkbox-check {
 		width: 1.125rem;
 		height: 1.125rem;
-		border-radius: 0.25rem;
-		border: 2px solid color-mix(in oklab, var(--color-surface-500) 40%, transparent);
-		background: color-mix(in oklab, var(--color-surface-950) 80%, transparent);
+		border-radius: 0;
+		border: 2px solid var(--color-surface-500);
+		background-color: var(--color-surface-950);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -3847,15 +4036,21 @@
 		content: '';
 		width: 0.375rem;
 		height: 0.625rem;
-		border: solid white;
+		border: solid var(--color-surface-50);
 		border-width: 0 2px 2px 0;
 		transform: rotate(45deg) translate(-1px, -1px);
 		opacity: 0;
 		transition: opacity 150ms ease;
 	}
 
+	.checkbox-item input:focus-visible + .checkbox-check {
+		border-color: var(--color-primary-500);
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
+
 	.checkbox-item input:checked + .checkbox-check {
-		background: var(--color-secondary-500);
+		background-color: var(--color-secondary-500);
 		border-color: var(--color-secondary-500);
 	}
 
@@ -3864,8 +4059,10 @@
 	}
 
 	.checkbox-item span:last-child {
+		min-width: 0;
 		font-size: 0.875rem;
-		color: white;
+		color: var(--color-surface-50);
+		overflow-wrap: anywhere;
 	}
 
 	/* ── Notices ── */
@@ -3873,11 +4070,17 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.875rem;
+		min-width: 0;
 		padding: 1rem;
 		background: var(--color-surface-950);
 		border: 2px solid var(--color-success-500);
 		border-radius: 0;
 		color: var(--color-success-400);
+	}
+
+	.notice > div {
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.notice.warning {
@@ -3980,8 +4183,10 @@
 
 	.active-content {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 1.25rem;
+		min-width: 0;
 	}
 
 	.active-icon-ring {
@@ -3997,6 +4202,7 @@
 	}
 
 	.active-details {
+		flex: 1 1 12rem;
 		display: flex;
 		flex-direction: column;
 		gap: 0.375rem;
@@ -4008,6 +4214,7 @@
 		font-weight: 800;
 		color: white;
 		line-height: 1.2;
+		overflow-wrap: anywhere;
 	}
 
 	.active-tier-line {
@@ -4015,17 +4222,20 @@
 		align-items: center;
 		gap: 0.5rem;
 		flex-wrap: wrap;
+		min-width: 0;
 	}
 
 	.active-tier-name {
 		font-size: 0.9375rem;
 		font-weight: 600;
 		color: white;
+		overflow-wrap: anywhere;
 	}
 
 	.active-tier-price {
 		font-size: 0.9375rem;
 		color: var(--color-primary-400);
+		overflow-wrap: anywhere;
 	}
 
 	.active-meta {
@@ -4100,6 +4310,15 @@
 	.change-tiers-section {
 		padding-top: 0.5rem;
 		border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 12%, transparent);
+		min-width: 0;
+	}
+
+	.change-tiers-section .billing-toggle {
+		padding: 0.75rem 0 0;
+	}
+
+	.change-tiers-section .tiers-grid {
+		padding: 0.75rem 0 0;
 	}
 
 	.change-tiers-title {
@@ -4267,6 +4486,7 @@
 		letter-spacing: 0.025em;
 		line-height: 1.15;
 		margin-bottom: 0.75rem;
+		overflow-wrap: anywhere;
 	}
 
 	:global(.handoff-instructions) {
@@ -4348,6 +4568,7 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.75rem;
+		min-width: 0;
 	}
 
 	@media (min-width: 640px) {
@@ -4373,6 +4594,7 @@
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
 		color: var(--color-surface-50);
+		overflow-wrap: anywhere;
 	}
 
 	.handoff-claim-subtitle {
@@ -4437,9 +4659,17 @@
 		.join-card,
 		.history-section,
 		.membership-handoff-panel,
-		.status-banner {
+		.status-banner,
+		.form-field input,
+		.custom-field input:not([type='checkbox']):not([type='radio']),
+		.custom-field select,
+		.custom-field textarea,
+		.checkbox-item,
+		.checkbox-check,
+		.checkbox-check::after {
 			animation: none;
 			transform: none;
+			transition: none;
 		}
 	}
 </style>
