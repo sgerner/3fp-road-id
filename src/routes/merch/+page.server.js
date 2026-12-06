@@ -34,6 +34,7 @@ export const load = async ({ cookies }) => {
 		taxSettings: catalog?.taxSettings ?? null,
 		fulfillmentMethods: catalog?.fulfillmentMethods ?? [],
 		products: catalog?.products ?? [],
-		canCheckout: catalog?.canCheckout === true
+		canCheckout: catalog?.canCheckout === true,
+		printfulFulfillmentAvailable: catalog ? catalog.printfulFulfillmentAvailable !== false : true
 	};
 };

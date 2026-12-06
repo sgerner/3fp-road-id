@@ -35,16 +35,20 @@ function createSqlTestsFixture(t, sqlFileNames) {
 }
 
 test('verifySupabaseTestSqlInventory validates repository supabase/tests/ and includes proximity_rpcs.sql', () => {
-	assert.equal(TRANSACTIONAL_SUITES.length, 12);
+	assert.ok(TRANSACTIONAL_SUITES.length >= 13);
 	assert.equal(ACCOUNTING_SUITES.length, 5);
 	assert.equal(BOOTSTRAP_SQL_HELPERS.length, 4);
+	assert.ok(TRANSACTIONAL_SUITES.includes('supabase/tests/email_queue_and_archive_hardening.sql'));
 	assert.ok(TRANSACTIONAL_SUITES.includes('supabase/tests/proximity_rpcs.sql'));
 
 	const inventory = verifySupabaseTestSqlInventory({ repoRoot: REPO_ROOT });
-	assert.equal(inventory.transactionalSuites.length, 12);
-	assert.equal(inventory.accountingSuites.length, 5);
-	assert.equal(inventory.bootstrapHelpers.length, 4);
-	assert.equal(inventory.totalSqlFiles, 21);
+	assert.equal(inventory.transactionalSuites.length, TRANSACTIONAL_SUITES.length);
+	assert.equal(inventory.accountingSuites.length, ACCOUNTING_SUITES.length);
+	assert.equal(inventory.bootstrapHelpers.length, BOOTSTRAP_SQL_HELPERS.length);
+	assert.equal(
+		inventory.totalSqlFiles,
+		TRANSACTIONAL_SUITES.length + ACCOUNTING_SUITES.length + BOOTSTRAP_SQL_HELPERS.length
+	);
 });
 
 test('verifySupabaseTestSqlInventory rejects uncategorized, missing, and duplicate .sql files', (t) => {
@@ -90,7 +94,7 @@ test('verifySupabaseTestSqlInventory rejects uncategorized, missing, and duplica
 	);
 });
 
-test('AGENTS.md line 21 documents all 12 transactional SQL suites and group_accounting_*.sql in parity with scripts/test-db.mjs', () => {
+test('AGENTS.md line 21 documents all transactional SQL suites and group_accounting_*.sql in parity with scripts/test-db.mjs', () => {
 	const agentsLines = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/);
 	const line21 = agentsLines[20] ?? '';
 	assert.match(line21, /`npm run test:db`/);

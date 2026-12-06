@@ -3,9 +3,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { registerHooks } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { build as buildVite } from 'vite';
 import { resolveRootLayoutWrapperMode } from '../microsites/host.js';
 import {
 	DEFAULT_RIDE_WIDGET_HEIGHT,
@@ -59,7 +64,11 @@ registerHooks({
 				specifier.startsWith('../')) &&
 			!path.extname(specifier)
 		) {
-			return nextResolve(`${specifier}.js`, context);
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier}.js`, context);
+			}
 		}
 		return nextResolve(specifier, context);
 	}
@@ -1128,4 +1137,753 @@ test('widget builder and frame templates enforce #237 landmarks, #121 external o
 	assert.match(builderSource, /Copy builder link/);
 	assert.doesNotMatch(builderSource, /Save short URL/);
 	assert.doesNotMatch(builderSource, /saveAsShortWidget/);
+	assert.match(
+		builderSource,
+		/@media \(pointer: coarse\)\s*\{\s*\.toggle-switch\s*\{[\s\S]*?min-width:\s*3\.5rem;[\s\S]*?min-height:\s*2\.75rem;/
+	);
+	assert.match(
+		frameSource,
+		/@media \(pointer: coarse\)\s*\{\s*\.field input,\s*\.field select\s*\{\s*font-size:\s*max\(16px,\s*1rem\);/
+	);
+});
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumForWidgetTestOrSkip(t) {
+	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch (error) {
+		if (!process.env.CI) {
+			const candidates = [
+				'/usr/bin/google-chrome',
+				'/usr/bin/google-chrome-stable',
+				'/usr/bin/chromium',
+				'/usr/bin/chromium-browser'
+			];
+			const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+			if (executablePath) {
+				return await chromium.launch({ headless: true, executablePath, args: launchArgs });
+			}
+		}
+		const message = error instanceof Error ? error.message : String(error ?? '');
+		if (process.env.CI || !message.includes("Executable doesn't exist")) {
+			throw error;
+		}
+		t.skip(
+			'Playwright chromium-headless-shell is not installed; run `npx playwright install chromium --only-shell` before `npm test`'
+		);
+		return null;
+	}
+}
+
+test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs across .app-shell, .admin-shell, and .ride-widget-shell and >=44x44px square-cornered .toggle-switch controls without overflow', async (t) => {
+	const browser = await launchChromiumForWidgetTestOrSkip(t);
+	if (!browser) return;
+
+	const virtualModules = {
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+			export const version = 'test';
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+			export const version = 'test';
+		`,
+		'$env/dynamic/public': `
+			export const env = {
+				PUBLIC_URL_BASE: 'https://3fp.org',
+				PUBLIC_SUPABASE_URL: 'http://127.0.0.1:9',
+				PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder'
+			};
+		`,
+		'$env/static/public': `
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+			export const PUBLIC_SUPABASE_URL = 'http://127.0.0.1:9';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/ride/widget');
+				},
+				data: {},
+				params: {},
+				route: { id: '/ride/widget' },
+				status: 200,
+				error: null,
+				form: null,
+				state: {}
+			};
+			export const navigating = { to: null, from: null, type: null, delta: null, willUnload: false, complete: null };
+			export const updated = { current: false, check: async () => false };
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:coarse-widget-harness': `
+			import { createRawSnippet, flushSync, mount } from 'svelte';
+			import '/src/app.css';
+			import RideWidgetBuilderPage from '/src/routes/ride/widget/+page.svelte';
+			import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+			import AdminLayout from '/src/routes/admin/+layout.svelte';
+			import GlobalAssistant from '/src/lib/components/ai/GlobalAssistant.svelte';
+			import ArtworkStyleFields from '/src/lib/components/ai/ArtworkStyleFields.svelte';
+			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
+			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
+			import VolunteerEventsExplorer from '/src/lib/components/volunteer/VolunteerEventsExplorer.svelte';
+			import LearnPage from '/src/routes/learn/+page.svelte';
+
+			const mode = window.__HARNESS_MODE;
+			const root = document.getElementById('app');
+
+			if (mode === 'builder') {
+				root.innerHTML = '<div class="app-shell"><main id="main-content" class="min-w-0 p-4"></main></div>';
+				const main = root.querySelector('main');
+				flushSync(() => {
+					mount(RideWidgetBuilderPage, {
+						target: main,
+						props: {
+							data: {
+								organizations: [
+									{
+										id: 'org-1',
+										slug: 'tempe-bicycle-action-group',
+										name: 'Tempe Bicycle Action Group',
+										city: 'Tempe',
+										state_region: 'AZ',
+										upcomingRideCount: 4
+									}
+								],
+								preselectedOrganization: null,
+								configNotice: null
+							}
+						}
+					});
+				});
+			} else if (mode === 'frame') {
+				flushSync(() => {
+					mount(RideWidgetFramePage, {
+						target: root,
+						props: {
+							data: {
+								config: {
+									defaultTab: 'list',
+									theme: 'light',
+									density: 'comfortable',
+									showUserFilters: true,
+									showAddButton: true,
+									prefixCity: false,
+									difficultyColors: true,
+									radiusMiles: 25,
+									iframeHeight: 680
+								},
+								center: { latitude: 33.4255, longitude: -111.94, label: 'Tempe, AZ' },
+								geocodeUnmatched: false,
+								geocodeQuery: '',
+								notice: null,
+								rides: [
+									{
+										id: 'ride-1',
+										slug: 'tempe-morning-roll',
+										title: 'Tempe Morning Roll',
+										summary: 'Friendly social ride along the canal.',
+										startLocationName: 'Tempe Beach Park',
+										startLocationCity: 'Tempe',
+										startLocationState: 'AZ',
+										nextOccurrenceStart: '2026-05-15T15:00:00Z',
+										nextOccurrenceEnd: '2026-05-15T17:00:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Casual' }],
+										group: { id: 'org-1', slug: 'tbag', name: 'Tempe Bicycle Action Group' }
+									}
+								]
+							}
+						}
+					});
+				});
+			} else if (mode === 'shells') {
+				root.innerHTML = \`
+					<div class="app-shell">
+						<header class="p-2" id="assistant-host"></header>
+						<main id="main-content" class="min-w-0 p-4 space-y-6">
+							<div id="learn-host"></div>
+							<div id="volunteer-host"></div>
+							<div id="group-assets-host"></div>
+							<div id="showcase-host"></div>
+							<div id="artwork-host" class="flex flex-wrap gap-2"></div>
+							<div id="non-text-host" class="flex flex-wrap items-center gap-3">
+								<input type="hidden" id="probe-hidden" value="1" />
+								<input type="checkbox" id="probe-checkbox" class="checkbox" />
+								<input type="radio" id="probe-radio" class="radio" name="r" />
+								<input type="range" id="probe-range" min="0" max="10" value="5" />
+								<input type="color" id="probe-color" value="#ffd600" />
+								<input type="file" id="probe-file" class="max-w-full" />
+								<input type="button" id="probe-button" class="text-xs" value="Btn" />
+								<input type="submit" id="probe-submit" class="text-xs" value="Sub" />
+								<input type="reset" id="probe-reset" class="text-xs" value="Res" />
+							</div>
+							<div id="admin-host"></div>
+						</main>
+					</div>
+				\`;
+
+				const adminFieldsSnippet = createRawSnippet(() => ({
+					render: () => \`
+						<div class="p-4 space-y-3">
+							<input id="admin-text-input" type="text" class="input text-sm" aria-label="Admin text" value="Club" />
+							<select id="admin-select" class="select text-xs" aria-label="Admin select"><option>Active</option></select>
+							<textarea id="admin-textarea" class="textarea text-xs" aria-label="Admin notes">Notes</textarea>
+						</div>
+					\`
+				}));
+
+				flushSync(() => {
+					mount(LearnPage, {
+						target: root.querySelector('#learn-host'),
+						props: {
+							data: {
+								articles: [],
+								categories: [],
+								canCreate: false,
+								initialQuery: '',
+								initialCategory: 'all',
+								featuredReport: {
+									sourceCount: 12,
+									stepCount: 5,
+									templateCount: 8,
+									quickPdfUrl: '/report.pdf',
+									posters: []
+								}
+							}
+						}
+					});
+					mount(VolunteerEventsExplorer, {
+						target: root.querySelector('#volunteer-host'),
+						props: {
+							eventsData: [
+								{
+									id: 'ev-1',
+									slug: 'tempe-marshal-shift',
+									title: 'Tempe Marshal Shift',
+									event_start: '2099-05-15T15:00:00Z',
+									event_end: '2099-05-15T17:00:00Z',
+									timezone: 'America/Phoenix',
+									host_group_id: 'g-1',
+									event_type_slug: 'marshal',
+									status: 'published'
+								}
+							],
+							hostGroupsData: [{ id: 'g-1', name: 'Tempe Bicycle Action Group' }],
+							eventTypesData: [{ slug: 'marshal', event_type: 'Course Marshal' }]
+						}
+					});
+					mount(GroupAssetsPage, {
+						target: root.querySelector('#group-assets-host'),
+						props: {
+							data: {
+								group: {
+									id: 'g-1',
+									slug: 'tempe-bicycle-action-group',
+									name: 'Tempe Bicycle Action Group'
+								},
+								active_bucket: 'links',
+								buckets: [
+									{
+										slug: 'links',
+										label: 'Links',
+										asset_count: 1,
+										link_assets: [
+											{
+												id: 'a-1',
+												title: 'Route Sheet',
+												href: 'https://3fp.org'
+											}
+										]
+									}
+								]
+							}
+						}
+					});
+					mount(GroupAssetShowcase, {
+						target: root.querySelector('#showcase-host'),
+						props: {
+							groupSlug: 'tempe-bicycle-action-group',
+							buckets: [
+								{
+									slug: 'links',
+									label: 'Links',
+									totalCount: 1,
+									assets: [
+										{
+											id: 'a-1',
+											title: 'Route Sheet',
+											asset_type: 'link',
+											external_url: 'https://3fp.org'
+										}
+									]
+								}
+							]
+						}
+					});
+					mount(ArtworkStyleFields, {
+						target: root.querySelector('#artwork-host'),
+						props: { compact: true, idPrefix: 'probe-artwork' }
+					});
+					mount(AdminLayout, {
+						target: root.querySelector('#admin-host'),
+						props: { children: adminFieldsSnippet }
+					});
+					mount(GlobalAssistant, {
+						target: root.querySelector('#assistant-host'),
+						props: { userId: null, pathname: '/volunteer' },
+						context: new Map()
+					});
+				});
+			}
+
+			window.__COARSE_HARNESS_READY = true;
+		`
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ride-widget-coarse-vite-'));
+	/** @type {any} */
+	let buildResult;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'ride-widget-coarse-virtual',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) {
+								return virtualModules[/** @type {keyof typeof virtualModules} */ (key)];
+							}
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:coarse-widget-harness',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+	assert.ok(harnessJs && harnessCss, 'Expected in-memory harness.js and harness.css');
+
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url || '/', 'http://127.0.0.1');
+		if (url.pathname === '/harness.js') {
+			res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+			res.end(harnessJs);
+			return;
+		}
+		if (url.pathname === '/harness.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(harnessCss);
+			return;
+		}
+		const htmlTheme = url.searchParams.get('dataTheme') === 'club' ? 'club' : '3fp';
+		if (url.pathname.startsWith('/ride/widget/frame')) {
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(`<!doctype html>
+<html lang="en" data-theme="${htmlTheme}">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="stylesheet" href="/harness.css" />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__HARNESS_MODE = 'frame';</script>
+	<script type="module" src="/harness.js"></script>
+</body>
+</html>`);
+			return;
+		}
+		const mode = url.pathname === '/shells' ? 'shells' : 'builder';
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html lang="en" data-theme="${htmlTheme}">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="stylesheet" href="/harness.css" />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__HARNESS_MODE = '${mode}';</script>
+	<script type="module" src="/harness.js"></script>
+</body>
+</html>`);
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server port');
+	}
+	const origin = `http://127.0.0.1:${address.port}`;
+
+	try {
+		const coarseContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true,
+			reducedMotion: 'reduce'
+		});
+		const coarsePage = await coarseContext.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		coarsePage.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		for (const dataTheme of ['3fp', 'club']) {
+			for (const viewport of [
+				{ width: 375, height: 667 },
+				{ width: 360, height: 800 }
+			]) {
+				await coarsePage.setViewportSize(viewport);
+
+				// 1. /ride/widget builder: 16px inputs/selects + 4 >=44x44px square-cornered toggle switches + 0px overflow
+				await coarsePage.goto(`${origin}/ride/widget?dataTheme=${dataTheme}`, {
+					waitUntil: 'load'
+				});
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+
+				const builderMetrics = await coarsePage.evaluate(() => {
+					const switches = [...document.querySelectorAll('button.toggle-switch')];
+					const editableControls = [
+						...document.querySelectorAll(
+							'.app-shell input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]), .app-shell select, .app-shell textarea'
+						)
+					]
+						.filter((el) => {
+							const r = el.getBoundingClientRect();
+							return r.width > 0 && r.height > 0;
+						})
+						.map((el) => ({
+							tag: el.tagName,
+							ariaLabel: el.getAttribute('aria-label') || el.getAttribute('placeholder') || '',
+							fontSize: parseFloat(getComputedStyle(el).fontSize)
+						}));
+
+					return {
+						pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						editableControls,
+						switches: switches.map((sw) => {
+							const r = sw.getBoundingClientRect();
+							const s = getComputedStyle(sw);
+							const thumb = sw.querySelector('span');
+							const thumbRect = thumb?.getBoundingClientRect();
+							return {
+								label: sw.getAttribute('aria-label') || '',
+								isOn: sw.classList.contains('is-on'),
+								width: r.width,
+								height: r.height,
+								borderRadius: s.borderTopLeftRadius,
+								thumbWidth: thumbRect?.width ?? 0,
+								thumbHeight: thumbRect?.height ?? 0,
+								thumbOffsetLeft: thumbRect ? thumbRect.left - r.left : 0
+							};
+						})
+					};
+				});
+
+				assert.equal(builderMetrics.pointerCoarse, true);
+				assert.ok(
+					builderMetrics.docScrollWidth <= builderMetrics.viewportWidth,
+					`Expected 0px overflow on /ride/widget (${dataTheme}) at ${viewport.width}x${viewport.height}, got ${builderMetrics.docScrollWidth}px`
+				);
+				assert.equal(builderMetrics.switches.length, 4);
+				for (const sw of builderMetrics.switches) {
+					assert.ok(
+						sw.width >= 55.5 && sw.height >= 43.5,
+						`Expected >=56x44px coarse .toggle-switch "${sw.label}" (${dataTheme}), got ${sw.width}x${sw.height}px`
+					);
+					assert.equal(
+						sw.borderRadius,
+						'0px',
+						`Expected Lane Lines square corners on .toggle-switch "${sw.label}", got ${sw.borderRadius}`
+					);
+					assert.ok(
+						sw.thumbWidth >= 19.5 && sw.thumbHeight >= 19.5,
+						`Expected 1.25rem (20px) thumb span on "${sw.label}", got ${sw.thumbWidth}x${sw.thumbHeight}px`
+					);
+					if (sw.isOn) {
+						assert.ok(
+							sw.thumbOffsetLeft >= 28,
+							`Expected translated .is-on thumb offset on "${sw.label}", got ${sw.thumbOffsetLeft}px`
+						);
+					}
+				}
+				assert.ok(builderMetrics.editableControls.length >= 2);
+				for (const ctrl of builderMetrics.editableControls) {
+					assert.ok(
+						ctrl.fontSize >= 16,
+						`Expected >=16px builder ${ctrl.tag} (${ctrl.ariaLabel}) on ${dataTheme}, got ${ctrl.fontSize}px`
+					);
+				}
+
+				// 2. Standalone /ride/widget/frame (.ride-widget-shell outside .app-shell): >=16px .field input & .field select + 0px overflow
+				await coarsePage.goto(`${origin}/ride/widget/frame?filters=1&dataTheme=${dataTheme}`, {
+					waitUntil: 'load'
+				});
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+				await coarsePage.selectOption('.ride-widget-shell .field select', 'custom');
+
+				const frameMetrics = await coarsePage.evaluate(() => {
+					const shell = document.querySelector('.ride-widget-shell');
+					if (!shell) throw new Error('Missing .ride-widget-shell');
+					const controls = [...shell.querySelectorAll('.field input, .field select')].map((el) => ({
+						tag: el.tagName,
+						type: el.getAttribute('type') || '',
+						fontSize: parseFloat(getComputedStyle(el).fontSize)
+					}));
+					return {
+						hasAppShell: Boolean(shell.closest('.app-shell')),
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						controls
+					};
+				});
+
+				assert.equal(frameMetrics.hasAppShell, false);
+				assert.ok(
+					frameMetrics.docScrollWidth <= frameMetrics.viewportWidth,
+					`Expected 0px overflow on /ride/widget/frame (${dataTheme}) at ${viewport.width}x${viewport.height}, got ${frameMetrics.docScrollWidth}px`
+				);
+				assert.equal(frameMetrics.controls.length, 5);
+				for (const ctrl of frameMetrics.controls) {
+					assert.ok(
+						ctrl.fontSize >= 16,
+						`Expected >=16px standalone widget ${ctrl.tag}[${ctrl.type}] (${dataTheme}), got ${ctrl.fontSize}px`
+					);
+				}
+
+				// 3. Cross-shell controls (/learn, /volunteer, GlobalAssistant #assistant-message-input, groups/[slug]/assets .search-input, GroupAssetShowcase #resource-search, ArtworkStyleFields, .admin-shell, and excluded non-text inputs)
+				await coarsePage.goto(`${origin}/shells?dataTheme=${dataTheme}`, { waitUntil: 'load' });
+				assert.deepEqual(
+					pageErrors,
+					[],
+					`Unexpected browser errors on /shells: ${pageErrors.join('\n')}`
+				);
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+
+				const moreFiltersBtn = coarsePage.locator(
+					'button[aria-controls="volunteer-extra-filters"]'
+				);
+				if (await moreFiltersBtn.isVisible()) {
+					await moreFiltersBtn.click();
+				}
+				const assistantToggleBtn = coarsePage.locator('#assistant-host button').first();
+				if ((await assistantToggleBtn.count()) > 0) {
+					await assistantToggleBtn.click();
+				}
+
+				const shellMetrics = await coarsePage.evaluate(() => {
+					const ids = [
+						'resource-search',
+						'probe-artwork-select',
+						'admin-text-input',
+						'admin-select',
+						'admin-textarea'
+					];
+					const assistantTextarea = document.getElementById('assistant-message-input');
+					const groupAssetsSearch = document.querySelector('#group-assets-host input.search-input');
+					const learnSearch = document.querySelector('#learn-host input[type="search"]');
+					const volunteerControls = [
+						...document.querySelectorAll('#volunteer-host input, #volunteer-host select')
+					];
+					const adminInput = document.getElementById('admin-text-input');
+					const adminStyle = adminInput ? getComputedStyle(adminInput) : null;
+					const checkbox = document.getElementById('probe-checkbox');
+					const buttonInput = document.getElementById('probe-button');
+
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						byId: ids.map((id) => {
+							const el = document.getElementById(id);
+							if (!el) throw new Error(`Missing #${id}`);
+							return { id, fontSize: parseFloat(getComputedStyle(el).fontSize) };
+						}),
+						groupAssetsFontSize: groupAssetsSearch
+							? parseFloat(getComputedStyle(groupAssetsSearch).fontSize)
+							: 0,
+						assistantFontSize: assistantTextarea
+							? parseFloat(getComputedStyle(assistantTextarea).fontSize)
+							: null,
+						learnFontSize: learnSearch ? parseFloat(getComputedStyle(learnSearch).fontSize) : 0,
+						volunteerFontSizes: volunteerControls.map((el) =>
+							parseFloat(getComputedStyle(el).fontSize)
+						),
+						adminBg: adminStyle?.backgroundColor || '',
+						adminColor: adminStyle?.color || '',
+						checkboxWidth: checkbox?.getBoundingClientRect().width ?? 0,
+						buttonInputFontSize: buttonInput
+							? parseFloat(getComputedStyle(buttonInput).fontSize)
+							: 0
+					};
+				});
+
+				assert.ok(
+					shellMetrics.docScrollWidth <= shellMetrics.viewportWidth,
+					`Expected 0px overflow on /shells (${dataTheme}) at ${viewport.width}x${viewport.height}, got ${shellMetrics.docScrollWidth}px`
+				);
+				for (const item of shellMetrics.byId) {
+					assert.ok(
+						item.fontSize >= 16,
+						`Expected >=16px on #${item.id} (${dataTheme}), got ${item.fontSize}px`
+					);
+				}
+				assert.ok(
+					shellMetrics.groupAssetsFontSize >= 16,
+					`Expected >=16px on groups/[slug]/assets .search-input (${dataTheme}), got ${shellMetrics.groupAssetsFontSize}px`
+				);
+				assert.ok(
+					shellMetrics.assistantFontSize !== null && shellMetrics.assistantFontSize >= 16,
+					`Expected >=16px on #assistant-message-input (${dataTheme}), got ${shellMetrics.assistantFontSize}px`
+				);
+				assert.ok(
+					shellMetrics.learnFontSize >= 16,
+					`Expected >=16px on /learn search input (${dataTheme}), got ${shellMetrics.learnFontSize}px`
+				);
+				assert.equal(shellMetrics.volunteerFontSizes.length, 4);
+				for (const fsVal of shellMetrics.volunteerFontSizes) {
+					assert.ok(
+						fsVal >= 16,
+						`Expected >=16px on /volunteer filter control (${dataTheme}), got ${fsVal}px`
+					);
+				}
+				// Verify .admin-shell asphalt contrast colors remain intact and non-text inputs are excluded
+				assert.notEqual(shellMetrics.adminBg, shellMetrics.adminColor);
+				assert.ok(
+					shellMetrics.checkboxWidth > 0 && shellMetrics.checkboxWidth < 32,
+					`Expected compact checkbox layout preserved, got ${shellMetrics.checkboxWidth}px`
+				);
+				assert.ok(
+					shellMetrics.buttonInputFontSize < 16,
+					`Expected input[type="button"].text-xs excluded from 16px floor, got ${shellMetrics.buttonInputFontSize}px`
+				);
+			}
+		}
+
+		await coarseContext.close();
+
+		// Fine-pointer desktop negative assertions: compact density preserved
+		const fineContext = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			hasTouch: false,
+			isMobile: false
+		});
+		const finePage = await fineContext.newPage();
+
+		await finePage.goto(`${origin}/ride/widget`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+		const desktopSwitchHeight = await finePage.evaluate(() => {
+			const sw = document.querySelector('button.toggle-switch');
+			if (!sw) throw new Error('Missing desktop .toggle-switch');
+			return sw.getBoundingClientRect().height;
+		});
+		assert.ok(
+			desktopSwitchHeight < 30,
+			`Expected compact 24px desktop .toggle-switch on fine pointer, got ${desktopSwitchHeight}px`
+		);
+
+		await finePage.goto(`${origin}/ride/widget/frame?filters=1`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+		const desktopFrameFontSize = await finePage.evaluate(() => {
+			const inp = document.querySelector('.ride-widget-shell .field input');
+			if (!inp) throw new Error('Missing desktop .field input');
+			return parseFloat(getComputedStyle(inp).fontSize);
+		});
+		assert.ok(
+			desktopFrameFontSize < 15,
+			`Expected compact 0.84rem desktop .field input on fine pointer, got ${desktopFrameFontSize}px`
+		);
+
+		await finePage.goto(`${origin}/shells`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+		const desktopResourceFontSize = await finePage.evaluate(() => {
+			const inp = document.getElementById('resource-search');
+			const art = document.getElementById('probe-artwork-select');
+			if (!inp || !art)
+				throw new Error('Missing desktop #resource-search or #probe-artwork-select');
+			return {
+				resource: parseFloat(getComputedStyle(inp).fontSize),
+				artwork: parseFloat(getComputedStyle(art).fontSize)
+			};
+		});
+		assert.ok(desktopResourceFontSize.resource < 16);
+		assert.ok(desktopResourceFontSize.artwork < 13);
+
+		await fineContext.close();
+	} finally {
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		await browser.close();
+	}
 });
