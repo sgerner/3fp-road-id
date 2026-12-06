@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
+import { resolveLocalSupabaseApiStatus } from '../../../scripts/test-db.mjs';
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
@@ -484,37 +485,11 @@ test(
 	{ skip: !databaseUrl },
 	async (t) => {
 		if (!databaseUrl) return;
-		const localWorkdir = path.resolve('.cache/supabase-local');
-		if (!fs.existsSync(path.join(localWorkdir, 'supabase', 'config.toml'))) {
-			t.skip('Local Supabase workdir not initialized');
+		const apiStatus = resolveLocalSupabaseApiStatus(t);
+		if (!apiStatus) {
 			return;
 		}
-
-		let statusEnv = '';
-		try {
-			statusEnv = execFileSync(
-				'npx',
-				['supabase', '--workdir', localWorkdir, 'status', '-o', 'env'],
-				{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-			);
-		} catch {
-			t.skip('Local Supabase stack is not running');
-			return;
-		}
-
-		/** @type {Record<string, string>} */
-		const envMap = {};
-		for (const line of statusEnv.split('\n')) {
-			const match = line.match(/^([A-Z0-9_]+)="?([^"]*)"?$/);
-			if (match) envMap[match[1]] = match[2];
-		}
-		const apiUrl = envMap.API_URL;
-		const anonKey = envMap.ANON_KEY;
-		const serviceRoleKey = envMap.SERVICE_ROLE_KEY;
-		if (!apiUrl || !anonKey || !serviceRoleKey) {
-			t.skip('Local Supabase API_URL / ANON_KEY / SERVICE_ROLE_KEY unavailable');
-			return;
-		}
+		const { apiUrl, anonKey, serviceRoleKey } = apiStatus;
 
 		const privateEnv = /** @type {any} */ (await import('$app/env/private'));
 		const invites = await import('./groupOwnerInvites.js');

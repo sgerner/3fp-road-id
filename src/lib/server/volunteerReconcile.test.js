@@ -6,11 +6,15 @@ import {
 	reconcileVolunteerEventGraph
 } from '#lib/volunteer/reconcile.js';
 import {
+	confirmVolunteerDirtyNavigation,
 	createDraftEmailTemplate,
 	createDraftOpportunity,
 	createDraftQuestion,
 	createDraftShift,
-	mergeVolunteerAiDraft
+	createVolunteerAiDraftController,
+	mergeVolunteerAiDraft,
+	slugifyVolunteerText,
+	syncVolunteerBeforeUnload
 } from '#lib/components/volunteer/ai-draft.js';
 
 function createRecorderApi() {
@@ -382,6 +386,365 @@ test('mergeVolunteerAiDraft preserves published status and matching UUIDs in edi
 	assert.equal(merged.opportunities[0].shifts[0].id, 'shift-uuid-keep');
 	assert.equal(merged.eventEmails.length, 1);
 	assert.equal(merged.eventEmails[0].id, 'sent-1');
+});
+
+test('createVolunteerAiDraftController applies, undoes, enforces fingerprint guards, and runs create/edit callbacks in order', async () => {
+	const mutationLog = [];
+	let isDirty = false;
+	let saveSuccess = 'Existing create toast';
+	let slugUpdateToken = 0;
+	let lastEventDefaults = {
+		timezone: 'UTC',
+		locationName: 'Old Hub',
+		locationAddress: '100 Main St'
+	};
+	const openSectionsState = {
+		capacityOpen: false,
+		rolesOpen: false,
+		questionsOpen: false,
+		remindersOpen: false
+	};
+	const createForm = {
+		eventDetails: {
+			title: 'Starter Event',
+			slug: 'starter-event',
+			summary: 'Initial summary',
+			description: 'Initial description',
+			status: 'draft',
+			eventTypeSlug: 'ride',
+			eventStart: '2026-09-01T09:00',
+			eventEnd: '2026-09-01T11:00',
+			timezone: 'UTC',
+			locationName: 'Old Hub',
+			locationAddress: '100 Main St',
+			latitude: '',
+			longitude: '',
+			contactEmail: 'host@3fp.org',
+			contactPhone: '',
+			maxVolunteers: '',
+			requireSignupApproval: false,
+			waitlistEnabled: true,
+			hostGroupId: ''
+		},
+		opportunities: [
+			{
+				id: 'opp-existing',
+				title: 'Marshal',
+				opportunityType: 'safety',
+				shifts: [
+					{
+						id: 'shift-existing',
+						startsAt: '2026-09-01T09:00',
+						endsAt: '2026-09-01T11:00',
+						timezone: 'UTC',
+						capacity: '4',
+						locationName: 'Old Hub',
+						locationAddress: '100 Main St',
+						notes: ''
+					}
+				]
+			}
+		],
+		customQuestions: /** @type {any[]} */ ([]),
+		eventEmails: /** @type {any[]} */ ([]),
+		eventTypeOptions: [{ value: 'ride', label: 'Ride' }],
+		opportunityTypeOptions: [{ value: 'safety', label: 'Safety' }]
+	};
+
+	/** @type {Array<Record<string, any>>} */
+	const openedRequests = [];
+	const registry = {
+		/** @type {(() => Record<string, any>) | null} */
+		getConfig: null
+	};
+	const triggerBtn = /** @type {any} */ ({ id: 'muse-trigger' });
+	const createAiState = { snapshot: null, appliedFingerprint: '', undoConflictMessage: '' };
+
+	const createController = createVolunteerAiDraftController({
+		mode: 'create',
+		state: createAiState,
+		assistantContext: {
+			open: (req) => openedRequests.push(req ?? {}),
+			register: (getConfig) => {
+				registry.getConfig = getConfig;
+				return () => {
+					registry.getConfig = null;
+				};
+			}
+		},
+		getTriggerElement: () => triggerBtn,
+		mergeTags: [{ token: '{{event_title}}' }, '{{volunteer_name}}'],
+		getFormState: () => createForm,
+		setFormState: (next) => {
+			if (next.eventDetails) {
+				mutationLog.push('setEventDetails');
+				createForm.eventDetails = next.eventDetails;
+			}
+			if (next.opportunities) {
+				mutationLog.push('setOpportunities');
+				createForm.opportunities = next.opportunities;
+			}
+			if (next.customQuestions) createForm.customQuestions = next.customQuestions;
+			if (next.eventEmails) createForm.eventEmails = next.eventEmails;
+			if (next.openSections) {
+				for (const [key, value] of Object.entries(next.openSections)) {
+					if (value) openSectionsState[/** @type {keyof typeof openSectionsState} */ (key)] = true;
+				}
+			}
+		},
+		onBeforeMutate: () => {
+			mutationLog.push('onBeforeMutate');
+			slugUpdateToken += 1;
+		},
+		captureExtraSnapshot: () => ({ isDirty }),
+		applyEventPatch: async (eventPatch, merged) => {
+			mutationLog.push('applyEventPatch');
+			const slugBase = slugifyVolunteerText(
+				merged.slugSource?.preferred || merged.slugSource?.fallback || ''
+			);
+			const resolvedSlug = slugBase ? `${slugBase}-unique` : createForm.eventDetails.slug;
+			createForm.eventDetails = { ...createForm.eventDetails, ...eventPatch, slug: resolvedSlug };
+			// Simulate create-mode mergeEventDetails shift propagation before controller sets merged.opportunities
+			createForm.opportunities = createForm.opportunities.map((opp) => ({
+				...opp,
+				shifts: opp.shifts.map((shift) => ({
+					...shift,
+					locationName: 'Propagated Temporary Location'
+				}))
+			}));
+		},
+		onAfterApply: () => {
+			mutationLog.push('onAfterApply');
+			isDirty = true;
+		},
+		onAfterUndo: (snapshot, restoredDetails) => {
+			mutationLog.push('onAfterUndo');
+			isDirty = snapshot.isDirty;
+			lastEventDefaults = {
+				timezone: restoredDetails.timezone,
+				locationName: restoredDetails.locationName,
+				locationAddress: restoredDetails.locationAddress
+			};
+		}
+	});
+
+	const unregister = createController.registerAssistant();
+	assert.equal(typeof unregister, 'function');
+	assert.equal(registry.getConfig?.().mode, 'volunteer-write');
+	assert.equal(registry.getConfig?.().canUndoDraft, false);
+	assert.deepEqual(registry.getConfig?.().getContext().emailMergeTags, [
+		'{{event_title}}',
+		'{{volunteer_name}}'
+	]);
+
+	createController.openVolunteerMuse('Plan shifts');
+	assert.deepEqual(openedRequests, [
+		{ mode: 'page', prompt: 'Plan shifts', submit: true, triggerEl: triggerBtn }
+	]);
+
+	const emptyResult = await createController.applyDraft(null);
+	assert.deepEqual(emptyResult, { ok: false, error: 'No volunteer event draft to apply.' });
+	assert.deepEqual(createController.undoDraft(), {
+		ok: false,
+		error: 'No applied Volunteer Muse draft to undo.'
+	});
+
+	const staleApply = await createController.applyDraft({
+		baseFingerprint: 'stale-fingerprint',
+		draft: { metadata: { title: 'Should Not Apply' } }
+	});
+	assert.equal(staleApply.ok, false);
+	assert.equal(staleApply.conflict, true);
+	assert.equal(slugUpdateToken, 0);
+	assert.equal(createForm.eventDetails.title, 'Starter Event');
+
+	const baseFp = createController.currentDraftFingerprint();
+	const applied = await createController.applyDraft({
+		baseFingerprint: baseFp,
+		draft: {
+			metadata: {
+				title: 'Desert Trail Cleanup!',
+				location_name: 'Papago Trailhead',
+				max_volunteers: 25
+			},
+			opportunities: [
+				{
+					title: 'Marshal',
+					opportunity_type: 'safety',
+					shifts: [
+						{
+							starts_at: '2026-09-01T08:00',
+							ends_at: '2026-09-01T12:00',
+							capacity: 10,
+							location_name: 'North Gate'
+						}
+					]
+				}
+			],
+			custom_questions: [{ label: 'T-Shirt Size?', field_type: 'text', is_required: true }],
+			emails: [{ email_type: 'reminder', send_offset_minutes: 1440, subject: 'See you tomorrow' }]
+		}
+	});
+	assert.deepEqual(applied, { ok: true });
+	assert.deepEqual(mutationLog, [
+		'onBeforeMutate',
+		'applyEventPatch',
+		'setOpportunities',
+		'onAfterApply'
+	]);
+	assert.equal(createForm.eventDetails.title, 'Desert Trail Cleanup!');
+	assert.equal(createForm.eventDetails.slug, 'desert-trail-cleanup-unique');
+	assert.equal(createForm.opportunities[0].shifts[0].locationName, 'North Gate');
+	assert.equal(isDirty, true);
+	assert.equal(saveSuccess, 'Existing create toast');
+	assert.deepEqual(openSectionsState, {
+		capacityOpen: true,
+		rolesOpen: true,
+		questionsOpen: true,
+		remindersOpen: true
+	});
+	assert.equal(registry.getConfig?.().canUndoDraft, true);
+
+	const undone = createController.undoDraft();
+	assert.deepEqual(undone, { ok: true });
+	assert.equal(createForm.eventDetails.title, 'Starter Event');
+	assert.equal(createForm.eventDetails.slug, 'starter-event');
+	assert.equal(createForm.opportunities[0].shifts[0].locationName, 'Old Hub');
+	assert.equal(createForm.customQuestions.length, 0);
+	assert.equal(createForm.eventEmails.length, 0);
+	assert.equal(isDirty, false);
+	assert.deepEqual(lastEventDefaults, {
+		timezone: 'UTC',
+		locationName: 'Old Hub',
+		locationAddress: '100 Main St'
+	});
+	assert.equal(registry.getConfig?.().canUndoDraft, false);
+	unregister?.();
+	assert.equal(registry.getConfig, null);
+
+	// Edit mode: clears saveSuccess on apply, preserves published status, and blocks undo after manual edits
+	let editSaveSuccess = 'Event changes saved.';
+	const editState = { snapshot: null, appliedFingerprint: '', undoConflictMessage: '' };
+	const editForm = {
+		eventDetails: {
+			title: 'Published Ride Support',
+			slug: 'published-ride-support',
+			summary: 'Before AI',
+			description: '',
+			status: 'published',
+			eventTypeSlug: 'ride',
+			eventStart: '2026-10-05T07:00',
+			eventEnd: '2026-10-05T11:00',
+			timezone: 'UTC',
+			locationName: 'Civic Space',
+			locationAddress: '',
+			latitude: '',
+			longitude: '',
+			contactEmail: '',
+			contactPhone: '',
+			maxVolunteers: '',
+			requireSignupApproval: false,
+			waitlistEnabled: true,
+			hostGroupId: ''
+		},
+		opportunities: /** @type {any[]} */ ([]),
+		customQuestions: /** @type {any[]} */ ([]),
+		eventEmails: /** @type {any[]} */ ([]),
+		eventTypeOptions: [{ value: 'ride', label: 'Ride' }],
+		opportunityTypeOptions: [{ value: 'safety', label: 'Safety' }]
+	};
+
+	const editController = createVolunteerAiDraftController({
+		mode: 'edit',
+		state: editState,
+		getFormState: () => editForm,
+		setFormState: (next) => {
+			if (next.eventDetails) editForm.eventDetails = next.eventDetails;
+			if (next.opportunities) editForm.opportunities = next.opportunities;
+			if (next.customQuestions) editForm.customQuestions = next.customQuestions;
+			if (next.eventEmails) editForm.eventEmails = next.eventEmails;
+		},
+		applyEventPatch: (eventPatch) => {
+			editForm.eventDetails = { ...editForm.eventDetails, ...eventPatch };
+		},
+		onAfterApply: () => {
+			editSaveSuccess = '';
+		}
+	});
+
+	const editApplied = await editController.applyDraft({
+		baseFingerprint: editController.currentDraftFingerprint(),
+		draft: {
+			metadata: {
+				summary: 'Refined AI summary',
+				status: 'draft'
+			}
+		}
+	});
+	assert.deepEqual(editApplied, { ok: true });
+	assert.equal(editForm.eventDetails.status, 'published');
+	assert.equal(editForm.eventDetails.slug, 'published-ride-support');
+	assert.equal(editForm.eventDetails.summary, 'Refined AI summary');
+	assert.equal(editSaveSuccess, '');
+
+	editForm.eventDetails = { ...editForm.eventDetails, summary: 'Manual post-apply edit' };
+	const conflictUndo = editController.undoDraft();
+	assert.equal(conflictUndo.ok, false);
+	assert.equal(conflictUndo.conflict, true);
+	assert.match(editState.undoConflictMessage, /edited the event form after applying/i);
+	assert.equal(editController.getAssistantConfig().canUndoDraft, false);
+	assert.equal(editForm.eventDetails.summary, 'Manual post-apply edit');
+});
+
+test('slugifyVolunteerText and dirty-navigation guards handle prompts and SSR safely', () => {
+	assert.equal(
+		slugifyVolunteerText('  Spring   Bike & Repair -- 2026! '),
+		'spring-bike-repair-2026'
+	);
+	assert.equal(slugifyVolunteerText(null), '');
+
+	let cancelCount = 0;
+	const navigation = {
+		cancel: () => {
+			cancelCount += 1;
+		}
+	};
+	assert.equal(
+		confirmVolunteerDirtyNavigation(navigation, false, () => {
+			throw new Error('should not prompt when clean');
+		}),
+		false
+	);
+	assert.equal(cancelCount, 0);
+
+	assert.equal(
+		confirmVolunteerDirtyNavigation(navigation, true, () => false),
+		true
+	);
+	assert.equal(cancelCount, 1);
+
+	assert.equal(
+		confirmVolunteerDirtyNavigation(
+			navigation,
+			() => true,
+			() => true
+		),
+		false
+	);
+	assert.equal(cancelCount, 1);
+
+	assert.equal(syncVolunteerBeforeUnload(true, undefined), undefined);
+
+	const mockWindow = /** @type {{ onbeforeunload: any }} */ ({ onbeforeunload: null });
+	const cleanupDirty = syncVolunteerBeforeUnload(true, mockWindow);
+	assert.equal(typeof mockWindow.onbeforeunload, 'function');
+	assert.equal(mockWindow.onbeforeunload(), true);
+	cleanupDirty?.();
+	assert.equal(mockWindow.onbeforeunload, null);
+
+	const cleanupClean = syncVolunteerBeforeUnload(false, mockWindow);
+	assert.equal(mockWindow.onbeforeunload, null);
+	cleanupClean?.();
 });
 
 function createStatefulMockApi() {
