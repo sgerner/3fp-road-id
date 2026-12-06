@@ -118,12 +118,8 @@ registerHooks({
 /** @type {any} */ (globalThis).__testPfGateMainManagerAuth = () => mockMainManagerAuth;
 
 const { createPrintfulStateToken } = await import('./printful.js');
-const {
-	PRINTFUL_PAUSED_SHOPPER_MESSAGE,
-	calculateMerchQuote,
-	getMerchAdminDashboard,
-	getPublicMerchCatalog
-} = await import('./merch.js');
+const { calculateMerchQuote, getMerchAdminDashboard, getPublicMerchCatalog } =
+	await import('./merch.js');
 const { POST: postCronSyncPrintful } =
 	await import('../../routes/api/cron/merch-sync-printful/+server.js');
 const { POST: postQuote } = await import('../../routes/api/merch/quote/+server.js');
@@ -133,8 +129,10 @@ const { POST: postCreateCheckoutSession } =
 	await import('../../routes/api/merch/create-checkout-session/+server.js');
 const { GET: getPrintfulCallback } =
 	await import('../../routes/api/merch/partners/printful/callback/+server.js');
-const { PRINTFUL_CHECKOUT_PAUSED_MESSAGE, createMerchCheckoutController } =
-	await import('../merch/checkoutController.js');
+const { createMerchCheckoutController } = await import('../merch/checkoutController.js');
+
+const EXPECTED_PAUSED_CHECKOUT_MESSAGE =
+	'Apparel print fulfillment is temporarily paused while our team reconnects our print partner. Your cart and address are saved on this device.';
 
 const originalFetch = globalThis.fetch;
 
@@ -646,7 +644,7 @@ test('expired Printful refresh token marks catalog unavailable, returns sanitize
 	const quoteBody = await quoteRes.json();
 	assert.equal(quoteBody.ok, false);
 	assert.equal(quoteBody.retryable, false);
-	assert.equal(quoteBody.error, PRINTFUL_PAUSED_SHOPPER_MESSAGE);
+	assert.equal(quoteBody.error, EXPECTED_PAUSED_CHECKOUT_MESSAGE);
 	assert.doesNotMatch(
 		quoteBody.error,
 		/oauth|refresh[_\s-]*token|access[_\s-]*token|invalid_grant|bearer/i
@@ -967,7 +965,7 @@ test('checkoutController tracks quoteRetryable across non-retryable and retryabl
 		getPaymentElementHost: () => null
 	});
 	try {
-		assert.equal(validationController.validateForm(), PRINTFUL_CHECKOUT_PAUSED_MESSAGE);
+		assert.equal(validationController.validateForm(), EXPECTED_PAUSED_CHECKOUT_MESSAGE);
 		validationInput = activeManualInput;
 		assert.equal(validationController.validateForm(), '');
 	} finally {
@@ -1002,7 +1000,7 @@ test('checkoutController tracks quoteRetryable across non-retryable and retryabl
 						ok: false,
 						code: 'printful_unavailable',
 						retryable: false,
-						error: PRINTFUL_PAUSED_SHOPPER_MESSAGE
+						error: EXPECTED_PAUSED_CHECKOUT_MESSAGE
 					}),
 					{ status: 503, headers: { 'Content-Type': 'application/json' } }
 				);
@@ -1044,7 +1042,7 @@ test('checkoutController tracks quoteRetryable across non-retryable and retryabl
 	});
 
 	await controller.refreshQuote();
-	assert.equal(latestState.quoteError, PRINTFUL_PAUSED_SHOPPER_MESSAGE);
+	assert.equal(latestState.quoteError, EXPECTED_PAUSED_CHECKOUT_MESSAGE);
 	assert.equal(latestState.quoteRetryable, false);
 
 	quoteMode = 'carrier_timeout';
@@ -1101,7 +1099,7 @@ test('browser UI: /merch, /merch/checkout, and /merch/manage gate Printful pause
 			ok: false,
 			code: 'printful_unavailable',
 			retryable: false,
-			error: PRINTFUL_PAUSED_SHOPPER_MESSAGE
+			error: EXPECTED_PAUSED_CHECKOUT_MESSAGE
 		}
 	};
 

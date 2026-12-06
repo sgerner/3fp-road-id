@@ -896,7 +896,7 @@ test('payment intent, update, and hosted checkout endpoints return HTTP 503 on S
 	assert.equal(thirteenth.status, 429);
 });
 
-test('guardrails hold across security.js, printful.js, merch-sync-printful, and merch checkout page', () => {
+test('guardrails hold across security.js, printful.js, merch.js, and merch checkout page', () => {
 	const securitySource = fs.readFileSync('src/lib/server/security.js', 'utf8');
 	assert.match(securitySource, /allowErrorBody\s*=\s*false/);
 
@@ -904,12 +904,15 @@ test('guardrails hold across security.js, printful.js, merch-sync-printful, and 
 	const printfulSource = fs.readFileSync('src/lib/server/printful.js', 'utf8');
 	const allowMatches = printfulSource.match(/allowErrorBody:\s*true/g) ?? [];
 	assert.equal(allowMatches.length, 2);
+	assert.match(printfulSource, /\/sync-products\?limit=25/);
+	assert.match(printfulSource, /\/sync-variants\?limit=50/);
+	assert.doesNotMatch(printfulSource, /\/products\?limit=100/);
 
-	const edgeSyncSource = fs.readFileSync('supabase/functions/merch-sync-printful/index.ts', 'utf8');
-	assert.match(edgeSyncSource, /\/sync-products\?limit=25/);
-	assert.match(edgeSyncSource, /\/sync-variants\?limit=50/);
-	assert.doesNotMatch(edgeSyncSource, /\/products\?limit=100/);
-	assert.match(edgeSyncSource, /refresh_token_expires_at:\s*refreshed\.refresh_token_expires_at/);
+	const merchSource = fs.readFileSync('src/lib/server/merch.js', 'utf8');
+	assert.match(
+		merchSource,
+		/refresh_token_expires_at:\s*tokenSet\?\.refreshTokenExpiresAt\s*\|\|\s*\(tokenSet\?\.refreshToken\s*\?\s*buildPrintfulRefreshExpiry\(\)\s*:\s*null\)/
+	);
 
 	const checkoutSource = fs.readFileSync('src/routes/merch/checkout/+page.svelte', 'utf8');
 	assert.doesNotMatch(checkoutSource, /void preparePaymentElement\(\{\s*quiet:\s*true\s*\}\)/);
