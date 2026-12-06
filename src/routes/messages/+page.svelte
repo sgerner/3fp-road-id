@@ -6,22 +6,62 @@
 	import IconMessageCircle from '@lucide/svelte/icons/message-circle';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
-	import { measureSmsBudget, resolveSmsThreadReplyKind } from '#lib/utils/sms';
+	import { formatPhoneNumber } from '#lib/utils/phone';
+	import { sanitizeAccountDisplayName } from '#lib/utils/profileWorkspace';
+	import { SMS_STOP_FOOTER, measureSmsBudget, resolveSmsThreadReplyKind } from '#lib/utils/sms';
 
 	const { data } = $props();
 	const pageData = $derived(data ?? {});
 	const canManageSms = $derived(Boolean(pageData.canManageSms));
-	const threads = $derived(pageData.threads ?? []);
+	const serverThreads = $derived(pageData.threads ?? []);
 	let selectedThreadId = $state('');
 	let mobileThreadOpen = $state(false);
 	/** @type {any} */
 	let mobileBackButton = $state(null);
 	/** @type {any} */
+	let replyTextarea = $state(null);
+	/** @type {any} */
 	let activeThreadButton = null;
 	let message = $state('');
 	let sending = $state(false);
 	let sendError = $state('');
-	let sendSuccess = $state('');
+	/** @type {Record<string, Array<Record<string, any>>>} */
+	let pendingMessagesByThread = $state({});
+
+	const threads = $derived.by(() =>
+		serverThreads.map((thread) => {
+			const baseMessages = Array.isArray(thread?.messages) ? thread.messages : [];
+			const pendingItems = pendingMessagesByThread[thread?.id] ?? [];
+			if (!pendingItems.length) return thread;
+
+			const seenIds = new Set();
+			const seenOutboxIds = new Set();
+			for (const existing of baseMessages) {
+				if (existing?.id) seenIds.add(existing.id);
+				if (existing?.outbox_id) seenOutboxIds.add(existing.outbox_id);
+			}
+
+			const unmatchedPending = pendingItems.filter((item) => {
+				if (item?.outbox_id && seenOutboxIds.has(item.outbox_id)) return false;
+				if (item?.id && seenIds.has(item.id)) return false;
+				return true;
+			});
+			if (!unmatchedPending.length) return thread;
+
+			const mergedMessages = [...baseMessages, ...unmatchedPending].sort((left, right) => {
+				const leftTime = Date.parse(left?.created_at || '') || 0;
+				const rightTime = Date.parse(right?.created_at || '') || 0;
+				return leftTime - rightTime;
+			});
+			const newestPending = unmatchedPending[unmatchedPending.length - 1];
+			return {
+				...thread,
+				last_activity_at:
+					newestPending?.created_at || thread.last_activity_at || thread.last_message_at,
+				messages: mergedMessages
+			};
+		})
+	);
 
 	const selectedThread = $derived.by(() => {
 		if (!threads.length) return null;
@@ -33,16 +73,103 @@
 	);
 	const smsBudget = $derived(measureSmsBudget(message, { appendStopFooter: true }));
 
-	function threadLabel(thread) {
-		if (!thread) return 'SMS conversation';
-		return thread.subject || `SMS ending ${String(thread.phone_e164 || '').slice(-4)}`;
+	function participantName(thread) {
+		return sanitizeAccountDisplayName(thread?.participant_name ?? '');
 	}
 
-	function contextLabel(thread) {
-		if (thread?.activity_event_id) return 'Ride';
+	function participantRole(thread) {
+		if (thread?.participant_role) return thread.participant_role;
+		if (thread?.activity_event_id) return 'Rider';
 		if (thread?.volunteer_event_id) return 'Volunteer';
-		if (thread?.bike_valet_reference) return 'Bike valet';
-		return 'General';
+		if (thread?.bike_valet_reference) return 'Valet guest';
+		return 'Member';
+	}
+
+	function formattedPhone(thread) {
+		if (!thread) return '';
+		return (
+			thread.formatted_phone ||
+			formatPhoneNumber(String(thread.phone_e164 ?? '')) ||
+			String(thread.phone_e164 ?? '')
+		);
+	}
+
+	function threadLabel(thread) {
+		if (!thread) return 'SMS conversation';
+		return (
+			participantName(thread) ||
+			formattedPhone(thread) ||
+			thread.subject ||
+			`SMS ending ${String(thread.phone_e164 || '').slice(-4)}`
+		);
+	}
+
+	function contextTitle(thread) {
+		if (!thread) return '';
+		if (thread.context_title) return thread.context_title;
+		if (thread.bike_valet_reference) return `Claim ${thread.bike_valet_reference}`;
+		if (thread.subject) return thread.subject;
+		if (thread.activity_event_id) return 'Ride';
+		if (thread.volunteer_event_id) return 'Volunteer event';
+		return 'General SMS';
+	}
+
+	function formatLocalTimestamp(value, fallback = '') {
+		if (!value) return fallback || '';
+		const parsed = new Date(value);
+		if (Number.isNaN(parsed.getTime())) return fallback || '';
+		return new Intl.DateTimeFormat(undefined, {
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		}).format(parsed);
+	}
+
+	function normalizedOutboundStatus(sms) {
+		return String(sms?.status || sms?.provider_status || sms?.kind || '').toLowerCase();
+	}
+
+	function isFailedOutbound(sms) {
+		if (sms?.direction !== 'outbound') return false;
+		const status = normalizedOutboundStatus(sms);
+		return status === 'failed' || status === 'undelivered';
+	}
+
+	function outboundStatusLabel(sms) {
+		const status = normalizedOutboundStatus(sms);
+		if (status === 'queued') return 'Queued';
+		if (status === 'sending') return 'Sending';
+		if (status === 'failed' || status === 'undelivered') return 'Failed';
+		if (status === 'delivered') return 'Delivered';
+		if (status === 'auto_reply') return 'Auto-reply';
+		if (status === 'sent') return 'Sent';
+		return status ? status.replace(/_/g, ' ') : 'Sent';
+	}
+
+	function threadLatestOutboundState(thread) {
+		const items = Array.isArray(thread?.messages) ? thread.messages : [];
+		for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+			const item = items[idx];
+			if (item?.direction !== 'outbound') continue;
+			if (isFailedOutbound(item)) return 'Failed';
+			const status = normalizedOutboundStatus(item);
+			if (status === 'queued') return 'Queued';
+			if (status === 'sending') return 'Sending';
+			break;
+		}
+		return '';
+	}
+
+	async function restoreFailedMessage(sms) {
+		const rawBody = String(sms?.body ?? '');
+		const withoutFooter = rawBody.endsWith(SMS_STOP_FOOTER)
+			? rawBody.slice(0, rawBody.length - SMS_STOP_FOOTER.length)
+			: rawBody.replace(/\s+Reply STOP to opt out\.$/i, '');
+		message = withoutFooter || rawBody;
+		sendError = '';
+		await tick();
+		replyTextarea?.focus();
 	}
 
 	async function selectThread(id, trigger) {
@@ -50,7 +177,6 @@
 		activeThreadButton = trigger;
 		mobileThreadOpen = true;
 		sendError = '';
-		sendSuccess = '';
 		await tick();
 		if (mobileBackButton?.getClientRects().length) mobileBackButton.focus();
 	}
@@ -58,26 +184,70 @@
 	async function showConversations() {
 		mobileThreadOpen = false;
 		sendError = '';
-		sendSuccess = '';
 		await tick();
 		activeThreadButton?.focus();
 	}
 
 	async function sendMessage() {
 		if (!selectedThread?.id || !message.trim() || smsBudget.overLimit || sending) return;
+		const targetThreadId = selectedThread.id;
+		const submittedBody = message;
 		sending = true;
 		sendError = '';
-		sendSuccess = '';
 		try {
-			const response = await fetch(`/api/sms/threads/${selectedThread.id}/messages`, {
+			const response = await fetch(`/api/sms/threads/${targetThreadId}/messages`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ body: message })
+				body: JSON.stringify({ body: submittedBody })
 			});
 			const payload = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(payload?.error || 'Unable to queue SMS.');
+
+			const nowIso = new Date().toISOString();
+			const queuedItem =
+				payload?.message ??
+				(payload?.outbox
+					? {
+							id: `outbox:${payload.outbox.id}`,
+							outbox_id: payload.outbox.id,
+							thread_id: targetThreadId,
+							direction: 'outbound',
+							kind: payload.outbox.kind || replyKind,
+							body: payload.outbox.body || submittedBody,
+							status: payload.outbox.status || 'queued',
+							provider_status: payload.outbox.provider_status || payload.outbox.status || 'queued',
+							last_error: payload.outbox.last_error || null,
+							created_at: payload.outbox.created_at || nowIso,
+							from_outbox: true
+						}
+					: {
+							id: `pending:${crypto.randomUUID()}`,
+							outbox_id: null,
+							thread_id: targetThreadId,
+							direction: 'outbound',
+							kind: replyKind,
+							body: submittedBody,
+							status: 'queued',
+							provider_status: 'queued',
+							last_error: null,
+							created_at: nowIso,
+							from_outbox: true
+						});
+
+			const existingPending = pendingMessagesByThread[targetThreadId] ?? [];
+			const alreadyRecorded = existingPending.some(
+				(item) =>
+					(queuedItem.outbox_id && item.outbox_id === queuedItem.outbox_id) ||
+					(queuedItem.id && item.id === queuedItem.id)
+			);
+			if (!alreadyRecorded) {
+				pendingMessagesByThread = {
+					...pendingMessagesByThread,
+					[targetThreadId]: [...existingPending, queuedItem]
+				};
+			}
+
 			message = '';
-			sendSuccess = 'Reply queued. It will send as plain SMS when the dispatcher runs.';
 			await refreshPageData();
 		} catch (error) {
 			sendError = error?.message || 'Unable to queue SMS.';
@@ -94,75 +264,58 @@
 </svelte:head>
 
 <div
-	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-hidden"
+	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-var(--app-header-height))] flex-col overflow-hidden"
 >
-	<!-- HERO -->
-	<section
-		class="bg-primary-500 text-surface-950 grid lg:grid-cols-[minmax(0,1fr)_auto]"
-		aria-labelledby="inbox-heading"
-	>
-		<div
-			class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
-		>
-			<p class="m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase">
-				<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
-				<span>Operations</span>
-			</p>
-
-			<div class="flex flex-col gap-5">
-				<h1
-					id="inbox-heading"
-					class="text-surface-950! m-0 text-[clamp(2.9rem,6.8vw,6rem)] leading-[0.86] font-black tracking-[-0.04em] uppercase italic"
-				>
-					SMS <span class="text-secondary-500">inbox</span>
-				</h1>
-				<p class="m-0 max-w-2xl text-lg leading-snug font-medium sm:text-2xl">
-					Reply to opted-in riders and volunteers. Messages are plain text only and protected by
-					daily and segment limits.
-				</p>
-			</div>
-
-			<div class="flex flex-wrap items-center gap-4">
-				{#if !canManageSms}
-					<a
-						class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						href="/profile#sms-heading"
+	<header class="bg-surface-950 border-surface-800 border-b-2">
+		<div class="px-6 py-6 sm:px-10 lg:px-14 lg:py-7">
+			<div
+				class="border-primary-500 flex flex-wrap items-center justify-between gap-4 border-l-4 pl-4 sm:pl-6"
+			>
+				<div class="min-w-0">
+					<p
+						class="text-primary-500 m-0 flex items-center gap-2.5 text-xs font-bold tracking-[0.22em] uppercase"
 					>
-						<IconMessageCircle class="h-5 w-5" />
-						SMS updates
-						<IconArrowUpRight
-							class="h-5 w-5 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-						/>
+						<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+						<span>Operations</span>
+					</p>
+					<h1
+						id="inbox-heading"
+						class="text-surface-50! m-0 mt-1 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+					>
+						SMS Inbox
+					</h1>
+					<p class="text-surface-300 m-0 mt-1.5 text-sm font-medium sm:text-base">
+						Reply to opted-in riders and volunteers.
+					</p>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-3">
+					{#if !canManageSms}
+						<a
+							class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+							href="/profile#sms-heading"
+						>
+							<IconMessageCircle class="h-4 w-4" aria-hidden="true" />
+							SMS updates
+							<IconArrowUpRight class="h-4 w-4" aria-hidden="true" />
+						</a>
+					{/if}
+					<a
+						class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+						href="/privacy"
+					>
+						<IconShieldCheck class="h-4 w-4" aria-hidden="true" />
+						SMS policy
+						<IconArrowUpRight class="h-4 w-4" aria-hidden="true" />
 					</a>
-				{/if}
-				<a
-					class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-					href="/privacy"
-				>
-					<IconShieldCheck class="h-5 w-5" />
-					SMS policy
-					<IconArrowUpRight
-						class="h-5 w-5 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-					/>
-				</a>
+				</div>
 			</div>
 		</div>
-
-		<div
-			class="bg-tertiary-500 text-surface-950 border-surface-950 hidden w-24 flex-col items-center justify-between border-l-[3px] py-6 lg:flex"
-			aria-hidden="true"
-		>
-			<span class="text-2xl leading-none font-black italic">3FT</span>
-			<span
-				class="my-4 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
-			></span>
-			<span class="text-2xl leading-none font-black italic">0</span>
-		</div>
-	</section>
+	</header>
 
 	{#if !pageData.currentUser}
 		<section
-			class="bg-surface-950 border-surface-950 flex flex-1 flex-col justify-between gap-6 border-t-[3px] px-6 py-16 sm:px-10 lg:px-14 lg:py-24"
+			class="bg-surface-950 flex flex-1 flex-col justify-between gap-6 px-6 py-16 sm:px-10 lg:px-14 lg:py-24"
 		>
 			<span
 				class="bg-tertiary-500 text-surface-950 flex h-14 w-14 items-center justify-center"
@@ -197,13 +350,13 @@
 		</section>
 	{:else if pageData.loadError}
 		<section
-			class="bg-tertiary-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-10 text-base font-black uppercase sm:px-10 lg:px-14"
+			class="bg-tertiary-500 text-surface-950 px-6 py-10 text-base font-black uppercase sm:px-10 lg:px-14"
 		>
 			{pageData.loadError}
 		</section>
 	{:else if !canManageSms}
 		<section
-			class="bg-surface-950 border-surface-950 flex flex-1 flex-col justify-between gap-6 border-t-[3px] px-6 py-16 sm:px-10 lg:px-14 lg:py-24"
+			class="bg-surface-950 flex flex-1 flex-col justify-between gap-6 px-6 py-16 sm:px-10 lg:px-14 lg:py-24"
 		>
 			<span
 				class="bg-secondary-500 text-primary-500 flex h-14 w-14 items-center justify-center"
@@ -232,6 +385,7 @@
 					Go to SMS updates
 					<IconArrowUpRight
 						class="h-4 w-4 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+						aria-hidden="true"
 					/>
 				</a>
 			</div>
@@ -241,9 +395,7 @@
 			></div>
 		</section>
 	{:else if !threads.length}
-		<section
-			class="bg-surface-950 border-surface-950 flex flex-col gap-6 border-t-[3px] px-6 py-16 sm:px-10 lg:px-14 lg:py-24"
-		>
+		<section class="bg-surface-950 flex flex-col gap-6 px-6 py-16 sm:px-10 lg:px-14 lg:py-24">
 			<span
 				class="bg-secondary-500 text-primary-500 flex h-14 w-14 items-center justify-center"
 				aria-hidden="true"
@@ -270,33 +422,39 @@
 		</section>
 	{:else}
 		<div
-			class="bg-surface-950 border-surface-950 grid min-h-[38rem] border-t-[3px] lg:grid-cols-[minmax(18rem,0.38fr)_minmax(0,1fr)]"
+			class="bg-surface-950 grid min-h-[38rem] flex-1 lg:grid-cols-[minmax(19rem,0.36fr)_minmax(0,1fr)]"
 		>
 			<aside
 				class={`${mobileThreadOpen ? 'hidden' : 'flex'} lg:border-surface-800 flex-col lg:flex lg:border-r-2`}
 				aria-label="SMS conversations"
 			>
 				<div
-					class="bg-secondary-500 text-surface-50 px-6 py-4 text-xs font-black tracking-[0.22em] uppercase"
+					class="bg-secondary-500 text-surface-50 flex items-center justify-between gap-2 px-6 py-3.5 text-xs font-black tracking-[0.22em] uppercase"
 				>
-					Conversations
+					<span>Conversations</span>
+					<span class="tabular-nums opacity-85">{threads.length}</span>
 				</div>
 				<div class="divide-surface-800 flex flex-col divide-y">
 					{#each threads as thread, index (thread.id)}
 						{@const active = selectedThread?.id === thread.id}
+						{@const role = participantRole(thread)}
+						{@const pendingState = threadLatestOutboundState(thread)}
+						{@const threadTimestamp = formatLocalTimestamp(
+							thread.last_activity_at || thread.last_message_at,
+							thread.formatted_last_message_at
+						)}
 						<button
 							type="button"
-							class={`flex w-full items-start gap-4 px-6 py-5 text-left transition ${
+							class={`flex w-full items-start gap-4 px-6 py-4 text-left transition ${
 								active
 									? 'bg-primary-500 text-surface-950'
-									: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'
+									: 'bg-surface-950 text-surface-50 hover:bg-surface-900'
 							}`}
-							aria-label={`${threadLabel(thread)}, ${contextLabel(thread)}, ${thread.phone_e164}, ${thread.messages?.length || 0} messages`}
 							aria-pressed={active}
 							onclick={(event) => selectThread(thread.id, event.currentTarget)}
 						>
 							<span
-								class={`w-8 shrink-0 text-xl font-black italic tabular-nums ${
+								class={`w-7 shrink-0 text-lg font-black italic tabular-nums ${
 									active ? 'text-secondary-500' : 'text-tertiary-500'
 								}`}
 							>
@@ -304,13 +462,46 @@
 							</span>
 							<div class="min-w-0 flex-1">
 								<div class="flex items-center justify-between gap-2">
-									<span class="truncate text-base font-black uppercase">{threadLabel(thread)}</span>
-									<span class="shrink-0 text-[0.68rem] font-bold tracking-widest uppercase">
-										{contextLabel(thread)}
+									<span class="truncate text-base font-black uppercase">
+										{threadLabel(thread)}
+									</span>
+									<span
+										class={`shrink-0 border px-1.5 py-0.5 text-[0.65rem] font-black tracking-widest uppercase ${
+											active
+												? 'border-surface-950 bg-surface-950 text-primary-500'
+												: 'border-surface-700 bg-surface-900 text-surface-200'
+										}`}
+									>
+										{role}
 									</span>
 								</div>
-								<div class="mt-1 text-xs opacity-80">
-									{thread.phone_e164} · {thread.messages?.length || 0} messages
+								<div class="mt-1 truncate text-xs font-bold">
+									{contextTitle(thread)}
+								</div>
+								<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs opacity-85">
+									<span class="tabular-nums">{formattedPhone(thread)}</span>
+									{#if pendingState === 'Failed'}
+										<span
+											class="bg-tertiary-500 text-surface-950 px-1.5 py-0.5 text-[0.65rem] font-black tracking-wider uppercase"
+										>
+											Failed
+										</span>
+									{:else if pendingState === 'Queued' || pendingState === 'Sending'}
+										<span
+											class={`px-1.5 py-0.5 text-[0.65rem] font-black tracking-wider uppercase ${
+												active
+													? 'bg-surface-950 text-primary-500'
+													: 'bg-primary-500 text-surface-950'
+											}`}
+										>
+											{pendingState}
+										</span>
+									{:else}
+										<span>· {thread.messages?.length || 0} msgs</span>
+									{/if}
+									{#if threadTimestamp}
+										<span class="tabular-nums">· {threadTimestamp}</span>
+									{/if}
 								</div>
 							</div>
 						</button>
@@ -323,58 +514,151 @@
 				aria-label="Selected SMS conversation"
 			>
 				{#if selectedThread}
+					{@const activeRole = participantRole(selectedThread)}
+					{@const activeName = participantName(selectedThread)}
+					{@const activeTimestamp = formatLocalTimestamp(
+						selectedThread.last_activity_at || selectedThread.last_message_at,
+						selectedThread.formatted_last_message_at
+					)}
 					<header
-						class="bg-surface-900 border-surface-800 flex flex-wrap items-center justify-between gap-4 border-b-2 px-6 py-5 sm:px-10"
+						class="bg-surface-900 border-surface-800 flex flex-wrap items-center justify-between gap-4 border-b-2 px-6 py-4 sm:px-10"
 					>
-						<div class="flex items-center gap-4">
+						<div class="flex min-w-0 items-center gap-4">
 							<button
 								type="button"
-								class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-3 py-2 text-xs font-black uppercase transition lg:hidden"
-								aria-label="Back to conversations"
+								class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-3 py-2 text-xs font-black uppercase transition lg:hidden"
 								bind:this={mobileBackButton}
 								onclick={showConversations}
 							>
-								<IconArrowLeft class="h-4 w-4" />
+								<IconArrowLeft class="h-4 w-4" aria-hidden="true" />
 								Conversations
 							</button>
-							<div>
-								<h2 class="text-surface-50! m-0 text-2xl font-black uppercase">
-									{threadLabel(selectedThread)}
-								</h2>
-								<p class="text-surface-300 m-0 mt-1 text-xs font-bold tracking-wide uppercase">
-									{selectedThread.phone_e164} · {contextLabel(selectedThread)}
+							<div class="min-w-0">
+								<div class="flex flex-wrap items-center gap-2.5">
+									<h2 class="text-surface-50! m-0 text-xl font-black uppercase sm:text-2xl">
+										{threadLabel(selectedThread)}
+									</h2>
+									<span
+										class="bg-primary-500 text-surface-950 px-2.5 py-0.5 text-[0.68rem] font-black tracking-[0.18em] uppercase"
+									>
+										{selectedThread.status}
+									</span>
+								</div>
+								<p class="text-surface-300 m-0 mt-1 text-xs font-bold tracking-wide">
+									<span class="tabular-nums">{formattedPhone(selectedThread)}</span>
+									<span> · {activeRole}</span>
+									<span> · {contextTitle(selectedThread)}</span>
+									{#if activeTimestamp}
+										<span class="tabular-nums"> · {activeTimestamp}</span>
+									{/if}
 								</p>
 							</div>
 						</div>
-						<span
-							class="bg-primary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
-						>
-							{selectedThread.status}
-						</span>
+
+						{#if selectedThread.context_href}
+							<a
+								href={selectedThread.context_href}
+								class="border-surface-600 bg-surface-950 text-primary-500 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								{selectedThread.context_link_label || 'Open event'}
+								<IconArrowUpRight class="h-4 w-4" aria-hidden="true" />
+							</a>
+						{/if}
 					</header>
 
-					<div class="flex flex-1 flex-col gap-4 overflow-y-auto px-6 py-8 sm:px-10">
-						{#each selectedThread.messages ?? [] as sms, idx (sms.id ?? idx)}
-							<div class={`flex ${sms.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}>
-								<div
-									class={`max-w-[min(38rem,90%)] p-4 ${
-										sms.direction === 'outbound'
-											? 'bg-primary-500 text-surface-950'
-											: 'bg-secondary-500 text-surface-50'
-									}`}
-								>
-									<div class="text-sm font-medium whitespace-pre-wrap">{sms.body}</div>
-									<div class="mt-2 text-[0.68rem] font-bold tracking-wider uppercase opacity-80">
-										{sms.direction === 'outbound' ? '3FP' : 'Rider'} · {sms.provider_status ||
-											sms.kind}
+					<div class="flex flex-1 flex-col gap-4 overflow-y-auto px-6 py-6 sm:px-10">
+						{#each selectedThread.messages ?? [] as sms, idx (sms.id ?? sms.outbox_id ?? idx)}
+							{@const msgTimestamp = formatLocalTimestamp(
+								sms.sent_at || sms.created_at,
+								sms.formatted_timestamp
+							)}
+							{#if sms.direction === 'outbound' && isFailedOutbound(sms)}
+								<div class="flex justify-end">
+									<div
+										class="bg-surface-900 text-surface-50 border-surface-700 border-t-tertiary-500 max-w-[min(38rem,90%)] border border-t-4 p-4"
+									>
+										<div class="text-sm font-medium break-words whitespace-pre-wrap">
+											{sms.body}
+										</div>
+										<div
+											class="mt-2.5 flex flex-wrap items-center gap-2 text-[0.68rem] font-bold tracking-wider uppercase"
+										>
+											<span class="text-surface-300">3FP</span>
+											<span
+												class="bg-tertiary-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-widest uppercase"
+											>
+												Failed
+											</span>
+											{#if msgTimestamp}
+												<span class="text-surface-300 tabular-nums">{msgTimestamp}</span>
+											{/if}
+										</div>
+										<p class="text-tertiary-400 m-0 mt-2 text-xs font-bold">
+											{sms.last_error || 'Provider rejected message delivery.'}
+										</p>
+										<div class="mt-3">
+											<button
+												type="button"
+												class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 text-xs font-black tracking-wide uppercase transition"
+												onclick={() => restoreFailedMessage(sms)}
+											>
+												Restore to composer
+											</button>
+										</div>
 									</div>
 								</div>
-							</div>
+							{:else if sms.direction === 'outbound'}
+								{@const statusLabel = outboundStatusLabel(sms)}
+								<div class="flex justify-end">
+									<div class="bg-primary-500 text-surface-950 max-w-[min(38rem,90%)] p-4">
+										<div class="text-sm font-medium break-words whitespace-pre-wrap">
+											{sms.body}
+										</div>
+										<div
+											class="mt-2.5 flex flex-wrap items-center gap-2 text-[0.68rem] font-bold tracking-wider uppercase"
+										>
+											<span>3FP</span>
+											<span
+												class="bg-surface-950 text-primary-500 px-2 py-0.5 text-[0.65rem] font-black tracking-widest uppercase"
+											>
+												{statusLabel}
+											</span>
+											{#if msgTimestamp}
+												<span class="tabular-nums opacity-85">{msgTimestamp}</span>
+											{/if}
+										</div>
+									</div>
+								</div>
+							{:else}
+								<div class="flex justify-start">
+									<div class="bg-secondary-500 text-surface-50 max-w-[min(38rem,90%)] p-4">
+										<div class="text-sm font-medium break-words whitespace-pre-wrap">
+											{sms.body}
+										</div>
+										<div
+											class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[0.68rem] font-bold tracking-wider uppercase opacity-90"
+										>
+											<span>{activeRole}</span>
+											{#if activeName}
+												<span>· {activeName}</span>
+											{/if}
+											<span>
+												· {sms.provider_status === 'received'
+													? 'Received'
+													: sms.provider_status || sms.kind}
+											</span>
+											{#if msgTimestamp}
+												<span class="tabular-nums">· {msgTimestamp}</span>
+											{/if}
+										</div>
+									</div>
+								</div>
+							{/if}
 						{/each}
 					</div>
 
 					<form
-						class="bg-surface-900 border-surface-800 flex flex-col gap-4 border-t-2 px-6 py-6 sm:px-10"
+						class="bg-surface-900 border-surface-800 flex flex-col gap-4 border-t-2 px-6 py-5 sm:px-10"
 						onsubmit={(event) => {
 							event.preventDefault();
 							sendMessage();
@@ -416,7 +700,8 @@
 						<label class="sr-only" for="sms-reply">Message text</label>
 						<textarea
 							id="sms-reply"
-							class="textarea bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-24"
+							bind:this={replyTextarea}
+							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-24 w-full border-2 p-3 text-sm focus:ring-0 focus:outline-none"
 							bind:value={message}
 							aria-invalid={smsBudget.overLimit}
 							aria-describedby="sms-reply-budget sms-reply-help"
@@ -431,11 +716,11 @@
 								{/if}
 							</p>
 							<button
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition disabled:opacity-50"
+								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:opacity-50"
 								type="submit"
 								disabled={sending || !message.trim() || smsBudget.overLimit}
 							>
-								<IconSend class="h-4 w-4" />
+								<IconSend class="h-4 w-4" aria-hidden="true" />
 								{sending ? 'Queueing…' : 'Queue reply'}
 							</button>
 						</div>
@@ -445,14 +730,6 @@
 								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold"
 							>
 								{sendError}
-							</p>
-						{/if}
-						{#if sendSuccess}
-							<p
-								role="status"
-								class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-sm font-black uppercase"
-							>
-								{sendSuccess}
 							</p>
 						{/if}
 					</form>

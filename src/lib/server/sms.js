@@ -1,7 +1,8 @@
 import * as env from '$app/env/private';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
-import { normalizeE164PhoneNumber } from '#lib/utils/phone';
+import { formatPhoneNumber, normalizeE164PhoneNumber } from '#lib/utils/phone';
+import { sanitizeAccountDisplayName } from '#lib/utils/profileWorkspace';
 import {
 	SMS_MAX_BODY_LENGTH,
 	SMS_MAX_SEGMENTS,
@@ -451,7 +452,7 @@ export async function enqueueSms({
 				if (retry.data) return { queued: true, retry: true, outbox: retry.data, thread };
 			}
 			if (!existing.error && existing.data)
-				return { queued: false, duplicate: true, outbox: existing.data };
+				return { queued: false, duplicate: true, outbox: existing.data, thread };
 		}
 		throw insert.error;
 	}
@@ -725,15 +726,27 @@ export async function handleSignalWireInbound({
 
 	const subscription = await loadSubscription(supabase, { phoneE164: fromPhone });
 	let thread = await loadInboundThread(supabase, fromPhone);
-	if (!thread) {
-		const context = await resolveInboundContext(supabase, subscription?.user_id || null);
-		const managerUserIds = await getSmsManagerIds(supabase, context);
-		thread = await ensureSmsThread(supabase, {
-			userId: subscription?.user_id || null,
-			phoneE164: fromPhone,
-			context,
-			managerUserIds
-		});
+	if (!thread || thread.context_key === 'general') {
+		const resolvedUserId = subscription?.user_id || thread?.user_id || null;
+		const context = await resolveInboundContext(supabase, resolvedUserId);
+		if (!thread || buildSmsContextKey(context) !== 'general') {
+			const managerUserIds = await getSmsManagerIds(supabase, context);
+			thread = await ensureSmsThread(supabase, {
+				userId: resolvedUserId,
+				phoneE164: fromPhone,
+				context,
+				managerUserIds
+			});
+		} else if (!thread.user_id && resolvedUserId) {
+			const updated = await supabase
+				.from('sms_threads')
+				.update({ user_id: asId(resolvedUserId), updated_at: new Date().toISOString() })
+				.eq('id', thread.id)
+				.select('*')
+				.single();
+			if (updated.error) throw updated.error;
+			thread = updated.data;
+		}
 	}
 
 	const keyword = classifySmsKeyword(body);
@@ -918,6 +931,73 @@ export async function handleSignalWireInbound({
 	};
 }
 
+/**
+ * @param {Record<string, any> | null | undefined} thread
+ * @returns {'Rider' | 'Volunteer' | 'Valet guest' | 'Member'}
+ */
+export function resolveSmsParticipantRole(thread) {
+	if (thread?.activity_event_id) return 'Rider';
+	if (thread?.volunteer_event_id) return 'Volunteer';
+	if (thread?.bike_valet_reference) return 'Valet guest';
+	return 'Member';
+}
+
+/**
+ * @param {string | null | undefined} value
+ * @returns {string}
+ */
+function formatThreadTimestamp(value) {
+	if (!value) return '';
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return '';
+	return new Intl.DateTimeFormat('en-US', {
+		month: 'short',
+		day: 'numeric',
+		hour: 'numeric',
+		minute: '2-digit'
+	}).format(date);
+}
+
+/**
+ * Normalizes an `sms_outbox` record into a synthetic thread message item so
+ * queued, sending, and failed replies render chronologically alongside `sms_messages`.
+ * @param {Record<string, any> | null | undefined} outboxRow
+ * @param {string | null} [fallbackThreadId]
+ */
+export function normalizeSmsOutboxThreadMessage(outboxRow, fallbackThreadId = null) {
+	if (!outboxRow || typeof outboxRow !== 'object') return null;
+	const outboxId = asId(outboxRow.id);
+	const threadId = asId(outboxRow.thread_id) || asId(fallbackThreadId);
+	const status = cleanText(outboxRow.status, 40).toLowerCase() || 'queued';
+	const providerStatus = cleanText(outboxRow.provider_status, 40).toLowerCase() || status;
+	const createdAt = outboxRow.created_at || new Date().toISOString();
+	return {
+		id: outboxId ? `outbox:${outboxId}` : `outbox:${crypto.randomUUID()}`,
+		outbox_id: outboxId,
+		thread_id: threadId,
+		direction: 'outbound',
+		kind: cleanText(outboxRow.kind, 40) || 'admin',
+		from_phone: null,
+		to_phone: normalizeSmsPhone(outboxRow.phone_e164) || null,
+		body: String(outboxRow.body ?? ''),
+		status,
+		provider_message_id: cleanText(outboxRow.provider_message_id, 240) || null,
+		provider_status: status === 'failed' ? 'failed' : providerStatus,
+		last_error: cleanText(outboxRow.last_error, 500) || null,
+		created_at: createdAt,
+		sent_at: outboxRow.sent_at || null,
+		updated_at: outboxRow.updated_at || createdAt,
+		formatted_timestamp: formatThreadTimestamp(outboxRow.sent_at || createdAt),
+		from_outbox: true,
+		metadata: outboxRow.metadata && typeof outboxRow.metadata === 'object' ? outboxRow.metadata : {}
+	};
+}
+
+/**
+ * @param {any} supabase
+ * @param {string | null | undefined} userId
+ * @param {{ managementOnly?: boolean, managementClient?: any }} [options]
+ */
 export async function loadSmsThreadsForUser(
 	supabase,
 	userId,
@@ -935,29 +1015,262 @@ export async function loadSmsThreadsForUser(
 	const { data: threads, error } = await query;
 	if (error) throw error;
 	let rows = asArray(threads);
-	if (managementOnly) {
-		if (!managementClient) throw new Error('SMS management client is unavailable.');
+	if (!rows.length) return [];
+
+	const serviceClient = managementClient || (managementOnly ? null : getSmsServiceClient());
+	if (managementOnly && !serviceClient) {
+		throw new Error('SMS management client is unavailable.');
+	}
+
+	/** @type {Set<string>} */
+	const manageableThreadIds = new Set();
+	if (serviceClient) {
 		const access = await Promise.all(
-			rows.map((thread) => canManageSmsThread(managementClient, id, thread.id))
+			rows.map((thread) => canManageSmsThread(serviceClient, id, thread.id))
 		);
-		rows = rows.filter((_, index) => access[index]);
+		rows.forEach((thread, index) => {
+			if (access[index]) manageableThreadIds.add(thread.id);
+		});
+		if (managementOnly) {
+			rows = rows.filter((thread) => manageableThreadIds.has(thread.id));
+		}
 	}
 	if (!rows.length) return [];
+
+	const threadIds = rows.map((row) => row.id);
+	const authorizedIds = rows.filter((row) => manageableThreadIds.has(row.id)).map((row) => row.id);
+
 	const { data: messages, error: messagesError } = await supabase
 		.from('sms_messages')
 		.select('*')
-		.in(
-			'thread_id',
-			rows.map((row) => row.id)
-		)
+		.in('thread_id', threadIds)
 		.order('created_at', { ascending: true });
 	if (messagesError) throw messagesError;
-	const byThread = new Map();
-	for (const message of asArray(messages)) {
-		if (!byThread.has(message.thread_id)) byThread.set(message.thread_id, []);
-		byThread.get(message.thread_id).push(message);
+
+	/** @type {Array<Record<string, any>>} */
+	let outboxRows = [];
+	/** @type {Map<string, Record<string, any>>} */
+	const profilesByUserId = new Map();
+	/** @type {Map<string, Record<string, any>>} */
+	const volunteerSignupsById = new Map();
+	/** @type {Map<string, Record<string, any>>} */
+	const activityEventsById = new Map();
+	/** @type {Map<string, Record<string, any>>} */
+	const volunteerEventsById = new Map();
+
+	if (serviceClient && authorizedIds.length > 0) {
+		const authorizedRows = rows.filter((row) => manageableThreadIds.has(row.id));
+		const userIds = uniqueIds(authorizedRows.map((row) => row.user_id));
+		const signupIds = uniqueIds(authorizedRows.map((row) => row.volunteer_signup_id));
+		const activityIds = uniqueIds(authorizedRows.map((row) => row.activity_event_id));
+		const volunteerEventIds = uniqueIds(authorizedRows.map((row) => row.volunteer_event_id));
+
+		const [outboxResult, profilesResult, signupsResult, activitiesResult, volunteerEventsResult] =
+			await Promise.all([
+				serviceClient
+					.from('sms_outbox')
+					.select('*')
+					.in('thread_id', authorizedIds)
+					.in('status', ['queued', 'sending', 'failed', 'sent'])
+					.order('created_at', { ascending: true }),
+				userIds.length
+					? serviceClient.from('profiles').select('user_id,full_name,email').in('user_id', userIds)
+					: Promise.resolve({ data: [], error: null }),
+				signupIds.length
+					? serviceClient
+							.from('volunteer_signups')
+							.select('id,volunteer_name,volunteer_email')
+							.in('id', signupIds)
+					: Promise.resolve({ data: [], error: null }),
+				activityIds.length
+					? serviceClient
+							.from('activity_events')
+							.select('id,title,slug,timezone')
+							.in('id', activityIds)
+					: Promise.resolve({ data: [], error: null }),
+				volunteerEventIds.length
+					? serviceClient
+							.from('volunteer_events')
+							.select('id,title,slug,timezone')
+							.in('id', volunteerEventIds)
+					: Promise.resolve({ data: [], error: null })
+			]);
+
+		if (outboxResult.error) throw outboxResult.error;
+		if (profilesResult.error) throw profilesResult.error;
+		if (signupsResult.error) throw signupsResult.error;
+		if (activitiesResult.error) throw activitiesResult.error;
+		if (volunteerEventsResult.error) throw volunteerEventsResult.error;
+
+		outboxRows = asArray(outboxResult.data);
+		for (const profile of asArray(profilesResult.data)) {
+			if (profile?.user_id) profilesByUserId.set(profile.user_id, profile);
+		}
+		for (const signup of asArray(signupsResult.data)) {
+			if (signup?.id) volunteerSignupsById.set(signup.id, signup);
+		}
+		for (const activity of asArray(activitiesResult.data)) {
+			if (activity?.id) activityEventsById.set(activity.id, activity);
+		}
+		for (const event of asArray(volunteerEventsResult.data)) {
+			if (event?.id) volunteerEventsById.set(event.id, event);
+		}
 	}
-	return rows.map((thread) => ({ ...thread, messages: byThread.get(thread.id) ?? [] }));
+
+	/** @type {Map<string, Array<Record<string, any>>>} */
+	const messagesByThread = new Map();
+	for (const message of asArray(messages)) {
+		if (!messagesByThread.has(message.thread_id)) messagesByThread.set(message.thread_id, []);
+		messagesByThread.get(message.thread_id)?.push(message);
+	}
+
+	/** @type {Map<string, Array<Record<string, any>>>} */
+	const outboxByThread = new Map();
+	for (const item of outboxRows) {
+		if (!item?.thread_id) continue;
+		if (!outboxByThread.has(item.thread_id)) outboxByThread.set(item.thread_id, []);
+		outboxByThread.get(item.thread_id)?.push(item);
+	}
+
+	const enrichedThreads = rows.map((thread) => {
+		const rawMessages = messagesByThread.get(thread.id) ?? [];
+		const threadOutbox = outboxByThread.get(thread.id) ?? [];
+		const outboxById = new Map();
+		const outboxByProviderId = new Map();
+		for (const item of threadOutbox) {
+			if (item?.id) outboxById.set(item.id, item);
+			const providerId = cleanText(item?.provider_message_id, 240);
+			if (providerId) outboxByProviderId.set(providerId, item);
+		}
+
+		const recordedOutboxIds = new Set();
+		const recordedProviderIds = new Set();
+		/** @type {Array<Record<string, any>>} */
+		const mergedMessages = rawMessages.map((msg) => {
+			const metaOutboxId = asId(msg?.metadata?.outboxId);
+			const providerId = cleanText(msg?.provider_message_id, 240);
+			if (metaOutboxId) recordedOutboxIds.add(metaOutboxId);
+			if (providerId) recordedProviderIds.add(providerId);
+			const matchedOutbox =
+				(metaOutboxId ? outboxById.get(metaOutboxId) : null) ||
+				(providerId ? outboxByProviderId.get(providerId) : null) ||
+				null;
+			const outboxFailed = matchedOutbox?.status === 'failed';
+			const resolvedStatus = outboxFailed
+				? 'failed'
+				: cleanText(msg.provider_status || matchedOutbox?.status, 40).toLowerCase() || msg.kind;
+			return {
+				...msg,
+				outbox_id: metaOutboxId || matchedOutbox?.id || null,
+				status: resolvedStatus,
+				provider_status: outboxFailed ? 'failed' : msg.provider_status,
+				last_error: cleanText(matchedOutbox?.last_error, 500) || null,
+				formatted_timestamp: formatThreadTimestamp(msg.created_at)
+			};
+		});
+
+		for (const item of threadOutbox) {
+			const itemId = asId(item?.id);
+			const providerId = cleanText(item?.provider_message_id, 240);
+			const alreadyRecorded =
+				Boolean(itemId && recordedOutboxIds.has(itemId)) ||
+				Boolean(providerId && recordedProviderIds.has(providerId));
+			if (alreadyRecorded) continue;
+			const normalizedItem = normalizeSmsOutboxThreadMessage(item, thread.id);
+			if (normalizedItem) mergedMessages.push(normalizedItem);
+		}
+
+		mergedMessages.sort((left, right) => {
+			const leftTime = Date.parse(left?.created_at || '') || 0;
+			const rightTime = Date.parse(right?.created_at || '') || 0;
+			return leftTime - rightTime;
+		});
+
+		const isAuthorizedForMeta = manageableThreadIds.has(thread.id);
+		const profile =
+			isAuthorizedForMeta && thread.user_id ? profilesByUserId.get(thread.user_id) : null;
+		const signup =
+			isAuthorizedForMeta && thread.volunteer_signup_id
+				? volunteerSignupsById.get(thread.volunteer_signup_id)
+				: null;
+		const participantName =
+			sanitizeAccountDisplayName(profile?.full_name, profile?.email) ||
+			sanitizeAccountDisplayName(signup?.volunteer_name, signup?.volunteer_email) ||
+			'';
+		const participantRole = resolveSmsParticipantRole(thread);
+		const formattedPhone =
+			formatPhoneNumber(String(thread.phone_e164 ?? '')) || String(thread.phone_e164 ?? '');
+
+		let contextTitle = '';
+		/** @type {string | null} */
+		let contextHref = null;
+		/** @type {string | null} */
+		let contextLinkLabel = null;
+
+		if (thread.activity_event_id) {
+			const activity = isAuthorizedForMeta
+				? activityEventsById.get(thread.activity_event_id)
+				: null;
+			contextTitle =
+				cleanText(activity?.title, 160) ||
+				cleanText(String(thread.subject ?? '').replace(/^Ride:\s*/i, ''), 160) ||
+				'Ride';
+			if (activity?.slug) {
+				contextHref = `/ride/${encodeURIComponent(activity.slug)}`;
+				contextLinkLabel = 'Open ride';
+			}
+		} else if (thread.volunteer_event_id) {
+			const volunteerEvent = isAuthorizedForMeta
+				? volunteerEventsById.get(thread.volunteer_event_id)
+				: null;
+			contextTitle =
+				cleanText(volunteerEvent?.title, 160) ||
+				cleanText(String(thread.subject ?? '').replace(/^Volunteer:\s*/i, ''), 160) ||
+				'Volunteer event';
+			if (volunteerEvent?.slug) {
+				contextHref = `/volunteer/${encodeURIComponent(volunteerEvent.slug)}/manage`;
+				contextLinkLabel = 'Open volunteer event';
+			}
+		} else if (thread.bike_valet_reference) {
+			contextTitle = `Claim ${thread.bike_valet_reference}`;
+		} else {
+			contextTitle = cleanText(thread.subject, 160) || 'General SMS';
+		}
+
+		let latestTimestampMs = Date.parse(thread.last_message_at || '') || 0;
+		let latestTimestampIso = thread.last_message_at || '';
+		for (const item of mergedMessages) {
+			const candidate = item?.created_at || item?.updated_at || '';
+			const candidateMs = Date.parse(candidate) || 0;
+			if (candidateMs >= latestTimestampMs && candidate) {
+				latestTimestampMs = candidateMs;
+				latestTimestampIso = candidate;
+			}
+		}
+
+		return {
+			...thread,
+			participant_name: participantName,
+			participant_role: participantRole,
+			formatted_phone: formattedPhone,
+			context_title: contextTitle,
+			context_href: contextHref,
+			context_link_label: contextLinkLabel,
+			last_activity_at: latestTimestampIso || thread.last_message_at || null,
+			formatted_last_message_at: formatThreadTimestamp(
+				latestTimestampIso || thread.last_message_at
+			),
+			messages: mergedMessages
+		};
+	});
+
+	enrichedThreads.sort((left, right) => {
+		const leftTime = Date.parse(left.last_activity_at || left.last_message_at || '') || 0;
+		const rightTime = Date.parse(right.last_activity_at || right.last_message_at || '') || 0;
+		return rightTime - leftTime;
+	});
+
+	return enrichedThreads;
 }
 
 export async function hasSmsInboxAccess(supabase, userId) {

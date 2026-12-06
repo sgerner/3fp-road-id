@@ -500,8 +500,12 @@
 		});
 	});
 
+	const hasPrimaryPhone = $derived(Boolean(String(phone ?? '').trim()));
+	const showSmsPhoneInput = $derived(smsPhoneOverridden || !hasPrimaryPhone);
 	const effectiveSmsPhone = $derived(
-		smsPhoneOverridden ? customSmsPhone : formatPhoneNumber(phone)
+		showSmsPhoneInput
+			? formatPhoneNumber(customSmsPhone) || customSmsPhone
+			: formatPhoneNumber(phone)
 	);
 	const effectiveEmergencyFullName = $derived(
 		emergencyNameOverridden ? String(emergencyFullName ?? '').trim() : String(fullName ?? '').trim()
@@ -972,6 +976,12 @@
 				});
 			}
 
+			const useSeparateSmsPhone = Boolean(
+				submittedDraft.smsPhoneOverridden ||
+				(!String(submittedDraft.phone ?? '').trim() &&
+					String(submittedDraft.customSmsPhone ?? '').trim())
+			);
+
 			const response = await fetch('/api/profile', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
@@ -1003,10 +1013,8 @@
 						emergency_contacts: contactsPayload
 					},
 					sms: {
-						use_separate_phone: submittedDraft.smsPhoneOverridden,
-						phone: submittedDraft.smsPhoneOverridden
-							? submittedDraft.customSmsPhone
-							: submittedDraft.phone,
+						use_separate_phone: useSeparateSmsPhone,
+						phone: useSeparateSmsPhone ? submittedDraft.customSmsPhone : submittedDraft.phone,
 						sms_consent: submittedDraft.smsConsent,
 						ride_reminders: submittedDraft.smsRideReminders,
 						volunteer_reminders: submittedDraft.smsVolunteerReminders,
@@ -1923,33 +1931,33 @@
 				{/if}
 
 				<div class="flex max-w-xl flex-col gap-4">
-					<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
-						<span>
-							<strong class="font-black uppercase">Use a separate mobile number for SMS</strong>
-							<small class="text-surface-300">
-								{#if smsPhoneOverridden}
-									Using a dedicated SMS mobile number instead of Section 01.
-								{:else if effectiveSmsPhone}
-									Inheriting primary phone from Section 01: {effectiveSmsPhone}
-								{:else}
-									Inheriting primary phone from Section 01 (not entered yet).
-								{/if}
-							</small>
-						</span>
-						<input
-							type="checkbox"
-							role="switch"
-							aria-checked={smsPhoneOverridden}
-							checked={smsPhoneOverridden}
-							onchange={handleToggleSmsSeparatePhone}
-						/>
-					</label>
+					{#if hasPrimaryPhone}
+						<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+							<span>
+								<strong class="font-black uppercase">Use a separate mobile number for SMS</strong>
+								<small class="text-surface-300">
+									{#if smsPhoneOverridden}
+										Using a dedicated SMS mobile number instead of Section 01.
+									{:else}
+										Inheriting primary phone from Section 01: {effectiveSmsPhone}
+									{/if}
+								</small>
+							</span>
+							<input
+								type="checkbox"
+								role="switch"
+								aria-checked={smsPhoneOverridden}
+								checked={smsPhoneOverridden}
+								onchange={handleToggleSmsSeparatePhone}
+							/>
+						</label>
+					{/if}
 
-					{#if smsPhoneOverridden}
+					{#if showSmsPhoneInput}
 						<div class="flex max-w-md flex-col gap-2">
 							<label class="flex flex-col gap-2" for="sms-mobile-phone">
 								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-									Separate SMS mobile number
+									{hasPrimaryPhone ? 'Separate SMS mobile number' : 'Mobile phone number'}
 								</span>
 								<input
 									id="sms-mobile-phone"
@@ -1964,8 +1972,8 @@
 							</label>
 							<span class="text-xs opacity-85">
 								Separate from your emergency profile phone. US numbers are saved in E.164 format for
-								delivery. Turn off the switch above anytime to inherit your primary phone from
-								Section 01.
+								delivery.{#if hasPrimaryPhone}
+									Turn off the switch above anytime to inherit your primary phone from Section 01.{/if}
 							</span>
 						</div>
 					{/if}

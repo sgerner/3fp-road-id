@@ -1892,3 +1892,139 @@ test('avatar, volunteer-sync, and partial workspace saves preserve unchanged leg
 	assert.equal(legacyDb.state.profiles[0].avatar_url, null);
 	assert.equal(legacyDb.state.profiles[0].emergency_contact_phone, 'ext 404 / call desk');
 });
+
+test('supports direct SMS mobile phone entry on #panel-sms when primary phone is empty without tab errors on non-SMS saves', async () => {
+	// 1. Saving non-SMS profile edits when primary phone is empty produces no SMS tab errors.
+	const profileOnlyValidation = validateUnifiedProfileForm({
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '',
+		hasSmsSubscription: false,
+		smsConsent: false,
+		smsCategories: {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		},
+		baselineSmsCategories: {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		}
+	});
+	assert.deepEqual(profileOnlyValidation, { ok: true });
+
+	// 2. Malformed direct SMS number on #panel-sms targets the sms tab.
+	const invalidSmsValidation = validateUnifiedProfileForm({
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '12345',
+		hasSmsSubscription: false,
+		smsConsent: true,
+		smsCategories: { ride_reminders: true },
+		baselineSmsCategories: { ride_reminders: false }
+	});
+	assert.equal(invalidSmsValidation.ok, false);
+	if (!invalidSmsValidation.ok) {
+		assert.equal(invalidSmsValidation.targetTab, 'sms');
+		assert.match(invalidSmsValidation.error, /valid SMS mobile number/i);
+	}
+
+	// 3. Valid direct SMS number on #panel-sms passes validation and marks draft dirty.
+	const baselineEmptySnapshot = serializeProfileWorkspaceDraft({
+		fullName: 'Riley NoPhone',
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: ''
+	});
+	const typedSmsSnapshot = serializeProfileWorkspaceDraft({
+		fullName: 'Riley NoPhone',
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '(480) 555-0149'
+	});
+	assert.notEqual(baselineEmptySnapshot, typedSmsSnapshot);
+
+	const directSmsValidation = validateUnifiedProfileForm({
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '(480) 555-0149',
+		hasSmsSubscription: false,
+		smsConsent: true,
+		smsCategories: { volunteer_reminders: true, admin_messages: true },
+		baselineSmsCategories: { volunteer_reminders: false, admin_messages: false }
+	});
+	assert.deepEqual(directSmsValidation, { ok: true });
+
+	// 4. Unified save persists SMS subscription while keeping profiles.phone empty and reconciles cleanly.
+	const directSmsUserId = '22222222-3333-4444-8555-666666666666';
+	const db = createWorkspaceMockSupabase({
+		tables: {
+			profiles: [
+				{
+					id: 'prof-nophone-1',
+					user_id: directSmsUserId,
+					full_name: 'Riley NoPhone',
+					email: 'riley@example.com',
+					phone: null,
+					bio: '',
+					avatar_url: null,
+					metadata: {}
+				}
+			]
+		}
+	});
+
+	const saveResult = await saveUnifiedProfileWorkspace({
+		userId: directSmsUserId,
+		supabase: db,
+		serviceSupabase: db,
+		geocodeFn: async () => [],
+		body: {
+			full_name: 'Riley NoPhone',
+			phone: '',
+			sms: {
+				use_separate_phone: true,
+				phone: '(480) 555-0149',
+				sms_consent: true,
+				ride_reminders: false,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: false,
+				source: 'profile'
+			}
+		}
+	});
+	assert.equal(saveResult.ok, true);
+	if (!saveResult.ok || !saveResult.smsPreferences) {
+		throw new Error('Expected unified SMS save without primary phone to succeed');
+	}
+	assert.equal(db.state.profiles[0].phone, null);
+	assert.equal(saveResult.smsPreferences.phone, '+14805550149');
+	assert.equal(saveResult.smsPreferences.status, 'active');
+	assert.equal(saveResult.smsPreferences.volunteer_reminders, true);
+	assert.equal(saveResult.smsPreferences.admin_messages, true);
+
+	const submittedDraft = {
+		fullName: 'Riley NoPhone',
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '(480) 555-0149',
+		smsConsent: true,
+		smsRideReminders: false,
+		smsVolunteerReminders: true,
+		smsAdminMessages: true,
+		smsBikeValetMessages: false
+	};
+	const reconciled = reconcileProfileSaveResponse({
+		submittedDraft,
+		liveDraft: submittedDraft,
+		payload: saveResult
+	});
+	assert.equal(reconciled.nextDraft.phone, '');
+	assert.equal(reconciled.nextDraft.smsPhoneOverridden, true);
+	assert.equal(reconciled.nextDraft.customSmsPhone, '(480) 555-0149');
+	assert.equal(reconciled.hasUnsavedChanges, false);
+});
