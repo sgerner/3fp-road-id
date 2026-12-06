@@ -229,7 +229,7 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 		}
 	];
 
-	function createDomainDbStub({ missingVerificationColumn = false } = {}) {
+	function createDomainDbStub() {
 		return {
 			from(table) {
 				if (table === 'group_site_domains') {
@@ -247,17 +247,8 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 				}
 				if (table === 'group_email_sending_domains') {
 					/** @type {Record<string, any>} */
-					const state = { filters: {}, ilikeCol: '', ilikeVal: '', selectedCols: '' };
+					const state = { filters: {}, ilikeCol: '', ilikeVal: '' };
 					const resolveRows = () => {
-						if (missingVerificationColumn && state.selectedCols.includes('verification_token')) {
-							return Promise.resolve({
-								data: null,
-								error: {
-									code: '42703',
-									message: 'column group_email_sending_domains.verification_token does not exist'
-								}
-							});
-						}
 						const matches = domainTable.filter((row) => {
 							if (state.ilikeCol === 'domain') {
 								return row.domain.toLowerCase() === state.ilikeVal;
@@ -267,23 +258,9 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 						return Promise.resolve({ data: matches, error: null });
 					};
 					const savePayload = (payload, matchExistingId = '') => ({
-						select(cols) {
+						select() {
 							return {
 								single() {
-									if (
-										missingVerificationColumn &&
-										('verification_token' in payload ||
-											String(cols || '').includes('verification_token'))
-									) {
-										return Promise.resolve({
-											data: null,
-											error: {
-												code: '42703',
-												message:
-													'column "verification_token" of relation "group_email_sending_domains" does not exist'
-											}
-										});
-									}
 									const conflict = domainTable.find(
 										(r) =>
 											r.domain.toLowerCase() === String(payload.domain || '').toLowerCase() &&
@@ -322,8 +299,7 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 						}
 					});
 					return {
-						select(cols) {
-							state.selectedCols = String(cols || '');
+						select() {
 							return this;
 						},
 						eq(col, val) {
@@ -342,15 +318,6 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 							return resolveRows().then(resolve, reject);
 						},
 						maybeSingle() {
-							if (missingVerificationColumn && state.selectedCols.includes('verification_token')) {
-								return Promise.resolve({
-									data: null,
-									error: {
-										code: '42703',
-										message: 'column group_email_sending_domains.verification_token does not exist'
-									}
-								});
-							}
 							const match =
 								domainTable.find((row) =>
 									Object.entries(state.filters).every(([k, v]) => row[k] === v)
@@ -373,8 +340,8 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 								neq() {
 									return this;
 								},
-								select(cols) {
-									return savePayload(payload, updatedId).select(cols);
+								select() {
+									return savePayload(payload, updatedId).select();
 								},
 								then(resolve, reject) {
 									return Promise.resolve({ data: payload, error: null }).then(resolve, reject);
@@ -478,23 +445,238 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 		'"Tempe Bicycle Action Group" <hello@biketempe.org>'
 	);
 
-	// 5) PostgreSQL 42703 fallback when verification_token column is absent
-	const legacyDb = createDomainDbStub({ missingVerificationColumn: true });
-	const legacyRes = await domainsMod.upsertGroupEmailSendingDomain({
+	// 5) PostgreSQL 42703 errors fail directly across modified functions without fallback retries
+	const undefinedColumnDomainError = {
+		code: '42703',
+		message: 'column "verification_token" of relation "group_email_sending_domains" does not exist'
+	};
+	let domainPersistAttempts = 0;
+	const failingDomainPersistDb = {
+		from(table) {
+			if (table === 'group_site_domains') {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					then(resolve, reject) {
+						return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+					}
+				};
+			}
+			if (table === 'group_email_sending_domains') {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					neq() {
+						return this;
+					},
+					ilike() {
+						return Promise.resolve({ data: [], error: null });
+					},
+					update() {
+						return {
+							eq() {
+								return this;
+							},
+							neq() {
+								return this;
+							},
+							then(resolve, reject) {
+								return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+							}
+						};
+					},
+					insert() {
+						domainPersistAttempts += 1;
+						return {
+							select() {
+								return {
+									single() {
+										return Promise.resolve({
+											data: null,
+											error: undefinedColumnDomainError
+										});
+									}
+								};
+							}
+						};
+					}
+				};
+			}
+			throw new Error(`Unexpected table: ${table}`);
+		}
+	};
+	const domainErrorRes = await domainsMod.upsertGroupEmailSendingDomain({
 		groupSlug: 'alpha',
 		payload: { domain: 'legacyclub.org', from_local_part: 'rides' },
 		deps: {
-			requireManager: mockRequireManager(legacyDb),
+			requireManager: mockRequireManager(failingDomainPersistDb),
 			sesClient: mockSesClient,
 			resolveTxt: async () => []
 		}
 	});
-	assert.equal(legacyRes.ok, true);
-	assert.equal(legacyRes.data.ses_verified_for_sending, false);
-	assert.ok(
-		legacyRes.data.dns_records.some(
-			(rec) => rec.type === 'TXT' && rec.name === '_3fp-verify.legacyclub.org'
-		)
+	assert.equal(domainPersistAttempts, 1, 'must not retry sender domain insert on 42703');
+	assert.equal(domainErrorRes.ok, false);
+	assert.equal(domainErrorRes.status, 500);
+	assert.match(domainErrorRes.error, /verification_token.*does not exist/);
+
+	const undefinedAudienceError = {
+		code: '42703',
+		message: 'column group_membership_emails.audience_filters does not exist'
+	};
+	let recoveryAttempts = 0;
+	await assert.rejects(
+		() =>
+			recoverStaleEmailCampaignClaims({
+				serviceSupabase: {
+					from() {
+						return {
+							update() {
+								return this;
+							},
+							eq() {
+								return this;
+							},
+							lt() {
+								return this;
+							},
+							or() {
+								return this;
+							},
+							select() {
+								recoveryAttempts += 1;
+								return Promise.resolve({ data: null, error: undefinedAudienceError });
+							}
+						};
+					}
+				},
+				now: new Date('2026-12-05T12:00:00Z')
+			}),
+		/audience_filters does not exist/
+	);
+	assert.equal(recoveryAttempts, 1, 'must not retry stale campaign recovery unfiltered on 42703');
+
+	const membershipsMod = await vite.ssrLoadModule('/src/lib/server/memberships.js');
+	let historyAttempts = 0;
+	const historyErrorRes = await membershipsMod.listMembershipEmailHistory({
+		groupSlug: 'alpha',
+		authOverride: {
+			ok: true,
+			userId: 'user_owner',
+			group: { id: 'group_alpha', slug: 'alpha', name: 'Alpha Bike Club' },
+			serviceSupabase: {
+				from() {
+					return {
+						select() {
+							return this;
+						},
+						eq() {
+							return this;
+						},
+						or() {
+							return this;
+						},
+						order() {
+							return this;
+						},
+						limit() {
+							historyAttempts += 1;
+							return Promise.resolve({ data: null, error: undefinedAudienceError });
+						}
+					};
+				}
+			}
+		}
+	});
+	assert.equal(historyAttempts, 1, 'must not retry email history query unfiltered on 42703');
+	assert.equal(historyErrorRes.ok, false);
+	assert.equal(historyErrorRes.status, 400);
+	assert.match(historyErrorRes.error, /audience_filters does not exist/);
+
+	let scheduledAttempts = 0;
+	await assert.rejects(
+		() =>
+			membershipsMod.processScheduledMembershipEmails({
+				now: new Date('2026-12-05T12:00:00Z'),
+				serviceSupabase: {
+					from() {
+						let isUpdate = false;
+						return {
+							update() {
+								isUpdate = true;
+								return this;
+							},
+							select() {
+								if (isUpdate) return Promise.resolve({ data: [], error: null });
+								return this;
+							},
+							eq() {
+								return this;
+							},
+							lt() {
+								return this;
+							},
+							lte() {
+								return this;
+							},
+							or() {
+								return this;
+							},
+							order() {
+								return this;
+							},
+							limit() {
+								scheduledAttempts += 1;
+								return Promise.resolve({ data: null, error: undefinedAudienceError });
+							}
+						};
+					}
+				}
+			}),
+		/audience_filters does not exist/
+	);
+	assert.equal(scheduledAttempts, 1, 'must not retry due scheduled emails unfiltered on 42703');
+
+	let deliverySummaryAttempts = 0;
+	await assert.rejects(
+		() =>
+			listGroupUpdateDeliverySummaries(
+				{
+					from() {
+						return {
+							select() {
+								return this;
+							},
+							eq() {
+								return this;
+							},
+							contains() {
+								return this;
+							},
+							order() {
+								deliverySummaryAttempts += 1;
+								return Promise.resolve({ data: null, error: undefinedAudienceError });
+							}
+						};
+					}
+				},
+				'group_alpha',
+				['post_1']
+			),
+		(/** @type {any} */ err) =>
+			err?.code === '42703' && /audience_filters does not exist/.test(String(err?.message))
+	);
+	assert.equal(
+		deliverySummaryAttempts,
+		1,
+		'must not retry group update delivery summaries unfiltered on 42703'
 	);
 });
 
