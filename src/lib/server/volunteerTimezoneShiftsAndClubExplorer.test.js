@@ -968,7 +968,7 @@ after(async () => {
 	}
 });
 
-test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group select, and renders /volunteer and /volunteer/new links when empty', async () => {
+test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group select when upcoming events exist, and gates the filter bar with onward links when empty', async () => {
 	const { render } = await sharedViteHarness.vite.ssrLoadModule('svelte/server');
 	const { default: VolunteerGroupPage } = await sharedViteHarness.vite.ssrLoadModule(
 		'/src/routes/volunteer/groups/[slug]/+page.svelte'
@@ -1024,21 +1024,11 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 	const h1Matches = emptyClubRendered.body.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi) ?? [];
 	assert.equal(h1Matches.length, 1, 'expected exactly one <h1> on /volunteer/groups/[slug]');
 	assert.match(h1Matches[0], /Tempe Bicycle Action Group/);
-	assert.doesNotMatch(
-		emptyClubRendered.body,
-		/aria-label="Filter by host group"/,
-		'expected single-host group filter <select> to be omitted on /volunteer/groups/[slug]'
-	);
-	assert.doesNotMatch(
-		emptyClubRendered.body,
-		/aria-label="Filter volunteer opportunities"/,
-		'expected filter toolbar to be omitted when unfiltered empty'
-	);
-	assert.match(emptyClubRendered.body, /href="\/volunteer"/);
-	assert.match(emptyClubRendered.body, /href="\/volunteer\/new"/);
+	assert.doesNotMatch(emptyClubRendered.body, /aria-label="Filter volunteer opportunities"/);
+	assert.match(emptyClubRendered.body, /href="\/get-involved"/);
+	assert.match(emptyClubRendered.body, /href="\/groups\/tempe-bicycle-action-group"/);
 
-	// Populated club page keeps event-type filter while omitting single-host group filter
-	const populatedClubRendered = render(VolunteerGroupPage, {
+	const upcomingClubRendered = render(VolunteerGroupPage, {
 		props: {
 			data: {
 				group: clubGroup,
@@ -1054,10 +1044,17 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 			}
 		}
 	});
-	assert.doesNotMatch(populatedClubRendered.body, /aria-label="Filter by host group"/);
-	assert.match(populatedClubRendered.body, /aria-label="Filter by event type"/);
+	const upcomingClubH1Matches =
+		upcomingClubRendered.body.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi) ?? [];
+	assert.equal(upcomingClubH1Matches.length, 1);
+	assert.doesNotMatch(
+		upcomingClubRendered.body,
+		/aria-label="Filter by host group"/,
+		'expected single-host group filter <select> to be omitted on /volunteer/groups/[slug]'
+	);
+	assert.match(upcomingClubRendered.body, /aria-label="Filter by event type"/);
 
-	// Verify global /volunteer page still renders its hero h1 and host-group filter when populated
+	// Verify global /volunteer page still renders its hero h1 and host-group filter when upcoming events exist
 	const globalRendered = render(GlobalVolunteerPage, {
 		props: {
 			data: {
@@ -1397,16 +1394,18 @@ test('Browser E2E in America/New_York verifies coordinate timezone lookup, 52-we
 		assert.equal(await page.locator('h1').count(), 1);
 		assert.equal(await page.locator('select[aria-label="Filter by host group"]').count(), 0);
 
-		const browseLink = page.locator('#volunteer-directory a[href="/volunteer"]');
-		const createLink = page.locator('#volunteer-directory a[href="/volunteer/new"]');
-		assert.equal(await browseLink.isVisible(), true);
-		assert.equal(await createLink.isVisible(), true);
-		const browseBox = await browseLink.boundingBox();
-		const createBox = await createLink.boundingBox();
-		assert.ok((browseBox?.height ?? 0) >= 44, 'expected >= 44px touch target on /volunteer CTA');
+		const rolesLink = page.locator('#volunteer-directory a[href="/get-involved"]');
+		const profileLink = page.locator(
+			'#volunteer-directory a[href="/groups/tempe-bicycle-action-group"]'
+		);
+		assert.equal(await rolesLink.isVisible(), true);
+		assert.equal(await profileLink.isVisible(), true);
+		const rolesBox = await rolesLink.boundingBox();
+		const profileBox = await profileLink.boundingBox();
+		assert.ok((rolesBox?.height ?? 0) >= 44, 'expected >= 44px touch target on /get-involved CTA');
 		assert.ok(
-			(createBox?.height ?? 0) >= 44,
-			'expected >= 44px touch target on /volunteer/new CTA'
+			(profileBox?.height ?? 0) >= 44,
+			'expected >= 44px touch target on /groups/[slug] CTA'
 		);
 
 		if (screenshotDir) {

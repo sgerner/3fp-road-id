@@ -35,6 +35,7 @@
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUp from '@lucide/svelte/icons/arrow-up';
 	import IconArrowDown from '@lucide/svelte/icons/arrow-down';
 	import VolunteerQuestionFields from '#lib/components/volunteer/VolunteerQuestionFields.svelte';
@@ -1187,8 +1188,17 @@
 		return start || end || 'Shift timing TBD';
 	}
 
+	function isShiftPast(shift, now = new Date()) {
+		if (eventFinished) return true;
+		const endRaw = shift?.ends_at || shift?.starts_at;
+		if (!endRaw) return false;
+		const endDate = new Date(endRaw);
+		if (Number.isNaN(endDate.getTime())) return false;
+		return endDate < now;
+	}
+
 	function volunteerShiftCalendarLinks(shift, opportunity) {
-		if (isSponsorshipPreview || event?.status === 'draft') {
+		if (isSponsorshipPreview || event?.status === 'draft' || isShiftPast(shift)) {
 			return { googleUrl: '', icsUrl: '' };
 		}
 		const origin = page?.url?.origin || '';
@@ -2572,20 +2582,44 @@
 		<!-- EVENT FINISHED BANNER -->
 		{#if eventFinished}
 			<section
-				class="bg-tertiary-500 text-surface-950 border-surface-950 flex items-center gap-4 border-t-[3px] px-6 py-6 sm:px-10 lg:px-14"
+				aria-labelledby="event-finished-heading"
+				class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-col gap-5 border-t-[3px] px-6 py-6 sm:px-10 lg:flex-row lg:items-center lg:justify-between lg:px-14"
 			>
-				<span
-					class="bg-surface-950 text-primary-500 flex h-12 w-12 shrink-0 items-center justify-center"
-				>
-					<IconAlertCircle class="h-6 w-6" />
-				</span>
-				<div>
-					<h2 class="text-surface-950! m-0 text-xl font-black uppercase italic">
-						This event has finished
-					</h2>
-					<p class="m-0 mt-1 text-sm font-medium">
-						Sign-ups are closed, but you can still review the event details below.
-					</p>
+				<div class="flex items-start gap-4 sm:items-center">
+					<span
+						class="bg-surface-950 text-primary-500 flex h-12 w-12 shrink-0 items-center justify-center"
+					>
+						<IconAlertCircle class="h-6 w-6" />
+					</span>
+					<div>
+						<h2
+							id="event-finished-heading"
+							class="text-surface-950! m-0 text-xl font-black uppercase italic"
+						>
+							This event has finished
+						</h2>
+						<p class="m-0 mt-1 text-sm font-medium">
+							Sign-ups are closed, but you can pitch in through ongoing roles or browse upcoming
+							volunteer events.
+						</p>
+					</div>
+				</div>
+				<div class="flex shrink-0 flex-wrap items-center gap-3">
+					<a
+						href="/get-involved"
+						class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-5 py-3 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+					>
+						<span>Explore open roles</span>
+						<IconArrowRight
+							class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+						/>
+					</a>
+					<a
+						href="/volunteer"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-5 py-2.5 text-xs font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+					>
+						<span>Upcoming events</span>
+					</a>
 				</div>
 			</section>
 		{/if}
@@ -2946,7 +2980,7 @@
 																	class="mt-2 block text-xs font-bold">Sign in to select</span
 																>{/if}
 														</button>
-														{#if calendarLinks.googleUrl || calendarLinks.icsUrl}
+														{#if !eventFinished && !isShiftPast(shift) && (calendarLinks.googleUrl || calendarLinks.icsUrl)}
 															<div class="flex flex-wrap gap-2 text-xs font-bold uppercase">
 																{#if calendarLinks.googleUrl}
 																	<a

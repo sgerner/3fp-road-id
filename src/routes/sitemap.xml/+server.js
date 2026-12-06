@@ -121,11 +121,23 @@ async function loadPublishedVolunteerRows() {
 	const db = pickDbClient();
 	const { data } = await db
 		.from('volunteer_events')
-		.select('slug,updated_at,published_at,created_at,status,event_start,event_end')
+		.select('slug,host_group_id,updated_at,published_at,created_at,status,event_start,event_end')
 		.eq('status', 'published')
 		.order('updated_at', { ascending: false })
 		.limit(5000);
 	return Array.isArray(data) ? data : [];
+}
+
+function isUpcomingVolunteerSitemapRow(row, now) {
+	const endDate = row?.event_end ? new Date(row.event_end) : null;
+	if (endDate && !Number.isNaN(endDate.getTime())) {
+		return endDate >= now;
+	}
+	const startDate = row?.event_start ? new Date(row.event_start) : null;
+	if (startDate && !Number.isNaN(startDate.getTime())) {
+		return startDate >= now;
+	}
+	return false;
 }
 
 async function loadPublishedGroupNewsRows() {
@@ -361,18 +373,43 @@ export const GET = async ({ fetch, url }) => {
 			);
 		}
 
+		const now = new Date();
+		const upcomingVolunteerLatestByGroupId = new Map();
 		for (const row of volunteerRows) {
-			if (!row?.slug) continue;
-			addSitemapEntry(
-				entryMap,
-				toAbsoluteUrl(url.origin, `/volunteer/${encodeURIComponent(row.slug)}`),
+			if (row?.slug) {
+				addSitemapEntry(
+					entryMap,
+					toAbsoluteUrl(url.origin, `/volunteer/${encodeURIComponent(row.slug)}`),
+					row.published_at ||
+						row.updated_at ||
+						row.created_at ||
+						row.event_start ||
+						row.event_end ||
+						null
+				);
+			}
+			if (!row?.host_group_id || !isUpcomingVolunteerSitemapRow(row, now)) continue;
+			const groupKey = String(row.host_group_id);
+			const nextStamp =
 				row.published_at ||
-					row.updated_at ||
-					row.created_at ||
-					row.event_start ||
-					row.event_end ||
-					null
-			);
+				row.updated_at ||
+				row.created_at ||
+				row.event_start ||
+				row.event_end ||
+				null;
+			if (!upcomingVolunteerLatestByGroupId.has(groupKey)) {
+				upcomingVolunteerLatestByGroupId.set(groupKey, nextStamp);
+				continue;
+			}
+			const current = upcomingVolunteerLatestByGroupId.get(groupKey);
+			const currentStamp = toSitemapTimestamp(current);
+			const nextTs = toSitemapTimestamp(nextStamp);
+			if (
+				nextTs &&
+				(!currentStamp || new Date(nextTs).getTime() > new Date(currentStamp).getTime())
+			) {
+				upcomingVolunteerLatestByGroupId.set(groupKey, nextStamp);
+			}
 		}
 
 		const groupNewsLatestByGroupId = new Map();
@@ -398,12 +435,16 @@ export const GET = async ({ fetch, url }) => {
 			const groupPath = buildGroupPath(group?.slug);
 			if (!groupPath) continue;
 			addSitemapEntry(entryMap, toAbsoluteUrl(url.origin, groupPath), group?.updated_at || null);
+			const groupKey = group?.id !== null && group?.id !== undefined ? String(group.id) : '';
+			const hasUpcomingVolunteer = Boolean(
+				groupKey && upcomingVolunteerLatestByGroupId.has(groupKey)
+			);
 			const volunteerGroupPath = buildVolunteerGroupPath(group?.slug);
-			if (volunteerGroupPath) {
+			if (hasUpcomingVolunteer && volunteerGroupPath) {
 				addSitemapEntry(
 					entryMap,
 					toAbsoluteUrl(url.origin, volunteerGroupPath),
-					group?.updated_at || null
+					upcomingVolunteerLatestByGroupId.get(groupKey) || group?.updated_at || null
 				);
 			}
 			const newsLastmod = groupNewsLatestByGroupId.get(group.id) || null;
