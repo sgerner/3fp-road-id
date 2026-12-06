@@ -22,6 +22,10 @@
 		error = '',
 		disabled = false,
 		studioDisabled = false,
+		allowUpload = true,
+		allowStudio = true,
+		readOnlyNotice = '',
+		hidePreviewImage = false,
 		uploadButtonLabel = 'Upload photo',
 		replaceButtonLabel = 'Replace photo',
 		studioButtonLabel = 'Create cover art',
@@ -84,12 +88,12 @@
 
 	async function handleFiles(fileList) {
 		const files = Array.from(fileList ?? []).filter(Boolean);
-		if (!files.length || disabled || uploading) return;
+		if (!files.length || !allowUpload || disabled || uploading) return;
 		await onSelectFiles?.(multiple ? files : files.slice(0, 1));
 	}
 
 	function handleDragOver(event) {
-		if (disabled || uploading) return;
+		if (!allowUpload || disabled || uploading) return;
 		event.preventDefault();
 		dragActive = true;
 	}
@@ -101,7 +105,7 @@
 	function handleDrop(event) {
 		event.preventDefault();
 		dragActive = false;
-		if (disabled || uploading) return;
+		if (!allowUpload || disabled || uploading) return;
 		const files = event.dataTransfer?.files;
 		if (files?.length) {
 			void handleFiles(multiple ? files : [files[0]]);
@@ -109,7 +113,7 @@
 	}
 
 	async function openStudio() {
-		if (loadingStudio || studioDisabled) return;
+		if (!allowStudio || loadingStudio || studioDisabled) return;
 		studioLoadError = '';
 		if (!StudioModalComponent) {
 			loadingStudio = true;
@@ -152,98 +156,130 @@
 			{/if}
 		</div>
 
-		<div class="flex flex-wrap items-center gap-2">
-			<FileUploadTrigger
-				{inputId}
-				{accept}
-				{multiple}
-				disabled={disabled || uploading}
-				resetOnSelect={true}
-				class="btn preset-filled-primary-500 gap-2"
-				onSelectFiles={handleFiles}
-			>
-				{#if uploading}
-					<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
-					<span>Uploading…</span>
-				{:else}
-					<IconUpload class="h-4 w-4" aria-hidden="true" />
-					<span>{imageUrl ? replaceButtonLabel : uploadButtonLabel}</span>
+		{#if allowUpload || allowStudio}
+			<div class="flex flex-wrap items-center gap-2">
+				{#if allowUpload}
+					<FileUploadTrigger
+						{inputId}
+						{accept}
+						{multiple}
+						disabled={disabled || uploading}
+						resetOnSelect={true}
+						class="btn preset-filled-primary-500 gap-2"
+						onSelectFiles={handleFiles}
+					>
+						{#if uploading}
+							<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
+							<span>Uploading…</span>
+						{:else}
+							<IconUpload class="h-4 w-4" aria-hidden="true" />
+							<span>{imageUrl ? replaceButtonLabel : uploadButtonLabel}</span>
+						{/if}
+					</FileUploadTrigger>
 				{/if}
-			</FileUploadTrigger>
 
-			<button
-				bind:this={studioTriggerEl}
-				type="button"
-				class="btn preset-tonal-surface focus-visible:outline-primary-500 gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-				disabled={studioDisabled || loadingStudio}
-				onclick={openStudio}
-			>
-				{#if loadingStudio}
-					<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
-					<span>Opening studio…</span>
-				{:else}
-					<IconSparkles class="h-4 w-4" aria-hidden="true" />
-					<span>{studioButtonLabel}</span>
+				{#if allowStudio}
+					<button
+						bind:this={studioTriggerEl}
+						type="button"
+						class="btn preset-tonal-surface focus-visible:outline-primary-500 gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						disabled={studioDisabled || loadingStudio}
+						onclick={openStudio}
+					>
+						{#if loadingStudio}
+							<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
+							<span>Opening studio…</span>
+						{:else}
+							<IconSparkles class="h-4 w-4" aria-hidden="true" />
+							<span>{studioButtonLabel}</span>
+						{/if}
+					</button>
 				{/if}
-			</button>
-		</div>
+			</div>
+		{/if}
 	</div>
+
+	{#if readOnlyNotice}
+		<div
+			class="bg-warning-500 text-surface-950 border-surface-950 flex items-start gap-2.5 border-2 px-4 py-3 text-xs font-bold tracking-[0.04em]"
+			role="status"
+		>
+			<span>{readOnlyNotice}</span>
+		</div>
+	{/if}
 
 	{#if displayError}
 		<div class="card preset-tonal-warning p-3 text-sm" role="alert">{displayError}</div>
 	{/if}
 
 	{#if imageUrl}
-		<div
-			class="cover-media-preview-frame"
-			class:cover-media-preview-frame--drag={dragActive}
-			role="region"
-			aria-label={`${label} preview`}
-			ondragover={handleDragOver}
-			ondragenter={handleDragOver}
-			ondragleave={handleDragLeave}
-			ondrop={handleDrop}
-		>
-			<img
-				src={imageUrl}
-				alt={effectivePreviewAlt}
-				class={`${previewAspectClass} w-full object-cover`}
-			/>
-			{#if onRemove}
-				<div class="cover-media-preview-actions">
-					<button
-						type="button"
-						class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-						onclick={onRemove}
-						disabled={uploading}
-					>
-						<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>{removeButtonLabel}</span>
-					</button>
+		{#if !hidePreviewImage}
+			<div
+				class="cover-media-preview-frame"
+				class:cover-media-preview-frame--drag={dragActive}
+				role="region"
+				aria-label={`${label} preview`}
+				ondragover={handleDragOver}
+				ondragenter={handleDragOver}
+				ondragleave={handleDragLeave}
+				ondrop={handleDrop}
+			>
+				<img
+					src={imageUrl}
+					alt={effectivePreviewAlt}
+					class={`${previewAspectClass} w-full object-cover`}
+				/>
+				{#if onRemove}
+					<div class="cover-media-preview-actions">
+						<button
+							type="button"
+							class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+							onclick={onRemove}
+							disabled={uploading}
+						>
+							<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>{removeButtonLabel}</span>
+						</button>
+					</div>
+				{/if}
+			</div>
+			{#if showAltField}
+				<div class="space-y-1">
+					<div class="flex items-center justify-between gap-2">
+						<label class="label m-0 text-xs" for={altInputId}>Cover image alt text</label>
+						<span class="cover-media-muted text-xs">
+							{(imageAlt || '').length}/{LEARN_ALT_TEXT_MAX_LENGTH}
+						</span>
+					</div>
+					<input
+						id={altInputId}
+						type="text"
+						class="input focus-visible:outline-primary-500 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
+						placeholder="Describe the key visual subject for screen-reader users"
+						bind:value={imageAlt}
+						disabled={disabled || uploading}
+						onblur={handleAltBlur}
+					/>
 				</div>
 			{/if}
-		</div>
-		{#if showAltField}
-			<div class="space-y-1">
-				<div class="flex items-center justify-between gap-2">
-					<label class="label m-0 text-xs" for={altInputId}>Cover image alt text</label>
-					<span class="cover-media-muted text-xs">
-						{(imageAlt || '').length}/{LEARN_ALT_TEXT_MAX_LENGTH}
-					</span>
-				</div>
-				<input
-					id={altInputId}
-					type="text"
-					class="input focus-visible:outline-primary-500 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-					maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
-					placeholder="Describe the key visual subject for screen-reader users"
-					bind:value={imageAlt}
-					disabled={disabled || uploading}
-					onblur={handleAltBlur}
-				/>
+		{:else if onRemove}
+			<div
+				class="border-surface-700 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3"
+			>
+				<span class="cover-media-muted min-w-0 truncate text-xs font-medium">{imageUrl}</span>
+				<button
+					type="button"
+					class="btn btn-sm bg-surface-950 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+					onclick={onRemove}
+					disabled={uploading}
+				>
+					<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>{removeButtonLabel}</span>
+				</button>
 			</div>
 		{/if}
-	{:else}
+	{:else if allowUpload}
 		<FileUploadTrigger
 			variant="dropzone"
 			externalInputId={inputId}

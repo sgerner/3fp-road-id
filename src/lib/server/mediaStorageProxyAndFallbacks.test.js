@@ -11,6 +11,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
 import { build as buildVite } from 'vite';
+import { renderLearnMarkdown } from '../learn/markdown.js';
+import { listWikiArchiveEditorAssets, readWikiArchiveAsset } from './wikiArchive.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -372,6 +374,9 @@ async function ensureHarness() {
 		'/groups/tempe-bike': '/src/routes/groups/[slug]/+page.svelte',
 		'/groups/tempe-bike/assets': '/src/routes/groups/[slug]/assets/+page.svelte',
 		'/learn/safe-passing': '/src/routes/learn/[slug]/+page.svelte',
+		'/learn/volunteers': '/src/routes/learn/[slug]/+page.svelte',
+		'/learn/new': '/src/routes/learn/new/+page.svelte',
+		'/learn/volunteers/edit': '/src/routes/learn/[slug]/edit/+page.svelte',
 		'/tempe-microsite/gallery': '/src/routes/[siteSlug]/gallery/+page.svelte'
 	};
 
@@ -654,8 +659,20 @@ async function ensureHarness() {
 </body>
 </html>`;
 
-	const server = http.createServer((req, res) => {
+	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url || '/', 'http://127.0.0.1');
+		if (url.pathname.startsWith('/api/learn/archive/')) {
+			const archiveSubpath = url.pathname.slice('/api/learn/archive/'.length);
+			const archiveResult = await readWikiArchiveAsset(archiveSubpath);
+			if (archiveResult.status === 200) {
+				res.writeHead(200, { 'content-type': archiveResult.contentType });
+				res.end(archiveResult.buffer);
+				return;
+			}
+			res.writeHead(archiveResult.status, { 'content-type': 'text/plain; charset=utf-8' });
+			res.end(archiveResult.error);
+			return;
+		}
 		if (url.pathname === '/__harness.js') {
 			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
 			res.end(harnessJs);
@@ -1298,6 +1315,13 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 					routeName,
 					visibleBroken,
 					learnFallbackCount: document.querySelectorAll('.learn-prose-img-fallback').length,
+					learnHeroFallbackRoleImgCount: document.querySelectorAll('main header [role="img"]')
+						.length,
+					learnHeaderHasCollapsedRulerGrid: Boolean(
+						document
+							.querySelector('main header')
+							?.className.includes('grid-cols-[minmax(0,1fr)_2.5rem]')
+					),
 					homeDefaultImgs: Array.from(document.querySelectorAll('img')).filter(
 						(img) => img.getAttribute('src') === '/images/default-ride.webp' && img.naturalWidth > 0
 					).length,
@@ -1329,6 +1353,16 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 					1,
 					'Expected failed prose <img> on /learn/[slug] to be replaced with .learn-prose-img-fallback'
 				);
+				assert.equal(
+					check.learnHeroFallbackRoleImgCount,
+					0,
+					'Expected failed hero cover on /learn/[slug] not to render a fallback [role="img"] frame'
+				);
+				assert.equal(
+					check.learnHeaderHasCollapsedRulerGrid,
+					true,
+					'Expected failed hero cover on /learn/[slug] to collapse into the single-column 3FT ruler header'
+				);
 			}
 			if (tc.name === '/[siteSlug]/gallery') {
 				assert.equal(
@@ -1338,6 +1372,286 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 				);
 			}
 		}
+	} finally {
+		await context.close();
+	}
+});
+
+test("/learn/volunteers renders kid's_bikes_donation_drive.jpg with collapsed hero, and /learn/new & /learn/[slug]/edit gate media controls until learn-media is active", async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureHarness();
+
+	const volunteersMarkdown = readFileSync(
+		resolve(ROOT_DIR, 'docs/3ftwiki/community/volunteers.md'),
+		'utf8'
+	);
+	const volunteersBodyHtml = await renderLearnMarkdown(volunteersMarkdown);
+	const archiveAssets = listWikiArchiveEditorAssets();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+	const page = await context.newPage();
+
+	try {
+		await page.goto(`${harness.origin}/`, { waitUntil: 'load' });
+		await page.waitForFunction(() => /** @type {any} */ (window).__MEDIA_HARNESS_READY === true);
+
+		// 1. /learn/volunteers with stripped dead cover_image_url (null) and real volunteers.md HTML
+		await page.evaluate(
+			async (payload) => {
+				await globalThis.__renderRoute(payload);
+			},
+			{
+				routeKey: '/learn/volunteers',
+				pathname: '/learn/volunteers',
+				useLearnLayout: true,
+				data: {
+					currentUser: null,
+					canEdit: false,
+					viewingRevision: null,
+					relatedArticles: [],
+					article: {
+						id: 'art-volunteers',
+						slug: 'volunteers',
+						title: 'Volunteers',
+						summary: 'Recruiting, onboarding, and celebrating event volunteers.',
+						category_name: 'Community',
+						category_slug: 'community',
+						cover_image_url: null,
+						coverImageAlt: 'Volunteers',
+						last_revision_number: 2,
+						estimatedReadMinutes: 5,
+						headings: [],
+						bodyHtml: volunteersBodyHtml,
+						assets: [],
+						comments: [],
+						revisions: []
+					}
+				}
+			}
+		);
+
+		await page.evaluate(async () => {
+			for (let y = 0; y <= document.documentElement.scrollHeight; y += 300) {
+				window.scrollTo(0, y);
+				await new Promise((r) => setTimeout(r, 35));
+			}
+			window.scrollTo(0, 0);
+		});
+
+		await page.waitForFunction(
+			() => {
+				const poster = /** @type {HTMLImageElement | null} */ (
+					Array.from(document.querySelectorAll('main img')).find((img) =>
+						(img.getAttribute('src') || '').includes('bikes_donation_drive.jpg')
+					) || null
+				);
+				return Boolean(poster && poster.complete && poster.naturalWidth > 0);
+			},
+			null,
+			{ timeout: 10_000 }
+		);
+
+		const volunteersCheck = await page.evaluate(() => {
+			const header = document.querySelector('main header');
+			const poster = /** @type {HTMLImageElement | null} */ (
+				Array.from(document.querySelectorAll('main img')).find((img) =>
+					(img.getAttribute('src') || '').includes('bikes_donation_drive.jpg')
+				) || null
+			);
+			const brokenCount = Array.from(
+				/** @type {NodeListOf<HTMLImageElement>} */ (document.querySelectorAll('main img'))
+			).filter((img) => img.complete && img.naturalWidth === 0).length;
+			return {
+				collapsedHeader: Boolean(header?.className.includes('grid-cols-[minmax(0,1fr)_2.5rem]')),
+				headerImgs: header ? header.querySelectorAll('img').length : -1,
+				posterNaturalWidth: poster?.naturalWidth ?? 0,
+				brokenCount
+			};
+		});
+
+		assert.equal(volunteersCheck.collapsedHeader, true);
+		assert.equal(volunteersCheck.headerImgs, 0);
+		assert.ok(
+			volunteersCheck.posterNaturalWidth > 0,
+			"Expected kid's_bikes_donation_drive.jpg poster to load with naturalWidth > 0"
+		);
+		assert.equal(volunteersCheck.brokenCount, 0);
+
+		// 2. /learn/volunteers/edit in read-only media mode (learnMediaAvailable: false) with stale cover URL
+		const baseEditorCategories = [{ slug: 'community', name: 'Community' }];
+		await page.evaluate(
+			async (payload) => {
+				await globalThis.__renderRoute(payload);
+			},
+			{
+				routeKey: '/learn/volunteers/edit',
+				pathname: '/learn/volunteers/edit',
+				useLearnLayout: true,
+				data: {
+					categories: baseEditorCategories,
+					subcategories: [],
+					recentAssets: [],
+					articleAssets: [],
+					learnMediaAvailable: false,
+					archiveAssets,
+					article: {
+						id: 'art-volunteers',
+						slug: 'volunteers',
+						title: 'Volunteers'
+					},
+					initialValues: {
+						title: 'Volunteers',
+						slug: 'volunteers',
+						summary: 'Recruiting, onboarding, and celebrating event volunteers.',
+						categoryName: 'Community',
+						subcategorySlug: '',
+						coverImageUrl:
+							'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/covers/volunteers.jpg',
+						coverImageAlt: '',
+						editorMode: 'markdown',
+						bodyMarkdown: '## Volunteer Onboarding\n\nWelcome to the crew.',
+						changeSummary: ''
+					}
+				}
+			}
+		);
+
+		await page.waitForSelector('[role="status"]');
+
+		const editPausedSnapshot = await page.evaluate(() => {
+			const buttons = Array.from(document.querySelectorAll('button, label')).map((el) =>
+				(el.textContent || '').replace(/\s+/g, ' ').trim()
+			);
+			const statusBanner = Array.from(document.querySelectorAll('[role="status"]')).find((el) =>
+				(el.textContent || '').includes('Media uploads paused')
+			);
+			const bannerStyle = statusBanner ? window.getComputedStyle(statusBanner) : null;
+			const dropzone = document.querySelector('.cover-media-dropzone');
+			const coverInput = /** @type {HTMLInputElement | null} */ (
+				document.querySelector('input[name="coverImageUrl"]')
+			);
+			const brokenPreviewImgs = Array.from(
+				document.querySelectorAll('.cover-media-field img')
+			).length;
+
+			return {
+				hasUploadPhoto: buttons.some(
+					(text) => text.includes('Upload photo') || text.includes('Replace photo')
+				),
+				hasCreateCoverArt: buttons.some((text) => text.includes('Create cover art')),
+				hasSelectFiles: buttons.some((text) => text.includes('Select files')),
+				hasRemoveBrokenCover: buttons.some((text) => text.includes('Remove broken cover')),
+				hasDropzone: Boolean(dropzone),
+				brokenPreviewImgs,
+				coverInputValue: coverInput?.value ?? null,
+				bannerText: statusBanner?.textContent?.trim() ?? null,
+				bannerBorderRadius: bannerStyle?.borderRadius ?? null
+			};
+		});
+
+		assert.equal(editPausedSnapshot.hasUploadPhoto, false);
+		assert.equal(editPausedSnapshot.hasCreateCoverArt, false);
+		assert.equal(editPausedSnapshot.hasSelectFiles, false);
+		assert.equal(editPausedSnapshot.hasDropzone, false);
+		assert.equal(editPausedSnapshot.brokenPreviewImgs, 0);
+		assert.equal(editPausedSnapshot.hasRemoveBrokenCover, true);
+		assert.match(editPausedSnapshot.bannerText || '', /Media uploads paused/i);
+		assert.equal(editPausedSnapshot.bannerBorderRadius, '0px');
+		assert.match(editPausedSnapshot.coverInputValue || '', /vhrvkhrvdtzgpagcmkzd\.supabase\.co/);
+
+		// Clear stale cover URL and verify hidden input resets to empty string
+		await page.getByRole('button', { name: 'Remove broken cover' }).click();
+		const clearedCoverValue = await page.inputValue('input[name="coverImageUrl"]');
+		assert.equal(clearedCoverValue, '');
+
+		// Filter archive assets and insert kid's_bikes_donation_drive.jpg into the draft
+		await page
+			.getByPlaceholder('Search files, alt text, types, or paths')
+			.fill("kid's_bikes_donation_drive");
+		await page
+			.getByRole('button', { name: /Insert\s*,\s*kid's_bikes_donation_drive\.jpg into article/i })
+			.click();
+
+		const bodyAfterArchiveInsert = await page.inputValue('textarea[name="bodyMarkdown"]');
+		assert.match(
+			bodyAfterArchiveInsert,
+			/\/api\/learn\/archive\/social-media\/kid(?:'|%27)s_bikes_donation_drive\.jpg/
+		);
+
+		// 3. /learn/new with learnMediaAvailable: false hides all upload/studio controls, then restores when true
+		await page.evaluate(
+			async (payload) => {
+				await globalThis.__renderRoute(payload);
+			},
+			{
+				routeKey: '/learn/new',
+				pathname: '/learn/new',
+				useLearnLayout: true,
+				data: {
+					categories: baseEditorCategories,
+					subcategories: [],
+					recentAssets: [],
+					learnMediaAvailable: false,
+					archiveAssets,
+					initialValues: {
+						title: '',
+						slug: '',
+						summary: '',
+						categoryName: 'Community',
+						subcategorySlug: '',
+						coverImageUrl: '',
+						coverImageAlt: '',
+						editorMode: 'markdown',
+						bodyMarkdown: ''
+					}
+				}
+			}
+		);
+
+		assert.equal(await page.getByText('Upload photo', { exact: true }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Create cover art' }).count(), 0);
+		assert.equal(await page.locator('.cover-media-dropzone').count(), 0);
+		assert.equal(await page.getByText('Select files', { exact: true }).count(), 0);
+
+		// Restore learnMediaAvailable: true and verify upload controls + ArtworkStudioModal return automatically
+		await page.evaluate(
+			async (payload) => {
+				await globalThis.__renderRoute(payload);
+			},
+			{
+				routeKey: '/learn/new',
+				pathname: '/learn/new',
+				useLearnLayout: true,
+				data: {
+					categories: baseEditorCategories,
+					subcategories: [],
+					recentAssets: [],
+					learnMediaAvailable: true,
+					archiveAssets,
+					initialValues: {
+						title: 'Bike Bus Starter Kit',
+						slug: 'bike-bus-starter-kit',
+						summary: 'Start a neighborhood school bike bus.',
+						categoryName: 'Community',
+						subcategorySlug: '',
+						coverImageUrl: '',
+						coverImageAlt: '',
+						editorMode: 'markdown',
+						bodyMarkdown: ''
+					}
+				}
+			}
+		);
+
+		assert.equal(await page.getByText('Upload photo', { exact: true }).count(), 1);
+		assert.equal(await page.locator('.cover-media-dropzone').count(), 1);
+		assert.equal(await page.getByRole('button', { name: 'Create cover art' }).count(), 1);
+		assert.equal(await page.getByText('Select files', { exact: true }).count(), 1);
+
+		await page.getByRole('button', { name: 'Create cover art' }).click();
+		await page.waitForSelector('dialog.artwork-studio-dialog[open]', { timeout: 10_000 });
 	} finally {
 		await context.close();
 	}

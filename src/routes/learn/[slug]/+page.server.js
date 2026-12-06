@@ -110,7 +110,8 @@ export const load = async ({ params, url, cookies }) => {
 			revisions,
 			comments,
 			assets,
-			profiles
+			profiles,
+			supabase
 		}),
 		relatedArticles: visibleRelated
 	};

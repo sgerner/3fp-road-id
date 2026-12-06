@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
-import { rewriteLearnWikiArchiveUrl } from './wikiArchive.js';
+import { decodeHtmlAttributeEntities, rewriteLearnWikiArchiveUrl } from './wikiArchive.js';
 import { optimizedImageUrl } from '#lib/media/optimized.js';
 
 marked.setOptions({
@@ -413,7 +413,7 @@ function normalizeWikiDirectivesAndLinks(html) {
 	updated = updated.replace(
 		/(<a\b[^>]*?\bhref=)(["'])([\s\S]*?)\2/gi,
 		(_match, prefix, quote, rawHref) => {
-			const decoded = rawHref.replace(/&amp;/g, '&');
+			const decoded = decodeHtmlAttributeEntities(rawHref);
 			const normalizedHref = normalizeLearnHref(decoded);
 			return `${prefix}${quote}${escapeHtmlAttribute(normalizedHref)}${quote}`;
 		}
@@ -421,7 +421,7 @@ function normalizeWikiDirectivesAndLinks(html) {
 	updated = updated.replace(
 		/(<img\b[^>]*?\bsrc=)(["'])([\s\S]*?)\2/gi,
 		(_match, prefix, quote, rawSrc) => {
-			const decoded = rawSrc.replace(/&amp;/g, '&');
+			const decoded = decodeHtmlAttributeEntities(rawSrc);
 			const normalizedSrc = normalizeLearnImageSrc(decoded);
 			return `${prefix}${quote}${escapeHtmlAttribute(normalizedSrc)}${quote}`;
 		}
