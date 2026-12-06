@@ -44,10 +44,42 @@ export function extractSocialLinks(group) {
 	return [];
 }
 
+export const CONTACT_LABELS = {
+	website: 'Website',
+	email: 'Email',
+	phone: 'Phone',
+	instagram: 'Instagram',
+	facebook: 'Facebook',
+	x: 'X',
+	youtube: 'YouTube',
+	linkedin: 'LinkedIn',
+	threads: 'Threads',
+	mastodon: 'Mastodon',
+	tiktok: 'TikTok',
+	strava: 'Strava',
+	bluesky: 'Bluesky',
+	discord: 'Discord'
+};
+
+export function buildContactAriaLabel(groupName, key, fallback = 'Contact link') {
+	const channelLabel = CONTACT_LABELS[key] || fallback;
+	const cleanGroupName = typeof groupName === 'string' ? groupName.trim() : '';
+	return cleanGroupName ? `${cleanGroupName} ${channelLabel}` : channelLabel;
+}
+
 export function buildContactLinks(group) {
 	const g = group || {};
+	const groupName = typeof g.name === 'string' ? g.name.trim() : '';
 	const websiteHref = safeNavigationUrl(g.website_url);
-	const website = websiteHref ? [{ key: 'website', href: websiteHref }] : [];
+	const website = websiteHref
+		? [
+				{
+					key: 'website',
+					href: websiteHref,
+					ariaLabel: buildContactAriaLabel(groupName, 'website')
+				}
+			]
+		: [];
 	const socials = extractSocialLinks(g);
 
 	const socialIcons = {
@@ -66,7 +98,8 @@ export function buildContactLinks(group) {
 
 	const socialLinks = socials.map((social) => ({
 		...social,
-		icon: socialIcons[social.key] || IconLink
+		icon: socialIcons[social.key] || IconLink,
+		ariaLabel: buildContactAriaLabel(groupName, social.key, social.key)
 	}));
 
 	const tail = [];
@@ -78,6 +111,7 @@ export function buildContactLinks(group) {
 				href,
 				icon: IconMail,
 				label: g.public_contact_email,
+				ariaLabel: buildContactAriaLabel(groupName, 'email'),
 				showText: true
 			});
 		}
@@ -90,6 +124,7 @@ export function buildContactLinks(group) {
 				href,
 				icon: IconPhone,
 				label: g.public_phone_number,
+				ariaLabel: buildContactAriaLabel(groupName, 'phone'),
 				showText: true
 			});
 		}

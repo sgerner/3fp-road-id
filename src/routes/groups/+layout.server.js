@@ -1,15 +1,20 @@
 import { resolveVerifiedSession } from '#lib/server/session';
-import { loadGroupUpcomingVolunteerStatus, loadOwnedGroups } from '#lib/server/sectionNavigation';
+import {
+	loadGroupPublishedNewsStatus,
+	loadGroupUpcomingVolunteerStatus,
+	loadOwnedGroups
+} from '#lib/server/sectionNavigation';
 
 export const load = async ({ fetch, cookies, parent, params }) => {
 	const parentData = await parent().catch(() => /** @type {any} */ ({}));
-	const { user: verifiedUser } = await resolveVerifiedSession(cookies);
+	const { user: verifiedUser, accessToken } = await resolveVerifiedSession(cookies);
 	const currentUser = parentData?.user ?? verifiedUser ?? null;
 	const userId = currentUser?.id ?? null;
 
-	const [ownedGroups, volunteerStatus] = await Promise.all([
+	const [ownedGroups, volunteerStatus, newsStatus] = await Promise.all([
 		loadOwnedGroups(fetch, userId),
-		loadGroupUpcomingVolunteerStatus(fetch, params?.slug)
+		loadGroupUpcomingVolunteerStatus(fetch, params?.slug),
+		loadGroupPublishedNewsStatus(fetch, params?.slug, { userId, accessToken })
 	]);
 
 	return {
@@ -17,6 +22,9 @@ export const load = async ({ fetch, cookies, parent, params }) => {
 		groupsNavOwnedGroups: ownedGroups,
 		groupsNavVolunteerGroupId: volunteerStatus.groupId,
 		groupsNavVolunteerSlug: volunteerStatus.groupSlug,
-		groupsNavHasUpcomingVolunteerEvents: volunteerStatus.hasUpcomingVolunteerEvents
+		groupsNavHasUpcomingVolunteerEvents: volunteerStatus.hasUpcomingVolunteerEvents,
+		groupsNavNewsGroupId: newsStatus.groupId,
+		groupsNavNewsSlug: newsStatus.groupSlug,
+		groupsNavHasPublishedNews: newsStatus.hasPublishedNews
 	};
 };

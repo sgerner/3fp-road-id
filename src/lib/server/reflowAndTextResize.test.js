@@ -1194,7 +1194,7 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 		resolve(ROOT_DIR, 'src/routes/groups/[slug]/news/+page.svelte'),
 		'utf8'
 	);
-	assert.match(groupNewsRoute, /<BreadcrumbNav\b/);
+	assert.doesNotMatch(groupNewsRoute, /<BreadcrumbNav\b/);
 	assert.match(groupNewsRoute, /news-hero-cover overflow-hidden/);
 
 	const learnArticleRoute = readFileSync(

@@ -222,6 +222,7 @@ test('Groups layout omits Volunteer Opportunities when zero upcoming events exis
 			}
 		});
 
+		const isNewsPathname = routeCase.pathname === '/groups/tempe-bicycle-action-group/news';
 		const zeroEventLinks = parseNavLinks(zeroEventRender.body, 'Groups secondary navigation');
 		assert.deepEqual(
 			zeroEventLinks.map((item) => ({
@@ -238,16 +239,20 @@ test('Groups layout omits Volunteer Opportunities when zero upcoming events exis
 					ariaCurrent:
 						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group' ? 'page' : null
 				},
-				{
-					href: '/groups/tempe-bicycle-action-group/news',
-					text: 'Updates',
-					ariaCurrent:
-						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group/news'
-							? 'page'
-							: null
-				}
+				...(isNewsPathname
+					? [
+							{
+								href: '/groups/tempe-bicycle-action-group/news',
+								text: 'Updates',
+								ariaCurrent:
+									routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group/news'
+										? 'page'
+										: null
+							}
+						]
+					: [])
 			],
-			`expected Volunteer Opportunities omitted on zero-event ${routeCase.pathname}`
+			`expected Updates and Volunteer Opportunities omitted on zero-post zero-event ${routeCase.pathname}`
 		);
 
 		const upcomingRender = render(GroupsLayout, {
@@ -258,6 +263,9 @@ test('Groups layout omits Volunteer Opportunities when zero upcoming events exis
 					groupsNavVolunteerGroupId: sampleGroup.id,
 					groupsNavVolunteerSlug: sampleGroup.slug,
 					groupsNavHasUpcomingVolunteerEvents: true,
+					groupsNavNewsGroupId: sampleGroup.id,
+					groupsNavNewsSlug: sampleGroup.slug,
+					groupsNavHasPublishedNews: true,
 					isAdmin: false,
 					ownedGroups: []
 				},

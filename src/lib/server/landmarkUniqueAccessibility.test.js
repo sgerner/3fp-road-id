@@ -505,8 +505,8 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 		`expected >= 11 LandmarkAside adoptions, saw ${landmarkAsideUsages}`
 	);
 	assert.ok(
-		breadcrumbNavUsages >= 5,
-		`expected >= 5 BreadcrumbNav adoptions, saw ${breadcrumbNavUsages}`
+		breadcrumbNavUsages >= 4,
+		`expected >= 4 BreadcrumbNav adoptions, saw ${breadcrumbNavUsages}`
 	);
 
 	// Verify /learn/[slug] mobile TOC, desktop TOC, and desktop aside have distinct accessible names.

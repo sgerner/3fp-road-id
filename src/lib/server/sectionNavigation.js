@@ -1,4 +1,9 @@
+import { canViewerReadPrivateGroupNews } from '#lib/server/groupNewsCore.js';
 import { fetchList, fetchSingle } from '#lib/server/internalApi';
+import {
+	createRequestSupabaseClient,
+	createServiceSupabaseClient
+} from '#lib/server/supabaseClient';
 
 function uniqueBy(items, keyFn) {
 	const seen = new Set();
@@ -158,6 +163,70 @@ export function isUpcomingOrOngoingVolunteerEvent(event, now = new Date()) {
 
 /**
  * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string} rawSlug
+ * @param {{ supabase?: any }} [options]
+ * @returns {Promise<{ groupId: string | number | null, groupSlug: string | null }>}
+ */
+async function resolveGroupForSectionNav(fetchImpl, rawSlug, { supabase = null } = {}) {
+	const normalizedSlug = rawSlug.toLowerCase();
+	let groupRow = await fetchSingle(fetchImpl, 'groups', {
+		select: 'id,slug',
+		slug: `eq.${normalizedSlug}`,
+		single: 'maybe'
+	}).catch((err) => {
+		console.warn('Failed to resolve group for section nav status', err);
+		return null;
+	});
+
+	if (!groupRow && rawSlug !== normalizedSlug) {
+		groupRow = await fetchSingle(fetchImpl, 'groups', {
+			select: 'id,slug',
+			slug: `eq.${rawSlug}`,
+			single: 'maybe'
+		}).catch((err) => {
+			console.warn('Failed to resolve case-preserved group for section nav status', err);
+			return null;
+		});
+	}
+
+	if (!groupRow?.id && supabase) {
+		const fallbackRes = await Promise.resolve(
+			supabase.from('groups').select('id,slug').eq('slug', normalizedSlug).maybeSingle()
+		).catch((err) => {
+			console.warn('Failed to resolve fallback group for section nav status', err);
+			return { data: null };
+		});
+		groupRow = fallbackRes?.data ?? null;
+
+		if (!groupRow?.id && rawSlug !== normalizedSlug) {
+			const preservedRes = await Promise.resolve(
+				supabase.from('groups').select('id,slug').eq('slug', rawSlug).maybeSingle()
+			).catch((err) => {
+				console.warn('Failed to resolve case-preserved fallback group for section nav status', err);
+				return { data: null };
+			});
+			groupRow = preservedRes?.data ?? null;
+		}
+	}
+
+	if (!groupRow?.id) {
+		return {
+			groupId: null,
+			groupSlug: normalizedSlug
+		};
+	}
+
+	return {
+		groupId: groupRow.id ?? null,
+		groupSlug:
+			typeof groupRow.slug === 'string' && groupRow.slug.trim()
+				? groupRow.slug.trim()
+				: normalizedSlug
+	};
+}
+
+/**
+ * @param {typeof globalThis.fetch} fetchImpl
  * @param {string | null | undefined} groupSlug
  * @param {{ now?: Date }} [options]
  * @returns {Promise<{
@@ -180,31 +249,11 @@ export async function loadGroupUpcomingVolunteerStatus(
 		};
 	}
 
-	const normalizedSlug = rawSlug.toLowerCase();
-	let groupRow = await fetchSingle(fetchImpl, 'groups', {
-		select: 'id,slug',
-		slug: `eq.${normalizedSlug}`,
-		single: 'maybe'
-	}).catch((err) => {
-		console.warn('Failed to resolve group for volunteer nav status', err);
-		return null;
-	});
-
-	if (!groupRow && rawSlug !== normalizedSlug) {
-		groupRow = await fetchSingle(fetchImpl, 'groups', {
-			select: 'id,slug',
-			slug: `eq.${rawSlug}`,
-			single: 'maybe'
-		}).catch((err) => {
-			console.warn('Failed to resolve case-preserved group for volunteer nav status', err);
-			return null;
-		});
-	}
-
-	if (!groupRow?.id) {
+	const resolvedGroup = await resolveGroupForSectionNav(fetchImpl, rawSlug);
+	if (!resolvedGroup.groupId) {
 		return {
 			groupId: null,
-			groupSlug: normalizedSlug,
+			groupSlug: resolvedGroup.groupSlug,
 			hasUpcomingVolunteerEvents: false
 		};
 	}
@@ -216,7 +265,7 @@ export async function loadGroupUpcomingVolunteerStatus(
 	const eventRows = await fetchList(fetchImpl, 'volunteer-events', {
 		select: 'id,event_start,event_end,host_group_id',
 		status: 'eq.published',
-		host_group_id: `eq.${groupRow.id}`,
+		host_group_id: `eq.${resolvedGroup.groupId}`,
 		event_start: `gte.${horizon.toISOString()}`,
 		order: 'event_start.asc',
 		limit: '50'
@@ -230,11 +279,126 @@ export async function loadGroupUpcomingVolunteerStatus(
 	);
 
 	return {
-		groupId: groupRow.id ?? null,
-		groupSlug:
-			typeof groupRow.slug === 'string' && groupRow.slug.trim()
-				? groupRow.slug.trim()
-				: normalizedSlug,
+		groupId: resolvedGroup.groupId,
+		groupSlug: resolvedGroup.groupSlug,
 		hasUpcomingVolunteerEvents
+	};
+}
+
+/**
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string | null | undefined} groupSlug
+ * @param {{
+ *   groupId?: string | number | null,
+ *   resolvedGroupSlug?: string | null,
+ *   userId?: string | null,
+ *   accessToken?: string | null,
+ *   supabase?: any,
+ *   publicSupabase?: any
+ * }} [options]
+ * @returns {Promise<{
+ *   groupId: string | number | null,
+ *   groupSlug: string | null,
+ *   hasPublishedNews: boolean
+ * }>}
+ */
+export async function loadGroupPublishedNewsStatus(
+	fetchImpl,
+	groupSlug,
+	{
+		groupId = null,
+		resolvedGroupSlug = null,
+		userId = null,
+		accessToken = null,
+		supabase = null,
+		publicSupabase = null
+	} = {}
+) {
+	const rawSlug = typeof groupSlug === 'string' ? groupSlug.trim() : '';
+	if (!rawSlug && !groupId) {
+		return {
+			groupId: null,
+			groupSlug: null,
+			hasPublishedNews: false
+		};
+	}
+
+	const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+	const isAuthenticated = Boolean(normalizedUserId);
+	const requestSupabase = isAuthenticated
+		? (supabase ?? createRequestSupabaseClient(accessToken ?? null))
+		: null;
+
+	let targetGroupId = groupId ?? null;
+	let targetGroupSlug =
+		typeof resolvedGroupSlug === 'string' && resolvedGroupSlug.trim()
+			? resolvedGroupSlug.trim()
+			: rawSlug
+				? rawSlug.toLowerCase()
+				: null;
+
+	if (!targetGroupId && rawSlug) {
+		const resolvedGroup = await resolveGroupForSectionNav(fetchImpl, rawSlug, {
+			supabase: requestSupabase
+		});
+		targetGroupId = resolvedGroup.groupId;
+		targetGroupSlug = resolvedGroup.groupSlug;
+	}
+
+	if (!targetGroupId) {
+		return {
+			groupId: null,
+			groupSlug: targetGroupSlug,
+			hasPublishedNews: false
+		};
+	}
+
+	const readClient = isAuthenticated
+		? requestSupabase
+		: (publicSupabase ?? createServiceSupabaseClient() ?? createRequestSupabaseClient(null));
+	if (!readClient) {
+		return {
+			groupId: targetGroupId,
+			groupSlug: targetGroupSlug,
+			hasPublishedNews: false
+		};
+	}
+
+	const canReadPrivate = isAuthenticated
+		? await canViewerReadPrivateGroupNews(requestSupabase, targetGroupId, normalizedUserId).catch(
+				(err) => {
+					console.warn('Failed to resolve private group news visibility for section nav', err);
+					return false;
+				}
+			)
+		: false;
+
+	const newsRows = await Promise.resolve()
+		.then(async () => {
+			let query = readClient
+				.from('group_news_posts')
+				.select('id,published_at,is_private')
+				.eq('group_id', targetGroupId)
+				.not('published_at', 'is', null);
+			if (!canReadPrivate) {
+				query = query.eq('is_private', false);
+			}
+			const { data, error } = await query.limit(1);
+			if (error) throw error;
+			return Array.isArray(data) ? data : [];
+		})
+		.catch((err) => {
+			console.warn('Failed to load published group news status for section nav', err);
+			return [];
+		});
+
+	const hasPublishedNews = newsRows.some(
+		(post) => Boolean(post?.published_at) && (canReadPrivate || post?.is_private !== true)
+	);
+
+	return {
+		groupId: targetGroupId,
+		groupSlug: targetGroupSlug,
+		hasPublishedNews
 	};
 }
