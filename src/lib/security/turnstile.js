@@ -1,5 +1,32 @@
 export const TURNSTILE_TIMEOUT_MS = 120_000;
+export const TURNSTILE_COMPACT_BREAKPOINT_PX = 300;
 export const TURNSTILE_FAILURE_MESSAGE = 'Verification failed. Please try again.';
+
+/**
+ * Selects Cloudflare's 150x140px compact widget when a positive measured slot width
+ * is below 300px, preserving flexible mode at >=300px or when mocks omit DOM geometry.
+ *
+ * @param {any} element
+ * @returns {'compact' | 'flexible'}
+ */
+export function resolveTurnstileSize(element) {
+	let measuredWidth = 0;
+	if (typeof element?.getBoundingClientRect === 'function') {
+		const rectWidth = Number(element.getBoundingClientRect()?.width);
+		if (Number.isFinite(rectWidth) && rectWidth > 0) {
+			measuredWidth = rectWidth;
+		}
+	}
+	if (measuredWidth <= 0) {
+		const fallbackWidth = Number(element?.clientWidth ?? element?.offsetWidth);
+		if (Number.isFinite(fallbackWidth) && fallbackWidth > 0) {
+			measuredWidth = fallbackWidth;
+		}
+	}
+	return measuredWidth > 0 && measuredWidth < TURNSTILE_COMPACT_BREAKPOINT_PX
+		? 'compact'
+		: 'flexible';
+}
 
 let loadPromise;
 
@@ -54,6 +81,7 @@ export async function requestTurnstileToken(
 	{
 		timeoutMs = TURNSTILE_TIMEOUT_MS,
 		signal,
+		onSizeChange,
 		onBeforeInteractive,
 		onAfterInteractive,
 		loadTurnstileImpl = loadTurnstile
@@ -87,9 +115,16 @@ export async function requestTurnstileToken(
 			timeout = setTimeout(() => finish(null), timeoutMs);
 
 			try {
+				const size = resolveTurnstileSize(element);
+				if (typeof element?.setAttribute === 'function') {
+					element.setAttribute('data-turnstile-size', size);
+				} else if (element?.dataset && typeof element.dataset === 'object') {
+					element.dataset.turnstileSize = size;
+				}
+				onSizeChange?.(size);
 				widgetId = turnstile.render(element, {
 					sitekey,
-					size: 'flexible',
+					size,
 					execution: 'execute',
 					appearance: 'interaction-only',
 					retry: 'never',
@@ -149,6 +184,8 @@ export function createTurnstileGate({
 	let verifying = false;
 	let submitting = false;
 	let interactive = false;
+	/** @type {'compact' | 'flexible' | ''} */
+	let size = '';
 	let error = '';
 	/** @type {AbortController | null} */
 	let activeAbortController = null;
@@ -159,6 +196,7 @@ export function createTurnstileGate({
 			submitting,
 			busy: verifying || submitting,
 			interactive,
+			size,
 			error
 		});
 	}
@@ -174,9 +212,10 @@ export function createTurnstileGate({
 			activeAbortController.abort();
 			activeAbortController = null;
 		}
-		if (verifying || interactive) {
+		if (verifying || interactive || size) {
 			verifying = false;
 			interactive = false;
+			size = '';
 			sync();
 		}
 	}
@@ -191,6 +230,7 @@ export function createTurnstileGate({
 		activeAbortController = abortController;
 		verifying = true;
 		interactive = false;
+		size = '';
 		sync();
 
 		try {
@@ -201,6 +241,11 @@ export function createTurnstileGate({
 			const token = await requestTokenImpl(element, sitekey, {
 				timeoutMs: getTimeoutMs ? getTimeoutMs() : timeoutMs,
 				signal: abortController.signal,
+				onSizeChange: (/** @type {'compact' | 'flexible'} */ resolvedSize) => {
+					if (activeAbortController !== abortController) return;
+					size = resolvedSize;
+					sync();
+				},
 				onBeforeInteractive: () => {
 					if (activeAbortController !== abortController) return;
 					interactive = true;
@@ -226,6 +271,7 @@ export function createTurnstileGate({
 			}
 			verifying = false;
 			interactive = false;
+			size = '';
 			sync();
 		}
 	}
@@ -323,6 +369,7 @@ export function createTurnstileGate({
 				submitting,
 				busy: verifying || submitting,
 				interactive,
+				size,
 				error
 			};
 		},

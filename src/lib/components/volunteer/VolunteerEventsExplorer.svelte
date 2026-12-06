@@ -40,7 +40,9 @@
 		showCreateButton = true,
 		createButtonHref = '/volunteer/new',
 		showHero = true,
-		scopedGroupSlug = ''
+		scopedGroupSlug = '',
+		groupProfileHref = '',
+		groupName = ''
 	} = $props();
 
 	const normalizedScopedGroupSlug = $derived(String(scopedGroupSlug ?? '').trim());
@@ -274,11 +276,8 @@
 			return Boolean(start && end && end >= currentTime);
 		})
 	);
-
-	const isUnfilteredEmpty = $derived(
-		(events.length === 0 || upcomingEvents.length === 0) && !hasActiveFilters
-	);
-
+	const hasUpcomingEvents = $derived(upcomingEvents.length > 0);
+	const isUnfilteredEmpty = $derived(!hasUpcomingEvents);
 	const filteredEvents = $derived(
 		upcomingEvents.filter((e) => {
 			if (normalizedSearch && !e._search.includes(normalizedSearch)) return false;
@@ -298,7 +297,11 @@
 	);
 	const volunteerStatusMessage = $derived.by(() => {
 		const countLabel = `${totalUpcoming} upcoming ${totalUpcoming === 1 ? 'event' : 'events'}`;
-		if (totalUpcoming === 0) return `${countLabel}. No volunteer events found.`;
+		if (totalUpcoming === 0) {
+			return hasUpcomingEvents
+				? `${countLabel}. No matching volunteer events.`
+				: `${countLabel}. No upcoming shifts scheduled.`;
+		}
 		return countLabel;
 	});
 
@@ -582,7 +585,7 @@
 	{/if}
 
 	<!-- OPPORTUNITY FINDER -->
-	{#if !isUnfilteredEmpty}
+	{#if hasUpcomingEvents}
 		<section
 			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
 				? 'border-t-2'
@@ -702,7 +705,10 @@
 	<!-- RESULTS + DIRECTORY -->
 	<section
 		id="volunteer-directory"
-		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
+		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12 {scopedClub &&
+		!hasUpcomingEvents
+			? 'border-surface-800 border-t-2'
+			: ''}"
 		bind:this={directoryTopEl}
 		aria-labelledby="directory-heading"
 	>
@@ -752,71 +758,102 @@
 		{#if isUnfilteredEmpty || view === 'list'}
 			<div transition:slide={{ duration: 200 }}>
 				{#if filteredEvents.length === 0}
-					<div
-						class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
-						in:fade={{ duration: 200 }}
-					>
-						<p
-							class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					{#if !hasUpcomingEvents}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
 						>
-							<IconHeartHandshake class="h-4 w-4" />
-							<span>{hasActiveFilters ? 'Filtered results' : 'Open calendar'}</span>
-						</p>
-						<h3
-							class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
-						>
-							{hasActiveFilters
-								? 'No matching volunteer events'
-								: 'No upcoming volunteer events yet'}
-						</h3>
-						<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
-							{#if hasActiveFilters}
-								No upcoming volunteer opportunities match your current search or filters. Clear
-								filters to see all scheduled events.
-							{:else if isGroupScoped}
-								This group does not have any upcoming volunteer events scheduled right now. Browse
-								opportunities across all groups or host a new volunteer event.
-							{:else}
-								No volunteer shifts are scheduled right now. Organize a community volunteer event or
-								explore ongoing ways to help below.
-							{/if}
-						</p>
-						<div class="flex flex-wrap gap-3 pt-2">
-							{#if hasActiveFilters}
-								<button
-									type="button"
-									class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
-									onclick={clearVolunteerFilters}
-								>
-									Clear filters
-								</button>
-							{/if}
-							{#if isGroupScoped}
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Between event seasons</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No upcoming shifts scheduled
+							</h3>
+							<p class="text-surface-300 m-0 max-w-2xl text-lg leading-relaxed">
+								{#if groupProfileHref || isGroupScoped}
+									All scheduled event shifts{groupName ? ` for ${groupName}` : ''} have wrapped up for
+									now. Pitch in today through ongoing roles on Get Involved, or return to the group profile
+									for rides, updates, and contact links.
+								{:else}
+									All scheduled event shifts have wrapped up for now. Pitch in today through ongoing
+									roles on Get Involved, or post a new community volunteer event.
+								{/if}
+							</p>
+							<div class="flex flex-wrap items-center gap-4 pt-2">
 								<a
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-									href="/volunteer"
+									class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+									href="/get-involved"
 								>
-									Browse volunteer events
-									<IconArrowRight class="h-4 w-4" />
+									<span>Explore open roles</span>
+									<IconArrowRight
+										class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+									/>
 								</a>
-								<a
-									class="border-surface-50 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-									href={createButtonHref}
-								>
-									<IconPlus class="h-4 w-4" />
-									Create an event
-								</a>
-							{:else if showCreateButton && (!showHero || isUnfilteredEmpty)}
-								<a
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-									href={createButtonHref}
-								>
-									<IconPlus class="h-4 w-4" />
-									Create an event
-								</a>
-							{/if}
+								{#if showCreateButton}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										<span>Create an event</span>
+									</a>
+								{:else if groupProfileHref}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={groupProfileHref}
+									>
+										<span>Back to group profile</span>
+									</a>
+								{/if}
+							</div>
 						</div>
-					</div>
+					{:else}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
+						>
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Open calendar</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No matching volunteer events
+							</h3>
+							<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
+								Try a broader search or clear your filters to see all upcoming volunteer
+								opportunities.
+							</p>
+							<div class="flex flex-wrap gap-3 pt-2">
+								{#if hasActiveFilters}
+									<button
+										type="button"
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
+										onclick={clearVolunteerFilters}
+									>
+										Clear filters
+									</button>
+								{/if}
+								{#if showCreateButton}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										Create Event
+									</a>
+								{/if}
+							</div>
+						</div>
+					{/if}
 				{:else}
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each filteredEvents as event, i (event.id)}

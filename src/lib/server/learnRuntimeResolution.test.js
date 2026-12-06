@@ -564,13 +564,18 @@ test('tokenizeReportCitations turns inline [R##] tokens into safe template segme
 	assert.ok(r47Chapters.includes('chapter-3'));
 	assert.ok(r47Chapters.includes('chapter-12'));
 
-	// Verify ReportAssistant.svelte uses Svelte template nodes instead of @html
-	const reportAssistantSource = fs.readFileSync(
-		path.join(repoRoot, 'src/lib/components/safety-report/ReportAssistant.svelte'),
+	// Verify GlobalAssistant.svelte renders safety-report citations via Svelte template nodes instead of @html
+	const globalAssistantCitationSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/ai/GlobalAssistant.svelte'),
 		'utf8'
 	);
-	assert.ok(!reportAssistantSource.includes('{@html'));
-	assert.ok(reportAssistantSource.includes('openTarget('));
+	const safetyReportBranch =
+		globalAssistantCitationSource.match(
+			/\{:else if entry\.role === 'assistant' && entry\.mode === 'safety-report'\}([\s\S]*?)\{:else\}/
+		)?.[1] ?? '';
+	assert.ok(safetyReportBranch.includes('getSafetyReportMessageSegments(entry)'));
+	assert.ok(safetyReportBranch.includes('openTarget(segment.targetId, event)'));
+	assert.ok(!safetyReportBranch.includes('{@html'));
 
 	// Verify buildLearnArticleView strips Wiki.js directives from stored reader_summary and key_takeaways
 	const directiveView = await buildLearnArticleView({
@@ -780,9 +785,6 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 		const { default: EvidenceExplorer } = await vite.ssrLoadModule(
 			'/src/lib/components/safety-report/EvidenceExplorer.svelte'
 		);
-		const { default: ReportAssistant } = await vite.ssrLoadModule(
-			'/src/lib/components/safety-report/ReportAssistant.svelte'
-		);
 		const { default: GlobalAssistant } = await vite.ssrLoadModule(
 			'/src/lib/components/ai/GlobalAssistant.svelte'
 		);
@@ -822,7 +824,7 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 				.href,
 			publishedUrl
 		);
-		assert.match(publishedLayout.body, /Ask about this article/);
+		assert.doesNotMatch(publishedLayout.body, /Ask about this article/);
 		assert.doesNotMatch(publishedLayout.body, /Viewing revision/);
 		assert.match(publishedLayout.body, /<blockquote data-callout="info">/);
 		assert.match(
@@ -835,8 +837,18 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 		assert.doesNotMatch(publishedLayout.body, /diagram\.png/);
 		assert.match(publishedAssistant.body, /, open 3FP assistant \(General discovery\)/);
 
+		const learnArticleRouteSource = fs.readFileSync(
+			path.join(repoRoot, 'src/routes/learn/[slug]/+page.svelte'),
+			'utf8'
+		);
+		assert.match(learnArticleRouteSource, /if \(data\?\.viewingRevision\) return;/);
+		assert.match(
+			learnArticleRouteSource,
+			/assistantContext\.register\(\(\) => \(\{\s*mode: 'learn-article'/
+		);
+
 		// 2. Revision-preview /learn/[slug]?revision=rev-1 preserves noindex, strips revision from canonical,
-		// suppresses ArticleAssistant, shows layout revision banner, and keeps resolved attachments.
+		// suppresses learn-article registration, shows layout revision banner, and keeps resolved attachments.
 		const revisionUrl = 'https://3fp.org/learn/complete-streets-examples?revision=rev-1';
 		const revisionData = await learnSlugServer.load(
 			/** @type {any} */ ({
@@ -915,20 +927,23 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 			'https://3fp.org/learn/safer-cycling-better-messages'
 		);
 
-		const reportAssistantRendered = ssrRender(ReportAssistant, {
-			props: {
-				report: SAFETY_REPORT,
-				answer: 'Passing signage worked best with road markings [R42] and enforcement [R15].'
-			}
-		});
-		assert.match(
-			reportAssistantRendered.body,
-			/href="#ref-R42"[^>]*class="citation-chip[^"]*"[^>]*>\[R42\]<\/a>/
+		assert.doesNotMatch(reportRendered.body, /href="#assistant"/);
+		assert.doesNotMatch(reportRendered.body, /id="assistant"/);
+
+		const validRecords = SAFETY_REPORT.sources.map(
+			(/** @type {any} */ src) => src.id || src.record
 		);
-		assert.match(
-			reportAssistantRendered.body,
-			/href="#ref-R15"[^>]*class="citation-chip[^"]*"[^>]*>\[R15\]<\/a>/
+		const citationSegments = tokenizeReportCitations(
+			'Passing signage worked best with road markings [R42] and enforcement [R15].',
+			validRecords
 		);
+		const citationTargets = citationSegments
+			.filter((segment) => segment.type === 'citation')
+			.map((segment) => ({ label: segment.label, targetId: segment.targetId }));
+		assert.deepEqual(citationTargets, [
+			{ label: '[R42]', targetId: 'ref-R42' },
+			{ label: '[R15]', targetId: 'ref-R15' }
+		]);
 
 		const explorerFromChapter12 = ssrRender(EvidenceExplorer, {
 			props: {
@@ -941,6 +956,7 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 			/Return to Chapter 12: Evaluate what the campaign is supposed to change →/
 		);
 		assert.match(explorerFromChapter12.body, /Cited in 3 chapters:/);
+		assert.doesNotMatch(explorerFromChapter12.body, /Ask about R\d+/);
 
 		const globalAssistantSource = fs.readFileSync(
 			path.join(repoRoot, 'src/lib/components/ai/GlobalAssistant.svelte'),
@@ -949,6 +965,11 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 		assert.ok(globalAssistantSource.includes('getAssistantTriggerSuffix(activeModeMeta)'));
 		assert.ok(globalAssistantSource.includes('getSafetyReportMessageSegments(entry)'));
 		assert.ok(globalAssistantSource.includes('openTarget(segment.targetId, event)'));
+		assert.ok(!globalAssistantSource.includes('savedRecommendationKeys'));
+		assert.ok(!globalAssistantSource.includes('toggleSavedArticleRecommendation'));
+		assert.ok(globalAssistantSource.includes('function serializeMessagesForStorage(list)'));
+		assert.ok(globalAssistantSource.includes('hideRecommendation(entry.id, recommendation)'));
+		assert.ok(globalAssistantSource.includes("feedbackType: 'hide'"));
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
