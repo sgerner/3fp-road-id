@@ -3091,7 +3091,16 @@ test('staged host preservation avoids premature host_group_id clears and prevent
 		'utf8'
 	);
 	assert.match(selectorSource, /function cancelStaging\(\)/);
-	assert.match(selectorSource, /onHostGroupChange\('',\s*\{\s*skipAutosave:\s*true\s*\}\)/);
+	assert.doesNotMatch(selectorSource, /submitImmediateSponsorshipRequest/);
+
+	const volunteerEditSource = readFileSync(
+		resolve(repoRoot, 'src/routes/volunteer/[slug]/edit/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		volunteerEditSource,
+		/function handleActiveSponsorshipRequestChange[\s\S]*?savedEventDetails\s*=\s*\{\s*\.\.\.savedEventDetails,\s*hostGroupId:\s*''\s*\}/
+	);
 
 	const rideEditorSource = readFileSync(
 		resolve(repoRoot, 'src/lib/components/ride/RideEditor.svelte'),

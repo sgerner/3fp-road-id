@@ -3,7 +3,6 @@ import {
 	ensureUniqueActivitySlug,
 	getActivityClient,
 	getActivityServiceClient,
-	insertRideDetailsCompat,
 	isValidExternalEventUrlInput
 } from '#lib/server/activities';
 import { queryPublishedUpcomingRides } from '#lib/server/rideDirectory';
@@ -146,7 +145,7 @@ export async function POST(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await insertRideDetailsCompat(writeSupabase, {
+	const { error: rideError } = await writeSupabase.from('ride_details').insert({
 		activity_event_id: activity.id,
 		updated_at: nowIso,
 		...payload.ride

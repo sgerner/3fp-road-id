@@ -16,7 +16,6 @@
 	export let sponsorshipMessage = '';
 	/** @type {any} */
 	export let activeSponsorshipRequest = null;
-	export let immediateSponsorshipMode = false;
 	export let eventId = '';
 	export let showStatusField = false;
 	export let currentEventTypeDescription = '';
@@ -124,7 +123,6 @@
 			{sponsorshipGroupId}
 			{sponsorshipMessage}
 			{activeSponsorshipRequest}
-			{immediateSponsorshipMode}
 			eventType="volunteer"
 			{eventId}
 			label="Host organization (optional)"

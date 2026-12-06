@@ -3,8 +3,7 @@ import {
 	ensureUniqueActivitySlug,
 	getActivityServiceClient,
 	isValidExternalEventUrlInput,
-	toZonedIso,
-	updateRideDetailsCompat
+	toZonedIso
 } from '#lib/server/activities';
 import { UNAUTHORIZED_HOST_GROUP_MESSAGE } from '#lib/server/apiV1Errors';
 import {
@@ -83,10 +82,13 @@ export async function PUT(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await updateRideDetailsCompat(supabase, rideId, {
-		...payload.ride,
-		updated_at: nowIso
-	});
+	const { error: rideError } = await supabase
+		.from('ride_details')
+		.update({
+			...payload.ride,
+			updated_at: nowIso
+		})
+		.eq('activity_event_id', rideId);
 	if (rideError) {
 		console.error('Unable to update ride details', rideError);
 		return rideErrorResponse(rideError.message, 400);

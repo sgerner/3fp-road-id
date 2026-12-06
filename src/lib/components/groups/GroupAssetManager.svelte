@@ -239,6 +239,163 @@
 	}
 </script>
 
+{#snippet deleteAssetForm(asset, iconSizeClass = 'h-4 w-4')}
+	{@const isSaving = pendingUpdateAssetId === asset.id}
+	{@const isDeleting = pendingDeleteAssetId === asset.id}
+	<form
+		method="POST"
+		action="?/deleteAsset"
+		class="shrink-0"
+		use:enhance={enhanceDelete(asset.id, activeTab)}
+	>
+		<input type="hidden" name="asset_id" value={asset.id} />
+		<button
+			type="submit"
+			class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
+			disabled={isDeleting || isSaving}
+			onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
+			aria-label={`Remove ${asset.title}`}
+		>
+			{#if isDeleting}
+				<IconLoaderCircle class="{iconSizeClass} motion-safe:animate-spin" aria-hidden="true" />
+			{:else}
+				<IconTrash2 class={iconSizeClass} aria-hidden="true" />
+			{/if}
+		</button>
+	</form>
+{/snippet}
+
+{#snippet saveAssetButton(asset, controlPaddingClass = 'py-2', buttonExtraClass = 'shrink-0')}
+	{@const isSaving = pendingUpdateAssetId === asset.id}
+	{@const isDeleting = pendingDeleteAssetId === asset.id}
+	<button
+		type="submit"
+		class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 {buttonExtraClass
+			? `${buttonExtraClass} `
+			: ''}border-2 px-4 {controlPaddingClass} text-xs font-black uppercase"
+		disabled={isDeleting || isSaving}
+	>
+		{#if isSaving}
+			<IconLoaderCircle class="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+			<span>Saving...<span class="sr-only"> {asset.title}</span></span>
+		{:else}
+			<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
+			<span>Save<span class="sr-only"> {asset.title}</span></span>
+		{/if}
+	</button>
+{/snippet}
+
+{#snippet assetFormField(field)}
+	{@const {
+		id,
+		label,
+		type = 'text',
+		name,
+		value = '',
+		placeholder = '',
+		controlPaddingClass = 'py-2',
+		textClass = 'text-xs',
+		wrapperClass = 'flex flex-col gap-1',
+		disabled = false,
+		required = false
+	} = field}
+	<div class={wrapperClass}>
+		<label for={id} class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+			{label}
+		</label>
+		<input
+			{id}
+			{type}
+			{name}
+			{value}
+			class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 {controlPaddingClass} {textClass} focus:outline-none"
+			{disabled}
+			{placeholder}
+			{required}
+		/>
+	</div>
+{/snippet}
+
+{#snippet updateAssetForm(asset, options)}
+	{@const {
+		bucketSlug,
+		idPrefix,
+		includeExternalUrl = false,
+		controlPaddingClass = 'py-2',
+		formClass = 'flex flex-col gap-3',
+		fieldWrapperClass = 'flex flex-col gap-1',
+		descriptionWrapperClass = fieldWrapperClass,
+		submitWrapperClass = '',
+		buttonExtraClass = 'shrink-0',
+		titlePlaceholder = 'Title',
+		descriptionPlaceholder = 'Optional description'
+	} = options}
+	{@const isDisabled = pendingDeleteAssetId === asset.id || pendingUpdateAssetId === asset.id}
+	{@const titleFieldSpec = {
+		id: `${idPrefix}-title-${asset.id}`,
+		label: 'Title',
+		name: 'title',
+		value: asset.title || '',
+		placeholder: titlePlaceholder,
+		controlPaddingClass,
+		textClass: 'text-sm font-medium',
+		wrapperClass: fieldWrapperClass,
+		disabled: isDisabled,
+		required: true
+	}}
+	{@const descriptionFieldSpec = {
+		id: `${idPrefix}-description-${asset.id}`,
+		label: 'Description',
+		name: 'description',
+		value: asset.description || '',
+		placeholder: descriptionPlaceholder,
+		controlPaddingClass,
+		textClass: 'text-xs',
+		wrapperClass: descriptionWrapperClass,
+		disabled: isDisabled
+	}}
+	<form
+		method="POST"
+		action="?/updateAsset"
+		class={formClass}
+		use:enhance={enhanceUpdateAsset(asset.id, bucketSlug)}
+	>
+		<input type="hidden" name="asset_id" value={asset.id} />
+		{#if includeExternalUrl}
+			<div class="grid gap-3 sm:grid-cols-2">
+				{@render assetFormField(titleFieldSpec)}
+				{@render assetFormField({
+					id: `${idPrefix}-url-${asset.id}`,
+					label: 'URL',
+					type: 'url',
+					name: 'external_url',
+					value: asset.external_url || asset.href || '',
+					placeholder: 'https://...',
+					controlPaddingClass,
+					textClass: 'font-mono text-xs',
+					wrapperClass: fieldWrapperClass,
+					disabled: isDisabled,
+					required: true
+				})}
+			</div>
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+				{@render assetFormField(descriptionFieldSpec)}
+				{@render saveAssetButton(asset, controlPaddingClass, buttonExtraClass)}
+			</div>
+		{:else}
+			{@render assetFormField(titleFieldSpec)}
+			{@render assetFormField(descriptionFieldSpec)}
+			{#if submitWrapperClass}
+				<div class={submitWrapperClass}>
+					{@render saveAssetButton(asset, controlPaddingClass, buttonExtraClass)}
+				</div>
+			{:else}
+				{@render saveAssetButton(asset, controlPaddingClass, buttonExtraClass)}
+			{/if}
+		{/if}
+	</form>
+{/snippet}
+
 <div class="assets-manager flex flex-col gap-6">
 	<!-- Notifications -->
 	{#if successNotice}
@@ -498,8 +655,6 @@
 					{#if activeTab === 'links'}
 						<div class="flex flex-col gap-3">
 							{#each bucket.assets as asset (asset.id)}
-								{@const isSaving = pendingUpdateAssetId === asset.id}
-								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
 									class="border-surface-800 bg-surface-900 border-2 p-4"
 									animate:flip={{ duration: 200 }}
@@ -522,113 +677,20 @@
 											</a>
 										</div>
 
-										<form
-											method="POST"
-											action="?/deleteAsset"
-											class="shrink-0"
-											use:enhance={enhanceDelete(asset.id, activeTab)}
-										>
-											<input type="hidden" name="asset_id" value={asset.id} />
-											<button
-												type="submit"
-												class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
-												disabled={isDeleting || isSaving}
-												onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-												aria-label={`Remove ${asset.title}`}
-											>
-												{#if isDeleting}
-													<IconLoaderCircle
-														class="h-4 w-4 motion-safe:animate-spin"
-														aria-hidden="true"
-													/>
-												{:else}
-													<IconTrash2 class="h-4 w-4" aria-hidden="true" />
-												{/if}
-											</button>
-										</form>
+										{@render deleteAssetForm(asset, 'h-4 w-4')}
 									</div>
 
-									<form
-										method="POST"
-										action="?/updateAsset"
-										class="flex flex-col gap-3"
-										use:enhance={enhanceUpdateAsset(asset.id, 'links')}
-									>
-										<input type="hidden" name="asset_id" value={asset.id} />
-										<div class="grid gap-3 sm:grid-cols-2">
-											<div class="flex flex-col gap-1">
-												<label
-													for={`link-title-${asset.id}`}
-													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Title
-												</label>
-												<input
-													id={`link-title-${asset.id}`}
-													type="text"
-													name="title"
-													value={asset.title || ''}
-													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-sm font-medium focus:outline-none"
-													disabled={isDeleting || isSaving}
-													placeholder="Title"
-													required
-												/>
-											</div>
-											<div class="flex flex-col gap-1">
-												<label
-													for={`link-url-${asset.id}`}
-													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													URL
-												</label>
-												<input
-													id={`link-url-${asset.id}`}
-													type="url"
-													name="external_url"
-													value={asset.external_url || asset.href || ''}
-													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 font-mono text-xs focus:outline-none"
-													disabled={isDeleting || isSaving}
-													placeholder="https://..."
-													required
-												/>
-											</div>
-										</div>
-										<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-											<div class="flex min-w-0 flex-1 flex-col gap-1">
-												<label
-													for={`link-description-${asset.id}`}
-													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Description
-												</label>
-												<input
-													id={`link-description-${asset.id}`}
-													type="text"
-													name="description"
-													value={asset.description || ''}
-													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-xs focus:outline-none"
-													disabled={isDeleting || isSaving}
-													placeholder="Optional description"
-												/>
-											</div>
-											<button
-												type="submit"
-												class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 shrink-0 border-2 px-4 py-2 text-xs font-black uppercase"
-												disabled={isDeleting || isSaving}
-											>
-												{#if isSaving}
-													<IconLoaderCircle
-														class="h-3.5 w-3.5 motion-safe:animate-spin"
-														aria-hidden="true"
-													/>
-													<span>Saving...<span class="sr-only"> {asset.title}</span></span>
-												{:else}
-													<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
-													<span>Save<span class="sr-only"> {asset.title}</span></span>
-												{/if}
-											</button>
-										</div>
-									</form>
+									{@render updateAssetForm(asset, {
+										bucketSlug: 'links',
+										idPrefix: 'link',
+										includeExternalUrl: true,
+										controlPaddingClass: 'py-2',
+										formClass: 'flex flex-col gap-3',
+										fieldWrapperClass: 'flex flex-col gap-1',
+										descriptionWrapperClass: 'flex min-w-0 flex-1 flex-col gap-1',
+										titlePlaceholder: 'Title',
+										descriptionPlaceholder: 'Optional description'
+									})}
 								</div>
 							{/each}
 						</div>
@@ -636,8 +698,6 @@
 						<!-- Photos Grid Layout -->
 						<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
 							{#each bucket.assets as asset (asset.id)}
-								{@const isSaving = pendingUpdateAssetId === asset.id}
-								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
 									class="asset-card border-surface-800 bg-surface-900 group relative flex flex-col overflow-hidden border-2"
 									animate:flip={{ duration: 200 }}
@@ -683,93 +743,20 @@
 													<div class="text-surface-300 text-[11px]">{asset.sizeLabel}</div>
 												{/if}
 											</div>
-											<form
-												method="POST"
-												action="?/deleteAsset"
-												class="shrink-0"
-												use:enhance={enhanceDelete(asset.id, activeTab)}
-											>
-												<input type="hidden" name="asset_id" value={asset.id} />
-												<button
-													type="submit"
-													class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
-													disabled={isDeleting || isSaving}
-													onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-													aria-label={`Remove ${asset.title}`}
-												>
-													{#if isDeleting}
-														<IconLoaderCircle
-															class="h-3.5 w-3.5 motion-safe:animate-spin"
-															aria-hidden="true"
-														/>
-													{:else}
-														<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
-													{/if}
-												</button>
-											</form>
+											{@render deleteAssetForm(asset, 'h-3.5 w-3.5')}
 										</div>
 
-										<form
-											method="POST"
-											action="?/updateAsset"
-											class="flex flex-col gap-2.5"
-											use:enhance={enhanceUpdateAsset(asset.id, 'photos')}
-										>
-											<input type="hidden" name="asset_id" value={asset.id} />
-											<div class="flex flex-col gap-1">
-												<label
-													for={`photo-title-${asset.id}`}
-													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Title
-												</label>
-												<input
-													id={`photo-title-${asset.id}`}
-													type="text"
-													name="title"
-													value={asset.title || ''}
-													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-1.5 text-sm font-medium focus:outline-none"
-													disabled={isDeleting || isSaving}
-													placeholder="Photo title"
-													required
-												/>
-											</div>
-											<div class="flex flex-col gap-1">
-												<label
-													for={`photo-description-${asset.id}`}
-													class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Description
-												</label>
-												<input
-													id={`photo-description-${asset.id}`}
-													type="text"
-													name="description"
-													value={asset.description || ''}
-													class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-1.5 text-xs focus:outline-none"
-													disabled={isDeleting || isSaving}
-													placeholder="Optional caption or description"
-												/>
-											</div>
-											<div class="flex justify-end">
-												<button
-													type="submit"
-													class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 border-2 px-4 py-1.5 text-xs font-black uppercase"
-													disabled={isDeleting || isSaving}
-												>
-													{#if isSaving}
-														<IconLoaderCircle
-															class="h-3.5 w-3.5 motion-safe:animate-spin"
-															aria-hidden="true"
-														/>
-														<span>Saving...<span class="sr-only"> {asset.title}</span></span>
-													{:else}
-														<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
-														<span>Save<span class="sr-only"> {asset.title}</span></span>
-													{/if}
-												</button>
-											</div>
-										</form>
+										{@render updateAssetForm(asset, {
+											bucketSlug: 'photos',
+											idPrefix: 'photo',
+											controlPaddingClass: 'py-1.5',
+											formClass: 'flex flex-col gap-2.5',
+											fieldWrapperClass: 'flex flex-col gap-1',
+											submitWrapperClass: 'flex justify-end',
+											buttonExtraClass: '',
+											titlePlaceholder: 'Photo title',
+											descriptionPlaceholder: 'Optional caption or description'
+										})}
 									</div>
 								</div>
 							{/each}
@@ -780,8 +767,6 @@
 							{#each bucket.assets as asset (asset.id)}
 								{@const fileIcon = getFileIcon(asset.file_name || asset.title)}
 								{@const FileIconComponent = fileIcon.component}
-								{@const isSaving = pendingUpdateAssetId === asset.id}
-								{@const isDeleting = pendingDeleteAssetId === asset.id}
 								<div
 									class="border-surface-800 bg-surface-900 border-2 p-4"
 									animate:flip={{ duration: 200 }}
@@ -830,91 +815,18 @@
 											</div>
 										</div>
 
-										<form
-											method="POST"
-											action="?/deleteAsset"
-											class="shrink-0"
-											use:enhance={enhanceDelete(asset.id, activeTab)}
-										>
-											<input type="hidden" name="asset_id" value={asset.id} />
-											<button
-												type="submit"
-												class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
-												disabled={isDeleting || isSaving}
-												onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
-												aria-label={`Remove ${asset.title}`}
-											>
-												{#if isDeleting}
-													<IconLoaderCircle
-														class="h-4 w-4 motion-safe:animate-spin"
-														aria-hidden="true"
-													/>
-												{:else}
-													<IconTrash2 class="h-4 w-4" aria-hidden="true" />
-												{/if}
-											</button>
-										</form>
+										{@render deleteAssetForm(asset, 'h-4 w-4')}
 									</div>
 
-									<form
-										method="POST"
-										action="?/updateAsset"
-										class="flex flex-col gap-3 sm:flex-row sm:items-end"
-										use:enhance={enhanceUpdateAsset(asset.id, 'files')}
-									>
-										<input type="hidden" name="asset_id" value={asset.id} />
-										<div class="flex min-w-0 flex-1 flex-col gap-1">
-											<label
-												for={`file-title-${asset.id}`}
-												class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-											>
-												Title
-											</label>
-											<input
-												id={`file-title-${asset.id}`}
-												type="text"
-												name="title"
-												value={asset.title || ''}
-												class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-sm font-medium focus:outline-none"
-												disabled={isDeleting || isSaving}
-												placeholder="Document title"
-												required
-											/>
-										</div>
-										<div class="flex min-w-0 flex-1 flex-col gap-1">
-											<label
-												for={`file-description-${asset.id}`}
-												class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-											>
-												Description
-											</label>
-											<input
-												id={`file-description-${asset.id}`}
-												type="text"
-												name="description"
-												value={asset.description || ''}
-												class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 py-2 text-xs focus:outline-none"
-												disabled={isDeleting || isSaving}
-												placeholder="Optional description"
-											/>
-										</div>
-										<button
-											type="submit"
-											class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-10 shrink-0 border-2 px-4 py-2 text-xs font-black uppercase"
-											disabled={isDeleting || isSaving}
-										>
-											{#if isSaving}
-												<IconLoaderCircle
-													class="h-3.5 w-3.5 motion-safe:animate-spin"
-													aria-hidden="true"
-												/>
-												<span>Saving...<span class="sr-only"> {asset.title}</span></span>
-											{:else}
-												<IconSave class="h-3.5 w-3.5" aria-hidden="true" />
-												<span>Save<span class="sr-only"> {asset.title}</span></span>
-											{/if}
-										</button>
-									</form>
+									{@render updateAssetForm(asset, {
+										bucketSlug: 'files',
+										idPrefix: 'file',
+										controlPaddingClass: 'py-2',
+										formClass: 'flex flex-col gap-3 sm:flex-row sm:items-end',
+										fieldWrapperClass: 'flex min-w-0 flex-1 flex-col gap-1',
+										titlePlaceholder: 'Document title',
+										descriptionPlaceholder: 'Optional description'
+									})}
 								</div>
 							{/each}
 						</div>

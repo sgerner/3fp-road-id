@@ -17,12 +17,9 @@ import {
 import { parseBtwPhxCalendarData } from './btwphx-imports.js';
 import { normalizeRideListRow, queryPublishedUpcomingRides } from './rideDirectory.js';
 import {
-	insertRideDetailsCompat,
-	isMissingExternalRideColumnsError,
 	isValidExternalEventUrlInput,
 	normalizeRidePayload,
-	resolveExternalRideMetadata,
-	updateRideDetailsCompat
+	resolveExternalRideMetadata
 } from './ridePayload.js';
 import { parseWeeklyRidesRssFeed } from './weeklyrides-imports.js';
 
@@ -1121,16 +1118,14 @@ test('rideDirectory exposes structured external fields and searches external_org
 	assert.equal(result.data[0].externalOrganizerName, 'South Florida Freewheelers');
 });
 
-test('rideDirectory search and row normalization degrade gracefully before external columns migration is applied', async () => {
-	/** @type {Array<{ ors: string[]; ilikes: Array<[string, string]> }>} */
-	const rideDetailsCalls = [];
+test('rideDirectory search and row normalization resolve legacy external metadata when structured columns are absent', async () => {
 	let activityOrExpr = '';
 
-	const preMigrationSupabase = {
+	const legacyMetadataSupabase = {
 		/** @param {string} table */
 		from(table) {
-			/** @type {{ ors: string[]; ilikes: Array<[string, string]>; countExact?: boolean }} */
-			const state = { ors: [], ilikes: [] };
+			/** @type {{ countExact?: boolean }} */
+			const state = {};
 			const builder = {
 				/**
 				 * @param {string} _cols
@@ -1149,17 +1144,11 @@ test('rideDirectory search and row normalization degrade gracefully before exter
 				in() {
 					return this;
 				},
-				/**
-				 * @param {string} col
-				 * @param {string} pattern
-				 */
-				ilike(col, pattern) {
-					state.ilikes.push([col, pattern]);
+				ilike() {
 					return this;
 				},
 				/** @param {string} expr */
 				or(expr) {
-					state.ors.push(expr);
 					if (table === 'activity_events') activityOrExpr = expr;
 					return this;
 				},
@@ -1181,16 +1170,6 @@ test('rideDirectory search and row normalization degrade gracefully before exter
 				 */
 				then(resolve, reject) {
 					if (table === 'ride_details') {
-						rideDetailsCalls.push({ ors: [...state.ors], ilikes: [...state.ilikes] });
-						if (state.ors.some((expr) => expr.includes('external_organizer_name'))) {
-							return Promise.resolve({
-								data: null,
-								error: {
-									code: '42703',
-									message: 'column ride_details.external_organizer_name does not exist'
-								}
-							}).then(resolve, reject);
-						}
 						return Promise.resolve({
 							data: [{ activity_event_id: 'ride-legacy-1' }],
 							error: null
@@ -1241,13 +1220,11 @@ test('rideDirectory search and row normalization degrade gracefully before exter
 	};
 
 	const result = await queryPublishedUpcomingRides(
-		preMigrationSupabase,
+		legacyMetadataSupabase,
 		new URLSearchParams('q=tempo'),
 		{ nowIso: '2026-11-22T00:00:00.000Z' }
 	);
 
-	assert.equal(rideDetailsCalls.length, 2);
-	assert.deepEqual(rideDetailsCalls[1].ilikes, [['pace_notes', '%tempo%']]);
 	assert.match(activityOrExpr, /id\.in\.\(ride-legacy-1\)/);
 	assert.equal(result.data.length, 1);
 	assert.equal(
@@ -1304,235 +1281,6 @@ test('rideDirectory search and row normalization degrade gracefully before exter
 			external_event_url: 'https://calendar.example.org/rides/tempe-lake-loop',
 			external_organizer_name: null
 		}
-	);
-});
-
-test('insertRideDetailsCompat, updateRideDetailsCompat, and importRideSeedData retry cleanly when external columns do not exist yet', async () => {
-	assert.equal(
-		isMissingExternalRideColumnsError({
-			code: 'PGRST204',
-			message:
-				"Could not find the 'external_event_url' column of 'ride_details' in the schema cache"
-		}),
-		true
-	);
-	assert.equal(
-		isMissingExternalRideColumnsError({
-			code: '23514',
-			message: 'new row violates check constraint "ride_details_external_event_url_check"'
-		}),
-		false
-	);
-
-	/** @type {Array<Record<string, any>>} */
-	const insertPayloads = [];
-	/** @type {Array<{ id: string; patch: Record<string, any> }>} */
-	const updatePayloads = [];
-
-	const unmigratedWriteClient = {
-		/** @param {string} table */
-		from(table) {
-			assert.equal(table, 'ride_details');
-			return {
-				/** @param {Record<string, any>} payload */
-				async insert(payload) {
-					insertPayloads.push(payload);
-					if ('external_event_url' in payload || 'external_organizer_name' in payload) {
-						return {
-							data: null,
-							error: {
-								code: 'PGRST204',
-								message:
-									"Could not find the 'external_event_url' column of 'ride_details' in the schema cache"
-							}
-						};
-					}
-					return { data: payload, error: null };
-				},
-				/** @param {Record<string, any>} patch */
-				update(patch) {
-					return {
-						/**
-						 * @param {string} col
-						 * @param {string} id
-						 */
-						async eq(col, id) {
-							assert.equal(col, 'activity_event_id');
-							updatePayloads.push({ id, patch });
-							if ('external_event_url' in patch || 'external_organizer_name' in patch) {
-								return {
-									data: null,
-									error: {
-										code: '42703',
-										message:
-											'column "external_organizer_name" of relation "ride_details" does not exist'
-									}
-								};
-							}
-							return { data: patch, error: null };
-						}
-					};
-				}
-			};
-		}
-	};
-
-	const normalized = normalizeRidePayload({
-		title: 'Evening Loop',
-		externalEventUrl: 'https://www.bikereg.com/evening-loop',
-		externalOrganizerName: 'Desert Velo'
-	});
-
-	const insertRes = await insertRideDetailsCompat(unmigratedWriteClient, {
-		activity_event_id: 'ride-1',
-		...normalized.ride
-	});
-	assert.equal(insertRes.error, null);
-	assert.equal(insertRes.fellBackWithoutExternalColumns, true);
-	assert.equal(insertPayloads.length, 2);
-	assert.equal('external_event_url' in insertPayloads[1], false);
-	assert.equal('external_organizer_name' in insertPayloads[1], false);
-
-	const updateRes = await updateRideDetailsCompat(unmigratedWriteClient, 'ride-1', {
-		...normalized.ride,
-		updated_at: '2026-11-24T00:00:00.000Z'
-	});
-	assert.equal(updateRes.error, null);
-	assert.equal(updateRes.fellBackWithoutExternalColumns, true);
-	assert.equal(updatePayloads.length, 2);
-	assert.equal('external_event_url' in updatePayloads[1].patch, false);
-	assert.equal('external_organizer_name' in updatePayloads[1].patch, false);
-
-	// Verify importer fallback against an unmigrated DB preserves More information footer on activity_events.
-	/** @type {Array<Record<string, any>>} */
-	const activityUpdates = [];
-	/** @type {Array<Record<string, any>>} */
-	const importedDetailsInserts = [];
-	const unmigratedImportClient = {
-		/** @param {string} table */
-		from(table) {
-			if (table === 'activity_events') {
-				return {
-					/**
-					 * @param {string} _cols
-					 * @param {{ head?: boolean }} [opts]
-					 */
-					select(_cols, opts) {
-						if (opts?.head) {
-							return {
-								async eq() {
-									return { count: 0, error: null };
-								}
-							};
-						}
-						const chain = {
-							eq() {
-								return chain;
-							},
-							limit() {
-								return chain;
-							},
-							async maybeSingle() {
-								return { data: null, error: null };
-							},
-							/**
-							 * @param {(value: any) => any} resolve
-							 * @param {(reason?: any) => any} [reject]
-							 */
-							then(resolve, reject) {
-								return Promise.resolve({ data: [], error: null }).then(resolve, reject);
-							}
-						};
-						return chain;
-					},
-					/** @param {Record<string, any>} row */
-					insert(row) {
-						return {
-							select() {
-								return {
-									async single() {
-										return { data: { id: 'imported-act-1', ...row }, error: null };
-									}
-								};
-							}
-						};
-					},
-					/** @param {Record<string, any>} patch */
-					update(patch) {
-						activityUpdates.push(patch);
-						return {
-							async eq() {
-								return { error: null };
-							}
-						};
-					}
-				};
-			}
-			if (table === 'ride_details') {
-				return {
-					/** @param {Record<string, any>} payload */
-					async insert(payload) {
-						importedDetailsInserts.push(payload);
-						if ('external_event_url' in payload || 'external_organizer_name' in payload) {
-							return {
-								error: {
-									code: 'PGRST204',
-									message:
-										"Could not find the 'external_event_url' column of 'ride_details' in the schema cache"
-								}
-							};
-						}
-						return { error: null };
-					}
-				};
-			}
-			if (
-				table === 'activity_x_ride_difficulty_levels' ||
-				table === 'activity_x_riding_disciplines' ||
-				table === 'activity_occurrences' ||
-				table === 'activity_recurrence_rules'
-			) {
-				return {
-					async insert() {
-						return { error: null };
-					}
-				};
-			}
-			throw new Error(`Unexpected table ${table}`);
-		}
-	};
-
-	const importRes = await importRideSeedData(
-		unmigratedImportClient,
-		{
-			events: [
-				sourceEvent({
-					id: 'btw-pre-mig-1',
-					title: 'Pre-Migration Ride',
-					description: 'Meet at coffee shop.',
-					startLatitude: 33.45,
-					startLongitude: -112.07,
-					externalEventUrl: 'https://www.eventbrite.com/e/pre-migration-ride-123',
-					externalOrganizerName: 'PHX Social Spin'
-				})
-			]
-		},
-		{
-			requireGeocoding: false,
-			skipGeocoding: true,
-			skipImageUpload: true
-		}
-	);
-
-	assert.ok(Array.isArray(importRes.inserted));
-	assert.equal(importRes.inserted.length, 1);
-	assert.equal(importedDetailsInserts.length, 2);
-	assert.equal('external_event_url' in importedDetailsInserts[1], false);
-	const descriptionPatch = activityUpdates.find((patch) => 'description' in patch);
-	assert.ok(descriptionPatch);
-	assert.match(
-		descriptionPatch.description,
-		/More information:\n\nPHX Social Spin: https:\/\/www\.eventbrite\.com\/e\/pre-migration-ride-123/
 	);
 });
 
