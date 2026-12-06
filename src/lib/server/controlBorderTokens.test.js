@@ -171,4 +171,10 @@ test('ride widget configurator, iframe widget, and microsites define dedicated >
 	);
 	assert.match(joinPage, /--join-line-strong:\s*rgb\(21 94 117 \/ 0\.72\);/);
 	assert.match(joinPage, /--join-line-strong:\s*rgb\(139 201 207 \/ 0\.68\);/);
+
+	const manageMembership = readRepoFile('src/routes/groups/[slug]/manage/membership/+page.svelte');
+	assert.match(
+		manageMembership,
+		/@media\s*\(max-width:\s*639px\)\s*\{[\s\S]*?\.unified-save-bar\s+:global\(\.btn\)\s*\{\s*padding-block:\s*calc\(0\.75rem - 2px\);\s*padding-inline:\s*calc\(1rem - 2px\);/
+	);
 });
