@@ -93,15 +93,17 @@
 			</div>
 		</section>
 	{:else}
-		<BreadcrumbNav class="flex items-center gap-2 text-sm">
-			<a
-				class="btn preset-tonal-surface btn-sm flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
-				href="/groups/{data.group.slug}"
-			>
-				<IconArrowLeft class="h-3.5 w-3.5" />
-				Back to {data.group.name}
-			</a>
-		</BreadcrumbNav>
+		{#if data.group?.is_published !== false}
+			<BreadcrumbNav class="flex items-center gap-2 text-sm">
+				<a
+					class="btn preset-tonal-surface btn-sm flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+					href="/groups/{data.group.slug}"
+				>
+					<IconArrowLeft class="h-3.5 w-3.5" />
+					Back to {data.group.name}
+				</a>
+			</BreadcrumbNav>
+		{/if}
 
 		<header
 			class="card preset-tonal-surface border-surface-200-800/40 flex flex-col gap-4 rounded-xl border p-6 md:flex-row md:items-center md:justify-between"

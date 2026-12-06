@@ -762,12 +762,13 @@
 									{@const ContactIcon = contactIconByKey[c.key] || IconLink}
 									<a
 										href={c.href}
-										title={c.key}
+										aria-label={c.ariaLabel}
+										title={c.ariaLabel}
 										target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
 										rel={c.key === 'email' || c.key === 'phone' ? undefined : 'noopener noreferrer'}
-										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border transition hover:no-underline pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
+										class="border-surface-500 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border hover:no-underline motion-safe:transition pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 									>
-										<ContactIcon class="h-4 w-4" />
+										<ContactIcon class="h-4 w-4" aria-hidden="true" />
 									</a>
 								{/each}
 							</div>
@@ -1068,29 +1069,9 @@
 				<!-- Left: About & Taxonomy & Support -->
 				<div class="flex min-w-0 flex-col gap-10 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
 					<div class="flex min-w-0 flex-col gap-4">
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Community profile
-							</p>
-							{#if contactLinks.length}
-								<div class="flex flex-wrap items-center gap-1.5">
-									{#each contactLinks.slice(0, 6) as c (c.key)}
-										{@const ContactIcon = contactIconByKey[c.key] || IconLink}
-										<a
-											href={c.href}
-											title={c.key}
-											target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
-											rel={c.key === 'email' || c.key === 'phone'
-												? undefined
-												: 'noopener noreferrer'}
-											class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border-2 transition hover:no-underline pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
-										>
-											<ContactIcon class="h-4 w-4" />
-										</a>
-									{/each}
-								</div>
-							{/if}
-						</div>
+						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+							Community profile
+						</p>
 						<h2
 							id="about-heading"
 							class="text-surface-50! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-5xl"

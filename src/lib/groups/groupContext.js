@@ -193,6 +193,67 @@ function resolveGroupHasUpcomingVolunteerEvents({
  * @param {{
  *   layoutData?: Record<string, any> | null,
  *   pageData?: Record<string, any> | null,
+ *   currentGroupSlug: string | null,
+ *   currentGroupId: string | number | null
+ * }} options
+ * @returns {boolean}
+ */
+function resolveGroupHasPublishedNews({
+	layoutData = null,
+	pageData = null,
+	currentGroupSlug,
+	currentGroupId
+}) {
+	if (!currentGroupSlug) return false;
+
+	if (typeof pageData?.hasPublishedNews === 'boolean') {
+		return pageData.hasPublishedNews;
+	}
+	if (typeof pageData?.has_published_news === 'boolean') {
+		return pageData.has_published_news;
+	}
+
+	/** @type {boolean | null} */
+	let layoutFlag = null;
+	if (typeof layoutData?.groupsNavHasPublishedNews === 'boolean') {
+		const navSlug = cleanGroupSlugSegment(
+			layoutData.groupsNavNewsSlug ?? layoutData.groupsNavVolunteerSlug
+		).toLowerCase();
+		const navGroupId =
+			layoutData.groupsNavNewsGroupId ?? layoutData.groupsNavVolunteerGroupId ?? null;
+		const idMatches =
+			navGroupId !== null &&
+			currentGroupId !== null &&
+			String(navGroupId) === String(currentGroupId);
+		const slugMatches = !navSlug || navSlug === currentGroupSlug.toLowerCase();
+		if (idMatches || slugMatches) {
+			layoutFlag = layoutData.groupsNavHasPublishedNews;
+		}
+	} else if (typeof layoutData?.hasPublishedNews === 'boolean') {
+		layoutFlag = layoutData.hasPublishedNews;
+	}
+
+	if (Array.isArray(pageData?.group_news_posts)) {
+		const pageHasNews = pageData.group_news_posts.some((post) =>
+			Boolean(post && typeof post === 'object' && (post.published_at || post.id || post.slug))
+		);
+		if (pageHasNews) return true;
+		return layoutFlag === true;
+	}
+
+	if (Array.isArray(pageData?.posts)) {
+		const totalCount = Number(pageData?.totalCount ?? pageData.posts.length) || 0;
+		if (totalCount > 0 || pageData.posts.length > 0) return true;
+		return layoutFlag === true;
+	}
+
+	return layoutFlag === true;
+}
+
+/**
+ * @param {{
+ *   layoutData?: Record<string, any> | null,
+ *   pageData?: Record<string, any> | null,
  *   pathname?: string,
  *   now?: Date
  * }} [options]
@@ -213,6 +274,12 @@ export function resolveGroupsLayoutContext({
 	);
 	const currentGroupSlug = currentGroup?.slug ?? null;
 	const currentGroupId = currentGroup?.id ?? null;
+	const hasPublishedNews = resolveGroupHasPublishedNews({
+		layoutData,
+		pageData,
+		currentGroupSlug,
+		currentGroupId
+	});
 	const hasUpcomingVolunteerEvents = resolveGroupHasUpcomingVolunteerEvents({
 		layoutData,
 		pageData,
@@ -223,8 +290,19 @@ export function resolveGroupsLayoutContext({
 	const isCurrentGroupPublished = Boolean(currentGroup && currentGroup.is_published !== false);
 	const groupProfileHref =
 		currentGroupSlug && isCurrentGroupPublished ? buildGroupProfileHref(currentGroupSlug) : '';
-	const groupNewsHref =
+	const candidateNewsHref =
 		currentGroupSlug && isCurrentGroupPublished ? buildGroupNewsHref(currentGroupSlug) : '';
+	const rawNewsHref =
+		currentGroupSlug && isCurrentGroupPublished ? `/groups/${currentGroupSlug}/news` : '';
+	const isNewsRoute = Boolean(
+		candidateNewsHref &&
+		(pathname === candidateNewsHref ||
+			pathname.startsWith(`${candidateNewsHref}/`) ||
+			pathname === rawNewsHref ||
+			pathname.startsWith(`${rawNewsHref}/`))
+	);
+	const groupNewsHref =
+		candidateNewsHref && (hasPublishedNews || isNewsRoute) ? candidateNewsHref : '';
 	const volunteerGroupHref =
 		currentGroupSlug && isCurrentGroupPublished && hasUpcomingVolunteerEvents
 			? buildVolunteerGroupHref(currentGroupSlug)
@@ -272,6 +350,7 @@ export function resolveGroupsLayoutContext({
 		groupProfileHref,
 		groupNewsHref,
 		volunteerGroupHref,
+		hasPublishedNews,
 		hasUpcomingVolunteerEvents,
 		manageGroupHref,
 		isManageRoute,

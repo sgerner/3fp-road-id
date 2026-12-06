@@ -2,7 +2,6 @@
 	import { loadStripe } from '@stripe/stripe-js';
 	import { tick, untrack } from 'svelte';
 	import { refreshPageData, replaceShallowState } from '#lib/client/navigation';
-	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconFlag from '@lucide/svelte/icons/flag';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -2087,10 +2086,6 @@
 					</h1>
 				</div>
 			</div>
-			<a href={groupProfileHref} class="btn preset-outlined-surface-500 hero-back">
-				<IconArrowLeft class="h-4 w-4 shrink-0" />
-				Back to group
-			</a>
 		</div>
 	</section>
 
@@ -3275,24 +3270,6 @@
 
 	.hero-left .space-y-1 {
 		margin-top: 0.25rem;
-	}
-
-	.hero-back {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
-		align-self: flex-start;
-		border-radius: 0;
-		font-size: 0.75rem;
-		font-weight: 700;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-	}
-
-	@media (min-width: 640px) {
-		.hero-back {
-			align-self: center;
-		}
 	}
 
 	/* ── Status Banners ── */

@@ -1,12 +1,10 @@
 <script>
-	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import IconNewspaper from '@lucide/svelte/icons/newspaper';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
 	import { page } from '$app/state';
 	import GroupNewsArchiveView from '#lib/components/groups/GroupNewsArchiveView.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
-	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import { isTbagLegacyUrl } from '#lib/microsites/tempeBicycleActionGroup';
 	import {
 		buildAbsoluteUrl,
@@ -26,6 +24,10 @@
 	const totalCount = $derived(Number(data.totalCount ?? posts.length) || 0);
 	const totalPages = $derived(Math.max(1, Math.ceil(totalCount / pageSize)));
 	const basePath = $derived(`/groups/${encodeURIComponent(data.group.slug)}/news`);
+	const activeSearchQuery = $derived(
+		String(data.search ?? page.url.searchParams.get('q') ?? '').trim()
+	);
+	const showSearchToolbar = $derived(totalCount > 0 || Boolean(activeSearchQuery));
 
 	const rangeStart = $derived(totalCount > 0 ? (currentPage - 1) * pageSize + 1 : 0);
 	const rangeEnd = $derived(
@@ -128,46 +130,15 @@
 />
 
 <div class="@container mx-auto w-full max-w-5xl min-w-0 pb-12">
-	<BreadcrumbNav
-		class="mb-4 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0 text-xs font-bold tracking-[0.14em] uppercase"
-	>
-		<a
-			class="text-surface-300 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center px-2"
-			href="/groups"
-		>
-			Groups
-		</a>
-		<span class="text-surface-500" aria-hidden="true">/</span>
-		<a
-			class="text-surface-300 hover:text-primary-500 inline-flex min-h-11 max-w-full min-w-11 items-center px-2"
-			href={`/groups/${data.group.slug}`}
-		>
-			<span class="truncate">{data.group.name}</span>
-		</a>
-		<span class="text-surface-500" aria-hidden="true">/</span>
-		<span aria-current="page" class="text-primary-500 inline-flex items-center px-2 py-1">
-			Updates
-		</span>
-	</BreadcrumbNav>
-
 	<!-- Hero Section -->
 	<section class="news-hero min-w-0" aria-labelledby="group-news-heading">
 		<div class="news-hero-main min-w-0">
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<p
-					class="text-primary-500 m-0 inline-flex items-center gap-2 text-xs font-bold tracking-[0.22em] wrap-anywhere uppercase"
-				>
-					<IconNewspaper class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>Updates Archive</span>
-				</p>
-				<a
-					class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 inline-flex min-h-11 max-w-full items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase"
-					href={`/groups/${data.group.slug}`}
-				>
-					<IconChevronLeft class="h-4 w-4 shrink-0" />
-					<span>Back to group</span>
-				</a>
-			</div>
+			<p
+				class="text-primary-500 m-0 inline-flex items-center gap-2 text-xs font-bold tracking-[0.22em] wrap-anywhere uppercase"
+			>
+				<IconNewspaper class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>Updates Archive</span>
+			</p>
 
 			<h1
 				id="group-news-heading"
@@ -197,64 +168,66 @@
 	</section>
 
 	<!-- Search & Count Toolbar -->
-	<section
-		aria-label="Search updates archive"
-		class="border-surface-800 bg-surface-900 flex min-w-0 flex-col gap-4 border-2 border-t-0 p-4 @[36rem]:px-6"
-	>
-		<form class="flex min-w-0 flex-col gap-2 @[36rem]:flex-row" method="GET" action={basePath}>
-			<label class="min-w-0 flex-1" for="group-news-search-input">
-				<span class="sr-only">Search {data.group.name} updates</span>
-				<input
-					id="group-news-search-input"
-					type="search"
-					name="q"
-					value={data.search || ''}
-					placeholder="Search updates by keyword…"
-					autocomplete="off"
-					class="input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2"
-				/>
-			</label>
-			<div class="flex flex-wrap items-center gap-2">
-				<button
-					type="submit"
-					class="btn preset-filled-primary-500 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black uppercase"
-				>
-					<IconSearch class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>Search</span>
-				</button>
-				{#if data.search}
-					<a
-						href={basePath}
-						class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center gap-1.5 border-2 px-4 py-2.5 text-xs font-black uppercase"
-					>
-						<IconX class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Clear</span>
-					</a>
-				{/if}
-			</div>
-		</form>
-
-		<div
-			class="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs"
-			aria-live="polite"
+	{#if showSearchToolbar}
+		<section
+			aria-label="Search updates archive"
+			class="border-surface-800 bg-surface-900 flex min-w-0 flex-col gap-4 border-2 border-t-0 p-4 @[36rem]:px-6"
 		>
-			<p class="text-surface-200 m-0 font-bold tracking-[0.12em] wrap-anywhere uppercase">
-				{#if data.search}
-					{totalCount} {totalCount === 1 ? 'update' : 'updates'} matching “{data.search}”
-				{:else}
-					{totalCount} archived {totalCount === 1 ? 'update' : 'updates'}
-				{/if}
-			</p>
-			{#if totalCount > 0}
-				<p class="text-surface-300 m-0 wrap-anywhere tabular-nums">
-					Showing {rangeStart}–{rangeEnd} of {totalCount}
-					{#if totalPages > 1}
-						· Page {currentPage} of {totalPages}
+			<form class="flex min-w-0 flex-col gap-2 @[36rem]:flex-row" method="GET" action={basePath}>
+				<label class="min-w-0 flex-1" for="group-news-search-input">
+					<span class="sr-only">Search {data.group.name} updates</span>
+					<input
+						id="group-news-search-input"
+						type="search"
+						name="q"
+						value={data.search || ''}
+						placeholder="Search updates by keyword…"
+						autocomplete="off"
+						class="input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2"
+					/>
+				</label>
+				<div class="flex flex-wrap items-center gap-2">
+					<button
+						type="submit"
+						class="btn preset-filled-primary-500 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black uppercase"
+					>
+						<IconSearch class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>Search</span>
+					</button>
+					{#if data.search}
+						<a
+							href={basePath}
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center gap-1.5 border-2 px-4 py-2.5 text-xs font-black uppercase"
+						>
+							<IconX class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>Clear</span>
+						</a>
+					{/if}
+				</div>
+			</form>
+
+			<div
+				class="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs"
+				aria-live="polite"
+			>
+				<p class="text-surface-200 m-0 font-bold tracking-[0.12em] wrap-anywhere uppercase">
+					{#if data.search}
+						{totalCount} {totalCount === 1 ? 'update' : 'updates'} matching “{data.search}”
+					{:else}
+						{totalCount} archived {totalCount === 1 ? 'update' : 'updates'}
 					{/if}
 				</p>
-			{/if}
-		</div>
-	</section>
+				{#if totalCount > 0}
+					<p class="text-surface-300 m-0 wrap-anywhere tabular-nums">
+						Showing {rangeStart}–{rangeEnd} of {totalCount}
+						{#if totalPages > 1}
+							· Page {currentPage} of {totalPages}
+						{/if}
+					</p>
+				{/if}
+			</div>
+		</section>
+	{/if}
 
 	<GroupNewsArchiveView
 		variant="group"
