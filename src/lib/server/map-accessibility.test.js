@@ -127,6 +127,7 @@ async function launchChromiumOrSkip(t) {
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
+		'--disable-gpu',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -314,7 +315,7 @@ async function getSharedMapHarness() {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: { server } }
+		server: { middlewareMode: true, hmr: { server }, watch: null }
 	});
 
 	const serializedItems = JSON.stringify(DIRECTORY_ITEMS_FIXTURE).replace(/</g, '\\u003c');
@@ -418,8 +419,9 @@ async function getSharedMapHarness() {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		async close() {
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 			fs.rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};
@@ -529,6 +531,8 @@ async function dispatchSingleFingerSwipe(
 		assert.ok(box, `Expected bounding box for ${containerSelector}`);
 		const startX = Math.round(box.x + box.width * 0.55);
 		const startY = Math.round(box.y + Math.min(box.height * 0.65, 210));
+		const endX = Math.round(startX + deltaX);
+		const endY = Math.round(startY + deltaY);
 		const steps = 8;
 
 		await cdp.send('Input.dispatchTouchEvent', {
@@ -544,6 +548,13 @@ async function dispatchSingleFingerSwipe(
 			});
 			await page.waitForTimeout(16);
 		}
+		// Hold stationary briefly before release so event-loop timer jitter cannot trigger an uncontrolled compositor fling
+		await page.waitForTimeout(80);
+		await cdp.send('Input.dispatchTouchEvent', {
+			type: 'touchMove',
+			touchPoints: [{ x: endX, y: endY, radiusX: 5, radiusY: 5, id: 1 }]
+		});
+		await page.waitForTimeout(32);
 		await cdp.send('Input.dispatchTouchEvent', {
 			type: 'touchEnd',
 			touchPoints: []
@@ -561,10 +572,40 @@ async function dispatchSingleFingerSwipe(
 async function dispatchTwoFingerPanAndZoom(page, containerSelector) {
 	const cdp = await page.context().newCDPSession(page);
 	try {
-		const box = await page.locator(containerSelector).first().boundingBox();
-		assert.ok(box, `Expected bounding box for ${containerSelector}`);
-		const cx = Math.round(box.x + box.width / 2);
-		const cy = Math.round(box.y + Math.min(box.height / 2, 180));
+		await page
+			.waitForFunction(
+				(/** @type {string} */ sel) => {
+					const el = document.querySelector(sel);
+					return Boolean(el && !el.querySelector('.leaflet-zoom-anim, .leaflet-cluster-anim'));
+				},
+				containerSelector,
+				{ timeout: 2000 }
+			)
+			.catch(() => {});
+
+		const target = await page.evaluate((/** @type {string} */ sel) => {
+			const el = document.querySelector(sel);
+			if (!el) return null;
+			const r = el.getBoundingClientRect();
+			const header = document.querySelector('.app-header');
+			const headerBottom =
+				header instanceof HTMLElement && window.getComputedStyle(header).position === 'sticky'
+					? header.getBoundingClientRect().bottom
+					: 0;
+			const visTop = Math.max(r.top, headerBottom + 8, 8);
+			const visBottom = Math.min(r.bottom, window.innerHeight - 8);
+			const cx = Math.round(r.left + r.width / 2);
+			const cy =
+				visBottom > visTop + 60
+					? Math.round(visTop + Math.min((visBottom - visTop) / 2, 180))
+					: Math.round(r.top + Math.min(r.height / 2, 180));
+			return { cx, cy, width: r.width, height: r.height };
+		}, containerSelector);
+		assert.ok(
+			target && target.width > 0 && target.height > 0,
+			`Expected bounding box for ${containerSelector}`
+		);
+		const { cx, cy } = target;
 
 		await cdp.send('Input.dispatchTouchEvent', {
 			type: 'touchStart',
@@ -585,11 +626,25 @@ async function dispatchTwoFingerPanAndZoom(page, containerSelector) {
 			});
 			await page.waitForTimeout(20);
 		}
+		await page.waitForTimeout(32);
 		await cdp.send('Input.dispatchTouchEvent', {
 			type: 'touchEnd',
 			touchPoints: []
 		});
 		await page.waitForTimeout(300);
+		await page
+			.waitForFunction(
+				(/** @type {string} */ sel) => {
+					const el = document.querySelector(sel);
+					return Boolean(el && !el.querySelector('.leaflet-zoom-anim, .leaflet-cluster-anim'));
+				},
+				containerSelector,
+				{ timeout: 2000 }
+			)
+			.catch(() => {});
+		await page.evaluate(
+			() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+		);
 	} finally {
 		await cdp.detach().catch(() => {});
 	}
@@ -975,9 +1030,19 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		assert.match(afterSwipe.touchAction, /pan-x\s+pan-y|pan-y\s+pan-x/);
 		assert.match(afterSwipe.hintText, /two fingers/i);
 
-		// Stop any inertial window scroll before testing two-finger multi-touch pan/zoom
-		await page.evaluate(() => window.scrollTo({ top: window.scrollY, behavior: 'instant' }));
-		await page.waitForTimeout(80);
+		// Re-align map shell clear of sticky header before testing two-finger multi-touch pan/zoom
+		await page.evaluate(() => {
+			const shell = document.querySelector('.accessible-map-shell');
+			const header = document.querySelector('.app-header');
+			const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+			if (shell) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + shell.getBoundingClientRect().top - (headerBottom + 8)),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(100);
 
 		// 2. Two-finger multi-touch gesture pans/zooms map inside .leaflet-container, plus 44px zoom control tap
 		const beforeTwoFinger = await page.evaluate(() => {
