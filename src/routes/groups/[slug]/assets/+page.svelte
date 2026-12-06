@@ -14,6 +14,7 @@
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import { resolveActiveThumbnailScrollLeft } from '#lib/groups/assets.js';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
@@ -29,10 +30,12 @@
 	);
 
 	let searchQuery = $state('');
-	/** @type {any} */
+	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxThumbnailsEl = $state(null);
 	let lightboxIndex = $state(0);
-	/** @type {any} */
+	/** @type {Record<string, any>[]} */
 	let lightboxItems = $state([]);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
@@ -61,6 +64,47 @@
 		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
 	}
 
+	/**
+	 * @param {HTMLElement | null} container
+	 * @param {number} index
+	 * @param {number} total
+	 */
+	function syncThumbnailStripScroll(container, index, total) {
+		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
+		if (nextScrollLeft === null || !container) return;
+		container.scrollLeft = nextScrollLeft;
+	}
+
+	$effect(() => {
+		if (!lightboxItems.length || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const body = document.body;
+		const prevRootOverflow = root.style.overflow;
+		const prevBodyOverflow = body.style.overflow;
+		root.style.overflow = 'hidden';
+		body.style.overflow = 'hidden';
+		return () => {
+			root.style.overflow = prevRootOverflow;
+			body.style.overflow = prevBodyOverflow;
+		};
+	});
+
+	$effect(() => {
+		const index = lightboxIndex;
+		const total = lightboxItems.length;
+		const container = lightboxThumbnailsEl;
+		if (!container || total <= 1) return;
+		syncThumbnailStripScroll(container, index, total);
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled || lightboxThumbnailsEl !== container) return;
+			syncThumbnailStripScroll(container, lightboxIndex, lightboxItems.length);
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;
 		if (bucketSlug === 'links') return IconLink;
@@ -84,7 +128,8 @@
 		lightboxItems = filteredAssets(activeBucket, searchQuery);
 		lightboxIndex = index;
 		await tick();
-		if (!lightboxDialog.open) lightboxDialog.showModal();
+		if (lightboxDialog && !lightboxDialog.open) lightboxDialog.showModal();
+		syncThumbnailStripScroll(lightboxThumbnailsEl, lightboxIndex, lightboxItems.length);
 	}
 
 	function closeLightbox() {
@@ -223,7 +268,7 @@
 					/>
 					<input
 						type="search"
-						class="search-input"
+						class="search-input pointer-coarse:text-base"
 						placeholder="Search {activeBucket.label.toLowerCase()}..."
 						bind:value={searchQuery}
 					/>
@@ -400,6 +445,9 @@
 	class="lightbox-backdrop"
 	aria-label="Group photo preview"
 	onclose={closeLightbox}
+	onclick={(event) => {
+		if (event.target === event.currentTarget) lightboxDialog?.close();
+	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousImage();
 		if (event.key === 'ArrowRight') nextImage();
@@ -417,7 +465,7 @@
 				<button
 					type="button"
 					class="lightbox-close"
-					onclick={() => lightboxDialog.close()}
+					onclick={() => lightboxDialog?.close()}
 					aria-label="Close lightbox"
 				>
 					<IconX class="h-5 w-5" />
@@ -465,7 +513,7 @@
 			</div>
 
 			{#if lightboxItems.length > 1}
-				<div class="lightbox-thumbnails">
+				<div bind:this={lightboxThumbnailsEl} class="lightbox-thumbnails">
 					{#each lightboxItems as asset, index}
 						{@const miniSrc = lightboxThumbSrc(asset.href)}
 						<button
@@ -473,6 +521,7 @@
 							class="thumbnail {index === lightboxIndex ? 'active' : ''}"
 							onclick={() => (lightboxIndex = index)}
 							aria-label={`View image ${index + 1}`}
+							aria-current={index === lightboxIndex ? 'true' : undefined}
 						>
 							{#if miniSrc && !failedImageUrls[miniSrc]}
 								<img
@@ -533,6 +582,7 @@
 
 	.search-input {
 		width: 100%;
+		min-height: 2.75rem;
 		padding: 0.875rem 1rem 0.875rem 2.75rem;
 		background: color-mix(in oklab, var(--color-surface-900) 90%, black 10%);
 		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
@@ -700,8 +750,10 @@
 	}
 
 	.lightbox-close {
-		width: 2.5rem;
-		height: 2.5rem;
+		width: 2.75rem;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -737,6 +789,8 @@
 		transform: translateY(-50%);
 		width: 3rem;
 		height: 3rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -764,6 +818,7 @@
 	}
 
 	.lightbox-thumbnails {
+		position: relative;
 		display: flex;
 		gap: 0.5rem;
 		overflow-x: auto;
@@ -830,8 +885,8 @@
 	@media (max-width: 640px) {
 		.lightbox-nav {
 			opacity: 1;
-			width: 2.5rem;
-			height: 2.5rem;
+			width: 2.75rem;
+			height: 2.75rem;
 		}
 	}
 </style>
