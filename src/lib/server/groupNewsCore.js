@@ -2,6 +2,10 @@ import { error } from '@sveltejs/kit';
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
 import { isGroupNewsPublished } from '#lib/server/groupNewsArchive.js';
 import { buildGroupNewsPreviewText, stripGroupNewsMarkdown } from '#lib/server/groupNewsPublic.js';
+import {
+	isMissingScopedContactColumnError,
+	mergeScopedMemberContact
+} from '#lib/server/membershipProgramAndContacts.js';
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -81,9 +85,13 @@ async function fetchKeysetRows(
 	}
 }
 
+const GROUP_MEMBERSHIP_SCOPED_COLUMNS =
+	'id,user_id,status,started_at,ends_at,created_at,contact_email,contact_full_name,contact_phone';
+const GROUP_MEMBERSHIP_LEGACY_COLUMNS = 'id,user_id,status,started_at,ends_at,created_at';
+
 /** @param {any} row */
 function membershipRowSignature(row) {
-	return `${row?.id ?? ''}|${row?.user_id ?? ''}|${row?.status ?? ''}|${row?.started_at ?? ''}|${row?.ends_at ?? ''}|${row?.created_at ?? ''}`;
+	return `${row?.id ?? ''}|${row?.user_id ?? ''}|${row?.status ?? ''}|${row?.started_at ?? ''}|${row?.ends_at ?? ''}|${row?.created_at ?? ''}|${row?.contact_email ?? ''}|${row?.contact_full_name ?? ''}`;
 }
 
 /**
@@ -151,18 +159,39 @@ function collectChurnedUserIds(leftRows, rightRows) {
  */
 async function fetchStableGroupMemberships(supabase, groupId, normalizedStatuses) {
 	const watermarkIso = new Date(Date.now() - 60_000).toISOString();
+	let useLegacyColumns = false;
+
+	/**
+	 * @param {(selectColumns: string) => PromiseLike<{ data: any[] | null, error: any }>} executeSelect
+	 */
+	const runSelectWithScopedFallback = async (executeSelect) => {
+		if (useLegacyColumns) {
+			return executeSelect(GROUP_MEMBERSHIP_LEGACY_COLUMNS);
+		}
+		const primary = await executeSelect(GROUP_MEMBERSHIP_SCOPED_COLUMNS);
+		if (primary?.error && isMissingScopedContactColumnError(primary.error)) {
+			useLegacyColumns = true;
+			return executeSelect(GROUP_MEMBERSHIP_LEGACY_COLUMNS);
+		}
+		return primary;
+	};
+
 	const runPass = () =>
-		fetchKeysetRows((cursor, limit) => {
-			let query = supabase
-				.from('group_memberships')
-				.select('id,user_id,status,started_at,ends_at,created_at')
-				.eq('group_id', groupId)
-				.in('status', normalizedStatuses);
-			if (cursor !== null) {
-				query = query.gt('id', cursor);
-			}
-			return query.order('id', { ascending: true }).limit(limit);
-		}, 'id');
+		fetchKeysetRows(
+			(cursor, limit) =>
+				runSelectWithScopedFallback((selectColumns) => {
+					let query = supabase
+						.from('group_memberships')
+						.select(selectColumns)
+						.eq('group_id', groupId)
+						.in('status', normalizedStatuses);
+					if (cursor !== null) {
+						query = query.gt('id', cursor);
+					}
+					return query.order('id', { ascending: true }).limit(limit);
+				}),
+			'id'
+		);
 
 	const firstPass = await runPass();
 	if (firstPass.pageCount <= 1) {
@@ -218,18 +247,22 @@ async function fetchStableGroupMemberships(supabase, groupId, normalizedStatuses
 	const refreshedDisputedRows = [];
 	for (let offset = 0; offset < disputedUserIds.length; offset += GROUP_UPDATE_PROFILE_BATCH_SIZE) {
 		const userBatch = disputedUserIds.slice(offset, offset + GROUP_UPDATE_PROFILE_BATCH_SIZE);
-		const { rows: batchRows } = await fetchKeysetRows((cursor, limit) => {
-			let query = supabase
-				.from('group_memberships')
-				.select('id,user_id,status,started_at,ends_at,created_at')
-				.eq('group_id', groupId)
-				.in('status', normalizedStatuses)
-				.in('user_id', userBatch);
-			if (cursor !== null) {
-				query = query.gt('id', cursor);
-			}
-			return query.order('id', { ascending: true }).limit(limit);
-		}, 'id');
+		const { rows: batchRows } = await fetchKeysetRows(
+			(cursor, limit) =>
+				runSelectWithScopedFallback((selectColumns) => {
+					let query = supabase
+						.from('group_memberships')
+						.select(selectColumns)
+						.eq('group_id', groupId)
+						.in('status', normalizedStatuses)
+						.in('user_id', userBatch);
+					if (cursor !== null) {
+						query = query.gt('id', cursor);
+					}
+					return query.order('id', { ascending: true }).limit(limit);
+				}),
+			'id'
+		);
 		refreshedDisputedRows.push(...batchRows);
 	}
 
@@ -483,14 +516,15 @@ export async function listGroupUpdateEmailRecipients(
 	return userIds
 		.map((userId) => {
 			const membership = membershipByUserId.get(userId);
-			const profile = profilesByUserId.get(userId);
-			const recipientEmail = safeTrim(profile?.email).toLowerCase();
+			const profile = profilesByUserId.get(userId) ?? null;
+			const mergedContact = mergeScopedMemberContact(membership, profile);
+			const recipientEmail = safeTrim(mergedContact?.email).toLowerCase();
 			if (!membership?.id || !isValidEmailAddress(recipientEmail)) return null;
 			return {
 				membership_id: membership.id,
 				recipient_user_id: userId,
 				recipient_email: recipientEmail,
-				recipient_name: safeTrim(profile?.full_name) || null
+				recipient_name: safeTrim(mergedContact?.full_name) || null
 			};
 		})
 		.filter((recipient) => recipient !== null);
@@ -514,10 +548,8 @@ export async function buildGroupUpdateEmailSnapshot({
 	const normalizedStatuses = normalizeGroupUpdateEmailAudienceStatuses(audienceStatuses);
 	const baseOrigin = trimTrailingSlash(origin) || 'https://3fp.org';
 	const isPrivatePost = Boolean(post?.is_private);
-	const actionUrl = isPrivatePost
-		? null
-		: `${baseOrigin}/groups/${group.slug}/news?open=${encodeURIComponent(post.slug)}`;
-	const actionLabel = isPrivatePost ? null : 'Read the full update';
+	const actionUrl = `${baseOrigin}/groups/${group.slug}/news?open=${encodeURIComponent(post.slug)}`;
+	const actionLabel = isPrivatePost ? 'Read the member update' : 'Read the full update';
 	const subjectLine = `${group.name}: ${post.title}`;
 	const textSummary = safeTrim(post.summary);
 	const bodyMarkdown = [
@@ -526,7 +558,7 @@ export async function buildGroupUpdateEmailSnapshot({
 			: `**${group.name}** posted a new update on 3 Feet Please.`,
 		textSummary,
 		safeTrim(post.body_markdown),
-		actionUrl ? `[Read the full update on 3 Feet Please](${actionUrl})` : ''
+		actionUrl ? `[${actionLabel} on 3 Feet Please](${actionUrl})` : ''
 	]
 		.filter(Boolean)
 		.join('\n\n')
@@ -1409,4 +1441,208 @@ export async function renderGroupUpdateEmailContent(emailCampaign) {
 			actionLabel
 		}
 	};
+}
+
+/**
+ * Checks whether an authenticated user can read `is_private = true` group updates
+ * (site admin, group `owner`/`admin`, or active non-expired `group_memberships`).
+ *
+ * @param {any} supabase
+ * @param {any} groupId
+ * @param {any} userId
+ * @returns {Promise<boolean>}
+ */
+export async function canViewerReadPrivateGroupNews(supabase, groupId, userId) {
+	const normalizedGroupId = safeTrim(groupId);
+	const normalizedUserId = safeTrim(userId);
+	if (!supabase || !normalizedGroupId || !normalizedUserId) {
+		return false;
+	}
+
+	const [profileRes, managerRes, membershipRes] = await Promise.all([
+		Promise.resolve(
+			supabase.from('profiles').select('admin').eq('user_id', normalizedUserId).maybeSingle()
+		).catch(() => ({ data: null, error: null })),
+		Promise.resolve(
+			supabase
+				.from('group_members')
+				.select('role')
+				.eq('group_id', normalizedGroupId)
+				.eq('user_id', normalizedUserId)
+				.in('role', ['owner', 'admin'])
+		).catch(() => ({ data: [], error: null })),
+		Promise.resolve(
+			supabase
+				.from('group_memberships')
+				.select('id,status,ends_at')
+				.eq('group_id', normalizedGroupId)
+				.eq('user_id', normalizedUserId)
+				.eq('status', 'active')
+		).catch(() => ({ data: [], error: null }))
+	]);
+
+	if (profileRes?.data?.admin === true) {
+		return true;
+	}
+	if (
+		Array.isArray(managerRes?.data) &&
+		managerRes.data.some((row) => row?.role === 'owner' || row?.role === 'admin')
+	) {
+		return true;
+	}
+
+	const nowMs = Date.now();
+	if (
+		Array.isArray(membershipRes?.data) &&
+		membershipRes.data.some((row) => {
+			if (row?.status !== 'active') return false;
+			if (!row.ends_at) return true;
+			const endsAtMs = new Date(row.ends_at).getTime();
+			return Number.isFinite(endsAtMs) && endsAtMs > nowMs;
+		})
+	) {
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * Aggregates queued, sent, and failed delivery counts per `group_news_post_id`
+ * for the Updates Studio management page.
+ *
+ * @param {any} serviceSupabase
+ * @param {any} groupId
+ * @param {string[]} [postIds]
+ * @returns {Promise<Record<string, { queued: number, sent: number, failed: number, skipped: number, batchCount: number, lastStatus: string }>>}
+ */
+export async function listGroupUpdateDeliverySummaries(serviceSupabase, groupId, postIds = []) {
+	const normalizedGroupId = safeTrim(groupId);
+	if (!serviceSupabase || !normalizedGroupId) return {};
+
+	const allowedPostIds =
+		Array.isArray(postIds) && postIds.length
+			? new Set(postIds.map((id) => safeTrim(id)).filter(Boolean))
+			: null;
+	if (allowedPostIds && !allowedPostIds.size) return {};
+
+	let campaignQuery = serviceSupabase
+		.from('group_membership_emails')
+		.select('id,status,sent_count,failed_count,audience_filters,created_at,updated_at')
+		.eq('group_id', normalizedGroupId);
+	if (typeof campaignQuery.contains === 'function') {
+		campaignQuery = campaignQuery.contains('audience_filters', { source: GROUP_UPDATE_SOURCE });
+	}
+	if (typeof campaignQuery.order === 'function') {
+		campaignQuery = campaignQuery.order('created_at', { ascending: false });
+	}
+
+	let { data: campaignRows, error: campaignError } = await campaignQuery;
+	if (campaignError) {
+		const code = safeTrim(campaignError?.code).toUpperCase();
+		if (code === '42703' || code === 'PGRST204') {
+			const fallbackRes = await serviceSupabase
+				.from('group_membership_emails')
+				.select('id,status,sent_count,failed_count,audience_filters,created_at,updated_at')
+				.eq('group_id', normalizedGroupId);
+			if (fallbackRes.error) return {};
+			campaignRows = fallbackRes.data;
+		} else {
+			throw campaignError;
+		}
+	}
+
+	const matchedCampaigns = (campaignRows ?? []).filter((row) => {
+		if (!row?.id) return false;
+		if (row?.status === 'cancelled') return false;
+		const filters =
+			row?.audience_filters && typeof row.audience_filters === 'object'
+				? row.audience_filters
+				: null;
+		if (filters?.source !== GROUP_UPDATE_SOURCE) return false;
+		if (filters?.queue_state === 'staging') return false;
+		const postId = safeTrim(filters?.group_news_post_id);
+		if (!postId) return false;
+		if (allowedPostIds && !allowedPostIds.has(postId)) return false;
+		return true;
+	});
+
+	if (!matchedCampaigns.length) return {};
+
+	const campaignIds = matchedCampaigns.map((row) => String(row.id));
+	/** @type {Map<string, { pending: number, sent: number, failed: number, skipped: number, total: number }>} */
+	const sendCountsByEmailId = new Map();
+
+	for (let offset = 0; offset < campaignIds.length; offset += GROUP_UPDATE_PROFILE_BATCH_SIZE) {
+		const idBatch = campaignIds.slice(offset, offset + GROUP_UPDATE_PROFILE_BATCH_SIZE);
+		const { data: sendRows, error: sendError } = await serviceSupabase
+			.from('group_membership_email_sends')
+			.select('email_id,send_state')
+			.in('email_id', idBatch);
+		if (sendError) break;
+		for (const send of sendRows ?? []) {
+			const emailId = safeTrim(send?.email_id);
+			if (!emailId) continue;
+			const current = sendCountsByEmailId.get(emailId) ?? {
+				pending: 0,
+				sent: 0,
+				failed: 0,
+				skipped: 0,
+				total: 0
+			};
+			current.total += 1;
+			if (send.send_state === 'pending') current.pending += 1;
+			else if (send.send_state === 'sent') current.sent += 1;
+			else if (send.send_state === 'failed') current.failed += 1;
+			else if (send.send_state === 'skipped') current.skipped += 1;
+			sendCountsByEmailId.set(emailId, current);
+		}
+	}
+
+	/** @type {Record<string, { queued: number, sent: number, failed: number, skipped: number, batchCount: number, lastStatus: string }>} */
+	const summariesByPostId = {};
+
+	for (const campaign of matchedCampaigns) {
+		const postId = safeTrim(campaign.audience_filters?.group_news_post_id);
+		if (!postId) continue;
+		const sendCounts = sendCountsByEmailId.get(String(campaign.id));
+		let queued = 0;
+		let sent = 0;
+		let failed = 0;
+		let skipped = 0;
+
+		if (sendCounts && sendCounts.total > 0) {
+			queued = sendCounts.pending;
+			sent = sendCounts.sent;
+			failed = sendCounts.failed;
+			skipped = sendCounts.skipped;
+		} else {
+			sent = Math.max(0, Number(campaign.sent_count) || 0);
+			failed = Math.max(0, Number(campaign.failed_count) || 0);
+			const expected = Math.max(
+				0,
+				Number(campaign?.audience_filters?.expected_recipient_count) || 0
+			);
+			if (['scheduled', 'sending'].includes(safeTrim(campaign.status))) {
+				queued = Math.max(0, expected - sent - failed);
+			}
+		}
+
+		const existing = summariesByPostId[postId] ?? {
+			queued: 0,
+			sent: 0,
+			failed: 0,
+			skipped: 0,
+			batchCount: 0,
+			lastStatus: safeTrim(campaign.status) || 'scheduled'
+		};
+		existing.queued += queued;
+		existing.sent += sent;
+		existing.failed += failed;
+		existing.skipped += skipped;
+		existing.batchCount += 1;
+		summariesByPostId[postId] = existing;
+	}
+
+	return summariesByPostId;
 }

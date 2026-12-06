@@ -1792,6 +1792,232 @@
 	});
 </script>
 
+{#snippet membershipPolicySection()}
+	{#if policyHtml}
+		<section
+			class="policy-card"
+			data-testid="membership-policy-section"
+			aria-labelledby="membership-policy-heading"
+		>
+			<div class="card-accent-bar"></div>
+			<div class="section-header">
+				<div class="section-icon-ring small" aria-hidden="true">
+					<IconFileText class="text-surface-950 h-4 w-4" />
+				</div>
+				<div class="section-header-text">
+					<h2 class="section-title" id="membership-policy-heading">Membership Policy</h2>
+					{#if program?.policy_version}
+						<p class="section-subtitle">Version {program.policy_version}</p>
+					{/if}
+				</div>
+			</div>
+			<div class="policy-markdown-body">
+				{@html policyHtml}
+			</div>
+		</section>
+	{/if}
+{/snippet}
+
+{#snippet inlineStripePaymentSection(testId = '')}
+	<div class="form-divider"></div>
+	<div class="form-section" data-testid={testId || undefined}>
+		<div class="form-section-header">
+			<IconCreditCard class="h-4 w-4" />
+			<h3>Secure Payment</h3>
+		</div>
+		<p class="form-hint">Enter your card details below. Payment is securely processed by Stripe.</p>
+		<div class="stripe-container">
+			{#if preparingPayment}
+				<p class="stripe-loading">Loading secure payment form…</p>
+			{/if}
+			<div class="stripe-element" bind:this={paymentElementHost}></div>
+			{#if redirectSuppressAutoPrepare && redirectState !== 'processing' && !preparingPayment && !paymentFormReady}
+				<div class="stripe-retry">
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500"
+						onclick={resetRedirectCheckoutBlock}
+					>
+						Try Another Payment Method
+					</button>
+				</div>
+			{:else if !preparingPayment && !paymentFormReady}
+				<p class="stripe-loading">Payment form will appear once details are complete.</p>
+			{/if}
+		</div>
+	</div>
+{/snippet}
+
+{#snippet billingIntervalToggle(onSelectInterval, disabled = false, lockedInterval = '')}
+	<div class="billing-toggle">
+		<button
+			type="button"
+			class="billing-option"
+			class:active={selectedBillingInterval === 'month'}
+			onclick={() => onSelectInterval('month')}
+			disabled={disabled || (lockedInterval !== '' && lockedInterval !== 'month')}
+		>
+			<span class="billing-label">Monthly</span>
+			<span class="billing-description">Pay each month</span>
+		</button>
+		<button
+			type="button"
+			class="billing-option relative"
+			class:active={selectedBillingInterval === 'year'}
+			onclick={() => onSelectInterval('year')}
+			disabled={disabled || (lockedInterval !== '' && lockedInterval !== 'year')}
+		>
+			<span class="billing-label">Annual</span>
+			<span class="billing-description">Pay once per year</span>
+			{#if selectedTierMonthlyCents && selectedTierAnnualCents}
+				{@const savings = calculateSavings(selectedTierMonthlyCents, selectedTierAnnualCents)}
+				{#if savings > 0}
+					<span class="chip preset-filled-success-500 absolute -top-2 right-2">Save {savings}%</span
+					>
+				{/if}
+			{/if}
+		</button>
+	</div>
+{/snippet}
+
+{#snippet customAmountInputWrapper()}
+	<div class="custom-amount-wrapper">
+		<div class="custom-amount-input">
+			<span class="custom-prefix">$</span>
+			<input
+				class="custom-input"
+				type="number"
+				aria-label={`Your ${selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
+				min={(Math.max(0, selectedTierMinAmountCents) / 100).toFixed(2)}
+				step="0.01"
+				inputmode="decimal"
+				placeholder="0.00"
+				value={selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
+				onclick={(event) => event.stopPropagation()}
+				oninput={(event) => handleCustomAmountTyping(selectedBillingInterval, event)}
+			/>
+			<span class="custom-suffix">/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span>
+		</div>
+		{#if selectedTierMinAmountCents > 0}
+			<p class="custom-minimum">
+				Minimum {formatMembershipPrice(selectedTierMinAmountCents)}/{selectedBillingInterval ===
+				'year'
+					? 'year'
+					: 'month'}
+			</p>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet membershipTiersGrid(mode, currentTierId, disabled = false, showPopularBadge = false)}
+	<div class="tiers-grid">
+		{#each tiers as tier, i (tier.id)}
+			{@const isCurrent = mode === 'upgrade' && currentTierId === tier.id}
+			{@const isSelected = selectedTierId === tier.id}
+			{@const allowsCustomForSelected =
+				mode === 'upgrade' ? Boolean(tier.allow_custom_amount) : selectedTierAllowsCustom}
+			{@const TierIcon = getTierIcon(i)}
+			{@const monthlyPrice = getTierPrice(tier, 'month')}
+			{@const annualPrice = getTierPrice(tier, 'year')}
+			{@const savings = calculateSavings(
+				tier.monthly_amount_cents || tier.amount_cents,
+				tier.annual_amount_cents
+			)}
+			<button
+				type="button"
+				class="tier-card"
+				class:current={isCurrent}
+				class:selected={isSelected && (!isCurrent || hasSelectedMembershipChange)}
+				onclick={() => selectTier(tier)}
+				{disabled}
+			>
+				{#if showPopularBadge && i === 1 && tiers.length > 1}
+					<span class="chip preset-filled-secondary-500 absolute -top-2 right-3">Popular</span>
+				{/if}
+				<div class="tier-card-header">
+					<div class="tier-icon bg-primary-500 text-surface-950">
+						<TierIcon class="h-4 w-4 text-white" />
+					</div>
+					<div class="tier-info">
+						<div class="tier-name">{tier.name}</div>
+						{#if tier.description}
+							<div class="tier-description">{tier.description}</div>
+						{/if}
+					</div>
+				</div>
+
+				<div class="tier-pricing">
+					<div class="tier-price-row">
+						{#if isSelected && allowsCustomForSelected}
+							{@const customValue =
+								selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
+							{@const customCents = customValue ? Math.round(parseFloat(customValue) * 100) : 0}
+							{#if customCents > 0}
+								<span class="tier-price">{formatMembershipPrice(customCents)}</span>
+								<span class="tier-period"
+									>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+								>
+							{:else}
+								<span class="tier-price"
+									>{mode === 'upgrade' ? 'Custom amount' : 'Enter amount'}</span
+								>
+							{/if}
+						{:else if mode !== 'upgrade' && tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
+							<span class="tier-price">Custom</span>
+							<span class="tier-period"
+								>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+							>
+						{:else if isFreeOrOneTimeMembershipTier(tier)}
+							<span class="tier-price">Free</span>
+						{:else if tier.billing_type === 'one_time'}
+							{#if mode === 'upgrade'}
+								<span class="tier-price">{monthlyPrice}</span>
+								{#if monthlyPrice !== 'Free'}
+									<span class="tier-period">one-time</span>
+								{/if}
+							{:else}
+								<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
+							{/if}
+						{:else}
+							<span class="tier-price"
+								>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
+									? annualPrice
+									: monthlyPrice}</span
+							>
+							{#if mode !== 'upgrade' || (selectedBillingInterval === 'year' && annualPrice !== 'Free') || monthlyPrice !== 'Free'}
+								<span class="tier-period"
+									>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
+										? 'year'
+										: 'month'}</span
+								>
+							{/if}
+						{/if}
+					</div>
+					{#if tier.billing_type !== 'one_time' && selectedBillingInterval === 'month' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
+						<div class="tier-annual-option">
+							or {annualPrice}/year
+							{#if savings > 0}
+								<span
+									class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
+									>Save {savings}% annually</span
+								>
+							{/if}
+						</div>
+					{/if}
+				</div>
+
+				{#if isSelected && allowsCustomForSelected}
+					{@render customAmountInputWrapper()}
+				{/if}
+
+				{#if isCurrent}
+					<span class="current-badge">Current</span>
+				{/if}
+			</button>
+		{/each}
+	</div>
+{/snippet}
+
 <PageTitle
 	title="Membership"
 	context={group?.name || ''}
@@ -1906,162 +2132,15 @@
 					</p>
 
 					{#if tiers.some((t) => (t.annual_amount_cents !== null && t.annual_amount_cents !== undefined) || t.allow_custom_amount === true)}
-						<div class="billing-toggle">
-							<button
-								type="button"
-								class="billing-option"
-								class:active={selectedBillingInterval === 'month'}
-								onclick={() => selectBillingInterval('month')}
-								disabled={memberActionBusy || busy}
-							>
-								<span class="billing-label">Monthly</span>
-								<span class="billing-description">Pay each month</span>
-							</button>
-							<button
-								type="button"
-								class="billing-option relative"
-								class:active={selectedBillingInterval === 'year'}
-								onclick={() => selectBillingInterval('year')}
-								disabled={memberActionBusy || busy}
-							>
-								<span class="billing-label">Annual</span>
-								<span class="billing-description">Pay once per year</span>
-								{#if selectedTierMonthlyCents && selectedTierAnnualCents}
-									{@const savings = calculateSavings(
-										selectedTierMonthlyCents,
-										selectedTierAnnualCents
-									)}
-									{#if savings > 0}
-										<span class="chip preset-filled-success-500 absolute -top-2 right-2"
-											>Save {savings}%</span
-										>
-									{/if}
-								{/if}
-							</button>
-						</div>
+						{@render billingIntervalToggle(selectBillingInterval, memberActionBusy || busy)}
 					{/if}
 
-					<div class="tiers-grid">
-						{#each tiers as tier, i (tier.id)}
-							{@const isCurrent = currentMembership.tier_id === tier.id}
-							{@const isSelected = selectedTierId === tier.id}
-							{@const TierIcon = getTierIcon(i)}
-							{@const monthlyPrice = getTierPrice(tier, 'month')}
-							{@const annualPrice = getTierPrice(tier, 'year')}
-							{@const savings = calculateSavings(
-								tier.monthly_amount_cents || tier.amount_cents,
-								tier.annual_amount_cents
-							)}
-							<button
-								type="button"
-								class="tier-card"
-								class:current={isCurrent}
-								class:selected={isSelected && (!isCurrent || hasSelectedMembershipChange)}
-								onclick={() => selectTier(tier)}
-								disabled={memberActionBusy || busy}
-							>
-								<div class="tier-card-header">
-									<div class="tier-icon bg-primary-500 text-surface-950">
-										<TierIcon class="h-4 w-4 text-white" />
-									</div>
-									<div class="tier-info">
-										<div class="tier-name">{tier.name}</div>
-										{#if tier.description}
-											<div class="tier-description">{tier.description}</div>
-										{/if}
-									</div>
-								</div>
-
-								<div class="tier-pricing">
-									<div class="tier-price-row">
-										{#if isSelected && tier.allow_custom_amount}
-											{@const customValue =
-												selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
-											{@const customCents = customValue
-												? Math.round(parseFloat(customValue) * 100)
-												: 0}
-											{#if customCents > 0}
-												<span class="tier-price">{formatMembershipPrice(customCents)}</span>
-												<span class="tier-period"
-													>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
-												>
-											{:else}
-												<span class="tier-price">Custom amount</span>
-											{/if}
-										{:else if isFreeOrOneTimeMembershipTier(tier)}
-											<span class="tier-price">Free</span>
-										{:else if tier.billing_type === 'one_time'}
-											<span class="tier-price">{monthlyPrice}</span>
-											{#if monthlyPrice !== 'Free'}
-												<span class="tier-period">one-time</span>
-											{/if}
-										{:else}
-											<span class="tier-price"
-												>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-													? annualPrice
-													: monthlyPrice}</span
-											>
-											{#if (selectedBillingInterval === 'year' && annualPrice !== 'Free') || monthlyPrice !== 'Free'}
-												<span class="tier-period"
-													>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-														? 'year'
-														: 'month'}</span
-												>
-											{/if}
-										{/if}
-									</div>
-									{#if tier.billing_type !== 'one_time' && selectedBillingInterval === 'month' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
-										<div class="tier-annual-option">
-											or {annualPrice}/year
-											{#if savings > 0}
-												<span
-													class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
-													>Save {savings}% annually</span
-												>
-											{/if}
-										</div>
-									{/if}
-								</div>
-
-								{#if isSelected && tier.allow_custom_amount}
-									<div class="custom-amount-wrapper">
-										<div class="custom-amount-input">
-											<span class="custom-prefix">$</span>
-											<input
-												class="custom-input"
-												type="number"
-												aria-label={`Your ${selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
-												min={(Math.max(0, selectedTierMinAmountCents) / 100).toFixed(2)}
-												step="0.01"
-												inputmode="decimal"
-												placeholder="0.00"
-												value={selectedBillingInterval === 'year'
-													? customAnnualInput
-													: customMonthlyInput}
-												onclick={(event) => event.stopPropagation()}
-												oninput={(event) =>
-													handleCustomAmountTyping(selectedBillingInterval, event)}
-											/>
-											<span class="custom-suffix"
-												>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
-											>
-										</div>
-										{#if selectedTierMinAmountCents > 0}
-											<p class="custom-minimum">
-												Minimum {formatMembershipPrice(
-													selectedTierMinAmountCents
-												)}/{selectedBillingInterval === 'year' ? 'year' : 'month'}
-											</p>
-										{/if}
-									</div>
-								{/if}
-
-								{#if isCurrent}
-									<span class="current-badge">Current</span>
-								{/if}
-							</button>
-						{/each}
-					</div>
+					{@render membershipTiersGrid(
+						'upgrade',
+						currentMembership.tier_id,
+						memberActionBusy || busy,
+						false
+					)}
 				</div>
 			{/if}
 
@@ -2139,35 +2218,7 @@
 					</div>
 
 					{#if requiresPayment}
-						<div class="form-divider"></div>
-						<div class="form-section">
-							<div class="form-section-header">
-								<IconCreditCard class="h-4 w-4" />
-								<h3>Secure Payment</h3>
-							</div>
-							<p class="form-hint">
-								Enter your card details below. Payment is securely processed by Stripe.
-							</p>
-							<div class="stripe-container">
-								{#if preparingPayment}
-									<p class="stripe-loading">Loading secure payment form…</p>
-								{/if}
-								<div class="stripe-element" bind:this={paymentElementHost}></div>
-								{#if redirectSuppressAutoPrepare && redirectState !== 'processing' && !preparingPayment && !paymentFormReady}
-									<div class="stripe-retry">
-										<button
-											type="button"
-											class="btn preset-outlined-surface-500"
-											onclick={resetRedirectCheckoutBlock}
-										>
-											Try Another Payment Method
-										</button>
-									</div>
-								{:else if !preparingPayment && !paymentFormReady}
-									<p class="stripe-loading">Payment form will appear once details are complete.</p>
-								{/if}
-							</div>
-						</div>
+						{@render inlineStripePaymentSection()}
 					{:else if selectedTierAllowsCustom}
 						<p class="form-hint">
 							Enter a contribution amount above to load the secure payment form.
@@ -2233,29 +2284,7 @@
 			</div>
 		</section>
 
-		{#if policyHtml}
-			<section
-				class="policy-card"
-				data-testid="membership-policy-section"
-				aria-labelledby="membership-policy-heading"
-			>
-				<div class="card-accent-bar"></div>
-				<div class="section-header">
-					<div class="section-icon-ring small" aria-hidden="true">
-						<IconFileText class="text-surface-950 h-4 w-4" />
-					</div>
-					<div class="section-header-text">
-						<h2 class="section-title" id="membership-policy-heading">Membership Policy</h2>
-						{#if program?.policy_version}
-							<p class="section-subtitle">Version {program.policy_version}</p>
-						{/if}
-					</div>
-				</div>
-				<div class="policy-markdown-body">
-					{@html policyHtml}
-				</div>
-			</section>
-		{/if}
+		{@render membershipPolicySection()}
 
 		<!-- Membership History -->
 		{#if myMemberships.length > 0}
@@ -2508,39 +2537,11 @@
 					{:else}
 						<!-- Billing Toggle -->
 						{#if tiers.some((/** @type {any} */ t) => !isFreeOrOneTimeMembershipTier(t) && (Number(t.annual_amount_cents || 0) > 0 || t.allow_custom_amount === true))}
-							<div class="billing-toggle">
-								<button
-									type="button"
-									class="billing-option"
-									class:active={selectedBillingInterval === 'month'}
-									disabled={isApplicationIntervalLocked && selectedBillingInterval !== 'month'}
-									onclick={() => switchBillingInterval('month')}
-								>
-									<span class="billing-label">Monthly</span>
-									<span class="billing-description">Pay each month</span>
-								</button>
-								<button
-									type="button"
-									class="billing-option relative"
-									class:active={selectedBillingInterval === 'year'}
-									disabled={isApplicationIntervalLocked && selectedBillingInterval !== 'year'}
-									onclick={() => switchBillingInterval('year')}
-								>
-									<span class="billing-label">Annual</span>
-									<span class="billing-description">Pay once per year</span>
-									{#if selectedTierMonthlyCents && selectedTierAnnualCents}
-										{@const savings = calculateSavings(
-											selectedTierMonthlyCents,
-											selectedTierAnnualCents
-										)}
-										{#if savings > 0}
-											<span class="chip preset-filled-success-500 absolute -top-2 right-2"
-												>Save {savings}%</span
-											>
-										{/if}
-									{/if}
-								</button>
-							</div>
+							{@render billingIntervalToggle(
+								switchBillingInterval,
+								false,
+								isApplicationIntervalLocked ? selectedBillingInterval : ''
+							)}
 						{/if}
 
 						<!-- Tiers Grid -->
@@ -2687,29 +2688,7 @@
 					{/if}
 				</section>
 
-				{#if policyHtml}
-					<section
-						class="policy-card"
-						data-testid="membership-policy-section"
-						aria-labelledby="membership-policy-heading"
-					>
-						<div class="card-accent-bar"></div>
-						<div class="section-header">
-							<div class="section-icon-ring small" aria-hidden="true">
-								<IconFileText class="text-surface-950 h-4 w-4" />
-							</div>
-							<div class="section-header-text">
-								<h2 class="section-title" id="membership-policy-heading">Membership Policy</h2>
-								{#if program?.policy_version}
-									<p class="section-subtitle">Version {program.policy_version}</p>
-								{/if}
-							</div>
-						</div>
-						<div class="policy-markdown-body">
-							{@html policyHtml}
-						</div>
-					</section>
-				{/if}
+				{@render membershipPolicySection()}
 			</div>
 
 			<!-- Right: Unified Checkout / Application / Guest Handoff Card -->
@@ -3157,37 +3136,7 @@
 								{:else}
 									<!-- Active Stripe Payment Section -->
 									{#if requiresPayment}
-										<div class="form-divider"></div>
-										<div class="form-section" data-testid="membership-stripe-payment-section">
-											<div class="form-section-header">
-												<IconCreditCard class="h-4 w-4" />
-												<h3>Secure Payment</h3>
-											</div>
-											<p class="form-hint">
-												Enter your card details below. Payment is securely processed by Stripe.
-											</p>
-											<div class="stripe-container">
-												{#if preparingPayment}
-													<p class="stripe-loading">Loading secure payment form…</p>
-												{/if}
-												<div class="stripe-element" bind:this={paymentElementHost}></div>
-												{#if redirectSuppressAutoPrepare && redirectState !== 'processing' && !preparingPayment && !paymentFormReady}
-													<div class="stripe-retry">
-														<button
-															type="button"
-															class="btn preset-outlined-surface-500"
-															onclick={resetRedirectCheckoutBlock}
-														>
-															Try Another Payment Method
-														</button>
-													</div>
-												{:else if !preparingPayment && !paymentFormReady}
-													<p class="stripe-loading">
-														Payment form will appear once details are complete.
-													</p>
-												{/if}
-											</div>
-										</div>
+										{@render inlineStripePaymentSection('membership-stripe-payment-section')}
 									{/if}
 
 									{#if canCompletePrivatePayment}

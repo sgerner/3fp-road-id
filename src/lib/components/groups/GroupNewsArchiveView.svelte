@@ -270,6 +270,13 @@
 								{String((currentPage - 1) * normalizedPageSize + i + 1).padStart(2, '0')}
 							</span>
 							<span>{formatDate(post.published_at || post.created_at)}</span>
+							{#if post.is_private}
+								<span
+									class="bg-primary-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.12em] uppercase"
+								>
+									Members only
+								</span>
+							{/if}
 							{#if post.source_url}
 								<span
 									class="bg-secondary-500 text-surface-50 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.12em] uppercase"

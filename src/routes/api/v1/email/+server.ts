@@ -27,6 +27,8 @@ const MAX_RECIPIENTS = 10;
 const MAX_BODY_LENGTH = 5000;
 const MAX_URLS = 9;
 const MIN_SUBJECT_LENGTH = 3;
+const PUBLIC_MAX_JSON_BYTES = 64 * 1024;
+const INTERNAL_GROUP_UPDATE_MAX_JSON_BYTES = 512 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SES_TAG_TOKEN_PATTERN = /^[A-Za-z0-9_.:@+-]{1,256}$/;
 
@@ -199,34 +201,43 @@ const ALLOWED_STYLE_PROPERTIES = new Set([
 
 const SUSPICIOUS_PATTERNS: Array<{ pattern: RegExp; message: string }> = [
 	{
-		pattern: /viagra|cialis|levitra/i,
+		pattern: /\b(?:viagra|cialis|levitra)\b/i,
 		message: 'pharmaceutical solicitation terms are not permitted.'
 	},
-	{ pattern: /casino|gambling|betting/i, message: 'gambling language is not permitted.' },
-	{ pattern: /lottery|jackpot|sweepstakes/i, message: 'lottery language is not permitted.' },
-	{ pattern: /porn|xxx|adult content/i, message: 'adult content references are not permitted.' },
 	{
-		pattern: /weapon|gun|firearm|explosive/i,
+		pattern: /\b(?:casino|gambling|betting)\b/i,
+		message: 'gambling language is not permitted.'
+	},
+	{
+		pattern: /\b(?:lottery|jackpot|sweepstakes)\b/i,
+		message: 'lottery language is not permitted.'
+	},
+	{
+		pattern: /\b(?:porn|xxx|adult content)\b/i,
+		message: 'adult content references are not permitted.'
+	},
+	{
+		pattern: /\b(?:weapon|gun|firearm|explosive)\b/i,
 		message: 'weapons or explosives references are not permitted.'
 	},
 	{
-		pattern: /terror|extortion|ransom/i,
+		pattern: /\b(?:terror|extortion|ransom)\b/i,
 		message: 'terrorism or extortion language is not permitted.'
 	},
 	{
-		pattern: /money laundering|counterfeit|fraud/i,
+		pattern: /\b(?:money laundering|counterfeit|fraud)\b/i,
 		message: 'financial crime language is not permitted.'
 	},
 	{
-		pattern: /get rich quick|make money fast|double your income/i,
+		pattern: /\b(?:get rich quick|make money fast|double your income)\b/i,
 		message: 'get rich quick solicitations are not permitted.'
 	},
 	{
-		pattern: /bitcoin|crypto( currency| investment)?/i,
+		pattern: /\b(?:bitcoin|crypto(?:\s+(?:currency|investment))?)\b/i,
 		message: 'cryptocurrency solicitations are not permitted.'
 	},
 	{
-		pattern: /free money|no obligation|act now/i,
+		pattern: /\b(?:free money|no obligation|act now)\b/i,
 		message: 'spam trigger phrases are not permitted.'
 	}
 ];
@@ -544,34 +555,75 @@ function htmlToPlainText(html: string): string {
 		.trim();
 }
 
-function detectContentIssues(subject: string, textBody: string, htmlBody?: string): string[] {
+function countHttpUrlsInPlainText(text: string): number {
+	return (text.match(/https?:\/\/[^\s<>")]+/gi) ?? []).length;
+}
+
+function countHttpUrlsInHtml(subject: string, html: string): number {
+	const hrefMatches = Array.from(
+		html.matchAll(/\bhref\s*=\s*(?:(['"])(https?:\/\/[^'"]+)\1|(https?:\/\/[^\s>]+))/gi),
+		(match) => match[2] || match[3] || ''
+	).filter(Boolean);
+	const withoutAnchors = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ');
+	const bareTextUrls = countHttpUrlsInPlainText(`${subject}\n${htmlToPlainText(withoutAnchors)}`);
+	return hrefMatches.length + bareTextUrls;
+}
+
+type ContentValidationOptions = {
+	skipPublicCaps?: boolean;
+	explicitTextBody?: string;
+	sanitizedHtmlBeforeAutoLinks?: string;
+};
+
+function detectContentIssues(
+	subject: string,
+	textBody: string,
+	htmlBody?: string,
+	options: ContentValidationOptions = {}
+): string[] {
 	const issues: string[] = [];
-	const combinedForChecks = `${subject} \n ${textBody} \n ${htmlBody ? htmlToPlainText(htmlBody) : ''}`;
+	const explicitText = options.explicitTextBody ?? textBody;
+	const htmlForChecks = options.sanitizedHtmlBeforeAutoLinks ?? htmlBody ?? '';
+	const htmlPlainText = htmlForChecks ? htmlToPlainText(htmlForChecks) : '';
+	const effectiveBodyLength = Math.max(explicitText.length, htmlPlainText.length);
+	const effectiveCombinedLength =
+		subject.length + (effectiveBodyLength > 0 ? 1 + effectiveBodyLength : 0);
 
-	if (combinedForChecks.length > MAX_BODY_LENGTH) {
-		issues.push(
-			`Email content is too long. Limit combined subject and body to ${MAX_BODY_LENGTH} characters.`
-		);
-	}
+	if (!options.skipPublicCaps) {
+		if (effectiveCombinedLength > MAX_BODY_LENGTH) {
+			issues.push(
+				`Email content is too long. Limit combined subject and body to ${MAX_BODY_LENGTH} characters.`
+			);
+		}
 
-	const urlMatches = combinedForChecks.match(/https?:\/\/[^\s]+/gi) ?? [];
-	if (urlMatches.length > MAX_URLS) {
-		issues.push(
-			`Email contains ${urlMatches.length} links. Limit messages to ${MAX_URLS} or fewer links.`
-		);
-	}
+		const textUrlCount = explicitText ? countHttpUrlsInPlainText(`${subject}\n${explicitText}`) : 0;
+		const htmlUrlCount = htmlForChecks
+			? countHttpUrlsInHtml(subject, htmlForChecks)
+			: countHttpUrlsInPlainText(subject);
+		const urlCount = Math.max(textUrlCount, htmlUrlCount);
+		if (urlCount > MAX_URLS) {
+			issues.push(
+				`Email contains ${urlCount} links. Limit messages to ${MAX_URLS} or fewer links.`
+			);
+		}
 
-	const lettersOnly = combinedForChecks.replace(/[^a-zA-Z]/g, '');
-	const uppercaseLetters = lettersOnly.replace(/[^A-Z]/g, '');
-	if (lettersOnly.length >= 20) {
-		const uppercaseRatio = uppercaseLetters.length / lettersOnly.length;
-		if (uppercaseRatio > 0.6) {
-			issues.push('Email content is overly capitalized, which is characteristic of spam.');
+		const primaryCheckText = `${subject}\n${explicitText || htmlPlainText}`;
+		const lettersOnly = primaryCheckText.replace(/[^a-zA-Z]/g, '');
+		const uppercaseLetters = lettersOnly.replace(/[^A-Z]/g, '');
+		if (lettersOnly.length >= 20) {
+			const uppercaseRatio = uppercaseLetters.length / lettersOnly.length;
+			if (uppercaseRatio > 0.6) {
+				issues.push('Email content is overly capitalized, which is characteristic of spam.');
+			}
 		}
 	}
 
+	const checkSurfaces = [
+		`${subject}\n${explicitText || htmlPlainText}`,
+		...(explicitText && htmlPlainText ? [`${subject}\n${htmlPlainText}`] : [])
+	];
 	for (const { pattern, message } of SUSPICIOUS_PATTERNS) {
-		if (pattern.test(combinedForChecks)) {
+		if (checkSurfaces.some((surface) => pattern.test(surface))) {
 			issues.push(`Email failed policy check: ${message}`);
 		}
 	}
@@ -579,7 +631,10 @@ function detectContentIssues(subject: string, textBody: string, htmlBody?: strin
 	return issues;
 }
 
-function validateRequestPayload(payload: Record<string, unknown>) {
+function validateRequestPayload(
+	payload: Record<string, unknown>,
+	options: { skipPublicCaps?: boolean } = {}
+) {
 	const errors: string[] = [];
 
 	const to = normalizeRecipients(payload.to);
@@ -611,14 +666,22 @@ function validateRequestPayload(payload: Record<string, unknown>) {
 	const htmlBodyRaw = typeof payload.html === 'string' ? payload.html : '';
 
 	const sanitizedText = textBodyRaw ? sanitizePlainText(textBodyRaw) : '';
-	const sanitizedHtml = htmlBodyRaw ? wrapAddressesWithMapsLinks(sanitizeHtml(htmlBodyRaw)) : '';
-	const normalizedText = sanitizedText || (sanitizedHtml ? htmlToPlainText(sanitizedHtml) : '');
+	const sanitizedHtmlWithoutMaps = htmlBodyRaw ? sanitizeHtml(htmlBodyRaw) : '';
+	const sanitizedHtml = sanitizedHtmlWithoutMaps
+		? wrapAddressesWithMapsLinks(sanitizedHtmlWithoutMaps)
+		: '';
+	const normalizedText =
+		sanitizedText || (sanitizedHtmlWithoutMaps ? htmlToPlainText(sanitizedHtmlWithoutMaps) : '');
 
 	if (!normalizedText) {
 		errors.push('Email body cannot be empty.');
 	}
 
-	const issueMessages = detectContentIssues(subject, normalizedText, sanitizedHtml);
+	const issueMessages = detectContentIssues(subject, normalizedText, sanitizedHtml, {
+		skipPublicCaps: options.skipPublicCaps === true,
+		explicitTextBody: sanitizedText,
+		sanitizedHtmlBeforeAutoLinks: sanitizedHtmlWithoutMaps
+	});
 	if (issueMessages.length > 0) {
 		errors.push(...issueMessages);
 	}
@@ -894,9 +957,13 @@ async function authorizeEmailRequest(
 	return { ok: true, scheduledDelivery: null };
 }
 
+export const _detectContentIssues = detectContentIssues;
+export const _validateRequestPayload = validateRequestPayload;
+
 export const POST: RequestHandler = async (event) => {
 	const { request } = event;
-	if (!hasInternalEmailCapability(request)) {
+	const isInternalRequest = hasInternalEmailCapability(request);
+	if (!isInternalRequest) {
 		const limited = enforceRateLimit(event, {
 			name: 'email-api',
 			limit: 60,
@@ -905,7 +972,9 @@ export const POST: RequestHandler = async (event) => {
 		if (limited) return limited;
 	}
 
-	const parsedBody = await readJsonBody(request, { maxBytes: 64 * 1024 });
+	const parsedBody = await readJsonBody(request, {
+		maxBytes: isInternalRequest ? INTERNAL_GROUP_UPDATE_MAX_JSON_BYTES : PUBLIC_MAX_JSON_BYTES
+	});
 	if (!parsedBody.ok) {
 		return json({ error: parsedBody.error }, { status: parsedBody.status });
 	}
@@ -917,12 +986,23 @@ export const POST: RequestHandler = async (event) => {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
 	const payload = parsedBody.value as Record<string, unknown>;
+	const isInternalGroupUpdate =
+		isInternalRequest && getTagValue(payload, 'context').toLowerCase() === 'group-update';
+	if (
+		!isInternalGroupUpdate &&
+		Buffer.byteLength(JSON.stringify(payload), 'utf8') > PUBLIC_MAX_JSON_BYTES
+	) {
+		return json({ error: 'Request payload is too large.' }, { status: 413 });
+	}
+
 	const authorization = await authorizeEmailRequest(event, payload);
 	if (!authorization.ok) {
 		return authorization.response || json({ error: 'Email permission denied.' }, { status: 403 });
 	}
 
-	const validation = validateRequestPayload(payload);
+	const validation = validateRequestPayload(payload, {
+		skipPublicCaps: isInternalGroupUpdate
+	});
 	if (validation.errors.length > 0) {
 		return json(
 			{ error: 'Email request failed validation.', details: validation.errors },
