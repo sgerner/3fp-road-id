@@ -3,12 +3,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import prettier from 'prettier';
 import ts from 'typescript';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const packageJsonPath = join(repoRoot, 'package.json');
 const packageLockPath = join(repoRoot, 'package-lock.json');
 const npmrcPath = join(repoRoot, '.npmrc');
+const prettierignorePath = join(repoRoot, '.prettierignore');
 const tsconfigPath = join(repoRoot, 'tsconfig.json');
 const eslintConfigPath = join(repoRoot, 'eslint.config.js');
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
@@ -21,6 +23,58 @@ const ESLINT_BIN = './node_modules/eslint/bin/eslint.js';
 const EXPECTED_LINT_JS_SCRIPT =
 	"eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .";
 const EXPECTED_TEST_SCRIPT = 'node --test src/lib/server/*.test.js src/lib/security/*.test.js';
+const REQUIRED_PRETTIERIGNORE_BASE_PATTERNS = [
+	'package-lock.json',
+	'pnpm-lock.yaml',
+	'yarn.lock',
+	'.cache/',
+	'.eslintcache',
+	'.prettiercache'
+];
+const REQUIRED_PRETTIERIGNORE_UNFORMATTABLE_PATTERNS = [
+	'*.pdf',
+	'*.pptx',
+	'*.png',
+	'*.webp',
+	'*.jpg',
+	'*.jpeg',
+	'*.gif',
+	'*.svg',
+	'*.ico',
+	'*.sql'
+];
+const FORBIDDEN_PRETTIERIGNORE_BROAD_PATTERNS = [
+	'*.js',
+	'*.mjs',
+	'*.ts',
+	'*.svelte',
+	'*.json',
+	'*.md',
+	'*.html',
+	'*.css',
+	'*.yml',
+	'*.yaml',
+	'**/*.test.js',
+	'docs',
+	'docs/*',
+	'docs/**',
+	'supabase',
+	'supabase/*',
+	'supabase/**',
+	'scripts',
+	'scripts/*',
+	'ops',
+	'ops/*'
+];
+const EXPECTED_VERIFY_CONFIG_HASH =
+	"${{ hashFiles('eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}";
+const EXPECTED_VERIFY_MANIFEST_HASH = "${{ hashFiles('package.json', 'package-lock.json') }}";
+const EXPECTED_VERIFY_CACHE_KEY = `\${{ runner.os }}-lint-${EXPECTED_VERIFY_CONFIG_HASH}-${EXPECTED_VERIFY_MANIFEST_HASH}-\${{ github.sha }}`;
+const EXPECTED_VERIFY_RESTORE_KEYS = [
+	`\${{ runner.os }}-lint-${EXPECTED_VERIFY_CONFIG_HASH}-${EXPECTED_VERIFY_MANIFEST_HASH}-`,
+	`\${{ runner.os }}-lint-${EXPECTED_VERIFY_CONFIG_HASH}-`,
+	'${{ runner.os }}-lint-'
+];
 
 /**
  * @typedef {{
@@ -40,6 +94,7 @@ const EXPECTED_TEST_SCRIPT = 'node --test src/lib/server/*.test.js src/lib/secur
  *   packageJson: PackageManifest;
  *   packageLock: PackageLockManifest;
  *   npmrcSource: string;
+ *   prettierignoreSource: string;
  *   tsconfigSource: string;
  *   eslintConfigSource: string;
  *   ciWorkflowSource: string;
@@ -61,6 +116,7 @@ function loadBaselineFixture() {
 		packageJson,
 		packageLock,
 		npmrcSource: readFileSync(npmrcPath, 'utf8'),
+		prettierignoreSource: readFileSync(prettierignorePath, 'utf8'),
 		tsconfigSource: readFileSync(tsconfigPath, 'utf8'),
 		eslintConfigSource: readFileSync(eslintConfigPath, 'utf8'),
 		ciWorkflowSource: readFileSync(ciWorkflowPath, 'utf8'),
@@ -79,6 +135,7 @@ function cloneFixture(base) {
 		packageJson: JSON.parse(JSON.stringify(base.packageJson)),
 		packageLock: base.packageLock,
 		npmrcSource: base.npmrcSource,
+		prettierignoreSource: base.prettierignoreSource,
 		tsconfigSource: base.tsconfigSource,
 		eslintConfigSource: base.eslintConfigSource,
 		ciWorkflowSource: base.ciWorkflowSource,
@@ -109,6 +166,7 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		packageJson,
 		packageLock,
 		npmrcSource,
+		prettierignoreSource,
 		tsconfigSource,
 		eslintConfigSource,
 		ciWorkflowSource,
@@ -228,6 +286,34 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		violations.push('.npmrc must not set global node-options (affects parallel npm test workers)');
 	}
 
+	const prettierignoreLines = prettierignoreSource
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0 && !line.startsWith('#'));
+	const prettierignoreSet = new Set(prettierignoreLines);
+	for (const requiredBasePattern of REQUIRED_PRETTIERIGNORE_BASE_PATTERNS) {
+		if (!prettierignoreSet.has(requiredBasePattern)) {
+			violations.push(`Expected .prettierignore to retain ${requiredBasePattern}`);
+		}
+	}
+	for (const requiredPattern of REQUIRED_PRETTIERIGNORE_UNFORMATTABLE_PATTERNS) {
+		if (!prettierignoreSet.has(requiredPattern)) {
+			violations.push(
+				`Expected .prettierignore to ignore unformattable pattern ${requiredPattern}`
+			);
+		}
+		if (prettierignoreSet.has(`!${requiredPattern}`)) {
+			violations.push(`Expected .prettierignore not to unignore ${requiredPattern}`);
+		}
+	}
+	for (const forbiddenPattern of FORBIDDEN_PRETTIERIGNORE_BROAD_PATTERNS) {
+		if (prettierignoreSet.has(forbiddenPattern) || prettierignoreSet.has(`/${forbiddenPattern}`)) {
+			violations.push(
+				`.prettierignore must not broadly exclude supported repository files via ${forbiddenPattern}`
+			);
+		}
+	}
+
 	const parsedTsconfig = ts.parseConfigFileTextToJson('tsconfig.json', tsconfigSource);
 	if (parsedTsconfig.error) {
 		violations.push(
@@ -271,6 +357,33 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		const verifySection = ciWorkflowSource.slice(verifyStart, buildStart);
 		if (!/hashFiles\([^)]*'package\.json'/.test(verifySection)) {
 			violations.push('Expected CI verify cache key to hash package.json');
+		}
+		const lintCacheMatch = verifySection.match(
+			/- uses: actions\/cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+path: \.cache\n\s+key: ([^\n]+)\n\s+restore-keys: \|\n((?:\s{12}[^\n]+\n?)+)/
+		);
+		if (!lintCacheMatch) {
+			violations.push(
+				'Expected CI verify job to configure actions/cache for .cache with key and restore-keys block'
+			);
+		} else {
+			const actualCacheKey = lintCacheMatch[1].trim();
+			const actualRestoreKeys = lintCacheMatch[2]
+				.split(/\r?\n/)
+				.map((line) => line.trim())
+				.filter((line) => line.length > 0);
+			if (actualCacheKey !== EXPECTED_VERIFY_CACHE_KEY) {
+				violations.push(
+					`Expected CI verify cache key to order config hashes before manifest hashes (${EXPECTED_VERIFY_CACHE_KEY}), got ${actualCacheKey}`
+				);
+			}
+			if (
+				actualRestoreKeys.length !== EXPECTED_VERIFY_RESTORE_KEYS.length ||
+				actualRestoreKeys.some((key, index) => key !== EXPECTED_VERIFY_RESTORE_KEYS[index])
+			) {
+				violations.push(
+					`Expected CI verify restore-keys to equal ${JSON.stringify(EXPECTED_VERIFY_RESTORE_KEYS)}, got ${JSON.stringify(actualRestoreKeys)}`
+				);
+			}
 		}
 		const parallelStepPattern =
 			/- name: Lint Svelte and check types in parallel\n\s+run: \|\n\s+status=0\n\s+npm run lint:svelte &\n\s+lint_svelte_pid=\$!\n\s+npm run check:ci &\n\s+check_ci_pid=\$!\n\s+wait "\$lint_svelte_pid" \|\| status=\$\?\n\s+wait "\$check_ci_pid" \|\| status=\$\?\n\s+exit "\$status"/;
@@ -469,6 +582,60 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 				f.agentsDocSource = f.agentsDocSource.replace('--max-old-space-size=4096', '');
 			},
 			expectedPattern: /AGENTS\.md:L16 to document 4,096 MiB/
+		},
+		{
+			name: 'removing binary asset globs from .prettierignore',
+			mutate: (f) => {
+				f.prettierignoreSource = f.prettierignoreSource
+					.replace(/^\*\.pdf\r?\n/m, '')
+					.replace(/^\*\.webp\r?\n/m, '');
+			},
+			expectedPattern: /Expected \.prettierignore to ignore unformattable pattern \*\.pdf/
+		},
+		{
+			name: 'removing *.sql from .prettierignore',
+			mutate: (f) => {
+				f.prettierignoreSource = f.prettierignoreSource.replace(/^\*\.sql\r?\n?/m, '');
+			},
+			expectedPattern: /Expected \.prettierignore to ignore unformattable pattern \*\.sql/
+		},
+		{
+			name: 'broadly excluding markdown or docs directories in .prettierignore',
+			mutate: (f) => {
+				f.prettierignoreSource = `${f.prettierignoreSource}\ndocs/*\n`;
+			},
+			expectedPattern:
+				/\.prettierignore must not broadly exclude supported repository files via docs\/\*/
+		},
+		{
+			name: 'hashing package.json before config files in CI verify cache key',
+			mutate: (f) => {
+				f.ciWorkflowSource = f.ciWorkflowSource.replace(
+					`key: ${EXPECTED_VERIFY_CACHE_KEY}`,
+					"key: ${{ runner.os }}-lint-${{ hashFiles('package.json', 'package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ github.sha }}"
+				);
+			},
+			expectedPattern: /Expected CI verify cache key to order config hashes before manifest hashes/
+		},
+		{
+			name: 'dropping config-only and runner-lint fallback prefixes from CI verify restore-keys',
+			mutate: (f) => {
+				f.ciWorkflowSource = f.ciWorkflowSource.replace(
+					`          restore-keys: |\n            ${EXPECTED_VERIFY_RESTORE_KEYS.join('\n            ')}`,
+					`          restore-keys: |\n            ${EXPECTED_VERIFY_RESTORE_KEYS[0]}`
+				);
+			},
+			expectedPattern: /Expected CI verify restore-keys to equal/
+		},
+		{
+			name: 'dropping final runner.os-lint- fallback prefix from CI verify restore-keys',
+			mutate: (f) => {
+				f.ciWorkflowSource = f.ciWorkflowSource.replace(
+					`          restore-keys: |\n            ${EXPECTED_VERIFY_RESTORE_KEYS.join('\n            ')}`,
+					`          restore-keys: |\n            ${EXPECTED_VERIFY_RESTORE_KEYS[0]}\n            ${EXPECTED_VERIFY_RESTORE_KEYS[1]}`
+				);
+			},
+			expectedPattern: /Expected CI verify restore-keys to equal/
 		}
 	];
 
@@ -480,5 +647,51 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			violations.some((violation) => testCase.expectedPattern.test(violation)),
 			`Expected guardrail violation matching ${testCase.expectedPattern} for "${testCase.name}", got: ${JSON.stringify(violations)}`
 		);
+	}
+});
+
+test('.prettierignore excludes binary assets and SQL while keeping supported source, config, and markdown files formattable', async () => {
+	const ignorePath = [join(repoRoot, '.gitignore'), prettierignorePath];
+	const plugins = ['prettier-plugin-svelte', 'prettier-plugin-tailwindcss'];
+
+	for (const ignoredSample of [
+		'docs/3ftwiki/report.pdf',
+		'docs/3ftwiki/slides.pptx',
+		'static/logo.png',
+		'static/hero.webp',
+		'static/photo.jpg',
+		'static/photo.jpeg',
+		'static/banner.gif',
+		'static/icon.svg',
+		'static/favicon.ico',
+		'supabase/migrations/20261124041500_learn_search_reclassify_and_report_guard.sql',
+		'supabase/tests/baseline_safety.sql',
+		'package-lock.json'
+	]) {
+		const info = await prettier.getFileInfo(join(repoRoot, ignoredSample), {
+			ignorePath,
+			plugins
+		});
+		assert.equal(info.ignored, true, `Expected Prettier to ignore ${ignoredSample}`);
+	}
+
+	for (const supportedSample of [
+		'package.json',
+		'.prettierrc',
+		'eslint.config.js',
+		'.github/workflows/ci.yml',
+		'AGENTS.md',
+		'docs/design-language.md',
+		'docs/3ftwiki/alt-text-manifest.json',
+		'src/app.html',
+		'src/hooks.server.js',
+		'src/lib/server/staticCheckGuardrails.test.js'
+	]) {
+		const info = await prettier.getFileInfo(join(repoRoot, supportedSample), {
+			ignorePath,
+			plugins
+		});
+		assert.equal(info.ignored, false, `Expected Prettier not to ignore ${supportedSample}`);
+		assert.notEqual(info.inferredParser, null, `Expected Prettier parser for ${supportedSample}`);
 	}
 });
