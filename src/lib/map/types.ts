@@ -90,6 +90,7 @@ export interface LeafletMapInstance {
 
 export interface ClusterNode {
 	getChildCount: () => number;
+	getLatLng?: () => LeafletLatLng;
 	zoomToBounds?: (options?: { padding?: [number, number] }) => void;
 	spiderfy?: () => void;
 	_zoom?: number;

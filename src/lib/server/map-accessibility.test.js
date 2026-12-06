@@ -99,6 +99,21 @@ const WIDGET_DATA_FIXTURE = {
 			group: { name: 'Tempe Bicycle Action Group', city: 'Tempe', state_region: 'AZ' }
 		},
 		{
+			id: 'widget-papago',
+			slug: 'papago-sunset-spin',
+			title: 'Papago Buttes Social Spin',
+			summary: 'Social spin past Papago red rocks.',
+			timezone: 'America/Phoenix',
+			nextOccurrenceStart: '2026-12-06T00:30:00Z',
+			nextOccurrenceEnd: '2026-12-06T02:30:00Z',
+			startLocationName: 'Papago Park Ramada',
+			startLocationAddress: '625 N Galvin Pkwy, Phoenix, AZ',
+			startLatitude: 33.4352,
+			startLongitude: -111.9441,
+			difficulty: 'casual',
+			group: { name: 'Phoenix Spokes People', city: 'Phoenix', state_region: 'AZ' }
+		},
+		{
 			id: 'widget-tucson',
 			slug: 'tucson-loop-cruise',
 			title: 'Tucson Rillito River Loop',
@@ -115,6 +130,80 @@ const WIDGET_DATA_FIXTURE = {
 		}
 	]
 };
+
+const NATIONWIDE_ITEMS_FIXTURE = [
+	...DIRECTORY_ITEMS_FIXTURE,
+	{
+		id: 'seattle-burke-gilman',
+		lat: 47.6553,
+		lng: -122.3035,
+		title: 'Seattle Burke-Gilman Breeze',
+		subtitle: 'Tue · 6:00 PM PST',
+		meta: 'Gas Works Park · Seattle, WA',
+		href: '/ride/seattle-burke-gilman',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'portland-waterfront-spin',
+		lat: 45.5202,
+		lng: -122.6708,
+		title: 'Portland Eastbank Esplanade Spin',
+		subtitle: 'Wed · 6:30 PM PST',
+		meta: 'Vera Katz Statue · Portland, OR',
+		href: '/ride/portland-waterfront-spin',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'denver-cherry-creek',
+		lat: 39.7487,
+		lng: -105.0008,
+		title: 'Denver Cherry Creek Cruise',
+		subtitle: 'Thu · 6:00 PM MST',
+		meta: 'Confluence Park · Denver, CO',
+		href: '/ride/denver-cherry-creek',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'chicago-lakefront-roll',
+		lat: 41.8886,
+		lng: -87.6188,
+		title: 'Chicago Lakefront Dawn Patrol',
+		subtitle: 'Fri · 6:30 AM CST',
+		meta: 'Navy Pier Flyover · Chicago, IL',
+		href: '/ride/chicago-lakefront-roll',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'nyc-hudson-greenway',
+		lat: 40.7421,
+		lng: -74.0088,
+		title: 'Hudson River Greenway Social',
+		subtitle: 'Sat · 9:00 AM EST',
+		meta: 'Pier 57 · New York, NY',
+		href: '/ride/nyc-hudson-greenway',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'nyc-prospect-loops',
+		lat: 40.6602,
+		lng: -73.969,
+		title: 'Prospect Park Tempo Loops',
+		subtitle: 'Sun · 7:30 AM EST',
+		meta: 'Grand Army Plaza · Brooklyn, NY',
+		href: '/ride/nyc-prospect-loops',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'miami-rickenbacker-roll',
+		lat: 25.7459,
+		lng: -80.1867,
+		title: 'Miami Rickenbacker Sunrise Roll',
+		subtitle: 'Sun · 6:45 AM EST',
+		meta: 'Hobie Island · Miami, FL',
+		href: '/ride/miami-rickenbacker-roll',
+		ctaLabel: 'View ride'
+	}
+];
 
 /** @type {any} */
 let sharedHarness = null;
@@ -319,12 +408,19 @@ async function getSharedMapHarness() {
 	});
 
 	const serializedItems = JSON.stringify(DIRECTORY_ITEMS_FIXTURE).replace(/</g, '\\u003c');
-	const serializedWidget = JSON.stringify(WIDGET_DATA_FIXTURE).replace(/</g, '\\u003c');
+	const serializedNationwideItems = JSON.stringify(NATIONWIDE_ITEMS_FIXTURE).replace(
+		/</g,
+		'\\u003c'
+	);
 
 	server.on('request', async (req, res) => {
 		try {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname === '/__test/directory-map') {
+				const activeItemsJson =
+					url.searchParams.get('dataset') === 'nationwide'
+						? serializedNationwideItems
+						: serializedItems;
 				const rawHtml = `<!doctype html>
 <html lang="en" class="dark">
 <head>
@@ -341,7 +437,7 @@ async function getSharedMapHarness() {
 			<div id="app"></div>
 		</main>
 	</div>
-	<script>window.__FIXTURE_ITEMS = ${serializedItems};</script>
+	<script>window.__FIXTURE_ITEMS = ${activeItemsJson};</script>
 	<script type="module" src="/@id/__x00__virtual:directory-harness"></script>
 </body>
 </html>`;
@@ -353,8 +449,17 @@ async function getSharedMapHarness() {
 			}
 
 			if (url.pathname === '/__test/widget-frame') {
+				const themeParam = url.searchParams.get('theme');
+				const widgetPayload =
+					themeParam === 'light' || themeParam === 'dark'
+						? {
+								...WIDGET_DATA_FIXTURE,
+								config: { ...WIDGET_DATA_FIXTURE.config, theme: themeParam }
+							}
+						: WIDGET_DATA_FIXTURE;
+				const serializedWidget = JSON.stringify(widgetPayload).replace(/</g, '\\u003c');
 				const rawHtml = `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="${widgetPayload.config.theme === 'light' ? '' : 'dark'}">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -903,6 +1008,11 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	assert.match(shellSource, /aria-pressed=\{singleFingerPan\}/);
 	assert.match(shellSource, /Use two fingers to move the map/);
 	assert.match(shellSource, /prefers-reduced-motion:\s*reduce/);
+	assert.match(
+		shellSource,
+		/\{@render afterCanvas\(\)\}[\s\S]*?id=\{fallbackSkipTargetId\}[^>]*data-map-skip-target/,
+		'AccessibleMapShell must render the trailing skip target after afterCanvas'
+	);
 
 	const explorerSource = fs.readFileSync(
 		path.join(REPO_ROOT, 'src/lib/components/map/DirectoryMapExplorer.svelte'),
@@ -918,6 +1028,9 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 		explorerSource,
 		/shellClass="[^"]*min-h-\[160px\][^"]*shrink-0[^"]*overflow-hidden"/
 	);
+	assert.match(explorerSource, /removeOutsideVisibleBounds:\s*false/);
+	assert.match(explorerSource, /function\s+focusInspectorPrimaryAction\(/);
+	assert.match(explorerSource, /data-inspector-keyboard-hint/);
 	assert.match(explorerSource, /panBy\s*\(/);
 	assert.match(explorerSource, /prefers-reduced-motion:\s*reduce/);
 	assert.match(explorerSource, /untrack\(\(\)\s*=>\s*selectedId\)/);
@@ -942,10 +1055,17 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 		leafletCss,
 		/\.accessible-map-shell\s+\.leaflet-container\.leaflet-cooperative-touch\s*\{[\s\S]*?touch-action:\s*pan-x\s+pan-y/
 	);
+	assert.match(leafletCss, /\.theme-light\s+\.accessible-map-shell\s+\.map-cluster-btn/);
+	assert.match(leafletCss, /\.theme-dark\s+\.accessible-map-shell\s+\.map-cluster-btn/);
 
 	const widgetFrameSource = fs.readFileSync(
 		path.join(REPO_ROOT, 'src/routes/ride/widget/frame/+page.svelte'),
 		'utf8'
+	);
+	assert.match(
+		widgetFrameSource,
+		/<DirectoryMapExplorer[\s\S]*?cluster=\{true\}/,
+		'ride/widget/frame/+page.svelte must enable clustering on DirectoryMapExplorer'
 	);
 	assert.match(widgetFrameSource, /\.map-wrap\s*\{[^}]*overflow:\s*clip;/s);
 	assert.doesNotMatch(widgetFrameSource, /\.map-wrap\s*\{[^}]*overflow:\s*hidden;/s);
@@ -1162,17 +1282,36 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			);
 			const selectedPin = document.querySelector('.map-pin-btn.is-selected');
 			const sheet = viewLink?.closest('[data-map-inspector]');
+			const kbdHint =
+				sheet?.querySelector('[data-inspector-keyboard-hint]')?.textContent?.trim() ?? '';
 			const vr = viewLink?.getBoundingClientRect();
 			const cr = clearBtn?.getBoundingClientRect();
 			const pr = selectedPin?.getBoundingClientRect();
 			const sr = sheet?.getBoundingClientRect();
+			const pinHit =
+				pr &&
+				document.elementFromPoint(
+					Math.round(pr.left + pr.width / 2),
+					Math.round(pr.top + pr.height / 2)
+				);
 			return {
+				activeIsViewLink: document.activeElement === viewLink,
+				kbdHint,
 				view: vr ? { top: vr.top, bottom: vr.bottom, width: vr.width, height: vr.height } : null,
 				clear: cr ? { top: cr.top, bottom: cr.bottom, width: cr.width, height: cr.height } : null,
 				pin: pr ? { top: pr.top, bottom: pr.bottom } : null,
+				pinUnobstructed: Boolean(
+					selectedPin && pinHit && (pinHit === selectedPin || selectedPin.contains(pinHit))
+				),
 				sheet: sr ? { top: sr.top, bottom: sr.bottom } : null
 			};
 		});
+		assert.equal(
+			inlineSheet.activeIsViewLink,
+			false,
+			'Pointer tap must not steal focus onto the inspector CTA link'
+		);
+		assert.match(inlineSheet.kbdHint, /Enter[\s\S]*Escape/i);
 		assert.ok(
 			inlineSheet.view &&
 				inlineSheet.view.top >= 0 &&
@@ -1191,11 +1330,16 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			inlineSheet.pin && inlineSheet.sheet && inlineSheet.pin.bottom <= inlineSheet.sheet.top + 2,
 			'Expected selected pin to pan above sticky selection sheet'
 		);
+		assert.equal(
+			inlineSheet.pinUnobstructed,
+			true,
+			'Expected selected pin to remain unobstructed after pointer tap'
+		);
 
 		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
 		await page.waitForTimeout(150);
 
-		// 5. Keyboard focus, skip link, canvas arrow pan, pin Enter selection, Tab to sheet, Clear focus restore, & cluster zoom preservation
+		// 5. Keyboard focus, skip link, trailing skip target, inline marker Escape bypass, direct CTA focus handoff (0 Tabs), 1-Tab Clear, Escape return, & cluster zoom preservation
 		const skipLink = page.locator('.accessible-map-shell a.skip-map-controls').first();
 		await skipLink.focus();
 		const skipMetrics = await page.evaluate(() => {
@@ -1206,8 +1350,24 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		assert.equal(skipMetrics.text, 'Skip map controls');
 		assert.ok(skipMetrics.width > 80 && skipMetrics.height >= 32);
 		await page.keyboard.press('Enter');
-		const skipTargetId = await page.evaluate(() => document.activeElement?.id ?? '');
-		assert.match(skipTargetId, /-after-map$/);
+		const skipTargetCheck = await page.evaluate(() => {
+			const active = document.activeElement;
+			const inspector = document.querySelector('.accessible-map-shell [data-map-inspector]');
+			return {
+				id: active?.id ?? '',
+				afterInspector: Boolean(
+					active &&
+					inspector &&
+					Boolean(active.compareDocumentPosition(inspector) & Node.DOCUMENT_POSITION_PRECEDING)
+				)
+			};
+		});
+		assert.match(skipTargetCheck.id, /-after-map$/);
+		assert.equal(
+			skipTargetCheck.afterInspector,
+			true,
+			'Trailing skip target must follow [data-map-inspector] at the end of AccessibleMapShell'
+		);
 
 		const mapGroup = page.locator('.accessible-map-shell .leaflet-container[role="group"]').first();
 		await mapGroup.focus();
@@ -1228,12 +1388,33 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			'Expected ArrowDown on focused map canvas to pan markers'
 		);
 
+		// Escape on unselected inline marker (.map-pin-btn and .map-cluster-btn) focuses trailing skip target
 		const firstPin = page.locator('.accessible-map-shell .map-pin-btn').first();
+		await firstPin.focus();
+		await page.keyboard.press('Escape');
+		const afterPinEscapeSkipId = await page.evaluate(() => document.activeElement?.id ?? '');
+		assert.match(
+			afterPinEscapeSkipId,
+			/-after-map$/,
+			'Expected Escape on unselected inline .map-pin-btn to focus trailing skip target'
+		);
+
+		const inlineClusterForBypass = page.locator('.accessible-map-shell .map-cluster-btn').first();
+		await inlineClusterForBypass.focus();
+		await page.keyboard.press('Escape');
+		const afterClusterEscapeSkipId = await page.evaluate(() => document.activeElement?.id ?? '');
+		assert.match(
+			afterClusterEscapeSkipId,
+			/-after-map$/,
+			'Expected Escape on inline .map-cluster-btn to focus trailing skip target'
+		);
+
 		await firstPin.focus();
 		const beforeKeySelect = await page.evaluate(() => {
 			const el = document.activeElement;
 			const cs = el ? window.getComputedStyle(el) : null;
 			return {
+				itemId: el instanceof HTMLElement ? (el.dataset.mapItemId ?? '') : '',
 				ariaPressed: el?.getAttribute('aria-pressed') ?? '',
 				ariaControls: el?.getAttribute('aria-controls') ?? '',
 				outlineStyle: cs?.outlineStyle ?? 'none'
@@ -1244,33 +1425,55 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		assert.notEqual(beforeKeySelect.outlineStyle, 'none');
 
 		await page.keyboard.press('Enter');
-		await page.waitForTimeout(250);
+		await page.waitForTimeout(200);
 		const afterKeySelect = await page.evaluate((/** @type {string} */ controlsId) => {
 			const active = document.activeElement;
 			const inspector = controlsId ? document.getElementById(controlsId) : null;
+			const selectedPin = document.querySelector('.accessible-map-shell .map-pin-btn.is-selected');
+			const pr = selectedPin?.getBoundingClientRect();
+			const vr = active?.getBoundingClientRect();
+			const sr = inspector?.getBoundingClientRect();
+			const pinHit =
+				pr &&
+				document.elementFromPoint(
+					Math.round(pr.left + pr.width / 2),
+					Math.round(pr.top + pr.height / 2)
+				);
+			const viewHit =
+				vr &&
+				document.elementFromPoint(
+					Math.round(vr.left + vr.width / 2),
+					Math.round(vr.top + vr.height / 2)
+				);
 			return {
-				activeSamePin:
-					Boolean(active?.classList.contains('map-pin-btn')) &&
-					Boolean(active?.classList.contains('is-selected')),
-				ariaPressed: active?.getAttribute('aria-pressed') ?? '',
-				heading: inspector?.querySelector('h3')?.textContent?.trim() ?? ''
+				activeTag: active?.tagName ?? '',
+				activeText: (active?.textContent || '').trim(),
+				activeInInspectorActions: Boolean(active?.closest('[data-inspector-actions]')),
+				selectedAriaPressed: selectedPin?.getAttribute('aria-pressed') ?? '',
+				heading: inspector?.querySelector('h3')?.textContent?.trim() ?? '',
+				pinAboveSheet: Boolean(pr && sr && pr.bottom <= sr.top + 2),
+				pinUnobstructed: Boolean(
+					selectedPin && pinHit && (pinHit === selectedPin || selectedPin.contains(pinHit))
+				),
+				viewUnobstructed: Boolean(
+					active && viewHit && (viewHit === active || active.contains(viewHit))
+				)
 			};
 		}, beforeKeySelect.ariaControls);
-		assert.equal(afterKeySelect.activeSamePin, true);
-		assert.equal(afterKeySelect.ariaPressed, 'true');
+		assert.equal(
+			afterKeySelect.activeTag,
+			'A',
+			'Enter on .map-pin-btn must focus primary CTA link in 0 extra Tabs'
+		);
+		assert.match(afterKeySelect.activeText, /^view ride$/i);
+		assert.equal(afterKeySelect.activeInInspectorActions, true);
+		assert.equal(afterKeySelect.selectedAriaPressed, 'true');
 		assert.ok(afterKeySelect.heading.length > 0);
+		assert.equal(afterKeySelect.pinAboveSheet, true);
+		assert.equal(afterKeySelect.pinUnobstructed, true);
+		assert.equal(afterKeySelect.viewUnobstructed, true);
 
-		let reachedViewRide = false;
-		for (let i = 0; i < 12; i++) {
-			await page.keyboard.press('Tab');
-			const text = await page.evaluate(() => (document.activeElement?.textContent || '').trim());
-			if (/^view ride$/i.test(text)) {
-				reachedViewRide = true;
-				break;
-			}
-		}
-		assert.equal(reachedViewRide, true, 'Expected Tab to reach View ride CTA in selection sheet');
-
+		// 1 Tab from focused CTA link focuses Clear
 		await page.keyboard.press('Tab');
 		const clearFocused = await page.evaluate(() => ({
 			tag: document.activeElement?.tagName ?? '',
@@ -1279,26 +1482,64 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		assert.equal(clearFocused.tag, 'BUTTON');
 		assert.equal(clearFocused.text, 'Clear');
 
+		// Activating Clear restores focus to trigger .map-pin-btn
 		await page.keyboard.press('Enter');
 		await page.waitForTimeout(150);
 		const restoredPinFocus = await page.evaluate(() => ({
 			isPinBtn: document.activeElement?.classList.contains('map-pin-btn') ?? false,
+			itemId:
+				document.activeElement instanceof HTMLElement
+					? (document.activeElement.dataset.mapItemId ?? '')
+					: '',
 			ariaPressed: document.activeElement?.getAttribute('aria-pressed') ?? ''
 		}));
 		assert.equal(restoredPinFocus.isPinBtn, true);
+		assert.equal(restoredPinFocus.itemId, beforeKeySelect.itemId);
 		assert.equal(restoredPinFocus.ariaPressed, 'false');
 
-		// Expanding a 44px cluster button zooms in, and selecting an unclustered pin preserves expanded zoom
+		// Space on .map-pin-btn also focuses CTA in 0 extra Tabs, and Escape inside inspector clears & restores focus to .map-pin-btn
+		await page.keyboard.press('Space');
+		await page.waitForTimeout(180);
+		const afterSpaceInline = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName ?? '',
+			text: (document.activeElement?.textContent || '').trim(),
+			inActions: Boolean(document.activeElement?.closest('[data-inspector-actions]'))
+		}));
+		assert.equal(afterSpaceInline.tag, 'A');
+		assert.match(afterSpaceInline.text, /^view ride$/i);
+		assert.equal(afterSpaceInline.inActions, true);
+
+		await page.keyboard.press('Escape');
+		await page.waitForTimeout(150);
+		const afterEscapeInline = await page.evaluate(() => ({
+			isPinBtn: document.activeElement?.classList.contains('map-pin-btn') ?? false,
+			itemId:
+				document.activeElement instanceof HTMLElement
+					? (document.activeElement.dataset.mapItemId ?? '')
+					: '',
+			ariaPressed: document.activeElement?.getAttribute('aria-pressed') ?? ''
+		}));
+		assert.equal(afterEscapeInline.isPinBtn, true);
+		assert.equal(afterEscapeInline.itemId, beforeKeySelect.itemId);
+		assert.equal(afterEscapeInline.ariaPressed, 'false');
+
+		// Expanding a 44px cluster button zooms in, keeps all pins mounted in DOM, and selecting an unclustered pin preserves expanded zoom
 		const clusterBtn = page.locator('.accessible-map-shell .map-cluster-btn').first();
 		await clusterBtn.focus();
 		await page.keyboard.press('Enter');
 		await page.waitForTimeout(350);
 		const pinsAfterClusterExpand = await page.locator('.accessible-map-shell .map-pin-btn').count();
-		assert.ok(pinsAfterClusterExpand >= 2);
-		await page.locator('.accessible-map-shell .map-pin-btn').first().tap();
+		assert.ok(pinsAfterClusterExpand >= 4);
+		await page
+			.locator('.accessible-map-shell .map-pin-btn[data-map-item-id="tempe-lake-roll"]')
+			.tap();
 		await page.waitForTimeout(250);
 		const pinsAfterSelect = await page.locator('.accessible-map-shell .map-pin-btn').count();
-		assert.ok(pinsAfterSelect >= 2, 'Selecting an expanded pin must not reset zoom/cluster state');
+		assert.equal(
+			pinsAfterSelect,
+			pinsAfterClusterExpand,
+			'Selecting an expanded pin must not reset zoom/cluster state'
+		);
 		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
 		await page.waitForTimeout(150);
 
@@ -1735,17 +1976,43 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.waitForTimeout(120);
 
-		// 7. Standalone /ride/widget/frame at scrollY = 0 (outside .app-shell, overflow: clip)
+		// 7. Standalone /ride/widget/frame at scrollY = 0 (outside .app-shell, overflow: clip, clustered markers in dark & light themes)
 		page = await gotoReadyFixture(
 			context,
 			page,
-			`${harness.origin}/__test/widget-frame`,
+			`${harness.origin}/__test/widget-frame?theme=dark`,
 			harness.vite
 		);
 		await page.evaluate(() => window.scrollTo(0, 0));
 		await page.waitForTimeout(100);
 
-		await assertCoarseControlTargets(page, 'Standalone widget frame');
+		const widgetDarkControls = await assertCoarseControlTargets(
+			page,
+			'Standalone widget frame (dark)'
+		);
+		assert.ok(
+			widgetDarkControls.clusters.length >= 1,
+			'Expected clustered marker button in standalone /ride/widget/frame'
+		);
+		assert.ok(
+			widgetDarkControls.pins.length >= 1,
+			'Expected unclustered marker button in standalone /ride/widget/frame'
+		);
+
+		const darkClusterStyle = await page.evaluate(() => {
+			const cl = document.querySelector('.map-cluster-btn');
+			const cs = cl ? window.getComputedStyle(cl) : null;
+			return cs
+				? {
+						backgroundColor: cs.backgroundColor,
+						color: cs.color,
+						borderRadius: cs.borderRadius
+					}
+				: null;
+		});
+		assert.ok(darkClusterStyle, 'Expected computed style for dark widget cluster button');
+		assert.equal(darkClusterStyle.borderRadius, '0px');
+		assert.notEqual(darkClusterStyle.backgroundColor, darkClusterStyle.color);
 
 		const pinPoint = await page.evaluate(() => {
 			const pins = Array.from(document.querySelectorAll('.map-pin-btn'));
@@ -1762,10 +2029,12 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		await page.waitForTimeout(350);
 
 		const widgetSheet = await page.evaluate(() => {
-			const cta = document.querySelector('.widget-inspector-cta')?.getBoundingClientRect();
+			const ctaEl = document.querySelector('.widget-inspector-cta');
+			const cta = ctaEl?.getBoundingClientRect();
 			const clr = document.querySelector('.widget-inspector-clear')?.getBoundingClientRect();
 			return {
 				scrollY: window.scrollY,
+				activeIsCta: document.activeElement === ctaEl,
 				cta: cta
 					? { top: cta.top, bottom: cta.bottom, width: cta.width, height: cta.height }
 					: null,
@@ -1775,6 +2044,11 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			};
 		});
 		assert.equal(widgetSheet.scrollY, 0);
+		assert.equal(
+			widgetSheet.activeIsCta,
+			false,
+			'Widget pointer tap must not steal focus onto .widget-inspector-cta'
+		);
 		assert.ok(
 			widgetSheet.cta &&
 				widgetSheet.cta.top >= 0 &&
@@ -1789,6 +2063,142 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				widgetSheet.clear.width >= 44 &&
 				widgetSheet.clear.height >= 44
 		);
+
+		// Clear tap selection, then verify widget keyboard Enter -> View ride (0 extra Tabs) -> Escape -> pin focus restore
+		await page.locator('.widget-inspector-clear').tap();
+		await page.waitForTimeout(150);
+
+		const widgetPin = page.locator('.map-pin-btn').first();
+		await widgetPin.focus();
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(180);
+		const widgetAfterEnter = await page.evaluate(() => ({
+			isCta: document.activeElement?.classList.contains('widget-inspector-cta') ?? false,
+			text: (document.activeElement?.textContent || '').trim()
+		}));
+		assert.equal(
+			widgetAfterEnter.isCta,
+			true,
+			'Enter on widget .map-pin-btn must focus .widget-inspector-cta in 0 extra Tabs'
+		);
+		assert.match(widgetAfterEnter.text, /^view ride$/i);
+
+		await page.keyboard.press('Escape');
+		await page.waitForTimeout(150);
+		const widgetAfterEscape = await page.evaluate(() => ({
+			isPin: document.activeElement?.classList.contains('map-pin-btn') ?? false,
+			ariaPressed: document.activeElement?.getAttribute('aria-pressed') ?? ''
+		}));
+		assert.equal(widgetAfterEscape.isPin, true);
+		assert.equal(widgetAfterEscape.ariaPressed, 'false');
+
+		// Verify light theme widget cluster button styling & contrast
+		page = await gotoReadyFixture(
+			context,
+			page,
+			`${harness.origin}/__test/widget-frame?theme=light`,
+			harness.vite
+		);
+		const lightClusterStyle = await page.evaluate(() => {
+			const shell = document.querySelector('.ride-widget-shell');
+			const cl = document.querySelector('.map-cluster-btn');
+			const cs = cl ? window.getComputedStyle(cl) : null;
+			return cs
+				? {
+						isLightShell: shell?.classList.contains('theme-light') ?? false,
+						backgroundColor: cs.backgroundColor,
+						color: cs.color,
+						borderRadius: cs.borderRadius
+					}
+				: null;
+		});
+		assert.ok(lightClusterStyle, 'Expected computed style for light widget cluster button');
+		assert.equal(lightClusterStyle.isLightShell, true);
+		assert.equal(lightClusterStyle.borderRadius, '0px');
+		assert.notEqual(lightClusterStyle.backgroundColor, darkClusterStyle.backgroundColor);
+		assert.notEqual(lightClusterStyle.backgroundColor, lightClusterStyle.color);
+
+		// 7b. Nationwide modal Tab traversal: zoomed-in pans never recycle markers or repeat Tab stops
+		page = await gotoReadyFixture(
+			context,
+			page,
+			`${harness.origin}/__test/directory-map?dataset=nationwide`,
+			harness.vite
+		);
+		await page.getByRole('button', { name: /expand map/i }).tap();
+		await page.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
+		await page.waitForTimeout(250);
+		// Zoom in several levels so nationwide clusters/pins extend well outside visible modal bounds
+		const modalZoomIn = page.locator('[role="dialog"] .leaflet-control-zoom-in').first();
+		for (let z = 0; z < 3; z++) {
+			await modalZoomIn.click();
+			await page.waitForTimeout(250);
+		}
+		await page
+			.waitForFunction(
+				() => !document.querySelector('[role="dialog"] .leaflet-cluster-anim'),
+				undefined,
+				{ timeout: 1500 }
+			)
+			.catch(() => {});
+
+		const expectedModalMarkerCount = await page.evaluate(() => {
+			const dlg = document.querySelector('[role="dialog"]');
+			const markers = Array.from(
+				dlg?.querySelectorAll('.map-pin-btn, .map-cluster-btn') ?? []
+			).filter((el) => window.getComputedStyle(el).opacity !== '0');
+			markers.forEach((el, idx) => {
+				/** @type {HTMLElement} */ (el).dataset.tabAuditKey = `marker-${idx}`;
+			});
+			return markers.length;
+		});
+		assert.ok(
+			expectedModalMarkerCount >= 6,
+			`Expected >=6 nationwide modal markers/clusters, got ${expectedModalMarkerCount}`
+		);
+
+		await page.locator('[role="dialog"] button', { hasText: /close expanded map/i }).focus();
+		/** @type {string[]} */
+		const visitedMarkerKeys = [];
+		let reachedZoomControlAfterMarkers = false;
+		for (let step = 0; step < expectedModalMarkerCount + 10; step++) {
+			await page.keyboard.press('Tab');
+			const stepInfo = await page.evaluate(() => {
+				const el = document.activeElement;
+				if (!(el instanceof HTMLElement)) return { kind: 'none', key: '', connected: false };
+				if (el.classList.contains('map-pin-btn') || el.classList.contains('map-cluster-btn')) {
+					return {
+						kind: 'marker',
+						key: el.dataset.tabAuditKey || el.getAttribute('aria-label') || '',
+						connected: el.isConnected
+					};
+				}
+				if (el.classList.contains('leaflet-control-zoom-in')) {
+					return { kind: 'zoom-in', key: '', connected: el.isConnected };
+				}
+				return { kind: 'other', key: '', connected: el.isConnected };
+			});
+			if (stepInfo.kind === 'marker') {
+				assert.equal(stepInfo.connected, true, 'Focused modal marker must remain connected in DOM');
+				visitedMarkerKeys.push(stepInfo.key);
+			} else if (stepInfo.kind === 'zoom-in') {
+				reachedZoomControlAfterMarkers = true;
+				break;
+			}
+		}
+		assert.equal(
+			reachedZoomControlAfterMarkers,
+			true,
+			'Modal Tab traversal must exit markers onto zoom controls without looping'
+		);
+		assert.equal(
+			visitedMarkerKeys.length,
+			new Set(visitedMarkerKeys).size,
+			`Modal Tab traversal must visit each marker at most once: ${JSON.stringify(visitedMarkerKeys)}`
+		);
+		assert.equal(visitedMarkerKeys.length, expectedModalMarkerCount);
+		await page.keyboard.press('Escape');
+		await page.waitForTimeout(150);
 
 		// 8. CoordinatePinPicker: >=16px & >=44px inputs, >=44x44px buttons, Pan map toggle, & Shift+ArrowUp fine nudge
 		page = await gotoReadyFixture(
@@ -2034,81 +2444,85 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 				};
 			}, phase);
 
-		// Activate selection via Enter while keeping focus on the pin
+		// Focused unselected modal pin must already be 100% visible & unobstructed on Tab
+		const beforeEnterModalPin = await inspectFocusedModalPin('before-enter-pin');
+		assert.equal(beforeEnterModalPin.isPin, true);
+		assert.ok(
+			beforeEnterModalPin.pin &&
+				beforeEnterModalPin.canvas &&
+				beforeEnterModalPin.body &&
+				beforeEnterModalPin.pin.width >= minPinSize - 0.05 &&
+				beforeEnterModalPin.pin.height >= minPinSize - 0.05 &&
+				beforeEnterModalPin.pin.left >= Math.max(0, beforeEnterModalPin.canvas.left - 1) &&
+				beforeEnterModalPin.pin.right <=
+					Math.min(beforeEnterModalPin.vw, beforeEnterModalPin.canvas.right + 1) &&
+				beforeEnterModalPin.pin.top >=
+					Math.max(0, beforeEnterModalPin.body.top - 1, beforeEnterModalPin.canvas.top - 1) &&
+				beforeEnterModalPin.pin.bottom <=
+					Math.min(
+						beforeEnterModalPin.vh,
+						beforeEnterModalPin.body.bottom + 1,
+						beforeEnterModalPin.canvas.bottom + 1
+					),
+			`${modeLabel}: focused modal pin must be 100% visible before Enter: ${JSON.stringify(beforeEnterModalPin)}`
+		);
+		assert.equal(beforeEnterModalPin.unobstructedHit, true);
+
+		// Activate selection via Enter -> focus hands off directly to View ride CTA in 0 extra Tabs & scrolls unobstructed into modal body
 		await kbPage.keyboard.press('Enter');
 		await kbPage.waitForTimeout(180);
 
-		const afterEnterSelect = await inspectFocusedModalPin('after-enter-select');
-		assert.equal(afterEnterSelect.isPin, true, `${modeLabel}: focus must stay on .map-pin-btn`);
-		assert.equal(afterEnterSelect.itemId, focusedPinId);
-		assert.equal(afterEnterSelect.ariaPressed, 'true');
-		assert.equal(afterEnterSelect.focusVisible, true);
-		assert.notEqual(afterEnterSelect.outlineStyle, 'none');
-		assert.ok(afterEnterSelect.heading.length > 0, `${modeLabel}: footer must render item title`);
-		assert.ok(
-			afterEnterSelect.inspector &&
-				afterEnterSelect.body &&
-				afterEnterSelect.inspector.top < afterEnterSelect.body.bottom - 8,
-			`${modeLabel}: modal footer must be visibly revealed below canvas: ${JSON.stringify(afterEnterSelect)}`
+		const afterEnterSelect = await kbPage.evaluate(() => {
+			const dlg = document.querySelector('[role="dialog"]');
+			const shell = dlg?.querySelector('.accessible-map-shell');
+			const body = shell?.parentElement;
+			const inspector = dlg?.querySelector('[data-map-inspector]');
+			const selectedPin = dlg?.querySelector('.map-pin-btn.is-selected');
+			const active = document.activeElement;
+			const r = active?.getBoundingClientRect() ?? null;
+			const br = body?.getBoundingClientRect() ?? null;
+			const cx = r ? Math.round(r.left + r.width / 2) : -1;
+			const cy = r ? Math.round(r.top + r.height / 2) : -1;
+			const hitEl = r && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
+			return {
+				tag: active?.tagName ?? '',
+				text: (active?.textContent || '').trim(),
+				inActions: Boolean(active?.closest('[data-inspector-actions]')),
+				focusVisible: active instanceof HTMLElement ? active.matches(':focus-visible') : false,
+				selectedItemId:
+					selectedPin instanceof HTMLElement ? selectedPin.dataset.mapItemId || '' : '',
+				selectedAriaPressed: selectedPin?.getAttribute('aria-pressed') || '',
+				heading: inspector?.querySelector('h3')?.textContent?.trim() ?? '',
+				kbdHint:
+					inspector?.querySelector('[data-inspector-keyboard-hint]')?.textContent?.trim() ?? '',
+				inBody: Boolean(
+					r && br && r.top >= br.top - 2 && r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
+				),
+				unobstructedHit: Boolean(active && hitEl && (hitEl === active || active.contains(hitEl)))
+			};
+		});
+		assert.equal(
+			afterEnterSelect.tag,
+			'A',
+			`${modeLabel}: Enter on .map-pin-btn must focus primary CTA link in 0 extra Tabs`
 		);
-		assert.ok(
-			afterEnterSelect.pin &&
-				afterEnterSelect.canvas &&
-				afterEnterSelect.body &&
-				afterEnterSelect.inspector &&
-				afterEnterSelect.pin.width >= minPinSize - 0.05 &&
-				afterEnterSelect.pin.height >= minPinSize - 0.05 &&
-				afterEnterSelect.pin.left >= Math.max(0, afterEnterSelect.canvas.left - 1) &&
-				afterEnterSelect.pin.right <=
-					Math.min(afterEnterSelect.vw, afterEnterSelect.canvas.right + 1) &&
-				afterEnterSelect.pin.top >=
-					Math.max(0, afterEnterSelect.body.top - 1, afterEnterSelect.canvas.top - 1) &&
-				afterEnterSelect.pin.bottom <=
-					Math.min(
-						afterEnterSelect.vh,
-						afterEnterSelect.body.bottom + 1,
-						afterEnterSelect.canvas.bottom + 1,
-						afterEnterSelect.inspector.top + 1
-					),
-			`${modeLabel}: focused pin must stay 100% inside visible modal body & canvas on selection: ${JSON.stringify(afterEnterSelect)}`
+		assert.match(afterEnterSelect.text, /^view ride$/i);
+		assert.equal(afterEnterSelect.inActions, true);
+		assert.equal(afterEnterSelect.focusVisible, true);
+		assert.equal(afterEnterSelect.selectedItemId, focusedPinId);
+		assert.equal(afterEnterSelect.selectedAriaPressed, 'true');
+		assert.ok(afterEnterSelect.heading.length > 0, `${modeLabel}: footer must render item title`);
+		assert.match(afterEnterSelect.kbdHint, /Enter[\s\S]*Escape/i);
+		assert.equal(
+			afterEnterSelect.inBody,
+			true,
+			`${modeLabel}: focused View ride CTA must scroll into visible modal body`
 		);
 		assert.equal(
 			afterEnterSelect.unobstructedHit,
 			true,
-			`${modeLabel}: focused pin must not be obscured after selection: ${JSON.stringify(afterEnterSelect)}`
+			`${modeLabel}: focused View ride CTA must not be obscured at 320x256`
 		);
-
-		// Tab from the focused pin to View ride and Clear inside the modal footer
-		let reachedFooterView = false;
-		for (let step = 0; step < 14; step++) {
-			await kbPage.keyboard.press('Tab');
-			const viewState = await kbPage.evaluate(() => {
-				const el = document.activeElement;
-				const dlg = document.querySelector('[role="dialog"]');
-				const body = dlg?.querySelector('.accessible-map-shell')?.parentElement;
-				const r = el?.getBoundingClientRect();
-				const br = body?.getBoundingClientRect();
-				return {
-					text: (el?.textContent || '').trim(),
-					inBody: Boolean(
-						r &&
-						br &&
-						r.top >= br.top - 2 &&
-						r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
-					)
-				};
-			});
-			if (/^view ride$/i.test(viewState.text)) {
-				assert.equal(
-					viewState.inBody,
-					true,
-					`${modeLabel}: focused View ride CTA must scroll into visible modal body`
-				);
-				reachedFooterView = true;
-				break;
-			}
-		}
-		assert.equal(reachedFooterView, true, `${modeLabel}: expected Tab to reach View ride CTA`);
 
 		// Shift+Tab back into a .map-pin-btn while footer is open and verify pin scrolls back into unobstructed view
 		let returnedToPin = false;
@@ -2144,7 +2558,7 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 		}
 		assert.equal(returnedToPin, true, `${modeLabel}: expected Shift+Tab to return to a pin`);
 
-		// Tab forward again to View ride -> Clear
+		// Tab forward again to View ride -> 1 Tab to Clear
 		let reReachedView = false;
 		for (let step = 0; step < 14; step++) {
 			await kbPage.keyboard.press('Tab');
@@ -2163,12 +2577,16 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 			const body = dlg?.querySelector('.accessible-map-shell')?.parentElement;
 			const r = el?.getBoundingClientRect();
 			const br = body?.getBoundingClientRect();
+			const cx = r ? Math.round(r.left + r.width / 2) : -1;
+			const cy = r ? Math.round(r.top + r.height / 2) : -1;
+			const hitEl = r && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
 			return {
 				tag: el?.tagName ?? '',
 				text: (el?.textContent || '').trim(),
 				inBody: Boolean(
 					r && br && r.top >= br.top - 2 && r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
-				)
+				),
+				unobstructedHit: Boolean(el && hitEl && (hitEl === el || el.contains(hitEl)))
 			};
 		});
 		assert.equal(clearFocusState.tag, 'BUTTON');
@@ -2178,6 +2596,7 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 			true,
 			`${modeLabel}: focused Clear button must be visible inside modal body`
 		);
+		assert.equal(clearFocusState.unobstructedHit, true);
 
 		// Activate Clear via Enter and verify restored pin focus stays 100% visible & unobstructed
 		await kbPage.keyboard.press('Enter');
@@ -2217,27 +2636,38 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 			`${modeLabel}: restored focused pin must not be obscured after Clear: ${JSON.stringify(afterKeyboardClear)}`
 		);
 
-		// Also verify Space selection + Space direct toggle-off on the pin keeps focus visible
+		// Space selection focuses CTA immediately (0 extra Tabs), and Escape inside [data-map-inspector] clears selection & restores pin focus WITHOUT closing the modal dialog
 		await kbPage.keyboard.press('Space');
 		await kbPage.waitForTimeout(180);
-		const afterSpaceSelect = await inspectFocusedModalPin('after-space-select');
-		assert.equal(afterSpaceSelect.isPin, true);
-		assert.equal(afterSpaceSelect.ariaPressed, 'true');
-		assert.equal(afterSpaceSelect.unobstructedHit, true);
+		const afterSpaceSelect = await kbPage.evaluate(() => ({
+			tag: document.activeElement?.tagName ?? '',
+			text: (document.activeElement?.textContent || '').trim(),
+			inInspector: Boolean(document.activeElement?.closest('[data-map-inspector]'))
+		}));
+		assert.equal(afterSpaceSelect.tag, 'A');
+		assert.match(afterSpaceSelect.text, /^view ride$/i);
+		assert.equal(afterSpaceSelect.inInspector, true);
 
-		await kbPage.keyboard.press('Space');
+		await kbPage.keyboard.press('Escape');
 		await kbPage.waitForTimeout(180);
-		const afterSpaceDeselect = await inspectFocusedModalPin('after-space-deselect');
-		assert.equal(afterSpaceDeselect.isPin, true);
-		assert.equal(afterSpaceDeselect.ariaPressed, 'false');
-		assert.equal(afterSpaceDeselect.scrollTop, 0);
-		assert.equal(afterSpaceDeselect.unobstructedHit, true);
+		assert.equal(
+			await kbDialog.count(),
+			1,
+			`${modeLabel}: Escape inside [data-map-inspector] must not close expanded modal dialog first`
+		);
+		const afterInspectorEscape = await inspectFocusedModalPin('after-inspector-escape');
+		assert.equal(afterInspectorEscape.isPin, true);
+		assert.equal(afterInspectorEscape.itemId, focusedPinId);
+		assert.equal(afterInspectorEscape.ariaPressed, 'false');
+		assert.equal(afterInspectorEscape.scrollTop, 0);
+		assert.equal(afterInspectorEscape.unobstructedHit, true);
 
+		// Subsequent Escape on unselected modal pin closes the expanded modal dialog
 		await kbPage.keyboard.press('Escape');
 		await kbPage.waitForTimeout(150);
 		assert.equal(await kbDialog.count(), 0);
 
-		// Also verify inline map keyboard pin selection + Clear keeps the focused pin visible at 320x256
+		// Also verify inline map keyboard pin selection (0-Tab CTA focus), Clear/Escape focus restore, and Escape skip target at 320x256
 		const inlinePinLoc = kbPage.locator('.accessible-map-shell .map-pin-btn').first();
 		if ((await inlinePinLoc.count()) > 0) {
 			await inlinePinLoc.focus();
@@ -2246,50 +2676,56 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 
 			const inlineSelected = await kbPage.evaluate(() => {
 				const active = document.activeElement;
-				const isPin = active instanceof HTMLElement && active.classList.contains('map-pin-btn');
-				const pr = isPin ? active.getBoundingClientRect() : null;
+				const isCta =
+					active instanceof HTMLAnchorElement &&
+					Boolean(active.closest('[data-inspector-actions]'));
+				const ar = isCta ? active.getBoundingClientRect() : null;
 				const header = document.querySelector('.app-header');
 				const headerBottom =
 					header instanceof HTMLElement && window.getComputedStyle(header).position === 'sticky'
 						? header.getBoundingClientRect().bottom
 						: 0;
-				const cx = pr ? Math.round(pr.left + pr.width / 2) : -1;
-				const cy = pr ? Math.round(pr.top + pr.height / 2) : -1;
-				const hitEl = pr && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
+				const cx = ar ? Math.round(ar.left + ar.width / 2) : -1;
+				const cy = ar ? Math.round(ar.top + ar.height / 2) : -1;
+				const hitEl = ar && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
 				return {
 					vw: window.innerWidth,
 					vh: window.innerHeight,
 					headerBottom,
-					isPin,
-					ariaPressed: isPin ? active.getAttribute('aria-pressed') : '',
-					pin: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
-					unobstructedHit: Boolean(isPin && hitEl && (hitEl === active || active.contains(hitEl)))
+					isCta,
+					text: (active?.textContent || '').trim(),
+					cta: ar ? { left: ar.left, right: ar.right, top: ar.top, bottom: ar.bottom } : null,
+					unobstructedHit: Boolean(isCta && hitEl && (hitEl === active || active.contains(hitEl)))
 				};
 			});
-			assert.equal(inlineSelected.isPin, true);
-			assert.equal(inlineSelected.ariaPressed, 'true');
+			assert.equal(
+				inlineSelected.isCta,
+				true,
+				`${modeLabel}: inline Enter on .map-pin-btn must focus CTA in 0 extra Tabs`
+			);
+			assert.match(inlineSelected.text, /^view ride$/i);
 			assert.ok(
-				inlineSelected.pin &&
-					inlineSelected.pin.top >= inlineSelected.headerBottom - 1 &&
-					inlineSelected.pin.bottom <= inlineSelected.vh + 1,
-				`${modeLabel}: inline focused pin must stay in viewport at 320x256: ${JSON.stringify(inlineSelected)}`
+				inlineSelected.cta &&
+					inlineSelected.cta.top >= inlineSelected.headerBottom - 1 &&
+					inlineSelected.cta.bottom <= inlineSelected.vh + 1,
+				`${modeLabel}: inline focused CTA must stay in viewport at 320x256: ${JSON.stringify(inlineSelected)}`
 			);
 			assert.equal(
 				inlineSelected.unobstructedHit,
 				true,
-				`${modeLabel}: inline focused pin must not be obscured at 320x256: ${JSON.stringify(inlineSelected)}`
+				`${modeLabel}: inline focused CTA must not be obscured at 320x256: ${JSON.stringify(inlineSelected)}`
 			);
 
-			let reachedInlineClear = false;
-			for (let step = 0; step < 14; step++) {
-				await kbPage.keyboard.press('Tab');
-				const txt = await kbPage.evaluate(() => (document.activeElement?.textContent || '').trim());
-				if (txt === 'Clear') {
-					reachedInlineClear = true;
-					break;
-				}
-			}
-			assert.equal(reachedInlineClear, true, `${modeLabel}: expected Tab to reach inline Clear`);
+			// 1 Tab reaches inline Clear
+			await kbPage.keyboard.press('Tab');
+			const inlineClearText = await kbPage.evaluate(() =>
+				(document.activeElement?.textContent || '').trim()
+			);
+			assert.equal(
+				inlineClearText,
+				'Clear',
+				`${modeLabel}: 1 Tab from CTA must focus inline Clear`
+			);
 			await kbPage.keyboard.press('Enter');
 			await kbPage.waitForTimeout(180);
 
@@ -2327,6 +2763,10 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 				true,
 				`${modeLabel}: restored inline focused pin must not be obscured after Clear at 320x256: ${JSON.stringify(inlineRestored)}`
 			);
+
+			await kbPage.keyboard.press('Escape');
+			const inlineSkipAfterClear = await kbPage.evaluate(() => document.activeElement?.id ?? '');
+			assert.match(inlineSkipAfterClear, /-after-map$/);
 		}
 	};
 
