@@ -7,13 +7,13 @@ function safeTrim(value) {
 	return String(value).trim();
 }
 
-export function coerceTruthyParam(value) {
+function coerceTruthyParam(value) {
 	if (typeof value === 'boolean') return value;
 	const normalized = safeTrim(value).toLowerCase();
 	return TRUTHY_PARAM_VALUES.has(normalized);
 }
 
-export function parsePositiveIntParam(value, fallback = 1) {
+function parsePositiveIntParam(value, fallback = 1) {
 	const parsed = Number.parseInt(safeTrim(value), 10);
 	return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
 }
@@ -105,65 +105,6 @@ function normalizePositiveIntList(values) {
  */
 function cloneUrl(urlInput) {
 	return urlInput instanceof URL ? new URL(urlInput.toString()) : new URL(String(urlInput));
-}
-
-/**
- * @param {SearchParamsInput} searchParamsInput
- */
-export function hasServerRideFilterParams(searchParamsInput) {
-	const sp = asSearchParams(searchParamsInput);
-	const q = safeTrim(sp.get('q') ?? sp.get('search'));
-	const difficulty = safeTrim(sp.get('difficulty'));
-	const hostParam = safeTrim(sp.get('host')).toLowerCase();
-	const needsHost =
-		coerceTruthyParam(sp.get('needsHost') ?? sp.get('needs_host')) ||
-		hostParam === 'unclaimed' ||
-		hostParam === 'needed';
-	const hostGroupId = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
-	const country = safeTrim(sp.get('country'));
-	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
-	const city = safeTrim(sp.get('city'));
-	const scope = safeTrim(sp.get('scope')).toLowerCase();
-	return Boolean(
-		q ||
-		(difficulty && difficulty.toLowerCase() !== 'all') ||
-		needsHost ||
-		hostGroupId ||
-		country ||
-		stateRegion ||
-		city ||
-		scope === 'global'
-	);
-}
-
-/**
- * @param {SearchParamsInput} searchParamsInput
- */
-export function buildRideApiSearchParams(searchParamsInput) {
-	const sp = asSearchParams(searchParamsInput);
-	const out = new URLSearchParams();
-	const q = safeTrim(sp.get('search') ?? sp.get('q'));
-	const difficulty = safeTrim(sp.get('difficulty'));
-	const hostParam = safeTrim(sp.get('host')).toLowerCase();
-	const needsHost =
-		coerceTruthyParam(sp.get('needs_host') ?? sp.get('needsHost')) ||
-		hostParam === 'unclaimed' ||
-		hostParam === 'needed';
-	const hostGroupId = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
-	const country = safeTrim(sp.get('country')).toUpperCase();
-	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
-	const city = safeTrim(sp.get('city'));
-	const scope = safeTrim(sp.get('scope')).toLowerCase();
-
-	if (q) out.set('search', q);
-	if (difficulty && difficulty.toLowerCase() !== 'all') out.set('difficulty', difficulty);
-	if (needsHost) out.set('needs_host', '1');
-	if (hostGroupId) out.set('host_group_id', hostGroupId);
-	if (country) out.set('country', country);
-	if (stateRegion) out.set('state_region', stateRegion);
-	if (city) out.set('city', city);
-	if (scope === 'global') out.set('scope', 'global');
-	return out;
 }
 
 /**
@@ -603,6 +544,7 @@ export function applyGroupsUrlState(
 }
 
 /**
+ * @internal
  * @param {Array<{ id: number | string }>} [groupTypes]
  * @param {Array<number | string>} [selectedGroupTypeIds]
  * @param {number} [visibleLimit]

@@ -5737,16 +5737,6 @@ function isGroupUpdateEmailCampaign(row) {
 	return row?.audience_filters?.source === 'group_update';
 }
 
-function isMissingAudienceFiltersColumnError(error) {
-	const code = cleanText(error?.code, 32);
-	const message = cleanText(error?.message || error?.details || error?.hint, 400);
-	return (
-		code === '42703' ||
-		code === 'PGRST204' ||
-		/audience_filters.*does not exist|could not find.*audience_filters/i.test(message)
-	);
-}
-
 export async function updateMembershipEmailCampaign({ cookies, groupSlug, emailId, payload }) {
 	const auth = await requireMembershipManager(cookies, groupSlug);
 	if (!auth.ok) return auth;
@@ -6401,23 +6391,16 @@ export async function listMembershipEmailHistory({ cookies, groupSlug, authOverr
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 
-	const runHistoryQuery = async (excludeGroupUpdates) => {
-		let query = serviceSupabase
-			.from('group_membership_emails')
-			.select('*')
-			.eq('group_id', auth.group.id);
-		if (excludeGroupUpdates && typeof query.or === 'function') {
-			query = query.or(
-				'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
-			);
-		}
-		return query.order('created_at', { ascending: false }).limit(500);
-	};
-
-	let { data, error } = await runHistoryQuery(true);
-	if (error && isMissingAudienceFiltersColumnError(error)) {
-		({ data, error } = await runHistoryQuery(false));
+	let query = serviceSupabase
+		.from('group_membership_emails')
+		.select('*')
+		.eq('group_id', auth.group.id);
+	if (typeof query.or === 'function') {
+		query = query.or(
+			'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
+		);
 	}
+	const { data, error } = await query.order('created_at', { ascending: false }).limit(500);
 	if (error) return { ok: false, status: 400, error: error.message };
 	return {
 		ok: true,
@@ -6434,24 +6417,19 @@ export async function processScheduledMembershipEmails({
 	const serviceSupabase = serviceSupabaseOverride || (await getServiceSupabase());
 	const nowIso = now.toISOString();
 	const recoveredClaims = await recoverStaleEmailCampaignClaims({ serviceSupabase, now });
-	const runDueCampaignsQuery = async (excludeGroupUpdates) => {
-		let query = serviceSupabase
-			.from('group_membership_emails')
-			.select('*')
-			.eq('status', 'scheduled')
-			.lte('scheduled_at', nowIso);
-		if (excludeGroupUpdates && typeof query.or === 'function') {
-			query = query.or(
-				'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
-			);
-		}
-		return query.order('scheduled_at', { ascending: true }).limit(maxCampaigns);
-	};
-
-	let { data: campaigns, error } = await runDueCampaignsQuery(true);
-	if (error && isMissingAudienceFiltersColumnError(error)) {
-		({ data: campaigns, error } = await runDueCampaignsQuery(false));
+	let query = serviceSupabase
+		.from('group_membership_emails')
+		.select('*')
+		.eq('status', 'scheduled')
+		.lte('scheduled_at', nowIso);
+	if (typeof query.or === 'function') {
+		query = query.or(
+			'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
+		);
 	}
+	const { data: campaigns, error } = await query
+		.order('scheduled_at', { ascending: true })
+		.limit(maxCampaigns);
 	if (error) throw new Error(error.message);
 
 	const list = (campaigns || []).filter((row) => !isGroupUpdateEmailCampaign(row));

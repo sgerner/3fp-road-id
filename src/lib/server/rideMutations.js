@@ -87,6 +87,7 @@ export function rideErrorResponse(message, status = 400) {
 /**
  * Load a ride `activity_events` row by ID.
  *
+ * @internal
  * @param {any} supabase
  * @param {any} rideId
  * @returns {Promise<any>}
@@ -217,6 +218,7 @@ export async function authorizeManagedRide(event, options, dependencies = {}) {
  * Enforce sponsorship IP/user rate limits and, when `serviceSupabase` is
  * available, verify that the target organization exists and is claimed.
  *
+ * @internal
  * @param {{
  *   event: any,
  *   userId: string,
@@ -488,6 +490,7 @@ export function buildRideActivityEventFields(
 /**
  * Build an `activity_recurrence_rules` payload when recurrence is enabled, or `null` otherwise.
  *
+ * @internal
  * @param {{
  *   activityEventId: string,
  *   recurrence: Record<string, any> | null | undefined,
@@ -528,6 +531,7 @@ export function buildRideRecurrenceRule({
 /**
  * Insert, upsert, or delete `activity_recurrence_rules` according to mutation mode.
  *
+ * @internal
  * @param {any} db
  * @param {{
  *   mode: RideMutationMode,
@@ -586,6 +590,7 @@ export async function persistRideRecurrenceRule(
 /**
  * Insert or replace `activity_recurrence_exclusions` according to mutation mode.
  *
+ * @internal
  * @param {any} db
  * @param {{
  *   mode: RideMutationMode,
@@ -634,6 +639,7 @@ export async function persistRideExclusions(db, { mode, activityEventId, userId,
  * - `'create'`: insert recurrence rule before inserting exclusions.
  * - `'update'`: replace exclusions before upserting/deleting recurrence rule.
  *
+ * @internal
  * @param {any} db
  * @param {{
  *   mode: RideMutationMode,
@@ -720,6 +726,7 @@ export async function persistRideRecurrenceAndExclusions(
  * Upsert ride relations, build the occurrence schedule, sync occurrences, and
  * refresh `next_occurrence_start` / `next_occurrence_end`.
  *
+ * @internal
  * @param {any} db
  * @param {{
  *   activityEventId: string,
@@ -782,6 +789,7 @@ export async function syncRideRelationsAndSchedule(
  * Create/update a sponsorship request for a saved ride or cancel pending
  * sponsorship requests when switching to an organization or cancelling inline.
  *
+ * @internal
  * @param {{
  *   supabase: any,
  *   serviceSupabase?: any,
@@ -893,6 +901,7 @@ export async function dispatchRideSponsorship(
  * Reload the saved ride by slug (including templates and private RSVPs) and
  * format the JSON HTTP response.
  *
+ * @internal
  * @param {{
  *   supabase: any,
  *   slug: string,

@@ -12,18 +12,14 @@ import { build as buildVite, createServer as createViteServer } from 'vite';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
 	applyRideHostingMode,
-	buildHostGroupOptions,
 	buildOccurrenceDraft,
 	buildRideSavePayload,
 	countActiveRsvpRecipients,
-	filterHostGroupOptions,
-	filterOccurrenceRoster,
 	partitionOccurrenceRsvps,
 	resolveInitialRideHostedMode,
 	toLocalDateTimeValue
 } from '#lib/rides/editorHelpers.js';
 import {
-	clearSponsorshipRecoveryHandoffs,
 	consumeSponsorshipRecoveryHandoff,
 	SPONSORSHIP_RECOVERY_TTL_MS,
 	stashSponsorshipRecoveryHandoff
@@ -217,33 +213,6 @@ test('buildOccurrenceDraft formats timestamps in venue timezone and preserves st
 		endLatitude: null,
 		endLongitude: null
 	});
-});
-
-test('filterHostGroupOptions keeps empty array on unmatched search instead of restoring all groups', () => {
-	const groups = Array.from({ length: 400 }, (_, index) => ({
-		id: `group-${index + 1}`,
-		name: index === 12 ? 'Phoenix Spokes People' : `Cycling Club ${index + 1}`,
-		slug: index === 12 ? 'phoenix-spokes-people' : `cycling-club-${index + 1}`
-	}));
-	const options = buildHostGroupOptions(groups);
-
-	assert.equal(filterHostGroupOptions(options, '').length, 400);
-	assert.equal(filterHostGroupOptions(options, '   ').length, 400);
-
-	const byName = filterHostGroupOptions(options, 'spokes');
-	assert.deepEqual(
-		byName.map((item) => item.value),
-		['group-13']
-	);
-
-	const bySlug = filterHostGroupOptions(options, 'PHOENIX-SPOKES');
-	assert.deepEqual(
-		bySlug.map((item) => item.value),
-		['group-13']
-	);
-
-	const unmatched = filterHostGroupOptions(options, 'zzzz-nonexistent-org');
-	assert.deepEqual(unmatched, []);
 });
 
 test('resolveInitialRideHostedMode, applyRideHostingMode, and buildRideSavePayload support flat hosted/unhosted toggling without overriding form.isHost', () => {
@@ -754,7 +723,6 @@ test('sponsorshipHandoff stashes and consumes once, caps message at 1,000 chars,
 	);
 
 	// Disabled / null sessionStorage preserves handoff in memory with consume-once semantics
-	clearSponsorshipRecoveryHandoffs();
 	assert.equal(
 		stashSponsorshipRecoveryHandoff(
 			'ride',
@@ -1291,8 +1259,6 @@ test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, v
 	const partitioned = partitionOccurrenceRsvps(rsvps);
 	assert.equal(partitioned.going.length, 3);
 	assert.equal(partitioned.cancelled.length, 1);
-	assert.equal(filterOccurrenceRoster(rsvps).length, 3);
-	assert.equal(filterOccurrenceRoster(rsvps, 'cancelled').length, 1);
 	// Matches /api/rides/[rideId]/emails deduplicated active recipient count
 	assert.equal(countActiveRsvpRecipients(rsvps), 2);
 

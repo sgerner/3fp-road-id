@@ -38,16 +38,6 @@ export function partitionOccurrenceRsvps(rsvps = []) {
 }
 
 /**
- * Filter an occurrence's RSVP list by status (`'going'` by default, or `'cancelled'`).
- * @param {Array<Record<string, any>> | null | undefined} [rsvps]
- * @param {'going' | 'cancelled' | string} [statusFilter]
- */
-export function filterOccurrenceRoster(rsvps = [], statusFilter = 'going') {
-	const { going, cancelled } = partitionOccurrenceRsvps(rsvps);
-	return statusFilter === 'cancelled' ? cancelled : going;
-}
-
-/**
  * Count unique active (`going`) participant email addresses, matching `/api/rides/[rideId]/emails`.
  * @param {Array<Record<string, any>> | null | undefined} [rsvps]
  */
@@ -60,25 +50,6 @@ export function countActiveRsvpRecipients(rsvps = []) {
 			)
 			.filter(Boolean)
 	).size;
-}
-
-export function buildHostGroupOptions(hostGroups = []) {
-	return (hostGroups ?? []).map((group) => ({
-		label: group.name || '',
-		value: String(group.id),
-		slug: group.slug || ''
-	}));
-}
-
-export function filterHostGroupOptions(options = [], inputValue = '') {
-	const query = (inputValue == null ? '' : String(inputValue)).trim().toLowerCase();
-	if (!query) {
-		return options;
-	}
-	return options.filter(
-		(option) =>
-			option.label?.toLowerCase().includes(query) || option.slug?.toLowerCase().includes(query)
-	);
 }
 
 /**

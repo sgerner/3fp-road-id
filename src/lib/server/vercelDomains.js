@@ -5,7 +5,7 @@ import { shouldAutoUpdateExistingDnsRecord } from '#lib/server/emailDomainRules'
 import { timingSafeStringEqual } from '#lib/server/security';
 import { Vercel } from '@vercel/sdk';
 
-export const DOMAIN_OWNERSHIP_TXT_LABEL = '_3fp-verify';
+const DOMAIN_OWNERSHIP_TXT_LABEL = '_3fp-verify';
 
 function cleanText(value) {
 	if (value === null || value === undefined) return '';
@@ -199,7 +199,7 @@ function isDnsLookupMissingOrTransientError(error) {
  *   token?: string | null
  * }} options
  */
-export function buildDomainOwnershipTxtRecord({
+function buildDomainOwnershipTxtRecord({
 	domain,
 	groupId = '',
 	existingVerification = [],
@@ -252,7 +252,7 @@ export function buildDomainOwnershipTxtRecord({
  *   resolveTxt?: (hostname: string) => Promise<Array<string[] | string>>
  * }} [options]
  */
-export async function verifyDomainOwnershipTxt(domain, options = {}) {
+async function verifyDomainOwnershipTxt(domain, options = {}) {
 	const normalized = assertDomain(domain);
 	const expectedRecord = buildDomainOwnershipTxtRecord({
 		domain: normalized,
@@ -312,10 +312,6 @@ export async function removeDomainFromMicrositeProject(domain) {
 }
 
 export async function verifyMicrositeProjectDomain(domain, options = {}) {
-	return verifyDomainOwnershipTxt(domain, options);
-}
-
-export async function getMicrositeProjectDomain(domain, options = {}) {
 	return verifyDomainOwnershipTxt(domain, options);
 }
 
@@ -582,8 +578,4 @@ export async function upsertDnsRecordsForVercelDomain({ domain, records = [] }) 
 		updated,
 		skipped
 	};
-}
-
-export async function listProjectDomains() {
-	return [];
 }

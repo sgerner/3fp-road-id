@@ -236,6 +236,7 @@ function createDeployHarness(options = {}) {
 		targetExecHealthCount: 0,
 		curlCount: 0,
 		targetCurlCount: 0,
+		syncRunCount: 0,
 		dockerBehavior: {
 			failBuild: false,
 			pauseDuringBuildMs: 0,
@@ -248,6 +249,8 @@ function createDeployHarness(options = {}) {
 			failTargetExecHealth: false,
 			failTargetExecCount: 0,
 			failRollbackExecHealth: false,
+			failSync: false,
+			syncExitCode: 1,
 			...dockerBehavior
 		},
 		curlBehavior: {
@@ -275,6 +278,7 @@ function createDeployHarness(options = {}) {
 
 	const fakeDockerSource = `#!/usr/bin/env node
 import fs from 'node:fs';
+import { text } from 'node:stream/consumers';
 
 const statePath = process.env.FARIN_TEST_MOCK_STATE;
 const markerFile = process.env.FARIN_TEST_MARKER_FILE || '';
@@ -495,6 +499,20 @@ if (args[0] === 'compose') {
 		writeMarker('up-completed:' + state.upCount);
 		process.exit(0);
 	}
+}
+
+if (args[0] === 'run') {
+	const stdin = args.includes('-i') ? await text(process.stdin) : '';
+	state.calls[state.calls.length - 1].stdin = stdin;
+	state.syncRunCount = (state.syncRunCount || 0) + 1;
+	const shouldFail = Boolean(state.dockerBehavior.failSync);
+	const exitCode = Number(state.dockerBehavior.syncExitCode || 1);
+	saveState(state);
+	if (shouldFail) {
+		fs.writeSync(2, 'microsite sync failed\\n');
+		process.exit(exitCode);
+	}
+	process.exit(0);
 }
 
 saveState(state);
@@ -786,6 +804,8 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 		repoPath,
 		stateDir,
 		lockFile,
+		buildEnvFile,
+		productionEnvFile,
 		defaultSandboxScript,
 		createSandboxScript,
 		initialCommit,
@@ -838,6 +858,11 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:rollback'/);
 	assert.match(scriptSource, /readonly lock_wait_seconds=1800/);
 	assert.doesNotMatch(scriptSource, /readonly lock_wait_seconds=60\b/);
+	assert.match(
+		scriptSource,
+		/-- \/app\/scripts\/publish-3fp-site\.mjs --env-file - --allow-missing-group/
+	);
+	assert.match(scriptSource, /rollback 'Failed to sync 3-feet-please site config' 1/);
 	assert.match(scriptSource, /readonly local_health_attempts=10/);
 	assert.match(scriptSource, /readonly public_health_attempts=12/);
 	assert.match(scriptSource, /flock -w "\$lock_wait_seconds" 9/);
@@ -867,6 +892,8 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	assert.match(farinReadme, /readonly lock_wait_seconds=1800/);
 	assert.match(farinReadme, /Deployed refs\/heads\/main at/);
 	assert.match(farinReadme, /--refresh-script/);
+	assert.match(farinReadme, /--env-file -/);
+	assert.match(farinReadme, /`3-feet-please` microsite synchronization/);
 	assert.match(farinReadme, /ancestor of `FETCH_HEAD`/);
 	assert.match(farinReadme, /\/usr\/local\/sbin\/deploy-3fp-release/);
 	assert.match(farinReadme, /\bshellcheck\b/);
@@ -2108,5 +2135,165 @@ test('check-farin.mjs validates Supabase Auth template generation, Compose schem
 		);
 	} finally {
 		fs.rmSync(tempFixture, { recursive: true, force: true });
+	}
+});
+
+test('non-zero microsite sync exit rolls back prior image, rollback tag, git checkout, and last-successful-commit before state commit', async () => {
+	const priorRollbackImageId =
+		'sha256:0000000000000000000000000000000000000000000000000000000000000000';
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			failSync: true,
+			syncExitCode: 1
+		}
+	});
+	try {
+		harness.updateMockState((state) => {
+			state.availableImages.push(priorRollbackImageId);
+			state.tags['3fp-road-id:rollback'] = priorRollbackImageId;
+		});
+
+		fs.mkdirSync(path.join(harness.originWorkDir, 'scripts'), { recursive: true });
+		fs.writeFileSync(
+			path.join(harness.originWorkDir, 'scripts/publish-3fp-site.mjs'),
+			'// sync entrypoint\n'
+		);
+		fs.writeFileSync(
+			harness.buildEnvFile,
+			'PUBLIC_URL_BASE="https://3fp.org"\nPUBLIC_SUPABASE_URL="https://supabase.3fp.org"'
+		);
+		fs.writeFileSync(
+			harness.productionEnvFile,
+			'NODE_ENV=production\nexport SUPABASE_SERVICE_ROLE_KEY="role-secret" # prod\n'
+		);
+
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-sync-fail' });
+		const failedResult = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(failedResult.code, 1);
+		assert.match(
+			failedResult.stderr,
+			/Failed to sync 3-feet-please site config; restoring the previous image\./
+		);
+		assert.match(
+			failedResult.stderr,
+			new RegExp(`Restored deployment checkout to ${harness.initialCommit}\\.`)
+		);
+		assert.match(
+			failedResult.stderr,
+			/Rollback succeeded; restored container passed health verification\./
+		);
+		assert.doesNotMatch(failedResult.stderr, /Warning: failed to sync/);
+
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readCheckoutVersion(), 'v1');
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const afterRollback = harness.readMockState();
+		assert.equal(afterRollback.syncRunCount, 1);
+		assert.equal(afterRollback.upCount, 2);
+		assert.equal(afterRollback.container.exists, true);
+		assert.equal(afterRollback.container.image, harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:rollback'], priorRollbackImageId);
+		assert.equal(afterRollback.availableImages.includes(harness.builtImageId), false);
+
+		const syncCall = afterRollback.calls.find(
+			(call) => call.bin === 'docker' && call.args[0] === 'run'
+		);
+		assert.ok(syncCall, 'Expected docker run call for microsite sync');
+		assert.ok(syncCall.args.includes('-i'));
+		assert.ok(syncCall.args.includes('--env-file'));
+		assert.ok(syncCall.args.includes('-'));
+		assert.equal(
+			syncCall.stdin,
+			[
+				'PUBLIC_URL_BASE="https://3fp.org"',
+				'PUBLIC_SUPABASE_URL="https://supabase.3fp.org"',
+				'NODE_ENV=production',
+				'export SUPABASE_SERVICE_ROLE_KEY="role-secret" # prod',
+				''
+			].join('\n')
+		);
+
+		// Retrying the same commit once sync recovers must NOT skip; it deploys and records v2Commit.
+		harness.updateMockState((state) => {
+			state.upCount = 0;
+			state.dockerBehavior.failSync = false;
+		});
+
+		const retryResult = await harness.runDeploy({ sha: v2Commit });
+		assert.equal(retryResult.code, 0, retryResult.stderr);
+		assert.equal(harness.readCheckoutHead(), v2Commit);
+		assert.equal(harness.readStoredCommit(), v2Commit);
+		assert.equal(harness.readMockState().container.image, harness.builtImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('empty quoted SUPABASE_SERVICE_ROLE_KEY skips microsite sync container and initial-deploy sync failure removes unverified container', async () => {
+	const harness = createDeployHarness({
+		initialDeployed: false,
+		dockerBehavior: {
+			failSync: true
+		}
+	});
+	try {
+		fs.mkdirSync(path.join(harness.originWorkDir, 'scripts'), { recursive: true });
+		fs.writeFileSync(
+			path.join(harness.originWorkDir, 'scripts/publish-3fp-site.mjs'),
+			'// sync entrypoint\n'
+		);
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-initial-sync' });
+
+		// Empty quoted values ("" and '') skip sync even when failSync is true.
+		fs.writeFileSync(
+			harness.productionEnvFile,
+			'NODE_ENV=production\nexport SUPABASE_SERVICE_ROLE_KEY=""\n'
+		);
+		const skippedDoubleQuote = await harness.runDeploy({ sha: harness.initialCommit });
+		assert.equal(skippedDoubleQuote.code, 0, skippedDoubleQuote.stderr);
+		assert.equal(harness.readMockState().syncRunCount, 0);
+
+		fs.writeFileSync(
+			harness.productionEnvFile,
+			"NODE_ENV=production\nSUPABASE_SERVICE_ROLE_KEY='' # empty\n"
+		);
+		const skippedSingleQuote = await harness.runDeploy({ sha: v2Commit });
+		assert.equal(skippedSingleQuote.code, 0, skippedSingleQuote.stderr);
+		assert.equal(harness.readMockState().syncRunCount, 0);
+	} finally {
+		harness.cleanup();
+	}
+
+	const initialFailHarness = createDeployHarness({
+		initialDeployed: false,
+		dockerBehavior: {
+			failSync: true
+		}
+	});
+	try {
+		fs.mkdirSync(path.join(initialFailHarness.originWorkDir, 'scripts'), { recursive: true });
+		fs.writeFileSync(
+			path.join(initialFailHarness.originWorkDir, 'scripts/publish-3fp-site.mjs'),
+			'// sync entrypoint\n'
+		);
+		fs.writeFileSync(
+			initialFailHarness.productionEnvFile,
+			"NODE_ENV=production\nexport SUPABASE_SERVICE_ROLE_KEY='non-empty-secret'\n"
+		);
+		const v2Commit = initialFailHarness.pushOriginCommit({ version: 'v2-initial-sync-fail' });
+
+		const failedInitial = await initialFailHarness.runDeploy({ sha: v2Commit });
+		assert.equal(failedInitial.code, 1);
+		assert.match(
+			failedInitial.stderr,
+			/Failed to sync 3-feet-please site config; no previous image is available, removing unverified 3fp-web container\./
+		);
+		assert.equal(initialFailHarness.readStoredCommit(), null);
+		assert.equal(initialFailHarness.readMockState().container.exists, false);
+	} finally {
+		initialFailHarness.cleanup();
 	}
 });

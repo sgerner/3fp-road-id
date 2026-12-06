@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -9,6 +10,7 @@ import {
 	rmSync,
 	writeFileSync
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -60,6 +62,7 @@ function git(cwd, args, env) {
 }
 
 /**
+ * @template T
  * @param {(ctx: {
  *   tempRoot: string;
  *   originDir: string;
@@ -70,10 +73,13 @@ function git(cwd, args, env) {
  *   dockerLogFile: string;
  *   gitEnv: Record<string, string | undefined>;
  *   runDeploy: (ref: string, sha: string, extraEnv?: Record<string, string>) => import('node:child_process').SpawnSyncReturns<string>;
- * }) => void} fn
+ *   runDeployAsync: (ref: string, sha: string, extraEnv?: Record<string, string>) => Promise<{ status: number | null; stdout: string; stderr: string }>;
+ * }) => T} fn
+ * @returns {T}
  */
 function withFarinDeployHarness(fn) {
 	const tempRoot = mkdtempSync(join(tmpdir(), 'farin-deploy-test-'));
+	let asyncPending = false;
 	try {
 		const homeDir = join(tempRoot, 'home');
 		const originDir = join(tempRoot, 'origin.git');
@@ -85,6 +91,7 @@ function withFarinDeployHarness(fn) {
 		const lockFile = join(tempRoot, 'deploy.lock');
 		const binDir = join(tempRoot, 'bin');
 		const dockerLogFile = join(tempRoot, 'docker.log');
+		const dockerRunHelperPath = join(tempRoot, 'docker-run-helper.mjs');
 		const harnessScriptPath = join(tempRoot, 'deploy-release-harness.sh');
 
 		for (const dir of [homeDir, authorDir, etcDir, binDir]) {
@@ -92,6 +99,80 @@ function withFarinDeployHarness(fn) {
 		}
 		writeFileSync(join(etcDir, 'build.env'), 'PUBLIC_URL_BASE=https://3fp.org\n', { mode: 0o600 });
 		writeFileSync(join(etcDir, 'production.env'), 'NODE_ENV=production\n', { mode: 0o600 });
+
+		writeFileSync(
+			dockerRunHelperPath,
+			`import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+
+const repoRoot = ${JSON.stringify(repoRoot)};
+const tempRoot = ${JSON.stringify(tempRoot)};
+const args = process.argv.slice(2);
+
+const mounts = [];
+let imageIndex = -1;
+for (let i = 1; i < args.length; i += 1) {
+	const token = args[i];
+	if (token === '-v' && args[i + 1]) {
+		mounts.push(args[i + 1]);
+		i += 1;
+	} else if (
+		(token === '--network' || token === '--entrypoint' || token === '--env-file' || token === '-e') &&
+		args[i + 1]
+	) {
+		i += 1;
+	} else if (!token.startsWith('-')) {
+		imageIndex = i;
+		break;
+	}
+}
+
+if (imageIndex === -1 || imageIndex + 1 >= args.length) {
+	process.exit(0);
+}
+
+const cmdArgs = args.slice(imageIndex + 1);
+const containerRoot = mkdtempSync(join(tempRoot, 'container-app-'));
+try {
+	symlinkSync(join(repoRoot, 'package.json'), join(containerRoot, 'package.json'));
+	symlinkSync(join(repoRoot, 'node_modules'), join(containerRoot, 'node_modules'));
+	for (const spec of mounts) {
+		const [hostPath, containerPath] = spec.split(':');
+		if (hostPath && containerPath?.startsWith('/app/')) {
+			cpSync(hostPath, join(containerRoot, containerPath.slice('/app/'.length)), {
+				recursive: true
+			});
+		}
+	}
+	let mappedScript = false;
+	const mappedArgs = cmdArgs.map((arg) => {
+		if (!mappedScript && arg !== '--') {
+			mappedScript = true;
+			if (arg.startsWith('/app/')) {
+				return join(containerRoot, arg.slice('/app/'.length));
+			}
+		}
+		return arg;
+	});
+	const child = spawnSync(process.execPath, mappedArgs, {
+		cwd: containerRoot,
+		stdio: 'inherit',
+		env: {
+			PATH: process.env.PATH ?? '/usr/bin:/bin',
+			HOME: process.env.HOME ?? tempRoot,
+			NODE_ENV: 'production',
+			HOST: '0.0.0.0',
+			PORT: '3000'
+		}
+	});
+	process.exit(child.status ?? 1);
+} finally {
+	rmSync(containerRoot, { recursive: true, force: true });
+}
+`,
+			{ mode: 0o644 }
+		);
 
 		writeFileSync(
 			join(binDir, 'docker'),
@@ -108,6 +189,9 @@ if [[ "\${1:-}" == 'inspect' ]]; then
 	fi
 	printf '%s\\n' "\${FARIN_TEST_CONTAINER_HEALTH:-healthy}"
 	exit 0
+fi
+if [[ "\${1:-}" == 'run' ]]; then
+	exec ${JSON.stringify(process.execPath)} ${JSON.stringify(dockerRunHelperPath)} "$@"
 fi
 exit 0
 `,
@@ -235,7 +319,34 @@ exec /usr/bin/install "\${args[@]}"
 				encoding: 'utf8'
 			});
 
-		fn({
+		/**
+		 * @param {string} ref
+		 * @param {string} sha
+		 * @param {Record<string, string>} [extraEnv]
+		 * @returns {Promise<{ status: number | null; stdout: string; stderr: string }>}
+		 */
+		const runDeployAsync = (ref, sha, extraEnv = {}) =>
+			new Promise((resolve, reject) => {
+				const child = spawn('bash', [harnessScriptPath], {
+					env: { ...gitEnv, ...extraEnv },
+					stdio: ['pipe', 'pipe', 'pipe']
+				});
+				let stdout = '';
+				let stderr = '';
+				child.stdout.on('data', (chunk) => {
+					stdout += chunk.toString();
+				});
+				child.stderr.on('data', (chunk) => {
+					stderr += chunk.toString();
+				});
+				child.once('error', reject);
+				child.stdin.end(`${ref}\n${sha}\n`);
+				child.once('close', (status) => {
+					resolve({ status, stdout, stderr });
+				});
+			});
+
+		const outcome = fn({
 			tempRoot,
 			originDir,
 			authorDir,
@@ -244,10 +355,20 @@ exec /usr/bin/install "\${args[@]}"
 			stateFile,
 			dockerLogFile,
 			gitEnv,
-			runDeploy
+			runDeploy,
+			runDeployAsync
 		});
+		if (outcome && typeof (/** @type {any} */ (outcome).then) === 'function') {
+			asyncPending = true;
+			return /** @type {any} */ (outcome).finally(() => {
+				rmSync(tempRoot, { recursive: true, force: true });
+			});
+		}
+		return outcome;
 	} finally {
-		rmSync(tempRoot, { recursive: true, force: true });
+		if (!asyncPending) {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
 	}
 }
 
@@ -507,31 +628,187 @@ test('deploy-release.sh deploys fast-forward main and revert commits while rejec
 	);
 });
 
-test('ops/farin/deploy-release.sh runs scripts/publish-3fp-site.mjs after health checks when SUPABASE_SERVICE_ROLE_KEY is set', () => {
-	withFarinDeployHarness(({ authorDir, dockerLogFile, etcDir, gitEnv, runDeploy }) => {
-		mkdirSync(join(authorDir, 'scripts'), { recursive: true });
-		mkdirSync(join(authorDir, 'src'), { recursive: true });
-		writeFileSync(join(authorDir, 'scripts/publish-3fp-site.mjs'), '// sync stub\n');
-		writeFileSync(join(authorDir, 'src/index.js'), '// src stub\n');
-		writeFileSync(
-			join(etcDir, 'production.env'),
-			'NODE_ENV=production\nSUPABASE_SERVICE_ROLE_KEY=test-service-role-secret\n',
-			{ mode: 0o600 }
-		);
+test('ops/farin/deploy-release.sh executes scripts/publish-3fp-site.mjs against PostgREST via --env-file - and rolls back on sync failure', async () => {
+	await withFarinDeployHarness(
+		async ({
+			authorDir,
+			checkoutDir,
+			stateFile,
+			dockerLogFile,
+			etcDir,
+			gitEnv,
+			runDeployAsync
+		}) => {
+			/** @type {Array<{ method: string; url: string; apikey: string; auth: string; body: any }>} */
+			const requests = [];
+			let failUpsert = false;
 
-		git(authorDir, ['add', '.'], gitEnv);
-		git(authorDir, ['commit', '-m', 'Add publish-3fp-site sync'], gitEnv);
-		const c2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
-		git(authorDir, ['push', 'origin', 'HEAD:refs/heads/main'], gitEnv);
+			const server = http.createServer((req, res) => {
+				/** @type {Buffer[]} */
+				const chunks = [];
+				req.on('data', (chunk) => chunks.push(chunk));
+				req.on('end', () => {
+					const rawBody = Buffer.concat(chunks).toString('utf8');
+					const parsedBody = rawBody ? JSON.parse(rawBody) : null;
+					requests.push({
+						method: req.method || 'GET',
+						url: req.url || '/',
+						apikey: String(req.headers['apikey'] || ''),
+						auth: String(req.headers['authorization'] || ''),
+						body: parsedBody
+					});
 
-		const result = runDeploy('refs/heads/main', c2);
-		assert.equal(result.status, 0, result.stderr);
-		const dockerLog = readFileSync(dockerLogFile, 'utf8');
-		assert.match(
-			dockerLog,
-			/run --rm --network supabase_default .*\/app\/scripts\/publish-3fp-site\.mjs --allow-missing-group/
-		);
-	});
+					const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+					const wantsObject = String(req.headers['accept'] || '').includes(
+						'application/vnd.pgrst.object+json'
+					);
+
+					if (parsedUrl.pathname === '/rest/v1/groups' && req.method === 'GET') {
+						const group = { id: 'group-3fp', slug: '3-feet-please', name: '3 Feet Please' };
+						res.writeHead(200, { 'content-type': 'application/json' });
+						res.end(JSON.stringify(wantsObject ? group : [group]));
+						return;
+					}
+
+					if (parsedUrl.pathname === '/rest/v1/group_site_configs' && req.method === 'GET') {
+						res.writeHead(200, { 'content-type': 'application/json' });
+						res.end(
+							JSON.stringify([
+								{
+									group_id: 'group-3fp',
+									background_style: 'void',
+									sections: { join: true }
+								}
+							])
+						);
+						return;
+					}
+
+					if (parsedUrl.pathname === '/rest/v1/group_site_configs' && req.method === 'POST') {
+						if (failUpsert) {
+							res.writeHead(500, { 'content-type': 'application/json' });
+							res.end(JSON.stringify({ message: 'PostgREST write failure' }));
+							return;
+						}
+						const row = Array.isArray(parsedBody) ? parsedBody[0] : parsedBody;
+						const saved = {
+							group_id: row.group_id,
+							published: row.published,
+							updated_at: row.updated_at,
+							site_pages: row.site_pages
+						};
+						res.writeHead(201, { 'content-type': 'application/json' });
+						res.end(JSON.stringify(wantsObject ? saved : [saved]));
+						return;
+					}
+
+					res.writeHead(404);
+					res.end();
+				});
+			});
+
+			await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(null)));
+			try {
+				const address = server.address();
+				assert.ok(address && typeof address === 'object');
+				const internalSupabaseUrl = `http://127.0.0.1:${address.port}`;
+
+				mkdirSync(join(authorDir, 'scripts'), { recursive: true });
+				mkdirSync(join(authorDir, 'src'), { recursive: true });
+				cpSync(
+					join(repoRoot, 'scripts/publish-3fp-site.mjs'),
+					join(authorDir, 'scripts/publish-3fp-site.mjs')
+				);
+				cpSync(join(repoRoot, 'src/lib'), join(authorDir, 'src/lib'), {
+					recursive: true,
+					filter: (src) => !src.endsWith('.test.js')
+				});
+
+				git(authorDir, ['add', '.'], gitEnv);
+				git(authorDir, ['commit', '-m', 'Add real publish-3fp-site sync'], gitEnv);
+				const c2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+				git(authorDir, ['push', 'origin', 'HEAD:refs/heads/main'], gitEnv);
+
+				// Empty quoted SUPABASE_SERVICE_ROLE_KEY skips container execution.
+				writeFileSync(
+					join(etcDir, 'build.env'),
+					'PUBLIC_URL_BASE="https://3fp.org"\nPUBLIC_SUPABASE_URL="https://supabase.3fp.org"',
+					{ mode: 0o600 }
+				);
+				writeFileSync(
+					join(etcDir, 'production.env'),
+					'NODE_ENV=production\nexport SUPABASE_SERVICE_ROLE_KEY="" # empty\n',
+					{ mode: 0o600 }
+				);
+				const c1 = git(authorDir, ['rev-parse', 'HEAD~1'], gitEnv);
+				const emptyKeyDeploy = await runDeployAsync('refs/heads/main', c1);
+				assert.equal(emptyKeyDeploy.status, 0, emptyKeyDeploy.stderr);
+				assert.doesNotMatch(readFileSync(dockerLogFile, 'utf8'), /^run /m);
+				assert.equal(requests.length, 0);
+
+				// Exported & quoted env values with internal SUPABASE_URL rewrite execute real PostgREST sync.
+				writeFileSync(dockerLogFile, '');
+				writeFileSync(
+					join(etcDir, 'production.env'),
+					[
+						'NODE_ENV=production',
+						`export SUPABASE_URL="${internalSupabaseUrl}" # internal kong`,
+						"export SUPABASE_SERVICE_ROLE_KEY='test-service-role-secret' # secret",
+						''
+					].join('\n'),
+					{ mode: 0o600 }
+				);
+
+				const syncedDeploy = await runDeployAsync('refs/heads/main', c2);
+				assert.equal(syncedDeploy.status, 0, syncedDeploy.stderr);
+				assert.equal(readFileSync(stateFile, 'utf8'), `${c2}\n`);
+
+				const dockerLog = readFileSync(dockerLogFile, 'utf8');
+				assert.match(
+					dockerLog,
+					/run --rm -i --network supabase_default .*\/app\/scripts\/publish-3fp-site\.mjs --env-file - --allow-missing-group/
+				);
+				assert.doesNotMatch(dockerLog, /run [^\n]*--env-file ['/]/);
+
+				assert.equal(requests.length, 3);
+				for (const req of requests) {
+					assert.equal(req.apikey, 'test-service-role-secret');
+					assert.equal(req.auth, 'Bearer test-service-role-secret');
+				}
+				assert.match(requests[0].url, /^\/rest\/v1\/groups\?.*slug=eq\.3-feet-please/);
+				assert.match(requests[1].url, /^\/rest\/v1\/group_site_configs\?.*group_id=eq\.group-3fp/);
+				assert.match(requests[2].url, /^\/rest\/v1\/group_site_configs\?.*on_conflict=group_id/);
+				assert.equal(requests[2].body.background_style, 'cinematic');
+				assert.equal(requests[2].body.published, true);
+
+				// Non-zero sync exit fails closed, rolls back checkout & last-successful-commit, and allows retry.
+				writeFileSync(join(authorDir, 'version.txt'), 'v3-sync-failure\n');
+				git(authorDir, ['add', 'version.txt'], gitEnv);
+				git(authorDir, ['commit', '-m', 'Advance to v3'], gitEnv);
+				const c3 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+				git(authorDir, ['push', 'origin', 'HEAD:refs/heads/main'], gitEnv);
+
+				failUpsert = true;
+				const failedSyncDeploy = await runDeployAsync('refs/heads/main', c3);
+				assert.equal(failedSyncDeploy.status, 1);
+				assert.match(
+					failedSyncDeploy.stderr,
+					/Failed to sync 3-feet-please site config; restoring the previous image\./
+				);
+				assert.doesNotMatch(failedSyncDeploy.stderr, /Warning: failed to sync/);
+				assert.equal(readFileSync(stateFile, 'utf8'), `${c2}\n`);
+				assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c2);
+
+				failUpsert = false;
+				const retriedDeploy = await runDeployAsync('refs/heads/main', c3);
+				assert.equal(retriedDeploy.status, 0, retriedDeploy.stderr);
+				assert.equal(readFileSync(stateFile, 'utf8'), `${c3}\n`);
+				assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c3);
+			} finally {
+				await new Promise((resolve) => server.close(() => resolve(null)));
+			}
+		}
+	);
 });
 
 test('deploy-farin workflow shell steps gate external checks on Deployed refs/heads/main at and propagate SSH failures', () => {
