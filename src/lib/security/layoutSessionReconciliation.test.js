@@ -1171,7 +1171,7 @@ test('+layout.svelte clears local session on explicit 401/403 rejected credentia
 			true,
 			'Expected stale server-authenticated page data to refresh after 401 rejection'
 		);
-		assert.equal(await page.locator('button[aria-label="Open profile menu"]').count(), 0);
+		assert.equal(await page.locator('button.profile-trigger').count(), 0);
 		await page
 			.locator('header')
 			.getByRole('button', { name: /Log in/i })
@@ -1188,7 +1188,7 @@ test('+layout.svelte clears local session on explicit 401/403 rejected credentia
 		async ({ context, page }) => {
 			resetState();
 			await page.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
-			await page.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await page.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 			await page.waitForFunction(
 				(expectedId) =>
 					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -1311,7 +1311,7 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 			0,
 			'Must NOT sign out of Supabase on transport or 503 transient failure'
 		);
-		await page.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 5000 });
+		await page.locator('button.profile-trigger').waitFor({ timeout: 5000 });
 
 		// Restore upstream auth -> scheduled backoff retry in +layout.svelte syncs cookie, refreshes pageData, and loads header profile
 		state.transientUserStatus = null;
@@ -1321,11 +1321,9 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 			TEST_USER.id,
 			{ timeout: 10000 }
 		);
-		await page
-			.locator('button[aria-label="Open profile menu"]', { hasText: 'Alex Rider' })
-			.waitFor({
-				timeout: 5000
-			});
+		await page.locator('button.profile-trigger', { hasText: 'Alex Rider' }).waitFor({
+			timeout: 5000
+		});
 		assert.equal(
 			state.sessionRequests.some((entry) => entry.method === 'DELETE'),
 			false,
@@ -1663,7 +1661,7 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 			assert.equal(await bloodTypeSelect.inputValue(), 'B-');
 
 			// Sign-out identity change (SECOND_USER -> null) clears authenticated workspace
-			await page.locator('button[aria-label="Open profile menu"]').click();
+			await page.locator('button.profile-trigger').click();
 			await page.getByRole('menuitem', { name: /Log out/i }).click();
 			await page.waitForFunction(
 				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
@@ -1690,7 +1688,7 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 		async ({ context, page }) => {
 			resetState();
 			await page.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
-			await page.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await page.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 			await page.waitForFunction(
 				(expectedId) =>
 					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -1720,7 +1718,7 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 			);
 
 			// Click Log out while POST /api/auth/session is deterministically held in flight
-			await page.locator('button[aria-label="Open profile menu"]').click();
+			await page.locator('button.profile-trigger').click();
 			await page.getByRole('menuitem', { name: /Log out/i }).click();
 
 			const deadlineLogoutStarted = Date.now() + 10000;
@@ -1805,7 +1803,7 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 
 			// Hydrate both Tab B (/ride/new) and Tab A (/profile) so both hold authenticated server state
 			await pageB.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
-			await pageB.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await pageB.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 			await pageB.waitForFunction(
 				(expectedId) =>
 					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -1815,7 +1813,7 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 
 			const pageA = await crossContext.newPage();
 			await pageA.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
-			await pageA.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await pageA.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 			await pageA.waitForFunction(
 				(expectedId) =>
 					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -1846,7 +1844,7 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 			);
 
 			// Log out from Tab B while Tab A's POST /api/auth/session is deterministically held in flight
-			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.locator('button.profile-trigger').click();
 			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
 
 			const deadlineCrossLogoutStarted = Date.now() + 10000;
@@ -1962,7 +1960,7 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 
 		const pageB = await context.newPage();
 		await pageB.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
-		await pageB.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+		await pageB.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 		await pageB.waitForFunction(
 			(expectedId) =>
 				document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -1972,7 +1970,7 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 
 		const pageA = await context.newPage();
 		await pageA.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
-		await pageA.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+		await pageA.locator('button.profile-trigger').waitFor({ timeout: 10000 });
 		await pageA.waitForFunction(
 			(expectedId) =>
 				document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
@@ -2007,7 +2005,7 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 			await delayedPost.entered;
 			assert.equal(state.inFlightSessionPosts, 1, 'Expected Tab A delayed POST to be in flight');
 
-			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.locator('button.profile-trigger').click();
 			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
 			const logoutDeadline = Date.now() + 10000;
 			while (
@@ -2117,7 +2115,7 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 			await delayedLogoutPost.entered;
 			assert.equal(state.inFlightSessionPosts, 1, 'Expected Tab A second delayed POST in flight');
 
-			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.locator('button.profile-trigger').click();
 			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
 			const secondLogoutDeadline = Date.now() + 10000;
 			while (

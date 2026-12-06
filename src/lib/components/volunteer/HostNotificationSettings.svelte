@@ -32,26 +32,32 @@
 		<div class="bg-surface-200-800/30 flex min-h-12 items-center gap-4 px-4 py-3">
 			<Toggle
 				name="host-register"
-				ariaLabel="Notify hosts when a volunteer signs up"
+				ariaLabelledby="host-notify-register-label host-notify-register-desc"
 				checked={registerEnabled}
 				disabled={!isInteractive}
 				onChange={(v) => handleToggle('register', v)}
 			/>
 			<p>
-				New sign-up<span class="ml-2 text-xs opacity-60">When a volunteer registers</span>
+				<span id="host-notify-register-label">New sign-up</span><span
+					id="host-notify-register-desc"
+					class="ml-2 text-xs opacity-60">When a volunteer registers</span
+				>
 			</p>
 		</div>
 
 		<div class="bg-surface-200-800/30 flex min-h-12 items-center gap-4 px-4 py-3">
 			<Toggle
 				name="host-cancel"
-				ariaLabel="Notify hosts when a volunteer cancels"
+				ariaLabelledby="host-notify-cancel-label host-notify-cancel-desc"
 				checked={cancelEnabled}
 				disabled={!isInteractive}
 				onChange={(v) => handleToggle('cancel', v)}
 			/>
 			<p>
-				Cancellation <span class="ml-2 text-xs opacity-60">When a volunteer backs out</span>
+				<span id="host-notify-cancel-label">Cancellation</span>
+				<span id="host-notify-cancel-desc" class="ml-2 text-xs opacity-60"
+					>When a volunteer backs out</span
+				>
 			</p>
 		</div>
 	</div>

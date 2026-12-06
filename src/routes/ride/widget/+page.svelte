@@ -732,13 +732,13 @@
 						type="button"
 						class={`toggle-switch ${showUserFilters ? 'is-on' : ''}`}
 						role="switch"
-						aria-label="Toggle end-user filters"
+						aria-labelledby="widget-flag-user-filters"
 						aria-checked={showUserFilters}
 						onclick={() => (showUserFilters = !showUserFilters)}
 					>
-						<span></span>
+						<span aria-hidden="true"></span>
 					</button>
-					<span>Allow end-user filters</span>
+					<span id="widget-flag-user-filters">Allow end-user filters</span>
 				</label>
 
 				<label class="feature-flag-card">
@@ -746,13 +746,13 @@
 						type="button"
 						class={`toggle-switch ${showAddButton ? 'is-on' : ''}`}
 						role="switch"
-						aria-label="Toggle add event button"
+						aria-labelledby="widget-flag-add-button"
 						aria-checked={showAddButton}
 						onclick={() => (showAddButton = !showAddButton)}
 					>
-						<span></span>
+						<span aria-hidden="true"></span>
 					</button>
-					<span>Show Add event button</span>
+					<span id="widget-flag-add-button">Show Add event button</span>
 				</label>
 
 				<label class="feature-flag-card">
@@ -760,13 +760,13 @@
 						type="button"
 						class={`toggle-switch ${difficultyColors ? 'is-on' : ''}`}
 						role="switch"
-						aria-label="Toggle difficulty color coding"
+						aria-labelledby="widget-flag-difficulty-colors"
 						aria-checked={difficultyColors}
 						onclick={() => (difficultyColors = !difficultyColors)}
 					>
-						<span></span>
+						<span aria-hidden="true"></span>
 					</button>
-					<span>Color code by difficulty + legend</span>
+					<span id="widget-flag-difficulty-colors">Color code by difficulty + legend</span>
 				</label>
 
 				<label class="feature-flag-card">
@@ -774,13 +774,13 @@
 						type="button"
 						class={`toggle-switch ${prefixCity ? 'is-on' : ''}`}
 						role="switch"
-						aria-label="Toggle city prefix"
+						aria-labelledby="widget-flag-prefix-city"
 						aria-checked={prefixCity}
 						onclick={() => (prefixCity = !prefixCity)}
 					>
-						<span></span>
+						<span aria-hidden="true"></span>
 					</button>
-					<span>Prefix ride titles with city name</span>
+					<span id="widget-flag-prefix-city">Prefix ride titles with city name</span>
 				</label>
 			</div>
 		</div>

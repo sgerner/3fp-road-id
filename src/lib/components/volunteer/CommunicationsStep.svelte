@@ -1283,12 +1283,14 @@
 								<div class="flex min-h-11 items-center gap-3">
 									<Toggle
 										name={`email-confirm-toggle-${email.id}`}
-										ariaLabel="Require attendance confirmation"
+										ariaLabelledby={`email-confirm-${email.id} email-confirm-label-${email.id}`}
 										checked={email.requireConfirmation}
 										onChange={(v) =>
 											handleConfirmationChange({ currentTarget: { checked: v } }, email)}
 									/>
-									<span class="text-surface-800-200 text-sm">Require attendance confirmation</span>
+									<span id={`email-confirm-label-${email.id}`} class="text-surface-800-200 text-sm"
+										>Require attendance confirmation</span
+									>
 								</div>
 							</div>
 						{/if}

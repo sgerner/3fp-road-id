@@ -2227,7 +2227,7 @@
 															for={`account-name-${account.id}`}
 															class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
 														>
-															Account
+															Account<span class="sr-only"> name for {account.name}</span>
 														</label>
 														<input
 															id={`account-name-${account.id}`}
@@ -2238,7 +2238,6 @@
 															onchange={requestInlineSave}
 															autocomplete="off"
 															spellcheck="false"
-															aria-label={`Account name for ${account.name}`}
 														/>
 													</div>
 													<div class="flex min-w-0 flex-col gap-1">
@@ -2246,7 +2245,7 @@
 															for={`account-code-${account.id}`}
 															class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
 														>
-															Code
+															Code<span class="sr-only">, account number for {account.name}</span>
 														</label>
 														<input
 															id={`account-code-${account.id}`}
@@ -2257,7 +2256,6 @@
 															onchange={requestInlineSave}
 															autocomplete="off"
 															spellcheck="false"
-															aria-label={`Account number for ${account.name}`}
 														/>
 													</div>
 													<div class="flex min-w-0 flex-col gap-1 sm:col-span-2 2xl:col-span-1">
@@ -2265,14 +2263,13 @@
 															for={`account-bucket-${account.id}`}
 															class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
 														>
-															Bucket
+															Bucket<span class="sr-only"> for {account.name}</span>
 														</label>
 														<select
 															id={`account-bucket-${account.id}`}
 															data-bucket-select-id={account.id}
 															name="displayGroup"
 															value={group.displayGroup}
-															aria-label={`Bucket for ${account.name}`}
 															onchange={(event) => handleAccountBucketChange(event, account, kind)}
 															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2"
 														>
@@ -2418,12 +2415,11 @@
 				>
 					{#snippet actions()}
 						<label class="flex flex-wrap items-center gap-2 text-xs font-semibold">
-							<span>Fiscal year</span>
+							<span>Fiscal year<span class="sr-only">, budget</span></span>
 							<select
 								class="select preset-tonal-surface h-9 text-sm"
 								value={selectedYear}
 								onchange={changeBudgetYear}
-								aria-label="Budget fiscal year"
 							>
 								{#each fiscalYearOptions as fiscalYear}
 									<option value={fiscalYear}>FY {fiscalYear}</option>
@@ -2965,7 +2961,9 @@
 				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 					<!-- Search -->
 					<label class="label flex flex-col gap-1.5">
-						<span class="text-surface-700-300 text-xs font-semibold">Search</span>
+						<span class="text-surface-700-300 text-xs font-semibold"
+							>Search<span class="sr-only"> transactions</span></span
+						>
 						<div class="relative">
 							<span
 								class="text-surface-500 pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3"
@@ -2975,7 +2973,6 @@
 							<input
 								class="input preset-tonal-surface pl-9"
 								type="search"
-								aria-label="Search transactions"
 								placeholder="Search descriptions…"
 								value={transactionSearch}
 								oninput={(event) => {

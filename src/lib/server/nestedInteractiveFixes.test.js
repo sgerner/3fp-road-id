@@ -169,6 +169,7 @@ test('Target route and volunteer management templates enforce isolated interacti
 	assert.doesNotMatch(signupSource, /<svelte:window\s+onclick=\{closeMenus\}/);
 	assert.doesNotMatch(signupSource, /stopPropagation/);
 	assert.match(signupSource, /aria-expanded=\{isExpanded\}/);
-	assert.match(signupSource, /aria-label=\{detailsAriaLabel\}/);
+	assert.doesNotMatch(signupSource, /aria-label=\{detailsAriaLabel\}/);
+	assert.match(signupSource, /class="sr-only">\{detailsSrSuffix\}<\/span>/);
 	assert.match(signupSource, /min-h-\[44px\]\s+min-w-\[44px\]/);
 });

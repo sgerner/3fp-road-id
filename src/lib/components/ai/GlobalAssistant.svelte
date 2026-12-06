@@ -2134,7 +2134,7 @@
 					for="assistant-message-input"
 					class="text-surface-300 mb-1.5 block text-[10px] font-bold tracking-[0.18em] uppercase"
 				>
-					Ask 3FP Assistant
+					Ask 3FP Assistant<span class="sr-only"> ({activeModeMeta?.tabLabel || 'AI'})</span>
 				</label>
 				<div class="flex items-end gap-2">
 					<textarea
@@ -2147,7 +2147,6 @@
 						maxlength={maxInputLength}
 						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full resize-none rounded-none border-2 p-2.5 text-sm focus:ring-0 focus:outline-none pointer-coarse:min-h-11"
 						disabled={sending}
-						aria-label={`Message to 3FP Assistant (${activeModeMeta?.tabLabel || 'AI'})`}
 						onkeydown={handleInputKeydown}></textarea>
 					<button
 						type="submit"

@@ -1312,25 +1312,21 @@
 										showUserMenu = !showUserMenu;
 									}}
 									onkeydown={onUserMenuTriggerKeydown}
-									aria-label="Open profile menu"
 									aria-expanded={showUserMenu}
 									aria-haspopup="menu"
 								>
-									<span class="profile-avatar">
+									<span class="profile-avatar" aria-hidden="true">
 										{#if profileImageUrl}
-											<img
-												src={profileImageUrl}
-												alt={`${profileDisplayName || 'User'} profile photo`}
-												class="h-full w-full object-cover"
-											/>
+											<img src={profileImageUrl} alt="" class="h-full w-full object-cover" />
 										{:else}
 											<span>{profileInitials}</span>
 										{/if}
 									</span>
-									<span class="text-sm font-semibold max-md:hidden">
+									<span class="text-sm font-semibold max-md:sr-only">
 										{profileDisplayName}
 									</span>
-									<IconChevronDown class="h-4 w-4 opacity-70 max-md:hidden" />
+									<span class="sr-only">, open profile menu</span>
+									<IconChevronDown class="h-4 w-4 opacity-70 max-md:hidden" aria-hidden="true" />
 								</button>
 								{#if showUserMenu}
 									<div

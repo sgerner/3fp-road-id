@@ -430,11 +430,10 @@
 							class="ai-clear-btn"
 							type="button"
 							onclick={resetAiChat}
-							aria-label="Clear conversation"
 							title="Clear conversation"
 						>
-							<IconRefreshCw class="h-3.5 w-3.5" />
-							<span>Clear</span>
+							<IconRefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Clear<span class="sr-only"> conversation</span></span>
 						</button>
 					</div>
 
@@ -604,10 +603,12 @@
 						{/if}
 					</div>
 					<div class="visibility-text">
-						<span class="visibility-title"
-							>{formIsPrivate ? 'Private Update' : 'Public Update'}</span
+						<span id="update-visibility-label" class="visibility-title"
+							>{formIsPrivate ? 'Private Update' : 'Public Update'}<span class="sr-only"
+								>, private update mode</span
+							></span
 						>
-						<span class="visibility-description">
+						<span id="update-visibility-description" class="visibility-description">
 							{formIsPrivate
 								? "Members-only update. Hidden from your group's public news page and public links."
 								: "Published on your group's news page and visible to the public."}
@@ -617,13 +618,16 @@
 						<input
 							type="checkbox"
 							name="isPrivate"
-							aria-label="Private update"
+							role="switch"
+							aria-checked={formIsPrivate}
+							aria-labelledby="update-visibility-label"
+							aria-describedby="update-visibility-description"
 							checked={formIsPrivate}
 							onchange={(event) => {
 								formIsPrivate = event.currentTarget.checked;
 							}}
 						/>
-						<span class="switch-track">
+						<span class="switch-track" aria-hidden="true">
 							<span class="switch-thumb"></span>
 						</span>
 					</label>
@@ -657,21 +661,26 @@
 									<IconMail class="h-4 w-4" />
 								</div>
 								<div class="audience-title-group">
-									<span class="audience-title">Email Members</span>
-									<span class="audience-count">{audienceMemberCount || 0} recipients</span>
+									<span id="update-audience-label" class="audience-title">Email Members</span>
+									<span id="update-audience-count" class="audience-count"
+										>{audienceMemberCount || 0} recipients</span
+									>
 								</div>
 							</div>
 							<label class="audience-toggle" title="Email members when publishing">
 								<input
 									type="checkbox"
 									name="emailMembers"
-									aria-label="Email members"
+									role="switch"
+									aria-checked={formEmailMembers}
+									aria-labelledby="update-audience-label"
+									aria-describedby="update-audience-count"
 									checked={formEmailMembers}
 									onchange={(event) => {
 										formEmailMembers = event.currentTarget.checked;
 									}}
 								/>
-								<span class="switch-track">
+								<span class="switch-track" aria-hidden="true">
 									<span class="switch-thumb"></span>
 								</span>
 							</label>

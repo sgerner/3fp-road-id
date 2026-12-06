@@ -153,8 +153,10 @@
 
 			<div class="border-surface-800 flex flex-col border-t-2">
 				<div class="border-surface-800 flex items-center justify-between gap-3 border-b py-4">
-					<span class="text-sm font-black tracking-wide uppercase">Phone</span>
-					<Toggle ariaLabel="Show phone number on signature" bind:checked={form.showPhone} />
+					<span id="signature-show-phone-label" class="text-sm font-black tracking-wide uppercase"
+						>Phone<span class="sr-only">, show on signature</span></span
+					>
+					<Toggle ariaLabelledby="signature-show-phone-label" bind:checked={form.showPhone} />
 				</div>
 				<div class="border-surface-800 border-b py-4">
 					<input
@@ -166,8 +168,10 @@
 					/>
 				</div>
 				<div class="border-surface-800 flex items-center justify-between gap-3 border-b py-4">
-					<span class="text-sm font-black tracking-wide uppercase">Address</span>
-					<Toggle ariaLabel="Show address on signature" bind:checked={form.showAddress} />
+					<span id="signature-show-address-label" class="text-sm font-black tracking-wide uppercase"
+						>Address<span class="sr-only">, show on signature</span></span
+					>
+					<Toggle ariaLabelledby="signature-show-address-label" bind:checked={form.showAddress} />
 				</div>
 			</div>
 		</section>
