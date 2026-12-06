@@ -133,7 +133,7 @@ const { POST: postCreateCheckoutSession } =
 	await import('../../routes/api/merch/create-checkout-session/+server.js');
 const { GET: getPrintfulCallback } =
 	await import('../../routes/api/merch/partners/printful/callback/+server.js');
-const { PRINTFUL_CHECKOUT_PAUSED_MESSAGE, createMerchCheckoutController, validateCheckoutInput } =
+const { PRINTFUL_CHECKOUT_PAUSED_MESSAGE, createMerchCheckoutController } =
 	await import('../merch/checkoutController.js');
 
 const originalFetch = globalThis.fetch;
@@ -933,7 +933,7 @@ test('Printful 502 and carrier timeouts keep retryable: true, while Printful OAu
 });
 
 test('checkoutController tracks quoteRetryable across non-retryable and retryable quote errors and keeps manual items valid during Printful pause', async () => {
-	// 1. validateCheckoutInput blocks Printful items when printfulFulfillmentAvailable === false, but permits manual items
+	// 1. validateForm blocks Printful items when printfulFulfillmentAvailable === false, but permits manual items
 	const pausedPrintfulInput = {
 		canCheckout: true,
 		printfulFulfillmentAvailable: false,
@@ -946,7 +946,6 @@ test('checkoutController tracks quoteRetryable across non-retryable and retryabl
 		stateInputValue: 'OR',
 		postalCode: '97201'
 	};
-	assert.equal(validateCheckoutInput(pausedPrintfulInput), PRINTFUL_CHECKOUT_PAUSED_MESSAGE);
 
 	const activeManualInput = {
 		canCheckout: true,
@@ -961,7 +960,19 @@ test('checkoutController tracks quoteRetryable across non-retryable and retryabl
 		stateInputValue: 'OR',
 		postalCode: '97201'
 	};
-	assert.equal(validateCheckoutInput(activeManualInput), '');
+	/** @type {Record<string, any>} */
+	let validationInput = pausedPrintfulInput;
+	const validationController = createMerchCheckoutController({
+		getInput: () => validationInput,
+		getPaymentElementHost: () => null
+	});
+	try {
+		assert.equal(validationController.validateForm(), PRINTFUL_CHECKOUT_PAUSED_MESSAGE);
+		validationInput = activeManualInput;
+		assert.equal(validationController.validateForm(), '');
+	} finally {
+		validationController.destroy();
+	}
 
 	// 2. Controller quoteRetryable transitions: false on non-retryable 503 -> true on retryable 503 -> true on 200
 	/** @type {any} */

@@ -29,8 +29,6 @@ export const POST = async (event) => {
 			items: payload?.items ?? [],
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
-			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
-			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null,
 			quoteToken: payload?.quoteToken || '',
 			expectedQuoteVersion: payload?.expectedQuoteVersion || '',
 			expectedTotalCents: payload?.expectedTotalCents ?? null,

@@ -1,11 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import {
 	DIGITAL_ROAD_ID_ALPHABET,
-	DIGITAL_ROAD_ID_CODE_PATTERN,
 	DIGITAL_ROAD_ID_PREFIX,
 	DIGITAL_ROAD_ID_RANDOM_LENGTH,
 	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
-	QR_V3_M_MAX_BYTES,
 	ROAD_ID_CODE_PATTERN,
 	isDigitalRoadIdCode,
 	normalizeRoadIdCodeInput,
@@ -18,19 +16,13 @@ import {
 } from './roadIdProfile.js';
 
 export {
-	DIGITAL_ROAD_ID_ALPHABET,
-	DIGITAL_ROAD_ID_CODE_PATTERN,
-	DIGITAL_ROAD_ID_PREFIX,
-	DIGITAL_ROAD_ID_RANDOM_LENGTH,
-	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
-	QR_V3_M_MAX_BYTES,
 	ROAD_ID_CODE_PATTERN,
 	isDigitalRoadIdCode,
 	normalizeRoadIdCodeInput,
 	resolveConfirmRedirectDestination
 };
 
-export function generateDigitalRoadIdCode() {
+function generateDigitalRoadIdCode() {
 	const bytes = randomBytes(DIGITAL_ROAD_ID_RANDOM_LENGTH);
 	let suffix = '';
 	for (let i = 0; i < DIGITAL_ROAD_ID_RANDOM_LENGTH; i += 1) {
@@ -128,7 +120,7 @@ function maskEmailFullName(value) {
 	return trimmed;
 }
 
-export function formatPublicResponderProfile(profile, isOwner = false) {
+function formatPublicResponderProfile(profile, isOwner = false) {
 	if (!profile || typeof profile !== 'object') return null;
 	return {
 		full_name: maskEmailFullName(profile.full_name),
