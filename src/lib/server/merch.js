@@ -31,7 +31,7 @@ const US_FALLBACK_SHIPPING_OPTION_ID = 'US_STANDARD_FALLBACK';
 const UNIFORM_GUEST_LOOKUP_MISS_ERROR = 'No matching order could be verified with those details.';
 const UNIFORM_CONFIRMATION_AUTH_ERROR =
 	'Unable to verify access to this order. Use the link from your confirmation email or look up your order below.';
-export const PRINTFUL_PAUSED_SHOPPER_MESSAGE =
+const PRINTFUL_PAUSED_SHOPPER_MESSAGE =
 	'Apparel print fulfillment is temporarily paused while our team reconnects our print partner. Your cart and address are saved on this device.';
 const MERCH_DB_PAGE_SIZE = 1000;
 const MERCH_DB_MAX_PAGES = 100;
@@ -398,7 +398,7 @@ function isTransientPrintfulOAuthError(error) {
 }
 
 /** @param {any} error */
-export function isPrintfulReconnectRequiredError(error) {
+function isPrintfulReconnectRequiredError(error) {
 	if (!error) return false;
 	if (error?.printfulReconnectRequired === true || error?.code === 'printful_auth_required') {
 		return true;
@@ -412,7 +412,7 @@ export function isPrintfulReconnectRequiredError(error) {
  * @param {any} account
  * @param {number} [nowMs]
  */
-export function isPrintfulPartnerHealthy(store, account, nowMs = Date.now()) {
+function isPrintfulPartnerHealthy(store, account, nowMs = Date.now()) {
 	if (normalizePositiveInt(store?.printful_store_id, 0) <= 0) return false;
 	if (!account || account.disconnected_at) return false;
 	if (!cleanText(account.refresh_token, 4000)) return false;
@@ -1442,7 +1442,7 @@ export async function updatePrintfulStoreSelection({
  *
  * @param {{ storeSlug?: string, storeId?: string | null, supabase?: any, fetchImpl?: typeof fetch }} [options]
  */
-export async function rotatePrintfulTokensForStore({
+async function rotatePrintfulTokensForStore({
 	storeSlug = MAIN_STORE_SLUG,
 	storeId = null,
 	supabase: supabaseOverride = null,
