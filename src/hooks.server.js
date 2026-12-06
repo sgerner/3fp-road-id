@@ -61,6 +61,8 @@ function isFormContentType(contentType) {
 
 function isOriginlessFormWebhookAllowed(event, pathname) {
 	if (event.request.method !== 'POST') return false;
+	const requestOrigin = event.request.headers.get('origin');
+	if (requestOrigin && requestOrigin !== event.url.origin) return false;
 	if (event.route.id === '/api/groups/[slug]/email/unsubscribe/[token]') return true;
 	if (/^\/api\/groups\/[^/]+\/email\/unsubscribe\/[^/]+\/?$/.test(pathname)) return true;
 	if (pathname.startsWith('/api/webhooks/signalwire')) return true;
