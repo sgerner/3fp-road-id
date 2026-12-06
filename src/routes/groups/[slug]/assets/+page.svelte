@@ -17,7 +17,8 @@
 		buildGroupAssetSearchHref,
 		cleanGroupAssetSearchQuery,
 		filterGroupAssetsByQuery,
-		parseGroupAssetSearchParams
+		parseGroupAssetSearchParams,
+		resolveActiveThumbnailScrollLeft
 	} from '#lib/groups/assets';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { tick } from 'svelte';
@@ -59,8 +60,10 @@
 
 	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxThumbnailsEl = $state(null);
 	let lightboxIndex = $state(0);
-	/** @type {any[]} */
+	/** @type {Record<string, any>[]} */
 	let lightboxItems = $state([]);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
@@ -88,6 +91,47 @@
 	function lightboxThumbSrc(href) {
 		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
 	}
+
+	/**
+	 * @param {HTMLElement | null} container
+	 * @param {number} index
+	 * @param {number} total
+	 */
+	function syncThumbnailStripScroll(container, index, total) {
+		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
+		if (nextScrollLeft === null || !container) return;
+		container.scrollLeft = nextScrollLeft;
+	}
+
+	$effect(() => {
+		if (!lightboxItems.length || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const body = document.body;
+		const prevRootOverflow = root.style.overflow;
+		const prevBodyOverflow = body.style.overflow;
+		root.style.overflow = 'hidden';
+		body.style.overflow = 'hidden';
+		return () => {
+			root.style.overflow = prevRootOverflow;
+			body.style.overflow = prevBodyOverflow;
+		};
+	});
+
+	$effect(() => {
+		const index = lightboxIndex;
+		const total = lightboxItems.length;
+		const container = lightboxThumbnailsEl;
+		if (!container || total <= 1) return;
+		syncThumbnailStripScroll(container, index, total);
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled || lightboxThumbnailsEl !== container) return;
+			syncThumbnailStripScroll(container, lightboxIndex, lightboxItems.length);
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;
@@ -129,6 +173,7 @@
 		if (lightboxDialog && !lightboxDialog.open) {
 			lightboxDialog.showModal();
 		}
+		syncThumbnailStripScroll(lightboxThumbnailsEl, lightboxIndex, lightboxItems.length);
 	}
 
 	function closeLightbox() {
@@ -323,7 +368,7 @@
 						id="group-asset-search"
 						name="q"
 						type="search"
-						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
+						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 focus:outline-none pointer-coarse:text-base"
 						placeholder="Search {activeCategory === 'all'
 							? 'photos, files, and links'
 							: activeBucket?.label?.toLowerCase() || 'assets'}..."
@@ -708,7 +753,7 @@
 	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,88rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
 	onclose={handleLightboxClose}
 	onclick={(event) => {
-		if (event.target === lightboxDialog) closeLightbox();
+		if (event.target === event.currentTarget) closeLightbox();
 	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousImage();
@@ -725,7 +770,7 @@
 				</div>
 				<button
 					type="button"
-					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center"
+					class="lightbox-close bg-tertiary-500 text-surface-950 hover:bg-primary-500 cursor-pointer"
 					onclick={closeLightbox}
 					aria-label="Close lightbox"
 				>
@@ -756,7 +801,7 @@
 				{#if lightboxItems.length > 1}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+						class="lightbox-nav lightbox-nav-left bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer"
 						onclick={previousImage}
 						aria-label="Previous image"
 					>
@@ -764,7 +809,7 @@
 					</button>
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+						class="lightbox-nav lightbox-nav-right bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer"
 						onclick={nextImage}
 						aria-label="Next image"
 					>
@@ -774,7 +819,7 @@
 			</div>
 
 			{#if lightboxItems.length > 1}
-				<div class="lightbox-thumbnails">
+				<div bind:this={lightboxThumbnailsEl} class="lightbox-thumbnails">
 					{#each lightboxItems as asset, index (asset.id ?? asset.href ?? index)}
 						{@const miniSrc = lightboxThumbSrc(asset.href)}
 						<button
@@ -782,6 +827,7 @@
 							class="thumbnail {index === lightboxIndex ? 'active' : ''}"
 							onclick={() => (lightboxIndex = index)}
 							aria-label={`View image ${index + 1}`}
+							aria-current={index === lightboxIndex ? 'true' : undefined}
 						>
 							{#if miniSrc && !failedImageUrls[miniSrc]}
 								<img
@@ -816,6 +862,12 @@
 
 	.tab-link {
 		white-space: nowrap;
+	}
+
+	.search-input {
+		min-height: 2.75rem;
+		font-size: 0.9375rem;
+		border-radius: 0;
 	}
 
 	@media (pointer: coarse) {
@@ -889,7 +941,41 @@
 		opacity: 1;
 	}
 
+	.lightbox-close {
+		width: 2.75rem;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 0;
+	}
+
+	.lightbox-nav {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 3rem;
+		height: 3rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 0;
+	}
+
+	.lightbox-nav-left {
+		left: 0.5rem;
+	}
+
+	.lightbox-nav-right {
+		right: 0.5rem;
+	}
+
 	.lightbox-thumbnails {
+		position: relative;
 		display: flex;
 		gap: 0.5rem;
 		overflow-x: auto;
@@ -927,5 +1013,13 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+
+	@media (max-width: 640px) {
+		.lightbox-nav {
+			opacity: 1;
+			width: 2.75rem;
+			height: 2.75rem;
+		}
 	}
 </style>

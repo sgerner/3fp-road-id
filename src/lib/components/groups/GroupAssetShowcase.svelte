@@ -14,12 +14,14 @@
 	import {
 		buildGroupAssetSearchHref,
 		cleanGroupAssetSearchQuery,
-		filterGroupAssetsByQuery
+		filterGroupAssetsByQuery,
+		resolveActiveThumbnailScrollLeft
 	} from '#lib/groups/assets';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 
+	/** @type {{ slug?: string, groupSlug?: string, buckets?: Record<string, any>[] }} */
 	let { slug = '', groupSlug = '', buckets = [] } = $props();
 
 	/** @type {Record<string, boolean>} */
@@ -41,19 +43,83 @@
 	function photoThumbUrl(href) {
 		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
 	}
+
 	const DEFAULT_PREVIEW_COUNT = 3;
 	const PHOTO_PREVIEW_COUNT = 12;
 
 	let quickSearch = $state(cleanGroupAssetSearchQuery(page.url.searchParams.get('q')));
-	/** @type {HTMLDialogElement | null} */
-	let photoLightboxDialog = $state(null);
-	/** @type {any[]} */
+	let photoLightboxOpen = $state(false);
+	/** @type {Record<string, any>[]} */
 	let photoLightboxAssets = $state([]);
 	let photoLightboxIndex = $state(0);
+	/** @type {'single' | 'grid'} */
 	let photoLightboxMode = $state('single');
+
+	/** @type {HTMLDialogElement | null} */
+	let lightboxDialogEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxThumbnailsEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxTriggerEl = null;
 
 	const resolvedGroupSlug = $derived(slug || groupSlug || '');
 	const assetsPageBasePath = $derived(`/groups/${resolvedGroupSlug}/assets`);
+	const hasOpenModal = $derived(photoLightboxOpen && photoLightboxAssets.length > 0);
+
+	$effect(() => {
+		if (!lightboxDialogEl) return;
+		if (hasOpenModal) {
+			if (!lightboxDialogEl.open) {
+				lightboxDialogEl.showModal();
+			}
+		} else if (lightboxDialogEl.open) {
+			lightboxDialogEl.close();
+		}
+	});
+
+	$effect(() => {
+		if (!hasOpenModal || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const body = document.body;
+		const prevRootOverflow = root.style.overflow;
+		const prevBodyOverflow = body.style.overflow;
+		root.style.overflow = 'hidden';
+		body.style.overflow = 'hidden';
+		return () => {
+			root.style.overflow = prevRootOverflow;
+			body.style.overflow = prevBodyOverflow;
+		};
+	});
+
+	/**
+	 * @param {HTMLElement | null} container
+	 * @param {number} index
+	 * @param {number} total
+	 */
+	function syncThumbnailStripScroll(container, index, total) {
+		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
+		if (nextScrollLeft === null || !container) return;
+		container.scrollLeft = nextScrollLeft;
+	}
+
+	$effect(() => {
+		const isOpen = photoLightboxOpen;
+		const index = photoLightboxIndex;
+		const total = photoLightboxAssets.length;
+		const mode = photoLightboxMode;
+		const container = lightboxThumbnailsEl;
+		if (!isOpen || total <= 1 || !container) return;
+		void mode;
+		syncThumbnailStripScroll(container, index, total);
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled || !photoLightboxOpen || lightboxThumbnailsEl !== container) return;
+			syncThumbnailStripScroll(container, photoLightboxIndex, photoLightboxAssets.length);
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;
@@ -93,30 +159,45 @@
 		);
 	}
 
-	async function openPhotoLightbox(bucket, { index = 0, mode = 'single' } = {}) {
+	/**
+	 * @param {Record<string, any>} bucket
+	 * @param {{ index?: number, mode?: 'single' | 'grid', trigger?: EventTarget | null }} [options]
+	 */
+	async function openPhotoLightbox(bucket, { index = 0, mode = 'single', trigger = null } = {}) {
 		const images = filteredAssets(bucket, quickSearch);
 		if (!images.length) return;
+		lightboxTriggerEl =
+			trigger instanceof HTMLElement
+				? trigger
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		photoLightboxAssets = images;
 		photoLightboxIndex = Math.max(0, Math.min(index, images.length - 1));
 		photoLightboxMode = mode;
+		photoLightboxOpen = true;
 		await tick();
-		if (photoLightboxDialog && !photoLightboxDialog.open) {
-			photoLightboxDialog.showModal();
+		if (lightboxDialogEl && !lightboxDialogEl.open) {
+			lightboxDialogEl.showModal();
 		}
+		syncThumbnailStripScroll(lightboxThumbnailsEl, photoLightboxIndex, photoLightboxAssets.length);
 	}
 
 	function closePhotoLightbox() {
-		if (photoLightboxDialog?.open) {
-			photoLightboxDialog.close();
-		} else {
-			handlePhotoLightboxClose();
-		}
-	}
-
-	function handlePhotoLightboxClose() {
+		const savedTrigger = lightboxTriggerEl;
+		lightboxTriggerEl = null;
+		photoLightboxOpen = false;
 		photoLightboxAssets = [];
 		photoLightboxIndex = 0;
 		photoLightboxMode = 'single';
+		if (lightboxDialogEl?.open) {
+			lightboxDialogEl.close();
+		}
+		void tick().then(() => {
+			if (savedTrigger && savedTrigger.isConnected) {
+				savedTrigger.focus({ preventScroll: true });
+			}
+		});
 	}
 
 	function previousPhoto() {
@@ -164,14 +245,14 @@
 						id="resource-search"
 						name="q"
 						type="search"
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none"
+						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-h-11 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none pointer-coarse:text-base"
 						placeholder="Search photos, links, and files..."
 						bind:value={quickSearch}
 					/>
 				</div>
 				<button
 					type="submit"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex shrink-0 cursor-pointer items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 px-5 py-3 text-xs font-black tracking-[0.16em] uppercase transition"
 				>
 					<span>Search</span>
 					<IconArrowRight class="h-4 w-4" aria-hidden="true" />
@@ -199,7 +280,7 @@
 								</div>
 								<a
 									href={bucketHref(bucket.slug)}
-									class="text-primary-500 hover:text-surface-50 inline-flex items-center gap-1.5 text-xs font-black tracking-[0.16em] uppercase hover:no-underline"
+									class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center gap-1.5 px-2 text-xs font-black tracking-[0.16em] uppercase hover:no-underline"
 								>
 									<span>View all<span class="sr-only"> {bucket.label.toLowerCase()}</span></span>
 									<IconArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -216,8 +297,13 @@
 												<button
 													type="button"
 													aria-label={`Preview ${asset.title}`}
-													class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition"
-													onclick={() => openPhotoLightbox(bucket, { index, mode: 'single' })}
+													class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square min-h-11 min-w-11 cursor-pointer overflow-hidden border-2 transition"
+													onclick={(event) =>
+														openPhotoLightbox(bucket, {
+															index,
+															mode: 'single',
+															trigger: event.currentTarget
+														})}
 													in:fade={{ duration: 160 }}
 												>
 													{#if tileSrc && !failedImageUrls[tileSrc]}
@@ -253,7 +339,7 @@
 													{#if asset.isUnavailable}
 														<div
 															aria-disabled="true"
-															class="bg-surface-950 text-surface-300 flex items-center justify-between gap-3 rounded-none px-3 py-3 text-sm font-bold opacity-80"
+															class="bg-surface-950 text-surface-300 flex min-h-11 items-center justify-between gap-3 rounded-none px-3 py-3 text-sm font-bold opacity-80"
 														>
 															<span class="flex min-w-0 items-center gap-3">
 																<Icon
@@ -273,7 +359,7 @@
 															href={asset.href}
 															target="_blank"
 															rel="noopener noreferrer"
-															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
+															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 items-center justify-between gap-3 px-3 py-3 text-sm font-bold transition hover:no-underline"
 														>
 															<span class="flex min-w-0 items-center gap-3">
 																<Icon class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -309,23 +395,36 @@
 	</div>
 {/if}
 
-<!-- Native Photo Lightbox -->
+<!-- Native Photo Lightbox (inside .app-shell; never display: none before showModal()) -->
 <dialog
-	bind:this={photoLightboxDialog}
+	bind:this={lightboxDialogEl}
 	aria-label={photoLightboxAssets[photoLightboxIndex]?.title || 'Photo preview'}
-	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,92rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
-	onclose={handlePhotoLightboxClose}
+	oncancel={(event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		closePhotoLightbox();
+	}}
+	onclose={() => {
+		if (photoLightboxOpen) closePhotoLightbox();
+	}}
 	onclick={(event) => {
-		if (event.target === photoLightboxDialog) closePhotoLightbox();
+		if (event.target === event.currentTarget) closePhotoLightbox();
 	}}
 	onkeydown={(event) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closePhotoLightbox();
+			return;
+		}
 		if (event.key === 'ArrowLeft') previousPhoto();
 		if (event.key === 'ArrowRight') nextPhoto();
 	}}
+	class="bg-surface-950 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,92rem)] flex-col overflow-hidden border-t-4 p-0 open:flex"
 >
-	{#if photoLightboxAssets.length}
+	{#if photoLightboxOpen && photoLightboxAssets.length}
 		<div
-			class="grid max-h-[calc(100dvh-2rem)] min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4"
+			class="grid max-h-[calc(100dvh-1.5rem)] min-h-0 w-full flex-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4"
 		>
 			<div class="border-surface-800 flex items-center justify-between gap-4 border-b pb-3">
 				<div class="text-primary-500 text-sm font-black tabular-nums" aria-live="polite">
@@ -334,7 +433,7 @@
 				<div class="flex items-center gap-2">
 					<button
 						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition"
+						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black uppercase transition"
 						onclick={() => (photoLightboxMode = photoLightboxMode === 'grid' ? 'single' : 'grid')}
 					>
 						{#if photoLightboxMode === 'grid'}
@@ -347,7 +446,7 @@
 					</button>
 					<button
 						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-9 w-9 cursor-pointer items-center justify-center"
+						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-11 min-h-11 w-11 min-w-11 cursor-pointer items-center justify-center"
 						onclick={closePhotoLightbox}
 						aria-label="Close lightbox"
 					>
@@ -365,7 +464,7 @@
 						<button
 							type="button"
 							aria-label={`Select ${asset.title}`}
-							class="bg-surface-900 aspect-square cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+							class="bg-surface-900 aspect-square min-h-11 min-w-11 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
 							index
 								? 'border-primary-500'
 								: 'border-surface-800'}"
@@ -420,7 +519,7 @@
 					{#if photoLightboxAssets.length > 1}
 						<button
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 min-h-11 w-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 							onclick={previousPhoto}
 							aria-label="Previous image"
 						>
@@ -428,7 +527,7 @@
 						</button>
 						<button
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 min-h-11 w-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 							onclick={nextPhoto}
 							aria-label="Next image"
 						>
@@ -438,36 +537,39 @@
 				</div>
 			{/if}
 
-			<div class="flex gap-2 overflow-x-auto pt-1">
-				{#each photoLightboxAssets as asset, index (asset.id ?? `${asset.href ?? 'thumb'}-${index}`)}
-					{@const thumbSrc = photoThumbUrl(asset.href)}
-					<button
-						type="button"
-						class="bg-surface-900 h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
-						index
-							? 'border-primary-500 opacity-100'
-							: 'border-surface-800 opacity-60 hover:opacity-100'}"
-						onclick={() => (photoLightboxIndex = index)}
-						aria-label={`Show image ${index + 1}`}
-					>
-						{#if thumbSrc && !failedImageUrls[thumbSrc]}
-							<img
-								src={thumbSrc}
-								alt={asset.title}
-								class="h-full w-full object-cover"
-								loading="lazy"
-								use:watchImageError={() => markImageFailed(thumbSrc)}
-							/>
-						{:else}
-							<div
-								class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
-							>
-								<IconImage class="h-4 w-4" aria-hidden="true" />
-							</div>
-						{/if}
-					</button>
-				{/each}
-			</div>
+			{#if photoLightboxAssets.length > 1}
+				<div bind:this={lightboxThumbnailsEl} class="relative flex gap-2 overflow-x-auto pt-1">
+					{#each photoLightboxAssets as asset, index (asset.id ?? `${asset.href ?? 'thumb'}-${index}`)}
+						{@const thumbSrc = photoThumbUrl(asset.href)}
+						<button
+							type="button"
+							class="bg-surface-900 h-14 w-14 shrink-0 cursor-pointer overflow-hidden border-2 {photoLightboxIndex ===
+							index
+								? 'border-primary-500 opacity-100'
+								: 'border-surface-800 opacity-60 hover:opacity-100'}"
+							onclick={() => (photoLightboxIndex = index)}
+							aria-label={`Show image ${index + 1}`}
+							aria-current={photoLightboxIndex === index ? 'true' : undefined}
+						>
+							{#if thumbSrc && !failedImageUrls[thumbSrc]}
+								<img
+									src={thumbSrc}
+									alt={asset.title}
+									class="h-full w-full object-cover"
+									loading="lazy"
+									use:watchImageError={() => markImageFailed(thumbSrc)}
+								/>
+							{:else}
+								<div
+									class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+								>
+									<IconImage class="h-4 w-4" aria-hidden="true" />
+								</div>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{/if}
 </dialog>
