@@ -115,10 +115,6 @@ function hasCoordinates(row) {
 	);
 }
 
-function uniq(values) {
-	return Array.from(new Set(values.filter((value) => value !== null && value !== undefined)));
-}
-
 function clampPositiveInteger(value, fallback) {
 	const parsed = Number.parseInt(value, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -228,10 +224,6 @@ function parseDateAndTime(isoString) {
 		hour: fallbackDate.getUTCHours(),
 		minute: fallbackDate.getUTCMinutes()
 	};
-}
-
-function pad2(value) {
-	return String(Math.max(0, Number.parseInt(value, 10) || 0)).padStart(2, '0');
 }
 
 function fallbackEndDateTime(startIso, durationMinutes = 120) {

@@ -10,10 +10,11 @@ export const DEFAULT_RIDE_WIDGET_RADIUS_MILES = 25;
 export const DEFAULT_RIDE_WIDGET_HEIGHT = 880;
 export const MIN_RIDE_WIDGET_HEIGHT = 400;
 export const MAX_RIDE_WIDGET_HEIGHT = 2400;
+/** @internal */
 export const MAX_COMPACT_WIDGET_CONFIG_BYTES = 12 * 1024;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+={0,2}$/;
 
-export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
+const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
 	organizationSlug: '',
 	location: '',
 	city: '',
@@ -238,6 +239,7 @@ function decodeBase64UrlToText(token) {
 /**
  * Encodes a widget configuration into a compact base64url `?c=` token (coordinated with #170).
  * Throws `RangeError` if the encoded token exceeds `MAX_COMPACT_WIDGET_CONFIG_BYTES`.
+ * @internal
  * @param {any} config
  * @param {{ includeDefaults?: boolean }} [options]
  */
@@ -833,7 +835,7 @@ export function extractRideState(ride) {
 	return parseAddressParts(ride?.startLocationAddress ?? ride?.start_location_address).state;
 }
 
-export function extractRideVenueName(ride) {
+function extractRideVenueName(ride) {
 	const rawName = safeTrim(ride?.startLocationName ?? ride?.start_location_name);
 	if (rawName && rawName.toLowerCase() !== 'meetup event') {
 		return rawName;
@@ -883,7 +885,7 @@ function toRadians(value) {
 	return (value * Math.PI) / 180;
 }
 
-export function calculateDistanceMiles(latitudeA, longitudeA, latitudeB, longitudeB) {
+function calculateDistanceMiles(latitudeA, longitudeA, latitudeB, longitudeB) {
 	const latA = toFiniteNumber(latitudeA);
 	const lngA = toFiniteNumber(longitudeA);
 	const latB = toFiniteNumber(latitudeB);
@@ -923,6 +925,7 @@ function matchesExcludeList(ride, excludeRideSlugs) {
 }
 
 /**
+ * @internal
  * @param {any} ride
  * @param {number | null} radiusMiles
  * @param {{ latitude: number, longitude: number } | null} center

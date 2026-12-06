@@ -408,8 +408,6 @@ test('aggregateUpcomingRideOrganizations, fetchAllWidgetOrganizations, and loadR
 		'utf8'
 	);
 	assert.doesNotMatch(builderServerSource, /\.limit\(\s*400\s*\)/);
-	assert.equal(widgetBuilderRoute._fetchAllWidgetOrganizations, fetchAllWidgetOrganizations);
-	assert.equal(widgetBuilderRoute._uniqOrganizations, uniqOrganizations);
 
 	assert.deepEqual(
 		aggregateUpcomingRideOrganizations([

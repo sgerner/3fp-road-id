@@ -46,6 +46,7 @@ function buildBuilderRecoveryHref(config) {
 
 /**
  * Deduplicate and normalize published club rows for the widget builder.
+ * @internal
  * @param {any[]} rows
  * @returns {{ id: string | null, slug: string, name: string, city: string, state: string, rideCount: number }[]}
  */
@@ -71,6 +72,7 @@ export function uniqOrganizations(rows) {
 /**
  * Paginate through all published groups in 1,000-row chunks ordered by `name, id`
  * so the global club directory never truncates at Supabase's 1,000-row default or `.limit(400)`.
+ * @internal
  * @param {any} supabase
  * @param {{ pageSize?: number }} [options]
  */
@@ -115,6 +117,7 @@ export async function fetchAllWidgetOrganizations(supabase, { pageSize = GROUPS_
 
 /**
  * Resolve radius center coordinates or report an unmatched/missing geocode query (fail-closed).
+ * @internal
  * @param {Record<string, any>} config
  * @param {{ geocode: (query: string, opts?: any) => Promise<any[]>, fetchImpl?: typeof fetch }} deps
  */
