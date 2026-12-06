@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import {
+	STAGED_RUNTIME_TARGETS,
+	isDockerIgnored,
+	withStagedNodeRuntime
+} from '../../../scripts/with-staged-node-runtime.mjs';
 
 const dockerfile = fs.readFileSync(
 	new URL('../../../ops/farin/Dockerfile', import.meta.url),
@@ -56,73 +67,25 @@ function parseStages(source) {
 }
 
 /**
- * Convert a single .dockerignore glob pattern into a RegExp matching a normalized relative path.
- * @param {string} pattern
+ * Extract the ordered destination targets from `COPY` / `ADD` instructions in the `runtime` stage.
+ * @param {string} source
+ * @returns {string[]}
  */
-function globToRegExp(pattern) {
-	const cleaned = pattern.replace(/^\/+|\/+$/g, '');
-	let regex = '^';
-	for (let i = 0; i < cleaned.length; i += 1) {
-		const ch = cleaned[i];
-		if (ch === '*') {
-			if (cleaned[i + 1] === '*') {
-				if (cleaned[i + 2] === '/') {
-					regex += '(?:.+/)?';
-					i += 2;
-				} else {
-					regex += '.*';
-					i += 1;
-				}
-			} else {
-				regex += '[^/]*';
-			}
-		} else if (ch === '?') {
-			regex += '[^/]';
-		} else if ('\\.^$+()[]{}|'.includes(ch)) {
-			regex += `\\${ch}`;
-		} else {
-			regex += ch;
-		}
-	}
-	regex += '(?:$|/)';
-	return new RegExp(regex);
-}
-
-/**
- * Evaluate whether a repository-relative path is ignored by .dockerignore rules,
- * honoring BuildKit parent-directory pruning and `!` negations.
- * @param {string[]} rawLines
- * @param {string} relativePath
- */
-function isDockerIgnored(rawLines, relativePath) {
-	const rules = rawLines
-		.map((line) => line.trim())
-		.filter((line) => line.length > 0 && !line.startsWith('#'))
+function extractRuntimeCopyTargets(source) {
+	const stages = parseStages(source);
+	const runtimeStage = stages.get('runtime');
+	assert.ok(runtimeStage, 'Expected a runtime stage in ops/farin/Dockerfile');
+	return runtimeStage.lines
+		.filter((line) => /^(?:COPY|ADD)\s+/i.test(line))
 		.map((line) => {
-			const negated = line.startsWith('!');
-			const body = (negated ? line.slice(1) : line).trim();
-			return { negated, regex: globToRegExp(body) };
+			assert.match(
+				line,
+				/^COPY\s+(?:--\S+\s+)*--from=build\b/i,
+				`Expected runtime COPY instruction to use --from=build: "${line}"`
+			);
+			const tokens = line.trim().split(/\s+/);
+			return tokens.at(-1) ?? '';
 		});
-
-	const segments = relativePath.replace(/^\/+|\/+$/g, '').split('/');
-	let prefix = '';
-	for (let idx = 0; idx < segments.length; idx += 1) {
-		prefix = prefix ? `${prefix}/${segments[idx]}` : segments[idx];
-		let ignored = false;
-		for (const rule of rules) {
-			if (rule.regex.test(prefix)) {
-				ignored = !rule.negated;
-			}
-		}
-		// BuildKit does not descend into an ignored parent directory to apply child negations.
-		if (ignored && idx < segments.length - 1) {
-			return true;
-		}
-		if (idx === segments.length - 1) {
-			return ignored;
-		}
-	}
-	return false;
 }
 
 test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes devDependencies', () => {
@@ -242,6 +205,11 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 		'COPY --from=build --chown=node:node /app/package.json ./package.json',
 		'COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki'
 	]);
+	assert.deepEqual(
+		extractRuntimeCopyTargets(dockerfile),
+		STAGED_RUNTIME_TARGETS,
+		'Expected ops/farin/Dockerfile runtime COPY targets to match STAGED_RUNTIME_TARGETS in scripts/with-staged-node-runtime.mjs'
+	);
 	assert.ok(
 		!runtimeLines.some((line) => line.includes('/app/static') || line.includes('./static')),
 		'Runtime stage must not copy ./static because adapter-node emits client assets into build/client'
@@ -367,5 +335,247 @@ test('.dockerignore excludes non-build paths while preserving ops/farin/Dockerfi
 			false,
 			`Expected ${includedPath} to remain readable in Docker build context`
 		);
+	}
+});
+
+test('runtime COPY target parity check fails if ops/farin/Dockerfile changes COPY targets without updating staging runner', () => {
+	const addedTargetDockerfile = dockerfile.replace(
+		'COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki',
+		[
+			'COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki',
+			'COPY --from=build --chown=node:node /app/config ./config'
+		].join('\n')
+	);
+	assert.throws(() => {
+		assert.deepEqual(extractRuntimeCopyTargets(addedTargetDockerfile), STAGED_RUNTIME_TARGETS);
+	});
+
+	const removedTargetDockerfile = dockerfile.replace(
+		'COPY --from=build --chown=root:root /app/docs/3ftwiki ./docs/3ftwiki\n',
+		''
+	);
+	assert.throws(() => {
+		assert.deepEqual(extractRuntimeCopyTargets(removedTargetDockerfile), STAGED_RUNTIME_TARGETS);
+	});
+});
+
+test('withStagedNodeRuntime stages pruned node_modules, filtered read-only docs/3ftwiki, mode 0555 root, and restores write permissions on cleanup', async () => {
+	const fixtureRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), '3fp-stage-fixture-'));
+	try {
+		await fsPromises.mkdir(path.join(fixtureRoot, 'build'), { recursive: true });
+		await fsPromises.mkdir(path.join(fixtureRoot, 'node_modules/prod-pkg'), { recursive: true });
+		await fsPromises.mkdir(path.join(fixtureRoot, 'node_modules/dev-only-pkg'), {
+			recursive: true
+		});
+		await fsPromises.mkdir(path.join(fixtureRoot, 'node_modules/.vite'), { recursive: true });
+		await fsPromises.mkdir(path.join(fixtureRoot, 'docs/3ftwiki/education'), { recursive: true });
+
+		await fsPromises.writeFile(path.join(fixtureRoot, '.dockerignore'), dockerignore, 'utf8');
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'uncopied-checkout-secret.txt'),
+			'checkout-only',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'package.json'),
+			JSON.stringify(
+				{
+					name: 'farin-stage-fixture',
+					private: true,
+					version: '1.0.0',
+					type: 'module',
+					dependencies: {
+						'prod-pkg': '1.0.0'
+					},
+					devDependencies: {
+						'dev-only-pkg': '1.0.0'
+					}
+				},
+				null,
+				2
+			)
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'package-lock.json'),
+			JSON.stringify(
+				{
+					name: 'farin-stage-fixture',
+					version: '1.0.0',
+					lockfileVersion: 3,
+					requires: true,
+					packages: {
+						'': {
+							name: 'farin-stage-fixture',
+							version: '1.0.0',
+							dependencies: {
+								'prod-pkg': '1.0.0'
+							},
+							devDependencies: {
+								'dev-only-pkg': '1.0.0'
+							}
+						},
+						'node_modules/prod-pkg': {
+							version: '1.0.0'
+						},
+						'node_modules/dev-only-pkg': {
+							version: '1.0.0',
+							dev: true
+						}
+					}
+				},
+				null,
+				2
+			)
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'node_modules/prod-pkg/package.json'),
+			JSON.stringify({ name: 'prod-pkg', version: '1.0.0', main: 'index.js' })
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'node_modules/prod-pkg/index.js'),
+			'module.exports = "prod-ok";\n'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'node_modules/dev-only-pkg/package.json'),
+			JSON.stringify({ name: 'dev-only-pkg', version: '1.0.0', main: 'index.js' })
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'node_modules/dev-only-pkg/index.js'),
+			'module.exports = "dev-leak";\n'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'node_modules/.vite/deps.json'),
+			'{"cached":true}\n'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'docs/3ftwiki/manual.pdf'),
+			'%PDF-1.4\n',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'docs/3ftwiki/education/crash_response.png'),
+			'png-bytes',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'docs/3ftwiki/index.md'),
+			'# Wiki index\n',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'docs/3ftwiki/home.html'),
+			'<html></html>\n',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'docs/3ftwiki/alt-text-manifest.json'),
+			'{}\n',
+			'utf8'
+		);
+		await fsPromises.writeFile(
+			path.join(fixtureRoot, 'build/index.js'),
+			[
+				"import fs from 'node:fs';",
+				"import { createRequire } from 'node:module';",
+				"import path from 'node:path';",
+				'const require = createRequire(import.meta.url);',
+				'const mode = process.argv[2] || "verify";',
+				'if (mode === "require-dev") { require("dev-only-pkg"); }',
+				'if (mode === "read-uncopied") { fs.readFileSync(path.join(process.cwd(), "uncopied-checkout-secret.txt"), "utf8"); }',
+				'if (mode === "write-cwd") { fs.writeFileSync(path.join(process.cwd(), "illegal.txt"), "x"); }',
+				'const prodValue = require("prod-pkg");',
+				'const pdfHeader = fs.readFileSync(path.join(process.cwd(), "docs/3ftwiki/manual.pdf"), "utf8").trim();',
+				'console.log(JSON.stringify({ cwd: process.cwd(), prodValue, pdfHeader }));'
+			].join('\n'),
+			'utf8'
+		);
+
+		let capturedStagedRoot = '';
+		await withStagedNodeRuntime(
+			async (stagedRoot) => {
+				capturedStagedRoot = stagedRoot;
+				assert.equal(fs.statSync(stagedRoot).mode & 0o777, 0o555);
+				assert.equal(fs.existsSync(path.join(stagedRoot, 'docs/3ftwiki/manual.pdf')), true);
+				assert.equal(
+					fs.existsSync(path.join(stagedRoot, 'docs/3ftwiki/education/crash_response.png')),
+					true
+				);
+				assert.equal(fs.existsSync(path.join(stagedRoot, 'docs/3ftwiki/index.md')), false);
+				assert.equal(fs.existsSync(path.join(stagedRoot, 'docs/3ftwiki/home.html')), false);
+				assert.equal(
+					fs.existsSync(path.join(stagedRoot, 'docs/3ftwiki/alt-text-manifest.json')),
+					false
+				);
+				assert.equal(fs.existsSync(path.join(stagedRoot, 'node_modules/.vite')), false);
+
+				const stagedRequire = createRequire(
+					pathToFileURL(path.join(stagedRoot, 'build/index.js')).href
+				);
+				assert.equal(stagedRequire('prod-pkg'), 'prod-ok');
+				assert.throws(() => stagedRequire.resolve('dev-only-pkg'), /Cannot find module/);
+
+				// Writes to mode 0555 staged root and read-only docs/3ftwiki fail with EACCES when unprivileged.
+				if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+					await assert.rejects(
+						() => fsPromises.writeFile(path.join(stagedRoot, 'write-probe.txt'), 'nope'),
+						{ code: 'EACCES' }
+					);
+					await assert.rejects(
+						() =>
+							fsPromises.writeFile(path.join(stagedRoot, 'docs/3ftwiki/write-probe.txt'), 'nope'),
+						{ code: 'EACCES' }
+					);
+				}
+
+				const okRun = spawnSync(process.execPath, ['build/index.js', 'verify'], {
+					cwd: stagedRoot,
+					encoding: 'utf8'
+				});
+				assert.equal(okRun.status, 0, okRun.stderr);
+				assert.deepEqual(JSON.parse(okRun.stdout.trim()), {
+					cwd: stagedRoot,
+					prodValue: 'prod-ok',
+					pdfHeader: '%PDF-1.4'
+				});
+
+				const devRun = spawnSync(process.execPath, ['build/index.js', 'require-dev'], {
+					cwd: stagedRoot,
+					encoding: 'utf8'
+				});
+				assert.notEqual(devRun.status, 0);
+				assert.match(devRun.stderr, /Cannot find module 'dev-only-pkg'/);
+
+				const uncopiedRun = spawnSync(process.execPath, ['build/index.js', 'read-uncopied'], {
+					cwd: stagedRoot,
+					encoding: 'utf8'
+				});
+				assert.notEqual(uncopiedRun.status, 0);
+				assert.match(uncopiedRun.stderr, /ENOENT/);
+			},
+			{ repoRoot: fixtureRoot }
+		);
+
+		assert.equal(fs.existsSync(capturedStagedRoot), false);
+		// Checkout node_modules and .vite cache remain untouched.
+		assert.equal(fs.existsSync(path.join(fixtureRoot, 'node_modules/dev-only-pkg/index.js')), true);
+		assert.equal(fs.existsSync(path.join(fixtureRoot, 'node_modules/.vite/deps.json')), true);
+
+		// Throwing inside the callback still restores write permissions and removes the staged directory cleanly.
+		let failedStagedRoot = '';
+		await assert.rejects(
+			() =>
+				withStagedNodeRuntime(
+					async (stagedRoot) => {
+						failedStagedRoot = stagedRoot;
+						throw new Error('simulated smoke failure');
+					},
+					{ repoRoot: fixtureRoot }
+				),
+			/simulated smoke failure/
+		);
+		assert.ok(failedStagedRoot);
+		assert.equal(fs.existsSync(failedStagedRoot), false);
+	} finally {
+		await fsPromises.rm(fixtureRoot, { recursive: true, force: true });
 	}
 });

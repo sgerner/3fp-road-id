@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { hkdfSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
 	computeMembershipHandoffKeyFingerprint,
@@ -11,28 +11,28 @@ import {
 	inspectMembershipHandoffKeyConfig,
 	sanitizeAndSealMembershipReturnPath
 } from '../src/lib/server/membershipHandoffCrypto.js';
+import { runInStagedNodeRuntime } from './with-staged-node-runtime.mjs';
 
 const STARTUP_TIMEOUT_MS = 15_000;
 const HEALTH_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const KILL_GRACE_MS = 2_000;
 
-const entrypoint = resolve('build/index.js');
-if (!existsSync(entrypoint)) {
-	throw new Error(
-		'Missing build/index.js. Run "DEPLOY_TARGET=node npm run build" before "npm run test:node-server".'
-	);
-}
-
 /**
- * Starts a child `node build/index.js` production server and returns helpers to inspect and stop it.
+ * Starts a child `node build/index.js` production server inside `stagedRoot` and returns helpers to inspect and stop it.
  *
  * @param {{
+ *   stagedRoot: string;
  *   extraEnv?: Record<string, string | undefined>;
  *   preloadModuleUrl?: string;
- * }} [options]
+ * }} options
  */
-async function startProductionServer({ extraEnv = {}, preloadModuleUrl = '' } = {}) {
+async function startProductionServer({ stagedRoot, extraEnv = {}, preloadModuleUrl = '' }) {
+	if (!existsSync(join(stagedRoot, 'build/index.js'))) {
+		throw new Error(
+			'Missing build/index.js. Run "DEPLOY_TARGET=node npm run build" before "npm run test:node-server".'
+		);
+	}
 	/** @type {NodeJS.ProcessEnv} */
 	const serverEnv = {
 		...process.env,
@@ -67,8 +67,11 @@ async function startProductionServer({ extraEnv = {}, preloadModuleUrl = '' } = 
 		return sections.length > 0 ? `\n${sections.join('\n')}` : '';
 	}
 
-	const nodeArgs = preloadModuleUrl ? ['--import', preloadModuleUrl, entrypoint] : [entrypoint];
+	const nodeArgs = preloadModuleUrl
+		? ['--import', preloadModuleUrl, 'build/index.js']
+		: ['build/index.js'];
 	const child = spawn(process.execPath, nodeArgs, {
+		cwd: stagedRoot,
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: serverEnv
 	});
@@ -642,437 +645,451 @@ function extractSessionCookie(headers) {
 
 // Deployed runtime shared-key ring parity, cross-tab magic-link delivery, and redacted
 //    private_request + private, no-store verification against build/index.js.
-const scratchDir = mkdtempSync(join(tmpdir(), '3fp-node-server-handoff-'));
-/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
-let instanceA = null;
-/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
-let instanceB = null;
+await runInStagedNodeRuntime(async (stagedRoot) => {
+	const scratchDir = mkdtempSync(join(tmpdir(), '3fp-node-server-handoff-'));
+	/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
+	let instanceA = null;
+	/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
+	let instanceB = null;
 
-try {
-	const { stateFile, preloadModuleUrl } = writeMockSupabasePreloader(scratchDir);
-	const sharedSocialKey = 'farin-prod-social-encryption-key\\shared-ring-check';
-	const sharedServiceRoleKey = 'farin-prod-service-role-key-shared-ring-check';
+	try {
+		const { stateFile, preloadModuleUrl } = writeMockSupabasePreloader(scratchDir);
+		const sharedSocialKey = 'farin-prod-social-encryption-key\\shared-ring-check';
+		const sharedServiceRoleKey = 'farin-prod-service-role-key-shared-ring-check';
 
-	// Verify purpose-derived key fingerprint parity with the Farin container check in ops/farin/README.md.
-	const manualDerivedKey = Buffer.from(
-		hkdfSync(
-			'sha256',
-			Buffer.from(sharedSocialKey, 'utf8'),
-			Buffer.alloc(0),
-			HANDOFF_DOMAIN_CONTEXT,
-			32
-		)
-	);
-	const expectedFingerprint = computeMembershipHandoffKeyFingerprint(manualDerivedKey);
-	const inspectedConfigA = inspectMembershipHandoffKeyConfig({
-		env: {
-			SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
-			OWNER_INVITE_SECRET: '',
-			SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
-		}
-	});
-	const inspectedConfigB = inspectMembershipHandoffKeyConfig({
-		env: {
-			SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
-			OWNER_INVITE_SECRET: 'farin-secondary-owner-secret',
-			SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
-		}
-	});
-	assert.equal(inspectedConfigA.configured, true);
-	assert.equal(inspectedConfigA.primary_source, 'SOCIAL_TOKEN_ENCRYPTION_KEY');
-	assert.equal(inspectedConfigA.primary_fingerprint, expectedFingerprint);
-	assert.equal(inspectedConfigB.primary_fingerprint, expectedFingerprint);
-
-	const mockSupabaseHost = (() => {
-		try {
-			return new URL(process.env.PUBLIC_SUPABASE_URL || 'https://ci-placeholder.supabase.co').host;
-		} catch {
-			return 'ci-placeholder.supabase.co';
-		}
-	})();
-
-	// Instance A seals the magic-link handoff token; Instance B opens it in a fresh cross-tab session,
-	// with runtime secrets injected strictly at process start (never baked into build/).
-	instanceA = await startProductionServer({
-		preloadModuleUrl,
-		extraEnv: {
-			TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
-			SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
-			OWNER_INVITE_SECRET: '',
-			SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
-			TURNSTILE_SECRET_KEY: ''
-		}
-	});
-	instanceB = await startProductionServer({
-		preloadModuleUrl,
-		extraEnv: {
-			TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
-			SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
-			OWNER_INVITE_SECRET: 'farin-secondary-owner-secret',
-			SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
-			TURNSTILE_SECRET_KEY: ''
-		}
-	});
-
-	// 2a. Anonymous private_request program API, form-fields API, SSR page, CSR __data.json, and microsite /join
-	//     must remain redacted and emit Cache-Control: private, no-store.
-	const anonProgramRes = await fetch(
-		`${instanceA.baseUrl}/api/groups/canyon-velo/membership/program`,
-		{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
-	);
-	assert.equal(anonProgramRes.status, 200);
-	assert.equal(anonProgramRes.headers.get('cache-control'), 'private, no-store');
-	const anonProgramJson = await anonProgramRes.json();
-	assert.equal(anonProgramJson?.data?.program?.access_mode, 'private_request');
-	assert.equal(anonProgramJson?.data?.program?.policy_markdown, null);
-	assert.deepEqual(anonProgramJson?.data?.form_fields, []);
-	assert.equal(anonProgramJson?.data?.tiers?.length, 1);
-	assert.equal(anonProgramJson?.data?.tiers?.[0]?.name, 'Canyon Club Rider');
-	assert.equal('stripe_price_id' in (anonProgramJson?.data?.tiers?.[0] || {}), false);
-	assert.equal('stripe_account_id' in (anonProgramJson?.data?.tiers?.[0] || {}), false);
-	const rawAnonProgramText = JSON.stringify(anonProgramJson);
-	for (const forbiddenMarker of [
-		'CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY',
-		'SECRET_INTAKE_QUESTION_USAC_LICENSE',
-		'INACTIVE_FOUNDER_TIER_DO_NOT_LEAK',
-		'price_hidden_marker_1',
-		'acct_hidden_marker_1'
-	]) {
-		assert.equal(
-			rawAnonProgramText.includes(forbiddenMarker),
-			false,
-			`Anonymous program response leaked ${forbiddenMarker}`
+		// Verify purpose-derived key fingerprint parity with the Farin container check in ops/farin/README.md.
+		const manualDerivedKey = Buffer.from(
+			hkdfSync(
+				'sha256',
+				Buffer.from(sharedSocialKey, 'utf8'),
+				Buffer.alloc(0),
+				HANDOFF_DOMAIN_CONTEXT,
+				32
+			)
 		);
-	}
-
-	const anonFieldsRes = await fetch(
-		`${instanceA.baseUrl}/api/groups/canyon-velo/membership/form-fields`,
-		{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
-	);
-	assert.equal(anonFieldsRes.status, 200);
-	assert.equal(anonFieldsRes.headers.get('cache-control'), 'private, no-store');
-	const anonFieldsJson = await anonFieldsRes.json();
-	assert.equal(anonFieldsJson?.data?.program?.policy_markdown, null);
-	assert.deepEqual(anonFieldsJson?.data?.form_fields, []);
-	assert.equal(
-		JSON.stringify(anonFieldsJson).includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'),
-		false
-	);
-
-	const anonTiersRes = await fetch(`${instanceA.baseUrl}/api/groups/canyon-velo/membership/tiers`, {
-		headers: { accept: 'application/json' },
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(anonTiersRes.status, 200);
-	assert.equal(anonTiersRes.headers.get('cache-control'), 'private, no-store');
-	const anonTiersJson = await anonTiersRes.json();
-	assert.equal(anonTiersJson?.data?.program?.policy_markdown, null);
-	assert.equal(anonTiersJson?.data?.tiers?.length, 1);
-	assert.equal('stripe_price_id' in (anonTiersJson?.data?.tiers?.[0] || {}), false);
-
-	const anonSsrRes = await fetch(
-		`${instanceA.baseUrl}/groups/canyon-velo/membership?membership_handoff=mh1.probe.tag.payload`,
-		{ headers: { accept: 'text/html' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
-	);
-	assert.equal(anonSsrRes.status, 200);
-	assert.equal(anonSsrRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(anonSsrRes.headers.get('referrer-policy'), 'no-referrer');
-	const anonSsrHtml = await anonSsrRes.text();
-	assert.equal(anonSsrHtml.includes('Canyon Club Rider'), true);
-	assert.equal(anonSsrHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'), false);
-	assert.equal(anonSsrHtml.includes('data-testid="membership-policy-section"'), false);
-	assert.equal(anonSsrHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
-
-	const anonDataJsonRes = await fetch(
-		`${instanceA.baseUrl}/groups/canyon-velo/membership/__data.json`,
-		{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
-	);
-	assert.equal(anonDataJsonRes.status, 200);
-	assert.equal(anonDataJsonRes.headers.get('cache-control'), 'private, no-store');
-	const anonDataJsonText = await anonDataJsonRes.text();
-	assert.equal(
-		anonDataJsonText.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
-		false
-	);
-	assert.equal(anonDataJsonText.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
-
-	const anonMicrositeJoinRes = await fetch(`${instanceA.baseUrl}/canyonvelo/join`, {
-		headers: { accept: 'text/html' },
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(anonMicrositeJoinRes.status, 200);
-	assert.equal(anonMicrositeJoinRes.headers.get('cache-control'), 'private, no-store');
-	const anonMicrositeJoinHtml = await anonMicrositeJoinRes.text();
-	assert.equal(
-		anonMicrositeJoinHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
-		false
-	);
-	assert.equal(anonMicrositeJoinHtml.includes('data-testid="microsite-membership-policy"'), false);
-	assert.equal(anonMicrositeJoinHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
-
-	// 2b. Cross-tab magic-link flow: Tab A requests login on Instance A -> Tab B confirms session
-	//     and opens group/email-bound private_request intake on Instance B.
-	const loginRes = await fetch(`${instanceA.baseUrl}/api/v1/auth/login`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			origin: 'https://3fp.org'
-		},
-		body: JSON.stringify({
-			email: 'Applicant@Example.com',
-			createProfile: true,
-			returnTo:
-				'/groups/canyon-velo/membership?tier=44444444-4444-4444-8444-444444444444&interval=year&membership_handoff=mh1.forged.caller.value',
-			membershipContact: {
-				full_name: 'Jordan Canyon Applicant',
-				email: 'Applicant@Example.com',
-				phone: '555-818-2026'
-			}
-		}),
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(loginRes.headers.get('cache-control'), 'private, no-store');
-
-	let confirmSearch = '';
-	let sealedReturnTo = '';
-	if (loginRes.status === 200) {
-		const mockStateAfterLogin = JSON.parse(readFileSync(stateFile, 'utf8'));
-		assert.equal(mockStateAfterLogin.otpRequests.length, 1);
-		const otpReq = mockStateAfterLogin.otpRequests[0];
-		assert.equal(otpReq.email, 'applicant@example.com');
-		assert.deepEqual(otpReq.data ?? {}, {});
-		assert.ok(otpReq.redirect_to.startsWith('https://3fp.org/auth/confirm?'));
-		const confirmUrl = new URL(otpReq.redirect_to);
-		confirmSearch = confirmUrl.search;
-		sealedReturnTo = confirmUrl.searchParams.get('return_to') || '';
-	} else {
-		// In CI builds where static TURNSTILE_ENABLED defaults to true without TURNSTILE_SECRET_KEY,
-		// /api/v1/auth/login fails closed with 503 + private, no-store; seal with Instance A's runtime env
-		// to verify cross-instance /auth/confirm -> session -> membership decryption on Instance B.
-		assert.equal(loginRes.status, 503);
-		sealedReturnTo = sanitizeAndSealMembershipReturnPath({
-			returnPath:
-				'/groups/canyon-velo/membership?tier=44444444-4444-4444-8444-444444444444&interval=year&membership_handoff=mh1.forged.caller.value',
-			requestOrigin: 'https://3fp.org',
-			authEmail: 'Applicant@Example.com',
-			contact: {
-				full_name: 'Jordan Canyon Applicant',
-				email: 'Applicant@Example.com',
-				phone: '555-818-2026'
-			},
+		const expectedFingerprint = computeMembershipHandoffKeyFingerprint(manualDerivedKey);
+		const inspectedConfigA = inspectMembershipHandoffKeyConfig({
 			env: {
 				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
 				OWNER_INVITE_SECRET: '',
 				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
 			}
 		});
-		confirmSearch = `?${new URLSearchParams({ return_to: sealedReturnTo }).toString()}`;
-	}
+		const inspectedConfigB = inspectMembershipHandoffKeyConfig({
+			env: {
+				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+				OWNER_INVITE_SECRET: 'farin-secondary-owner-secret',
+				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
+			}
+		});
+		assert.equal(inspectedConfigA.configured, true);
+		assert.equal(inspectedConfigA.primary_source, 'SOCIAL_TOKEN_ENCRYPTION_KEY');
+		assert.equal(inspectedConfigA.primary_fingerprint, expectedFingerprint);
+		assert.equal(inspectedConfigB.primary_fingerprint, expectedFingerprint);
 
-	assert.equal(sealedReturnTo.includes('forged.caller.value'), false);
-	assert.equal(sealedReturnTo.includes('Jordan'), false);
-	assert.equal(sealedReturnTo.includes('818-2026'), false);
-	const sealedReturnUrl = new URL(sealedReturnTo, 'https://3fp.org');
-	const handoffToken = sealedReturnUrl.searchParams.get('membership_handoff') || '';
-	assert.ok(handoffToken.startsWith('mh1.'), `Expected mh1.* token, got "${handoffToken}"`);
+		const mockSupabaseHost = (() => {
+			try {
+				return new URL(process.env.PUBLIC_SUPABASE_URL || 'https://ci-placeholder.supabase.co')
+					.host;
+			} catch {
+				return 'ci-placeholder.supabase.co';
+			}
+		})();
 
-	// Tab B (fresh context on Instance B): loads /auth/confirm, syncs verified session cookie, and lands on return_to.
-	const confirmPageRes = await fetch(
-		`${instanceB.baseUrl}/auth/confirm${confirmSearch}&token_hash=mock-hash&type=magiclink`,
-		{ headers: { accept: 'text/html' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
-	);
-	assert.equal(confirmPageRes.status, 200);
-	assert.equal(confirmPageRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(confirmPageRes.headers.get('referrer-policy'), 'no-referrer');
+		// Instance A seals the magic-link handoff token; Instance B opens it in a fresh cross-tab session,
+		// with runtime secrets injected strictly at process start (never baked into build/).
+		instanceA = await startProductionServer({
+			stagedRoot,
+			preloadModuleUrl,
+			extraEnv: {
+				TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
+				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+				OWNER_INVITE_SECRET: '',
+				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_SECRET_KEY: ''
+			}
+		});
+		instanceB = await startProductionServer({
+			stagedRoot,
+			preloadModuleUrl,
+			extraEnv: {
+				TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
+				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+				OWNER_INVITE_SECRET: 'farin-secondary-owner-secret',
+				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_SECRET_KEY: ''
+			}
+		});
 
-	const sessionSyncRes = await fetch(`${instanceB.baseUrl}/api/auth/session`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			origin: 'https://3fp.org'
-		},
-		body: JSON.stringify({ access_token: 'mock-token-applicant' }),
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(sessionSyncRes.status, 200);
-	assert.equal(sessionSyncRes.headers.get('cache-control'), 'private, no-store');
-	const applicantCookie = extractSessionCookie(sessionSyncRes.headers);
-	assert.ok(applicantCookie.startsWith('sb_session='));
-
-	const authedIntakeSsrRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
-		{
-			headers: {
-				accept: 'text/html',
-				cookie: applicantCookie
-			},
-			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		// 2a. Anonymous private_request program API, form-fields API, SSR page, CSR __data.json, and microsite /join
+		//     must remain redacted and emit Cache-Control: private, no-store.
+		const anonProgramRes = await fetch(
+			`${instanceA.baseUrl}/api/groups/canyon-velo/membership/program`,
+			{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
+		);
+		assert.equal(anonProgramRes.status, 200);
+		assert.equal(anonProgramRes.headers.get('cache-control'), 'private, no-store');
+		const anonProgramJson = await anonProgramRes.json();
+		assert.equal(anonProgramJson?.data?.program?.access_mode, 'private_request');
+		assert.equal(anonProgramJson?.data?.program?.policy_markdown, null);
+		assert.deepEqual(anonProgramJson?.data?.form_fields, []);
+		assert.equal(anonProgramJson?.data?.tiers?.length, 1);
+		assert.equal(anonProgramJson?.data?.tiers?.[0]?.name, 'Canyon Club Rider');
+		assert.equal('stripe_price_id' in (anonProgramJson?.data?.tiers?.[0] || {}), false);
+		assert.equal('stripe_account_id' in (anonProgramJson?.data?.tiers?.[0] || {}), false);
+		const rawAnonProgramText = JSON.stringify(anonProgramJson);
+		for (const forbiddenMarker of [
+			'CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY',
+			'SECRET_INTAKE_QUESTION_USAC_LICENSE',
+			'INACTIVE_FOUNDER_TIER_DO_NOT_LEAK',
+			'price_hidden_marker_1',
+			'acct_hidden_marker_1'
+		]) {
+			assert.equal(
+				rawAnonProgramText.includes(forbiddenMarker),
+				false,
+				`Anonymous program response leaked ${forbiddenMarker}`
+			);
 		}
-	);
-	assert.equal(authedIntakeSsrRes.status, 200);
-	assert.equal(authedIntakeSsrRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(authedIntakeSsrRes.headers.get('referrer-policy'), 'no-referrer');
-	const authedIntakeHtml = await authedIntakeSsrRes.text();
-	assert.equal(authedIntakeHtml.includes('Jordan Canyon Applicant'), true);
-	assert.equal(authedIntakeHtml.includes('555-818-2026'), true);
-	assert.equal(authedIntakeHtml.includes('data-testid="membership-policy-section"'), true);
-	assert.equal(
-		authedIntakeHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
-		true
-	);
-	assert.equal(authedIntakeHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), true);
 
-	const authedDataJsonRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
-		{
-			headers: {
-				accept: 'application/json',
-				cookie: applicantCookie
-			},
-			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(authedDataJsonRes.status, 200);
-	assert.equal(authedDataJsonRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(authedDataJsonRes.headers.get('referrer-policy'), 'no-referrer');
-	const authedDataJsonText = await authedDataJsonRes.text();
-	assert.equal(authedDataJsonText.includes('Jordan Canyon Applicant'), true);
-	assert.equal(authedDataJsonText.includes('555-818-2026'), true);
+		const anonFieldsRes = await fetch(
+			`${instanceA.baseUrl}/api/groups/canyon-velo/membership/form-fields`,
+			{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
+		);
+		assert.equal(anonFieldsRes.status, 200);
+		assert.equal(anonFieldsRes.headers.get('cache-control'), 'private, no-store');
+		const anonFieldsJson = await anonFieldsRes.json();
+		assert.equal(anonFieldsJson?.data?.program?.policy_markdown, null);
+		assert.deepEqual(anonFieldsJson?.data?.form_fields, []);
+		assert.equal(
+			JSON.stringify(anonFieldsJson).includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'),
+			false
+		);
 
-	// Submitting the private_request intake application succeeds with private, no-store.
-	const applyRes = await fetch(`${instanceB.baseUrl}/api/groups/canyon-velo/membership/apply`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			origin: 'https://3fp.org',
-			cookie: applicantCookie
-		},
-		body: JSON.stringify({
-			selected_tier_id: '44444444-4444-4444-8444-444444444444',
-			billing_interval: 'year',
-			profile: {
-				full_name: 'Jordan Canyon Applicant',
-				email: 'applicant@example.com',
-				phone: '555-818-2026'
-			},
-			answers: [
-				{
-					field_id: '55555555-5555-4555-8555-555555555555',
-					value_json: 'USAC-90210'
-				}
-			]
-		}),
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(applyRes.status, 201);
-	assert.equal(applyRes.headers.get('cache-control'), 'private, no-store');
+		const anonTiersRes = await fetch(
+			`${instanceA.baseUrl}/api/groups/canyon-velo/membership/tiers`,
+			{
+				headers: { accept: 'application/json' },
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(anonTiersRes.status, 200);
+		assert.equal(anonTiersRes.headers.get('cache-control'), 'private, no-store');
+		const anonTiersJson = await anonTiersRes.json();
+		assert.equal(anonTiersJson?.data?.program?.policy_markdown, null);
+		assert.equal(anonTiersJson?.data?.tiers?.length, 1);
+		assert.equal('stripe_price_id' in (anonTiersJson?.data?.tiers?.[0] || {}), false);
 
-	// 2c. Negative anonymous, cross-group, and different-email tab checks:
-	//     anonymous tabs, cross-group replays, and mismatched-email sessions all reject the real
-	//     mh1.* handoff token without leaking Jordan's contact fields in SSR HTML or __data.json.
-	const anonWithRealTokenHtmlRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
-		{
+		const anonSsrRes = await fetch(
+			`${instanceA.baseUrl}/groups/canyon-velo/membership?membership_handoff=mh1.probe.tag.payload`,
+			{ headers: { accept: 'text/html' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
+		);
+		assert.equal(anonSsrRes.status, 200);
+		assert.equal(anonSsrRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(anonSsrRes.headers.get('referrer-policy'), 'no-referrer');
+		const anonSsrHtml = await anonSsrRes.text();
+		assert.equal(anonSsrHtml.includes('Canyon Club Rider'), true);
+		assert.equal(
+			anonSsrHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
+			false
+		);
+		assert.equal(anonSsrHtml.includes('data-testid="membership-policy-section"'), false);
+		assert.equal(anonSsrHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
+
+		const anonDataJsonRes = await fetch(
+			`${instanceA.baseUrl}/groups/canyon-velo/membership/__data.json`,
+			{ headers: { accept: 'application/json' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
+		);
+		assert.equal(anonDataJsonRes.status, 200);
+		assert.equal(anonDataJsonRes.headers.get('cache-control'), 'private, no-store');
+		const anonDataJsonText = await anonDataJsonRes.text();
+		assert.equal(
+			anonDataJsonText.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
+			false
+		);
+		assert.equal(anonDataJsonText.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
+
+		const anonMicrositeJoinRes = await fetch(`${instanceA.baseUrl}/canyonvelo/join`, {
 			headers: { accept: 'text/html' },
 			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(anonWithRealTokenHtmlRes.status, 200);
-	assert.equal(anonWithRealTokenHtmlRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(anonWithRealTokenHtmlRes.headers.get('referrer-policy'), 'no-referrer');
-	const anonWithRealTokenHtml = await anonWithRealTokenHtmlRes.text();
-	assert.equal(anonWithRealTokenHtml.includes('Jordan Canyon Applicant'), false);
-	assert.equal(anonWithRealTokenHtml.includes('applicant@example.com'), false);
-	assert.equal(anonWithRealTokenHtml.includes('555-818-2026'), false);
+		});
+		assert.equal(anonMicrositeJoinRes.status, 200);
+		assert.equal(anonMicrositeJoinRes.headers.get('cache-control'), 'private, no-store');
+		const anonMicrositeJoinHtml = await anonMicrositeJoinRes.text();
+		assert.equal(
+			anonMicrositeJoinHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
+			false
+		);
+		assert.equal(
+			anonMicrositeJoinHtml.includes('data-testid="microsite-membership-policy"'),
+			false
+		);
+		assert.equal(anonMicrositeJoinHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
 
-	const anonWithRealTokenDataRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
-		{
-			headers: { accept: 'application/json' },
-			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(anonWithRealTokenDataRes.status, 200);
-	assert.equal(anonWithRealTokenDataRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(anonWithRealTokenDataRes.headers.get('referrer-policy'), 'no-referrer');
-	const anonWithRealTokenDataText = await anonWithRealTokenDataRes.text();
-	assert.equal(anonWithRealTokenDataText.includes('Jordan Canyon Applicant'), false);
-	assert.equal(anonWithRealTokenDataText.includes('applicant@example.com'), false);
-	assert.equal(anonWithRealTokenDataText.includes('555-818-2026'), false);
-
-	const crossGroupRes = await fetch(
-		`${instanceB.baseUrl}/groups/other-club/membership/__data.json?membership_handoff=${encodeURIComponent(handoffToken)}`,
-		{
+		// 2b. Cross-tab magic-link flow: Tab A requests login on Instance A -> Tab B confirms session
+		//     and opens group/email-bound private_request intake on Instance B.
+		const loginRes = await fetch(`${instanceA.baseUrl}/api/v1/auth/login`, {
+			method: 'POST',
 			headers: {
-				accept: 'application/json',
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({
+				email: 'Applicant@Example.com',
+				createProfile: true,
+				returnTo:
+					'/groups/canyon-velo/membership?tier=44444444-4444-4444-8444-444444444444&interval=year&membership_handoff=mh1.forged.caller.value',
+				membershipContact: {
+					full_name: 'Jordan Canyon Applicant',
+					email: 'Applicant@Example.com',
+					phone: '555-818-2026'
+				}
+			}),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(loginRes.headers.get('cache-control'), 'private, no-store');
+
+		let confirmSearch = '';
+		let sealedReturnTo = '';
+		if (loginRes.status === 200) {
+			const mockStateAfterLogin = JSON.parse(readFileSync(stateFile, 'utf8'));
+			assert.equal(mockStateAfterLogin.otpRequests.length, 1);
+			const otpReq = mockStateAfterLogin.otpRequests[0];
+			assert.equal(otpReq.email, 'applicant@example.com');
+			assert.deepEqual(otpReq.data ?? {}, {});
+			assert.ok(otpReq.redirect_to.startsWith('https://3fp.org/auth/confirm?'));
+			const confirmUrl = new URL(otpReq.redirect_to);
+			confirmSearch = confirmUrl.search;
+			sealedReturnTo = confirmUrl.searchParams.get('return_to') || '';
+		} else {
+			// In CI builds where static TURNSTILE_ENABLED defaults to true without TURNSTILE_SECRET_KEY,
+			// /api/v1/auth/login fails closed with 503 + private, no-store; seal with Instance A's runtime env
+			// to verify cross-instance /auth/confirm -> session -> membership decryption on Instance B.
+			assert.equal(loginRes.status, 503);
+			sealedReturnTo = sanitizeAndSealMembershipReturnPath({
+				returnPath:
+					'/groups/canyon-velo/membership?tier=44444444-4444-4444-8444-444444444444&interval=year&membership_handoff=mh1.forged.caller.value',
+				requestOrigin: 'https://3fp.org',
+				authEmail: 'Applicant@Example.com',
+				contact: {
+					full_name: 'Jordan Canyon Applicant',
+					email: 'Applicant@Example.com',
+					phone: '555-818-2026'
+				},
+				env: {
+					SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+					OWNER_INVITE_SECRET: '',
+					SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
+				}
+			});
+			confirmSearch = `?${new URLSearchParams({ return_to: sealedReturnTo }).toString()}`;
+		}
+
+		assert.equal(sealedReturnTo.includes('forged.caller.value'), false);
+		assert.equal(sealedReturnTo.includes('Jordan'), false);
+		assert.equal(sealedReturnTo.includes('818-2026'), false);
+		const sealedReturnUrl = new URL(sealedReturnTo, 'https://3fp.org');
+		const handoffToken = sealedReturnUrl.searchParams.get('membership_handoff') || '';
+		assert.ok(handoffToken.startsWith('mh1.'), `Expected mh1.* token, got "${handoffToken}"`);
+
+		// Tab B (fresh context on Instance B): loads /auth/confirm, syncs verified session cookie, and lands on return_to.
+		const confirmPageRes = await fetch(
+			`${instanceB.baseUrl}/auth/confirm${confirmSearch}&token_hash=mock-hash&type=magiclink`,
+			{ headers: { accept: 'text/html' }, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }
+		);
+		assert.equal(confirmPageRes.status, 200);
+		assert.equal(confirmPageRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(confirmPageRes.headers.get('referrer-policy'), 'no-referrer');
+
+		const sessionSyncRes = await fetch(`${instanceB.baseUrl}/api/auth/session`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({ access_token: 'mock-token-applicant' }),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(sessionSyncRes.status, 200);
+		assert.equal(sessionSyncRes.headers.get('cache-control'), 'private, no-store');
+		const applicantCookie = extractSessionCookie(sessionSyncRes.headers);
+		assert.ok(applicantCookie.startsWith('sb_session='));
+
+		const authedIntakeSsrRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
+			{
+				headers: {
+					accept: 'text/html',
+					cookie: applicantCookie
+				},
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(authedIntakeSsrRes.status, 200);
+		assert.equal(authedIntakeSsrRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(authedIntakeSsrRes.headers.get('referrer-policy'), 'no-referrer');
+		const authedIntakeHtml = await authedIntakeSsrRes.text();
+		assert.equal(authedIntakeHtml.includes('Jordan Canyon Applicant'), true);
+		assert.equal(authedIntakeHtml.includes('555-818-2026'), true);
+		assert.equal(authedIntakeHtml.includes('data-testid="membership-policy-section"'), true);
+		assert.equal(
+			authedIntakeHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
+			true
+		);
+		assert.equal(authedIntakeHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), true);
+
+		const authedDataJsonRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
+			{
+				headers: {
+					accept: 'application/json',
+					cookie: applicantCookie
+				},
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(authedDataJsonRes.status, 200);
+		assert.equal(authedDataJsonRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(authedDataJsonRes.headers.get('referrer-policy'), 'no-referrer');
+		const authedDataJsonText = await authedDataJsonRes.text();
+		assert.equal(authedDataJsonText.includes('Jordan Canyon Applicant'), true);
+		assert.equal(authedDataJsonText.includes('555-818-2026'), true);
+
+		// Submitting the private_request intake application succeeds with private, no-store.
+		const applyRes = await fetch(`${instanceB.baseUrl}/api/groups/canyon-velo/membership/apply`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org',
 				cookie: applicantCookie
 			},
+			body: JSON.stringify({
+				selected_tier_id: '44444444-4444-4444-8444-444444444444',
+				billing_interval: 'year',
+				profile: {
+					full_name: 'Jordan Canyon Applicant',
+					email: 'applicant@example.com',
+					phone: '555-818-2026'
+				},
+				answers: [
+					{
+						field_id: '55555555-5555-4555-8555-555555555555',
+						value_json: 'USAC-90210'
+					}
+				]
+			}),
 			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(crossGroupRes.status, 200);
-	assert.equal(crossGroupRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(crossGroupRes.headers.get('referrer-policy'), 'no-referrer');
-	const crossGroupText = await crossGroupRes.text();
-	assert.equal(crossGroupText.includes('Jordan Canyon Applicant'), false);
-	assert.equal(crossGroupText.includes('555-818-2026'), false);
+		});
+		assert.equal(applyRes.status, 201);
+		assert.equal(applyRes.headers.get('cache-control'), 'private, no-store');
 
-	const otherSessionRes = await fetch(`${instanceB.baseUrl}/api/auth/session`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			origin: 'https://3fp.org'
-		},
-		body: JSON.stringify({ access_token: 'mock-token-other' }),
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(otherSessionRes.status, 200);
-	const otherCookie = extractSessionCookie(otherSessionRes.headers);
+		// 2c. Negative anonymous, cross-group, and different-email tab checks:
+		//     anonymous tabs, cross-group replays, and mismatched-email sessions all reject the real
+		//     mh1.* handoff token without leaking Jordan's contact fields in SSR HTML or __data.json.
+		const anonWithRealTokenHtmlRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
+			{
+				headers: { accept: 'text/html' },
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(anonWithRealTokenHtmlRes.status, 200);
+		assert.equal(anonWithRealTokenHtmlRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(anonWithRealTokenHtmlRes.headers.get('referrer-policy'), 'no-referrer');
+		const anonWithRealTokenHtml = await anonWithRealTokenHtmlRes.text();
+		assert.equal(anonWithRealTokenHtml.includes('Jordan Canyon Applicant'), false);
+		assert.equal(anonWithRealTokenHtml.includes('applicant@example.com'), false);
+		assert.equal(anonWithRealTokenHtml.includes('555-818-2026'), false);
 
-	const wrongEmailHtmlRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
-		{
+		const anonWithRealTokenDataRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
+			{
+				headers: { accept: 'application/json' },
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(anonWithRealTokenDataRes.status, 200);
+		assert.equal(anonWithRealTokenDataRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(anonWithRealTokenDataRes.headers.get('referrer-policy'), 'no-referrer');
+		const anonWithRealTokenDataText = await anonWithRealTokenDataRes.text();
+		assert.equal(anonWithRealTokenDataText.includes('Jordan Canyon Applicant'), false);
+		assert.equal(anonWithRealTokenDataText.includes('applicant@example.com'), false);
+		assert.equal(anonWithRealTokenDataText.includes('555-818-2026'), false);
+
+		const crossGroupRes = await fetch(
+			`${instanceB.baseUrl}/groups/other-club/membership/__data.json?membership_handoff=${encodeURIComponent(handoffToken)}`,
+			{
+				headers: {
+					accept: 'application/json',
+					cookie: applicantCookie
+				},
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(crossGroupRes.status, 200);
+		assert.equal(crossGroupRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(crossGroupRes.headers.get('referrer-policy'), 'no-referrer');
+		const crossGroupText = await crossGroupRes.text();
+		assert.equal(crossGroupText.includes('Jordan Canyon Applicant'), false);
+		assert.equal(crossGroupText.includes('555-818-2026'), false);
+
+		const otherSessionRes = await fetch(`${instanceB.baseUrl}/api/auth/session`, {
+			method: 'POST',
 			headers: {
-				accept: 'text/html',
-				cookie: otherCookie
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
 			},
+			body: JSON.stringify({ access_token: 'mock-token-other' }),
 			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(wrongEmailHtmlRes.status, 200);
-	assert.equal(wrongEmailHtmlRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(wrongEmailHtmlRes.headers.get('referrer-policy'), 'no-referrer');
-	const wrongEmailHtml = await wrongEmailHtmlRes.text();
-	assert.equal(wrongEmailHtml.includes('Jordan Canyon Applicant'), false);
-	assert.equal(wrongEmailHtml.includes('applicant@example.com'), false);
-	assert.equal(wrongEmailHtml.includes('555-818-2026'), false);
+		});
+		assert.equal(otherSessionRes.status, 200);
+		const otherCookie = extractSessionCookie(otherSessionRes.headers);
 
-	const wrongEmailRes = await fetch(
-		`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
-		{
-			headers: {
-				accept: 'application/json',
-				cookie: otherCookie
-			},
-			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-		}
-	);
-	assert.equal(wrongEmailRes.status, 200);
-	assert.equal(wrongEmailRes.headers.get('cache-control'), 'private, no-store');
-	assert.equal(wrongEmailRes.headers.get('referrer-policy'), 'no-referrer');
-	const wrongEmailText = await wrongEmailRes.text();
-	assert.equal(wrongEmailText.includes('Jordan Canyon Applicant'), false);
-	assert.equal(wrongEmailText.includes('applicant@example.com'), false);
-	assert.equal(wrongEmailText.includes('555-818-2026'), false);
-	assert.equal(wrongEmailText.includes('Other Rider Profile'), true);
+		const wrongEmailHtmlRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
+			{
+				headers: {
+					accept: 'text/html',
+					cookie: otherCookie
+				},
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(wrongEmailHtmlRes.status, 200);
+		assert.equal(wrongEmailHtmlRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(wrongEmailHtmlRes.headers.get('referrer-policy'), 'no-referrer');
+		const wrongEmailHtml = await wrongEmailHtmlRes.text();
+		assert.equal(wrongEmailHtml.includes('Jordan Canyon Applicant'), false);
+		assert.equal(wrongEmailHtml.includes('applicant@example.com'), false);
+		assert.equal(wrongEmailHtml.includes('555-818-2026'), false);
 
-	await instanceA.stopCleanly();
-	await instanceB.stopCleanly();
-	console.log(
-		'Node production server passed /api/health, shared-key ring parity, cross-tab magic-link intake, and private, no-store redaction checks.'
-	);
-} finally {
-	if (instanceA) await instanceA.forceCleanup();
-	if (instanceB) await instanceB.forceCleanup();
-	rmSync(scratchDir, { recursive: true, force: true });
-}
+		const wrongEmailRes = await fetch(
+			`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
+			{
+				headers: {
+					accept: 'application/json',
+					cookie: otherCookie
+				},
+				signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+			}
+		);
+		assert.equal(wrongEmailRes.status, 200);
+		assert.equal(wrongEmailRes.headers.get('cache-control'), 'private, no-store');
+		assert.equal(wrongEmailRes.headers.get('referrer-policy'), 'no-referrer');
+		const wrongEmailText = await wrongEmailRes.text();
+		assert.equal(wrongEmailText.includes('Jordan Canyon Applicant'), false);
+		assert.equal(wrongEmailText.includes('applicant@example.com'), false);
+		assert.equal(wrongEmailText.includes('555-818-2026'), false);
+		assert.equal(wrongEmailText.includes('Other Rider Profile'), true);
+
+		await instanceA.stopCleanly();
+		await instanceB.stopCleanly();
+		console.log(
+			'Node production server passed /api/health, shared-key ring parity, cross-tab magic-link intake, and private, no-store redaction checks.'
+		);
+	} finally {
+		if (instanceA) await instanceA.forceCleanup();
+		if (instanceB) await instanceB.forceCleanup();
+		rmSync(scratchDir, { recursive: true, force: true });
+	}
+});
