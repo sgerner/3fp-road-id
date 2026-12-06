@@ -44,6 +44,7 @@
 	 *   rolesOpen?: boolean,
 	 *   questionsOpen?: boolean,
 	 *   remindersOpen?: boolean,
+	 *   timezoneManuallySelected?: boolean,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
 	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
@@ -101,6 +102,7 @@
 		rolesOpen = $bindable(false),
 		questionsOpen = $bindable(false),
 		remindersOpen = $bindable(false),
+		timezoneManuallySelected = $bindable(false),
 		onEventDetailsChange = () => {},
 		onHostGroupChange = () => {},
 		onSponsorshipChange = () => {},
@@ -230,6 +232,9 @@
 			showStatusField={isEditMode}
 			{currentEventTypeDescription}
 			{onEventDetailsChange}
+			onTimezoneManualChange={() => {
+				timezoneManuallySelected = true;
+			}}
 			{onHostGroupChange}
 			{onSponsorshipChange}
 			{onActiveSponsorshipRequestChange}
@@ -253,6 +258,7 @@
 			{eventDetails}
 			{timezoneOptions}
 			showDateTimeFields={false}
+			bind:timezoneManuallySelected
 			{onEventDetailsChange}
 		/>
 	</section>
@@ -526,7 +532,7 @@
 	<!-- ── Compact Persistent Action Bar ── -->
 	<div
 		id="volunteer-form-action-bar"
-		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4 md:mr-32 2xl:mr-0"
+		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4"
 	>
 		<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
 			<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">

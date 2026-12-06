@@ -17,12 +17,14 @@ export {
 export { getGroupNewsProfilesMap, getPublicGroupBySlug } from '#lib/server/groupNewsPublic.js';
 export {
 	GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES,
+	canViewerReadPrivateGroupNews,
 	countGroupUpdateEmailRecipients,
 	getGroupBySlug,
 	getGroupNewsIntent,
 	getGroupNewsPostById,
 	getGroupNewsPostId,
 	listGroupNewsPostsForManagement,
+	listGroupUpdateDeliverySummaries,
 	normalizeGroupNewsPayload,
 	normalizeGroupUpdateEmailAudienceStatuses,
 	processQueuedGroupUpdateEmails,

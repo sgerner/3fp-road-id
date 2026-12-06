@@ -10,6 +10,7 @@ function safeTrim(value) {
 const PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST = [
 	'id',
 	'slug',
+	'microsite_slug',
 	'name',
 	'tagline',
 	'description',
@@ -60,10 +61,63 @@ function pickFields(row, keys) {
 }
 
 export function normalizeGroupNewsSearch(value) {
-	return safeTrim(value)
-		.replace(/[^a-z0-9]+/gi, ' ')
-		.trim()
-		.slice(0, 80);
+	const normalized = safeTrim(value)
+		.replace(/[\u2018\u2019\u02bc]/g, "'")
+		.replace(/[\u2010-\u2015]/g, '-')
+		.replace(/[^a-z0-9'-]+/gi, ' ')
+		.split(/\s+/)
+		.map((token) =>
+			token
+				.replace(/^['-]+|['-]+$/g, '')
+				.replace(/'{2,}/g, "'")
+				.replace(/-{2,}/g, '-')
+		)
+		.filter(Boolean)
+		.join(' ');
+	return normalized.slice(0, 80).replace(/['-\s]+$/g, '');
+}
+
+/**
+ * @param {any} value
+ * @returns {string[]}
+ */
+export function tokenizeGroupNewsSearch(value) {
+	const normalized = normalizeGroupNewsSearch(value);
+	if (!normalized) return [];
+	return Array.from(new Set(normalized.split(/\s+/).filter(Boolean))).slice(0, 6);
+}
+
+/**
+ * @param {any} query
+ * @param {string} normalizedSearch
+ */
+export function applyGroupNewsSearchFilter(query, normalizedSearch) {
+	const tokens = tokenizeGroupNewsSearch(normalizedSearch);
+	if (!tokens.length || typeof query?.or !== 'function') return query;
+	let nextQuery = query;
+	for (const token of tokens) {
+		const pattern = `%${token}%`;
+		const clauses = [
+			`title.ilike.${pattern}`,
+			`summary.ilike.${pattern}`,
+			`slug.ilike.${pattern}`,
+			`body_markdown.ilike.${pattern}`
+		];
+		if (token.includes("'")) {
+			const curlyPattern = `%${token.replace(/'/g, '\u2019')}%`;
+			const slugPattern = `%${token.replace(/'/g, '')}%`;
+			clauses.push(
+				`title.ilike.${curlyPattern}`,
+				`summary.ilike.${curlyPattern}`,
+				`body_markdown.ilike.${curlyPattern}`
+			);
+			if (slugPattern !== '%%') {
+				clauses.push(`slug.ilike.${slugPattern}`);
+			}
+		}
+		nextQuery = nextQuery.or(clauses.join(','));
+	}
+	return nextQuery;
 }
 
 export async function getPublicGroupBySlug(serviceSupabase, slug) {
@@ -185,8 +239,7 @@ export async function listPublicGroupNewsSummaries(
 		.range(offset, offset + normalizedPageSize - 1);
 
 	if (normalizedSearch) {
-		const pattern = `%${normalizedSearch}%`;
-		query = query.or(`title.ilike.${pattern},summary.ilike.${pattern},slug.ilike.${pattern}`);
+		query = applyGroupNewsSearchFilter(query, normalizedSearch);
 	}
 
 	const { data, count, error: queryError } = await query;

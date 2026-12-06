@@ -3,11 +3,14 @@
 </script>
 
 <script>
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import {
 		getComboboxAriaState,
 		getComboboxStatusMessage,
-		shouldCloseComboboxOnFocusOut
+		measureComboboxPlacement,
+		observeComboboxViewport,
+		shouldCloseComboboxOnFocusOut,
+		shouldCloseComboboxOnWindowClick
 	} from '#lib/ui/formControlHelpers';
 
 	/** @type {any} */
@@ -36,16 +39,54 @@
 	export let itemMeta = () => '';
 
 	let open = false;
-	/** @type {any} */
-	let closeTimer = null;
 	let listboxId = '';
 	let activeIndex = -1;
+	/** @type {HTMLDivElement | null} */
+	let containerEl = null;
+	/** @type {HTMLInputElement | null} */
+	let inputEl = null;
+	let openUpward = false;
+	/** @type {number | null} */
+	let listboxMaxHeight = null;
+	/** @type {(() => void) | null} */
+	let stopViewportObserver = null;
 
 	function ensureListboxId() {
 		if (listboxId) return;
 		idSequence += 1;
 		listboxId = id || `searchable-select-${idSequence}`;
 	}
+
+	function updateListboxPlacement() {
+		if (typeof window === 'undefined' || !inputEl) return;
+		const placement = measureComboboxPlacement(inputEl, {
+			preferredMaxHeight: 224,
+			menuGap: 8,
+			targetWindow: window
+		});
+		openUpward = placement.openUpward;
+		listboxMaxHeight = placement.maxHeight;
+	}
+
+	/**
+	 * @param {boolean} isOpen
+	 */
+	function syncViewportObserver(isOpen) {
+		if (!isOpen || typeof window === 'undefined') {
+			stopViewportObserver?.();
+			stopViewportObserver = null;
+			return;
+		}
+		updateListboxPlacement();
+		if (!stopViewportObserver) {
+			stopViewportObserver = observeComboboxViewport(updateListboxPlacement, window);
+		}
+	}
+
+	onDestroy(() => {
+		stopViewportObserver?.();
+		stopViewportObserver = null;
+	});
 
 	/**
 	 * @param {any} value
@@ -59,8 +100,8 @@
 
 	function openListbox() {
 		if (disabled) return;
-		clearTimeout(closeTimer);
 		ensureListboxId();
+		updateListboxPlacement();
 		open = true;
 	}
 
@@ -68,11 +109,15 @@
 		openListbox();
 	}
 
-	function handleBlur() {
-		clearTimeout(closeTimer);
-		closeTimer = setTimeout(() => {
+	/**
+	 * @param {any} event
+	 */
+	function handleWindowClick(event) {
+		if (!open || !containerEl) return;
+		if (shouldCloseComboboxOnWindowClick(containerEl, event?.target)) {
 			open = false;
-		}, 80);
+			activeIndex = -1;
+		}
 	}
 
 	/**
@@ -80,7 +125,6 @@
 	 */
 	function handleFocusOut(event) {
 		if (shouldCloseComboboxOnFocusOut(event?.currentTarget, event?.relatedTarget)) {
-			clearTimeout(closeTimer);
 			open = false;
 			activeIndex = -1;
 		}
@@ -91,7 +135,6 @@
 	 */
 	function choose(item) {
 		if (disabled) return;
-		clearTimeout(closeTimer);
 		const label = itemLabel(item);
 		handleQueryChange(label);
 		open = false;
@@ -101,10 +144,10 @@
 	$: visibleItems = /** @type {any} */ (Array.isArray(items) ? items.slice(0, maxItems) : []);
 	$: if (activeIndex >= visibleItems.length) activeIndex = visibleItems.length - 1;
 	$: if (disabled && open) {
-		clearTimeout(closeTimer);
 		open = false;
 		activeIndex = -1;
 	}
+	$: syncViewportObserver(open);
 	$: activeOptionId = activeIndex >= 0 && listboxId ? `${listboxId}-option-${activeIndex}` : '';
 	$: comboboxAria = getComboboxAriaState({
 		open,
@@ -133,7 +176,6 @@
 		if (disabled) return;
 
 		if (event.key === 'Tab' && open) {
-			clearTimeout(closeTimer);
 			open = false;
 			activeIndex = -1;
 			return;
@@ -173,8 +215,11 @@
 	}
 </script>
 
-<div class="relative" onfocusout={handleFocusOut}>
+<svelte:window onclick={handleWindowClick} />
+
+<div class="relative" bind:this={containerEl} onfocusout={handleFocusOut}>
 	<input
+		bind:this={inputEl}
 		class="input preset-tonal-surface min-h-11 py-2 text-base"
 		type="search"
 		role="combobox"
@@ -190,7 +235,6 @@
 		{disabled}
 		onfocus={handleFocus}
 		onclick={openListbox}
-		onblur={handleBlur}
 		oninput={(event) => {
 			openListbox();
 			handleQueryChange(event.currentTarget.value);
@@ -203,7 +247,10 @@
 			id={listboxId}
 			role="listbox"
 			aria-label={`${ariaLabel || placeholder} suggestions`}
-			class="bg-surface-50-950 text-surface-950-50 border-surface-300-700 absolute z-10 mt-2 max-h-56 w-full overflow-auto border p-1 shadow-xl"
+			class="bg-surface-50-950 text-surface-950-50 border-surface-300-700 absolute right-0 left-0 z-50 max-h-56 w-full overflow-auto border p-1 shadow-xl {openUpward
+				? 'bottom-full mb-2'
+				: 'mt-2'}"
+			style:max-height={listboxMaxHeight !== null ? `${listboxMaxHeight}px` : undefined}
 		>
 			{#each visibleItems as item, index}
 				<button
@@ -218,11 +265,9 @@
 					type="button"
 					onpointerdown={(event) => {
 						event.preventDefault();
-						clearTimeout(closeTimer);
 					}}
 					onmousedown={(event) => {
 						event.preventDefault();
-						clearTimeout(closeTimer);
 					}}
 					onclick={() => choose(item)}
 				>
@@ -240,7 +285,9 @@
 		aria-live="polite"
 		aria-atomic="true"
 		class="text-surface-700-300 {comboboxAria.showEmptyStatus
-			? 'bg-surface-50-950 border-surface-300-700 absolute z-10 mt-2 w-full border px-3 py-2 text-sm shadow-xl'
+			? openUpward
+				? 'bg-surface-50-950 border-surface-300-700 absolute right-0 bottom-full left-0 z-50 mb-2 w-full border px-3 py-2 text-sm shadow-xl'
+				: 'bg-surface-50-950 border-surface-300-700 absolute right-0 left-0 z-50 mt-2 w-full border px-3 py-2 text-sm shadow-xl'
 			: 'sr-only'}"
 	>
 		{statusMessage}

@@ -8,6 +8,7 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { renderMarkdown } from '#lib/markdown';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
@@ -16,11 +17,15 @@
 	let { data } = $props();
 
 	const site = $derived(data.site);
+	const basePath = $derived(site.basePath || '');
 	const capabilities = $derived(deriveMicrositeCapabilities(site));
 	const group = $derived(site.group);
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(group?.slug));
 	const config = $derived(site.siteConfig);
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
-	const tiers = $derived(Array.isArray(site.membershipTiers) ? site.membershipTiers : []);
+	const tiers = $derived(
+		capabilities.hasMembership && Array.isArray(site.membershipTiers) ? site.membershipTiers : []
+	);
 	const isPrivateMembership = $derived(site?.membershipProgram?.access_mode === 'private_request');
 	const policyHtml = $derived.by(() => {
 		const markdown = String(site?.membershipProgram?.policy_markdown || '').trim();
@@ -29,6 +34,7 @@
 
 	let selectedTierId = $state(
 		untrack(() => {
+			if (!deriveMicrositeCapabilities(data?.site).hasMembership) return '';
 			const initialTiers = Array.isArray(data?.site?.membershipTiers)
 				? data.site.membershipTiers
 				: [];
@@ -206,14 +212,20 @@
 </script>
 
 <svelte:head>
-	<title>{config.site_title} — {capabilities.membershipCtaLabel || 'Follow'}</title>
+	<title
+		>{config.site_title} — {capabilities.hasMembership
+			? capabilities.membershipCtaLabel || 'Follow'
+			: capabilities.hasFollowOptions
+				? 'Follow'
+				: 'Connect'}</title
+	>
 </svelte:head>
 
 <div class="join-hub" class:join-hub-tbag={isTbagSite}>
 	<header class="join-band join-band-hero">
 		<p class="join-kicker">{pageEyebrow}</p>
 		<h1 class="join-title">{pageHeading}</h1>
-		<AutoLinkText text={pageIntro} className="join-lead" linkClass="join-inline-link" />
+		<AutoLinkText text={pageIntro} {basePath} className="join-lead" linkClass="join-inline-link" />
 		{#if capabilities.hasFollowOptions}
 			<div class="join-quick-jumps" aria-label="Page sections">
 				{#if capabilities.hasEmailFollow}
@@ -454,7 +466,9 @@
 			</div>
 
 			<form method="GET" action="/donate" class="join-action-form">
-				<input type="hidden" name="group" value={group.slug} />
+				{#if !isFlagshipGroup}
+					<input type="hidden" name="group" value={group.slug} />
+				{/if}
 
 				<div class="join-preset-grid" role="group" aria-label="Preset donation amounts">
 					{#each donateAmountPresets as preset}
@@ -490,7 +504,14 @@
 					<span>Continue to donate</span>
 					<IconArrowRight class="h-4 w-4 shrink-0" />
 				</button>
-				<p class="join-footnote">Secure checkout powered by 3 Feet Please.</p>
+				<p class="join-footnote">
+					{#if isFlagshipGroup}
+						501(c)(3) Nonprofit · Tax-deductible (EIN {MAIN_ORG_EIN}) · Secure checkout powered by 3
+						Feet Please.
+					{:else}
+						Secure checkout powered by 3 Feet Please.
+					{/if}
+				</p>
 			</form>
 		</section>
 	{/if}
@@ -502,23 +523,23 @@
 			</div>
 			<div>
 				<p class="join-kicker">
-					{capabilities.hasFollowOptions ? 'Direct channels' : 'Verified club links'}
+					{capabilities.hasMembership ? 'Direct channels' : 'Verified club links'}
 				</p>
 				<h2 class="join-heading" id="join-contact-heading">
-					{capabilities.hasFollowOptions
+					{capabilities.isClaimed && capabilities.hasFollowOptions
 						? `Reach ${config.site_title || group.name}`
 						: `Where to find ${config.site_title || group.name}`}
 				</h2>
 			</div>
 		</div>
 		<p class="join-copy">
-			{#if capabilities.hasFollowOptions}
+			{#if !capabilities.isClaimed && capabilities.groupProfileHref}
+				This directory microsite hasn't enabled online signups yet. Use the verified links below to
+				connect with {group.name} or claim and manage this group on 3 Feet Please.
+			{:else if capabilities.hasFollowOptions}
 				{capabilities.groupProfileHref
 					? 'Questions about rides, volunteering, or local partnerships? Reach the group directly or view its full profile on 3 Feet Please.'
 					: 'Questions about rides, volunteering, or local partnerships? Reach the organizers directly through the channels below.'}
-			{:else if capabilities.groupProfileHref}
-				This directory microsite hasn't enabled online signups yet. Use the verified links below to
-				connect with {group.name} or claim and manage this group on 3 Feet Please.
 			{:else}
 				Use the verified channels below to connect directly with {config.site_title || group.name}.
 			{/if}

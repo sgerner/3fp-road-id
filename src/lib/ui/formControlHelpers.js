@@ -99,6 +99,296 @@ export function shouldCloseComboboxOnFocusOut(container, relatedTarget) {
 	return !container.contains(relatedTarget);
 }
 
+/**
+ * @param {{ contains?: (target: any) => boolean } | null | undefined} container
+ * @param {unknown} target
+ */
+export function shouldCloseComboboxOnWindowClick(container, target) {
+	if (!container || !target || typeof container.contains !== 'function') {
+		return false;
+	}
+	try {
+		return !container.contains(target);
+	} catch {
+		return false;
+	}
+}
+
+export const COMBOBOX_FLIP_THRESHOLD_PX = 160;
+
+/**
+ * @param {{
+ *   viewportWidth?: number;
+ *   viewportHeight?: number;
+ *   visualViewport?: {
+ *     width?: number;
+ *     height?: number;
+ *     offsetTop?: number;
+ *     offsetLeft?: number;
+ *   } | null;
+ *   headerRect?: { top?: number; bottom?: number; height?: number } | null;
+ *   bottomBarRect?: { top?: number; bottom?: number; height?: number } | null;
+ *   topPadding?: number;
+ *   bottomPadding?: number;
+ *   bottomBarGap?: number;
+ * }} [options]
+ */
+export function getComboboxViewportBounds({
+	viewportWidth = 0,
+	viewportHeight = 0,
+	visualViewport = null,
+	headerRect = null,
+	bottomBarRect = null,
+	topPadding = 8,
+	bottomPadding = 8,
+	bottomBarGap = 8
+} = {}) {
+	const fallbackWidth = Math.max(0, Number(viewportWidth) || 0);
+	const fallbackHeight = Math.max(0, Number(viewportHeight) || 0);
+	const vvOffsetTop =
+		visualViewport && Number.isFinite(Number(visualViewport.offsetTop))
+			? Math.max(0, Number(visualViewport.offsetTop))
+			: 0;
+	const vvOffsetLeft =
+		visualViewport && Number.isFinite(Number(visualViewport.offsetLeft))
+			? Math.max(0, Number(visualViewport.offsetLeft))
+			: 0;
+	const vvWidth =
+		visualViewport &&
+		Number.isFinite(Number(visualViewport.width)) &&
+		Number(visualViewport.width) > 0
+			? Number(visualViewport.width)
+			: fallbackWidth;
+	const vvHeight =
+		visualViewport &&
+		Number.isFinite(Number(visualViewport.height)) &&
+		Number(visualViewport.height) > 0
+			? Number(visualViewport.height)
+			: fallbackHeight;
+
+	const rawTop = vvOffsetTop;
+	const rawBottom = vvOffsetTop + vvHeight;
+
+	let unobstructedTop = rawTop;
+	if (headerRect) {
+		const hTop = Number.isFinite(Number(headerRect.top)) ? Number(headerRect.top) : 0;
+		const hBottom = Number.isFinite(Number(headerRect.bottom)) ? Number(headerRect.bottom) : 0;
+		const hHeight = Number.isFinite(Number(headerRect.height))
+			? Number(headerRect.height)
+			: hBottom - hTop;
+		if (hHeight > 0 && hBottom > rawTop && hTop < rawBottom) {
+			unobstructedTop = Math.max(unobstructedTop, hBottom);
+		}
+	}
+
+	let unobstructedBottom = rawBottom;
+	if (bottomBarRect) {
+		const bTop = Number.isFinite(Number(bottomBarRect.top)) ? Number(bottomBarRect.top) : rawBottom;
+		const bBottom = Number.isFinite(Number(bottomBarRect.bottom))
+			? Number(bottomBarRect.bottom)
+			: rawBottom;
+		const bHeight = Number.isFinite(Number(bottomBarRect.height))
+			? Number(bottomBarRect.height)
+			: bBottom - bTop;
+		if (bHeight > 0 && bTop < rawBottom && bBottom > unobstructedTop) {
+			unobstructedBottom = Math.min(unobstructedBottom, bTop);
+		}
+	}
+
+	const safeTopPadding = Math.max(0, Number(topPadding) || 0);
+	const safeBottomPadding = Math.max(0, Number(bottomPadding) || 0);
+	const safeBottomBarGap = Math.max(0, Number(bottomBarGap) || 0);
+
+	const topLimit = Math.min(unobstructedBottom, unobstructedTop + safeTopPadding);
+	const rawBottomLimit = rawBottom - safeBottomPadding;
+	const barBottomLimit =
+		unobstructedBottom < rawBottom ? unobstructedBottom - safeBottomBarGap : rawBottomLimit;
+	const bottomLimit = Math.max(unobstructedTop, Math.min(rawBottomLimit, barBottomLimit));
+
+	return {
+		x: vvOffsetLeft,
+		y: unobstructedTop,
+		width: vvWidth,
+		height: Math.max(0, unobstructedBottom - unobstructedTop),
+		viewportTop: rawTop,
+		viewportBottom: rawBottom,
+		unobstructedTop,
+		unobstructedBottom,
+		topLimit,
+		bottomLimit
+	};
+}
+
+/**
+ * @param {{
+ *   anchorRect?: { top?: number; bottom?: number } | null;
+ *   viewportWidth?: number;
+ *   viewportHeight?: number;
+ *   visualViewport?: {
+ *     width?: number;
+ *     height?: number;
+ *     offsetTop?: number;
+ *     offsetLeft?: number;
+ *   } | null;
+ *   headerRect?: { top?: number; bottom?: number; height?: number } | null;
+ *   bottomBarRect?: { top?: number; bottom?: number; height?: number } | null;
+ *   preferredMaxHeight?: number;
+ *   mobileMaxHeight?: number;
+ *   desktopMaxHeight?: number;
+ *   breakpointWidth?: number;
+ *   menuGap?: number;
+ *   flipThreshold?: number;
+ *   footerMinHeight?: number;
+ *   topPadding?: number;
+ *   bottomPadding?: number;
+ *   bottomBarGap?: number;
+ * }} [options]
+ */
+export function computeComboboxPlacement({
+	anchorRect = null,
+	viewportWidth = 0,
+	viewportHeight = 0,
+	visualViewport = null,
+	headerRect = null,
+	bottomBarRect = null,
+	preferredMaxHeight = undefined,
+	mobileMaxHeight = 224,
+	desktopMaxHeight = 320,
+	breakpointWidth = 640,
+	menuGap = 4,
+	flipThreshold = COMBOBOX_FLIP_THRESHOLD_PX,
+	footerMinHeight = COMBOBOX_FLIP_THRESHOLD_PX,
+	topPadding = 8,
+	bottomPadding = 8,
+	bottomBarGap = 8
+} = {}) {
+	const effectiveWidth =
+		Number(viewportWidth) || (visualViewport && Number(visualViewport.width)) || 0;
+	const cap =
+		Number.isFinite(Number(preferredMaxHeight)) && Number(preferredMaxHeight) > 0
+			? Number(preferredMaxHeight)
+			: effectiveWidth > 0 && effectiveWidth < breakpointWidth
+				? mobileMaxHeight
+				: desktopMaxHeight;
+
+	if (!anchorRect) {
+		return {
+			openUpward: false,
+			maxHeight: cap,
+			showFooter: cap >= footerMinHeight,
+			spaceAbove: cap,
+			spaceBelow: cap,
+			topLimit: 0,
+			bottomLimit: Number(viewportHeight) || cap,
+			bounds: null
+		};
+	}
+
+	const bounds = getComboboxViewportBounds({
+		viewportWidth: effectiveWidth,
+		viewportHeight,
+		visualViewport,
+		headerRect,
+		bottomBarRect,
+		topPadding,
+		bottomPadding,
+		bottomBarGap
+	});
+
+	const gap = Math.max(0, Number(menuGap) || 0);
+	const anchorTop = Number(anchorRect.top) || 0;
+	const anchorBottom = Number(anchorRect.bottom) || 0;
+	const rawSpaceBelow = bounds.bottomLimit - anchorBottom - gap;
+	const rawSpaceAbove = anchorTop - bounds.topLimit - gap;
+	const spaceBelow = Math.max(0, Math.floor(rawSpaceBelow));
+	const spaceAbove = Math.max(0, Math.floor(rawSpaceAbove));
+
+	const openUpward = rawSpaceBelow < flipThreshold && rawSpaceAbove > rawSpaceBelow;
+	const availableSpace = openUpward ? spaceAbove : spaceBelow;
+	const maxHeight = Math.max(0, Math.min(cap, availableSpace));
+
+	return {
+		openUpward,
+		maxHeight,
+		showFooter: maxHeight >= footerMinHeight,
+		spaceAbove,
+		spaceBelow,
+		topLimit: bounds.topLimit,
+		bottomLimit: bounds.bottomLimit,
+		bounds
+	};
+}
+
+/**
+ * @param {{
+ *   getBoundingClientRect?: () => { top?: number; bottom?: number };
+ *   ownerDocument?: Document | null;
+ * } | null | undefined} anchorEl
+ * @param {Parameters<typeof computeComboboxPlacement>[0] & {
+ *   headerSelector?: string;
+ *   bottomBarSelector?: string;
+ *   targetWindow?: (Window & typeof globalThis) | null;
+ * }} [options]
+ */
+export function measureComboboxPlacement(anchorEl, options = {}) {
+	const win =
+		options.targetWindow ??
+		anchorEl?.ownerDocument?.defaultView ??
+		(typeof window !== 'undefined' ? window : null);
+	if (!win || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') {
+		return computeComboboxPlacement(options);
+	}
+	const doc =
+		anchorEl.ownerDocument || win.document || (typeof document !== 'undefined' ? document : null);
+	const headerSelector = options.headerSelector ?? '.app-header';
+	const bottomBarSelector = options.bottomBarSelector ?? '#volunteer-form-action-bar';
+	const headerEl = doc && headerSelector ? doc.querySelector?.(headerSelector) : null;
+	const bottomBarEl = doc && bottomBarSelector ? doc.querySelector?.(bottomBarSelector) : null;
+
+	return computeComboboxPlacement({
+		...options,
+		anchorRect: anchorEl.getBoundingClientRect(),
+		viewportWidth: win.innerWidth,
+		viewportHeight: win.innerHeight,
+		visualViewport: win.visualViewport || null,
+		headerRect: headerEl?.getBoundingClientRect?.() || null,
+		bottomBarRect: bottomBarEl?.getBoundingClientRect?.() || null
+	});
+}
+
+/**
+ * @param {() => void} onUpdate
+ * @param {{
+ *   addEventListener?: (type: string, listener: () => void, options?: any) => void;
+ *   removeEventListener?: (type: string, listener: () => void, options?: any) => void;
+ *   visualViewport?: {
+ *     addEventListener?: (type: string, listener: () => void, options?: any) => void;
+ *     removeEventListener?: (type: string, listener: () => void, options?: any) => void;
+ *   } | null;
+ * } | null} [targetWindow]
+ */
+export function observeComboboxViewport(
+	onUpdate,
+	targetWindow = typeof window !== 'undefined' ? window : null
+) {
+	if (!targetWindow || typeof onUpdate !== 'function') {
+		return () => {};
+	}
+	const handleViewportChange = () => onUpdate();
+	targetWindow.addEventListener?.('resize', handleViewportChange, { passive: true });
+	targetWindow.addEventListener?.('scroll', handleViewportChange, { capture: true, passive: true });
+	const vv = targetWindow.visualViewport;
+	vv?.addEventListener?.('resize', handleViewportChange, { passive: true });
+	vv?.addEventListener?.('scroll', handleViewportChange, { passive: true });
+
+	return () => {
+		targetWindow.removeEventListener?.('resize', handleViewportChange);
+		targetWindow.removeEventListener?.('scroll', handleViewportChange, true);
+		vv?.removeEventListener?.('resize', handleViewportChange);
+		vv?.removeEventListener?.('scroll', handleViewportChange);
+	};
+}
+
 export function reorderListItem(items, fromIndex, toIndex) {
 	if (!Array.isArray(items) || items.length === 0) return [];
 	if (fromIndex < 0 || fromIndex >= items.length) return [...items];
