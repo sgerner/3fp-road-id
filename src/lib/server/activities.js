@@ -10,37 +10,29 @@ import {
 import {
 	extractLegacyExternalRideMetadata,
 	getZonedDateTimeParts,
-	insertRideDetailsCompat,
-	isMissingExternalRideColumnsError,
 	isValidExternalEventUrlInput,
 	normalizeEmailTemplate,
 	normalizeExternalEventUrl,
 	normalizeRidePayload,
-	omitExternalRideDetailColumns,
 	resolveCivilDateTimeToUtcDate,
 	resolveExternalRideMetadata,
 	safeTrim,
 	toInteger,
 	toIso,
 	toNumber,
-	toZonedIso,
-	updateRideDetailsCompat
+	toZonedIso
 } from '#lib/server/ridePayload.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones.js';
 
 export {
 	extractLegacyExternalRideMetadata,
-	insertRideDetailsCompat,
-	isMissingExternalRideColumnsError,
 	isValidExternalEventUrlInput,
 	normalizeEmailTemplate,
 	normalizeExternalEventUrl,
 	normalizeRidePayload,
-	omitExternalRideDetailColumns,
 	resolveExternalRideMetadata,
 	resolveTimezoneFromCoordinates,
-	toZonedIso,
-	updateRideDetailsCompat
+	toZonedIso
 };
 
 const MAX_OCCURRENCE_MONTHS = 18;

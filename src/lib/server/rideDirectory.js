@@ -1,5 +1,5 @@
 import { inferRideCountry } from './proximity.js';
-import { isMissingExternalRideColumnsError, resolveExternalRideMetadata } from './ridePayload.js';
+import { resolveExternalRideMetadata } from './ridePayload.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
@@ -203,23 +203,11 @@ async function resolveDifficultyLevelIds(supabase, difficulty) {
 		.filter((id) => id !== null && id !== undefined);
 }
 
-async function queryRideDetailsSearchMatches(supabase, ilikePattern, quotedPattern, nowIso) {
-	const primary = await supabase
-		.from('ride_details')
-		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
-		.or(`pace_notes.ilike.${quotedPattern},external_organizer_name.ilike.${quotedPattern}`)
-		.eq('activity_events.activity_type', 'ride')
-		.eq('activity_events.status', 'published')
-		.eq('activity_events.activity_occurrences.status', 'scheduled')
-		.gte('activity_events.activity_occurrences.starts_at', nowIso)
-		.limit(MAX_RELATED_SEARCH_IDS);
-	if (!primary?.error || !isMissingExternalRideColumnsError(primary.error)) {
-		return primary;
-	}
+function queryRideDetailsSearchMatches(supabase, quotedPattern, nowIso) {
 	return supabase
 		.from('ride_details')
 		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
-		.ilike('pace_notes', ilikePattern)
+		.or(`pace_notes.ilike.${quotedPattern},external_organizer_name.ilike.${quotedPattern}`)
 		.eq('activity_events.activity_type', 'ride')
 		.eq('activity_events.status', 'published')
 		.eq('activity_events.activity_occurrences.status', 'scheduled')
@@ -236,7 +224,7 @@ async function resolveSearchRelatedFilters(supabase, search, nowIso) {
 		supabase.from('groups').select('id').ilike('name', ilikePattern).limit(MAX_RELATED_SEARCH_IDS),
 		supabase.from('ride_difficulty_levels').select('id,name'),
 		supabase.from('riding_disciplines').select('id,name'),
-		queryRideDetailsSearchMatches(supabase, ilikePattern, quotedPattern, nowIso)
+		queryRideDetailsSearchMatches(supabase, quotedPattern, nowIso)
 	]);
 
 	const matchingGroupIds = Array.from(
