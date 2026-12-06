@@ -183,10 +183,12 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	const unitIndex = testsSection.indexOf('run: npm run test:unit');
 	const playwrightCacheIndex = testsSection.indexOf('id: playwright-cache');
 	const playwrightInstallIndex = testsSection.indexOf(
-		'run: npx playwright install --with-deps chromium --only-shell'
+		'- name: Ensure Playwright OS dependencies and headless shell'
 	);
 	const browserIndex = testsSection.indexOf('run: npm run test:browser');
+	const supabaseImagesCacheIndex = testsSection.indexOf('id: supabase-images-cache');
 	const supabaseStartIndex = testsSection.indexOf('run: node scripts/test-db.mjs --start-only');
+	const supabaseSaveImagesIndex = testsSection.indexOf('- name: Save Supabase Docker images');
 	const sqlSuitesIndex = testsSection.indexOf('run: npm run test:db -- --skip-reset');
 	const databaseIndex = testsSection.indexOf('run: npm run test:integration');
 	const webhookIndex = testsSection.indexOf(
@@ -198,7 +200,9 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		['playwright-cache', playwrightCacheIndex],
 		['playwright-install', playwrightInstallIndex],
 		['browser', browserIndex],
+		['supabase-images-cache', supabaseImagesCacheIndex],
 		['supabase-start', supabaseStartIndex],
+		['supabase-save-images', supabaseSaveImagesIndex],
 		['sql-suites', sqlSuitesIndex],
 		['database', databaseIndex],
 		['webhook', webhookIndex]
@@ -209,8 +213,13 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	assert.ok(unitIndex < playwrightCacheIndex, 'unit phase must run before Playwright cache/setup');
 	assert.ok(playwrightCacheIndex < playwrightInstallIndex);
 	assert.ok(playwrightInstallIndex < browserIndex, 'Playwright setup must precede browser phase');
-	assert.ok(browserIndex < supabaseStartIndex, 'browser phase must finish before Supabase starts');
-	assert.ok(supabaseStartIndex < sqlSuitesIndex, 'Supabase startup must precede SQL suites');
+	assert.ok(
+		browserIndex < supabaseImagesCacheIndex,
+		'browser phase must finish before Supabase Docker image load/start'
+	);
+	assert.ok(supabaseImagesCacheIndex < supabaseStartIndex);
+	assert.ok(supabaseStartIndex < supabaseSaveImagesIndex);
+	assert.ok(supabaseSaveImagesIndex < sqlSuitesIndex, 'Supabase startup must precede SQL suites');
 	assert.ok(sqlSuitesIndex < databaseIndex, 'SQL suites must precede database phase');
 	assert.ok(databaseIndex < webhookIndex, 'database phase must precede webhook phase');
 

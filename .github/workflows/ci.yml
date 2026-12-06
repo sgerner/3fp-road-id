@@ -92,27 +92,209 @@ jobs:
       - run: npm ci
       - name: Run unit test phase
         run: npm run test:unit
-      - name: Cache Playwright browsers
+      - name: Cache Playwright browsers and OS packages
         id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/ms-playwright
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/ms-playwright-apt
           key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
-      - name: Install Playwright headless shell
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium --only-shell
-      - name: Ensure Playwright OS dependencies
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
+      - name: Ensure Playwright OS dependencies and headless shell
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: |
-          if ! npx playwright install-deps --dry-run chromium-headless-shell; then
-            npx playwright install-deps chromium-headless-shell
+          apt_cache_dir="$HOME/.cache/ms-playwright-apt"
+          apt_tmp_archives="${RUNNER_TEMP:-/tmp}/ms-playwright-apt-archives.$$"
+          trap 'sudo rm -rf "$apt_tmp_archives"' EXIT
+
+          playwright_packages=(
+            xvfb
+            fonts-noto-color-emoji
+            fonts-unifont
+            libfontconfig1
+            libfreetype6
+            xfonts-cyrillic
+            xfonts-scalable
+            fonts-liberation
+            fonts-ipafont-gothic
+            fonts-wqy-zenhei
+            fonts-tlwg-loma-otf
+            fonts-freefont-ttf
+            libasound2t64
+            libatk-bridge2.0-0t64
+            libatk1.0-0t64
+            libatspi2.0-0t64
+            libcairo2
+            libcups2t64
+            libdbus-1-3
+            libdrm2
+            libgbm1
+            libglib2.0-0t64
+            libnspr4
+            libnss3
+            libpango-1.0-0
+            libx11-6
+            libxcb1
+            libxcomposite1
+            libxdamage1
+            libxext6
+            libxfixes3
+            libxkbcommon0
+            libxrandr2
+          )
+
+          apt_opts=(
+            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+          )
+
+          find_headless_shell() {
+            local revision browsers_dir shell_dir shell_bin
+            revision="$(node --input-type=module -e "import fs from 'node:fs'; const data = JSON.parse(fs.readFileSync('node_modules/playwright-core/browsers.json', 'utf8')); const entry = data.browsers.find((b) => b.name === 'chromium-headless-shell'); if (!entry) process.exit(1); process.stdout.write(String(entry.revision));")"
+            browsers_dir="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+            shell_dir="${browsers_dir}/chromium_headless_shell-${revision}"
+            if [ ! -d "$shell_dir" ]; then
+              return 1
+            fi
+            shell_bin="$(find "$shell_dir/" -name chrome-headless-shell -type f | head -n 1)"
+            if [ -z "$shell_bin" ] || [ ! -x "$shell_bin" ]; then
+              return 1
+            fi
+            printf '%s\n' "$shell_bin"
+          }
+
+          verify_playwright_deps() {
+            local apt_sim shell_bin shell_lib_dir ldd_out
+            if ! apt_sim="$(apt-get install -s --no-upgrade --no-install-recommends "${playwright_packages[@]}" 2>&1)"; then
+              printf '%s\n' "$apt_sim" >&2
+              return 1
+            fi
+            if printf '%s\n' "$apt_sim" | grep -Eq '^(Inst |Conf .* broken)'; then
+              printf '%s\n' "$apt_sim" | grep -E '^(Inst |Conf .* broken)' >&2
+              return 1
+            fi
+
+            if ! shell_bin="$(find_headless_shell)"; then
+              echo "Playwright chrome-headless-shell binary not found." >&2
+              return 1
+            fi
+
+            shell_lib_dir="$(dirname "$shell_bin")"
+            if ! ldd_out="$(LD_LIBRARY_PATH="${shell_lib_dir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$shell_bin" 2>&1)"; then
+              printf '%s\n' "$ldd_out" >&2
+              return 1
+            fi
+            if printf '%s\n' "$ldd_out" | grep -Fq '=> not found'; then
+              printf '%s\n' "$ldd_out" | grep -F '=> not found' >&2
+              return 1
+            fi
+            return 0
+          }
+
+          download_and_install_missing_debs() {
+            local missing_packages=()
+            local pkg
+            for pkg in "${playwright_packages[@]}"; do
+              if [ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)" != "installed" ]; then
+                missing_packages+=("$pkg")
+              fi
+            done
+
+            if [ "${#missing_packages[@]}" -eq 0 ]; then
+              return 0
+            fi
+
+            sudo rm -rf "$apt_tmp_archives"
+            mkdir -p "$apt_tmp_archives/partial"
+            chmod 0755 "$apt_tmp_archives"
+            chmod 0777 "$apt_tmp_archives/partial"
+
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" \
+              -o Dir::Cache::archives="$apt_tmp_archives" \
+              install --download-only -y --no-install-recommends \
+              "${missing_packages[@]}"
+
+            shopt -s nullglob
+            local debs=("$apt_tmp_archives"/*.deb)
+            shopt -u nullglob
+            local deb
+            for deb in "${debs[@]}"; do
+              install -m 0644 "$deb" "$apt_cache_dir/$(basename "$deb")"
+            done
+            sudo rm -rf "$apt_tmp_archives"
+
+            if [ "${#debs[@]}" -gt 0 ]; then
+              if ! sudo DEBIAN_FRONTEND=noninteractive dpkg -i --auto-deconfigure --refuse-downgrade "$apt_cache_dir"/*.deb; then
+                sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" -y --fix-broken --no-install-recommends install
+              fi
+            fi
+          }
+
+          if [ "${PLAYWRIGHT_CACHE_HIT:-}" = "true" ]; then
+            mkdir -p "$apt_cache_dir"
+            shopt -s nullglob
+            cached_debs=("$apt_cache_dir"/*.deb)
+            shopt -u nullglob
+            if [ "${#cached_debs[@]}" -gt 0 ]; then
+              sudo DEBIAN_FRONTEND=noninteractive dpkg -i --auto-deconfigure --refuse-downgrade "${cached_debs[@]}" || true
+            fi
+            if ! verify_playwright_deps; then
+              echo "Cached Playwright dependencies incomplete; falling back to bounded apt-get..." >&2
+              sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" -y --fix-broken --no-upgrade --no-install-recommends install "${playwright_packages[@]}"
+              if ! find_headless_shell >/dev/null; then
+                npx playwright install chromium --only-shell
+              fi
+              verify_playwright_deps
+            fi
+          else
+            rm -rf "$apt_cache_dir"
+            mkdir -p "$apt_cache_dir"
+            download_and_install_missing_debs
+            npx playwright install chromium --only-shell
+            verify_playwright_deps
           fi
       - name: Run browser test phase
         run: npm run test:browser
+      - name: Cache Supabase Docker images
+        id: supabase-images-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/supabase-docker/images.tar.zst
+          key: ${{ runner.os }}-supabase-images-${{ hashFiles('package-lock.json', 'supabase/config.toml', 'scripts/test-db.mjs') }}
+      - name: Load cached Supabase Docker images
+        if: steps.supabase-images-cache.outputs.cache-hit == 'true'
+        run: zstd -d -T0 -c ~/.cache/supabase-docker/images.tar.zst | docker load
       - name: Start local Supabase stack
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: node scripts/test-db.mjs --start-only
+      - name: Save Supabase Docker images
+        if: steps.supabase-images-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/supabase-docker
+          mapfile -t supabase_images < <(
+            docker ps -a --filter "label=com.supabase.cli.project=3fp-road-id" --format '{{.Image}}' | sort -u
+          )
+          if [ "${#supabase_images[@]}" -ne 5 ]; then
+            echo "Expected 5 Supabase container images, found ${#supabase_images[@]}: ${supabase_images[*]}" >&2
+            exit 1
+          fi
+          for image in "${supabase_images[@]}"; do
+            case "$image" in
+              public.ecr.aws/*) ;;
+              *)
+                echo "Unexpected non-ECR Supabase image reference: $image" >&2
+                exit 1
+                ;;
+            esac
+          done
+          printf 'Saving Supabase images:\n'
+          printf '  %s\n' "${supabase_images[@]}"
+          docker save "${supabase_images[@]}" | zstd -T0 -3 -f -o ~/.cache/supabase-docker/images.tar.zst
       - name: Run Supabase SQL suites
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres

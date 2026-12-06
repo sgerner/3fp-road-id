@@ -741,6 +741,7 @@ async function getGroupsHarness() {
 			baseUrl: `http://127.0.0.1:${address.port}`,
 			async close() {
 				await viteSsr.close();
+				server.closeAllConnections?.();
 				await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 				rmSync(ssrCacheDir, { recursive: true, force: true });
 			}
