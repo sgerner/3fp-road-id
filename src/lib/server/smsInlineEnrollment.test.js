@@ -1019,7 +1019,7 @@ test('turning off ride SMS when all other categories are false pauses subscripti
 
 test('enrolling in SMS via SmsPreferencesSheet or saveInlineSmsPreferences keeps profiles.phone and public Road ID responses unchanged', async () => {
 	const { reconcileRiderSafetyData } = await import('./roadIdProfile.js');
-	const { formatPublicResponderProfile } = await import('./roadId.js');
+	const { lookupRoadIdCode } = await import('./roadId.js');
 
 	const db = createSmsPreferencesDbStub({
 		profiles: [
@@ -1079,20 +1079,49 @@ test('enrolling in SMS via SmsPreferencesSheet or saveInlineSmsPreferences keeps
 		emergencyContacts: [],
 		preferRoadIdIdentity: true
 	});
-	const publicResponderPayload = formatPublicResponderProfile(
-		{
-			user_id: 'rider-private-sms',
-			full_name: reconciled.full_name,
-			phone: reconciled.phone,
-			blood_type: reconciled.blood_type,
-			allergies: reconciled.allergies,
-			medication: reconciled.medication,
-			emergency_contacts: reconciled.emergency_contacts
+	const lookupResult = await lookupRoadIdCode({
+		serviceSupabase: {
+			from(/** @type {string} */ table) {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					single() {
+						return Promise.resolve({
+							data: {
+								code: 'BAND0001',
+								profile_id: 'rider-private-sms',
+								profile: {
+									user_id: 'rider-private-sms',
+									full_name: 'Casey Rider',
+									phone: '',
+									blood_type: 'O+',
+									allergies: 'None',
+									medication: 'None',
+									emergency_contacts: []
+								}
+							},
+							error: null
+						});
+					},
+					maybeSingle() {
+						return Promise.resolve({
+							data: table === 'profiles' ? db.tables.profiles[0] : null,
+							error: null
+						});
+					}
+				};
+			}
 		},
-		false
-	);
+		rawCode: 'BAND0001'
+	});
 	assert.equal(reconciled.phone, '');
-	assert.equal(JSON.stringify(publicResponderPayload).includes('4805550177'), false);
+	assert.equal(lookupResult.ok, true);
+	assert.equal(lookupResult.profile?.phone, '');
+	assert.equal(JSON.stringify(lookupResult.profile).includes('4805550177'), false);
 });
 
 test('clearing SMS mobile number with all categories disabled on /profile cancels outbox, closes threads, and deletes sms_subscriptions while preserving profiles.phone', async () => {

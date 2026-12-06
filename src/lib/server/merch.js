@@ -27,9 +27,7 @@ const PRINTFUL_REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const GUEST_ORDER_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const QUOTE_TTL_MS = 15 * 60 * 1000;
 const GUEST_ORDER_TOKEN_PREFIX = 'mgt_';
-export const US_FALLBACK_SHIPPING_OPTION_ID = 'US_STANDARD_FALLBACK';
-const US_FALLBACK_SHIPPING_BASE_CENTS = 599;
-const US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS = 200;
+const US_FALLBACK_SHIPPING_OPTION_ID = 'US_STANDARD_FALLBACK';
 const UNIFORM_GUEST_LOOKUP_MISS_ERROR = 'No matching order could be verified with those details.';
 const UNIFORM_CONFIRMATION_AUTH_ERROR =
 	'Unable to verify access to this order. Use the link from your confirmation email or look up your order below.';
@@ -819,7 +817,7 @@ function resolveMerchProductImages(product) {
 	return ordered;
 }
 
-async function collectPrintfulProductImageGallery({ accessToken, storeId, product }) {
+async function collectPrintfulProductImageGallery({ product }) {
 	const seen = new Set();
 	const images = [];
 	const details = [];
@@ -978,7 +976,7 @@ function parseProviderExpiryTimestampMs(rawExpiry) {
 	return { present: true, expiresAtMs: null };
 }
 
-export function normalizePrintfulShippingOption(option, { now = Date.now() } = {}) {
+function normalizePrintfulShippingOption(option, { now = Date.now() } = {}) {
 	if (!option || typeof option !== 'object' || Array.isArray(option)) return null;
 	const id = cleanText(
 		option?.id || option?.shipping || option?.shipping_id || option?.rate_id,
@@ -1059,28 +1057,6 @@ function buildPrintfulShippingRecipient(address) {
 	return recipient;
 }
 
-export function buildUsFallbackPrintfulShippingOptions(printfulLines) {
-	const totalQuantity = (Array.isArray(printfulLines) ? printfulLines : []).reduce(
-		(sum, line) => sum + Math.max(1, toCents(line?.quantity, 1)),
-		0
-	);
-	const amountCents =
-		US_FALLBACK_SHIPPING_BASE_CENTS +
-		Math.max(0, totalQuantity - 1) * US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS;
-	return [
-		{
-			id: US_FALLBACK_SHIPPING_OPTION_ID,
-			name: 'Standard US Shipping (Estimated)',
-			amountCents,
-			currency: 'USD',
-			minDeliveryDays: 5,
-			maxDeliveryDays: 8,
-			isFallback: true,
-			requiresAcceptance: true
-		}
-	];
-}
-
 function buildPrintfulShippingItemPayload(item) {
 	const directCatalogVariantId = normalizePositiveInt(
 		item?.catalog_variant_id ?? item?.catalogVariantId,
@@ -1148,21 +1124,6 @@ export async function getOrCreateGroupMerchStore(group) {
 export async function getExistingGroupMerchStore(groupId) {
 	const supabase = await getServiceSupabase();
 	return getMerchStoreByGroupId(supabase, groupId);
-}
-
-export async function getPrintfulConnectionSummaryForStoreSlug(storeSlug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreBySlug(storeSlug);
-	const account = await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER);
-	return summarizePartnerAccount(account);
-}
-
-export async function getPrintfulConnectionSummaryForGroup(groupId) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreByGroupId(supabase, groupId);
-	if (!store) return null;
-	const account = await getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER);
-	return summarizePartnerAccount(account);
 }
 
 export async function connectPrintfulForStore({
@@ -1313,11 +1274,7 @@ async function syncPrintfulCatalogForStoreInternal(
 		const externalProductId = cleanText(product?.id, 120);
 		if (!externalProductId) continue;
 		seenProductIds.add(externalProductId);
-		const imageGallery = await collectPrintfulProductImageGallery({
-			accessToken,
-			storeId: printfulStoreId,
-			product
-		});
+		const imageGallery = await collectPrintfulProductImageGallery({ product });
 
 		const productPayload = {
 			store_id: store.id,
@@ -1744,7 +1701,7 @@ async function getStoreFulfillmentMethods(supabase, storeId, includeInactive = f
 	}));
 }
 
-export function sanitizePublicMerchProduct(product) {
+function sanitizePublicMerchProduct(product) {
 	if (!product || typeof product !== 'object') return product;
 	const rawMetadata =
 		product.metadata && typeof product.metadata === 'object' && !Array.isArray(product.metadata)
@@ -1829,11 +1786,11 @@ function isUnitedStatesCountry(value) {
 	return country === 'US' || country === 'USA' || country === 'UNITED STATES';
 }
 
-export function isValidUsPostalCode(value) {
+function isValidUsPostalCode(value) {
 	return /^\d{5}(?:-\d{4})?$/.test(cleanText(value, 20));
 }
 
-export function validateUsShippingAddress(address) {
+function validateUsShippingAddress(address) {
 	if (!address || typeof address !== 'object') return false;
 	return Boolean(
 		validateAddress(address) &&
@@ -1872,7 +1829,7 @@ function calculateManualFulfillmentFee(method, lines) {
 	};
 }
 
-export function getMerchGuestOrderTokenSecret(explicitSecret = '') {
+function getMerchGuestOrderTokenSecret(explicitSecret = '') {
 	return (
 		cleanText(explicitSecret, 400) ||
 		cleanText(env.MERCH_GUEST_TOKEN_SECRET, 400) ||
@@ -1968,7 +1925,7 @@ function computeMerchQuoteVersion({
 	return `mqv1_${digest}`;
 }
 
-export function createMerchQuoteToken({
+function createMerchQuoteToken({
 	storeId,
 	quoteVersion,
 	totalCents,
@@ -2001,7 +1958,7 @@ export function createMerchQuoteToken({
 	return `mqt_${encoded}.${signature}`;
 }
 
-export function verifyMerchQuoteToken(
+function verifyMerchQuoteToken(
 	token,
 	{ secret = '', now = Date.now(), ignoreExpiry = false } = {}
 ) {
@@ -2072,8 +2029,6 @@ export async function calculateMerchQuote({
 	shippingAddress = {},
 	donationCents = 0,
 	requireExplicitShippingSelection = false,
-	acceptFallbackShipping = false,
-	acceptedFallbackAmountCents = /** @type {number | string | null} */ (null),
 	now = Date.now(),
 	quoteTtlMs = QUOTE_TTL_MS,
 	secret = ''
@@ -2714,8 +2669,6 @@ export async function createMerchCheckoutSession({
 	items,
 	manualFulfillmentMethodId,
 	printfulShippingOptionId,
-	acceptFallbackShipping = false,
-	acceptedFallbackAmountCents = /** @type {number | string | null} */ (null),
 	quoteToken = '',
 	expectedQuoteVersion = '',
 	expectedTotalCents = /** @type {number | string | null} */ (null),
@@ -2764,8 +2717,6 @@ export async function createMerchCheckoutSession({
 		shippingAddress,
 		donationCents,
 		requireExplicitShippingSelection: true,
-		acceptFallbackShipping,
-		acceptedFallbackAmountCents,
 		now,
 		secret: signingSecret
 	});
@@ -3056,8 +3007,6 @@ export async function createMerchPaymentIntent({
 	items,
 	manualFulfillmentMethodId,
 	printfulShippingOptionId,
-	acceptFallbackShipping = false,
-	acceptedFallbackAmountCents = /** @type {number | string | null} */ (null),
 	quoteToken,
 	expectedQuoteVersion = '',
 	expectedTotalCents = /** @type {number | string | null} */ (null),
@@ -3106,8 +3055,6 @@ export async function createMerchPaymentIntent({
 		shippingAddress,
 		donationCents,
 		requireExplicitShippingSelection: true,
-		acceptFallbackShipping,
-		acceptedFallbackAmountCents,
 		now,
 		secret: signingSecret
 	});
@@ -3348,8 +3295,6 @@ export async function createMerchPaymentIntent({
 			items,
 			manualFulfillmentMethodId,
 			printfulShippingOptionId,
-			acceptFallbackShipping,
-			acceptedFallbackAmountCents,
 			quoteToken,
 			expectedQuoteVersion,
 			expectedTotalCents,
@@ -3405,8 +3350,6 @@ export async function updateMerchPaymentIntent({
 	items,
 	manualFulfillmentMethodId,
 	printfulShippingOptionId,
-	acceptFallbackShipping = false,
-	acceptedFallbackAmountCents = /** @type {number | string | null} */ (null),
 	quoteToken,
 	expectedQuoteVersion = '',
 	expectedTotalCents = /** @type {number | string | null} */ (null),
@@ -3509,8 +3452,6 @@ export async function updateMerchPaymentIntent({
 		shippingAddress,
 		donationCents,
 		requireExplicitShippingSelection: true,
-		acceptFallbackShipping,
-		acceptedFallbackAmountCents,
 		now,
 		secret: signingSecret
 	});
@@ -3864,7 +3805,7 @@ function buildOrderSummaryLines(order, orderItems) {
  * }} [options]
  * @returns {Promise<string>}
  */
-export async function createMerchGuestOrderToken({
+async function createMerchGuestOrderToken({
 	supabase: explicitSupabase = null,
 	orderId = '',
 	orderNumber = '',
@@ -3950,7 +3891,7 @@ function createMerchStorageError(error, fallbackMessage = 'Database error.') {
  * @param {string | null | undefined} token
  * @param {{ supabase?: any, secret?: string, now?: number, throwOnDbError?: boolean }} [options]
  */
-export async function verifyMerchGuestOrderToken(
+async function verifyMerchGuestOrderToken(
 	token,
 	{ supabase: explicitSupabase = null, secret = '', now = Date.now(), throwOnDbError = false } = {}
 ) {
@@ -4020,7 +3961,7 @@ export async function verifyMerchGuestOrderToken(
  * @param {any} order
  * @param {any[]} [orderItems]
  */
-export function sanitizeGuestMerchOrder(order, orderItems = []) {
+function sanitizeGuestMerchOrder(order, orderItems = []) {
 	if (!order || typeof order !== 'object') return null;
 	const currency = cleanText(order.currency, 12) || 'usd';
 	const city = cleanText(order.shipping_address?.city, 80) || null;
@@ -5249,80 +5190,6 @@ async function recordMerchReconciliationMismatch(supabase, order, details) {
 }
 
 /**
- * Resolves monotonic `merch_orders` status and payment_status transitions during
- * checkout session / payment intent finalization so replayed payment events can
- * never regress `refunded`, `fulfilled`, `processing`, or `canceled` orders.
- *
- * @param {any} order
- * @param {{ paid?: boolean, failed?: boolean, nowIso?: string }} [options]
- */
-export function resolveMonotonicMerchOrderPaymentState(
-	order,
-	{ paid = false, failed = false, nowIso = new Date().toISOString() } = {}
-) {
-	const currentStatus = cleanText(order?.status, 40).toLowerCase() || 'pending';
-	const currentPaymentStatus = cleanText(order?.payment_status, 40).toLowerCase() || 'unpaid';
-	const existingPaidAt = order?.paid_at || null;
-
-	if (currentPaymentStatus === 'refunded' || currentStatus === 'refunded') {
-		return {
-			status: 'refunded',
-			paymentStatus: 'refunded',
-			paidAt: existingPaidAt,
-			shouldRunPostPaymentSideEffects: false
-		};
-	}
-
-	if (currentStatus === 'canceled') {
-		return {
-			status: 'canceled',
-			paymentStatus: currentPaymentStatus === 'paid' ? 'paid' : currentPaymentStatus,
-			paidAt: existingPaidAt,
-			shouldRunPostPaymentSideEffects: false
-		};
-	}
-
-	if (paid) {
-		const nextStatus = ['paid', 'processing', 'fulfilled'].includes(currentStatus)
-			? currentStatus
-			: 'paid';
-		return {
-			status: nextStatus,
-			paymentStatus: 'paid',
-			paidAt: existingPaidAt || nowIso,
-			shouldRunPostPaymentSideEffects: true
-		};
-	}
-
-	if (failed) {
-		if (
-			currentPaymentStatus === 'paid' ||
-			['paid', 'processing', 'fulfilled'].includes(currentStatus)
-		) {
-			return {
-				status: currentStatus,
-				paymentStatus: 'paid',
-				paidAt: existingPaidAt,
-				shouldRunPostPaymentSideEffects: false
-			};
-		}
-		return {
-			status: 'failed',
-			paymentStatus: 'failed',
-			paidAt: existingPaidAt,
-			shouldRunPostPaymentSideEffects: false
-		};
-	}
-
-	return {
-		status: currentStatus,
-		paymentStatus: currentPaymentStatus,
-		paidAt: existingPaidAt,
-		shouldRunPostPaymentSideEffects: false
-	};
-}
-
-/**
  * @param {any} sessionId
  * @param {any} [fetchImpl]
  * @param {{ supabase?: any, stripeClient?: any }} [options]
@@ -5714,7 +5581,7 @@ const MERCH_REFUND_CLAIM_TTL_SECONDS = 120;
 const MERCH_REFUND_EMAIL_CLAIM_TTL_SECONDS = 600;
 const STRIPE_REFUND_LIST_PAGE_SIZE = 100;
 const STRIPE_REFUND_LIST_MAX_PAGES = 100;
-export const STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS = 23 * 60 * 60 * 1000;
+const STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS = 23 * 60 * 60 * 1000;
 
 const MERCH_REFUND_CLAIM_COLUMNS = [
 	'idempotency_key',
@@ -5748,7 +5615,7 @@ const UUID_SIMPLE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
  * @param {string} orderId
  * @param {string} claimKey
  */
-export function buildStripeRefundIdempotencyKey(orderId, claimKey) {
+function buildStripeRefundIdempotencyKey(orderId, claimKey) {
 	const raw = `merch-refund:${cleanText(orderId, 64)}:${cleanText(claimKey, 160)}`;
 	if (raw.length <= 255) return raw;
 	const digest = createHash('sha256').update(raw).digest('hex');
@@ -5938,7 +5805,7 @@ function validateStripeRefundBatch(items) {
  * @param {{ stripe: any, paymentIntentId: any, charge?: any, stripeAccountId?: any }} params
  * @returns {Promise<{ refunds: any[], complete: boolean }>}
  */
-export async function listCompleteStripeRefunds({
+async function listCompleteStripeRefunds({
 	stripe,
 	paymentIntentId,
 	charge = null,
@@ -7230,7 +7097,7 @@ export async function toggleMerchFulfillmentMethod(methodId, isActive) {
 	if (error) throw new Error(error.message);
 }
 
-export function canMarkMerchOrderFulfilled(order) {
+function canMarkMerchOrderFulfilled(order) {
 	if (!order || typeof order !== 'object') return false;
 	const status = cleanText(order.status, 40).toLowerCase();
 	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
@@ -7240,19 +7107,6 @@ export function canMarkMerchOrderFulfilled(order) {
 		fulfillmentStatus !== 'fulfilled' &&
 		(status === 'paid' || status === 'processing')
 	);
-}
-
-export function canRefundMerchOrder(order) {
-	if (!order || typeof order !== 'object') return false;
-	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
-	if (paymentStatus !== 'paid') return false;
-	if (!cleanText(order.stripe_payment_intent_id) || !cleanText(order.stripe_connected_account_id)) {
-		return false;
-	}
-	if (order.refunded_cents !== undefined && order.total_cents !== undefined) {
-		return toCents(order.total_cents, 0) - toCents(order.refunded_cents, 0) > 0;
-	}
-	return true;
 }
 
 /**
@@ -8049,7 +7903,7 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
  * }} [options]
  * @returns {Promise<MerchRefundReconciliationResult>}
  */
-export async function reconcileMerchRefundByPaymentIntentId(paymentIntentId, options = {}) {
+async function reconcileMerchRefundByPaymentIntentId(paymentIntentId, options = {}) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
 		return buildMerchRefundReconciliationResult({

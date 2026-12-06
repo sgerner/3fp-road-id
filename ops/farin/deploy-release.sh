@@ -559,8 +559,10 @@ run_post_checkout() {
 		rollback_tag_pinned=true
 	fi
 
+	local build_created
+	build_created="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 	build_started=true
-	"${compose[@]}" build web
+	GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" build web
 	built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 	cutover_started=true
 	if ! "${compose[@]}" up -d --no-deps web; then

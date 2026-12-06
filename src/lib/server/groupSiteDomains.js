@@ -2980,42 +2980,58 @@ async function rejectOrRefundPaidCancelledDomainOrder({
 }
 
 /**
+ * @typedef {{
+ *   ok: boolean, matched: boolean, reason: string, status?: number, error?: string,
+ *   action?: string, refundId?: string | null, paymentStatus?: string,
+ *   domain?: string, order?: any, domainRow?: any
+ * }} DomainOrderFinalizationResult
+ * @typedef {{
+ *   order: any, nowDate: Date, orderStatus: string, domain: string,
+ *   isPendingCancelledAutoRefund: boolean, stripe: any, stripeConnectedAccountId: string,
+ *   stripeOptions: { stripeAccount: string } | undefined
+ * }} PreparedDomainOrderFinalization
+ */
+
+/**
  * @param {{
  *   serviceSupabase: any,
+ *   lookupColumn: 'stripe_checkout_session_id' | 'stripe_payment_intent_id',
+ *   lookupValue: string,
  *   groupId?: string | null,
- *   sessionId: any,
  *   stripeEventAccountId?: string | null,
- *   fetch?: any,
  *   deps?: Record<string, any>
  * }} options
+ * @returns {Promise<{ ready: false, response: DomainOrderFinalizationResult } | ({ ready: true } & PreparedDomainOrderFinalization)>}
  */
-export async function finalizeDomainOrderByCheckoutSessionId({
+async function prepareDomainOrderFinalization({
 	serviceSupabase,
+	lookupColumn,
+	lookupValue,
 	groupId = null,
-	sessionId,
 	stripeEventAccountId = null,
-	fetch: fetchImpl,
 	deps = {}
 }) {
-	const checkoutSessionId = cleanText(sessionId);
-	if (!checkoutSessionId) return { ok: false, matched: false, reason: 'missing_session_id' };
-
+	const earlyExit = (/** @type {DomainOrderFinalizationResult} */ response) => ({
+		ready: /** @type {const} */ (false),
+		response
+	});
 	const { data: order, error: orderError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.select('*')
-		.eq('stripe_checkout_session_id', checkoutSessionId)
+		.eq(lookupColumn, lookupValue)
 		.maybeSingle();
 	if (orderError) throw orderError;
-	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
+	if (!order) return earlyExit({ ok: true, matched: false, reason: 'order_not_found' });
 	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
-		return {
+		return earlyExit({
 			ok: false,
 			matched: false,
 			status: 403,
 			reason: 'forbidden_group',
 			error: 'This domain order belongs to a different group.'
-		};
+		});
 	}
+
 	const nowDate = deps.now
 		? deps.now instanceof Date
 			? deps.now
@@ -3034,7 +3050,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		orderStatus === 'refunded' &&
 		order?.price_snapshot?.cancelled_checkout_auto_refund === true
 	) {
-		return {
+		return earlyExit({
 			ok: false,
 			matched: true,
 			status: 409,
@@ -3043,22 +3059,22 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 			domain,
 			order,
 			error: 'This domain checkout order was cancelled.'
-		};
+		});
 	}
 	if (
 		orderStatus === 'registering' &&
 		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
 	) {
-		return { ok: true, matched: true, reason: 'already_registering', domain, order };
+		return earlyExit({ ok: true, matched: true, reason: 'already_registering', domain, order });
 	}
-	const isUnrecoverableSessionFailure =
+	const isUnrecoverableFailure =
 		!isPendingCancelledAutoRefund &&
 		orderStatus === 'failed' &&
 		Boolean(cleanText(order.paid_at)) &&
 		!cleanText(order.vercel_order_id) &&
 		order?.price_snapshot?.registrar_reconcile_required !== true;
-	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableSessionFailure) {
-		return {
+	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableFailure) {
+		return earlyExit({
 			ok: true,
 			matched: true,
 			reason: 'already_terminal',
@@ -3067,7 +3083,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 			...(orderStatus === 'failed' && cleanText(order.last_error)
 				? { error: cleanText(order.last_error) }
 				: {})
-		};
+		});
 	}
 
 	const getStripeFn = deps.getStripeClient || getStripeClient;
@@ -3081,52 +3097,227 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		cleanText(stripeEventAccountId) &&
 		cleanText(stripeEventAccountId) !== stripeConnectedAccountId
 	) {
-		return {
+		return earlyExit({
 			ok: false,
 			matched: false,
 			status: 403,
 			reason: 'forbidden_account',
 			error: 'Stripe Connect event account does not match the domain order connected account.'
-		};
+		});
 	}
 	const stripeOptions = stripeConnectedAccountId
 		? { stripeAccount: stripeConnectedAccountId }
 		: undefined;
+
+	return {
+		ready: /** @type {const} */ (true),
+		order,
+		nowDate,
+		orderStatus,
+		domain,
+		isPendingCancelledAutoRefund,
+		stripe,
+		stripeConnectedAccountId,
+		stripeOptions
+	};
+}
+
+/**
+ * @param {{
+ *   metadata: any,
+ *   order: any,
+ *   domain: string,
+ *   sourceLabel: 'Checkout session' | 'Payment intent'
+ * }} options
+ * @returns {DomainOrderFinalizationResult | null}
+ */
+function validateDomainOrderStripeMetadata({ metadata, order, domain, sourceLabel }) {
+	const metadataContext = cleanLower(metadata?.context);
+	if (metadataContext && metadataContext !== 'group_site_domain_order') {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: `${sourceLabel} metadata context does not match a domain order.`
+		};
+	}
+	const metadataGroupId = cleanText(metadata?.group_id);
+	if (metadataGroupId && metadataGroupId !== cleanText(order.group_id)) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: `${sourceLabel} metadata does not match the domain order group.`
+		};
+	}
+	const metadataDomain = normalizeDomain(metadata?.domain);
+	if (metadataDomain && metadataDomain !== domain) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: `${sourceLabel} metadata does not match the requested domain.`
+		};
+	}
+	return null;
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   prepared: PreparedDomainOrderFinalization,
+ *   paymentIntent: any,
+ *   currency: any,
+ *   amounts: any[],
+ *   sourceLabel: 'Checkout session' | 'Payment intent',
+ *   stripeCustomerId?: string | null,
+ *   paymentIntentId?: string | null,
+ *   paymentMethodId?: string | null,
+ *   checkoutSessionId?: string | null,
+ *   fetchImpl?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ * @returns {Promise<DomainOrderFinalizationResult>}
+ */
+async function completePaidDomainOrderFinalization({
+	serviceSupabase,
+	prepared,
+	paymentIntent,
+	currency,
+	amounts,
+	sourceLabel,
+	stripeCustomerId = null,
+	paymentIntentId = null,
+	paymentMethodId = null,
+	checkoutSessionId = null,
+	fetchImpl,
+	deps = {}
+}) {
+	const {
+		order,
+		nowDate,
+		orderStatus,
+		domain,
+		isPendingCancelledAutoRefund,
+		stripe,
+		stripeConnectedAccountId,
+		stripeOptions
+	} = prepared;
+	if (orderStatus === 'cancelled' || isPendingCancelledAutoRefund) {
+		return rejectOrRefundPaidCancelledDomainOrder({
+			serviceSupabase,
+			order,
+			domain,
+			stripe,
+			stripeOptions,
+			paymentIntent,
+			paymentIntentId,
+			checkoutSessionId,
+			nowDate,
+			fetchImpl,
+			deps
+		});
+	}
+
+	const expectedTotalCents = toCents(order.total_cents);
+	const normalizedCurrency = cleanLower(currency);
+	const hasAmountMismatch =
+		expectedTotalCents > 0 &&
+		amounts.some((rawAmount) => {
+			if (rawAmount === undefined || rawAmount === null) return false;
+			const numericAmount = Number(rawAmount);
+			return !Number.isFinite(numericAmount) || numericAmount !== expectedTotalCents;
+		});
+	if (
+		(normalizedCurrency && normalizedCurrency !== cleanLower(order.currency || 'usd')) ||
+		hasAmountMismatch
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 400,
+			reason: 'intent_amount_mismatch',
+			domain,
+			order,
+			error: `${sourceLabel} amount or currency does not match the domain order.`
+		};
+	}
+
+	if (
+		order?.price_snapshot?.refund_pending === true ||
+		toCents(paymentIntent?.amount_refunded) > 0
+	) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_terminal',
+			domain,
+			order,
+			...(cleanText(order.last_error) ? { error: cleanText(order.last_error) } : {})
+		};
+	}
+
+	return fulfillDomainOrderAfterPayment({
+		serviceSupabase,
+		order,
+		fetchImpl,
+		stripeConnectedAccountId,
+		stripeCustomerId,
+		paymentIntentId,
+		paymentMethodId,
+		checkoutSessionId,
+		deps
+	});
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId?: string | null,
+ *   sessionId: any,
+ *   stripeEventAccountId?: string | null,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ * @returns {Promise<DomainOrderFinalizationResult>}
+ */
+export async function finalizeDomainOrderByCheckoutSessionId({
+	serviceSupabase,
+	groupId = null,
+	sessionId,
+	stripeEventAccountId = null,
+	fetch: fetchImpl,
+	deps = {}
+}) {
+	const checkoutSessionId = cleanText(sessionId);
+	if (!checkoutSessionId) return { ok: false, matched: false, reason: 'missing_session_id' };
+
+	const prepared = await prepareDomainOrderFinalization({
+		serviceSupabase,
+		lookupColumn: 'stripe_checkout_session_id',
+		lookupValue: checkoutSessionId,
+		groupId,
+		stripeEventAccountId,
+		deps
+	});
+	if (!prepared.ready) return prepared.response;
+	const { order, domain, stripe, stripeOptions } = prepared;
+
 	const session = await stripe.checkout.sessions.retrieve(
 		checkoutSessionId,
 		{ expand: ['payment_intent'] },
 		stripeOptions
 	);
-	const sessionContext = cleanLower(session?.metadata?.context);
-	if (sessionContext && sessionContext !== 'group_site_domain_order') {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Checkout session metadata context does not match a domain order.'
-		};
-	}
-	const sessionGroupId = cleanText(session?.metadata?.group_id);
-	if (sessionGroupId && sessionGroupId !== cleanText(order.group_id)) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Checkout session metadata does not match the domain order group.'
-		};
-	}
-	const sessionDomain = normalizeDomain(session?.metadata?.domain);
-	if (sessionDomain && sessionDomain !== domain) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Checkout session metadata does not match the requested domain.'
-		};
-	}
+	const metadataMismatch = validateDomainOrderStripeMetadata({
+		metadata: session?.metadata,
+		order,
+		domain,
+		sourceLabel: 'Checkout session'
+	});
+	if (metadataMismatch) return metadataMismatch;
 
 	const paymentStatus = cleanLower(session?.payment_status);
 	if (paymentStatus !== 'paid') {
@@ -3190,70 +3381,23 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 				? resolvedSessionIntent.payment_method
 				: cleanText(resolvedSessionIntent?.payment_method?.id);
 	}
-	if (orderStatus === 'cancelled' || isPendingCancelledAutoRefund) {
-		return rejectOrRefundPaidCancelledDomainOrder({
-			serviceSupabase,
-			order,
-			domain,
-			stripe,
-			stripeOptions,
-			paymentIntent: resolvedSessionIntent,
-			paymentIntentId: paymentIntentId || null,
-			checkoutSessionId,
-			nowDate,
-			fetchImpl,
-			deps
-		});
-	}
-
-	const expectedSessionTotalCents = toCents(order.total_cents);
-	const hasSessionAmountTotal =
-		session?.amount_total !== undefined && session?.amount_total !== null;
-	const sessionAmountTotal = Number(session?.amount_total);
-	const sessionCurrency = cleanLower(session?.currency);
-	if (
-		(sessionCurrency && sessionCurrency !== cleanLower(order.currency || 'usd')) ||
-		(expectedSessionTotalCents > 0 &&
-			hasSessionAmountTotal &&
-			(!Number.isFinite(sessionAmountTotal) || sessionAmountTotal !== expectedSessionTotalCents))
-	) {
-		return {
-			ok: false,
-			matched: true,
-			status: 400,
-			reason: 'intent_amount_mismatch',
-			domain,
-			order,
-			error: 'Checkout session amount or currency does not match the domain order.'
-		};
-	}
-	if (
-		order?.price_snapshot?.refund_pending === true ||
-		toCents(resolvedSessionIntent?.amount_refunded) > 0
-	) {
-		return {
-			ok: true,
-			matched: true,
-			reason: 'already_terminal',
-			domain,
-			order,
-			...(cleanText(order.last_error) ? { error: cleanText(order.last_error) } : {})
-		};
-	}
 	const stripeCustomerId =
-		typeof session.customer === 'string'
+		typeof session?.customer === 'string'
 			? cleanText(session.customer)
-			: cleanText(session.customer?.id);
+			: cleanText(session?.customer?.id);
 
-	return fulfillDomainOrderAfterPayment({
+	return completePaidDomainOrderFinalization({
 		serviceSupabase,
-		order,
-		fetchImpl,
-		stripeConnectedAccountId,
+		prepared,
+		paymentIntent: resolvedSessionIntent,
+		currency: session?.currency,
+		amounts: [session?.amount_total],
+		sourceLabel: 'Checkout session',
 		stripeCustomerId: stripeCustomerId || null,
 		paymentIntentId: paymentIntentId || null,
 		paymentMethodId,
 		checkoutSessionId,
+		fetchImpl,
 		deps
 	});
 }
@@ -3267,6 +3411,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
  *   fetch?: any,
  *   deps?: Record<string, any>
  * }} options
+ * @returns {Promise<DomainOrderFinalizationResult>}
  */
 export async function finalizeDomainOrderByPaymentIntentId({
 	serviceSupabase,
@@ -3281,134 +3426,29 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		return { ok: false, matched: false, reason: 'missing_payment_intent_id' };
 	}
 
-	const { data: order, error: orderError } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.select('*')
-		.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
-		.maybeSingle();
-	if (orderError) throw orderError;
-	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
-	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'This domain order belongs to a different group.'
-		};
-	}
+	const prepared = await prepareDomainOrderFinalization({
+		serviceSupabase,
+		lookupColumn: 'stripe_payment_intent_id',
+		lookupValue: normalizedPaymentIntentId,
+		groupId,
+		stripeEventAccountId,
+		deps
+	});
+	if (!prepared.ready) return prepared.response;
+	const { order, domain, stripe, stripeOptions } = prepared;
 
-	const nowDate = deps.now
-		? deps.now instanceof Date
-			? deps.now
-			: new Date(deps.now)
-		: new Date();
-	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
-		? Math.max(1_000, Number(deps.claimLeaseMs))
-		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
-	const orderStatus = cleanLower(order.status);
-	const domain = normalizeDomain(order.requested_domain);
-	const isPendingCancelledAutoRefund =
-		orderStatus === 'failed' &&
-		order?.price_snapshot?.cancelled_checkout_auto_refund === true &&
-		order?.price_snapshot?.refund_pending === true;
-	if (
-		orderStatus === 'refunded' &&
-		order?.price_snapshot?.cancelled_checkout_auto_refund === true
-	) {
-		return {
-			ok: false,
-			matched: true,
-			status: 409,
-			reason: 'order_cancelled',
-			action: 'already_refunded',
-			domain,
-			order,
-			error: 'This domain checkout order was cancelled.'
-		};
-	}
-	if (
-		orderStatus === 'registering' &&
-		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
-	) {
-		return { ok: true, matched: true, reason: 'already_registering', domain, order };
-	}
-	const isUnrecoverableFailure =
-		!isPendingCancelledAutoRefund &&
-		orderStatus === 'failed' &&
-		Boolean(cleanText(order.paid_at)) &&
-		!cleanText(order.vercel_order_id) &&
-		order?.price_snapshot?.registrar_reconcile_required !== true;
-	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableFailure) {
-		return {
-			ok: true,
-			matched: true,
-			reason: 'already_terminal',
-			domain,
-			order,
-			...(orderStatus === 'failed' && cleanText(order.last_error)
-				? { error: cleanText(order.last_error) }
-				: {})
-		};
-	}
-
-	const getStripeFn = deps.getStripeClient || getStripeClient;
-	const stripe = getStripeFn();
-	const fallbackConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase).catch(
-		() => ''
-	);
-	const stripeConnectedAccountId =
-		cleanText(order.stripe_connected_account_id) || fallbackConnectedAccountId;
-	if (
-		cleanText(stripeEventAccountId) &&
-		cleanText(stripeEventAccountId) !== stripeConnectedAccountId
-	) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_account',
-			error: 'Stripe Connect event account does not match the domain order connected account.'
-		};
-	}
-	const stripeOptions = stripeConnectedAccountId
-		? { stripeAccount: stripeConnectedAccountId }
-		: undefined;
 	const paymentIntent = await stripe.paymentIntents.retrieve(
 		normalizedPaymentIntentId,
 		{},
 		stripeOptions
 	);
-	const metadataContext = cleanLower(paymentIntent?.metadata?.context);
-	if (metadataContext && metadataContext !== 'group_site_domain_order') {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Payment intent metadata context does not match a domain order.'
-		};
-	}
-	const metadataGroupId = cleanText(paymentIntent?.metadata?.group_id);
-	if (metadataGroupId && metadataGroupId !== cleanText(order.group_id)) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Payment intent metadata does not match the domain order group.'
-		};
-	}
-	const metadataDomain = normalizeDomain(paymentIntent?.metadata?.domain);
-	if (metadataDomain && metadataDomain !== domain) {
-		return {
-			ok: false,
-			matched: false,
-			status: 403,
-			reason: 'forbidden_group',
-			error: 'Payment intent metadata does not match the requested domain.'
-		};
-	}
+	const metadataMismatch = validateDomainOrderStripeMetadata({
+		metadata: paymentIntent?.metadata,
+		order,
+		domain,
+		sourceLabel: 'Payment intent'
+	});
+	if (metadataMismatch) return metadataMismatch;
 
 	const intentStatus = cleanLower(paymentIntent?.status);
 	if (intentStatus === 'processing' || intentStatus === 'requires_capture') {
@@ -3509,63 +3549,6 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		};
 	}
 
-	if (orderStatus === 'cancelled' || isPendingCancelledAutoRefund) {
-		return rejectOrRefundPaidCancelledDomainOrder({
-			serviceSupabase,
-			order,
-			domain,
-			stripe,
-			stripeOptions,
-			paymentIntent,
-			paymentIntentId: normalizedPaymentIntentId,
-			checkoutSessionId: null,
-			nowDate,
-			fetchImpl,
-			deps
-		});
-	}
-
-	const expectedTotalCents = toCents(order.total_cents);
-	const hasIntentAmount = paymentIntent?.amount !== undefined && paymentIntent?.amount !== null;
-	const intentAmount = Number(paymentIntent?.amount);
-	const hasAmountReceived =
-		paymentIntent?.amount_received !== undefined && paymentIntent?.amount_received !== null;
-	const intentAmountReceived = Number(paymentIntent?.amount_received);
-	const intentCurrency = cleanLower(paymentIntent?.currency);
-	if (
-		(intentCurrency && intentCurrency !== cleanLower(order.currency || 'usd')) ||
-		(expectedTotalCents > 0 &&
-			hasIntentAmount &&
-			(!Number.isFinite(intentAmount) || intentAmount !== expectedTotalCents)) ||
-		(expectedTotalCents > 0 &&
-			hasAmountReceived &&
-			(!Number.isFinite(intentAmountReceived) || intentAmountReceived !== expectedTotalCents))
-	) {
-		return {
-			ok: false,
-			matched: true,
-			status: 400,
-			reason: 'intent_amount_mismatch',
-			domain,
-			order,
-			error: 'Payment intent amount or currency does not match the domain order.'
-		};
-	}
-
-	if (
-		order?.price_snapshot?.refund_pending === true ||
-		toCents(paymentIntent?.amount_refunded) > 0
-	) {
-		return {
-			ok: true,
-			matched: true,
-			reason: 'already_terminal',
-			domain,
-			order,
-			...(cleanText(order.last_error) ? { error: cleanText(order.last_error) } : {})
-		};
-	}
-
 	const paymentMethodId =
 		typeof paymentIntent?.payment_method === 'string'
 			? paymentIntent.payment_method
@@ -3575,15 +3558,18 @@ export async function finalizeDomainOrderByPaymentIntentId({
 			? paymentIntent.customer
 			: cleanText(paymentIntent?.customer?.id);
 
-	return fulfillDomainOrderAfterPayment({
+	return completePaidDomainOrderFinalization({
 		serviceSupabase,
-		order,
-		fetchImpl,
-		stripeConnectedAccountId,
+		prepared,
+		paymentIntent,
+		currency: paymentIntent?.currency,
+		amounts: [paymentIntent?.amount, paymentIntent?.amount_received],
+		sourceLabel: 'Payment intent',
 		stripeCustomerId,
 		paymentIntentId: normalizedPaymentIntentId,
 		paymentMethodId,
 		checkoutSessionId: null,
+		fetchImpl,
 		deps
 	});
 }

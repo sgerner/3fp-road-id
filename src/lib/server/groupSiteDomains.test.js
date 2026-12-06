@@ -1544,6 +1544,356 @@ test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically on
 	assert.equal(optedInDomains[0].domain, 'desertspokes.bike');
 });
 
+test('finalizeDomainOrderByCheckoutSessionId and finalizeDomainOrderByPaymentIntentId enforce shared pre-Stripe, Connect account, metadata, amount, refund_pending, and cancelled auto-refund guards identically', async () => {
+	const fixedNow = new Date('2026-12-01T12:00:00.000Z');
+	const freshUpdatedAt = new Date(fixedNow.getTime() - 15_000).toISOString();
+
+	/**
+	 * @param {'checkout_session' | 'payment_intent'} mode
+	 */
+	const runParityScenario = async (mode) => {
+		const isSession = mode === 'checkout_session';
+		const sourceLabel = isSession ? 'Checkout session' : 'Payment intent';
+		const stripeKey = isSession ? 'stripe_checkout_session_id' : 'stripe_payment_intent_id';
+		const stripeId = isSession ? 'cs_parity_1' : 'pi_parity_1';
+		const backingPiId = isSession ? 'pi_parity_from_cs_1' : 'pi_parity_1';
+
+		const supabase = createDomainSupabaseStub({
+			group_site_domain_orders: [
+				{
+					id: `ord-${mode}`,
+					group_id: 'group-1',
+					requested_domain: 'parity.bike',
+					status: 'checkout_pending',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_order_specific',
+					[stripeKey]: stripeId
+				}
+			]
+		});
+
+		let stripeInitCalls = 0;
+		let sessionRetrieveCalls = 0;
+		let intentRetrieveCalls = 0;
+		let buyCalls = 0;
+		/** @type {any[]} */
+		const createdRefunds = [];
+
+		/** @type {any} */
+		let liveIntent = {
+			id: backingPiId,
+			status: 'succeeded',
+			amount: 1576,
+			amount_received: 1576,
+			amount_refunded: 0,
+			currency: 'usd',
+			customer: '  cus_raw_1  ',
+			payment_method: 'pm_parity_1',
+			metadata: {
+				context: 'group_site_domain_order',
+				group_id: 'group-1',
+				domain: 'parity.bike'
+			}
+		};
+
+		/** @type {any} */
+		let liveSession = {
+			id: stripeId,
+			status: 'complete',
+			payment_status: 'paid',
+			amount_total: 1576,
+			currency: 'usd',
+			customer: '  cus_raw_1  ',
+			payment_intent: backingPiId,
+			metadata: {
+				context: 'group_site_domain_order',
+				group_id: 'group-1',
+				domain: 'parity.bike'
+			}
+		};
+
+		const deps = {
+			now: fixedNow,
+			getStripeClient: () => {
+				stripeInitCalls += 1;
+				return {
+					checkout: {
+						sessions: {
+							async retrieve() {
+								sessionRetrieveCalls += 1;
+								return liveSession;
+							}
+						}
+					},
+					paymentIntents: {
+						async retrieve() {
+							intentRetrieveCalls += 1;
+							return liveIntent;
+						}
+					},
+					refunds: {
+						async list(/** @type {any} */ params) {
+							return {
+								data: createdRefunds.filter((r) => r.payment_intent === params?.payment_intent),
+								has_more: false
+							};
+						},
+						async create(/** @type {any} */ params, /** @type {any} */ opts) {
+							const refund = {
+								id: `re_${mode}_${createdRefunds.length + 1}`,
+								status: 'succeeded',
+								amount: params.amount,
+								payment_intent: params.payment_intent,
+								stripeAccount: opts?.stripeAccount || null
+							};
+							createdRefunds.push(refund);
+							return refund;
+						}
+					}
+				};
+			},
+			buyDomainWithVercel: async ({ domain, years }) => {
+				buyCalls += 1;
+				return { orderId: `vord-${domain}-${years}` };
+			},
+			addDomainToMicrositeProject: async (domain) => ({
+				name: domain,
+				verified: false,
+				verification: []
+			}),
+			getDomainConfigForProject: async () => ({ misconfigured: true }),
+			autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+			sendEmail: async () => ({ ok: true })
+		};
+
+		/**
+		 * @param {{ id?: string, groupId?: string | null, stripeEventAccountId?: string | null }} [opts]
+		 */
+		const invoke = (opts = {}) =>
+			isSession
+				? finalizeDomainOrderByCheckoutSessionId({
+						serviceSupabase: supabase,
+						groupId: opts.groupId ?? null,
+						sessionId: opts.id ?? stripeId,
+						stripeEventAccountId: opts.stripeEventAccountId ?? null,
+						deps
+					})
+				: finalizeDomainOrderByPaymentIntentId({
+						serviceSupabase: supabase,
+						groupId: opts.groupId ?? null,
+						paymentIntentId: opts.id ?? stripeId,
+						stripeEventAccountId: opts.stripeEventAccountId ?? null,
+						deps
+					});
+
+		const getOrderRow = () => supabase.tables.group_site_domain_orders[0];
+
+		// 1. Pre-Stripe guards return before initializing Stripe.
+		const missingOrder = await invoke({ id: `${stripeId}_absent` });
+		assert.deepEqual(missingOrder, { ok: true, matched: false, reason: 'order_not_found' });
+
+		const wrongGroup = await invoke({ groupId: 'other-group' });
+		assert.equal(wrongGroup.ok, false);
+		assert.equal(wrongGroup.matched, false);
+		assert.equal(wrongGroup.status, 403);
+		assert.equal(wrongGroup.reason, 'forbidden_group');
+
+		getOrderRow().status = 'refunded';
+		getOrderRow().price_snapshot = { cancelled_checkout_auto_refund: true };
+		const alreadyRefundedCancelled = await invoke();
+		assert.equal(alreadyRefundedCancelled.ok, false);
+		assert.equal(alreadyRefundedCancelled.matched, true);
+		assert.equal(alreadyRefundedCancelled.status, 409);
+		assert.equal(alreadyRefundedCancelled.reason, 'order_cancelled');
+		assert.equal(alreadyRefundedCancelled.action, 'already_refunded');
+
+		getOrderRow().status = 'registering';
+		getOrderRow().updated_at = freshUpdatedAt;
+		getOrderRow().price_snapshot = {};
+		const activeLease = await invoke();
+		assert.equal(activeLease.ok, true);
+		assert.equal(activeLease.matched, true);
+		assert.equal(activeLease.reason, 'already_registering');
+
+		getOrderRow().status = 'failed';
+		getOrderRow().paid_at = freshUpdatedAt;
+		getOrderRow().last_error = 'Registrar permanently rejected contact';
+		const unrecoverableFailed = await invoke();
+		assert.equal(unrecoverableFailed.ok, true);
+		assert.equal(unrecoverableFailed.matched, true);
+		assert.equal(unrecoverableFailed.reason, 'already_terminal');
+		assert.equal(unrecoverableFailed.error, 'Registrar permanently rejected contact');
+		assert.equal(stripeInitCalls, 0, 'pre-Stripe guards must not initialize Stripe');
+
+		// 2. Stripe Connect account mismatch (explicit order account + fallback main account).
+		getOrderRow().status = 'checkout_pending';
+		getOrderRow().paid_at = null;
+		getOrderRow().last_error = null;
+		const wrongExplicitAccount = await invoke({ stripeEventAccountId: 'acct_intruder' });
+		assert.equal(wrongExplicitAccount.ok, false);
+		assert.equal(wrongExplicitAccount.matched, false);
+		assert.equal(wrongExplicitAccount.status, 403);
+		assert.equal(wrongExplicitAccount.reason, 'forbidden_account');
+		assert.equal(sessionRetrieveCalls + intentRetrieveCalls, 0);
+
+		getOrderRow().stripe_connected_account_id = null;
+		const wrongFallbackAccount = await invoke({ stripeEventAccountId: 'acct_wrong_fallback' });
+		assert.equal(wrongFallbackAccount.ok, false);
+		assert.equal(wrongFallbackAccount.status, 403);
+		assert.equal(wrongFallbackAccount.reason, 'forbidden_account');
+		assert.equal(sessionRetrieveCalls + intentRetrieveCalls, 0);
+		getOrderRow().stripe_connected_account_id = 'acct_order_specific';
+
+		// 3. Stripe metadata validation (context, group_id, domain) formats caller-specific 403 errors.
+		/** @param {Record<string, string>} meta */
+		const setMetadata = (meta) => {
+			if (isSession) liveSession = { ...liveSession, metadata: meta };
+			else liveIntent = { ...liveIntent, metadata: meta };
+		};
+
+		setMetadata({ context: 'merch_order', group_id: 'group-1', domain: 'parity.bike' });
+		const badContext = await invoke({ stripeEventAccountId: 'acct_order_specific' });
+		assert.equal(badContext.ok, false);
+		assert.equal(badContext.matched, false);
+		assert.equal(badContext.status, 403);
+		assert.equal(badContext.reason, 'forbidden_group');
+		assert.equal(
+			badContext.error,
+			`${sourceLabel} metadata context does not match a domain order.`
+		);
+
+		setMetadata({ context: 'group_site_domain_order', group_id: 'group-2', domain: 'parity.bike' });
+		const badMetaGroup = await invoke();
+		assert.equal(badMetaGroup.ok, false);
+		assert.equal(badMetaGroup.status, 403);
+		assert.equal(badMetaGroup.reason, 'forbidden_group');
+		assert.equal(
+			badMetaGroup.error,
+			`${sourceLabel} metadata does not match the domain order group.`
+		);
+
+		setMetadata({ context: 'group_site_domain_order', group_id: 'group-1', domain: 'other.bike' });
+		const badMetaDomain = await invoke();
+		assert.equal(badMetaDomain.ok, false);
+		assert.equal(badMetaDomain.status, 403);
+		assert.equal(badMetaDomain.reason, 'forbidden_group');
+		assert.equal(
+			badMetaDomain.error,
+			`${sourceLabel} metadata does not match the requested domain.`
+		);
+		setMetadata({ context: 'group_site_domain_order', group_id: 'group-1', domain: 'parity.bike' });
+
+		// 4. Amount & currency checks format caller-specific 400 intent_amount_mismatch errors.
+		if (isSession) liveSession = { ...liveSession, currency: 'eur' };
+		else liveIntent = { ...liveIntent, currency: 'eur' };
+		const wrongCurrency = await invoke();
+		assert.equal(wrongCurrency.ok, false);
+		assert.equal(wrongCurrency.matched, true);
+		assert.equal(wrongCurrency.status, 400);
+		assert.equal(wrongCurrency.reason, 'intent_amount_mismatch');
+		assert.equal(
+			wrongCurrency.error,
+			`${sourceLabel} amount or currency does not match the domain order.`
+		);
+
+		if (isSession) {
+			liveSession = { ...liveSession, currency: 'usd', amount_total: 900 };
+		} else {
+			liveIntent = { ...liveIntent, currency: 'usd', amount: 1576, amount_received: 900 };
+		}
+		const wrongAmount = await invoke();
+		assert.equal(wrongAmount.ok, false);
+		assert.equal(wrongAmount.status, 400);
+		assert.equal(wrongAmount.reason, 'intent_amount_mismatch');
+		assert.equal(
+			wrongAmount.error,
+			`${sourceLabel} amount or currency does not match the domain order.`
+		);
+		if (isSession) liveSession = { ...liveSession, amount_total: 1576 };
+		else liveIntent = { ...liveIntent, amount: 1576, amount_received: 1576 };
+
+		// 5. refund_pending and positive amount_refunded short-circuit with already_terminal.
+		getOrderRow().price_snapshot = { refund_pending: true };
+		getOrderRow().last_error = 'Refund already queued';
+		const pendingRefundRes = await invoke();
+		assert.equal(pendingRefundRes.ok, true);
+		assert.equal(pendingRefundRes.matched, true);
+		assert.equal(pendingRefundRes.reason, 'already_terminal');
+		assert.equal(pendingRefundRes.error, 'Refund already queued');
+		assert.equal(buyCalls, 0);
+
+		getOrderRow().price_snapshot = {};
+		getOrderRow().last_error = null;
+		liveIntent = { ...liveIntent, amount_refunded: 1576 };
+		const positiveRefundedRes = await invoke();
+		assert.equal(positiveRefundedRes.ok, true);
+		assert.equal(positiveRefundedRes.matched, true);
+		assert.equal(positiveRefundedRes.reason, 'already_terminal');
+		assert.equal(buyCalls, 0);
+		liveIntent = { ...liveIntent, amount_refunded: 0 };
+
+		// 6. Paid cancelled order (and retryable pending cancelled auto-refund) delegates to rejectOrRefundPaidCancelledDomainOrder.
+		getOrderRow().status = 'cancelled';
+		const cancelledPaidRes = await invoke();
+		assert.equal(cancelledPaidRes.ok, false);
+		assert.equal(cancelledPaidRes.matched, true);
+		assert.equal(cancelledPaidRes.status, 409);
+		assert.equal(cancelledPaidRes.reason, 'order_cancelled');
+		assert.equal(cancelledPaidRes.action, 'refunded');
+		assert.equal(createdRefunds.length, 1);
+		assert.equal(createdRefunds[0].stripeAccount, 'acct_order_specific');
+		assert.equal(getOrderRow().status, 'refunded');
+		assert.equal(buyCalls, 0);
+
+		createdRefunds.length = 0;
+		getOrderRow().status = 'failed';
+		getOrderRow().paid_at = freshUpdatedAt;
+		getOrderRow().price_snapshot = {
+			cancelled_checkout_auto_refund: true,
+			refund_pending: true
+		};
+		const retryPendingCancelledRes = await invoke();
+		assert.equal(retryPendingCancelledRes.ok, false);
+		assert.equal(retryPendingCancelledRes.status, 409);
+		assert.equal(retryPendingCancelledRes.reason, 'order_cancelled');
+		assert.equal(retryPendingCancelledRes.action, 'refunded');
+		assert.equal(createdRefunds.length, 1);
+		assert.equal(getOrderRow().status, 'refunded');
+		assert.equal(buyCalls, 0);
+
+		// 7. Valid paid checkout_pending order fulfills domain, preserving caller customer/paymentMethod rules.
+		getOrderRow().status = 'checkout_pending';
+		getOrderRow().paid_at = null;
+		getOrderRow().last_error = null;
+		getOrderRow().price_snapshot = {};
+		createdRefunds.length = 0;
+		const intentCallsBeforeFulfill = intentRetrieveCalls;
+		const fulfilled = await invoke();
+		assert.equal(fulfilled.ok, true);
+		assert.equal(fulfilled.reason, 'registered');
+		assert.equal(buyCalls, 1);
+		if (isSession) {
+			assert.ok(
+				intentRetrieveCalls > intentCallsBeforeFulfill,
+				'session finalizer must retrieve payment_intent when paymentMethodId is unexpanded'
+			);
+			assert.equal(getOrderRow().stripe_customer_id, 'cus_raw_1');
+		} else {
+			assert.equal(getOrderRow().stripe_customer_id, '  cus_raw_1  ');
+		}
+		assert.equal(getOrderRow().stripe_payment_method_id, 'pm_parity_1');
+	};
+
+	await runParityScenario('checkout_session');
+	await runParityScenario('payment_intent');
+});
+
 test('POST /api/groups/[slug]/domains/finalize-payment-intent enforces manager auth and group ownership and surfaces failed orders', async () => {
 	// Unauthorized manager check returns 403.
 	__setMockGroupSiteAuth({ ok: false, status: 403, error: 'Forbidden' });
@@ -6930,6 +7280,48 @@ test(
 			assert.equal(overchargeCsRes.ok, false);
 			assert.equal(overchargeCsRes.status, 400);
 			assert.equal(overchargeCsRes.reason, 'intent_amount_mismatch');
+			assert.equal(
+				overchargeCsRes.error,
+				'Checkout session amount or currency does not match the domain order.'
+			);
+			assert.equal(
+				underchargePiRes.error,
+				'Payment intent amount or currency does not match the domain order.'
+			);
+
+			// Undercharge on Checkout Session (1200 < 1576) -> rejected with 400 intent_amount_mismatch.
+			const underchargeCsRes = await finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				sessionId: 'cs_overcharge_1',
+				deps: {
+					...deps,
+					getStripeClient: () => ({
+						...stripeDouble,
+						checkout: {
+							sessions: {
+								async retrieve(/** @type {string} */ id) {
+									return {
+										id,
+										status: 'complete',
+										payment_status: 'paid',
+										amount_total: 1200,
+										currency: 'usd',
+										metadata: {
+											context: 'group_site_domain_order',
+											group_id: groupId,
+											domain: 'amount-guard.bike'
+										}
+									};
+								}
+							}
+						}
+					})
+				}
+			});
+			assert.equal(underchargeCsRes.ok, false);
+			assert.equal(underchargeCsRes.status, 400);
+			assert.equal(underchargeCsRes.reason, 'intent_amount_mismatch');
 		} finally {
 			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
 		}
@@ -7514,6 +7906,17 @@ test(
 			assert.equal(lateCsRes.action, 'refunded');
 			assert.equal(lateCsRes.order.status, 'refunded');
 			assert.equal(rolloutBuyCount, 1);
+			assert.equal(rolloutRefunds.length, 3);
+
+			const replayLateCsRes = await finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: pgSupabase,
+				sessionId: 'cs_late_demoted',
+				deps: rolloutDeps
+			});
+			assert.equal(replayLateCsRes.ok, false);
+			assert.equal(replayLateCsRes.status, 409);
+			assert.equal(replayLateCsRes.reason, 'order_cancelled');
+			assert.equal(replayLateCsRes.action, 'already_refunded');
 			assert.equal(rolloutRefunds.length, 3);
 
 			// 4. Live post-migration checkout activity: cancelling the last open row on dup-inflight.bike and starting a

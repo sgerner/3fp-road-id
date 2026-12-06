@@ -150,24 +150,16 @@ const {
 	authorizeAndLoadMerchConfirmation,
 	calculateMerchQuote,
 	createMerchCheckoutSession,
-	createMerchGuestOrderToken,
 	createMerchPaymentIntent,
-	createMerchQuoteToken,
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
 	getMerchAdminDashboard,
 	getPublicMerchCatalog,
-	isValidUsPostalCode,
 	listMerchOrdersForUser,
 	lookupGuestMerchOrder,
-	normalizePrintfulShippingOption,
-	reconcileMerchRefundByPaymentIntentId,
+	reconcileMerchStripeRefundEvent,
 	refundMerchOrder,
-	sanitizeGuestMerchOrder,
-	updateMerchPaymentIntent,
-	validateUsShippingAddress,
-	verifyMerchGuestOrderToken,
-	verifyMerchQuoteToken
+	updateMerchPaymentIntent
 } = await import('./merch.js');
 const { POST: quoteEndpointPost } = await import('../../routes/api/merch/quote/+server.js');
 const { POST: createCheckoutSessionPost } =
@@ -1897,81 +1889,93 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 	globalThis.__merchTestHarness.serviceSupabase = mockDb;
 
 	const nowMs = Date.parse('2026-12-01T12:00:00.000Z');
-	// Unit-level rate validator checks: malformed, <= 0, non-USD, and expired rates are rejected
-	assert.equal(normalizePrintfulShippingOption(null, { now: nowMs }), null);
-	assert.equal(
-		normalizePrintfulShippingOption(
+	const originalFetch = globalThis.fetch;
+	/** @type {string[]} */
+	const printfulCalls = [];
+	try {
+		// Quote-level rate validator checks: malformed, <= 0, non-USD, expired, and reserved fallback IDs are rejected
+		const invalidRates = [
+			null,
+			{ id: 'US_STANDARD_FALLBACK', name: 'Reserved Fallback', rate: '5.99', currency: 'USD' },
 			{ id: 'FREE', name: 'Zero Rate', rate: '0.00', currency: 'USD' },
-			{ now: nowMs }
-		),
-		null
-	);
-	assert.equal(
-		normalizePrintfulShippingOption(
 			{ id: 'NEG', name: 'Negative Rate', rate: '-4.50', currency: 'USD' },
-			{ now: nowMs }
-		),
-		null
-	);
-	assert.equal(
-		normalizePrintfulShippingOption(
 			{ id: 'BAD_STR', name: 'Malformed Rate', rate: 'abc', currency: 'USD' },
-			{ now: nowMs }
-		),
-		null
-	);
-	assert.equal(
-		normalizePrintfulShippingOption(
 			{ id: 'EUR_RATE', name: 'Euro Rate', rate: '6.50', currency: 'EUR' },
-			{ now: nowMs }
-		),
-		null
-	);
-	assert.equal(
-		normalizePrintfulShippingOption(
 			{ id: 'NO_CURR', name: 'Missing Currency', rate: '6.50' },
-			{ now: nowMs }
-		),
-		null
-	);
-	assert.equal(
-		normalizePrintfulShippingOption(
 			{
 				id: 'EXPIRED_RATE',
 				name: 'Expired Carrier Quote',
 				rate: '6.50',
 				currency: 'USD',
 				expires_at: '2026-12-01T11:59:59.000Z'
-			},
-			{ now: nowMs }
-		),
-		null
-	);
-	const validOption = normalizePrintfulShippingOption(
-		{
-			id: 'PRINTFUL_FAST',
-			name: 'Flat Rate (Standard)',
-			rate: '6.50',
-			currency: 'usd',
-			min_delivery_days: 3,
-			max_delivery_days: 6,
-			expires_at: '2026-12-01T12:30:00.000Z'
-		},
-		{ now: nowMs }
-	);
-	assert.equal(validOption?.amountCents, 650);
-	assert.equal(validOption?.currency, 'USD');
+			}
+		];
+		globalThis.fetch = async () =>
+			new Response(JSON.stringify({ data: invalidRates }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		const allInvalidQuote = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			shippingAddress: VALID_US_SHIPPING_ADDRESS,
+			now: nowMs
+		});
+		assert.equal(allInvalidQuote.ok, false);
+		if (!allInvalidQuote.ok) {
+			assert.equal(allInvalidQuote.status, 503);
+			assert.match(allInvalidQuote.error, /no valid USD shipping rates/i);
+		}
 
-	const originalFetch = globalThis.fetch;
-	/** @type {string[]} */
-	const printfulCalls = [];
-	try {
+		globalThis.fetch = async () =>
+			new Response(
+				JSON.stringify({
+					data: [
+						...invalidRates,
+						{
+							id: 'PRINTFUL_FAST',
+							name: 'Flat Rate (Standard)',
+							rate: '6.50',
+							currency: 'usd',
+							min_delivery_days: 3,
+							max_delivery_days: 6,
+							expires_at: '2026-12-01T12:30:00.000Z'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		const validFilteredQuote = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			shippingAddress: VALID_US_SHIPPING_ADDRESS,
+			now: nowMs
+		});
+		assert.equal(validFilteredQuote.ok, true);
+		if (validFilteredQuote.ok) {
+			assert.equal(validFilteredQuote.quote.printful.options.length, 1);
+			assert.equal(validFilteredQuote.quote.printful.options[0]?.amountCents, 650);
+			assert.equal(validFilteredQuote.quote.printful.options[0]?.currency, 'USD');
+			assert.equal(validFilteredQuote.quote.shippingAddressReady, true);
+		}
+
+		const zipPlusFourQuote = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			shippingAddress: { ...VALID_US_SHIPPING_ADDRESS, postalCode: '97201-1234' },
+			now: nowMs
+		});
+		assert.equal(zipPlusFourQuote.ok, true);
+		if (zipPlusFourQuote.ok) {
+			assert.equal(zipPlusFourQuote.quote.shippingAddressReady, true);
+		}
+
 		globalThis.fetch = async (input) => {
 			printfulCalls.push(String(input));
 			throw new Error('Printful must not be called for partial ZIP codes');
 		};
 
-		// 1-digit ZIP via POST /api/merch/quote -> zero Printful calls, HTTP 200 JSON with totals intact
+		// 1-digit ZIP via POST /api/merch/quote -> zero Printful calls, HTTP 200 JSON with totals intact (extra JSON fields ignored)
 		const partialZipEvent = buildRequestEvent('203.0.113.10', 'https://3fp.org/api/merch/quote', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -1985,7 +1989,9 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 					postalCode: '9',
 					country: 'US'
 				},
-				donationAmount: 10
+				donationAmount: 10,
+				acceptFallbackShipping: true,
+				acceptedFallbackAmountCents: 599
 			})
 		});
 		const partialResponse = await quoteEndpointPost(partialZipEvent);
@@ -1998,19 +2004,23 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 		assert.equal(partialBody.quote.quoteToken, null);
 		assert.equal(partialBody.quote.totalCents, 7720);
 
-		assert.equal(isValidUsPostalCode('9'), false);
-		assert.equal(isValidUsPostalCode('97201'), true);
-		assert.equal(isValidUsPostalCode('97201-1234'), true);
-		assert.equal(
-			validateUsShippingAddress({
+		const invalidStateQuote = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			shippingAddress: {
 				line1: '123 Main St',
 				city: 'Portland',
 				state: 'ZZ',
-				postal_code: '97201',
+				postalCode: '97201',
 				country: 'US'
-			}),
-			false
-		);
+			},
+			now: nowMs
+		});
+		assert.equal(invalidStateQuote.ok, true);
+		if (invalidStateQuote.ok) {
+			assert.equal(invalidStateQuote.quote.shippingAddressReady, false);
+		}
+		assert.equal(printfulCalls.length, 0);
 
 		// Token refresh retry + filtering out non-USD/zero/expired rates while keeping valid USD option
 		let rateAttempt = 0;
@@ -2276,7 +2286,7 @@ test('Finding 1: binds PaymentIntent to quoteVersion & expiry, blocks stale pric
 		if (!initialQuoteRes.ok) return;
 		const initialQuote = initialQuoteRes.quote;
 		assert.equal(initialQuote.totalCents, 4010); // 3200 + 160 tax + 650 shipping
-		assert.ok(verifyMerchQuoteToken(initialQuote.quoteToken, { now: baseNow + 10_000 }));
+		assert.match(String(initialQuote.quoteToken), /^mqt_/);
 
 		// Expired quote is rejected with 409 quote_expired before creating any PaymentIntent
 		const expiredCreate = await createMerchPaymentIntent({
@@ -2426,15 +2436,24 @@ test('Finding 1: binds PaymentIntent to quoteVersion & expiry, blocks stale pric
 		);
 		assert.equal(mockDb.tables.merch_order_items.length, 1);
 		assert.equal(mockDb.tables.merch_order_items[0].unit_price_cents, 3600);
-		assert.equal(
-			await verifyMerchGuestOrderToken(created.guestOrderToken, { now: baseNow + 25_000 }),
-			null,
-			'guest token bound to prior customer email must be revoked after email change'
-		);
-		const verifiedNewToken = await verifyMerchGuestOrderToken(recoveredUpdate.guestOrderToken, {
+		const revokedOldTokenLookup = await lookupGuestMerchOrder({
+			token: created.guestOrderToken,
 			now: baseNow + 25_000
 		});
-		assert.equal(verifiedNewToken?.orderId, mockDb.tables.merch_orders[0].id);
+		assert.equal(
+			revokedOldTokenLookup.ok,
+			false,
+			'guest token bound to prior customer email must be revoked after email change'
+		);
+		assert.equal(revokedOldTokenLookup.status, 404);
+		const verifiedNewTokenLookup = await lookupGuestMerchOrder({
+			token: recoveredUpdate.guestOrderToken,
+			now: baseNow + 25_000
+		});
+		assert.equal(verifiedNewTokenLookup.ok, true);
+		if (verifiedNewTokenLookup.ok) {
+			assert.equal(verifiedNewTokenLookup.order?.id, mockDb.tables.merch_orders[0].id);
+		}
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
@@ -2879,7 +2898,7 @@ test('Finding 4: reconciles paid state, amount/currency mismatches, failed side 
 			assert.equal(sessionMismatch.code, 'amount_mismatch');
 		}
 
-		// Admin partial refund tracking via refundMerchOrder + reconcileMerchRefundByPaymentIntentId
+		// Admin partial refund tracking via refundMerchOrder + reconcileMerchStripeRefundEvent
 		const partialOrderPi = await stripeMock.paymentIntents.create(
 			{ amount: 4010, currency: 'usd' },
 			{ stripeAccount: 'acct_main_connected' }
@@ -2907,7 +2926,18 @@ test('Finding 4: reconciles paid state, amount/currency mismatches, failed side 
 			amountDollars: 10,
 			reason: 'Shipping delay credit'
 		});
-		const partialReconcile = await reconcileMerchRefundByPaymentIntentId(partialOrderPi.id);
+		const partialReconcile = await reconcileMerchStripeRefundEvent({
+			type: 'charge.refunded',
+			account: 'acct_main_connected',
+			data: {
+				object: {
+					id: `ch_for_${partialOrderPi.id}`,
+					object: 'charge',
+					payment_intent: partialOrderPi.id,
+					refunds: { object: 'list', data: [], has_more: true }
+				}
+			}
+		});
 		assert.equal(partialReconcile.ok, true);
 		assert.equal(partialReconcile.matched, true);
 		assert.equal(partialReconcile.paid, false);
@@ -3129,69 +3159,7 @@ test('Finding 5: enforces confirmation authorization, opaque hashed guest tokens
 		}
 	};
 
-	// Opaque random token issuance, hashed DB storage, tampering, and expiry checks
-	const validToken = await createMerchGuestOrderToken({
-		orderNumber: '3FP-GUEST-100',
-		email: 'guest@example.com',
-		now: 1_700_000_000_000,
-		ttlMs: 3_600_000
-	});
-	assert.match(validToken, /^mgt_[A-Za-z0-9_-]{43}$/);
-
-	// Verify ZERO email or order number in raw token or base64url-decoded payload!
-	const decodedTokenBytes = Buffer.from(validToken.slice(4), 'base64url').toString('utf8');
-	assert.doesNotMatch(validToken.toLowerCase(), /guest|example\.com|3fp-guest/);
-	assert.doesNotMatch(decodedTokenBytes.toLowerCase(), /guest|example\.com|3fp-guest/);
-	assert.equal(mockDb.tables.merch_guest_order_tokens.length, 1);
-	assert.equal('token' in mockDb.tables.merch_guest_order_tokens[0], false);
-	assert.equal('email' in mockDb.tables.merch_guest_order_tokens[0], false);
-	assert.doesNotMatch(
-		JSON.stringify(mockDb.tables.merch_guest_order_tokens[0]),
-		/guest@example\.com/
-	);
-	assert.doesNotMatch(
-		JSON.stringify(mockDb.tables.merch_guest_order_tokens[0]),
-		new RegExp(validToken)
-	);
-
-	const verified = await verifyMerchGuestOrderToken(validToken, { now: 1_700_000_100_000 });
-	assert.equal(verified?.orderNumber, '3FP-GUEST-100');
-	assert.equal(verified?.orderId, 'order-guest-1');
-	assert.equal(
-		await verifyMerchGuestOrderToken(`${validToken}x`, { now: 1_700_000_100_000 }),
-		null
-	);
-	assert.equal(await verifyMerchGuestOrderToken(validToken, { now: 1_700_004_000_000 }), null);
-
-	// Also verify quoteToken never embeds customer email
-	const sampleQuoteToken = createMerchQuoteToken({
-		storeId: 'store-main',
-		quoteVersion: 'mqv1_sample',
-		totalCents: 4459
-	});
-	assert.ok(sampleQuoteToken);
-	assert.doesNotMatch(
-		Buffer.from(sampleQuoteToken.slice(4).split('.')[0], 'base64url').toString('utf8'),
-		/guest@example\.com/
-	);
-
-	// Sanitization omits street, postal code, phone, email, and notes
-	const sanitized = sanitizeGuestMerchOrder(tables.merch_orders[0], tables.merch_order_items);
-	assert.ok(sanitized);
-	const serializedSanitized = JSON.stringify(sanitized);
-	assert.doesNotMatch(serializedSanitized, /742 Evergreen Terrace/);
-	assert.doesNotMatch(serializedSanitized, /Apt 4B/);
-	assert.doesNotMatch(serializedSanitized, /97201/);
-	assert.doesNotMatch(serializedSanitized, /503 555 0199/);
-	assert.doesNotMatch(serializedSanitized, /guest@example\.com/);
-	assert.doesNotMatch(serializedSanitized, /Leave by side gate/);
-	assert.deepEqual(sanitized.shippingDestination, {
-		city: 'Portland',
-		state: 'OR',
-		country: 'US'
-	});
-
-	// Confirmation REJECTS bare payment_intent ID, bare session_id, wrong client_secret, wrong user session, tampered token, expired token
+	// Confirmation REJECTS bare payment_intent ID, bare session_id, wrong client_secret, and wrong user session
 	const barePiConfirmation = await loadConfirmationPage(
 		buildRequestEvent(
 			'203.0.113.40',
@@ -3233,9 +3201,148 @@ test('Finding 5: enforces confirmation authorization, opaque hashed guest tokens
 	globalThis.__merchTestHarness.sessionUser = null;
 	globalThis.__merchTestHarness.accessToken = null;
 
+	// Finalizing payment omits fallback shipping code in Printful order payload & emails opaque status link with ZERO email in URL
+	const originalFetch = globalThis.fetch;
+	/** @type {any} */
+	let capturedPrintfulOrderBody = null;
+	try {
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if (url.endsWith('/v2/shipping-rates')) {
+				return new Response(
+					JSON.stringify({
+						data: [{ id: 'PRINTFUL_FAST', name: 'Flat Rate', rate: '6.50', currency: 'USD' }]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/v2/orders')) {
+				capturedPrintfulOrderBody = JSON.parse(String(init?.body || '{}'));
+				return new Response(JSON.stringify({ data: { id: 556677 } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/v2/orders/556677/confirm')) {
+				return new Response(JSON.stringify({ data: { id: 556677, status: 'pending' } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response('{}', { status: 200 });
+		};
+
+		// Also verify quoteToken from calculateMerchQuote never embeds customer email
+		const quoteResForPrivacy = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			printfulShippingOptionId: 'PRINTFUL_FAST',
+			shippingAddress: VALID_US_SHIPPING_ADDRESS
+		});
+		assert.equal(quoteResForPrivacy.ok, true);
+		if (quoteResForPrivacy.ok) {
+			const sampleQuoteToken = String(quoteResForPrivacy.quote.quoteToken || '');
+			assert.match(sampleQuoteToken, /^mqt_/);
+			assert.doesNotMatch(
+				Buffer.from(sampleQuoteToken.slice(4).split('.')[0], 'base64url').toString('utf8'),
+				/guest@example\.com/
+			);
+		}
+
+		const finalized = await finalizeMerchOrderByPaymentIntentId(
+			'intent_guest_100',
+			globalThis.fetch
+		);
+		assert.equal(finalized.ok, true);
+		if (finalized.ok) {
+			assert.equal(finalized.paid, true);
+		}
+		assert.equal('shipping' in capturedPrintfulOrderBody, false);
+		const customerReceipt = globalThis.__merchTestHarness.sentEmails.find(
+			/** @param {any} msg */ (msg) => msg.to === 'guest@example.com'
+		);
+		assert.ok(customerReceipt);
+		assert.match(customerReceipt.html, /\/merch\/orders\?token=mgt_/);
+		assert.match(customerReceipt.text, /\/merch\/orders\?token=mgt_/);
+		const extractedUrlMatch = String(customerReceipt.text).match(
+			/https:\/\/3fp\.org\/merch\/orders\?token=([^\s]+)/
+		);
+		assert.ok(extractedUrlMatch?.[1]);
+		const receiptToken = decodeURIComponent(extractedUrlMatch[1]);
+		assert.doesNotMatch(receiptToken.toLowerCase(), /guest|example\.com/);
+		assert.doesNotMatch(
+			Buffer.from(receiptToken.slice(4), 'base64url').toString('utf8').toLowerCase(),
+			/guest|example\.com/
+		);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+
+	// Opaque random token issuance via lookupGuestMerchOrder, hashed DB storage, sanitization, tampering, and expiry checks
+	const initialGuestLookup = await lookupGuestMerchOrder({
+		orderNumber: '3FP-GUEST-100',
+		email: 'guest@example.com',
+		now: 1_700_000_000_000
+	});
+	assert.equal(initialGuestLookup.ok, true);
+	if (!initialGuestLookup.ok) return;
+	const validToken = initialGuestLookup.guestToken;
+	assert.match(validToken, /^mgt_[A-Za-z0-9_-]{43}$/);
+
+	// Verify ZERO email or order number in raw token or base64url-decoded payload!
+	const decodedTokenBytes = Buffer.from(validToken.slice(4), 'base64url').toString('utf8');
+	assert.doesNotMatch(validToken.toLowerCase(), /guest|example\.com|3fp-guest/);
+	assert.doesNotMatch(decodedTokenBytes.toLowerCase(), /guest|example\.com|3fp-guest/);
+	assert.ok(mockDb.tables.merch_guest_order_tokens.length >= 1);
+	for (const tokenRow of mockDb.tables.merch_guest_order_tokens) {
+		assert.equal('token' in tokenRow, false);
+		assert.equal('email' in tokenRow, false);
+		assert.doesNotMatch(JSON.stringify(tokenRow), /guest@example\.com/);
+		assert.doesNotMatch(JSON.stringify(tokenRow), new RegExp(validToken));
+	}
+
+	const verifiedLookup = await lookupGuestMerchOrder({
+		token: validToken,
+		now: 1_700_000_100_000
+	});
+	assert.equal(verifiedLookup.ok, true);
+	if (verifiedLookup.ok) {
+		assert.equal(verifiedLookup.order?.orderNumber, '3FP-GUEST-100');
+		assert.equal(verifiedLookup.order?.id, 'order-guest-1');
+	}
+	const tamperedLookup = await lookupGuestMerchOrder({
+		token: `${validToken}x`,
+		now: 1_700_000_100_000
+	});
+	assert.equal(tamperedLookup.ok, false);
+	assert.equal(tamperedLookup.status, 404);
+	const expiredWindowMs = 1_700_000_000_000 + 91 * 24 * 60 * 60 * 1000;
+	const expiredLookup = await lookupGuestMerchOrder({
+		token: validToken,
+		now: expiredWindowMs
+	});
+	assert.equal(expiredLookup.ok, false);
+	assert.equal(expiredLookup.status, 404);
+
+	// Sanitization omits street, postal code, phone, email, and notes
+	const sanitized = initialGuestLookup.order;
+	assert.ok(sanitized);
+	const serializedSanitized = JSON.stringify(sanitized);
+	assert.doesNotMatch(serializedSanitized, /742 Evergreen Terrace/);
+	assert.doesNotMatch(serializedSanitized, /Apt 4B/);
+	assert.doesNotMatch(serializedSanitized, /97201/);
+	assert.doesNotMatch(serializedSanitized, /503 555 0199/);
+	assert.doesNotMatch(serializedSanitized, /guest@example\.com/);
+	assert.doesNotMatch(serializedSanitized, /Leave by side gate/);
+	assert.deepEqual(sanitized.shippingDestination, {
+		city: 'Portland',
+		state: 'OR',
+		country: 'US'
+	});
+
 	const expiredTokenConfirmation = await authorizeAndLoadMerchConfirmation({
 		token: validToken,
-		now: 1_700_004_000_000
+		now: expiredWindowMs
 	});
 	assert.equal(expiredTokenConfirmation.ok, false);
 	assert.equal(expiredTokenConfirmation.status, 403);
@@ -3286,63 +3393,14 @@ test('Finding 5: enforces confirmation authorization, opaque hashed guest tokens
 		});
 	}
 
-	// Finalizing payment omits fallback shipping code in Printful order payload & emails opaque status link with ZERO email in URL
-	const originalFetch = globalThis.fetch;
-	/** @type {any} */
-	let capturedPrintfulOrderBody = null;
-	try {
-		globalThis.fetch = async (input, init) => {
-			const url = String(input);
-			if (url.endsWith('/v2/orders')) {
-				capturedPrintfulOrderBody = JSON.parse(String(init?.body || '{}'));
-				return new Response(JSON.stringify({ data: { id: 556677 } }), {
-					status: 200,
-					headers: { 'content-type': 'application/json' }
-				});
-			}
-			if (url.endsWith('/v2/orders/556677/confirm')) {
-				return new Response(JSON.stringify({ data: { id: 556677, status: 'pending' } }), {
-					status: 200,
-					headers: { 'content-type': 'application/json' }
-				});
-			}
-			return new Response('{}', { status: 200 });
-		};
-
-		const finalized = await finalizeMerchOrderByPaymentIntentId(
-			'intent_guest_100',
-			globalThis.fetch
-		);
-		assert.equal(finalized.ok, true);
-		if (finalized.ok) {
-			assert.equal(finalized.paid, true);
-		}
-		assert.equal('shipping' in capturedPrintfulOrderBody, false);
-		const customerReceipt = globalThis.__merchTestHarness.sentEmails.find(
-			/** @param {any} msg */ (msg) => msg.to === 'guest@example.com'
-		);
-		assert.ok(customerReceipt);
-		assert.match(customerReceipt.html, /\/merch\/orders\?token=mgt_/);
-		assert.match(customerReceipt.text, /\/merch\/orders\?token=mgt_/);
-		const extractedUrlMatch = String(customerReceipt.text).match(
-			/https:\/\/3fp\.org\/merch\/orders\?token=([^\s]+)/
-		);
-		assert.ok(extractedUrlMatch?.[1]);
-		const receiptToken = decodeURIComponent(extractedUrlMatch[1]);
-		assert.doesNotMatch(receiptToken.toLowerCase(), /guest|example\.com/);
-		assert.doesNotMatch(
-			Buffer.from(receiptToken.slice(4), 'base64url').toString('utf8').toLowerCase(),
-			/guest|example\.com/
-		);
-	} finally {
-		globalThis.fetch = originalFetch;
-	}
-
 	// Authorized confirmation via: (a) opaque guest token, (b) verified payment_intent_client_secret, (c) matching user/admin session
-	const freshToken = await createMerchGuestOrderToken({
+	const freshLookup = await lookupGuestMerchOrder({
 		orderNumber: '3FP-GUEST-100',
 		email: 'guest@example.com'
 	});
+	assert.equal(freshLookup.ok, true);
+	if (!freshLookup.ok) return;
+	const freshToken = freshLookup.guestToken;
 	const confirmationEvent = buildRequestEvent(
 		'203.0.113.50',
 		`https://3fp.org/merch/confirmation?token=${encodeURIComponent(freshToken)}`
@@ -3569,7 +3627,6 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 	} = await import('../../../scripts/check-stripe-webhook-subscriptions.mjs');
 	const {
 		STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
-		getMerchGuestOrderTokenSecret,
 		authorizeAndLoadMerchConfirmation,
 		lookupGuestMerchOrder
 	} = await import('./merch.js');
@@ -3739,7 +3796,6 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 			MERCH_GUEST_TOKEN_SECRET: '',
 			STRIPE_CONNECT_STATE_SECRET: ''
 		});
-		assert.equal(getMerchGuestOrderTokenSecret(), '');
 
 		const missingQuoteRes = await quoteEndpointPost(
 			buildRequestEvent('203.0.113.201', 'https://3fp.org/api/merch/quote', {
@@ -3812,13 +3868,41 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 			MERCH_GUEST_TOKEN_SECRET: '',
 			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder'
 		});
-		assert.equal(getMerchGuestOrderTokenSecret(), 'connect-state-secret-placeholder');
+		const fallbackSecretQuoteRes = await calculateMerchQuote({
+			storeId: 'store-main',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			printfulShippingOptionId: 'PRINTFUL_FAST',
+			shippingAddress: VALID_US_SHIPPING_ADDRESS
+		});
+		assert.equal(fallbackSecretQuoteRes.ok, true);
+		if (!fallbackSecretQuoteRes.ok) return;
+		assert.match(String(fallbackSecretQuoteRes.quote.quoteToken), /^mqt_/);
 
 		globalThis.__setMerchEnvSecrets({
 			MERCH_GUEST_TOKEN_SECRET: 'merch-guest-token-secret-placeholder',
 			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder'
 		});
-		assert.equal(getMerchGuestOrderTokenSecret(), 'merch-guest-token-secret-placeholder');
+		const mismatchedSecretPiRes = await createMerchPaymentIntent({
+			requestUrl: new URL('https://3fp.org/api/merch/create-payment-intent'),
+			storeSlug: 'main',
+			checkoutAttemptKey: 'attempt_secret_precedence_check',
+			items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+			manualFulfillmentMethodId: null,
+			printfulShippingOptionId: 'PRINTFUL_FAST',
+			quoteToken: fallbackSecretQuoteRes.quote.quoteToken,
+			expectedQuoteVersion: fallbackSecretQuoteRes.quote.quoteVersion,
+			expectedTotalCents: fallbackSecretQuoteRes.quote.totalCents,
+			donationAmount: 0,
+			customer: { name: 'Rider', email: 'rider@example.com' },
+			shippingAddress: VALID_US_SHIPPING_ADDRESS,
+			notes: '',
+			customerUserId: null
+		});
+		assert.equal(mismatchedSecretPiRes.ok, false);
+		if (!mismatchedSecretPiRes.ok) {
+			assert.equal(mismatchedSecretPiRes.status, 409);
+			assert.equal(mismatchedSecretPiRes.code, 'quote_invalid');
+		}
 
 		// 3. Stripe Connect test-mode checkout + webhook replay recovery across secret skew and 20261202235000/20261202235100 migration skew
 		const readyQuoteRes = await quoteEndpointPost(
@@ -3972,11 +4056,8 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 });
 
 test('PR #184 coordination: multi-page listCompleteStripeRefunds, monotonic refund state, durable refund claim RPCs, and Stripe refund webhooks', async () => {
-	const {
-		refundMerchOrder,
-		reconcileMerchRefundByPaymentIntentId,
-		finalizeMerchOrderByPaymentIntentId
-	} = await import('./merch.js');
+	const { refundMerchOrder, reconcileMerchStripeRefundEvent, finalizeMerchOrderByPaymentIntentId } =
+		await import('./merch.js');
 	const { POST: stripeWebhookPost } = await import('../../routes/api/stripe/webhook/+server.js');
 
 	const tables = createFixtureTables();
@@ -4169,18 +4250,30 @@ test('PR #184 coordination: multi-page listCompleteStripeRefunds, monotonic refu
 	assert.equal(mockDb.tables.merch_orders[0].payment_status, 'refunded');
 	assert.equal(mockDb.tables.merch_orders[0].status, 'refunded');
 
-	// 4. Direct PaymentIntent callers (reconcileMerchRefundByPaymentIntentId + finalizeMerchOrderByPaymentIntentId)
+	// 4. Direct reconciliation and PaymentIntent callers (reconcileMerchStripeRefundEvent + finalizeMerchOrderByPaymentIntentId)
 	// route through #184's durable MerchRefundReconciliationResult contract and propagate side-effect retry + 503 fail-closed
-	const missingPiRes = await reconcileMerchRefundByPaymentIntentId('');
-	assert.equal(missingPiRes.ok, false);
-	assert.equal(missingPiRes.matched, false);
-	assert.equal(missingPiRes.status, 400);
-	assert.equal('order' in missingPiRes, false);
+	const invalidEventRes = await reconcileMerchStripeRefundEvent(null);
+	assert.equal(invalidEventRes.ok, false);
+	assert.equal(invalidEventRes.matched, false);
+	assert.equal(invalidEventRes.status, 400);
+	assert.equal('order' in invalidEventRes, false);
 
-	const unmatchedPiRes = await reconcileMerchRefundByPaymentIntentId('intent_unknown_404');
-	assert.equal(unmatchedPiRes.ok, false);
+	const unmatchedPiRes = await reconcileMerchStripeRefundEvent({
+		type: 'refund.updated',
+		account: 'acct_main_connected',
+		data: {
+			object: {
+				id: 're_unknown_404',
+				object: 'refund',
+				payment_intent: 'intent_unknown_404',
+				amount: 500,
+				status: 'succeeded'
+			}
+		}
+	});
+	assert.equal(unmatchedPiRes.ok, true);
 	assert.equal(unmatchedPiRes.matched, false);
-	assert.equal(unmatchedPiRes.status, 404);
+	assert.equal(unmatchedPiRes.status, 200);
 	assert.equal('order' in unmatchedPiRes, false);
 
 	mockDb.tables.merch_orders.push({
