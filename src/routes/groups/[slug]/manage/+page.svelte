@@ -40,50 +40,71 @@
 		return Math.round((completed / fields.length) * 100);
 	});
 
+	const canEdit = $derived(
+		data.can_edit !== undefined
+			? Boolean(data.can_edit)
+			: data.is_owner !== undefined || data.is_admin !== undefined
+				? Boolean(data.is_owner || data.is_admin)
+				: true
+	);
+	const canManageGroup = $derived(
+		data.can_manage_group !== undefined
+			? Boolean(data.can_manage_group)
+			: Boolean(canEdit || data.is_group_admin || data.is_social_manager || data.can_manage_social)
+	);
+
 	const manageActions = $derived(() => {
 		const completion = completionStats();
 		const assetCount = data.asset_summary?.assets ?? 0;
 
 		return [
-			{
-				id: 'presence',
-				label: 'Public Presence',
-				description: 'Directory profile, custom website, domain & branding',
-				icon: IconGlobe,
-				href: `/groups/${slug}/manage/presence`,
-				accent: 'primary',
-				badge: completion < 100 ? `${completion}%` : null,
-				badgeVariant: completion < 50 ? 'error' : completion < 80 ? 'warning' : 'success'
-			},
-			{
-				id: 'email',
-				label: 'Email Studio',
-				description: 'Mailchimp-style campaigns with custom sender domains',
-				icon: IconMail,
-				href: `/groups/${slug}/manage/email`,
-				accent: 'primary',
-				badge: 'New',
-				badgeVariant: 'success'
-			},
-			{
-				id: 'membership',
-				label: 'Membership',
-				description: 'Tiers, applications, roster, billing',
-				icon: IconIdCard,
-				href: `/groups/${slug}/manage/membership`,
-				accent: 'primary',
-				badge: null
-			},
-			{
-				id: 'accounting',
-				label: 'Accounting',
-				description: 'Income, expenses, budgets, reports',
-				icon: IconWalletCards,
-				href: `/groups/${slug}/manage/accounting`,
-				accent: 'secondary',
-				badge: 'New',
-				badgeVariant: 'success'
-			},
+			...(canEdit
+				? [
+						{
+							id: 'presence',
+							label: 'Public Presence',
+							description: 'Directory profile, custom website, domain & branding',
+							icon: IconGlobe,
+							href: `/groups/${slug}/manage/presence`,
+							accent: 'primary',
+							badge: completion < 100 ? `${completion}%` : null,
+							badgeVariant: completion < 50 ? 'error' : completion < 80 ? 'warning' : 'success'
+						}
+					]
+				: []),
+			...(canManageGroup
+				? [
+						{
+							id: 'email',
+							label: 'Email Studio',
+							description: 'Mailchimp-style campaigns with custom sender domains',
+							icon: IconMail,
+							href: `/groups/${slug}/manage/email`,
+							accent: 'primary',
+							badge: 'New',
+							badgeVariant: 'success'
+						},
+						{
+							id: 'membership',
+							label: 'Membership',
+							description: 'Tiers, applications, roster, billing',
+							icon: IconIdCard,
+							href: `/groups/${slug}/manage/membership`,
+							accent: 'primary',
+							badge: null
+						},
+						{
+							id: 'accounting',
+							label: 'Accounting',
+							description: 'Income, expenses, budgets, reports',
+							icon: IconWalletCards,
+							href: `/groups/${slug}/manage/accounting`,
+							accent: 'secondary',
+							badge: 'New',
+							badgeVariant: 'success'
+						}
+					]
+				: []),
 			...(data.can_manage_social
 				? [
 						{
@@ -97,34 +118,42 @@
 						}
 					]
 				: []),
-			{
-				id: 'assets',
-				label: 'Shared Assets',
-				description: 'Photos, files, links for public page',
-				icon: IconFolderOpen,
-				href: `/groups/${slug}/manage/assets`,
-				accent: 'secondary',
-				badge: assetCount > 0 ? `${assetCount}` : null,
-				badgeVariant: assetCount > 0 ? 'success' : 'surface'
-			},
-			{
-				id: 'news',
-				label: 'Updates',
-				description: 'Publish news to your group page',
-				icon: IconNewspaper,
-				href: `/groups/${slug}/manage/news`,
-				accent: 'secondary',
-				badge: null
-			},
-			{
-				id: 'events',
-				label: 'Volunteer Events',
-				description: 'Manage volunteer opportunities',
-				icon: IconUsers,
-				href: `/volunteer/groups/${slug}`,
-				accent: 'tertiary',
-				badge: null
-			}
+			...(canEdit
+				? [
+						{
+							id: 'assets',
+							label: 'Shared Assets',
+							description: 'Photos, files, links for public page',
+							icon: IconFolderOpen,
+							href: `/groups/${slug}/manage/assets`,
+							accent: 'secondary',
+							badge: assetCount > 0 ? `${assetCount}` : null,
+							badgeVariant: assetCount > 0 ? 'success' : 'surface'
+						},
+						{
+							id: 'news',
+							label: 'Updates',
+							description: 'Publish news to your group page',
+							icon: IconNewspaper,
+							href: `/groups/${slug}/manage/news`,
+							accent: 'secondary',
+							badge: null
+						}
+					]
+				: []),
+			...(canManageGroup
+				? [
+						{
+							id: 'events',
+							label: 'Volunteer Events',
+							description: 'Manage volunteer opportunities',
+							icon: IconUsers,
+							href: `/volunteer/groups/${slug}`,
+							accent: 'tertiary',
+							badge: null
+						}
+					]
+				: [])
 		];
 	});
 
@@ -154,7 +183,7 @@
 	{/if}
 
 	<!-- Profile completion reminder -->
-	{#if completionStats() < 100}
+	{#if canEdit && completionStats() < 100}
 		<a
 			href="/groups/{slug}/manage/presence"
 			class="group border-surface-700 bg-surface-900 hover:bg-warning-500 hover:text-surface-950 flex items-stretch gap-4 border-y-2 px-4 py-4 transition-colors"

@@ -18,7 +18,11 @@ import {
 	resolveEmailCampaignFinalStatus
 } from '#lib/server/emailCampaignState';
 import { PUBLIC_URL_BASE } from '$app/env/public';
-import { MAX_EMAIL_HTML_LENGTH } from '#lib/groups/emailEditor';
+import { MAX_EMAIL_HTML_LENGTH, injectCampaignRecipientFooter } from '#lib/groups/emailEditor';
+import {
+	createMemberCampaignUnsubscribeToken,
+	isMemberOptedOutOfGroupCampaigns
+} from '#lib/server/emailUnsubscribeTokens';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection';
 import { compareIsoTimestamps, resolveEarliestFutureOccurrence } from '#lib/server/rideDirectory';
 import {
@@ -45,6 +49,7 @@ import {
 	DEFAULT_MEMBERSHIP_TIER_TEMPLATES
 } from '#lib/groups/membershipTemplates.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
 	claimMembershipPaymentTransition,
 	completeMembershipPaymentTransition,
@@ -75,7 +80,7 @@ Questions:
 - Contact group organizers through the group page.`;
 
 const DEFAULT_PROGRAM = {
-	enabled: true,
+	enabled: false,
 	access_mode: 'public',
 	cta_label: 'Follow',
 	contribution_mode: 'donation',
@@ -1346,10 +1351,16 @@ export async function applyZeroPaymentMembership({
 async function resolveProfileMapByUserIds(serviceSupabase, userIds) {
 	const ids = Array.from(new Set((userIds || []).filter(Boolean)));
 	if (!ids.length) return new Map();
-	const { data, error } = await serviceSupabase
+	let { data, error } = await serviceSupabase
 		.from('profiles')
-		.select('user_id,email,full_name,phone,avatar_url')
+		.select('user_id,email,full_name,phone,avatar_url,metadata')
 		.in('user_id', ids);
+	if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+		({ data, error } = await serviceSupabase
+			.from('profiles')
+			.select('user_id,email,full_name,phone,avatar_url')
+			.in('user_id', ids));
+	}
 	if (error) throw new Error(error.message);
 	return new Map((data || []).map((row) => [row.user_id, row]));
 }
@@ -1784,7 +1795,7 @@ function buildPolicyLink(baseUrl, groupSlug, policyVersion) {
 /**
  * @param {{ serviceSupabase: any, groupId: string, audienceFilters?: Record<string, any> }} options
  */
-async function resolveEmailAudience({ serviceSupabase, groupId, audienceFilters = {} }) {
+export async function resolveEmailAudience({ serviceSupabase, groupId, audienceFilters = {} }) {
 	const statuses = Array.isArray(audienceFilters.statuses)
 		? audienceFilters.statuses.map((value) => cleanText(value, 40)).filter(Boolean)
 		: ['active'];
@@ -1835,10 +1846,11 @@ async function resolveEmailAudience({ serviceSupabase, groupId, audienceFilters 
 
 	const recipients = memberRows
 		.map((membership) => {
-			const profile = mergeScopedMemberContact(
-				membership,
-				profileMap.get(membership.user_id) || null
-			);
+			const rawProfile = profileMap.get(membership.user_id) || null;
+			if (isMemberOptedOutOfGroupCampaigns(rawProfile, groupId)) {
+				return null;
+			}
+			const profile = mergeScopedMemberContact(membership, rawProfile);
 			const recipientEmail = sanitizeEmail(profile?.email);
 			if (!recipientEmail) return null;
 			return {
@@ -2128,6 +2140,18 @@ export async function requireMembershipUser(cookies, groupSlug) {
 	};
 }
 
+async function ensureClaimedGroupForEnrollment(serviceSupabase, groupId) {
+	const isClaimed = await getGroupClaimStatus(serviceSupabase, groupId);
+	if (isClaimed !== true) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Online membership is unavailable until this group has been claimed by an organizer.'
+		};
+	}
+	return { ok: true };
+}
+
 /**
  * @returns {Promise<
  *   | { ok: false, status: number, error: string }
@@ -2151,6 +2175,7 @@ export async function getMembershipProgramForViewer({
 		serviceSupabase,
 		groupSlug,
 		includeInactive,
+		getGroupClaimStatusFn: getGroupClaimStatus,
 		loadGroupBySlugFn: loadGroupBySlug,
 		isGroupManagerFn: isGroupManager,
 		loadDonationAccountFn: loadDonationAccountForGroup,
@@ -2964,6 +2989,8 @@ export async function applyForMembership({ cookies, groupSlug, payload, fetchImp
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3101,6 +3128,8 @@ export async function joinMembership({ cookies, groupSlug, payload }) {
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3208,6 +3237,8 @@ export async function createMembershipCheckout({ cookies, groupSlug, payload, re
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -3387,6 +3418,8 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+	if (!claimGuard.ok) return claimGuard;
 	await ensureUserGlobalProfileDefaults({
 		serviceSupabase,
 		userId: auth.userId,
@@ -4091,6 +4124,10 @@ export async function requestMembershipTierChange({ cookies, groupSlug, payload 
 	if (!auth.ok) return auth;
 
 	const serviceSupabase = auth.serviceSupabase;
+	if (!auth.canManage) {
+		const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+		if (!claimGuard.ok) return claimGuard;
+	}
 	const membershipId = cleanNullableText(payload?.membership_id, 64);
 	const requestedTierId = cleanNullableText(payload?.requested_tier_id, 64);
 	if (!requestedTierId) {
@@ -4290,6 +4327,10 @@ export async function cancelMembership({ cookies, groupSlug, payload, fetchImpl 
 		.maybeSingle();
 
 	if (resumeRequested) {
+		if (!auth.canManage) {
+			const claimGuard = await ensureClaimedGroupForEnrollment(serviceSupabase, auth.group.id);
+			if (!claimGuard.ok) return claimGuard;
+		}
 		if (!membership.cancel_at_period_end) {
 			return { ok: false, status: 409, error: 'This membership is not pending cancellation.' };
 		}
@@ -5226,6 +5267,20 @@ export async function createMembershipEmailCampaign({ cookies, groupSlug, payloa
 	return { ok: true, data };
 }
 
+function isGroupUpdateEmailCampaign(row) {
+	return row?.audience_filters?.source === 'group_update';
+}
+
+function isMissingAudienceFiltersColumnError(error) {
+	const code = cleanText(error?.code, 32);
+	const message = cleanText(error?.message || error?.details || error?.hint, 400);
+	return (
+		code === '42703' ||
+		code === 'PGRST204' ||
+		/audience_filters.*does not exist|could not find.*audience_filters/i.test(message)
+	);
+}
+
 export async function updateMembershipEmailCampaign({ cookies, groupSlug, emailId, payload }) {
 	const auth = await requireMembershipManager(cookies, groupSlug);
 	if (!auth.ok) return auth;
@@ -5237,7 +5292,9 @@ export async function updateMembershipEmailCampaign({ cookies, groupSlug, emailI
 		.eq('group_id', auth.group.id)
 		.maybeSingle();
 	if (beforeError) return { ok: false, status: 400, error: beforeError.message };
-	if (!before) return { ok: false, status: 404, error: 'Email campaign not found.' };
+	if (!before || isGroupUpdateEmailCampaign(before)) {
+		return { ok: false, status: 404, error: 'Email campaign not found.' };
+	}
 	if (before.status !== 'draft') {
 		return { ok: false, status: 409, error: 'Only draft campaigns can be edited.' };
 	}
@@ -5294,7 +5351,9 @@ export async function scheduleMembershipEmailCampaign({ cookies, groupSlug, emai
 		.eq('group_id', auth.group.id)
 		.maybeSingle();
 	if (beforeError) return { ok: false, status: 400, error: beforeError.message };
-	if (!before) return { ok: false, status: 404, error: 'Email campaign not found.' };
+	if (!before || isGroupUpdateEmailCampaign(before)) {
+		return { ok: false, status: 404, error: 'Email campaign not found.' };
+	}
 	if (before.status !== 'draft') {
 		return { ok: false, status: 409, error: 'Only draft campaigns can be scheduled.' };
 	}
@@ -5355,6 +5414,126 @@ export async function scheduleMembershipEmailCampaign({ cookies, groupSlug, emai
 		group_id: auth.group.id,
 		actor_user_id: auth.userId,
 		action: 'email_campaign.scheduled',
+		entity_type: 'group_membership_email',
+		entity_id: emailId,
+		before_snapshot: before,
+		after_snapshot: data
+	});
+
+	return { ok: true, data };
+}
+
+export async function unscheduleMembershipEmailCampaign({
+	cookies,
+	groupSlug,
+	emailId,
+	authOverride = null
+}) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
+	if (!auth.ok) return auth;
+	const serviceSupabase = auth.serviceSupabase;
+
+	const { data: before, error: beforeError } = await serviceSupabase
+		.from('group_membership_emails')
+		.select('*')
+		.eq('id', emailId)
+		.eq('group_id', auth.group.id)
+		.maybeSingle();
+	if (beforeError) return { ok: false, status: 400, error: beforeError.message };
+	if (!before || isGroupUpdateEmailCampaign(before)) {
+		return { ok: false, status: 404, error: 'Email campaign not found.' };
+	}
+	if (before.status !== 'scheduled') {
+		return { ok: false, status: 409, error: 'Only scheduled campaigns can be returned to draft.' };
+	}
+
+	const { data, error } = await serviceSupabase
+		.from('group_membership_emails')
+		.update({
+			status: 'draft',
+			scheduled_at: null,
+			updated_at: toIsoNow()
+		})
+		.eq('id', emailId)
+		.eq('group_id', auth.group.id)
+		.eq('status', 'scheduled')
+		.select('*')
+		.maybeSingle();
+	if (error) return { ok: false, status: 400, error: error.message };
+	if (!data) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'This campaign is already sending or is no longer scheduled.'
+		};
+	}
+
+	await writeAuditLog(serviceSupabase, {
+		group_id: auth.group.id,
+		actor_user_id: auth.userId,
+		action: 'email_campaign.unscheduled',
+		entity_type: 'group_membership_email',
+		entity_id: emailId,
+		before_snapshot: before,
+		after_snapshot: data
+	});
+
+	return { ok: true, data };
+}
+
+export async function cancelMembershipEmailCampaign({
+	cookies,
+	groupSlug,
+	emailId,
+	authOverride = null
+}) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
+	if (!auth.ok) return auth;
+	const serviceSupabase = auth.serviceSupabase;
+
+	const { data: before, error: beforeError } = await serviceSupabase
+		.from('group_membership_emails')
+		.select('*')
+		.eq('id', emailId)
+		.eq('group_id', auth.group.id)
+		.maybeSingle();
+	if (beforeError) return { ok: false, status: 400, error: beforeError.message };
+	if (!before || isGroupUpdateEmailCampaign(before)) {
+		return { ok: false, status: 404, error: 'Email campaign not found.' };
+	}
+	if (before.status !== 'scheduled' && before.status !== 'draft') {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Only draft or scheduled campaigns can be cancelled.'
+		};
+	}
+
+	const { data, error } = await serviceSupabase
+		.from('group_membership_emails')
+		.update({
+			status: 'cancelled',
+			scheduled_at: null,
+			updated_at: toIsoNow()
+		})
+		.eq('id', emailId)
+		.eq('group_id', auth.group.id)
+		.eq('status', before.status)
+		.select('*')
+		.maybeSingle();
+	if (error) return { ok: false, status: 400, error: error.message };
+	if (!data) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'This campaign is already sending or can no longer be cancelled.'
+		};
+	}
+
+	await writeAuditLog(serviceSupabase, {
+		group_id: auth.group.id,
+		actor_user_id: auth.userId,
+		action: 'email_campaign.cancelled',
 		entity_type: 'group_membership_email',
 		entity_id: emailId,
 		before_snapshot: before,
@@ -5514,13 +5693,48 @@ async function sendMembershipCampaignNowInternal({
 					context
 				)
 			);
-			if (recipient.kind === 'subscriber') {
-				const unsubscribePath = `/api/groups/${encodeURIComponent(group.slug)}/email/unsubscribe/${recipient.subscriber.unsubscribe_token}`;
-				const unsubscribeUrl = originBaseUrl
-					? `${originBaseUrl}${unsubscribePath}`
-					: unsubscribePath;
-				htmlBody += `<p style="margin-top:24px;font-size:12px"><a href="${escapeEmailHtmlValue(unsubscribeUrl)}">Unsubscribe from ${escapeEmailHtmlValue(group.name)} emails</a></p>`;
-				textBody += `\n\nUnsubscribe: ${unsubscribeUrl}`;
+			const normalizedOrigin = cleanText(originBaseUrl || PUBLIC_URL_BASE, 2000).replace(
+				/\/+$/,
+				''
+			);
+			const recipientReason =
+				recipient.kind === 'subscriber'
+					? `You are receiving this email because you subscribed to email updates from ${group.name}.`
+					: `You are receiving this email because you are a member of ${group.name}.`;
+			let unsubscribePath = '';
+			if (recipient.kind === 'subscriber' && recipient.subscriber?.unsubscribe_token) {
+				unsubscribePath = `/api/groups/${encodeURIComponent(group.slug)}/email/unsubscribe/${encodeURIComponent(recipient.subscriber.unsubscribe_token)}`;
+			} else if (recipient.kind === 'membership') {
+				const memberToken = createMemberCampaignUnsubscribeToken({
+					groupId: group.id,
+					groupSlug: group.slug,
+					userId: recipient.membership?.user_id || '',
+					email: recipient.email
+				});
+				if (memberToken) {
+					unsubscribePath = `/api/groups/${encodeURIComponent(group.slug)}/email/unsubscribe/${encodeURIComponent(memberToken)}`;
+				}
+			}
+			const unsubscribeUrl = unsubscribePath
+				? normalizedOrigin
+					? `${normalizedOrigin}${unsubscribePath}`
+					: unsubscribePath
+				: '';
+
+			htmlBody = injectCampaignRecipientFooter(htmlBody, {
+				groupName: group.name,
+				recipientReason,
+				unsubscribeUrl
+			});
+			textBody = textBody
+				.replace(
+					/\n*You are receiving this(?: email)? because you (?:are a member of|subscribed to email updates from|are a member of or subscribed to updates from)[^\n]*\.?\s*$/i,
+					''
+				)
+				.trim();
+			textBody += `\n\n${recipientReason}`;
+			if (unsubscribeUrl) {
+				textBody += `\nUnsubscribe: ${unsubscribeUrl}`;
 			}
 
 			let deliveryError = null;
@@ -5537,10 +5751,7 @@ async function sendMembershipCampaignNowInternal({
 						branding: {
 							wrap: false,
 							category: 'membership',
-							recipientReason:
-								recipient.kind === 'subscriber'
-									? `You signed up for email updates from ${group.name}.`
-									: `You are receiving this email because you are a member of ${group.name}.`
+							recipientReason
 						},
 						tags: [
 							{ Name: 'context', Value: 'membership-campaign-send' },
@@ -5671,7 +5882,9 @@ export async function sendMembershipEmailCampaignNow({
 		.eq('group_id', auth.group.id)
 		.maybeSingle();
 	if (error) return { ok: false, status: 400, error: error.message };
-	if (!emailCampaign) return { ok: false, status: 404, error: 'Email campaign not found.' };
+	if (!emailCampaign || isGroupUpdateEmailCampaign(emailCampaign)) {
+		return { ok: false, status: 404, error: 'Email campaign not found.' };
+	}
 	if (emailCampaign.status !== 'draft') {
 		return { ok: false, status: 409, error: 'Only draft campaigns can be sent immediately.' };
 	}
@@ -5709,39 +5922,65 @@ export async function sendMembershipEmailCampaignNow({
 	}
 }
 
-export async function listMembershipEmailHistory({ cookies, groupSlug }) {
-	const auth = await requireMembershipManager(cookies, groupSlug);
+export async function listMembershipEmailHistory({ cookies, groupSlug, authOverride = null }) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 
-	const { data, error } = await serviceSupabase
-		.from('group_membership_emails')
-		.select('*')
-		.eq('group_id', auth.group.id)
-		.order('created_at', { ascending: false })
-		.limit(500);
+	const runHistoryQuery = async (excludeGroupUpdates) => {
+		let query = serviceSupabase
+			.from('group_membership_emails')
+			.select('*')
+			.eq('group_id', auth.group.id);
+		if (excludeGroupUpdates && typeof query.or === 'function') {
+			query = query.or(
+				'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
+			);
+		}
+		return query.order('created_at', { ascending: false }).limit(500);
+	};
+
+	let { data, error } = await runHistoryQuery(true);
+	if (error && isMissingAudienceFiltersColumnError(error)) {
+		({ data, error } = await runHistoryQuery(false));
+	}
 	if (error) return { ok: false, status: 400, error: error.message };
-	return { ok: true, data: data || [] };
+	return {
+		ok: true,
+		data: (data || []).filter((row) => !isGroupUpdateEmailCampaign(row))
+	};
 }
 
 export async function processScheduledMembershipEmails({
 	fetchImpl,
 	maxCampaigns = 25,
-	now = new Date()
+	now = new Date(),
+	serviceSupabase: serviceSupabaseOverride = null
 }) {
-	const serviceSupabase = await getServiceSupabase();
+	const serviceSupabase = serviceSupabaseOverride || (await getServiceSupabase());
 	const nowIso = now.toISOString();
 	const recoveredClaims = await recoverStaleEmailCampaignClaims({ serviceSupabase, now });
-	const { data: campaigns, error } = await serviceSupabase
-		.from('group_membership_emails')
-		.select('*')
-		.eq('status', 'scheduled')
-		.lte('scheduled_at', nowIso)
-		.order('scheduled_at', { ascending: true })
-		.limit(maxCampaigns);
+	const runDueCampaignsQuery = async (excludeGroupUpdates) => {
+		let query = serviceSupabase
+			.from('group_membership_emails')
+			.select('*')
+			.eq('status', 'scheduled')
+			.lte('scheduled_at', nowIso);
+		if (excludeGroupUpdates && typeof query.or === 'function') {
+			query = query.or(
+				'audience_filters->>source.is.null,audience_filters->>source.neq.group_update'
+			);
+		}
+		return query.order('scheduled_at', { ascending: true }).limit(maxCampaigns);
+	};
+
+	let { data: campaigns, error } = await runDueCampaignsQuery(true);
+	if (error && isMissingAudienceFiltersColumnError(error)) {
+		({ data: campaigns, error } = await runDueCampaignsQuery(false));
+	}
 	if (error) throw new Error(error.message);
 
-	const list = campaigns || [];
+	const list = (campaigns || []).filter((row) => !isGroupUpdateEmailCampaign(row));
 	const groupIds = Array.from(new Set(list.map((row) => row.group_id).filter(Boolean)));
 	let groupMap = new Map();
 	if (groupIds.length) {

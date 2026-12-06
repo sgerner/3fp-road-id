@@ -209,13 +209,15 @@
 						Manage assets
 					</a>
 				{/if}
-				<a
-					href="/groups/{data.group.slug}"
-					class="btn preset-tonal-surface flex items-center gap-2"
-				>
-					<IconArrowLeft class="h-4 w-4 shrink-0" />
-					Back to group
-				</a>
+				{#if data.group?.is_published !== false}
+					<a
+						href="/groups/{data.group.slug}"
+						class="btn preset-tonal-surface flex items-center gap-2"
+					>
+						<IconArrowLeft class="h-4 w-4 shrink-0" />
+						Back to group
+					</a>
+				{/if}
 			</div>
 		</div>
 

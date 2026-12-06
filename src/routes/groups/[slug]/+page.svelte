@@ -271,7 +271,11 @@
 		Array.isArray(data?.membership_tiers) ? data.membership_tiers : []
 	);
 	const myMemberships = $derived(Array.isArray(data?.my_memberships) ? data.my_memberships : []);
-	const membershipEnabled = $derived(Boolean(membershipProgram?.enabled === true));
+	const membershipEnabled = $derived(
+		Boolean(
+			data?.is_claimed === true && membershipProgram?.enabled === true && membershipTiers.length > 0
+		)
+	);
 	const hasCurrentMembership = $derived(
 		myMemberships.some((membership) =>
 			['active', 'past_due', 'paused'].includes(membership?.status)
@@ -310,7 +314,7 @@
 	let donationStartAmount = $state(25);
 
 	const headerMembershipCta = $derived(
-		membershipEnabled && data.group?.slug
+		(membershipEnabled || hasCurrentMembership) && data.group?.slug
 			? {
 					href: `/groups/${encodeURIComponent(data.group.slug)}/membership`,
 					label: followLoading && canInstantFollow ? 'Following...' : membershipCtaLabel,
@@ -672,7 +676,7 @@
 					</div>
 
 					<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-						{#if data.can_edit && data.group?.slug}
+						{#if (data.can_access_manage || data.can_edit || data.can_manage_social) && data.group?.slug}
 							<a
 								href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
 								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
@@ -1031,7 +1035,7 @@
 							</div>
 						</div>
 					</div>
-					{#if (data.can_edit || data.is_owner) && data.group?.slug}
+					{#if (data.can_access_manage || data.can_edit || data.can_manage_social || data.is_owner) && data.group?.slug}
 						<a
 							href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center px-4 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline"

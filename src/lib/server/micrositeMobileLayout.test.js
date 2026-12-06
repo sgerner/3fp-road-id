@@ -573,7 +573,7 @@ before(async () => {
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
-			await vite.close();
+			await vite?.close();
 			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
 		}
