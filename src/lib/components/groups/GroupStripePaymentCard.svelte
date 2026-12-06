@@ -18,6 +18,7 @@
 	let localDisconnected = $state(false);
 	let busy = $state(false);
 	let errorMessage = $state('');
+	let blockedTitle = $state('Stripe disconnect blocked');
 	let blockedReason = $state('');
 	let blockedManageUrl = $state('');
 	let statusMessage = $state('');
@@ -56,11 +57,13 @@
 	);
 	const initialErrorBanner = $derived(
 		stripeStatus === 'error'
-			? `Stripe connection failed${stripeReason ? `: ${stripeReason}` : ''}`
+			? stripeReason === 'active_membership_billing'
+				? `Cannot switch Stripe accounts while active paid tiers or member subscriptions exist (${stripeReason}).`
+				: `Stripe connection failed${stripeReason ? `: ${stripeReason}` : ''}`
 			: ''
 	);
 
-	function buildLocalBlockMessage() {
+	function buildLocalBlockMessage(action = 'disconnect') {
 		const reasons = [];
 		if (activePaidTierCount > 0) {
 			reasons.push(
@@ -75,11 +78,28 @@
 			);
 		}
 		if (!reasons.length) return '';
+		if (action === 'replace') {
+			return `Cannot switch Stripe accounts while this group has ${reasons.join(' and ')}. Deactivate paid tiers and cancel active member subscriptions in Program and Tiers before replacing Stripe.`;
+		}
 		return `Cannot disconnect Stripe while this group has ${reasons.join(' and ')}. Deactivate paid tiers and cancel active member subscriptions in Program and Tiers before disconnecting Stripe.`;
 	}
 
 	function connectStripe() {
 		if (!slug) return;
+		errorMessage = '';
+		statusMessage = '';
+		if (connected && chargesEnabled && hasActiveBilling) {
+			blockedTitle = 'Stripe account change blocked';
+			blockedReason =
+				buildLocalBlockMessage('replace') ||
+				billingGuard?.disconnect_block_reason ||
+				billingGuard?.block_reason ||
+				effectiveConnection?.disconnect_block_reason ||
+				'Cannot switch Stripe accounts while active paid tiers or member subscriptions exist.';
+			blockedManageUrl = defaultManageUrl;
+			return;
+		}
+		blockedReason = '';
 		const params = new URLSearchParams({
 			recipient: 'group',
 			group: slug
@@ -95,11 +115,12 @@
 		statusMessage = '';
 
 		if (hasActiveBilling) {
+			blockedTitle = 'Stripe disconnect blocked';
 			blockedReason =
 				billingGuard?.disconnect_block_reason ||
 				billingGuard?.block_reason ||
 				effectiveConnection?.disconnect_block_reason ||
-				buildLocalBlockMessage();
+				buildLocalBlockMessage('disconnect');
 			blockedManageUrl = defaultManageUrl;
 			return;
 		}
@@ -120,9 +141,10 @@
 			const payload = await response.json().catch(() => ({}));
 			if (!response.ok) {
 				if (response.status === 409 || payload?.code === 'active_membership_billing') {
+					blockedTitle = 'Stripe disconnect blocked';
 					blockedReason =
 						payload?.error ||
-						buildLocalBlockMessage() ||
+						buildLocalBlockMessage('disconnect') ||
 						'Cannot disconnect Stripe while active paid tiers or subscriptions exist.';
 					blockedManageUrl = payload?.manage_url || defaultManageUrl;
 					return;
@@ -232,7 +254,7 @@
 				class="border-warning-500 bg-surface-950 mt-3 border p-3 text-sm"
 				data-testid="stripe-disconnect-guard-alert"
 			>
-				<p class="font-medium">Stripe disconnect blocked</p>
+				<p class="font-medium">{blockedTitle}</p>
 				<p class="mt-1 opacity-90">{blockedReason}</p>
 				{#if blockedManageUrl || defaultManageUrl}
 					<p class="mt-2">

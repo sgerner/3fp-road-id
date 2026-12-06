@@ -36,7 +36,9 @@ const ACTION_QUERY_PARAMS = new Set([
 	'auto_follow',
 	'auto_follow_tier',
 	'auto_claim_group',
-	'claim'
+	'claim',
+	'membership',
+	'session_id'
 ]);
 
 const GROUP_SNAPSHOT_CACHE = new Map();
