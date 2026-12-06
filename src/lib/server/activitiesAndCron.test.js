@@ -94,17 +94,10 @@ const { GET: getAdminGroupsHealth } =
  *   role?: string,
  *   tables?: Record<string, any[]>,
  *   rpcs?: Record<string, any>,
- *   queryLog?: any[],
- *   missingExternalColumns?: boolean
+ *   queryLog?: any[]
  * }} [options]
  */
-function createInMemorySupabase({
-	role = 'anon',
-	tables = {},
-	rpcs = {},
-	queryLog = [],
-	missingExternalColumns = false
-} = {}) {
+function createInMemorySupabase({ role = 'anon', tables = {}, rpcs = {}, queryLog = [] } = {}) {
 	/** @type {Record<string, any[]>} */
 	const store = {
 		activity_events: [...(tables.activity_events || [])],
@@ -250,21 +243,6 @@ function createInMemorySupabase({
 
 				if (state.op === 'update') {
 					const patch = state.payload && typeof state.payload === 'object' ? state.payload : {};
-					if (
-						missingExternalColumns &&
-						table === 'ride_details' &&
-						('external_event_url' in patch ||
-							'external_group_url' in patch ||
-							'external_organizer_name' in patch)
-					) {
-						return {
-							data: null,
-							error: {
-								code: '42703',
-								message: 'column ride_details.external_event_url does not exist'
-							}
-						};
-					}
 					const updated = [];
 					store[table] = store[table].map((existing) => {
 						if (!matchFilters(existing)) return existing;
@@ -1200,7 +1178,7 @@ test('buildOccurrenceView treats start and end coordinates as atomic pairs and f
 	assert.equal(view.endLongitude, -111.9399);
 });
 
-test('POST /api/rides/[slug]/claim resets external_event_url, preserves organizer attribution, seeds default reminder when empty, and supports pre-migration fallback', async () => {
+test('POST /api/rides/[slug]/claim resets external_event_url, preserves organizer attribution, and seeds default reminder when empty', async () => {
 	const futureStart = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
 	const futureEnd = new Date(
 		Date.now() + 3 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
@@ -1361,57 +1339,6 @@ test('POST /api/rides/[slug]/claim resets external_event_url, preserves organize
 	assert.equal(sundayDetails?.external_organizer_name, 'Desert Gravel Collective');
 	assert.equal(sundayTemplates.length, 1);
 	assert.equal(sundayTemplates[0].id, 'existing-sunday-template');
-
-	// 3. Pre-migration fallback succeeds via updateRideDetailsCompat when external columns are absent
-	const preMigrationDb = createInMemorySupabase({
-		role: 'service_role',
-		missingExternalColumns: true,
-		tables: {
-			activity_events: [
-				{
-					id: 'ride-pre-mig',
-					activity_type: 'ride',
-					status: 'published',
-					slug: 'pre-migration-ride',
-					title: 'Pre-Migration Ride',
-					timezone: 'America/Phoenix',
-					starts_at: futureStart,
-					ends_at: futureEnd,
-					start_location_name: 'Tempe Beach Park',
-					host_user_id: null,
-					host_group_id: null
-				}
-			],
-			ride_details: [
-				{
-					activity_event_id: 'ride-pre-mig',
-					participant_visibility: 'public',
-					is_no_drop: true
-				}
-			],
-			activity_occurrences: [
-				{
-					id: 'occ-pre-mig',
-					activity_event_id: 'ride-pre-mig',
-					starts_at: futureStart,
-					ends_at: futureEnd,
-					status: 'scheduled',
-					is_generated: true
-				}
-			]
-		}
-	});
-	globalThis.__activitiesTestHarness.requestSupabase = preMigrationDb;
-	globalThis.__activitiesTestHarness.serviceSupabase = preMigrationDb;
-
-	const preMigRes = await claimRide(
-		/** @type {any} */ ({
-			params: { slug: 'pre-migration-ride' },
-			cookies: {}
-		})
-	);
-	assert.equal(preMigRes.status, 200);
-	assert.equal(preMigrationDb.store.activity_email_templates.length, 1);
 });
 
 test('POST /api/rides/[rideId]/rsvp rejects unhosted or externally-registered rides and accepts claimed local rides', async () => {

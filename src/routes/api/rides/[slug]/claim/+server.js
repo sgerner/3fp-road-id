@@ -4,8 +4,7 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	getActivityClient,
 	loadRideBySlug,
-	normalizeExternalEventUrl,
-	updateRideDetailsCompat
+	normalizeExternalEventUrl
 } from '#lib/server/activities';
 
 function invalid(message, status = 400) {
@@ -58,15 +57,14 @@ export async function POST({ params, cookies }) {
 		ride.rideDetails?.external_event_url ?? ride.external_event_url
 	);
 	const existingGroupUrl = normalizeExternalEventUrl(ride.rideDetails?.external_group_url);
-	const { error: rideDetailsError } = await updateRideDetailsCompat(
-		serviceSupabase,
-		updatedRide.id,
-		{
+	const { error: rideDetailsError } = await serviceSupabase
+		.from('ride_details')
+		.update({
 			external_event_url: null,
 			...(existingEventUrl && !existingGroupUrl ? { external_group_url: existingEventUrl } : {}),
 			updated_at: nowIso
-		}
-	);
+		})
+		.eq('activity_event_id', updatedRide.id);
 	if (rideDetailsError) {
 		console.error('Unable to update ride details on claim', rideDetailsError);
 		return invalid(rideDetailsError.message, 400);
