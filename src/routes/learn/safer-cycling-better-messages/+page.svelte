@@ -2,12 +2,13 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { page } from '$app/state';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { buildSafetyReportPrompts, normalizeReportTopicLabel } from '#lib/ai/assistantHelpers.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
 	import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
 	import EvidenceExplorer from '#lib/components/safety-report/EvidenceExplorer.svelte';
-	import ReportAssistant from '#lib/components/safety-report/ReportAssistant.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -119,10 +120,9 @@
 	let modeBarHeight = $state(59);
 	/** @type {HTMLDivElement | undefined} */
 	let modeBarEl;
-	/** @type {any} */
-	let assistant;
 	/** @type {Record<string, HTMLButtonElement>} */
 	let tabButtons = {};
+	const assistantContext = getAssistantContext();
 
 	const heroPoster = $derived(
 		report.campaignGallery.find((item) => item.id === '01-give-people-space-poster-v9-page-01') ??
@@ -142,6 +142,32 @@
 			return evidenceOutcome !== 'All' ? evidenceOutcome : '';
 		}
 		return currentChapterTopic;
+	});
+
+	const topicLabel = $derived(normalizeReportTopicLabel(assistantTopic));
+	const reportStarterPrompts = $derived(buildSafetyReportPrompts(topicLabel, activeModeLabel));
+	const dispatchTopic = $derived(
+		topicLabel || (activeModeLabel && activeModeLabel !== 'Read Report' ? activeModeLabel : '')
+	);
+	const contextSubtitle = $derived(
+		topicLabel
+			? `Research review · ${activeModeLabel && activeModeLabel !== 'Read Report' && topicLabel !== activeModeLabel ? `${activeModeLabel} · ` : ''}${topicLabel}`
+			: activeModeLabel && activeModeLabel !== 'Read Report'
+				? `Research review · ${activeModeLabel} (68 sources)`
+				: 'Grounded in Safer Cycling, Better Messages (68 sources)'
+	);
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'safety-report',
+			topic: dispatchTopic,
+			subtitle: contextSubtitle,
+			starterPrompts: reportStarterPrompts,
+			report,
+			onCitationSelect: (targetId) => {
+				void navigateTo(targetId);
+			}
+		}));
 	});
 
 	function rawSectionHtml(section) {
@@ -312,7 +338,7 @@
 		const id = rawId.trim().replace(/^#/, '');
 		if (!id) return null;
 
-		if (id === 'main-content' || id === 'assistant') {
+		if (id === 'main-content') {
 			return { mode: activeMode, targetId: id };
 		}
 
@@ -487,7 +513,7 @@
 			try {
 				const decoded = decodeURIComponent(rawHash);
 				const cleanHash = decoded.trim().replace(/^#/, '');
-				if (modeFromQuery && (cleanHash === 'main-content' || cleanHash === 'assistant')) {
+				if (modeFromQuery && cleanHash === 'main-content') {
 					activeMode = modeFromQuery;
 				}
 				await reveal(decoded, { scroll: true, focus: true, updateUrl: false });
@@ -538,9 +564,19 @@
 		});
 	}
 
-	async function askReport(question) {
-		await tick();
-		await assistant?.ask(question, document.activeElement);
+	function askReport(question) {
+		const trimmed = typeof question === 'string' ? question.trim().slice(0, 1200) : '';
+		const triggerEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		assistantContext.open({
+			mode: 'page',
+			prompt: trimmed,
+			submit: Boolean(trimmed),
+			topic: dispatchTopic,
+			triggerEl
+		});
 	}
 
 	onMount(() => {
@@ -673,14 +709,6 @@
 						Evidence reviewed through 28 October 2026 <span>•</span> Public edition 4.4
 						<span>•</span> Updated 1 November 2026
 					</span>
-					<a
-						href="#assistant"
-						class="text-link"
-						onclick={(event) => {
-							event.preventDefault();
-							assistant?.openReportAssistant?.(event.currentTarget);
-						}}>Ask the report ↗</a
-					>
 				</div>
 			</div>
 
@@ -1041,21 +1069,9 @@
 				bind:outcome={evidenceOutcome}
 				{originChapterId}
 				onNavigate={navigateTo}
-				onAsk={askReport}
 			/>
 		</section>
 	</div>
-
-	<section id="assistant" class="section-pad assistant-section">
-		<ReportAssistant
-			{report}
-			activeView={activeModeLabel}
-			currentTopic={assistantTopic}
-			onNavigate={navigateTo}
-			onCitationSelect={navigateTo}
-			bind:this={assistant}
-		/>
-	</section>
 
 	<footer class="report-footer">
 		<img src="/logos/3FeetPlease_WhiteOutline.png" alt="3 Feet Please" width="64" height="64" />
@@ -1311,18 +1327,6 @@
 
 	.edition span {
 		padding: 0 0.35rem;
-	}
-
-	.text-link {
-		display: inline-flex;
-		align-items: center;
-		min-height: 44px;
-		box-sizing: border-box;
-		color: var(--ink);
-		font-size: 0.82rem;
-		font-weight: 800;
-		text-decoration: underline;
-		text-underline-offset: 3px;
 	}
 
 	.report-search {
@@ -1608,11 +1612,6 @@
 	.reading-section {
 		background: var(--report-paper);
 		border-top: 1px solid var(--line);
-	}
-
-	.assistant-section {
-		background: var(--report-soft);
-		border-top: 2px solid var(--ink);
 	}
 
 	.takeaways-intro {
@@ -2355,7 +2354,6 @@
 		.start-section,
 		.campaign-workspace,
 		.evidence-workspace,
-		.assistant-section,
 		.report-footer,
 		.reading-toolbar,
 		.chapter-kit-callout,

@@ -470,28 +470,37 @@
 					{#if searchTerm}
 						Try a different search term or clear the filter to see all groups.
 					{:else}
-						Local groups have no upcoming volunteer shifts scheduled right now. Explore ongoing ways
-						to pitch in across the community while organizers plan their next events.
+						All scheduled group volunteer shifts have wrapped up for now. Pitch in today through
+						ongoing roles on Get Involved, or browse local riding groups.
 					{/if}
 				</p>
 				{#if searchTerm}
 					<div>
 						<button
 							type="button"
-							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
 							onclick={() => (searchTerm = '')}
 						>
 							Clear search
 						</button>
 					</div>
 				{:else}
-					<div>
+					<div class="flex flex-wrap items-center gap-4 pt-2">
 						<a
 							href="/get-involved"
-							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
 						>
-							Visit Get Involved
-							<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+							<span>Explore open roles</span>
+							<IconArrowRight
+								class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+							/>
+						</a>
+						<a
+							href="/groups"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+						>
+							<IconBuilding2 class="h-4 w-4" />
+							<span>Browse groups</span>
 						</a>
 					</div>
 				{/if}

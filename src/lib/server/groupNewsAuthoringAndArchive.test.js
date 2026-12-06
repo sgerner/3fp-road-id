@@ -106,9 +106,15 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 		origin: 'https://3fp.org',
 		audienceStatuses: ['active', 'past_due', 'cancelled']
 	});
-	assert.doesNotMatch(privateSnapshot.bodyMarkdown, /\/groups\/tempe-bicycle-action-group\/news/);
-	assert.equal('action_url' in privateSnapshot.audienceFilters, false);
-	assert.equal('action_label' in privateSnapshot.audienceFilters, false);
+	assert.match(
+		privateSnapshot.bodyMarkdown,
+		/https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/news\?open=board-meeting-notes/
+	);
+	assert.equal(
+		privateSnapshot.audienceFilters.action_url,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
+	assert.equal(privateSnapshot.audienceFilters.action_label, 'Read the member update');
 	assert.equal(privateSnapshot.audienceFilters.is_private, true);
 	assert.deepEqual(privateSnapshot.audienceFilters.statuses, ['active', 'past_due', 'cancelled']);
 
@@ -116,9 +122,15 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 		body_template: privateSnapshot.bodyMarkdown,
 		audience_filters: privateSnapshot.audienceFilters
 	});
-	assert.equal(renderedPrivateEmail.branding.actionUrl, undefined);
-	assert.equal(renderedPrivateEmail.branding.actionLabel, undefined);
-	assert.doesNotMatch(renderedPrivateEmail.html, /\/groups\/tempe-bicycle-action-group\/news/);
+	assert.equal(
+		renderedPrivateEmail.branding.actionUrl,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
+	assert.equal(renderedPrivateEmail.branding.actionLabel, 'Read the member update');
+	assert.match(
+		renderedPrivateEmail.html,
+		/https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/news\?open=board-meeting-notes/
+	);
 
 	/** @type {any[]} */
 	const statusFiltersQueried = [];
@@ -294,7 +306,10 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 	assert.equal(insertedCampaigns[0].scheduled_at, null);
 	assert.equal(insertedCampaigns[0].audience_filters.queue_state, 'staging');
 	assert.deepEqual(insertedCampaigns[0].audience_filters.statuses, ['past_due', 'cancelled']);
-	assert.equal('action_url' in insertedCampaigns[0].audience_filters, false);
+	assert.equal(
+		insertedCampaigns[0].audience_filters.action_url,
+		'https://3fp.org/groups/tempe-bicycle-action-group/news?open=board-meeting-notes'
+	);
 	assert.equal(activatedCampaignUpdates.length, 1);
 	assert.equal(activatedCampaignUpdates[0].status, 'scheduled');
 	assert.equal(activatedCampaignUpdates[0].audience_filters.queue_state, 'ready');
