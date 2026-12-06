@@ -42,6 +42,7 @@
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
+		blocksFromBodyTemplate,
 		createDefaultEmailDraft,
 		createPurposeBlocks,
 		getCampaignReadiness,
@@ -67,13 +68,20 @@
 	 * @param {any} campaign
 	 */
 	function hydrateCampaign(campaign) {
+		const baseDraft = createDraft();
 		const editor =
 			campaign?.audience_filters?.editor && typeof campaign.audience_filters.editor === 'object'
 				? clone(campaign.audience_filters.editor)
 				: {};
+		const editorBlocks =
+			Array.isArray(editor.blocks) && editor.blocks.length ? editor.blocks : null;
+		const fallbackBlocks = !editorBlocks
+			? blocksFromBodyTemplate(campaign?.body_template, editorGroup.website_url)
+			: [];
 		return {
-			...createDraft(),
+			...baseDraft,
 			...editor,
+			blocks: editorBlocks || (fallbackBlocks.length ? fallbackBlocks : baseDraft.blocks),
 			campaignName: campaign?.campaign_name || editor.campaignName || 'Untitled campaign',
 			subject: campaign?.subject_template || editor.subject || '',
 			audienceStatuses: Array.isArray(campaign?.audience_filters?.statuses)
@@ -693,6 +701,53 @@
 	}
 
 	/**
+	 * @param {any} campaign
+	 */
+	async function unscheduleCampaign(campaign) {
+		if (!campaign?.id) return;
+		if (!confirm('Return this scheduled email to draft so you can edit or reschedule it?')) return;
+		clearMessages();
+		try {
+			busy = true;
+			const updated = await api(
+				`/api/groups/${group.slug}/membership/emails/${campaign.id}/unschedule`,
+				{ method: 'POST' }
+			);
+			await refreshHistory();
+			if (updated?.status === 'draft' && !dirty) {
+				loadCampaign(updated);
+			}
+			notice = 'Scheduled email returned to draft.';
+		} catch (cause) {
+			error = cause?.message || 'Unable to unschedule this email.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	/**
+	 * @param {any} campaign
+	 */
+	async function cancelCampaign(campaign) {
+		if (!campaign?.id) return;
+		if (!confirm('Cancel this scheduled email? You can still duplicate it later if needed.'))
+			return;
+		clearMessages();
+		try {
+			busy = true;
+			await api(`/api/groups/${group.slug}/membership/emails/${campaign.id}/cancel`, {
+				method: 'POST'
+			});
+			await refreshHistory();
+			notice = 'Scheduled email cancelled.';
+		} catch (cause) {
+			error = cause?.message || 'Unable to cancel this email.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	/**
 	 * @param {any} purposeId
 	 */
 	function applyPurpose(purposeId) {
@@ -1003,7 +1058,8 @@
 						><span>From</span><select class="select" bind:value={draft.senderDomainId}
 							><option value="">Choose a verified sender</option
 							>{#each senderDomains.filter((row) => row.ses_verified_for_sending) as sender}<option
-									value={sender.id}>{sender.from_email_address}</option
+									value={sender.id}
+									>{sender.formatted_from_address || sender.from_email_address}</option
 								>{/each}</select
 						></label
 					>
@@ -1073,7 +1129,9 @@
 		<div class="card preset-tonal-surface overflow-hidden">
 			<div class="preset-divider-bottom grid gap-1 p-4">
 				<p class="text-xs opacity-60">
-					From: {selectedSender?.from_email_address || 'Choose a sender'}
+					From: {selectedSender?.formatted_from_address ||
+						selectedSender?.from_email_address ||
+						'Choose a sender'}
 				</p>
 				<p class="font-semibold">{draft.subject || 'Your subject line'}</p>
 				<p class="text-sm opacity-60">
@@ -1211,6 +1269,16 @@
 									class="btn btn-sm preset-filled-primary-500 grow basis-auto"
 									type="button"
 									onclick={() => loadCampaign(campaign)}>Continue editing</button
+								>{/if}{#if campaign.status === 'scheduled'}<button
+									class="btn btn-sm preset-tonal-primary grow basis-auto"
+									type="button"
+									disabled={busy}
+									onclick={() => unscheduleCampaign(campaign)}>Unschedule</button
+								><button
+									class="btn btn-sm preset-tonal-error grow basis-auto"
+									type="button"
+									disabled={busy}
+									onclick={() => cancelCampaign(campaign)}>Cancel</button
 								>{/if}<button
 								class="btn btn-sm preset-tonal-surface grow basis-auto"
 								type="button"
@@ -1320,10 +1388,20 @@
 				<ManageActionRow>
 					<CopyStatusButton
 						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+						value={recordName}
+						label="Copy name"
+						copiedLabel="Copied name"
+						ariaLabel={`Copy name for ${recordType} DNS record ${recordName}`}
+						successMessage={`Copied ${recordType} DNS hostname ${recordName}.`}
+						errorMessage="Unable to copy that DNS hostname."
+						onError={() => (senderError = 'Unable to copy that DNS hostname.')}
+					/>
+					<CopyStatusButton
+						class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
 						value={recordValue}
-						label="Copy"
-						copiedLabel="Copied"
-						ariaLabel={`Copy ${recordType} DNS value for ${recordName}`}
+						label="Copy value"
+						copiedLabel="Copied value"
+						ariaLabel={`Copy value for ${recordType} DNS record ${recordName}`}
 						successMessage={`Copied ${recordType} DNS value for ${recordName}.`}
 						errorMessage="Unable to copy that DNS value."
 						onError={() => (senderError = 'Unable to copy that DNS value.')}
@@ -1401,11 +1479,11 @@
 											<div class="grid gap-2 px-3 pb-3">
 												{#each siteRecords as record}
 													<div
-														class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center"
+														class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
 													>
 														<span class="font-mono font-bold">{record.type}</span>
-														<div class="min-w-0">
-															<p class="truncate font-mono">{record.name}</p>
+														<div class="grid min-w-0 gap-1">
+															<p class="font-mono break-all">{record.name}</p>
 															<p class="font-mono break-all opacity-60">{record.value}</p>
 														</div>
 														{@render dnsRecordCopyControl(record.type, record.name, record.value)}
@@ -1469,7 +1547,7 @@
 				{#each senderDomains as sender}<article class="card preset-tonal-surface grid gap-3 p-4">
 						<ManageCardHeader
 							as="div"
-							title={sender.from_email_address || sender.domain}
+							title={sender.formatted_from_address || sender.from_email_address || sender.domain}
 							titleClass="font-semibold"
 							align="start"
 						>
@@ -1504,11 +1582,11 @@
 								>
 								<div class="grid gap-2 px-3 pb-3">
 									{#each sender.dns_records as record}<div
-											class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center"
+											class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-start"
 										>
 											<span class="font-mono font-bold">{record.type}</span>
-											<div class="min-w-0">
-												<p class="truncate font-mono">{record.name}</p>
+											<div class="grid min-w-0 gap-1">
+												<p class="font-mono break-all">{record.name}</p>
 												<p class="font-mono break-all opacity-60">{record.value}</p>
 											</div>
 											{@render dnsRecordCopyControl(record.type, record.name, record.value)}

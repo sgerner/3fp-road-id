@@ -271,7 +271,11 @@
 		Array.isArray(data?.membership_tiers) ? data.membership_tiers : []
 	);
 	const myMemberships = $derived(Array.isArray(data?.my_memberships) ? data.my_memberships : []);
-	const membershipEnabled = $derived(Boolean(membershipProgram?.enabled === true));
+	const membershipEnabled = $derived(
+		Boolean(
+			data?.is_claimed === true && membershipProgram?.enabled === true && membershipTiers.length > 0
+		)
+	);
 	const hasCurrentMembership = $derived(
 		myMemberships.some((membership) =>
 			['active', 'past_due', 'paused'].includes(membership?.status)
@@ -310,7 +314,7 @@
 	let donationStartAmount = $state(25);
 
 	const headerMembershipCta = $derived(
-		membershipEnabled && data.group?.slug
+		(membershipEnabled || hasCurrentMembership) && data.group?.slug
 			? {
 					href: `/groups/${encodeURIComponent(data.group.slug)}/membership`,
 					label: followLoading && canInstantFollow ? 'Following...' : membershipCtaLabel,
@@ -439,8 +443,15 @@
 		}).format(date);
 	}
 
+	function instagramMediaUrl(post) {
+		return post?.media_url
+			? optimizedImageUrl(post.media_url, { width: 640, height: 640, quality: 66 })
+			: '';
+	}
+
 	function instagramHasInlineMedia(post) {
-		return Boolean(post?.media_url);
+		const mediaSrc = instagramMediaUrl(post);
+		return Boolean(mediaSrc && !failedImageUrls[mediaSrc]);
 	}
 
 	// Notices via query params
@@ -665,7 +676,7 @@
 					</div>
 
 					<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-						{#if data.can_edit && data.group?.slug}
+						{#if (data.can_access_manage || data.can_edit || data.can_manage_social) && data.group?.slug}
 							<a
 								href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
 								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
@@ -1024,7 +1035,7 @@
 							</div>
 						</div>
 					</div>
-					{#if (data.can_edit || data.is_owner) && data.group?.slug}
+					{#if (data.can_access_manage || data.can_edit || data.can_manage_social || data.is_owner) && data.group?.slug}
 						<a
 							href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center px-4 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline"
@@ -2005,6 +2016,7 @@
 				{#if instagramPosts.length > 0}
 					<div class="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3">
 						{#each instagramPosts as post (post.id)}
+							{@const postMediaSrc = instagramMediaUrl(post)}
 							<article
 								class="border-surface-800 bg-surface-900 group flex flex-col justify-between border-2"
 							>
@@ -2016,12 +2028,13 @@
 								>
 									{#if instagramHasInlineMedia(post)}
 										<img
-											src={post.media_url}
+											src={postMediaSrc}
 											alt="Instagram post"
 											loading="lazy"
 											class="h-full w-full object-cover"
+											use:watchImageError={() => markImageFailed(postMediaSrc)}
 										/>
-									{:else}
+									{:else if post.embed_url}
 										<iframe
 											src={post.embed_url}
 											title="Instagram post"
@@ -2030,6 +2043,13 @@
 											allowtransparency={true}
 											class="h-full w-full border-0"
 										></iframe>
+									{:else}
+										<div
+											class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+											aria-hidden="true"
+										>
+											<BrandInstagram class="h-10 w-10" />
+										</div>
 									{/if}
 									<div
 										class="bg-surface-950/80 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"

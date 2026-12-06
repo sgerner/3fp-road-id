@@ -77,7 +77,7 @@
 		publisherName={config.site_title}
 		preferServerReadMinutes={false}
 		allowSourceLink={!isTbagSite}
-		showEmptySearchReset={false}
+		showEmptySearchReset={true}
 	/>
 </div>
 

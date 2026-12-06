@@ -1,5 +1,11 @@
-import { getCachedDateTimeFormat } from '#lib/calendar/monthGrid.js';
+import {
+	getZonedDateTimeParts,
+	resolveCivilDateTimeToUtcDate,
+	toZonedIso
+} from '#lib/calendar/zonedDateTime.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
+
+export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, toZonedIso };
 
 export function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -298,165 +304,6 @@ export function toIso(value) {
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-/**
- * Parse an offset-free civil `YYYY-MM-DD[T ]HH:mm(:ss(.sss))` string into validated components.
- * Returns `null` when an explicit `Z` or `±HH:MM` offset is present or components are out of range.
- * @param {string} raw
- */
-function parseCivilDateTimeParts(raw) {
-	const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/.exec(
-		raw
-	);
-	if (!match) return null;
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	const hour = Number(match[4]);
-	const minute = Number(match[5]);
-	const second = match[6] ? Number(match[6]) : 0;
-	const millisecond = match[7] ? Number(match[7].padEnd(3, '0')) : 0;
-	if (
-		month < 1 ||
-		month > 12 ||
-		day < 1 ||
-		day > 31 ||
-		hour < 0 ||
-		hour > 23 ||
-		minute < 0 ||
-		minute > 59 ||
-		second < 0 ||
-		second > 59
-	) {
-		return null;
-	}
-	const probe = new Date(Date.UTC(year, month - 1, day));
-	if (
-		probe.getUTCFullYear() !== year ||
-		probe.getUTCMonth() !== month - 1 ||
-		probe.getUTCDate() !== day
-	) {
-		return null;
-	}
-	return { year, month, day, hour, minute, second, millisecond };
-}
-
-/**
- * Extract civil wall-clock components of a `Date` in `timezone`.
- * @param {Date} date
- * @param {string} timezone
- */
-export function getZonedDateTimeParts(date, timezone) {
-	const canonicalTz = normalizeTimezone(timezone, 'UTC');
-	const parts = getCachedDateTimeFormat(
-		canonicalTz,
-		{
-			year: 'numeric',
-			month: '2-digit',
-			day: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit',
-			second: '2-digit',
-			hourCycle: 'h23'
-		},
-		'en-US'
-	).formatToParts(date);
-	/** @type {Record<string, string>} */
-	const map = {};
-	for (const part of parts) {
-		if (part.type !== 'literal') map[part.type] = part.value;
-	}
-	const hourRaw = Number(map.hour);
-	return {
-		year: Number(map.year),
-		month: Number(map.month),
-		day: Number(map.day),
-		hour: hourRaw === 24 ? 0 : hourRaw,
-		minute: Number(map.minute),
-		second: Number(map.second),
-		millisecond: ((date.getTime() % 1000) + 1000) % 1000
-	};
-}
-
-/**
- * Deterministically resolve civil wall-clock components in `timezone` to a UTC `Date`:
- * - Exact single instants resolve directly.
- * - Fall-back overlaps select the earlier (pre-transition) occurrence.
- * - Spring-forward gaps advance forward across the DST gap (`targetWallMs - beforeOffset`).
- * @param {{ year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond?: number }} parts
- * @param {string} [timezone]
- */
-export function resolveCivilDateTimeToUtcDate(parts, timezone = 'UTC') {
-	const canonicalTz = normalizeTimezone(timezone, 'UTC');
-	const ms = parts.millisecond ?? 0;
-	const targetWallMs = Date.UTC(
-		parts.year,
-		parts.month - 1,
-		parts.day,
-		parts.hour,
-		parts.minute,
-		parts.second,
-		ms
-	);
-	if (canonicalTz === 'UTC') {
-		return new Date(targetWallMs);
-	}
-
-	/** @param {number} utcMs */
-	const wallMsAt = (utcMs) => {
-		const zoned = getZonedDateTimeParts(new Date(utcMs), canonicalTz);
-		return Date.UTC(
-			zoned.year,
-			zoned.month - 1,
-			zoned.day,
-			zoned.hour,
-			zoned.minute,
-			zoned.second,
-			zoned.millisecond
-		);
-	};
-	/** @param {number} utcMs */
-	const offsetAt = (utcMs) => wallMsAt(utcMs) - utcMs;
-
-	const approxUtcMs = targetWallMs - offsetAt(targetWallMs);
-	const beforeOffset = offsetAt(approxUtcMs - 6 * 3600_000);
-	const afterOffset = offsetAt(approxUtcMs + 6 * 3600_000);
-
-	const candidateBefore = targetWallMs - beforeOffset;
-	if (wallMsAt(candidateBefore) === targetWallMs) {
-		return new Date(candidateBefore);
-	}
-
-	const candidateAfter = targetWallMs - afterOffset;
-	if (wallMsAt(candidateAfter) === targetWallMs) {
-		return new Date(candidateAfter);
-	}
-
-	return new Date(candidateBefore);
-}
-
-/**
- * Parse a `Date`, ISO timestamp with offset, or offset-free `datetime-local` string in `timezone`.
- * @param {unknown} value
- * @param {string | null | undefined} [timezone]
- * @returns {string | null}
- */
-export function toZonedIso(value, timezone = 'UTC') {
-	if (!value) return null;
-	if (value instanceof Date) {
-		return Number.isNaN(value.getTime()) ? null : value.toISOString();
-	}
-	const raw = safeTrim(value);
-	if (!raw) return null;
-	const civilParts = parseCivilDateTimeParts(raw);
-	if (civilParts) {
-		return resolveCivilDateTimeToUtcDate(
-			civilParts,
-			normalizeTimezone(timezone, 'UTC')
-		).toISOString();
-	}
-	return toIso(raw);
-}
-
 export function toNumber(value) {
 	if (typeof value === 'number' && Number.isFinite(value)) return value;
 	if (typeof value === 'string' && value.trim()) {
@@ -481,13 +328,20 @@ function coerceBoolean(value, fallback = false) {
 	return fallback;
 }
 
+const TEMPLATE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeTemplateId(value) {
+	const raw = safeTrim(value);
+	return TEMPLATE_UUID_RE.test(raw) ? raw : null;
+}
+
 /**
  * @param {Record<string, any>} [template]
  * @param {number} [index]
  */
 export function normalizeEmailTemplate(template = {}, index = 0) {
 	return {
-		id: template.id ?? `template-${index + 1}`,
+		id: normalizeTemplateId(template.id),
 		name: safeTrim(template.name) || `Reminder ${index + 1}`,
 		templateType: safeTrim(template.template_type ?? template.templateType) || 'reminder',
 		sendOffsetMinutes: toInteger(
@@ -503,12 +357,32 @@ export function normalizeEmailTemplate(template = {}, index = 0) {
  * @param {Record<string, any>} [payload]
  */
 export function normalizeRidePayload(payload = {}) {
+	const startLocationName = safeTrim(payload.startLocationName ?? payload.start_location_name);
+	const startLocationAddress =
+		safeTrim(payload.startLocationAddress ?? payload.start_location_address) || null;
+	const hasStartLocation = Boolean(startLocationName || startLocationAddress);
+	const rawStartLat = hasStartLocation
+		? toNumber(payload.startLatitude ?? payload.start_latitude)
+		: null;
+	const rawStartLng = hasStartLocation
+		? toNumber(payload.startLongitude ?? payload.start_longitude)
+		: null;
+	const startLatitude = rawStartLat !== null && rawStartLng !== null ? rawStartLat : null;
+	const startLongitude = rawStartLat !== null && rawStartLng !== null ? rawStartLng : null;
+
+	const endLocationName = safeTrim(payload.endLocationName ?? payload.end_location_name) || null;
+	const endLocationAddress =
+		safeTrim(payload.endLocationAddress ?? payload.end_location_address) || null;
+	const hasEndLocation = Boolean(endLocationName || endLocationAddress);
+	const rawEndLat = hasEndLocation ? toNumber(payload.endLatitude ?? payload.end_latitude) : null;
+	const rawEndLng = hasEndLocation ? toNumber(payload.endLongitude ?? payload.end_longitude) : null;
+	const endLatitude = rawEndLat !== null && rawEndLng !== null ? rawEndLat : null;
+	const endLongitude = rawEndLat !== null && rawEndLng !== null ? rawEndLng : null;
+
 	const submittedTimezone = safeTrim(payload.timezone);
 	const canonicalTimezone =
-		resolveTimezoneFromCoordinates(
-			payload.startLatitude ?? payload.start_latitude,
-			payload.startLongitude ?? payload.start_longitude
-		) || normalizeTimezone(submittedTimezone);
+		resolveTimezoneFromCoordinates(startLatitude, startLongitude) ||
+		normalizeTimezone(submittedTimezone);
 
 	return {
 		activity: {
@@ -521,11 +395,10 @@ export function normalizeRidePayload(payload = {}) {
 			is_host: coerceBoolean(payload.isHost ?? payload.is_host, true),
 			starts_at: toZonedIso(payload.startsAt ?? payload.starts_at, canonicalTimezone),
 			ends_at: toZonedIso(payload.endsAt ?? payload.ends_at, canonicalTimezone),
-			start_location_name: safeTrim(payload.startLocationName ?? payload.start_location_name),
-			start_location_address:
-				safeTrim(payload.startLocationAddress ?? payload.start_location_address) || null,
-			start_latitude: toNumber(payload.startLatitude ?? payload.start_latitude),
-			start_longitude: toNumber(payload.startLongitude ?? payload.start_longitude),
+			start_location_name: startLocationName,
+			start_location_address: startLocationAddress,
+			start_latitude: startLatitude,
+			start_longitude: startLongitude,
 			contact_email: safeTrim(payload.contactEmail ?? payload.contact_email) || null,
 			contact_phone: safeTrim(payload.contactPhone ?? payload.contact_phone) || null,
 			host_group_id: safeTrim(payload.hostGroupId ?? payload.host_group_id) || null
@@ -534,11 +407,10 @@ export function normalizeRidePayload(payload = {}) {
 			image_urls: normalizeUrlList(payload.imageUrls ?? payload.image_urls),
 			participant_visibility:
 				safeTrim(payload.participantVisibility ?? payload.participant_visibility) || 'public',
-			end_location_name: safeTrim(payload.endLocationName ?? payload.end_location_name) || null,
-			end_location_address:
-				safeTrim(payload.endLocationAddress ?? payload.end_location_address) || null,
-			end_latitude: toNumber(payload.endLatitude ?? payload.end_latitude),
-			end_longitude: toNumber(payload.endLongitude ?? payload.end_longitude),
+			end_location_name: endLocationName,
+			end_location_address: endLocationAddress,
+			end_latitude: endLatitude,
+			end_longitude: endLongitude,
 			estimated_distance_miles: toNumber(
 				payload.estimatedDistanceMiles ?? payload.estimated_distance_miles
 			),

@@ -136,7 +136,7 @@
 		}
 	});
 
-	let suppressNextCloseEvent = false;
+	let suppressedCloseEvents = 0;
 
 	$effect(() => {
 		if (!dialogEl) return;
@@ -165,9 +165,10 @@
 	}
 
 	function dismissModal() {
+		if (!dialogEl?.open && !open) return;
 		error = '';
 		if (dialogEl?.open) {
-			suppressNextCloseEvent = true;
+			suppressedCloseEvents += 1;
 			dialogEl.close();
 		}
 		if (open) {
@@ -178,8 +179,8 @@
 	}
 
 	function handleDialogClose() {
-		if (suppressNextCloseEvent) {
-			suppressNextCloseEvent = false;
+		if (suppressedCloseEvents > 0) {
+			suppressedCloseEvents -= 1;
 			return;
 		}
 		if (dialogEl?.open) return;
