@@ -452,18 +452,18 @@ after(async () => {
 	}
 });
 
-test('Learn routes preserve Lane Lines square geometry (zero rounded-* classes) and progressive Show more', () => {
+test('Learn routes and header-docked assistant preserve Lane Lines square geometry (zero nonzero rounded-* classes) and progressive Show more', () => {
 	for (const relPath of [
 		'src/routes/learn/+page.svelte',
 		'src/routes/learn/[slug]/+page.svelte',
-		'src/lib/components/learn/ArticleAssistant.svelte',
-		'src/lib/components/learn/LearnNavigator.svelte'
+		'src/lib/components/ai/LazyGlobalAssistant.svelte',
+		'src/lib/components/ai/GlobalAssistant.svelte'
 	]) {
 		const source = readFileSync(resolve(ROOT_DIR, relPath), 'utf8');
 		assert.equal(
-			/\brounded(?:-[a-z0-9[\]]+)?\b/.test(source),
+			/\brounded(?!-none\b)(?:-[a-z0-9[\]]+)?\b/.test(source),
 			false,
-			`${relPath} introduces zero rounded-* classes`
+			`${relPath} introduces zero nonzero rounded-* classes`
 		);
 	}
 
@@ -685,7 +685,7 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 	}
 });
 
-test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category measure >= 44px under pointer: coarse across 320px-390px and stay compact on desktop', async (t) => {
+test('Header-docked assistant trigger, topic filters, mobile TOC links, and View category measure >= 44px under pointer: coarse across 320px-390px and stay compact on desktop', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
 
@@ -711,7 +711,7 @@ test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category meas
 		for (const width of [320, 375, 390]) {
 			await page.setViewportSize({ width, height: 667 });
 
-			// Check LearnNavigator & topic filter controls on /learn
+			// Check header-docked assistant trigger & topic filter controls on /learn
 			await page.evaluate(
 				async (payload) => {
 					const fn = Reflect.get(globalThis, '__mountLearnRoute');
@@ -721,29 +721,35 @@ test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category meas
 			);
 
 			const learnIndexHeights = await page.evaluate(() => {
-				const navSection = document.querySelector(
+				const legacyNavigator = document.querySelector(
 					'section[aria-labelledby="learn-navigator-title"]'
 				);
-				const navButtons = Array.from(navSection?.querySelectorAll('button') ?? []);
+				const headerAssistantButtons = Array.from(
+					document.querySelectorAll('.app-header .assistant-lane-root button')
+				);
 				const topicControls = Array.from(
 					document.querySelectorAll(
 						'[aria-label="Topic filters and category pages"] :is(button, a)'
 					)
 				);
-				return [...navButtons, ...topicControls].map((el) => ({
-					label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
-					height: el.getBoundingClientRect().height
-				}));
+				return {
+					hasLegacyNavigator: Boolean(legacyNavigator),
+					items: [...headerAssistantButtons, ...topicControls].map((el) => ({
+						label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
+						height: el.getBoundingClientRect().height
+					}))
+				};
 			});
-			assert.ok(learnIndexHeights.length >= 20);
-			for (const item of learnIndexHeights) {
+			assert.equal(learnIndexHeights.hasLegacyNavigator, false);
+			assert.equal(learnIndexHeights.items.length, 18);
+			for (const item of learnIndexHeights.items) {
 				assert.ok(
 					item.height >= 44 - 0.05,
 					`Expected "${item.label}" on /learn at ${width}px (pointer: coarse) to be >= 44px, got ${item.height}px`
 				);
 			}
 
-			// Check ArticleAssistant, #learn-toc-mobile-list links, and View category on /learn/ghost-bikes
+			// Check header-docked assistant trigger, #learn-toc-mobile-list links, and View category on /learn/ghost-bikes
 			await page.evaluate(
 				async (payload) => {
 					const fn = Reflect.get(globalThis, '__mountLearnRoute');
@@ -759,29 +765,36 @@ test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category meas
 			});
 
 			const articleControlHeights = await page.evaluate(() => {
-				const assistantSection = document.querySelector(
+				const legacyAssistant = document.querySelector(
 					'section[aria-labelledby="article-assistant-title"]'
 				);
-				const assistantButtons = Array.from(assistantSection?.querySelectorAll('button') ?? []);
+				const headerAssistantButtons = Array.from(
+					document.querySelectorAll('.app-header .assistant-lane-root button')
+				);
 				const mobileTocLinks = Array.from(document.querySelectorAll('#learn-toc-mobile-list a'));
 				const viewCategoryLink = Array.from(
 					document.querySelectorAll('section[aria-labelledby="related-heading"] a')
 				).find((el) => (el.textContent || '').includes('View category'));
 				const targets = [
-					...assistantButtons,
+					...headerAssistantButtons,
 					...mobileTocLinks,
 					...(viewCategoryLink ? [viewCategoryLink] : [])
 				];
-				return targets.map((el) => ({
-					label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
-					height: el.getBoundingClientRect().height
-				}));
+				return {
+					hasLegacyAssistant: Boolean(legacyAssistant),
+					items: targets.map((el) => ({
+						label: (el.textContent || el.getAttribute('aria-label') || '').trim(),
+						height: el.getBoundingClientRect().height
+					}))
+				};
 			});
-			assert.ok(
-				articleControlHeights.length >= 7,
-				'measured Ask, starter prompts, TOC links, and View category'
+			assert.equal(articleControlHeights.hasLegacyAssistant, false);
+			assert.equal(
+				articleControlHeights.items.length,
+				5,
+				'measured header assistant trigger, TOC links, and View category'
 			);
-			for (const item of articleControlHeights) {
+			for (const item of articleControlHeights.items) {
 				assert.ok(
 					item.height >= 44 - 0.05,
 					`Expected "${item.label}" on /learn/ghost-bikes at ${width}px (pointer: coarse) to be >= 44px, got ${item.height}px`
@@ -792,7 +805,7 @@ test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category meas
 		await coarseContext.close();
 	}
 
-	// Fine pointer context (desktop mouse) preserves compact sizing (< 44px on View category & Ask)
+	// Fine pointer context (desktop mouse) preserves compact sizing (< 44px on View category & header assistant trigger)
 	const fineContext = await browser.newContext({
 		viewport: { width: 1280, height: 800 },
 		hasTouch: false,
@@ -817,15 +830,23 @@ test('ArticleAssistant, LearnNavigator, mobile TOC links, and View category meas
 		);
 
 		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), false);
-		const desktopViewCategoryHeight = await page.evaluate(() => {
+		const desktopHeights = await page.evaluate(() => {
 			const link = Array.from(
 				document.querySelectorAll('section[aria-labelledby="related-heading"] a')
 			).find((el) => (el.textContent || '').includes('View category'));
-			return link ? link.getBoundingClientRect().height : 0;
+			const assistantBtn = document.querySelector('.app-header .assistant-lane-root button');
+			return {
+				viewCategory: link ? link.getBoundingClientRect().height : 0,
+				assistantTrigger: assistantBtn ? assistantBtn.getBoundingClientRect().height : 0
+			};
 		});
 		assert.ok(
-			desktopViewCategoryHeight > 20 && desktopViewCategoryHeight < 44,
-			`Expected View category to stay compact (< 44px) on fine pointer, got ${desktopViewCategoryHeight}px`
+			desktopHeights.viewCategory > 20 && desktopHeights.viewCategory < 44,
+			`Expected View category to stay compact (< 44px) on fine pointer, got ${desktopHeights.viewCategory}px`
+		);
+		assert.ok(
+			desktopHeights.assistantTrigger > 20 && desktopHeights.assistantTrigger < 44,
+			`Expected header assistant trigger to stay compact (< 44px) on fine pointer, got ${desktopHeights.assistantTrigger}px`
 		);
 	} finally {
 		await fineContext.close();

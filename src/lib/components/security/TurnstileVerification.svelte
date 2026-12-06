@@ -5,7 +5,8 @@
 	import {
 		TURNSTILE_FAILURE_MESSAGE,
 		TURNSTILE_TIMEOUT_MS,
-		createTurnstileGate
+		createTurnstileGate,
+		resolveTurnstileSize
 	} from '#lib/security/turnstile';
 
 	let {
@@ -24,6 +25,8 @@
 	/** @type {HTMLDivElement | null} */
 	let slotEl = $state(null);
 	let interactive = $state(false);
+	/** @type {'compact' | 'flexible' | ''} */
+	let slotSize = $state('');
 
 	function resolveSiteKey() {
 		if (typeof window !== 'undefined' && window.__TURNSTILE_TEST_SITE_KEY__) {
@@ -42,15 +45,29 @@
 		getSiteKey: resolveSiteKey,
 		prepareElement: async () => {
 			await tick();
+			slotSize = slotEl ? resolveTurnstileSize(slotEl) : '';
 			return slotEl;
 		},
 		getTimeoutMs: () => timeoutMs,
 		getFailureMessage: () => failureMessage,
 		onStateChange: (next) => {
+			const becameInteractive = !interactive && next.interactive;
 			verifying = next.verifying;
 			busy = next.busy;
 			interactive = next.interactive;
+			slotSize = next.size || (next.verifying ? slotSize : '');
 			error = next.error;
+			if (becameInteractive) {
+				void tick().then(() => {
+					if (!interactive || !slotEl?.isConnected) return;
+					const inModal =
+						variant === 'modal' ||
+						Boolean(slotEl.closest?.('[role="dialog"], [aria-modal="true"]'));
+					if (inModal) {
+						slotEl.scrollIntoView?.({ block: 'nearest' });
+					}
+				});
+			}
 		}
 	});
 
@@ -126,6 +143,7 @@
 		<div
 			bind:this={slotEl}
 			data-turnstile-slot
+			data-turnstile-size={slotSize || undefined}
 			data-turnstile-interactive={interactive ? 'true' : undefined}
 			class="w-full max-w-full min-w-0"
 		></div>

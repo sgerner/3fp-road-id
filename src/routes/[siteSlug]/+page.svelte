@@ -423,12 +423,14 @@
 		}
 		return '';
 	});
+	/** @type {Set<string>} */
+	const openLawSlugSet = $derived(new Set(openLawSlugs));
 	/**
 	 * @param {any} law
 	 */
 	function isMicrositeLawOpen(law) {
 		if (filteredLaws.length === 1) return true;
-		return openLawSlugs.includes(law.slug);
+		return openLawSlugSet.has(law.slug);
 	}
 	/**
 	 * @param {{ query?: string, filter?: string, slug?: string }} [next]
@@ -514,13 +516,32 @@
 	 */
 	function handleMicrositeLawToggle(law, event) {
 		if (filteredLaws.length === 1) return;
-		if (event.currentTarget.open) {
-			if (!openLawSlugs.includes(law.slug)) {
-				openLawSlugs = [...openLawSlugs, law.slug];
-				expandedLawSlug = law.slug;
-				syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: law.slug });
+		const detailsEl = /** @type {HTMLDetailsElement | null} */ (event.currentTarget);
+		if (!detailsEl) return;
+		if (detailsEl.open) {
+			if (!openLawSlugSet.has(law.slug)) {
+				const listEl = detailsEl.closest('.laws-directory-list');
+				const domOpenSlugs = listEl
+					? Array.from(listEl.querySelectorAll('details.law-entry[open]'))
+							.map((el) => el.id)
+							.filter(Boolean)
+					: [];
+				const newlyOpenedCount = domOpenSlugs.filter((slug) => !openLawSlugSet.has(slug)).length;
+				if (newlyOpenedCount > 1) {
+					const merged = new Set(openLawSlugs);
+					for (const slug of domOpenSlugs) merged.add(slug);
+					openLawSlugs = Array.from(merged);
+					if (expandedLawSlug) {
+						expandedLawSlug = '';
+						syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: '' });
+					}
+				} else {
+					openLawSlugs = [...openLawSlugs, law.slug];
+					expandedLawSlug = law.slug;
+					syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: law.slug });
+				}
 			}
-		} else if (openLawSlugs.includes(law.slug)) {
+		} else if (openLawSlugSet.has(law.slug)) {
 			openLawSlugs = openLawSlugs.filter((slug) => slug !== law.slug);
 			if (expandedLawSlug === law.slug) {
 				expandedLawSlug = '';

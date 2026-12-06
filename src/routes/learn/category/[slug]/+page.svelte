@@ -3,7 +3,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
-	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
@@ -28,6 +28,15 @@
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
+	const assistantContext = getAssistantContext();
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'learn-library',
+			categorySlug: data?.category?.slug || '',
+			categoryName: data?.category?.name || ''
+		}));
+	});
 
 	/**
 	 * @param {unknown} rawParam
@@ -869,79 +878,83 @@
 	</div>
 
 	<!-- ═══════════════════════════════════════════════
-	     NAVIGATOR & SUBCATEGORY FILTER BAND
+	     SUBCATEGORY FILTER BAND
 	═══════════════════════════════════════════════ -->
-	<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
-		<div class="flex flex-col gap-6">
-			<LearnNavigator categorySlug={data.category.slug} categoryName={data.category.name} />
-
-			{#if data.canEdit}
-				<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">
-					<summary
-						class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
-					>
-						<IconSparkles class="h-4 w-4" />
-						<span>Add subcategory</span>
-					</summary>
-					<div class="border-surface-800 border-t-2 p-5">
-						<form
-							method="POST"
-							action="?/createSubcategory"
-							use:enhance
-							class="flex max-w-md flex-col gap-3 sm:flex-row"
+	{#if data.canEdit || subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
+		<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
+			<div class="flex flex-col gap-6">
+				{#if data.canEdit}
+					<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">
+						<summary
+							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
 						>
-							<input
-								type="text"
-								name="name"
-								class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus-visible:outline-primary-500 h-12 w-full border-2 px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-								placeholder="e.g. Response Templates"
-								required
-							/>
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-12 shrink-0 items-center justify-center gap-2 px-6 text-xs font-black tracking-wider uppercase transition"
+							<IconSparkles class="h-4 w-4" />
+							<span>Add subcategory</span>
+						</summary>
+						<div class="border-surface-800 border-t-2 p-5">
+							<form
+								method="POST"
+								action="?/createSubcategory"
+								use:enhance
+								class="flex max-w-md flex-col gap-3 sm:flex-row"
 							>
-								<IconPlus class="h-4 w-4" />
-								Add
-							</button>
-						</form>
-						{#if form?.error}
-							<p class="bg-tertiary-500 text-surface-950 m-0 mt-3 px-4 py-2 text-sm font-bold">
-								{form.error}
-							</p>
+								<input
+									type="text"
+									name="name"
+									class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus-visible:outline-primary-500 h-12 w-full border-2 px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+									placeholder="e.g. Response Templates"
+									required
+								/>
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-12 shrink-0 items-center justify-center gap-2 px-6 text-xs font-black tracking-wider uppercase transition"
+								>
+									<IconPlus class="h-4 w-4" />
+									Add
+								</button>
+							</form>
+							{#if form?.error}
+								<p class="bg-tertiary-500 text-surface-950 m-0 mt-3 px-4 py-2 text-sm font-bold">
+									{form.error}
+								</p>
+							{/if}
+						</div>
+					</details>
+				{/if}
+
+				{#if subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
+					<div
+						class="flex flex-wrap items-center gap-2.5"
+						role="group"
+						aria-label="Filter by subcategory"
+					>
+						{@render subcategoryFilterButton('all', 'All', subcategoryCounts.all ?? 0)}
+						{#if showGeneralFilter}
+							{@render subcategoryFilterButton(
+								'uncategorized',
+								'General',
+								subcategoryCounts.uncategorized ?? 0
+							)}
+						{/if}
+						{#each subcategories as sub (sub.slug)}
+							{@render subcategoryFilterButton(
+								sub.slug,
+								sub.name,
+								subcategoryCounts[sub.slug] ?? 0
+							)}
+						{/each}
+						{#if hasFallbackGroup}
+							{@render subcategoryFilterButton(
+								'other-guides',
+								'Other guides',
+								subcategoryCounts['other-guides'] ?? 0
+							)}
 						{/if}
 					</div>
-				</details>
-			{/if}
-
-			{#if subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
-				<div
-					class="flex flex-wrap items-center gap-2.5"
-					role="group"
-					aria-label="Filter by subcategory"
-				>
-					{@render subcategoryFilterButton('all', 'All', subcategoryCounts.all ?? 0)}
-					{#if showGeneralFilter}
-						{@render subcategoryFilterButton(
-							'uncategorized',
-							'General',
-							subcategoryCounts.uncategorized ?? 0
-						)}
-					{/if}
-					{#each subcategories as sub (sub.slug)}
-						{@render subcategoryFilterButton(sub.slug, sub.name, subcategoryCounts[sub.slug] ?? 0)}
-					{/each}
-					{#if hasFallbackGroup}
-						{@render subcategoryFilterButton(
-							'other-guides',
-							'Other guides',
-							subcategoryCounts['other-guides'] ?? 0
-						)}
-					{/if}
-				</div>
-			{/if}
+				{/if}
+			</div>
 		</div>
-	</div>
+	{/if}
 
 	<!-- ═══════════════════════════════════════════════
 	     REORDER HINT BANNER
