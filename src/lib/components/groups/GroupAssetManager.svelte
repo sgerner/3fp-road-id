@@ -19,10 +19,11 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import IconSave from '@lucide/svelte/icons/check';
 	import { enhance } from '$app/forms';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { completeFormUpdate } from '#lib/client/navigation';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { fade, slide } from 'svelte/transition';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 
 	function getFileIcon(filename) {
@@ -69,12 +70,12 @@
 	}
 
 	/** @type {Record<string, any>} */
-	let { slug = '', buckets = [], form = null } = $props();
+	let { slug = '', buckets = [], form = null, initialTab = 'photos' } = $props();
 
 	let successNotice = $state('');
 
 	// Active tab state
-	let activeTab = $state('photos');
+	let activeTab = $state(untrack(() => initialTab || 'photos'));
 
 	// Form states
 	let linkTitle = $state('');
@@ -270,14 +271,18 @@
 
 	<!-- Tabs -->
 	<section class="tabs-wrapper" aria-label="Asset buckets" in:fade={{ duration: 250 }}>
-		<div class="border-surface-800 bg-surface-950 flex gap-0 overflow-x-auto border-b-2">
+		<div
+			use:horizontalScrollAlign={activeTab}
+			class="border-surface-800 bg-surface-950 flex gap-0 overflow-x-auto border-b-2"
+		>
 			{#each buckets as bucket (bucket.slug)}
 				{@const Icon = iconForBucket(bucket.slug)}
 				{@const isActive = activeTab === bucket.slug}
 				<button
 					type="button"
 					aria-pressed={isActive}
-					class="tab-button flex shrink-0 cursor-pointer items-center gap-2 border-b-4 px-4 py-3 text-xs font-black tracking-[0.14em] uppercase transition-colors sm:px-5 sm:text-sm
+					data-scroll-active={isActive ? 'true' : undefined}
+					class="tab-button flex shrink-0 cursor-pointer items-center gap-1.5 border-b-4 px-2 py-2.5 text-[0.65rem] font-black tracking-[0.04em] whitespace-nowrap uppercase transition-colors sm:gap-2 sm:px-5 sm:py-3 sm:text-sm sm:tracking-[0.14em]
 						{isActive
 						? 'border-primary-500 bg-surface-900 text-primary-500'
 						: 'text-surface-300 hover:border-surface-600 hover:bg-surface-900 hover:text-surface-50 border-transparent'}"

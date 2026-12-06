@@ -1,7 +1,7 @@
 import { safeProfileUrl } from './profileSave.js';
 import { upsertOwnProfileRow } from './roadIdProfile.js';
 
-export const AVATAR_BUCKET_NAME = 'storage';
+const AVATAR_BUCKET_NAME = 'storage';
 const ALLOWED_AVATAR_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
 const SAFE_AVATAR_OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -9,7 +9,7 @@ function isSafeAvatarUserId(userId) {
 	return typeof userId === 'string' && SAFE_AVATAR_OWNER_ID_PATTERN.test(userId);
 }
 
-export function buildAvatarObjectPath(userId, extension) {
+function buildAvatarObjectPath(userId, extension) {
 	const cleanExt = String(extension ?? '')
 		.trim()
 		.toLowerCase();
@@ -19,7 +19,7 @@ export function buildAvatarObjectPath(userId, extension) {
 	return `profiles/${userId}/avatar.${cleanExt}`;
 }
 
-export function avatarObjectPathFromPublicUrl(value) {
+function avatarObjectPathFromPublicUrl(value) {
 	if (!value || typeof value !== 'string') return null;
 	try {
 		const parsed = new URL(value);

@@ -12,6 +12,7 @@
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconX from '@lucide/svelte/icons/x';
 	import { page } from '$app/state';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		buildGroupAssetSearchHref,
@@ -63,7 +64,7 @@
 	/** @type {HTMLElement | null} */
 	let lightboxThumbnailsEl = $state(null);
 	let lightboxIndex = $state(0);
-	/** @type {Record<string, any>[]} */
+	/** @type {any[]} */
 	let lightboxItems = $state([]);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
@@ -91,47 +92,6 @@
 	function lightboxThumbSrc(href) {
 		return optimizedImageUrl(href, { width: 160, height: 160, quality: 64 });
 	}
-
-	/**
-	 * @param {HTMLElement | null} container
-	 * @param {number} index
-	 * @param {number} total
-	 */
-	function syncThumbnailStripScroll(container, index, total) {
-		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
-		if (nextScrollLeft === null || !container) return;
-		container.scrollLeft = nextScrollLeft;
-	}
-
-	$effect(() => {
-		if (!lightboxItems.length || typeof document === 'undefined') return;
-		const root = document.documentElement;
-		const body = document.body;
-		const prevRootOverflow = root.style.overflow;
-		const prevBodyOverflow = body.style.overflow;
-		root.style.overflow = 'hidden';
-		body.style.overflow = 'hidden';
-		return () => {
-			root.style.overflow = prevRootOverflow;
-			body.style.overflow = prevBodyOverflow;
-		};
-	});
-
-	$effect(() => {
-		const index = lightboxIndex;
-		const total = lightboxItems.length;
-		const container = lightboxThumbnailsEl;
-		if (!container || total <= 1) return;
-		syncThumbnailStripScroll(container, index, total);
-		let cancelled = false;
-		void tick().then(() => {
-			if (cancelled || lightboxThumbnailsEl !== container) return;
-			syncThumbnailStripScroll(container, lightboxIndex, lightboxItems.length);
-		});
-		return () => {
-			cancelled = true;
-		};
-	});
 
 	function iconForBucket(bucketSlug) {
 		if (bucketSlug === 'photos') return IconImage;
@@ -175,6 +135,33 @@
 		}
 		syncThumbnailStripScroll(lightboxThumbnailsEl, lightboxIndex, lightboxItems.length);
 	}
+
+	/**
+	 * @param {HTMLElement | null} container
+	 * @param {number} index
+	 * @param {number} total
+	 */
+	function syncThumbnailStripScroll(container, index, total) {
+		const nextScrollLeft = resolveActiveThumbnailScrollLeft(container, index, total);
+		if (nextScrollLeft === null || !container) return;
+		container.scrollLeft = nextScrollLeft;
+	}
+
+	$effect(() => {
+		const index = lightboxIndex;
+		const total = lightboxItems.length;
+		const container = lightboxThumbnailsEl;
+		if (!lightboxDialog?.open || total <= 1 || !container) return;
+		syncThumbnailStripScroll(container, index, total);
+		let cancelled = false;
+		void tick().then(() => {
+			if (cancelled || !lightboxDialog?.open || lightboxThumbnailsEl !== container) return;
+			syncThumbnailStripScroll(container, lightboxIndex, lightboxItems.length);
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	function closeLightbox() {
 		if (lightboxDialog?.open) {
@@ -295,6 +282,7 @@
 		<!-- Tab Navigation -->
 		<div class="border-surface-800 bg-surface-900 border-t-2 px-4 sm:px-6">
 			<nav
+				use:horizontalScrollAlign={activeCategory}
 				class="manage-tabs flex items-stretch gap-0 overflow-x-auto"
 				aria-label="Asset categories"
 			>
@@ -368,7 +356,7 @@
 						id="group-asset-search"
 						name="q"
 						type="search"
-						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 focus:outline-none pointer-coarse:text-base"
+						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
 						placeholder="Search {activeCategory === 'all'
 							? 'photos, files, and links'
 							: activeBucket?.label?.toLowerCase() || 'assets'}..."
@@ -753,7 +741,7 @@
 	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,88rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
 	onclose={handleLightboxClose}
 	onclick={(event) => {
-		if (event.target === event.currentTarget) closeLightbox();
+		if (event.target === lightboxDialog) closeLightbox();
 	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousImage();
@@ -770,7 +758,7 @@
 				</div>
 				<button
 					type="button"
-					class="lightbox-close bg-tertiary-500 text-surface-950 hover:bg-primary-500 cursor-pointer"
+					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center"
 					onclick={closeLightbox}
 					aria-label="Close lightbox"
 				>
@@ -801,7 +789,7 @@
 				{#if lightboxItems.length > 1}
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-left bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 left-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						onclick={previousImage}
 						aria-label="Previous image"
 					>
@@ -809,7 +797,7 @@
 					</button>
 					<button
 						type="button"
-						class="lightbox-nav lightbox-nav-right bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 absolute top-1/2 right-2 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center"
 						onclick={nextImage}
 						aria-label="Next image"
 					>
@@ -827,7 +815,6 @@
 							class="thumbnail {index === lightboxIndex ? 'active' : ''}"
 							onclick={() => (lightboxIndex = index)}
 							aria-label={`View image ${index + 1}`}
-							aria-current={index === lightboxIndex ? 'true' : undefined}
 						>
 							{#if miniSrc && !failedImageUrls[miniSrc]}
 								<img
@@ -851,23 +838,8 @@
 </dialog>
 
 <style>
-	.manage-tabs {
-		scrollbar-width: none;
-		-ms-overflow-style: none;
-	}
-
-	.manage-tabs::-webkit-scrollbar {
-		display: none;
-	}
-
 	.tab-link {
 		white-space: nowrap;
-	}
-
-	.search-input {
-		min-height: 2.75rem;
-		font-size: 0.9375rem;
-		border-radius: 0;
 	}
 
 	@media (pointer: coarse) {
@@ -941,41 +913,7 @@
 		opacity: 1;
 	}
 
-	.lightbox-close {
-		width: 2.75rem;
-		height: 2.75rem;
-		min-width: 2.75rem;
-		min-height: 2.75rem;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		border-radius: 0;
-	}
-
-	.lightbox-nav {
-		position: absolute;
-		top: 50%;
-		transform: translateY(-50%);
-		width: 3rem;
-		height: 3rem;
-		min-width: 2.75rem;
-		min-height: 2.75rem;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		border-radius: 0;
-	}
-
-	.lightbox-nav-left {
-		left: 0.5rem;
-	}
-
-	.lightbox-nav-right {
-		right: 0.5rem;
-	}
-
 	.lightbox-thumbnails {
-		position: relative;
 		display: flex;
 		gap: 0.5rem;
 		overflow-x: auto;
@@ -1013,13 +951,5 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
-	}
-
-	@media (max-width: 640px) {
-		.lightbox-nav {
-			opacity: 1;
-			width: 2.75rem;
-			height: 2.75rem;
-		}
 	}
 </style>

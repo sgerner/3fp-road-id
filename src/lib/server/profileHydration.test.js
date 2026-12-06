@@ -19,7 +19,6 @@ import {
 const {
 	buildProfileServerSeed,
 	reconcileHydratedAvatar,
-	reconcileHydratedContacts,
 	reconcileHydratedLinkedCodes,
 	reconcileHydratedSave,
 	reconcileProfileServerRefresh
@@ -641,24 +640,20 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	// Sticky save bar remains dirty because user's unsaved edits differ from refreshed server baseline
 	assert.notEqual(serializeProfileWorkspaceDraft(liveState), savedSnapshot);
 
-	// 4. Subsequent avatar / contact / unified save helpers advance only their respective slices,
+	// 4. Subsequent avatar / unified save helpers advance only their respective slices,
 	//    including preserving mid-flight edits typed during #197's unified PUT /api/profile save
 	hydratedSeed = reconcileHydratedAvatar(hydratedSeed, 'https://cdn.3fp.org/a2.webp');
 	assert.equal(hydratedSeed.avatarUrl, 'https://cdn.3fp.org/a2.webp');
-	hydratedSeed = reconcileHydratedContacts(hydratedSeed, [
-		...liveState.emergencyContacts,
-		{ id: 11, ...liveState.newContact }
-	]);
-	assert.equal(hydratedSeed.emergencyContacts.length, 2);
 
 	const savedState = {
 		...liveState,
 		customAllergyInput: '',
 		emergencyAllergies: 'Wasp venom',
-		emergencyContacts: hydratedSeed.emergencyContacts,
+		emergencyContacts: [...liveState.emergencyContacts, { id: 11, ...liveState.newContact }],
 		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' }
 	};
 	hydratedSeed = reconcileHydratedSave(hydratedSeed, savedState);
+	assert.equal(hydratedSeed.emergencyContacts.length, 2);
 	// Suppose the user typed a mid-flight bio edit while PUT /api/profile was completing
 	liveState = { ...savedState, bio: 'Mid-flight bio draft' };
 	savedSnapshot = serializeProfileWorkspaceDraft(hydratedSeed);

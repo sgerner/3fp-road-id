@@ -97,7 +97,7 @@ test(
 		};
 
 		runSync(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
-		runSync(databaseUrl, `drop database if exists ${dbName};`);
+		runSync(databaseUrl, `drop database if exists ${dbName} with (force);`);
 		runSync(databaseUrl, `create database ${dbName};`);
 		url.pathname = `/${dbName}`;
 		const testDbUrl = url.toString();
@@ -1030,11 +1030,7 @@ test(
 			assert.equal(afterCheckoutReplay.payment_status, 'refunded');
 			assert.equal(afterCheckoutReplay.checkout_state, 'refunded');
 		} finally {
-			runSync(
-				databaseUrl,
-				`select pg_terminate_backend(pid) from pg_stat_activity where datname = '${dbName}' and pid <> pg_backend_pid();`
-			);
-			runSync(databaseUrl, `drop database if exists ${dbName};`);
+			runSync(databaseUrl, `drop database if exists ${dbName} with (force);`);
 		}
 	}
 );
