@@ -204,6 +204,126 @@
 	);
 </script>
 
+{#snippet photoBucketGrid(assets, staggerItems = false)}
+	<div class="photo-grid">
+		{#each assets as asset, index (asset.id ?? asset.href ?? index)}
+			{@const thumbSrc = photoThumbSrc(asset.href)}
+			<button
+				type="button"
+				aria-label={`Preview ${asset.title}`}
+				class="photo-card group"
+				onclick={() => openLightbox(assets, index)}
+				in:fade={staggerItems ? { duration: 180, delay: index * 30 } : { duration: 0 }}
+			>
+				{#if thumbSrc && !failedImageUrls[thumbSrc]}
+					<img
+						src={thumbSrc}
+						alt={asset.title || ''}
+						loading="lazy"
+						use:watchImageError={() => markImageFailed(thumbSrc)}
+					/>
+				{:else}
+					<div
+						class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+					>
+						<IconImage class="h-8 w-8" aria-hidden="true" />
+						<span class="sr-only">{asset.title || `Photo ${index + 1}`}</span>
+					</div>
+				{/if}
+				<div class="photo-overlay" aria-hidden="true">
+					<IconImage class="h-6 w-6 text-white" aria-hidden="true" />
+				</div>
+			</button>
+		{/each}
+	</div>
+{/snippet}
+
+{#snippet assetMetadataRow(asset)}
+	{#if asset.description}
+		<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
+			{asset.description}
+		</p>
+	{/if}
+	<div class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase">
+		{#if asset.file_name}
+			<span class="wrap-anywhere">{asset.file_name}</span>
+		{/if}
+		{#if asset.sizeLabel}
+			<span>{asset.sizeLabel}</span>
+		{/if}
+		{#if asset.createdLabel}
+			<span>{asset.createdLabel}</span>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet assetResourceList(assets, bucketSlug, headingTag = 'h3', staggerItems = false)}
+	<div class="flex flex-col gap-3">
+		{#each assets as asset, index (asset.id ?? `${asset.title}-${index}`)}
+			{#if asset.isUnavailable}
+				<div
+					aria-disabled="true"
+					class="bg-surface-950 text-surface-50 border-surface-800 flex items-start gap-4 rounded-none border-2 p-4"
+					in:fade={staggerItems ? { duration: 180, delay: index * 30 } : { duration: 0 }}
+				>
+					<div
+						class="bg-surface-900 text-surface-400 border-surface-800 flex h-11 w-11 shrink-0 items-center justify-center rounded-none border"
+					>
+						<IconFileText class="h-5 w-5" aria-hidden="true" />
+					</div>
+					<div class="min-w-0 flex-1">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<svelte:element
+								this={headingTag}
+								class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere"
+							>
+								{asset.title}
+							</svelte:element>
+							<span
+								class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2.5 py-1 text-[0.68rem] font-black tracking-[0.16em] uppercase"
+							>
+								Unavailable
+							</span>
+						</div>
+						{@render assetMetadataRow(asset)}
+					</div>
+				</div>
+			{:else}
+				<a
+					href={asset.href}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="border-surface-800 bg-surface-900 text-surface-50 hover:border-primary-500 group flex items-start gap-4 border-2 p-4 transition-colors hover:no-underline"
+					in:fade={staggerItems ? { duration: 180, delay: index * 30 } : { duration: 0 }}
+				>
+					<div
+						class="bg-secondary-500 text-surface-50 flex h-11 w-11 shrink-0 items-center justify-center"
+					>
+						{#if bucketSlug === 'links'}
+							<IconLink class="h-5 w-5" aria-hidden="true" />
+						{:else}
+							<IconFileText class="h-5 w-5" aria-hidden="true" />
+						{/if}
+					</div>
+					<div class="min-w-0 flex-1">
+						<svelte:element
+							this={headingTag}
+							class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere"
+						>
+							{asset.title}
+						</svelte:element>
+						{@render assetMetadataRow(asset)}
+					</div>
+					<IconExternalLink
+						class="text-primary-500 mt-1 h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
+						aria-hidden="true"
+					/>
+				</a>
+			{/if}
+		{/each}
+	</div>
+{/snippet}
+
 <PageTitle
 	title="Shared Assets"
 	context={data.group?.name || ''}
@@ -417,129 +537,9 @@
 						</div>
 
 						{#if bucket.slug === 'photos'}
-							<div class="photo-grid">
-								{#each bucket.filteredAssets as asset, index (asset.id ?? asset.href ?? index)}
-									{@const thumbSrc = photoThumbSrc(asset.href)}
-									<button
-										type="button"
-										aria-label={`Preview ${asset.title}`}
-										class="photo-card group"
-										onclick={() => openLightbox(bucket.filteredAssets, index)}
-									>
-										{#if thumbSrc && !failedImageUrls[thumbSrc]}
-											<img
-												src={thumbSrc}
-												alt={asset.title || ''}
-												loading="lazy"
-												use:watchImageError={() => markImageFailed(thumbSrc)}
-											/>
-										{:else}
-											<div
-												class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
-											>
-												<IconImage class="h-8 w-8" aria-hidden="true" />
-												<span class="sr-only">{asset.title || `Photo ${index + 1}`}</span>
-											</div>
-										{/if}
-										<div class="photo-overlay" aria-hidden="true">
-											<IconImage class="h-6 w-6 text-white" aria-hidden="true" />
-										</div>
-									</button>
-								{/each}
-							</div>
+							{@render photoBucketGrid(bucket.filteredAssets, false)}
 						{:else}
-							<div class="flex flex-col gap-3">
-								{#each bucket.filteredAssets as asset, index (asset.id ?? `${asset.title}-${index}`)}
-									{#if asset.isUnavailable}
-										<div
-											aria-disabled="true"
-											class="bg-surface-950 text-surface-50 border-surface-800 flex items-start gap-4 rounded-none border-2 p-4"
-										>
-											<div
-												class="bg-surface-900 text-surface-400 border-surface-800 flex h-11 w-11 shrink-0 items-center justify-center rounded-none border"
-											>
-												<IconFileText class="h-5 w-5" aria-hidden="true" />
-											</div>
-											<div class="min-w-0 flex-1">
-												<div class="flex flex-wrap items-center justify-between gap-2">
-													<h3
-														class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere"
-													>
-														{asset.title}
-													</h3>
-													<span
-														class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2.5 py-1 text-[0.68rem] font-black tracking-[0.16em] uppercase"
-													>
-														Unavailable
-													</span>
-												</div>
-												{#if asset.description}
-													<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
-														{asset.description}
-													</p>
-												{/if}
-												<div
-													class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
-												>
-													{#if asset.file_name}
-														<span class="wrap-anywhere">{asset.file_name}</span>
-													{/if}
-													{#if asset.sizeLabel}
-														<span>{asset.sizeLabel}</span>
-													{/if}
-													{#if asset.createdLabel}
-														<span>{asset.createdLabel}</span>
-													{/if}
-												</div>
-											</div>
-										</div>
-									{:else}
-										<a
-											href={asset.href}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="border-surface-800 bg-surface-900 text-surface-50 hover:border-primary-500 group flex items-start gap-4 border-2 p-4 transition-colors hover:no-underline"
-										>
-											<div
-												class="bg-secondary-500 text-surface-50 flex h-11 w-11 shrink-0 items-center justify-center"
-											>
-												{#if bucket.slug === 'links'}
-													<IconLink class="h-5 w-5" aria-hidden="true" />
-												{:else}
-													<IconFileText class="h-5 w-5" aria-hidden="true" />
-												{/if}
-											</div>
-											<div class="min-w-0 flex-1">
-												<h3 class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere">
-													{asset.title}
-												</h3>
-												{#if asset.description}
-													<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
-														{asset.description}
-													</p>
-												{/if}
-												<div
-													class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
-												>
-													{#if asset.file_name}
-														<span class="wrap-anywhere">{asset.file_name}</span>
-													{/if}
-													{#if asset.sizeLabel}
-														<span>{asset.sizeLabel}</span>
-													{/if}
-													{#if asset.createdLabel}
-														<span>{asset.createdLabel}</span>
-													{/if}
-												</div>
-											</div>
-											<IconExternalLink
-												class="text-primary-500 mt-1 h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
-												aria-hidden="true"
-											/>
-										</a>
-									{/if}
-								{/each}
-							</div>
+							{@render assetResourceList(bucket.filteredAssets, bucket.slug, 'h3', false)}
 						{/if}
 					</section>
 				{/each}
@@ -568,37 +568,7 @@
 		>
 			{#if activeBucket.slug === 'photos'}
 				{#if activeAssets.length > 0}
-					<div class="photo-grid">
-						{#each activeAssets as asset, index (asset.id ?? asset.href ?? index)}
-							{@const thumbSrc = photoThumbSrc(asset.href)}
-							<button
-								type="button"
-								aria-label={`Preview ${asset.title}`}
-								class="photo-card group"
-								onclick={() => openLightbox(activeAssets, index)}
-								in:fade={{ duration: 180, delay: index * 30 }}
-							>
-								{#if thumbSrc && !failedImageUrls[thumbSrc]}
-									<img
-										src={thumbSrc}
-										alt={asset.title || ''}
-										loading="lazy"
-										use:watchImageError={() => markImageFailed(thumbSrc)}
-									/>
-								{:else}
-									<div
-										class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
-									>
-										<IconImage class="h-8 w-8" aria-hidden="true" />
-										<span class="sr-only">{asset.title || `Photo ${index + 1}`}</span>
-									</div>
-								{/if}
-								<div class="photo-overlay" aria-hidden="true">
-									<IconImage class="h-6 w-6 text-white" aria-hidden="true" />
-								</div>
-							</button>
-						{/each}
-					</div>
+					{@render photoBucketGrid(activeAssets, true)}
 				{:else}
 					<div
 						class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 px-6 py-12 text-center"
@@ -615,98 +585,7 @@
 					</div>
 				{/if}
 			{:else if activeAssets.length > 0}
-				<div class="flex flex-col gap-3">
-					{#each activeAssets as asset, index (asset.id ?? `${asset.title}-${index}`)}
-						{#if asset.isUnavailable}
-							<div
-								aria-disabled="true"
-								class="bg-surface-950 text-surface-50 border-surface-800 flex items-start gap-4 rounded-none border-2 p-4"
-								in:fade={{ duration: 180, delay: index * 30 }}
-							>
-								<div
-									class="bg-surface-900 text-surface-400 border-surface-800 flex h-11 w-11 shrink-0 items-center justify-center rounded-none border"
-								>
-									<IconFileText class="h-5 w-5" aria-hidden="true" />
-								</div>
-								<div class="min-w-0 flex-1">
-									<div class="flex flex-wrap items-center justify-between gap-2">
-										<h2 class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere">
-											{asset.title}
-										</h2>
-										<span
-											class="border-surface-700 bg-surface-900 text-surface-300 shrink-0 rounded-none border px-2.5 py-1 text-[0.68rem] font-black tracking-[0.16em] uppercase"
-										>
-											Unavailable
-										</span>
-									</div>
-									{#if asset.description}
-										<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
-											{asset.description}
-										</p>
-									{/if}
-									<div
-										class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
-									>
-										{#if asset.file_name}
-											<span class="wrap-anywhere">{asset.file_name}</span>
-										{/if}
-										{#if asset.sizeLabel}
-											<span>{asset.sizeLabel}</span>
-										{/if}
-										{#if asset.createdLabel}
-											<span>{asset.createdLabel}</span>
-										{/if}
-									</div>
-								</div>
-							</div>
-						{:else}
-							<a
-								href={asset.href}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="border-surface-800 bg-surface-900 text-surface-50 hover:border-primary-500 group flex items-start gap-4 border-2 p-4 transition-colors hover:no-underline"
-								in:fade={{ duration: 180, delay: index * 30 }}
-							>
-								<div
-									class="bg-secondary-500 text-surface-50 flex h-11 w-11 shrink-0 items-center justify-center"
-								>
-									{#if activeBucket.slug === 'links'}
-										<IconLink class="h-5 w-5" aria-hidden="true" />
-									{:else}
-										<IconFileText class="h-5 w-5" aria-hidden="true" />
-									{/if}
-								</div>
-								<div class="min-w-0 flex-1">
-									<h2 class="text-surface-50! m-0 min-w-0 text-base font-bold wrap-anywhere">
-										{asset.title}
-									</h2>
-									{#if asset.description}
-										<p class="text-surface-300 m-0 mt-1 line-clamp-2 text-sm wrap-anywhere">
-											{asset.description}
-										</p>
-									{/if}
-									<div
-										class="text-surface-300 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
-									>
-										{#if asset.file_name}
-											<span class="wrap-anywhere">{asset.file_name}</span>
-										{/if}
-										{#if asset.sizeLabel}
-											<span>{asset.sizeLabel}</span>
-										{/if}
-										{#if asset.createdLabel}
-											<span>{asset.createdLabel}</span>
-										{/if}
-									</div>
-								</div>
-								<IconExternalLink
-									class="text-primary-500 mt-1 h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
-									aria-hidden="true"
-								/>
-							</a>
-						{/if}
-					{/each}
-				</div>
+				{@render assetResourceList(activeAssets, activeBucket.slug, 'h2', true)}
 			{:else}
 				<div
 					class="border-surface-800 bg-surface-900 flex flex-col items-center justify-center border-2 px-6 py-12 text-center"
