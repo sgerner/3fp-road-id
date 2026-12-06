@@ -1045,8 +1045,15 @@ async function resolveGroupClaimStatusResult(serviceSupabase, groupId) {
  * @param {any} serviceSupabase
  * @param {string | null | undefined} userId
  * @param {string | null | undefined} groupId
+ * @param {{ allowSiteAdmin?: boolean }} [options]
  */
-async function resolveGroupManagementAccess(supabase, serviceSupabase, userId, groupId) {
+async function resolveGroupManagementAccess(
+	supabase,
+	serviceSupabase,
+	userId,
+	groupId,
+	{ allowSiteAdmin = true } = {}
+) {
 	if (!userId || !groupId) {
 		return { allowed: false, error: null, responseStatus: null };
 	}
@@ -1063,10 +1070,12 @@ async function resolveGroupManagementAccess(supabase, serviceSupabase, userId, g
 				.eq('group_id', groupId)
 				.eq('user_id', userId)
 				.in('role', ['owner', 'admin']),
-			db.from('profiles').select('admin').eq('user_id', userId).maybeSingle()
+			allowSiteAdmin
+				? db.from('profiles').select('admin').eq('user_id', userId).maybeSingle()
+				: Promise.resolve({ data: null, error: null, status: null })
 		]);
 
-		if (profileRes?.data?.admin === true) {
+		if (allowSiteAdmin && profileRes?.data?.admin === true) {
 			return { allowed: true, error: null, responseStatus: null };
 		}
 		if (Array.isArray(memberRes?.data) && memberRes.data.length > 0) {
@@ -1090,9 +1099,16 @@ async function resolveGroupManagementAccess(supabase, serviceSupabase, userId, g
  * @param {any} serviceSupabase
  * @param {string | null | undefined} userId
  * @param {string | null | undefined} groupId
+ * @param {{ allowSiteAdmin?: boolean }} [options]
  */
-export async function canUserManageGroupCore(supabase, serviceSupabase, userId, groupId) {
-	const result = await resolveGroupManagementAccess(supabase, serviceSupabase, userId, groupId);
+export async function canUserManageGroupCore(supabase, serviceSupabase, userId, groupId, options) {
+	const result = await resolveGroupManagementAccess(
+		supabase,
+		serviceSupabase,
+		userId,
+		groupId,
+		options
+	);
 	return result.allowed;
 }
 
@@ -1918,7 +1934,8 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		supabase,
 		serviceSupabase,
 		user.id,
-		group.id
+		group.id,
+		{ allowSiteAdmin: normalizedType !== 'ride' }
 	);
 	if (groupAccess.error) {
 		if (isMissingSponsorshipSchemaError(groupAccess.error)) {

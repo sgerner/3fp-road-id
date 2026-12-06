@@ -12,9 +12,11 @@ import { render } from 'svelte/server';
 import { build as buildVite } from 'vite';
 import { HOST_GROUP_STATUS, getHostGroupBadgeMeta } from '../groups/hostGroupDirectory.js';
 import {
+	canUserManageGroupCore,
 	createOrUpdateEventSponsorshipRequestCore,
 	listGroupSponsorshipRequestsCore,
-	reviewEventSponsorshipRequestCore
+	reviewEventSponsorshipRequestCore,
+	verifyPendingSponsorshipPreviewCore
 } from './eventSponsorshipsCore.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -115,6 +117,16 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 			canManage: false
 		},
 		{
+			id: 'group-external-2',
+			name: 'Sonoran Velo',
+			slug: 'sonoran-velo',
+			city: 'Scottsdale',
+			stateRegion: 'AZ',
+			status: HOST_GROUP_STATUS.EXTERNAL,
+			isClaimed: true,
+			canManage: false
+		},
+		{
 			id: 'group-unclaimed',
 			name: 'Mesa Commuters',
 			slug: 'mesa-commuters',
@@ -160,7 +172,35 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 	);
 	assert.equal(attachedResetButtons.length, 1);
 
-	// 3. Staged sponsorship request (including over an existing attached hostGroupId): renders staged org, Cancel + single Host independently button
+	// 3a. Staged sponsorship when hostGroupId is empty (unhosted staging): renders Cancel without Host independently, and omits Send sponsorship request
+	const unhostedStagedRender = render(HostOrganizationSelector, {
+		props: {
+			hostGroups,
+			hostGroupId: '',
+			sponsorshipGroupId: 'group-external',
+			sponsorshipMessage: 'Co-host request',
+			activeSponsorshipRequest: null
+		}
+	});
+	const unhostedStagedDoc = parseDocument(unhostedStagedRender.body);
+	const unhostedStagedResetButtons = findElements(
+		unhostedStagedDoc,
+		(el) => el.name === 'button' && /host independently/i.test(getTextContent(el))
+	);
+	const unhostedStagedCancelButtons = findElements(
+		unhostedStagedDoc,
+		(el) => el.name === 'button' && /^\s*cancel\s*$/i.test(getTextContent(el))
+	);
+	const unhostedStagedSendButtons = findElements(
+		unhostedStagedDoc,
+		(el) => el.name === 'button' && /send sponsorship request/i.test(getTextContent(el))
+	);
+	assert.equal(unhostedStagedResetButtons.length, 0);
+	assert.equal(unhostedStagedCancelButtons.length, 1);
+	assert.equal(unhostedStagedSendButtons.length, 0);
+	assert.match(getTextContent(unhostedStagedDoc), /Desert Wheelmen/);
+
+	// 3b. Staged sponsorship over an existing attached hostGroupId: renders staged org, Cancel + single Host independently button, and omits Send sponsorship request
 	const stagedRender = render(HostOrganizationSelector, {
 		props: {
 			hostGroups,
@@ -179,12 +219,17 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 		stagedDoc,
 		(el) => el.name === 'button' && /^\s*cancel\s*$/i.test(getTextContent(el))
 	);
+	const stagedSendButtons = findElements(
+		stagedDoc,
+		(el) => el.name === 'button' && /send sponsorship request/i.test(getTextContent(el))
+	);
 	assert.equal(stagedResetButtons.length, 1);
 	assert.equal(stagedCancelButtons.length, 1);
+	assert.equal(stagedSendButtons.length, 0);
 	assert.match(getTextContent(stagedDoc), /Desert Wheelmen/);
 	assert.doesNotMatch(stagedRender.body, /bg-surface-900/);
 
-	// 4. Pending sponsorship request: single "Cancel request" action, zero duplicate "Host independently" buttons
+	// 4a. Pending sponsorship request: single "Cancel request" action, zero duplicate "Host independently" buttons
 	const pendingRender = render(HostOrganizationSelector, {
 		props: {
 			hostGroups,
@@ -193,6 +238,7 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 			activeSponsorshipRequest: {
 				id: 'req-1',
 				status: 'pending',
+				groupId: 'group-external',
 				groupName: 'Desert Wheelmen',
 				message: 'Please sponsor'
 			}
@@ -209,6 +255,85 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 	);
 	assert.equal(pendingCancelButtons.length, 1);
 	assert.equal(pendingResetButtons.length, 0);
+
+	// 4b. Pending sponsorship + managed club selected: keeps Pending approval and Cancel request visible alongside managed club cancellation warning
+	const pendingWithManagedRender = render(HostOrganizationSelector, {
+		props: {
+			hostGroups,
+			hostGroupId: 'group-managed',
+			sponsorshipGroupId: '',
+			activeSponsorshipRequest: {
+				id: 'req-1',
+				status: 'pending',
+				groupId: 'group-external',
+				groupName: 'Desert Wheelmen',
+				message: 'Please sponsor'
+			}
+		}
+	});
+	const pendingWithManagedDoc = parseDocument(pendingWithManagedRender.body);
+	const pendingWithManagedText = getTextContent(pendingWithManagedDoc);
+	assert.match(pendingWithManagedText, /Pending approval/i);
+	assert.match(pendingWithManagedText, /Desert Wheelmen/);
+	assert.match(pendingWithManagedText, /Tempe Bicycle Action Group/);
+	assert.match(pendingWithManagedText, /will cancel your pending sponsorship request/i);
+	assert.equal(
+		findElements(
+			pendingWithManagedDoc,
+			(el) => el.name === 'button' && /cancel request/i.test(getTextContent(el))
+		).length,
+		1
+	);
+	assert.equal(
+		findElements(
+			pendingWithManagedDoc,
+			(el) => el.name === 'button' && /host independently/i.test(getTextContent(el))
+		).length,
+		1
+	);
+
+	// 4c. Pending sponsorship + staged replacement organization: stacks Pending approval + Cancel request above staged organization + Cancel
+	const pendingWithStagedRender = render(HostOrganizationSelector, {
+		props: {
+			hostGroups,
+			hostGroupId: '',
+			sponsorshipGroupId: 'group-external-2',
+			sponsorshipMessage: 'Replacement request',
+			activeSponsorshipRequest: {
+				id: 'req-1',
+				status: 'pending',
+				groupId: 'group-external',
+				groupName: 'Desert Wheelmen',
+				message: 'Please sponsor'
+			}
+		}
+	});
+	const pendingWithStagedDoc = parseDocument(pendingWithStagedRender.body);
+	const pendingWithStagedText = getTextContent(pendingWithStagedDoc);
+	assert.match(pendingWithStagedText, /Pending approval/i);
+	assert.match(pendingWithStagedText, /Desert Wheelmen/);
+	assert.match(pendingWithStagedText, /Sonoran Velo/);
+	assert.equal(
+		findElements(
+			pendingWithStagedDoc,
+			(el) => el.name === 'button' && /cancel request/i.test(getTextContent(el))
+		).length,
+		1
+	);
+	assert.equal(
+		findElements(
+			pendingWithStagedDoc,
+			(el) => el.name === 'button' && /^\s*cancel\s*$/i.test(getTextContent(el))
+		).length,
+		1
+	);
+	assert.equal(
+		findElements(
+			pendingWithStagedDoc,
+			(el) => el.name === 'button' && /host independently/i.test(getTextContent(el))
+		).length,
+		0
+	);
 
 	// 5. Declined sponsorship request: already under personal hosting (zero duplicate reset buttons) and renders decisionNote
 	const declinedRender = render(HostOrganizationSelector, {
@@ -433,7 +558,7 @@ test('GroupSponsorshipQueue hides 0 Pending badge, renders decision notes, and r
 	assert.equal(listed[0]?.decisionNote?.length, 1000);
 });
 
-test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 201, manage pages wire immediateSponsorshipMode and conditional queue, and logged-out new-event loads gate loadHostGroupDirectory', () => {
+test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 201, editors unify save-time sponsorship submission without inline send, and logged-out new-event loads gate loadHostGroupDirectory', () => {
 	const ridesApiSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/api/rides/+server.js'),
 		'utf8'
@@ -451,14 +576,35 @@ test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 
 		/\.\.\.\(includeSponsorshipWarning\s*&&\s*sponsorshipWarning\s*\?\s*\{\s*sponsorshipWarning\s*\}\s*:\s*\{\}\)/
 	);
 
+	const hostSelectorSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/groups/HostOrganizationSelector.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(hostSelectorSource, /immediateSponsorshipMode/);
+	assert.doesNotMatch(hostSelectorSource, /Send sponsorship request/);
+
 	const rideEditorSource = fs.readFileSync(
 		path.join(repoRoot, 'src/lib/components/ride/RideEditor.svelte'),
 		'utf8'
 	);
-	assert.match(rideEditorSource, /immediateSponsorshipMode=\{manageMode\}/);
+	assert.doesNotMatch(rideEditorSource, /immediateSponsorshipMode/);
 	assert.doesNotMatch(rideEditorSource, /preset-tonal-secondary/);
 	assert.match(rideEditorSource, /stashSponsorshipRecoveryHandoff\('ride'/);
 	assert.match(rideEditorSource, /consumeSponsorshipRecoveryHandoff\('ride'/);
+
+	const volunteerEditSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/[slug]/edit/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(volunteerEditSource, /immediateSponsorshipMode/);
+	assert.match(
+		volunteerEditSource,
+		/function computeFullStateSignature[\s\S]*?sponsorshipGroupId[\s\S]*?sponsorshipMessage/
+	);
+	assert.match(
+		volunteerEditSource,
+		/async function executeSave[\s\S]*?fetch\('\/api\/event-sponsorship-requests',\s*\{\s*method:\s*'POST'/
+	);
 
 	const groupManagePageSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/groups/[slug]/manage/+page.svelte'),
@@ -486,6 +632,255 @@ test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 
 		'utf8'
 	);
 	assert.match(volunteerNewServerSource, /if\s*\(\s*!userId\s*\)\s*\{[\s\S]*?hostGroups:\s*\[\]/);
+});
+
+test('site admins without group_members create and update ride sponsorships with 201/200 while direct club managers, volunteer admins, review queues, and draft previews keep expected access', async () => {
+	/** @type {Record<string, any[]>} */
+	const state = {
+		groups: [
+			{
+				id: 'group-claimed',
+				name: 'Desert Wheelmen',
+				slug: 'desert-wheelmen',
+				city: 'Phoenix',
+				state_region: 'AZ',
+				public_contact_email: 'club@example.org'
+			},
+			{
+				id: 'group-admin-owned',
+				name: 'Admin Cycling Club',
+				slug: 'admin-cycling-club',
+				city: 'Tempe',
+				state_region: 'AZ',
+				public_contact_email: 'adminclub@example.org'
+			}
+		],
+		group_members: [
+			{ group_id: 'group-claimed', user_id: 'club-owner-1', role: 'owner' },
+			{ group_id: 'group-admin-owned', user_id: 'club-owner-1', role: 'owner' },
+			{ group_id: 'group-admin-owned', user_id: 'site-admin-1', role: 'admin' }
+		],
+		profiles: [
+			{
+				user_id: 'site-admin-1',
+				full_name: 'Site Admin',
+				email: 'admin@3fp.org',
+				admin: true
+			},
+			{
+				user_id: 'club-owner-1',
+				full_name: 'Club Owner',
+				email: 'owner@example.org',
+				admin: false
+			}
+		],
+		activity_events: [
+			{
+				id: 'ride-admin-1',
+				activity_type: 'ride',
+				title: 'Admin Community Ride',
+				slug: 'admin-community-ride',
+				status: 'draft',
+				starts_at: '2026-12-18T15:00:00.000Z',
+				timezone: 'America/Phoenix',
+				host_user_id: 'site-admin-1',
+				created_by_user_id: 'site-admin-1',
+				host_group_id: null,
+				contact_email: 'admin@3fp.org'
+			}
+		],
+		volunteer_events: [
+			{
+				id: 'vol-admin-1',
+				title: 'Admin Volunteer Clinic',
+				slug: 'admin-volunteer-clinic',
+				status: 'draft',
+				event_start: '2026-12-19T15:00:00.000Z',
+				timezone: 'America/Phoenix',
+				host_user_id: 'site-admin-1',
+				created_by_user_id: 'site-admin-1',
+				host_group_id: null,
+				contact_email: 'admin@3fp.org'
+			}
+		],
+		activity_hosts: [],
+		volunteer_event_hosts: [],
+		event_sponsorship_requests: []
+	};
+
+	let nextReqNum = 1;
+	const mockClient = {
+		/** @param {string} table */
+		from(table) {
+			/** @type {Array<(row: any) => boolean>} */
+			const filters = [];
+			/** @type {any} */
+			let pendingInsert = null;
+			/** @type {any} */
+			let pendingUpdate = null;
+			/** @type {any} */
+			let headOptions = null;
+
+			const exec = () => {
+				const rows = state[table];
+				if (pendingInsert) {
+					const row = { id: `req-admin-${nextReqNum++}`, ...pendingInsert };
+					rows.push(row);
+					return { data: [row], count: 1, error: null };
+				}
+				const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+				if (pendingUpdate) {
+					for (const r of matched) Object.assign(r, pendingUpdate);
+				}
+				if (headOptions?.head) {
+					return { data: null, count: matched.length, error: null };
+				}
+				return { data: matched.map((r) => ({ ...r })), count: matched.length, error: null };
+			};
+
+			return {
+				/**
+				 * @param {any} _cols
+				 * @param {any} [options]
+				 */
+				select(_cols, options) {
+					headOptions = options || null;
+					return this;
+				},
+				/** @param {any} payload */
+				insert(payload) {
+					pendingInsert = payload;
+					return this;
+				},
+				/** @param {any} patch */
+				update(patch) {
+					pendingUpdate = patch;
+					return this;
+				},
+				/**
+				 * @param {string} col
+				 * @param {any} val
+				 */
+				eq(col, val) {
+					filters.push((r) => String(r[col] ?? '') === String(val ?? ''));
+					return this;
+				},
+				/**
+				 * @param {string} col
+				 * @param {any[]} vals
+				 */
+				in(col, vals) {
+					const set = new Set((vals ?? []).map(String));
+					filters.push((r) => set.has(String(r[col] ?? '')));
+					return this;
+				},
+				order() {
+					return this;
+				},
+				limit() {
+					return this;
+				},
+				maybeSingle() {
+					const res = exec();
+					return Promise.resolve({ data: res.data?.[0] ?? null, error: null });
+				},
+				single() {
+					const res = exec();
+					return Promise.resolve({ data: res.data?.[0] ?? null, error: null });
+				},
+				/**
+				 * @param {any} resolve
+				 * @param {any} reject
+				 */
+				then(resolve, reject) {
+					return Promise.resolve(exec()).then(resolve, reject);
+				}
+			};
+		}
+	};
+
+	// 1. Site admin without group_members creates (201) and updates (200) a ride sponsorship request
+	const createdRideSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'site-admin-1', email: 'admin@3fp.org' },
+		eventType: 'ride',
+		eventId: 'ride-admin-1',
+		groupId: 'group-claimed',
+		message: 'Initial co-host note',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(createdRideSponsorship.ok, true);
+	assert.equal(createdRideSponsorship.status, 201);
+
+	const updatedRideSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'site-admin-1', email: 'admin@3fp.org' },
+		eventType: 'ride',
+		eventId: 'ride-admin-1',
+		groupId: 'group-claimed',
+		message: 'Updated co-host note',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(updatedRideSponsorship.ok, true);
+	assert.equal(updatedRideSponsorship.status, 200);
+	assert.equal(updatedRideSponsorship.data?.message, 'Updated co-host note');
+
+	// 2. Site admin WITH direct group_members role on a ride still receives 409 GROUP_ALREADY_MANAGED
+	const directManagedRideSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'site-admin-1', email: 'admin@3fp.org' },
+		eventType: 'ride',
+		eventId: 'ride-admin-1',
+		groupId: 'group-admin-owned',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(directManagedRideSponsorship.ok, false);
+	assert.equal(directManagedRideSponsorship.status, 409);
+	assert.equal(directManagedRideSponsorship.code, 'GROUP_ALREADY_MANAGED');
+
+	// 3. Site admin on a volunteer event still receives 409 GROUP_ALREADY_MANAGED (can attach directly)
+	const volunteerAdminSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'site-admin-1', email: 'admin@3fp.org' },
+		eventType: 'volunteer',
+		eventId: 'vol-admin-1',
+		groupId: 'group-claimed',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(volunteerAdminSponsorship.ok, false);
+	assert.equal(volunteerAdminSponsorship.status, 409);
+	assert.equal(volunteerAdminSponsorship.code, 'GROUP_ALREADY_MANAGED');
+
+	// 4. Site admin keeps access for group management checks, draft previews, and sponsorship review queues
+	assert.equal(
+		await canUserManageGroupCore(mockClient, mockClient, 'site-admin-1', 'group-claimed'),
+		true
+	);
+	const preview = await verifyPendingSponsorshipPreviewCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		userId: 'site-admin-1',
+		eventType: 'ride',
+		slug: 'admin-community-ride'
+	});
+	assert.equal(preview?.request?.groupId, 'group-claimed');
+
+	const reviewedByAdmin = await reviewEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'site-admin-1', email: 'admin@3fp.org' },
+		groupSlug: 'desert-wheelmen',
+		requestId: 'req-admin-1',
+		decision: 'decline',
+		decisionNote: 'Reviewed by site admin',
+		invalidateGroupCacheFn: () => {},
+		sendEmailFn: async () => {}
+	});
+	assert.equal(reviewedByAdmin.ok, true);
 });
 
 /**
@@ -619,6 +1014,11 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 						});
 					}
 				};
+			} else if (flow === 'volunteer-edit') {
+				mount(VolunteerEditPage, {
+					target,
+					props: { data: cfg.editData }
+				});
 			} else {
 				let currentApp = mount(VolunteerNewPage, {
 					target,
@@ -770,7 +1170,12 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 				const fixtureData = fixtures.get(id) || {};
 				const { handleApi: _omitHandler, ...serializableFixture } = fixtureData;
 				const serialized = JSON.stringify(serializableFixture).replace(/</g, '\\u003c');
-				const flow = url.pathname === '/__test/ride-flow' ? 'ride' : 'volunteer';
+				const flow =
+					url.pathname === '/__test/ride-flow'
+						? 'ride'
+						: url.pathname === '/__test/volunteer-edit-flow'
+							? 'volunteer-edit'
+							: 'volunteer';
 				const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," />${harnessCss ? '<link rel="stylesheet" href="/__harness.css" />' : ''}</head>
 <body>
@@ -1225,6 +1630,205 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 			groupId: 'group-external',
 			message: 'Volunteer note preserved with throwing storage'
 		});
+
+		await context.close();
+	}
+
+	// 4. Direct /volunteer/[slug]/edit: staging marks dirty, failed event save preserves host_group_id, failed sponsorship POST shows retry warning, Save changes / Save draft submit sponsorship, and pending request stays visible when selecting a managed club
+	for (const initialStatus of ['published', 'draft']) {
+		const context = await browser.newContext();
+		/** @type {any[]} */
+		const eventUpdates = [];
+		/** @type {any[]} */
+		const sponsorshipPosts = [];
+		/** @type {any[]} */
+		const sponsorshipDeletes = [];
+		let failNextEventPut = initialStatus === 'published';
+		let failNextSponsorshipPost = true;
+
+		const fixtureId = registerFixture({
+			/**
+			 * @param {http.IncomingMessage} req
+			 * @param {http.ServerResponse} res
+			 * @param {URL} url
+			 * @param {string} rawBody
+			 * @param {(res: http.ServerResponse, status: number, body: any) => void} replyJson
+			 */
+			handleApi(req, res, url, rawBody, replyJson) {
+				if (url.pathname.startsWith('/api/v1/')) {
+					if (req.method === 'GET') {
+						replyJson(res, 200, { data: [] });
+						return;
+					}
+					if (
+						(url.pathname.includes('/volunteer-events/') ||
+							url.pathname.includes('/volunteer_events/')) &&
+						req.method === 'PUT'
+					) {
+						const body = JSON.parse(rawBody || '{}');
+						eventUpdates.push(body);
+						if (failNextEventPut) {
+							failNextEventPut = false;
+							replyJson(res, 500, { error: 'Simulated event update failure.' });
+							return;
+						}
+						replyJson(res, 200, {
+							data: {
+								id: 'vol-edit-1',
+								slug: 'kids-learn-to-ride',
+								title: body.title || 'Kids Learn to Ride',
+								status: body.status || initialStatus,
+								host_group_id: body.host_group_id ?? null
+							}
+						});
+						return;
+					}
+					replyJson(res, 200, { data: {} });
+					return;
+				}
+				if (url.pathname === '/api/event-sponsorship-requests' && req.method === 'POST') {
+					const body = JSON.parse(rawBody || '{}');
+					sponsorshipPosts.push(body);
+					if (failNextSponsorshipPost) {
+						failNextSponsorshipPost = false;
+						replyJson(res, 503, { error: 'Sponsorship queue temporarily unreachable.' });
+						return;
+					}
+					replyJson(res, 201, {
+						data: {
+							id: 'req-edit-pending-1',
+							status: 'pending',
+							groupId: body.groupId,
+							groupName: 'Desert Wheelmen',
+							message: body.message
+						}
+					});
+					return;
+				}
+				if (url.pathname === '/api/event-sponsorship-requests' && req.method === 'DELETE') {
+					sponsorshipDeletes.push(JSON.parse(rawBody || '{}'));
+					replyJson(res, 200, { ok: true });
+					return;
+				}
+				replyJson(res, 200, { data: {} });
+			},
+			editData: {
+				hostGroups,
+				ownerGroupIds: ['group-managed'],
+				eventTypes: [
+					{ slug: 'ride', event_type: 'Community Ride', description: 'Group ride support' }
+				],
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' },
+				isAdmin: false,
+				event: {
+					id: 'vol-edit-1',
+					slug: 'kids-learn-to-ride',
+					title: 'Kids Learn to Ride',
+					summary: 'Youth rodeo',
+					description: 'Safety clinic and obstacle course',
+					event_type_slug: 'ride',
+					host_group_id: initialStatus === 'published' ? 'group-managed' : null,
+					event_start: '2026-12-20T16:00:00.000Z',
+					event_end: '2026-12-20T19:00:00.000Z',
+					timezone: 'America/Phoenix',
+					status: initialStatus
+				},
+				opportunities: [],
+				customQuestions: [],
+				eventEmails: [],
+				activeSponsorshipRequest: null
+			}
+		});
+
+		const page = await gotoFixturePage(
+			context,
+			`${baseUrl}/__test/volunteer-edit-flow?id=${fixtureId}`
+		);
+
+		const actionBar = page.locator('#volunteer-form-action-bar');
+		assert.match(await actionBar.innerText(), /All changes saved/i);
+
+		// Stage Desert Wheelmen -> dirty state updates immediately, no inline Send sponsorship request button
+		await page.locator('#volunteer-host-organization').click();
+		await page.getByRole('option', { name: /Desert Wheelmen/i }).click();
+		await page
+			.locator('#volunteer-host-organization-sponsorship-note')
+			.fill('Youth rodeo marshals note');
+
+		assert.match(await actionBar.innerText(), /Unsaved changes/i);
+		assert.equal(await page.getByRole('button', { name: /Send sponsorship request/i }).count(), 0);
+		if (initialStatus === 'draft') {
+			assert.equal(await page.getByRole('button', { name: 'Host independently' }).count(), 0);
+		} else {
+			assert.equal(await page.getByRole('button', { name: 'Host independently' }).count(), 1);
+		}
+
+		const primarySaveButton =
+			initialStatus === 'published'
+				? actionBar.getByRole('button', { name: 'Save changes', exact: true })
+				: actionBar.getByRole('button', { name: 'Save draft', exact: true });
+
+		if (initialStatus === 'published') {
+			// Failed save preserves existing host_group_id ('group-managed') when user cancels staging
+			await primarySaveButton.click();
+			await page.getByRole('alert').waitFor({ state: 'visible' });
+			assert.equal(sponsorshipPosts.length, 0);
+			await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+			assert.equal(
+				await page.getByText('Tempe Bicycle Action Group', { exact: true }).isVisible(),
+				true
+			);
+			assert.match(await actionBar.innerText(), /All changes saved/i);
+
+			// Re-stage Desert Wheelmen for the sponsorship POST failure & save success checks
+			await page.locator('#volunteer-host-organization').click();
+			await page.getByRole('option', { name: /Desert Wheelmen/i }).click();
+			await page
+				.locator('#volunteer-host-organization-sponsorship-note')
+				.fill('Youth rodeo marshals note');
+		}
+
+		// Save event succeeds, POST /api/event-sponsorship-requests fails -> retains staged values and shows Retry sponsorship request
+		await primarySaveButton.click();
+		const warningAlert = page.getByRole('alert').first();
+		await warningAlert.waitFor({ state: 'visible' });
+		assert.match(await warningAlert.innerText(), /Sponsorship queue temporarily unreachable/i);
+		assert.equal(
+			await page.getByRole('button', { name: /Retry sponsorship request/i }).isVisible(),
+			true
+		);
+		assert.equal(
+			await page.locator('#volunteer-host-organization-sponsorship-note').inputValue(),
+			'Youth rodeo marshals note'
+		);
+
+		// Saving again via the primary save bar posts the staged sponsorship and updates activeSponsorshipRequest
+		await primarySaveButton.click();
+		await page.getByRole('button', { name: 'Cancel request', exact: true }).waitFor({
+			state: 'visible'
+		});
+		assert.equal(sponsorshipPosts.length, 2);
+		assert.deepEqual(sponsorshipPosts[1], {
+			eventType: 'volunteer',
+			eventId: 'vol-edit-1',
+			groupId: 'group-external',
+			message: 'Youth rodeo marshals note'
+		});
+		assert.match(await actionBar.innerText(), /All changes saved/i);
+
+		// Selecting a managed club while pending keeps Pending approval and Cancel request visible alongside warning
+		await page.locator('#volunteer-host-organization').click();
+		await page.getByRole('option', { name: /Tempe Bicycle Action Group/i }).click();
+		assert.equal(
+			await page.getByRole('button', { name: 'Cancel request', exact: true }).isVisible(),
+			true
+		);
+		assert.equal(await page.getByText(/Pending approval/i).isVisible(), true);
+		assert.equal(
+			await page.getByText(/will cancel your pending sponsorship request/i).isVisible(),
+			true
+		);
+		assert.match(await actionBar.innerText(), /Unsaved changes/i);
 
 		await context.close();
 	}
