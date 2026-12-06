@@ -1880,40 +1880,52 @@
 	</div>
 {/snippet}
 
-{#snippet customAmountInputWrapper()}
+{#snippet customAmountInputWrapper(disabled = false, billingType = selectedTier?.billing_type)}
 	<div class="custom-amount-wrapper">
 		<div class="custom-amount-input">
 			<span class="custom-prefix">$</span>
 			<input
 				class="custom-input"
 				type="number"
-				aria-label={`Your ${selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
+				aria-label={`Your ${billingType === 'one_time' ? 'one-time' : selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
 				min={(Math.max(0, selectedTierMinAmountCents) / 100).toFixed(2)}
 				step="0.01"
 				inputmode="decimal"
 				placeholder="0.00"
+				{disabled}
+				readonly={disabled}
 				value={selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput}
 				onclick={(event) => event.stopPropagation()}
 				oninput={(event) => handleCustomAmountTyping(selectedBillingInterval, event)}
 			/>
-			<span class="custom-suffix">/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span>
+			<span class="custom-suffix"
+				>{billingType === 'one_time'
+					? 'one-time'
+					: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
+			>
 		</div>
 		{#if selectedTierMinAmountCents > 0}
 			<p class="custom-minimum">
-				Minimum {formatMembershipPrice(selectedTierMinAmountCents)}/{selectedBillingInterval ===
-				'year'
-					? 'year'
-					: 'month'}
+				Minimum {formatMembershipPrice(selectedTierMinAmountCents)}{billingType === 'one_time'
+					? ' one-time'
+					: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}
 			</p>
 		{/if}
 	</div>
 {/snippet}
 
-{#snippet membershipTiersGrid(mode, currentTierId, disabled = false, showPopularBadge = false)}
+{#snippet membershipTiersGrid(
+	mode,
+	currentTierId,
+	disabled = false,
+	showPopularBadge = false,
+	lockPrivateApplication = false
+)}
 	<div class="tiers-grid">
 		{#each tiers as tier, i (tier.id)}
 			{@const isCurrent = mode === 'upgrade' && currentTierId === tier.id}
 			{@const isSelected = selectedTierId === tier.id}
+			{@const isLockedOut = lockPrivateApplication && isApplicationTierLocked && !isSelected}
 			{@const allowsCustomForSelected =
 				mode === 'upgrade' ? Boolean(tier.allow_custom_amount) : selectedTierAllowsCustom}
 			{@const TierIcon = getTierIcon(i)}
@@ -1928,10 +1940,16 @@
 				class="tier-card"
 				class:current={isCurrent}
 				class:selected={isSelected && (!isCurrent || hasSelectedMembershipChange)}
+				class:locked-out={isLockedOut}
 				onclick={() => selectTier(tier)}
-				{disabled}
+				disabled={disabled || isLockedOut}
+				aria-disabled={isLockedOut}
 			>
-				{#if showPopularBadge && i === 1 && tiers.length > 1}
+				{#if lockPrivateApplication && isSelected && isApplicationTierLocked}
+					<span class="chip preset-filled-primary-500 absolute -top-2 right-3">
+						{hasPendingPrivateApplication ? 'Requested' : 'Approved'}
+					</span>
+				{:else if showPopularBadge && i === 1 && tiers.length > 1}
 					<span class="chip preset-filled-secondary-500 absolute -top-2 right-3">Popular</span>
 				{/if}
 				<div class="tier-card-header">
@@ -1955,7 +1973,9 @@
 							{#if customCents > 0}
 								<span class="tier-price">{formatMembershipPrice(customCents)}</span>
 								<span class="tier-period"
-									>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+									>{tier.billing_type === 'one_time'
+										? ' one-time'
+										: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 								>
 							{:else}
 								<span class="tier-price"
@@ -1965,7 +1985,9 @@
 						{:else if mode !== 'upgrade' && tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
 							<span class="tier-price">Custom</span>
 							<span class="tier-period"
-								>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
+								>{tier.billing_type === 'one_time'
+									? ' one-time'
+									: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
 							>
 						{:else if isFreeOrOneTimeMembershipTier(tier)}
 							<span class="tier-price">Free</span>
@@ -2007,7 +2029,10 @@
 				</div>
 
 				{#if isSelected && allowsCustomForSelected}
-					{@render customAmountInputWrapper()}
+					{@render customAmountInputWrapper(
+						lockPrivateApplication && isApplicationCustomAmountLocked,
+						tier.billing_type
+					)}
 				{/if}
 
 				{#if isCurrent}
@@ -2545,146 +2570,7 @@
 						{/if}
 
 						<!-- Tiers Grid -->
-						<div class="tiers-grid">
-							{#each tiers as tier, i (tier.id)}
-								{@const isSelected = selectedTierId === tier.id}
-								{@const isLockedOut = isApplicationTierLocked && !isSelected}
-								{@const TierIcon = getTierIcon(i)}
-								{@const monthlyPrice = getTierPrice(tier, 'month')}
-								{@const annualPrice = getTierPrice(tier, 'year')}
-								{@const savings = calculateSavings(
-									tier.monthly_amount_cents || tier.amount_cents,
-									tier.annual_amount_cents
-								)}
-								<button
-									type="button"
-									class="tier-card"
-									class:selected={isSelected}
-									class:locked-out={isLockedOut}
-									disabled={isLockedOut}
-									aria-disabled={isLockedOut}
-									onclick={() => selectTier(tier)}
-								>
-									{#if isSelected && isApplicationTierLocked}
-										<span class="chip preset-filled-primary-500 absolute -top-2 right-3">
-											{hasPendingPrivateApplication ? 'Requested' : 'Approved'}
-										</span>
-									{:else if i === 1 && tiers.length > 1}
-										<span class="chip preset-filled-secondary-500 absolute -top-2 right-3"
-											>Popular</span
-										>
-									{/if}
-									<div class="tier-card-header">
-										<div class="tier-icon bg-primary-500 text-surface-950">
-											<TierIcon class="h-4 w-4 text-white" />
-										</div>
-										<div class="tier-info">
-											<div class="tier-name">{tier.name}</div>
-											{#if tier.description}
-												<div class="tier-description">{tier.description}</div>
-											{/if}
-										</div>
-									</div>
-
-									<div class="tier-pricing">
-										<div class="tier-price-row">
-											{#if isSelected && selectedTierAllowsCustom}
-												{@const customValue =
-													selectedBillingInterval === 'year'
-														? customAnnualInput
-														: customMonthlyInput}
-												{@const customCents = customValue
-													? Math.round(parseFloat(customValue) * 100)
-													: 0}
-												{#if customCents > 0}
-													<span class="tier-price">{formatMembershipPrice(customCents)}</span>
-													<span class="tier-period"
-														>{tier.billing_type === 'one_time'
-															? ' one-time'
-															: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
-													>
-												{:else}
-													<span class="tier-price">Enter amount</span>
-												{/if}
-											{:else if tier.allow_custom_amount === true && annualPrice === 'Free' && monthlyPrice === 'Free'}
-												<span class="tier-price">Custom</span>
-												<span class="tier-period"
-													>{tier.billing_type === 'one_time'
-														? ' one-time'
-														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
-												>
-											{:else if isFreeOrOneTimeMembershipTier(tier)}
-												<span class="tier-price">Free</span>
-											{:else if tier.billing_type === 'one_time'}
-												<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
-												<span class="tier-period"> one-time</span>
-											{:else}
-												<span class="tier-price"
-													>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-														? annualPrice
-														: monthlyPrice}</span
-												>
-												<span class="tier-period"
-													>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
-														? 'year'
-														: 'month'}</span
-												>
-											{/if}
-										</div>
-										{#if selectedBillingInterval === 'month' && tier.billing_type !== 'one_time' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
-											<div class="tier-annual-option">
-												or {annualPrice}/year
-												{#if savings > 0}
-													<span
-														class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
-														>Save {savings}% annually</span
-													>
-												{/if}
-											</div>
-										{/if}
-									</div>
-
-									{#if isSelected && selectedTierAllowsCustom}
-										<div class="custom-amount-wrapper">
-											<div class="custom-amount-input">
-												<span class="custom-prefix">$</span>
-												<input
-													class="custom-input"
-													type="number"
-													aria-label={`Your ${tier.billing_type === 'one_time' ? 'one-time' : selectedBillingInterval === 'year' ? 'annual' : 'monthly'} contribution`}
-													min={(Math.max(0, selectedTierMinAmountCents) / 100).toFixed(2)}
-													step="0.01"
-													inputmode="decimal"
-													placeholder="0.00"
-													disabled={isApplicationCustomAmountLocked}
-													readonly={isApplicationCustomAmountLocked}
-													value={selectedBillingInterval === 'year'
-														? customAnnualInput
-														: customMonthlyInput}
-													onclick={(event) => event.stopPropagation()}
-													oninput={(event) =>
-														handleCustomAmountTyping(selectedBillingInterval, event)}
-												/>
-												<span class="custom-suffix"
-													>{tier.billing_type === 'one_time'
-														? 'one-time'
-														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}</span
-												>
-											</div>
-											{#if selectedTierMinAmountCents > 0}
-												<p class="custom-minimum">
-													Minimum {formatMembershipPrice(
-														selectedTierMinAmountCents
-													)}{tier.billing_type === 'one_time'
-														? ' one-time'
-														: `/${selectedBillingInterval === 'year' ? 'year' : 'month'}`}
-												</p>
-											{/if}
-										</div>
-									{/if}
-								</button>
-							{/each}
-						</div>
+						{@render membershipTiersGrid('join', null, false, true, true)}
 					{/if}
 				</section>
 
