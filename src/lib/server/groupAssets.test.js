@@ -143,6 +143,20 @@ test('active photo thumbnails stay in view and asset navigation aligns its selec
 	assert.match(manager, /data-scroll-active=\{isActive \? 'true' : undefined\}/);
 	assert.match(assetsPage, /use:horizontalScrollAlign=\{activeCategory\}/);
 	assert.match(assetsPage, /resolveActiveThumbnailScrollLeft/);
+	assert.match(assetsPage, /\{#snippet photoBucketGrid\(/);
+	assert.match(assetsPage, /\{#snippet assetMetadataRow\(/);
+	assert.match(assetsPage, /\{#snippet assetResourceList\(/);
+	assert.equal((assetsPage.match(/class="photo-grid"/g) || []).length, 1);
+	assert.equal((assetsPage.match(/aria-disabled="true"/g) || []).length, 1);
+	assert.equal((assetsPage.match(/tracking-wide uppercase/g) || []).length, 1);
+
+	assert.match(manager, /\{#snippet deleteAssetForm\(/);
+	assert.match(manager, /\{#snippet saveAssetButton\(/);
+	assert.match(manager, /\{#snippet updateAssetForm\(/);
+	assert.equal((manager.match(/action="\?\/updateAsset"/g) || []).length, 1);
+	const managerWithoutDialog = manager.replace(/<dialog\b[\s\S]*?<\/dialog>/g, '');
+	assert.equal((managerWithoutDialog.match(/action="\?\/deleteAsset"/g) || []).length, 1);
+
 	assert.match(showcase, /resolveActiveThumbnailScrollLeft/);
 	assert.match(showcase, /bind:this=\{photoLightboxThumbnailsEl\}/);
 	assert.match(showcase, /aria-current=\{photoLightboxIndex === index \? 'true' : undefined\}/);
@@ -922,7 +936,7 @@ test('SSR renders filtered microsite and group assets routes with search values 
 		}
 	});
 	assert.match(groupFilesSsr.body, /id="group-asset-search"[^>]*value="Bylaws"/);
-	assert.match(groupFilesSsr.body, /Club Bylaws 2026/);
+	assert.match(groupFilesSsr.body, /<h2[^>]*>\s*Club Bylaws 2026(?:<!---->)*\s*<\/h2>/);
 	assert.doesNotMatch(groupFilesSsr.body, /Ride Waiver Form/);
 	assert.match(
 		groupFilesSsr.body,
@@ -958,11 +972,72 @@ test('SSR renders filtered microsite and group assets routes with search values 
 		}
 	});
 	assert.match(groupAllSsr.body, /Bylaws Signing Ride Photo/);
-	assert.match(groupAllSsr.body, /Club Bylaws 2026/);
-	assert.match(groupAllSsr.body, /Bylaws Reference Archive/);
+	assert.match(groupAllSsr.body, /<h3[^>]*>\s*Club Bylaws 2026(?:<!---->)*\s*<\/h3>/);
+	assert.match(groupAllSsr.body, /<h3[^>]*>\s*Bylaws Reference Archive(?:<!---->)*\s*<\/h3>/);
 	assert.doesNotMatch(groupAllSsr.body, /Tempe Sunset Social/);
 	assert.doesNotMatch(groupAllSsr.body, /Ride Waiver Form/);
 	assert.doesNotMatch(groupAllSsr.body, /City Bike Map/);
+
+	const bucketsWithUnavailable = groupGroupAssetsByBucket([
+		{
+			id: 'unrecoverable-pdf',
+			title: 'Legacy Bylaws Archive',
+			description: 'Archived governance scan',
+			asset_kind: 'file',
+			bucket_id: 'group-assets',
+			mime_type: 'application/pdf',
+			file_name: 'legacy-bylaws.pdf',
+			size_bytes: 51200,
+			file_url:
+				'https://supabase.3fp.org/storage/v1/object/public/group-assets/groups/tbag/files/legacy.pdf',
+			metadata: { bucket: 'files' }
+		}
+	]);
+	globalThis.__GROUP_ASSET_TEST_SSR_URL = new URL(
+		'https://3fp.org/groups/tempe-bicycle-action-group/assets?bucket=all'
+	);
+	const unavailableAllSsr = render(GroupAssetsPage, {
+		props: {
+			data: {
+				group: {
+					id: 'group-tbag',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					logo_url: ''
+				},
+				buckets: bucketsWithUnavailable,
+				active_bucket: 'all',
+				q: '',
+				can_edit: false
+			}
+		}
+	});
+	assert.match(unavailableAllSsr.body, /aria-disabled="true"/);
+	assert.match(unavailableAllSsr.body, /<h3[^>]*>\s*Legacy Bylaws Archive(?:<!---->)*\s*<\/h3>/);
+	assert.match(unavailableAllSsr.body, /Unavailable/);
+	assert.match(unavailableAllSsr.body, /legacy-bylaws\.pdf/);
+
+	globalThis.__GROUP_ASSET_TEST_SSR_URL = new URL(
+		'https://3fp.org/groups/tempe-bicycle-action-group/assets?bucket=files'
+	);
+	const unavailableFilesSsr = render(GroupAssetsPage, {
+		props: {
+			data: {
+				group: {
+					id: 'group-tbag',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					logo_url: ''
+				},
+				buckets: bucketsWithUnavailable,
+				active_bucket: 'files',
+				q: '',
+				can_edit: false
+			}
+		}
+	});
+	assert.match(unavailableFilesSsr.body, /aria-disabled="true"/);
+	assert.match(unavailableFilesSsr.body, /<h2[^>]*>\s*Legacy Bylaws Archive(?:<!---->)*\s*<\/h2>/);
 });
 
 test('Playwright verifies unified asset manager forms, empty state copy, direct showcase search, and native dialog focus restoration', async (t) => {
