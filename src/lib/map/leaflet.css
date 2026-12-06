@@ -234,6 +234,43 @@
 	z-index: 1000 !important;
 }
 
+.accessible-map-shell .map-cluster-btn.widget-cluster-btn,
+.theme-light .accessible-map-shell .map-cluster-btn {
+	border: 3px solid #0c1526;
+	background-color: var(--widget-accent, #0e7490);
+	color: #ffffff;
+}
+
+.accessible-map-shell .map-cluster-btn.widget-cluster-btn:hover,
+.theme-light .accessible-map-shell .map-cluster-btn:hover {
+	background-color: #0c1526;
+	color: #ffffff;
+	border-color: var(--widget-accent, #0e7490);
+}
+
+.theme-dark .accessible-map-shell .map-cluster-btn.widget-cluster-btn,
+.theme-dark .accessible-map-shell .map-cluster-btn {
+	border: 3px solid #07101e;
+	background-color: var(--widget-accent, #22d3ee);
+	color: #07101e;
+}
+
+.theme-dark .accessible-map-shell .map-cluster-btn.widget-cluster-btn:hover,
+.theme-dark .accessible-map-shell .map-cluster-btn:hover {
+	background-color: #0f1d30;
+	color: var(--widget-accent, #22d3ee);
+	border-color: var(--widget-accent, #22d3ee);
+}
+
+.accessible-map-shell .map-cluster-btn.widget-cluster-btn:focus-visible,
+.theme-light .accessible-map-shell .map-cluster-btn:focus-visible,
+.theme-dark .accessible-map-shell .map-cluster-btn:focus-visible {
+	outline: 3px solid #09090b;
+	outline-offset: 2px;
+	box-shadow: 0 0 0 2px #ffffff;
+	z-index: 1000 !important;
+}
+
 @media (pointer: coarse) {
 	.accessible-map-shell .leaflet-bar,
 	.accessible-map-shell .leaflet-touch .leaflet-bar {
