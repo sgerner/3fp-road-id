@@ -1110,14 +1110,18 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 				barLeft: prevRect.left,
 				barRight: nextRect.right,
 				statusText: status.textContent?.replace(/\s+/g, ' ').trim(),
-				prevDisabled: /** @type {HTMLButtonElement} */ (prev).disabled,
-				nextDisabled: /** @type {HTMLButtonElement} */ (next).disabled
+				prevHtmlDisabled: /** @type {HTMLButtonElement} */ (prev).disabled,
+				nextHtmlDisabled: /** @type {HTMLButtonElement} */ (next).disabled,
+				prevAriaDisabled: prev.getAttribute('aria-disabled'),
+				nextAriaDisabled: next.getAttribute('aria-disabled')
 			};
 		});
 		assert.ok(idlePaginationLayout, 'expected <nav aria-label="Group pages"> to exist');
 		assert.equal(idlePaginationLayout.statusText, 'Page 1 of 3');
-		assert.equal(idlePaginationLayout.prevDisabled, true);
-		assert.equal(idlePaginationLayout.nextDisabled, false);
+		assert.equal(idlePaginationLayout.prevHtmlDisabled, false);
+		assert.equal(idlePaginationLayout.nextHtmlDisabled, false);
+		assert.equal(idlePaginationLayout.prevAriaDisabled, 'true');
+		assert.equal(idlePaginationLayout.nextAriaDisabled, 'false');
 		assert.ok(Math.abs(idlePaginationLayout.prevTop - idlePaginationLayout.statusTop) <= 1);
 		assert.ok(Math.abs(idlePaginationLayout.prevTop - idlePaginationLayout.nextTop) <= 1);
 		assert.ok(idlePaginationLayout.prevHeight >= 44);
@@ -1126,7 +1130,7 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 		assert.ok(idlePaginationLayout.barLeft >= 23, `barLeft=${idlePaginationLayout.barLeft}`);
 		assert.ok(idlePaginationLayout.barRight <= 352, `barRight=${idlePaginationLayout.barRight}`);
 
-		// 3. Paging pushes history, keeps single-row bar during loading spinner, and scrolls cards below sticky header
+		// 3. Paging pushes history, keeps single-row bar and button focus during loading spinner, skips scroll while focused inside <nav>, and scrolls cards below sticky header on search submit
 		await page.evaluate(() => {
 			const orig = Element.prototype.scrollIntoView;
 			/** @type {any} */ (window).__SCROLL_CALLS = [];
@@ -1159,28 +1163,29 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 			const nav = /** @type {HTMLElement} */ (
 				document.querySelector('nav[aria-label="Group pages"]')
 			);
-			const prevRect = /** @type {HTMLElement} */ (
-				nav.querySelector('button:first-of-type')
-			).getBoundingClientRect();
-			const statusRect = /** @type {HTMLElement} */ (
-				nav.querySelector('[aria-current="page"]')
-			).getBoundingClientRect();
-			const nextRect = /** @type {HTMLElement} */ (
-				nav.querySelector('button:last-of-type')
-			).getBoundingClientRect();
+			const prevEl = /** @type {HTMLButtonElement} */ (nav.querySelector('button:first-of-type'));
+			const statusEl = /** @type {HTMLElement} */ (nav.querySelector('[aria-current="page"]'));
+			const nextEl = /** @type {HTMLButtonElement} */ (nav.querySelector('button:last-of-type'));
+			const prevRect = prevEl.getBoundingClientRect();
+			const statusRect = statusEl.getBoundingClientRect();
+			const nextRect = nextEl.getBoundingClientRect();
 			return {
 				sameRow:
 					Math.abs(prevRect.top - statusRect.top) <= 1 &&
 					Math.abs(prevRect.top - nextRect.top) <= 1,
 				barRight: nextRect.right,
 				scrollWidth: document.documentElement.scrollWidth,
-				scrollCallsWhileLoading: /** @type {any} */ (window).__SCROLL_CALLS.length
+				scrollCallsWhileLoading: /** @type {any} */ (window).__SCROLL_CALLS.length,
+				nextFocusedWhileLoading: document.activeElement === nextEl,
+				nextAriaDisabledWhileLoading: nextEl.getAttribute('aria-disabled')
 			};
 		});
 		assert.equal(loadingPaginationLayout.sameRow, true);
 		assert.ok(loadingPaginationLayout.barRight <= 352);
 		assert.ok(loadingPaginationLayout.scrollWidth <= 375);
 		assert.equal(loadingPaginationLayout.scrollCallsWhileLoading, 0);
+		assert.equal(loadingPaginationLayout.nextFocusedWhileLoading, true);
+		assert.equal(loadingPaginationLayout.nextAriaDisabledWhileLoading, 'true');
 
 		await page.evaluate(() => {
 			const release = /** @type {any} */ (window).__RELEASE_NAV_GATE;
@@ -1188,27 +1193,32 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 			release();
 		});
 
-		await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length === 1);
+		await page.waitForFunction(
+			() =>
+				window.location.search === '?page=2' &&
+				document
+					.querySelector('nav[aria-label="Group pages"] [aria-current="page"]')
+					?.textContent?.includes('Page 2 of 3')
+		);
+		await page.waitForTimeout(30);
 
 		const page2Metrics = await page.evaluate(() => {
 			const calls = /** @type {any[]} */ (/** @type {any} */ (window).__GOTO_CALLS);
 			const scrollCalls = /** @type {any[]} */ (/** @type {any} */ (window).__SCROLL_CALLS);
-			const status = /** @type {HTMLElement} */ (
-				document.querySelector('nav[aria-label="Group pages"] [aria-current="page"]')
+			const nav = /** @type {HTMLElement} */ (
+				document.querySelector('nav[aria-label="Group pages"]')
 			);
+			const nextEl = /** @type {HTMLButtonElement} */ (nav.querySelector('button:last-of-type'));
+			const status = /** @type {HTMLElement} */ (nav.querySelector('[aria-current="page"]'));
 			const firstHeading = document.querySelector('#group-list h3')?.textContent?.trim();
-			const cardsWrapper = /** @type {HTMLElement} */ (
-				document.querySelector('#group-list .scroll-mt-\\[var\\(--app-header-height\\)\\]') ||
-					document.querySelectorAll('#group-list > div')[1]
-			);
 			return {
 				href: window.location.pathname + window.location.search,
 				historyLength: window.history.length,
 				lastGoto: calls[calls.length - 1],
-				lastScroll: scrollCalls[scrollCalls.length - 1],
+				scrollCallsCount: scrollCalls.length,
+				nextFocusedAfterNav: document.activeElement === nextEl,
 				statusText: status.textContent?.replace(/\s+/g, ' ').trim(),
-				firstHeading,
-				cardsTop: cardsWrapper.getBoundingClientRect().top
+				firstHeading
 			};
 		});
 
@@ -1218,27 +1228,44 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 			target: '/groups?page=2',
 			opts: { replace: false, reset: false }
 		});
-		assert.deepEqual(page2Metrics.lastScroll, { behavior: 'smooth', block: 'start' });
+		assert.equal(
+			page2Metrics.scrollCallsCount,
+			0,
+			'expected scrollToGroupCards() to be skipped while focus remains inside <nav aria-label="Group pages">'
+		);
+		assert.equal(page2Metrics.nextFocusedAfterNav, true);
 		assert.equal(page2Metrics.statusText, 'Page 2 of 3');
 		assert.equal(page2Metrics.firstHeading, 'Desert Peloton Club 25');
-		assert.ok(
-			Math.abs(page2Metrics.cardsTop - 64) <= 2,
-			`expected groupCardsEl top near 64px header height, got ${page2Metrics.cardsTop}`
-		);
 
 		// Advance to Page 3, then verify Browser Back (popstate) restores Page 2 without scrolling
 		await page.click('nav[aria-label="Group pages"] button:has-text("Next")');
-		await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length === 2);
-		const page3State = await page.evaluate(() => ({
-			href: window.location.pathname + window.location.search,
-			historyLength: window.history.length,
-			nextDisabled: /** @type {HTMLButtonElement} */ (
+		await page.waitForFunction(
+			() =>
+				window.location.search === '?page=3' &&
+				document
+					.querySelector('nav[aria-label="Group pages"] [aria-current="page"]')
+					?.textContent?.includes('Page 3 of 3')
+		);
+		await page.waitForTimeout(30);
+		const page3State = await page.evaluate(() => {
+			const nextEl = /** @type {HTMLButtonElement} */ (
 				document.querySelector('nav[aria-label="Group pages"] button:last-of-type')
-			).disabled
-		}));
+			);
+			return {
+				href: window.location.pathname + window.location.search,
+				historyLength: window.history.length,
+				nextHtmlDisabled: nextEl.disabled,
+				nextAriaDisabled: nextEl.getAttribute('aria-disabled'),
+				nextFocused: document.activeElement === nextEl,
+				scrollCallsCount: /** @type {any} */ (window).__SCROLL_CALLS.length
+			};
+		});
 		assert.equal(page3State.href, '/groups?page=3');
 		assert.equal(page3State.historyLength, initialHistoryLength + 2);
-		assert.equal(page3State.nextDisabled, true);
+		assert.equal(page3State.nextHtmlDisabled, false);
+		assert.equal(page3State.nextAriaDisabled, 'true');
+		assert.equal(page3State.nextFocused, true);
+		assert.equal(page3State.scrollCallsCount, 0);
 
 		await page.goBack();
 		await page.waitForFunction(
@@ -1254,14 +1281,35 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 		);
 		assert.equal(
 			afterBackScrollCount,
-			2,
+			0,
 			'expected popstate Back navigation not to call scrollToGroupCards()'
 		);
 
-		// 4. Reduced motion switches scrollToGroupCards() to instant behavior
+		// 4. Outside pagination <nav>, Run group search scrolls groupCardsEl below 64px sticky header (smooth default, instant under reduced motion)
+		await page.click('button[aria-label="Run group search"]');
+		await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length === 1);
+		const searchScrollMetrics = await page.evaluate(() => {
+			const scrollCalls = /** @type {any[]} */ (/** @type {any} */ (window).__SCROLL_CALLS);
+			const cardsWrapper = /** @type {HTMLElement} */ (
+				document.querySelector('#group-list .scroll-mt-\\[var\\(--app-header-height\\)\\]') ||
+					document.querySelectorAll('#group-list > div')[1]
+			);
+			return {
+				href: window.location.pathname + window.location.search,
+				lastScroll: scrollCalls[scrollCalls.length - 1],
+				cardsTop: cardsWrapper.getBoundingClientRect().top
+			};
+		});
+		assert.equal(searchScrollMetrics.href, '/groups');
+		assert.deepEqual(searchScrollMetrics.lastScroll, { behavior: 'smooth', block: 'start' });
+		assert.ok(
+			Math.abs(searchScrollMetrics.cardsTop - 64) <= 2,
+			`expected groupCardsEl top near 64px header height, got ${searchScrollMetrics.cardsTop}`
+		);
+
 		await page.emulateMedia({ reducedMotion: 'reduce' });
-		await page.click('nav[aria-label="Group pages"] button:has-text("Previous")');
-		await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length === 3);
+		await page.click('button[aria-label="Run group search"]');
+		await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length === 2);
 		const reducedMotionScroll = await page.evaluate(() => {
 			const scrollCalls = /** @type {any[]} */ (/** @type {any} */ (window).__SCROLL_CALLS);
 			return {

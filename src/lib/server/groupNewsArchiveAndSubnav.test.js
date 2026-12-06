@@ -552,6 +552,28 @@ test('GroupNewsArchiveView SSR renders route-equivalent group and microsite vari
 		'expected unique DOM IDs in group SSR'
 	);
 	assert.ok(groupAllIds.includes('news-post-body-post_1'));
+	const groupArticle1Links = findElements(groupArticles[0], (el) => el.name === 'a');
+	assert.equal(groupArticle1Links.length, 2);
+	for (const link of groupArticle1Links) {
+		assert.equal(link.attribs?.['aria-controls'], 'news-post-body-post_1');
+		assert.equal(link.attribs?.['data-sveltekit-reset'], 'false');
+	}
+	const groupArticle2Links = findElements(groupArticles[1], (el) => el.name === 'a');
+	assert.equal(groupArticle2Links.length, 2);
+	for (const link of groupArticle2Links) {
+		assert.equal(link.attribs?.['aria-controls'], undefined);
+		assert.equal(link.attribs?.['data-sveltekit-reset'], 'false');
+	}
+	const groupPaginationNav = findElements(
+		groupDoc,
+		(el) => el.name === 'nav' && el.attribs?.['aria-label'] === 'Updates archive pages'
+	)[0];
+	assert.ok(groupPaginationNav);
+	const groupPaginationLinks = findElements(groupPaginationNav, (el) => el.name === 'a');
+	assert.ok(groupPaginationLinks.length >= 4);
+	for (const link of groupPaginationLinks) {
+		assert.equal(link.attribs?.['data-sveltekit-reset'], 'false');
+	}
 	const groupControlsWithAriaLabel = findElements(
 		groupDoc,
 		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
@@ -653,6 +675,20 @@ test('GroupNewsArchiveView SSR renders route-equivalent group and microsite vari
 	const micrositeToggleButtons = findElements(micrositeDoc, (el) => el.name === 'button');
 	assert.equal(micrositeToggleButtons[0]?.attribs?.['aria-controls'], 'microsite-post-body-post_1');
 	assert.equal(micrositeToggleButtons[1]?.attribs?.['aria-controls'], undefined);
+	for (const btn of micrositeToggleButtons) {
+		assert.equal(btn.attribs?.disabled, undefined);
+		assert.equal(btn.attribs?.['aria-disabled'], 'false');
+	}
+	const micrositePaginationNav = findElements(
+		micrositeDoc,
+		(el) => el.name === 'nav' && el.attribs?.['aria-label'] === 'Updates archive pages'
+	)[0];
+	assert.ok(micrositePaginationNav);
+	const micrositePaginationLinks = findElements(micrositePaginationNav, (el) => el.name === 'a');
+	assert.equal(micrositePaginationLinks.length, 2);
+	for (const link of micrositePaginationLinks) {
+		assert.equal(link.attribs?.['data-sveltekit-reset'], 'false');
+	}
 	const micrositeControlsWithAriaLabel = findElements(
 		micrositeDoc,
 		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
@@ -835,7 +871,10 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 		/\$effect\(\(\)\s*=>[\s\S]*?tick\(\)\.then\([\s\S]*?focusScrollTarget\(/
 	);
 	assert.match(archiveViewSource, /microsite-post-body-\$\{post\.id\}/);
-	assert.match(archiveViewSource, /data-sveltekit-keepfocus/);
+	assert.match(archiveViewSource, /data-sveltekit-reset="false"/);
+	assert.doesNotMatch(archiveViewSource, /data-sveltekit-keepfocus/);
+	assert.doesNotMatch(archiveViewSource, /data-sveltekit-noscroll/);
+	assert.doesNotMatch(archiveViewSource, /replaceState:\s*true/);
 	assert.doesNotMatch(archiveViewSource, /opacity:\s*0/);
 	assert.doesNotMatch(groupVariantMarkup, /rounded-full/);
 	assert.match(archiveViewSource, /prefers-reduced-motion:\s*reduce/);

@@ -57,6 +57,10 @@
 	let inPlaceToggleSlug = null;
 	/** @type {HTMLElement | null} */
 	let inPlaceToggleTarget = null;
+	/** @type {HTMLElement | null} */
+	let archivePaginationNavEl = $state(null);
+	/** @type {{ fromPage: number, trigger: HTMLElement | null } | null} */
+	let pendingArchivePageFocus = null;
 	let lastFocusedPostKey = '';
 
 	const currentPage = $derived(Math.max(1, Number(page) || 1));
@@ -158,6 +162,68 @@
 	}
 
 	/**
+	 * @param {HTMLElement | null} triggerEl
+	 */
+	function restoreArchivePaginationFocus(triggerEl) {
+		if (triggerEl?.isConnected) {
+			if (document.activeElement !== triggerEl) {
+				focusScrollTarget(triggerEl, { scroll: false });
+			}
+			return;
+		}
+		const fallbackLink =
+			archivePaginationNavEl?.querySelector('a[aria-current="page"]') ??
+			archivePaginationNavEl?.querySelector('a[href]');
+		if (fallbackLink instanceof HTMLElement) {
+			focusScrollTarget(fallbackLink, { scroll: false });
+		}
+	}
+
+	$effect(() => {
+		const pageNum = currentPage;
+		if (!pendingArchivePageFocus || pendingArchivePageFocus.fromPage === pageNum) return;
+		const { trigger } = pendingArchivePageFocus;
+		pendingArchivePageFocus = null;
+		void tick().then(() => {
+			restoreArchivePaginationFocus(trigger);
+		});
+	});
+
+	/**
+	 * @param {MouseEvent} event
+	 * @param {number} targetPage
+	 */
+	async function handleArchivePageClick(event, targetPage) {
+		if (
+			event.defaultPrevented ||
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		) {
+			return;
+		}
+		event.preventDefault();
+		const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+		pendingArchivePageFocus = { fromPage: currentPage, trigger: triggerEl };
+		try {
+			await goto(archiveHref(targetPage), {
+				reset: false
+			});
+			await tick();
+			if (pendingArchivePageFocus?.trigger === triggerEl) {
+				pendingArchivePageFocus = null;
+			}
+			restoreArchivePaginationFocus(triggerEl);
+		} catch {
+			if (pendingArchivePageFocus?.trigger === triggerEl) {
+				pendingArchivePageFocus = null;
+			}
+		}
+	}
+
+	/**
 	 * @param {MouseEvent} event
 	 * @param {Record<string, any>} post
 	 */
@@ -175,10 +241,16 @@
 		event.preventDefault();
 		const triggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		noteInPlaceToggle(post.slug, triggerEl);
-		await goto(postToggleHref(post.slug), {
-			replaceState: true,
-			reset: false
-		});
+		try {
+			await goto(postToggleHref(post.slug), {
+				replace: true,
+				reset: false
+			});
+		} catch {
+			inPlaceToggleSlug = null;
+			inPlaceToggleTarget = null;
+			return;
+		}
 		await tick();
 		if (triggerEl?.isConnected && document.activeElement !== triggerEl) {
 			triggerEl.focus({ preventScroll: true });
@@ -190,19 +262,25 @@
 	 * @param {EventTarget | null} [trigger]
 	 */
 	async function togglePost(post, trigger = null) {
+		if (!post?.slug || pendingSlug === post.slug) return;
 		const triggerEl = trigger instanceof HTMLElement ? trigger : null;
 		noteInPlaceToggle(post.slug, triggerEl);
 		pendingSlug = post.slug;
 		try {
 			await goto(postToggleHref(post.slug), {
-				replaceState: true,
+				replace: true,
 				reset: false
 			});
+		} catch {
+			inPlaceToggleSlug = null;
+			inPlaceToggleTarget = null;
 		} finally {
-			pendingSlug = '';
-			await tick();
-			if (triggerEl?.isConnected) {
-				triggerEl.focus({ preventScroll: true });
+			if (pendingSlug === post.slug) {
+				pendingSlug = '';
+				await tick();
+				if (triggerEl?.isConnected && document.activeElement !== triggerEl) {
+					triggerEl.focus({ preventScroll: true });
+				}
 			}
 		}
 	}
@@ -224,9 +302,9 @@
 					>
 						<button
 							type="button"
-							class="flex w-full flex-col gap-4 text-left md:flex-row md:items-start md:justify-between"
+							class="flex w-full flex-col gap-4 text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-40 md:flex-row md:items-start md:justify-between"
 							onclick={(event) => togglePost(post, event.currentTarget)}
-							disabled={pendingSlug === post.slug}
+							aria-disabled={pendingSlug === post.slug}
 							aria-expanded={open}
 							aria-controls={detail ? `microsite-post-body-${post.id}` : undefined}
 						>
@@ -307,12 +385,16 @@
 			</div>
 			{#if totalPages > 1}
 				<nav
+					bind:this={archivePaginationNavEl}
 					class="border-surface-500/15 mt-8 flex items-center justify-between gap-4 border-t pt-5"
 					aria-label="Updates archive pages"
 				>
 					{#if currentPage > 1}
-						<a href={archiveHref(currentPage - 1)} class="btn preset-tonal-surface min-h-11"
-							>Previous</a
+						<a
+							href={archiveHref(currentPage - 1)}
+							data-sveltekit-reset="false"
+							onclick={(event) => handleArchivePageClick(event, currentPage - 1)}
+							class="btn preset-tonal-surface min-h-11">Previous</a
 						>
 					{:else}
 						<span></span>
@@ -321,8 +403,11 @@
 						Page {currentPage} of {totalPages}
 					</p>
 					{#if currentPage < totalPages}
-						<a href={archiveHref(currentPage + 1)} class="btn preset-tonal-surface min-h-11"
-							>Older updates</a
+						<a
+							href={archiveHref(currentPage + 1)}
+							data-sveltekit-reset="false"
+							onclick={(event) => handleArchivePageClick(event, currentPage + 1)}
+							class="btn preset-tonal-surface min-h-11">Older updates</a
 						>
 					{:else}
 						<span></span>
@@ -404,8 +489,7 @@
 							<a
 								class="hover:text-primary-500 inline-flex min-h-11 max-w-full min-w-0 items-center gap-2 wrap-anywhere text-inherit! no-underline"
 								href={toggleHref}
-								data-sveltekit-keepfocus
-								data-sveltekit-noscroll
+								data-sveltekit-reset="false"
 								data-sveltekit-replacestate
 								onclick={(event) => handleGroupToggleClick(event, post)}
 								aria-expanded={open}
@@ -427,11 +511,11 @@
 					<div class="shrink-0 @[36rem]:pt-1">
 						<a
 							href={toggleHref}
-							data-sveltekit-keepfocus
-							data-sveltekit-noscroll
+							data-sveltekit-reset="false"
 							data-sveltekit-replacestate
 							onclick={(event) => handleGroupToggleClick(event, post)}
 							aria-expanded={open}
+							aria-controls={detail ? `news-post-body-${post.id}` : undefined}
 							class="btn {open
 								? 'border-surface-500 bg-surface-950 text-surface-50 border-2'
 								: 'preset-filled-primary-500'} inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-4 py-2 text-xs font-black uppercase"
@@ -494,6 +578,7 @@
 
 	{#if totalPages > 1}
 		<nav
+			bind:this={archivePaginationNavEl}
 			class="border-surface-800 bg-surface-900 mt-8 flex flex-wrap items-center justify-between gap-3 border-2 p-4"
 			aria-label="Updates archive pages"
 		>
@@ -501,6 +586,8 @@
 				{#if currentPage > 1}
 					<a
 						href={archiveHref(currentPage - 1)}
+						data-sveltekit-reset="false"
+						onclick={(event) => handleArchivePageClick(event, currentPage - 1)}
 						class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2 text-xs font-black uppercase"
 					>
 						Previous
@@ -515,6 +602,8 @@
 					{:else}
 						<a
 							href={archiveHref(item)}
+							data-sveltekit-reset="false"
+							onclick={(event) => handleArchivePageClick(event, item)}
 							aria-current={item === currentPage ? 'page' : undefined}
 							class="inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-3 py-1.5 text-xs font-black tabular-nums no-underline {item ===
 							currentPage
@@ -531,6 +620,8 @@
 				{#if currentPage < totalPages}
 					<a
 						href={archiveHref(currentPage + 1)}
+						data-sveltekit-reset="false"
+						onclick={(event) => handleArchivePageClick(event, currentPage + 1)}
 						class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2 text-xs font-black uppercase"
 					>
 						Older updates
