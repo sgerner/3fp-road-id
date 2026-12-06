@@ -156,19 +156,23 @@ const BASE_VIRTUAL_MODULES = {
 before(async () => {
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
 	const ssrScript = `
-		import { resolve } from 'node:path';
+		import { mkdtempSync, rmSync } from 'node:fs';
+		import { tmpdir } from 'node:os';
+		import { join, resolve } from 'node:path';
 		import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 		import { createServer } from 'vite';
 
 		const rootDir = ${JSON.stringify(ROOT_DIR)};
+		const cacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-ssr-'));
 		const virtuals = ${JSON.stringify(BASE_VIRTUAL_MODULES)};
 		const nullPrefix = String.fromCharCode(0);
 		const vite = await createServer({
 			root: rootDir,
+			cacheDir,
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
-			server: { middlewareMode: true, hmr: false, ws: false },
+			server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 			plugins: [
 				{
 					name: 'virtual-ssr',
@@ -192,6 +196,7 @@ before(async () => {
 			process.stdout.write(JSON.stringify({ body: rendered.body, head: rendered.head }));
 		} finally {
 			await vite.close();
+			rmSync(cacheDir, { recursive: true, force: true });
 		}
 	`;
 

@@ -6,29 +6,50 @@ const dockerfile = fs.readFileSync(
 	new URL('../../../ops/farin/Dockerfile', import.meta.url),
 	'utf8'
 );
+const composeYaml = fs.readFileSync(
+	new URL('../../../ops/farin/compose.yaml', import.meta.url),
+	'utf8'
+);
 const dockerignore = fs.readFileSync(new URL('../../../.dockerignore', import.meta.url), 'utf8');
 
 /**
- * Split Dockerfile text into named build stages and normalize continuations.
+ * Split Dockerfile text into syntax directive and named build stages, normalizing continuations
+ * and asserting that every FROM instruction pins an @sha256:<64-hex> digest.
  * @param {string} source
  */
 function parseStages(source) {
-	const normalized = source.replace(/\\\r?\n\s*/g, ' ');
-	/** @type {Map<string, string[]>} */
+	const rawLines = source.split(/\r?\n/);
+	const syntaxLine = rawLines[0]?.trim() ?? '';
+	assert.match(
+		syntaxLine,
+		/^#\s*syntax=docker\/dockerfile:1\.7@sha256:[0-9a-f]{64}$/,
+		'Expected # syntax=docker/dockerfile:1.7@sha256:<64-hex> on line 1 of ops/farin/Dockerfile'
+	);
+
+	const normalized = rawLines
+		.filter((line) => !line.trim().startsWith('#'))
+		.join('\n')
+		.replace(/\\\r?\n\s*/g, ' ');
+	/** @type {Map<string, { image: string; digest: string; lines: string[] }>} */
 	const stages = new Map();
 	let current = '';
 
 	for (const rawLine of normalized.split(/\r?\n/)) {
 		const line = rawLine.trim();
-		if (!line || line.startsWith('#')) continue;
-		const fromMatch = line.match(/^FROM\s+\S+\s+AS\s+(\S+)$/i);
-		if (fromMatch) {
-			current = fromMatch[1];
-			stages.set(current, []);
+		if (!line) continue;
+		if (/^FROM\b/i.test(line)) {
+			const fromMatch = line.match(/^FROM\s+([^\s@]+)@(sha256:[0-9a-f]{64})\s+AS\s+(\S+)$/i);
+			assert.ok(
+				fromMatch,
+				`Expected FROM instruction to pin @sha256:<64-hex> and name stage: "${line}"`
+			);
+			const [, image, digest, stageName] = fromMatch;
+			current = stageName;
+			stages.set(current, { image, digest, lines: [] });
 			continue;
 		}
 		if (current) {
-			stages.get(current)?.push(line);
+			stages.get(current)?.lines.push(line);
 		}
 	}
 	return stages;
@@ -106,8 +127,24 @@ function isDockerIgnored(rawLines, relativePath) {
 
 test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes devDependencies', () => {
 	const stages = parseStages(dockerfile);
-	const buildLines = stages.get('build');
-	assert.ok(buildLines, 'Expected a build stage in ops/farin/Dockerfile');
+	const buildStage = stages.get('build');
+	const runtimeStage = stages.get('runtime');
+	assert.ok(buildStage, 'Expected a build stage in ops/farin/Dockerfile');
+	assert.ok(runtimeStage, 'Expected a runtime stage in ops/farin/Dockerfile');
+	assert.equal(buildStage.image, 'node:24-bookworm-slim');
+	assert.equal(runtimeStage.image, buildStage.image);
+	assert.match(buildStage.digest, /^sha256:[0-9a-f]{64}$/);
+	assert.equal(
+		runtimeStage.digest,
+		buildStage.digest,
+		'Expected build and runtime stages to pin identical SHA-256 digests'
+	);
+
+	const buildLines = buildStage.lines;
+	assert.ok(
+		!buildLines.some((line) => /^ARG\s+(?:GIT_COMMIT|BUILD_CREATED)\b/i.test(line)),
+		'Build stage must not declare commit/timestamp ARGs that would bust npm ci or npm run build cache'
+	);
 
 	const copyManifestIndex = buildLines.findIndex(
 		(line) =>
@@ -194,8 +231,9 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 
 test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, package.json, and read-only docs/3ftwiki', () => {
 	const stages = parseStages(dockerfile);
-	const runtimeLines = stages.get('runtime');
-	assert.ok(runtimeLines, 'Expected a runtime stage in ops/farin/Dockerfile');
+	const runtimeStage = stages.get('runtime');
+	assert.ok(runtimeStage, 'Expected a runtime stage in ops/farin/Dockerfile');
+	const runtimeLines = runtimeStage.lines;
 
 	const runtimeCopies = runtimeLines.filter((line) => /^(?:COPY|ADD)\s+/i.test(line));
 	assert.deepEqual(runtimeCopies, [
@@ -208,6 +246,53 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 		!runtimeLines.some((line) => line.includes('/app/static') || line.includes('./static')),
 		'Runtime stage must not copy ./static because adapter-node emits client assets into build/client'
 	);
+
+	const lastCopyIndex = runtimeLines.reduce(
+		(lastIdx, line, idx) => (/^COPY\s+.*--from=build\b/i.test(line) ? idx : lastIdx),
+		-1
+	);
+	const gitCommitArgIndex = runtimeLines.indexOf('ARG GIT_COMMIT=unknown');
+	const buildCreatedArgIndex = runtimeLines.indexOf('ARG BUILD_CREATED=unknown');
+	assert.ok(
+		gitCommitArgIndex > lastCopyIndex,
+		'Expected ARG GIT_COMMIT=unknown after COPY --from=build to preserve cached layers'
+	);
+	assert.ok(
+		buildCreatedArgIndex > lastCopyIndex,
+		'Expected ARG BUILD_CREATED=unknown after COPY --from=build to preserve cached layers'
+	);
+
+	/** @type {Map<string, { value: string; index: number }>} */
+	const runtimeLabels = new Map();
+	runtimeLines.forEach((line, index) => {
+		if (!/^LABEL\s+/i.test(line)) return;
+		const body = line.replace(/^LABEL\s+/i, '');
+		for (const match of body.matchAll(/([a-z0-9._-]+)=(?:"([^"]*)"|(\S+))/gi)) {
+			runtimeLabels.set(match[1], { value: match[2] ?? match[3] ?? '', index });
+		}
+	});
+
+	assert.equal(runtimeLabels.get('org.3fp.service')?.value, 'web');
+	const expectedOciLabels = {
+		'org.opencontainers.image.source': 'https://github.com/sgerner/3fp-road-id',
+		'org.opencontainers.image.revision': '${GIT_COMMIT}',
+		'org.opencontainers.image.created': '${BUILD_CREATED}',
+		'org.opencontainers.image.base.name': 'docker.io/library/node:24-bookworm-slim',
+		'org.opencontainers.image.base.digest': runtimeStage.digest
+	};
+	for (const [key, expectedValue] of Object.entries(expectedOciLabels)) {
+		const entry = runtimeLabels.get(key);
+		assert.ok(entry, `Expected runtime stage to declare LABEL ${key}`);
+		assert.ok(
+			entry.index > lastCopyIndex,
+			`Expected LABEL ${key} to appear after COPY --from=build`
+		);
+		assert.equal(entry.value, expectedValue);
+	}
+
+	assert.match(composeYaml, /^\s+GIT_COMMIT:\s*\$\{GIT_COMMIT:-unknown\}$/m);
+	assert.match(composeYaml, /^\s+BUILD_CREATED:\s*\$\{BUILD_CREATED:-unknown\}$/m);
+
 	assert.ok(runtimeLines.includes('USER node'));
 	assert.ok(runtimeLines.includes('CMD ["node", "build/index.js"]'));
 });

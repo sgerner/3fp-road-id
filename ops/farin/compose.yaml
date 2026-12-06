@@ -3,6 +3,9 @@ services:
     build:
       context: ../..
       dockerfile: ops/farin/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+        BUILD_CREATED: ${BUILD_CREATED:-unknown}
       secrets:
         - production_env
     image: 3fp-road-id:farin
