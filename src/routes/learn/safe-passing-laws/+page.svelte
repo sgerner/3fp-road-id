@@ -47,7 +47,6 @@
 		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query, filter });
 		if (matches.length === 1) return [matches[0].slug];
 		if (expandedSlug && matches.some((law) => law.slug === expandedSlug)) return [expandedSlug];
-		if (!String(query ?? '').trim() && matches[0]) return [matches[0].slug];
 		return [];
 	}
 
@@ -354,114 +353,58 @@
 />
 
 <div class="bg-surface-950 text-surface-50 flex flex-1 flex-col">
-	<!-- HERO -->
-	<header
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]"
-	>
+	<!-- COMPACT HERO -->
+	<header class="bg-surface-950 text-surface-50 border-surface-800 border-b-2">
 		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			class="border-primary-500 flex flex-col gap-3 border-l-4 px-4 py-4 sm:px-10 sm:py-6 lg:px-12 lg:py-7"
 		>
-			<div class="flex flex-col gap-3">
+			<div class="flex flex-wrap items-center justify-between gap-2">
 				<p
-					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
+					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold tracking-[0.2em] uppercase"
 				>
-					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+					<span class="bg-tertiary-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
 					<IconShieldCheck class="h-4 w-4 shrink-0" />
 					<span>51 US jurisdictions · Statutory field guide</span>
 				</p>
 
+				<div class="flex flex-wrap items-center gap-2 text-xs font-black uppercase tabular-nums">
+					<span class="border-primary-500 text-primary-500 bg-surface-900 border px-2 py-0.5">
+						{lawCounts.rule} passing rules
+					</span>
+					<span class="border-surface-500 text-surface-200 bg-surface-900 border px-2 py-0.5">
+						{String(lawCounts.fourFootPlus).padStart(2, '0')} 4ft+ buffers
+					</span>
+				</div>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
 				<h1
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					class="text-surface-50! m-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-4xl lg:text-5xl"
 				>
 					State safe-passing <span class="text-primary-500">laws.</span>
 				</h1>
 
-				<p class="text-surface-300 m-0 max-w-2xl text-base leading-snug font-medium text-balance">
-					Every state handles overtaking cyclists differently — from three- and four-foot buffers to
-					speed-scaled clearance and lane-change rules. Look up any state or D.C. by name, 2-letter
-					postal code, or statute, then verify the official code text before you ride or advocate.
+				<p class="text-surface-300 m-0 max-w-2xl text-xs leading-snug font-medium sm:text-base">
+					Look up overtaking buffers, lane-change rules, and verified statutory citations across all
+					50 states and D.C.
 				</p>
 			</div>
 
-			<div
-				class="border-surface-800 flex flex-wrap items-center justify-between gap-4 border-t pt-5"
-			>
-				<div class="flex flex-wrap gap-3">
-					<a
-						href="#laws-search"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-2 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-					>
-						<span>Find a state law</span>
-						<IconArrowRight class="h-4 w-4 shrink-0" />
-					</a>
-					<a
-						href="/learn/safer-cycling-better-messages"
-						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center justify-center gap-2 border-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-					>
-						<span>Safety research report</span>
-						<IconArrowRight class="h-4 w-4 shrink-0" />
-					</a>
-				</div>
-			</div>
-		</div>
-
-		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 border-t-secondary-500 flex flex-col justify-between gap-6 border-t-4 px-6 py-7 sm:px-10 lg:border-l-2 lg:px-10 lg:py-8"
-		>
-			<div class="flex items-baseline justify-between gap-4">
-				<span class="text-primary-500 text-xs font-black tracking-[0.22em] uppercase">
-					National snapshot · {THREE_FEET_LAWS_LAST_REVIEWED} baseline
-				</span>
-				<span
-					class="text-primary-500 text-3xl leading-none font-black tracking-tighter italic tabular-nums sm:text-4xl"
+			<div class="flex flex-wrap items-center gap-2 pt-1">
+				<a
+					href="#laws-search"
+					class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 				>
-					{lawCounts.all}
-				</span>
-			</div>
-
-			<dl class="border-surface-800 m-0 grid grid-cols-3 gap-4 border-t-2 pt-5">
-				<div class="border-primary-500 border-t-2 pt-2">
-					<dt class="text-surface-300 text-xs font-bold tracking-[0.14em] uppercase">
-						Passing rule
-					</dt>
-					<dd
-						class="text-surface-50 m-0 mt-1 text-2xl leading-none font-black italic tabular-nums sm:text-3xl"
-					>
-						{lawCounts.rule}
-					</dd>
-				</div>
-				<div class="border-secondary-500 border-t-2 pt-2">
-					<dt class="text-surface-300 text-xs font-bold tracking-[0.14em] uppercase">
-						Higher buffer
-					</dt>
-					<dd
-						class="text-surface-50 m-0 mt-1 text-2xl leading-none font-black italic tabular-nums sm:text-3xl"
-					>
-						{String(lawCounts.fourFootPlus).padStart(2, '0')}
-					</dd>
-				</div>
-				<div class="border-tertiary-500 border-t-2 pt-2">
-					<dt class="text-surface-300 text-xs font-bold tracking-[0.14em] uppercase">
-						General rule
-					</dt>
-					<dd
-						class="text-surface-50 m-0 mt-1 text-2xl leading-none font-black italic tabular-nums sm:text-3xl"
-					>
-						{String(lawCounts['no-specific-law']).padStart(2, '0')}
-					</dd>
-				</div>
-			</dl>
-
-			<div class="border-surface-800 flex items-center justify-between gap-3 border-t pt-4">
-				<div
-					class="h-1.5 flex-1 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_28px,transparent_28px_48px)]"
-					aria-hidden="true"
-				></div>
-				<span
-					class="text-surface-300 text-[11px] font-black tracking-[0.2em] uppercase tabular-nums"
+					<span>Find a state law</span>
+					<IconArrowRight class="h-3.5 w-3.5 shrink-0" />
+				</a>
+				<a
+					href="/learn/safer-cycling-better-messages"
+					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center justify-center gap-1.5 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 				>
-					3FT · 4FT · SAFE BUFFER
-				</span>
+					<span>Safety research</span>
+					<IconArrowRight class="h-3.5 w-3.5 shrink-0" />
+				</a>
 			</div>
 		</div>
 	</header>
@@ -470,9 +413,9 @@
 	{#if visitorLaw}
 		<section
 			aria-labelledby="visitor-state-heading"
-			class="bg-surface-900 border-surface-800 border-l-tertiary-500 flex flex-wrap items-center justify-between gap-4 border-b-2 border-l-4 px-6 py-4 sm:px-10 lg:px-12"
+			class="bg-surface-900 border-surface-800 border-l-tertiary-500 flex flex-wrap items-center justify-between gap-3 border-b-2 border-l-4 px-4 py-3 sm:px-10 lg:px-12"
 		>
-			<div class="flex min-w-0 flex-col gap-1">
+			<div class="flex min-w-0 flex-col gap-0.5">
 				<p
 					class="text-primary-500 m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase"
 				>
@@ -481,7 +424,7 @@
 				</p>
 				<h2
 					id="visitor-state-heading"
-					class="text-surface-50! m-0 text-base font-black uppercase sm:text-lg"
+					class="text-surface-50! m-0 text-sm font-black uppercase sm:text-base"
 				>
 					{visitorLaw.state} ({visitorLaw.stateCode}):
 					<span class="text-primary-500">{visitorLaw.distance}</span>
@@ -495,7 +438,7 @@
 				<a
 					href={`#${visitorLaw.slug}`}
 					onclick={(event) => jumpToJurisdiction(visitorLaw, event)}
-					class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
+					class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 				>
 					<span>Jump to {visitorLaw.state} ({visitorLaw.stateCode})</span>
 					<IconArrowRight class="h-4 w-4 shrink-0" />
@@ -508,36 +451,20 @@
 	<section
 		id="laws-directory"
 		aria-labelledby="laws-directory-heading"
-		class="bg-surface-950 border-surface-800 flex-1 border-b-2 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+		class="bg-surface-950 border-surface-800 flex-1 border-b-2 px-4 py-4 sm:px-10 sm:py-6 lg:px-12 lg:py-8"
 	>
-		<div class="flex flex-col gap-6">
-			<div class="flex flex-wrap items-end justify-between gap-4">
-				<div class="flex flex-col gap-1.5">
-					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-						Interactive lookup
-					</p>
-					<h2
-						id="laws-directory-heading"
-						class="text-surface-50! m-0 text-2xl leading-tight font-black uppercase italic sm:text-3xl"
-					>
-						All 50 states &amp; District of Columbia
-					</h2>
-				</div>
-				<p class="text-surface-400 m-0 text-xs font-bold tracking-[0.16em] uppercase">
-					educational summary · not legal advice
-				</p>
-			</div>
-
+		<h2 id="laws-directory-heading" class="sr-only">All 50 states and District of Columbia</h2>
+		<div class="flex flex-col gap-4">
 			<!-- SEARCH + STATUS FILTERS -->
 			<div
-				class="bg-surface-900 border-surface-800 grid gap-4 border-2 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
+				class="bg-surface-900 border-surface-800 grid gap-3 border-2 p-3.5 sm:p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
 			>
 				<div class="flex flex-col gap-1.5">
 					<label
 						for="laws-search"
-						class="text-surface-300 text-xs font-black tracking-[0.18em] uppercase"
+						class="text-surface-300 text-xs font-black tracking-[0.16em] uppercase"
 					>
-						Search by state, 2-letter postal code, distance, or statute
+						Search state, 2-letter code, distance, or statute
 					</label>
 					<div
 						class="border-surface-500 focus-within:border-primary-500 bg-surface-950 flex items-center border-2"
@@ -569,7 +496,7 @@
 				</div>
 
 				<div class="flex flex-col gap-1.5">
-					<span class="text-surface-300 text-xs font-black tracking-[0.18em] uppercase">
+					<span class="text-surface-300 text-xs font-black tracking-[0.16em] uppercase">
 						Rule category
 					</span>
 					<div
@@ -581,7 +508,7 @@
 							type="button"
 							aria-pressed={lawFilter === 'all'}
 							onclick={() => selectFilter('all')}
-							class="inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
+							class="inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
 							'all'
 								? 'border-primary-500 bg-surface-950 text-primary-500'
 								: 'border-surface-500 bg-surface-950 text-surface-200 hover:border-surface-300 hover:text-surface-50'}"
@@ -593,7 +520,7 @@
 							type="button"
 							aria-pressed={lawFilter === 'rule'}
 							onclick={() => selectFilter('rule')}
-							class="inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
+							class="inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
 							'rule'
 								? 'border-primary-500 bg-surface-950 text-primary-500'
 								: 'border-surface-500 bg-surface-950 text-surface-200 hover:border-surface-300 hover:text-surface-50'}"
@@ -605,7 +532,7 @@
 							type="button"
 							aria-pressed={lawFilter === 'no-specific-law'}
 							onclick={() => selectFilter('no-specific-law')}
-							class="inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
+							class="inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
 							'no-specific-law'
 								? 'border-primary-500 bg-surface-950 text-primary-500'
 								: 'border-surface-500 bg-surface-950 text-surface-200 hover:border-surface-300 hover:text-surface-50'}"
@@ -617,7 +544,7 @@
 							<button
 								type="button"
 								onclick={resetDirectoryFilters}
-								class="border-surface-500 text-surface-100 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+								class="border-surface-500 text-surface-100 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
 							>
 								<IconRotateCcw class="h-3.5 w-3.5 shrink-0" />
 								<span>Show all 51</span>
@@ -629,7 +556,7 @@
 
 			<!-- LIVE SUMMARY BAR -->
 			<div
-				class="border-surface-800 flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs font-bold tracking-[0.16em] uppercase"
+				class="border-surface-800 flex flex-wrap items-center justify-between gap-2 border-b pb-2.5 text-xs font-bold tracking-[0.14em] uppercase"
 				aria-live="polite"
 			>
 				<span class="text-surface-200 tabular-nums">
@@ -637,8 +564,8 @@
 					{filteredLaws.length === 1 ? 'jurisdiction' : 'jurisdictions'}
 				</span>
 				<span class="text-surface-400">
-					Baseline: {THREE_FEET_LAWS_SOURCE_FILE} ({THREE_FEET_LAWS_LAST_REVIEWED}) + verified code
-					links
+					{THREE_FEET_LAWS_SOURCE_FILE} ({THREE_FEET_LAWS_LAST_REVIEWED}) · Educational summary, not
+					legal advice
 				</span>
 			</div>
 

@@ -264,16 +264,22 @@ export function groupCategoryLearnArticles(
 	const knownSubcategorySlugs = new Set(
 		safeSubcategories.map((sub) => safeTrim(sub?.slug)).filter(Boolean)
 	);
+	const unmatched = safeArticles.filter((article) => {
+		const slug = safeTrim(article?.subcategory_slug);
+		return Boolean(slug) && !knownSubcategorySlugs.has(slug);
+	});
+	const hasSubcategoryGroups = knownSubcategorySlugs.size > 0 || unmatched.length > 0;
 
-	/** @type {Array<{ id: string, label: string, eyebrow: string, subcategory: any | null, isFallback: boolean, articles: any[] }>} */
+	/** @type {Array<{ id: string, label: string, eyebrow: string, showHeader: boolean, subcategory: any | null, isFallback: boolean, articles: any[] }>} */
 	const groups = [];
 
 	const uncategorized = safeArticles.filter((article) => !safeTrim(article?.subcategory_slug));
-	if (uncategorized.length > 0 || canEdit) {
+	if (uncategorized.length > 0 || (canEdit && hasSubcategoryGroups)) {
 		groups.push({
 			id: 'uncategorized',
 			label: 'General',
 			eyebrow: 'Category',
+			showHeader: hasSubcategoryGroups,
 			subcategory: null,
 			isFallback: false,
 			articles: uncategorized
@@ -290,21 +296,19 @@ export function groupCategoryLearnArticles(
 			id: slug,
 			label: safeTrim(sub?.name) || slug,
 			eyebrow: 'Subcategory',
+			showHeader: true,
 			subcategory: sub,
 			isFallback: false,
 			articles: subArticles
 		});
 	}
 
-	const unmatched = safeArticles.filter((article) => {
-		const slug = safeTrim(article?.subcategory_slug);
-		return Boolean(slug) && !knownSubcategorySlugs.has(slug);
-	});
 	if (unmatched.length > 0) {
 		groups.push({
 			id: 'other-guides',
 			label: 'Other guides',
 			eyebrow: 'Additional guides',
+			showHeader: true,
 			subcategory: null,
 			isFallback: true,
 			articles: unmatched

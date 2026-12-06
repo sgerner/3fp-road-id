@@ -263,6 +263,12 @@
 	}
 
 	const hasActiveSearch = $derived(Boolean(search.trim()));
+	const activeCategoryPair = $derived(
+		category === 'all'
+			? null
+			: (categoryPairs.find(([catName]) => catName.toLowerCase() === category.toLowerCase()) ??
+					null)
+	);
 	const filteredArticles = $derived.by(() => {
 		const source = hasActiveSearch && serverResults !== null ? serverResults : articles;
 		return source.filter(
@@ -377,9 +383,6 @@
 						</span>
 					</div>
 				</div>
-				<p class="text-surface-300 m-0 text-sm leading-relaxed">
-					Filter guides in place or open a dedicated topic collection from the toolbar below.
-				</p>
 			</div>
 		</div>
 	</header>
@@ -514,11 +517,7 @@
 	<div
 		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-3.5 sm:px-10 sm:py-4 lg:px-12"
 	>
-		<div
-			class="flex flex-wrap items-center gap-1.5"
-			role="group"
-			aria-label="Topic filters and category pages"
-		>
+		<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Topic filters">
 			<button
 				type="button"
 				aria-pressed={category === 'all'}
@@ -533,32 +532,16 @@
 
 			{#each categoryPairs as [catName, catSlug] (catSlug)}
 				{@const isSelected = category.toLowerCase() === catName.toLowerCase()}
-				<div
-					class="inline-flex max-w-full min-w-0 items-stretch border-2 {isSelected
-						? 'border-primary-500'
-						: 'border-surface-700'}"
+				<button
+					type="button"
+					aria-pressed={isSelected}
+					class="min-h-9 min-w-0 border-2 px-3 py-1.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 {isSelected
+						? 'bg-primary-500 border-primary-500 text-surface-950'
+						: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
+					onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
 				>
-					<button
-						type="button"
-						aria-pressed={isSelected}
-						class="min-h-9 min-w-0 px-3 py-1.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 {isSelected
-							? 'bg-primary-500 text-surface-950'
-							: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
-						onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
-					>
-						{catName}
-					</button>
-					<a
-						href={`/learn/category/${catSlug}`}
-						aria-label={`Open ${catName} category page`}
-						title={`Open ${catName} category page`}
-						class="inline-flex min-h-9 shrink-0 items-center justify-center border-l-2 px-2.5 transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
-							? 'bg-tertiary-500 border-surface-950 text-surface-950 hover:bg-secondary-500 hover:text-surface-50'
-							: 'bg-surface-950 border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950'}"
-					>
-						<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					</a>
-				</div>
+					{catName}
+				</button>
 			{/each}
 		</div>
 	</div>
@@ -580,14 +563,25 @@
 					Find your next read
 				</h2>
 			</div>
-			<p
-				class="text-tertiary-500 m-0 text-sm font-black tracking-wide uppercase italic tabular-nums"
-				role="status"
-				aria-live="polite"
-				aria-busy={searching}
-			>
-				{statusAnnouncement}
-			</p>
+			<div class="flex flex-wrap items-center gap-3 sm:justify-end">
+				{#if activeCategoryPair}
+					<a
+						href={`/learn/category/${activeCategoryPair[1]}`}
+						class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-0 items-center gap-1.5 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition hover:no-underline pointer-coarse:min-h-11"
+					>
+						<span>Open {activeCategoryPair[0]} collection</span>
+						<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					</a>
+				{/if}
+				<p
+					class="text-tertiary-500 m-0 text-sm font-black tracking-wide uppercase italic tabular-nums"
+					role="status"
+					aria-live="polite"
+					aria-busy={searching}
+				>
+					{statusAnnouncement}
+				</p>
+			</div>
 		</div>
 
 		<!-- Lane divider -->

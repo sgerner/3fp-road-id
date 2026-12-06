@@ -1735,7 +1735,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		assert.equal(micrositeNewMexicoLink.length, 1);
 	});
 
-	test('Find a state law anchor clears sticky .app-header and Clear law search syncs openSlugs to ["alabama"]', async (t) => {
+	test('Find a state law anchor clears sticky .app-header and blank or cleared queries keep all 51 jurisdictions collapsed', async (t) => {
 		const launchArgs = [
 			'--no-sandbox',
 			'--disable-setuid-sandbox',
@@ -2089,7 +2089,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					);
 				}
 
-				// 2. Typing "Virginia" then clicking Clear law search restores all 51 rows and opens ["alabama"]
+				// 2. Initial blank load and clearing "Virginia" keep all 51 rows collapsed ([])
 				await page.setViewportSize({ width: 375, height: 667 });
 				await page.evaluate(
 					async (payload) => {
@@ -2098,6 +2098,19 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					},
 					{ href: '/learn/safe-passing-laws', data: pageFixtureData }
 				);
+				const initialBlankState = await page.evaluate(() => {
+					const nav = document.querySelector('nav[aria-label="Learn secondary navigation"]');
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						navText: (nav?.textContent || '').replace(/\s+/g, ' ').trim(),
+						total: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+					};
+				});
+				assert.doesNotMatch(initialBlankState.navText, /Create article|Edit article/i);
+				assert.equal(initialBlankState.total, 51);
+				assert.deepEqual(initialBlankState.openIds, []);
+
 				await page.locator('#laws-search').fill('Virginia');
 				const duringVirginia = await page.evaluate(() => {
 					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
@@ -2118,9 +2131,9 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					};
 				});
 				assert.equal(afterClearVirginia.total, 51);
-				assert.deepEqual(afterClearVirginia.openIds, ['alabama']);
+				assert.deepEqual(afterClearVirginia.openIds, []);
 
-				// 3. Loading ?state=UT#utah then clicking Clear law search restores all 51 rows and opens ["alabama"]
+				// 3. Loading ?state=UT#utah opens ["utah"], then clicking Clear law search restores all 51 rows collapsed ([])
 				await page.evaluate(
 					async (payload) => {
 						const fn = Reflect.get(globalThis, '__mountLawsRoute');
@@ -2149,7 +2162,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					};
 				});
 				assert.equal(afterClearUtah.total, 51);
-				assert.deepEqual(afterClearUtah.openIds, ['alabama']);
+				assert.deepEqual(afterClearUtah.openIds, []);
 				assert.equal(afterClearUtah.pathnameAndSearch, '/learn/safe-passing-laws');
 			} finally {
 				await context.close();

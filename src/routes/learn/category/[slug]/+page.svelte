@@ -759,110 +759,156 @@
 	</div>
 {/snippet}
 
-<div class="flex flex-col">
+<div class="flex min-w-0 flex-col">
 	<!-- ═══════════════════════════════════════════════
-	     HERO
+	     COMPACT ASPHALT DIRECTORY HEADER
 	═══════════════════════════════════════════════ -->
-	<section
-		class="bg-primary-500 text-surface-950 grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]"
-	>
+	<header class="bg-surface-950 text-surface-50 border-surface-800 border-b-2">
 		<div
-			class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			class="border-primary-500 flex min-w-0 flex-col gap-3 border-l-4 px-4 py-4 sm:px-10 sm:py-6 lg:px-14 lg:py-7"
 		>
-			<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.22em] uppercase">
-				<span class="bg-surface-950 h-2.5 w-2.5" aria-hidden="true"></span>
-				<span>Topic collection</span>
-			</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p
+					class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
+				>
+					<span class="bg-tertiary-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+					<span>Topic collection</span>
+				</p>
 
-			<div class="flex flex-col gap-5">
+				<div class="flex flex-wrap items-center gap-2">
+					<span
+						class="border-primary-500 text-primary-500 bg-surface-900 inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-black tracking-wider uppercase tabular-nums"
+					>
+						<IconBookOpen class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						<span>
+							{String(totalArticles).padStart(2, '0')}
+							{totalArticles === 1 ? 'guide' : 'guides'}
+						</span>
+					</span>
+					{#if totalSubcategories > 0}
+						<span
+							class="border-surface-500 text-surface-200 bg-surface-900 inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-black tracking-wider uppercase tabular-nums"
+						>
+							<IconLayersThree class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>
+								{String(totalSubcategories).padStart(2, '0')}
+								{totalSubcategories === 1 ? 'subcategory' : 'subcategories'}
+							</span>
+						</span>
+					{/if}
+				</div>
+			</div>
+
+			<div class="flex min-w-0 flex-col gap-1.5">
 				<h1
-					class="text-surface-950! m-0 text-[clamp(2.6rem,6.5vw,6rem)] leading-[0.86] font-black tracking-[-0.04em] text-balance uppercase italic"
+					class="text-surface-50! m-0 min-w-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-4xl lg:text-5xl"
 				>
 					{data.category.name}
 				</h1>
-				{#if data.category.description}
-					<p class="m-0 max-w-xl text-lg leading-snug font-medium sm:text-2xl">
-						{data.category.description}
-					</p>
-				{:else}
-					<p class="m-0 max-w-xl text-lg leading-snug font-medium sm:text-2xl">
-						Guides, references, and community-edited resources for this topic area.
-					</p>
-				{/if}
+				<p class="text-surface-300 m-0 max-w-2xl text-xs leading-snug font-medium sm:text-base">
+					{data.category.description ||
+						'Guides, references, and community-edited resources for this topic area.'}
+				</p>
 			</div>
 
 			{#if data.canEdit}
-				<div class="flex flex-wrap gap-3">
+				<div
+					class="border-surface-800 flex flex-wrap items-start gap-2 border-t pt-3"
+					aria-label="Category editor actions"
+				>
 					<button
 						type="button"
 						disabled={hasSearchFilter}
 						aria-disabled={hasSearchFilter}
 						aria-pressed={isReordering}
 						title={hasSearchFilter ? 'Clear search filter before reordering content' : undefined}
-						class="focus-visible:outline-surface-950 inline-flex items-center justify-center gap-2 border-[3px] px-7 py-4 text-sm font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {isReordering
-							? 'bg-tertiary-500 border-surface-950 text-surface-950'
-							: 'border-surface-950 text-surface-950 enabled:hover:bg-surface-950 enabled:hover:text-primary-500'}"
+						class="focus-visible:outline-primary-500 inline-flex min-h-9 items-center justify-center gap-2 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 {isReordering
+							? 'bg-primary-500 border-primary-500 text-surface-950'
+							: 'border-surface-500 bg-surface-900 text-surface-50 enabled:hover:border-primary-500 enabled:hover:text-primary-500'}"
 						onclick={isReordering ? exitReorderMode : enterReorderMode}
 					>
-						<IconArrowUpDown class="h-4 w-4" aria-hidden="true" />
-						{hasSearchFilter
-							? 'Clear search to reorder'
-							: isReordering
-								? 'Done reordering'
-								: 'Reorder content'}
+						<IconArrowUpDown class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						<span>
+							{hasSearchFilter
+								? 'Clear search to reorder'
+								: isReordering
+									? 'Done reordering'
+									: 'Reorder content'}
+						</span>
 					</button>
+
+					<details
+						open={Boolean(form?.error)}
+						class="border-surface-500 bg-surface-900 text-surface-50 min-w-0 border-2"
+					>
+						<summary
+							class="hover:text-primary-500 flex min-h-9 cursor-pointer list-none items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden"
+						>
+							<IconSparkles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Add subcategory</span>
+						</summary>
+						<div class="border-surface-800 bg-surface-950 border-t-2 p-3">
+							<form
+								method="POST"
+								action="?/createSubcategory"
+								use:enhance
+								class="flex max-w-md flex-col gap-2 sm:flex-row"
+							>
+								<input
+									type="text"
+									name="name"
+									aria-label="New subcategory name"
+									class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 h-11 w-full border-2 px-3 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+									placeholder="e.g. Response Templates"
+									required
+								/>
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-11 shrink-0 items-center justify-center gap-1.5 px-4 text-xs font-black tracking-wider uppercase transition"
+								>
+									<IconPlus class="h-4 w-4 shrink-0" aria-hidden="true" />
+									<span>Add</span>
+								</button>
+							</form>
+							{#if form?.error}
+								<p class="bg-tertiary-500 text-surface-950 m-0 mt-2 px-3 py-2 text-xs font-bold">
+									{form.error}
+								</p>
+							{/if}
+						</div>
+					</details>
 				</div>
 			{/if}
 		</div>
+	</header>
 
-		<div
-			class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-col justify-between gap-8 border-t-[3px] px-6 py-10 sm:px-10 lg:border-t-0 lg:border-l-[3px] lg:px-12 lg:py-14"
-		>
-			<div class="border-surface-950 grid grid-cols-2 border-2">
-				{#each [{ icon: IconBookOpen, label: 'Articles', value: totalArticles }, { icon: IconLayersThree, label: 'Subcategories', value: totalSubcategories }] as stat, i}
-					<div
-						class="border-surface-950 flex flex-col justify-between gap-4 p-5 {i > 0
-							? 'border-l-2'
-							: ''}"
-					>
-						<div class="flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
-							<stat.icon class="h-4 w-4" />
-							{stat.label}
-						</div>
-						<div class="text-5xl leading-none font-black italic tabular-nums sm:text-6xl">
-							{String(stat.value).padStart(2, '0')}
-						</div>
-					</div>
-				{/each}
-			</div>
-		</div>
-	</section>
-
+	<!-- ═══════════════════════════════════════════════
+	     COMPACT SEARCH TOOLBAR
+	═══════════════════════════════════════════════ -->
 	<div
-		class="bg-primary-500 text-surface-950 sticky top-[var(--app-header-height)] z-10 flex flex-col gap-1 px-4 py-2 sm:px-10 lg:px-14"
+		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 flex flex-col gap-2 border-b-2 px-4 py-3 sm:px-10 lg:px-14"
 	>
-		<div class="flex items-center gap-2 text-xs font-black tracking-[0.22em] uppercase">
-			<IconSearch class="h-4 w-4" />
-			Search this category
-		</div>
 		<div class="flex items-center gap-2">
-			<div class="relative flex-1">
-				<IconSearch
-					class="text-surface-950 pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2"
-				/>
+			<label class="relative block min-w-0 flex-1">
+				<span
+					class="text-surface-400 pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
+					aria-hidden="true"
+				>
+					<IconSearch class="h-4 w-4" />
+				</span>
 				<input
 					value={searchQuery}
 					oninput={(event) => handleCategorySearchInput(event.currentTarget.value)}
-					class="bg-surface-50 text-surface-950 placeholder:text-surface-950/60 border-surface-950 focus-visible:outline-primary-500 h-11 w-full border-[3px] pr-4 pl-12 text-base font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 h-11 w-full border-2 pr-4 pl-10 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 					type="search"
-					placeholder="Find an article…"
-					aria-label="Search this category"
+					placeholder={`Search ${data.category.name} guides…`}
+					aria-label={`Search ${data.category.name} guides`}
 				/>
-			</div>
+			</label>
 			{#if hasSearchFilter}
 				<button
 					type="button"
-					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 h-11 shrink-0 px-4 text-xs font-black tracking-wide uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 h-11 shrink-0 px-4 text-xs font-black tracking-wide uppercase transition"
 					onclick={clearCategorySearch}
 				>
 					Reset
@@ -870,7 +916,7 @@
 			{/if}
 		</div>
 		{#if hasSearchFilter}
-			<p class="m-0 text-xs font-black tracking-wider uppercase">
+			<p class="text-tertiary-500 m-0 text-xs font-black tracking-wider uppercase">
 				{searchStatusText}
 			</p>
 		{/if}
@@ -884,77 +930,32 @@
 	<!-- ═══════════════════════════════════════════════
 	     SUBCATEGORY FILTER BAND
 	═══════════════════════════════════════════════ -->
-	{#if data.canEdit || subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
-		<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
-			<div class="flex flex-col gap-6">
-				{#if data.canEdit}
-					<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">
-						<summary
-							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
-						>
-							<IconSparkles class="h-4 w-4" />
-							<span>Add subcategory</span>
-						</summary>
-						<div class="border-surface-800 border-t-2 p-5">
-							<form
-								method="POST"
-								action="?/createSubcategory"
-								use:enhance
-								class="flex max-w-md flex-col gap-3 sm:flex-row"
-							>
-								<input
-									type="text"
-									name="name"
-									class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus-visible:outline-primary-500 h-12 w-full border-2 px-4 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-									placeholder="e.g. Response Templates"
-									required
-								/>
-								<button
-									type="submit"
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex h-12 shrink-0 items-center justify-center gap-2 px-6 text-xs font-black tracking-wider uppercase transition"
-								>
-									<IconPlus class="h-4 w-4" />
-									Add
-								</button>
-							</form>
-							{#if form?.error}
-								<p class="bg-tertiary-500 text-surface-950 m-0 mt-3 px-4 py-2 text-sm font-bold">
-									{form.error}
-								</p>
-							{/if}
-						</div>
-					</details>
+	{#if subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
+		<div
+			class="bg-secondary-500 text-surface-50 border-surface-800 border-b-2 px-4 py-4 sm:px-10 sm:py-5 lg:px-14"
+		>
+			<div
+				class="flex flex-wrap items-center gap-2"
+				role="group"
+				aria-label="Filter by subcategory"
+			>
+				{@render subcategoryFilterButton('all', 'All', subcategoryCounts.all ?? 0)}
+				{#if showGeneralFilter}
+					{@render subcategoryFilterButton(
+						'uncategorized',
+						'General',
+						subcategoryCounts.uncategorized ?? 0
+					)}
 				{/if}
-
-				{#if subcategories.length > 0 || hasFallbackGroup || activeSubcategory !== 'all'}
-					<div
-						class="flex flex-wrap items-center gap-2.5"
-						role="group"
-						aria-label="Filter by subcategory"
-					>
-						{@render subcategoryFilterButton('all', 'All', subcategoryCounts.all ?? 0)}
-						{#if showGeneralFilter}
-							{@render subcategoryFilterButton(
-								'uncategorized',
-								'General',
-								subcategoryCounts.uncategorized ?? 0
-							)}
-						{/if}
-						{#each subcategories as sub (sub.slug)}
-							{@render subcategoryFilterButton(
-								sub.slug,
-								sub.name,
-								subcategoryCounts[sub.slug] ?? 0
-							)}
-						{/each}
-						{#if hasFallbackGroup}
-							{@render subcategoryFilterButton(
-								'other-guides',
-								'Other guides',
-								subcategoryCounts['other-guides'] ?? 0
-							)}
-						{/if}
-					</div>
+				{#each subcategories as sub (sub.slug)}
+					{@render subcategoryFilterButton(sub.slug, sub.name, subcategoryCounts[sub.slug] ?? 0)}
+				{/each}
+				{#if hasFallbackGroup}
+					{@render subcategoryFilterButton(
+						'other-guides',
+						'Other guides',
+						subcategoryCounts['other-guides'] ?? 0
+					)}
 				{/if}
 			</div>
 		</div>
@@ -983,29 +984,42 @@
 	<!-- ═══════════════════════════════════════════════
 	     ARTICLE GROUPS
 	═══════════════════════════════════════════════ -->
-	<div class="bg-surface-950 flex flex-col gap-16 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
+	<div
+		class="bg-surface-950 flex flex-col gap-12 px-4 py-5 sm:gap-16 sm:px-10 sm:py-10 lg:px-14 lg:py-12"
+	>
 		{#if isReordering && !hasSearchFilter && activeSubcategory === 'all'}
 			{@const pinnedGeneralArticles = articles.filter(
 				(a) => !a.subcategory_slug && isStaticLearnCatalogFallbackId(a.id)
 			)}
 			{@const generalArticles = reorderableArticles.filter((a) => !a.subcategory_slug)}
-			<section class="flex flex-col gap-6" aria-labelledby="reorder-section-general">
-				<div class="border-surface-50 flex items-center gap-4 border-b-2 pb-4">
-					<span class="bg-primary-500 h-4 w-4 shrink-0" aria-hidden="true"></span>
-					<div>
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							Category
-						</p>
-						<h2
-							id="reorder-section-general"
-							class="text-surface-50! m-0 text-3xl font-black uppercase italic sm:text-4xl"
-						>
-							General
-						</h2>
+			{@const unmatchedReorderArticles = reorderableArticles.filter(
+				(a) => a.subcategory_slug && !knownSubcategorySlugs.has(String(a.subcategory_slug).trim())
+			)}
+			{@const showReorderGeneralHeader =
+				subcategories.length > 0 || unmatchedReorderArticles.length > 0}
+			<section
+				class="flex flex-col gap-6"
+				aria-labelledby={showReorderGeneralHeader ? 'reorder-section-general' : undefined}
+				aria-label={showReorderGeneralHeader ? undefined : `${data.category.name} guides`}
+			>
+				{#if showReorderGeneralHeader}
+					<div class="border-surface-50 flex items-center gap-4 border-b-2 pb-4">
+						<span class="bg-primary-500 h-4 w-4 shrink-0" aria-hidden="true"></span>
+						<div>
+							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+								Category
+							</p>
+							<h2
+								id="reorder-section-general"
+								class="text-surface-50! m-0 text-3xl font-black uppercase italic sm:text-4xl"
+							>
+								General
+							</h2>
+						</div>
 					</div>
-				</div>
+				{/if}
 				{#if pinnedGeneralArticles.length > 0 || generalArticles.length > 0}
-					<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+					<div class="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
 						{#each pinnedGeneralArticles as article, pinnedIdx (article.id)}
 							{@render articleCard(article, pinnedIdx, pinnedGeneralArticles.length, pinnedIdx)}
 						{/each}
@@ -1081,7 +1095,7 @@
 							</div>
 
 							{#if artItems.length > 0}
-								<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+								<div class="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
 									{#each artItems as article, idx (article.id)}
 										{@render articleCard(article, idx, artItems.length)}
 									{/each}
@@ -1098,9 +1112,6 @@
 				</div>
 			{/if}
 
-			{@const unmatchedReorderArticles = reorderableArticles.filter(
-				(a) => a.subcategory_slug && !knownSubcategorySlugs.has(String(a.subcategory_slug).trim())
-			)}
 			{#if unmatchedReorderArticles.length > 0}
 				<section class="flex flex-col gap-6" aria-labelledby="reorder-section-other-guides">
 					<div class="border-surface-50 flex items-center gap-4 border-b-2 pb-4">
@@ -1117,7 +1128,7 @@
 							</h2>
 						</div>
 					</div>
-					<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+					<div class="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
 						{#each unmatchedReorderArticles as article, idx (article.id)}
 							{@render articleCard(article, idx, unmatchedReorderArticles.length)}
 						{/each}
@@ -1127,37 +1138,45 @@
 		{:else}
 			<!-- ── Normal / filtered view ── -->
 			{#each visibleGroups as group, groupIndex (group.id)}
-				<section class="flex flex-col gap-6">
-					<div class="border-surface-50 flex items-end justify-between gap-4 border-b-2 pb-4">
-						<div class="flex items-center gap-4">
-							<span
-								class="bg-tertiary-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center text-lg font-black italic tabular-nums"
-								aria-hidden="true"
-							>
-								{String(groupIndex + 1).padStart(2, '0')}
-							</span>
-							<div>
-								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-									{group.eyebrow || (group.subcategory ? 'Subcategory' : 'Category')}
-								</p>
-								<h2
-									class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+				{@const showGroupHeader = group.showHeader !== false}
+				<section
+					class="flex flex-col gap-6"
+					aria-labelledby={showGroupHeader ? `category-group-${group.id}` : undefined}
+					aria-label={showGroupHeader ? undefined : `${data.category.name} guides`}
+				>
+					{#if showGroupHeader}
+						<div class="border-surface-50 flex items-end justify-between gap-4 border-b-2 pb-4">
+							<div class="flex items-center gap-4">
+								<span
+									class="bg-tertiary-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center text-lg font-black italic tabular-nums"
+									aria-hidden="true"
 								>
-									{group.label || group.subcategory?.name || 'General'}
-								</h2>
+									{String(groupIndex + 1).padStart(2, '0')}
+								</span>
+								<div>
+									<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+										{group.eyebrow || (group.subcategory ? 'Subcategory' : 'Category')}
+									</p>
+									<h2
+										id={`category-group-${group.id}`}
+										class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+									>
+										{group.label || group.subcategory?.name || 'General'}
+									</h2>
+								</div>
 							</div>
+							<span class="text-tertiary-500 text-sm font-black uppercase italic tabular-nums">
+								{group.articles.length}
+								{group.articles.length === 1 ? 'guide' : 'guides'}
+							</span>
 						</div>
-						<span class="text-tertiary-500 text-sm font-black uppercase italic tabular-nums">
-							{group.articles.length}
-							{group.articles.length === 1 ? 'guide' : 'guides'}
-						</span>
-					</div>
+					{/if}
 
 					{#if group.articles.length > 0}
 						{@const reorderableGroupArticles = group.articles.filter(
 							(item) => !isStaticLearnCatalogFallbackId(item.id)
 						)}
-						<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+						<div class="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
 							{#each group.articles as article, articleIndex (article.id ?? article.slug)}
 								{@const reorderIndex = reorderableGroupArticles.findIndex(
 									(item) => item.id === article.id

@@ -510,24 +510,31 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 			const heroJumpMetrics = await page.evaluate(() => {
 				const header = document.querySelector('.app-header');
 				const library = document.getElementById('library');
-				const topicGroup = document.querySelector(
-					'[aria-label="Topic filters and category pages"]'
-				);
-				if (!header || !library || !topicGroup) return null;
+				const topicGroup = document.querySelector('[aria-label="Topic filters"]');
+				const subNav = document.querySelector('nav[aria-label="Learn secondary navigation"]');
+				if (!header || !library || !topicGroup || !subNav) return null;
 				const headerRect = header.getBoundingClientRect();
 				const libraryRect = library.getBoundingClientRect();
 				const topicRect = topicGroup.getBoundingClientRect();
+				const subNavRect = subNav.getBoundingClientRect();
 				return {
 					insideLibrary: library.contains(topicGroup),
 					headerBottom: headerRect.bottom,
 					libraryTop: libraryRect.top,
 					libraryBottom: libraryRect.bottom,
 					topicTop: topicRect.top,
+					subNavHeight: subNavRect.height,
+					hasCreateLink: Boolean(subNav.querySelector('a[href="/learn/new"]')),
 					viewportHeight: window.innerHeight
 				};
 			});
 			assert.ok(heroJumpMetrics);
 			assert.equal(heroJumpMetrics.insideLibrary, false, 'topic filters live outside #library');
+			assert.equal(heroJumpMetrics.hasCreateLink, true, 'signed-in rail shows Create article');
+			assert.ok(
+				heroJumpMetrics.subNavHeight <= 68,
+				`Expected single-row SecondarySectionNav <= 68px at ${vp.width}x${vp.height}, got ${heroJumpMetrics.subNavHeight}px`
+			);
 			assert.ok(
 				heroJumpMetrics.libraryTop >= heroJumpMetrics.headerBottom - 1,
 				`Expected #library top (${heroJumpMetrics.libraryTop}) >= headerBottom (${heroJumpMetrics.headerBottom}) at ${vp.width}x${vp.height}`
@@ -538,13 +545,19 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 				`Expected topic filters visible directly beneath #library at ${vp.width}x${vp.height}`
 			);
 
-			// 2. All 8 topic filter buttons and 8 /learn/category/[slug] links are keyboard-focusable in normal flow
+			// 2. All 8 topic filter buttons (plus "All topics") are keyboard-focusable with zero adjacent icon links
 			const topicControls = await page.evaluate(() => {
-				const group = document.querySelector('[aria-label="Topic filters and category pages"]');
-				if (!group) return null;
+				const group = document.querySelector('[aria-label="Topic filters"]');
+				const directorySection = document.querySelector(
+					'section[aria-labelledby="library-heading"]'
+				);
+				if (!group || !directorySection) return null;
 				const buttons = Array.from(group.querySelectorAll('button'));
 				const links = Array.from(group.querySelectorAll('a[href^="/learn/category/"]'));
-				for (const el of [...buttons, ...links]) {
+				const directoryCategoryLinks = Array.from(
+					directorySection.querySelectorAll('a[href^="/learn/category/"]')
+				);
+				for (const el of buttons) {
 					if (el instanceof HTMLElement) {
 						el.focus({ preventScroll: true });
 						if (document.activeElement !== el) {
@@ -555,28 +568,39 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 				return {
 					buttonCount: buttons.length,
 					linkCount: links.length,
+					directoryCategoryLinkCount: directoryCategoryLinks.length,
 					focusFailed: null
 				};
 			});
 			assert.deepEqual(topicControls, {
 				buttonCount: 9, // "All topics" + 8 topic filter buttons
-				linkCount: 8,
+				linkCount: 0,
+				directoryCategoryLinkCount: 0,
 				focusFailed: null
 			});
 
-			// 3. Activate a topic filter, scroll to y=2600 (after expanding articles so page height > 3200px), and check sticky height < 30%
+			// 3. Activate a topic filter, verify single contextual collection link, then scroll to y=2600 and check sticky height < 30%
+			await page.locator('[aria-label="Topic filters"] button', { hasText: 'Education' }).click();
+			const activeCollectionLinks = await page.evaluate(() =>
+				Array.from(
+					document.querySelectorAll(
+						'section[aria-labelledby="library-heading"] a[href^="/learn/category/"]'
+					)
+				).map((el) => ({
+					href: el.getAttribute('href'),
+					text: (el.textContent || '').replace(/\s+/g, ' ').trim()
+				}))
+			);
+			assert.deepEqual(activeCollectionLinks, [
+				{ href: '/learn/category/education', text: 'Open Education collection' }
+			]);
 			await page
-				.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
-				.click();
-			await page
-				.locator('[aria-label="Topic filters and category pages"] button', {
+				.locator('[aria-label="Topic filters"] button', {
 					hasText: 'All topics'
 				})
 				.click();
 			await page.locator('button', { hasText: 'Show more articles' }).click();
-			await page
-				.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
-				.click();
+			await page.locator('[aria-label="Topic filters"] button', { hasText: 'Education' }).click();
 
 			// Reset back to All topics first to test y=2600 scroll on full list, then also verify with active Reset button
 			await page.locator('#library button', { hasText: 'Reset' }).click();
@@ -586,9 +610,7 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 			const scrollMetrics = await page.evaluate(() => {
 				const header = document.querySelector('.app-header');
 				const library = document.getElementById('library');
-				const topicGroup = document.querySelector(
-					'[aria-label="Topic filters and category pages"]'
-				);
+				const topicGroup = document.querySelector('[aria-label="Topic filters"]');
 				const topicBand = topicGroup?.parentElement;
 				if (!header || !library || !topicGroup || !topicBand) return null;
 				const headerRect = header.getBoundingClientRect();
@@ -622,9 +644,7 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 
 			await page.evaluate(() => window.scrollTo(0, 3000));
 			const topicBottomAt3000 = await page.evaluate(() => {
-				const topicGroup = document.querySelector(
-					'[aria-label="Topic filters and category pages"]'
-				);
+				const topicGroup = document.querySelector('[aria-label="Topic filters"]');
 				return topicGroup ? topicGroup.getBoundingClientRect().bottom : 0;
 			});
 			assert.ok(
@@ -632,6 +652,42 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 				`Expected normal-flow topic filters completely scrolled offscreen by y=3000 (bottom=${topicBottomAt3000})`
 			);
 		}
+
+		// Verify signed-out visits hide Create article and Edit article buttons in SecondarySectionNav
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn',
+				pathname: '/learn',
+				data: { ...LEARN_INDEX_DATA, currentUser: null }
+			}
+		);
+		const guestHubNavText = await page.evaluate(() => {
+			const nav = document.querySelector('nav[aria-label="Learn secondary navigation"]');
+			return (nav?.textContent || '').replace(/\s+/g, ' ').trim();
+		});
+		assert.doesNotMatch(guestHubNavText, /Create article|Edit article/i);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn/ghost-bikes',
+				pathname: '/learn/ghost-bikes',
+				data: { ...GHOST_BIKES_DATA, currentUser: null, canEdit: false }
+			}
+		);
+		const guestArticleNavText = await page.evaluate(() => {
+			const nav = document.querySelector('nav[aria-label="Learn secondary navigation"]');
+			return (nav?.textContent || '').replace(/\s+/g, ' ').trim();
+		});
+		assert.doesNotMatch(guestArticleNavText, /Create article|Edit article/i);
 
 		// 4. With active filter + Reset button and simulated 300px virtual keyboard on 375x667 (375x367 visible viewport),
 		//    matching article cards remain visible below #library.
@@ -643,9 +699,7 @@ test('/learn splits sticky #library search row from normal-flow topic filters (<
 			},
 			{ routeKey: '/learn', pathname: '/learn', data: LEARN_INDEX_DATA }
 		);
-		await page
-			.locator('[aria-label="Topic filters and category pages"] button', { hasText: 'Education' })
-			.click();
+		await page.locator('[aria-label="Topic filters"] button', { hasText: 'Education' }).click();
 		await page.evaluate(() => {
 			const cardsSection = document.querySelector('section[aria-labelledby="library-heading"]');
 			if (cardsSection) {
@@ -728,9 +782,7 @@ test('Header-docked assistant trigger, topic filters, mobile TOC links, and View
 					document.querySelectorAll('.app-header .assistant-lane-root button')
 				);
 				const topicControls = Array.from(
-					document.querySelectorAll(
-						'[aria-label="Topic filters and category pages"] :is(button, a)'
-					)
+					document.querySelectorAll('[aria-label="Topic filters"] :is(button, a)')
 				);
 				return {
 					hasLegacyNavigator: Boolean(legacyNavigator),
@@ -741,7 +793,7 @@ test('Header-docked assistant trigger, topic filters, mobile TOC links, and View
 				};
 			});
 			assert.equal(learnIndexHeights.hasLegacyNavigator, false);
-			assert.equal(learnIndexHeights.items.length, 18);
+			assert.equal(learnIndexHeights.items.length, 10);
 			for (const item of learnIndexHeights.items) {
 				assert.ok(
 					item.height >= 44 - 0.05,

@@ -1083,6 +1083,69 @@ describe('SSR card bindings, target disclosures, and faceted category search', (
 			assert.ok(reorderBtn, 'renders reorder control in disabled state');
 			assert.equal('disabled' in (reorderBtn.attribs || {}), true);
 			assert.equal(reorderBtn.attribs?.['aria-disabled'], 'true');
+
+			// Verify Policies (with subcategories) renders subcategory count badge and numbered section headings on unfiltered view
+			const policiesAllUrl = new URL('https://3fp.org/learn/category/policies');
+			setTestUrl(policiesAllUrl.toString());
+			const policiesAllData = await loadCategoryPage({
+				params: { slug: 'policies' },
+				url: policiesAllUrl,
+				cookies: { get: () => undefined }
+			});
+			const policiesAllHtml = render(CategoryPage, { props: { data: policiesAllData } }).body;
+			assert.match(policiesAllHtml, /02\s+subcategories/i);
+			assert.match(policiesAllHtml, /id="category-group-/);
+
+			// 3. Zero-subcategory category (/learn/category/general) hides Subcategories: 00, empty violet bands, duplicate search labels, and duplicate General group heading for both guests and editors
+			for (const canEditFlag of [false, true]) {
+				setTestUrl('https://3fp.org/learn/category/general');
+				const generalHtml = render(CategoryPage, {
+					props: {
+						data: {
+							currentUser: canEditFlag ? { id: 'editor-1' } : null,
+							canEdit: canEditFlag,
+							category: {
+								slug: 'general',
+								name: 'General',
+								description:
+									'Guides, references, and community-edited resources for this topic area.'
+							},
+							subcategories: [],
+							articles: [
+								{
+									id: 'gen-1',
+									slug: 'welcome-to-3fp',
+									title: 'Welcome to 3 Feet Please',
+									summary: 'Introduction to the shared field guide.',
+									category_slug: 'general',
+									category_name: 'General',
+									subcategory_slug: null
+								}
+							],
+							initialQuery: '',
+							initialSubcategory: 'all',
+							initialSearchResults: null
+						}
+					}
+				}).body;
+				const generalDoc = parseDocument(generalHtml);
+				assert.doesNotMatch(generalHtml, /\b00\s*subcategories\b|Subcategories\s*00/i);
+				assert.doesNotMatch(generalHtml, /Search this category/i);
+				assert.equal(
+					findElements(generalDoc, (el) => (el.attribs?.class || '').includes('bg-secondary-500'))
+						.length,
+					0,
+					`Expected zero bg-secondary-500 bands on /learn/category/general (canEdit=${canEditFlag})`
+				);
+				const generalH2s = findElements(generalDoc, (el) => el.name === 'h2').map((h2) =>
+					getElementText(h2).replace(/\s+/g, ' ').trim()
+				);
+				assert.equal(
+					generalH2s.includes('General'),
+					false,
+					`Expected no duplicate General h2 section heading (canEdit=${canEditFlag}), got ${generalH2s.join(', ')}`
+				);
+			}
 		} finally {
 			delete globalThis.__LEARN_SECTION_TARGETS_SUPABASE;
 		}
