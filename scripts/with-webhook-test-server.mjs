@@ -130,7 +130,12 @@ try {
 	const [command, ...args] =
 		cliArgs.length > 0
 			? cliArgs
-			: [process.execPath, '--test', 'src/lib/server/groupAccountingWebhook.test.js'];
+			: [
+					process.execPath,
+					'--test',
+					'--test-concurrency=2',
+					...(await import('./run-test-tier.mjs')).partitionTestSuites().webhook
+				];
 
 	const { code, signal } = await spawnCommand(command, args, {
 		...baseEnv,

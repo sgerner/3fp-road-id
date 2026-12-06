@@ -173,6 +173,7 @@ before(async () => {
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
+			optimizeDeps: { noDiscovery: true },
 			server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 			plugins: [
 				{
