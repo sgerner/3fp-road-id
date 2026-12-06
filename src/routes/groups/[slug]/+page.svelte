@@ -22,6 +22,7 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import {
 		buildContactLinks,
+		resolveGroupCoverAlt,
 		selectPrimaryCta,
 		CTA_ICON_MAP,
 		CONTACT_ICON_MAP
@@ -57,6 +58,7 @@
 
 	const group = $derived(data.group ?? null);
 	const groupName = $derived(cleanSeoText(group?.name) || 'Cycling Group');
+	const coverAlt = $derived(resolveGroupCoverAlt(group, groupName));
 	const selected = $derived(data.selected ?? {});
 	const hasCoords = $derived(isValidLatLng(group?.latitude, group?.longitude));
 	const lat = $derived(hasCoords ? Number(group.latitude) : 37.8);
@@ -718,7 +720,7 @@
 					{#if coverImage}
 						<img
 							src={coverImage}
-							alt="{groupName} cover"
+							alt={coverAlt}
 							loading="eager"
 							fetchpriority="high"
 							width="1200"

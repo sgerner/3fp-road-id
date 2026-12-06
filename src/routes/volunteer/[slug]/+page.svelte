@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { supabase } from '#lib/supabaseClient';
 	import { renderMarkdown } from '#lib/markdown';
+	import { isReservedGroupSocialLinkKey } from '#lib/groups/contactLinks.js';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import {
 		createVolunteerSignup,
@@ -236,7 +237,10 @@
 		const raw = hostGroup?.social_links;
 		if (!raw || typeof raw !== 'object') return [];
 		return Object.entries(raw)
-			.filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+			.filter(
+				([key, value]) =>
+					!isReservedGroupSocialLinkKey(key) && typeof value === 'string' && value.trim().length > 0
+			)
 			.map(([key, value]) => ({ key, url: safeNavigationUrl(value) }))
 			.filter((link) => link.url);
 	});

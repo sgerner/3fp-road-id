@@ -2,7 +2,11 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
-	import { CONTACT_ICON_MAP, CTA_ICON_MAP } from '#lib/groups/contactLinks.js';
+	import {
+		CONTACT_ICON_MAP,
+		CTA_ICON_MAP,
+		resolveGroupCoverAlt
+	} from '#lib/groups/contactLinks.js';
 	import { buildGroupProfileHref } from '#lib/groups/groupContext.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 
@@ -41,6 +45,7 @@
 			? optimizedImageUrl(group.cover_photo_url, { width: 1200, height: 736, quality: 68 })
 			: ''
 	);
+	const coverAlt = $derived(resolveGroupCoverAlt(group, group?.name || 'Group'));
 	const logoImage = $derived(
 		group?.logo_url
 			? optimizedImageUrl(group.logo_url, { width: 128, height: 128, quality: 68 })
@@ -181,7 +186,7 @@
 		{#if coverImage}
 			<img
 				src={coverImage}
-				alt="{group?.name || 'Group'} cover"
+				alt={coverAlt}
 				loading="eager"
 				fetchpriority="high"
 				width="1200"

@@ -195,7 +195,7 @@
 		gallery: 'Publishes after photos or Instagram posts are available.',
 		sponsors: (config.sponsor_items || []).length
 			? ''
-			: 'Add at least one partner in Details before this publishes.',
+			: 'Add at least one partner in AI & Extras before this publishes.',
 		donation: 'Publishes only when fundraising is enabled for this group.',
 		events: 'Uses your published rides, volunteer events, and updates.',
 		ride_calendar: 'Uses published rides; the full interactive calendar appears on your live site.'
@@ -1030,7 +1030,7 @@
 													>{sponsor.name || 'Partner'}</span
 												>{/each}
 										</div>{:else}<p class="card preset-tonal-warning p-4 text-sm">
-											Add a partner in Details to publish this section.
+											Add a partner in AI & Extras to publish this section.
 										</p>{/if}
 								</div>
 							{:else if block.type === 'donation'}

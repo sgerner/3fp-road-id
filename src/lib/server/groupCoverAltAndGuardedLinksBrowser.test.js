@@ -1,0 +1,604 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { syncSiteConfigWithCoreGroup } from '../groups/presenceStudio.js';
+import { buildDefaultGroupSiteConfig } from '../microsites/config.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+const SVG_BANNER_DATA_URL =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="#0d0d11"/><rect y="540" width="1200" height="135" fill="#2b26d9"/><rect x="80" y="90" width="260" height="24" fill="#d7ff1f"/><text x="80" y="240" fill="#fafaf7" font-family="sans-serif" font-size="76" font-weight="900">MESA MORNING VELO</text><text x="80" y="320" fill="#d7ff1f" font-family="sans-serif" font-size="34" font-weight="700">SUNRISE PELOTON · USERY PASS</text></svg>'
+	);
+
+const SVG_LOGO_DATA_URL =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#d7ff1f"/><rect x="24" y="24" width="80" height="80" fill="#0d0d11"/></svg>'
+	);
+
+function buildUnpublishedPresenceFixture() {
+	const group = {
+		id: 'group-hidden-spokes',
+		slug: 'hidden-spokes',
+		microsite_slug: 'hiddenspokes',
+		name: 'Hidden Spokes Collective',
+		tagline: 'Neighborhood night rides preparing for spring launch.',
+		description: 'Casual Tuesday evening loops through downtown Flagstaff and urban trails.',
+		city: 'Flagstaff',
+		state_region: 'AZ',
+		country: 'US',
+		zip_code: '86001',
+		latitude: 35.1983,
+		longitude: -111.6513,
+		logo_url: SVG_LOGO_DATA_URL,
+		cover_photo_url: SVG_BANNER_DATA_URL,
+		website_url: '',
+		public_contact_email: 'hello@hiddenspokes.example.org',
+		public_phone_number: '',
+		preferred_contact_method_instructions: '',
+		how_to_join_instructions: 'Roll up 10 minutes before rollout with front and rear lights.',
+		membership_info: '',
+		activity_frequency: 'Weekly on Tuesdays',
+		typical_activity_day_time: 'Tuesdays at 6:30 PM',
+		preferred_cta_kind: 'strava',
+		preferred_cta_label: '',
+		preferred_cta_url: '',
+		is_published: false,
+		social_links: {
+			instagram: 'https://www.instagram.com/hiddenspokes',
+			cover_photo_alt: 'Cyclists gathered with lights in downtown Flagstaff'
+		}
+	};
+
+	const defaultSiteConfig = buildDefaultGroupSiteConfig(group);
+	const siteConfig = syncSiteConfigWithCoreGroup(
+		{
+			...defaultSiteConfig,
+			sponsor_items: []
+		},
+		group
+	);
+
+	return {
+		group,
+		can_edit: true,
+		can_manage_group: true,
+		can_manage_social: true,
+		pending_sponsorship_count: 0,
+		is_admin: false,
+		sponsorship_requests: [],
+		group_types: [{ id: 1, name: 'Riding Club' }],
+		audience_focuses: [{ id: 1, name: 'All Riders' }],
+		riding_disciplines: [{ id: 1, name: 'Road' }],
+		skill_levels: [{ id: 1, name: 'Casual' }],
+		selected: {
+			group_type_ids: [1],
+			audience_focus_ids: [1],
+			riding_discipline_ids: [1],
+			skill_level_ids: [1]
+		},
+		owners: [{ user_id: 'owner-1', email: 'owner@hiddenspokes.example.org' }],
+		pending_invites: [],
+		owner_invite_ttl_minutes: 60,
+		currentUserId: 'owner-1',
+		saved: false,
+		republished: false,
+		initialView: 'profile',
+		stripe_return: { status: '', reason: '' },
+		domain_return: null,
+		stripe_billing_guard: { canDeleteOrDisconnect: true, blockingReasons: [] },
+		siteConfig,
+		micrositeSlug: 'hiddenspokes',
+		micrositeUrl: 'https://3fp.org/hiddenspokes',
+		recommendedSiteTemplateId: 'community',
+		domains: [],
+		domainOrders: [],
+		customDomainIngressEnabled: false
+	};
+}
+
+function buildNewGroupReloadFixture() {
+	return {
+		data: {
+			groupsNavUser: { id: 'owner-1', email: 'owner@mesavelo.example.org' },
+			group_types: [
+				{ id: 1, name: 'Riding Club' },
+				{ id: 2, name: 'Community Ride' }
+			],
+			audience_focuses: [{ id: 1, name: 'All Riders' }],
+			riding_disciplines: [
+				{ id: 1, name: 'Road' },
+				{ id: 2, name: 'Gravel' }
+			],
+			skill_levels: [{ id: 1, name: 'Intermediate' }]
+		},
+		form: {
+			error:
+				'Possible duplicate group found. Review the matches below, then confirm override to create anyway.',
+			needs_duplicate_override: true,
+			duplicate_candidates: [
+				{
+					id: 'dup-mesa',
+					slug: 'mesa-morning-velo',
+					name: 'Mesa Morning Velo',
+					city: 'Mesa',
+					state_region: 'AZ',
+					country: 'US',
+					duplicate_reason: 'exact name match, same city'
+				}
+			],
+			values: {
+				name: 'Mesa Morning Velo',
+				slug: 'mesa-morning-velo',
+				city: 'Mesa',
+				state_region: 'AZ',
+				country: 'US',
+				tagline: 'Sunrise road loops up Usery Pass.',
+				ai_instagram: '@mesamorningvelo',
+				ai_facebook: 'mesamorningvelo',
+				ai_website: 'mesamorningvelo.org',
+				suggested_website_url: 'https://www.mesamorningvelo.org/rides',
+				cover_photo_url: SVG_BANNER_DATA_URL,
+				cover_photo_alt: 'Sunrise peloton climbing Usery Pass in East Mesa',
+				social_links: JSON.stringify({
+					instagram: 'https://www.instagram.com/mesamorningvelo',
+					facebook: 'https://www.facebook.com/mesamorningvelo',
+					discord: 'https://discord.gg/mesavelo',
+					strava: 'https://www.strava.com/clubs/mesavelo',
+					cover_photo_alt: 'Sunrise peloton climbing Usery Pass in East Mesa'
+				})
+			}
+		}
+	};
+}
+
+function buildMyGroupsFixture() {
+	return {
+		currentUser: { id: 'owner-1', email: 'owner@hiddenspokes.example.org' },
+		ownedGroups: [
+			{
+				id: 'group-hidden-spokes',
+				slug: 'hidden-spokes',
+				name: 'Hidden Spokes Collective',
+				tagline: 'Neighborhood night rides preparing for spring launch.',
+				city: 'Flagstaff',
+				state_region: 'AZ',
+				country: 'US',
+				logo_url: SVG_LOGO_DATA_URL,
+				cover_photo_url: SVG_BANNER_DATA_URL,
+				social_links: {
+					cover_photo_alt: 'Cyclists gathered with lights in downtown Flagstaff'
+				},
+				is_published: false
+			},
+			{
+				id: 'group-mesa-velo',
+				slug: 'mesa-morning-velo',
+				name: 'Mesa Morning Velo',
+				tagline: 'Sunrise road loops up Usery Pass.',
+				city: 'Mesa',
+				state_region: 'AZ',
+				country: 'US',
+				logo_url: SVG_LOGO_DATA_URL,
+				cover_photo_url: SVG_BANNER_DATA_URL,
+				social_links: {
+					cover_photo_alt: 'Sunrise peloton climbing Usery Pass in East Mesa'
+				},
+				is_published: true
+			}
+		]
+	};
+}
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumOrSkip(t) {
+	const launchArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium executable available for Playwright test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+/** @type {any} */
+let sharedHarness = null;
+
+before(async () => {
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/groups/new');
+				},
+				data: {
+					turnstileEnabled: false
+				}
+			};
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+			export async function applyAction() {}
+			export function deserialize() {
+				return {};
+			}
+		`,
+		'$app/navigation': `
+			export function beforeNavigate() {}
+			export function afterNavigate() {}
+			export async function refreshAll() {}
+			export async function invalidateAll() {}
+			export function replaceState(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+			export async function goto(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+		`,
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+			export const version = 'test';
+		`,
+		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'virtual:CoverAltHarnessShell.svelte': `
+			<script>
+				import NewGroupPage from '/src/routes/groups/new/+page.svelte';
+				import ManageLayout from '/src/routes/groups/[slug]/manage/+layout.svelte';
+				import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+				import MyGroupsPage from '/src/routes/groups/my/+page.svelte';
+
+				let { payload } = $props();
+			</script>
+
+			{#if payload.screen === 'new-group'}
+				<NewGroupPage data={payload.data} form={payload.form} />
+			{:else if payload.screen === 'presence'}
+				<ManageLayout data={payload.data}>
+					<PresenceStudioPage data={payload.data} form={null} />
+				</ManageLayout>
+			{:else if payload.screen === 'my-groups'}
+				<MyGroupsPage data={payload.data} />
+			{/if}
+		`,
+		'virtual:cover-alt-browser-entry': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import CoverAltHarnessShell from 'virtual:CoverAltHarnessShell.svelte';
+
+			mount(CoverAltHarnessShell, {
+				target: document.getElementById('app'),
+				props: { payload: window.__FIXTURE_PAYLOAD }
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
+	let handleRequest = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Starting');
+	};
+	const server = http.createServer((req, res) => handleRequest(req, res));
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
+	const tempCacheDir = mkdtempSync(join(tmpdir(), 'vite-cover-alt-guarded-links-'));
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: tempCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/routes/groups/new/+page.svelte',
+				'src/routes/groups/[slug]/manage/+layout.svelte',
+				'src/routes/groups/[slug]/manage/presence/+page.svelte',
+				'src/routes/groups/my/+page.svelte'
+			]
+		},
+		plugins: [
+			{
+				name: 'cover-alt-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server } }
+	});
+
+	const fixtures = new Map();
+	let nextFixtureId = 1;
+	/** @param {Record<string, any>} payload */
+	const registerFixture = (payload) => {
+		const id = String(nextFixtureId++);
+		fixtures.set(id, payload);
+		return id;
+	};
+
+	handleRequest = (req, res) => {
+		const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${address.port}`);
+		if (parsedUrl.pathname === '/api/groups/check-slug') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					slug: parsedUrl.searchParams.get('slug') || 'mesa-morning-velo',
+					available: true
+				})
+			);
+			return;
+		}
+		if (parsedUrl.pathname.startsWith('/__fixture__/')) {
+			const id = parsedUrl.pathname.split('/')[2] || '';
+			const payload = fixtures.get(id);
+			if (!payload) {
+				res.writeHead(404);
+				res.end('Fixture not found');
+				return;
+			}
+			const serialized = JSON.stringify(payload).replace(/</g, '\\u003c');
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(`<!doctype html>
+<html lang="en" data-theme="3fp">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>3FP Test Harness</title>
+</head>
+<body class="bg-surface-950 text-surface-50">
+	<main id="main-content"><div id="app"></div></main>
+	<script>window.__FIXTURE_PAYLOAD = ${serialized};</script>
+	<script type="module" src="/@id/__x00__virtual:cover-alt-browser-entry"></script>
+</body>
+</html>`);
+			return;
+		}
+		vite.middlewares(req, res);
+	};
+
+	sharedHarness = {
+		vite,
+		server,
+		tempCacheDir,
+		baseUrl: `http://127.0.0.1:${address.port}`,
+		registerFixture
+	};
+});
+
+after(async () => {
+	if (!sharedHarness) return;
+	await sharedHarness.vite.close();
+	await new Promise((resolveClose) => sharedHarness.server.close(() => resolveClose(undefined)));
+	rmSync(sharedHarness.tempCacheDir, { recursive: true, force: true });
+});
+
+test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpublished Presence Studio + GroupSitePreview + My Groups guards, and CTA preview guard', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+
+		/** @param {string} url */
+		const gotoReady = async (url) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'load' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		// 1. /groups/new 409 reload hydration must NOT clobber server-restored social_links or suggested_website_url
+		const newGroupReload = buildNewGroupReloadFixture();
+		const newGroupId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: newGroupReload.data,
+			form: newGroupReload.form
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${newGroupId}`);
+		await page.waitForTimeout(150);
+
+		const initialHiddenState = await page.evaluate(() => {
+			const readVal = (name) =>
+				/** @type {HTMLInputElement | null} */ (document.querySelector(`input[name="${name}"]`))
+					?.value ?? '';
+			return {
+				aiInstagram: readVal('ai_instagram'),
+				aiFacebook: readVal('ai_facebook'),
+				aiWebsite: readVal('ai_website'),
+				suggestedWebsite: readVal('suggested_website_url'),
+				coverAlt: readVal('cover_photo_alt'),
+				socialLinks: JSON.parse(readVal('social_links') || '{}')
+			};
+		});
+
+		assert.equal(initialHiddenState.aiInstagram, '@mesamorningvelo');
+		assert.equal(initialHiddenState.aiFacebook, 'mesamorningvelo');
+		assert.equal(initialHiddenState.aiWebsite, 'mesamorningvelo.org');
+		// Crucial check: sync $effect did NOT overwrite suggested_website_url ("https://www.mesamorningvelo.org/rides") with "https://mesamorningvelo.org"
+		assert.equal(initialHiddenState.suggestedWebsite, 'https://www.mesamorningvelo.org/rides');
+		assert.equal(initialHiddenState.socialLinks.discord, 'https://discord.gg/mesavelo');
+		assert.equal(initialHiddenState.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(initialHiddenState.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
+
+		// Editing an AI input triggers sync while preserving non-AI social keys (discord, strava)
+		await page.fill('input[name="ai_instagram"]', 'mesamorningclub');
+		const updatedSocials = await page.evaluate(() =>
+			JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('input[name="social_links"]'))
+					.value || '{}'
+			)
+		);
+		assert.equal(updatedSocials.instagram, 'https://www.instagram.com/mesamorningclub');
+		assert.equal(updatedSocials.discord, 'https://discord.gg/mesavelo');
+		assert.equal(updatedSocials.strava, 'https://www.strava.com/clubs/mesavelo');
+
+		// Editing CoverMediaField alt text updates hidden input[name="cover_photo_alt"]
+		const altInput = page.getByLabel('Cover image alt text');
+		await altInput.fill('Peloton cresting Usery Pass at dawn');
+		const syncedAlt = await page.inputValue('input[name="cover_photo_alt"]');
+		assert.equal(syncedAlt, 'Peloton cresting Usery Pass at dawn');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await altInput.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/groups-new-cover-alt.png', fullPage: false });
+			await page.locator('#ai-autofill-heading').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
+		}
+
+		// 2. Presence Studio + Manage Layout when is_published === false
+		const presenceId = sharedHarness.registerFixture({
+			screen: 'presence',
+			data: buildUnpublishedPresenceFixture()
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${presenceId}`);
+
+		const deadLinksCount = await page.locator('a[href="/groups/hidden-spokes"]').count();
+		assert.equal(deadLinksCount, 0, 'expected zero dead /groups/hidden-spokes links');
+
+		const hashAnchorsCount = await page.locator('a[href="#"]').count();
+		assert.equal(hashAnchorsCount, 0, 'expected zero href="#" fallback CTA anchors');
+
+		const presenceInitialAlt = await page.inputValue('input[name="cover_photo_alt"]');
+		assert.equal(presenceInitialAlt, 'Cyclists gathered with lights in downtown Flagstaff');
+		await page.getByLabel('Cover image alt text').fill('Flagstaff cyclists rolling out at dusk');
+		assert.equal(
+			await page.inputValue('input[name="cover_photo_alt"]'),
+			'Flagstaff cyclists rolling out at dusk'
+		);
+
+		await page.getByRole('button', { name: 'Show Preview' }).click();
+		await page.getByText('Directory listing is currently hidden').waitFor({ state: 'visible' });
+		assert.equal(
+			await page.locator('iframe').count(),
+			0,
+			'unpublished preview must not render 404 iframe'
+		);
+		assert.ok(
+			(await page.getByRole('button', { name: 'Republish Group' }).count()) >= 2,
+			'expected Republish Group actions in header/preview/visibility'
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/presence-unpublished-preview.png', fullPage: false });
+		}
+
+		// 3. My Groups when owning both unpublished and published groups
+		const myGroupsId = sharedHarness.registerFixture({
+			screen: 'my-groups',
+			data: buildMyGroupsFixture()
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${myGroupsId}`);
+
+		assert.equal(
+			await page.locator('a[href="/groups/hidden-spokes"]').count(),
+			0,
+			'unpublished group card on /groups/my must not link to dead /groups/hidden-spokes'
+		);
+		assert.ok(
+			(await page.locator('a[href="/groups/mesa-morning-velo"]').count()) >= 1,
+			'published group card on /groups/my keeps View Profile link'
+		);
+		assert.ok(
+			(await page.getByRole('button', { name: 'Republish Group' }).count()) >= 1,
+			'unpublished group card on /groups/my exposes Republish Group'
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.getByRole('button', { name: 'Republish Group' }).first().scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/my-groups-unpublished.png', fullPage: false });
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});

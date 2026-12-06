@@ -51,12 +51,26 @@
 	/** @type {any} */
 	let handleTimer;
 	// Optional AI-assisted enrichment inputs
+	const initialAiInstagram = String(initialValues.ai_instagram ?? initialValues.aiInstagram ?? '');
+	const initialAiFacebook = String(initialValues.ai_facebook ?? initialValues.aiFacebook ?? '');
+	const initialAiWebsite = String(initialValues.ai_website ?? initialValues.aiWebsite ?? '');
+	const initialParsedSocialLinks = (() => {
+		const raw = initialValues.social_links;
+		if (!raw) return null;
+		if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+		try {
+			const parsed = JSON.parse(String(raw));
+			return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	})();
 	/** @type {any} */
-	let aiInstagram = $state(initialValues.aiInstagram || '');
+	let aiInstagram = $state(initialAiInstagram);
 	/** @type {any} */
-	let aiFacebook = $state(initialValues.aiFacebook || '');
+	let aiFacebook = $state(initialAiFacebook);
 	/** @type {any} */
-	let aiWebsite = $state(initialValues.aiWebsite || '');
+	let aiWebsite = $state(initialAiWebsite);
 	/** @type {any} */
 	let aiLoading = $state(false);
 	/** @type {any} */
@@ -65,7 +79,13 @@
 	/** @type {any} */
 	let hiddenSuggestedWebsite = $state(initialValues.suggested_website_url || '');
 	/** @type {any} */
-	let hiddenSocialLinks = $state(initialValues.social_links || ''); // JSON string
+	let hiddenSocialLinks = $state(
+		typeof initialValues.social_links === 'string'
+			? initialValues.social_links
+			: initialParsedSocialLinks
+				? JSON.stringify(initialParsedSocialLinks)
+				: ''
+	); // JSON string
 	/** @type {any} */
 	let hiddenMembershipInfo = $state(initialValues.membership_info || '');
 	/** @type {any} */
@@ -86,7 +106,9 @@
 	let hiddenLogoUrl = $state(initialValues.logo_url || '');
 	/** @type {any} */
 	let hiddenCoverUrl = $state(initialValues.cover_photo_url || '');
-	let hiddenCoverAlt = $state(initialValues.cover_photo_alt || '');
+	let hiddenCoverAlt = $state(
+		String(initialValues.cover_photo_alt ?? initialParsedSocialLinks?.cover_photo_alt ?? '')
+	);
 	let coverUploading = $state(false);
 	let coverUploadError = $state('');
 	/** @type {any} */
@@ -323,17 +345,37 @@
 			aiLoading = false;
 		}
 	}
-	// Keep hidden fields in sync with user-provided AI inputs when no AI call is made
+	// Keep hidden fields in sync with user-provided AI inputs only after an AI input actually changes
+	let lastSyncedAiInputs = `${initialAiInstagram}\u0000${initialAiFacebook}\u0000${initialAiWebsite}`;
 	$effect(() => {
 		if (!data.groupsNavUser?.id) return;
+		const nextAiSnapshot = `${aiInstagram}\u0000${aiFacebook}\u0000${aiWebsite}`;
+		if (nextAiSnapshot === lastSyncedAiInputs) return;
+		lastSyncedAiInputs = nextAiSnapshot;
 		// Suggested website falls back to AI Website field if visible Website is left blank
 		hiddenSuggestedWebsite = (aiWebsite || '').trim();
+		/** @type {Record<string, any>} */
+		let preservedSocials = {};
+		if (hiddenSocialLinks) {
+			try {
+				const parsed = JSON.parse(hiddenSocialLinks);
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+					preservedSocials = { ...parsed };
+				}
+			} catch {
+				preservedSocials = {};
+			}
+		}
+		delete preservedSocials.instagram;
+		delete preservedSocials.facebook;
+		delete preservedSocials.website;
+		delete preservedSocials.cover_photo_alt;
 		/** @type {any} */
-		const socials = {};
+		const socials = { ...preservedSocials };
 		if ((aiInstagram || '').trim())
 			socials.instagram = `https://www.instagram.com/${aiInstagram.replace(/^@/, '').trim()}`;
 		if ((aiFacebook || '').trim()) socials.facebook = aiFacebook.trim();
-		// If user provides direct website here, also reflect in social_links.other for completeness
+		// If user provides direct website here, also reflect in social_links for completeness
 		if ((aiWebsite || '').trim()) socials.website = (aiWebsite || '').trim();
 		try {
 			hiddenSocialLinks = Object.keys(socials).length ? JSON.stringify(socials) : '';
@@ -583,96 +625,99 @@
 		</div>
 	</header>
 
-	<!-- OPTIONAL AI ASSIST -->
-	<section
-		class="bg-secondary-500 text-surface-50 border-surface-950 flex flex-col gap-6 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
-		aria-labelledby="ai-autofill-heading"
-	>
-		<div class="flex flex-wrap items-end justify-between gap-4">
-			<div class="flex flex-col gap-2">
-				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-					Fast Track · Optional
-				</p>
-				<h2
-					id="ai-autofill-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
-				>
-					Optional: AI Autofill
-				</h2>
-				<p class="m-0 max-w-2xl text-sm leading-relaxed opacity-90">
-					Give us your Instagram, Facebook group name, or website and we'll pre-fill the form.
-					Nothing is saved until you submit.
-				</p>
-			</div>
-		</div>
-
-		<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-			<div class="flex flex-col gap-1.5">
-				<label
-					class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-					for="aiInstagram"
-				>
-					Instagram Username
-				</label>
-				<input
-					id="aiInstagram"
-					class="input bg-surface-950 border-surface-50 text-surface-50"
-					bind:value={aiInstagram}
-					placeholder="e.g. bikeclub"
-				/>
-			</div>
-			<div class="flex flex-col gap-1.5">
-				<label
-					class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-					for="aiFacebook"
-				>
-					Facebook Group Name
-				</label>
-				<input
-					id="aiFacebook"
-					class="input bg-surface-950 border-surface-50 text-surface-50"
-					bind:value={aiFacebook}
-					placeholder="e.g. mybikegroup"
-				/>
-			</div>
-			<div class="flex flex-col gap-1.5">
-				<label
-					class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-					for="aiWebsite"
-				>
-					Website
-				</label>
-				<input
-					id="aiWebsite"
-					class="input bg-surface-950 border-surface-50 text-surface-50"
-					bind:value={aiWebsite}
-					placeholder="https://example.org"
-				/>
-			</div>
-		</div>
-
-		{#if aiError}
-			<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">{aiError}</p>
-		{/if}
-
-		<div class="flex flex-wrap items-center justify-end gap-4">
-			{#if aiLoading}
-				<Progress value={null} class="w-32" />
-			{/if}
-			<button
-				class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition {aiLoading
-					? 'animate-pulse'
-					: ''}"
-				type="button"
-				onclick={suggestFromAI}
-				disabled={aiLoading}
-			>
-				{aiLoading ? 'Working…' : '✨ Autofill'}
-			</button>
-		</div>
-	</section>
-
 	<form method="POST" class="flex flex-col" bind:this={formEl}>
+		<!-- OPTIONAL AI ASSIST -->
+		<section
+			class="bg-secondary-500 text-surface-50 border-surface-950 flex flex-col gap-6 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
+			aria-labelledby="ai-autofill-heading"
+		>
+			<div class="flex flex-wrap items-end justify-between gap-4">
+				<div class="flex flex-col gap-2">
+					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+						Fast Track · Optional
+					</p>
+					<h2
+						id="ai-autofill-heading"
+						class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+					>
+						Optional: AI Autofill
+					</h2>
+					<p class="m-0 max-w-2xl text-sm leading-relaxed opacity-90">
+						Give us your Instagram, Facebook group name, or website and we'll pre-fill the form.
+						Nothing is saved until you submit.
+					</p>
+				</div>
+			</div>
+
+			<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+				<div class="flex flex-col gap-1.5">
+					<label
+						class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
+						for="aiInstagram"
+					>
+						Instagram Username
+					</label>
+					<input
+						id="aiInstagram"
+						name="ai_instagram"
+						class="input bg-surface-950 border-surface-50 text-surface-50"
+						bind:value={aiInstagram}
+						placeholder="e.g. bikeclub"
+					/>
+				</div>
+				<div class="flex flex-col gap-1.5">
+					<label
+						class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
+						for="aiFacebook"
+					>
+						Facebook Group Name
+					</label>
+					<input
+						id="aiFacebook"
+						name="ai_facebook"
+						class="input bg-surface-950 border-surface-50 text-surface-50"
+						bind:value={aiFacebook}
+						placeholder="e.g. mybikegroup"
+					/>
+				</div>
+				<div class="flex flex-col gap-1.5">
+					<label
+						class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
+						for="aiWebsite"
+					>
+						Website
+					</label>
+					<input
+						id="aiWebsite"
+						name="ai_website"
+						class="input bg-surface-950 border-surface-50 text-surface-50"
+						bind:value={aiWebsite}
+						placeholder="https://example.org"
+					/>
+				</div>
+			</div>
+
+			{#if aiError}
+				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">{aiError}</p>
+			{/if}
+
+			<div class="flex flex-wrap items-center justify-end gap-4">
+				{#if aiLoading}
+					<Progress value={null} class="w-32" />
+				{/if}
+				<button
+					class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition {aiLoading
+						? 'animate-pulse'
+						: ''}"
+					type="button"
+					onclick={suggestFromAI}
+					disabled={aiLoading}
+				>
+					{aiLoading ? 'Working…' : '✨ Autofill'}
+				</button>
+			</div>
+		</section>
+
 		<!-- Hidden AI-suggested fields -->
 		<input type="hidden" name="suggested_website_url" value={hiddenSuggestedWebsite} />
 		<input type="hidden" id="membership_info" name="membership_info" value={hiddenMembershipInfo} />

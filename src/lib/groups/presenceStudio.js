@@ -1,5 +1,6 @@
 import { buildDefaultGroupSiteConfig } from '#lib/microsites/config.js';
 import { deriveLegacySiteVisibility } from '#lib/microsites/blocks.js';
+import { sanitizeGroupCoverAlt } from '#lib/groups/socialLinks.js';
 import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus.js';
 import {
 	extractGroupSiteEditorFormValues,
@@ -390,6 +391,16 @@ export function extractPresenceStudioFormValues(formData, { group = null } = {})
 			skill_level_ids: parseSortedNumericIds(formData.getAll('skill_level_ids')),
 			logoUrl: String(formData.get('logo_url') ?? ''),
 			coverUrl: String(formData.get('cover_photo_url') ?? ''),
+			cover_photo_alt:
+				String(formData.get('clear_cover') ?? '') === '1'
+					? ''
+					: formData.has('cover_photo_alt')
+						? sanitizeGroupCoverAlt(formData.get('cover_photo_alt'), {
+								imageUrl: String(formData.get('cover_photo_url') || group?.cover_photo_url || '')
+							})
+						: sanitizeGroupCoverAlt(group?.social_links?.cover_photo_alt, {
+								imageUrl: String(group?.cover_photo_url || '')
+							}),
 			logoCropped,
 			coverCropped,
 			clearLogo: String(formData.get('clear_logo') ?? '') === '1',

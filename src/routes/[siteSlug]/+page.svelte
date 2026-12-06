@@ -19,7 +19,11 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
-	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
+	import {
+		CONTACT_ICON_MAP,
+		formatContactValue,
+		resolveGroupCoverAlt
+	} from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
@@ -55,6 +59,7 @@
 	const contactLinks = $derived(capabilities.contactLinks);
 	/** @type {any} */
 	const group = $derived(site.group);
+	const heroCoverAlt = $derived(resolveGroupCoverAlt(group, group?.name || 'Cycling Group'));
 	/** @type {any} */
 	const groupWebsiteUrl = $derived(safeNavigationUrl(group?.website_url));
 	/** @type {any} */
@@ -770,7 +775,7 @@ HERO — cinematic cover with integrated CTAs
 									/>
 									<img
 										src={heroImageHref}
-										alt={`${group.name}`}
+										alt={heroCoverAlt}
 										fetchpriority="high"
 										decoding="async"
 										srcset={heroImageSrcSet}
@@ -880,7 +885,7 @@ HERO — cinematic cover with integrated CTAs
 								/>
 								<img
 									src={heroImageHref}
-									alt={`${group.name}`}
+									alt={heroCoverAlt}
 									fetchpriority="high"
 									decoding="async"
 									srcset={heroImageSrcSet}
@@ -990,7 +995,7 @@ HERO — cinematic cover with integrated CTAs
 								/>
 								<img
 									src={heroImageHref}
-									alt={`${group.name}`}
+									alt={heroCoverAlt}
 									fetchpriority="high"
 									decoding="async"
 									srcset={heroImageSrcSet}

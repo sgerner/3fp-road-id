@@ -1,3 +1,5 @@
+import { isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
+
 const GROUP_COMPLETENESS_FIELDS = [
 	'name',
 	'tagline',
@@ -27,7 +29,11 @@ export function calculateGroupCompleteness(group) {
 	}
 
 	const socialLinks = group.social_links || {};
-	if (Object.values(socialLinks).some((value) => value != null && value !== '')) {
+	if (
+		Object.entries(socialLinks).some(
+			([key, value]) => !isReservedGroupSocialLinkKey(key) && value != null && value !== ''
+		)
+	) {
 		filledCount += 1;
 	}
 

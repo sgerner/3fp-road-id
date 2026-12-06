@@ -799,7 +799,9 @@ async function loadGroupByMicrositeSlug(normalizedSlug, rawSlug, supabaseClient 
 	}
 	const { data, error } = await db.from('groups').select('*').or(clauses.join(',')).limit(2);
 	if (error) throw error;
-	const rows = Array.isArray(data) ? data : data ? [data] : [];
+	const rows = (Array.isArray(data) ? data : data ? [data] : []).filter(
+		(row) => row && (row.is_published !== false || isFlagshipGroupSlug(row.slug))
+	);
 	return (
 		rows.find((row) => normalizeMicrositeSlug(row?.microsite_slug) === normalizedSlug) ||
 		rows[0] ||

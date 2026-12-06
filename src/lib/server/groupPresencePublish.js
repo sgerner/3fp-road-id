@@ -2,7 +2,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isReservedMicrositeSlug, normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { parseGroupSiteFormData } from '#lib/microsites/config.js';
-import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks.js';
+import {
+	applyGroupCoverAltToSocialLinks,
+	collectGroupSocialLinkInputs
+} from '#lib/groups/socialLinks.js';
 import {
 	extractPresenceStudioFormValues,
 	normalizePresenceStudioView,
@@ -691,6 +694,20 @@ export async function publishGroupPresence({
 		if (nextCoverUrl !== null) {
 			groupPayload.cover_photo_url = nextCoverUrl;
 		}
+		const effectiveCoverUrl = clearCover
+			? ''
+			: nextCoverUrl !== null
+				? nextCoverUrl
+				: String(group?.cover_photo_url || '').trim();
+		const rawCoverAlt = form.has('cover_photo_alt')
+			? form.get('cover_photo_alt')
+			: group?.social_links?.cover_photo_alt;
+		const nextSocialLinks = applyGroupCoverAltToSocialLinks(groupPayload.social_links, {
+			coverAlt: rawCoverAlt,
+			hasCover: Boolean(effectiveCoverUrl),
+			imageUrl: effectiveCoverUrl
+		});
+		groupPayload.social_links = Object.keys(nextSocialLinks).length ? nextSocialLinks : null;
 
 		for (const pending of preparedSponsors.pendingUploads) {
 			if (!serviceSupabase) {

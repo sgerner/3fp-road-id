@@ -12,7 +12,20 @@ import BrandBluesky from '#lib/icons/BrandBluesky.svelte';
 import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 import BrandMastodon from '#lib/icons/BrandMastodon.svelte';
 import BrandStrava from '#lib/icons/BrandStrava.svelte';
+import {
+	RESERVED_GROUP_SOCIAL_LINK_KEYS,
+	isReservedGroupSocialLinkKey,
+	resolveGroupCoverAlt,
+	sanitizeGroupCoverAlt
+} from '#lib/groups/socialLinks.js';
 import { safeNavigationUrl } from '#lib/security/urls.js';
+
+export {
+	RESERVED_GROUP_SOCIAL_LINK_KEYS,
+	isReservedGroupSocialLinkKey,
+	resolveGroupCoverAlt,
+	sanitizeGroupCoverAlt
+};
 
 export function extractSocialLinks(group) {
 	if (group?.social_links && typeof group.social_links === 'object') {
@@ -33,7 +46,11 @@ export function extractSocialLinks(group) {
 			]);
 			return Object.entries(obj)
 				.filter(
-					([key, value]) => allowedKeys.has(key) && typeof value === 'string' && Boolean(value)
+					([key, value]) =>
+						!isReservedGroupSocialLinkKey(key) &&
+						allowedKeys.has(key) &&
+						typeof value === 'string' &&
+						Boolean(value)
 				)
 				.map(([key, value]) => ({ key, href: safeNavigationUrl(value) }))
 				.filter((link) => link.href);
@@ -112,7 +129,9 @@ export function formatContactValue(href = '') {
 
 export function selectPrimaryCta(group, contactLinks = []) {
 	const g = group || {};
-	const links = Array.isArray(contactLinks) ? contactLinks : [];
+	const links = (Array.isArray(contactLinks) ? contactLinks : []).filter(
+		(link) => link && !isReservedGroupSocialLinkKey(link.key) && Boolean(link.href)
+	);
 	const kind = g.preferred_cta_kind || 'auto';
 
 	const lookup = (key) => links.find((link) => link.key === key);

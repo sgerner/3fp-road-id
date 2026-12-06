@@ -57,6 +57,8 @@
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import CoordinatePinPicker from '#lib/components/map/CoordinatePinPicker.svelte';
+	import { isFlagshipGroupSlug } from '#lib/donations/constants';
+	import { sanitizeGroupCoverAlt } from '#lib/groups/contactLinks';
 	import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
 	import {
 		isWebsiteLayerView,
@@ -208,6 +210,9 @@
 			skill_level_ids: [...(sourceData?.selected?.skill_level_ids || [])].sort((a, b) => a - b),
 			logoUrl: String(g.logo_url || ''),
 			coverUrl: String(g.cover_photo_url || ''),
+			cover_photo_alt: sanitizeGroupCoverAlt(socials.cover_photo_alt, {
+				imageUrl: String(g.cover_photo_url || '')
+			}),
 			logoCropped: '',
 			coverCropped: '',
 			clearLogo: false,
@@ -298,7 +303,10 @@
 	);
 	let previewMode = $state(
 		untrack(() =>
-			isWebsiteLayerView(form?.values?.return_view || data.initialView) ? 'website' : 'directory'
+			isWebsiteLayerView(form?.values?.return_view || data.initialView) ||
+			(data.group?.is_published === false && isFlagshipGroupSlug(data.group?.slug))
+				? 'website'
+				: 'directory'
 		)
 	);
 	let showPreview = $state(false);
@@ -345,7 +353,6 @@
 					''
 		)
 	);
-	let coverAlt = $state('');
 	let logoTooLarge = $state(false);
 	let coverTooLarge = $state(false);
 	let logoUploadKey = $state(0);
@@ -447,8 +454,20 @@
 		public_contact_email: profileDraft.public_contact_email,
 		public_phone_number: profileDraft.public_phone_number,
 		logo_url: profileDraft.clearLogo ? '' : logoPreview || profileDraft.logoUrl,
-		cover_photo_url: profileDraft.clearCover ? '' : coverPreview || profileDraft.coverUrl
+		cover_photo_url: profileDraft.clearCover ? '' : coverPreview || profileDraft.coverUrl,
+		social_links: {
+			...(data.group?.social_links && typeof data.group.social_links === 'object'
+				? data.group.social_links
+				: {}),
+			cover_photo_alt: profileDraft.clearCover ? '' : profileDraft.cover_photo_alt || ''
+		}
 	});
+
+	const isGroupPublished = $derived(data.group?.is_published !== false);
+	const isFlagshipGroup = $derived(isFlagshipGroupSlug(data.group?.slug));
+	const republishAction = $derived(
+		`/groups/${encodeURIComponent(data.group?.slug || '')}/manage/presence?/republish`
+	);
 
 	const syncedSiteConfig = $derived(
 		syncSiteConfigWithCoreGroup(siteConfig, liveGroupDraft, { seoDescription })
@@ -670,9 +689,9 @@
 		if (kind === 'phone' && phone) return phone;
 		if (kind === 'facebook' && fb) return fb;
 		if (kind === 'instagram' && ig) return ig;
-		if (kind === 'strava') return st || { key: 'strava', href: '#', label: 'Strava' };
-		if (kind === 'x') return xx || { key: 'x', href: '#', label: 'X' };
-		if (kind === 'tiktok') return tt || { key: 'tiktok', href: '#', label: 'TikTok' };
+		if (kind === 'strava' && st) return st;
+		if (kind === 'x' && xx) return xx;
+		if (kind === 'tiktok' && tt) return tt;
 		return website || email || phone || fb || ig || st || xx || tt || md || dc || null;
 	}
 
@@ -832,7 +851,6 @@
 		if (coverPreview && coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
 		logoPreview = data.group?.logo_url || '';
 		coverPreview = data.group?.cover_photo_url || '';
-		coverAlt = '';
 		logoTooLarge = false;
 		coverTooLarge = false;
 		logoUploadKey += 1;
@@ -1107,11 +1125,11 @@
 		} else if (which === 'cover') {
 			if (coverPreview && coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
 			coverPreview = '';
-			coverAlt = '';
 			coverRawFile = null;
 			coverTooLarge = false;
 			profileDraft.coverCropped = '';
 			profileDraft.coverUrl = '';
+			profileDraft.cover_photo_alt = '';
 			profileDraft.clearCover = true;
 			coverFileRevision += 1;
 		}
@@ -1153,7 +1171,7 @@
 		if (coverPreview && coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
 		coverPreview = url;
 		if (result?.alt_text || result?.altText) {
-			coverAlt = result.alt_text || result.altText;
+			profileDraft.cover_photo_alt = result.alt_text || result.altText;
 		}
 		coverRawFile = null;
 		coverTooLarge = false;
@@ -1937,6 +1955,11 @@
 
 	<input type="hidden" name="logo_url" value={profileDraft.logoUrl} />
 	<input type="hidden" name="cover_photo_url" value={profileDraft.coverUrl} />
+	<input
+		type="hidden"
+		name="cover_photo_alt"
+		value={profileDraft.clearCover ? '' : profileDraft.cover_photo_alt || ''}
+	/>
 	<input type="hidden" name="logo_file_cropped" value={profileDraft.logoCropped} />
 	<input type="hidden" name="cover_file_cropped" value={profileDraft.coverCropped} />
 	<input type="hidden" name="clear_logo" value={profileDraft.clearLogo ? '1' : ''} />
@@ -2079,11 +2102,18 @@
 				</span>
 			{/snippet}
 			{#snippet badges()}
+				{#if !isGroupPublished}
+					<span
+						class="badge preset-filled-warning-500 text-surface-950 rounded-none font-black uppercase"
+					>
+						Unpublished
+					</span>
+				{/if}
 				{#if dirty}
 					<span class="badge preset-filled-warning-500 text-surface-950 font-bold">
 						Unpublished changes
 					</span>
-				{:else}
+				{:else if isGroupPublished}
 					<span
 						class="badge preset-filled-success-500 text-surface-950 flex items-center gap-1 font-bold"
 					>
@@ -2092,55 +2122,102 @@
 				{/if}
 			{/snippet}
 			<div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs">
-				<a
-					class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
-					href={data.directoryUrl}
-					target="_blank"
-					rel="noreferrer"
-				>
-					<IconList class="h-3.5 w-3.5 shrink-0" />
-					<span class="truncate">Directory: /groups/{data.group.slug}</span>
-					<IconExternalLink class="h-3 w-3 shrink-0 opacity-70" />
-				</a>
-				<a
-					class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
-					href={data.liveUrl}
-					target="_blank"
-					rel="noreferrer"
-				>
-					<IconGlobe class="h-3.5 w-3.5 shrink-0" />
-					<span class="truncate">Website: {data.liveUrl}</span>
-					<IconExternalLink class="h-3 w-3 shrink-0 opacity-70" />
-				</a>
+				{#if isGroupPublished}
+					<a
+						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
+						href={data.directoryUrl}
+						target="_blank"
+						rel="noreferrer"
+					>
+						<IconList class="h-3.5 w-3.5 shrink-0" />
+						<span class="truncate">Directory: /groups/{data.group.slug}</span>
+						<IconExternalLink class="h-3 w-3 shrink-0 opacity-70" />
+					</a>
+				{:else}
+					<span
+						class="text-warning-400 inline-flex max-w-full min-w-0 items-center gap-1 font-bold tracking-wide uppercase"
+					>
+						<IconList class="h-3.5 w-3.5 shrink-0" />
+						<span class="truncate">Directory: Unpublished</span>
+					</span>
+				{/if}
+				{#if isGroupPublished || isFlagshipGroup}
+					<a
+						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
+						href={data.liveUrl}
+						target="_blank"
+						rel="noreferrer"
+					>
+						<IconGlobe class="h-3.5 w-3.5 shrink-0" />
+						<span class="truncate">Website: {data.liveUrl}</span>
+						<IconExternalLink class="h-3 w-3 shrink-0 opacity-70" />
+					</a>
+				{:else}
+					<span
+						class="text-warning-400 inline-flex max-w-full min-w-0 items-center gap-1 font-bold tracking-wide uppercase"
+					>
+						<IconGlobe class="h-3.5 w-3.5 shrink-0" />
+						<span class="truncate">Website: Unpublished</span>
+					</span>
+				{/if}
 			</div>
 			{#snippet actions()}
+				{#if !isGroupPublished}
+					<form method="POST" action="?/republish">
+						<button
+							type="submit"
+							class="btn btn-sm preset-filled-primary-500 text-surface-950 flex items-center gap-1.5 rounded-none font-black"
+						>
+							<IconRefresh class="h-4 w-4 shrink-0" />
+							<span>Republish Group</span>
+						</button>
+					</form>
+				{/if}
 				<div
 					class="border-surface-700 bg-surface-950 flex max-w-full flex-wrap items-center border p-1"
 					role="group"
 					aria-label="Preview mode"
 				>
-					<button
-						type="button"
-						class="btn btn-sm {showPreview && previewMode === 'directory'
-							? 'preset-filled-primary-500 text-surface-950 font-bold'
-							: 'text-surface-200 hover:bg-surface-800'}"
-						aria-pressed={showPreview && previewMode === 'directory'}
-						onclick={() => openPreviewSurface('directory')}
-					>
-						<IconList class="h-4 w-4 shrink-0" />
-						<span>Directory Preview</span>
-					</button>
-					<button
-						type="button"
-						class="btn btn-sm {showPreview && previewMode === 'website'
-							? 'preset-filled-primary-500 text-surface-950 font-bold'
-							: 'text-surface-200 hover:bg-surface-800'}"
-						aria-pressed={showPreview && previewMode === 'website'}
-						onclick={() => openPreviewSurface('website')}
-					>
-						<IconGlobe class="h-4 w-4 shrink-0" />
-						<span>Website Preview</span>
-					</button>
+					{#if isGroupPublished}
+						<button
+							type="button"
+							class="btn btn-sm {showPreview && previewMode === 'directory'
+								? 'preset-filled-primary-500 text-surface-950 font-bold'
+								: 'text-surface-200 hover:bg-surface-800'}"
+							aria-pressed={showPreview && previewMode === 'directory'}
+							onclick={() => openPreviewSurface('directory')}
+						>
+							<IconList class="h-4 w-4 shrink-0" />
+							<span>Directory Preview</span>
+						</button>
+					{:else}
+						<span
+							class="text-warning-400 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold tracking-wide uppercase"
+						>
+							<IconList class="h-4 w-4 shrink-0" />
+							<span>Directory: Unpublished</span>
+						</span>
+					{/if}
+					{#if isGroupPublished || isFlagshipGroup}
+						<button
+							type="button"
+							class="btn btn-sm {showPreview && previewMode === 'website'
+								? 'preset-filled-primary-500 text-surface-950 font-bold'
+								: 'text-surface-200 hover:bg-surface-800'}"
+							aria-pressed={showPreview && previewMode === 'website'}
+							onclick={() => openPreviewSurface('website')}
+						>
+							<IconGlobe class="h-4 w-4 shrink-0" />
+							<span>Website Preview</span>
+						</button>
+					{:else}
+						<span
+							class="text-warning-400 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold tracking-wide uppercase"
+						>
+							<IconGlobe class="h-4 w-4 shrink-0" />
+							<span>Website: Unpublished</span>
+						</span>
+					{/if}
 				</div>
 
 				<button
@@ -2157,6 +2234,15 @@
 	</header>
 
 	<!-- Status & Error Banners -->
+	{#if data.republished}
+		<div
+			class="border-success-500 bg-surface-900 text-surface-50 flex items-center gap-2 border-l-4 p-3 text-sm"
+			role="status"
+		>
+			<IconCheck class="text-success-400 h-4 w-4 shrink-0" />
+			<span>Group republished and visible on public directory and website routes.</span>
+		</div>
+	{/if}
 	{#if data.saved}
 		<div
 			class="border-success-500 bg-surface-900 text-surface-50 flex items-center gap-2 border-l-4 p-3 text-sm"
@@ -2293,6 +2379,10 @@
 					websiteLiveUrl={data.liveUrl}
 					title={liveGroupDraft.name || data.group.name}
 					{dirty}
+					isPublished={isGroupPublished}
+					isFlagship={isFlagshipGroup}
+					{republishAction}
+					republishReturnTo={`/groups/${data.group.slug}/manage/presence`}
 				/>
 			</LandmarkAside>
 		{/if}
@@ -2484,7 +2574,7 @@
 								helperNote="PNG, JPG, WebP, GIF, or AVIF · Max 10 MB · 16:9"
 								accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
 								imageUrl={profileDraft.clearCover ? '' : coverPreview}
-								bind:imageAlt={coverAlt}
+								bind:imageAlt={profileDraft.cover_photo_alt}
 								showAltField={true}
 								uploading={submitting}
 								error={coverTooLarge ? 'Cover file exceeds 10MB limit.' : ''}
@@ -3099,30 +3189,61 @@
 					</section>
 				</div>
 
-				<!-- Danger Zone: Unpublish Group -->
-				<section
-					class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-5"
-				>
-					<div class="flex items-start gap-3">
-						<span
-							class="bg-error-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
-						>
-							<IconAlertTriangle class="h-5 w-5" />
-						</span>
-						<div>
-							<h3 class="text-surface-50 text-base font-bold">Hide group from public display</h3>
-							<p class="text-surface-300 text-sm">
-								Unpublishes this group from directory listings and custom website routes.
-							</p>
+				<!-- Visibility / Unpublish or Republish Group -->
+				{#if isGroupPublished}
+					<section
+						class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-5"
+					>
+						<div class="flex items-start gap-3">
+							<span
+								class="bg-error-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
+							>
+								<IconAlertTriangle class="h-5 w-5" />
+							</span>
+							<div>
+								<h3 class="text-surface-50 text-base font-bold">Hide group from public display</h3>
+								<p class="text-surface-300 text-sm">
+									Unpublishes this group from directory listings and custom website routes.
+								</p>
+							</div>
 						</div>
-					</div>
-					<form method="POST" action="?/delete" onsubmit={confirmDeleteGroup}>
-						<button type="submit" class="btn preset-filled-error-500 flex items-center gap-2">
-							<IconTrash class="h-4 w-4" />
-							<span>Delete from display</span>
-						</button>
-					</form>
-				</section>
+						<form method="POST" action="?/delete" onsubmit={confirmDeleteGroup}>
+							<button type="submit" class="btn preset-filled-error-500 flex items-center gap-2">
+								<IconTrash class="h-4 w-4" />
+								<span>Delete from display</span>
+							</button>
+						</form>
+					</section>
+				{:else}
+					<section
+						class="border-surface-700 bg-surface-900 border-t-warning-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-5"
+					>
+						<div class="flex items-start gap-3">
+							<span
+								class="bg-warning-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
+							>
+								<IconAlertTriangle class="h-5 w-5" />
+							</span>
+							<div>
+								<h3 class="text-surface-50 text-base font-bold">
+									Group is hidden from public display
+								</h3>
+								<p class="text-surface-300 text-sm">
+									Republish this group to restore your directory listing and custom website routes.
+								</p>
+							</div>
+						</div>
+						<form method="POST" action="?/republish">
+							<button
+								type="submit"
+								class="btn preset-filled-primary-500 text-surface-950 flex items-center gap-2 rounded-none font-black"
+							>
+								<IconRefresh class="h-4 w-4" />
+								<span>Republish Group</span>
+							</button>
+						</form>
+					</section>
+				{/if}
 			</TabPanelShell>
 
 			<TabPanelShell

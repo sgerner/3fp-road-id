@@ -2307,7 +2307,13 @@ function renderGroupLinksBlock(group, baseUrl) {
 	let socials = [];
 	if (group?.social_links && typeof group.social_links === 'object') {
 		socials = Object.entries(group.social_links)
-			.filter(([, href]) => Boolean(href))
+			.filter(
+				([platform, href]) =>
+					platform !== 'cover_photo_alt' &&
+					platform !== 'instagram_posts' &&
+					typeof href === 'string' &&
+					Boolean(href)
+			)
 			.slice(0, 6)
 			.map(([platform, href]) => ({
 				label: platform,
