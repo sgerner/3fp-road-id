@@ -69,6 +69,8 @@ export {
 	STRIPE_CONNECT_CLIENT_ID,
 	STRIPE_CONNECT_STATE_SECRET,
 	CRON_SECRET,
+	CUSTOM_DOMAIN_INGRESS_ENABLED,
+	DOMAIN_VERIFY_SECRET,
 	VERCEL_API_TOKEN,
 	VERCEL_TEAM_ID,
 	VERCEL_TEAM_SLUG,
@@ -87,6 +89,8 @@ let STRIPE_CONNECT_WEBHOOK_SECRET = '';
 let STRIPE_CONNECT_CLIENT_ID = '';
 let STRIPE_CONNECT_STATE_SECRET = '';
 let CRON_SECRET = '';
+let CUSTOM_DOMAIN_INGRESS_ENABLED = '';
+let DOMAIN_VERIFY_SECRET = '';
 let VERCEL_API_TOKEN = '';
 let VERCEL_TEAM_ID = '';
 let VERCEL_TEAM_SLUG = '';
@@ -105,6 +109,8 @@ export function __setDomainTestPrivateEnv(overrides = {}) {
 	STRIPE_CONNECT_CLIENT_ID = overrides.STRIPE_CONNECT_CLIENT_ID ?? '';
 	STRIPE_CONNECT_STATE_SECRET = overrides.STRIPE_CONNECT_STATE_SECRET ?? '';
 	CRON_SECRET = overrides.CRON_SECRET ?? '';
+	CUSTOM_DOMAIN_INGRESS_ENABLED = overrides.CUSTOM_DOMAIN_INGRESS_ENABLED ?? '';
+	DOMAIN_VERIFY_SECRET = overrides.DOMAIN_VERIFY_SECRET ?? '';
 	VERCEL_API_TOKEN = overrides.VERCEL_API_TOKEN ?? '';
 	VERCEL_TEAM_ID = overrides.VERCEL_TEAM_ID ?? '';
 	VERCEL_TEAM_SLUG = overrides.VERCEL_TEAM_SLUG ?? '';
@@ -145,7 +151,7 @@ registerHooks({
 				url:
 					'data:text/javascript,' +
 					encodeURIComponent(
-						'export const goto = async () => {}; export const refreshAll = async () => {};'
+						'export const beforeNavigate = () => {}; export const goto = async () => {}; export const refreshAll = async () => {};'
 					)
 			};
 		}
@@ -155,7 +161,10 @@ registerHooks({
 				url: authMockModuleUrl
 			};
 		}
-		if (specifier === '#lib/server/supabaseClient') {
+		if (
+			specifier === '#lib/server/supabaseClient' ||
+			specifier === '#lib/server/supabaseClient.js'
+		) {
 			return {
 				shortCircuit: true,
 				url: supabaseClientHookModuleUrl
@@ -204,8 +213,10 @@ const {
 	createDomainBillingPortalSession,
 	createDomainCheckoutForGroup,
 	createDomainPaymentIntentForGroup,
+	deleteAttachedDomainForGroup,
 	finalizeDomainOrderByCheckoutSessionId,
 	finalizeDomainOrderByPaymentIntentId,
+	isCustomDomainIngressEnabled,
 	isStaleDomainRegistrationClaim,
 	reconcileDomainPaymentReturn,
 	reconcileLegacyDuplicateDomainCheckoutOrders,
@@ -213,8 +224,13 @@ const {
 	recoverOrRefundDomainOrder,
 	recoverStaleDomainOrders,
 	setDomainAutoRenewForGroup,
+	syncDomainPaymentMethodFromStripeEvent,
 	verifyAttachedDomainForGroup
 } = await import('./groupSiteDomains.js');
+const { buildDomainOwnershipTxtRecord, verifyDomainOwnershipTxt } =
+	await import('./vercelDomains.js');
+const { GET: getGroupDomains, POST: postAttachGroupDomain } =
+	await import('../../routes/api/groups/[slug]/domains/+server.js');
 const { POST: postCreateDomainCheckout } =
 	await import('../../routes/api/groups/[slug]/domains/checkout/+server.js');
 const { POST: postCreatePaymentIntent } =
@@ -223,6 +239,8 @@ const { POST: postFinalizePaymentIntent } =
 	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
 const { POST: postRecoverDomainOrder } =
 	await import('../../routes/api/groups/[slug]/domains/orders/[orderId]/recover/+server.js');
+const { DELETE: deleteGroupDomain } =
+	await import('../../routes/api/groups/[slug]/domains/[domain]/+server.js');
 const { POST: postVerifyDomain } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/verify/+server.js');
 const { PATCH: patchDomainRenewal } =
@@ -230,13 +248,18 @@ const { PATCH: patchDomainRenewal } =
 const { POST: postBillingPortal } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/billing-portal/+server.js');
 const { POST: postStripeWebhook } = await import('../../routes/api/stripe/webhook/+server.js');
+const { POST: postVercelWebhook } = await import('../../routes/api/vercel/webhook/+server.js');
 const { POST: postDomainStatusPollCron } =
 	await import('../../routes/api/cron/domain-status-poll/+server.js');
+const { POST: postDomainRenewalsCron } =
+	await import('../../routes/api/cron/domain-renewals/+server.js');
 const { createServiceSupabaseClient } = await import('./supabaseClient.js');
 const { default: DomainPurchasePanel } =
 	await import('#lib/components/groups/DomainPurchasePanel.svelte');
 const { default: GroupSiteDomainManager } =
 	await import('#lib/components/groups/GroupSiteDomainManager.svelte');
+const { default: EmailStudioPage } =
+	await import('../../routes/groups/[slug]/manage/email/+page.svelte');
 
 const validContact = {
 	firstName: 'Maya',
@@ -1482,9 +1505,9 @@ test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically on
 	assert.equal(savedDomain.domain, 'desertspokes.bike');
 	assert.equal(savedDomain.source, 'registered');
 	assert.equal(savedDomain.status, 'provisioning');
-	assert.equal(savedDomain.auto_renew, true);
-	assert.equal(savedDomain.renewal_enabled, true);
-	assert.equal(savedDomain.renewal_status, 'active');
+	assert.equal(savedDomain.auto_renew, false);
+	assert.equal(savedDomain.renewal_enabled, false);
+	assert.equal(savedDomain.renewal_status, 'paused');
 	assert.equal(savedDomain.stripe_payment_method_id, 'pm_card_visa');
 	assert.ok(savedDomain.renews_at, 'expected renews_at to be populated on fulfillment');
 
@@ -1492,17 +1515,33 @@ test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically on
 	const approxOneYearAheadMs = Date.now() + 360 * 24 * 60 * 60 * 1000;
 	assert.ok(renewsAtMs > approxOneYearAheadMs, 'expected renews_at roughly one year ahead');
 
-	// Verify /api/cron/domain-renewals query shape matches fulfilled domains when due.
+	// New purchases stay out of the renewal charge query until a group opts in.
 	const dueWindowIso = new Date(renewsAtMs + 24 * 60 * 60 * 1000).toISOString();
-	const { data: dueDomains } = await supabase
+	const { data: defaultRenewalDomains } = await supabase
 		.from('group_site_domains')
 		.select('*')
 		.eq('source', 'registered')
 		.eq('renewal_enabled', true)
 		.eq('auto_renew', true)
 		.lte('renews_at', dueWindowIso);
-	assert.equal(dueDomains.length, 1);
-	assert.equal(dueDomains[0].domain, 'desertspokes.bike');
+	assert.equal(defaultRenewalDomains.length, 0);
+
+	await setDomainAutoRenewForGroup({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		domain: 'desertspokes.bike',
+		autoRenew: true,
+		deps: { updateVercelDomainAutoRenew: async () => ({ ok: true }) }
+	});
+	const { data: optedInDomains } = await supabase
+		.from('group_site_domains')
+		.select('*')
+		.eq('source', 'registered')
+		.eq('renewal_enabled', true)
+		.eq('auto_renew', true)
+		.lte('renews_at', dueWindowIso);
+	assert.equal(optedInDomains.length, 1);
+	assert.equal(optedInDomains[0].domain, 'desertspokes.bike');
 });
 
 test('finalizeDomainOrderByCheckoutSessionId and finalizeDomainOrderByPaymentIntentId enforce shared pre-Stripe, Connect account, metadata, amount, refund_pending, and cancelled auto-refund guards identically', async () => {
@@ -8986,7 +9025,7 @@ test(
 		const prevVercelTeam = process.env.VERCEL_TEAM_ID;
 		process.env.VERCEL_API_BASE_URL = `http://127.0.0.1:${vercelPort}`;
 		process.env.VERCEL_API_TOKEN = 'sandbox-vercel-app-token';
-		process.env.VERCEL_MICROSITE_PROJECT_ID = 'prj_microsite_app';
+		delete process.env.VERCEL_MICROSITE_PROJECT_ID;
 		process.env.VERCEL_TEAM_ID = 'team_app_1';
 
 		const connectWebhookSecret = 'connect-webhook-signing-key-local';
@@ -9047,7 +9086,6 @@ test(
 					STRIPE_CONNECT_WEBHOOK_SECRET: connectWebhookSecret,
 					CRON_SECRET: cronSecret,
 					VERCEL_API_TOKEN: 'sandbox-vercel-app-token',
-					VERCEL_MICROSITE_PROJECT_ID: 'prj_microsite_app',
 					VERCEL_TEAM_ID: 'team_app_1'
 				});
 				routeServiceSupabase = createServiceSupabaseClient();
@@ -9123,7 +9161,6 @@ test(
 					STRIPE_CONNECT_WEBHOOK_SECRET: connectWebhookSecret,
 					CRON_SECRET: cronSecret,
 					VERCEL_API_TOKEN: 'sandbox-vercel-app-token',
-					VERCEL_MICROSITE_PROJECT_ID: 'prj_microsite_app',
 					VERCEL_TEAM_ID: 'team_app_1'
 				});
 			}
@@ -9147,6 +9184,68 @@ test(
 				userId,
 				group: groupRecord,
 				serviceSupabase: routeServiceSupabase
+			});
+
+			// 0. Default CUSTOM_DOMAIN_INGRESS_ENABLED=false fails closed with HTTP 503 across create-payment-intent, checkout, and domain attach with zero Stripe calls!
+			{
+				assert.equal(isCustomDomainIngressEnabled(), false);
+				const gatedPiResp = await postCreatePaymentIntent(
+					/** @type {any} */ ({
+						cookies: {},
+						params: { slug: groupSlug },
+						url: new URL(`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`),
+						request: new Request(
+							`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`,
+							{
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({ domain: crashDomain, contactInformation: validContact })
+							}
+						)
+					})
+				);
+				assert.equal(gatedPiResp.status, 503);
+				const gatedPiJson = await gatedPiResp.json();
+				assert.match(gatedPiJson.error, /https:\/\/3fp\.org\//);
+
+				const gatedCheckoutResp = await postCreateDomainCheckout(
+					/** @type {any} */ ({
+						cookies: {},
+						params: { slug: groupSlug },
+						url: new URL(`https://3fp.org/api/groups/${groupSlug}/domains/checkout`),
+						request: new Request(`https://3fp.org/api/groups/${groupSlug}/domains/checkout`, {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ domain: crashDomain, contactInformation: validContact })
+						})
+					})
+				);
+				assert.equal(gatedCheckoutResp.status, 503);
+
+				const gatedAttachResp = await postAttachGroupDomain(
+					/** @type {any} */ ({
+						cookies: {},
+						params: { slug: groupSlug },
+						url: new URL(`https://3fp.org/api/groups/${groupSlug}/domains`),
+						request: new Request(`https://3fp.org/api/groups/${groupSlug}/domains`, {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ domain: 'club-external.org' })
+						})
+					})
+				);
+				assert.equal(gatedAttachResp.status, 503);
+				assert.equal(
+					stripeWireCalls.length,
+					0,
+					'expected zero Stripe calls when CUSTOM_DOMAIN_INGRESS_ENABLED=false'
+				);
+			}
+
+			// Now enable CUSTOM_DOMAIN_INGRESS_ENABLED='true' (while keeping VERCEL_MICROSITE_PROJECT_ID unset!) to verify active Connect checkout + crash recovery.
+			__setDomainTestPrivateEnv({
+				...(globalThis.__domainTestPrivateEnv || {}),
+				CUSTOM_DOMAIN_INGRESS_ENABLED: 'true'
 			});
 
 			// 1. Invoke actual SvelteKit POST /api/groups/[slug]/domains/create-payment-intent route!
@@ -9211,8 +9310,15 @@ test(
 					'mismatched Connect event.account must never trigger registrar purchase'
 				);
 
-				// 2b. Matching Connect webhook triggers @vercel/sdk buySingleDomain, persists vercel_order_id, and records recoverable failed state on transient 503 project attach!
-				failProjectDomainAttachOnce = true;
+				// 2b. Matching Connect webhook triggers @vercel/sdk buySingleDomain (with autoRenew=false), persists vercel_order_id, and records recoverable failed state on transient post-buy DNS check failure!
+				let failResolveTxtOnce = true;
+				globalThis.__domainTestResolveTxt = async () => {
+					if (failResolveTxtOnce) {
+						failResolveTxtOnce = false;
+						throw new Error('Transient DNS resolver socket failure after registrar buy');
+					}
+					return [];
+				};
 				const rightAccountPayload = JSON.stringify({
 					id: 'evt_connect_right_acct_1',
 					object: 'event',
@@ -9345,6 +9451,7 @@ test(
 			assert.equal(appRefundWireCall.stripeAccount, connectedAccountId);
 			assert.match(appRefundWireCall.idempotencyKey, /^domain-order-refund-/);
 		} finally {
+			globalThis.__domainTestResolveTxt = null;
 			globalThis.__domainTestStripeClient = null;
 			globalThis.__domainTestServiceSupabase = null;
 			__setDomainTestPrivateEnv({});
@@ -9410,6 +9517,520 @@ test(
 					);
 				}
 			}
+		}
+	}
+);
+
+test('first-party _3fp-verify DNS TXT verification works without VERCEL_MICROSITE_PROJECT_ID and preserves tokens across retries', async () => {
+	__setDomainTestPrivateEnv({
+		DOMAIN_VERIFY_SECRET: 'unit-test-domain-verify-secret'
+	});
+	try {
+		const supabase = createDomainSupabaseStub();
+		const group = { id: 'group-txt-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		// 1. Attach external domain while DNS TXT is absent -> pending_dns with _3fp-verify.<domain> TXT record
+		const attached = await attachExistingDomainToGroup({
+			serviceSupabase: supabase,
+			group,
+			userId: 'user-1',
+			domain: 'rides.desertspokes.org',
+			deps: {
+				resolveTxt: async () => {
+					const err = /** @type {any} */ (new Error('queryTxt ENODATA'));
+					err.code = 'ENODATA';
+					throw err;
+				}
+			}
+		});
+		assert.equal(attached.domain.status, 'pending_dns');
+		assert.equal(attached.domain.vercel_verified, false);
+		assert.equal(attached.domain.vercel_project_id, null);
+		assert.equal(attached.instructions.records.length, 1);
+		const expectedRecord = attached.instructions.records[0];
+		assert.equal(expectedRecord.type, 'TXT');
+		assert.equal(expectedRecord.name, '_3fp-verify.rides.desertspokes.org');
+		assert.match(expectedRecord.value, /^3fp-verify=[a-f0-9]{32}$/);
+
+		// 2. Verify with mismatched TXT value -> stays pending_dns and preserves exact token
+		const stillPending = await verifyAttachedDomainForGroup({
+			serviceSupabase: supabase,
+			groupId: group.id,
+			domain: 'rides.desertspokes.org',
+			deps: {
+				resolveTxt: async () => [['3fp-verify=wrongtoken']]
+			}
+		});
+		assert.equal(stillPending.status, 'pending_dns');
+		assert.equal(stillPending.verification[0].value, expectedRecord.value);
+
+		// 3. Verify once matching _3fp-verify TXT is published (including multi-chunk TXT array) -> transitions to active!
+		const verifiedActive = await verifyAttachedDomainForGroup({
+			serviceSupabase: supabase,
+			groupId: group.id,
+			domain: 'rides.desertspokes.org',
+			deps: {
+				resolveTxt: async (fqdn) => {
+					assert.equal(fqdn, '_3fp-verify.rides.desertspokes.org');
+					return [[expectedRecord.value.slice(0, 15), expectedRecord.value.slice(15)]];
+				}
+			}
+		});
+		assert.equal(verifiedActive.status, 'active');
+		assert.equal(verifiedActive.vercel_verified, true);
+		assert.deepEqual(verifiedActive.verification, []);
+	} finally {
+		__setDomainTestPrivateEnv({});
+	}
+});
+
+test('Presence Studio and Email Studio hide purchase forms when CUSTOM_DOMAIN_INGRESS_ENABLED=false, link to https://3fp.org/<slug>, and Email Studio renders website domain status cards + Verify controls', () => {
+	const presencePaused = render(GroupSiteDomainManager, {
+		props: {
+			group: {
+				id: 'group-1',
+				slug: 'desert-spokes',
+				microsite_slug: 'desertspokes',
+				name: 'Desert Spokes',
+				public_contact_email: 'hello@desertspokes.org'
+			},
+			slug: 'desertspokes',
+			currentSlug: 'desertspokes',
+			liveUrl: 'https://3fp.org/desertspokes',
+			initialDomains: [
+				{
+					id: 'dom-pending',
+					domain: 'rides.desertspokes.org',
+					source: 'existing',
+					status: 'pending_dns',
+					verification: [
+						{
+							type: 'TXT',
+							domain: '_3fp-verify.rides.desertspokes.org',
+							value: '3fp-verify=abc123def456'
+						}
+					]
+				}
+			],
+			initialOrders: [
+				{
+					id: 'ord-stranded',
+					requested_domain: 'stranded.bike',
+					status: 'failed',
+					total_cents: 1576,
+					paid_at: '2026-12-01T00:00:00Z',
+					last_error: 'Timed out before registrar confirmation.'
+				}
+			]
+		}
+	});
+	assert.doesNotMatch(presencePaused.body, /domain-purchase-panel/);
+	assert.match(presencePaused.body, /data-testid="domain-purchase-paused-notice"/);
+	assert.match(presencePaused.body, /https:\/\/3fp\.org\/desertspokes/);
+	assert.match(presencePaused.body, /Refund payment/);
+	assert.match(presencePaused.body, /_3fp-verify/);
+
+	const emailPaused = render(EmailStudioPage, {
+		props: {
+			data: {
+				group: {
+					id: 'group-1',
+					slug: 'desert-spokes',
+					microsite_slug: 'desertspokes',
+					name: 'Desert Spokes'
+				},
+				defaultActionUrl: 'https://3fp.org/groups/desert-spokes',
+				includedMicrositeUrl: 'https://3fp.org/desertspokes',
+				customDomainIngressEnabled: false,
+				initialView: 'senders',
+				audienceSummary: { active: 10, past_due: 0, cancelled: 0, newsletter: 5 },
+				senderDomains: [],
+				emailHistory: [],
+				welcomeFailures: [],
+				siteDomains: [
+					{
+						id: 'dom-prov',
+						domain: 'desertspokes.bike',
+						source: 'registered',
+						status: 'provisioning',
+						auto_renew: true,
+						verification: [
+							{
+								type: 'TXT',
+								domain: '_3fp-verify.desertspokes.bike',
+								value: '3fp-verify=siteverify999'
+							}
+						]
+					},
+					{
+						id: 'dom-active',
+						domain: 'live.desertspokes.org',
+						source: 'existing',
+						status: 'active',
+						verification: []
+					}
+				],
+				siteDomainOrders: [
+					{
+						id: 'ord-email-1',
+						requested_domain: 'stranded-email.bike',
+						status: 'failed',
+						total_cents: 1576,
+						paid_at: '2026-12-01T00:00:00Z'
+					}
+				]
+			}
+		}
+	});
+	assert.doesNotMatch(emailPaused.body, /domain-purchase-panel/);
+	assert.match(emailPaused.body, /data-testid="email-domain-purchase-paused-notice"/);
+	assert.match(emailPaused.body, /https:\/\/3fp\.org\/desertspokes/);
+	assert.equal(
+		[...emailPaused.body.matchAll(/data-testid="email-site-domain-card"/g)].length,
+		2,
+		'expected website domain status cards in Email Studio'
+	);
+	assert.match(emailPaused.body, /Provisioning/);
+	assert.match(emailPaused.body, /Live/);
+	assert.match(emailPaused.body, /_3fp-verify\.desertspokes\.bike/);
+	assert.match(emailPaused.body, /Refund payment/);
+	const emailVerifyButtons = [...emailPaused.body.matchAll(/>\s*Verify\s*<\/button>/g)];
+	assert.equal(
+		emailVerifyButtons.length,
+		1,
+		'expected Verify button on non-active website domain and hidden on active website domain'
+	);
+});
+
+test('POST /api/vercel/webhook is cleanly retired with HTTP 410 Gone without requiring VERCEL_WEBHOOK_SECRET', async () => {
+	__setDomainTestPrivateEnv({});
+	const response = await postVercelWebhook(
+		/** @type {any} */ ({
+			getClientAddress: () => '127.0.0.1',
+			request: new Request('https://3fp.org/api/vercel/webhook', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ type: 'domain.certificate.ready', domain: 'desertspokes.bike' })
+			})
+		})
+	);
+	assert.equal(response.status, 410);
+	const body = await response.json();
+	assert.equal(body.retired, true);
+});
+
+test('POST /api/cron/domain-renewals authenticates x-cron-secret via private.cron_secrets, sets deterministic Stripe idempotencyKey, and refunds captured charges when renewDomainWithVercel throws', async () => {
+	const dueDomainRow = {
+		id: 'dom-renew-1',
+		group_id: 'group-renew-1',
+		domain: 'desertspokes.bike',
+		source: 'registered',
+		status: 'active',
+		auto_renew: true,
+		renewal_enabled: true,
+		renewal_status: 'active',
+		renews_at: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+		base_renewal_price_cents: 1400,
+		next_renewal_charge_cents: 1576,
+		stripe_connected_account_id: 'acct_renew_club_1',
+		stripe_customer_id: 'cus_renew_1',
+		stripe_payment_method_id: 'pm_updated_card_1'
+	};
+
+	const supabase = createDomainSupabaseStub({
+		group_site_domains: [{ ...dueDomainRow }],
+		donation_accounts: [
+			{ id: 'main', stripe_account_id: 'acct_renew_club_1', charges_enabled: true }
+		]
+	});
+	const origRpc = supabase.rpc.bind(supabase);
+	supabase.rpc = async (fnName, args) => {
+		if (fnName === 'verify_internal_cron_secret') {
+			return {
+				data:
+					args?.secret_name === 'domain_renewals' &&
+					args?.provided_secret === 'db-seeded-renewal-secret',
+				error: null
+			};
+		}
+		return origRpc(fnName, args);
+	};
+
+	/** @type {any[]} */
+	const piCreateCalls = [];
+	/** @type {any[]} */
+	const refundCreateCalls = [];
+	const vercelMockServer = http.createServer((req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		if (req.method === 'POST' && reqUrl.pathname.endsWith('/renew')) {
+			res.writeHead(502, { 'Content-Type': 'application/json' });
+			res.end(
+				JSON.stringify({ error: { code: 'registrar_error', message: 'Registrar upstream 502' } })
+			);
+			return;
+		}
+		if (req.method === 'PATCH' && reqUrl.pathname === '/v1/registrar/domains/desertspokes.bike') {
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.end(JSON.stringify({ autoRenew: false }));
+			return;
+		}
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify({}));
+	});
+	await new Promise((r) => vercelMockServer.listen(0, '127.0.0.1', () => r(null)));
+	const vercelMockPort = /** @type {import('node:net').AddressInfo} */ (vercelMockServer.address())
+		.port;
+	const prevVercelBase = process.env.VERCEL_API_BASE_URL;
+	const prevVercelToken = process.env.VERCEL_API_TOKEN;
+	process.env.VERCEL_API_BASE_URL = `http://127.0.0.1:${vercelMockPort}`;
+	process.env.VERCEL_API_TOKEN = 'sandbox-vercel-renewal-token';
+
+	globalThis.__domainTestServiceSupabase = supabase;
+	globalThis.__domainTestStripeClient = /** @type {any} */ ({
+		paymentIntents: {
+			async create(params, options) {
+				piCreateCalls.push({ params, options });
+				return {
+					id: 'pi_renewal_captured_1',
+					status: 'succeeded',
+					amount: params.amount
+				};
+			}
+		},
+		refunds: {
+			async create(params, options) {
+				refundCreateCalls.push({ params, options });
+				return { id: 're_renewal_auto_1', status: 'succeeded' };
+			}
+		}
+	});
+	__setDomainTestPrivateEnv({
+		SUPABASE_SERVICE_ROLE_KEY: 'stub-service-role'
+	});
+
+	try {
+		// 1. Unauthorized without valid x-cron-secret
+		const unauthResp = await postDomainRenewalsCron(
+			/** @type {any} */ ({
+				fetch,
+				request: new Request('https://3fp.org/api/cron/domain-renewals', {
+					method: 'POST',
+					headers: { 'x-cron-secret': 'wrong-secret' }
+				})
+			})
+		);
+		assert.equal(unauthResp.status, 401);
+
+		// 2. Authorized via x-cron-secret verified against private.cron_secrets -> charges with deterministic idempotencyKey and auto-refunds when renewDomainWithVercel fails!
+		const cronResp = await postDomainRenewalsCron(
+			/** @type {any} */ ({
+				fetch,
+				request: new Request('https://3fp.org/api/cron/domain-renewals', {
+					method: 'POST',
+					headers: { 'x-cron-secret': 'db-seeded-renewal-secret' }
+				})
+			})
+		);
+		assert.equal(cronResp.status, 200);
+		const body = await cronResp.json();
+		assert.equal(body.ok, true);
+		assert.equal(body.failed, 1);
+		assert.equal(body.results[0].refunded, true);
+		assert.equal(body.results[0].refundId, 're_renewal_auto_1');
+
+		assert.equal(piCreateCalls.length, 1);
+		assert.equal(piCreateCalls[0].params.payment_method, 'pm_updated_card_1');
+		assert.equal(piCreateCalls[0].options.stripeAccount, 'acct_renew_club_1');
+		assert.match(
+			piCreateCalls[0].options.idempotencyKey,
+			/^domain-renewal-dom-renew-1-[a-f0-9]{32}$/
+		);
+
+		assert.equal(refundCreateCalls.length, 1);
+		assert.equal(refundCreateCalls[0].params.payment_intent, 'pi_renewal_captured_1');
+		assert.equal(refundCreateCalls[0].options.stripeAccount, 'acct_renew_club_1');
+		assert.equal(
+			refundCreateCalls[0].options.idempotencyKey,
+			'domain-renewal-refund-pi_renewal_captured_1'
+		);
+	} finally {
+		globalThis.__domainTestServiceSupabase = null;
+		globalThis.__domainTestStripeClient = null;
+		__setDomainTestPrivateEnv({});
+		if (prevVercelBase === undefined) delete process.env.VERCEL_API_BASE_URL;
+		else process.env.VERCEL_API_BASE_URL = prevVercelBase;
+		if (prevVercelToken === undefined) delete process.env.VERCEL_API_TOKEN;
+		else process.env.VERCEL_API_TOKEN = prevVercelToken;
+		await new Promise((r) => vercelMockServer.close(() => r(null)));
+	}
+});
+
+test('Stripe webhook syncs Billing Portal card updates onto group_site_domains with Connect account isolation, buyDomain sets registrar autoRenew=false, and deleteAttachedDomainForGroup disables registrar autoRenew before deletion', async () => {
+	const supabase = createDomainSupabaseStub({
+		group_site_domains: [
+			{
+				id: 'dom-card-1',
+				group_id: 'group-1',
+				domain: 'desertspokes.bike',
+				source: 'registered',
+				status: 'active',
+				auto_renew: true,
+				renewal_enabled: true,
+				renewal_status: 'active',
+				stripe_connected_account_id: 'acct_club_connect_1',
+				stripe_customer_id: 'cus_portal_1',
+				stripe_payment_method_id: 'pm_old_card_1'
+			}
+		]
+	});
+
+	const webhookSecret = 'whsec_test_portal_card_sync';
+	const stripeInstance = new Stripe('sk_test_placeholder_sync', { maxNetworkRetries: 0 });
+	globalThis.__domainTestServiceSupabase = supabase;
+	globalThis.__domainTestStripeClient = stripeInstance;
+	__setDomainTestPrivateEnv({
+		SUPABASE_SERVICE_ROLE_KEY: 'stub-service-role',
+		STRIPE_SECRET_KEY: 'sk_test_placeholder_sync',
+		STRIPE_CONNECT_WEBHOOK_SECRET: webhookSecret
+	});
+
+	try {
+		// 1. Cross-account customer.updated event from another connected account is ignored
+		const wrongAccountPayload = JSON.stringify({
+			id: 'evt_cust_wrong_acct',
+			object: 'event',
+			type: 'customer.updated',
+			account: 'acct_other_club',
+			data: {
+				object: {
+					id: 'cus_portal_1',
+					invoice_settings: { default_payment_method: 'pm_attacker_card' }
+				}
+			}
+		});
+		const wrongSig = stripeInstance.webhooks.generateTestHeaderString({
+			payload: wrongAccountPayload,
+			secret: webhookSecret
+		});
+		const wrongResp = await postStripeWebhook(
+			/** @type {any} */ ({
+				fetch,
+				getClientAddress: () => '127.0.0.1',
+				request: new Request('https://3fp.org/api/stripe/webhook', {
+					method: 'POST',
+					headers: { 'stripe-signature': wrongSig },
+					body: wrongAccountPayload
+				})
+			})
+		);
+		assert.equal(wrongResp.status, 200);
+		assert.equal(supabase.tables.group_site_domains[0].stripe_payment_method_id, 'pm_old_card_1');
+
+		// 2. Matching Connect customer.updated event updates stripe_payment_method_id and records event
+		const rightPayload = JSON.stringify({
+			id: 'evt_cust_right_acct',
+			object: 'event',
+			type: 'customer.updated',
+			account: 'acct_club_connect_1',
+			data: {
+				object: {
+					id: 'cus_portal_1',
+					invoice_settings: { default_payment_method: 'pm_new_portal_card_2' }
+				}
+			}
+		});
+		const rightSig = stripeInstance.webhooks.generateTestHeaderString({
+			payload: rightPayload,
+			secret: webhookSecret
+		});
+		const rightResp = await postStripeWebhook(
+			/** @type {any} */ ({
+				fetch,
+				getClientAddress: () => '127.0.0.1',
+				request: new Request('https://3fp.org/api/stripe/webhook', {
+					method: 'POST',
+					headers: { 'stripe-signature': rightSig },
+					body: rightPayload
+				})
+			})
+		);
+		assert.equal(rightResp.status, 200);
+		assert.equal(
+			supabase.tables.group_site_domains[0].stripe_payment_method_id,
+			'pm_new_portal_card_2'
+		);
+		assert.ok(
+			supabase.tables.group_site_domain_events.some(
+				(ev) => ev.event_type === 'domain_payment_method_synced'
+			)
+		);
+
+		// 3. deleteAttachedDomainForGroup calls updateVercelDomainAutoRenew({ domain, autoRenew: false }) BEFORE deleting row, and fails closed if registrar errors
+		/** @type {Array<{ domain: string, autoRenew: boolean }>} */
+		const autoRenewCalls = [];
+		await assert.rejects(
+			() =>
+				deleteAttachedDomainForGroup({
+					serviceSupabase: supabase,
+					groupId: 'group-1',
+					domain: 'desertspokes.bike',
+					deps: {
+						updateVercelDomainAutoRenew: async () => {
+							const err = /** @type {any} */ (new Error('Registrar 503'));
+							err.status = 503;
+							throw err;
+						}
+					}
+				}),
+			/Registrar 503/
+		);
+		assert.equal(
+			supabase.tables.group_site_domains.length,
+			1,
+			'must NOT delete DB row when disabling registrar autoRenew fails with 503'
+		);
+
+		const deleted = await deleteAttachedDomainForGroup({
+			serviceSupabase: supabase,
+			groupId: 'group-1',
+			domain: 'desertspokes.bike',
+			deps: {
+				updateVercelDomainAutoRenew: async (args) => {
+					autoRenewCalls.push(args);
+					return { domain: args.domain, autoRenew: false };
+				}
+			}
+		});
+		assert.equal(deleted.ok, true);
+		assert.deepEqual(autoRenewCalls, [{ domain: 'desertspokes.bike', autoRenew: false }]);
+		assert.equal(supabase.tables.group_site_domains.length, 0);
+	} finally {
+		globalThis.__domainTestServiceSupabase = null;
+		globalThis.__domainTestStripeClient = null;
+		__setDomainTestPrivateEnv({});
+	}
+});
+
+test(
+	'PostgreSQL 17 migration verification: private.cron_secrets seeds domain_status_poll & domain_renewals and pg_cron schedules both jobs with x-cron-secret',
+	{ skip: !accountingTestDatabaseUrl },
+	() => {
+		const secretsCsv = runPgSqlSync(
+			accountingTestDatabaseUrl,
+			`SELECT string_agg(name || ':' || length(secret)::text, ',' ORDER BY name) FROM private.cron_secrets WHERE name IN ('domain_status_poll', 'domain_renewals');`
+		);
+		assert.equal(secretsCsv, 'domain_renewals:64,domain_status_poll:64');
+
+		const hasPgCron = runPgSqlSync(
+			accountingTestDatabaseUrl,
+			`SELECT count(*)::text FROM pg_extension WHERE extname = 'pg_cron';`
+		);
+		if (hasPgCron === '1') {
+			const scheduledJobs = runPgSqlSync(
+				accountingTestDatabaseUrl,
+				`SELECT string_agg(jobname, ',' ORDER BY jobname) FROM cron.job WHERE jobname IN ('domain-status-poll-10m', 'domain-renewals-daily');`
+			);
+			assert.equal(scheduledJobs, 'domain-renewals-daily,domain-status-poll-10m');
 		}
 	}
 );

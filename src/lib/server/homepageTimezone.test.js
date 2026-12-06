@@ -155,7 +155,6 @@ const BASE_VIRTUAL_MODULES = {
 };
 
 before(async () => {
-	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
 	const ssrScript = `
 		import { mkdtempSync, rmSync } from 'node:fs';
@@ -228,31 +227,38 @@ before(async () => {
 		`
 	};
 
-	const clientBuild = await buildVite({
-		root: ROOT_DIR,
-		cacheDir: clientCacheDir,
-		configFile: false,
-		logLevel: 'silent',
-		plugins: [
-			createVirtualPlugin(clientVirtuals),
-			tailwindcss(),
-			svelte({ preprocess: vitePreprocess() })
-		],
-		build: {
-			write: false,
-			minify: false,
-			cssCodeSplit: false,
-			rollupOptions: {
-				input: 'virtual:homepage-client-entry',
-				output: {
-					format: 'es',
-					codeSplitting: false,
-					entryFileNames: 'bundle.js',
-					assetFileNames: 'bundle[extname]'
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
+	/** @type {Awaited<ReturnType<typeof buildVite>>} */
+	let clientBuild;
+	try {
+		clientBuild = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [
+				createVirtualPlugin(clientVirtuals),
+				tailwindcss(),
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:homepage-client-entry',
+					output: {
+						format: 'es',
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
 				}
 			}
-		}
-	});
+		});
+	} finally {
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 
 	const rawBuild = /** @type {any} */ (clientBuild);
 	const outputs = Array.isArray(rawBuild) ? rawBuild[0].output : rawBuild.output;
@@ -305,10 +311,9 @@ ${ssrResult.head}
 		origin: `http://127.0.0.1:${address.port}`,
 		ssrHtml: ssrResult.body,
 		ssrHead: ssrResult.head,
-		close: async () => {
+		close: () => {
 			server.closeAllConnections?.();
-			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
-			rmSync(clientCacheDir, { recursive: true, force: true });
+			return new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 		}
 	};
 });

@@ -6,7 +6,11 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { isHttpError, isRedirect } from '@sveltejs/kit';
 import { normalizeGroupSiteConfig } from '../microsites/config.js';
-import { resolveRootLayoutWrapperMode } from '../microsites/host.js';
+import {
+	buildMicrositeUrl,
+	resolveRootLayoutWrapperMode,
+	shouldSkipMicrositeRouting
+} from '../microsites/host.js';
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 
 registerHooks({
@@ -14,7 +18,7 @@ registerHooks({
 		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const TURNSTILE_ENABLED = "";'
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const TURNSTILE_ENABLED = ""; export const SUPABASE_SERVICE_ROLE_KEY = ""; export const TRUST_PROXY = ""; export const TRUST_PROXY_PLATFORM = "";'
 			};
 		}
 		if (specifier === '$app/env') {
@@ -702,4 +706,91 @@ test('unmatched microsite slugs throw HTTP 404 without caching misses', async ()
 	}
 
 	assert.equal(getMicrositePageCacheSize(), 0);
+});
+
+test('buildMicrositeUrl resolves included microsite addresses to https://3fp.org/<slug> instead of dead 3fp.bike hosts', () => {
+	assert.equal(buildMicrositeUrl('metro-cycling'), 'https://3fp.org/metrocycling');
+	assert.equal(
+		buildMicrositeUrl('metro-cycling', 'https://3fp.org/groups/metro-cycling/manage/presence'),
+		'https://3fp.org/metrocycling'
+	);
+	assert.equal(
+		buildMicrositeUrl('metro-cycling', 'https://metrocycling.3fp.bike/rides'),
+		'https://3fp.org/metrocycling'
+	);
+	assert.equal(
+		buildMicrositeUrl('metro-cycling', 'http://localhost:5173/groups/metro-cycling'),
+		'http://localhost:5173/metrocycling'
+	);
+	assert.equal(
+		buildMicrositeUrl('metro-cycling', 'http://metrocycling.localhost:5173/'),
+		'http://localhost:5173/metrocycling'
+	);
+	assert.equal(
+		buildMicrositeUrl('metro-cycling', 'https://metro-cycling.org'),
+		'https://3fp.org/metrocycling'
+	);
+});
+
+test('host-mounted microsites skip reserved platform paths in reroute and server handle so /donate, /ride/widget/frame, /ride/*, and /groups/[slug]/* return HTTP 200', async () => {
+	const { reroute } = await import('../../hooks.js');
+	const { handle } = await import('../../hooks.server.js');
+
+	const reservedPaths = [
+		'/donate',
+		'/ride/widget/frame',
+		'/ride/saturday-social',
+		'/groups/metro-cycling/membership',
+		'/groups/metro-cycling/news',
+		'/volunteer/groups/metro-cycling',
+		'/learn',
+		'/merch',
+		'/profile',
+		'/roadid/ABC12345',
+		'/auth/login',
+		'/admin'
+	];
+
+	for (const host of ['https://metro-cycling.3fp.bike', 'https://metrocycling.org']) {
+		for (const reservedPath of reservedPaths) {
+			assert.equal(shouldSkipMicrositeRouting(reservedPath), true, reservedPath);
+
+			let resolveFetchCalled = false;
+			const rerouted = await reroute({
+				url: new URL(reservedPath, host),
+				fetch: async () => {
+					resolveFetchCalled = true;
+					return new Response(JSON.stringify({ slug: 'metro-cycling' }), {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+			});
+			assert.equal(rerouted, undefined, `${host}${reservedPath} must bypass microsite reroute`);
+			assert.equal(resolveFetchCalled, false);
+
+			/** @type {Record<string, any>} */
+			const locals = {};
+			const requestUrl = new URL(reservedPath, host);
+			const response = await handle(
+				/** @type {any} */ ({
+					event: {
+						url: requestUrl,
+						request: new Request(requestUrl.toString(), {
+							headers: { host: requestUrl.host }
+						}),
+						locals,
+						route: { id: reservedPath }
+					},
+					resolve: async () => new Response('ok', { status: 200 })
+				})
+			);
+			assert.equal(response.status, 200);
+			assert.equal(locals.micrositeSlug, undefined);
+		}
+	}
+
+	assert.equal(shouldSkipMicrositeRouting('/'), false);
+	assert.equal(shouldSkipMicrositeRouting('/join'), false);
+	assert.equal(shouldSkipMicrositeRouting('/about-club'), false);
 });

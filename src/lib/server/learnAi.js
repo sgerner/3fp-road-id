@@ -388,6 +388,68 @@ export async function answerLearnArticleQuestion({ question, article }) {
 	return answer;
 }
 
+function formatTitleSeries(items, limit = 3) {
+	const titles = (Array.isArray(items) ? items : [])
+		.map((item) => cleanText(item?.title, 120))
+		.filter(Boolean)
+		.slice(0, limit);
+	if (titles.length === 0) return '';
+	if (titles.length === 1) return `"${titles[0]}"`;
+	if (titles.length === 2) return `"${titles[0]}" and "${titles[1]}"`;
+	return `${titles
+		.slice(0, -1)
+		.map((title) => `"${title}"`)
+		.join(', ')}, and "${titles[titles.length - 1]}"`;
+}
+
+function buildDeterministicLearnNavigationAnswer(
+	groundedCandidates,
+	{ categorySlug = '', categoryName = '' } = {}
+) {
+	const safeCandidates = Array.isArray(groundedCandidates) ? groundedCandidates : [];
+	if (!safeCandidates.length) {
+		return 'Here are relevant articles from the Learn library.';
+	}
+
+	const hasCategoryScope = Boolean(
+		(categorySlug && categorySlug !== 'all') ||
+		(categoryName && categoryName.toLowerCase() !== 'all')
+	);
+	const inScope = safeCandidates.filter((item) => !item?.cross_category_supplement);
+	const supplements = safeCandidates.filter((item) => item?.cross_category_supplement);
+	const scopeLabel = cleanText(categoryName || inScope[0]?.category_name || categorySlug, 80);
+	const supplementCategories = [
+		...new Set(supplements.map((item) => cleanText(item?.category_name, 80)).filter(Boolean))
+	];
+	const supplementCategoryLabel =
+		supplementCategories.length > 0 ? supplementCategories.join(' and ') : 'other Learn categories';
+
+	let fallbackText = '';
+	if (hasCategoryScope && supplements.length > 0) {
+		const supplementList = formatTitleSeries(supplements, 3);
+		if (inScope.length > 0) {
+			const inScopeList = formatTitleSeries(inScope, 3);
+			fallbackText = `Start with ${inScopeList} in ${scopeLabel}. Because fewer than 5 guides are published in ${scopeLabel}, these results also include related guides from ${supplementCategoryLabel}${supplementList ? ` (${supplementList})` : ''}.`;
+		} else {
+			fallbackText = `Because fewer than 5 matching guides are published in ${scopeLabel}, these results include related guides from ${supplementCategoryLabel}${supplementList ? `: ${supplementList}` : ''}.`;
+		}
+	} else if (hasCategoryScope && scopeLabel) {
+		const titleList = formatTitleSeries(safeCandidates, 3);
+		fallbackText = `Here ${safeCandidates.length === 1 ? 'is a' : 'are'} ${scopeLabel} ${safeCandidates.length === 1 ? 'guide' : 'guides'} related to your request${titleList ? `: ${titleList}` : ''}.`;
+	} else if (supplements.length > 0) {
+		const primaryList = formatTitleSeries(inScope.length ? inScope : safeCandidates, 3);
+		fallbackText = `Here are verified Learn guides related to your request${primaryList ? `, starting with ${primaryList}` : ''}, along with related guides from ${supplementCategoryLabel}.`;
+	} else {
+		const titleList = formatTitleSeries(safeCandidates, 3);
+		fallbackText = `Here ${safeCandidates.length === 1 ? 'is a verified guide' : 'are verified guides'} from the Learn library related to your request${titleList ? `: ${titleList}` : ''}.`;
+	}
+
+	return (
+		normalizeLearnAiTextResult({ text: fallbackText }, 800) ||
+		'Here are relevant articles from the Learn library.'
+	);
+}
+
 /**
  * @param {{
  *   supabase: any,
@@ -474,17 +536,27 @@ export async function navigateLearnArticles({
 			matched_snippet: snippet.matched_snippet
 		};
 	});
-	const explanation = await generateJson(
-		buildLearnNavigationExplanationPrompt(question, groundedCandidates, {
+	let answer = '';
+	try {
+		const explanation = await generateJson(
+			buildLearnNavigationExplanationPrompt(question, groundedCandidates, {
+				categorySlug: cleanCategorySlug,
+				categoryName: cleanCategoryName
+			}),
+			TEXT_SCHEMA,
+			'learn_navigation_explanation',
+			{ reasoningEffort: readerEffort }
+		);
+		answer = normalizeLearnAiTextResult(explanation, 800);
+	} catch (error) {
+		console.warn('Learn navigation explanation fell back to deterministic summary.', error);
+	}
+	if (!answer) {
+		answer = buildDeterministicLearnNavigationAnswer(groundedCandidates, {
 			categorySlug: cleanCategorySlug,
 			categoryName: cleanCategoryName
-		}),
-		TEXT_SCHEMA,
-		'learn_navigation_explanation',
-		{ reasoningEffort: readerEffort }
-	);
-	const answer = normalizeLearnAiTextResult(explanation, 800);
-	if (!answer) throw new Error('AI did not return a usable article explanation.');
+		});
+	}
 	const articles = groundedCandidates.map(
 		({
 			id,

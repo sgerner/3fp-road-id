@@ -96,3 +96,80 @@ test('history pages clamp to the last page and account filters preserve complete
 		)
 	);
 });
+
+test('ledger source filters map opening_balance, mercury, stripe, bank_csv, manual, and reversal to entry_type, source, and metadata', async () => {
+	const group = '00000000-0000-0000-0000-000000000001';
+	/** @param {string} source */
+	const captureForSource = async (source) => {
+		/** @type {any[]} */
+		const calls = [];
+		const db = {
+			/** @param {string} table */
+			from(table) {
+				/** @type {Record<string, any>} */
+				const query = {};
+				for (const method of [
+					'select',
+					'eq',
+					'neq',
+					'in',
+					'like',
+					'or',
+					'ilike',
+					'gte',
+					'lte',
+					'order'
+				]) {
+					query[method] = (/** @type {any[]} */ ...args) => {
+						calls.push([table, method, ...args]);
+						return query;
+					};
+				}
+				query.range = async () => ({ count: 0, data: [], error: null });
+				return query;
+			}
+		};
+		await loadAccountingHistory(db, group, new URLSearchParams(`ledger_source=${source}`));
+		return calls.filter(([table]) => table === 'group_accounting_entries');
+	};
+
+	const openingCalls = await captureForSource('opening_balance');
+	assert.ok(
+		openingCalls.some(([, m, k, v]) => m === 'eq' && k === 'entry_type' && v === 'opening_balance')
+	);
+
+	const mercuryCalls = await captureForSource('mercury');
+	assert.ok(mercuryCalls.some(([, m, k, v]) => m === 'eq' && k === 'source' && v === 'bank_feed'));
+	assert.ok(
+		mercuryCalls.some(
+			([, m, expr]) =>
+				m === 'or' &&
+				expr === 'metadata->>provider.eq.mercury,metadata->>mercury_internal_transfer.eq.true'
+		)
+	);
+
+	const stripeCalls = await captureForSource('stripe');
+	assert.ok(stripeCalls.some(([, m, k, v]) => m === 'eq' && k === 'source' && v === 'bank_feed'));
+	assert.ok(
+		stripeCalls.some(
+			([, m, k, v]) =>
+				m === 'in' &&
+				k === 'metadata->>provider' &&
+				JSON.stringify(v) === JSON.stringify(['stripe', 'stripe_financial_connections'])
+		)
+	);
+
+	const csvCalls = await captureForSource('bank_csv');
+	assert.ok(csvCalls.some(([, m, k, v]) => m === 'eq' && k === 'source' && v === 'bank_feed'));
+	assert.ok(
+		csvCalls.some(([, m, k, v]) => m === 'eq' && k === 'metadata->>provider' && v === 'manual')
+	);
+	assert.ok(
+		csvCalls.some(
+			([, m, k, v]) => m === 'like' && k === 'metadata->>source_transaction_id' && v === 'csv:%'
+		)
+	);
+
+	const reversalCalls = await captureForSource('reversal');
+	assert.ok(reversalCalls.some(([, m, k, v]) => m === 'eq' && k === 'source' && v === 'reversal'));
+});
