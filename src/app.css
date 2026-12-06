@@ -234,6 +234,67 @@ body::after {
 }
 
 @layer components {
+	:where(
+		.input:not([type='color' i], [type='range' i], .input-ghost, .border-0, .border-none),
+		.select:not(.border-0, .border-none),
+		.textarea:not(.border-0, .border-none)
+	) {
+		border-color: var(
+			--control-border-adaptive,
+			light-dark(var(--color-surface-600), var(--color-surface-400))
+		);
+	}
+
+	:where(
+		.input:not([type='color' i], [type='range' i], .input-ghost, .border-0, .border-none),
+		.select:not(.border-0, .border-none),
+		.textarea:not(.border-0, .border-none)
+	):is(:focus, :focus-visible) {
+		border-color: var(
+			--control-border-focus,
+			light-dark(var(--color-surface-950), var(--color-primary-500))
+		);
+	}
+
+	:where(.checkbox, .radio):not(:disabled) {
+		border-color: var(
+			--control-border-adaptive,
+			light-dark(var(--color-surface-600), var(--color-surface-400))
+		);
+	}
+
+	:where(.checkbox, .radio):not(:disabled):not(:checked) {
+		background-color: light-dark(var(--color-surface-50), var(--color-surface-950));
+	}
+
+	:where(.checkbox, .radio):not(:disabled):is(:checked, :focus, :focus-visible) {
+		border-color: var(
+			--control-border-focus,
+			light-dark(var(--color-surface-950), var(--color-primary-500))
+		);
+	}
+
+	.app-shell
+		main
+		:where(.btn[class*='preset-filled-primary'], .btn[class*='preset-tonal-primary']) {
+		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
+	}
+
+	.app-shell main :where(.btn[class*='preset-tonal-secondary']) {
+		border-color: light-dark(var(--color-secondary-500), var(--color-secondary-200));
+	}
+
+	.app-shell main :where(.btn[class*='preset-tonal-tertiary']) {
+		border-color: light-dark(var(--color-surface-950), var(--color-tertiary-500));
+	}
+
+	.app-shell main :where(.btn[class*='preset-tonal-surface']) {
+		border-color: var(
+			--control-border-adaptive,
+			light-dark(var(--color-surface-600), var(--color-surface-400))
+		);
+	}
+
 	@media (pointer: coarse) {
 		:is(.app-shell, .microsite-shell)
 			:is(button, a, label):is(.btn, .btn-sm, .btn-icon, .chip, .chip-icon) {
@@ -298,9 +359,31 @@ body::after {
 	backdrop-filter: none;
 }
 
-.app-shell main .select,
-.app-shell main .input,
-.app-shell main .textarea {
+:where(
+	.input:not([type='color' i], [type='range' i], .input-ghost, .border-0, .border-none),
+	.select:not(.border-0, .border-none),
+	.textarea:not(.border-0, .border-none)
+) {
+	border-style: solid;
+	border-width: 2px;
+	--tw-ring-shadow: 0 0 #0000;
+}
+
+:where(.checkbox, .radio):not(:disabled) {
+	border-style: solid;
+	border-width: 2px;
+}
+
+.app-shell
+	main
+	:where(
+		.btn[class*='preset-filled-primary'],
+		.btn[class*='preset-tonal-primary'],
+		.btn[class*='preset-tonal-secondary'],
+		.btn[class*='preset-tonal-tertiary'],
+		.btn[class*='preset-tonal-surface']
+	) {
+	border-style: solid;
 	border-width: 2px;
 }
 

@@ -219,7 +219,7 @@
 					{@const sourceHref = detail ? resolveSourceHref(detail.source_url) : ''}
 					<article
 						id={`post-${post.id}`}
-						class="glass-card border-surface-500/15 card-interactive rounded-xl border p-5"
+						class="glass-card card-interactive rounded-xl border p-5"
 						data-scroll-reveal="stagger"
 					>
 						<button
@@ -623,12 +623,27 @@
 
 	/* Microsite interactive card effect */
 	.card-interactive {
-		background: color-mix(in oklab, var(--color-surface-50) 50%, transparent);
+		background: color-mix(in oklab, var(--color-surface-50) 86%, transparent);
+		border-color: var(
+			--control-border-adaptive,
+			light-dark(var(--color-surface-600), var(--color-surface-400))
+		);
 		backdrop-filter: blur(10px);
 	}
 
 	:global([data-color-mode='dark']) .card-interactive {
-		background: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
+		background: color-mix(in oklab, var(--color-surface-950) 80%, transparent);
+		border-color: var(--color-surface-400);
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='light']) .card-interactive {
+		background: rgb(247 250 248 / 0.94);
+		border-color: rgb(21 94 117 / 0.72);
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='dark']) .card-interactive {
+		background: rgb(16 46 58 / 0.94);
+		border-color: #6aaab2;
 	}
 
 	:global(.microsite-shell[data-color-mode='dark'] .microsite-updates-page) .prose-surface {

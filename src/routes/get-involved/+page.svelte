@@ -359,7 +359,7 @@
 								class={`inline-flex max-w-full cursor-pointer items-center gap-3 border-2 px-4 py-2.5 text-sm font-black wrap-anywhere uppercase transition pointer-coarse:min-h-11 ${
 									isChecked
 										? 'border-primary-500 bg-primary-500 text-surface-950'
-										: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
+										: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'
 								}`}
 							>
 								<input
@@ -368,7 +368,7 @@
 									name="opportunityIds"
 									type="checkbox"
 									value={opportunity.id}
-									class="checkbox shrink-0"
+									class="checkbox border-surface-400 bg-surface-950 checked:border-surface-950 shrink-0"
 									checked={isChecked}
 									onchange={() => toggleOpportunity(opportunity.id)}
 								/>
@@ -465,7 +465,7 @@
 									name="fullName"
 									type="text"
 									required
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
 									bind:value={fullName}
 								/>
 							</div>
@@ -481,7 +481,7 @@
 									name="email"
 									type="email"
 									required
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
 									bind:value={email}
 								/>
 							</div>
@@ -498,7 +498,7 @@
 								id="phone"
 								name="phone"
 								type="tel"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
 								bind:value={phone}
 							/>
 						</div>
@@ -513,7 +513,7 @@
 							<textarea
 								id="message"
 								name="message"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
 								rows="3"
 								placeholder="Tell us a bit about yourself, your availability, or anything else..."
 								bind:value={message}></textarea>

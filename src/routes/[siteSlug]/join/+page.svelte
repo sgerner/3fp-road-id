@@ -616,7 +616,7 @@
 		--join-ink: var(--color-surface-950, #0f172a);
 		--join-muted: var(--color-surface-700, #334155);
 		--join-line: color-mix(in oklab, var(--color-surface-950, #0f172a) 16%, transparent);
-		--join-line-strong: color-mix(in oklab, var(--color-surface-950, #0f172a) 36%, transparent);
+		--join-line-strong: color-mix(in oklab, var(--color-surface-950, #0f172a) 56%, transparent);
 		--join-accent: var(--color-primary-500, #155e75);
 		--join-cta-bg: var(--color-surface-950, #0f172a);
 		--join-cta-fg: var(--color-surface-50, #ffffff);
@@ -642,7 +642,7 @@
 		--join-ink: #11333d;
 		--join-muted: #35525e;
 		--join-line: rgb(17 51 61 / 0.18);
-		--join-line-strong: rgb(21 94 117 / 0.48);
+		--join-line-strong: rgb(21 94 117 / 0.72);
 		--join-accent: #155e75;
 		--join-cta-bg: #155e75;
 		--join-cta-fg: #ffffff;
@@ -654,7 +654,7 @@
 		--join-ink: var(--color-surface-50, #f8fafc);
 		--join-muted: var(--color-surface-200, #cbd5e1);
 		--join-line: color-mix(in oklab, var(--color-surface-50, #f8fafc) 18%, transparent);
-		--join-line-strong: color-mix(in oklab, var(--color-surface-50, #f8fafc) 44%, transparent);
+		--join-line-strong: color-mix(in oklab, var(--color-surface-50, #f8fafc) 52%, transparent);
 		--join-accent: var(--color-primary-400, #8bc9cf);
 		--join-cta-bg: var(--color-surface-50, #f8fafc);
 		--join-cta-fg: var(--color-surface-950, #0b1320);
@@ -666,7 +666,7 @@
 		--join-ink: #eef7f5;
 		--join-muted: #c2dada;
 		--join-line: rgb(139 201 207 / 0.22);
-		--join-line-strong: rgb(139 201 207 / 0.54);
+		--join-line-strong: rgb(139 201 207 / 0.68);
 		--join-accent: #8bc9cf;
 		--join-cta-bg: #eef7f5;
 		--join-cta-fg: #0a222c;

@@ -898,13 +898,13 @@
 					<div class="grid grid-cols-2 gap-2">
 						<a
 							href="/merch"
-							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
 						>
 							Browse the shop
 						</a>
 						<a
 							href="/donate"
-							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
 						>
 							Donate to street safety
 						</a>
@@ -981,7 +981,7 @@
 							<input
 								id="customer_name"
 								autocomplete="name"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerName}
 								oninput={clearStaleCheckoutFeedback}
 								maxlength="140"
@@ -999,7 +999,7 @@
 								id="customer_email"
 								type="email"
 								autocomplete="email"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerEmail}
 								oninput={clearStaleCheckoutFeedback}
 								required
@@ -1019,7 +1019,7 @@
 								id="customer_phone"
 								type="tel"
 								autocomplete="tel"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerPhone}
 								oninput={clearStaleCheckoutFeedback}
 								maxlength="40"
@@ -1070,7 +1070,7 @@
 							</label>
 							<select
 								id="manual_method"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={manualFulfillmentMethodId}
 								onchange={() => {
 									clearStaleCheckoutFeedback();
@@ -1145,7 +1145,7 @@
 								<input
 									id="line1"
 									autocomplete="shipping address-line1"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={line1}
 									required={needsAddress}
 									oninput={handleAddressFieldChange}
@@ -1165,7 +1165,7 @@
 								<input
 									id="line2"
 									autocomplete="shipping address-line2"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={line2}
 									oninput={handleAddressFieldChange}
 									placeholder="Apt, suite, unit, etc."
@@ -1181,7 +1181,7 @@
 								<input
 									id="city"
 									autocomplete="shipping address-level2"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={city}
 									required={needsAddress}
 									oninput={handleAddressFieldChange}
@@ -1240,14 +1240,14 @@
 											oninput={onStateDomInput}
 											onchange={onStateDomChange}
 											onblur={onStateDomBlur}
-											class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full min-w-0 border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {stateInvalid
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full min-w-0 border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {stateInvalid
 												? 'border-error-500!'
 												: ''}"
 										/>
 										<Combobox.Trigger
 											aria-expanded={stateComboboxAria.ariaExpanded}
 											aria-controls={stateComboboxAria.ariaControls ?? null}
-											class="border-surface-700 bg-surface-900 text-surface-200 hover:bg-surface-800 hover:text-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition {stateInvalid
+											class="border-surface-500 bg-surface-950 text-surface-200 hover:bg-surface-800 hover:text-primary-500 focus:border-primary-500 focus-visible:border-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition focus:outline-none focus-visible:outline-none {stateInvalid
 												? 'border-error-500!'
 												: ''}"
 											aria-label="Toggle state options"
@@ -1308,7 +1308,7 @@
 									maxlength="10"
 									aria-invalid={Boolean(postalError) || undefined}
 									aria-describedby={postalError ? 'postal-error' : undefined}
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {postalError
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {postalError
 										? 'border-error-500!'
 										: ''}"
 									bind:value={postalCode}
@@ -1547,7 +1547,7 @@
 									type="number"
 									min="0"
 									step="1"
-									class="border-surface-950 bg-surface-950 text-surface-50 w-36 border-2 py-2.5 pr-3 pl-7 text-base font-black tabular-nums focus:outline-none sm:text-sm"
+									class="border-surface-950 bg-surface-950 text-surface-50 focus:border-primary-500 w-36 border-2 py-2.5 pr-3 pl-7 text-base font-black tabular-nums focus:outline-none sm:text-sm"
 									bind:value={donationAmount}
 									oninput={() => {
 										clearStaleCheckoutFeedback();
@@ -1568,7 +1568,7 @@
 					</label>
 					<textarea
 						id="notes"
-						class="border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full resize-none border-2 p-3 text-base font-medium sm:text-sm"
+						class="border-surface-600 dark:border-surface-400 bg-surface-50 dark:bg-surface-950 text-surface-950 dark:text-surface-50 placeholder:text-surface-600 dark:placeholder:text-surface-400 focus:border-surface-950 dark:focus:border-primary-500 w-full resize-none border-2 p-3 text-base font-medium focus:outline-none sm:text-sm"
 						rows="3"
 						bind:value={notes}
 						oninput={clearStaleCheckoutFeedback}
@@ -1645,7 +1645,7 @@
 										</p>
 										<div class="mt-2 flex items-center">
 											<div
-												class="border-surface-700 bg-surface-900 inline-flex items-center border-2"
+												class="border-surface-500 bg-surface-950 inline-flex items-center border-2"
 											>
 												<button
 													type="button"
@@ -1673,7 +1673,7 @@
 									</div>
 									<button
 										type="button"
-										class="border-surface-700 text-surface-300 enabled:hover:border-primary-500 enabled:hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center border-2 transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
+										class="border-surface-500 bg-surface-950 text-surface-300 enabled:hover:border-primary-500 enabled:hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center border-2 transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 										disabled={cartControlsDisabled}
 										onclick={() => removeCartLine(line.variantId)}
 										aria-label={`Remove ${line.productName}`}
@@ -1705,13 +1705,13 @@
 							<div class="grid grid-cols-2 gap-3">
 								<a
 									href="/merch"
-									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
 								>
 									Browse the shop
 								</a>
 								<a
 									href="/donate"
-									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
 								>
 									Donate to street safety
 								</a>

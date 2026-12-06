@@ -509,7 +509,11 @@
 
 			<!-- Right: Reset CTA -->
 			<div class="flex flex-wrap items-center gap-3">
-				<button type="button" class="btn preset-tonal-surface min-h-11 gap-2" onclick={resetAll}>
+				<button
+					type="button"
+					class="btn preset-tonal-surface border-surface-300 text-surface-50 hover:border-primary-500 min-h-11 gap-2 border-2"
+					onclick={resetAll}
+				>
 					<IconRefreshCcw class="h-4 w-4" />
 					Reset
 				</button>
@@ -549,7 +553,7 @@
 							{#if organizations.length > 0}
 								<button
 									type="button"
-									class={`btn btn-sm min-h-11 px-2.5 text-xs ${organizationScope === 'all' ? 'preset-filled-primary-500' : 'preset-tonal-surface'}`}
+									class={`btn btn-sm min-h-11 border-2 px-2.5 text-xs ${organizationScope === 'all' ? 'preset-filled-primary-500 border-surface-950 dark:border-primary-500' : 'preset-tonal-surface border-surface-600 dark:border-surface-400'}`}
 									aria-pressed={organizationScope === 'all'}
 									onclick={() => (organizationScope = 'all')}
 								>
@@ -557,7 +561,7 @@
 								</button>
 								<button
 									type="button"
-									class={`btn btn-sm min-h-11 px-2.5 text-xs ${organizationScope === 'active' ? 'preset-filled-primary-500' : 'preset-tonal-surface'}`}
+									class={`btn btn-sm min-h-11 border-2 px-2.5 text-xs ${organizationScope === 'active' ? 'preset-filled-primary-500 border-surface-950 dark:border-primary-500' : 'preset-tonal-surface border-surface-600 dark:border-surface-400'}`}
 									aria-pressed={organizationScope === 'active'}
 									onclick={() => (organizationScope = 'active')}
 								>
@@ -811,7 +815,7 @@
 
 			<div class="flex flex-wrap items-center gap-2">
 				<CopyStatusButton
-					class="btn btn-sm preset-filled-primary-500 min-h-11 gap-1.5"
+					class="btn btn-sm preset-filled-primary-500 border-surface-950 dark:border-primary-500 min-h-11 gap-1.5 border-2"
 					value={embedCode}
 					label="Copy embed code"
 					copiedLabel="Copied!"
@@ -819,7 +823,7 @@
 					errorMessage="Unable to copy embed code."
 				/>
 				<CopyStatusButton
-					class="btn btn-sm preset-tonal-secondary min-h-11 gap-1.5"
+					class="btn btn-sm preset-tonal-secondary border-secondary-500 dark:border-secondary-200 min-h-11 gap-1.5 border-2"
 					value={shareUrl}
 					icon={IconLink}
 					label="Copy link"
@@ -828,7 +832,7 @@
 					errorMessage="Unable to copy widget URL."
 				/>
 				<CopyStatusButton
-					class="btn btn-sm preset-tonal-tertiary min-h-11 gap-1.5"
+					class="btn btn-sm preset-tonal-tertiary border-surface-950 dark:border-tertiary-500 min-h-11 gap-1.5 border-2"
 					value={builderShareUrl}
 					icon={IconLink}
 					label="Copy builder link"
@@ -837,7 +841,7 @@
 					errorMessage="Unable to copy builder link."
 				/>
 				<a
-					class="btn btn-sm preset-outlined-surface-950-50 min-h-11 gap-1.5"
+					class="btn btn-sm preset-outlined-surface-950-50 min-h-11 gap-1.5 border-2"
 					href={previewPath}
 					target="_blank"
 					rel="noopener noreferrer"
@@ -957,28 +961,34 @@
 		align-items: center;
 		width: 2.75rem;
 		height: 1.5rem;
-		padding: 0.16rem;
+		padding: 0.125rem;
 		border-radius: 999px;
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 30%, transparent);
-		background: color-mix(in oklab, var(--color-surface-500) 20%, transparent);
+		border: 2px solid
+			var(--control-border-adaptive, light-dark(var(--color-surface-600), var(--color-surface-400)));
+		background: light-dark(var(--color-surface-200), var(--color-surface-800));
 		transition:
 			background-color 200ms ease,
 			border-color 200ms ease;
 		cursor: pointer;
 	}
+	.toggle-switch:focus-visible {
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
+		outline-offset: 2px;
+	}
 	.toggle-switch span {
-		width: 1.1rem;
-		height: 1.1rem;
+		width: 1rem;
+		height: 1rem;
 		border-radius: 999px;
-		background: var(--color-surface-50);
+		background: light-dark(var(--color-surface-950), var(--color-surface-50));
 		transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 	}
 	.toggle-switch.is-on {
-		background: color-mix(in oklab, var(--color-primary-500) 60%, transparent);
-		border-color: color-mix(in oklab, var(--color-primary-500) 75%, transparent);
+		background: var(--color-primary-500);
+		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
 	}
 	.toggle-switch.is-on span {
+		background: var(--color-surface-950);
 		transform: translateX(1.2rem);
 	}
 
@@ -988,7 +998,7 @@
 			width: 3.5rem;
 			min-height: 2.75rem;
 			height: 2.75rem;
-			padding: 0.3125rem;
+			padding: 0.25rem;
 		}
 		.toggle-switch span {
 			width: 1.25rem;
