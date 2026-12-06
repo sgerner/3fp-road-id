@@ -26,11 +26,54 @@ const wikiRoot = path.join(repoRoot, 'docs', '3ftwiki');
 
 async function createIsolatedSsrViteServer() {
 	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-learn-archive-vite-'));
+	/** @type {Record<string, string>} */
+	const virtualEnvModules = {
+		'$app/env':
+			'export const browser = false; export const dev = false; export const building = false;',
+		'$app/env/private': [
+			`export const SUPABASE_URL = ${JSON.stringify(process.env.SUPABASE_URL || '')};`,
+			`export const SUPABASE_SERVICE_ROLE_KEY = ${JSON.stringify(process.env.SUPABASE_SERVICE_ROLE_KEY || '')};`,
+			`export const OPENAI_API_KEY = ${JSON.stringify(process.env.OPENAI_API_KEY || '')};`,
+			`export const TURNSTILE_ENABLED = ${JSON.stringify(process.env.TURNSTILE_ENABLED || '')};`,
+			`export const GOOGLE_AI_API_KEY = ${JSON.stringify(process.env.GOOGLE_AI_API_KEY || '')};`,
+			`export const GEMINI_API_KEY = ${JSON.stringify(process.env.GEMINI_API_KEY || '')};`
+		].join('\n'),
+		'$app/env/public': [
+			`export const PUBLIC_SUPABASE_URL = ${JSON.stringify(process.env.PUBLIC_SUPABASE_URL || '')};`,
+			`export const PUBLIC_SUPABASE_ANON_KEY = ${JSON.stringify(process.env.PUBLIC_SUPABASE_ANON_KEY || '')};`,
+			`export const PUBLIC_URL_BASE = ${JSON.stringify(process.env.PUBLIC_URL_BASE || 'https://3fp.org')};`,
+			`export const PUBLIC_TURNSTILE_SITE_KEY = ${JSON.stringify(process.env.PUBLIC_TURNSTILE_SITE_KEY || '')};`,
+			`export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ${JSON.stringify(process.env.PUBLIC_STRIPE_PUBLISHABLE_KEY || '')};`
+		].join('\n')
+	};
 	const vite = await createServer({
 		root: repoRoot,
+		configFile: false,
 		cacheDir,
 		logLevel: 'silent',
 		optimizeDeps: { noDiscovery: true },
+		resolve: {
+			alias: [
+				{ find: '$lib', replacement: path.join(repoRoot, 'src/lib') },
+				{ find: '#lib', replacement: path.join(repoRoot, 'src/lib') }
+			]
+		},
+		plugins: [
+			{
+				name: 'virtual-sveltekit-learn-archive-env',
+				resolveId(id) {
+					if (Object.hasOwn(virtualEnvModules, id)) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (Object.hasOwn(virtualEnvModules, key)) return virtualEnvModules[key];
+					}
+					return null;
+				}
+			}
+		],
 		server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 		appType: 'custom'
 	});

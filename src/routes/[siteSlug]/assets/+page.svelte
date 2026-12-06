@@ -11,6 +11,11 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
+	import {
+		cleanGroupAssetSearchQuery,
+		filterGroupAssetsByQuery,
+		parseGroupAssetSearchParams
+	} from '#lib/groups/assets';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import {
 		applyMicrositeResourceFilterUrlState,
@@ -24,23 +29,50 @@
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 
+	const ALLOWED_MICROSITE_PANELS = ['all', 'files', 'links'];
+
 	const site = $derived(data.site);
 	const basePath = $derived(data.basePath ?? site?.basePath ?? '');
 	const group = $derived(site.group);
+	const assetsBaseHref = $derived(buildMicrositeChildHref(basePath, '/assets'));
 	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
 
-	const initialFilterState = untrack(() => {
-		if (data?.initialPanel !== undefined || data?.initialQuery !== undefined) {
+	/**
+	 * @param {{ get: (name: string) => string | null } | URLSearchParams | string | null | undefined} searchInput
+	 * @returns {{ panel: 'all' | 'files' | 'links'; query: string }}
+	 */
+	function parseFilterFromSearch(searchInput) {
+		const params =
+			typeof searchInput === 'string'
+				? new URLSearchParams(searchInput)
+				: (searchInput ?? undefined);
+		const parsedBucketOrPanel = parseGroupAssetSearchParams(params, {
+			defaultCategory: 'all',
+			allowedCategories: ALLOWED_MICROSITE_PANELS
+		});
+		if (parsedBucketOrPanel.hasExplicitCategory || parsedBucketOrPanel.q) {
 			return {
-				panel: normalizeMicrositeResourcePanel(data?.initialPanel),
-				query: String(data?.initialQuery ?? '')
+				panel: normalizeMicrositeResourcePanel(parsedBucketOrPanel.category),
+				query: parsedBucketOrPanel.q
+			};
+		}
+		return parseMicrositeResourceFilterState(searchInput);
+	}
+
+	const initialFilterState = untrack(() => {
+		const rawServerPanel = data?.initialPanel ?? data?.category;
+		const rawServerQuery = data?.initialQuery ?? data?.q;
+		if (rawServerPanel !== undefined || rawServerQuery !== undefined) {
+			return {
+				panel: normalizeMicrositeResourcePanel(rawServerPanel),
+				query: cleanGroupAssetSearchQuery(rawServerQuery)
 			};
 		}
 		try {
-			return parseMicrositeResourceFilterState(page.url?.searchParams);
+			return parseFilterFromSearch(page.url?.searchParams);
 		} catch {
 			return { panel: /** @type {'all' | 'files' | 'links'} */ ('all'), query: '' };
 		}
@@ -51,12 +83,12 @@
 	let activePanel = $state(initialFilterState.panel);
 
 	$effect(() => {
+		const rawServerPanel = data?.initialPanel ?? data?.category;
+		const rawServerQuery = data?.initialQuery ?? data?.q;
 		const serverPanel =
-			data?.initialPanel !== undefined
-				? normalizeMicrositeResourcePanel(data.initialPanel)
-				: undefined;
+			rawServerPanel !== undefined ? normalizeMicrositeResourcePanel(rawServerPanel) : undefined;
 		const serverQuery =
-			data?.initialQuery !== undefined ? String(data.initialQuery ?? '') : undefined;
+			rawServerQuery !== undefined ? cleanGroupAssetSearchQuery(rawServerQuery) : undefined;
 		if (serverPanel !== undefined) {
 			activePanel = serverPanel;
 		}
@@ -74,6 +106,7 @@
 			panel,
 			query
 		});
+		nextUrl.searchParams.delete('bucket');
 		if (nextUrl.href === window.location.href) return;
 		Promise.resolve(goto(nextUrl, buildShallowReplaceGotoOptions({}))).catch(() => {});
 		if (window.location.href !== nextUrl.href && window.history?.replaceState) {
@@ -94,6 +127,14 @@
 		syncFilterUrl({ panel: activePanel, query: searchQuery });
 	}
 
+	/**
+	 * @param {SubmitEvent} event
+	 */
+	function handleSearchSubmit(event) {
+		event.preventDefault();
+		syncFilterUrl({ panel: activePanel, query: searchQuery });
+	}
+
 	function clearSearch() {
 		searchQuery = '';
 		syncFilterUrl({ panel: activePanel, query: '' });
@@ -101,7 +142,7 @@
 
 	onMount(() => {
 		const syncFromLocation = () => {
-			const parsed = parseMicrositeResourceFilterState(window.location.search);
+			const parsed = parseFilterFromSearch(window.location.search);
 			activePanel = parsed.panel;
 			searchQuery = parsed.query;
 		};
@@ -136,12 +177,12 @@
 
 		for (const bucket of buckets || []) {
 			for (const asset of bucket?.link_assets || []) {
-				links.push({ ...asset, bucketName: bucket?.name || 'Links' });
+				links.push({ ...asset, bucketName: bucket?.name || bucket?.label || 'Links' });
 			}
 
 			for (const asset of bucket?.file_assets || []) {
 				if (!isImageAsset(asset)) {
-					files.push({ ...asset, bucketName: bucket?.name || 'Files' });
+					files.push({ ...asset, bucketName: bucket?.name || bucket?.label || 'Files' });
 				}
 			}
 		}
@@ -151,18 +192,6 @@
 		files.sort(sortByTitle);
 
 		return { links, files };
-	}
-
-	function filterAssets(assets, query) {
-		if (!query.trim()) return assets;
-		const q = query.toLowerCase().trim();
-		return assets.filter((asset) => {
-			const text = [asset.title, asset.description, asset.file_name, asset.bucketName, asset.href]
-				.filter(Boolean)
-				.join(' ')
-				.toLowerCase();
-			return text.includes(q);
-		});
 	}
 
 	function getCurrentOrigin() {
@@ -202,8 +231,8 @@
 	}
 
 	const normalized = $derived(normalizeAssets(site.assetBuckets));
-	const filteredLinks = $derived(filterAssets(normalized.links, searchQuery));
-	const filteredFiles = $derived(filterAssets(normalized.files, searchQuery));
+	const filteredLinks = $derived(filterGroupAssetsByQuery(normalized.links, searchQuery));
+	const filteredFiles = $derived(filterGroupAssetsByQuery(normalized.files, searchQuery));
 	const totalCount = $derived(normalized.links.length + normalized.files.length);
 	const hasSearchQuery = $derived(Boolean(searchQuery.trim()));
 	const showLinksSection = $derived(
@@ -236,7 +265,7 @@
 					<div
 						class="hero-logo-placeholder flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-xl"
 					>
-						<IconFolderOpen class="text-surface-50/80 h-7 w-7" />
+						<IconFolderOpen class="text-surface-50/80 h-7 w-7" aria-hidden="true" />
 					</div>
 				{/if}
 
@@ -260,27 +289,33 @@
 
 	<section class="mx-auto w-full max-w-5xl px-4 py-5 md:px-6">
 		<div class="glass-card border-surface-500/20 rounded-2xl border p-4">
-			<div class="search-shell flex min-h-11 items-center rounded-xl border px-3.5">
-				<IconSearch class="search-icon h-4.5 w-4.5 shrink-0" />
-				<label class="sr-only" for="assets-search">Search links and files</label>
-				<input
-					id="assets-search"
-					type="search"
-					placeholder="Search links and files..."
-					bind:value={searchQuery}
-					oninput={handleSearchInput}
-					class="search-input min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-base focus:ring-0 focus:outline-none"
-				/>
-				{#if searchQuery}
-					<button
-						type="button"
-						onclick={clearSearch}
-						class="clear-search-btn min-h-11 shrink-0 rounded-lg px-2.5 text-xs font-semibold transition-colors"
-					>
-						Clear
-					</button>
+			<form method="GET" action={assetsBaseHref} onsubmit={handleSearchSubmit}>
+				{#if activePanel !== 'all'}
+					<input type="hidden" name="panel" value={activePanel} />
 				{/if}
-			</div>
+				<div class="search-shell flex min-h-11 items-center rounded-xl border px-3.5">
+					<IconSearch class="search-icon h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+					<label class="sr-only" for="assets-search">Search links and files</label>
+					<input
+						id="assets-search"
+						name="q"
+						type="search"
+						placeholder="Search links and files..."
+						bind:value={searchQuery}
+						oninput={handleSearchInput}
+						class="search-input min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-base focus:ring-0 focus:outline-none"
+					/>
+					{#if searchQuery}
+						<button
+							type="button"
+							onclick={clearSearch}
+							class="clear-search-btn min-h-11 shrink-0 rounded-lg px-2.5 text-xs font-semibold transition-colors"
+						>
+							Clear
+						</button>
+					{/if}
+				</div>
+			</form>
 
 			<div
 				class="mt-3 flex flex-wrap items-center gap-2"
@@ -323,7 +358,9 @@
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
-						<div class="icon-badge link-badge"><IconLink class="h-4.5 w-4.5" /></div>
+						<div class="icon-badge link-badge">
+							<IconLink class="h-4.5 w-4.5" aria-hidden="true" />
+						</div>
 						<h2 class="section-title">Links</h2>
 					</div>
 					<span class="section-count">
@@ -333,7 +370,7 @@
 					</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each filteredLinks as asset}
+					{#each filteredLinks as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'link'}-${index}`)}
 						{@const sameOrigin = shouldOpenInCurrentTab(asset.href)}
 						<a
 							href={asset.href}
@@ -348,14 +385,15 @@
 									<AutoLinkText
 										text={asset.description}
 										plainText
+										{basePath}
 										className="resource-subtext block line-clamp-2 text-sm"
 									/>
 								{/if}
 							</div>
 							{#if sameOrigin}
-								<IconArrowRight class="resource-action h-4 w-4" />
+								<IconArrowRight class="resource-action h-4 w-4" aria-hidden="true" />
 							{:else}
-								<IconExternalLink class="resource-action h-4 w-4" />
+								<IconExternalLink class="resource-action h-4 w-4" aria-hidden="true" />
 							{/if}
 						</a>
 					{/each}
@@ -367,7 +405,9 @@
 			<div class="glass-card border-surface-500/20 rounded-2xl border p-4 sm:p-5">
 				<div class="section-head">
 					<div class="section-title-wrap">
-						<div class="icon-badge file-badge"><IconFileText class="h-4.5 w-4.5" /></div>
+						<div class="icon-badge file-badge">
+							<IconFileText class="h-4.5 w-4.5" aria-hidden="true" />
+						</div>
 						<h2 class="section-title">Files</h2>
 					</div>
 					<span class="section-count">
@@ -377,7 +417,7 @@
 					</span>
 				</div>
 				<div class="mt-3 space-y-2.5">
-					{#each filteredFiles as asset, idx (asset.id ?? `${asset.title}-${idx}`)}
+					{#each filteredFiles as asset, index (asset.id ?? `${asset.href ?? asset.title ?? 'file'}-${index}`)}
 						{#if asset.isUnavailable}
 							<div
 								aria-disabled="true"
@@ -389,6 +429,14 @@
 										<h3 class="resource-title resource-title-unavailable">{asset.title}</h3>
 										<span class="unavailable-badge">Unavailable</span>
 									</div>
+									{#if asset.description}
+										<AutoLinkText
+											text={asset.description}
+											plainText
+											{basePath}
+											className="resource-subtext resource-subtext-unavailable mt-0.5 block line-clamp-2 text-sm"
+										/>
+									{/if}
 									<p
 										class="resource-subtext resource-subtext-unavailable mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs"
 									>
@@ -417,6 +465,14 @@
 							>
 								<div class="min-w-0 flex-1">
 									<h3 class="resource-title">{asset.title}</h3>
+									{#if asset.description}
+										<AutoLinkText
+											text={asset.description}
+											plainText
+											{basePath}
+											className="resource-subtext mt-0.5 block line-clamp-2 text-sm"
+										/>
+									{/if}
 									<p class="resource-subtext mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
 										{#if asset.file_name}
 											<span>{asset.file_name}</span>
@@ -435,7 +491,7 @@
 								<span
 									class="file-action-label inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold sm:text-sm"
 								>
-									<IconFileText class="h-4 w-4" />
+									<IconFileText class="h-4 w-4" aria-hidden="true" />
 									<span>{isPdfAsset(asset) ? 'Open PDF' : 'Open file'}</span>
 								</span>
 							</a>
@@ -450,7 +506,7 @@
 				<div
 					class="bg-surface-500/12 mx-auto flex h-16 w-16 items-center justify-center rounded-full"
 				>
-					<IconFolderOpen class="text-surface-700-200 h-7 w-7" />
+					<IconFolderOpen class="text-surface-700-200 h-7 w-7" aria-hidden="true" />
 				</div>
 				<h2 class="text-surface-950-50 mt-4 text-xl font-bold">
 					{hasSearchQuery || activePanel !== 'all' ? 'No matching resources' : 'No resources yet'}

@@ -118,7 +118,7 @@ registerHooks({
 		if (normalizedSpecifier === '#lib/server/groupSiteDomains') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const finalizeDomainOrderByCheckoutSessionId = async () => ({ matched: false }); export const finalizeDomainOrderByPaymentIntentId = async () => ({ matched: false });'
+				url: 'data:text/javascript,export const finalizeDomainOrderByCheckoutSessionId = async () => ({ matched: false }); export const finalizeDomainOrderByPaymentIntentId = async () => ({ matched: false }); export const syncDomainPaymentMethodFromStripeEvent = async () => ({ matched: false, updated: 0 });'
 			};
 		}
 		if (normalizedSpecifier === '#lib/server/memberships') {
@@ -1723,8 +1723,9 @@ before(async () => {
 				await sharedBrowser.close().catch(() => {});
 				sharedBrowser = null;
 			}
-			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(resolveClose));
 			rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};

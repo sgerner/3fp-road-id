@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -172,6 +173,7 @@ before(async () => {
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
+			optimizeDeps: { noDiscovery: true },
 			server: { middlewareMode: true, hmr: false, ws: false, watch: null },
 			plugins: [
 				{
@@ -226,30 +228,38 @@ before(async () => {
 		`
 	};
 
-	const clientBuild = await buildVite({
-		root: ROOT_DIR,
-		configFile: false,
-		logLevel: 'silent',
-		plugins: [
-			createVirtualPlugin(clientVirtuals),
-			tailwindcss(),
-			svelte({ preprocess: vitePreprocess() })
-		],
-		build: {
-			write: false,
-			minify: false,
-			cssCodeSplit: false,
-			rollupOptions: {
-				input: 'virtual:homepage-client-entry',
-				output: {
-					format: 'es',
-					codeSplitting: false,
-					entryFileNames: 'bundle.js',
-					assetFileNames: 'bundle[extname]'
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
+	/** @type {Awaited<ReturnType<typeof buildVite>>} */
+	let clientBuild;
+	try {
+		clientBuild = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [
+				createVirtualPlugin(clientVirtuals),
+				tailwindcss(),
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:homepage-client-entry',
+					output: {
+						format: 'es',
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
 				}
 			}
-		}
-	});
+		});
+	} finally {
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 
 	const rawBuild = /** @type {any} */ (clientBuild);
 	const outputs = Array.isArray(rawBuild) ? rawBuild[0].output : rawBuild.output;
@@ -302,7 +312,10 @@ ${ssrResult.head}
 		origin: `http://127.0.0.1:${address.port}`,
 		ssrHtml: ssrResult.body,
 		ssrHead: ssrResult.head,
-		close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+		close: () => {
+			server.closeAllConnections?.();
+			return new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		}
 	};
 });
 

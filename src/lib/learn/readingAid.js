@@ -1,6 +1,21 @@
+export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
+export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
+
+const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
+	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
+}
+
+export function isStaticLearnCatalogFallbackId(id) {
+	const clean = safeTrim(id);
+	return (
+		clean === SAFETY_REPORT_FALLBACK_ID ||
+		clean === SAFE_PASSING_LAWS_FALLBACK_ID ||
+		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(clean)
+	);
 }
 
 const GENERIC_PLACEHOLDER_PATTERNS = [

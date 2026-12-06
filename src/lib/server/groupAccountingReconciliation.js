@@ -428,12 +428,27 @@ export async function analyzeReconciliationStatement(auth, formData) {
 	}));
 	return {
 		statementLines,
-		matches: (matchResult.lines || []).map((result) => ({
-			statementLineId: result.line_id,
-			candidates: result.candidates,
-			suggestedMatch: result.suggested_match,
-			needsReview: result.needs_review
-		})),
+		matches: (matchResult.lines || []).map((result) => {
+			const match = result.suggested_match;
+			return {
+				statementLineId: result.line_id,
+				candidates: result.candidates,
+				suggestedMatch: match
+					? {
+							...match,
+							feedItemId:
+								match.feedItemId ??
+								match.feed_item_id ??
+								(match.source === 'feed' ? match.id : null),
+							entryId:
+								match.entryId ??
+								match.entry_id ??
+								(match.source === 'ledger' ? match.id : (match.matched_entry_id ?? null))
+						}
+					: null,
+				needsReview: result.needs_review
+			};
+		}),
 		discrepancies: discrepancyResult.suggestions.map((suggestion) => ({
 			statementLineId: suggestion.statement_line_id,
 			kind: suggestion.kind,

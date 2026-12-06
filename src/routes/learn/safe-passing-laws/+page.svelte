@@ -30,9 +30,9 @@
 
 	$effect(() => {
 		return assistantContext.register(() => ({
-			mode: 'learn-library',
-			categorySlug: data?.article?.category_slug || 'education',
-			categoryName: data?.article?.category_name || 'Education'
+			mode: 'learn-article',
+			articleSlug: data?.article?.slug || 'safe-passing-laws',
+			articleTitle: data?.article?.title || 'State Safe-Passing Laws'
 		}));
 	});
 
