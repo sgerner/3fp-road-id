@@ -26,22 +26,21 @@
 		fieldTypeOptions
 	} from '#lib/components/volunteer/form-options';
 	import {
+		confirmVolunteerDirtyNavigation,
 		createDraftEmailTemplate,
 		createDraftOpportunity,
 		createDraftQuestion,
 		createDraftShift,
-		mergeVolunteerAiDraft
+		createVolunteerAiDraftController,
+		slugifyVolunteerText,
+		syncVolunteerBeforeUnload
 	} from '#lib/components/volunteer/ai-draft';
 	import { saveVolunteerEventGraph } from '#lib/services/volunteers';
 	import { createPersistedSnapshot, findDeletedPublishedEntities } from '#lib/volunteer/reconcile';
 	import { buildVolunteerCommunicationsContextSnapshot } from '#lib/volunteer/communications-ai';
 	import { VOLUNTEER_MERGE_TAGS } from '#lib/volunteer/merge-tags';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import {
-		verifyAppliedFingerprint,
-		verifyBaseFingerprint,
-		volunteerDraftFingerprint
-	} from '#lib/ai/assistantHelpers.js';
+	import { volunteerDraftFingerprint } from '#lib/ai/assistantHelpers.js';
 
 	let { data } = $props();
 
@@ -49,21 +48,10 @@
 	const notifyError = (message) => toaster.error({ title: message });
 
 	const optionFieldTypes = new Set(['select', 'multiselect', 'checkbox']);
-	const emailMergeTags = VOLUNTEER_MERGE_TAGS.map((tag) => tag.token);
 	const assistantContext = getAssistantContext();
 
-	function slugify(text) {
-		return (text || '')
-			.toString()
-			.trim()
-			.toLowerCase()
-			.replace(/[^a-z0-9\s-]/g, '')
-			.replace(/\s+/g, '-')
-			.replace(/-+/g, '-');
-	}
-
 	function ensureFieldKey(label, fallback) {
-		const base = label ? slugify(label) : fallback;
+		const base = label ? slugifyVolunteerText(label) : fallback;
 		return base || `question-${crypto.randomUUID().slice(0, 8)}`;
 	}
 
@@ -192,10 +180,12 @@
 
 	/** @type {HTMLButtonElement | null} */
 	let volunteerMuseBtnEl = $state(null);
-	/** @type {{ eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[] } | null} */
-	let aiAppliedSnapshot = $state(null);
-	let aiAppliedFingerprint = $state('');
-	let aiUndoConflictMessage = $state('');
+	/** @type {{ snapshot: { eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[] } | null, appliedFingerprint: string, undoConflictMessage: string }} */
+	let aiDraftState = $state({
+		snapshot: null,
+		appliedFingerprint: '',
+		undoConflictMessage: ''
+	});
 
 	let baseTimezones = $state(FALLBACK_TIMEZONES);
 	const timezoneOptions = $derived(
@@ -224,144 +214,58 @@
 		}
 	});
 
-	beforeNavigate(({ cancel }) => {
-		if (isDirty && !window.confirm('You have unsaved changes. Are you sure you want to leave?')) {
-			cancel();
-		}
-	});
-
-	$effect(() => {
-		if (typeof window === 'undefined') return;
-		window.onbeforeunload = isDirty ? () => true : null;
-		return () => {
-			window.onbeforeunload = null;
-		};
-	});
-
-	function currentDraftFingerprint() {
-		return volunteerDraftFingerprint({
-			eventDetails,
-			opportunities,
-			customQuestions,
-			eventEmails
-		});
-	}
-
-	const buildContextSnapshot = () =>
-		buildVolunteerCommunicationsContextSnapshot({
-			eventDetails,
-			opportunities,
-			customQuestions,
-			eventEmails,
-			eventTypeOptions,
-			opportunityTypeOptions,
-			mergeTags: VOLUNTEER_MERGE_TAGS
-		});
-
-	function applyVolunteerAiProposal(proposal) {
-		if (!proposal?.draft) {
-			return { ok: false, error: 'No volunteer event draft to apply.' };
-		}
-		const currentFp = currentDraftFingerprint();
-		const check = verifyBaseFingerprint(
-			currentFp,
-			proposal.baseFingerprint,
-			'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.'
-		);
-		if (!check.ok) return check;
-
-		const previous = {
-			eventDetails: JSON.parse(JSON.stringify(eventDetails)),
-			opportunities: JSON.parse(JSON.stringify(opportunities)),
-			customQuestions: JSON.parse(JSON.stringify(customQuestions)),
-			eventEmails: JSON.parse(JSON.stringify(eventEmails))
-		};
-
-		const merged = mergeVolunteerAiDraft({
-			draft: proposal.draft,
-			mode: 'edit',
+	const volunteerAiDraft = createVolunteerAiDraftController({
+		mode: 'edit',
+		state: aiDraftState,
+		assistantContext,
+		applyEventPatch: (eventPatch) => {
+			eventDetails = { ...eventDetails, ...eventPatch };
+		},
+		onAfterApply: () => {
+			lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
+				? eventDetails.eventStart
+				: lastValidEventStart;
+			saveSuccess = '';
+		},
+		onAfterUndo: (_snapshot, restoredDetails) => {
+			lastValidEventStart = isCompleteModernCivilDateTime(restoredDetails.eventStart)
+				? restoredDetails.eventStart
+				: '';
+			timezoneManuallySelected = false;
+		},
+		getTriggerElement: () => volunteerMuseBtnEl,
+		mergeTags: VOLUNTEER_MERGE_TAGS,
+		buildContextSnapshot: buildVolunteerCommunicationsContextSnapshot,
+		getFormState: () => ({
 			eventDetails,
 			opportunities,
 			customQuestions,
 			eventEmails,
 			eventTypeOptions,
 			opportunityTypeOptions
-		});
-
-		if (merged.eventPatch) {
-			eventDetails = { ...eventDetails, ...merged.eventPatch };
+		}),
+		setFormState: (next) => {
+			if (next.eventDetails) eventDetails = next.eventDetails;
+			if (next.opportunities) opportunities = next.opportunities;
+			if (next.customQuestions) customQuestions = next.customQuestions;
+			if (next.eventEmails) eventEmails = next.eventEmails;
+			if (next.openSections?.capacityOpen) capacityOpen = true;
+			if (next.openSections?.rolesOpen) rolesOpen = true;
+			if (next.openSections?.questionsOpen) questionsOpen = true;
+			if (next.openSections?.remindersOpen) remindersOpen = true;
 		}
-		opportunities = merged.opportunities;
-		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
-			? eventDetails.eventStart
-			: lastValidEventStart;
-		customQuestions = merged.customQuestions;
-		eventEmails = merged.eventEmails;
-		if (merged.openSections.capacityOpen) capacityOpen = true;
-		if (merged.openSections.rolesOpen) rolesOpen = true;
-		if (merged.openSections.questionsOpen) questionsOpen = true;
-		if (merged.openSections.remindersOpen) remindersOpen = true;
-		saveSuccess = '';
+	});
+	const { openVolunteerMuse } = volunteerAiDraft;
 
-		aiAppliedSnapshot = previous;
-		aiAppliedFingerprint = currentDraftFingerprint();
-		aiUndoConflictMessage = '';
-		return { ok: true };
-	}
+	beforeNavigate((navigation) => {
+		confirmVolunteerDirtyNavigation(navigation, isDirty);
+	});
 
-	function undoVolunteerAiProposal() {
-		if (!aiAppliedSnapshot) {
-			return { ok: false, error: 'No applied Volunteer Muse draft to undo.' };
-		}
-		const currentFp = currentDraftFingerprint();
-		const check = verifyAppliedFingerprint(
-			currentFp,
-			aiAppliedFingerprint,
-			'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.'
-		);
-		if (!check.ok) {
-			aiUndoConflictMessage = check.error;
-			return check;
-		}
-		eventDetails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventDetails));
-		opportunities = JSON.parse(JSON.stringify(aiAppliedSnapshot.opportunities));
-		customQuestions = JSON.parse(JSON.stringify(aiAppliedSnapshot.customQuestions));
-		eventEmails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventEmails));
-		lastValidEventStart = isCompleteModernCivilDateTime(eventDetails.eventStart)
-			? eventDetails.eventStart
-			: '';
-		timezoneManuallySelected = false;
-		aiAppliedSnapshot = null;
-		aiAppliedFingerprint = '';
-		aiUndoConflictMessage = '';
-		return { ok: true };
-	}
-
-	function openVolunteerMuse(prompt = '', triggerEl = volunteerMuseBtnEl) {
-		assistantContext.open({
-			mode: 'page',
-			prompt,
-			submit: Boolean(prompt),
-			triggerEl
-		});
-	}
+	$effect(() => syncVolunteerBeforeUnload(isDirty));
 
 	$effect(() => {
 		if (!currentUser?.id) return;
-		return assistantContext.register(() => ({
-			mode: 'volunteer-write',
-			getContext: () => ({
-				context: buildContextSnapshot(),
-				fingerprint: currentDraftFingerprint(),
-				eventTypeOptions,
-				opportunityTypeOptions,
-				emailMergeTags
-			}),
-			applyDraft: applyVolunteerAiProposal,
-			undoDraft: undoVolunteerAiProposal,
-			canUndoDraft: Boolean(aiAppliedSnapshot) && !aiUndoConflictMessage,
-			undoConflictMessage: aiUndoConflictMessage
-		}));
+		return volunteerAiDraft.registerAssistant();
 	});
 
 	function currentEventTypeDescription() {

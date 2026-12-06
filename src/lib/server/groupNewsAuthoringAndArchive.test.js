@@ -11,6 +11,7 @@ import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { build as buildVite } from 'vite';
+import { resolveLocalSupabaseApiStatus } from '../../../scripts/test-db.mjs';
 import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
 	buildGroupUpdateEmailSnapshot,
@@ -2643,33 +2644,6 @@ test('overlapping cron runs and provider-success status-write failures never rep
 
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
 
-/**
- * Resolves live local Supabase REST API credentials when `.cache/supabase-local` is running.
- */
-function resolveLocalSupabaseApiStatus() {
-	try {
-		const raw = execFileSync(
-			process.platform === 'win32' ? 'npx.cmd' : 'npx',
-			['supabase', '--workdir', '.cache/supabase-local', 'status', '-o', 'json'],
-			{
-				cwd: repoRoot,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'ignore']
-			}
-		);
-		const parsed = JSON.parse(raw);
-		if (parsed?.API_URL && parsed?.SERVICE_ROLE_KEY) {
-			return {
-				apiUrl: String(parsed.API_URL),
-				serviceRoleKey: String(parsed.SERVICE_ROLE_KEY)
-			};
-		}
-	} catch {
-		// Fall through when local Supabase PostgREST container is not running.
-	}
-	return null;
-}
-
 test(
 	'live local Supabase PostgREST (api.max_rows=1000) queues and delivers published group update to all >1,000 eligible members',
 	{ skip: !databaseUrl },
@@ -2678,9 +2652,8 @@ test(
 		const parsedDbUrl = new URL(databaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 
-		const apiStatus = resolveLocalSupabaseApiStatus();
+		const apiStatus = resolveLocalSupabaseApiStatus(t);
 		if (!apiStatus) {
-			t.skip('Local Supabase API status unavailable');
 			return;
 		}
 
