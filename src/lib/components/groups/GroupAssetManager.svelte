@@ -18,10 +18,11 @@
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import { enhance } from '$app/forms';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { completeFormUpdate } from '#lib/client/navigation';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { fade, slide } from 'svelte/transition';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 
 	function getFileIcon(filename) {
@@ -68,12 +69,12 @@
 	}
 
 	/** @type {Record<string, any>} */
-	let { slug = '', buckets = [], form = null } = $props();
+	let { slug = '', buckets = [], form = null, initialTab = 'photos' } = $props();
 
 	let successNotice = $state('');
 
 	// Active tab state
-	let activeTab = $state('photos');
+	let activeTab = $state(untrack(() => initialTab || 'photos'));
 
 	// Form states
 	let linkTitle = $state('');
@@ -289,13 +290,17 @@
 
 	<!-- Tabs -->
 	<section class="tabs-wrapper" in:fade={{ duration: 300, delay: 100 }}>
-		<div class="bg-surface-200-800/50 flex gap-1 overflow-x-auto rounded-xl p-1">
+		<div
+			use:horizontalScrollAlign={activeTab}
+			class="bg-surface-200-800/50 flex gap-1 overflow-x-auto rounded-xl p-1"
+		>
 			{#each buckets as bucket}
 				{@const Icon = iconForBucket(bucket.slug)}
 				{@const isActive = activeTab === bucket.slug}
 				<button
 					type="button"
-					class="tab-button flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2.5 text-xs font-medium transition-all sm:gap-2 sm:px-4 sm:text-sm
+					data-scroll-active={isActive ? 'true' : undefined}
+					class="tab-button flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2.5 text-xs font-medium whitespace-nowrap transition-all sm:gap-2 sm:px-4 sm:text-sm
 						{isActive ? 'bg-surface-50-950 shadow-sm' : 'hover:bg-surface-300-700/30 text-surface-600-400'}"
 					onclick={() => (activeTab = bucket.slug)}
 				>
