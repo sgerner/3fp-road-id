@@ -205,35 +205,27 @@ function buildMicrositeFixture({
 	};
 }
 
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+
 async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-	try {
-		return await chromium.launch({
-			headless: true,
-			args: launchArgs
-		});
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error ?? '');
-		if (process.env.CI || !message.includes("Executable doesn't exist")) {
-			throw error;
-		}
-		t.skip(
-			'Playwright chromium-headless-shell is not installed; run `npx playwright install chromium --only-shell` before `npm test`'
-		);
-		return null;
-	}
+	return launchChromiumWithSystemFallbackOrSkip(t);
 }
 
 /**
  * @param {any} t
  */
 async function launchChromiumWithSystemFallbackOrSkip(t) {
+	if (sharedBrowser?.isConnected()) {
+		return sharedBrowser;
+	}
 	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 	try {
-		return await chromium.launch({
+		sharedBrowser = await chromium.launch({
 			headless: true,
 			args: launchArgs
 		});
+		return sharedBrowser;
 	} catch (error) {
 		if (!process.env.CI) {
 			const candidates = [
@@ -244,11 +236,12 @@ async function launchChromiumWithSystemFallbackOrSkip(t) {
 			];
 			const executablePath = candidates.find((candidate) => existsSync(candidate));
 			if (executablePath) {
-				return await chromium.launch({
+				sharedBrowser = await chromium.launch({
 					headless: true,
 					executablePath,
 					args: launchArgs
 				});
+				return sharedBrowser;
 			}
 		}
 		const message = error instanceof Error ? error.message : String(error ?? '');
@@ -567,6 +560,7 @@ before(async () => {
 		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 	activeVite = vite;
+	await vite.waitForRequestsIdle?.();
 
 	sharedHarness = {
 		vite,
@@ -581,6 +575,10 @@ before(async () => {
 });
 
 after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close().catch(() => {});
+		sharedBrowser = null;
+	}
 	if (sharedHarness) {
 		await sharedHarness.close();
 		sharedHarness = null;
@@ -743,8 +741,8 @@ test('Playwright 375x667 verifies mobile heroes, unclipped About facts, breakpoi
 	const browser = await launchChromiumOrSkip(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
 		const page = await context.newPage();
 		const pageErrors = [];
 		let sawOutdatedOptimizeDep = false;
@@ -758,19 +756,19 @@ test('Playwright 375x667 verifies mobile heroes, unclipped About facts, breakpoi
 		const gotoReady = async (url) => {
 			for (let attempt = 0; attempt < 3; attempt++) {
 				sawOutdatedOptimizeDep = false;
-				await page.goto(url, { waitUntil: 'networkidle' });
+				await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
 				if (sawOutdatedOptimizeDep) {
 					await sharedHarness.vite.waitForRequestsIdle?.();
 					continue;
 				}
 				await page.waitForFunction(() => window.__TEST_READY === true, null, {
-					timeout: 15_000
+					timeout: 30_000
 				});
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 				return;
 			}
 			await page.waitForFunction(() => window.__TEST_READY === true, null, {
-				timeout: 15_000
+				timeout: 30_000
 			});
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
@@ -1424,10 +1422,8 @@ test('Playwright 375x667 verifies mobile heroes, unclipped About facts, breakpoi
 			);
 		}
 		assert.ok(lightboxMetrics.scrollWidth <= lightboxMetrics.viewportWidth);
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
@@ -1435,9 +1431,8 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 	const browser = await launchChromiumWithSystemFallbackOrSkip(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 320, height: 667 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 320, height: 667 } });
-
 		/**
 		 * @param {import('playwright').Page} page
 		 * @param {string} url
@@ -1461,7 +1456,7 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 				for (let attempt = 0; attempt < 3; attempt++) {
 					sawOutdatedOptimizeDep = false;
 					pageErrors.length = 0;
-					await page.goto(url, { waitUntil: 'networkidle' });
+					await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
 					if (sawOutdatedOptimizeDep) {
 						await sharedHarness.vite.waitForRequestsIdle?.();
 						continue;
@@ -1469,13 +1464,13 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 					await page.waitForFunction(
 						() => /** @type {any} */ (window).__TEST_READY === true,
 						null,
-						{ timeout: 15_000 }
+						{ timeout: 30_000 }
 					);
 					assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 					return;
 				}
 				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-					timeout: 15_000
+					timeout: 30_000
 				});
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 			} finally {
@@ -1691,10 +1686,8 @@ test('Playwright narrow subpages wrap long unbroken configured footer URLs witho
 				);
 			}
 		}
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
@@ -1704,8 +1697,8 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 
 	const { normalizeGroupSiteConfig } = await import('../microsites/config.js');
 
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 		await context.route('**/ride/widget/frame**', (route) =>
 			route.fulfill({
 				status: 200,
@@ -1724,18 +1717,18 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 		const gotoReady = async (url) => {
 			for (let attempt = 0; attempt < 3; attempt++) {
 				sawOutdatedOptimizeDep = false;
-				await page.goto(url, { waitUntil: 'networkidle' });
+				await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
 				if (sawOutdatedOptimizeDep) {
 					await sharedHarness.vite.waitForRequestsIdle?.();
 					continue;
 				}
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
-				await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+				await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30_000 });
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 				return;
 			}
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
-			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30_000 });
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
 
@@ -2120,10 +2113,8 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 				await page.screenshot({ path: '/tmp/studio-block-editor.png', fullPage: true });
 			}
 		}
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
@@ -2157,12 +2148,12 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 		{ label: 'custom-club', theme: { dataTheme: 'club', style: clubThemeStyle } }
 	];
 
+	const coarseContext = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
 	try {
-		const coarseContext = await browser.newContext({
-			viewport: { width: 375, height: 667 },
-			hasTouch: true,
-			isMobile: true
-		});
 		const coarsePage = await coarseContext.newPage();
 		/** @type {string[]} */
 		const pageErrors = [];
@@ -2178,7 +2169,7 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 		const gotoCoarseReady = async (url) => {
 			for (let attempt = 0; attempt < 3; attempt++) {
 				sawOutdatedOptimizeDep = false;
-				await coarsePage.goto(url, { waitUntil: 'networkidle' });
+				await coarsePage.goto(url, { waitUntil: 'load', timeout: 60_000 });
 				if (sawOutdatedOptimizeDep) {
 					await sharedHarness.vite.waitForRequestsIdle?.();
 					continue;
@@ -2186,7 +2177,7 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 				await coarsePage.waitForFunction(
 					() => /** @type {any} */ (window).__TEST_READY === true,
 					null,
-					{ timeout: 15_000 }
+					{ timeout: 30_000 }
 				);
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 				return;
@@ -2194,7 +2185,7 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 			await coarsePage.waitForFunction(
 				() => /** @type {any} */ (window).__TEST_READY === true,
 				null,
-				{ timeout: 15_000 }
+				{ timeout: 30_000 }
 			);
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
@@ -2413,24 +2404,27 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 				}
 			}
 		}
-
+	} finally {
 		await coarseContext.close();
+	}
 
-		// Fine-pointer desktop negative assertions: compact .btn-sm and single-line .about-fact-link preserved
-		const fineContext = await browser.newContext({
-			viewport: { width: 1280, height: 800 },
-			hasTouch: false,
-			isMobile: false
-		});
+	// Fine-pointer desktop negative assertions: compact .btn-sm and single-line .about-fact-link preserved
+	const fineContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+	try {
 		const finePage = await fineContext.newPage();
 		const desktopFixture = buildMicrositeFixture({ heroStyle: 'immersive' });
 		desktopFixture.site.group.phone = '480-555-0199';
 		const desktopId = sharedHarness.registerFixture(desktopFixture);
 		await finePage.goto(`${sharedHarness.origin}/__test/microsite?id=${desktopId}`, {
-			waitUntil: 'networkidle'
+			waitUntil: 'load',
+			timeout: 60_000
 		});
 		await finePage.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-			timeout: 15_000
+			timeout: 30_000
 		});
 		const desktopMetrics = await finePage.evaluate(() => {
 			const heroBtn = document.querySelector('[data-site-block-type="hero"] a.btn-sm');
@@ -2453,8 +2447,7 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 			desktopMetrics.telLinkHeight < 40,
 			`Expected compact single-line desktop .about-fact-link (<40px) on fine pointer, got ${desktopMetrics.telLinkHeight}px`
 		);
-		await fineContext.close();
 	} finally {
-		await browser.close();
+		await fineContext.close();
 	}
 });

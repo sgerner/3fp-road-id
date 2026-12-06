@@ -968,7 +968,7 @@ after(async () => {
 	}
 });
 
-test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group select, and renders /volunteer and /volunteer/new links when empty', async () => {
+test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group select when upcoming events exist, and gates the filter bar with onward links when empty', async () => {
 	const { render } = await sharedViteHarness.vite.ssrLoadModule('svelte/server');
 	const { default: VolunteerGroupPage } = await sharedViteHarness.vite.ssrLoadModule(
 		'/src/routes/volunteer/groups/[slug]/+page.svelte'
@@ -986,6 +986,22 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 		state_region: 'AZ',
 		country: 'US',
 		is_claimed: true
+	};
+
+	const upcomingStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const upcomingEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
+	const upcomingEvent = {
+		id: 'evt-club-1',
+		slug: 'tempe-bike-valet',
+		title: 'Tempe Bike Valet',
+		event_start: upcomingStart,
+		event_end: upcomingEnd,
+		timezone: 'America/Phoenix',
+		host_group_id: clubGroup.id,
+		event_type_slug: 'ride',
+		status: 'published'
 	};
 
 	const emptyClubRendered = render(VolunteerGroupPage, {
@@ -1008,20 +1024,41 @@ test('SSR /volunteer/groups/[slug] outputs exactly one h1, omits the host-group 
 	const h1Matches = emptyClubRendered.body.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi) ?? [];
 	assert.equal(h1Matches.length, 1, 'expected exactly one <h1> on /volunteer/groups/[slug]');
 	assert.match(h1Matches[0], /Tempe Bicycle Action Group/);
+	assert.doesNotMatch(emptyClubRendered.body, /aria-label="Filter volunteer opportunities"/);
+	assert.match(emptyClubRendered.body, /href="\/get-involved"/);
+	assert.match(emptyClubRendered.body, /href="\/groups\/tempe-bicycle-action-group"/);
+
+	const upcomingClubRendered = render(VolunteerGroupPage, {
+		props: {
+			data: {
+				group: clubGroup,
+				events: [upcomingEvent],
+				hostGroups: [clubGroup],
+				eventTypes: [
+					{ slug: 'ride', event_type: 'Community Ride' },
+					{ slug: 'festival', event_type: 'Festival' }
+				],
+				hostOrgs: [],
+				opportunities: [],
+				user: null
+			}
+		}
+	});
+	const upcomingClubH1Matches =
+		upcomingClubRendered.body.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi) ?? [];
+	assert.equal(upcomingClubH1Matches.length, 1);
 	assert.doesNotMatch(
-		emptyClubRendered.body,
+		upcomingClubRendered.body,
 		/aria-label="Filter by host group"/,
 		'expected single-host group filter <select> to be omitted on /volunteer/groups/[slug]'
 	);
-	assert.match(emptyClubRendered.body, /aria-label="Filter by event type"/);
-	assert.match(emptyClubRendered.body, /href="\/volunteer"/);
-	assert.match(emptyClubRendered.body, /href="\/volunteer\/new"/);
+	assert.match(upcomingClubRendered.body, /aria-label="Filter by event type"/);
 
-	// Verify global /volunteer page still renders its hero h1 and host-group filter
+	// Verify global /volunteer page still renders its hero h1 and host-group filter when upcoming events exist
 	const globalRendered = render(GlobalVolunteerPage, {
 		props: {
 			data: {
-				events: [],
+				events: [upcomingEvent],
 				hostGroups: [clubGroup],
 				eventTypes: [{ slug: 'ride', event_type: 'Community Ride' }],
 				hostOrgs: [],
@@ -1357,16 +1394,18 @@ test('Browser E2E in America/New_York verifies coordinate timezone lookup, 52-we
 		assert.equal(await page.locator('h1').count(), 1);
 		assert.equal(await page.locator('select[aria-label="Filter by host group"]').count(), 0);
 
-		const browseLink = page.locator('#volunteer-directory a[href="/volunteer"]');
-		const createLink = page.locator('#volunteer-directory a[href="/volunteer/new"]');
-		assert.equal(await browseLink.isVisible(), true);
-		assert.equal(await createLink.isVisible(), true);
-		const browseBox = await browseLink.boundingBox();
-		const createBox = await createLink.boundingBox();
-		assert.ok((browseBox?.height ?? 0) >= 44, 'expected >= 44px touch target on /volunteer CTA');
+		const rolesLink = page.locator('#volunteer-directory a[href="/get-involved"]');
+		const profileLink = page.locator(
+			'#volunteer-directory a[href="/groups/tempe-bicycle-action-group"]'
+		);
+		assert.equal(await rolesLink.isVisible(), true);
+		assert.equal(await profileLink.isVisible(), true);
+		const rolesBox = await rolesLink.boundingBox();
+		const profileBox = await profileLink.boundingBox();
+		assert.ok((rolesBox?.height ?? 0) >= 44, 'expected >= 44px touch target on /get-involved CTA');
 		assert.ok(
-			(createBox?.height ?? 0) >= 44,
-			'expected >= 44px touch target on /volunteer/new CTA'
+			(profileBox?.height ?? 0) >= 44,
+			'expected >= 44px touch target on /groups/[slug] CTA'
 		);
 
 		if (screenshotDir) {

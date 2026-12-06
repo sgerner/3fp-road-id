@@ -455,10 +455,17 @@ before(async () => {
 			import ManageActionButton from '/src/lib/components/volunteer/manage/ManageActionButton.svelte';
 			import AssistantHost from 'virtual:AssistantHost.svelte';
 
+			window.__RELEASE_LEARN_AI_FETCH = null;
 			window.fetch = async (input) => {
 				const url = typeof input === 'string' ? input : input?.url || '';
 				if (url.includes('/api/learn/ai')) {
-					await new Promise((r) => setTimeout(r, 350));
+					await new Promise((resolveAi) => {
+						const fallbackTimer = setTimeout(resolveAi, 15_000);
+						window.__RELEASE_LEARN_AI_FETCH = () => {
+							clearTimeout(fallbackTimer);
+							resolveAi(undefined);
+						};
+					});
 					return new Response(
 						JSON.stringify({ altText: 'Cyclists riding in a protected bike lane at dusk' }),
 						{ status: 200, headers: { 'content-type': 'application/json' } }
@@ -1385,6 +1392,9 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		assert.ok(draftingBtn, 'Expected Drafting… button during transition');
 		assert.equal(draftingBtn.startsWithVisibleLabel, true);
 		assert.match(draftingBtn.axName, /^Drafting…\s*,\s*alt text for protected-lane-dusk\.jpg$/i);
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__RELEASE_LEARN_AI_FETCH?.();
+		});
 
 		// Wait for draft completion
 		await page.waitForFunction(() =>

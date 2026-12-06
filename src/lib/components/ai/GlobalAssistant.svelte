@@ -123,8 +123,6 @@
 	let previousFocusEl = $state(null);
 	let focusRestoreVersion = 0;
 	let assistantSessionId = $state('');
-	/** @type {Record<string, boolean>} */
-	let savedRecommendationKeys = $state({});
 	let hasMounted = $state(false);
 	let lastActorKey = $state('');
 	let lastLoadedActorKey = $state('');
@@ -258,7 +256,6 @@
 			error = '';
 			statusBanner = null;
 			proposalStates = {};
-			savedRecommendationKeys = {};
 			activeTopicOverride = '';
 		}
 		if (
@@ -887,10 +884,6 @@
 		return tokenizeReportCitations(entry?.content || '', knownIds.length ? knownIds : null);
 	}
 
-	function markRecommendationSaved(key) {
-		savedRecommendationKeys = { ...savedRecommendationKeys, [key]: true };
-	}
-
 	function hideRecommendation(messageId, recommendation) {
 		const key = recommendationKey(messageId, recommendation);
 		messages = messages.map((entry) => {
@@ -902,21 +895,20 @@
 				)
 			};
 		});
+		saveMessages();
 	}
 
-	async function handleArticlePreference(event, entry, recommendation, feedbackType) {
+	async function handleHideRecommendation(event, entry, recommendation) {
 		event.preventDefault();
 		event.stopPropagation();
 		if (!isArticleRecommendation(recommendation)) return;
 
-		const key = recommendationKey(entry.id, recommendation);
-		if (feedbackType === 'save') markRecommendationSaved(key);
-		if (feedbackType === 'hide') hideRecommendation(entry.id, recommendation);
+		hideRecommendation(entry.id, recommendation);
 
 		await sendArticleFeedback({
 			messageId: entry.id,
 			recommendation,
-			feedbackType
+			feedbackType: 'hide'
 		});
 	}
 
@@ -1043,8 +1035,7 @@
 		};
 	}
 
-	/** @param {string | null} [messageId] */
-	async function handleUndoActiveDraft(messageId = null) {
+	async function handleUndoActiveDraft() {
 		if (!pageConfig?.undoDraft) return;
 		const result = await pageConfig.undoDraft();
 		if (!result?.ok) {
@@ -1052,47 +1043,65 @@
 				result?.error ||
 				'Your draft changed after you applied this suggestion, so undo was skipped to protect newer edits.';
 			statusBanner = { tone: 'warning', text: conflictMsg };
-			if (messageId) {
-				proposalStates = {
-					...proposalStates,
-					[messageId]: { status: 'conflict', message: conflictMsg }
-				};
+			const nextStates = { ...proposalStates };
+			for (const [id, state] of Object.entries(nextStates)) {
+				if (state?.status === 'applied') {
+					nextStates[id] = { ...state, status: 'conflict', message: conflictMsg };
+				}
 			}
+			proposalStates = nextStates;
 			return;
 		}
 		statusBanner = { tone: 'success', text: 'Reverted the applied AI draft.' };
-		if (messageId) {
-			proposalStates = {
-				...proposalStates,
-				[messageId]: { status: 'undone', message: 'Reverted the applied AI draft.' }
-			};
+		const nextStates = { ...proposalStates };
+		for (const [id, state] of Object.entries(nextStates)) {
+			if (state?.status === 'applied') {
+				nextStates[id] = {
+					...state,
+					status: 'undone',
+					message: 'Reverted the applied AI draft.'
+				};
+			}
 		}
+		proposalStates = nextStates;
 	}
 
-	/** @param {string | null} [messageId] */
-	async function handleUndoActiveSummary(messageId = null) {
+	async function handleUndoActiveSummary() {
 		if (!pageConfig?.undoSummary) return;
 		const result = await pageConfig.undoSummary();
 		if (!result?.ok) {
+			const conflictMsg =
+				result?.error ||
+				'The summary changed after applying, so undo was skipped to protect your edits.';
 			statusBanner = {
 				tone: 'warning',
-				text:
-					result?.error ||
-					'The summary changed after applying, so undo was skipped to protect your edits.'
+				text: conflictMsg
 			};
+			const nextStates = { ...proposalStates };
+			for (const [id, state] of Object.entries(nextStates)) {
+				if (state?.summaryStatus === 'applied') {
+					nextStates[id] = {
+						...state,
+						summaryStatus: 'conflict',
+						summaryMessage: conflictMsg
+					};
+				}
+			}
+			proposalStates = nextStates;
 			return;
 		}
 		statusBanner = { tone: 'success', text: 'Reverted the applied summary.' };
-		if (messageId) {
-			proposalStates = {
-				...proposalStates,
-				[messageId]: {
-					...(proposalStates[messageId] || {}),
+		const nextStates = { ...proposalStates };
+		for (const [id, state] of Object.entries(nextStates)) {
+			if (state?.summaryStatus === 'applied') {
+				nextStates[id] = {
+					...state,
 					summaryStatus: 'undone',
 					summaryMessage: 'Reverted the applied summary.'
-				}
-			};
+				};
+			}
 		}
+		proposalStates = nextStates;
 	}
 
 	/**
@@ -1380,7 +1389,6 @@
 		error = '';
 		statusBanner = null;
 		proposalStates = {};
-		savedRecommendationKeys = {};
 		messageShownAt.clear();
 		saveMessages();
 	}
@@ -1439,7 +1447,6 @@
 				error = '';
 				statusBanner = null;
 				proposalStates = {};
-				savedRecommendationKeys = {};
 				activeTopicOverride = '';
 			}
 			loadMessagesFromStorage(key, mode, welcome, nextActor, baseKey, locKey);
@@ -1478,12 +1485,12 @@
 	></button>
 {/if}
 
-<div class="assistant-lane-root md:fixed md:right-4 md:bottom-4 md:z-[80]">
+<div class="assistant-lane-root relative {isOpen ? 'z-[80]' : ''}">
 	{#if isOpen}
 		<div
 			bind:this={dialogEl}
-			transition:fly={{ y: 16, duration: 200, easing: cubicOut }}
-			class="assistant-lane-dialog border-surface-500 border-t-primary-500 bg-surface-900 text-surface-50 fixed right-2 bottom-2 z-[80] flex h-[min(82dvh,44rem)] w-[min(30rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-none border-2 border-t-4 md:absolute md:right-0 md:bottom-[calc(100%+0.5rem)]"
+			transition:fly={{ y: -8, duration: 180, easing: cubicOut }}
+			class="assistant-lane-dialog border-surface-500 border-t-primary-500 bg-surface-900 text-surface-50 fixed right-2 bottom-2 z-[80] flex h-[min(82dvh,44rem)] w-[min(30rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-none border-2 border-t-4 md:top-[calc(var(--app-header-height,4.5rem)+0.5rem)] md:right-4 md:bottom-auto md:h-[min(calc(100dvh-var(--app-header-height,4.5rem)-6rem),38rem)]"
 			role="dialog"
 			aria-label="3FP assistant"
 			aria-modal="true"
@@ -1835,17 +1842,7 @@
 												{pState.message}
 											</p>
 										{:else if pState.status === 'applied'}
-											<div class="flex flex-wrap items-center justify-between gap-2">
-												<span class="text-primary-500 text-xs font-bold">Applied to editor</span>
-												<button
-													type="button"
-													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black uppercase transition"
-													onclick={() => handleUndoActiveDraft(entry.id)}
-												>
-													<IconUndo2 class="h-3.5 w-3.5" />
-													Undo
-												</button>
-											</div>
+											<p class="text-primary-500 m-0 text-xs font-bold">Applied to editor</p>
 										{:else if pState.status === 'dismissed' || pState.status === 'undone'}
 											<p class="text-surface-300 m-0 text-xs">{pState.message}</p>
 										{:else}
@@ -1876,14 +1873,9 @@
 														Summary suggestion
 													</p>
 													{#if pState.summaryStatus === 'applied'}
-														<button
-															type="button"
-															class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1 rounded-none border-2 px-2.5 py-1 text-[11px] font-black uppercase transition"
-															onclick={() => handleUndoActiveSummary(entry.id)}
+														<span class="text-primary-500 text-xs font-bold"
+															>Applied to summary</span
 														>
-															<IconUndo2 class="h-3 w-3" />
-															Undo summary
-														</button>
 													{:else}
 														<button
 															type="button"
@@ -1945,23 +1937,13 @@
 												{pState.message}
 											</p>
 										{:else if pState.status === 'applied'}
-											<div class="flex flex-wrap items-center justify-between gap-2">
-												<span class="text-primary-500 text-xs font-bold">
-													{entry.proposal.kind === 'ride-draft'
-														? 'Applied to ride form'
-														: entry.proposal.kind === 'volunteer-draft'
-															? 'Applied to event form'
-															: 'Applied to website draft'}
-												</span>
-												<button
-													type="button"
-													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black uppercase transition"
-													onclick={() => handleUndoActiveDraft(entry.id)}
-												>
-													<IconUndo2 class="h-3.5 w-3.5" />
-													Undo
-												</button>
-											</div>
+											<p class="text-primary-500 m-0 text-xs font-bold">
+												{entry.proposal.kind === 'ride-draft'
+													? 'Applied to ride form'
+													: entry.proposal.kind === 'volunteer-draft'
+														? 'Applied to event form'
+														: 'Applied to website draft'}
+											</p>
 										{:else if pState.status === 'dismissed' || pState.status === 'undone'}
 											<p class="text-surface-300 m-0 text-xs">{pState.message}</p>
 										{:else}
@@ -2033,19 +2015,8 @@
 												<div class="mt-1.5 flex flex-wrap items-center gap-2 px-2">
 													<button
 														type="button"
-														class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 min-h-9 rounded-none border-2 px-3 py-1 text-[11px] font-black uppercase transition"
-														onclick={(event) => handleArticlePreference(event, entry, rec, 'save')}
-													>
-														{#if savedRecommendationKeys[recommendationKey(entry.id, rec)]}
-															Saved
-														{:else}
-															Save
-														{/if}
-													</button>
-													<button
-														type="button"
-														class="border-surface-500 bg-surface-900 text-surface-300 hover:border-warning-500 hover:bg-warning-500 hover:text-surface-950 min-h-9 rounded-none border-2 px-3 py-1 text-[11px] font-bold uppercase transition"
-														onclick={(event) => handleArticlePreference(event, entry, rec, 'hide')}
+														class="border-surface-500 bg-surface-900 text-surface-300 hover:border-warning-500 hover:bg-warning-500 hover:text-surface-950 min-h-9 rounded-none border-2 px-3 py-1 text-[11px] font-bold uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+														onclick={(event) => handleHideRecommendation(event, entry, rec)}
 													>
 														Hide
 													</button>
@@ -2194,7 +2165,7 @@
 	<button
 		bind:this={toggleButtonEl}
 		type="button"
-		class="group border-surface-950-50/10 text-surface-950-50/60 hover:bg-surface-950-50/10 hover:text-surface-950-50 md:border-primary-500 md:bg-secondary-500 md:text-surface-50 md:hover:bg-primary-500 md:hover:text-surface-950 inline-flex h-9 items-center justify-center gap-1 rounded-lg border bg-transparent px-2 text-xs font-medium transition-colors md:h-auto md:min-h-10 md:min-w-10 md:gap-1.5 md:rounded-none md:border-2 md:px-3 md:py-2 md:font-black md:tracking-[0.16em] md:uppercase pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+		class="group border-primary-500 bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 text-xs font-black tracking-[0.16em] uppercase transition-colors sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
 		aria-label={isOpen ? 'Close 3FP assistant' : undefined}
 	>
@@ -2202,12 +2173,10 @@
 			<IconX class="h-4 w-4" aria-hidden="true" />
 		{:else}
 			<IconSparkles
-				class="md:text-primary-500 md:group-hover:text-surface-950 h-3.5 w-3.5 shrink-0 text-current"
+				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
 				aria-hidden="true"
 			/>
-			<span
-				class="text-[11px] font-medium tracking-wide uppercase md:text-xs md:font-black md:tracking-[0.16em]"
-			>
+			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs">
 				{activeModeMeta?.buttonBadge || 'AI'}
 			</span>
 			<span class="sr-only">{getAssistantTriggerSuffix(activeModeMeta)}</span>
@@ -2217,19 +2186,12 @@
 
 <style>
 	.assistant-lane-dialog,
-	.assistant-lane-dialog * {
+	.assistant-lane-dialog *,
+	.assistant-lane-root,
+	.assistant-lane-root * {
 		border-radius: 0 !important;
 		box-shadow: none !important;
 		backdrop-filter: none !important;
-	}
-
-	@media (min-width: 768px) {
-		.assistant-lane-root,
-		.assistant-lane-root * {
-			border-radius: 0 !important;
-			box-shadow: none !important;
-			backdrop-filter: none !important;
-		}
 	}
 
 	.assistant-message-copy :global(a.assistant-link) {
