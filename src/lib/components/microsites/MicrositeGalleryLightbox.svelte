@@ -199,7 +199,7 @@
 	}
 
 	.lightbox-counter span {
-		color: var(--color-surface-500);
+		color: var(--color-surface-300);
 	}
 
 	.lightbox-close {

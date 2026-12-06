@@ -1,6 +1,6 @@
-import { normalizeHexColor } from '#lib/microsites/config';
+import { normalizeHexColor } from '#lib/microsites/config.js';
 
-const FALLBACK_PALETTES = [
+export const FALLBACK_PALETTES = [
 	{ primary: '#F59E0B', secondary: '#0EA5E9', accent: '#FB7185', surface: '#111827' },
 	{ primary: '#22C55E', secondary: '#14B8A6', accent: '#F97316', surface: '#101A18' },
 	{ primary: '#F43F5E', secondary: '#8B5CF6', accent: '#14B8A6', surface: '#160F16' },
@@ -8,6 +8,12 @@ const FALLBACK_PALETTES = [
 	{ primary: '#EAB308', secondary: '#84CC16', accent: '#EC4899', surface: '#171510' },
 	{ primary: '#F97316', secondary: '#06B6D4', accent: '#A855F7', surface: '#1A120F' }
 ];
+
+const DARK_TEXT_INK = '#111827';
+const LIGHT_TEXT_INK = '#F8FAFC';
+const PURE_BLACK = '#000000';
+const PURE_WHITE = '#FFFFFF';
+const WCAG_AA_NORMAL_CONTRAST = 4.5;
 
 const FONT_PAIRINGS = {
 	poster: {
@@ -145,51 +151,241 @@ function mixColors(startHex, endHex, ratio) {
 	});
 }
 
+/**
+ * @param {string} value
+ * @returns {number}
+ */
 function luminance(value) {
 	const rgb = hexToRgb(value);
 	if (!rgb) return 0;
 	const channels = [rgb.r, rgb.g, rgb.b].map((channel) => {
 		const srgb = channel / 255;
-		return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+		return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
 	});
 	return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
 }
 
-function readableTextColor(background) {
-	return luminance(background) > 0.46 ? '#111827' : '#F8FAFC';
+/**
+ * WCAG 2.2 Technique G18 contrast ratio `(L1 + 0.05) / (L2 + 0.05)`.
+ * @param {string} firstHex
+ * @param {string} secondHex
+ * @returns {number}
+ */
+export function contrastRatio(firstHex, secondHex) {
+	const firstLuminance = luminance(firstHex);
+	const secondLuminance = luminance(secondHex);
+	const lighter = Math.max(firstLuminance, secondLuminance);
+	const darker = Math.min(firstLuminance, secondLuminance);
+	return (lighter + 0.05) / (darker + 0.05);
 }
 
-function createScale(baseHex) {
+/**
+ * Selects a readable foreground hex token for `background` using WCAG 2.2 Technique G18.
+ * Compares `#111827` and `#F8FAFC` first, and falls back to `#000000` or `#FFFFFF`
+ * when a mid-luminance step falls below `4.5:1` against both.
+ * @param {string} background
+ * @returns {string}
+ */
+export function readableTextColor(background) {
+	const normalized = normalizeHexColor(background);
+	if (!normalized) return LIGHT_TEXT_INK;
+	const darkContrast = contrastRatio(normalized, DARK_TEXT_INK);
+	const lightContrast = contrastRatio(normalized, LIGHT_TEXT_INK);
+	if (darkContrast >= WCAG_AA_NORMAL_CONTRAST || lightContrast >= WCAG_AA_NORMAL_CONTRAST) {
+		return darkContrast >= lightContrast ? DARK_TEXT_INK : LIGHT_TEXT_INK;
+	}
+	return contrastRatio(normalized, PURE_BLACK) >= contrastRatio(normalized, PURE_WHITE)
+		? PURE_BLACK
+		: PURE_WHITE;
+}
+
+/**
+ * Mixes `hex` toward `poleHex` (`#000000` or `#FFFFFF`) only as far as needed to satisfy `minRatio`
+ * against `referenceHex`, returning an uppercase `#RRGGBB` string.
+ * @param {string} hex
+ * @param {string} referenceHex
+ * @param {string} poleHex
+ * @param {number} minRatio
+ * @returns {string}
+ */
+function clampContrastTowardPole(hex, referenceHex, poleHex, minRatio) {
+	const normalized = normalizeHexColor(hex) || poleHex;
+	if (contrastRatio(normalized, referenceHex) >= minRatio) {
+		return normalized;
+	}
+	let low = 0;
+	let high = 1;
+	let best = poleHex;
+	for (let step = 0; step < 18; step += 1) {
+		const mid = (low + high) / 2;
+		const candidate = mixColors(normalized, poleHex, mid);
+		if (contrastRatio(candidate, referenceHex) >= minRatio) {
+			best = candidate;
+			high = mid;
+		} else {
+			low = mid;
+		}
+	}
+	return best;
+}
+
+/**
+ * @param {string} baseHex
+ * @returns {Record<number, string>}
+ */
+export function createScale(baseHex) {
 	const normalized = normalizeHexColor(baseHex) || '#64748B';
+	const step400 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.2),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		6.2
+	);
+	const step300 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.42),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(8.0, contrastRatio(step400, DARK_TEXT_INK) + 0.6)
+	);
+	const step200 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.58),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(10.2, contrastRatio(step300, DARK_TEXT_INK) + 0.6)
+	);
+	const step100 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.75),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(12.5, contrastRatio(step200, DARK_TEXT_INK) + 0.6)
+	);
+	const step50 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.88),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(14.8, contrastRatio(step100, DARK_TEXT_INK) + 0.5)
+	);
+
+	const step600 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.14),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		6.4
+	);
+	const step700 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.28),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(7.6, contrastRatio(step600, LIGHT_TEXT_INK) + 0.5)
+	);
+	const step800 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.42),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(9.2, contrastRatio(step700, LIGHT_TEXT_INK) + 0.6)
+	);
+	const step900 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.56),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(11.0, contrastRatio(step800, LIGHT_TEXT_INK) + 0.6)
+	);
+	const step950 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.7),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(13.0, contrastRatio(step900, LIGHT_TEXT_INK) + 0.6)
+	);
+
 	return {
-		50: mixColors(normalized, '#FFFFFF', 0.88),
-		100: mixColors(normalized, '#FFFFFF', 0.75),
-		200: mixColors(normalized, '#FFFFFF', 0.58),
-		300: mixColors(normalized, '#FFFFFF', 0.42),
-		400: mixColors(normalized, '#FFFFFF', 0.2),
+		50: step50,
+		100: step100,
+		200: step200,
+		300: step300,
+		400: step400,
 		500: normalized,
-		600: mixColors(normalized, '#000000', 0.14),
-		700: mixColors(normalized, '#000000', 0.28),
-		800: mixColors(normalized, '#000000', 0.42),
-		900: mixColors(normalized, '#000000', 0.56),
-		950: mixColors(normalized, '#000000', 0.7)
+		600: step600,
+		700: step700,
+		800: step800,
+		900: step900,
+		950: step950
 	};
 }
 
-function createSurfaceScale(baseHex) {
-	const normalized = normalizeHexColor(baseHex) || '#111827';
+/**
+ * @param {string} baseHex
+ * @returns {Record<number, string>}
+ */
+export function createSurfaceScale(baseHex) {
+	const normalized = normalizeHexColor(baseHex) || DARK_TEXT_INK;
+	const step400 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.24),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		6.2
+	);
+	const step300 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.42),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(8.0, contrastRatio(step400, DARK_TEXT_INK) + 0.6)
+	);
+	const step200 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.58),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(10.2, contrastRatio(step300, DARK_TEXT_INK) + 0.6)
+	);
+	const step100 = clampContrastTowardPole(
+		mixColors(normalized, PURE_WHITE, 0.74),
+		DARK_TEXT_INK,
+		PURE_WHITE,
+		Math.max(12.5, contrastRatio(step200, DARK_TEXT_INK) + 0.6)
+	);
+
+	const step600 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.08),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		5.35
+	);
+	const step700 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.16),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(6.6, contrastRatio(step600, LIGHT_TEXT_INK) + 0.5)
+	);
+	const step800 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.28),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(8.2, contrastRatio(step700, LIGHT_TEXT_INK) + 0.6)
+	);
+	const step900 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.42),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(10.4, contrastRatio(step800, LIGHT_TEXT_INK) + 0.6)
+	);
+	const step950 = clampContrastTowardPole(
+		mixColors(normalized, PURE_BLACK, 0.58),
+		LIGHT_TEXT_INK,
+		PURE_BLACK,
+		Math.max(12.6, contrastRatio(step900, LIGHT_TEXT_INK) + 0.6)
+	);
+
 	return {
-		50: '#F8FAFC',
-		100: mixColors(normalized, '#FFFFFF', 0.74),
-		200: mixColors(normalized, '#FFFFFF', 0.58),
-		300: mixColors(normalized, '#FFFFFF', 0.42),
-		400: mixColors(normalized, '#FFFFFF', 0.24),
-		500: mixColors(normalized, '#FFFFFF', 0.1),
-		600: mixColors(normalized, '#000000', 0.08),
-		700: mixColors(normalized, '#000000', 0.16),
-		800: mixColors(normalized, '#000000', 0.28),
-		900: mixColors(normalized, '#000000', 0.42),
-		950: mixColors(normalized, '#000000', 0.58)
+		50: LIGHT_TEXT_INK,
+		100: step100,
+		200: step200,
+		300: step300,
+		400: step400,
+		500: mixColors(normalized, PURE_WHITE, 0.1),
+		600: step600,
+		700: step700,
+		800: step800,
+		900: step900,
+		950: step950
 	};
 }
 
@@ -322,8 +518,8 @@ export function buildMicrositeThemeStyle({ palette, fontPairing = 'poster' } = {
 	const vars = new Map([
 		['--base-font-family', fonts.base],
 		['--heading-font-family', fonts.heading],
-		['--anchor-font-color', primaryScale[400]],
-		['--anchor-font-color-dark', primaryScale[400]],
+		['--anchor-font-color', primaryScale[700]],
+		['--anchor-font-color-dark', primaryScale[300]],
 		['--body-background-color', surfaceScale[50]],
 		['--body-background-color-dark', surfaceScale[950]],
 		...toCssVars('primary', primaryScale),

@@ -634,11 +634,11 @@
 	}
 
 	.search-input::placeholder {
-		color: color-mix(in oklab, var(--color-surface-950) 45%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 66%, transparent);
 	}
 
 	.search-icon {
-		color: color-mix(in oklab, var(--color-surface-950) 48%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 66%, transparent);
 	}
 
 	.clear-search-btn {
@@ -661,7 +661,7 @@
 
 	:global([data-color-mode='dark']) .search-input::placeholder,
 	:global([data-color-mode='dark']) .search-icon {
-		color: color-mix(in oklab, var(--color-surface-50) 50%, transparent);
+		color: color-mix(in oklab, var(--color-surface-50) 68%, transparent);
 	}
 
 	:global([data-color-mode='dark']) .clear-search-btn {
@@ -690,7 +690,7 @@
 	.filter-pill.filter-pill-active {
 		border-color: var(--color-primary-600, var(--color-primary-500));
 		background: var(--color-primary-600, var(--color-primary-500));
-		color: #ffffff;
+		color: var(--color-primary-contrast-600, var(--color-primary-contrast-500));
 		box-shadow: 0 1px 2px color-mix(in oklab, var(--color-primary-900, #000) 22%, transparent);
 	}
 
@@ -707,7 +707,7 @@
 	:global([data-color-mode='dark']) .filter-pill.filter-pill-active {
 		border-color: var(--color-primary-500);
 		background: var(--color-primary-500);
-		color: #ffffff;
+		color: var(--color-primary-contrast-500);
 	}
 
 	.section-head {
@@ -819,13 +819,13 @@
 	}
 
 	.resource-subtext {
-		color: color-mix(in oklab, var(--color-surface-950) 62%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 68%, transparent);
 	}
 
 	.resource-action {
 		margin-top: 0.12rem;
 		flex-shrink: 0;
-		color: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
+		color: color-mix(in oklab, var(--color-surface-950) 66%, transparent);
 	}
 
 	.file-action-label {

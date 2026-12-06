@@ -794,12 +794,12 @@ HERO — cinematic cover with integrated CTAs
 							class="relative z-10 flex h-full items-end p-6 pb-[clamp(1.5rem,5vw,3rem)] pl-[clamp(1.5rem,5vw,3rem)] md:p-10 md:pb-[clamp(1.5rem,5vw,3rem)] md:pl-[clamp(1.5rem,5vw,3rem)]"
 						>
 							<div
-								class="site-advocacy-hero-copy max-w-[600px] min-w-0 rounded-2xl border [border-color:color-mix(in_oklab,var(--color-surface-50)_8%,transparent)] p-[clamp(1.25rem,3vw,2rem)] [backdrop-filter:blur(12px)] [background:color-mix(in_oklab,var(--color-surface-950)_85%,transparent)] [webkit-backdrop-filter:blur(12px)] max-md:max-w-full"
+								class="site-advocacy-hero-copy max-w-[600px] min-w-0 rounded-2xl border [border-color:color-mix(in_oklab,var(--color-surface-50)_8%,transparent)] p-[clamp(1.25rem,3vw,2rem)] [backdrop-filter:blur(12px)] [background:color-mix(in_oklab,var(--color-surface-950)_90%,transparent)] [webkit-backdrop-filter:blur(12px)] max-md:max-w-full"
 							>
 								<!-- Location badge -->
 								{#if location && !isAdvocacySite}
 									<div
-										class="text-primary-200 inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold tracking-[0.1em] uppercase [background:color-mix(in_oklab,var(--color-primary-500)_20%,transparent)]"
+										class="text-primary-200 inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold tracking-[0.1em] uppercase [background:color-mix(in_oklab,var(--color-surface-950)_86%,var(--color-primary-500)_14%)]"
 									>
 										<IconMapPin class="h-3.5 w-3.5" />
 										<span>{location}</span>
@@ -822,7 +822,7 @@ HERO — cinematic cover with integrated CTAs
 									<div class="min-w-0 flex-1">
 										{#if heroTitle}
 											<h1
-												class="text-primary-500 text-4xl leading-[0.92] font-black tracking-tight break-words [text-shadow:0_2px_20px_color-mix(in_oklab,black_40%,transparent)] max-md:text-[2rem] max-md:leading-[0.95] md:text-6xl lg:text-7xl"
+												class="text-primary-200 text-4xl leading-[0.92] font-black tracking-tight break-words [text-shadow:0_2px_20px_color-mix(in_oklab,black_40%,transparent)] max-md:text-[2rem] max-md:leading-[0.95] md:text-6xl lg:text-7xl"
 											>
 												{heroTitle}
 											</h1>
@@ -900,7 +900,7 @@ HERO — cinematic cover with integrated CTAs
 						{/if}
 						<!-- Vignette overlay -->
 						<div
-							class="from-surface-950/80 via-surface-950/50 to-surface-950/70 absolute inset-0 bg-gradient-to-b"
+							class="from-surface-950/88 via-surface-950/72 to-surface-950/85 absolute inset-0 bg-gradient-to-b"
 						></div>
 						<!-- Subtle dot pattern -->
 						<div
@@ -916,7 +916,7 @@ HERO — cinematic cover with integrated CTAs
 								></div>
 								<!-- Glass card -->
 								<div
-									class="border-surface-50/10 bg-surface-950/70 relative rounded-3xl border px-6 py-8 shadow-2xl shadow-black/50 backdrop-blur-xl max-md:px-4 max-md:py-6"
+									class="border-surface-50/15 bg-surface-950/85 relative rounded-3xl border px-6 py-8 shadow-2xl shadow-black/50 backdrop-blur-xl max-md:px-4 max-md:py-6"
 								>
 									<div class="flex min-w-0 flex-col items-center text-center">
 										{#if group.logo_url}
@@ -931,7 +931,7 @@ HERO — cinematic cover with integrated CTAs
 										{/if}
 										{#if location && !isAdvocacySite}
 											<p
-												class="text-surface-50/60 mt-4 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase"
+												class="text-primary-200 mt-4 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase"
 											>
 												<IconMapPin class="h-3 w-3" />{location}
 											</p>
@@ -940,7 +940,7 @@ HERO — cinematic cover with integrated CTAs
 										{/if}
 										{#if heroTitle}
 											<h1
-												class="text-primary-500 mt-3 max-w-full text-3xl leading-[0.95] font-black tracking-tight break-words [text-shadow:0_4px_20px_color-mix(in_oklab,black_40%,transparent)] md:text-5xl"
+												class="text-primary-200 mt-3 max-w-full text-3xl leading-[0.95] font-black tracking-tight break-words [text-shadow:0_4px_20px_color-mix(in_oklab,black_40%,transparent)] md:text-5xl"
 											>
 												{heroTitle}
 											</h1>
@@ -951,7 +951,7 @@ HERO — cinematic cover with integrated CTAs
 											<AutoLinkText
 												text={heroTagline}
 												{basePath}
-												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/80"
+												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/92"
 												linkClass="text-surface-50 underline underline-offset-2"
 											/>
 										{:else}
@@ -983,7 +983,7 @@ HERO — cinematic cover with integrated CTAs
 					</div>
 				{:else}
 					<div
-						class="card relative grid aspect-[21/9] min-h-72 overflow-hidden rounded-3xl border-0 max-md:aspect-auto md:min-h-80"
+						class="card bg-surface-950 relative grid aspect-[21/9] min-h-72 overflow-hidden rounded-3xl border-0 max-md:aspect-auto md:min-h-80"
 					>
 						{#if group.cover_photo_url}
 							<picture class="site-advocacy-hero-image absolute inset-0 block">
@@ -1009,7 +1009,7 @@ HERO — cinematic cover with integrated CTAs
 							></div>
 						{/if}
 						<div
-							class="site-advocacy-hero-vignette absolute inset-0 bg-gradient-to-t from-[#071923] via-[#071923]/60 to-transparent opacity-90"
+							class="site-advocacy-hero-vignette absolute inset-0 bg-gradient-to-t from-[#071923] via-[#071923]/78 to-[#071923]/35 opacity-95"
 						></div>
 						<div
 							class="site-advocacy-hero-wash absolute inset-0 bg-gradient-to-br from-[#071923]/40 via-transparent to-[#071923]/20 opacity-55"
@@ -1039,13 +1039,13 @@ HERO — cinematic cover with integrated CTAs
 									<div class="min-w-0 pb-0.5">
 										{#if location && !isAdvocacySite}
 											<p
-												class="mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-[0.3em] text-white/70 uppercase"
+												class="text-primary-200 mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-[0.3em] uppercase"
 											>
 												<IconMapPin class="h-3 w-3 shrink-0" />{location}
 											</p>
 										{/if}
 										<h1
-											class="text-primary-500 text-3xl leading-tight font-black tracking-tight break-words md:text-4xl lg:text-5xl"
+											class="text-primary-200 text-3xl leading-tight font-black tracking-tight break-words md:text-4xl lg:text-5xl"
 										>
 											{heroTitle}
 										</h1>
@@ -2122,8 +2122,8 @@ SPONSORS — Community partners showcase
 	.microsite-page {
 		--ms-gap: 1.25rem;
 		--ms-padding-x: 1rem;
-		--panel-bg: color-mix(in oklab, var(--color-surface-50) 70%, transparent);
-		--panel-bg-dark: color-mix(in oklab, var(--color-surface-950) 70%, transparent);
+		--panel-bg: color-mix(in oklab, var(--color-surface-50) 84%, transparent);
+		--panel-bg-dark: color-mix(in oklab, var(--color-surface-950) 76%, transparent);
 		--panel-border: color-mix(in oklab, var(--color-surface-500) 16%, transparent);
 		--panel-blur: 20px;
 
@@ -2255,6 +2255,10 @@ SPONSORS — Community partners showcase
 	:global([data-color-mode='dark']) .microsite-page.site-tbag .custom-content-label,
 	:global([data-color-mode='dark']) .microsite-page.site-tbag .sponsor-label {
 		color: var(--tbag-blue);
+	}
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .custom-content-button,
+	:global([data-color-mode='dark']) .microsite-page.site-tbag .preset-filled-primary-500 {
+		color: #0a222c;
 	}
 	:global([data-color-mode='dark']) .microsite-page.site-tbag .text-primary-500 {
 		color: #b8e1e1 !important;
@@ -2912,9 +2916,14 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	.event-month {
 		font-size: 0.625rem;
 		font-weight: 700;
-		color: var(--color-surface-500);
+		color: var(--color-surface-700);
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.event-card {
+			animation: none;
+		}
 	}
 	:global([data-color-mode='dark']) .event-month {
 		color: var(--color-surface-400);
@@ -3373,6 +3382,10 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
+	:global([data-color-mode='dark']) .custom-content-label,
+	:global([data-color-mode='dark']) :global(.custom-content-link) {
+		color: var(--color-primary-300);
+	}
 	.custom-content-button {
 		margin-top: 1.25rem;
 	}
@@ -3422,7 +3435,11 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		color: #d3df91;
 	}
 
-	.site-advocacy .custom-content-card {
+	.site-advocacy .custom-content-card,
+	.site-advocacy .donate-section,
+	.site-advocacy .contact-section,
+	.site-advocacy .events-section,
+	.site-advocacy .about-section {
 		border-color: var(--advocacy-line);
 		border-radius: 1rem;
 		background: #fbfcf9;
@@ -3633,7 +3650,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy .laws-directory-search input::placeholder {
-		color: #788b98;
+		color: #546875;
 	}
 
 	.site-advocacy .laws-directory-search button {
@@ -3700,8 +3717,10 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		color: #ffffff;
 	}
 
+	.site-advocacy .laws-directory-filters button:hover span,
 	.site-advocacy .laws-directory-filters button.active span {
 		background: rgb(255 255 255 / 0.18);
+		color: #ffffff;
 	}
 
 	.site-advocacy .laws-directory-summary {
@@ -3817,7 +3836,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 
 	.site-advocacy .law-entry-meta span {
 		margin-bottom: 0.25rem;
-		color: var(--advocacy-muted);
+		color: #3a5562;
 		font-size: 0.68rem;
 		font-weight: 700;
 		letter-spacing: 0.06em;
@@ -3922,6 +3941,10 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy .custom-content-card,
+	:global([data-color-mode='dark']) .site-advocacy .donate-section,
+	:global([data-color-mode='dark']) .site-advocacy .contact-section,
+	:global([data-color-mode='dark']) .site-advocacy .events-section,
+	:global([data-color-mode='dark']) .site-advocacy .about-section,
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-card,
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search {
 		background: #102e3e;
@@ -3975,6 +3998,60 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-summary,
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-disclaimer {
 		color: var(--advocacy-muted);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .custom-content-card .input {
+		border-color: var(--advocacy-line);
+		background: #081c28;
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search {
+		color: #c7dde0;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search input {
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search input::placeholder {
+		color: #9eb7bc;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search button:hover {
+		background: #173f52;
+		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button {
+		color: #d3e4e6;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button span {
+		background: #173849;
+		color: #e6f1f2;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button:hover,
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button.active {
+		border-color: #8fc5cf;
+		background: #8fc5cf;
+		color: #081c28;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button:hover span,
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-filters button.active span {
+		background: rgb(8 28 40 / 0.16);
+		color: #081c28;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .law-entry-code {
+		background: #173f52;
+		color: #e2f1f4;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .law-entry-chevron {
+		color: #c7dde0;
 	}
 
 	@media (max-width: 700px) {
@@ -4177,7 +4254,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy-home .gallery-label {
-		color: var(--advocacy-coral);
+		color: #a64629;
 	}
 
 	.site-advocacy-home .gallery-title {
@@ -4259,6 +4336,10 @@ EVENTS SECTION (Unified rides/volunteer/news)
 
 	:global([data-color-mode='dark']) .site-advocacy-home .gallery-title {
 		color: #f4f7f5;
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy-home .gallery-label {
+		color: #f0a38b;
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy-home .gallery-header-cta {
