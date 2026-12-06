@@ -8,7 +8,6 @@
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
-	import IconImage from '@lucide/svelte/icons/image';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconMessageSquareText from '@lucide/svelte/icons/message-square-text';
 	import IconListTree from '@lucide/svelte/icons/list-tree';
@@ -441,7 +440,6 @@
 			165
 		)
 	);
-	const hasVisibleCoverImage = $derived(Boolean(data.article.cover_image_url));
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['revision']));
 	const seoImage = $derived(resolveSeoImageUrl(data.article.cover_image_url, page.url.origin));
 	const optimizedArticleImage = $derived(
@@ -449,6 +447,9 @@
 	);
 	const isCoverImageFailed = $derived(
 		Boolean(optimizedArticleImage && failedCoverUrl === optimizedArticleImage)
+	);
+	const hasVisibleCoverImage = $derived(
+		Boolean(data.article.cover_image_url) && !isCoverImageFailed
 	);
 	const seoStructuredData = $derived.by(() => {
 		const categoryUrl = buildAbsoluteUrl(
@@ -596,7 +597,7 @@
 				<div
 					class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] @[52rem]:border-t-0 @[52rem]:border-l-[3px]"
 				>
-					{#if !isCoverImageFailed && optimizedArticleImage}
+					{#if optimizedArticleImage}
 						<img
 							class="absolute inset-0 h-full w-full object-cover"
 							src={optimizedArticleImage}
@@ -606,17 +607,6 @@
 							decoding="async"
 							use:watchImageError={() => (failedCoverUrl = optimizedArticleImage)}
 						/>
-					{:else}
-						<div
-							class="bg-surface-900 border-surface-500 text-surface-300 absolute inset-0 flex flex-col items-center justify-center gap-3 border-2 pr-6 pl-14 text-center sm:pr-8 sm:pl-16"
-							role="img"
-							aria-label={data.article.coverImageAlt || data.article.title}
-						>
-							<IconImage class="text-primary-500 h-10 w-10 shrink-0" aria-hidden="true" />
-							<span class="max-w-md text-xs font-bold tracking-[0.16em] wrap-anywhere uppercase">
-								{data.article.coverImageAlt || data.article.title}
-							</span>
-						</div>
 					{/if}
 					<!-- Signature: the 3-foot ruler -->
 					<div

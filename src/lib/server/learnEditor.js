@@ -3,15 +3,27 @@ import { withLearnAiReadingAid } from './learnAi.js';
 import { assertEditableLearnArticle } from './learnCatalog.js';
 import { enforceRateLimit } from './security.js';
 import { buildLearnArticleChunks, inferLearnArticleSearchSignals } from './learnDiscovery.js';
+import { isLearnMediaBucketAvailable } from './learnMediaStorage.js';
+import { listWikiArchiveEditorAssets } from './wikiArchive.js';
 
 export async function loadLearnEditorOptions(supabase, userId) {
-	const [{ data: categories }, { data: subcategories }, recentAssets] = await Promise.all([
-		supabase.from('learn_categories').select('slug, name').order('name'),
-		supabase.from('learn_subcategories').select('slug, name, category_slug').order('sort_order'),
-		listLearnRecentAssets(supabase, { uploadedByUserId: userId })
-	]);
+	const [{ data: categories }, { data: subcategories }, recentAssets, learnMediaAvailable] =
+		await Promise.all([
+			supabase.from('learn_categories').select('slug, name').order('name'),
+			supabase.from('learn_subcategories').select('slug, name, category_slug').order('sort_order'),
+			listLearnRecentAssets(supabase, { uploadedByUserId: userId }),
+			isLearnMediaBucketAvailable({ supabase })
+		]);
 
-	return { categories: categories ?? [], subcategories: subcategories ?? [], recentAssets };
+	const archiveAssets = listWikiArchiveEditorAssets();
+
+	return {
+		categories: categories ?? [],
+		subcategories: subcategories ?? [],
+		recentAssets,
+		learnMediaAvailable,
+		archiveAssets
+	};
 }
 
 /**

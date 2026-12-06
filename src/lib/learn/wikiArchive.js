@@ -80,6 +80,55 @@ const WIKI_ARCHIVE_CANONICAL_BY_LOWER = new Map(
 const LEARN_MEDIA_IMPORTS_PATH_PATTERN =
 	/(?:^|\/)(?:storage\/v1\/(?:object|render\/image)\/(?:public|sign|authenticated)\/)?learn-media\/(optimized\/)?imports\/(.+)$/i;
 
+/** @type {Readonly<Record<string, string>>} */
+const NAMED_HTML_ENTITIES = Object.freeze({
+	amp: '&',
+	apos: "'",
+	quot: '"',
+	lt: '<',
+	gt: '>'
+});
+
+/**
+ * Decode numeric (`&#39;`, `&#x27;`) and common named (`&apos;`, `&amp;`, `&quot;`, `&lt;`, `&gt;`)
+ * HTML entities in a single pass before parsing URLs or paths.
+ * @param {unknown} rawValue
+ * @returns {string}
+ */
+export function decodeHtmlAttributeEntities(rawValue) {
+	const text = String(rawValue ?? '');
+	if (!text.includes('&')) return text;
+	return text.replace(
+		/&(?:#(\d+)|#x([0-9a-f]+)|(amp|apos|quot|lt|gt));/gi,
+		(match, dec, hex, named) => {
+			if (dec !== undefined) {
+				const codePoint = Number.parseInt(dec, 10);
+				if (Number.isInteger(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+					try {
+						return String.fromCodePoint(codePoint);
+					} catch {
+						return match;
+					}
+				}
+				return match;
+			}
+			if (hex !== undefined) {
+				const codePoint = Number.parseInt(hex, 16);
+				if (Number.isInteger(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+					try {
+						return String.fromCodePoint(codePoint);
+					} catch {
+						return match;
+					}
+				}
+				return match;
+			}
+			const lowerNamed = String(named || '').toLowerCase();
+			return NAMED_HTML_ENTITIES[lowerNamed] ?? match;
+		}
+	);
+}
+
 /**
  * Extract lowercase extension including leading dot.
  * @param {string} filePath
@@ -212,7 +261,7 @@ export function toWikiArchiveUrl(relativePath) {
  * @returns {string | null}
  */
 export function resolveWikiArchiveRelativePath(rawValue, { allowBareRelative = false } = {}) {
-	const raw = String(rawValue ?? '').trim();
+	const raw = decodeHtmlAttributeEntities(rawValue).trim();
 	if (!raw || raw.startsWith('#') || raw.startsWith('data:') || raw.startsWith('blob:')) {
 		return null;
 	}

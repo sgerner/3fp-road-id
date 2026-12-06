@@ -25,6 +25,7 @@
 		uploaded = [],
 		heading = 'Media Library',
 		description = '',
+		allowUpload = true,
 		onInsertSnippet = null,
 		onInsertMedia = null,
 		onAssetsUploaded = null,
@@ -368,7 +369,7 @@
 	 * @param {File[]} selectedFiles
 	 */
 	async function uploadFiles(selectedFiles) {
-		if (!selectedFiles.length) return;
+		if (!allowUpload || !selectedFiles.length) return;
 		if (selectedFiles.length > 8) {
 			error = 'You can upload up to 8 files at a time.';
 			return;
@@ -451,31 +452,33 @@
 			</p>
 		</div>
 
-		<div class="flex flex-wrap items-center gap-3">
-			<label
-				for={fileInputId}
-				class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 focus-within:outline-primary-500 inline-flex min-h-11 cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition focus-within:outline-2 focus-within:outline-offset-2 {loading
-					? 'pointer-events-none opacity-60'
-					: ''}"
-			>
-				{#if loading}
-					<IconLoader class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
-					<span>Uploading…</span>
-				{:else}
-					<IconUpload class="h-4 w-4" aria-hidden="true" />
-					<span>Select files</span>
-				{/if}
-				<input
-					id={fileInputId}
-					class="sr-only"
-					type="file"
-					multiple
-					disabled={loading}
-					accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/csv"
-					onchange={handleFileInputChange}
-				/>
-			</label>
-		</div>
+		{#if allowUpload}
+			<div class="flex flex-wrap items-center gap-3">
+				<label
+					for={fileInputId}
+					class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 focus-within:outline-primary-500 inline-flex min-h-11 cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition focus-within:outline-2 focus-within:outline-offset-2 {loading
+						? 'pointer-events-none opacity-60'
+						: ''}"
+				>
+					{#if loading}
+						<IconLoader class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+						<span>Uploading…</span>
+					{:else}
+						<IconUpload class="h-4 w-4" aria-hidden="true" />
+						<span>Select files</span>
+					{/if}
+					<input
+						id={fileInputId}
+						class="sr-only"
+						type="file"
+						multiple
+						disabled={loading}
+						accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/csv"
+						onchange={handleFileInputChange}
+					/>
+				</label>
+			</div>
+		{/if}
 	</div>
 
 	<div aria-live="polite" role="status">
@@ -736,6 +739,10 @@
 				No assets match that search yet.
 			</div>
 		{/if}
+	{:else if !allowUpload}
+		<div class="border-surface-700 bg-surface-950 text-surface-300 border-2 p-6 text-sm">
+			No archive files are currently available.
+		</div>
 	{/if}
 </section>
 

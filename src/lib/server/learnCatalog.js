@@ -25,6 +25,10 @@ import {
 	inferLearnArticleSearchSignals,
 	syncLearnArticleChunks
 } from '#lib/server/learnDiscovery.js';
+import {
+	isLearnMediaBucketAvailable,
+	sanitizeLearnCoverImageUrl
+} from '#lib/server/learnMediaStorage.js';
 
 const LEARN_EDITOR_MODES = ['wysiwyg', 'markdown'];
 export const SAFETY_REPORT_SLUG = 'safer-cycling-better-messages';
@@ -289,6 +293,8 @@ export async function enrichLearnArticleCards(supabase, rows = []) {
 		}
 	}
 
+	const learnMediaAvailable = await isLearnMediaBucketAvailable({ supabase });
+
 	return items.map((item) => {
 		const fallbackBody = item.body_markdown || bodyMap.get(item.id) || '';
 		const card_excerpt = buildLearnCardExcerpt({
@@ -301,9 +307,9 @@ export async function enrichLearnArticleCards(supabase, rows = []) {
 			article_embedding: _embedding,
 			...lightweight
 		} = item;
-		const rewrittenCover = lightweight.cover_image_url
-			? rewriteLearnWikiArchiveUrl(lightweight.cover_image_url) || lightweight.cover_image_url
-			: (lightweight.cover_image_url ?? null);
+		const rewrittenCover = sanitizeLearnCoverImageUrl(lightweight.cover_image_url, {
+			learnMediaAvailable
+		});
 		return {
 			...lightweight,
 			cover_image_url: rewrittenCover,
@@ -1046,13 +1052,17 @@ export async function syncLearnArticleAssets(
  * @param {any[]} [options.comments]
  * @param {any[]} [options.assets]
  * @param {Map<any, any>} [options.profiles]
+ * @param {any} [options.supabase]
  */
 export async function buildLearnArticleView(
 	article,
-	{ revisions = [], comments = [], assets = [], profiles = new Map() } = {}
+	{ revisions = [], comments = [], assets = [], profiles = new Map(), supabase = null } = {}
 ) {
 	const headings = extractMarkdownHeadings(article?.body_markdown || '');
-	const bodyHtml = await renderLearnMarkdown(article?.body_markdown || '', { headings });
+	const [bodyHtml, learnMediaAvailable] = await Promise.all([
+		renderLearnMarkdown(article?.body_markdown || '', { headings }),
+		isLearnMediaBucketAvailable({ supabase })
+	]);
 	const readingAid = generateLearnReadingAid({
 		title: article?.title,
 		summary: article?.summary,
@@ -1087,11 +1097,10 @@ export async function buildLearnArticleView(
 				);
 			})
 		: null;
-	const resolvedCoverImageUrl =
-		rewrittenCoverFromUrl ||
-		(matchingCoverAsset ? resolveLearnAssetArchiveUrl(matchingCoverAsset) : null) ||
-		article?.cover_image_url ||
-		null;
+	const resolvedCoverImageUrl = sanitizeLearnCoverImageUrl(rawCoverImageUrl, {
+		matchingCoverAsset,
+		learnMediaAvailable
+	});
 	const coverImageAlt =
 		sanitizeAltText(matchingCoverAsset?.alt_text || '', {
 			fileName: matchingCoverAsset?.file_name || '',
@@ -1111,9 +1120,9 @@ export async function buildLearnArticleView(
 		editorProfile: profiles.get(article?.updated_by_user_id) ?? null,
 		revisions: (revisions || []).map((revision) => ({
 			...revision,
-			cover_image_url: revision?.cover_image_url
-				? rewriteLearnWikiArchiveUrl(revision.cover_image_url) || revision.cover_image_url
-				: (revision?.cover_image_url ?? null),
+			cover_image_url: sanitizeLearnCoverImageUrl(revision?.cover_image_url, {
+				learnMediaAvailable
+			}),
 			authorProfile: profiles.get(revision.created_by_user_id) ?? null
 		})),
 		comments: await Promise.all(

@@ -9,13 +9,23 @@ import { createServer } from 'vite';
 import {
 	WIKI_ARCHIVE_ASSET_PATHS,
 	WIKI_ARCHIVE_MIME_BY_EXT,
+	decodeHtmlAttributeEntities,
+	resolveWikiArchiveRelativePath,
 	rewriteLearnWikiArchiveUrl,
 	toWikiArchiveUrl
 } from '../learn/wikiArchive.js';
 import { renderLearnMarkdown } from '../learn/markdown.js';
 import { groupGroupAssetsByBucket } from '../groups/assets.js';
 import { buildLearnArticleView, enrichLearnArticleCards } from './learnCatalog.js';
-import { readWikiArchiveAsset } from './wikiArchive.js';
+import {
+	isLearnMediaBucketAvailable,
+	resetLearnMediaBucketCacheForTests
+} from './learnMediaStorage.js';
+import {
+	listWikiArchiveEditorAssets,
+	readLocalLearnMediaImageSource,
+	readWikiArchiveAsset
+} from './wikiArchive.js';
 import {
 	GET as getArchive,
 	HEAD as headArchive
@@ -580,4 +590,402 @@ test('Public Svelte surfaces wire watchImageError and style unavailable file row
 		/grid-cols-\[minmax\(0,1fr\)_2\.5rem\]/,
 		'Expected collapsed Learn article header to dock the 3FT ruler strip flush right'
 	);
+});
+
+test("HTML entity decoding resolves kid's_bikes_donation_drive.jpg and ampersand archive paths across markdown, client, and server resolvers", async () => {
+	assert.equal(
+		decodeHtmlAttributeEntities(
+			'kid&#39;s &amp; &#x27;friends&#x27; &quot;bike&quot; &lt;&gt; &apos;drive&apos;'
+		),
+		"kid's & 'friends' \"bike\" <> 'drive'"
+	);
+	assert.equal(
+		decodeHtmlAttributeEntities('&amp;#39;single-pass&amp;apos;'),
+		'&#39;single-pass&apos;',
+		'Expected single-pass entity decoding without double-decoding escaped entities'
+	);
+
+	const entityUrls = [
+		'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/imports/social-media/kid&#39;s_bikes_donation_drive.jpg',
+		'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/imports/social-media/kid&#x27;s_bikes_donation_drive.jpg',
+		'/social-media/kid&apos;s_bikes_donation_drive.jpg'
+	];
+
+	for (const encodedUrl of entityUrls) {
+		assert.equal(
+			resolveWikiArchiveRelativePath(encodedUrl),
+			"social-media/kid's_bikes_donation_drive.jpg",
+			`Expected ${encodedUrl} to resolve without fragment truncation`
+		);
+		assert.equal(
+			rewriteLearnWikiArchiveUrl(encodedUrl),
+			"/api/learn/archive/social-media/kid's_bikes_donation_drive.jpg".replace(
+				"'",
+				encodeURIComponent("'")
+			)
+		);
+	}
+
+	const localKidsPoster = await readLocalLearnMediaImageSource(
+		'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/imports/social-media/kid&#39;s_bikes_donation_drive.jpg'
+	);
+	assert.ok(localKidsPoster, 'Expected server readLocalLearnMediaImageSource to decode &#39;');
+	assert.equal(localKidsPoster.contentType, 'image/jpeg');
+	assert.equal(localKidsPoster.relativePath, "social-media/kid's_bikes_donation_drive.jpg");
+	assert.ok(localKidsPoster.buffer.byteLength > 1000);
+
+	const localAmpStory = await readLocalLearnMediaImageSource(
+		'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/imports/stories/10_&amp;_maple1.jpg'
+	);
+	assert.ok(localAmpStory, 'Expected server readLocalLearnMediaImageSource to decode &amp;');
+	assert.equal(localAmpStory.relativePath, 'stories/10_&_maple1.jpg');
+
+	const volunteersMarkdown = fs.readFileSync(
+		path.join(wikiRoot, 'community', 'volunteers.md'),
+		'utf8'
+	);
+	const volunteersHtml = await renderLearnMarkdown(volunteersMarkdown);
+	const expectedKidsArchiveUrl = toWikiArchiveUrl("social-media/kid's_bikes_donation_drive.jpg");
+	assert.equal(
+		expectedKidsArchiveUrl,
+		"/api/learn/archive/social-media/kid's_bikes_donation_drive.jpg"
+	);
+	assert.ok(
+		volunteersHtml.includes(expectedKidsArchiveUrl),
+		`Expected volunteers.md rendered HTML to contain ${expectedKidsArchiveUrl}`
+	);
+	assert.ok(
+		!volunteersHtml.includes('/social-media/kid"'),
+		'Expected zero truncated /social-media/kid image URLs'
+	);
+
+	const archiveResponse = await getArchive(
+		/** @type {any} */ ({
+			params: { path: "social-media/kid's_bikes_donation_drive.jpg" }
+		})
+	);
+	assert.equal(archiveResponse.status, 200);
+	assert.equal(archiveResponse.headers.get('content-type'), 'image/jpeg');
+});
+
+test('enrichLearnArticleCards and buildLearnArticleView cache learn-media availability and strip retired *.supabase.co or unprovisioned covers while keeping archive covers', async () => {
+	resetLearnMediaBucketCacheForTests();
+	let getBucketCalls = 0;
+	let createBucketCalls = 0;
+	let bucketActive = false;
+
+	const mockStorageSupabase = {
+		from() {
+			return {
+				select() {
+					return {
+						in: async () => ({ data: [], error: null })
+					};
+				}
+			};
+		},
+		storage: {
+			async getBucket(bucketId) {
+				assert.equal(bucketId, 'learn-media');
+				getBucketCalls += 1;
+				if (bucketActive) {
+					return { data: { id: 'learn-media', name: 'learn-media', public: true }, error: null };
+				}
+				return { data: null, error: { message: 'Bucket not found', statusCode: '404' } };
+			},
+			async createBucket() {
+				createBucketCalls += 1;
+				throw new Error('createBucket must never be called at runtime');
+			}
+		}
+	};
+
+	const deadSupabaseSlugs = [
+		'advocacy-meeting',
+		'volunteers',
+		'family-outreach',
+		'victim-resource'
+	];
+
+	const rawCards = [
+		...deadSupabaseSlugs.map((slug, idx) => ({
+			id: `dead-${idx + 1}`,
+			slug,
+			title: slug,
+			summary: `Guide for ${slug}`,
+			cover_image_url: `https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/covers/${slug}.jpg`
+		})),
+		{
+			id: 'unprovisioned-selfhosted',
+			slug: 'selfhosted-cover',
+			title: 'Self-hosted Cover Guide',
+			summary: 'Uses self-hosted learn-media bucket.',
+			cover_image_url:
+				'https://supabase.3fp.org/storage/v1/object/public/learn-media/covers/selfhosted.jpg'
+		},
+		{
+			id: 'archive-cover',
+			slug: 'crash-response',
+			title: 'Crash Response',
+			summary: 'Archive-backed cover.',
+			cover_image_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/imports/education/crash_response.png'
+		}
+	];
+
+	const enrichedWhenMissing = await enrichLearnArticleCards(mockStorageSupabase, rawCards);
+	assert.equal(getBucketCalls, 1, 'Expected getBucket probe on initial card enrichment');
+	assert.equal(createBucketCalls, 0, 'Expected zero runtime createBucket calls');
+
+	for (let i = 0; i < deadSupabaseSlugs.length; i += 1) {
+		assert.equal(
+			enrichedWhenMissing[i].cover_image_url,
+			null,
+			`Expected retired *.supabase.co cover for ${deadSupabaseSlugs[i]} to strip to null`
+		);
+	}
+	assert.equal(
+		enrichedWhenMissing[4].cover_image_url,
+		null,
+		'Expected unprovisioned learn-media cover on self-hosted storage to strip to null'
+	);
+	assert.equal(
+		enrichedWhenMissing[5].cover_image_url,
+		'/api/learn/archive/education/crash_response.png',
+		'Expected valid docs/3ftwiki archive cover to remain intact'
+	);
+
+	// Subsequent article detail view within TTL reuses cached bucket availability without extra getBucket calls
+	const detailWhenMissing = await buildLearnArticleView(
+		{
+			id: 'art-volunteers',
+			slug: 'volunteers',
+			title: 'Volunteers',
+			summary: 'Recruiting and supporting bike event volunteers.',
+			body_markdown: '## Volunteer Onboarding\n\nWelcome!',
+			cover_image_url:
+				'https://supabase.3fp.org/storage/v1/object/public/learn-media/covers/volunteers.jpg'
+		},
+		{
+			supabase: mockStorageSupabase,
+			revisions: [
+				{
+					id: 'rev-1',
+					revision_number: 1,
+					cover_image_url:
+						'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/covers/old.jpg',
+					created_by_user_id: 'u-1'
+				}
+			]
+		}
+	);
+	assert.equal(getBucketCalls, 1, 'Expected cached bucket availability to avoid duplicate probe');
+	assert.equal(detailWhenMissing.cover_image_url, null);
+	assert.equal(detailWhenMissing.revisions[0].cover_image_url, null);
+
+	// Flip bucket to active and verify automatic restoration for self-hosted learn-media covers
+	bucketActive = true;
+	resetLearnMediaBucketCacheForTests();
+	assert.equal(await isLearnMediaBucketAvailable({ supabase: mockStorageSupabase }), true);
+	assert.equal(getBucketCalls, 2);
+
+	const enrichedWhenActive = await enrichLearnArticleCards(mockStorageSupabase, rawCards);
+	assert.equal(
+		enrichedWhenActive[0].cover_image_url,
+		null,
+		'Retired *.supabase.co host covers must still strip to null even when self-hosted bucket is active'
+	);
+	assert.equal(
+		enrichedWhenActive[4].cover_image_url,
+		'https://supabase.3fp.org/storage/v1/object/public/learn-media/covers/selfhosted.jpg',
+		'Active self-hosted learn-media cover must automatically restore once bucket exists'
+	);
+	assert.equal(
+		enrichedWhenActive[5].cover_image_url,
+		'/api/learn/archive/education/crash_response.png'
+	);
+	assert.equal(createBucketCalls, 0);
+});
+
+test('loadLearnEditorOptions returns learnMediaAvailable and archiveAssets, and POST /api/ai/generate-image returns HTTP 503 before synthesis when learn-media is absent', async () => {
+	resetLearnMediaBucketCacheForTests();
+	let bucketProvisioned = false;
+	const recordedRequests = [];
+
+	const mockSupabase = http.createServer((req, res) => {
+		req.resume();
+		recordedRequests.push(`${req.method} ${req.url}`);
+		res.setHeader('content-type', 'application/json');
+
+		if (req.url?.startsWith('/auth/v1/user')) {
+			res.statusCode = 200;
+			res.end(
+				JSON.stringify({
+					id: '22222222-2222-4222-8222-222222222222',
+					email: 'author@example.org',
+					role: 'authenticated'
+				})
+			);
+			return;
+		}
+		if (req.url === '/storage/v1/bucket/learn-media') {
+			if (!bucketProvisioned) {
+				res.statusCode = 404;
+				res.end(
+					JSON.stringify({
+						statusCode: '404',
+						error: 'Bucket not found',
+						message: 'Bucket not found'
+					})
+				);
+				return;
+			}
+			res.statusCode = 200;
+			res.end(JSON.stringify({ id: 'learn-media', name: 'learn-media', public: true }));
+			return;
+		}
+		res.statusCode = 200;
+		res.end('[]');
+	});
+
+	await new Promise((resolveListen) =>
+		mockSupabase.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = mockSupabase.address();
+	const mockOrigin =
+		address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+
+	const prevPublicUrl = process.env.PUBLIC_SUPABASE_URL;
+	const prevSupabaseUrl = process.env.SUPABASE_URL;
+	const prevAnonKey = process.env.PUBLIC_SUPABASE_ANON_KEY;
+	const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+	const prevOpenAiKey = process.env.OPENAI_API_KEY;
+	const prevGeminiKey = process.env.GEMINI_API_KEY;
+
+	process.env.PUBLIC_SUPABASE_URL = mockOrigin;
+	process.env.SUPABASE_URL = mockOrigin;
+	process.env.PUBLIC_SUPABASE_ANON_KEY = 'test-anon-key';
+	process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+	process.env.OPENAI_API_KEY = 'test-openai-key';
+	process.env.GEMINI_API_KEY = 'test-gemini-key';
+
+	const origFetch = globalThis.fetch;
+	/** @type {string[]} */
+	const externalAiCalls = [];
+	globalThis.fetch = async (input, init) => {
+		const reqUrl =
+			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+		if (!reqUrl.startsWith(mockOrigin)) {
+			externalAiCalls.push(reqUrl);
+			throw new Error(`Unexpected external AI call while learn-media is absent: ${reqUrl}`);
+		}
+		return origFetch(input, init);
+	};
+
+	const ssrHarness = await createIsolatedSsrViteServer();
+
+	try {
+		const { loadLearnEditorOptions } = await ssrHarness.vite.ssrLoadModule(
+			'/src/lib/server/learnEditor.js'
+		);
+		const { resetLearnMediaBucketCacheForTests: resetSsrBucketCache } =
+			await ssrHarness.vite.ssrLoadModule('/src/lib/server/learnMediaStorage.js');
+		const { createRequestSupabaseClient } = await ssrHarness.vite.ssrLoadModule(
+			'/src/lib/server/supabaseClient.js'
+		);
+		const { POST: postGenerateImage } = await ssrHarness.vite.ssrLoadModule(
+			'/src/routes/api/ai/generate-image/+server.js'
+		);
+
+		const reqSupabase = createRequestSupabaseClient('tok');
+		const optionsWhenMissing = await loadLearnEditorOptions(
+			reqSupabase,
+			'22222222-2222-4222-8222-222222222222'
+		);
+		assert.equal(optionsWhenMissing.learnMediaAvailable, false);
+		assert.ok(Array.isArray(optionsWhenMissing.archiveAssets));
+		assert.equal(optionsWhenMissing.archiveAssets.length, WIKI_ARCHIVE_ASSET_PATHS.length);
+		const kidsPosterAsset = optionsWhenMissing.archiveAssets.find(
+			(asset) => asset.source_path === "social-media/kid's_bikes_donation_drive.jpg"
+		);
+		assert.ok(kidsPosterAsset, "Expected kid's_bikes_donation_drive.jpg in archiveAssets");
+		assert.equal(
+			kidsPosterAsset.url,
+			"/api/learn/archive/social-media/kid's_bikes_donation_drive.jpg"
+		);
+		assert.ok(
+			kidsPosterAsset.altText.length > 10,
+			'Expected reviewed alt text populated on archive image asset'
+		);
+
+		// Verify POST /api/ai/generate-image returns 503 for target='learn' BEFORE requireAiModel / synthesis
+		const genReq = new Request('https://3fp.org/api/ai/generate-image', {
+			method: 'POST',
+			headers: {
+				origin: 'https://3fp.org',
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify({
+				target: 'learn',
+				styleId: 'quiet_gouache',
+				aspectRatio: '16:9',
+				prompt: 'Cyclists riding together along a tree-lined street',
+				context: { title: 'Volunteers' }
+			})
+		});
+
+		const genRes = await postGenerateImage(
+			/** @type {any} */ ({
+				request: genReq,
+				url: new URL('https://3fp.org/api/ai/generate-image'),
+				locals: {},
+				getClientAddress: () => '198.51.100.99',
+				cookies: {
+					get: (name) => (name === 'sb_session' ? JSON.stringify({ access_token: 'tok' }) : null),
+					getAll: () => [{ name: 'sb_session', value: JSON.stringify({ access_token: 'tok' }) }],
+					set: () => {},
+					delete: () => {}
+				}
+			})
+		);
+
+		assert.equal(genRes.status, 503);
+		const genPayload = await genRes.json();
+		assert.match(genPayload.error, /Learn media storage is currently unprovisioned/i);
+		assert.deepEqual(
+			externalAiCalls,
+			[],
+			'Expected zero prompt optimization or image synthesis calls when learn-media is absent'
+		);
+		assert.ok(
+			!recordedRequests.some((entry) => entry.startsWith('POST /storage/v1/bucket')),
+			'Expected zero bucket creation requests'
+		);
+
+		// Provision bucket and verify loadLearnEditorOptions flips learnMediaAvailable to true
+		bucketProvisioned = true;
+		resetSsrBucketCache();
+		const optionsWhenActive = await loadLearnEditorOptions(
+			reqSupabase,
+			'22222222-2222-4222-8222-222222222222'
+		);
+		assert.equal(optionsWhenActive.learnMediaAvailable, true);
+		assert.equal(listWikiArchiveEditorAssets().length, WIKI_ARCHIVE_ASSET_PATHS.length);
+	} finally {
+		globalThis.fetch = origFetch;
+		await ssrHarness.close();
+		await new Promise((resolveClose) => mockSupabase.close(() => resolveClose(undefined)));
+		if (prevPublicUrl === undefined) delete process.env.PUBLIC_SUPABASE_URL;
+		else process.env.PUBLIC_SUPABASE_URL = prevPublicUrl;
+		if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+		else process.env.SUPABASE_URL = prevSupabaseUrl;
+		if (prevAnonKey === undefined) delete process.env.PUBLIC_SUPABASE_ANON_KEY;
+		else process.env.PUBLIC_SUPABASE_ANON_KEY = prevAnonKey;
+		if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+		else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+		if (prevOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = prevOpenAiKey;
+		if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+		else process.env.GEMINI_API_KEY = prevGeminiKey;
+	}
 });

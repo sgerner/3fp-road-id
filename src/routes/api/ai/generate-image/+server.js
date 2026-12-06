@@ -15,6 +15,7 @@ import { getUsStateName, normalizeUsStateCode } from '#lib/geo/usStates';
 import { buildContextualCoverAlt } from '#lib/learn/altText';
 import { extractMarkdownHeadings } from '#lib/learn/markdown';
 import { generateLearnImageAltText } from '#lib/server/learnAi';
+import { isLearnMediaBucketAvailable } from '#lib/server/learnMediaStorage';
 import { uploadCanonicalMediaAsset } from '#lib/server/mediaAssets';
 import { optimizeImageForStorage } from '#lib/server/storageImages';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -452,6 +453,25 @@ export async function POST(event) {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
 	const payload = parsedBody.value;
+	const target = safeTrim(payload?.target);
+	if (!ALLOWED_TARGETS.has(target)) {
+		return json({ error: 'Unsupported image target.' }, { status: 400 });
+	}
+	const storageBucket = safeTrim(payload?.storageBucket);
+	const targetStorageBucket = target === 'learn' ? 'learn-media' : storageBucket.toLowerCase();
+	if (target === 'learn' || targetStorageBucket === 'learn-media') {
+		const learnMediaAvailable = await isLearnMediaBucketAvailable({ supabase });
+		if (!learnMediaAvailable) {
+			return json(
+				{
+					error:
+						'Learn media storage is currently unprovisioned. Publish text or reuse archive files until storage is active.'
+				},
+				{ status: 503 }
+			);
+		}
+	}
+
 	const requestedModelId = normalizeSocialImageGenerationModelId(payload?.modelId);
 	if (safeTrim(payload?.modelId) && !requestedModelId) {
 		return json({ error: 'Unsupported image generation model.' }, { status: 400 });
@@ -462,11 +482,6 @@ export async function POST(event) {
 			{ error: getAiConfigurationError('image_generation', modelOptions) },
 			{ status: 503 }
 		);
-	}
-
-	const target = safeTrim(payload?.target);
-	if (!ALLOWED_TARGETS.has(target)) {
-		return json({ error: 'Unsupported image target.' }, { status: 400 });
 	}
 
 	const aspectRatio = ALLOWED_ASPECT_RATIOS.has(payload?.aspectRatio)
@@ -486,7 +501,6 @@ export async function POST(event) {
 		? payload.thinking
 		: 'low';
 	const context = payload?.context && typeof payload.context === 'object' ? payload.context : {};
-	const storageBucket = safeTrim(payload?.storageBucket);
 	const selectedStateCode = normalizeUsStateCode(styleOptions?.stateCode);
 	const selectedBikeVibeId = normalizeBikeVibeId(styleOptions?.bikeVibeId);
 	if (stylePreset.id === STATE_MASCOT_STYLE_ID && !selectedStateCode) {
@@ -501,6 +515,7 @@ export async function POST(event) {
 			{ status: 400 }
 		);
 	}
+
 	const finalPrompt = buildFinalPrompt({
 		target,
 		context,
@@ -579,7 +594,9 @@ export async function POST(event) {
 				});
 
 			if (uploadResult.error) {
-				return json({ error: uploadResult.error.message }, { status: 500 });
+				const errMsg = uploadResult.error.message || 'Unable to store generated image.';
+				const status = /bucket not found/i.test(errMsg) ? 503 : 500;
+				return json({ error: errMsg }, { status });
 			}
 
 			const { data: publicUrlData } = supabase.storage

@@ -5,6 +5,7 @@
 	import LearnMediaUploader from '#lib/components/learn/LearnMediaUploader.svelte';
 	import LearnWritingAssistant from '#lib/components/learn/LearnWritingAssistant.svelte';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import { resolveLearnAssetArchiveUrl, rewriteLearnWikiArchiveUrl } from '#lib/learn/wikiArchive';
 	import IconBookPlus from '@lucide/svelte/icons/book-plus';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconPencil from '@lucide/svelte/icons/pencil';
@@ -13,13 +14,76 @@
 	let { data, form, editing = false } = $props();
 	const values = $derived(form?.values ?? data?.initialValues ?? {});
 	const article = $derived(data?.article ?? null);
+	const learnMediaAvailable = $derived(data?.learnMediaAvailable !== false);
+
+	/**
+	 * @param {string} rawUrl
+	 */
+	function isRetiredOrUnavailableLearnAssetUrl(rawUrl, mediaAvailable) {
+		const trimmed = String(rawUrl || '').trim();
+		if (!trimmed) return true;
+		if (rewriteLearnWikiArchiveUrl(trimmed)) return false;
+		if (/^https?:\/\//i.test(trimmed)) {
+			try {
+				const parsed = new URL(trimmed);
+				const hostname = parsed.hostname.toLowerCase();
+				if (hostname === 'supabase.co' || hostname.endsWith('.supabase.co')) {
+					return true;
+				}
+				if (
+					!mediaAvailable &&
+					/(?:^|\/)(?:storage\/v1\/(?:object|render\/image)\/(?:public|sign|authenticated)\/)?learn-media(?:\/|$)/i.test(
+						parsed.pathname
+					)
+				) {
+					return true;
+				}
+				return false;
+			} catch {
+				return true;
+			}
+		}
+		if (
+			!mediaAvailable &&
+			/(?:^|\/)(?:storage\/v1\/(?:object|render\/image)\/(?:public|sign|authenticated)\/)?learn-media(?:\/|$)/i.test(
+				trimmed
+			)
+		) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * @param {Record<string, any>} asset
+	 * @param {boolean} mediaAvailable
+	 */
+	function normalizeEditorAsset(asset, mediaAvailable) {
+		if (!asset || typeof asset !== 'object') return null;
+		const archiveUrl =
+			resolveLearnAssetArchiveUrl(asset) ||
+			rewriteLearnWikiArchiveUrl(asset.url || asset.public_url || '');
+		if (archiveUrl) {
+			return {
+				...asset,
+				url: archiveUrl,
+				public_url: archiveUrl
+			};
+		}
+		const candidateUrl = asset.url || asset.public_url || '';
+		if (isRetiredOrUnavailableLearnAssetUrl(candidateUrl, mediaAvailable)) {
+			return null;
+		}
+		return asset;
+	}
+
 	const assetLibrary = $derived(
 		Array.from(
 			new Map(
-				[...(data.articleAssets ?? []), ...(data.recentAssets ?? [])].map((asset) => [
-					asset.id,
-					asset
-				])
+				[...(data.articleAssets ?? []), ...(data.recentAssets ?? [])]
+					.map((asset) => normalizeEditorAsset(asset, learnMediaAvailable))
+					.filter((asset) => asset !== null)
+					.map((asset) => [asset.id || asset.url || asset.public_url, asset])
 			).values()
 		)
 	);
@@ -153,12 +217,32 @@
 		}
 	}
 
+	const isArchiveCoverUrl = $derived(
+		Boolean(coverImageUrl && rewriteLearnWikiArchiveUrl(coverImageUrl))
+	);
+	const normalizedCoverPreviewUrl = $derived(
+		coverImageUrl ? rewriteLearnWikiArchiveUrl(coverImageUrl) || coverImageUrl : ''
+	);
+	const isBrokenEditorCover = $derived(
+		Boolean(
+			coverImageUrl &&
+			!isArchiveCoverUrl &&
+			isRetiredOrUnavailableLearnAssetUrl(coverImageUrl, learnMediaAvailable)
+		)
+	);
+
 	const mergedAssets = $derived(
 		Array.from(
 			new Map(
-				[...extraUploadedAssets, ...(editing ? assetLibrary : (data.recentAssets ?? []))].map(
-					(asset) => [asset.id || asset.url, asset]
-				)
+				[
+					...extraUploadedAssets,
+					...(editing
+						? assetLibrary
+						: (data.recentAssets ?? [])
+								.map((asset) => normalizeEditorAsset(asset, learnMediaAvailable))
+								.filter((asset) => asset !== null)),
+					...(Array.isArray(data?.archiveAssets) ? data.archiveAssets : [])
+				].map((asset) => [asset.id || asset.url || asset.public_url, asset])
 			).values()
 		)
 	);
@@ -418,7 +502,7 @@
 
 			<details
 				class="border-surface-700 bg-surface-900 border-2"
-				open={Boolean(values.slug || coverImageUrl)}
+				open={Boolean(values.slug || coverImageUrl || !learnMediaAvailable)}
 			>
 				<summary
 					class="hover:bg-surface-800 flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase transition [&::-webkit-details-marker]:hidden"
@@ -444,13 +528,22 @@
 
 					<CoverMediaField
 						label="Article cover"
-						description="Upload a cover image directly, or open the studio to create editorial cover art."
+						description={learnMediaAvailable
+							? 'Upload a cover image directly, or open the studio to create editorial cover art.'
+							: 'Cover uploads and AI cover studio are paused while media storage is unprovisioned.'}
 						helperNote="PNG, JPG, WebP, or GIF · Max 25 MB · 16:9 recommended"
-						imageUrl={coverImageUrl}
+						imageUrl={normalizedCoverPreviewUrl}
 						bind:imageAlt={coverImageAlt}
 						showAltField={true}
 						uploading={coverUploading}
 						error={coverUploadError}
+						allowUpload={learnMediaAvailable}
+						allowStudio={learnMediaAvailable}
+						readOnlyNotice={learnMediaAvailable
+							? ''
+							: 'Media uploads paused: self-hosted storage is unprovisioned. Publish text or reuse archive files.'}
+						hidePreviewImage={isBrokenEditorCover}
+						removeButtonLabel={isBrokenEditorCover ? 'Remove broken cover' : 'Remove cover'}
 						target="learn"
 						articleId={article?.id}
 						defaultStyleId="quiet_gouache"
@@ -469,10 +562,15 @@
 			<LearnMediaUploader
 				articleId={article?.id}
 				uploaded={mergedAssets}
-				heading="Photos, files, and attachments"
-				description={editing
-					? 'Select files to upload automatically, insert media into the draft, or reuse recent uploads.'
-					: 'Select files to upload automatically and insert images or attachments before publishing.'}
+				allowUpload={learnMediaAvailable}
+				heading={learnMediaAvailable
+					? 'Photos, files, and attachments'
+					: 'Archive files & attachments'}
+				description={!learnMediaAvailable
+					? 'Browse and insert repository-backed safety manuals, templates, and graphics while file uploads are paused.'
+					: editing
+						? 'Select files to upload automatically, insert media into the draft, or reuse recent uploads.'
+						: 'Select files to upload automatically and insert images or attachments before publishing.'}
 				getContext={buildContext}
 				onAssetsUploaded={handleAssetsUploaded}
 				onUploadingChange={(uploading) => (mediaUploading = uploading)}
