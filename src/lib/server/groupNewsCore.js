@@ -1537,20 +1537,8 @@ export async function listGroupUpdateDeliverySummaries(serviceSupabase, groupId,
 		campaignQuery = campaignQuery.order('created_at', { ascending: false });
 	}
 
-	let { data: campaignRows, error: campaignError } = await campaignQuery;
-	if (campaignError) {
-		const code = safeTrim(campaignError?.code).toUpperCase();
-		if (code === '42703' || code === 'PGRST204') {
-			const fallbackRes = await serviceSupabase
-				.from('group_membership_emails')
-				.select('id,status,sent_count,failed_count,audience_filters,created_at,updated_at')
-				.eq('group_id', normalizedGroupId);
-			if (fallbackRes.error) return {};
-			campaignRows = fallbackRes.data;
-		} else {
-			throw campaignError;
-		}
-	}
+	const { data: campaignRows, error: campaignError } = await campaignQuery;
+	if (campaignError) throw campaignError;
 
 	const matchedCampaigns = (campaignRows ?? []).filter((row) => {
 		if (!row?.id) return false;

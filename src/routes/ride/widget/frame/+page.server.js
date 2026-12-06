@@ -1,8 +1,5 @@
 import { searchGeocode } from '#lib/server/geocoding';
-import { loadRideWidgetFrameData, resolveRadiusState } from '#lib/server/rideWidgetServer';
-
-export const _resolveRadiusCenter = (config, fetchImpl = fetch) =>
-	resolveRadiusState(config, { geocode: searchGeocode, fetchImpl });
+import { loadRideWidgetFrameData } from '#lib/server/rideWidgetServer';
 
 export const load = async ({ url, fetch }) => {
 	return loadRideWidgetFrameData({

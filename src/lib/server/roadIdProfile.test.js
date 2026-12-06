@@ -17,7 +17,7 @@ import {
  * @param {Record<string, any[]>} [initialTables]
  * @param {{ enableClaimRpc?: boolean }} [options]
  */
-function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {}) {
+function createMockSupabase(initialTables = {}, { enableClaimRpc = true } = {}) {
 	/** @type {Record<string, any>[]} */
 	const operations = [];
 	/** @type {Record<string, any[]>} */
@@ -749,6 +749,7 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 		code: '3feetnew'
 	});
 	assert.equal(claimed.ok, true);
+	assert.deepEqual(db.operations[0], { table: 'claim_road_id_code', action: 'rpc' });
 	assert.equal(db.state.qr_codes[0].profile_id, 'user-3');
 	assert.equal(db.state.road_id_profiles[0].full_name, 'Morgan Rider');
 	assert.equal(db.state.road_id_profiles[0].phone, '+14805550133');
@@ -776,6 +777,10 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 	});
 	assert.equal(conflict.ok, false);
 	assert.equal(conflict.status, 409);
+	assert.equal(
+		db.operations.filter((op) => op.table === 'claim_road_id_code' && op.action === 'rpc').length,
+		3
+	);
 
 	// Unowned digital qr- codes cannot be claimed as physical bracelets
 	const orphanQrClaim = await claimBraceletForUser({
@@ -928,6 +933,12 @@ test('claimBraceletForUser invokes RPC first without pre-RPC reads or unconditio
 		code: 'BAND8888'
 	});
 	assert.equal(backfilledClaim.ok, true);
+	assert.deepEqual(backfillDb.operations[0], { table: 'claim_road_id_code', action: 'rpc' });
+	assert.equal(
+		backfillDb.operations.filter((op) => op.table === 'claim_road_id_code' && op.action === 'rpc')
+			.length,
+		1
+	);
 	assert.equal(backfillDb.state.road_id_profiles[0].full_name, 'Card Only Rider');
 	assert.equal(backfillDb.state.road_id_profiles[0].phone, '+14805550144');
 	assert.equal(backfillDb.state.profiles[0].full_name, 'Card Only Rider');
@@ -935,186 +946,38 @@ test('claimBraceletForUser invokes RPC first without pre-RPC reads or unconditio
 	assert.equal(backfillDb.state.profiles[0].emergency_contact_name, 'Card Contact');
 	assert.equal(backfillDb.state.profiles[0].emergency_contact_phone, '+14805550155');
 
-	// Real RPC execution errors fail closed (500) without bypassing the atomic RPC via non-transactional writes
-	const rpcErrDb = createMockSupabase({
-		profiles: [{ id: 3, user_id: 'user-rpc-err', full_name: 'Alex', phone: '+14805550100' }],
-		road_id_profiles: [{ user_id: 'user-rpc-err', full_name: '', phone: '' }],
-		qr_codes: [{ code: 'BAND9999', profile_id: null }]
-	});
-	const rpcErrRes = await claimBraceletForUser({
-		serviceSupabase: {
-			...rpcErrDb,
-			async rpc() {
-				return { data: null, error: { code: '40001', message: 'serialization_failure' } };
-			}
-		},
-		userSupabase: rpcErrDb,
-		userId: 'user-rpc-err',
-		code: 'BAND9999'
-	});
-	assert.deepEqual(rpcErrRes, {
-		ok: false,
-		status: 500,
-		reason: 'claim_error',
-		error: 'Unable to claim bracelet.'
-	});
-	assert.equal(rpcErrDb.operations.length, 0);
-	assert.equal(rpcErrDb.state.qr_codes[0].profile_id, null);
-	assert.equal(rpcErrDb.state.road_id_profiles[0].full_name, '');
-
-	// Unnamed/unphoned rider on non-RPC fallback initializes road_id_profiles fields as null (unset), not ""
-	const unnamedFallbackDb = createMockSupabase({
-		profiles: [{ id: 4, user_id: 'user-unnamed-fb', full_name: null, phone: null }],
-		road_id_profiles: [],
-		qr_codes: [{ code: 'BAND0004', profile_id: null }]
-	});
-	const unnamedFallbackClaim = await claimBraceletForUser({
-		serviceSupabase: {
-			...unnamedFallbackDb,
-			async rpc() {
-				return { data: null, error: { code: 'PGRST202', message: 'function not found' } };
-			}
-		},
-		userSupabase: unnamedFallbackDb,
-		userId: 'user-unnamed-fb',
-		code: 'BAND0004'
-	});
-	assert.equal(unnamedFallbackClaim.ok, true);
-	assert.equal(unnamedFallbackDb.state.road_id_profiles[0].full_name, null);
-	assert.equal(unnamedFallbackDb.state.road_id_profiles[0].phone, null);
-});
-
-test('claimBraceletForUser returns status 500 on profile load, road_id_profiles upsert, and emergency_contacts seed errors', async () => {
-	/**
-	 * @param {{
-	 *   failProfileSelect?: boolean,
-	 *   failRoadIdUpsert?: boolean,
-	 *   failContactInsert?: boolean
-	 * }} hooks
-	 */
-	function createFailingUserClient(hooks) {
-		const base = createMockSupabase({
-			profiles: [
-				{
-					id: 1,
-					user_id: 'user-err',
-					full_name: 'Casey Rider',
-					phone: '+14805550122',
-					emergency_contact_name: 'Pat Rider',
-					emergency_contact_phone: '+14805550188'
-				}
-			],
-			road_id_profiles: [],
-			emergency_contacts: [],
-			qr_codes: [{ code: 'ERRCODE1', profile_id: null }]
+	// RPC execution errors (including PGRST202 and 42883) fail closed (500) with zero writes
+	for (const rpcError of [
+		{ code: '40001', message: 'serialization_failure' },
+		{ code: 'PGRST202', message: 'function not found' },
+		{ code: '42883', message: 'undefined_function' }
+	]) {
+		const rpcErrDb = createMockSupabase({
+			profiles: [{ id: 3, user_id: 'user-rpc-err', full_name: 'Alex', phone: '+14805550100' }],
+			road_id_profiles: [{ user_id: 'user-rpc-err', full_name: '', phone: '' }],
+			qr_codes: [{ code: 'BAND9999', profile_id: null }]
 		});
-		let roadIdUpsertChainedSingle = false;
-
-		const wrapped = {
-			state: base.state,
-			get roadIdUpsertChainedSingle() {
-				return roadIdUpsertChainedSingle;
+		const rpcErrRes = await claimBraceletForUser({
+			serviceSupabase: {
+				...rpcErrDb,
+				async rpc() {
+					return { data: null, error: rpcError };
+				}
 			},
-			from(/** @type {string} */ table) {
-				const builder = base.from(table);
-				if (table === 'profiles' && hooks.failProfileSelect) {
-					return {
-						...builder,
-						select() {
-							return this;
-						},
-						eq() {
-							return this;
-						},
-						async maybeSingle() {
-							return { data: null, error: { message: 'profiles select failed' } };
-						}
-					};
-				}
-				if (table === 'road_id_profiles') {
-					const origUpsert = builder.upsert.bind(builder);
-					return {
-						...builder,
-						upsert(/** @type {any} */ payload, /** @type {any} */ opts) {
-							const upserted = origUpsert(payload, opts);
-							return {
-								...upserted,
-								select() {
-									return {
-										async single() {
-											roadIdUpsertChainedSingle = true;
-											if (hooks.failRoadIdUpsert) {
-												return { data: null, error: { message: 'road_id upsert failed' } };
-											}
-											return upserted.single();
-										}
-									};
-								}
-							};
-						}
-					};
-				}
-				if (table === 'emergency_contacts' && hooks.failContactInsert) {
-					return {
-						...builder,
-						insert() {
-							return Promise.resolve({ data: null, error: { message: 'contact insert failed' } });
-						}
-					};
-				}
-				return builder;
-			}
-		};
-
-		return { base, wrapped };
+			userSupabase: rpcErrDb,
+			userId: 'user-rpc-err',
+			code: 'BAND9999'
+		});
+		assert.deepEqual(rpcErrRes, {
+			ok: false,
+			status: 500,
+			reason: 'claim_error',
+			error: 'Unable to claim bracelet.'
+		});
+		assert.equal(rpcErrDb.operations.length, 0);
+		assert.equal(rpcErrDb.state.qr_codes[0].profile_id, null);
+		assert.equal(rpcErrDb.state.road_id_profiles[0].full_name, '');
 	}
-
-	const profileErrSetup = createFailingUserClient({ failProfileSelect: true });
-	const profileErrRes = await claimBraceletForUser({
-		serviceSupabase: profileErrSetup.base,
-		userSupabase: profileErrSetup.wrapped,
-		userId: 'user-err',
-		code: 'ERRCODE1'
-	});
-	assert.deepEqual(profileErrRes, {
-		ok: false,
-		status: 500,
-		reason: 'profile_error',
-		error: 'Unable to load profile.'
-	});
-	assert.equal(profileErrSetup.base.state.qr_codes[0].profile_id, null);
-
-	const upsertErrSetup = createFailingUserClient({ failRoadIdUpsert: true });
-	const upsertErrRes = await claimBraceletForUser({
-		serviceSupabase: upsertErrSetup.base,
-		userSupabase: upsertErrSetup.wrapped,
-		userId: 'user-err',
-		code: 'ERRCODE1'
-	});
-	assert.equal(upsertErrSetup.wrapped.roadIdUpsertChainedSingle, true);
-	assert.deepEqual(upsertErrRes, {
-		ok: false,
-		status: 500,
-		reason: 'road_id_upsert_error',
-		error: 'Unable to prepare safety profile.'
-	});
-	assert.equal(upsertErrSetup.base.state.qr_codes[0].profile_id, null);
-
-	const contactErrSetup = createFailingUserClient({ failContactInsert: true });
-	const contactErrRes = await claimBraceletForUser({
-		serviceSupabase: contactErrSetup.base,
-		userSupabase: contactErrSetup.wrapped,
-		userId: 'user-err',
-		code: 'ERRCODE1'
-	});
-	assert.equal(contactErrSetup.wrapped.roadIdUpsertChainedSingle, true);
-	assert.deepEqual(contactErrRes, {
-		ok: false,
-		status: 500,
-		reason: 'contact_seed_error',
-		error: 'Unable to sync emergency contact.'
-	});
-	assert.equal(contactErrSetup.base.state.qr_codes[0].profile_id, null);
 });
 
 test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road ID overrides, seeds contacts, and backfills profiles', async () => {
@@ -2047,49 +1910,46 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 		new URL('../../routes/api/v1/code/[code]/+server.js?test=1', import.meta.url).href
 	);
 
-	const claimScanDb = createMockSupabase(
-		{
-			profiles: [
-				{
-					id: 1,
-					user_id: 'user-blank-claim',
-					full_name: 'Maya Chen',
-					phone: '+14805550101',
-					email: 'maya@3fp.org',
-					emergency_contact_name: 'Jordan Chen',
-					emergency_contact_phone: '+14805550199',
-					metadata: {}
-				},
-				{
-					id: 2,
-					user_id: 'user-partial-blank-claim',
-					full_name: 'Alex Diaz',
-					phone: '+16025550177',
-					email: 'alex@3fp.org',
-					emergency_contact_name: 'Sam Diaz',
-					emergency_contact_phone: '+16025550188',
-					metadata: {}
-				}
-			],
-			road_id_profiles: [
-				{
-					user_id: 'user-partial-blank-claim',
-					full_name: '',
-					phone: null,
-					blood_type: 'B-',
-					allergies: 'Sulfa',
-					medication: ''
-				}
-			],
-			emergency_contacts: [],
-			qr_codes: [
-				{ code: 'BLANKSCAN1', profile_id: null, created_at: '2026-11-30T00:00:00Z' },
-				{ code: 'BLANKSCAN2', profile_id: null, created_at: '2026-11-30T00:01:00Z' },
-				{ code: 'PARTBLANK1', profile_id: null, created_at: '2026-11-30T00:02:00Z' }
-			]
-		},
-		{ enableClaimRpc: true }
-	);
+	const claimScanDb = createMockSupabase({
+		profiles: [
+			{
+				id: 1,
+				user_id: 'user-blank-claim',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				email: 'maya@3fp.org',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199',
+				metadata: {}
+			},
+			{
+				id: 2,
+				user_id: 'user-partial-blank-claim',
+				full_name: 'Alex Diaz',
+				phone: '+16025550177',
+				email: 'alex@3fp.org',
+				emergency_contact_name: 'Sam Diaz',
+				emergency_contact_phone: '+16025550188',
+				metadata: {}
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-partial-blank-claim',
+				full_name: '',
+				phone: null,
+				blood_type: 'B-',
+				allergies: 'Sulfa',
+				medication: ''
+			}
+		],
+		emergency_contacts: [],
+		qr_codes: [
+			{ code: 'BLANKSCAN1', profile_id: null, created_at: '2026-11-30T00:00:00Z' },
+			{ code: 'BLANKSCAN2', profile_id: null, created_at: '2026-11-30T00:01:00Z' },
+			{ code: 'PARTBLANK1', profile_id: null, created_at: '2026-11-30T00:02:00Z' }
+		]
+	});
 	routeCtx.currentDb = claimScanDb;
 	routeCtx.session = {
 		accessToken: 'tok-blank-claim',
@@ -2540,42 +2400,38 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	//     POST /api/v1/road-id-profile/codes: concurrent clears (PUT /api/v1/road-id-profile -> "")
 	//     landing before RPC, after RPC, or mid-reconciliation after a stale SELECT read must NEVER
 	//     be overwritten by an unconditional identity upsert.
-	const raceDb = createMockSupabase(
-		{
-			profiles: [
-				{
-					id: 10,
-					user_id: 'user-claim-race',
-					full_name: 'Maya Chen',
-					phone: '+14805550101',
-					email: 'maya@3fp.org',
-					emergency_contact_name: 'Jordan Chen',
-					emergency_contact_phone: '+14805550199',
-					metadata: {}
-				}
-			],
-			road_id_profiles: [
-				{
-					user_id: 'user-claim-race',
-					full_name: 'Maya Chen',
-					phone: '+14805550101',
-					blood_type: 'O+',
-					allergies: 'Penicillin',
-					medication: 'asprin'
-				}
-			],
-			emergency_contacts: [],
-			qr_codes: [
-				{ code: 'RACECLR01', profile_id: null, created_at: '2026-11-30T01:00:00Z' },
-				{ code: 'RACECLR02', profile_id: null, created_at: '2026-11-30T01:01:00Z' },
-				{ code: 'RACESTALE1', profile_id: null, created_at: '2026-11-30T01:02:00Z' },
-				{ code: 'RACESTALE2', profile_id: null, created_at: '2026-11-30T01:03:00Z' },
-				{ code: 'RACEMISS1', profile_id: null, created_at: '2026-11-30T01:04:00Z' },
-				{ code: 'INTRPTCLM1', profile_id: null, created_at: '2026-11-30T01:05:00Z' }
-			]
-		},
-		{ enableClaimRpc: true }
-	);
+	const raceDb = createMockSupabase({
+		profiles: [
+			{
+				id: 10,
+				user_id: 'user-claim-race',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				email: 'maya@3fp.org',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199',
+				metadata: {}
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-claim-race',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				blood_type: 'O+',
+				allergies: 'Penicillin',
+				medication: 'asprin'
+			}
+		],
+		emergency_contacts: [],
+		qr_codes: [
+			{ code: 'RACECLR01', profile_id: null, created_at: '2026-11-30T01:00:00Z' },
+			{ code: 'RACECLR02', profile_id: null, created_at: '2026-11-30T01:01:00Z' },
+			{ code: 'RACESTALE1', profile_id: null, created_at: '2026-11-30T01:02:00Z' },
+			{ code: 'RACESTALE2', profile_id: null, created_at: '2026-11-30T01:03:00Z' },
+			{ code: 'INTRPTCLM1', profile_id: null, created_at: '2026-11-30T01:05:00Z' }
+		]
+	});
 	if (typeof raceDb.rpc !== 'function') {
 		throw new Error('Expected raceDb.rpc to be defined');
 	}
@@ -2786,43 +2642,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 		assert.equal(staleScan.profile?.phone, '');
 	}
 
-	// Race 4: Non-RPC fallback on POST /api/v1/code/RACEMISS1/claim when roadIdRow === null during
-	// pre-claim read and concurrent PUT /api/v1/road-id-profile inserts "" before ignoreDuplicates upsert.
-	raceDb.state.road_id_profiles = [];
-	let injectedMissingRowClear = false;
-	const fallbackNoRpcRaceDb = {
-		state: raceDb.state,
-		operations: raceDb.operations,
-		from(/** @type {string} */ table) {
-			const builder = raceBaseFrom(table);
-			if (table !== 'road_id_profiles') return builder;
-			const origMaybeSingle = builder.maybeSingle.bind(builder);
-			builder.maybeSingle = async () => {
-				const snap = await origMaybeSingle();
-				if (!injectedMissingRowClear && snap.data === null) {
-					injectedMissingRowClear = true;
-					await runConcurrentClearRoute();
-				}
-				return snap;
-			};
-			return builder;
-		}
-	};
-	routeCtx.currentDb = /** @type {any} */ (fallbackNoRpcRaceDb);
-	routeCtx.session = raceSession;
-
-	const fallbackRaceRes = await codeClaimRoute.POST({
-		params: { code: 'RACEMISS1' },
-		cookies: {},
-		getClientAddress: () => '203.0.113.77',
-		request: new Request('https://3fp.org/api/v1/code/RACEMISS1/claim', { method: 'POST' })
-	});
-	assert.equal(fallbackRaceRes.status, 200);
-	assert.equal(injectedMissingRowClear, true);
-	assert.equal(raceDb.state.road_id_profiles[0]?.full_name, '');
-	assert.equal(raceDb.state.road_id_profiles[0]?.phone, '');
-
-	// Race 5: Post-RPC interruption on POST /api/v1/code/INTRPTCLM1/claim still succeeds (200)
+	// Race 4: Post-RPC interruption on POST /api/v1/code/INTRPTCLM1/claim still succeeds (200)
 	// and preserves blank overrides ("") on public scans.
 	let directRpcDone = false;
 	routeCtx.currentDb = {

@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
 const privateEnvModuleUrl =
 	'data:text/javascript,' +
@@ -1765,4 +1766,103 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 		}
 		assert.equal(hit429, true, 'Expected 11th sponsorship attempt for user to return 429');
 	}
+});
+
+test('scoped ride modules report zero TS6133 unused-local diagnostics', () => {
+	const repoRoot = path.resolve(import.meta.dirname, '../../..');
+	const tsconfigPath = path.join(repoRoot, 'tsconfig.json');
+	const scopedModules = [
+		'src/lib/rides/editorHelpers.js',
+		'src/lib/url/directoryUrlState.js',
+		'src/lib/groups/sponsorshipHandoff.js',
+		'src/routes/ride/widget/frame/+page.server.js',
+		'src/routes/ride/widget/+page.server.js',
+		'src/lib/server/meetup-topic-imports.js',
+		'src/lib/rides/widgetConfig.js',
+		'src/lib/server/rideReadProjection.js',
+		'src/lib/server/rideMutations.js',
+		'src/lib/server/rideWidgetServer.js'
+	];
+
+	const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+	assert.equal(configFile.error, undefined, 'Expected tsconfig.json to parse without errors');
+
+	const rawConfig = existsSync(path.join(repoRoot, '.svelte-kit/tsconfig.json'))
+		? configFile.config
+		: { ...configFile.config, extends: undefined };
+	const parsedConfig = ts.parseJsonConfigFileContent(
+		rawConfig,
+		ts.sys,
+		repoRoot,
+		{
+			allowJs: true,
+			checkJs: true,
+			noUnusedLocals: true,
+			noEmit: true
+		},
+		tsconfigPath
+	);
+
+	const resolvedModules = scopedModules.map((relativePath) => path.join(repoRoot, relativePath));
+	const virtualProbePath = path.join(repoRoot, 'src/lib/server/__ts6133_unused_local_probe__.js');
+	const virtualProbeSource =
+		'function unusedLocalProbe() {\n\treturn 1;\n}\nexport const ok = 1;\n';
+
+	const baseHost = ts.createCompilerHost(parsedConfig.options, true);
+	/** @type {ts.CompilerHost} */
+	const host = {
+		...baseHost,
+		fileExists(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return true;
+			return baseHost.fileExists(fileName);
+		},
+		readFile(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return virtualProbeSource;
+			return baseHost.readFile(fileName);
+		},
+		getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile) {
+			if (path.resolve(fileName) === virtualProbePath) {
+				return ts.createSourceFile(
+					fileName,
+					virtualProbeSource,
+					languageVersion,
+					true,
+					ts.ScriptKind.JS
+				);
+			}
+			return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+		}
+	};
+
+	const program = ts.createProgram({
+		rootNames: [...resolvedModules, virtualProbePath],
+		options: parsedConfig.options,
+		host
+	});
+
+	const probeFile = program.getSourceFile(virtualProbePath);
+	assert.ok(probeFile, 'Expected virtual probe source file in TypeScript program');
+	const probeTs6133 = program
+		.getSemanticDiagnostics(probeFile)
+		.filter((diagnostic) => diagnostic.code === 6133);
+	assert.equal(probeTs6133.length, 1, 'Expected TS6133 harness to detect unused local function');
+
+	/** @type {string[]} */
+	const unusedLocalDiagnostics = [];
+	for (const relativePath of scopedModules) {
+		const absolutePath = path.join(repoRoot, relativePath);
+		const sourceFile = program.getSourceFile(absolutePath);
+		assert.ok(sourceFile, `Expected ${relativePath} to be loaded by TypeScript`);
+
+		for (const diagnostic of program.getSemanticDiagnostics(sourceFile)) {
+			if (diagnostic.code !== 6133) continue;
+			const position = sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+			const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+			unusedLocalDiagnostics.push(
+				`${relativePath}:${position.line + 1}:${position.character + 1} TS6133: ${message}`
+			);
+		}
+	}
+
+	assert.deepEqual(unusedLocalDiagnostics, []);
 });

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildGoogleCalendarUrl, buildIcsContent, eventLocation } from '../calendar/links.js';
-import { buildRideApiSearchParams } from '../url/directoryUrlState.js';
 import {
 	US_IANA_TIMEZONES,
 	US_TIMEZONE_POSTGREST_OR,
@@ -180,12 +179,6 @@ test('isCommercialRideTour flags multi-day and commercial tours while preserving
 	}
 	assert.equal(matchesPostgrestTimezonePrefilter('Pacific/Auckland'), false);
 	assert.equal(matchesPostgrestTimezonePrefilter('Pacific/Apia'), false);
-
-	const globalParams = buildRideApiSearchParams(new URLSearchParams('scope=global&q=coffee'));
-	assert.equal(globalParams.get('scope'), 'global');
-	assert.equal(globalParams.get('search'), 'coffee');
-	const defaultParams = buildRideApiSearchParams(new URLSearchParams('q=coffee'));
-	assert.equal(defaultParams.get('scope'), null);
 });
 
 test('projectLoadedRideRecord projects clean public fields by default and preserves raw fields when includeTemplates is true', () => {

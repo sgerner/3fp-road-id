@@ -1,10 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getCronSecretVerifier } from '#lib/server/activities';
-import {
-	rotatePrintfulTokensForStore,
-	runScheduledPrintfulSync,
-	syncPrintfulCatalogForStore
-} from '#lib/server/merch';
+import { runScheduledPrintfulSync } from '#lib/server/merch';
 
 async function isAuthorized(request) {
 	const providedSecret =
@@ -58,6 +54,3 @@ export async function POST({ request, fetch }) {
 		);
 	}
 }
-
-export { rotatePrintfulTokensForStore as _rotatePrintfulTokensForStore };
-export { syncPrintfulCatalogForStore as _syncPrintfulCatalogForStore };

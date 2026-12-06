@@ -37,15 +37,6 @@ const DNS_LOOKUP_TIMEOUT_MS = 5000;
 
 let cachedSesV2Client = null;
 
-function isMissingVerificationTokenColumnError(error) {
-	const code = cleanText(error?.code, 32);
-	const message = cleanText(error?.message || error?.details || error?.hint, 400);
-	if (code === '42703' || code === 'PGRST204') {
-		return !message || /verification_token/i.test(message);
-	}
-	return /verification_token.*does not exist|could not find.*verification_token/i.test(message);
-}
-
 function isUniqueDomainViolationError(error) {
 	const code = cleanText(error?.code, 32);
 	const message = cleanText(error?.message || error?.details, 400);
@@ -59,24 +50,6 @@ function isUniqueDomainViolationError(error) {
 
 function generateVerificationToken() {
 	return crypto.randomBytes(16).toString('hex');
-}
-
-function deriveFallbackVerificationToken(groupId, domain) {
-	const secret =
-		cleanText(process.env.EMAIL_DOMAIN_VERIFICATION_SECRET) ||
-		cleanText(env.SUPABASE_SERVICE_ROLE_KEY) ||
-		'3fp-domain-verification-fallback';
-	return crypto
-		.createHmac('sha256', secret)
-		.update(`group-email-domain:${cleanText(groupId)}:${normalizeDomain(domain)}`)
-		.digest('hex')
-		.slice(0, 32);
-}
-
-function resolveRowVerificationToken(row, groupId, domain) {
-	const persisted = cleanText(row?.verification_token, 128);
-	if (persisted) return persisted;
-	return deriveFallbackVerificationToken(groupId, domain);
 }
 
 function cleanText(value, maxLength = 0) {
@@ -605,13 +578,8 @@ async function upsertSenderDomainRow({
 }) {
 	const domain = normalizeDomain(payload?.domain || existingRow?.domain);
 	const mailFromSubdomain = payload.mail_from_subdomain || existingRow?.mail_from_subdomain;
-	const hasVerificationTokenColumn =
-		!existingRow || Object.prototype.hasOwnProperty.call(existingRow, 'verification_token');
-	let verificationToken = existingRow
-		? resolveRowVerificationToken(existingRow, auth.group.id, domain)
-		: hasVerificationTokenColumn
-			? generateVerificationToken()
-			: deriveFallbackVerificationToken(auth.group.id, domain);
+	const verificationToken =
+		cleanText(existingRow?.verification_token, 128) || generateVerificationToken();
 
 	let ownershipCheck = await verifyDomainOwnershipTxt(domain, verificationToken, { resolveTxt });
 	let syncResult = await syncAwsSenderIdentity({
@@ -661,29 +629,13 @@ async function upsertSenderDomainRow({
 			.eq('is_default', true);
 	}
 
-	const persistPayload = async (/** @type {Record<string, any>} */ candidatePayload) => {
-		const query = existingRow
-			? serviceSupabase
-					.from('group_email_sending_domains')
-					.update(candidatePayload)
-					.eq('id', existingRow.id)
-			: serviceSupabase.from('group_email_sending_domains').insert(candidatePayload);
-		return query.select('*').single();
-	};
-
-	let { data, error } = await persistPayload(rowPayload);
-	if (error && isMissingVerificationTokenColumnError(error)) {
-		verificationToken = deriveFallbackVerificationToken(auth.group.id, domain);
-		const fallbackDnsRecords = buildIdentityDnsRecords({
-			domain,
-			mailFromSubdomain: rowPayload.mail_from_subdomain,
-			identity: syncResult.identity,
-			verificationToken
-		});
-		const { verification_token: _omittedToken, ...legacyPayload } = rowPayload;
-		legacyPayload.dns_records = fallbackDnsRecords;
-		({ data, error } = await persistPayload(legacyPayload));
-	}
+	const persistQuery = existingRow
+		? serviceSupabase
+				.from('group_email_sending_domains')
+				.update(rowPayload)
+				.eq('id', existingRow.id)
+		: serviceSupabase.from('group_email_sending_domains').insert(rowPayload);
+	const { data, error } = await persistQuery.select('*').single();
 
 	if (error) {
 		if (isUniqueDomainViolationError(error)) {

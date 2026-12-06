@@ -1,62 +1,173 @@
 import { readFile } from 'node:fs/promises';
+import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 import { serializeGroupSiteConfig } from '../src/lib/microsites/config.js';
 import { buildThreeFeetPleaseSite } from '../src/lib/microsites/threeFeetPlease.js';
+import { createInternalSupabaseFetch } from '../src/lib/server/supabaseInternalUrl.js';
 
-export function readEnvValue(source, key) {
-	const match = source.match(new RegExp(`^${key}\\s*[:=]\\s*(.+)$`, 'm'));
-	if (!match) return '';
-	const value = match[1].trim();
-	if (
-		(value.startsWith('"') && value.endsWith('"')) ||
-		(value.startsWith("'") && value.endsWith("'"))
-	) {
-		return value.slice(1, -1);
+/**
+ * @param {unknown} rawValue
+ */
+export function normalizeEnvValue(rawValue) {
+	const trimmed = String(rawValue ?? '').trim();
+	if (!trimmed) return '';
+	const quote = trimmed[0];
+	if (quote === '"' || quote === "'") {
+		for (let i = 1; i < trimmed.length; i += 1) {
+			if (quote === '"' && trimmed[i] === '\\') {
+				i += 1;
+				continue;
+			}
+			if (trimmed[i] === quote) {
+				const trailing = trimmed.slice(i + 1).trim();
+				if (!trailing || trailing.startsWith('#')) {
+					const inner = trimmed.slice(1, i);
+					return quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner;
+				}
+				break;
+			}
+		}
 	}
-	return value;
+	const commentIndex = trimmed.indexOf('#');
+	if (commentIndex >= 0) {
+		return trimmed.slice(0, commentIndex).trim();
+	}
+	return trimmed;
 }
 
+/**
+ * @param {string} source
+ * @param {string} key
+ */
+export function readEnvValue(source, key) {
+	const targetKey = String(key ?? '').trim();
+	if (!targetKey) return '';
+	const escapedKey = targetKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const linePattern = new RegExp(`^(?:export\\s+)?${escapedKey}\\s*[:=]\\s*(.*)$`);
+	let resolved = '';
+	for (const rawLine of String(source ?? '').split(/\r?\n/)) {
+		const trimmed = rawLine.trim();
+		if (!trimmed || trimmed.startsWith('#')) continue;
+		const match = trimmed.match(linePattern);
+		if (match) {
+			resolved = normalizeEnvValue(match[1]);
+		}
+	}
+	return resolved;
+}
+
+/**
+ * @param {Record<string, string | undefined> | null | undefined} env
+ * @param {string} key
+ */
+function readProcessEnvValue(env, key) {
+	if (!env || typeof env !== 'object') return '';
+	if (Object.hasOwn(env, key)) {
+		return normalizeEnvValue(env[key]);
+	}
+	for (const [rawKey, rawValue] of Object.entries(env)) {
+		if (rawKey.trim().replace(/^export\s+/, '') === key) {
+			return normalizeEnvValue(rawValue);
+		}
+	}
+	return '';
+}
+
+/**
+ * @param {unknown} rawValue
+ */
+function stripOuterQuotes(rawValue) {
+	const trimmed = String(rawValue ?? '').trim();
+	if (
+		trimmed.length >= 2 &&
+		((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+			(trimmed.startsWith("'") && trimmed.endsWith("'")))
+	) {
+		return trimmed.slice(1, -1);
+	}
+	return trimmed;
+}
+
+/**
+ * @param {string[]} [argv]
+ */
 export function parsePublishThreeFeetPleaseArgs(argv = []) {
 	/** @type {string[]} */
 	const envFiles = [];
 	let allowMissingGroup = false;
 	for (let i = 0; i < argv.length; i += 1) {
 		const arg = argv[i];
-		if (arg === '--allow-missing-group') {
+		if (arg === '--') {
+			continue;
+		} else if (arg === '--allow-missing-group') {
 			allowMissingGroup = true;
 		} else if (arg === '--env-file' && argv[i + 1]) {
 			envFiles.push(argv[i + 1]);
 			i += 1;
 		} else if (arg.startsWith('--env-file=')) {
-			envFiles.push(arg.slice('--env-file='.length));
+			const target = arg.slice('--env-file='.length);
+			if (target) envFiles.push(target);
 		}
 	}
 	return { envFiles, allowMissingGroup };
 }
 
 /**
+ * @param {string | URL} target
+ * @param {NodeJS.ReadableStream | AsyncIterable<string | Uint8Array>} [stdin]
+ */
+async function readEnvSource(target, stdin = process.stdin) {
+	if (target === '-') {
+		return text(stdin);
+	}
+	try {
+		return await readFile(target, 'utf8');
+	} catch (error) {
+		if (error?.code === 'ENOENT') return '';
+		throw error;
+	}
+}
+
+/**
  * @param {{
  *   supabase?: any;
  *   supabaseUrl?: string;
+ *   internalSupabaseUrl?: string;
  *   serviceRoleKey?: string;
  *   allowMissingGroup?: boolean;
+ *   fetch?: typeof fetch;
  * }} [options]
  */
 export async function publishThreeFeetPleaseSite({
 	supabase = null,
 	supabaseUrl = '',
+	internalSupabaseUrl = '',
 	serviceRoleKey = '',
-	allowMissingGroup = false
+	allowMissingGroup = false,
+	fetch: baseFetch = fetch
 } = {}) {
 	const client =
 		supabase ||
 		(() => {
-			if (!supabaseUrl || !serviceRoleKey) {
+			const normalizedPublicUrl = stripOuterQuotes(supabaseUrl);
+			const normalizedInternalUrl = stripOuterQuotes(internalSupabaseUrl);
+			const normalizedServiceRoleKey = stripOuterQuotes(serviceRoleKey);
+			if (!normalizedPublicUrl || !normalizedServiceRoleKey) {
 				throw new Error('PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.');
 			}
-			return createClient(supabaseUrl, serviceRoleKey, {
-				auth: { persistSession: false, autoRefreshToken: false }
+			const customFetch = createInternalSupabaseFetch({
+				publicUrl: normalizedPublicUrl,
+				internalUrl: normalizedInternalUrl,
+				baseFetch
+			});
+			const effectiveFetch = customFetch || (baseFetch !== fetch ? baseFetch : undefined);
+			return createClient(normalizedPublicUrl, normalizedServiceRoleKey, {
+				auth: { persistSession: false, autoRefreshToken: false },
+				global: {
+					headers: {},
+					...(effectiveFetch ? { fetch: effectiveFetch } : {})
+				}
 			});
 		})();
 
@@ -101,26 +212,48 @@ export async function publishThreeFeetPleaseSite({
 	};
 }
 
-export async function main(argv = process.argv.slice(2), env = process.env) {
+/**
+ * @param {string[]} [argv]
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{
+ *   stdin?: NodeJS.ReadableStream | AsyncIterable<string | Uint8Array>;
+ *   fetch?: typeof fetch;
+ * }} [options]
+ */
+export async function main(
+	argv = process.argv.slice(2),
+	env = process.env,
+	{ stdin = process.stdin, fetch: baseFetch = fetch } = {}
+) {
 	const { envFiles, allowMissingGroup } = parsePublishThreeFeetPleaseArgs(argv);
 	const candidatePaths = envFiles.length ? envFiles : [new URL('../.env', import.meta.url)];
+	/** @type {Promise<string> | null} */
+	let stdinPromise = null;
 	const sources = await Promise.all(
-		candidatePaths.map((target) =>
-			readFile(target, 'utf8').catch((error) => {
-				if (error.code === 'ENOENT') return '';
-				throw error;
-			})
-		)
+		candidatePaths.map((target) => {
+			if (target === '-') {
+				stdinPromise ??= readEnvSource('-', stdin);
+				return stdinPromise;
+			}
+			return readEnvSource(target, stdin);
+		})
 	);
 	const mergedSource = sources.filter(Boolean).join('\n');
-	const supabaseUrl = env.PUBLIC_SUPABASE_URL || readEnvValue(mergedSource, 'PUBLIC_SUPABASE_URL');
+	const supabaseUrl =
+		readProcessEnvValue(env, 'PUBLIC_SUPABASE_URL') ||
+		readEnvValue(mergedSource, 'PUBLIC_SUPABASE_URL');
+	const internalSupabaseUrl =
+		readProcessEnvValue(env, 'SUPABASE_URL') || readEnvValue(mergedSource, 'SUPABASE_URL');
 	const serviceRoleKey =
-		env.SUPABASE_SERVICE_ROLE_KEY || readEnvValue(mergedSource, 'SUPABASE_SERVICE_ROLE_KEY');
+		readProcessEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+		readEnvValue(mergedSource, 'SUPABASE_SERVICE_ROLE_KEY');
 
 	const summary = await publishThreeFeetPleaseSite({
 		supabaseUrl,
+		internalSupabaseUrl,
 		serviceRoleKey,
-		allowMissingGroup
+		allowMissingGroup,
+		fetch: baseFetch
 	});
 	console.log(JSON.stringify(summary));
 	return summary;

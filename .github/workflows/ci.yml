@@ -67,9 +67,11 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache
-          key: ${{ runner.os }}-lint-${{ hashFiles('package.json', 'package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ github.sha }}
+          key: ${{ runner.os }}-lint-${{ hashFiles('eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ hashFiles('package.json', 'package-lock.json') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-lint-${{ hashFiles('package.json', 'package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-
+            ${{ runner.os }}-lint-${{ hashFiles('eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ hashFiles('package.json', 'package-lock.json') }}-
+            ${{ runner.os }}-lint-${{ hashFiles('eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-
+            ${{ runner.os }}-lint-
       - run: npm run check:migrations
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}

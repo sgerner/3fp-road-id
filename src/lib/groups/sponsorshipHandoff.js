@@ -1,3 +1,4 @@
+/** @internal */
 export const SPONSORSHIP_RECOVERY_TTL_MS = 30 * 60 * 1000;
 const SPONSORSHIP_RECOVERY_STORAGE_PREFIX = '3fp:sponsorship_recovery:';
 const MAX_WARNING_LENGTH = 500;
@@ -28,13 +29,6 @@ const MAX_NOTE_LENGTH = 1000;
  * @type {Map<string, SponsorshipRecoveryRecord>}
  */
 const memoryHandoffStore = new Map();
-
-/**
- * Clear all in-memory sponsorship recovery entries.
- */
-export function clearSponsorshipRecoveryHandoffs() {
-	memoryHandoffStore.clear();
-}
 
 /**
  * @param {unknown} value
@@ -102,7 +96,7 @@ function validateRecoveryRecord(rawRecord, now) {
  * @param {unknown} slug
  * @returns {string}
  */
-export function buildSponsorshipRecoveryStorageKey(eventType, slug) {
+function buildSponsorshipRecoveryStorageKey(eventType, slug) {
 	const normalizedType = sanitizeText(eventType, 32).toLowerCase();
 	const normalizedSlug = sanitizeText(slug, 160);
 	if ((normalizedType !== 'ride' && normalizedType !== 'volunteer') || !normalizedSlug) {

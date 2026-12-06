@@ -7,7 +7,7 @@ const STALE_SUBMISSION_MESSAGE =
 	'Your checkout details changed while confirming payment. Review your updated total and submit again.';
 const STALE_HOSTED_REDIRECT_MESSAGE =
 	'Your checkout details changed before redirecting to Stripe Checkout. Review your updated total and try again.';
-export const PRINTFUL_CHECKOUT_PAUSED_MESSAGE =
+const PRINTFUL_CHECKOUT_PAUSED_MESSAGE =
 	'Apparel print fulfillment is temporarily paused while our team reconnects our print partner. Your cart and address are saved on this device.';
 
 const DEFAULT_ENDPOINTS = {

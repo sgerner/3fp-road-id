@@ -22,8 +22,9 @@ export function isUsOrTerritoryCountryCode(rawCountry) {
 	return code === 'US' || US_TERRITORY_COUNTRY_CODES.has(code);
 }
 
-export const NO_DROP_TEXT_RE = /\bno[\s-]+drop\b/i;
+const NO_DROP_TEXT_RE = /\bno[\s-]+drop\b/i;
 
+/** @internal */
 export const US_IANA_TIMEZONES = new Set([
 	'America/Adak',
 	'America/Anchorage',
@@ -304,7 +305,7 @@ function stripPostalSuffix(value) {
 		.trim();
 }
 
-export function normalizeComparableRideTitle(value) {
+function normalizeComparableRideTitle(value) {
 	const cleaned = compactWhitespace(value)
 		.replace(LEGACY_TITLE_PREFIX_RE, '')
 		.replace(TITLE_FORMATTING_PREFIX_RE, '')

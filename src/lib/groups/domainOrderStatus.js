@@ -860,5 +860,3 @@ export async function recoverDomainOrder(
 		}
 	}
 }
-
-export { DOMAIN_RETURN_QUERY_PARAMS };

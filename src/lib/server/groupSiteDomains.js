@@ -10,7 +10,6 @@ import {
 	addDomainToMicrositeProject,
 	buyDomainWithVercel,
 	getDomainConfigForProject,
-	getMicrositeProjectDomain,
 	getDomainPriceQuote,
 	getVercelDomain,
 	getVercelDomainAvailability,
@@ -219,7 +218,7 @@ function computeStableDigestHex(value) {
  * @param {Date | string | number} [now]
  * @param {number} [leaseMs]
  */
-export function staleDomainRegistrationCutoff(
+function staleDomainRegistrationCutoff(
 	now = new Date(),
 	leaseMs = DOMAIN_REGISTRATION_CLAIM_LEASE_MS
 ) {
@@ -235,7 +234,7 @@ export function staleDomainRegistrationCutoff(
  * @param {any} order
  * @param {{ now?: Date | string | number, leaseMs?: number }} [options]
  */
-export function isStaleDomainRegistrationClaim(
+function isStaleDomainRegistrationClaim(
 	order,
 	{ now = new Date(), leaseMs = DOMAIN_REGISTRATION_CLAIM_LEASE_MS } = {}
 ) {
@@ -338,7 +337,7 @@ function formatRegistrarOrderFailure(registrarOrder, domainEntry, domain) {
  *     }
  * >}
  */
-export async function reconcileRegistrarDomainState({
+async function reconcileRegistrarDomainState({
 	domain,
 	vercelOrderId = '',
 	orderCreatedAt = '',
@@ -529,7 +528,7 @@ function resolveDomainPaymentReturnPath(groupSlug, rawPath) {
 	}
 }
 
-export function computeDomainFees({ basePurchasePriceCents, baseRenewalPriceCents }) {
+function computeDomainFees({ basePurchasePriceCents, baseRenewalPriceCents }) {
 	const purchaseBase = toCents(basePurchasePriceCents);
 	const renewalBase = toCents(baseRenewalPriceCents);
 
@@ -592,7 +591,7 @@ function normalizedLabel(value) {
 	return cleanLower(value).replace(/[^a-z0-9]/g, '');
 }
 
-export function buildSuggestedDomains({ query, group }) {
+function buildSuggestedDomains({ query, group }) {
 	const labels = new Set();
 	const queryValue = cleanText(query);
 	const groupSlug = cleanText(group?.slug);
