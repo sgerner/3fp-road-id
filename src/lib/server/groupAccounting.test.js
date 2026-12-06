@@ -23,8 +23,17 @@ registerHooks({
 	}
 });
 
-const { autoMatchFeedItems, matchFeedItemToEntry, postFeedItem, publishSnapshot, saveSettings } =
-	await import('./groupAccounting.js');
+const {
+	autoMatchFeedItems,
+	buildAccountingReportCsv,
+	matchFeedItemToEntry,
+	postFeedItem,
+	publishSnapshot,
+	resolveAccountingReportWindow,
+	saveSettings,
+	updateTransaction
+} = await import('./groupAccounting.js');
+const { filterAccountingReportCsv } = await import('./groupAccountingExport.js');
 
 function createSupabaseStub(donationAccount) {
 	return {
@@ -133,6 +142,7 @@ function createAccountingAuthMock({
 	entriesById = {},
 	existingBankFeedEntry = null,
 	entriesList = [],
+	linesList = [],
 	existingDuplicateMatch = null,
 	budgets = []
 } = {}) {
@@ -140,6 +150,14 @@ function createAccountingAuthMock({
 	const operations = [];
 
 	const serviceSupabase = {
+		/**
+		 * @param {string} name
+		 * @param {Record<string, any>} args
+		 */
+		async rpc(name, args) {
+			operations.push({ action: 'rpc', name, args });
+			return { data: { ok: true }, error: null };
+		},
 		from(table) {
 			/** @type {Record<string, any>} */
 			const state = {
@@ -157,7 +175,11 @@ function createAccountingAuthMock({
 			const resolveList = () => {
 				if (table === 'group_accounting_accounts') return { data: accounts, error: null };
 				if (table === 'group_accounting_entries') return { data: entriesList, error: null };
-				if (table === 'group_accounting_budgets') return { data: budgets, error: null };
+				if (table === 'group_accounting_lines') return { data: linesList, error: null };
+				if (table === 'group_accounting_budgets') {
+					operations.push({ ...state });
+					return { data: budgets, error: null };
+				}
 				if (table === 'group_accounting_public_reports') return { data: [], error: null };
 				if (table === 'group_accounting_bank_feed_items') {
 					if (state.not.matched_entry_id) return { data: matchedFeedItems, error: null };
@@ -645,4 +667,154 @@ test('saveSettings, publishSnapshot, and autoMatchFeedItems share visibility che
 	);
 	assert.equal(autoUpdates.length, 1);
 	assert.equal(autoUpdates[0].eq.id, 'feed_settled');
+});
+
+test('updateTransaction allows category-to-category edits and rejects cash-to-category or direction swaps', async () => {
+	const accounts = [
+		...TEST_ACCOUNTS,
+		{
+			id: 'acc_travel',
+			code: '5020',
+			name: 'Travel',
+			kind: 'expense',
+			normal_side: 'debit',
+			display_group: 'Money out',
+			is_archived: false,
+			sort_order: 320
+		}
+	];
+	const expenseEntry = {
+		id: 'entry_exp_1',
+		entry_date: '2026-08-10',
+		entry_type: 'expense',
+		status: 'posted',
+		locked_at: null
+	};
+	const expenseLines = [
+		{ id: 'line_cat', account_id: 'acc_supplies', debit_cents: 4200, credit_cents: 0 },
+		{ id: 'line_cash', account_id: 'acc_checking', debit_cents: 0, credit_cents: 4200 }
+	];
+
+	const swapped = createAccountingAuthMock({
+		accounts,
+		entriesById: { entry_exp_1: expenseEntry },
+		linesList: expenseLines
+	});
+	await assert.rejects(
+		() =>
+			updateTransaction(
+				swapped.auth,
+				formDataFrom({
+					entryId: 'entry_exp_1',
+					entryDate: '2026-08-10',
+					description: 'Inverted edit attempt',
+					lineAccountsJson: JSON.stringify([
+						{ lineId: 'line_cat', accountId: 'acc_checking' },
+						{ lineId: 'line_cash', accountId: 'acc_supplies' }
+					])
+				})
+			),
+		/Cannot swap payment and category account roles/
+	);
+
+	const directionFlip = createAccountingAuthMock({
+		accounts,
+		entriesById: { entry_exp_1: expenseEntry },
+		linesList: expenseLines
+	});
+	await assert.rejects(
+		() =>
+			updateTransaction(
+				directionFlip.auth,
+				formDataFrom({
+					entryId: 'entry_exp_1',
+					entryDate: '2026-08-10',
+					description: 'Flip expense to income',
+					lineAccountsJson: JSON.stringify([
+						{ lineId: 'line_cat', accountId: 'acc_donations' },
+						{ lineId: 'line_cash', accountId: 'acc_checking' }
+					])
+				})
+			),
+		/Cannot swap payment and category account roles/
+	);
+
+	const validRecat = createAccountingAuthMock({
+		accounts,
+		entriesById: { entry_exp_1: expenseEntry },
+		linesList: expenseLines
+	});
+	await updateTransaction(
+		validRecat.auth,
+		formDataFrom({
+			entryId: 'entry_exp_1',
+			entryDate: '2026-08-10',
+			description: 'Recategorized to travel',
+			lineAccountsJson: JSON.stringify([
+				{ lineId: 'line_cat', accountId: 'acc_travel' },
+				{ lineId: 'line_cash', accountId: 'acc_checking' }
+			])
+		})
+	);
+	const rpcCall = validRecat.operations.find((op) => op.action === 'rpc');
+	assert.ok(rpcCall);
+	assert.equal(rpcCall.name, 'group_accounting_update_transaction');
+});
+
+test('resolveAccountingReportWindow preserves period=all, publishSnapshot uses fiscal year budgets, and CSV Balance Sheet emits Retained activity', async () => {
+	const allWindow = resolveAccountingReportWindow(
+		new URL('https://3fp.org/groups/bike-club/manage/accounting?period=all'),
+		new Date('2026-08-15T12:00:00Z'),
+		7
+	);
+	assert.equal(allWindow.period, 'all');
+	assert.equal(allWindow.label, 'All time');
+	assert.equal(allWindow.to, '2026-08-15');
+
+	const fiscalSnapshot = createAccountingAuthMock({
+		settings: { currency: 'usd', public_reports_enabled: true, fiscal_year_start_month: 7 },
+		budgets: [{ id: 'b_fy25', account_id: 'acc_donations', year: 2025, amount_cents: 50000 }]
+	});
+	await publishSnapshot(
+		fiscalSnapshot.auth,
+		formDataFrom({
+			from: '2026-01-01',
+			to: '2026-06-30',
+			title: 'Second Half FY25',
+			showBudgets: 'on'
+		})
+	);
+	const budgetSelect = fiscalSnapshot.operations.find(
+		(op) => op.table === 'group_accounting_budgets' && op.action === 'select'
+	);
+	assert.ok(budgetSelect);
+	assert.equal(budgetSelect.eq.year, 2025);
+
+	const csvRun = createAccountingAuthMock({
+		entriesList: [
+			{
+				id: 'entry_inc',
+				entry_date: '2026-02-10',
+				status: 'posted',
+				description: 'Spring dues',
+				entry_type: 'income'
+			}
+		],
+		linesList: [
+			{ entry_id: 'entry_inc', account_id: 'acc_checking', debit_cents: 12500, credit_cents: 0 },
+			{ entry_id: 'entry_inc', account_id: 'acc_donations', debit_cents: 0, credit_cents: 12500 }
+		]
+	});
+	const rawCsv = await buildAccountingReportCsv(csvRun.auth, {
+		period: 'all',
+		label: 'All time',
+		from: '1900-01-01',
+		to: '2026-08-15'
+	});
+	assert.match(rawCsv, /report_period,All time,2026-02-10,2026-08-15/);
+	assert.match(rawCsv, /equity,equity,,Retained activity,Equity,12500,12500/);
+	const bsCsv = filterAccountingReportCsv(rawCsv, 'bs');
+	assert.match(bsCsv, /"equity","equity","","Retained activity","Equity","12500","12500"/);
+	const plCsv = filterAccountingReportCsv(rawCsv, 'pl');
+	assert.doesNotMatch(plCsv, /Retained activity/);
 });
