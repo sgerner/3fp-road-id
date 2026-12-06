@@ -1,4 +1,5 @@
 import { fail } from '@sveltejs/kit';
+import { buildGroupNewsPreviewText } from '#lib/groups/newsPreview';
 import {
 	GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES,
 	countGroupUpdateEmailRecipients,
@@ -10,6 +11,7 @@ import {
 	getGroupNewsServiceClient,
 	isGroupNewsPublished,
 	listGroupNewsPostsForManagement,
+	listGroupUpdateDeliverySummaries,
 	normalizeGroupUpdateEmailAudienceStatuses,
 	normalizeGroupNewsPayload,
 	queueGroupUpdateEmailBatch,
@@ -29,9 +31,9 @@ export const load = async ({ parent, cookies, url }) => {
 	const parentData = await parent();
 	const { supabase } = await getGroupNewsClient(cookies);
 	const serviceSupabase = getGroupNewsServiceClient();
-	const posts = await listGroupNewsPostsForManagement(supabase, parentData.group.id);
-	const editSlug = url.searchParams.get('edit') || '';
-	const selectedPost = editSlug ? (posts.find((post) => post.slug === editSlug) ?? null) : null;
+	const rawPosts = await listGroupNewsPostsForManagement(supabase, parentData.group.id);
+	/** @type {Record<string, any>} */
+	let deliveryByPostId = {};
 	let memberEmailCount = 0;
 	let memberEmailCountsByStatus = {
 		active: 0,
@@ -61,11 +63,30 @@ export const load = async ({ parent, cookies, url }) => {
 			console.warn('Failed to load update email recipient count for manage page', err);
 			memberEmailCount = 0;
 		}
+
+		try {
+			deliveryByPostId = await listGroupUpdateDeliverySummaries(
+				serviceSupabase,
+				parentData.group.id,
+				rawPosts.map((post) => post.id)
+			);
+		} catch (err) {
+			console.warn('Failed to load update delivery summaries for manage page', err);
+			deliveryByPostId = {};
+		}
 	}
+
+	const posts = rawPosts.map((post) => ({
+		...post,
+		delivery_summary: deliveryByPostId[post.id] ?? null
+	}));
+	const editSlug = url.searchParams.get('edit') || '';
+	const selectedPost = editSlug ? (posts.find((post) => post.slug === editSlug) ?? null) : null;
 
 	return {
 		group: parentData.group,
 		posts,
+		deliveryByPostId,
 		memberEmailCount,
 		memberEmailCountsByStatus,
 		emailAudienceStatusOptions: GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES,
@@ -242,12 +263,24 @@ export const actions = {
 				...toGroupNewsFormValues(savedPost),
 				emailAudienceStatuses
 			};
+			const serializeActionPost = (
+				/** @type {any} */ row,
+				/** @type {Record<string, any> | null} */ deliverySummary = null
+			) => ({
+				...row,
+				is_published: isGroupNewsPublished(row),
+				preview_text: row?.preview_text ?? buildGroupNewsPreviewText(row),
+				...(deliverySummary ? { delivery_summary: deliverySummary } : {})
+			});
 			let queuedEmailCount = 0;
+			/** @type {Record<string, any> | null} */
+			let postDeliverySummary = null;
 
 			if (intent === 'publish' && shouldEmailMembers) {
 				if (!serviceSupabase) {
 					return fail(500, {
 						error: 'Update saved, but the email queue is not configured in this environment.',
+						post: serializeActionPost(savedPost),
 						values: savedValues,
 						editingSlug: slug,
 						emailMembers: true,
@@ -262,6 +295,7 @@ export const actions = {
 				if (!publishedPost) {
 					return fail(500, {
 						error: 'Update saved, but the published version could not be loaded for email.',
+						post: serializeActionPost(savedPost),
 						values: savedValues,
 						editingSlug: slug,
 						emailMembers: true,
@@ -281,6 +315,7 @@ export const actions = {
 						return fail(400, {
 							error:
 								'This update was published, but there are no matching members with email addresses to send to.',
+							post: serializeActionPost(publishedPost),
 							values: {
 								...toGroupNewsFormValues(publishedPost),
 								emailAudienceStatuses
@@ -291,9 +326,34 @@ export const actions = {
 						});
 					}
 					queuedEmailCount = queued.queuedCount;
+					try {
+						const refreshedSummaries = await listGroupUpdateDeliverySummaries(
+							serviceSupabase,
+							group.id,
+							[publishedPost.id]
+						);
+						postDeliverySummary = refreshedSummaries[publishedPost.id] ?? {
+							queued: queuedEmailCount,
+							sent: 0,
+							failed: 0,
+							skipped: 0,
+							batchCount: 1,
+							lastStatus: 'scheduled'
+						};
+					} catch {
+						postDeliverySummary = {
+							queued: queuedEmailCount,
+							sent: 0,
+							failed: 0,
+							skipped: 0,
+							batchCount: 1,
+							lastStatus: 'scheduled'
+						};
+					}
 				} catch (queueError) {
 					return fail(500, {
 						error: queueError?.message || 'Update saved, but member emails could not be queued.',
+						post: serializeActionPost(publishedPost),
 						values: {
 							...toGroupNewsFormValues(publishedPost),
 							emailAudienceStatuses
@@ -333,10 +393,7 @@ export const actions = {
 				success: true,
 				intent,
 				editingSlug: slug,
-				post: {
-					...savedPost,
-					is_published: isGroupNewsPublished(savedPost)
-				},
+				post: serializeActionPost(savedPost, postDeliverySummary),
 				values: savedValues,
 				emailMembers: false,
 				emailAudienceStatuses,

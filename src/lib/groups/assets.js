@@ -203,10 +203,70 @@ function deriveGroupAssetBucket(asset) {
 	return 'files';
 }
 
-function getGroupAssetHref(asset) {
-	return safeNavigationUrl(
-		asset?.external_url || asset?.externalUrl || asset?.file_url || asset?.fileUrl
-	);
+function isLegacyUnprovisionedGroupStorageUrl(rawUrl, asset) {
+	const clean = cleanText(rawUrl);
+	if (!clean) return false;
+	try {
+		const parsed = new URL(clean);
+		const host = parsed.hostname.toLowerCase();
+		const pathname = parsed.pathname;
+		if (
+			/\/storage\/v1\/(?:object|render\/image)\/(?:public|sign|authenticated)\/group-assets\//i.test(
+				pathname
+			)
+		) {
+			return true;
+		}
+		if (
+			(host === 'vhrvkhrvdtzgpagcmkzd.supabase.co' || host === 'supabase.3fp.org') &&
+			pathname.includes('/storage/v1/')
+		) {
+			return true;
+		}
+		if (
+			cleanText(asset?.bucket_id || asset?.bucketId).toLowerCase() === GROUP_ASSET_BUCKET &&
+			pathname.includes('/storage/v1/')
+		) {
+			return true;
+		}
+	} catch {
+		return false;
+	}
+	return false;
+}
+
+function resolveGroupAssetLinkState(asset) {
+	if (isGroupAssetLink(asset)) {
+		const href = safeNavigationUrl(
+			asset?.external_url || asset?.externalUrl || asset?.file_url || asset?.fileUrl
+		);
+		return { href, isUnavailable: false };
+	}
+
+	const directExternalUrl = safeNavigationUrl(asset?.external_url || asset?.externalUrl);
+	if (directExternalUrl) {
+		return { href: directExternalUrl, isUnavailable: false };
+	}
+
+	const sourceUrl = safeNavigationUrl(asset?.metadata?.source_url || asset?.metadata?.sourceUrl);
+	const rawFileUrl = cleanText(asset?.file_url || asset?.fileUrl);
+
+	if (isLegacyUnprovisionedGroupStorageUrl(rawFileUrl, asset)) {
+		if (sourceUrl) {
+			return { href: sourceUrl, isUnavailable: false };
+		}
+		return { href: '', isUnavailable: isGroupAssetDocument(asset) };
+	}
+
+	const safeFileUrl = safeNavigationUrl(rawFileUrl);
+	if (safeFileUrl) {
+		return { href: safeFileUrl, isUnavailable: false };
+	}
+	if (sourceUrl) {
+		return { href: sourceUrl, isUnavailable: false };
+	}
+
+	return { href: '', isUnavailable: Boolean(rawFileUrl) && isGroupAssetDocument(asset) };
 }
 
 function getGroupAssetTitle(asset) {
@@ -239,11 +299,12 @@ function formatGroupAssetDate(value) {
 
 function normalizeGroupAsset(asset) {
 	const title = getGroupAssetTitle(asset);
-	const href = getGroupAssetHref(asset);
+	const { href, isUnavailable } = resolveGroupAssetLinkState(asset);
 	const normalized = {
 		...asset,
 		title,
 		href,
+		isUnavailable,
 		asset_kind: isGroupAssetLink(asset) ? 'link' : 'file',
 		isLink: isGroupAssetLink(asset),
 		isFile: isGroupAssetFile(asset),
@@ -274,7 +335,9 @@ function sortGroupAssets(assets = []) {
 
 function normalizeGroupAssetBucket(bucket, assets = []) {
 	const normalizedAssets = sortGroupAssets(
-		assets.map(normalizeGroupAsset).filter((asset) => asset.href)
+		assets
+			.map(normalizeGroupAsset)
+			.filter((asset) => Boolean(asset.href) || (asset.isDocument && asset.isUnavailable))
 	);
 	const meta = getGroupAssetBucketMeta(bucket);
 	return {

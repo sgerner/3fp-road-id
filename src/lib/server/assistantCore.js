@@ -8,6 +8,7 @@ import {
 	resolveAssistantPageContext
 } from '#lib/server/assistantPageContext.js';
 import { shouldSkipArticleFeedbackInsert } from '#lib/server/learnCatalog.js';
+import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
 import {
 	buildHybridArticleCandidates,
 	inferArticleIntent,
@@ -1598,10 +1599,28 @@ async function searchGuidesSql(
 	for (const candidate of retrieval?.candidates || []) {
 		const article = candidate?.article || {};
 		if (isPlaceholderLearnArticle(article)) continue;
-		const url = normalizeAssistantHref(article.slug ? `/learn/${article.slug}` : '');
+		const features = normalizeObject(candidate?.features);
+		const slugLower = safeTrim(article.slug).toLowerCase();
+		const isStateLawGuide = slugLower === 'safe-passing-laws';
+		const isSafetyReportGuide = slugLower === 'safer-cycling-better-messages';
+		const titleLexical = Number(features.title_lexical || 0);
+		const headingLexical = Number(features.heading_lexical || 0);
+		const chunkLexical = Number(features.chunk_lexical || 0);
+		const isWholeGuideTitleHit =
+			!isStateLawGuide &&
+			!isSafetyReportGuide &&
+			titleLexical >= 0.75 &&
+			headingLexical <= titleLexical;
+		const hasSectionMatch =
+			!candidate?.features ||
+			(chunkLexical >= 0.45 && (!isStateLawGuide || headingLexical > 0) && !isWholeGuideTitleHit);
+		const matchedHeading = hasSectionMatch ? safeTrim(candidate?.best_chunk_heading) : '';
+		const candidateHref = resolveLearnSectionHref(article, matchedHeading);
+		const url = normalizeAssistantHref(
+			candidateHref || (article.slug ? `/learn/${article.slug}` : '')
+		);
 		if (!url) continue;
 
-		const features = normalizeObject(candidate?.features);
 		let reason = 'Published guide in 3 Feet Please Learn.';
 		if (Number(features.location) >= 0.35 && resolvedHint) {
 			reason = `Relevant near ${resolvedHint}.`;
