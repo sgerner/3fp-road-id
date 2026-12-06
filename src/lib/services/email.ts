@@ -9,6 +9,7 @@ export interface SendEmailRequestBody {
 	text?: string;
 	html?: string;
 	replyTo?: string;
+	unsubscribeUrl?: string;
 	tags?: SesEmailTag[];
 	branding?: {
 		brand?: {

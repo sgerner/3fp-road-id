@@ -143,7 +143,12 @@ before(async () => {
 		logLevel: 'error',
 		server: {
 			middlewareMode: true,
-			hmr: { server: httpServer }
+			hmr: false,
+			ws: { server: httpServer },
+			watch: null
+		},
+		optimizeDeps: {
+			entries: ['src/routes/[siteSlug]/+layout.svelte', 'src/routes/[siteSlug]/assets/+page.svelte']
 		},
 		resolve: {
 			alias: {
@@ -176,6 +181,7 @@ before(async () => {
 	});
 	const svelteServerMod = await vite.ssrLoadModule('svelte/server');
 	renderSsr = svelteServerMod.render;
+	await vite.waitForRequestsIdle?.();
 
 	requestListener = async (req, res) => {
 		try {
@@ -225,6 +231,7 @@ after(async () => {
 		vite = null;
 	}
 	if (httpServer) {
+		httpServer.closeAllConnections?.();
 		await new Promise((resolveClose) => httpServer?.close(() => resolveClose(undefined)));
 		httpServer = null;
 	}
@@ -1140,10 +1147,32 @@ test('Playwright verifies /biketempe/assets?panel=files&q=Bylaws hydration, >=44
 
 		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 		const page = await context.newPage();
-		await page.goto(`${httpOrigin}/biketempe/assets?panel=files&q=Bylaws`, {
-			waitUntil: 'networkidle'
+		let sawOutdatedOptimizeDep = false;
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
 		});
-		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		const gotoAssetsReady = async (targetUrl) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(targetUrl, {
+					waitUntil: 'load',
+					timeout: 60_000
+				});
+				if (sawOutdatedOptimizeDep) {
+					await vite?.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
+					timeout: 30_000
+				});
+				return;
+			}
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
+				timeout: 30_000
+			});
+		};
+
+		await gotoAssetsReady(`${httpOrigin}/biketempe/assets?panel=files&q=Bylaws`);
 
 		// Verify hydrated search input, active Files pill, >=44px pill height, and zero overflow
 		const metrics = await page.evaluate(() => {
@@ -1269,10 +1298,7 @@ test('Playwright verifies /biketempe/assets?panel=files&q=Bylaws hydration, >=44
 
 		// Verify mobile 390x844 layout with filtered view
 		await page.setViewportSize({ width: 390, height: 844 });
-		await page.goto(`${httpOrigin}/biketempe/assets?panel=files&q=Bylaws`, {
-			waitUntil: 'networkidle'
-		});
-		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await gotoAssetsReady(`${httpOrigin}/biketempe/assets?panel=files&q=Bylaws`);
 		const mobileOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth <= document.documentElement.clientWidth
 		);

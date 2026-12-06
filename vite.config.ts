@@ -50,6 +50,12 @@ export default defineConfig(({ command }) => ({
 	plugins: [
 		sveltekit({
 			adapter: process.env.DEPLOY_TARGET === 'node' ? adapterNode() : adapter(),
+			csrf: {
+				// Route-scoped CSRF validation runs in src/hooks.server.js so RFC 8058
+				// List-Unsubscribe=One-Click POSTs and HMAC-verified webhooks can omit
+				// browser Origin headers while all other form endpoints enforce same-origin.
+				trustedOrigins: ['*']
+			},
 			preprocess: vitePreprocess(),
 			// Inline small route stylesheets so the first paint does not wait on
 			// another request. The larger shared stylesheet stays cacheable.

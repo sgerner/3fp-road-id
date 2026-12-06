@@ -176,23 +176,7 @@
 	class="bg-surface-950 text-surface-50 border-surface-700 border-b-2 px-4 py-3.5 sm:px-10 lg:px-14"
 	aria-labelledby={bannerHeadingId}
 >
-	{#if !loading && subscriptionStatus === 'unsubscribed'}
-		<div class="border-warning-400 flex flex-col gap-1 border-l-4 pl-3.5 text-sm">
-			<h2
-				id={bannerHeadingId}
-				class="text-surface-50! m-0 text-xs font-black tracking-[0.16em] uppercase"
-			>
-				SMS is opted out for this number
-			</h2>
-			<p class="text-surface-200 m-0 text-xs leading-relaxed">
-				Reply START from the mobile number you used to opt in to rejoin, then manage categories in
-				your
-				<a class="text-primary-300 hover:text-surface-50 font-bold underline" href="/profile"
-					>Profile</a
-				>.
-			</p>
-		</div>
-	{:else if !loading && subscriptionStatus === 'blocked'}
+	{#if !loading && subscriptionStatus === 'blocked'}
 		<div class="border-surface-400 flex flex-col gap-1 border-l-4 pl-3.5 text-sm">
 			<h2
 				id={bannerHeadingId}
@@ -208,6 +192,39 @@
 				>
 				for help.
 			</p>
+		</div>
+	{:else if !loading && subscriptionStatus === 'unsubscribed'}
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<div class="border-warning-400 flex min-w-0 flex-1 flex-col gap-1 border-l-4 pl-3.5 text-sm">
+				<h2
+					id={bannerHeadingId}
+					class="text-surface-50! m-0 text-xs font-black tracking-[0.16em] uppercase"
+				>
+					SMS opted out via STOP
+				</h2>
+				<p class="text-surface-200 m-0 text-xs leading-relaxed">
+					Reply START from your mobile phone or re-check consent online to resume text alerts, or
+					manage categories in your
+					<a class="text-primary-300 hover:text-surface-50 font-bold underline" href="/profile#sms"
+						>Profile</a
+					>.
+				</p>
+				{#if bannerNotice}
+					<p class="text-success-200 m-0 mt-1 text-xs font-bold" role="status">
+						{bannerNotice}
+					</p>
+				{/if}
+			</div>
+
+			<button
+				type="button"
+				class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
+				aria-haspopup="dialog"
+				onclick={openSheet}
+				disabled={loading}
+			>
+				Re-enable SMS
+			</button>
 		</div>
 	{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
@@ -235,6 +252,13 @@
 					class={`m-0 mt-0.5 text-xs leading-snug ${loadError ? 'text-error-200' : 'text-surface-200'}`}
 				>
 					{bannerSummary}
+					{#if !loading && !loadError}
+						Manage all SMS categories in your
+						<a
+							class="text-primary-300 hover:text-surface-50 font-bold underline"
+							href="/profile#sms">Profile</a
+						>.
+					{/if}
 				</p>
 				{#if bannerNotice}
 					<p class="text-success-200 m-0 mt-1 text-xs font-bold" role="status">
@@ -287,6 +311,21 @@
 				Close
 			</button>
 		</div>
+
+		{#if subscriptionStatus === 'unsubscribed'}
+			<div
+				class="border-warning-400 bg-surface-900 flex flex-col gap-1 border-l-4 p-3.5 text-xs"
+				role="status"
+			>
+				<strong class="text-primary-300 font-black tracking-[0.16em] uppercase">
+					SMS opted out via STOP
+				</strong>
+				<p class="text-surface-200 m-0 leading-relaxed">
+					Reply START from your mobile phone or re-check consent below and save to resume text
+					alerts.
+				</p>
+			</div>
+		{/if}
 
 		<div class="border-surface-700 flex flex-col border-t-2">
 			<label
@@ -401,7 +440,7 @@
 		>
 			{#if saving}
 				Saving…
-			{:else if enablingAnyRideCategory}
+			{:else if enablingAnyRideCategory || !hadAnyRideCategory}
 				Save SMS preferences
 			{:else}
 				Turn off ride SMS

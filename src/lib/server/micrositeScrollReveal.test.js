@@ -241,7 +241,7 @@ async function launchChromiumOrSkip(t) {
 			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
 			return null;
 		}
-		return chromium.launch({
+		return await chromium.launch({
 			headless: true,
 			executablePath,
 			args: launchArgs
@@ -324,6 +324,9 @@ before(async () => {
 				}
 			});
 			window.__UNMOUNT_HARNESS = () => unmount(instance);
+			await new Promise((resolveFrame) =>
+				requestAnimationFrame(() => requestAnimationFrame(resolveFrame))
+			);
 			window.__TEST_READY = true;
 		`
 	};
@@ -427,7 +430,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: { server }, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: { server }, watch: null }
 	});
 
 	const { render } = await vite.ssrLoadModule('svelte/server');
@@ -440,6 +443,7 @@ before(async () => {
 		'/src/routes/[siteSlug]/assets/+page.svelte',
 		'/src/routes/[siteSlug]/join/+page.svelte'
 	]);
+	await vite.waitForRequestsIdle?.();
 
 	const fixtures = new Map();
 	let nextFixtureId = 1;
@@ -509,11 +513,25 @@ before(async () => {
 		}
 	};
 
+	/** @type {import('playwright').Browser | null} */
+	let sharedBrowser = null;
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
+		/** @param {any} t */
+		async getBrowser(t) {
+			if (!sharedBrowser || !sharedBrowser.isConnected()) {
+				sharedBrowser = await launchChromiumOrSkip(t);
+			}
+			return sharedBrowser;
+		},
 		async close() {
+			if (sharedBrowser) {
+				await sharedBrowser.close().catch(() => {});
+				sharedBrowser = null;
+			}
 			await vite.close();
 			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(resolveClose));
@@ -545,19 +563,19 @@ async function gotoReadyPage(page, url) {
 		for (let attempt = 0; attempt < 3; attempt++) {
 			sawOutdatedOptimizeDep = false;
 			pageErrors.length = 0;
-			await page.goto(url, { waitUntil: 'networkidle' });
+			await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
 			if (sawOutdatedOptimizeDep) {
 				await sharedHarness.vite.waitForRequestsIdle?.();
 				continue;
 			}
 			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-				timeout: 15_000
+				timeout: 30_000
 			});
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 			return;
 		}
 		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-			timeout: 15_000
+			timeout: 30_000
 		});
 		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 	} finally {
@@ -624,15 +642,28 @@ test('scrollReveal and microsite layout preserve threshold, selector, focus-with
 		/:global\(\.microsite-shell\s+\.microsite-scroll-reveal:focus-within\)/
 	);
 	assert.match(layoutSource, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+	const mobileScrollBackgroundBlocks =
+		layoutSource.match(/\{[^{}]*background-attachment:\s*scroll;[^{}]*\}/g) || [];
+	assert.ok(
+		mobileScrollBackgroundBlocks.length >= 2,
+		'Expected mobile scroll-attached background rules for tenant and advocacy shells'
+	);
+	for (const block of mobileScrollBackgroundBlocks) {
+		assert.match(
+			block,
+			/\banimation:\s*none;/,
+			'Mobile scroll-attached microsite backgrounds must disable non-composited background-position animations so tall sections reveal without main-thread repaint stalls'
+		);
+	}
 });
 
 test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile viewports', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
-	try {
-		const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
+	const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
 
+	try {
 		const viewports = [
 			{ width: 640, height: 400 },
 			{ width: 320, height: 256 },
@@ -731,20 +762,18 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 				vp
 			);
 		}
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shift+Tab focus opacity, and post-blur permanence across templates', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
-	try {
-		const context = await browser.newContext({ viewport: { width: 1024, height: 420 } });
+	const context = await browser.newContext({ viewport: { width: 1024, height: 420 } });
 
+	try {
 		const partnerData = buildPartnerSiteFixture({ postCount: 10, photoCount: 10, assetCount: 5 });
 
 		// 1. Verify initial-viewport targets reveal synchronously with 0ms delay while offscreen targets wait for scroll/focus
@@ -1185,33 +1214,31 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 			},
 			{ width: 1024, height: 420 }
 		);
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('Playwright verifies prefers-reduced-motion: reduce and JavaScript-disabled rendering keep all sections and staggered cards at opacity 1', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
-	try {
-		const partnerData = buildPartnerSiteFixture({ postCount: 12, photoCount: 10, assetCount: 6 });
-		const assetsId = sharedHarness.registerFixture({
-			route: 'assets',
-			data: { ...partnerData, pathname: '/tempe-bicycle-action-group/assets' }
-		});
-		const updatesId = sharedHarness.registerFixture({
-			route: 'updates',
-			data: { ...partnerData, pathname: '/tempe-bicycle-action-group/updates' }
-		});
+	const partnerData = buildPartnerSiteFixture({ postCount: 12, photoCount: 10, assetCount: 6 });
+	const assetsId = sharedHarness.registerFixture({
+		route: 'assets',
+		data: { ...partnerData, pathname: '/tempe-bicycle-action-group/assets' }
+	});
+	const updatesId = sharedHarness.registerFixture({
+		route: 'updates',
+		data: { ...partnerData, pathname: '/tempe-bicycle-action-group/updates' }
+	});
 
-		// 1. prefers-reduced-motion: reduce
-		const reducedContext = await browser.newContext({
-			viewport: { width: 1024, height: 400 },
-			reducedMotion: 'reduce'
-		});
+	// 1. prefers-reduced-motion: reduce
+	const reducedContext = await browser.newContext({
+		viewport: { width: 1024, height: 400 },
+		reducedMotion: 'reduce'
+	});
+	try {
 		const reducedPage = await reducedContext.newPage();
 
 		for (const id of [assetsId, updatesId]) {
@@ -1244,18 +1271,22 @@ test('Playwright verifies prefers-reduced-motion: reduce and JavaScript-disabled
 				'Expected all sections and staggered cards (including offscreen) at opacity 1 and transform none under reduced motion'
 			);
 		}
+	} finally {
 		await reducedContext.close();
+	}
 
-		// 2. JavaScript disabled (SSR output + real stylesheets)
-		const noJsContext = await browser.newContext({
-			viewport: { width: 1024, height: 400 },
-			javaScriptEnabled: false
-		});
+	// 2. JavaScript disabled (SSR output + real stylesheets)
+	const noJsContext = await browser.newContext({
+		viewport: { width: 1024, height: 400 },
+		javaScriptEnabled: false
+	});
+	try {
 		const noJsPage = await noJsContext.newPage();
 
 		for (const id of [assetsId, updatesId]) {
 			await noJsPage.goto(`${sharedHarness.origin}/__test/microsite-route?id=${id}&nojs=1`, {
-				waitUntil: 'networkidle'
+				waitUntil: 'load',
+				timeout: 60_000
 			});
 
 			const noJsMetrics = await noJsPage.evaluate(() => {
@@ -1283,8 +1314,7 @@ test('Playwright verifies prefers-reduced-motion: reduce and JavaScript-disabled
 				'Expected all SSR sections and staggered cards at opacity 1 and transform none when JavaScript is disabled'
 			);
 		}
-		await noJsContext.close();
 	} finally {
-		await browser.close();
+		await noJsContext.close();
 	}
 });

@@ -253,6 +253,50 @@
 			: []
 	);
 
+	const isGroupOwner = $derived(Boolean(data?.is_owner || data?.program_data?.is_owner));
+	/** @type {boolean | null} */
+	let ownerPaymentEmailsOverride = $state(null);
+	let savingOwnerPaymentEmails = $state(false);
+	let ownerPaymentEmailsNotice = $state('');
+	let ownerPaymentEmailsError = $state('');
+	const ownerPaymentEmailsEnabled = $derived(
+		ownerPaymentEmailsOverride !== null
+			? ownerPaymentEmailsOverride
+			: data?.owner_payment_emails_enabled !== false &&
+					data?.program_data?.owner_payment_emails_enabled !== false
+	);
+
+	/**
+	 * @param {boolean} nextEnabled
+	 */
+	async function toggleOwnerPaymentEmails(nextEnabled) {
+		if (savingOwnerPaymentEmails || !slug) return;
+		const previous = ownerPaymentEmailsEnabled;
+		ownerPaymentEmailsOverride = nextEnabled;
+		savingOwnerPaymentEmails = true;
+		ownerPaymentEmailsNotice = '';
+		ownerPaymentEmailsError = '';
+		try {
+			const updated = await api(`/api/groups/${slug}/membership/program`, {
+				method: 'PATCH',
+				body: JSON.stringify({ owner_payment_emails_enabled: nextEnabled })
+			});
+			const resolved =
+				typeof updated?.paymentEmailsEnabled === 'boolean'
+					? updated.paymentEmailsEnabled
+					: nextEnabled;
+			ownerPaymentEmailsOverride = resolved;
+			ownerPaymentEmailsNotice = resolved
+				? 'Owner membership payment alert emails enabled.'
+				: 'Owner membership payment alert emails muted.';
+		} catch (/** @type {any} */ err) {
+			ownerPaymentEmailsOverride = previous;
+			ownerPaymentEmailsError = err?.message || 'Unable to update owner payment email preferences.';
+		} finally {
+			savingOwnerPaymentEmails = false;
+		}
+	}
+
 	// Notification states
 	/** @type {any} */
 	let busy = $state(false);
@@ -399,15 +443,31 @@
 	/** @type {any} */
 	const publicMembershipUrl = $derived(`/groups/${slug}/membership`);
 	const activeTiers = $derived(tiers.filter((tier) => tier.is_active !== false));
+	const hasPendingNewTierDraft = $derived.by(() => {
+		if (String(newTier?.name ?? '').trim() !== '') return true;
+		if (String(newTier?.description ?? '').trim() !== '') return true;
+		if (newTier?.allow_custom_amount === true) return true;
+		if (newTier?.is_default === true) return true;
+		const monthlyDraft = Object.hasOwn(tierPriceDrafts, 'new:monthly_amount_cents')
+			? String(tierPriceDrafts['new:monthly_amount_cents'] ?? '').trim()
+			: '';
+		const annualDraft = Object.hasOwn(tierPriceDrafts, 'new:annual_amount_cents')
+			? String(tierPriceDrafts['new:annual_amount_cents'] ?? '').trim()
+			: '';
+		if (monthlyDraft !== '' || newTier?.monthly_amount_cents !== null) return true;
+		if (annualDraft !== '' || newTier?.annual_amount_cents !== null) return true;
+		return false;
+	});
 	const isProgramDirty = $derived(
-		serializeProgramSetupSnapshot({
-			programState: program,
-			tiersState: tiers,
-			deletedTiers: deletedTierIds,
-			fieldsState: formFields,
-			deletedFields: deletedFieldIds,
-			priceDrafts: tierPriceDrafts
-		}) !== savedSetupSnapshot
+		hasPendingNewTierDraft ||
+			serializeProgramSetupSnapshot({
+				programState: program,
+				tiersState: tiers,
+				deletedTiers: deletedTierIds,
+				fieldsState: formFields,
+				deletedFields: deletedFieldIds,
+				priceDrafts: tierPriceDrafts
+			}) !== savedSetupSnapshot
 	);
 	/** @type {any} */
 	const pendingApplications = $derived(
@@ -852,6 +912,18 @@
 	}
 
 	async function saveProgramAndTiers() {
+		if (hasPendingNewTierDraft) {
+			if (!(newTier.name || '').trim()) {
+				setMessage('', 'Enter a tier name in Stage New Tier or clear its fields before saving.');
+				return;
+			}
+			if (!commitTierPriceDrafts('new', newTier)) {
+				setMessage('', TIER_PRICE_ERROR);
+				return;
+			}
+			createTier();
+		}
+
 		for (const tier of tiers) {
 			if (!commitTierPriceDrafts(tier.id, tier)) {
 				setMessage('', TIER_PRICE_ERROR);
@@ -1495,13 +1567,13 @@
 										<div class="details-grid">
 											{#if member.profile?.email}
 												<div class="detail-item">
-													<IconMail class="h-4 w-4" />
+													<IconMail class="h-4 w-4 shrink-0" />
 													<a href="mailto:{member.profile.email}">{member.profile.email}</a>
 												</div>
 											{/if}
 											{#if member.profile?.phone}
 												<div class="detail-item">
-													<IconPhone class="h-4 w-4" />
+													<IconPhone class="h-4 w-4 shrink-0" />
 													<a href="tel:{member.profile.phone}">{member.profile.phone}</a>
 												</div>
 											{/if}
@@ -2503,6 +2575,54 @@
 						};
 					}}
 				/>
+
+				{#if isGroupOwner}
+					<div
+						class="border-surface-800 bg-surface-950 mt-4 border p-4"
+						data-testid="owner-payment-alerts-control"
+					>
+						<label class="flex min-h-11 cursor-pointer items-start justify-between gap-4">
+							<span class="min-w-0 space-y-1">
+								<span class="block text-sm font-semibold">
+									Email me membership payment alerts
+								</span>
+								<span class="text-surface-300 block text-xs leading-relaxed">
+									Receive owner email notifications when member payments succeed, fail, or renew for
+									{groupInfo?.name || 'this group'}.
+								</span>
+							</span>
+							<span class="flex shrink-0 items-center gap-2 pt-0.5">
+								<input
+									type="checkbox"
+									role="switch"
+									aria-label="Email me membership payment alerts"
+									aria-checked={ownerPaymentEmailsEnabled}
+									checked={ownerPaymentEmailsEnabled}
+									disabled={savingOwnerPaymentEmails}
+									onchange={(event) => toggleOwnerPaymentEmails(event.currentTarget.checked)}
+									data-testid="owner-payment-alerts-toggle"
+								/>
+								<span class="text-xs font-bold tracking-wide uppercase">
+									{savingOwnerPaymentEmails
+										? 'Saving…'
+										: ownerPaymentEmailsEnabled
+											? 'On'
+											: 'Muted'}
+								</span>
+							</span>
+						</label>
+						{#if ownerPaymentEmailsNotice}
+							<p class="text-success-300 mt-2 mb-0 text-xs font-semibold" role="status">
+								{ownerPaymentEmailsNotice}
+							</p>
+						{/if}
+						{#if ownerPaymentEmailsError}
+							<p class="text-error-300 mt-2 mb-0 text-xs font-semibold" role="alert">
+								{ownerPaymentEmailsError}
+							</p>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		</section>
 
@@ -2520,16 +2640,16 @@
 			</div>
 			<button
 				type="button"
-				class="btn preset-filled-primary-500 px-7 py-4"
+				class="btn preset-filled-primary-500 px-4 py-4 whitespace-normal sm:px-7"
 				disabled={!isProgramDirty || busy || savingProgram}
 				onclick={saveProgramAndTiers}
 				data-testid="save-program-and-tiers"
 			>
 				{#if savingProgram}
-					<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+					<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
 					<span>Saving…</span>
 				{:else}
-					<IconSave class="h-4 w-4" />
+					<IconSave class="h-4 w-4 shrink-0" />
 					<span>Save Program and Tiers</span>
 				{/if}
 			</button>
@@ -2950,12 +3070,16 @@
 		align-items: center;
 		flex-wrap: wrap;
 		gap: 0.375rem;
+		min-width: 0;
 		font-size: 0.75rem;
 		color: var(--color-surface-300);
 		margin-top: 0.125rem;
 	}
 
 	.application-email {
+		min-width: 0;
+		max-width: 100%;
+		overflow-wrap: anywhere;
 		color: var(--color-surface-200);
 		font-weight: 500;
 	}
@@ -3038,9 +3162,15 @@
 		align-items: center;
 		gap: 0.375rem;
 		min-width: 0;
+		max-width: 100%;
 	}
 
 	.detail-item a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		min-width: 0;
+		padding-block: 0.375rem;
 		color: inherit;
 		text-decoration: underline;
 		overflow-wrap: anywhere;
@@ -3524,6 +3654,11 @@
 		line-height: 1.4;
 	}
 
+	.membership-manage
+		:global(#membership-panel-program :is(input, select, textarea, button, a, summary)) {
+		scroll-margin-bottom: 7rem;
+	}
+
 	.unified-save-bar {
 		display: flex;
 		flex-wrap: wrap;
@@ -3536,14 +3671,45 @@
 		border: 2px solid var(--card-border);
 	}
 
+	.unified-save-bar :global(.btn) {
+		max-width: 100%;
+		min-width: 0;
+		white-space: normal;
+		text-align: center;
+	}
+
 	.unified-save-bar.dirty {
+		position: sticky;
+		bottom: 0;
+		z-index: 30;
+		background: var(--color-surface-950);
 		border-color: var(--color-primary-500);
+		padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
 	}
 
 	.unified-save-copy {
 		display: flex;
 		flex-direction: column;
 		gap: 0.2rem;
+		min-width: 0;
+		flex: 1 1 14rem;
+	}
+
+	@media (max-width: 639px) {
+		.unified-save-bar.dirty {
+			gap: 0.5rem;
+			padding: 0.625rem 1rem calc(0.625rem + env(safe-area-inset-bottom, 0px));
+		}
+
+		.unified-save-bar.dirty .unified-save-copy span:last-child {
+			display: none;
+		}
+
+		.unified-save-bar.dirty :global(.btn) {
+			width: 100%;
+			justify-content: center;
+			padding-block: 0.75rem;
+		}
 	}
 
 	.empty-state {

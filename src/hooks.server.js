@@ -44,6 +44,31 @@ const redirectCodes = new Set([
 	'ZCwL6ysl'
 ]);
 
+const MUTATING_FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const FORM_CONTENT_TYPES = [
+	'application/x-www-form-urlencoded',
+	'multipart/form-data',
+	'text/plain'
+];
+
+function isFormContentType(contentType) {
+	const type = String(contentType || '')
+		.split(';', 1)[0]
+		.trim()
+		.toLowerCase();
+	return FORM_CONTENT_TYPES.includes(type);
+}
+
+function isOriginlessFormWebhookAllowed(event, pathname) {
+	if (event.request.method !== 'POST') return false;
+	const requestOrigin = event.request.headers.get('origin');
+	if (requestOrigin && requestOrigin !== event.url.origin) return false;
+	if (event.route.id === '/api/groups/[slug]/email/unsubscribe/[token]') return true;
+	if (/^\/api\/groups\/[^/]+\/email\/unsubscribe\/[^/]+\/?$/.test(pathname)) return true;
+	if (pathname.startsWith('/api/webhooks/signalwire')) return true;
+	return false;
+}
+
 function firstHeaderValue(value) {
 	return String(value || '')
 		.split(',')[0]
@@ -64,6 +89,34 @@ function resolveRequestHostname(event) {
 export const handle = async ({ event, resolve }) => {
 	const pathname = event.url.pathname || '/';
 	const forwardedProto = firstHeaderValue(event.request.headers?.get('x-forwarded-proto'));
+	const isProductionRuntime = Boolean(
+		import.meta.env?.PROD || process.env.NODE_ENV === 'production'
+	);
+
+	if (isProductionRuntime && MUTATING_FORM_METHODS.has(event.request.method)) {
+		const contentType = event.request.headers.get('content-type');
+		const requestOrigin = event.request.headers.get('origin');
+		if (
+			(!contentType || isFormContentType(contentType)) &&
+			requestOrigin !== event.url.origin &&
+			!isOriginlessFormWebhookAllowed(event, pathname)
+		) {
+			const message = `Cross-site ${event.request.method} form submissions are forbidden`;
+			const csrfResponse =
+				event.request.headers.get('accept') === 'application/json'
+					? Response.json({ message }, { status: 403 })
+					: new Response(message, {
+							status: 403,
+							headers: { 'content-type': 'text/plain; charset=utf-8' }
+						});
+			applySecurityAndFramingHeaders(csrfResponse.headers, pathname, {
+				protocol: event.url.protocol,
+				forwardedProto
+			});
+			return csrfResponse;
+		}
+	}
+
 	const path = pathname.slice(1); // remove leading slash
 	if (redirectCodes.has(path)) {
 		const redirectResponse = new Response(null, {
@@ -111,10 +164,18 @@ export const handle = async ({ event, resolve }) => {
 		routeId === '/api/v1/code/[code]' ||
 		routeId === '/api/v1/code/[code]/claim' ||
 		routeId?.startsWith('/api/v1/road-id-profile') ||
+		routeId === '/api/groups/[slug]/email/unsubscribe/[token]' ||
 		hasMembershipHandoff
 	) {
 		response.headers.set('cache-control', 'private, no-store');
 		response.headers.set('referrer-policy', 'no-referrer');
+	}
+	if (
+		routeId === '/groups/[slug]/email/unsubscribe/[token]' ||
+		routeId === '/groups/[slug]/manage/membership/unsubscribe-owner-payments'
+	) {
+		response.headers.set('cache-control', 'private, no-store');
+		response.headers.set('referrer-policy', 'same-origin');
 	}
 	if (
 		routeId === '/api/auth/session' ||

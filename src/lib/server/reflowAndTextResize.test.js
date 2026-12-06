@@ -867,7 +867,10 @@ before(async () => {
 								ownedGroups: [],
 								claimedCodes: data?.claimedCodes ?? [],
 								isMicrosite: false,
-								turnstileEnabled: data?.turnstileEnabled !== false
+								turnstileEnabled:
+									data?.turnstileEnabled !== undefined
+										? data.turnstileEnabled !== false
+										: data?.turnstile_enabled !== false
 							},
 							children: rootChildren
 						}
@@ -1579,6 +1582,741 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 		assert.equal(triptychCols, 3, 'Expected 3-column Get involved triptych on desktop 100%');
 	} finally {
 		await context.close();
+	}
+});
+
+/**
+ * Builds `/groups/[slug]/membership` fixtures covering guest free, guest paid,
+ * signed-in join (custom amount), `private_request` intake, and active-member upgrade states.
+ */
+function buildMembershipRouteFixtures() {
+	const group = {
+		id: 'group-tbag',
+		slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		logo_url: SVG_LOGO
+	};
+	const tiers = [
+		{
+			id: 'tier-free',
+			name: 'Community Rider',
+			description: 'Free neighborhood ride updates and advocacy alerts.',
+			amount_cents: 0,
+			monthly_amount_cents: 0,
+			annual_amount_cents: null,
+			billing_type: 'one_time',
+			allow_custom_amount: false,
+			min_amount_cents: null,
+			is_default: true,
+			is_active: true
+		},
+		{
+			id: 'tier-paid',
+			name: 'Sustaining Advocate',
+			description: 'Supports commuter lights, yard signs, and bike valet.',
+			amount_cents: 1500,
+			monthly_amount_cents: 1500,
+			annual_amount_cents: 15000,
+			billing_type: 'recurring',
+			allow_custom_amount: false,
+			min_amount_cents: null,
+			is_default: false,
+			is_active: true
+		},
+		{
+			id: 'tier-custom',
+			name: 'Open Road Patron',
+			description: 'Choose your monthly or annual sustaining contribution.',
+			amount_cents: 0,
+			monthly_amount_cents: 0,
+			annual_amount_cents: 0,
+			billing_type: 'recurring',
+			allow_custom_amount: true,
+			min_amount_cents: 500,
+			is_default: false,
+			is_active: true
+		}
+	];
+
+	const baseProgram = {
+		id: 'prog-tbag',
+		enabled: true,
+		access_mode: 'public',
+		contribution_mode: 'paid',
+		cta_label: 'Join',
+		default_tier_id: 'tier-free',
+		policy_markdown:
+			'Members agree to ride safely and follow local traffic laws. Full details at https://biketempe.example.org/membership/policy-and-conduct-guidelines.',
+		policy_version: 2
+	};
+
+	const stripeConnection = {
+		connected: true,
+		charges_enabled: true,
+		payouts_enabled: true,
+		stripe_account_id: 'acct_test_123'
+	};
+
+	const customFormFields = [
+		{
+			id: 'field-text',
+			field_type: 'text',
+			label: 'Neighborhood or cross streets',
+			help_text: 'Helps connect you with nearby ride marshals.',
+			required: true,
+			active: true
+		},
+		{
+			id: 'field-number',
+			field_type: 'number',
+			label: 'Years riding in the East Valley',
+			help_text: '',
+			required: false,
+			active: true
+		},
+		{
+			id: 'field-date',
+			field_type: 'date',
+			label: 'Preferred orientation date',
+			help_text: '',
+			required: false,
+			active: true
+		},
+		{
+			id: 'field-email',
+			field_type: 'email',
+			label: 'Alternate emergency email',
+			help_text: '',
+			required: false,
+			active: true
+		},
+		{
+			id: 'field-phone',
+			field_type: 'phone',
+			label: 'Day-of-ride SMS number',
+			help_text: 'Used only for route weather cancellations.',
+			required: true,
+			active: true
+		},
+		{
+			id: 'field-select',
+			field_type: 'select',
+			label: 'Primary riding pace',
+			help_text: '',
+			options_json: ['Social no-drop (10-12 mph)', 'Commuter cruise (13-15 mph)'],
+			required: true,
+			active: true
+		},
+		{
+			id: 'field-multiselect',
+			field_type: 'multiselect',
+			label: 'Volunteer interests',
+			help_text: '',
+			options_json: ['Bike valet crew', 'Corridor safety counts'],
+			required: false,
+			active: true
+		},
+		{
+			id: 'field-checkbox',
+			field_type: 'checkbox',
+			label: 'Agree to no-drop ride etiquette',
+			help_text: '',
+			required: true,
+			active: true
+		},
+		{
+			id: 'field-textarea',
+			field_type: 'textarea',
+			label: 'What street safety improvements matter most to you?',
+			help_text: '',
+			required: false,
+			active: true
+		}
+	];
+
+	return {
+		unclaimedHandoff: {
+			pathname: '/groups/tempe-bicycle-action-group/membership',
+			data: {
+				group: {
+					...group,
+					website_url: 'https://biketempe.example.org/membership/how-to-join-and-volunteer',
+					how_to_join_instructions:
+						'Join rides at https://biketempe.example.org/calendar/first-friday-community-rollout or email membership@biketempe.example.org.'
+				},
+				is_claimed: false,
+				turnstile_enabled: false,
+				current_user_id: null,
+				current_user_email: '',
+				current_user_profile: null,
+				program_data: {
+					group,
+					program: null,
+					tiers: [],
+					stripe_connection: null,
+					form_fields: []
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
+		guestFree: {
+			pathname: '/groups/tempe-bicycle-action-group/membership',
+			data: {
+				group,
+				is_claimed: true,
+				turnstile_enabled: false,
+				current_user_id: null,
+				current_user_email: '',
+				current_user_profile: null,
+				program_data: {
+					group,
+					program: { ...baseProgram, default_tier_id: 'tier-free' },
+					tiers,
+					stripe_connection: stripeConnection,
+					form_fields: []
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
+		guestPaid: {
+			pathname: '/groups/tempe-bicycle-action-group/membership?tier=tier-custom',
+			data: {
+				group,
+				is_claimed: true,
+				turnstile_enabled: false,
+				current_user_id: null,
+				current_user_email: '',
+				current_user_profile: null,
+				program_data: {
+					group,
+					program: { ...baseProgram, default_tier_id: 'tier-paid' },
+					tiers,
+					stripe_connection: stripeConnection,
+					form_fields: []
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
+		joinCustom: {
+			pathname: '/groups/tempe-bicycle-action-group/membership?tier=tier-custom',
+			data: {
+				group,
+				is_claimed: true,
+				turnstile_enabled: false,
+				currentUser: { id: 'user-rider', email: 'rider@3fp.org' },
+				current_user_id: 'user-rider',
+				current_user_email: 'rider@3fp.org',
+				current_user_profile: {
+					full_name: 'Jordan Rivera',
+					email: 'rider@3fp.org',
+					phone: '480-555-0192'
+				},
+				program_data: {
+					group,
+					program: baseProgram,
+					tiers,
+					stripe_connection: stripeConnection,
+					form_fields: []
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
+		privateRequest: {
+			pathname: '/groups/tempe-bicycle-action-group/membership',
+			data: {
+				group,
+				is_claimed: true,
+				turnstile_enabled: false,
+				currentUser: { id: 'user-applicant', email: 'applicant@3fp.org' },
+				current_user_id: 'user-applicant',
+				current_user_email: 'applicant@3fp.org',
+				current_user_profile: {
+					full_name: 'Samira Patel',
+					email: 'applicant@3fp.org',
+					phone: '480-555-0177'
+				},
+				program_data: {
+					group,
+					program: {
+						...baseProgram,
+						access_mode: 'private_request',
+						contribution_mode: 'donation'
+					},
+					tiers,
+					stripe_connection: stripeConnection,
+					form_fields: customFormFields
+				},
+				my_memberships: [],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		},
+		activeMember: {
+			pathname: '/groups/tempe-bicycle-action-group/membership',
+			data: {
+				group,
+				is_claimed: true,
+				turnstile_enabled: false,
+				currentUser: { id: 'user-member', email: 'member@3fp.org' },
+				current_user_id: 'user-member',
+				current_user_email: 'member@3fp.org',
+				current_user_profile: {
+					full_name: 'Alex Rivera-Montgomery',
+					email: 'member@3fp.org',
+					phone: '480-555-0144'
+				},
+				has_stripe_subscription: false,
+				program_data: {
+					group,
+					program: baseProgram,
+					tiers,
+					stripe_connection: stripeConnection,
+					form_fields: []
+				},
+				my_memberships: [
+					{
+						id: 'mem-active-1',
+						tier_id: 'tier-free',
+						status: 'active',
+						interval_unit: 'month',
+						started_at: '2026-02-01T12:00:00Z',
+						renews_at: '2026-06-01T12:00:00Z',
+						cancel_at_period_end: false
+					}
+				],
+				my_applications: [],
+				my_tier_change_requests: []
+			}
+		}
+	};
+}
+
+test('membership page contains mobile grids, sibling custom inputs, Current badges, and high-contrast custom fields at 360x800 and 375x667', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const fixtures = buildMembershipRouteFixtures();
+	const mobileViewports = [
+		{ width: 360, height: 800 },
+		{ width: 375, height: 667 }
+	];
+
+	for (const viewport of mobileViewports) {
+		const context = await browser.newContext({ viewport, reducedMotion: 'reduce' });
+		try {
+			const { page } = await createIsolatedPage(context);
+			await page.bringToFront();
+
+			/**
+			 * @param {{ pathname: string, data: Record<string, unknown> }} variant
+			 * @param {'dark' | 'light'} [theme]
+			 */
+			const mountMembershipState = async (variant, theme = 'dark') => {
+				await page.evaluate(
+					async ({ pathname, data, isDark }) => {
+						document.documentElement.classList.toggle('dark', isDark);
+						const fn = Reflect.get(globalThis, '__renderRoute');
+						if (typeof fn !== 'function') {
+							throw new Error('Missing globalThis.__renderRoute');
+						}
+						await fn({
+							routeKey: '/groups/tempe-bicycle-action-group/membership',
+							pathname,
+							useLearnLayout: false,
+							data,
+							fontScale: '100%'
+						});
+					},
+					{ pathname: variant.pathname, data: variant.data, isDark: theme === 'dark' }
+				);
+			};
+
+			// 1. Unclaimed handoff, guest free, guest paid (with custom amount), and signed-in join states
+			for (const [stateName, variant] of /** @type {const} */ ([
+				['unclaimedHandoff', fixtures.unclaimedHandoff],
+				['guestFree', fixtures.guestFree],
+				['guestPaid', fixtures.guestPaid],
+				['joinCustom', fixtures.joinCustom]
+			])) {
+				await mountMembershipState(variant, 'dark');
+				const report = await auditPageLayout(page);
+				assert.equal(
+					report.documentScrollWidth,
+					report.viewportWidth,
+					`Expected scrollWidth === clientWidth for ${stateName} at ${viewport.width}x${viewport.height}; clipped=${JSON.stringify(report.clippedElements)}`
+				);
+				assert.deepEqual(
+					report.clippedElements,
+					[],
+					`Expected zero clipped elements for ${stateName} at ${viewport.width}x${viewport.height}`
+				);
+
+				if (stateName === 'guestFree' || stateName === 'guestPaid') {
+					const magicBtnCheck = await page.evaluate(() => {
+						const btn = document.querySelector('[data-testid="guest-magic-link-submit"]');
+						if (!(btn instanceof HTMLElement)) return null;
+						const rect = btn.getBoundingClientRect();
+						return {
+							whiteSpace: window.getComputedStyle(btn).whiteSpace,
+							left: rect.left,
+							right: rect.right,
+							viewportWidth: document.documentElement.clientWidth
+						};
+					});
+					assert.ok(magicBtnCheck, `Expected guest magic-link button in ${stateName}`);
+					assert.equal(magicBtnCheck.whiteSpace, 'normal');
+					assert.ok(
+						magicBtnCheck.left >= 0 && magicBtnCheck.right <= magicBtnCheck.viewportWidth,
+						`Expected guest magic-link button inside viewport in ${stateName}`
+					);
+				}
+
+				if (stateName === 'guestPaid' || stateName === 'joinCustom') {
+					const customShellCheck = await page.evaluate(() => {
+						const nestedInputs = document.querySelectorAll('button input').length;
+						const customInput = document.querySelector('input.custom-input');
+						const shell = customInput?.closest('.tier-card-shell');
+						const siblingButton = shell?.querySelector(':scope > button.tier-card');
+						const siblingWrapper = shell?.querySelector(':scope > .custom-amount-wrapper');
+						const inputBox = customInput
+							? window.getComputedStyle(customInput.closest('.custom-amount-input') || customInput)
+							: null;
+						return {
+							nestedInputs,
+							hasShell: Boolean(shell),
+							hasSiblingButton: Boolean(siblingButton),
+							hasSiblingWrapper: Boolean(siblingWrapper),
+							borderRadius: inputBox?.borderRadius ?? ''
+						};
+					});
+					assert.equal(
+						customShellCheck.nestedInputs,
+						0,
+						`Expected zero <input> inside <button> in ${stateName}`
+					);
+					assert.equal(customShellCheck.hasShell, true);
+					assert.equal(customShellCheck.hasSiblingButton, true);
+					assert.equal(customShellCheck.hasSiblingWrapper, true);
+					assert.equal(customShellCheck.borderRadius, '0px');
+				}
+			}
+
+			// 2. Active-member state (both monthly & annual intervals + custom-amount upgrade tier selected)
+			await mountMembershipState(fixtures.activeMember, 'dark');
+			await page
+				.locator('.change-tiers-section button.tier-card', { hasText: 'Open Road Patron' })
+				.click();
+
+			for (const intervalLabel of ['Monthly', 'Annual']) {
+				await page
+					.locator('.change-tiers-section .billing-option', { hasText: intervalLabel })
+					.click();
+				const activeReport = await auditPageLayout(page);
+				assert.equal(
+					activeReport.documentScrollWidth,
+					activeReport.viewportWidth,
+					`Expected scrollWidth === clientWidth for activeMember (${intervalLabel}) at ${viewport.width}x${viewport.height}`
+				);
+				assert.deepEqual(
+					activeReport.clippedElements,
+					[],
+					`Expected zero clipped elements for activeMember (${intervalLabel}) at ${viewport.width}x${viewport.height}`
+				);
+
+				const activeClippingCheck = await page.evaluate(() => {
+					const card = document.querySelector('.active-membership-card');
+					if (!(card instanceof HTMLElement)) return null;
+					const cardRect = card.getBoundingClientRect();
+					const nestedInputs = card.querySelectorAll('button input').length;
+					const badge = card.querySelector('.current-badge');
+					const badgeInHeader = Boolean(badge?.closest('.tier-card-header'));
+					const badgePos = badge ? window.getComputedStyle(badge).position : '';
+					const targets = Array.from(
+						card.querySelectorAll('.tier-period, .custom-suffix, .current-badge')
+					);
+					/** @type {string[]} */
+					const clipped = [];
+					for (const el of targets) {
+						const rect = el.getBoundingClientRect();
+						if (rect.left < cardRect.left - 0.5 || rect.right > cardRect.right + 0.5) {
+							clipped.push(`${el.className}:${(el.textContent || '').trim()}`);
+						}
+					}
+					return {
+						nestedInputs,
+						badgeCount: badge ? 1 : 0,
+						badgeInHeader,
+						badgePos,
+						targetCount: targets.length,
+						clipped
+					};
+				});
+				assert.ok(activeClippingCheck, 'Expected .active-membership-card');
+				assert.equal(activeClippingCheck.nestedInputs, 0);
+				assert.equal(activeClippingCheck.badgeCount, 1);
+				assert.equal(activeClippingCheck.badgeInHeader, true);
+				assert.notEqual(activeClippingCheck.badgePos, 'absolute');
+				assert.ok(activeClippingCheck.targetCount >= 3);
+				assert.deepEqual(
+					activeClippingCheck.clipped,
+					[],
+					`Expected 0px clipping of /month, /year, and Current badge at ${viewport.width}x${viewport.height}`
+				);
+			}
+
+			// 3. Private-request intake custom fields across dark & light modes
+			for (const theme of /** @type {const} */ (['dark', 'light'])) {
+				await mountMembershipState(fixtures.privateRequest, theme);
+				const privateReport = await auditPageLayout(page);
+				assert.equal(
+					privateReport.documentScrollWidth,
+					privateReport.viewportWidth,
+					`Expected scrollWidth === clientWidth for privateRequest (${theme}) at ${viewport.width}x${viewport.height}`
+				);
+				assert.deepEqual(privateReport.clippedElements, []);
+
+				const customFieldAudit = await page.evaluate(() => {
+					const canvas = document.createElement('canvas');
+					canvas.width = 1;
+					canvas.height = 1;
+					const ctx = canvas.getContext('2d', { willReadFrequently: true });
+					if (!ctx) throw new Error('Expected 2d canvas context');
+
+					/**
+					 * @param {string} cssColor
+					 * @returns {[number, number, number]}
+					 */
+					const toRgb = (cssColor) => {
+						ctx.clearRect(0, 0, 1, 1);
+						ctx.fillStyle = '#000000';
+						ctx.fillStyle = cssColor;
+						ctx.fillRect(0, 0, 1, 1);
+						const data = ctx.getImageData(0, 0, 1, 1).data;
+						return [data[0], data[1], data[2]];
+					};
+
+					/**
+					 * @param {[number, number, number]} rgb
+					 */
+					const luminance = ([r, g, b]) => {
+						const chan = [r, g, b].map((v) => {
+							const s = v / 255;
+							return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+						});
+						return 0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2];
+					};
+
+					/**
+					 * @param {[number, number, number]} fg
+					 * @param {[number, number, number]} bg
+					 */
+					const contrastRatio = (fg, bg) => {
+						const l1 = luminance(fg);
+						const l2 = luminance(bg);
+						const lighter = Math.max(l1, l2);
+						const darker = Math.min(l1, l2);
+						return (lighter + 0.05) / (darker + 0.05);
+					};
+
+					const probe = document.createElement('div');
+					probe.style.backgroundColor = 'var(--color-surface-950)';
+					probe.style.color = 'var(--color-surface-50)';
+					probe.style.border = '2px solid var(--color-primary-500)';
+					probe.style.outlineColor = 'var(--color-secondary-500)';
+					probe.style.caretColor = 'var(--color-surface-400)';
+					document.body.appendChild(probe);
+					const probeStyle = window.getComputedStyle(probe);
+					const expectedBg = toRgb(probeStyle.backgroundColor);
+					const expectedFg = toRgb(probeStyle.color);
+					const expectedFocusBorder = toRgb(probeStyle.borderTopColor);
+					const expectedSecondary500 = toRgb(probeStyle.outlineColor);
+					const expectedSurface400 = toRgb(probeStyle.caretColor);
+					probe.remove();
+
+					const phoneInput = document.getElementById('custom-field-field-phone');
+					const phoneType = phoneInput instanceof HTMLInputElement ? phoneInput.type : '';
+
+					const controls = Array.from(
+						document.querySelectorAll(
+							'.custom-field input:not([type="checkbox"]), .custom-field select, .custom-field textarea'
+						)
+					);
+					const controlResults = controls.map((el) => {
+						const style = window.getComputedStyle(el);
+						const bg = toRgb(style.backgroundColor);
+						const fg = toRgb(style.color);
+						const placeholderColor =
+							el instanceof HTMLSelectElement ||
+							(el instanceof HTMLInputElement && el.type === 'date')
+								? expectedSurface400
+								: toRgb(window.getComputedStyle(el, '::placeholder').color);
+						if (el instanceof HTMLElement) el.focus();
+						const focusBorder = toRgb(window.getComputedStyle(el).borderTopColor);
+						return {
+							id: el.id,
+							bgMatchesSurface950: bg.every((c, idx) => Math.abs(c - expectedBg[idx]) <= 2),
+							fgMatchesSurface50: fg.every((c, idx) => Math.abs(c - expectedFg[idx]) <= 2),
+							placeholderMatchesSurface400: placeholderColor.every(
+								(c, idx) => Math.abs(c - expectedSurface400[idx]) <= 2
+							),
+							focusMatchesPrimary500: focusBorder.every(
+								(c, idx) => Math.abs(c - expectedFocusBorder[idx]) <= 2
+							),
+							contrast: contrastRatio(fg, bg),
+							borderWidth: style.borderTopWidth,
+							borderRadius: style.borderTopLeftRadius,
+							colorScheme: style.colorScheme
+						};
+					});
+
+					const checkboxChecks = Array.from(
+						document.querySelectorAll('.custom-field .checkbox-item')
+					).map((item) => {
+						const input = item.querySelector('input[type="checkbox"]');
+						const el = item.querySelector('.checkbox-check');
+						if (!el || !(input instanceof HTMLInputElement)) {
+							throw new Error('Expected checkbox input and .checkbox-check');
+						}
+						const style = window.getComputedStyle(el);
+						const uncheckedBg = toRgb(style.backgroundColor);
+						input.click();
+						const checkedBg = toRgb(window.getComputedStyle(el).backgroundColor);
+						input.click();
+						return {
+							borderRadius: style.borderTopLeftRadius,
+							bgMatchesSurface950: uncheckedBg.every(
+								(c, idx) => Math.abs(c - expectedBg[idx]) <= 2
+							),
+							checkedMatchesSecondary500: checkedBg.every(
+								(c, idx) => Math.abs(c - expectedSecondary500[idx]) <= 2
+							)
+						};
+					});
+					const checkboxLabels = Array.from(
+						document.querySelectorAll('.custom-field .checkbox-item')
+					).map((row) => {
+						const labelSpan = row.querySelector('span:last-child');
+						const rowBg = toRgb(window.getComputedStyle(row).backgroundColor);
+						const labelFg = toRgb(window.getComputedStyle(labelSpan || row).color);
+						return {
+							contrast: contrastRatio(labelFg, rowBg),
+							borderRadius: window.getComputedStyle(row).borderTopLeftRadius
+						};
+					});
+
+					return {
+						phoneType,
+						controlCount: controlResults.length,
+						controlResults,
+						checkboxChecks,
+						checkboxLabels
+					};
+				});
+
+				assert.equal(
+					customFieldAudit.phoneType,
+					'tel',
+					'Expected phone custom field to use type="tel"'
+				);
+				assert.equal(
+					customFieldAudit.controlCount,
+					7,
+					'Expected 7 text/number/date/email/tel/select/textarea controls'
+				);
+				for (const ctrl of customFieldAudit.controlResults) {
+					assert.equal(
+						ctrl.bgMatchesSurface950,
+						true,
+						`Expected surface-950 background on ${ctrl.id} in ${theme} mode`
+					);
+					assert.equal(
+						ctrl.fgMatchesSurface50,
+						true,
+						`Expected surface-50 text on ${ctrl.id} in ${theme} mode`
+					);
+					assert.equal(
+						ctrl.placeholderMatchesSurface400,
+						true,
+						`Expected surface-400 placeholder on ${ctrl.id} in ${theme} mode`
+					);
+					assert.equal(
+						ctrl.focusMatchesPrimary500,
+						true,
+						`Expected primary-500 focus border on ${ctrl.id} in ${theme} mode`
+					);
+					assert.ok(
+						ctrl.contrast >= 15,
+						`Expected >= 15:1 contrast on ${ctrl.id} in ${theme} mode, got ${ctrl.contrast.toFixed(2)}:1`
+					);
+					assert.equal(ctrl.borderWidth, '2px');
+					assert.equal(ctrl.borderRadius, '0px');
+					assert.equal(ctrl.colorScheme, 'dark');
+				}
+				for (const chk of customFieldAudit.checkboxChecks) {
+					assert.equal(chk.borderRadius, '0px');
+					assert.equal(chk.bgMatchesSurface950, true);
+					assert.equal(
+						chk.checkedMatchesSecondary500,
+						true,
+						`Expected secondary-500 violet checked fill in ${theme} mode`
+					);
+				}
+				for (const lbl of customFieldAudit.checkboxLabels) {
+					assert.equal(lbl.borderRadius, '0px');
+					assert.ok(
+						lbl.contrast >= 15,
+						`Expected >= 15:1 checkbox label contrast in ${theme} mode`
+					);
+				}
+			}
+		} finally {
+			await context.close();
+		}
+	}
+
+	// Verify tablet 2-column .tiers-grid (768x1024) and desktop 2-column .membership-layout (1280x800)
+	for (const [width, height, expectedLayoutCols, expectedTierCols] of /** @type {const} */ ([
+		[768, 1024, 1, 2],
+		[1280, 800, 2, 1]
+	])) {
+		const context = await browser.newContext({ viewport: { width, height } });
+		try {
+			const { page } = await createIsolatedPage(context);
+			await page.evaluate(async ({ pathname, data }) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				if (typeof fn === 'function') {
+					await fn({
+						routeKey: '/groups/tempe-bicycle-action-group/membership',
+						pathname,
+						useLearnLayout: false,
+						data,
+						fontScale: '100%'
+					});
+				}
+			}, fixtures.guestPaid);
+			const gridTracks = await page.evaluate(() => {
+				const layout = document.querySelector('.membership-layout');
+				const tiersGrid = document.querySelector('.tiers-grid');
+				const layoutCols = layout ? window.getComputedStyle(layout).gridTemplateColumns : '';
+				const tierCols = tiersGrid ? window.getComputedStyle(tiersGrid).gridTemplateColumns : '';
+				return {
+					layoutTrackCount: (layoutCols.match(/\d+(?:\.\d+)?px/g) || []).length,
+					tierTrackCount: (tierCols.match(/\d+(?:\.\d+)?px/g) || []).length
+				};
+			});
+			assert.equal(gridTracks.layoutTrackCount, expectedLayoutCols);
+			assert.equal(gridTracks.tierTrackCount, expectedTierCols);
+		} finally {
+			await context.close();
+		}
 	}
 });
 
