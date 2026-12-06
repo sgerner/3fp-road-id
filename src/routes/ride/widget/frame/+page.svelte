@@ -811,7 +811,7 @@
 			<div class="map-wrap">
 				<DirectoryMapExplorer
 					variant="widget"
-					cluster={false}
+					cluster={true}
 					regionLabel="Ride directory map"
 					items={widgetMapItems}
 					itemNounSingular="ride"

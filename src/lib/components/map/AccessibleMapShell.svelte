@@ -514,13 +514,13 @@
 		{/if}
 	</div>
 
-	{#if !skipTargetId}
-		<div id={fallbackSkipTargetId} tabindex="-1" class="sr-only">
-			End of {trimmedRegionLabel || 'map'} controls
-		</div>
-	{/if}
-
 	{#if afterCanvas}
 		{@render afterCanvas()}
+	{/if}
+
+	{#if !skipTargetId}
+		<div id={fallbackSkipTargetId} data-map-skip-target tabindex="-1" class="sr-only">
+			End of {trimmedRegionLabel || 'map'} controls
+		</div>
 	{/if}
 </div>

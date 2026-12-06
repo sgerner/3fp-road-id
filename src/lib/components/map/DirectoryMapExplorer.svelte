@@ -115,7 +115,37 @@
 	let modalCloseBtn = $state<HTMLButtonElement | null>(null);
 	let previousFocusEl: HTMLElement | null = null;
 	let lastSelectionFromKeyboard = false;
+	let pendingKeyboardFocusItemId: string | null = null;
 	let isAdjustingPinFocus = false;
+
+	function focusInlineSkipTarget(triggerEl: HTMLElement): boolean {
+		if (typeof document === 'undefined') return false;
+		const shell = triggerEl.closest('.accessible-map-shell');
+		if (!shell) return false;
+		const skipLink = shell.querySelector<HTMLAnchorElement>('a.skip-map-controls[href^="#"]');
+		const targetId = skipLink?.getAttribute('href')?.slice(1) ?? '';
+		const target =
+			(targetId ? document.getElementById(targetId) : null) ??
+			shell.querySelector<HTMLElement>('[data-map-skip-target]');
+		if (!(target instanceof HTMLElement)) return false;
+		target.focus({ preventScroll: true });
+		return document.activeElement === target;
+	}
+
+	function focusInspectorPrimaryAction(sheetEl: HTMLElement | null) {
+		if (!sheetEl) return;
+		const primaryAction = sheetEl.querySelector<HTMLElement>(
+			'[data-inspector-actions] a[href], [data-inspector-actions] button:not([disabled])'
+		);
+		primaryAction?.focus({ preventScroll: true });
+	}
+
+	function handleInspectorKeydown(event: KeyboardEvent, surfaceMode: 'inline' | 'modal') {
+		if (event.key !== 'Escape' || !selectedItem) return;
+		event.preventDefault();
+		event.stopPropagation();
+		clearSelection(surfaceMode);
+	}
 
 	function syncModalOverflowState() {
 		if (!modalBodyEl) {
@@ -213,6 +243,7 @@
 			accentColor?: string;
 			onActivate: (fromKeyboard?: boolean) => void;
 			onFocus?: (el: HTMLButtonElement) => void;
+			onEscape?: (el: HTMLButtonElement) => boolean;
 		},
 		coarse: boolean
 	) {
@@ -244,6 +275,12 @@
 				btn.addEventListener('keypress', (event) => {
 					event.stopPropagation();
 				});
+				btn.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && opts.onEscape?.(btn)) {
+						event.preventDefault();
+						event.stopPropagation();
+					}
+				});
 				btn.addEventListener('click', (event) => {
 					if (event.detail === 0) {
 						event.stopPropagation();
@@ -267,14 +304,19 @@
 		L: LeafletModule,
 		count: number,
 		coarse: boolean,
-		onActivate?: () => void
+		opts: {
+			onActivate?: () => void;
+			onFocus?: (el: HTMLButtonElement) => void;
+			onEscape?: (el: HTMLButtonElement) => boolean;
+		} = {}
 	) {
 		const label = formatClusterAriaLabel(count, itemNounSingular, itemNounPlural);
 		const size: [number, number] = coarse ? [44, 44] : [40, 40];
 		const anchor: [number, number] = coarse ? [22, 22] : [20, 20];
+		const isWidget = variant === 'widget';
 		const ClusterIcon = L.Icon.extend({
 			options: {
-				className: 'map-cluster-btn',
+				className: isWidget ? 'map-cluster-btn widget-cluster-btn' : 'map-cluster-btn',
 				iconSize: size,
 				iconAnchor: anchor
 			},
@@ -283,17 +325,29 @@
 				btn.type = 'button';
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-cluster-btn');
+				if (isWidget) {
+					btn.classList.add('widget-cluster-btn');
+				}
 				btn.setAttribute('aria-label', label);
 				// Prevent duplicate activation on Enter when native button dispatches click
 				btn.addEventListener('keypress', (event) => {
 					event.stopPropagation();
 				});
+				btn.addEventListener('keydown', (event) => {
+					if (event.key === 'Escape' && opts.onEscape?.(btn)) {
+						event.preventDefault();
+						event.stopPropagation();
+					}
+				});
 				btn.addEventListener('click', (event) => {
-					if (event.detail === 0 && onActivate) {
+					if (event.detail === 0 && opts.onActivate) {
 						event.stopPropagation();
 						if (btn.style.opacity === '0') return;
-						onActivate();
+						opts.onActivate();
 					}
+				});
+				btn.addEventListener('focus', () => {
+					opts.onFocus?.(btn);
 				});
 				const span = document.createElement('span');
 				span.setAttribute('aria-hidden', 'true');
@@ -312,24 +366,48 @@
 		if (cluster && typeof L.markerClusterGroup === 'function') {
 			const group = L.markerClusterGroup({
 				animate: !prefersReducedMotion(),
-				removeOutsideVisibleBounds: true,
+				removeOutsideVisibleBounds: false,
 				showCoverageOnHover: false,
 				iconCreateFunction: (clusterNode: ClusterNode) =>
-					createClusterButtonIcon(L, clusterNode.getChildCount(), isCoarsePointer, () => {
-						let bottom = clusterNode;
-						while (bottom._childClusters && bottom._childClusters.length === 1) {
-							bottom = bottom._childClusters[0];
+					createClusterButtonIcon(L, clusterNode.getChildCount(), isCoarsePointer, {
+						onActivate: () => {
+							let bottom = clusterNode;
+							while (bottom._childClusters && bottom._childClusters.length === 1) {
+								bottom = bottom._childClusters[0];
+							}
+							const maxZoom = map.getMaxZoom?.() ?? 19;
+							if (
+								bottom._zoom === maxZoom &&
+								bottom.getChildCount() === clusterNode.getChildCount()
+							) {
+								clusterNode.spiderfy?.();
+							} else {
+								clusterNode.zoomToBounds?.();
+							}
+							map.getContainer?.()?.focus({ preventScroll: true });
+						},
+						onFocus: (btn) => {
+							if (isAdjustingPinFocus || !btn.matches?.(':focus-visible')) return;
+							const coords = clusterNode.getLatLng?.();
+							if (!coords) return;
+							isAdjustingPinFocus = true;
+							try {
+								if (expanded && modalCtx?.map === map) {
+									panModalPointIntoView(modalCtx, coords.lat, coords.lng, {
+										avoidControls: true,
+										immediate: true
+									});
+								} else if (inlineCtx?.map === map) {
+									ensureInlineCoordsVisible(coords.lat, coords.lng, inlineCtx);
+								}
+							} finally {
+								isAdjustingPinFocus = false;
+							}
+						},
+						onEscape: (btn) => {
+							if (expanded && modalCtx?.map === map) return false;
+							return focusInlineSkipTarget(btn);
 						}
-						const maxZoom = map.getMaxZoom?.() ?? 19;
-						if (
-							bottom._zoom === maxZoom &&
-							bottom.getChildCount() === clusterNode.getChildCount()
-						) {
-							clusterNode.spiderfy?.();
-						} else {
-							clusterNode.zoomToBounds?.();
-						}
-						map.getContainer?.()?.focus({ preventScroll: true });
 					})
 			});
 			map.addLayer(group);
@@ -360,7 +438,17 @@
 			const ariaLabel = uniqueLabels.get(itemId) || item.title;
 			const toggleItemSelection = (fromKeyboard = false) => {
 				lastSelectionFromKeyboard = fromKeyboard;
-				selectedId = selectedId === itemId ? null : itemId;
+				if (selectedId === itemId) {
+					pendingKeyboardFocusItemId = null;
+					if (fromKeyboard) {
+						clearSelection(expanded && surface === modalCtx ? 'modal' : 'inline');
+					} else {
+						selectedId = null;
+					}
+					return;
+				}
+				pendingKeyboardFocusItemId = fromKeyboard ? itemId : null;
+				selectedId = itemId;
 			};
 			const handlePinFocus = (btn: HTMLButtonElement) => {
 				if (isAdjustingPinFocus || !btn.matches?.(':focus-visible')) return;
@@ -379,6 +467,14 @@
 					isAdjustingPinFocus = false;
 				}
 			};
+			const handlePinEscape = (btn: HTMLButtonElement) => {
+				if (expanded && surface === modalCtx) return false;
+				if (selectedId === itemId) {
+					clearSelection('inline');
+					return true;
+				}
+				return focusInlineSkipTarget(btn);
+			};
 			const icon = createInteractivePinIcon(
 				L,
 				{
@@ -387,7 +483,8 @@
 					controlsId,
 					accentColor: item.accentColor,
 					onActivate: toggleItemSelection,
-					onFocus: handlePinFocus
+					onFocus: handlePinFocus,
+					onEscape: handlePinEscape
 				},
 				coarse
 			);
@@ -620,7 +717,7 @@
 		surface: SurfaceContext,
 		lat: number,
 		lng: number,
-		options: { avoidControls?: boolean; immediate?: boolean } = {}
+		options: { avoidControls?: boolean; scrollCanvasIntoBody?: boolean; immediate?: boolean } = {}
 	) {
 		const canvasEl = surface.map.getContainer?.();
 		if (!canvasEl) return;
@@ -635,7 +732,9 @@
 
 		if (modalBodyEl) {
 			let bodyRect = modalBodyEl.getBoundingClientRect();
-			if (avoidControls && modalBodyEl.scrollTop > 0) {
+			const shouldScrollCanvasIntoBody =
+				options.scrollCanvasIntoBody ?? Boolean(options.avoidControls);
+			if (shouldScrollCanvasIntoBody && modalBodyEl.scrollTop > 0) {
 				const maxPinVisibleScrollTop = getMaxPinVisibleModalScrollTop(
 					canvasRect,
 					bodyRect,
@@ -670,7 +769,11 @@
 		panPointIntoSafeBounds(surface, lat, lng, safeBounds, immediate);
 	}
 
-	function revealSelectionInModal(item: DirectoryMapItem, surface: SurfaceContext) {
+	function revealSelectionInModal(
+		item: DirectoryMapItem,
+		surface: SurfaceContext,
+		options: { focusingActions?: boolean; immediate?: boolean } = {}
+	) {
 		const lat = parseCoordinate(item.lat);
 		const lng = parseCoordinate(item.lng);
 		if (lat === null || lng === null) return;
@@ -681,7 +784,8 @@
 		if (!canvasEl) return;
 
 		const itemId = String(item.id);
-		const keepFocusedPinVisible = shouldKeepFocusedPinVisible(surface, itemId);
+		const keepFocusedPinVisible =
+			!options.focusingActions && shouldKeepFocusedPinVisible(surface, itemId);
 
 		if (modalBodyEl && modalSheetEl) {
 			const maxScrollTop = Math.max(0, modalBodyEl.scrollHeight - modalBodyEl.clientHeight);
@@ -738,8 +842,9 @@
 		}
 
 		panModalPointIntoView(surface, lat, lng, {
-			avoidControls: keepFocusedPinVisible,
-			immediate: keepFocusedPinVisible
+			avoidControls: true,
+			scrollCanvasIntoBody: keepFocusedPinVisible,
+			immediate: Boolean(options.immediate) || keepFocusedPinVisible
 		});
 
 		if (keepFocusedPinVisible) {
@@ -750,7 +855,8 @@
 	function revealSelectionInline(
 		item: DirectoryMapItem,
 		surface: SurfaceContext,
-		sheetEl: HTMLElement | null
+		sheetEl: HTMLElement | null,
+		options: { focusingActions?: boolean; immediate?: boolean } = {}
 	) {
 		const lat = parseCoordinate(item.lat);
 		const lng = parseCoordinate(item.lng);
@@ -763,12 +869,14 @@
 		if (vh <= 0) return;
 
 		const reducedMotion = prefersReducedMotion();
+		const immediate = Boolean(options.immediate) || reducedMotion;
 		const canvasRect = canvasEl.getBoundingClientRect();
 		const sheetRect = sheetEl.getBoundingClientRect();
 		if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
 
 		const itemId = String(item.id);
-		const keepFocusedPinVisible = shouldKeepFocusedPinVisible(surface, itemId);
+		const keepFocusedPinVisible =
+			!options.focusingActions && shouldKeepFocusedPinVisible(surface, itemId);
 		const isSheetSticky = window.getComputedStyle(sheetEl).position === 'sticky';
 
 		const headerObstruction = getStickyHeaderObstruction(vh, keepFocusedPinVisible);
@@ -794,6 +902,20 @@
 					Math.floor(maxPinVisibleDelta),
 					Math.ceil(revealFooterDelta)
 				);
+			}
+		} else if (!isSheetSticky && sheetRect.height > vh - topClearance) {
+			const actionsEl = sheetEl.querySelector<HTMLElement>('[data-inspector-actions]');
+			const targetRect = actionsEl ? actionsEl.getBoundingClientRect() : sheetRect;
+			if (targetRect.bottom > vh) {
+				requestedScrollDelta = Math.ceil(targetRect.bottom - vh);
+				if (targetRect !== sheetRect) {
+					requestedScrollDelta = Math.min(
+						requestedScrollDelta + 8,
+						Math.max(0, Math.floor(targetRect.top - topClearance))
+					);
+				}
+			} else if (targetRect.top < topClearance) {
+				requestedScrollDelta = Math.floor(targetRect.top - topClearance);
 			}
 		} else if (
 			sheetRect.bottom > vh ||
@@ -821,7 +943,7 @@
 		if (Math.abs(actualScrollDelta) >= 1) {
 			window.scrollBy({
 				top: actualScrollDelta,
-				behavior: keepFocusedPinVisible || reducedMotion ? 'auto' : 'smooth'
+				behavior: immediate || keepFocusedPinVisible ? 'auto' : 'smooth'
 			});
 		}
 
@@ -874,10 +996,8 @@
 		modalCtx = surface;
 	});
 
-	function ensureInlinePinVisible(item: DirectoryMapItem, surface: SurfaceContext) {
-		const lat = parseCoordinate(item.lat);
-		const lng = parseCoordinate(item.lng);
-		if (lat === null || lng === null || typeof window === 'undefined') return;
+	function ensureInlineCoordsVisible(lat: number, lng: number, surface: SurfaceContext) {
+		if (typeof window === 'undefined') return;
 
 		const canvasEl = surface.map.getContainer?.();
 		if (!canvasEl) return;
@@ -893,7 +1013,7 @@
 		const minVisibleBand = Math.min(
 			canvasRect.height,
 			Math.max(0, vh - headerObstruction),
-			Math.max(attrHeight + pad * 2, 56)
+			Math.max(attrHeight + pad * 2 + 24, 112)
 		);
 
 		let scrollDelta = 0;
@@ -933,11 +1053,19 @@
 		panPointIntoSafeBounds(surface, lat, lng, safeBounds, true);
 	}
 
+	function ensureInlinePinVisible(item: DirectoryMapItem, surface: SurfaceContext) {
+		const lat = parseCoordinate(item.lat);
+		const lng = parseCoordinate(item.lng);
+		if (lat === null || lng === null) return;
+		ensureInlineCoordsVisible(lat, lng, surface);
+	}
+
 	function clearSelection(surfaceMode: 'inline' | 'modal') {
 		const prevId = selectedId;
 		const prevItem =
 			prevId === null ? null : (validItems.find((item) => String(item.id) === prevId) ?? null);
 		lastSelectionFromKeyboard = false;
+		pendingKeyboardFocusItemId = null;
 		selectedId = null;
 		if (!prevId || typeof document === 'undefined') return;
 		const activeSurface = surfaceMode === 'modal' ? modalCtx : inlineCtx;
@@ -1027,11 +1155,27 @@
 			}
 			return;
 		}
+		const shouldFocusActions = pendingKeyboardFocusItemId === String(item.id);
+		if (shouldFocusActions) {
+			pendingKeyboardFocusItemId = null;
+		}
 		void tick().then(() => {
 			if (inModal && activeModalCtx) {
-				revealSelectionInModal(item, activeModalCtx);
+				revealSelectionInModal(item, activeModalCtx, {
+					focusingActions: shouldFocusActions,
+					immediate: shouldFocusActions
+				});
+				if (shouldFocusActions) {
+					focusInspectorPrimaryAction(modalSheetEl);
+				}
 			} else if (!inModal && activeInlineCtx) {
-				revealSelectionInline(item, activeInlineCtx, inlineSheetEl);
+				revealSelectionInline(item, activeInlineCtx, inlineSheetEl, {
+					focusingActions: shouldFocusActions,
+					immediate: shouldFocusActions
+				});
+				if (shouldFocusActions) {
+					focusInspectorPrimaryAction(inlineSheetEl);
+				}
 			}
 		});
 	});
@@ -1051,12 +1195,22 @@
 		].join(',');
 		return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter((el) => {
 			const style = window.getComputedStyle(el);
-			return style.display !== 'none' && style.visibility !== 'hidden';
+			return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
 		});
 	}
 
 	function handleDialogKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
+			const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+			if (
+				selectedItem &&
+				((event.target instanceof Element && event.target.closest('[data-map-inspector]')) ||
+					(activeEl instanceof Element && activeEl.closest('[data-map-inspector]')))
+			) {
+				event.preventDefault();
+				clearSelection('modal');
+				return;
+			}
 			event.preventDefault();
 			closeExpandedModal();
 			return;
@@ -1211,6 +1365,16 @@
 				</button>
 			</div>
 		</div>
+		<p
+			data-inspector-keyboard-hint
+			class={variant === 'widget'
+				? 'widget-inspector-kbd-hint'
+				: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
+		>
+			{surfaceMode === 'modal'
+				? 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit the expanded map.'
+				: 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit map markers.'}
+		</p>
 	{:else}
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<p
@@ -1232,11 +1396,23 @@
 				{validItems.length} mapped {validItems.length === 1 ? itemNounSingular : itemNounPlural}
 			</span>
 		</div>
+		{#if validItems.length > 0}
+			<p
+				data-inspector-keyboard-hint
+				class={variant === 'widget'
+					? 'widget-inspector-kbd-hint'
+					: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
+			>
+				{surfaceMode === 'modal'
+					? 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit the expanded map.'
+					: 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit map markers.'}
+			</p>
+		{/if}
 		{#if footerHint}
 			<p
 				class={variant === 'widget'
 					? 'widget-inspector-hint'
-					: 'text-surface-300 border-surface-800 m-0 mt-3 border-t pt-2.5 text-xs'}
+					: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
 			>
 				{footerHint}
 			</p>
@@ -1255,10 +1431,12 @@
 	onReady={handleInlineReady}
 >
 	{#snippet afterCanvas()}
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			bind:this={inlineSheetEl}
 			id={inlineInspectorId}
 			data-map-inspector
+			onkeydown={(event) => handleInspectorKeydown(event, 'inline')}
 			class={variant === 'widget'
 				? selectedItem
 					? 'widget-map-inspector widget-map-inspector-anchored'
@@ -1315,10 +1493,12 @@
 					canvasClass="min-h-[160px] w-full flex-1"
 					onReady={handleModalReady}
 				/>
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					bind:this={modalSheetEl}
 					id={modalInspectorId}
 					data-map-inspector
+					onkeydown={(event) => handleInspectorKeydown(event, 'modal')}
 					class={`relative z-10 shrink-0 ${
 						variant === 'widget'
 							? 'widget-map-inspector'
@@ -1460,9 +1640,10 @@
 		color: var(--widget-text-muted, #5a6a85);
 	}
 
-	.widget-inspector-hint {
-		margin: 0.5rem 0 0;
-		padding-top: 0.45rem;
+	.widget-inspector-hint,
+	.widget-inspector-kbd-hint {
+		margin: 0.45rem 0 0;
+		padding-top: 0.4rem;
 		border-top: 1px solid var(--widget-line, #dde3ef);
 		font-size: 0.74rem;
 		color: var(--widget-text-muted, #5a6a85);
