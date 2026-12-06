@@ -1,20 +1,71 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+	SHELLCHECK_INSTALL_MESSAGE,
+	ShellcheckMissingError,
+	collectShellScripts,
+	ensureShellcheckAvailable,
+	runFarinChecks
+} from '../../../scripts/check-farin.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const CHECK_FARIN_SCRIPT = path.join(REPO_ROOT, 'scripts/check-farin.mjs');
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'ops/farin/deploy-release.sh');
-const INSTALL_SCRIPT = path.join(REPO_ROOT, 'ops/farin/install-deployer.sh');
+const FARIN_SHELL_SCRIPTS = [
+	'ops/farin/deploy-release.sh',
+	'ops/farin/install-deployer.sh',
+	'ops/farin/test-deployer.sh',
+	'ops/farin/verify-farin-ingress.sh',
+	'ops/farin/verify-host-headers.sh'
+];
+const FARIN_SHELL_SCRIPT_PATHS = FARIN_SHELL_SCRIPTS.map((relPath) =>
+	path.join(REPO_ROOT, relPath)
+);
 const AGENTS_DOC = path.join(REPO_ROOT, 'AGENTS.md');
 const FARIN_README = path.join(REPO_ROOT, 'ops/farin/README.md');
 const CI_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/ci.yml');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
-const REAL_MV = execFileSync('which', ['mv'], { encoding: 'utf8' }).trim();
-const REAL_CHMOD = execFileSync('which', ['chmod'], { encoding: 'utf8' }).trim();
+
+/**
+ * @param {string} name
+ * @param {string[]} fallbacks
+ */
+function resolveHostBinary(name, fallbacks) {
+	const probe = spawnSync('which', [name], { encoding: 'utf8' });
+	if (!probe.error && probe.status === 0 && probe.stdout.trim()) {
+		return probe.stdout.trim();
+	}
+	for (const candidate of fallbacks) {
+		if (fs.existsSync(candidate)) return candidate;
+	}
+	return name;
+}
+
+const REAL_MV = resolveHostBinary('mv', ['/usr/bin/mv', '/bin/mv']);
+const REAL_CHMOD = resolveHostBinary('chmod', ['/usr/bin/chmod', '/bin/chmod']);
+const REAL_BASH = resolveHostBinary('bash', ['/usr/bin/bash', '/bin/bash']);
+
+/**
+ * @param {string[]} scriptPaths
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function runShellcheckOrFail(scriptPaths, env = process.env) {
+	try {
+		ensureShellcheckAvailable(env);
+	} catch (error) {
+		if (error instanceof ShellcheckMissingError) {
+			console.error(error.message);
+			assert.fail(error.message);
+		}
+		throw error;
+	}
+	execFileSync('shellcheck', scriptPaths, { stdio: 'pipe', env });
+}
 
 /**
  * @param {string} cwd
@@ -746,8 +797,13 @@ async function waitForMarker(filePath, substring, timeoutMs = 5000) {
 }
 
 test('deploy-release.sh passes bash -n, shellcheck, and locks immutable production paths, traps, lock wait, and docs', () => {
-	execFileSync('bash', ['-n', DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
-	execFileSync('shellcheck', [DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
+	assert.deepEqual(
+		collectShellScripts(path.join(REPO_ROOT, 'ops/farin')),
+		FARIN_SHELL_SCRIPTS,
+		'Expected all five Farin shell scripts in ops/farin.'
+	);
+	execFileSync(REAL_BASH, ['-n', ...FARIN_SHELL_SCRIPT_PATHS], { stdio: 'pipe' });
+	runShellcheckOrFail(FARIN_SHELL_SCRIPT_PATHS);
 	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
 	assert.doesNotMatch(scriptSource, /FARIN_DEPLOY_/);
 	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:rollback'/);
@@ -767,12 +823,21 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	assert.ok(!agentsDoc.includes('Merge one pull request at a time'));
 	assert.match(agentsDoc, /ancestor of `refs\/heads\/main`/);
 	assert.match(agentsDoc, /\/usr\/local\/sbin\/deploy-3fp-release/);
-	assert.match(agentsDoc, /ops\/farin\/install-deployer\.sh/);
+	assert.match(agentsDoc, /\bshellcheck\b/);
+	for (const relScript of FARIN_SHELL_SCRIPTS) {
+		assert.ok(agentsDoc.includes(relScript), `Expected AGENTS.md to document ${relScript}.`);
+	}
 
 	const farinReadme = fs.readFileSync(FARIN_README, 'utf8');
 	assert.match(farinReadme, /ancestor of `FETCH_HEAD`/);
 	assert.match(farinReadme, /\/usr\/local\/sbin\/deploy-3fp-release/);
-	assert.match(farinReadme, /ops\/farin\/install-deployer\.sh/);
+	assert.match(farinReadme, /\bshellcheck\b/);
+	for (const relScript of FARIN_SHELL_SCRIPTS) {
+		assert.ok(
+			farinReadme.includes(relScript),
+			`Expected ops/farin/README.md to document ${relScript}.`
+		);
+	}
 
 	const ciWorkflow = fs.readFileSync(CI_WORKFLOW, 'utf8');
 	assert.match(ciWorkflow, /group:\s*farin-production-deploy/);
@@ -1599,5 +1664,203 @@ test('rollback on initial deploy removes uncommitted last-successful-commit and 
 		assert.equal(harness.readMockState().container.exists, false);
 	} finally {
 		harness.cleanup();
+	}
+});
+
+test('missing shellcheck on PATH prints explicit install instructions without ENOENT in check-farin.mjs and farinDeployRelease.test.js', () => {
+	const tempBin = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-no-shellcheck-'));
+	try {
+		fs.symlinkSync(REAL_BASH, path.join(tempBin, 'bash'));
+		fs.symlinkSync(process.execPath, path.join(tempBin, 'node'));
+
+		const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env;
+		const noShellcheckEnv = { ...cleanEnv, PATH: tempBin };
+
+		const checkFarinRun = spawnSync(process.execPath, [CHECK_FARIN_SCRIPT], {
+			cwd: REPO_ROOT,
+			env: noShellcheckEnv,
+			encoding: 'utf8'
+		});
+		assert.notEqual(checkFarinRun.status, 0);
+		assert.match(checkFarinRun.stderr, /brew install shellcheck/);
+		assert.match(checkFarinRun.stderr, /apt-get/);
+		assert.doesNotMatch(checkFarinRun.stderr, /ENOENT/);
+
+		const releaseTestRun = spawnSync(
+			process.execPath,
+			[
+				'--test',
+				'--test-name-pattern',
+				'deploy-release\\.sh passes bash -n, shellcheck',
+				fileURLToPath(import.meta.url)
+			],
+			{
+				cwd: REPO_ROOT,
+				env: noShellcheckEnv,
+				encoding: 'utf8'
+			}
+		);
+		assert.notEqual(releaseTestRun.status, 0);
+		const combinedOutput = `${releaseTestRun.stdout}\n${releaseTestRun.stderr}`;
+		assert.match(combinedOutput, /brew install shellcheck/);
+		assert.match(combinedOutput, /apt-get/);
+		assert.doesNotMatch(combinedOutput, /ENOENT/);
+	} finally {
+		fs.rmSync(tempBin, { recursive: true, force: true });
+	}
+});
+
+test('check-farin.mjs requires test-deployer.sh and checks nested subdirectory .sh scripts with bash -n and shellcheck', async () => {
+	const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-check-scripts-'));
+	try {
+		const fixtureFarinDir = path.join(fixtureRoot, 'ops/farin');
+		fs.cpSync(path.join(REPO_ROOT, 'ops/farin'), fixtureFarinDir, { recursive: true });
+
+		// Missing test-deployer.sh must fail.
+		fs.rmSync(path.join(fixtureFarinDir, 'test-deployer.sh'));
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					repoRoot: fixtureRoot,
+					farinDir: fixtureFarinDir,
+					renderScriptPath: path.join(REPO_ROOT, 'ops/farin/supabase-auth/render.mjs'),
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/Missing ops\/farin\/test-deployer\.sh\./
+		);
+
+		// Restore test-deployer.sh and add a nested subdirectory .sh failing bash -n.
+		fs.copyFileSync(
+			path.join(REPO_ROOT, 'ops/farin/test-deployer.sh'),
+			path.join(fixtureFarinDir, 'test-deployer.sh')
+		);
+		const nestedDir = path.join(fixtureFarinDir, 'supabase-auth/hooks');
+		fs.mkdirSync(nestedDir, { recursive: true });
+		const nestedScript = path.join(nestedDir, 'broken.sh');
+		fs.writeFileSync(nestedScript, '#!/usr/bin/env bash\nif [[ ; then\n', { mode: 0o755 });
+		await assert.rejects(() =>
+			runFarinChecks({
+				repoRoot: fixtureRoot,
+				farinDir: fixtureFarinDir,
+				renderScriptPath: path.join(REPO_ROOT, 'ops/farin/supabase-auth/render.mjs'),
+				quiet: true,
+				skipDockerBuildx: true
+			})
+		);
+
+		// Valid bash syntax in nested .sh that fails shellcheck (SC2086/SC2034) must also fail.
+		fs.writeFileSync(nestedScript, '#!/usr/bin/env bash\nunused_var=1\necho $unquoted_var\n', {
+			mode: 0o755
+		});
+		await assert.rejects(() =>
+			runFarinChecks({
+				repoRoot: fixtureRoot,
+				farinDir: fixtureFarinDir,
+				renderScriptPath: path.join(REPO_ROOT, 'ops/farin/supabase-auth/render.mjs'),
+				quiet: true,
+				skipDockerBuildx: true
+			})
+		);
+	} finally {
+		fs.rmSync(fixtureRoot, { recursive: true, force: true });
+	}
+});
+
+test('check-farin.mjs validates Supabase Auth template generation, Compose schema, GOTRUE_MAILER_TEMPLATES_* parity, and healthcheck targets', async () => {
+	const tempFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-auth-fixture-'));
+	try {
+		const validOverride = fs.readFileSync(
+			path.join(REPO_ROOT, 'ops/farin/supabase-auth/docker-compose.override.yml'),
+			'utf8'
+		);
+
+		// 1. Throwing render.mjs fails.
+		const throwingRender = path.join(tempFixture, 'render-throw.mjs');
+		fs.writeFileSync(throwingRender, "throw new Error('render boom');\n");
+		await assert.rejects(() =>
+			runFarinChecks({
+				renderScriptPath: throwingRender,
+				quiet: true,
+				skipDockerBuildx: true
+			})
+		);
+
+		// 2. Omitting a mapped template (e.g. recovery.html) fails parity check.
+		const partialRender = path.join(tempFixture, 'render-partial.mjs');
+		fs.writeFileSync(
+			partialRender,
+			[
+				"import { mkdirSync, writeFileSync } from 'node:fs';",
+				"import { join } from 'node:path';",
+				'const out = process.argv[2];',
+				'mkdirSync(out, { recursive: true });',
+				"for (const f of ['sign-in', 'confirmation', 'invite', 'email-change', 'reauthentication']) {",
+				"\twriteFileSync(join(out, `${f}.html`), '<!DOCTYPE html><html><body>ok</body></html>\\n');",
+				'}'
+			].join('\n')
+		);
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					renderScriptPath: partialRender,
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/Rendered Supabase Auth HTML filenames must match GOTRUE_MAILER_TEMPLATES_\* URLs/
+		);
+
+		// 3. Invalid Compose schema field fails docker compose config --quiet.
+		const invalidSchemaOverride = path.join(tempFixture, 'invalid-schema.override.yml');
+		fs.writeFileSync(
+			invalidSchemaOverride,
+			`${validOverride}\n  broken-extra:\n    unknown_compose_property: true\n`
+		);
+		await assert.rejects(() =>
+			runFarinChecks({
+				supabaseAuthOverridePath: invalidSchemaOverride,
+				quiet: true,
+				skipDockerBuildx: true
+			})
+		);
+
+		// 4. Broken healthcheck target (non-existent HTML file or wrong port) fails.
+		const brokenHealthTargetOverride = path.join(tempFixture, 'broken-health.override.yml');
+		fs.writeFileSync(
+			brokenHealthTargetOverride,
+			validOverride.replace(
+				'http://127.0.0.1:8080/sign-in.html',
+				'http://127.0.0.1:8080/nonexistent.html'
+			)
+		);
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					supabaseAuthOverridePath: brokenHealthTargetOverride,
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/healthcheck target nonexistent\.html is not rendered/
+		);
+
+		const brokenHealthPortOverride = path.join(tempFixture, 'broken-health-port.override.yml');
+		fs.writeFileSync(
+			brokenHealthPortOverride,
+			validOverride.replace(
+				'http://127.0.0.1:8080/sign-in.html',
+				'http://127.0.0.1:9090/sign-in.html'
+			)
+		);
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					supabaseAuthOverridePath: brokenHealthPortOverride,
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/healthcheck port must match --listen :8080/
+		);
+	} finally {
+		fs.rmSync(tempFixture, { recursive: true, force: true });
 	}
 });

@@ -20,7 +20,8 @@ const TRANSACTIONAL_SUITES = [
 	'supabase/tests/group_owner_invites.sql',
 	'supabase/tests/learn_metadata_mixed_context.sql',
 	'supabase/tests/merch_checkout_integrity.sql',
-	'supabase/tests/group_site_domain_checkout_admission.sql'
+	'supabase/tests/group_site_domain_checkout_admission.sql',
+	'supabase/tests/email_queue_and_archive_hardening.sql'
 ];
 
 const ACCOUNTING_SUITES = [

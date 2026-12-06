@@ -1326,8 +1326,8 @@ test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, v
 	const [actionBarBlock] = (afterActionBarId || '').split('<style>');
 	assert.ok(actionBarBlock, 'Expected #ride-editor-action-bar markup');
 	assert.match(actionBarBlock, /sticky bottom-0 z-20/);
-	assert.match(actionBarBlock, /md:mr-32/);
 	assert.match(actionBarBlock, /xl:hidden/);
+	assert.doesNotMatch(actionBarBlock, /\bmd:mr-32\b/);
 	assert.doesNotMatch(actionBarBlock, /\brounded-/);
 	assert.doesNotMatch(actionBarBlock, /\bpreset-tonal-/);
 
@@ -1771,10 +1771,12 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 </head>
 <body style="margin:0">
 	<div class="app-shell min-h-dvh">
+		<header class="app-header sticky top-0 z-30 flex items-center justify-end p-2">
+			<div class="assistant-lane-root relative" style="width:72px;height:36px"></div>
+		</header>
 		<main id="main-content" tabindex="-1" class="min-w-0 p-4">
 			<div id="app"></div>
 		</main>
-		<div class="assistant-lane-root hidden md:fixed md:right-4 md:bottom-4 md:z-[80] md:block" style="width:112px;height:44px"></div>
 	</div>
 	<script>window.__FIXTURE_PROPS = ${serialized};</script>
 	<script type="module" src="/harness.js"></script>
@@ -2146,7 +2148,7 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 			await context.close();
 		}
 
-		// ── C. Tablet (768x1024) GlobalAssistant clearance & Desktop (1280x800) sticky-rail switch ──
+		// ── C. Tablet (768x1024) full-width sticky bar & Desktop (1280x800) sticky-rail switch ──
 		const responsiveContext = await browser.newContext({ viewport: { width: 768, height: 1024 } });
 		const responsivePage = await responsiveContext.newPage();
 		await responsivePage.goto(`${origin}/ride/desert-sunrise/manage?mode=manage`, {
@@ -2154,21 +2156,35 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 		});
 		await responsivePage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
 
-		const tabletClearance = await responsivePage.evaluate(() => {
+		const tabletLayout = await responsivePage.evaluate(() => {
 			const actionBar = document.getElementById('ride-editor-action-bar');
-			const assistant = document.querySelector('.assistant-lane-root');
-			if (!actionBar || !assistant) return null;
+			const assistant = document.querySelector('.app-header .assistant-lane-root');
+			const mainEl = document.getElementById('main-content');
+			if (!actionBar || !assistant || !mainEl) return null;
 			const actionRect = actionBar.getBoundingClientRect();
 			const assistantRect = assistant.getBoundingClientRect();
+			const mainStyle = getComputedStyle(mainEl);
+			const expectedWidth =
+				mainEl.getBoundingClientRect().width -
+				parseFloat(mainStyle.paddingLeft) -
+				parseFloat(mainStyle.paddingRight);
 			return {
-				actionRight: actionRect.right,
-				assistantLeft: assistantRect.left
+				actionDisplay: getComputedStyle(actionBar).display,
+				actionWidth: actionRect.width,
+				expectedWidth,
+				actionTop: actionRect.top,
+				assistantBottom: assistantRect.bottom
 			};
 		});
-		assert.ok(tabletClearance, 'Expected action bar and assistant root at 768x1024');
+		assert.ok(tabletLayout, 'Expected action bar and header-docked assistant root at 768x1024');
+		assert.equal(tabletLayout.actionDisplay, 'block');
 		assert.ok(
-			tabletClearance.actionRight <= tabletClearance.assistantLeft,
-			`Expected md:mr-32 to clear GlobalAssistant (${tabletClearance.actionRight} <= ${tabletClearance.assistantLeft})`
+			Math.abs(tabletLayout.actionWidth - tabletLayout.expectedWidth) <= 2,
+			`Expected #ride-editor-action-bar to span full container width at 768x1024 (${tabletLayout.actionWidth} vs ${tabletLayout.expectedWidth})`
+		);
+		assert.ok(
+			tabletLayout.actionTop >= tabletLayout.assistantBottom,
+			`Expected #ride-editor-action-bar below header-docked assistant (${tabletLayout.actionTop} >= ${tabletLayout.assistantBottom})`
 		);
 
 		await responsivePage.setViewportSize({ width: 1280, height: 800 });
