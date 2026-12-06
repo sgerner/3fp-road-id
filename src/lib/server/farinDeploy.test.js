@@ -130,7 +130,7 @@ while [[ $# -gt 0 ]]; do
 			;;
 	esac
 done
-if [[ "\${FARIN_TEST_CURL_FAIL:-0}" == '1' ]]; then
+if [[ "\${FARIN_TEST_CURL_FAIL:-0}" == '1' && -n "$dump_file" ]]; then
 	exit 22
 fi
 if [[ -n "$dump_file" ]]; then
@@ -182,6 +182,16 @@ exec /usr/bin/install "\${args[@]}"
 			harnessScript,
 			'exec 9>/run/lock/3fp-farin-release-deploy.lock',
 			`exec 9>'${lockFile}'`
+		);
+		harnessScript = replaceExactOnce(
+			harnessScript,
+			'readonly local_health_delay_seconds=2',
+			'readonly local_health_delay_seconds=0'
+		);
+		harnessScript = replaceExactOnce(
+			harnessScript,
+			'readonly public_health_delay_seconds=5',
+			'readonly public_health_delay_seconds=0'
 		);
 		harnessScript = harnessScript
 			.replaceAll('/etc/3fp/build.env', `'${join(etcDir, 'build.env')}'`)
@@ -252,6 +262,10 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.doesNotMatch(onSection, /\brelease\b/);
 
 	assert.match(ciYaml, /^permissions:\n {2}contents: read\s*$/m);
+	assert.match(
+		ciYaml,
+		/^concurrency:\n {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\s*$/m
+	);
 	assert.match(ciYaml, /^ {2}verify:\s*$/m);
 	assert.match(ciYaml, /^ {2}build:\s*$/m);
 	assert.match(ciYaml, /^ {2}tests:\s*$/m);
@@ -294,13 +308,14 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
 	);
 	assert.match(deploySection, /^\s+needs: \[verify, build, tests\]\s*$/m);
+	assert.match(deploySection, /^\s+timeout-minutes: 35\s*$/m);
 	assert.match(
 		deploySection,
 		/^ {4}environment:\n {6}name: production\n {6}url: https:\/\/3fp\.org\s*$/m
 	);
 	assert.match(
 		deploySection,
-		/^\s+concurrency:\n\s+group: farin-production-deploy\n\s+cancel-in-progress: false\s*$/m
+		/^\s+concurrency:\n\s+group: farin-production-deploy-\$\{\{ github\.run_id \}\}\n\s+cancel-in-progress: false\s*$/m
 	);
 	assert.match(
 		deploySection,
@@ -310,17 +325,22 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.doesNotMatch(deploySection, /rev-parse/);
 	assert.doesNotMatch(deploySection, /\brelease\b/);
 	assert.match(deploySection, /^\s+FARIN_DEPLOY_KEY: \$\{\{ secrets\.FARIN_DEPLOY_KEY \}\}\s*$/m);
+	assert.match(deploySection, /^\s+id: deploy\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_REF: \$\{\{ github\.ref \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_SHA: \$\{\{ github\.sha \}\}\s*$/m);
+	assert.match(deploySection, /^\s+-o ServerAliveInterval=30 \\\s*$/m);
+	assert.match(deploySection, /^\s+-o ServerAliveCountMax=65 \\\s*$/m);
 
 	const sshDeployIndex = deploySection.indexOf('3fp-deploy@45.142.194.24');
 	assert.notEqual(sshDeployIndex, -1, 'Expected SSH deploy target in deploy-farin');
 	const postDeploySection = deploySection.slice(sshDeployIndex + '3fp-deploy@45.142.194.24'.length);
 
+	assert.match(postDeploySection, /Deployed refs\/heads\/main at/);
 	assert.match(
 		postDeploySection,
 		/^\s+- name: Verify external Farin ingress and host headers\s*$/m
 	);
+	assert.match(postDeploySection, /^\s+if: steps\.deploy\.outputs\.deployed == 'true'\s*$/m);
 	assert.match(postDeploySection, /max_attempts=\d+/);
 	assert.match(
 		postDeploySection,
@@ -512,4 +532,223 @@ test('ops/farin/deploy-release.sh runs scripts/publish-3fp-site.mjs after health
 			/run --rm --network supabase_default .*\/app\/scripts\/publish-3fp-site\.mjs --allow-missing-group/
 		);
 	});
+});
+
+test('deploy-farin workflow shell steps gate external checks on Deployed refs/heads/main at and propagate SSH failures', () => {
+	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
+	const deployStepMatch = ciYaml.match(
+		/- name: Deploy the checked commit\n {8}id: deploy\n {8}env:\n {10}DEPLOY_REF: \$\{\{ github\.ref \}\}\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(deployStepMatch, 'Expected Deploy the checked commit step in .github/workflows/ci.yml');
+	const deployStepScript = deployStepMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	const verifyStepMatch = ciYaml.match(
+		/- name: Verify external Farin ingress and host headers\n {8}if: steps\.deploy\.outputs\.deployed == 'true'\n {8}env:\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n|\n)+)/
+	);
+	assert.ok(
+		verifyStepMatch,
+		'Expected Verify external Farin ingress and host headers step in .github/workflows/ci.yml'
+	);
+	const verifyStepScript = verifyStepMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	const tempRoot = mkdtempSync(join(tmpdir(), 'farin-ci-step-test-'));
+	try {
+		const binDir = join(tempRoot, 'bin');
+		const workDir = join(tempRoot, 'repo');
+		const runnerTemp = join(tempRoot, 'runner-temp');
+		const externalCallsLog = join(tempRoot, 'external-checks.log');
+		mkdirSync(binDir, { recursive: true });
+		mkdirSync(join(workDir, 'ops/farin'), { recursive: true });
+		mkdirSync(join(runnerTemp, 'farin-ssh'), { recursive: true });
+		writeFileSync(join(runnerTemp, 'farin-ssh/id_ed25519'), 'stub-key\n', { mode: 0o600 });
+		writeFileSync(join(runnerTemp, 'farin-ssh/known_hosts'), 'stub-host\n', { mode: 0o600 });
+
+		writeFileSync(
+			join(binDir, 'ssh'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+cat >/dev/null
+printf '%s\\n' "\${MOCK_SSH_STDOUT:-}"
+exit "\${MOCK_SSH_EXIT:-0}"
+`,
+			{ mode: 0o755 }
+		);
+
+		for (const scriptName of ['verify-host-headers.sh', 'verify-farin-ingress.sh']) {
+			writeFileSync(
+				join(workDir, 'ops/farin', scriptName),
+				`#!/usr/bin/env bash
+set -Eeuo pipefail
+printf '%s %s\\n' '${scriptName}' "$*" >> "$FARIN_EXTERNAL_CALLS_LOG"
+`,
+				{ mode: 0o755 }
+			);
+		}
+
+		/**
+		 * @param {string} sshStdout
+		 * @param {number} [sshExit]
+		 */
+		const runWorkflowSteps = (sshStdout, sshExit = 0) => {
+			const githubOutput = join(tempRoot, `github-output-${Date.now()}-${Math.random()}.txt`);
+			writeFileSync(githubOutput, '');
+			writeFileSync(externalCallsLog, '');
+			const stepEnv = {
+				...process.env,
+				PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+				RUNNER_TEMP: runnerTemp,
+				GITHUB_OUTPUT: githubOutput,
+				DEPLOY_REF: 'refs/heads/main',
+				DEPLOY_SHA: sampleSha,
+				MOCK_SSH_STDOUT: sshStdout,
+				MOCK_SSH_EXIT: String(sshExit),
+				FARIN_EXTERNAL_CALLS_LOG: externalCallsLog
+			};
+			const deployRes = spawnSync('bash', ['-eo', 'pipefail', '-c', deployStepScript], {
+				cwd: workDir,
+				env: stepEnv,
+				encoding: 'utf8'
+			});
+			const outputText = readFileSync(githubOutput, 'utf8');
+			let verifyRes = null;
+			if (deployRes.status === 0 && outputText.includes('deployed=true')) {
+				verifyRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyStepScript], {
+					cwd: workDir,
+					env: stepEnv,
+					encoding: 'utf8'
+				});
+			}
+			const directVerifyRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyStepScript], {
+				cwd: workDir,
+				env: stepEnv,
+				encoding: 'utf8'
+			});
+			return {
+				deployRes,
+				verifyRes,
+				directVerifyRes,
+				outputText,
+				externalCalls: readFileSync(externalCallsLog, 'utf8')
+			};
+		};
+
+		// 1. Newly deployed commit runs external checks.
+		const deployedRun = runWorkflowSteps(
+			`Building web...\nDeployed refs/heads/main at ${sampleSha}.`
+		);
+		assert.equal(deployedRun.deployRes.status, 0, deployedRun.deployRes.stderr);
+		assert.equal(deployedRun.outputText, 'deployed=true\n');
+		assert.ok(deployedRun.verifyRes);
+		assert.equal(deployedRun.verifyRes.status, 0, deployedRun.verifyRes.stderr);
+		assert.match(deployedRun.externalCalls, /verify-host-headers\.sh https:\/\/3fp\.org/);
+		assert.match(deployedRun.externalCalls, /verify-farin-ingress\.sh https:\/\/3fp\.org/);
+
+		// 2. Superseded older commit exits 0 and skips external checks cleanly.
+		const supersededRun = runWorkflowSteps(
+			`Skipping commit ${sampleSha}; newer commit ffffffffffffffffffffffffffffffffffffffff is already deployed.`
+		);
+		assert.equal(supersededRun.deployRes.status, 0, supersededRun.deployRes.stderr);
+		assert.equal(supersededRun.outputText, 'deployed=false\n');
+		assert.equal(supersededRun.verifyRes, null);
+		assert.equal(supersededRun.directVerifyRes.status, 0);
+		assert.equal(supersededRun.externalCalls, '');
+
+		// 3. Duplicate already-deployed commit exits 0 and skips external checks cleanly.
+		const duplicateRun = runWorkflowSteps(`Commit ${sampleSha} is already deployed.`);
+		assert.equal(duplicateRun.deployRes.status, 0, duplicateRun.deployRes.stderr);
+		assert.equal(duplicateRun.outputText, 'deployed=false\n');
+		assert.equal(duplicateRun.verifyRes, null);
+		assert.equal(duplicateRun.directVerifyRes.status, 0);
+		assert.equal(duplicateRun.externalCalls, '');
+
+		// 4. Failed SSH deploy/rollback propagates non-zero exit code despite tee pipeline.
+		const failedRun = runWorkflowSteps('Deployment health check failed', 1);
+		assert.equal(failedRun.deployRes.status, 1);
+		assert.equal(failedRun.outputText, '');
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+test('deploy-release.sh handles four-commit bursts, out-of-order skips, and intermediate rollbacks', () => {
+	withFarinDeployHarness(
+		({ authorDir, checkoutDir, stateFile, dockerLogFile, gitEnv, runDeploy }) => {
+			const rawScript = readFileSync(deployScriptPath, 'utf8');
+			assert.match(rawScript, /^readonly lock_wait_seconds=1800$/m);
+
+			const c1 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+			assert.equal(runDeploy('refs/heads/main', c1).status, 0);
+
+			/** @type {string[]} */
+			const burstCommits = [];
+			for (const label of ['burst-1', 'burst-2', 'burst-3', 'burst-4']) {
+				writeFileSync(join(authorDir, 'version.txt'), `${label}\n`);
+				git(authorDir, ['add', 'version.txt'], gitEnv);
+				git(authorDir, ['commit', '-m', `Ship ${label}`], gitEnv);
+				const sha = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+				git(authorDir, ['push', 'origin', `${sha}:refs/heads/main`], gitEnv);
+				burstCommits.push(sha);
+			}
+			const [b1, b2, b3, b4] = burstCommits;
+
+			// Out-of-order burst: faster tip b4 finishes tests first, followed by b2, b1, and b3.
+			const tipResult = runDeploy('refs/heads/main', b4);
+			assert.equal(tipResult.status, 0, tipResult.stderr);
+			assert.equal(tipResult.stdout, `Deployed refs/heads/main at ${b4}.\n`);
+			assert.equal(readFileSync(stateFile, 'utf8'), `${b4}\n`);
+
+			writeFileSync(dockerLogFile, '');
+			for (const olderSha of [b2, b1, b3]) {
+				const skipResult = runDeploy('refs/heads/main', olderSha);
+				assert.equal(skipResult.status, 0, skipResult.stderr);
+				assert.equal(
+					skipResult.stdout,
+					`Skipping commit ${olderSha}; newer commit ${b4} is already deployed.\n`
+				);
+			}
+			assert.equal(readFileSync(dockerLogFile, 'utf8'), '');
+			assert.equal(readFileSync(stateFile, 'utf8'), `${b4}\n`);
+			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), b4);
+
+			// Intermediate rollback: healthy intermediate commit m1 deploys before broken commit m2 fails /api/health.
+			writeFileSync(join(authorDir, 'version.txt'), 'intermediate-healthy\n');
+			git(authorDir, ['add', 'version.txt'], gitEnv);
+			git(authorDir, ['commit', '-m', 'Ship healthy intermediate commit'], gitEnv);
+			const m1 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+			git(authorDir, ['push', 'origin', `${m1}:refs/heads/main`], gitEnv);
+
+			writeFileSync(join(authorDir, 'version.txt'), 'broken-tip\n');
+			git(authorDir, ['add', 'version.txt'], gitEnv);
+			git(authorDir, ['commit', '-m', 'Ship broken tip commit'], gitEnv);
+			const m2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+			git(authorDir, ['push', 'origin', `${m2}:refs/heads/main`], gitEnv);
+
+			const m1Result = runDeploy('refs/heads/main', m1);
+			assert.equal(m1Result.status, 0, m1Result.stderr);
+			assert.equal(readFileSync(stateFile, 'utf8'), `${m1}\n`);
+			assert.equal(
+				readFileSync(join(checkoutDir, 'version.txt'), 'utf8'),
+				'intermediate-healthy\n'
+			);
+
+			const m2Failed = runDeploy('refs/heads/main', m2, { FARIN_TEST_CURL_FAIL: '1' });
+			assert.equal(m2Failed.status, 1);
+			assert.match(
+				m2Failed.stderr,
+				/Deployment health check failed; restoring the previous image\./
+			);
+			assert.equal(readFileSync(stateFile, 'utf8'), `${m1}\n`);
+			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), m1);
+			assert.equal(
+				readFileSync(join(checkoutDir, 'version.txt'), 'utf8'),
+				'intermediate-healthy\n'
+			);
+		}
+	);
 });

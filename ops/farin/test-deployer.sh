@@ -48,6 +48,8 @@ run_static_checks() {
 		fail 'ops/farin/Caddyfile.fragment missing reverse_proxy 3fp-web:3000'
 	grep -Fq 'header_up X-Real-IP {client_ip}' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing header_up X-Real-IP {client_ip}'
+	grep -Fq 'readonly lock_wait_seconds=1800' "$repo_root/ops/farin/deploy-release.sh" ||
+		fail 'ops/farin/deploy-release.sh must set readonly lock_wait_seconds=1800'
 
 	if [[ "$EUID" -ne 0 ]]; then
 		local non_root_err=''
@@ -151,9 +153,14 @@ case "\${1:-}" in
 					shift 2
 					;;
 				build)
+					touch "\$state_dir/build-in-progress"
+					if [[ -f "\$state_dir/build-delay" ]]; then
+						sleep "\$(cat "\$state_dir/build-delay")"
+					fi
 					build_count=\$(( \$(cat "\$state_dir/build-count" 2>/dev/null || echo 0) + 1 ))
 					printf '%s\n' "\$build_count" > "\$state_dir/build-count"
 					printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/tagged-image"
+					rm -f "\$state_dir/build-in-progress"
 					exit 0
 					;;
 				up)
@@ -263,6 +270,11 @@ mode="\$(cat "\$state_dir/curl-mode" 2>/dev/null || echo 'single-header')"
 if [[ -z "\$dump_file" ]]; then
 	[[ -z "\$out_file" ]] || printf '{"ok":true}\n' > "\$out_file"
 	exit 0
+fi
+if [[ -f "\$state_dir/fail-commit" ]] &&
+	[[ "\$(git -C /opt/3fp-farin-release rev-parse HEAD 2>/dev/null || true)" == "\$(cat "\$state_dir/fail-commit")" ]]; then
+	printf 'curl: (22) The requested URL returned error: 500\n' >&2
+	exit 22
 fi
 case "\$mode" in
 	single-header | signal-hup-after-ok)
@@ -775,6 +787,120 @@ PY
 	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$v6_sha" 'failed state rename restored checkout HEAD to v6'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v6_sha" 'failed state rename restored last-successful-commit to v6'
 	assert_eq "$(ls -A /var/lib/3fp-farin-release-deploy)" 'last-successful-commit' 'failed state rename cleaned up temporary state files'
+
+	# 16. Four-commit burst with out-of-order CI completion serializes on flock (1800s) and skips older ancestors cleanly.
+	local b1_sha b2_sha b3_sha b4_sha
+	printf '# burst-1\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'burst 1 release'
+	b1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	printf '# burst-2\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'burst 2 release'
+	b2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	printf '# burst-3\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'burst 3 release'
+	b3_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	printf '# burst-4\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'burst 4 release'
+	b4_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/build-in-progress" "$scratch/state/fail-commit"
+	printf '0.12\n' > "$scratch/state/build-delay"
+	printf 'single-header\n' > "$scratch/state/curl-mode"
+	local builds_before_burst
+	builds_before_burst="$(cat "$scratch/state/build-count")"
+
+	printf 'refs/heads/main\n%s\n' "$b4_sha" > "$scratch/state/b4-stdin"
+	printf 'refs/heads/main\n%s\n' "$b2_sha" > "$scratch/state/b2-stdin"
+	printf 'refs/heads/main\n%s\n' "$b1_sha" > "$scratch/state/b1-stdin"
+	printf 'refs/heads/main\n%s\n' "$b3_sha" > "$scratch/state/b3-stdin"
+
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/b4-stdin" > "$scratch/state/b4-out" 2> "$scratch/state/b4-err" &
+	local b4_pid=$!
+	for _ in {1..250}; do
+		[[ -f "$scratch/state/build-in-progress" ]] && break
+		sleep 0.01
+	done
+	[[ -f "$scratch/state/build-in-progress" ]] || fail 'four-commit burst test did not enter b4 build under flock'
+
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/b2-stdin" > "$scratch/state/b2-out" 2> "$scratch/state/b2-err" &
+	local b2_pid=$!
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/b1-stdin" > "$scratch/state/b1-out" 2> "$scratch/state/b1-err" &
+	local b1_pid=$!
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/b3-stdin" > "$scratch/state/b3-out" 2> "$scratch/state/b3-err" &
+	local b3_pid=$!
+
+	local b4_rc=0 b2_rc=0 b1_rc=0 b3_rc=0
+	wait "$b4_pid" || b4_rc=$?
+	wait "$b2_pid" || b2_rc=$?
+	wait "$b1_pid" || b1_rc=$?
+	wait "$b3_pid" || b3_rc=$?
+
+	assert_eq "$b4_rc" '0' 'four-commit burst tip b4 exit code'
+	assert_eq "$b2_rc" '0' 'four-commit burst queued b2 exit code'
+	assert_eq "$b1_rc" '0' 'four-commit burst queued b1 exit code'
+	assert_eq "$b3_rc" '0' 'four-commit burst queued b3 exit code'
+	assert_eq "$(cat "$scratch/state/b4-out")" "Deployed refs/heads/main at $b4_sha." 'four-commit burst tip b4 stdout'
+	assert_eq "$(cat "$scratch/state/b2-out")" "Skipping commit $b2_sha; newer commit $b4_sha is already deployed." 'four-commit burst b2 skip stdout'
+	assert_eq "$(cat "$scratch/state/b1-out")" "Skipping commit $b1_sha; newer commit $b4_sha is already deployed." 'four-commit burst b1 skip stdout'
+	assert_eq "$(cat "$scratch/state/b3-out")" "Skipping commit $b3_sha; newer commit $b4_sha is already deployed." 'four-commit burst b3 skip stdout'
+	assert_eq "$(cat "$scratch/state/build-count")" "$((builds_before_burst + 1))" 'four-commit out-of-order burst built only tip b4'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$b4_sha" 'four-commit burst converged last-successful-commit to b4'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$b4_sha" 'four-commit burst converged checkout HEAD to b4'
+
+	# 17. Queued intermediate healthy commit deploys and persists as rollback target when subsequent commit fails /api/health.
+	local b4_image m1_sha m2_sha
+	b4_image="$(cat "$scratch/state/current-image")"
+
+	printf '# intermediate-healthy\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'intermediate healthy release'
+	m1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	printf '# subsequent-broken\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'subsequent broken release'
+	m2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/build-in-progress" "$scratch/state/rollback-tags.log"
+	printf '0.12\n' > "$scratch/state/build-delay"
+	printf '%s\n' "$m2_sha" > "$scratch/state/fail-commit"
+	printf 'refs/heads/main\n%s\n' "$m1_sha" > "$scratch/state/m1-stdin"
+	printf 'refs/heads/main\n%s\n' "$m2_sha" > "$scratch/state/m2-stdin"
+
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/m1-stdin" > "$scratch/state/m1-out" 2> "$scratch/state/m1-err" &
+	local m1_pid=$!
+	for _ in {1..250}; do
+		[[ -f "$scratch/state/build-in-progress" ]] && break
+		sleep 0.01
+	done
+	[[ -f "$scratch/state/build-in-progress" ]] || fail 'intermediate rollback test did not enter m1 build under flock'
+
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/m2-stdin" > "$scratch/state/m2-out" 2> "$scratch/state/m2-err" &
+	local m2_pid=$!
+
+	local m1_rc=0 m2_rc=0
+	wait "$m1_pid" || m1_rc=$?
+	wait "$m2_pid" || m2_rc=$?
+	rm -f "$scratch/state/build-delay" "$scratch/state/fail-commit"
+
+	assert_eq "$m1_rc" '0' 'queued intermediate healthy m1 exit code'
+	assert_eq "$(cat "$scratch/state/m1-out")" "Deployed refs/heads/main at $m1_sha." 'queued intermediate healthy m1 stdout'
+	assert_eq "$m2_rc" '1' 'queued broken m2 exit code'
+	assert_contains "$(cat "$scratch/state/m2-err")" 'Deployment health check failed; restoring the previous image.' 'queued broken m2 rollback stderr'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'rollback preserved intermediate m1 last-successful-commit'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$m1_sha" 'rollback preserved intermediate m1 checkout HEAD'
+	local m1_image
+	m1_image="sha256:image-$(( $(cat "$scratch/state/build-count") - 1 ))"
+	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'rollback restored intermediate m1 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/tagged-image")" "$m1_image" 'rollback restored intermediate m1 image on 3fp-road-id:farin'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'rollback preserved b4 as prior 3fp-road-id:rollback tag'
 }
 
 if [[ "${1:-}" == '--inside-namespace' ]]; then
