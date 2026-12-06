@@ -1,7 +1,9 @@
-import { redirect } from '@sveltejs/kit';
+import { isRedirect, redirect } from '@sveltejs/kit';
 import {
 	appendConnectStatusParams,
 	buildConnectReturnPath,
+	checkGroupStripeDisconnectAllowed,
+	getGroupDonationAccount,
 	parseConnectStateToken,
 	requireGroupDonationManager,
 	requireMainDonationManager,
@@ -86,11 +88,25 @@ export const GET = async ({ url, cookies }) => {
 
 	try {
 		if (state.type === 'group' && 'group' in auth) {
+			const existingAccount = await getGroupDonationAccount(auth.group);
+			if (
+				existingAccount?.stripe_account_id &&
+				existingAccount.stripe_account_id !== stripeAccount.id
+			) {
+				const guard = await checkGroupStripeDisconnectAllowed(auth.group);
+				if (!guard.can_disconnect) {
+					throw redirect(303, buildReturnUrl(returnPath, 'error', 'active_membership_billing'));
+				}
+			}
 			await upsertDonationAccountForGroup(auth.group, stripeAccount);
 		} else {
 			await upsertDonationAccountForMain(stripeAccount);
 		}
 	} catch (error) {
+		if (isRedirect(error)) throw error;
+		if (/** @type {any} */ (error)?.code === 'active_membership_billing') {
+			throw redirect(303, buildReturnUrl(returnPath, 'error', 'active_membership_billing'));
+		}
 		console.error('Failed to persist Stripe donation account', error);
 		throw redirect(303, buildReturnUrl(returnPath, 'error', 'save_failed'));
 	}
