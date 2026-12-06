@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import { registerHooks } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { parseDocument } from 'htmlparser2';
+import { chromium } from 'playwright';
 import Stripe from 'stripe';
+import { build as buildVite } from 'vite';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -3525,6 +3531,940 @@ test('/merch/manage server actions and Svelte template enforce ActionData, use:e
 	assert.doesNotMatch(pageSource, /\brounded-/);
 	assert.doesNotMatch(pageSource, /(?<!motion-safe:)animate-spin/);
 	assert.match(pageSource, /--color-error-contrast-500:\s*var\(--color-surface-950\)/);
+
+	// Mobile bounded grids, .sr-only action suffixes, collapsible creation toggle, dialog Close shrink-0, and 44px filters
+	assert.match(pageSource, /-ml-0\.5\s+grid\s+grid-cols-1\s+sm:grid-cols-2\s+xl:grid-cols-3/);
+	assert.match(
+		pageSource,
+		/<article\s+class="bg-surface-950 border-surface-800 flex min-w-0 flex-col justify-between border-b-2 border-l-2"/
+	);
+	assert.match(pageSource, /grid-auto-columns:\s*minmax\(0,\s*1fr\)/);
+	assert.match(
+		pageSource,
+		/:where\(\.manage-page\s+:is\(\.grid,\s*\.inline-grid,\s*\[class\*=':grid'\]\)\)/
+	);
+	assert.match(pageSource, /Edit<span\s+class="sr-only">,\s*\{product\.name\}<\/span>/);
+	assert.match(pageSource, /Delete<span\s+class="sr-only">,\s*\{product\.name\}<\/span>/);
+	assert.doesNotMatch(pageSource, /Edit\s+\{product\.name\}/);
+	assert.match(pageSource, /flex\s+flex-wrap\s+items-center\s+justify-between\s+gap-2/);
+	assert.match(pageSource, /\blet\s+createProductOpen\s*=\s*\$state\b/);
+	assert.match(pageSource, /aria-expanded=\{createProductOpen\}/);
+	assert.match(pageSource, /hidden=\{!createProductOpen\}/);
+	assert.match(pageSource, /grid\s+grid-cols-2\s+items-end\s+gap-3[\s\S]*?lg:grid-cols-/);
+	assert.match(
+		pageSource,
+		/<div\s+class="min-w-0\s+flex-1">[\s\S]*?Product Editor[\s\S]*?break-words/
+	);
+	assert.match(
+		pageSource,
+		/class="btn btn-sm preset-outlined-surface-500 shrink-0"[\s\S]*?aria-label="Close product editor"[\s\S]*?<IconX\s+class="h-4 w-4 shrink-0"/
+	);
+	assert.match(
+		pageSource,
+		/class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap(?:\s+sm:items-center)?"[\s\S]*?aria-label="Order status"/
+	);
+	assert.match(
+		pageSource,
+		/min-h-11\s+min-w-11[\s\S]*?sm:min-h-0\s+sm:min-w-0[\s\S]*?pointer-coarse:min-h-11\s+pointer-coarse:min-w-11/
+	);
+	assert.match(pageSource, /bg-surface-900\s+text-surface-50\s+border-surface-500/);
+});
+
+/**
+ * @returns {string[]}
+ */
+function findCachedPlaywrightShells() {
+	const cacheDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH,
+		path.join(os.homedir(), '.cache/ms-playwright')
+	].filter((entry) => Boolean(entry));
+	/** @type {string[]} */
+	const paths = [];
+	for (const baseDir of cacheDirs) {
+		if (!baseDir || !fs.existsSync(baseDir)) continue;
+		try {
+			const entries = fs.readdirSync(baseDir).sort().reverse();
+			for (const entry of entries) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					paths.push(
+						path.join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					paths.push(path.join(baseDir, entry, 'chrome-linux64/chrome'));
+					paths.push(path.join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		} catch {
+			// Ignore unreadable cache dirs and fall through to system browsers.
+		}
+	}
+	return paths;
+}
+
+/**
+ * @param {any} t
+ */
+async function launchMerchMobileChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const candidates = [
+			...findCachedPlaywrightShells(),
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for /merch/manage mobile layout test');
+			return null;
+		}
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+/**
+ * @param {string} value
+ */
+function normalizeAccessibleText(value) {
+	return String(value ?? '')
+		.replace(/[↓↗→←‹›×•·]/g, ' ')
+		.replace(/[^\p{L}\p{N}+]+/gu, ' ')
+		.trim()
+		.toLowerCase();
+}
+
+/**
+ * Queries Chromium's Accessibility Tree alongside rendered visible DOM text
+ * to verify WCAG 2.2 SC 2.5.3 (Label in Name) for every visible interactive control.
+ *
+ * @param {import('playwright').BrowserContext} context
+ * @param {import('playwright').Page} page
+ */
+async function collectMerchControlAccessibility(context, page) {
+	await page.evaluate(() => {
+		let nextId = 1;
+		for (const el of document.querySelectorAll(
+			'button, a[href], [role="button"], [role="link"], [role="tab"], [role="menuitem"]'
+		)) {
+			el.setAttribute('data-merch-a11y-id', String(nextId++));
+		}
+	});
+
+	const domControls = await page.evaluate(() => {
+		/** @param {Element} el */
+		function isHidden(el) {
+			if (el.closest('[hidden], [inert], [aria-hidden="true"], dialog:not([open])')) return true;
+			const openModal = document.querySelector('dialog:modal');
+			if (openModal && !openModal.contains(el)) return true;
+			const style = window.getComputedStyle(el);
+			if (style.display === 'none' || style.visibility === 'hidden') return true;
+			const rect = el.getBoundingClientRect();
+			return rect.width === 0 && rect.height === 0;
+		}
+
+		/** @param {Element} root */
+		function extractVisibleText(root) {
+			const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+				acceptNode(node) {
+					const parent = node.parentElement;
+					if (!parent) return NodeFilter.FILTER_REJECT;
+					if (
+						parent.closest(
+							'[aria-hidden="true"], .sr-only, svg, style, script, template, dialog:not([open])'
+						)
+					) {
+						return NodeFilter.FILTER_REJECT;
+					}
+					/** @type {HTMLElement | null} */
+					let cursor = parent;
+					while (cursor && cursor !== root) {
+						const cs = window.getComputedStyle(cursor);
+						if (cs.display === 'none' || cs.visibility === 'hidden') {
+							return NodeFilter.FILTER_REJECT;
+						}
+						cursor = cursor.parentElement;
+					}
+					return NodeFilter.FILTER_ACCEPT;
+				}
+			});
+			/** @type {string[]} */
+			const chunks = [];
+			let current = walker.nextNode();
+			while (current) {
+				const text = (current.nodeValue || '').replace(/\s+/g, ' ').trim();
+				if (text) chunks.push(text);
+				current = walker.nextNode();
+			}
+			return chunks.join(' ').replace(/\s+/g, ' ').trim();
+		}
+
+		/** @type {Array<{ probeId: string, visibleText: string, ariaLabel: string | null }>} */
+		const items = [];
+		for (const el of document.querySelectorAll('[data-merch-a11y-id]')) {
+			if (isHidden(el)) continue;
+			items.push({
+				probeId: el.getAttribute('data-merch-a11y-id') || '',
+				visibleText: extractVisibleText(el),
+				ariaLabel: el.getAttribute('aria-label')
+			});
+		}
+		return items;
+	});
+
+	const cdp = await context.newCDPSession(page);
+	await cdp.send('DOM.enable');
+	await cdp.send('Accessibility.enable');
+	const [{ root }, { nodes: fullAxNodes }] = await Promise.all([
+		cdp.send('DOM.getDocument', { depth: -1 }),
+		cdp.send('Accessibility.getFullAXTree')
+	]);
+
+	/** @type {Map<string, number>} */
+	const probeToBackendId = new Map();
+	/** @param {any} domNode */
+	const walkDom = (domNode) => {
+		if (!domNode || typeof domNode !== 'object') return;
+		const attrs = domNode.attributes;
+		if (Array.isArray(attrs)) {
+			for (let i = 0; i < attrs.length; i += 2) {
+				if (attrs[i] === 'data-merch-a11y-id' && attrs[i + 1]) {
+					probeToBackendId.set(attrs[i + 1], domNode.backendNodeId);
+					break;
+				}
+			}
+		}
+		if (Array.isArray(domNode.children)) {
+			for (const child of domNode.children) walkDom(child);
+		}
+	};
+	walkDom(root);
+
+	/** @type {Map<number, any>} */
+	const axByBackendId = new Map();
+	for (const axNode of fullAxNodes) {
+		const backendId = axNode.backendDOMNodeId;
+		if (backendId === undefined) continue;
+		const existing = axByBackendId.get(backendId);
+		if (!existing || (existing.ignored && !axNode.ignored && axNode.name?.value !== undefined)) {
+			axByBackendId.set(backendId, axNode);
+		}
+	}
+
+	await cdp.detach().catch(() => {});
+
+	/** @type {Array<{ visibleText: string, accessibleName: string, passesLabelInName: boolean }>} */
+	const results = [];
+	for (const control of domControls) {
+		const backendId = probeToBackendId.get(control.probeId);
+		const axNode = backendId !== undefined ? axByBackendId.get(backendId) : null;
+		const accessibleName = String(axNode?.name?.value ?? '').trim();
+		const normVisible = normalizeAccessibleText(control.visibleText);
+		const normAx = normalizeAccessibleText(accessibleName);
+		const passesLabelInName = !normVisible || normAx.includes(normVisible);
+		results.push({
+			visibleText: control.visibleText,
+			accessibleName,
+			passesLabelInName
+		});
+	}
+	return results;
+}
+
+test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete buttons, Close icons, 44px filters, creation accordion, and WCAG 2.5.3 names intact', async (t) => {
+	const browser = await launchMerchMobileChromiumOrSkip(t);
+	if (!browser) return;
+
+	const svgProductPreview =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#18181b"/><rect x="80" y="240" width="440" height="120" fill="#d7f205"/></svg>'
+		);
+
+	const sampleProducts = [
+		{
+			id: 'prod-jersey-1',
+			name: '3 Feet Please High-Visibility Reflective Cycling Jersey — Commuter Safety Edition',
+			description: 'Breathable summer jersey with 3FT lane-line graphics.',
+			status: 'active',
+			source_of_truth: 'printful',
+			default_partner: 'printful',
+			external_product_id: 'pf_9901',
+			featured_image_url: svgProductPreview,
+			metadata: { item_type: 'Apparel' },
+			variants: [
+				{
+					id: 'var-jersey-s',
+					name: 'Small / Hi-Vis Lemon',
+					sku: '3FP-JERSEY-S',
+					price_cents: 6800,
+					is_active: true,
+					partner_provider: 'printful',
+					partner_variant_ref: '9901:1',
+					option_values: { size: 'S', color: 'Lemon' }
+				},
+				{
+					id: 'var-jersey-m',
+					name: 'Medium / Hi-Vis Lemon',
+					sku: '3FP-JERSEY-M',
+					price_cents: 6800,
+					is_active: true,
+					partner_provider: 'printful',
+					partner_variant_ref: '9901:2',
+					option_values: { size: 'M', color: 'Lemon' }
+				}
+			]
+		},
+		{
+			id: 'prod-wristband-2',
+			name: '3FP Road ID Emergency Contact Silicone Wristband & Helmet Tag Bundle',
+			description: 'Weatherproof QR Road ID tag kit.',
+			status: 'draft',
+			source_of_truth: 'local',
+			default_partner: 'manual',
+			featured_image_url: '',
+			metadata: { item_type: 'Safety Gear' },
+			variants: []
+		}
+	];
+
+	const sampleOrders = [
+		{
+			id: 'ord-mobile-1',
+			order_number: '3FP-20261204-0042',
+			status: 'paid',
+			payment_status: 'paid',
+			fulfillment_status: 'unfulfilled',
+			customer_email: 'cyclist@3fp.org',
+			total_cents: 7600,
+			refunded_cents: 0,
+			pending_refund_cents: 0,
+			stripe_payment_intent_id: 'pi_merch_mobile_42',
+			stripe_connected_account_id: 'acct_merch_mobile_42',
+			created_at: '2026-12-04T18:00:00.000Z',
+			paid_at: '2026-12-04T18:01:00.000Z'
+		},
+		{
+			id: 'ord-mobile-2',
+			order_number: '3FP-20261203-0041',
+			status: 'fulfilled',
+			payment_status: 'paid',
+			fulfillment_status: 'fulfilled',
+			customer_email: 'commuter@3fp.org',
+			total_cents: 2800,
+			refunded_cents: 0,
+			pending_refund_cents: 0,
+			created_at: '2026-12-03T15:30:00.000Z',
+			paid_at: '2026-12-03T15:31:00.000Z'
+		}
+	];
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/merch/manage');
+				},
+				data: { isAdmin: true },
+				error: null
+			};
+		`,
+		'virtual:merch-manage-shell.svelte': `
+			<script>
+				import MerchLayout from '/src/routes/merch/+layout.svelte';
+				import MerchManagePage from '/src/routes/merch/manage/+page.svelte';
+
+				let { data, form = null } = $props();
+			</script>
+
+			<MerchLayout>
+				<MerchManagePage {data} {form} />
+			</MerchLayout>
+		`,
+		'virtual:merch-manage-entry': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import MerchManageShell from 'virtual:merch-manage-shell.svelte';
+
+			const payload = window.__MERCH_FIXTURE ?? {};
+			if (payload.data && Array.isArray(payload.data.orderItemsEntries)) {
+				payload.data.orderItemsByOrderId = new Map(payload.data.orderItemsEntries);
+			}
+			mount(MerchManageShell, {
+				target: document.getElementById('main-content'),
+				props: {
+					data: payload.data,
+					form: payload.form ?? null
+				}
+			});
+			window.__MERCH_READY = true;
+		`
+	};
+
+	const virtualPlugin = {
+		name: 'merch-manage-mobile-virtual',
+		/** @param {string} id */
+		resolveId(id) {
+			if (id in virtualModules) return id.endsWith('.svelte') ? id : `\0${id}`;
+			return null;
+		},
+		/** @param {string} id */
+		load(id) {
+			if (id in virtualModules && id.endsWith('.svelte')) return virtualModules[id];
+			if (id.startsWith('\0')) {
+				const key = id.slice(1);
+				if (key in virtualModules) return virtualModules[key];
+			}
+			return null;
+		}
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'merch-manage-mobile-vite-'));
+	/** @type {any} */
+	let buildResult = null;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:merch-manage-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult[0].output
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+	assert.ok(harnessJs && harnessCss, 'Expected in-memory harness.js and harness.css outputs');
+
+	/**
+	 * @param {{ tab: string, products: any[], form?: any }} options
+	 */
+	function buildFixturePayload({ tab, products, form = null }) {
+		return {
+			data: {
+				tab,
+				section: '',
+				status: 'paid',
+				updated: '',
+				printfulStatus: '',
+				printfulReason: '',
+				store: {
+					id: 'store-main-1',
+					slug: 'main',
+					name: '3 Feet Please Merch',
+					printful_store_id: null,
+					printful_sync_enabled: false
+				},
+				taxSettings: { mode: 'none', flat_rate_bps: 0, notes: '' },
+				fulfillmentMethods: [
+					{
+						id: 'fulfill-pickup-1',
+						name: 'Ride Start Pickup',
+						method_type: 'pickup',
+						rate_rule_mode: 'flat',
+						base_fee_cents: 0,
+						is_active: true,
+						requires_address: false,
+						shipping_rules: []
+					}
+				],
+				products,
+				orders: sampleOrders,
+				orderItemsEntries: [
+					[
+						'ord-mobile-1',
+						[
+							{
+								id: 'item-1',
+								quantity: 1,
+								product_name: sampleProducts[0].name,
+								variant_name: 'Small / Hi-Vis Lemon'
+							}
+						]
+					]
+				],
+				refundIdempotencyKeys: { 'ord-mobile-1': 'idem-mobile-42' },
+				recoveredRefunds: {},
+				printfulAccount: null,
+				printfulStores: []
+			},
+			form
+		};
+	}
+
+	const server = http.createServer((req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		if (reqUrl.pathname === '/__harness.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(harnessJs);
+			return;
+		}
+		if (reqUrl.pathname === '/__harness.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(harnessCss);
+			return;
+		}
+		if (reqUrl.pathname === '/merch/manage') {
+			const scenario = reqUrl.searchParams.get('scenario') || 'catalog';
+			const payload =
+				scenario === 'orders'
+					? buildFixturePayload({ tab: 'orders', products: sampleProducts })
+					: scenario === 'empty-catalog'
+						? buildFixturePayload({ tab: 'catalog', products: [] })
+						: scenario === 'create-error'
+							? buildFixturePayload({
+									tab: 'catalog',
+									products: sampleProducts,
+									form: { error: 'Each inline variant requires a valid price.' }
+								})
+							: buildFixturePayload({ tab: 'catalog', products: sampleProducts });
+			const serialized = JSON.stringify(payload).replace(/</g, '\\u003c');
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(`<!doctype html>
+<html lang="en" class="dark" data-theme="3fp">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__harness.css" />
+</head>
+<body style="margin:0">
+	<div class="app-shell" style="--app-header-height: 73px">
+		<main id="main-content" tabindex="-1" class="p-4"></main>
+	</div>
+	<script>window.__MERCH_FIXTURE = ${serialized};</script>
+	<script type="module" src="/__harness.js"></script>
+</body>
+</html>`);
+			return;
+		}
+		res.writeHead(404);
+		res.end('Not found');
+	});
+
+	await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', () => resolvePromise(null)));
+	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+	const baseUrl = `http://127.0.0.1:${address.port}`;
+
+	try {
+		for (const viewport of [
+			{ width: 375, height: 667 },
+			{ width: 360, height: 800 }
+		]) {
+			const context = await browser.newContext({
+				viewport,
+				hasTouch: true,
+				isMobile: true
+			});
+			try {
+				const page = await context.newPage();
+				/** @type {string[]} */
+				const pageErrors = [];
+				page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+				// 1. Populated Catalog view: collapsed Create Product, unclipped badges & Delete buttons, WCAG 2.5.3
+				await page.goto(`${baseUrl}/merch/manage?scenario=catalog`, {
+					waitUntil: 'domcontentloaded'
+				});
+				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__MERCH_READY));
+
+				const catalogLayout = await page.evaluate(() => {
+					const vw = window.innerWidth;
+					const docScrollWidth = document.documentElement.scrollWidth;
+					const createToggle = document.querySelector(
+						'button[aria-controls="create-product-form"]'
+					);
+					const createForm = /** @type {HTMLElement | null} */ (
+						document.getElementById('create-product-form')
+					);
+					const createFormRect = createForm?.getBoundingClientRect();
+
+					const cards = Array.from(
+						document.querySelectorAll('section[aria-labelledby="catalog-products-heading"] article')
+					).map((card) => {
+						const cardRect = card.getBoundingClientRect();
+						const headerSpans = card.querySelectorAll(':scope > div:first-child > span');
+						const badgeEl = headerSpans[1];
+						const badgeRect = badgeEl?.getBoundingClientRect();
+						const editBtn = card.querySelector('button[type="button"]');
+						const deleteBtn = card.querySelector('form[action="?/deleteProduct"] button');
+						const editRect = editBtn?.getBoundingClientRect();
+						const deleteRect = deleteBtn?.getBoundingClientRect();
+						const headingEl = card.querySelector('h3');
+						const headingRect = headingEl?.getBoundingClientRect();
+						return {
+							cardWidth: cardRect.width,
+							cardLeft: cardRect.left,
+							cardRight: cardRect.right,
+							badgeText: (badgeEl?.textContent || '').trim(),
+							badgeVisible: Boolean(
+								badgeRect &&
+								badgeRect.width > 0 &&
+								badgeRect.height > 0 &&
+								badgeRect.left >= cardRect.left &&
+								badgeRect.right <= cardRect.right + 0.5 &&
+								badgeRect.right <= vw + 0.5
+							),
+							headingFits: Boolean(
+								headingRect &&
+								headingRect.left >= cardRect.left &&
+								headingRect.right <= cardRect.right + 0.5
+							),
+							editVisible: Boolean(
+								editRect &&
+								editRect.width >= 44 &&
+								editRect.height >= 44 &&
+								editRect.left >= cardRect.left &&
+								editRect.right <= cardRect.right + 0.5 &&
+								editRect.right <= vw + 0.5
+							),
+							deleteVisible: Boolean(
+								deleteRect &&
+								deleteRect.width >= 44 &&
+								deleteRect.height >= 44 &&
+								deleteRect.left >= cardRect.left &&
+								deleteRect.right <= cardRect.right + 0.5 &&
+								deleteRect.right <= vw + 0.5
+							)
+						};
+					});
+
+					return {
+						vw,
+						docScrollWidth,
+						createExpanded: createToggle?.getAttribute('aria-expanded'),
+						createFormHidden: Boolean(createForm?.hidden),
+						createFormHeight: createFormRect?.height ?? -1,
+						cards
+					};
+				});
+
+				assert.equal(pageErrors.length, 0);
+				assert.ok(
+					catalogLayout.docScrollWidth <= catalogLayout.vw,
+					`Expected zero horizontal overflow at ${viewport.width}x${viewport.height}, got scrollWidth=${catalogLayout.docScrollWidth}`
+				);
+				assert.equal(
+					catalogLayout.createExpanded,
+					'false',
+					'Expected 01 Create Product to collapse by default when products exist'
+				);
+				assert.equal(catalogLayout.createFormHidden, true);
+				assert.equal(catalogLayout.createFormHeight, 0);
+				assert.equal(catalogLayout.cards.length, 2);
+				for (const card of catalogLayout.cards) {
+					assert.ok(
+						card.cardLeft >= -0.5 && card.cardRight <= viewport.width + 0.5,
+						`Catalog card overflowed ${viewport.width}px viewport: left=${card.cardLeft}, right=${card.cardRight}, width=${card.cardWidth}`
+					);
+					assert.equal(
+						card.badgeVisible,
+						true,
+						`Badge "${card.badgeText}" was clipped at ${viewport.width}px`
+					);
+					assert.equal(
+						card.headingFits,
+						true,
+						`Product heading overflowed card at ${viewport.width}px`
+					);
+					assert.equal(
+						card.editVisible,
+						true,
+						`Edit button clipped or <44px at ${viewport.width}px`
+					);
+					assert.equal(
+						card.deleteVisible,
+						true,
+						`Delete button clipped or <44px at ${viewport.width}px`
+					);
+				}
+
+				const catalogA11y = await collectMerchControlAccessibility(context, page);
+				const catalogViolations = catalogA11y.filter((entry) => !entry.passesLabelInName);
+				assert.deepEqual(catalogViolations, []);
+				assert.ok(
+					catalogA11y.some(
+						(entry) =>
+							entry.visibleText === 'Edit' &&
+							/^Edit\s*,\s*3 Feet Please High-Visibility Reflective Cycling Jersey/i.test(
+								entry.accessibleName
+							)
+					),
+					'Expected Edit button accessible name to include product name via .sr-only suffix'
+				);
+				assert.ok(
+					catalogA11y.some(
+						(entry) =>
+							entry.visibleText === 'Delete' &&
+							/^Delete\s*,\s*3 Feet Please High-Visibility Reflective Cycling Jersey/i.test(
+								entry.accessibleName
+							)
+					),
+					'Expected Delete button accessible name to include product name via .sr-only suffix'
+				);
+
+				// 2. Expand 01 Create Product and verify compact 2-column variant pairing without overflow
+				await page.click('button[aria-controls="create-product-form"]');
+				const expandedCreate = await page.evaluate(() => {
+					const vw = window.innerWidth;
+					const createToggle = document.querySelector(
+						'button[aria-controls="create-product-form"]'
+					);
+					const createForm = /** @type {HTMLElement | null} */ (
+						document.getElementById('create-product-form')
+					);
+					const sizeRect = document
+						.querySelector('input[name="variant_size"]')
+						?.getBoundingClientRect();
+					const colorRect = document
+						.querySelector('input[name="variant_color"]')
+						?.getBoundingClientRect();
+					const skuRect = document
+						.querySelector('input[name="variant_sku"]')
+						?.getBoundingClientRect();
+					const priceRect = document
+						.querySelector('input[name="variant_price_dollars"]')
+						?.getBoundingClientRect();
+					return {
+						vw,
+						docScrollWidth: document.documentElement.scrollWidth,
+						expanded: createToggle?.getAttribute('aria-expanded'),
+						hidden: Boolean(createForm?.hidden),
+						sizeColorPaired: Boolean(
+							sizeRect &&
+							colorRect &&
+							Math.abs(sizeRect.top - colorRect.top) < 2 &&
+							sizeRect.right <= colorRect.left + 0.5 &&
+							colorRect.right <= vw + 0.5
+						),
+						skuPricePaired: Boolean(
+							skuRect &&
+							priceRect &&
+							Math.abs(skuRect.top - priceRect.top) < 2 &&
+							skuRect.right <= priceRect.left + 0.5 &&
+							priceRect.right <= vw + 0.5
+						)
+					};
+				});
+				assert.equal(expandedCreate.expanded, 'true');
+				assert.equal(expandedCreate.hidden, false);
+				assert.ok(expandedCreate.docScrollWidth <= expandedCreate.vw);
+				assert.equal(
+					expandedCreate.sizeColorPaired,
+					true,
+					'Expected Size and Color paired in 2-col row'
+				);
+				assert.equal(
+					expandedCreate.skuPricePaired,
+					true,
+					'Expected SKU and Price paired in 2-col row'
+				);
+
+				// 3. Open Product Editor dialog on long-titled product and verify Close button & IconX stay uncrushed
+				await page.click(
+					'section[aria-labelledby="catalog-products-heading"] article:first-child button[type="button"]'
+				);
+				await page.waitForSelector('dialog[open]');
+
+				const dialogMetrics = await page.evaluate(() => {
+					const vw = window.innerWidth;
+					const dialog = /** @type {HTMLDialogElement | null} */ (
+						document.querySelector('dialog[open]')
+					);
+					const dialogRect = dialog?.getBoundingClientRect();
+					const heading = dialog?.querySelector('h2');
+					const headingRect = heading?.getBoundingClientRect();
+					const closeBtn = dialog?.querySelector('button[aria-label="Close product editor"]');
+					const closeRect = closeBtn?.getBoundingClientRect();
+					const closeSvg = closeBtn?.querySelector('svg');
+					const svgRect = closeSvg?.getBoundingClientRect();
+					return {
+						vw,
+						docScrollWidth: document.documentElement.scrollWidth,
+						dialogFits: Boolean(
+							dialogRect && dialogRect.left >= -0.5 && dialogRect.right <= vw + 0.5
+						),
+						headingDoesNotOverlapClose: Boolean(
+							headingRect && closeRect && headingRect.right <= closeRect.left + 0.5
+						),
+						closeFits: Boolean(
+							closeRect &&
+							dialogRect &&
+							closeRect.width >= 44 &&
+							closeRect.height >= 44 &&
+							closeRect.right <= dialogRect.right + 0.5
+						),
+						iconWidth: svgRect?.width ?? 0,
+						iconHeight: svgRect?.height ?? 0
+					};
+				});
+				assert.ok(dialogMetrics.docScrollWidth <= dialogMetrics.vw);
+				assert.equal(dialogMetrics.dialogFits, true);
+				assert.equal(dialogMetrics.headingDoesNotOverlapClose, true);
+				assert.equal(dialogMetrics.closeFits, true);
+				assert.ok(
+					dialogMetrics.iconWidth >= 15 && dialogMetrics.iconHeight >= 15,
+					`Expected IconX >= 15x15px inside dialog Close button at ${viewport.width}px, got ${dialogMetrics.iconWidth}x${dialogMetrics.iconHeight}`
+				);
+
+				const dialogA11y = await collectMerchControlAccessibility(context, page);
+				assert.deepEqual(
+					dialogA11y.filter((entry) => !entry.passesLabelInName),
+					[]
+				);
+				assert.ok(
+					dialogA11y.some(
+						(entry) =>
+							entry.visibleText === 'Close' && entry.accessibleName === 'Close product editor'
+					)
+				);
+
+				await page.click('button[aria-label="Close product editor"]');
+				await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+				// 4. Orders view: verify 8 status filter buttons form a 4-row 2-column >=44px grid with zero overflow
+				await page.goto(`${baseUrl}/merch/manage?scenario=orders`, {
+					waitUntil: 'domcontentloaded'
+				});
+				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__MERCH_READY));
+
+				const ordersMetrics = await page.evaluate(() => {
+					const vw = window.innerWidth;
+					const buttons = Array.from(
+						document.querySelectorAll('[role="group"][aria-label="Order status"] button')
+					);
+					const rowTops = new Set(
+						buttons.map((btn) => Math.round(btn.getBoundingClientRect().top))
+					);
+					const filterRects = buttons.map((btn) => {
+						const r = btn.getBoundingClientRect();
+						const spans = btn.querySelectorAll('span');
+						const labelSpan = spans[1];
+						return {
+							text: (btn.textContent || '').replace(/\s+/g, ' ').trim(),
+							width: r.width,
+							height: r.height,
+							left: r.left,
+							right: r.right,
+							textFits:
+								btn.scrollWidth <= btn.clientWidth + 1 &&
+								(!labelSpan || labelSpan.scrollWidth <= labelSpan.clientWidth + 1)
+						};
+					});
+					return {
+						vw,
+						docScrollWidth: document.documentElement.scrollWidth,
+						rowCount: rowTops.size,
+						filterRects
+					};
+				});
+
+				assert.ok(ordersMetrics.docScrollWidth <= ordersMetrics.vw);
+				assert.equal(ordersMetrics.filterRects.length, 8);
+				assert.equal(
+					ordersMetrics.rowCount,
+					4,
+					`Expected 4-row 2-column order filter grid at ${viewport.width}px, got ${ordersMetrics.rowCount} rows`
+				);
+				for (const btn of ordersMetrics.filterRects) {
+					assert.ok(
+						btn.height >= 43.5 && btn.width >= 43.5,
+						`Expected >=44px order filter "${btn.text}" at ${viewport.width}px, got ${btn.width}x${btn.height}`
+					);
+					assert.ok(btn.left >= -0.5 && btn.right <= viewport.width + 0.5);
+					assert.equal(btn.textFits, true, `Order filter "${btn.text}" overflowed internally`);
+				}
+
+				const ordersA11y = await collectMerchControlAccessibility(context, page);
+				assert.deepEqual(
+					ordersA11y.filter((entry) => !entry.passesLabelInName),
+					[]
+				);
+
+				// 5. Edge cases: empty store & failed saveProduct both open 01 Create Product automatically
+				for (const edgeScenario of ['empty-catalog', 'create-error']) {
+					await page.goto(`${baseUrl}/merch/manage?scenario=${edgeScenario}`, {
+						waitUntil: 'domcontentloaded'
+					});
+					await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__MERCH_READY));
+					const state = await page.evaluate(() => {
+						const toggle = document.querySelector('button[aria-controls="create-product-form"]');
+						const formEl = /** @type {HTMLElement | null} */ (
+							document.getElementById('create-product-form')
+						);
+						return {
+							expanded: toggle?.getAttribute('aria-expanded'),
+							hidden: Boolean(formEl?.hidden),
+							height: formEl?.getBoundingClientRect().height ?? 0
+						};
+					});
+					assert.equal(
+						state.expanded,
+						'true',
+						`Expected 01 Create Product open for scenario=${edgeScenario}`
+					);
+					assert.equal(state.hidden, false);
+					assert.ok(state.height > 100);
+				}
+			} finally {
+				await context.close();
+			}
+		}
+	} finally {
+		await new Promise((resolvePromise) => server.close(() => resolvePromise(null)));
+		await browser.close();
+	}
 });
 
 test('listMerchOrdersForUser paginates >1,000 merch_refunds and merch_order_items rows, supports legacy column fallback and includeUnpaid, and fails closed on DB errors', async () => {
