@@ -41,7 +41,7 @@ function derivePolledStatus({ domainRow, verification, config, verifyError, conf
 	const reasons = [verifyError, configError].filter(Boolean);
 	return {
 		status: 'failed',
-		errorMessage: reasons.join(' | ') || 'Unable to verify domain state with Vercel.'
+		errorMessage: reasons.join(' | ') || 'Unable to verify domain DNS ownership.'
 	};
 }
 
@@ -66,12 +66,21 @@ async function pollDomainStatus(serviceSupabase, domainRow) {
 	const domain = cleanText(domainRow?.domain).toLowerCase();
 	if (!domain) throw new Error('Domain is missing.');
 
-	const [verifyResult, configResult] = await Promise.allSettled([
-		verifyMicrositeProjectDomain(domain),
-		getDomainConfigForProject(domain)
-	]);
-
+	const verifyOptions = {
+		groupId: domainRow?.group_id || null,
+		verification: Array.isArray(domainRow?.verification) ? domainRow.verification : []
+	};
+	const verifyResult = await Promise.allSettled([
+		verifyMicrositeProjectDomain(domain, verifyOptions)
+	]).then((items) => items[0]);
 	const verification = verifyResult.status === 'fulfilled' ? verifyResult.value : null;
+	const configResult = await Promise.allSettled([
+		getDomainConfigForProject(domain, {
+			...verifyOptions,
+			...(verification ? { verified: verification.verified === true } : {})
+		})
+	]).then((items) => items[0]);
+
 	const config = configResult.status === 'fulfilled' ? configResult.value : null;
 	const verifyError =
 		verifyResult.status === 'rejected' ? cleanText(verifyResult.reason?.message) : '';
@@ -174,7 +183,7 @@ async function handleCron(event) {
 
 	const { data: domains, error: fetchError } = await serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id,domain,source,status,updated_at')
+		.select('id,group_id,domain,source,status,verification,updated_at')
 		.neq('status', 'active')
 		.order('updated_at', { ascending: true });
 	if (fetchError) {
