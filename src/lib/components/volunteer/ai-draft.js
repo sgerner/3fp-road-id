@@ -1,6 +1,15 @@
+import {
+	verifyAppliedFingerprint,
+	verifyBaseFingerprint,
+	volunteerDraftFingerprint
+} from '#lib/ai/assistantHelpers.js';
 import { normalizeConfirmationEmailBody, numberOrNull, toLocalDatetime } from './form-utils.js';
 
-function slugifyValue(text) {
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function slugifyVolunteerText(text) {
 	return String(text || '')
 		.trim()
 		.toLowerCase()
@@ -25,10 +34,12 @@ export function sanitizeVolunteerEventTypeSlug(value, eventTypeOptions = []) {
 		return value;
 	}
 	if (value) {
-		const normalized = slugifyValue(value);
+		const normalized = slugifyVolunteerText(value);
 		const directMatch = eventTypeOptions.find((option) => option.value === normalized);
 		if (directMatch) return directMatch.value;
-		const labelMatch = eventTypeOptions.find((option) => slugifyValue(option.label) === normalized);
+		const labelMatch = eventTypeOptions.find(
+			(option) => slugifyVolunteerText(option.label) === normalized
+		);
 		if (labelMatch) return labelMatch.value;
 	}
 	return eventTypeOptions[0]?.value ?? value ?? '';
@@ -40,11 +51,11 @@ export function sanitizeVolunteerOpportunityType(value, opportunityTypeOptions =
 		return value;
 	}
 	if (value) {
-		const normalized = slugifyValue(value);
+		const normalized = slugifyVolunteerText(value);
 		const directMatch = opportunityTypeOptions.find((option) => option.value === normalized);
 		if (directMatch) return directMatch.value;
 		const labelMatch = opportunityTypeOptions.find(
-			(option) => slugifyValue(option.label) === normalized
+			(option) => slugifyVolunteerText(option.label) === normalized
 		);
 		if (labelMatch) return labelMatch.value;
 	}
@@ -376,7 +387,7 @@ export function mergeVolunteerAiDraft({
 				fieldKey:
 					matchedQ?.fieldKey ||
 					q?.field_key ||
-					slugifyValue(q?.label || q?.question || `question-${idx + 1}`),
+					slugifyVolunteerText(q?.label || q?.question || `question-${idx + 1}`),
 				label: q?.label ?? q?.question ?? '',
 				helpText: q?.help_text ?? q?.helpText ?? '',
 				fieldType: q?.field_type ?? q?.fieldType ?? q?.questionType ?? 'text',
@@ -424,5 +435,355 @@ export function mergeVolunteerAiDraft({
 		customQuestions: nextQuestions,
 		eventEmails: nextEmails,
 		openSections
+	};
+}
+
+const VOLUNTEER_UNSAVED_CHANGES_PROMPT =
+	'You have unsaved changes. Are you sure you want to leave?';
+const BASE_FINGERPRINT_CONFLICT_MESSAGE =
+	'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.';
+const APPLIED_FINGERPRINT_CONFLICT_MESSAGE =
+	'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.';
+
+/**
+ * Cancels client navigation when the volunteer form has unsaved edits and the user declines confirmation.
+ *
+ * @param {{ cancel?: () => void } | null | undefined} navigation
+ * @param {boolean | (() => boolean)} isDirty
+ * @param {((message: string) => boolean) | undefined} [confirmFn]
+ * @returns {boolean}
+ */
+export function confirmVolunteerDirtyNavigation(navigation, isDirty, confirmFn) {
+	const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
+	if (!dirty) return false;
+	const confirmPrompt =
+		confirmFn ??
+		(typeof window !== 'undefined' && typeof window.confirm === 'function'
+			? (/** @type {string} */ message) => window.confirm(message)
+			: null);
+	if (confirmPrompt && !confirmPrompt(VOLUNTEER_UNSAVED_CHANGES_PROMPT)) {
+		navigation?.cancel?.();
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Synchronizes `window.onbeforeunload` with the volunteer form dirty state and returns an effect cleanup function.
+ *
+ * @param {boolean | (() => boolean)} isDirty
+ * @param {{ onbeforeunload: any } | null | undefined} [targetWindow]
+ * @returns {(() => void) | undefined}
+ */
+export function syncVolunteerBeforeUnload(
+	isDirty,
+	targetWindow = typeof window === 'undefined' ? undefined : window
+) {
+	const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
+	if (!targetWindow) return undefined;
+	targetWindow.onbeforeunload = dirty ? () => true : null;
+	return () => {
+		targetWindow.onbeforeunload = null;
+	};
+}
+
+/**
+ * @param {any[]} [mergeTags]
+ * @returns {string[]}
+ */
+function resolveEmailMergeTagTokens(mergeTags = []) {
+	return Array.from(
+		new Set(
+			mergeTags
+				.map((entry) => {
+					if (!entry) return null;
+					return typeof entry === 'string' ? entry : entry.token;
+				})
+				.filter(Boolean)
+		)
+	);
+}
+
+/**
+ * @param {any} value
+ */
+function deepCloneJson(value) {
+	return JSON.parse(JSON.stringify(value));
+}
+
+/**
+ * @param {any} value
+ */
+function cloneWithFallback(value) {
+	try {
+		return structuredClone(value);
+	} catch {
+		try {
+			return deepCloneJson(value);
+		} catch {
+			return value;
+		}
+	}
+}
+
+/**
+ * @param {{
+ *   eventDetails?: Record<string, any>,
+ *   opportunities?: any[],
+ *   customQuestions?: any[],
+ *   eventEmails?: any[],
+ *   eventTypeOptions?: any[],
+ *   opportunityTypeOptions?: any[],
+ *   mergeTags?: any[]
+ * }} [options]
+ */
+function defaultBuildContextSnapshot({
+	eventDetails = {},
+	opportunities = [],
+	customQuestions = [],
+	eventEmails = [],
+	eventTypeOptions = [],
+	opportunityTypeOptions = [],
+	mergeTags = []
+} = {}) {
+	const metadata = cloneWithFallback(eventDetails) ?? {};
+	const locationAddress =
+		metadata.locationAddress ??
+		metadata.location_address ??
+		metadata.locationNotes ??
+		metadata.location_notes ??
+		'';
+	const locationNotes = metadata.locationNotes ?? metadata.location_notes ?? '';
+	if (!metadata.location_notes) {
+		metadata.location_notes = locationNotes || locationAddress || '';
+	}
+	if (!metadata.location_address) {
+		metadata.location_address = locationAddress || locationNotes || '';
+	}
+	return {
+		metadata,
+		opportunities: cloneWithFallback(opportunities),
+		custom_questions: cloneWithFallback(customQuestions),
+		emails: cloneWithFallback(eventEmails),
+		event_type_options: cloneWithFallback(eventTypeOptions),
+		opportunity_type_options: cloneWithFallback(opportunityTypeOptions),
+		email_merge_tags: cloneWithFallback(resolveEmailMergeTagTokens(mergeTags))
+	};
+}
+
+/**
+ * Creates a shared Volunteer Muse draft controller for create and edit routes.
+ *
+ * @template {Record<string, any>} [TDetails=Record<string, any>]
+ * @param {{
+ *   mode?: 'create' | 'edit',
+ *   state?: { snapshot: any, appliedFingerprint: string, undoConflictMessage: string },
+ *   assistantContext?: { open?: (options?: Record<string, any>) => void, register?: (getConfig: () => Record<string, any>) => (() => void) } | null,
+ *   getTriggerElement?: () => HTMLElement | null,
+ *   getFormState: () => {
+ *     eventDetails: TDetails,
+ *     opportunities: any[],
+ *     customQuestions: any[],
+ *     eventEmails: any[],
+ *     eventTypeOptions?: any[],
+ *     opportunityTypeOptions?: any[]
+ *   },
+ *   setFormState: (patch: {
+ *     eventDetails?: TDetails,
+ *     opportunities?: any[],
+ *     customQuestions?: any[],
+ *     eventEmails?: any[],
+ *     openSections?: Record<string, boolean>
+ *   }) => void,
+ *   mergeTags?: any[],
+ *   buildContextSnapshot?: (options: Record<string, any>) => Record<string, any>,
+ *   onBeforeMutate?: () => void,
+ *   captureExtraSnapshot?: () => Record<string, any>,
+ *   applyEventPatch?: (eventPatch: Record<string, any>, merged: ReturnType<typeof mergeVolunteerAiDraft>) => Promise<void> | void,
+ *   onAfterApply?: (merged: ReturnType<typeof mergeVolunteerAiDraft>) => void,
+ *   onAfterUndo?: (snapshot: Record<string, any>, restoredEventDetails: TDetails) => void
+ * }} options
+ */
+export function createVolunteerAiDraftController({
+	mode = 'create',
+	state = { snapshot: null, appliedFingerprint: '', undoConflictMessage: '' },
+	assistantContext = null,
+	getTriggerElement = () => null,
+	getFormState,
+	setFormState,
+	mergeTags = [],
+	buildContextSnapshot = defaultBuildContextSnapshot,
+	onBeforeMutate,
+	captureExtraSnapshot,
+	applyEventPatch,
+	onAfterApply,
+	onAfterUndo
+}) {
+	const emailMergeTags = resolveEmailMergeTagTokens(mergeTags);
+
+	function currentDraftFingerprint() {
+		const current = getFormState();
+		return volunteerDraftFingerprint({
+			eventDetails: current.eventDetails,
+			opportunities: current.opportunities,
+			customQuestions: current.customQuestions,
+			eventEmails: current.eventEmails
+		});
+	}
+
+	function getContextSnapshot() {
+		const current = getFormState();
+		return buildContextSnapshot({
+			eventDetails: current.eventDetails,
+			opportunities: current.opportunities,
+			customQuestions: current.customQuestions,
+			eventEmails: current.eventEmails,
+			eventTypeOptions: current.eventTypeOptions ?? [],
+			opportunityTypeOptions: current.opportunityTypeOptions ?? [],
+			mergeTags
+		});
+	}
+
+	/**
+	 * @param {Record<string, any> | null | undefined} proposal
+	 */
+	async function applyDraft(proposal) {
+		if (!proposal?.draft) {
+			return { ok: false, error: 'No volunteer event draft to apply.' };
+		}
+		const currentFp = currentDraftFingerprint();
+		const check = verifyBaseFingerprint(
+			currentFp,
+			proposal.baseFingerprint,
+			BASE_FINGERPRINT_CONFLICT_MESSAGE
+		);
+		if (!check.ok) return check;
+
+		onBeforeMutate?.();
+
+		const current = getFormState();
+		const extraSnapshot = captureExtraSnapshot ? deepCloneJson(captureExtraSnapshot()) : {};
+		const previous = {
+			...extraSnapshot,
+			eventDetails: deepCloneJson(current.eventDetails),
+			opportunities: deepCloneJson(current.opportunities),
+			customQuestions: deepCloneJson(current.customQuestions),
+			eventEmails: deepCloneJson(current.eventEmails)
+		};
+
+		const merged = mergeVolunteerAiDraft({
+			draft: proposal.draft,
+			mode,
+			eventDetails: current.eventDetails,
+			opportunities: current.opportunities,
+			customQuestions: current.customQuestions,
+			eventEmails: current.eventEmails,
+			eventTypeOptions: current.eventTypeOptions ?? [],
+			opportunityTypeOptions: current.opportunityTypeOptions ?? []
+		});
+
+		if (merged.eventPatch) {
+			if (applyEventPatch) {
+				await applyEventPatch(merged.eventPatch, merged);
+			} else {
+				setFormState({ eventDetails: { ...getFormState().eventDetails, ...merged.eventPatch } });
+			}
+		}
+
+		setFormState({
+			opportunities: merged.opportunities,
+			customQuestions: merged.customQuestions,
+			eventEmails: merged.eventEmails,
+			openSections: merged.openSections
+		});
+		onAfterApply?.(merged);
+
+		state.snapshot = previous;
+		state.appliedFingerprint = currentDraftFingerprint();
+		state.undoConflictMessage = '';
+		return { ok: true };
+	}
+
+	function undoDraft() {
+		if (!state.snapshot) {
+			return { ok: false, error: 'No applied Volunteer Muse draft to undo.' };
+		}
+		const currentFp = currentDraftFingerprint();
+		const check = verifyAppliedFingerprint(
+			currentFp,
+			state.appliedFingerprint,
+			APPLIED_FINGERPRINT_CONFLICT_MESSAGE
+		);
+		if (!check.ok) {
+			state.undoConflictMessage = check.error;
+			return check;
+		}
+
+		onBeforeMutate?.();
+
+		const snapshot = state.snapshot;
+		const restoredEventDetails = deepCloneJson(snapshot.eventDetails);
+		setFormState({
+			eventDetails: restoredEventDetails,
+			opportunities: deepCloneJson(snapshot.opportunities),
+			customQuestions: deepCloneJson(snapshot.customQuestions),
+			eventEmails: deepCloneJson(snapshot.eventEmails)
+		});
+		onAfterUndo?.(snapshot, restoredEventDetails);
+
+		state.snapshot = null;
+		state.appliedFingerprint = '';
+		state.undoConflictMessage = '';
+		return { ok: true };
+	}
+
+	/**
+	 * @param {string} [prompt]
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function openVolunteerMuse(prompt = '', triggerEl = getTriggerElement()) {
+		assistantContext?.open?.({
+			mode: 'page',
+			prompt,
+			submit: Boolean(prompt),
+			triggerEl
+		});
+	}
+
+	function getAssistantConfig() {
+		return {
+			mode: 'volunteer-write',
+			getContext: () => {
+				const current = getFormState();
+				return {
+					context: getContextSnapshot(),
+					fingerprint: currentDraftFingerprint(),
+					eventTypeOptions: current.eventTypeOptions ?? [],
+					opportunityTypeOptions: current.opportunityTypeOptions ?? [],
+					emailMergeTags
+				};
+			},
+			applyDraft,
+			undoDraft,
+			canUndoDraft: Boolean(state.snapshot) && !state.undoConflictMessage,
+			undoConflictMessage: state.undoConflictMessage
+		};
+	}
+
+	/**
+	 * @param {{ register?: (getConfig: () => Record<string, any>) => (() => void) } | null | undefined} [targetAssistantContext]
+	 */
+	function registerAssistant(targetAssistantContext = assistantContext) {
+		return targetAssistantContext?.register?.(() => getAssistantConfig());
+	}
+
+	return {
+		currentDraftFingerprint,
+		buildContextSnapshot: getContextSnapshot,
+		applyDraft,
+		undoDraft,
+		openVolunteerMuse,
+		getAssistantConfig,
+		registerAssistant
 	};
 }

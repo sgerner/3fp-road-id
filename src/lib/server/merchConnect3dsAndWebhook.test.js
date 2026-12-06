@@ -152,7 +152,12 @@ registerHooks({
 
 const realStripeVerifier = new Stripe('stripe-secret-placeholder');
 
-const { createMerchQuoteToken } = await import('./merch.js');
+const {
+	calculateMerchQuote,
+	getMerchStoreBySlug,
+	reconcileMerchStripeRefundEvent,
+	refundMerchOrder
+} = await import('./merch.js');
 const { POST: quoteEndpointPost } = await import('../../routes/api/merch/quote/+server.js');
 const { POST: createPaymentIntentPost } =
 	await import('../../routes/api/merch/create-payment-intent/+server.js');
@@ -1525,14 +1530,18 @@ before(async () => {
 				if (expireNextUpdateOnce) {
 					expireNextUpdateOnce = false;
 					const origBody = await event.request.json();
-					const expiredToken = createMerchQuoteToken({
-						storeId: 'store-main',
-						quoteVersion: origBody.expectedQuoteVersion || 'qv_expired',
-						totalCents: Number(origBody.expectedTotalCents || 4050),
-						currency: 'usd',
-						issuedAtMs: Date.now() - 25 * 60 * 1000,
-						expiresAtMs: Date.now() - 10 * 60 * 1000
+					const store = await getMerchStoreBySlug(origBody.storeSlug || 'main');
+					const expiredQuoteRes = await calculateMerchQuote({
+						storeId: store.id,
+						items: origBody.items ?? [],
+						manualFulfillmentMethodId: origBody.manualFulfillmentMethodId || null,
+						printfulShippingOptionId: origBody.printfulShippingOptionId || null,
+						shippingAddress: origBody.shippingAddress || {},
+						donationCents: Math.max(0, Math.round(Number(origBody.donationAmount || 0) * 100)),
+						now: Date.now() - 25 * 60 * 1000,
+						quoteTtlMs: 15 * 60 * 1000
 					});
+					const expiredToken = expiredQuoteRes.ok ? expiredQuoteRes.quote.quoteToken : '';
 					event.request = new Request(event.url.toString(), {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
@@ -2542,8 +2551,6 @@ test(
 );
 
 test('wire-level Stripe SDK connected-account header forwarding across checkout, confirmation, webhook recovery, and durable refund pagination', async () => {
-	const { refundMerchOrder, reconcileMerchRefundByPaymentIntentId } = await import('./merch.js');
-
 	/** @type {Array<{ method: string, pathname: string, search: string, stripeAccount: string, idempotencyKey: string, body: Record<string, string> }>} */
 	const wireRequests = [];
 	/** @type {Map<string, any>} */
@@ -2872,8 +2879,19 @@ test('wire-level Stripe SDK connected-account header forwarding across checkout,
 			reason: 'Partial shipping credit',
 			fetchImpl: globalThis.fetch
 		});
-		const partialDurable = await reconcileMerchRefundByPaymentIntentId(
-			createdPiBody.paymentIntentId,
+		const partialDurable = await reconcileMerchStripeRefundEvent(
+			{
+				type: 'charge.refunded',
+				account: CONNECT_ACCOUNT_ID,
+				data: {
+					object: {
+						id: `ch_wire_for_${createdPiBody.paymentIntentId}`,
+						object: 'charge',
+						payment_intent: createdPiBody.paymentIntentId,
+						refunds: { object: 'list', data: [], has_more: true }
+					}
+				}
+			},
 			{ fetchImpl: globalThis.fetch }
 		);
 		assert.equal(partialDurable.ok, true);
@@ -2887,9 +2905,21 @@ test('wire-level Stripe SDK connected-account header forwarding across checkout,
 			reason: 'Remaining balance refund',
 			fetchImpl: globalThis.fetch
 		});
-		const fullDurable = await reconcileMerchRefundByPaymentIntentId(createdPiBody.paymentIntentId, {
-			fetchImpl: globalThis.fetch
-		});
+		const fullDurable = await reconcileMerchStripeRefundEvent(
+			{
+				type: 'charge.refunded',
+				account: CONNECT_ACCOUNT_ID,
+				data: {
+					object: {
+						id: `ch_wire_for_${createdPiBody.paymentIntentId}`,
+						object: 'charge',
+						payment_intent: createdPiBody.paymentIntentId,
+						refunds: { object: 'list', data: [], has_more: true }
+					}
+				}
+			},
+			{ fetchImpl: globalThis.fetch }
+		);
 		assert.equal(fullDurable.ok, true);
 		assert.equal(fullDurable.refunded, true);
 		assert.equal(fullDurable.refundedAmountCents, quote.totalCents);

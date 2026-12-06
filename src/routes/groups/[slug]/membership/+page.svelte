@@ -2571,13 +2571,13 @@
 									<button
 										type="submit"
 										data-testid="guest-magic-link-submit"
-										class="btn preset-filled-primary-500 w-full px-7 py-4"
+										class="btn preset-filled-primary-500 w-full px-7 py-4 text-center whitespace-normal"
 										disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 									>
 										{#if guestMagicLinkBusy}
-											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
+											<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
 										{:else}
-											<IconMail class="h-5 w-5" />
+											<IconMail class="h-5 w-5 shrink-0" />
 										{/if}
 										{#if magicLinkSentEmail}
 											Resend Magic Link
@@ -2864,6 +2864,7 @@
 	/* ── Base ── */
 	.membership-page {
 		--color-error-contrast-500: var(--color-surface-950);
+		container-type: inline-size;
 		max-width: 72rem;
 		margin: 0 auto;
 		padding: 1rem;
@@ -2916,6 +2917,7 @@
 		display: flex;
 		align-items: center;
 		gap: 1rem;
+		min-width: 0;
 	}
 
 	.hero-logo {
@@ -3021,6 +3023,11 @@
 		animation: card-in 400ms ease both;
 	}
 
+	.join-card {
+		overflow: visible;
+		min-width: 0;
+	}
+
 	.policy-markdown-body {
 		padding: 1.25rem;
 		font-size: 0.9375rem;
@@ -3102,6 +3109,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.125rem;
+		min-width: 0;
 	}
 
 	.section-title {
@@ -3120,19 +3128,19 @@
 	.membership-layout {
 		display: grid;
 		gap: 1.5rem;
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 
-	@media (min-width: 1024px) {
+	@container (min-width: 52rem) {
 		.membership-layout {
-			grid-template-columns: 1fr 24rem;
+			grid-template-columns: minmax(0, 1fr) 24rem;
 			gap: 2rem;
 		}
 	}
 
-	@media (min-width: 1280px) {
+	@container (min-width: 68rem) {
 		.membership-layout {
-			grid-template-columns: 1fr 28rem;
+			grid-template-columns: minmax(0, 1fr) 28rem;
 		}
 	}
 
@@ -3140,12 +3148,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
+		min-width: 0;
 	}
 
 	/* ── Billing Toggle ── */
 	.billing-toggle {
 		display: grid;
-		grid-template-columns: repeat(2, 1fr);
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.75rem;
 		padding: 1.25rem;
 		padding-bottom: 0;
@@ -3205,12 +3214,12 @@
 		display: grid;
 		gap: 0.75rem;
 		padding: 1.25rem;
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 
-	@media (min-width: 640px) and (max-width: 1023px) {
+	@container (min-width: 34rem) and (max-width: 51.9375rem) {
 		.tiers-grid {
-			grid-template-columns: repeat(2, 1fr);
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 	}
 
@@ -3806,6 +3815,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;
+		min-width: 0;
+	}
+
+	.guest-magic-form button {
+		white-space: normal;
+		text-align: center;
+		height: auto;
 	}
 
 	.honeypot-field {

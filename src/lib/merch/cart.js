@@ -1,7 +1,7 @@
 import { writable } from 'svelte/store';
 
 const STORAGE_KEY = '3fp_merch_cart_main';
-export const CHECKOUT_ATTEMPT_STORAGE_KEY = '3fp_merch_checkout_attempt_main';
+const CHECKOUT_ATTEMPT_STORAGE_KEY = '3fp_merch_checkout_attempt_main';
 
 function generateRandomAttemptKey() {
 	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

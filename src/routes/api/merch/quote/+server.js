@@ -26,9 +26,7 @@ export const POST = async (event) => {
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
 			shippingAddress: payload?.shippingAddress || {},
-			donationCents,
-			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
-			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null
+			donationCents
 		});
 		if (!result?.ok) {
 			const status = result?.status === 502 ? 503 : result?.status || 400;
