@@ -110,6 +110,61 @@ jobs:
       - run: npm run build
       - run: npm run test:server-sanitizer
       - run: npm run test:node-server
+      - name: Cache Farin Docker Buildx layers
+        id: farin-buildx-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/farin-buildx
+          key: ${{ runner.os }}-farin-buildx-${{ hashFiles('ops/farin/Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', '.npmrc') }}
+          restore-keys: |
+            ${{ runner.os }}-farin-buildx-
+      - name: Build Farin container image
+        env:
+          FARIN_BUILDX_CACHE_HIT: ${{ steps.farin-buildx-cache.outputs.cache-hit }}
+        run: |
+          builder_name="farin-ci-builder"
+          cache_dir="$HOME/.cache/farin-buildx"
+          cache_next="${RUNNER_TEMP:-/tmp}/farin-buildx-next.$$"
+          secret_env_file="${RUNNER_TEMP:-/tmp}/farin-production-env.$$"
+          trap 'rm -rf "$cache_next" "$secret_env_file"' EXIT
+
+          cat > "$secret_env_file" <<EOF
+          PUBLIC_SUPABASE_URL=${PUBLIC_SUPABASE_URL}
+          PUBLIC_SUPABASE_ANON_KEY=${PUBLIC_SUPABASE_ANON_KEY}
+          PUBLIC_TURNSTILE_SITE_KEY=${PUBLIC_TURNSTILE_SITE_KEY}
+          PUBLIC_STRIPE_PUBLISHABLE_KEY=${PUBLIC_STRIPE_PUBLISHABLE_KEY}
+          PUBLIC_URL_BASE=${PUBLIC_URL_BASE}
+          EOF
+          chmod 0600 "$secret_env_file"
+
+          if ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
+            docker buildx create --name "$builder_name" --driver docker-container --use --bootstrap
+          else
+            docker buildx use "$builder_name"
+            docker buildx inspect --bootstrap >/dev/null
+          fi
+
+          build_args=(
+            --builder "$builder_name"
+            --file ops/farin/Dockerfile
+            --target runtime
+            --output type=cacheonly
+            --secret "id=production_env,src=${secret_env_file}"
+          )
+          if [ -f "$cache_dir/index.json" ]; then
+            build_args+=(--cache-from "type=local,src=${cache_dir}")
+          fi
+          if [ "${FARIN_BUILDX_CACHE_HIT:-}" != "true" ]; then
+            build_args+=(--cache-to "type=local,dest=${cache_next},mode=max,compression=zstd")
+          fi
+
+          docker buildx build "${build_args[@]}" .
+
+          if [ "${FARIN_BUILDX_CACHE_HIT:-}" != "true" ] && [ -d "$cache_next" ]; then
+            rm -rf "$cache_dir"
+            mkdir -p "$(dirname "$cache_dir")"
+            mv "$cache_next" "$cache_dir"
+          fi
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20

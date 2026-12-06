@@ -415,6 +415,54 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		);
 	}
 
+	const verifySection = jobSections.get('verify');
+	const buildSection = jobSections.get('build');
+	assert.ok(verifySection, 'Expected verify job section in .github/workflows/ci.yml');
+	assert.ok(buildSection, 'Expected build job section in .github/workflows/ci.yml');
+
+	const verifyCacheShaMatch = verifySection.match(/actions\/cache@([0-9a-f]{40})\b/);
+	assert.ok(verifyCacheShaMatch, 'Expected pinned actions/cache SHA in verify job');
+	const buildCacheShaMatch = buildSection.match(/actions\/cache@([0-9a-f]{40})\b/);
+	assert.ok(buildCacheShaMatch, 'Expected pinned actions/cache SHA in build job');
+	assert.equal(
+		buildCacheShaMatch[1],
+		verifyCacheShaMatch[1],
+		'Expected build job to reuse the pinned actions/cache SHA from verify'
+	);
+	assert.match(buildSection, /run:\s*npm run build\b/);
+	assert.match(buildSection, /run:\s*npm run test:server-sanitizer\b/);
+	assert.match(buildSection, /run:\s*npm run test:node-server\b/);
+	assert.match(
+		buildSection,
+		/docker buildx create[^\n]*--driver docker-container/,
+		'Expected build job to configure a docker-container Buildx builder'
+	);
+	assert.match(
+		buildSection,
+		/chmod 0600 "\$secret_env_file"/,
+		'Expected build job to enforce mode 0600 on the placeholder production_env file'
+	);
+	assert.match(
+		buildSection,
+		/--file ops\/farin\/Dockerfile/,
+		'Expected build job to build ops/farin/Dockerfile'
+	);
+	assert.match(
+		buildSection,
+		/--target runtime/,
+		'Expected build job to execute up to the runtime stage of ops/farin/Dockerfile'
+	);
+	assert.match(
+		buildSection,
+		/--secret "id=production_env,src=\$\{secret_env_file\}"/,
+		'Expected build job to mount the placeholder production_env BuildKit secret'
+	);
+	assert.match(buildSection, /--cache-from "type=local,src=\$\{cache_dir\}"/);
+	assert.match(buildSection, /--cache-to "type=local,dest=\$\{cache_next\},mode=max/);
+	assert.match(buildSection, /\bdocker buildx build\b/);
+	assert.doesNotMatch(buildSection, /\bsecrets\./);
+	assert.doesNotMatch(buildSection, /upload-artifact/);
+
 	const deploySectionIndex = ciYaml.indexOf('\n  deploy-farin:\n');
 	assert.notEqual(deploySectionIndex, -1, 'Expected deploy-farin job in .github/workflows/ci.yml');
 	const preDeployYaml = ciYaml.slice(0, deploySectionIndex);
