@@ -438,5 +438,3 @@ export function deriveDomainReturnBanner({
 
 	return null;
 }
-
-export { DOMAIN_RETURN_QUERY_PARAMS };

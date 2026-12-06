@@ -217,18 +217,14 @@ const {
 	finalizeDomainOrderByCheckoutSessionId,
 	finalizeDomainOrderByPaymentIntentId,
 	isCustomDomainIngressEnabled,
-	isStaleDomainRegistrationClaim,
 	reconcileDomainPaymentReturn,
 	reconcileLegacyDuplicateDomainCheckoutOrders,
-	reconcileRegistrarDomainState,
 	recoverOrRefundDomainOrder,
 	recoverStaleDomainOrders,
 	setDomainAutoRenewForGroup,
 	syncDomainPaymentMethodFromStripeEvent,
 	verifyAttachedDomainForGroup
 } = await import('./groupSiteDomains.js');
-const { buildDomainOwnershipTxtRecord, verifyDomainOwnershipTxt } =
-	await import('./vercelDomains.js');
 const { GET: getGroupDomains, POST: postAttachGroupDomain } =
 	await import('../../routes/api/groups/[slug]/domains/+server.js');
 const { POST: postCreateDomainCheckout } =
@@ -3322,10 +3318,6 @@ test('finalizeDomainOrderByPaymentIntentId recovers from interruption after regi
 	// detects the already-purchased domain without calling buyDomainWithVercel, persists the reconciled
 	// registrar order ID, attaches the domain, and marks the order registered.
 	const staleNow = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 5_000);
-	assert.equal(
-		isStaleDomainRegistrationClaim(supabase.tables.group_site_domain_orders[0], { now: staleNow }),
-		true
-	);
 	const recovered = await finalizeDomainOrderByPaymentIntentId({
 		serviceSupabase: supabase,
 		groupId: 'group-1',
@@ -3526,7 +3518,7 @@ test('finalizeDomainOrderByCheckoutSessionId recovers stale registering claims a
 	assert.equal(supabase.tables.group_site_domains[0].status, 'active');
 });
 
-test('reconcileRegistrarDomainState and stale recovery handle ambiguous buy timeouts and pre-purchase crashes safely', async () => {
+test('finalizeDomainOrderByPaymentIntentId stale recovery handles ambiguous buy timeouts, pre-purchase crashes, and pre-existing registrar domains safely', async () => {
 	const t0 = new Date('2026-11-30T12:00:00.000Z');
 	let buyCalls = 0;
 	/** @type {any} */
@@ -3662,13 +3654,32 @@ test('reconcileRegistrarDomainState and stale recovery handle ambiguous buy time
 	assert.equal(retriedPrebuy.reason, 'registered');
 	assert.equal(buyCalls, 2);
 
-	// 3. Direct unit check on reconcileRegistrarDomainState when domain was bought on shared Vercel account
-	// days BEFORE this order was created: treated as not_purchased_unavailable rather than hijacking.
-	const preExistingCheck = await reconcileRegistrarDomainState({
-		domain: 'older-group.bike',
-		vercelOrderId: '',
-		orderCreatedAt: '2026-11-30T12:00:00.000Z',
+	// 3. Stale recovery via finalizeDomainOrderByPaymentIntentId when domain was bought on shared
+	// Vercel account days BEFORE this order was created: fails unrecoverably rather than hijacking.
+	supabase.tables.group_site_domain_orders.push({
+		id: 'ord-preexisting-registrar',
+		group_id: 'group-1',
+		requested_domain: 'older-group.bike',
+		status: 'registering',
+		years: 1,
+		currency: 'USD',
+		base_price_cents: 1400,
+		markup_cents: 100,
+		stripe_fee_cents: 76,
+		total_cents: 1576,
+		contact_information: validContact,
+		stripe_connected_account_id: 'acct_connected_main',
+		stripe_payment_intent_id: 'pi_preexisting_1',
+		stripe_customer_id: 'cus_timeout_1',
+		paid_at: '2026-11-30T11:50:00.000Z',
+		updated_at: '2026-11-30T11:50:00.000Z',
+		created_at: '2026-11-30T11:49:00.000Z'
+	});
+	const preExistingCheck = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_preexisting_1',
 		deps: {
+			...deps,
 			getVercelDomain: async () => ({
 				id: 'dom_old',
 				name: 'older-group.bike',
@@ -3678,7 +3689,21 @@ test('reconcileRegistrarDomainState and stale recovery handle ambiguous buy time
 			})
 		}
 	});
-	assert.equal(preExistingCheck.state, 'not_purchased_unavailable');
+	assert.equal(preExistingCheck.ok, false);
+	assert.equal(preExistingCheck.reason, 'registration_failed');
+	assert.match(
+		preExistingCheck.error || '',
+		/already registered on the registrar account before this order was created/
+	);
+	assert.equal(buyCalls, 2);
+	assert.equal(
+		supabase.tables.group_site_domain_orders[2].price_snapshot.registrar_confirmed_unpurchased,
+		true
+	);
+	assert.equal(
+		supabase.tables.group_site_domains.some((row) => row.domain === 'older-group.bike'),
+		false
+	);
 });
 
 test('recoverOrRefundDomainOrder, recoverStaleDomainOrders, and POST /orders/[orderId]/recover reconcile registrar state before refunding, guard cross-group domains, and unlock fresh checkouts after refund', async () => {
