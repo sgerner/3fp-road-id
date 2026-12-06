@@ -62,7 +62,7 @@ function cloneLinkedCodes(codes) {
 /**
  * @returns {Record<string, any>}
  */
-export function createEmptyProfileSeed() {
+function createEmptyProfileSeed() {
 	return {
 		userId: null,
 		fullName: '',
@@ -116,7 +116,7 @@ export function createEmptyProfileSeed() {
  * @param {Record<string, any> | null | undefined} seed
  * @returns {Record<string, any>}
  */
-export function cloneProfileSeed(seed) {
+function cloneProfileSeed(seed) {
 	const base = seed ?? createEmptyProfileSeed();
 	return {
 		userId: base.userId ?? null,
@@ -522,19 +522,6 @@ export function reconcileHydratedAvatar(baselineSeed, avatarUrl) {
 	return cloneProfileSeed({
 		...cloneProfileSeed(baselineSeed),
 		avatarUrl: String(avatarUrl ?? '')
-	});
-}
-
-/**
- * Advances only the emergency contacts slice on the hydrated baseline seed.
- * @param {Record<string, any> | null | undefined} baselineSeed
- * @param {any[]} contacts
- * @returns {Record<string, any>}
- */
-export function reconcileHydratedContacts(baselineSeed, contacts) {
-	return cloneProfileSeed({
-		...cloneProfileSeed(baselineSeed),
-		emergencyContacts: cloneLiveContacts(contacts)
 	});
 }
 

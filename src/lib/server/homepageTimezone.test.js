@@ -156,14 +156,15 @@ const BASE_VIRTUAL_MODULES = {
 
 before(async () => {
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
-	const ssrCacheDir = mkdtempSync(join(tmpdir(), 'homepage-tz-ssr-vite-'));
 	const ssrScript = `
-		import { resolve } from 'node:path';
+		import { mkdtempSync, rmSync } from 'node:fs';
+		import { tmpdir } from 'node:os';
+		import { join, resolve } from 'node:path';
 		import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 		import { createServer } from 'vite';
 
 		const rootDir = ${JSON.stringify(ROOT_DIR)};
-		const cacheDir = ${JSON.stringify(ssrCacheDir)};
+		const cacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-ssr-'));
 		const virtuals = ${JSON.stringify(BASE_VIRTUAL_MODULES)};
 		const nullPrefix = String.fromCharCode(0);
 		const vite = await createServer({
@@ -197,20 +198,16 @@ before(async () => {
 			process.stdout.write(JSON.stringify({ body: rendered.body, head: rendered.head }));
 		} finally {
 			await vite.close();
+			rmSync(cacheDir, { recursive: true, force: true });
 		}
 	`;
 
-	let ssrRaw;
-	try {
-		ssrRaw = execFileSync(process.execPath, ['--input-type=module', '-e', ssrScript], {
-			cwd: ROOT_DIR,
-			env: { ...process.env, TZ: 'UTC' },
-			encoding: 'utf8',
-			maxBuffer: 32 * 1024 * 1024
-		});
-	} finally {
-		rmSync(ssrCacheDir, { recursive: true, force: true });
-	}
+	const ssrRaw = execFileSync(process.execPath, ['--input-type=module', '-e', ssrScript], {
+		cwd: ROOT_DIR,
+		env: { ...process.env, TZ: 'UTC' },
+		encoding: 'utf8',
+		maxBuffer: 32 * 1024 * 1024
+	});
 	const ssrResult = JSON.parse(ssrRaw);
 
 	// 2. Build client hydration bundle

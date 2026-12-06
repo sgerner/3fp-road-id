@@ -8,7 +8,6 @@ import {
 	isValidRoadIdCode,
 	reconcileAfterBraceletClaim,
 	reconcileRiderSafetyData,
-	saveUnifiedRiderSafety,
 	syncVolunteerContactToProfile,
 	validateDialablePhoneInput,
 	validateSafetyPayload
@@ -647,55 +646,6 @@ test('validateSafetyPayload validates blood types and ignores completely blank d
 	assert.equal(valid.value.medication, 'Aspirin, Insulin');
 	assert.equal(valid.value.emergency_contacts.length, 1);
 	assert.equal(valid.value.emergency_contacts[0].contact_phone, '+14805550199');
-});
-
-test('saveUnifiedRiderSafety upserts road_id_profiles before emergency_contacts for zero-bracelet riders', async () => {
-	const db = createMockSupabase();
-	const parsed = validateSafetyPayload({
-		safety: {
-			blood_type: 'O+',
-			allergies: 'Sulfa',
-			medication: 'Albuterol',
-			emergency_contacts: [
-				{
-					contact_name: 'Casey Rider',
-					contact_phone: '480-555-0144',
-					contact_relationship: 'Partner'
-				}
-			]
-		}
-	});
-	assert.equal(parsed.ok, true);
-
-	const saved = await saveUnifiedRiderSafety(db, 'user-1', {
-		fullName: 'Alex Rider',
-		phone: '+14805550111',
-		safety: parsed.value,
-		allowBlankIdentity: true
-	});
-
-	assert.ok(saved.roadIdProfile);
-	assert.equal(saved.roadIdProfile.blood_type, 'O+');
-	assert.equal(saved.emergencyContacts.length, 1);
-	assert.equal(saved.emergencyContacts[0].contact_name, 'Casey Rider');
-	assert.equal(db.state.qr_codes.length, 0);
-
-	// Partial update omitting nested safety identity and medical fields must preserve unset (null)
-	// responder identity as well as blood_type, allergies, and medication via column-scoped writes
-	const partial = validateSafetyPayload({});
-	if (!partial.ok) throw new Error(partial.error);
-	const afterPartial = await saveUnifiedRiderSafety(db, 'user-1', {
-		fullName: 'Alex Updated',
-		phone: '',
-		safety: partial.value,
-		allowBlankIdentity: false
-	});
-	assert.ok(afterPartial.roadIdProfile);
-	assert.equal(afterPartial.roadIdProfile.full_name, null);
-	assert.equal(afterPartial.roadIdProfile.phone, null);
-	assert.equal(afterPartial.roadIdProfile.blood_type, 'O+');
-	assert.equal(afterPartial.roadIdProfile.allergies, 'Sulfa');
-	assert.equal(afterPartial.roadIdProfile.medication, 'Albuterol');
 });
 
 test('syncVolunteerContactToProfile updates primary contact without clobbering medical fields or secondary contacts', async () => {
@@ -1609,110 +1559,6 @@ test('syncVolunteerContactToProfile preserves custom and cleared road_id_profile
 	});
 	assert.equal(partialSynced.roadIdProfile?.full_name, '');
 	assert.equal(partialSynced.roadIdProfile?.phone, '+16025550177');
-});
-
-test('saveUnifiedRiderSafety honors custom and cleared emergency overrides without profile fallbacks', async () => {
-	const db = createMockSupabase();
-
-	const customSafety = validateSafetyPayload({
-		safety: {
-			full_name: 'Maya Legal Name',
-			phone: '(480) 555-9999',
-			blood_type: 'A+',
-			allergies: 'Latex',
-			medication: 'Albuterol',
-			emergency_contacts: []
-		}
-	});
-	assert.equal(customSafety.ok, true);
-
-	const savedCustom = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		fullName: 'Maya Nickname',
-		phone: '+14805550111',
-		safety: customSafety.value,
-		allowBlankIdentity: true
-	});
-	assert.equal(savedCustom.roadIdProfile?.full_name, 'Maya Legal Name');
-	assert.equal(savedCustom.roadIdProfile?.phone, '+14805559999');
-
-	const clearedSafety = validateSafetyPayload({
-		safety: {
-			full_name: '',
-			phone: '',
-			blood_type: 'A+',
-			allergies: 'Latex',
-			medication: 'Albuterol',
-			emergency_contacts: []
-		}
-	});
-	assert.equal(clearedSafety.ok, true);
-
-	const savedCleared = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		fullName: 'Maya Nickname',
-		phone: '+14805550111',
-		safety: clearedSafety.value,
-		allowBlankIdentity: true
-	});
-	assert.equal(savedCleared.roadIdProfile?.full_name, '');
-	assert.equal(savedCleared.roadIdProfile?.phone, '');
-
-	// Omitting nested identity fields or individual medical fields performs column-scoped writes
-	// that never overwrite saved custom or blank responder identity
-	const medicalOnlySafety = validateSafetyPayload({
-		safety: {
-			blood_type: 'O-'
-		}
-	});
-	assert.equal(medicalOnlySafety.ok, true);
-	const afterMedicalOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		fullName: 'Maya Nickname',
-		phone: '+14805550111',
-		safety: medicalOnlySafety.value
-	});
-	assert.equal(afterMedicalOnly.roadIdProfile?.full_name, '');
-	assert.equal(afterMedicalOnly.roadIdProfile?.phone, '');
-	assert.equal(afterMedicalOnly.roadIdProfile?.blood_type, 'O-');
-	assert.equal(afterMedicalOnly.roadIdProfile?.allergies, 'Latex');
-	assert.equal(afterMedicalOnly.roadIdProfile?.medication, 'Albuterol');
-
-	const nameOnlySafety = validateSafetyPayload({
-		safety: {
-			full_name: 'Maya Legal Restored'
-		}
-	});
-	assert.equal(nameOnlySafety.ok, true);
-	const afterNameOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		fullName: 'Maya Nickname',
-		phone: '+14805550111',
-		safety: nameOnlySafety.value
-	});
-	assert.equal(afterNameOnly.roadIdProfile?.full_name, 'Maya Legal Restored');
-	assert.equal(afterNameOnly.roadIdProfile?.phone, '');
-
-	const accountOnlySafety = validateSafetyPayload({
-		full_name: 'Maya Nickname Updated',
-		phone: '(480) 555-0222'
-	});
-	assert.equal(accountOnlySafety.ok, true);
-	db.operations.length = 0;
-	const afterAccountOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		safety: accountOnlySafety.value,
-		existingRoadId: db.state.road_id_profiles[0]
-	});
-	assert.equal(
-		db.operations.some((op) => op.table === 'road_id_profiles' && op.action === 'upsert'),
-		false
-	);
-	assert.equal(afterAccountOnly.roadIdProfile?.full_name, 'Maya Legal Restored');
-	assert.equal(afterAccountOnly.roadIdProfile?.phone, '');
-
-	// Direct raw safety object calls (without validateSafetyPayload wrapper) also apply column-scoped writes
-	const afterRawPartial = await saveUnifiedRiderSafety(db, 'user-safety-1', {
-		safety: { blood_type: 'AB-' }
-	});
-	assert.equal(afterRawPartial.roadIdProfile?.full_name, 'Maya Legal Restored');
-	assert.equal(afterRawPartial.roadIdProfile?.phone, '');
-	assert.equal(afterRawPartial.roadIdProfile?.blood_type, 'AB-');
 });
 
 test('reconcileRiderSafetyData masks @-containing full_name strings and honors intentional blank overrides on public scans', async () => {

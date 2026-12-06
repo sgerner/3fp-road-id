@@ -1,5 +1,6 @@
 <script>
 	import { page } from '$app/state';
+	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
 	import { resolveGroupManageSectionTitle } from '#lib/seo';
 	import IconGlobe from '@lucide/svelte/icons/earth';
@@ -208,6 +209,7 @@
 			<!-- Navigation tabs (horizontally scrollable on mobile) -->
 			<div class="border-surface-800 bg-surface-950 border-t-2">
 				<nav
+					use:horizontalScrollAlign={pathname}
 					class="flex items-stretch gap-0 overflow-x-auto"
 					aria-label="Group management sections"
 				>

@@ -16,17 +16,17 @@ import { normalizeE164PhoneNumber } from '#lib/utils/phone';
 const OPT_IN_WELCOME_SMS_BODY =
 	'3FP: You are subscribed to selected updates. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.';
 
-export const MAX_FULL_NAME_LENGTH = 120;
-export const MAX_BIO_LENGTH = 600;
-export const MAX_LOCATION_LENGTH = 120;
-export const MAX_INTERESTS = 12;
-export const MAX_INTEREST_LENGTH = 40;
+const MAX_FULL_NAME_LENGTH = 120;
+const MAX_BIO_LENGTH = 600;
+const MAX_LOCATION_LENGTH = 120;
+const MAX_INTERESTS = 12;
+const MAX_INTEREST_LENGTH = 40;
 const ALLOWED_FOCUS = new Set(['groups', 'rides', 'volunteer']);
 
 export const PROFILE_SELECT_COLUMNS =
 	'id,user_id,full_name,avatar_url,bio,email,phone,emergency_contact_name,emergency_contact_phone,admin,metadata,updated_at,created_at';
 
-export function safeProfileText(value, maxLength) {
+function safeProfileText(value, maxLength) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim().slice(0, maxLength);
 }
@@ -37,7 +37,7 @@ export function safeProfileUrl(value) {
 	return /^https?:\/\//i.test(candidate) ? candidate : '';
 }
 
-export function normalizeProfileStringArray(
+function normalizeProfileStringArray(
 	values,
 	limit = MAX_INTERESTS,
 	itemMaxLength = MAX_INTEREST_LENGTH
@@ -54,19 +54,19 @@ export function normalizeProfileStringArray(
 	return next;
 }
 
-export function normalizeProfileFocus(values) {
+function normalizeProfileFocus(values) {
 	const normalized = normalizeProfileStringArray(values, 3, 20)
 		.map((value) => value.toLowerCase())
 		.filter((value) => ALLOWED_FOCUS.has(value));
 	return Array.from(new Set(normalized));
 }
 
-export function normalizeMetadataObject(value) {
+function normalizeMetadataObject(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 	return value;
 }
 
-export function normalizeHomeLocation(value) {
+function normalizeHomeLocation(value) {
 	const source = normalizeMetadataObject(value);
 	const latitude = Number(source.latitude);
 	const longitude = Number(source.longitude);
@@ -87,7 +87,7 @@ export function extractRecommendationContext(metadata) {
 	};
 }
 
-export function maskEmailName(value) {
+function maskEmailName(value) {
 	const cleaned = safeProfileText(value, MAX_FULL_NAME_LENGTH);
 	if (!cleaned || cleaned.includes('@')) return '';
 	return cleaned;
