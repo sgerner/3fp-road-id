@@ -4,23 +4,15 @@ export const ROAD_ID_CODE_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
 export const DIGITAL_ROAD_ID_PREFIX = 'qr-';
 export const DIGITAL_ROAD_ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 export const DIGITAL_ROAD_ID_RANDOM_LENGTH = 16;
-export const DIGITAL_ROAD_ID_CODE_PATTERN = /^qr-[23456789abcdefghijkmnpqrstuvwxyz]{16}$/;
-export const QR_V3_M_MAX_BYTES = 42;
 export const MAX_DIGITAL_ROAD_ID_CODES_PER_USER = 5;
 
 export const ALLERGY_OPTIONS = ['Latex', 'Penicillin', 'Sulfa', 'Iodine'];
 export const MEDICATION_OPTIONS = ['Insulin', 'Blood Thinners', 'Albuterol', 'Aspirin'];
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
-export const ROAD_ID_STRING_FIELDS = [
-	'full_name',
-	'phone',
-	'blood_type',
-	'allergies',
-	'medication'
-];
+const ROAD_ID_STRING_FIELDS = ['full_name', 'phone', 'blood_type', 'allergies', 'medication'];
 
-export const ROAD_ID_EMAIL_REGEX = /^\S+@\S+\.[^\s@]+$/;
+const ROAD_ID_EMAIL_REGEX = /^\S+@\S+\.[^\s@]+$/;
 
 /**
  * @param {Record<string, any> | null | undefined} profile
@@ -45,12 +37,6 @@ export function normalizeRoadIdProfile(profile, user = null) {
 		normalized[field] = typeof profile[field] === 'string' ? profile[field] : '';
 	}
 	return normalized;
-}
-
-export function hasBloodTypeChanged(currentBloodType, nextBloodType) {
-	const current = typeof currentBloodType === 'string' ? currentBloodType.trim() : '';
-	const next = typeof nextBloodType === 'string' ? nextBloodType.trim() : '';
-	return current !== next;
 }
 
 export function isValidRoadIdEmail(email) {

@@ -155,16 +155,17 @@ const BASE_VIRTUAL_MODULES = {
 };
 
 before(async () => {
-	const ssrCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-ssr-'));
 	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-client-'));
 	// 1. Render SSR HTML strictly under TZ=UTC (matching Farin production container)
 	const ssrScript = `
-		import { resolve } from 'node:path';
+		import { mkdtempSync, rmSync } from 'node:fs';
+		import { tmpdir } from 'node:os';
+		import { join, resolve } from 'node:path';
 		import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 		import { createServer } from 'vite';
 
 		const rootDir = ${JSON.stringify(ROOT_DIR)};
-		const cacheDir = ${JSON.stringify(ssrCacheDir)};
+		const cacheDir = mkdtempSync(join(tmpdir(), 'vite-homepage-tz-ssr-'));
 		const virtuals = ${JSON.stringify(BASE_VIRTUAL_MODULES)};
 		const nullPrefix = String.fromCharCode(0);
 		const vite = await createServer({
@@ -197,6 +198,7 @@ before(async () => {
 			process.stdout.write(JSON.stringify({ body: rendered.body, head: rendered.head }));
 		} finally {
 			await vite.close();
+			rmSync(cacheDir, { recursive: true, force: true });
 		}
 	`;
 
@@ -306,7 +308,6 @@ ${ssrResult.head}
 		close: async () => {
 			server.closeAllConnections?.();
 			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
-			rmSync(ssrCacheDir, { recursive: true, force: true });
 			rmSync(clientCacheDir, { recursive: true, force: true });
 		}
 	};

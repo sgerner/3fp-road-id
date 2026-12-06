@@ -221,7 +221,6 @@ async function launchChromiumOrSkip(t) {
 		'--disable-setuid-sandbox',
 		'--disable-gpu',
 		'--disable-dev-shm-usage',
-		'--disable-gpu',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -665,6 +664,11 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 						// Position so only the first 4px of the >6,000px section intersect the viewport.
 						const rect = listSection.getBoundingClientRect();
 						window.scrollBy(0, rect.top - window.innerHeight + 4);
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						const settledRect = listSection.getBoundingClientRect();
+						if (settledRect.top >= window.innerHeight || settledRect.bottom <= 0) {
+							window.scrollBy(0, settledRect.top - window.innerHeight + 4);
+						}
 					});
 
 					await page.waitForFunction(
@@ -703,6 +707,11 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 						const rect = lawsSection.getBoundingClientRect();
 						window.scrollBy(0, rect.top - window.innerHeight + 4);
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						const settledRect = lawsSection.getBoundingClientRect();
+						if (settledRect.top >= window.innerHeight || settledRect.bottom <= 0) {
+							window.scrollBy(0, settledRect.top - window.innerHeight + 4);
+						}
 					});
 
 					await page.waitForFunction(
