@@ -526,7 +526,7 @@
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<div class="@container">
 		<header
-			class="bg-primary-500 text-surface-950 rounded-none {hasVisibleCoverImage
+			class="bg-primary-500 text-surface-950 {hasVisibleCoverImage
 				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
 				: 'grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]'}"
 		>
