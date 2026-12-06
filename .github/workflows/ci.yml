@@ -80,9 +80,7 @@ jobs:
       - run: npm run test:node-server
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -92,6 +90,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Run unit test phase
+        run: npm run test:unit
       - name: Cache Playwright browsers and OS packages
         id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -257,6 +257,8 @@ jobs:
             npx playwright install chromium --only-shell
             verify_playwright_deps
           fi
+      - name: Run browser test phase
+        run: npm run test:browser
       - name: Cache Supabase Docker images
         id: supabase-images-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -267,6 +269,8 @@ jobs:
         if: steps.supabase-images-cache.outputs.cache-hit == 'true'
         run: zstd -d -T0 -c ~/.cache/supabase-docker/images.tar.zst | docker load
       - name: Start local Supabase stack
+        env:
+          ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: node scripts/test-db.mjs --start-only
       - name: Save Supabase Docker images
         if: steps.supabase-images-cache.outputs.cache-hit != 'true'
@@ -291,8 +295,18 @@ jobs:
           printf 'Saving Supabase images:\n'
           printf '  %s\n' "${supabase_images[@]}"
           docker save "${supabase_images[@]}" | zstd -T0 -3 -f -o ~/.cache/supabase-docker/images.tar.zst
-      - run: npm run test:db -- --skip-reset
-      - run: node scripts/with-webhook-test-server.mjs npm test
+      - name: Run Supabase SQL suites
+        env:
+          ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: npm run test:db -- --skip-reset
+      - name: Run database test phase
+        env:
+          ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: npm run test:integration
+      - name: Run webhook test phase
+        env:
+          ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node scripts/with-webhook-test-server.mjs node scripts/run-test-tier.mjs webhook --test-concurrency=2
 
   deploy-farin:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
