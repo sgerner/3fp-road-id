@@ -350,13 +350,14 @@ test('listPublicGroupNewsSummaries enforces published group, non-private filter,
 		{ method: 'range', from: 24, to: 47 },
 		{
 			method: 'or',
-			filters: 'title.ilike.%bike valet%,summary.ilike.%bike valet%,slug.ilike.%bike valet%'
+			filters:
+				'title.ilike.%bike-valet%,summary.ilike.%bike-valet%,slug.ilike.%bike-valet%,body_markdown.ilike.%bike-valet%'
 		}
 	]);
 	assert.equal(archive.totalCount, 645);
 	assert.equal(archive.page, 2);
 	assert.equal(archive.pageSize, 24);
-	assert.equal(archive.search, 'bike valet');
+	assert.equal(archive.search, 'bike-valet');
 	assert.equal(archive.posts.length, 1);
 	assert.equal(archive.posts[0].slug, 'bike-valet-schedule');
 	assert.equal(archive.posts[0].preview_text, 'Volunteer shifts open for fall festivals.');

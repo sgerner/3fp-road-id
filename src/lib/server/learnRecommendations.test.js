@@ -452,7 +452,7 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 		subtitle: 'Education · 1. Stay Safe Assess Injury',
 		summary: 'Immediate steps after a bike crash.',
 		reason: 'Move out of traffic if possible. Check yourself and others for injuries.',
-		url: '/learn/crash-response'
+		url: '/learn/crash-response#1-stay-safe-assess-injury'
 	});
 
 	assert.deepEqual(data.recommendations[1], {

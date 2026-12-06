@@ -1,3 +1,5 @@
+import { getGroupClaimStatus } from './groupClaimStatus.js';
+
 function cleanSlug(value, maxLength = 120) {
 	if (value === null || value === undefined) return '';
 	const trimmed = String(value).trim();
@@ -286,14 +288,15 @@ export async function getPublicMembershipProgram(serviceSupabase, groupSlug) {
 		return { ok: false, status: 404, error: 'Group not found.' };
 	}
 
-	const [donationAccount, program] = await Promise.all([
+	const [claimStatus, donationAccount, program] = await Promise.all([
+		getGroupClaimStatus(serviceSupabase, group.id),
 		loadPublicDonationAccountForGroup(serviceSupabase, group.id),
 		loadPublicProgramForGroup(serviceSupabase, group.id)
 	]);
 
 	const stripeConnection = buildViewerStripeConnection(donationAccount, { canManage: false });
 
-	if (!program) {
+	if (claimStatus !== true || !program) {
 		return {
 			ok: true,
 			data: {
@@ -310,6 +313,19 @@ export async function getPublicMembershipProgram(serviceSupabase, groupSlug) {
 	const { tiers, fields } = await loadPublicProgramBundle(serviceSupabase, program.id, {
 		includeFormFields: program.access_mode === 'public'
 	});
+	if (!tiers.length) {
+		return {
+			ok: true,
+			data: {
+				group,
+				program: null,
+				tiers: [],
+				form_fields: [],
+				stripe_connection: stripeConnection,
+				can_manage: false
+			}
+		};
+	}
 	return {
 		ok: true,
 		data: {
@@ -329,6 +345,7 @@ export async function getPublicMembershipProgram(serviceSupabase, groupSlug) {
  *   serviceSupabase: any,
  *   groupSlug: any,
  *   includeInactive?: boolean,
+ *   getGroupClaimStatusFn?: any,
  *   loadGroupBySlugFn?: any,
  *   isGroupManagerFn?: any,
  *   loadDonationAccountFn?: any,
@@ -345,6 +362,7 @@ export async function resolveMembershipProgramForViewer({
 	serviceSupabase,
 	groupSlug,
 	includeInactive = false,
+	getGroupClaimStatusFn = getGroupClaimStatus,
 	loadGroupBySlugFn,
 	isGroupManagerFn,
 	loadDonationAccountFn,
@@ -378,9 +396,15 @@ export async function resolveMembershipProgramForViewer({
 	if (canManage) {
 		program = await ensureProgramFn(sourceSupabase, group.id);
 	} else {
-		program = await loadProgramFn(sourceSupabase, group.id);
-		if (program && ensureDefaultApplicationFieldsFn) {
-			await ensureDefaultApplicationFieldsFn(serviceSupabase, program.id);
+		const isClaimed = await getGroupClaimStatusFn(serviceSupabase, group.id);
+		if (isClaimed === true) {
+			program = await loadProgramFn(sourceSupabase, group.id);
+			if (program?.enabled === false) {
+				program = null;
+			}
+			if (program && ensureDefaultApplicationFieldsFn) {
+				await ensureDefaultApplicationFieldsFn(serviceSupabase, program.id);
+			}
 		}
 	}
 
@@ -401,13 +425,29 @@ export async function resolveMembershipProgramForViewer({
 	const { tiers, fields } = await loadProgramBundleFn(sourceSupabase, program.id, {
 		includeInactive: effectiveIncludeInactive
 	});
+	const viewerTiers = (tiers || []).map((tier) =>
+		sanitizeMembershipTierForViewer(tier, { canManage })
+	);
+	if (!canManage && viewerTiers.length === 0) {
+		return {
+			ok: true,
+			data: {
+				group,
+				program: null,
+				tiers: [],
+				form_fields: [],
+				stripe_connection: stripeConnection,
+				can_manage: false
+			}
+		};
+	}
 
 	return {
 		ok: true,
 		data: {
 			group,
 			program,
-			tiers: (tiers || []).map((tier) => sanitizeMembershipTierForViewer(tier, { canManage })),
+			tiers: viewerTiers,
 			form_fields: fields || [],
 			stripe_connection: stripeConnection,
 			can_manage: canManage

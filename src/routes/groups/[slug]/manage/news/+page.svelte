@@ -30,13 +30,48 @@
 				: ['active']
 	);
 	const editingSlug = $derived(activeForm?.editingSlug ?? data.selectedSlug ?? '');
-	const sortedPosts = $derived(
-		[...(data.posts ?? [])].sort((a, b) => {
+	const deliveryByPostId = $derived.by(() => {
+		/** @type {Record<string, any>} */
+		const base = { ...(data.deliveryByPostId ?? {}) };
+		if (activeForm?.post?.id && activeForm?.post?.delivery_summary) {
+			base[activeForm.post.id] = activeForm.post.delivery_summary;
+		}
+		return base;
+	});
+	const sortedPosts = $derived.by(() => {
+		const deletedId = activeForm?.deletedPostId || '';
+		const formPost = activeForm?.post ?? null;
+		const list = (data.posts ?? [])
+			.filter((post) => !deletedId || post.id !== deletedId)
+			.map((post) => {
+				if (formPost && (post.id === formPost.id || post.slug === formPost.slug)) {
+					return {
+						...post,
+						...formPost,
+						delivery_summary:
+							formPost.delivery_summary ??
+							post.delivery_summary ??
+							deliveryByPostId[post.id] ??
+							null
+					};
+				}
+				return {
+					...post,
+					delivery_summary: post.delivery_summary ?? deliveryByPostId[post.id] ?? null
+				};
+			});
+		if (formPost && !list.some((post) => post.id === formPost.id || post.slug === formPost.slug)) {
+			list.unshift({
+				...formPost,
+				delivery_summary: formPost.delivery_summary ?? deliveryByPostId[formPost.id] ?? null
+			});
+		}
+		return list.sort((a, b) => {
 			const aTime = Date.parse(a?.published_at || a?.updated_at || a?.created_at || 0);
 			const bTime = Date.parse(b?.published_at || b?.updated_at || b?.created_at || 0);
 			return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
-		})
-	);
+		});
+	});
 	const selectedPost = $derived(
 		editingSlug
 			? (sortedPosts.find((post) => post.slug === editingSlug) ??
@@ -48,8 +83,9 @@
 	const isEditing = $derived(Boolean(values.postId || selectedPost));
 	const isPublished = $derived(Boolean(selectedPost?.is_published));
 
-	let postsOpen = $state(false);
-	let postsOpenInitialized = $state(false);
+	/** @type {boolean | null} */
+	let postsOpenOverride = $state(null);
+	const postsOpen = $derived(postsOpenOverride ?? sortedPosts.length > 0);
 	let showAllPosts = $state(false);
 	/** @type {{ id: string, title: string, slug: string } | null} */
 	let deleteTarget = $state(null);
@@ -65,9 +101,9 @@
 	const noticeMessage = $derived(/** @type {any} */ (activeForm)?.noticeMessage || 'Update saved.');
 
 	$effect(() => {
-		if (postsOpenInitialized) return;
-		postsOpenInitialized = true;
-		postsOpen = data.posts.length > 0;
+		if (activeForm?.post && postsOpenOverride === false) {
+			postsOpenOverride = true;
+		}
 	});
 
 	$effect(() => {
@@ -166,7 +202,7 @@
 					<h2 id="manage-updates-heading" class="text-surface-50! m-0 text-lg font-black uppercase">
 						Updates
 					</h2>
-					<span class="updates-count">{data.posts.length}</span>
+					<span class="updates-count">{sortedPosts.length}</span>
 				</div>
 			</div>
 			<div class="updates-header-right">
@@ -180,11 +216,11 @@
 					<IconPlus class="h-4 w-4" />
 					<span>New</span>
 				</a>
-				{#if data.posts.length > 0}
+				{#if sortedPosts.length > 0}
 					<button
 						class="btn-toggle"
 						type="button"
-						onclick={() => (postsOpen = !postsOpen)}
+						onclick={() => (postsOpenOverride = !postsOpen)}
 						aria-expanded={postsOpen}
 					>
 						<span>{postsOpen ? 'Hide' : 'Show'}</span>
@@ -207,6 +243,7 @@
 								post.is_published ? post.published_at : post.updated_at
 							)}
 							{@const isActive = editingSlug === post.slug}
+							{@const delivery = post.delivery_summary ?? deliveryByPostId[post.id] ?? null}
 
 							<div class="post-row {isActive ? 'active' : ''}">
 								<a
@@ -229,6 +266,19 @@
 										<h3 class="post-title m-0 text-inherit!">{post.title}</h3>
 										{#if post.preview_text}
 											<p class="post-preview m-0">{post.preview_text}</p>
+										{/if}
+										{#if delivery && (delivery.queued > 0 || delivery.sent > 0 || delivery.failed > 0)}
+											<div class="post-delivery-counts" aria-label="Email delivery status">
+												{#if delivery.queued > 0}
+													<span class="delivery-chip queued">Queued {delivery.queued}</span>
+												{/if}
+												{#if delivery.sent > 0}
+													<span class="delivery-chip sent">Sent {delivery.sent}</span>
+												{/if}
+												{#if delivery.failed > 0}
+													<span class="delivery-chip failed">Failed {delivery.failed}</span>
+												{/if}
+											</div>
 										{/if}
 									</div>
 								</a>
@@ -311,10 +361,8 @@
 		]}
 		{emailMembers}
 		{emailAudienceStatuses}
-		publicHref={selectedPost?.is_published
-			? selectedPost?.is_private
-				? ''
-				: `/groups/${data.group.slug}/news?open=${encodeURIComponent(selectedPost.slug)}`
+		publicHref={selectedPost?.is_published && selectedPost?.slug
+			? `/groups/${data.group.slug}/news?open=${encodeURIComponent(selectedPost.slug)}`
 			: ''}
 		resetHref={`/groups/${data.group.slug}/manage/news`}
 		onActionResult={(actionData) => {
@@ -599,6 +647,43 @@
 		-webkit-line-clamp: 2;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
+	}
+
+	.post-delivery-counts {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.375rem;
+		margin-top: 0.25rem;
+	}
+
+	.delivery-chip {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.15rem 0.45rem;
+		font-size: 0.65rem;
+		font-weight: 900;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		border: 1px solid var(--color-surface-600);
+		background: var(--color-surface-900);
+		color: var(--color-surface-100);
+	}
+
+	.delivery-chip.queued {
+		border-color: var(--color-warning-500);
+		color: var(--color-warning-400);
+	}
+
+	.delivery-chip.sent {
+		border-color: var(--color-success-500);
+		color: var(--color-success-400);
+	}
+
+	.delivery-chip.failed {
+		border-color: var(--color-error-500);
+		color: var(--color-error-400);
 	}
 
 	.post-meta {

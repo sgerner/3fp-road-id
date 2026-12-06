@@ -318,6 +318,10 @@
 				}
 
 				if (result?.type === 'failure') {
+					const nextSlug = result?.data?.editingSlug || result?.data?.post?.slug || '';
+					if (nextSlug && result?.data?.post) {
+						formSlug = nextSlug;
+					}
 					onActionResult?.(result?.data ?? null);
 				}
 

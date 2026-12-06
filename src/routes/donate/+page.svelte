@@ -6,7 +6,12 @@
 	import IconLock from '@lucide/svelte/icons/lock';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconEyeOff from '@lucide/svelte/icons/eye-off';
-	import { DEFAULT_DONATION_AMOUNT, resolveDonationPrefillAmount } from '#lib/donations/constants';
+	import {
+		DEFAULT_DONATION_AMOUNT,
+		MAIN_ORG_TAX_NOTICE,
+		isFlagshipGroupSlug,
+		resolveDonationPrefillAmount
+	} from '#lib/donations/constants';
 	import {
 		createElementsAmountSync,
 		normalizeElementsAmountUpdateError
@@ -59,10 +64,22 @@
 
 	const presetAmounts = [10, 25, 50, 100, 250];
 	const recipient = $derived(data?.recipient ?? null);
-	const recipientLabel = $derived(recipient?.label ?? '3 Feet Please');
-	const recipientType = $derived(recipient?.type ?? 'main');
+	const isFlagshipRecipient = $derived(
+		(recipient?.type ?? 'main') !== 'group' ||
+			isFlagshipGroupSlug(recipient?.group?.slug || data?.groupSlug)
+	);
+	const recipientLabel = $derived(
+		isFlagshipRecipient ? '3 Feet Please' : (recipient?.label ?? '3 Feet Please')
+	);
+	const recipientType = $derived(isFlagshipRecipient ? 'main' : (recipient?.type ?? 'main'));
 	const isGroupRecipient = $derived(recipientType === 'group');
-	const groupSlug = $derived(recipient?.group?.slug ?? '');
+	const groupSlug = $derived(isGroupRecipient ? (recipient?.group?.slug ?? '') : '');
+	const canLinkToGroupProfile = $derived(
+		isGroupRecipient && Boolean(groupSlug) && recipient?.group?.is_published !== false
+	);
+	const resolvedTaxNotice = $derived(
+		isGroupRecipient ? data?.taxNotice || '' : MAIN_ORG_TAX_NOTICE
+	);
 	const donationEnabled = $derived(recipient?.donationEnabled === true);
 	const publishableKey = $derived(String(data?.publishableKey || '').trim());
 	const connectedAccountId = $derived(String(data?.connectedAccountId || '').trim());
@@ -841,7 +858,7 @@
 				</h2>
 				<p class="text-surface-300 m-0 text-lg">Donation recipient could not be loaded.</p>
 			</div>
-		{:else if recipientType === 'group' && !recipient?.claimed}
+		{:else if isGroupRecipient && !recipient?.claimed}
 			<div class="border-primary-500 flex flex-col gap-3 border-l-4 pl-6">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 					Group Status
@@ -855,12 +872,14 @@
 				<p class="text-surface-300 m-0 text-lg">
 					This group has not been claimed yet, so donations are not enabled.
 				</p>
-				<a
-					href={`/groups/${encodeURIComponent(groupSlug)}`}
-					class="text-primary-500 inline-flex min-h-6 items-center self-start py-1 text-sm font-black uppercase underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-				>
-					Back to {recipientLabel}
-				</a>
+				{#if canLinkToGroupProfile}
+					<a
+						href={`/groups/${encodeURIComponent(groupSlug)}`}
+						class="text-primary-500 inline-flex min-h-6 items-center self-start py-1 text-sm font-black uppercase underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					>
+						Back to {recipientLabel}
+					</a>
+				{/if}
 			</div>
 		{:else if !donationEnabled}
 			<div class="border-surface-50 flex flex-col gap-6 border-t-2 pt-10">
@@ -883,18 +902,27 @@
 					<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
 						{#if accountConnected}
 							Stripe is connected, but this account is not yet ready to accept charges.
-						{:else if recipientType === 'group'}
+						{:else if isGroupRecipient}
 							This group hasn't connected Stripe donations yet.
 						{:else}
 							The main organization hasn't connected Stripe donations yet.
 						{/if}
 					</p>
-					<a
-						href={isGroupRecipient && groupSlug ? `/groups/${encodeURIComponent(groupSlug)}` : '/'}
-						class="text-primary-500 inline-flex min-h-6 items-center self-start py-1 text-sm font-black uppercase underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-					>
-						Back to {recipientLabel}
-					</a>
+					{#if canLinkToGroupProfile}
+						<a
+							href={`/groups/${encodeURIComponent(groupSlug)}`}
+							class="text-primary-500 inline-flex min-h-6 items-center self-start py-1 text-sm font-black uppercase underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						>
+							Back to {recipientLabel}
+						</a>
+					{:else if !isGroupRecipient}
+						<a
+							href="/"
+							class="text-primary-500 inline-flex min-h-6 items-center self-start py-1 text-sm font-black uppercase underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						>
+							Back to {recipientLabel}
+						</a>
+					{/if}
 				</div>
 			</div>
 		{:else}
@@ -930,7 +958,7 @@
 					</div>
 
 					<p class="border-surface-800 text-surface-300 m-0 border-t pt-5 text-xs leading-relaxed">
-						{data.taxNotice}
+						{resolvedTaxNotice}
 					</p>
 				</div>
 

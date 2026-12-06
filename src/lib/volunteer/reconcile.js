@@ -617,15 +617,33 @@ function buildUniqueFieldKeys(questions) {
 }
 
 function normalizeShiftTimes(shift, fallbackStart, fallbackEnd) {
-	const hasExplicitWindow = Boolean(shift?.startsAt || shift?.endsAt);
-	const startsAt = hasExplicitWindow ? shift?.startsAt || '' : fallbackStart || '';
-	const endsAt = hasExplicitWindow ? shift?.endsAt || '' : fallbackEnd || '';
+	const rawStart = String(shift?.startsAt ?? '').trim();
+	const rawEnd = String(shift?.endsAt ?? '').trim();
+	const hasExplicitWindow = Boolean(rawStart || rawEnd);
+	const startsAt = hasExplicitWindow ? rawStart : String(fallbackStart ?? '').trim();
+	const endsAt = hasExplicitWindow ? rawEnd : String(fallbackEnd ?? '').trim();
 	if (!startsAt && !endsAt) return null;
-	const resolvedStart = startsAt || endsAt;
 	return {
-		startsAt: resolvedStart,
-		endsAt: endsAt || resolvedStart
+		startsAt,
+		endsAt
 	};
+}
+
+function assertValidShiftPayloadWindow(shiftPayload, roleTitle, shiftIndex) {
+	const roleLabel = String(roleTitle ?? '').trim() || `Role`;
+	const startsAtMs = shiftPayload.starts_at ? Date.parse(shiftPayload.starts_at) : Number.NaN;
+	if (!Number.isFinite(startsAtMs)) {
+		throw new Error(`Shift ${shiftIndex + 1} in “${roleLabel}” needs a valid start date and time.`);
+	}
+	const endsAtMs = shiftPayload.ends_at ? Date.parse(shiftPayload.ends_at) : Number.NaN;
+	if (!Number.isFinite(endsAtMs)) {
+		throw new Error(`Shift ${shiftIndex + 1} in “${roleLabel}” needs an end date and time.`);
+	}
+	if (endsAtMs <= startsAtMs) {
+		throw new Error(
+			`Shift ${shiftIndex + 1} in “${roleLabel}” end time must be after its start time.`
+		);
+	}
 }
 
 /**
@@ -840,9 +858,32 @@ export async function reconcileVolunteerEventGraph({
 		status: normalizedTargetStatus
 	};
 
-	const eventPayload = buildEventUpdatePayload(nextEventDetails);
+	const eventPayload = buildEventUpdatePayload(nextEventDetails, nextEventDetails.timezone);
 	if (!eventPayload.event_start) {
 		throw new Error('Event start date and time are invalid.');
+	}
+
+	for (let oppIdx = 0; oppIdx < opportunities.length; oppIdx += 1) {
+		const opp = opportunities[oppIdx];
+		const oppShifts = opp?.shifts ?? [];
+		for (let shiftIdx = 0; shiftIdx < oppShifts.length; shiftIdx += 1) {
+			const candidateShift = oppShifts[shiftIdx];
+			const rawStart = String(candidateShift?.startsAt ?? '').trim();
+			const rawEnd = String(candidateShift?.endsAt ?? '').trim();
+			if (!rawStart && !rawEnd) continue;
+			const shiftTz = candidateShift?.timezone || nextEventDetails.timezone || 'UTC';
+			const checkPayload = buildShiftPayload(
+				{
+					...candidateShift,
+					startsAt: rawStart,
+					endsAt: rawEnd,
+					timezone: shiftTz
+				},
+				undefined,
+				shiftTz
+			);
+			assertValidShiftPayloadWindow(checkPayload, opp?.title || `Role ${oppIdx + 1}`, shiftIdx);
+		}
 	}
 
 	// Hydrate live child records and resolve any ambiguous writes from prior interrupted attempts
@@ -1336,29 +1377,29 @@ export async function reconcileVolunteerEventGraph({
 			const windowValues = normalizeShiftTimes(
 				shift,
 				isPersistedShift ? nextEventDetails.eventStart : '',
-				isPersistedShift ? nextEventDetails.eventEnd : ''
+				isPersistedShift ? nextEventDetails.eventEnd || eventPayload.event_end || '' : ''
 			);
 			if (!windowValues) {
 				// Unpersisted empty shift placeholder with no start/end entered
 				continue;
 			}
 
+			const shiftTimezone = shift.timezone || nextEventDetails.timezone || 'UTC';
 			const shiftPayload = buildShiftPayload(
 				{
 					...shift,
 					startsAt: windowValues.startsAt,
 					endsAt: windowValues.endsAt,
-					timezone: shift.timezone || nextEventDetails.timezone || 'UTC',
+					timezone: shiftTimezone,
 					locationName:
 						shift.locationName || opportunity.locationName || nextEventDetails.locationName || '',
 					locationAddress: shift.locationAddress || nextEventDetails.locationAddress || ''
 				},
-				isPersistedShift ? undefined : remoteOppId
+				isPersistedShift ? undefined : remoteOppId,
+				shiftTimezone
 			);
 
-			if (!shiftPayload.starts_at) {
-				continue;
-			}
+			assertValidShiftPayloadWindow(shiftPayload, trimmedOppTitle, shiftIndex);
 
 			if (isPersistedShift) {
 				await api.updateShift(resolvedShiftId, shiftPayload, apiOptions);
@@ -1386,12 +1427,13 @@ export async function reconcileVolunteerEventGraph({
 						...shift,
 						startsAt: windowValues.startsAt,
 						endsAt: windowValues.endsAt,
-						timezone: shift.timezone || nextEventDetails.timezone || 'UTC',
+						timezone: shiftTimezone,
 						locationName:
 							shift.locationName || opportunity.locationName || nextEventDetails.locationName || '',
 						locationAddress: shift.locationAddress || nextEventDetails.locationAddress || ''
 					},
-					undefined
+					undefined,
+					shiftTimezone
 				);
 				const createdShiftRes = await createOrRecoverByUuid({
 					candidateUuid: candidateShiftUuid,

@@ -1562,8 +1562,8 @@ test('SSR render() emits descriptive <title> elements on PageTitle, /groups, /au
 	const { default: GroupAssetsPage } = await activeHarness.vite.ssrLoadModule(
 		'/src/routes/groups/[slug]/assets/+page.svelte'
 	);
-	const { default: GroupSocialPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/social/+page.svelte'
+	const legacySocialServer = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/social/+server.js'
 	);
 	const { default: ManageOverviewPage } = await activeHarness.vite.ssrLoadModule(
 		'/src/routes/groups/[slug]/manage/+page.svelte'
@@ -1656,23 +1656,35 @@ test('SSR render() emits descriptive <title> elements on PageTitle, /groups, /au
 		'Shared Assets · Tempe Bicycle Action Group | 3 Feet Please'
 	);
 
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/social', {
-		slug: SAMPLE_GROUP.slug
-	});
-	const groupSocialRender = render(GroupSocialPage, {
-		props: {
-			data: {
-				group: SAMPLE_GROUP,
-				can_manage_social: false,
-				is_claimed: true,
-				session_user_id: null
+	for (const [
+		method,
+		handler,
+		expectedStatus
+	] of /** @type {Array<[string, Function, number]>} */ ([
+		['GET', legacySocialServer.GET, 308],
+		['POST', legacySocialServer.POST, 303],
+		['PUT', legacySocialServer.PUT, 307],
+		['PATCH', legacySocialServer.PATCH, 307],
+		['DELETE', legacySocialServer.DELETE, 307]
+	])) {
+		assert.throws(
+			() =>
+				handler({
+					params: { slug: SAMPLE_GROUP.slug },
+					url: new URL(
+						'https://3fp.org/groups/tempe-bicycle-action-group/social?social=connected&platform=instagram'
+					)
+				}),
+			(/** @type {any} */ redirected) => {
+				assert.equal(redirected?.status, expectedStatus, `expected ${expectedStatus} on ${method}`);
+				assert.equal(
+					redirected?.location,
+					'/groups/tempe-bicycle-action-group/manage/social?social=connected&platform=instagram'
+				);
+				return true;
 			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(groupSocialRender.head),
-		'Social Media Manager · Tempe Bicycle Action Group | 3 Feet Please'
-	);
+		);
+	}
 
 	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage', {
 		slug: SAMPLE_GROUP.slug

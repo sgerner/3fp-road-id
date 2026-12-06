@@ -6,7 +6,11 @@ import {
 	purgeExpiredGroupSocialOauthPendingConnections,
 	upsertGroupSocialAccount
 } from '#lib/server/social/db';
-import { canManageGroupSocial, getSocialAuthContext } from '#lib/server/social/permissions';
+import {
+	canManageGroupSocial,
+	getSocialAuthContext,
+	isGroupClaimed
+} from '#lib/server/social/permissions';
 import { encryptSocialToken } from '#lib/server/social/crypto';
 import {
 	computeTokenExpiryFromSeconds,
@@ -123,7 +127,12 @@ export async function GET({ cookies, url }) {
 			throw redirect(303, buildReturnPath(group.slug, 'error', 'session_mismatch'));
 		}
 
-		const canManage = await canManageGroupSocial(auth.requestSupabase, auth.userId, group.id);
+		const claimed = await isGroupClaimed(auth.serviceSupabase ?? auth.requestSupabase, group.id);
+		const canManage =
+			claimed &&
+			(await canManageGroupSocial(auth.requestSupabase, auth.userId, group.id, {
+				isAdmin: auth.isAdmin
+			}));
 		if (!canManage) {
 			throw redirect(303, buildReturnPath(group.slug, 'error', 'forbidden'));
 		}

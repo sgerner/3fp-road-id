@@ -36,9 +36,17 @@
 		user: _user = null,
 		title = 'Volunteer',
 		description = 'Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in.',
+		scopedClub = false,
 		showCreateButton = true,
-		createButtonHref = '/volunteer/new'
+		createButtonHref = '/volunteer/new',
+		showHero = true,
+		scopedGroupSlug = '',
+		groupProfileHref = '',
+		groupName = ''
 	} = $props();
+
+	const normalizedScopedGroupSlug = $derived(String(scopedGroupSlug ?? '').trim());
+	const isGroupScoped = $derived(Boolean(scopedClub || normalizedScopedGroupSlug));
 
 	const events = $derived((eventsData ?? []).filter(Boolean));
 	const hostGroups = $derived((hostGroupsData ?? []).filter(Boolean));
@@ -90,7 +98,12 @@
 	let eventType = $state(initialUrlState.eventType);
 	let view = $state(initialUrlState.view);
 	let mobileFiltersOpen = $state(
-		Boolean(initialUrlState.location || initialUrlState.hostGroupId || initialUrlState.eventType)
+		Boolean(
+			initialUrlState.location ||
+			(!untrack(() => Boolean(scopedClub || String(scopedGroupSlug ?? '').trim())) &&
+				initialUrlState.hostGroupId) ||
+			initialUrlState.eventType
+		)
 	);
 	let viewerTimezone = $state('UTC');
 	/** @type {HTMLElement | null} */
@@ -99,20 +112,25 @@
 	let searchDebounceTimer;
 	let locationDebounceTimer;
 
+	const effectiveHostGroupId = $derived(isGroupScoped ? '' : hostGroupId);
+
 	const hasActiveFilters = $derived(
 		Boolean(
 			searchInput.trim() ||
 			appliedSearch.trim() ||
 			locationInput.trim() ||
 			locationQ.trim() ||
-			hostGroupId ||
+			effectiveHostGroupId ||
 			eventType
 		)
 	);
 
 	function scrollToDirectory() {
 		if (!directoryTopEl) return;
-		directoryTopEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		const reducedMotion =
+			typeof window !== 'undefined' &&
+			Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+		directoryTopEl.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
 	}
 
 	function handleSearchInput() {
@@ -238,7 +256,7 @@
 
 	const normalizedSearch = $derived(appliedSearch.trim().toLowerCase());
 	const normalizedLocation = $derived(locationQ.trim().toLowerCase());
-	const selectedHostId = $derived(hostGroupId?.trim() ? hostGroupId.trim() : '');
+	const selectedHostId = $derived(effectiveHostGroupId?.trim() ? effectiveHostGroupId.trim() : '');
 	const selectedEventType = $derived(eventType?.trim() ? eventType.trim() : '');
 
 	const currentTime = new Date();
@@ -251,16 +269,21 @@
 		})
 	);
 
-	const filteredEvents = $derived(
+	const upcomingEvents = $derived(
 		sortedEvents.filter((e) => {
 			const start = parseEventDate(e?.event_start);
 			const end = parseEventDate(e?.event_end) ?? start;
-			if (!start || !end || end < currentTime) return false;
-
+			return Boolean(start && end && end >= currentTime);
+		})
+	);
+	const hasUpcomingEvents = $derived(upcomingEvents.length > 0);
+	const isUnfilteredEmpty = $derived(!hasUpcomingEvents);
+	const filteredEvents = $derived(
+		upcomingEvents.filter((e) => {
 			if (normalizedSearch && !e._search.includes(normalizedSearch)) return false;
 			if (normalizedLocation && !e._loc.includes(normalizedLocation)) return false;
 
-			if (selectedHostId) {
+			if (!isGroupScoped && selectedHostId) {
 				if (!e.host_group_id || String(e.host_group_id) !== String(selectedHostId)) return false;
 			}
 			if (selectedEventType && e.event_type_slug !== selectedEventType) return false;
@@ -274,7 +297,11 @@
 	);
 	const volunteerStatusMessage = $derived.by(() => {
 		const countLabel = `${totalUpcoming} upcoming ${totalUpcoming === 1 ? 'event' : 'events'}`;
-		if (totalUpcoming === 0) return `${countLabel}. No volunteer events found.`;
+		if (totalUpcoming === 0) {
+			return hasUpcomingEvents
+				? `${countLabel}. No matching volunteer events.`
+				: `${countLabel}. No upcoming shifts scheduled.`;
+		}
 		return countLabel;
 	});
 
@@ -311,7 +338,7 @@
 		const nextUrl = applyVolunteerUrlState(currentUrl, {
 			search: appliedSearch,
 			location: locationQ,
-			hostGroupId,
+			hostGroupId: isGroupScoped ? '' : hostGroupId,
 			eventType,
 			view,
 			monthDate: calendarReference,
@@ -331,9 +358,11 @@
 		appliedSearch = restored.search;
 		locationInput = restored.location;
 		locationQ = restored.location;
-		hostGroupId = restored.hostGroupId;
+		hostGroupId = isGroupScoped ? '' : restored.hostGroupId;
 		eventType = restored.eventType;
-		mobileFiltersOpen = Boolean(restored.location || restored.hostGroupId || restored.eventType);
+		mobileFiltersOpen = Boolean(
+			restored.location || (!isGroupScoped && restored.hostGroupId) || restored.eventType
+		);
 		view = restored.view;
 		if (restored.monthDate) {
 			calendarReference = restored.monthDate;
@@ -460,201 +489,226 @@
 
 	const heroStats = $derived([
 		{ value: totalUpcoming, label: 'Upcoming events', tone: 'text-primary-500' },
-		{ value: hostGroups.length, label: 'Host groups', tone: 'text-tertiary-500' },
+		...(!isGroupScoped
+			? [{ value: hostGroups.length, label: 'Host groups', tone: 'text-tertiary-500' }]
+			: []),
 		{ value: opportunities.length, label: 'Open roles', tone: 'text-primary-500' }
 	]);
 </script>
 
 <div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-hidden">
 	<!-- HERO -->
-	<section
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
-		aria-labelledby="volunteer-hero-heading"
-	>
-		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+	{#if showHero && !scopedClub}
+		<section
+			class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 {!isUnfilteredEmpty
+				? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]'
+				: ''}"
+			aria-labelledby="volunteer-hero-heading"
 		>
-			<div class="flex flex-col gap-3">
-				<p
-					class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
-				>
-					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
-					<span>Show up for safer streets</span>
-				</p>
-
-				<h1
-					id="volunteer-hero-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
-				>
-					{#if title === 'Volunteer'}
-						A little time can move a <span class="text-primary-500">whole community.</span>
-					{:else}
-						{title}
-					{/if}
-				</h1>
-				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
-					{description}
-				</p>
-			</div>
-
-			<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
-				<a
-					href="#volunteer-directory"
-					class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-				>
-					Find an opportunity
-					<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
-				</a>
-				{#if showCreateButton}
-					<a
-						href={createButtonHref}
-						class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-					>
-						<IconPlus class="h-4 w-4" /> Create an event
-					</a>
-				{/if}
-			</div>
-		</div>
-
-		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
-		>
-			<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
-
-			<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
-				{#each heroStats as stat, idx (stat.label)}
-					<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
-						<div class="flex flex-col gap-0.5">
-							<span class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-								0{idx + 1} / Metric
-							</span>
-							<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
-								{stat.label}
-							</span>
-						</div>
-						<span
-							class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-						>
-							{stat.value}
-						</span>
-					</div>
-				{/each}
-			</div>
-		</div>
-	</section>
-
-	<!-- OPPORTUNITY FINDER -->
-	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
-		aria-label="Filter volunteer opportunities"
-	>
-		<div class="grid gap-3">
 			<div
-				class="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
+				class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
 			>
-				<div class="border-surface-700 bg-surface-950 flex border-2">
-					<input
-						type="search"
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Search volunteer opportunities"
-						bind:value={searchInput}
-						oninput={handleSearchInput}
-						placeholder="Find by title, host, or description…"
-						onkeydown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault();
-								applySearchAndScroll();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-						onclick={applySearchAndScroll}
-						aria-label="Search volunteer events"
-						title="Search"
+				<div class="flex flex-col gap-3">
+					<p
+						class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
 					>
-						<IconSearch class="h-4 w-4" />
-						<span class="max-sm:sr-only">Search</span>
-					</button>
+						<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+						<span>Show up for safer streets</span>
+					</p>
+
+					<h1
+						id="volunteer-hero-heading"
+						class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					>
+						{#if title === 'Volunteer'}
+							A little time can move a <span class="text-primary-500">whole community.</span>
+						{:else}
+							{title}
+						{/if}
+					</h1>
+					<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
+						{description}
+					</p>
 				</div>
 
-				<button
-					type="button"
-					class="border-surface-700 bg-surface-950 text-surface-50 flex items-center justify-between border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase sm:hidden pointer-coarse:min-h-11"
-					aria-expanded={mobileFiltersOpen}
-					aria-controls="volunteer-extra-filters"
-					onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
-				>
-					{mobileFiltersOpen ? 'Hide filters' : 'More filters'}
-					<span aria-hidden="true">{mobileFiltersOpen ? '−' : '+'}</span>
-				</button>
+				{#if !isUnfilteredEmpty}
+					<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t pt-5">
+						<a
+							href="#volunteer-directory"
+							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+						>
+							Find an opportunity
+							<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+						</a>
+						{#if showCreateButton}
+							<a
+								href={createButtonHref}
+								class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							>
+								<IconPlus class="h-4 w-4" /> Create an event
+							</a>
+						{/if}
+					</div>
+				{/if}
+			</div>
 
+			{#if !isUnfilteredEmpty}
 				<div
-					id="volunteer-extra-filters"
-					class={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 sm:contents`}
+					class="bg-surface-900 text-surface-50 border-surface-800 relative flex flex-col border-t-2 lg:border-t-0 lg:border-l-2"
 				>
-					<div class="border-surface-700 bg-surface-950 relative flex items-center border-2">
-						<IconMapPin class="text-primary-500 pointer-events-none ml-3 h-4 w-4 shrink-0" />
+					<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
+
+					<div class="divide-surface-800 flex flex-1 flex-col divide-y-2 pl-4">
+						{#each heroStats as stat, idx (stat.label)}
+							<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
+								<div class="flex flex-col gap-0.5">
+									<span
+										class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+									>
+										0{idx + 1} / Metric
+									</span>
+									<span class="text-surface-50 text-sm font-black uppercase sm:text-base">
+										{stat.label}
+									</span>
+								</div>
+								<span
+									class="{stat.tone} text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
+								>
+									{stat.value}
+								</span>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</section>
+	{/if}
+
+	<!-- OPPORTUNITY FINDER -->
+	{#if hasUpcomingEvents}
+		<section
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
+				? 'border-t-2'
+				: ''}"
+			aria-label="Filter volunteer opportunities"
+		>
+			<div class="grid gap-3">
+				<div
+					class="grid gap-3 {isGroupScoped
+						? 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]'
+						: 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'}"
+				>
+					<div class="border-surface-700 bg-surface-950 flex border-2">
 						<input
 							type="search"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
-							aria-label="Filter by city and state"
-							bind:value={locationInput}
-							oninput={handleLocationInput}
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+							aria-label="Search volunteer opportunities"
+							bind:value={searchInput}
+							oninput={handleSearchInput}
+							placeholder={isGroupScoped
+								? 'Find by title or description…'
+								: 'Find by title, host, or description…'}
 							onkeydown={(event) => {
 								if (event.key === 'Enter') {
 									event.preventDefault();
-									applyLocationImmediately();
+									applySearchAndScroll();
 								}
 							}}
-							placeholder="City and/or state"
 						/>
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							onclick={applySearchAndScroll}
+							aria-label="Search volunteer events"
+							title="Search"
+						>
+							<IconSearch class="h-4 w-4" />
+							<span class="max-sm:sr-only">Search</span>
+						</button>
 					</div>
 
-					<select
-						class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Filter by host group"
-						bind:value={hostGroupId}
-						onchange={handleSelectFilterChange}
-					>
-						<option value="">All groups</option>
-						{#each hostGroups as host (host.id)}
-							<option value={String(host.id)}>{host.name}</option>
-						{/each}
-					</select>
-
-					<select
-						class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
-						aria-label="Filter by event type"
-						bind:value={eventType}
-						onchange={handleSelectFilterChange}
-					>
-						<option value="">All types</option>
-						{#each eventTypes as option (option.slug)}
-							<option value={option.slug}>{option.event_type}</option>
-						{/each}
-					</select>
-				</div>
-			</div>
-			{#if hasActiveFilters}
-				<div class="flex justify-end">
 					<button
 						type="button"
-						class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
-						onclick={clearVolunteerFilters}
+						class="border-surface-700 bg-surface-950 text-surface-50 flex items-center justify-between border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase sm:hidden pointer-coarse:min-h-11"
+						aria-expanded={mobileFiltersOpen}
+						aria-controls="volunteer-extra-filters"
+						onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
 					>
-						Clear filters
+						{mobileFiltersOpen ? 'Hide filters' : 'More filters'}
+						<span aria-hidden="true">{mobileFiltersOpen ? '−' : '+'}</span>
 					</button>
+
+					<div
+						id="volunteer-extra-filters"
+						class={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 sm:contents`}
+					>
+						<div class="border-surface-700 bg-surface-950 relative flex items-center border-2">
+							<IconMapPin class="text-primary-500 pointer-events-none ml-3 h-4 w-4 shrink-0" />
+							<input
+								type="search"
+								class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+								aria-label="Filter by city and state"
+								bind:value={locationInput}
+								oninput={handleLocationInput}
+								onkeydown={(event) => {
+									if (event.key === 'Enter') {
+										event.preventDefault();
+										applyLocationImmediately();
+									}
+								}}
+								placeholder="City and/or state"
+							/>
+						</div>
+
+						{#if !isGroupScoped}
+							<select
+								class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+								aria-label="Filter by host group"
+								bind:value={hostGroupId}
+								onchange={handleSelectFilterChange}
+							>
+								<option value="">All groups</option>
+								{#each hostGroups as host (host.id)}
+									<option value={String(host.id)}>{host.name}</option>
+								{/each}
+							</select>
+						{/if}
+
+						<select
+							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+							aria-label="Filter by event type"
+							bind:value={eventType}
+							onchange={handleSelectFilterChange}
+						>
+							<option value="">All types</option>
+							{#each eventTypes as option (option.slug)}
+								<option value={option.slug}>{option.event_type}</option>
+							{/each}
+						</select>
+					</div>
 				</div>
-			{/if}
-		</div>
-	</section>
+				{#if hasActiveFilters}
+					<div class="flex justify-end">
+						<button
+							type="button"
+							class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+							onclick={clearVolunteerFilters}
+						>
+							Clear filters
+						</button>
+					</div>
+				{/if}
+			</div>
+		</section>
+	{/if}
 
 	<!-- RESULTS + DIRECTORY -->
 	<section
 		id="volunteer-directory"
-		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
+		class="bg-surface-950 text-surface-50 flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12 {scopedClub &&
+		!hasUpcomingEvents
+			? 'border-surface-800 border-t-2'
+			: ''}"
 		bind:this={directoryTopEl}
 		aria-labelledby="directory-heading"
 	>
@@ -666,77 +720,140 @@
 					id="directory-heading"
 					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
 				>
-					Event listings
+					{isGroupScoped && title !== 'Volunteer' ? title : 'Event listings'}
 				</h2>
+				{#if isGroupScoped && description}
+					<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed sm:text-base">
+						{description}
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4">
-				<p class="text-surface-300 m-0 text-xs font-bold tracking-wide uppercase tabular-nums">
-					{totalUpcoming} upcoming event{totalUpcoming === 1 ? '' : 's'}
-				</p>
 				<LiveStatusRegion message={volunteerStatusMessage} announceKey={volunteerFilterKey} />
-				<div class="border-surface-700 flex shrink-0 border-2">
-					{#each ['list', 'calendar', 'map'] as mode (mode)}
-						<button
-							type="button"
-							class={`px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
-								view === mode
-									? 'bg-primary-500 text-surface-950'
-									: 'bg-surface-950 text-surface-50 hover:bg-surface-800'
-							}`}
-							aria-pressed={view === mode}
-							onclick={() => selectView(mode)}
-						>
-							{mode}
-						</button>
-					{/each}
-				</div>
+				{#if !isUnfilteredEmpty}
+					<p class="text-surface-300 m-0 text-xs font-bold tracking-wide uppercase tabular-nums">
+						{totalUpcoming} upcoming event{totalUpcoming === 1 ? '' : 's'}
+					</p>
+					<div class="border-surface-700 flex shrink-0 border-2">
+						{#each ['list', 'calendar', 'map'] as mode (mode)}
+							<button
+								type="button"
+								class={`px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
+									view === mode
+										? 'bg-primary-500 text-surface-950'
+										: 'bg-surface-950 text-surface-50 hover:bg-surface-800'
+								}`}
+								aria-pressed={view === mode}
+								onclick={() => selectView(mode)}
+							>
+								{mode}
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		</div>
 
-		{#if view === 'list'}
+		{#if isUnfilteredEmpty || view === 'list'}
 			<div transition:slide={{ duration: 200 }}>
 				{#if filteredEvents.length === 0}
-					<div
-						class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
-						in:fade={{ duration: 200 }}
-					>
-						<p
-							class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					{#if !hasUpcomingEvents}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
 						>
-							<IconHeartHandshake class="h-4 w-4" />
-							<span>Open calendar</span>
-						</p>
-						<h3
-							class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
-						>
-							No volunteer events found
-						</h3>
-						<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
-							Try a broader search, clear some filters, or be the first to start a volunteer
-							opportunity in this area!
-						</p>
-						<div class="flex flex-wrap gap-3 pt-2">
-							{#if hasActiveFilters}
-								<button
-									type="button"
-									class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition"
-									onclick={clearVolunteerFilters}
-								>
-									Clear filters
-								</button>
-							{/if}
-							{#if showCreateButton}
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Between event seasons</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No upcoming shifts scheduled
+							</h3>
+							<p class="text-surface-300 m-0 max-w-2xl text-lg leading-relaxed">
+								{#if groupProfileHref || isGroupScoped}
+									All scheduled event shifts{groupName ? ` for ${groupName}` : ''} have wrapped up for
+									now. Pitch in today through ongoing roles on Get Involved, or return to the group profile
+									for rides, updates, and contact links.
+								{:else}
+									All scheduled event shifts have wrapped up for now. Pitch in today through ongoing
+									roles on Get Involved, or post a new community volunteer event.
+								{/if}
+							</p>
+							<div class="flex flex-wrap items-center gap-4 pt-2">
 								<a
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-									href={createButtonHref}
+									class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+									href="/get-involved"
 								>
-									<IconPlus class="h-4 w-4" />
-									Create Event
+									<span>Explore open roles</span>
+									<IconArrowRight
+										class="h-4 w-4 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+									/>
 								</a>
-							{/if}
+								{#if showCreateButton}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										<span>Create an event</span>
+									</a>
+								{:else if groupProfileHref}
+									<a
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={groupProfileHref}
+									>
+										<span>Back to group profile</span>
+									</a>
+								{/if}
+							</div>
 						</div>
-					</div>
+					{:else}
+						<div
+							class="border-surface-50 flex flex-col gap-6 border-t-2 py-12"
+							in:fade={{ duration: 200 }}
+						>
+							<p
+								class="text-tertiary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconHeartHandshake class="h-4 w-4" />
+								<span>Open calendar</span>
+							</p>
+							<h3
+								class="text-surface-50! m-0 text-3xl leading-none font-black uppercase italic sm:text-5xl"
+							>
+								No matching volunteer events
+							</h3>
+							<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
+								Try a broader search or clear your filters to see all upcoming volunteer
+								opportunities.
+							</p>
+							<div class="flex flex-wrap gap-3 pt-2">
+								{#if hasActiveFilters}
+									<button
+										type="button"
+										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
+										onclick={clearVolunteerFilters}
+									>
+										Clear filters
+									</button>
+								{/if}
+								{#if showCreateButton}
+									<a
+										class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
+										href={createButtonHref}
+									>
+										<IconPlus class="h-4 w-4" />
+										Create Event
+									</a>
+								{/if}
+							</div>
+						</div>
+					{/if}
 				{:else}
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each filteredEvents as event, i (event.id)}
@@ -808,7 +925,7 @@
 											<div class="flex items-center gap-1.5">
 												<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
 												<span class="font-bold">Hosted by</span>
-												{#if hostGroup && hostGroup.slug}
+												{#if hostGroup && hostGroup.slug && !scopedClub && hostGroup.slug !== normalizedScopedGroupSlug}
 													<a
 														class="text-surface-50 decoration-primary-500 hover:text-primary-500 inline-flex min-h-6 items-center font-bold underline decoration-2 underline-offset-4 pointer-coarse:min-h-11"
 														href={`/volunteer/groups/${hostGroup.slug}`}
@@ -963,29 +1080,25 @@
 												<span class="sr-only">{calendarDayFormat.format(day.date)}</span>
 											</div>
 											<div class="mt-1 flex flex-col gap-1 overflow-y-auto">
-												{#if day.items.length === 0}
-													<p class="text-surface-300 m-0 text-[11px] opacity-50">No events</p>
-												{:else}
-													{#each day.items.slice(0, 3) as event (event.id)}
-														{@const chipTzBadge = eventTimezoneBadge(event)}
-														<a
-															class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
-															href={`/volunteer/${event.slug}`}
-														>
-															<span class="shrink-0 font-mono text-[10px] tabular-nums">
-																{eventStartTime(event)}
+												{#each day.items.slice(0, 3) as event (event.id)}
+													{@const chipTzBadge = eventTimezoneBadge(event)}
+													<a
+														class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
+														href={`/volunteer/${event.slug}`}
+													>
+														<span class="shrink-0 font-mono text-[10px] tabular-nums">
+															{eventStartTime(event)}
+														</span>
+														{#if chipTzBadge}
+															<span
+																class="bg-surface-950 text-primary-500 shrink-0 px-1 py-0.5 text-[9px] leading-none font-black tracking-wider uppercase"
+															>
+																{chipTzBadge}
 															</span>
-															{#if chipTzBadge}
-																<span
-																	class="bg-surface-950 text-primary-500 shrink-0 px-1 py-0.5 text-[9px] leading-none font-black tracking-wider uppercase"
-																>
-																	{chipTzBadge}
-																</span>
-															{/if}
-															<span class="min-w-0 truncate">{event.title}</span>
-														</a>
-													{/each}
-												{/if}
+														{/if}
+														<span class="min-w-0 truncate">{event.title}</span>
+													</a>
+												{/each}
 											</div>
 											{#if day.items.length > 3}
 												<CalendarDayOverflow
