@@ -6,6 +6,7 @@
 	import IconUpload from '@lucide/svelte/icons/upload';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { LEARN_ALT_TEXT_MAX_LENGTH, sanitizeAltText } from '#lib/learn/altText';
+	import { watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -57,6 +58,7 @@
 	let studioOpen = $state(false);
 	let studioLoadError = $state('');
 	let dragActive = $state(false);
+	let failedImageUrl = $state('');
 	/** @type {any[]} */
 	let sessionCandidates = $state([]);
 
@@ -68,6 +70,7 @@
 	});
 
 	const displayError = $derived(error || studioLoadError);
+	const previewFailed = $derived(Boolean(imageUrl) && failedImageUrl === imageUrl);
 	const effectivePreviewAlt = $derived(imageAlt?.trim() || `${label} preview`);
 
 	function handleAltBlur() {
@@ -79,6 +82,7 @@
 	}
 
 	async function handleStudioApply(result) {
+		failedImageUrl = '';
 		const nextAlt = result?.alt_text || result?.altText || '';
 		if (nextAlt) {
 			imageAlt = nextAlt;
@@ -89,6 +93,7 @@
 	async function handleFiles(fileList) {
 		const files = Array.from(fileList ?? []).filter(Boolean);
 		if (!files.length || !allowUpload || disabled || uploading) return;
+		failedImageUrl = '';
 		await onSelectFiles?.(multiple ? files : files.slice(0, 1));
 	}
 
@@ -213,7 +218,7 @@
 	{/if}
 
 	{#if imageUrl}
-		{#if !hidePreviewImage}
+		{#if !hidePreviewImage && !previewFailed}
 			<div
 				class="cover-media-preview-frame"
 				class:cover-media-preview-frame--drag={dragActive}
@@ -228,6 +233,11 @@
 					src={imageUrl}
 					alt={effectivePreviewAlt}
 					class={`${previewAspectClass} w-full object-cover`}
+					use:watchImageError={{
+						onError: () => {
+							failedImageUrl = imageUrl;
+						}
+					}}
 				/>
 				{#if onRemove}
 					<div class="cover-media-preview-actions">
@@ -263,20 +273,22 @@
 					/>
 				</div>
 			{/if}
-		{:else if onRemove}
+		{:else if onRemove || previewFailed}
 			<div
 				class="border-surface-700 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3"
 			>
 				<span class="cover-media-muted min-w-0 truncate text-xs font-medium">{imageUrl}</span>
-				<button
-					type="button"
-					class="btn btn-sm bg-surface-950 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-					onclick={onRemove}
-					disabled={uploading}
-				>
-					<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
-					<span>{removeButtonLabel}</span>
-				</button>
+				{#if onRemove}
+					<button
+						type="button"
+						class="btn btn-sm bg-surface-950 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						onclick={onRemove}
+						disabled={uploading}
+					>
+						<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>{previewFailed ? 'Remove broken cover' : removeButtonLabel}</span>
+					</button>
+				{/if}
 			</div>
 		{/if}
 	{:else if allowUpload}
