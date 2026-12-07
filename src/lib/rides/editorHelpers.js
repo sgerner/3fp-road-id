@@ -1,6 +1,81 @@
 import { toLocalDateTimeValue } from '#lib/calendar/zonedDateTime.js';
+import { LEARN_ALT_TEXT_MAX_LENGTH, sanitizeAltText } from '#lib/learn/altText.js';
 
 export { toLocalDateTimeValue };
+
+/**
+ * Normalize a URL-keyed alt-text map scoped to active ride image URLs.
+ *
+ * @param {unknown} rawMap
+ * @param {unknown} activeImageUrls
+ * @returns {Record<string, string>}
+ */
+export function normalizeRideImageAltByUrl(rawMap, activeImageUrls = []) {
+	if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+	const activeSet = new Set(
+		(Array.isArray(activeImageUrls) ? activeImageUrls : [])
+			.map((url) => (url == null ? '' : String(url).trim()))
+			.filter(Boolean)
+	);
+	if (!activeSet.size) return {};
+
+	/** @type {Record<string, string>} */
+	const result = {};
+	for (const url of activeSet) {
+		const rawAlt = /** @type {Record<string, unknown>} */ (rawMap)[url];
+		if (typeof rawAlt !== 'string') continue;
+		const cleaned = sanitizeAltText(rawAlt, {
+			maxLength: LEARN_ALT_TEXT_MAX_LENGTH,
+			imageUrl: url
+		});
+		if (cleaned) {
+			result[url] = cleaned;
+		}
+	}
+	return result;
+}
+
+/**
+ * Check whether an occurrence draft differs from its persisted occurrence record.
+ *
+ * @param {Record<string, any> | null | undefined} occurrenceDraft
+ * @param {Array<Record<string, any>> | null | undefined} occurrences
+ * @param {unknown} [timezone]
+ * @returns {boolean}
+ */
+export function hasUnsavedOccurrenceDraft(occurrenceDraft, occurrences = [], timezone) {
+	if (!occurrenceDraft?.id) return false;
+	const entries = Array.isArray(occurrences) ? occurrences : [];
+	const original = entries.find((entry) => String(entry?.id) === String(occurrenceDraft.id));
+	if (!original) return true;
+	const baseline = buildOccurrenceDraft(original, timezone || original.timezone);
+	if (!baseline) return false;
+
+	const keys = [
+		'titleOverride',
+		'startsAt',
+		'endsAt',
+		'status',
+		'startLocationName',
+		'startLocationAddress',
+		'endLocationName',
+		'endLocationAddress'
+	];
+	return keys.some(
+		(key) => String(occurrenceDraft[key] ?? '').trim() !== String(baseline[key] ?? '').trim()
+	);
+}
+
+/**
+ * Check whether participant organizer email fields contain unsaved draft text.
+ *
+ * @param {unknown} subject
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+export function hasUnsavedOrganizerEmailDraft(subject, body) {
+	return Boolean(String(subject ?? '').trim() || String(body ?? '').trim());
+}
 
 /**
  * @param {Record<string, any> | null | undefined} occurrence
@@ -168,6 +243,7 @@ export function buildRideSavePayload(
 		externalEventUrl: form.externalEventUrl ?? '',
 		externalOrganizerName: form.externalOrganizerName ?? '',
 		imageUrls: form.imageUrls,
+		imageAltByUrl: normalizeRideImageAltByUrl(form.imageAltByUrl, form.imageUrls),
 		participantVisibility: form.participantVisibility,
 		estimatedDistanceMiles: form.estimatedDistanceMiles,
 		estimatedDurationMinutes: form.estimatedDurationMinutes,

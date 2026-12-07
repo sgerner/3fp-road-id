@@ -54,36 +54,15 @@ function uniqueStringIds(values) {
 }
 
 /**
- * @param {any} raw
- * @returns {string | null}
- */
-function normalizeLegacyProfileId(raw) {
-	if (typeof raw === 'number') {
-		return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
-	}
-	if (typeof raw === 'string') {
-		const trimmed = raw.trim();
-		if (!trimmed || !POSITIVE_INTEGER_PATTERN.test(trimmed)) return null;
-		const parsed = Number(trimmed);
-		return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : null;
-	}
-	return null;
-}
-
-/**
- * Splits signup volunteer identifiers into UUID `user_id` values and legacy numeric `profiles.id` values.
+ * Extracts unique UUID `user_id` values from signup volunteer user fields.
  *
  * @param {any[]} signups
- * @returns {{ userIds: string[], legacyProfileIds: string[] }}
+ * @returns {string[]}
  */
-function partitionVolunteerProfileIds(signups) {
-	if (!Array.isArray(signups) || signups.length === 0) {
-		return { userIds: [], legacyProfileIds: [] };
-	}
+function extractVolunteerUserIds(signups) {
+	if (!Array.isArray(signups) || signups.length === 0) return [];
 	/** @type {Set<string>} */
 	const userIds = new Set();
-	/** @type {Set<string>} */
-	const legacyProfileIds = new Set();
 
 	for (const signup of signups) {
 		if (!signup || typeof signup !== 'object') continue;
@@ -97,74 +76,12 @@ function partitionVolunteerProfileIds(signups) {
 		for (const candidate of userCandidates) {
 			if (candidate === null || candidate === undefined) continue;
 			const normalized = String(candidate).trim();
-			if (!normalized) continue;
-			if (UUID_PATTERN.test(normalized)) {
-				userIds.add(normalized);
-				continue;
-			}
-			const legacyId = normalizeLegacyProfileId(candidate);
-			if (legacyId) {
-				legacyProfileIds.add(legacyId);
-			}
-		}
-
-		const explicitProfileCandidates = [
-			signup.volunteer_profile_id,
-			signup.volunteerProfileId,
-			signup.profile_id,
-			signup.profileId
-		];
-		for (const candidate of explicitProfileCandidates) {
-			const legacyId = normalizeLegacyProfileId(candidate);
-			if (legacyId) {
-				legacyProfileIds.add(legacyId);
-			}
+			if (!normalized || !UUID_PATTERN.test(normalized)) continue;
+			userIds.add(normalized);
 		}
 	}
 
-	return {
-		userIds: Array.from(userIds),
-		legacyProfileIds: Array.from(legacyProfileIds)
-	};
-}
-
-/**
- * @param {any[]} rows
- * @returns {any[]}
- */
-function dedupeProfiles(rows) {
-	if (!Array.isArray(rows) || rows.length <= 1) {
-		return Array.isArray(rows) ? rows : [];
-	}
-	/** @type {Set<string>} */
-	const seenIds = new Set();
-	/** @type {Set<string>} */
-	const seenUserIds = new Set();
-	/** @type {any[]} */
-	const deduplicated = [];
-
-	for (const row of rows) {
-		if (!row || typeof row !== 'object') continue;
-		const rawId = row.id;
-		const idKey =
-			rawId !== null && rawId !== undefined && String(rawId).trim() !== ''
-				? String(rawId).trim()
-				: null;
-		const rawUserId = row.user_id ?? row.userId;
-		const userIdKey =
-			rawUserId !== null && rawUserId !== undefined && String(rawUserId).trim() !== ''
-				? String(rawUserId).trim()
-				: null;
-
-		if ((idKey && seenIds.has(idKey)) || (userIdKey && seenUserIds.has(userIdKey))) {
-			continue;
-		}
-		if (idKey) seenIds.add(idKey);
-		if (userIdKey) seenUserIds.add(userIdKey);
-		deduplicated.push(row);
-	}
-
-	return deduplicated;
+	return Array.from(userIds);
 }
 
 /**
@@ -306,7 +223,6 @@ function throwIncompletePaginationError(errorMode, message, status = 502) {
  * @typedef {{
  *   errorMode: 'sveltekit' | 'warn' | 'throw',
  *   allowForbiddenEmpty?: boolean,
- *   allowBadRequestEmpty?: boolean,
  *   allowAllErrorsEmpty?: boolean,
  *   disallowWarnEmpty?: boolean
  * }} BundleErrorSelectionConfig
@@ -319,21 +235,13 @@ function throwIncompletePaginationError(errorMode, message, status = 502) {
  */
 function isIgnorableEmptyBundleError(
 	err,
-	{
-		errorMode,
-		allowForbiddenEmpty = false,
-		allowBadRequestEmpty = false,
-		allowAllErrorsEmpty = false,
-		disallowWarnEmpty = false
-	}
+	{ errorMode, allowForbiddenEmpty = false, allowAllErrorsEmpty = false, disallowWarnEmpty = false }
 ) {
 	if (isIncompletePaginationError(err)) return false;
 	const errStatus = Number(/** @type {any} */ (err)?.status);
 	if (allowAllErrorsEmpty) return true;
 	if (errorMode === 'sveltekit') {
-		return (
-			(allowForbiddenEmpty && errStatus === 403) || (allowBadRequestEmpty && errStatus === 400)
-		);
+		return allowForbiddenEmpty && errStatus === 403;
 	}
 	if (errorMode === 'warn') {
 		if (disallowWarnEmpty) return false;
@@ -343,7 +251,7 @@ function isIgnorableEmptyBundleError(
 }
 
 /**
- * Ranks rejected chunk/task errors so an earlier optional 403/400/404 response
+ * Ranks rejected chunk/task errors so an earlier optional 403/404 response
  * never masks a later incomplete-pagination error or server failure.
  *
  * @param {unknown} err
@@ -498,7 +406,6 @@ async function fetchResourceRows(fetchImpl, resource, params, errorMode) {
  * @param {{
  *   errorMode: 'sveltekit' | 'warn' | 'throw',
  *   allowForbiddenEmpty?: boolean,
- *   allowBadRequestEmpty?: boolean,
  *   allowAllErrorsEmpty?: boolean,
  *   disallowWarnEmpty?: boolean,
  *   warnMessage: string
@@ -510,7 +417,6 @@ async function runBundleQuery(
 	{
 		errorMode,
 		allowForbiddenEmpty = false,
-		allowBadRequestEmpty = false,
 		allowAllErrorsEmpty = false,
 		disallowWarnEmpty = false,
 		warnMessage
@@ -530,10 +436,7 @@ async function runBundleQuery(
 		}
 
 		if (errorMode === 'sveltekit') {
-			if (
-				!incompleteFailure &&
-				((allowForbiddenEmpty && errStatus === 403) || (allowBadRequestEmpty && errStatus === 400))
-			) {
+			if (!incompleteFailure && allowForbiddenEmpty && errStatus === 403) {
 				return [];
 			}
 			throw err;
@@ -991,116 +894,84 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		const signupIds = uniqueStringIds(signups.map((signup) => signup?.id));
 		const signupBatches = chunkIds(signupIds, ID_BATCH_SIZE);
 
-		const { userIds: volunteerUserIds, legacyProfileIds } = partitionVolunteerProfileIds(signups);
+		const volunteerUserIds = extractVolunteerUserIds(signups);
 		const userProfileBatches = chunkIds(volunteerUserIds, ID_BATCH_SIZE);
-		const legacyProfileBatches = chunkIds(legacyProfileIds, ID_BATCH_SIZE);
 
 		const optionalSignupChildConfig = {
 			errorMode,
 			allowForbiddenEmpty: true
 		};
-		const legacyProfileConfig = {
-			errorMode,
-			allowForbiddenEmpty: true,
-			allowBadRequestEmpty: true
-		};
 
-		const [signupShifts, signupResponses, userProfiles, legacyProfiles] =
-			await settleParallelBundleTasks([
-				signupBatches.length > 0
-					? runBundleQuery(
-							() =>
-								runBatchedQueries(
-									signupBatches,
-									(batch) =>
-										fetchResourceRows(
-											fetch,
-											'volunteer-signup-shifts',
-											{
-												signup_id: `in.(${batch.join(',')})`
-											},
-											errorMode
-										),
-									optionalSignupChildConfig
-								),
-							{
-								...optionalSignupChildConfig,
-								warnMessage: 'Unable to load volunteer signup shifts'
-							}
-						)
-					: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
-				signupBatches.length > 0
-					? runBundleQuery(
-							() =>
-								runBatchedQueries(
-									signupBatches,
-									(batch) =>
-										fetchResourceRows(
-											fetch,
-											'volunteer-signup-responses',
-											{
-												signup_id: `in.(${batch.join(',')})`,
-												...(signupResponsesOrder ? { order: signupResponsesOrder } : {})
-											},
-											errorMode
-										),
-									optionalSignupChildConfig
-								),
-							{
-								...optionalSignupChildConfig,
-								warnMessage: 'Unable to load volunteer signup responses'
-							}
-						)
-					: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
-				userProfileBatches.length > 0
-					? runBundleQuery(
-							() =>
-								runBatchedQueries(
-									userProfileBatches,
-									(batch) =>
-										fetchResourceRows(
-											fetch,
-											'profiles',
-											{
-												user_id: `in.(${batch.join(',')})`,
-												select: VOLUNTEER_PROFILE_COLUMNS
-											},
-											errorMode
-										),
-									optionalSignupChildConfig
-								),
-							{
-								...optionalSignupChildConfig,
-								warnMessage: 'Unable to load volunteer profiles'
-							}
-						)
-					: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
-				legacyProfileBatches.length > 0
-					? runBundleQuery(
-							() =>
-								runBatchedQueries(
-									legacyProfileBatches,
-									(batch) =>
-										fetchResourceRows(
-											fetch,
-											'profiles',
-											{
-												id: `in.(${batch.join(',')})`,
-												select: VOLUNTEER_PROFILE_COLUMNS
-											},
-											errorMode
-										),
-									legacyProfileConfig
-								),
-							{
-								...legacyProfileConfig,
-								warnMessage: 'Unable to load volunteer profiles'
-							}
-						)
-					: Promise.resolve(/** @type {Record<string, any>[]} */ ([]))
-			]);
-
-		const profiles = dedupeProfiles([...userProfiles, ...legacyProfiles]);
+		const [signupShifts, signupResponses, profiles] = await settleParallelBundleTasks([
+			signupBatches.length > 0
+				? runBundleQuery(
+						() =>
+							runBatchedQueries(
+								signupBatches,
+								(batch) =>
+									fetchResourceRows(
+										fetch,
+										'volunteer-signup-shifts',
+										{
+											signup_id: `in.(${batch.join(',')})`
+										},
+										errorMode
+									),
+								optionalSignupChildConfig
+							),
+						{
+							...optionalSignupChildConfig,
+							warnMessage: 'Unable to load volunteer signup shifts'
+						}
+					)
+				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
+			signupBatches.length > 0
+				? runBundleQuery(
+						() =>
+							runBatchedQueries(
+								signupBatches,
+								(batch) =>
+									fetchResourceRows(
+										fetch,
+										'volunteer-signup-responses',
+										{
+											signup_id: `in.(${batch.join(',')})`,
+											...(signupResponsesOrder ? { order: signupResponsesOrder } : {})
+										},
+										errorMode
+									),
+								optionalSignupChildConfig
+							),
+						{
+							...optionalSignupChildConfig,
+							warnMessage: 'Unable to load volunteer signup responses'
+						}
+					)
+				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
+			userProfileBatches.length > 0
+				? runBundleQuery(
+						() =>
+							runBatchedQueries(
+								userProfileBatches,
+								(batch) =>
+									fetchResourceRows(
+										fetch,
+										'profiles',
+										{
+											user_id: `in.(${batch.join(',')})`,
+											select: VOLUNTEER_PROFILE_COLUMNS
+										},
+										errorMode
+									),
+								optionalSignupChildConfig
+							),
+						{
+							...optionalSignupChildConfig,
+							warnMessage: 'Unable to load volunteer profiles'
+						}
+					)
+				: Promise.resolve(/** @type {Record<string, any>[]} */ ([]))
+		]);
 
 		return {
 			signups,
@@ -1189,17 +1060,10 @@ export function buildVolunteerSignupStats({
 	);
 
 	const userEmail = user?.email ?? profile?.email ?? null;
-	const legacyProfileId = normalizeLegacyProfileId(profile?.id);
 	const userSignups = user
 		? safeSignups.filter((signup) => {
 				if (!signup) return false;
 				if (signup.volunteer_user_id && signup.volunteer_user_id === user.id) return true;
-				if (
-					legacyProfileId &&
-					normalizeLegacyProfileId(signup.volunteer_user_id) === legacyProfileId
-				) {
-					return true;
-				}
 				return Boolean(userEmail && signup.volunteer_email && signup.volunteer_email === userEmail);
 			})
 		: [];

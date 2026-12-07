@@ -563,36 +563,6 @@ function rowMatchesPreconditions(row, conditions) {
 }
 
 /**
- * Detects pre-migration deploy skew where `volunteer_signup_shifts.revision` is not yet present.
- *
- * @param {string} tableName
- * @param {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} conditions
- * @param {any} error
- */
-function isMissingSignupShiftRevisionColumnError(tableName, conditions, error) {
-	if (tableName !== 'volunteer_signup_shifts' || !error || typeof error !== 'object') {
-		return false;
-	}
-	if (!conditions.some((condition) => condition.key === 'revision')) {
-		return false;
-	}
-	const code = String(error.code ?? '')
-		.trim()
-		.toUpperCase();
-	const combined = [error.message, error.details, error.hint]
-		.filter((part) => typeof part === 'string' && part.trim())
-		.join(' ');
-	if (!/\brevision\b/i.test(combined)) {
-		return false;
-	}
-	return (
-		code === '42703' ||
-		code === 'PGRST204' ||
-		/(does not exist|schema cache|could not find|unknown column)/i.test(combined)
-	);
-}
-
-/**
  * @param {any} event
  */
 export async function PUT(event) {
@@ -660,7 +630,7 @@ export async function PUT(event) {
 		if (!parsedPreconditions.ok) {
 			return parsedPreconditions.response;
 		}
-		let activeConditions = parsedPreconditions.conditions;
+		const activeConditions = parsedPreconditions.conditions;
 
 		let query = /** @type {any} */ (sbInstance)
 			.from(tableName)
@@ -668,16 +638,7 @@ export async function PUT(event) {
 			.eq(primaryKeyColumn, recordId);
 		query = applyEqualityPreconditions(query, activeConditions);
 
-		let { data, error } = await query.select();
-		if (error && isMissingSignupShiftRevisionColumnError(tableName, activeConditions, error)) {
-			activeConditions = activeConditions.filter((condition) => condition.key !== 'revision');
-			let fallbackQuery = /** @type {any} */ (sbInstance)
-				.from(tableName)
-				.update(normalizedBody)
-				.eq(primaryKeyColumn, recordId);
-			fallbackQuery = applyEqualityPreconditions(fallbackQuery, activeConditions);
-			({ data, error } = await fallbackQuery.select());
-		}
+		const { data, error } = await query.select();
 
 		if (error) {
 			console.error('Supabase PUT error:', error);
@@ -790,20 +751,7 @@ export async function DELETE(event) {
 		}
 	}
 
-	let { data, error } = await query.select();
-	if (
-		error &&
-		recordId &&
-		isMissingSignupShiftRevisionColumnError(tableName, recordPreconditions, error)
-	) {
-		recordPreconditions = recordPreconditions.filter((condition) => condition.key !== 'revision');
-		let fallbackQuery = /** @type {any} */ (sbInstance)
-			.from(tableName)
-			.delete()
-			.eq(primaryKeyColumn, recordId);
-		fallbackQuery = applyEqualityPreconditions(fallbackQuery, recordPreconditions);
-		({ data, error } = await fallbackQuery.select());
-	}
+	const { data, error } = await query.select();
 
 	if (error) {
 		console.error('Supabase DELETE error:', error);

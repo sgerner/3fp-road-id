@@ -1109,3 +1109,75 @@ export async function finalizeRideMutation(
 		dependencies
 	);
 }
+
+/**
+ * Determine whether a database/PostgREST error indicates the additive
+ * `ride_details.image_alt_by_url` column has not yet been applied in production.
+ *
+ * Strictly scoped to `42703` (PostgreSQL undefined_column) and `PGRST204`
+ * (PostgREST schema cache missing column) referencing `image_alt_by_url`.
+ *
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function isMissingImageAltByUrlColumnError(error) {
+	if (!error) return false;
+	const code = String(error?.code || '')
+		.trim()
+		.toUpperCase();
+	if (code !== '42703' && code !== 'PGRST204') return false;
+	const text = [error?.message, error?.details, error?.hint]
+		.filter((part) => typeof part === 'string' && part.trim())
+		.join(' ')
+		.toLowerCase();
+	return text.includes('image_alt_by_url');
+}
+
+/**
+ * Insert or update a `ride_details` row with a single deploy-skew fallback retry
+ * stripping `image_alt_by_url` if the additive migration has not yet been pushed.
+ *
+ * @param {{
+ *   writeClient: any,
+ *   mode: RideMutationMode,
+ *   activityEventId: string,
+ *   rideFields: Record<string, any>,
+ *   nowIso: string
+ * }} options
+ * @returns {Promise<{ error: any, retriedWithoutImageAlt: boolean }>}
+ */
+export async function writeRideDetails({ writeClient, mode, activityEventId, rideFields, nowIso }) {
+	const validatedMode = assertRideMutationMode(mode);
+	assertNonEmptyString(String(activityEventId ?? ''), 'activityEventId');
+	const fields = rideFields && typeof rideFields === 'object' ? rideFields : {};
+
+	/**
+	 * @param {Record<string, any>} payloadFields
+	 */
+	const executeWrite = async (payloadFields) => {
+		if (validatedMode === 'create') {
+			return writeClient.from('ride_details').insert({
+				activity_event_id: activityEventId,
+				updated_at: nowIso,
+				...payloadFields
+			});
+		}
+		return writeClient
+			.from('ride_details')
+			.update({
+				...payloadFields,
+				updated_at: nowIso
+			})
+			.eq('activity_event_id', activityEventId);
+	};
+
+	const { error } = await executeWrite(fields);
+	if (error && 'image_alt_by_url' in fields && isMissingImageAltByUrlColumnError(error)) {
+		const { image_alt_by_url: _omittedAltMap, ...fallbackFields } = fields;
+		void _omittedAltMap;
+		const { error: retryError } = await executeWrite(fallbackFields);
+		return { error: retryError ?? null, retriedWithoutImageAlt: true };
+	}
+
+	return { error: error ?? null, retriedWithoutImageAlt: false };
+}

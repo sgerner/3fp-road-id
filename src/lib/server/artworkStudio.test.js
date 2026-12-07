@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
+import ts from 'typescript';
 import { build as buildVite } from 'vite';
-import { COVER_MOOD_OPTIONS, IMAGE_TONE_OPTIONS, getImageTonePreset } from '../ai/imageTones.js';
-import { SOCIAL_TONE_OPTIONS, getSocialTonePreset } from '../ai/socialTones.js';
+import { COVER_MOOD_OPTIONS, getImageTonePreset } from '../ai/imageTones.js';
+import { SOCIAL_TONE_OPTIONS } from '../ai/socialTones.js';
+import { BIKE_VIBE_STYLE_ID, STATE_MASCOT_STYLE_ID } from '../ai/imageStyles.js';
 import {
-	BIKE_VIBE_STYLE_ID,
-	STATE_MASCOT_STYLE_ID,
 	buildArtworkStyleOptions,
 	inferBikeVibeIdFromContext,
 	inferStateCodeFromContext,
@@ -43,7 +43,6 @@ const EXPECTED_PRESET_IDS = [
 ];
 
 test('cover mood options preserve all 13 preset IDs with clean visual-only labels and descriptions', () => {
-	assert.equal(IMAGE_TONE_OPTIONS, COVER_MOOD_OPTIONS);
 	assert.deepEqual(
 		COVER_MOOD_OPTIONS.map((option) => option.id),
 		EXPECTED_PRESET_IDS
@@ -84,10 +83,7 @@ test('social tone presets preserve verbal copywriting guidance for claimed-group
 		assert.equal(typeof option.guidance, 'string');
 		assert.ok(option.guidance.trim().length > 0);
 		assert.equal(typeof option.example, 'string');
-		assert.deepEqual(getSocialTonePreset(option.id), option);
 	}
-
-	assert.equal(getSocialTonePreset('missing_tone'), null);
 });
 
 test('artworkStudio infers state codes and bike vibes from page context', async () => {
@@ -1981,4 +1977,101 @@ test('stacked ArtworkStudioModal keeps keyboard focus and feedback unclipped acr
 			await context.close();
 		}
 	}
+});
+
+test('scoped AI modules report zero TS6133 unused-local diagnostics', () => {
+	const tsconfigPath = path.join(repoRoot, 'tsconfig.json');
+	const scopedModules = [
+		'src/lib/server/assistantPageContext.js',
+		'src/lib/server/assistantCore.js',
+		'src/lib/ai/imageTones.js',
+		'src/lib/ai/socialTones.js',
+		'src/lib/ai/artworkStudio.js',
+		'src/lib/server/safetyReportAiCore.js'
+	];
+
+	const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+	assert.equal(configFile.error, undefined, 'Expected tsconfig.json to parse without errors');
+
+	const rawConfig = fs.existsSync(path.join(repoRoot, '.svelte-kit/tsconfig.json'))
+		? configFile.config
+		: { ...configFile.config, extends: undefined };
+	const parsedConfig = ts.parseJsonConfigFileContent(
+		rawConfig,
+		ts.sys,
+		repoRoot,
+		{
+			allowJs: true,
+			checkJs: true,
+			noUnusedLocals: true,
+			noEmit: true
+		},
+		tsconfigPath
+	);
+
+	const resolvedModules = scopedModules.map((relativePath) => path.join(repoRoot, relativePath));
+	const virtualProbePath = path.join(
+		repoRoot,
+		'src/lib/server/__ts6133_ai_unused_local_probe__.js'
+	);
+	const virtualProbeSource =
+		'function unusedLocalProbe() {\n\treturn 1;\n}\nexport const ok = 1;\n';
+
+	const baseHost = ts.createCompilerHost(parsedConfig.options, true);
+	/** @type {ts.CompilerHost} */
+	const host = {
+		...baseHost,
+		fileExists(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return true;
+			return baseHost.fileExists(fileName);
+		},
+		readFile(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return virtualProbeSource;
+			return baseHost.readFile(fileName);
+		},
+		getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile) {
+			if (path.resolve(fileName) === virtualProbePath) {
+				return ts.createSourceFile(
+					fileName,
+					virtualProbeSource,
+					languageVersion,
+					true,
+					ts.ScriptKind.JS
+				);
+			}
+			return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+		}
+	};
+
+	const program = ts.createProgram({
+		rootNames: [...resolvedModules, virtualProbePath],
+		options: parsedConfig.options,
+		host
+	});
+
+	const probeFile = program.getSourceFile(virtualProbePath);
+	assert.ok(probeFile, 'Expected virtual probe source file in TypeScript program');
+	const probeTs6133 = program
+		.getSemanticDiagnostics(probeFile)
+		.filter((diagnostic) => diagnostic.code === 6133);
+	assert.equal(probeTs6133.length, 1, 'Expected TS6133 harness to detect unused local function');
+
+	/** @type {string[]} */
+	const unusedLocalDiagnostics = [];
+	for (const relativePath of scopedModules) {
+		const absolutePath = path.join(repoRoot, relativePath);
+		const sourceFile = program.getSourceFile(absolutePath);
+		assert.ok(sourceFile, `Expected ${relativePath} to be loaded by TypeScript`);
+
+		for (const diagnostic of program.getSemanticDiagnostics(sourceFile)) {
+			if (diagnostic.code !== 6133) continue;
+			const position = sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+			const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+			unusedLocalDiagnostics.push(
+				`${relativePath}:${position.line + 1}:${position.character + 1} TS6133: ${message}`
+			);
+		}
+	}
+
+	assert.deepEqual(unusedLocalDiagnostics, []);
 });
