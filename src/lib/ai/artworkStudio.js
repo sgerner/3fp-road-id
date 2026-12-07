@@ -2,25 +2,12 @@ import {
 	BIKE_VIBE_STYLE_ID,
 	IMAGE_STYLE_GROUPS,
 	IMAGE_STYLE_PRESETS,
-	STATE_MASCOT_STYLE_ID,
-	getImageStylePreset
+	STATE_MASCOT_STYLE_ID
 } from '#lib/ai/imageStyles.js';
 import { BIKE_VIBE_OPTIONS, getBikeVibeById, normalizeBikeVibeId } from '#lib/ai/bikeVibes.js';
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 
-export {
-	BIKE_VIBE_OPTIONS,
-	BIKE_VIBE_STYLE_ID,
-	IMAGE_STYLE_GROUPS,
-	IMAGE_STYLE_PRESETS,
-	STATE_MASCOT_STYLE_ID,
-	US_STATE_OPTIONS,
-	getBikeVibeById,
-	getImageStylePreset,
-	getUsStateName,
-	normalizeBikeVibeId,
-	normalizeUsStateCode
-};
+export { BIKE_VIBE_OPTIONS, IMAGE_STYLE_GROUPS, IMAGE_STYLE_PRESETS, US_STATE_OPTIONS };
 
 export function styleRequiresStateSelection(styleId) {
 	return styleId === STATE_MASCOT_STYLE_ID;
@@ -31,6 +18,7 @@ export function styleRequiresBikeVibeSelection(styleId) {
 }
 
 /**
+ * @internal
  * @param {Record<string, any> | null} [context]
  */
 export function inferStateCodeFromContext(context = {}) {
@@ -74,6 +62,7 @@ export function inferStateCodeFromContext(context = {}) {
 }
 
 /**
+ * @internal
  * @param {Record<string, any> | null} [context]
  */
 export function inferBikeVibeIdFromContext(context = {}) {
