@@ -51,10 +51,19 @@
 
 	const CALENDAR_HOURS = Array.from({ length: 16 }, (_, index) => index + 6);
 	const CALENDAR_STATUSES = new Set(['scheduled', 'queued', 'publishing', 'published', 'failed']);
-	const UPCOMING_CARD_STATUSES = new Set(['draft', 'scheduled', 'queued', 'publishing', 'failed']);
+	const UPCOMING_CARD_STATUSES = new Set([
+		'draft',
+		'scheduled',
+		'queued',
+		'publishing',
+		'failed',
+		'cancelled'
+	]);
 	const COMMENTS_PAGE_SIZE = 20;
 
 	const PUBLISHABLE_STATUSES = new Set(['draft', 'scheduled', 'queued', 'failed', 'cancelled']);
+	const CANCELLABLE_STATUSES = new Set(['scheduled', 'queued']);
+	const DELETABLE_STATUSES = new Set(['draft', 'scheduled', 'failed', 'cancelled']);
 
 	/** @type {any} */
 	let loading = $state(false);
@@ -1894,7 +1903,7 @@
 				return;
 			}
 		}
-		if (action === 'delete' && status !== 'draft' && status !== 'scheduled') {
+		if (action === 'delete' && !DELETABLE_STATUSES.has(status)) {
 			showActionError('Only draft and scheduled posts can be deleted.');
 			return;
 		}
@@ -2752,7 +2761,7 @@
 															</button>
 														{/if}
 
-														{#if normalizeStatus(post.status) === 'queued'}
+														{#if CANCELLABLE_STATUSES.has(normalizeStatus(post.status))}
 															<button
 																type="button"
 																class="btn-icon btn-icon-sm preset-outlined-warning-500"
@@ -2761,14 +2770,14 @@
 																	runPostAction(post.id, 'cancel');
 																}}
 																disabled={Boolean(postActionPending[post.id])}
-																aria-label="Cancel queued post"
-																title="Cancel queued post"
+																aria-label="Cancel"
+																title="Cancel"
 															>
 																<IconX class="h-4 w-4" />
 															</button>
 														{/if}
 
-														{#if normalizeStatus(post.status) === 'draft' || normalizeStatus(post.status) === 'scheduled'}
+														{#if DELETABLE_STATUSES.has(normalizeStatus(post.status))}
 															<button
 																type="button"
 																class="btn-icon btn-icon-sm preset-outlined-error-500"

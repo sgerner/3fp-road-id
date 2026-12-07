@@ -407,7 +407,7 @@
 			{showOutline ? 'Hide outline' : 'Reorder message'}
 		</button>
 		{#if showOutline}
-			<div class="mt-2 grid gap-2" aria-label="Email structure">
+			<div class="mt-2 grid gap-2" role="group" aria-label="Email structure">
 				{#each blocks as block, index (block.id)}
 					<div
 						class="border-surface-700 bg-surface-900 grid gap-2 border p-2"
@@ -474,7 +474,7 @@
 					><IconRedo class="h-4 w-4" /><span class="hidden sm:inline">Redo</span></button
 				>
 			</div>
-			<div class="flex gap-1" aria-label="Preview width">
+			<div class="flex gap-1" role="group" aria-label="Preview width">
 				<button
 					class="btn btn-sm {previewDevice === 'desktop'
 						? 'preset-filled-primary-500'

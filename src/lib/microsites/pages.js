@@ -109,9 +109,12 @@ export function normalizeGroupSiteNavigation(value, { pages = [] } = {}) {
 			if (primaryCount >= GROUP_SITE_PRIMARY_NAV_LIMIT) placement = 'more';
 			else primaryCount += 1;
 		}
+		const resolvedLabel = id.startsWith('page:')
+			? clean(candidate.label || saved.label, 40) || clean(saved.label, 40)
+			: clean(saved.label || candidate.label, 40) || candidate.label;
 		items.push({
 			id,
-			label: clean(saved.label || candidate.label, 40) || candidate.label,
+			label: resolvedLabel,
 			placement
 		});
 	}

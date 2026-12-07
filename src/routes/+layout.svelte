@@ -4,12 +4,13 @@
 	let { children, data } = $props();
 	import { Toast } from '@skeletonlabs/skeleton-svelte';
 	import { onMount, tick } from 'svelte';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { toaster } from './toaster-svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
 	import { refreshPageData } from '#lib/client/navigation';
-	import { navigateAfterMutation } from '#lib/client/navigation';
+	import { isNonShallowNavigation, navigateAfterMutation } from '#lib/client/navigation';
 	import {
 		allowServerSessionToken,
 		beginServerSessionSignOut,
@@ -36,7 +37,7 @@
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { focusScrollTarget, observeFocusEviction } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import { resolveAppShellFallbackTitle } from '#lib/seo';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
@@ -78,7 +79,9 @@
 			.map((group) => ({
 				id: group?.id ?? null,
 				slug: group?.slug ?? null,
-				name: group?.name ?? 'Untitled group'
+				name: group?.name ?? 'Untitled group',
+				is_published: group?.is_published !== false,
+				is_owner: group?.is_owner !== false
 			}))
 			.filter((group) => group.slug);
 	}
@@ -175,7 +178,9 @@
 	const visibleClaimedCodes = $derived(claimedCodes.slice(0, 3));
 	const myGroupsMenuHref = $derived(
 		ownedGroups.length === 1 && ownedGroups[0]?.slug
-			? `/groups/${ownedGroups[0].slug}`
+			? ownedGroups[0].is_published === false
+				? `/groups/${ownedGroups[0].slug}/manage`
+				: `/groups/${ownedGroups[0].slug}`
 			: '/groups/my'
 	);
 	const myGroupsMenuLabel = $derived(ownedGroups.length === 1 ? 'My Group' : 'My Groups');
@@ -384,9 +389,9 @@
 		}
 		try {
 			const membershipQuery = new URLSearchParams({
-				select: 'group_id',
+				select: 'group_id,role',
 				user_id: `eq.${nextUser.id}`,
-				role: 'eq.owner'
+				role: 'in.(owner,admin)'
 			});
 			const membershipRes = await fetch(`/api/v1/group-members?${membershipQuery.toString()}`);
 			if (!membershipRes.ok) {
@@ -394,19 +399,27 @@
 				return;
 			}
 			const membershipPayload = await membershipRes.json().catch(() => ({}));
-			const groupIds = Array.from(
-				new Set(
-					(membershipPayload?.data ?? [])
-						.map((row) => row?.group_id)
-						.filter((value) => value !== null && value !== undefined)
-				)
-			);
+			const ownerGroupIds = new Set();
+			const groupIds = [];
+			const seenGroupIds = new Set();
+			for (const row of membershipPayload?.data ?? []) {
+				const groupId = row?.group_id;
+				if (groupId === null || groupId === undefined) continue;
+				const key = String(groupId);
+				if (row?.role === 'owner' || row?.role === undefined) {
+					ownerGroupIds.add(key);
+				}
+				if (!seenGroupIds.has(key)) {
+					seenGroupIds.add(key);
+					groupIds.push(groupId);
+				}
+			}
 			if (!groupIds.length) {
 				ownedGroups = [];
 				return;
 			}
 			const groupsQuery = new URLSearchParams({
-				select: 'id,slug,name',
+				select: 'id,slug,name,is_published',
 				id: `in.(${groupIds.join(',')})`,
 				order: 'name.asc'
 			});
@@ -416,7 +429,12 @@
 				return;
 			}
 			const groupsPayload = await groupsRes.json().catch(() => ({}));
-			ownedGroups = normalizeOwnedGroups(groupsPayload?.data ?? []);
+			ownedGroups = normalizeOwnedGroups(
+				(groupsPayload?.data ?? []).map((row) => ({
+					...row,
+					is_owner: ownerGroupIds.has(String(row?.id))
+				}))
+			);
 		} catch {
 			ownedGroups = [];
 		}
@@ -842,6 +860,30 @@
 			return;
 		}
 		void initSession();
+	});
+
+	let isNonShallowRouteChange = false;
+
+	beforeNavigate((navigation) => {
+		if (
+			isNonShallowNavigation(navigation) &&
+			navigation?.from?.url?.pathname !== navigation?.to?.url?.pathname
+		) {
+			isNonShallowRouteChange = true;
+			void Promise.resolve(navigation.complete).finally(() => {
+				isNonShallowRouteChange = false;
+			});
+		}
+	});
+
+	afterNavigate(() => {
+		isNonShallowRouteChange = false;
+	});
+
+	onMount(() => {
+		return observeFocusEviction(document, {
+			shouldSkip: () => isNonShallowRouteChange
+		});
 	});
 
 	onMount(() => {

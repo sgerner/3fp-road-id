@@ -1457,6 +1457,10 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 
 		const page = await gotoFixturePage(context, `${baseUrl}/__test/ride-flow?id=${fixtureId}`);
 
+		await page.locator('#ride-editor-title').fill('Desert Dawn Ride');
+		await page.locator('#ride-editor-starts-at').fill('2026-12-12T08:00');
+		await page.locator('#ride-editor-ends-at').fill('2026-12-12T10:00');
+		await page.locator('#ride-editor-start-location').fill('Tempe Beach Park');
 		await page.locator('#ride-host-organization').click();
 		await page.getByRole('option', { name: /Desert Wheelmen/i }).click();
 		await page

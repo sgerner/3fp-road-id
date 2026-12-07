@@ -4,37 +4,19 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { formatPhoneNumber, normalizeE164PhoneNumber } from '#lib/utils/phone';
 import { sanitizeAccountDisplayName } from '#lib/utils/profileWorkspace';
 import {
-	SMS_CATEGORY_CANCEL_SPECS,
 	SMS_MAX_BODY_LENGTH,
-	SMS_MAX_SEGMENTS,
-	SMS_STOP_FOOTER,
 	buildSmsContextKey,
 	classifySmsKeyword,
-	formatSmsRejectionReason,
-	measureSmsBudget,
 	resolveSmsThreadReplyEligibility,
-	resolveSmsThreadReplyKind,
-	shouldApplySmsStatus,
-	smsSegmentCount,
-	smsProviderMessageId,
-	smsProviderStatus,
 	subscriptionAllowsSms,
 	validateSmsBody
 } from '#lib/utils/sms';
 
 export {
 	SMS_CATEGORY_CANCEL_SPECS,
-	SMS_MAX_BODY_LENGTH,
-	SMS_MAX_SEGMENTS,
-	SMS_STOP_FOOTER,
-	buildSmsContextKey,
-	classifySmsKeyword,
 	formatSmsRejectionReason,
-	measureSmsBudget,
-	resolveSmsThreadReplyEligibility,
 	resolveSmsThreadReplyKind,
 	shouldApplySmsStatus,
-	smsSegmentCount,
 	smsProviderMessageId,
 	smsProviderStatus,
 	subscriptionAllowsSms,
@@ -44,7 +26,7 @@ export {
 export const SMS_CONSENT_VERSION = '2026-09-23';
 export const SMS_CONSENT_TEXT =
 	'By checking the SMS consent box or selecting “Agree & enable SMS,” I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.';
-export const SMS_DAILY_LIMIT = 12;
+const SMS_DAILY_LIMIT = 12;
 
 const MANAGER_ROLES = ['owner', 'admin'];
 function cleanText(value, maxLength = 2000) {
@@ -981,7 +963,7 @@ export async function handleSignalWireInbound({
  * @param {Record<string, any> | null | undefined} thread
  * @returns {'Rider' | 'Volunteer' | 'Valet guest' | 'Member'}
  */
-export function resolveSmsParticipantRole(thread) {
+function resolveSmsParticipantRole(thread) {
 	if (thread?.activity_event_id) return 'Rider';
 	if (thread?.volunteer_event_id) return 'Volunteer';
 	if (thread?.bike_valet_reference) return 'Valet guest';

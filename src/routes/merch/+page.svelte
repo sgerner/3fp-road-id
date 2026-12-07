@@ -344,26 +344,26 @@
 				</div>
 
 				<!-- Trust stat strip -->
-				<div class="flex flex-wrap gap-6" aria-label="Store highlights">
-					<div
+				<ul class="m-0 flex list-none flex-wrap gap-6 p-0" aria-label="Store highlights">
+					<li
 						class="text-surface-300 flex items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
 					>
-						<IconHeart class="text-tertiary-500 h-4 w-4 shrink-0" />
+						<IconHeart class="text-tertiary-500 h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>Community-backed</span>
-					</div>
-					<div
+					</li>
+					<li
 						class="text-surface-300 flex items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
 					>
-						<IconShieldCheck class="text-secondary-400 h-4 w-4 shrink-0" />
+						<IconShieldCheck class="text-secondary-400 h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>Secure checkout</span>
-					</div>
-					<div
+					</li>
+					<li
 						class="text-surface-300 flex items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
 					>
-						<IconSparkles class="text-primary-500 h-4 w-4 shrink-0" />
+						<IconSparkles class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>Real local impact</span>
-					</div>
-				</div>
+					</li>
+				</ul>
 			</div>
 		</div>
 

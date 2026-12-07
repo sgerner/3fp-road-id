@@ -648,11 +648,9 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 
 			window.scrollTo(0, document.documentElement.scrollHeight);
 			const maxScrollBarRect = bar.getBoundingClientRect();
-			const deleteButton = [...document.querySelectorAll('button')].find((btn) =>
-				(btn.textContent || '').includes('Delete from display')
-			);
-			if (!deleteButton) throw new Error('Missing Delete from display button');
-			const deleteRect = deleteButton.getBoundingClientRect();
+			const ownerInviteInput = document.getElementById('owner-invite-email');
+			if (!ownerInviteInput) throw new Error('Missing #owner-invite-email input');
+			const ownerInviteRect = ownerInviteInput.getBoundingClientRect();
 
 			return {
 				position: barStyle.position,
@@ -661,7 +659,7 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 				pinnedWhileMidScroll:
 					midScrollBarRect.bottom <= window.innerHeight &&
 					midScrollBarRect.bottom >= window.innerHeight - 20,
-				deleteAboveBarAtBottom: deleteRect.bottom <= maxScrollBarRect.top
+				bottomControlAboveBarAtBottom: ownerInviteRect.bottom <= maxScrollBarRect.top
 			};
 		});
 
@@ -676,11 +674,11 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			'Expected sticky publish bar to remain visible at viewport bottom while scrolling workspace'
 		);
 		assert.equal(
-			profileScrollMetrics.deleteAboveBarAtBottom,
+			profileScrollMetrics.bottomControlAboveBarAtBottom,
 			true,
-			'Expected bottom Delete from display button to sit above publish bar at max scroll'
+			'Expected bottom Group Managers invite input to sit above publish bar at max scroll'
 		);
-		await page.getByRole('button', { name: /Delete from display/i }).click({ trial: true });
+		await page.locator('#owner-invite-email').click({ trial: true });
 		await assertNoHorizontalOverflow('profile');
 
 		// Toggle dirty state and verify Discard changes + Publish changes wrap cleanly inside the 311px mobile publish bar
@@ -944,6 +942,11 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await page.locator(`#presence-view-${view}`).click();
 			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
 			await assertNoHorizontalOverflow(view);
+			if (view === 'more') {
+				const deleteButton = page.getByRole('button', { name: /Delete from display/i });
+				await deleteButton.scrollIntoViewIfNeeded();
+				await deleteButton.click({ trial: true });
+			}
 			const target = page.locator(bottomButtonSelector).filter({ visible: true }).last();
 			await target.scrollIntoViewIfNeeded();
 			await target.click({ trial: true });

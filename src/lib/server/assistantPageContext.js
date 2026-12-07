@@ -519,26 +519,6 @@ async function resolveGroupPageContext(supabase, slug, now) {
 	};
 }
 
-/**
- * @param {unknown} externalEventUrl
- * @returns {string}
- */
-function resolveExternalRegistrationLabel(externalEventUrl) {
-	const raw = safeTrim(externalEventUrl);
-	if (!raw) return '';
-	try {
-		const host = new URL(raw).hostname.replace(/^www\./i, '').toLowerCase();
-		if (host === 'meetup.com' || host.endsWith('.meetup.com')) return 'Register on Meetup';
-		if (host === 'bikereg.com' || host.endsWith('.bikereg.com')) return 'Register on BikeReg';
-		if (host === 'eventbrite.com' || host.endsWith('.eventbrite.com')) {
-			return 'Register on Eventbrite';
-		}
-	} catch {
-		// Fall back to generic external registration label.
-	}
-	return 'View event & register';
-}
-
 function joinSanitizedLocation(venueName, addressText) {
 	const cleanVenue = safeTrim(venueName);
 	const cleanAddress = safeTrim(addressText);

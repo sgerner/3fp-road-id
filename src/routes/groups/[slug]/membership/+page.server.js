@@ -1,12 +1,13 @@
 import * as privateEnv from '$app/env/private';
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
+import { deriveMembershipFlowModel } from '#lib/groups/membershipFlowModel';
 import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
 import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
 	buildMembershipHandoffEnvSource,
 	resolveMembershipViewerContactState
 } from '#lib/server/membershipHandoffCrypto';
-import { finalizeMembershipPaymentIntent } from '#lib/server/memberships';
+import { finalizeMembershipPaymentIntent, joinMembership } from '#lib/server/memberships';
 import { resolveVerifiedSession } from '#lib/server/session';
 import {
 	createRequestSupabaseClient,
@@ -129,6 +130,33 @@ export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 	}
 
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
+
+	const autoFollowRequested = (url.searchParams.get('auto_follow') || '').trim() === '1';
+	const autoFollowTierId = (url.searchParams.get('auto_follow_tier') || '').trim();
+	if (autoFollowRequested && accessToken && user?.id) {
+		const programTiers = Array.isArray(programData?.tiers) ? programData.tiers : [];
+		const flowModel = deriveMembershipFlowModel({
+			program: programData?.program || null,
+			tiers: programTiers,
+			isClaimed: claimStatus === true
+		});
+		const selectedTier =
+			programTiers.find((/** @type {any} */ tier) => tier?.id === autoFollowTierId) ||
+			flowModel.singleTier;
+		const canonicalSlug = group.slug || slug;
+		const cleanPath = `/groups/${encodeURIComponent(canonicalSlug)}/membership`;
+		if (flowModel.canAutoFollowSingleFreeTier && selectedTier?.id) {
+			await joinMembership({
+				cookies,
+				groupSlug: canonicalSlug,
+				payload: {
+					tier_id: selectedTier.id,
+					billing_interval: 'month'
+				}
+			});
+		}
+		throw redirect(303, cleanPath);
+	}
 
 	let myApplications = [];
 	let myMemberships = [];

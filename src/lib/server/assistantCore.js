@@ -24,6 +24,7 @@ import {
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
 import {
+	buildRideSeriesKey,
 	isCommercialRideTour,
 	isNonCyclingWorkout,
 	isUsRideTimezone,
@@ -1560,20 +1561,8 @@ async function searchRidesSql(
 				});
 				return formatted && formatted !== 'Location coming soon' ? formatted : null;
 			},
-			buildSeriesKey: (ride, hostGroup, subtitle) => {
-				const normTitle = safeTrim(ride.title).toLowerCase().replace(/\s+/g, ' ').trim();
-				if (!normTitle) return '';
-				const rawDetails = Array.isArray(ride.ride_details)
-					? ride.ride_details[0]
-					: ride.ride_details;
-				const organizerKey = safeTrim(
-					hostGroup?.id || rawDetails?.external_organizer_name || ''
-				).toLowerCase();
-				const locKey = safeTrim(subtitle || ride.start_location_address || ride.start_location_name)
-					.toLowerCase()
-					.replace(/\s+/g, ' ');
-				return `${normTitle}::${organizerKey}::${locKey}`;
-			},
+			buildSeriesKey: (ride, hostGroup, subtitle) =>
+				buildRideSeriesKey(ride, { hostGroup, location: subtitle }),
 			urlPrefix: '/ride',
 			recommendationType: 'ride',
 			cityBoost: 28,
@@ -1989,7 +1978,6 @@ function buildDeterministicReply({
 	invokedSearchToolCount = 0
 } = {}) {
 	const routeUrl = navigationTarget?.url || '';
-	const lowerQuestion = safeTrim(latestUserMessage).toLowerCase();
 	const matchedDirectPlan = classifyDeterministicPlan([
 		{ role: 'user', content: latestUserMessage }
 	]);

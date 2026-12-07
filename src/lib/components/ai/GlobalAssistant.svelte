@@ -2215,6 +2215,7 @@
 			{#if starterPrompts.length}
 				<div
 					class="border-surface-800 bg-surface-950 flex shrink-0 gap-1.5 overflow-x-auto border-t px-3 py-2"
+					role="group"
 					aria-label="Starter prompts"
 				>
 					{#each starterPrompts as promptItem}

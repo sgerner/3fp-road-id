@@ -1,5 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { groupGroupAssetsByBucket } from '#lib/groups/assets.js';
+import { deriveFallbackProfileSelections } from '#lib/groups/taxonomyClassifier.js';
+import { sanitizeGroupMediaFields } from '#lib/media/storageUrls.js';
 import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities.js';
 import { normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { publicAccountingReport } from '#lib/server/groupAccountingPublic.js';
@@ -229,7 +231,7 @@ async function loadPublishedGroupBySlug(publicSupabase, normalizedSlug) {
 		throw lookupError;
 	}
 
-	return data ?? null;
+	return data ? sanitizeGroupMediaFields(data) : null;
 }
 
 async function loadTaxonomyTable(publicSupabase, table, label) {
@@ -743,6 +745,17 @@ async function loadPublicGroupSnapshotUncached({
 	]);
 
 	const hasPublicMembership = claimStatus === true && membershipTiers.length > 0;
+	const resolvedSelected = deriveFallbackProfileSelections({
+		group,
+		taxonomyCatalog,
+		explicitSelected: {
+			group_type_ids: groupTypeIds,
+			audience_focus_ids: audienceFocusIds,
+			riding_discipline_ids: ridingDisciplineIds,
+			skill_level_ids: skillLevelIds
+		},
+		isClaimed: claimStatus
+	});
 
 	return deepFreezePlainData({
 		group,
@@ -750,12 +763,7 @@ async function loadPublicGroupSnapshotUncached({
 		audience_focuses: taxonomyCatalog.audienceFocuses,
 		riding_disciplines: taxonomyCatalog.ridingDisciplines,
 		skill_levels: taxonomyCatalog.skillLevels,
-		selected: {
-			group_type_ids: groupTypeIds,
-			audience_focus_ids: audienceFocusIds,
-			riding_discipline_ids: ridingDisciplineIds,
-			skill_level_ids: skillLevelIds
-		},
+		selected: resolvedSelected,
 		is_claimed: claimStatus,
 		asset_buckets: assetBuckets,
 		donation_enabled: donationEnabled,

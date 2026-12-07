@@ -1350,8 +1350,8 @@ test('loadOwnedGroups, /groups/my loader, Presence Studio republish action, and 
 		}
 	}).body;
 	assert.doesNotMatch(manageLayoutHtml, /href="\/groups\/hidden-spokes"/);
-	assert.match(manageLayoutHtml, /Unpublished/);
-	assert.match(manageLayoutHtml, /Republish Group/);
+	assert.equal((manageLayoutHtml.match(/>Unpublished</g) || []).length, 1);
+	assert.equal((manageLayoutHtml.match(/Republish Group/g) || []).length, 1);
 
 	const managePageHtml = render(ManageGroupPage, {
 		props: {
@@ -1375,14 +1375,13 @@ test('loadOwnedGroups, /groups/my loader, Presence Studio republish action, and 
 			previewUrl: 'https://3fp.org/hiddenspokes',
 			mode: 'website',
 			isPublished: false,
-			isFlagship: false,
-			republishAction: '/groups/hidden-spokes/manage/presence?/republish'
+			isFlagship: false
 		}
 	}).body;
 	assert.doesNotMatch(previewHtml, /<iframe/);
 	assert.doesNotMatch(previewHtml, />Open</);
-	assert.match(previewHtml, /Unpublished/);
-	assert.match(previewHtml, /Republish Group/);
+	assert.match(previewHtml, /Custom website is currently hidden/);
+	assert.doesNotMatch(previewHtml, /Republish Group/);
 
 	mockPageState.url = new URL('https://3fp.org/groups/hidden-spokes/manage/presence');
 	const defaultSiteConfig = buildDefaultGroupSiteConfig(unpublishedGroup);
@@ -1428,7 +1427,221 @@ test('loadOwnedGroups, /groups/my loader, Presence Studio republish action, and 
 	assert.doesNotMatch(presenceHtml, /href="#"/);
 	assert.match(presenceHtml, /Directory: Unpublished/);
 	assert.match(presenceHtml, /Website: Unpublished/);
-	assert.match(presenceHtml, /Republish Group/);
+	assert.doesNotMatch(presenceHtml, /Republish Group/);
+	assert.doesNotMatch(presenceHtml, /Directory Preview/);
+	assert.doesNotMatch(presenceHtml, /Website Preview/);
+	assert.match(presenceHtml, /Show Live Preview/);
+
+	// Publishing tab renders Allow search engine indexing disabled with hidden-group notice
+	const presencePublishingHtml = render(PresenceStudioPage, {
+		props: /** @type {any} */ ({
+			data: {
+				group: unpublishedGroup,
+				is_admin: false,
+				can_manage_social: true,
+				sponsorship_requests: [],
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: [],
+				selected: {
+					group_type_ids: [],
+					audience_focus_ids: [],
+					riding_discipline_ids: [],
+					skill_level_ids: []
+				},
+				owners: [],
+				pending_invites: [],
+				owner_invite_ttl_minutes: 60,
+				currentUserId: 'user-owner-7',
+				saved: false,
+				republished: false,
+				initialView: 'more',
+				stripe_return: { status: '', reason: '' },
+				domain_return: null,
+				stripe_billing_guard: { canDeleteOrDisconnect: true, blockingReasons: [] },
+				siteConfig: syncSiteConfigWithCoreGroup(defaultSiteConfig, unpublishedGroup),
+				micrositeSlug: 'hiddenspokes',
+				micrositeUrl: 'https://3fp.org/hiddenspokes',
+				recommendedSiteTemplateId: 'community',
+				domains: [],
+				domainOrders: [],
+				customDomainIngressEnabled: false
+			},
+			form: null
+		})
+	}).body;
+	assert.match(presencePublishingHtml, /Allow search engine indexing/);
+	assert.match(presencePublishingHtml, /This group is currently unpublished/);
+
+	// Theme & Style tab seeds all four color pickers via normalizePalette instead of empty strings
+	const presenceAppearanceHtml = render(PresenceStudioPage, {
+		props: /** @type {any} */ ({
+			data: {
+				group: unpublishedGroup,
+				is_admin: false,
+				can_manage_social: true,
+				sponsorship_requests: [],
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: [],
+				selected: {
+					group_type_ids: [],
+					audience_focus_ids: [],
+					riding_discipline_ids: [],
+					skill_level_ids: []
+				},
+				owners: [],
+				pending_invites: [],
+				owner_invite_ttl_minutes: 60,
+				currentUserId: 'user-owner-7',
+				saved: false,
+				republished: false,
+				initialView: 'appearance',
+				stripe_return: { status: '', reason: '' },
+				domain_return: null,
+				stripe_billing_guard: { canDeleteOrDisconnect: true, blockingReasons: [] },
+				siteConfig: syncSiteConfigWithCoreGroup(defaultSiteConfig, unpublishedGroup),
+				micrositeSlug: 'hiddenspokes',
+				micrositeUrl: 'https://3fp.org/hiddenspokes',
+				recommendedSiteTemplateId: 'community',
+				domains: [],
+				domainOrders: [],
+				customDomainIngressEnabled: false
+			},
+			form: null
+		})
+	}).body;
+	const colorInputs = presenceAppearanceHtml.match(/<input[^>]*type="color"[^>]*>/g) || [];
+	assert.equal(colorInputs.length, 4);
+	for (const inputTag of colorInputs) {
+		assert.match(inputTag, /value="#[0-9A-Fa-f]{6}"/);
+		assert.doesNotMatch(inputTag, /value="#000000"/);
+	}
+});
+
+test('loadOwnedGroups includes role=admin managers and /groups/my gates Republish Group to owners and site admins', async () => {
+	const fetchStub = async (input) => {
+		const url = new URL(String(input), 'https://3fp.org');
+		if (url.pathname.endsWith('/api/v1/group-members')) {
+			assert.equal(url.searchParams.get('role'), 'in.(owner,admin)');
+			assert.match(url.searchParams.get('select') || '', /\brole\b/);
+			return new Response(
+				JSON.stringify({
+					data: [
+						{ group_id: 'group-admin-1', role: 'admin' },
+						{ group_id: 'group-owner-2', role: 'owner' }
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		if (url.pathname.endsWith('/api/v1/groups')) {
+			return new Response(
+				JSON.stringify({
+					data: [
+						{
+							id: 'group-admin-1',
+							slug: 'co-managed-club',
+							name: 'Co-Managed Club',
+							is_published: false
+						},
+						{
+							id: 'group-owner-2',
+							slug: 'owned-club',
+							name: 'Owned Club',
+							is_published: false
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		return new Response(JSON.stringify({ data: [] }), { status: 200 });
+	};
+
+	const loaded = await loadOwnedGroups(fetchStub, 'user-co-manager');
+	assert.equal(loaded.length, 2);
+	assert.equal(loaded.find((g) => g.slug === 'co-managed-club')?.is_owner, false);
+	assert.equal(loaded.find((g) => g.slug === 'owned-club')?.is_owner, true);
+
+	mockRuntime.session = {
+		accessToken: 'token-co-manager',
+		user: { id: 'user-co-manager' },
+		verified: true
+	};
+	const myGroupsData = await loadMyGroupsPage({
+		fetch: fetchStub,
+		cookies: {},
+		parent: async () => ({ groupsNavUser: { id: 'user-co-manager' } }),
+		url: new URL('https://3fp.org/groups/my')
+	});
+	assert.equal(myGroupsData.ownedGroups.find((g) => g.slug === 'co-managed-club')?.is_owner, false);
+	assert.equal(myGroupsData.ownedGroups.find((g) => g.slug === 'owned-club')?.is_owner, true);
+
+	mockPageState.url = new URL('https://3fp.org/groups/my');
+	const adminOnlyHtml = render(MyGroupsPage, {
+		props: /** @type {any} */ ({
+			data: {
+				currentUser: { id: 'user-co-manager' },
+				isAdmin: false,
+				ownedGroups: myGroupsData.ownedGroups
+			}
+		})
+	}).body;
+	// Only the owned unpublished group renders Republish Group; the admin-only unpublished group omits it
+	assert.doesNotMatch(
+		adminOnlyHtml,
+		/action="\/groups\/co-managed-club\/manage\/presence\?\/republish"/
+	);
+	assert.match(adminOnlyHtml, /action="\/groups\/owned-club\/manage\/presence\?\/republish"/);
+	assert.match(adminOnlyHtml, /href="\/groups\/co-managed-club\/manage"/);
+
+	// Site admins can republish any unpublished group
+	const siteAdminHtml = render(MyGroupsPage, {
+		props: /** @type {any} */ ({
+			data: {
+				currentUser: { id: 'user-site-admin' },
+				isAdmin: true,
+				ownedGroups: [myGroupsData.ownedGroups.find((g) => g.slug === 'co-managed-club')]
+			}
+		})
+	}).body;
+	assert.match(siteAdminHtml, /action="\/groups\/co-managed-club\/manage\/presence\?\/republish"/);
+});
+
+test('GroupSiteBlockEditor replaces duplicate custom-page hero inputs with a read-only note', () => {
+	const group = {
+		id: 'group-subpage',
+		slug: 'desert-spokes',
+		name: 'Desert Spokes',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		social_links: {}
+	};
+	const subpage = {
+		id: 'routes',
+		slug: 'routes',
+		title: 'Local Routes',
+		nav_label: 'Routes',
+		description: 'Flat canal loops.',
+		is_home: false,
+		show_in_nav: true,
+		blocks: [{ id: 'site-hero', type: 'hero', eyebrow: 'Welcome', title: '', body: '' }]
+	};
+	const html = render(GroupSiteBlockEditor, {
+		props: {
+			blocks: subpage.blocks,
+			config: buildDefaultGroupSiteConfig(group),
+			group,
+			page: subpage
+		}
+	}).body;
+	assert.match(html, /Page title and introduction are managed in the page bar above/);
+	assert.doesNotMatch(html, /<span>Page title<\/span>/);
+	assert.doesNotMatch(html, /<span>Page introduction<\/span>/);
 });
 
 test('GroupSiteBlockEditor references AI & Extras instead of stale Details tab in sponsor block warnings', () => {

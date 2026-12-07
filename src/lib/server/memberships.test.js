@@ -7555,6 +7555,254 @@ test('unclaimed groups reject new membership enrollments with HTTP 409 while pre
 	assert.equal(tables.group_membership_tiers.length, 5);
 });
 
+test('loadMembershipPage auto_follow=1 activates single public free tier and redirects cleanly without PII', async () => {
+	const tables = {
+		groups: [
+			{
+				id: 'group_free_follow',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				is_published: true
+			}
+		],
+		group_members: [{ group_id: 'group_free_follow', user_id: 'owner_1', role: 'owner' }],
+		profiles: [
+			{
+				user_id: 'user_1',
+				full_name: 'Alex Rider',
+				email: 'alex@example.com',
+				phone: '555-0100'
+			}
+		],
+		donation_accounts: [],
+		group_membership_programs: [
+			{
+				id: 'prog_free_follow',
+				group_id: 'group_free_follow',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				policy_markdown: '',
+				policy_version: 1
+			}
+		],
+		group_membership_tiers: [
+			{
+				id: 'tier_free_only',
+				program_id: 'prog_free_follow',
+				name: 'Community Member',
+				amount_cents: 0,
+				monthly_amount_cents: 0,
+				annual_amount_cents: 0,
+				allow_custom_amount: false,
+				is_active: true,
+				sort_order: 0
+			}
+		],
+		group_membership_form_fields: [],
+		group_memberships: /** @type {Array<Record<string, any>>} */ ([]),
+		group_membership_applications: [],
+		group_membership_tier_change_requests: [],
+		group_membership_billing: [],
+		group_membership_payment_transitions: []
+	};
+
+	const serviceClient = createInMemorySupabase(tables, { role: 'service' });
+	const requestClient = createInMemorySupabase(tables, { role: 'request' });
+	globalThis.__membershipTestHarness = {
+		sentEmails: [],
+		resolveVerifiedSession: async () => ({
+			user: { id: 'user_1', email: 'alex@example.com' },
+			accessToken: 'tok_user_1'
+		}),
+		createServiceSupabaseClient: () => serviceClient,
+		createRequestSupabaseClient: () => requestClient,
+		getStripeClient: () => {
+			throw new Error('Stripe should not be called for free auto-follow');
+		}
+	};
+
+	let thrownRedirect = null;
+	try {
+		await loadMembershipPage({
+			params: { slug: 'tempe-bicycle-action-group' },
+			url: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership?auto_follow=1'),
+			cookies: {},
+			setHeaders: () => {},
+			fetch: async (input) => {
+				const target = String(input);
+				if (target.includes('/api/v1/groups')) {
+					return new Response(JSON.stringify({ data: tables.groups[0] }), {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				const viewerProgram = await getMembershipProgramForViewer({
+					cookies: {},
+					groupSlug: 'tempe-bicycle-action-group',
+					includeInactive: false
+				});
+				return new Response(JSON.stringify(viewerProgram), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+		});
+	} catch (err) {
+		thrownRedirect = err;
+	}
+
+	assert.ok(thrownRedirect, 'Expected 303 redirect after auto_follow activation');
+	assert.equal(thrownRedirect.status, 303);
+	assert.equal(thrownRedirect.location, '/groups/tempe-bicycle-action-group/membership');
+	assert.equal(tables.group_memberships.length, 1);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_free_only');
+	assert.equal(tables.group_memberships[0].status, 'active');
+});
+
+test('finalizeMembershipPaymentIntent persists final edited contact details even when webhook already completed activation', async () => {
+	const tables = {
+		groups: [
+			{
+				id: 'group_contact_sync',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				is_published: true
+			}
+		],
+		group_members: [{ group_id: 'group_contact_sync', user_id: 'owner_1', role: 'owner' }],
+		profiles: [
+			{
+				user_id: 'user_1',
+				full_name: null,
+				email: 'user1@example.com',
+				phone: null
+			}
+		],
+		donation_accounts: [
+			{
+				group_id: 'group_contact_sync',
+				stripe_account_id: 'acct_contact_1',
+				charges_enabled: true
+			}
+		],
+		group_membership_programs: [
+			{
+				id: 'prog_contact_sync',
+				group_id: 'group_contact_sync',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				policy_markdown: '',
+				policy_version: 1
+			}
+		],
+		group_membership_tiers: [
+			{
+				id: 'tier_supporter_sync',
+				program_id: 'prog_contact_sync',
+				name: 'Supporter',
+				amount_cents: 2500,
+				monthly_amount_cents: 0,
+				annual_amount_cents: 0,
+				allow_custom_amount: false,
+				is_active: true,
+				sort_order: 0
+			}
+		],
+		group_membership_form_fields: [],
+		group_memberships: [
+			{
+				id: 'mem_already_activated',
+				group_id: 'group_contact_sync',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter_sync',
+				status: 'active',
+				source: 'online',
+				contact_full_name: 'Old Name',
+				contact_email: 'old@example.com',
+				contact_phone: '555-0000'
+			}
+		],
+		group_membership_applications: [],
+		group_membership_tier_change_requests: [],
+		group_membership_billing: [
+			{
+				id: 'bill_1',
+				membership_id: 'mem_already_activated',
+				stripe_payment_intent_id: 'pi_sync_1',
+				billing_state: 'active'
+			}
+		],
+		group_membership_payment_transitions: [
+			{
+				id: 'tr_1',
+				group_id: 'group_contact_sync',
+				user_id: 'user_1',
+				payment_key: 'pi:pi_sync_1',
+				resolution: 'winner_completed',
+				transition_seq: 1,
+				membership_id: 'mem_already_activated'
+			}
+		]
+	};
+
+	const serviceClient = createInMemorySupabase(tables, { role: 'service' });
+	const requestClient = createInMemorySupabase(tables, { role: 'request' });
+	globalThis.__membershipTestHarness = {
+		sentEmails: [],
+		resolveVerifiedSession: async () => ({
+			user: { id: 'user_1', email: 'user1@example.com' },
+			accessToken: 'tok_user_1'
+		}),
+		createServiceSupabaseClient: () => serviceClient,
+		createRequestSupabaseClient: () => requestClient,
+		getStripeClient: () => ({
+			paymentIntents: {
+				retrieve: async () => ({
+					id: 'pi_sync_1',
+					status: 'succeeded',
+					amount: 2500,
+					currency: 'usd',
+					metadata: {
+						membership_kind: 'group_membership',
+						membership_group_id: 'group_contact_sync',
+						membership_program_id: 'prog_contact_sync',
+						membership_tier_id: 'tier_supporter_sync',
+						membership_user_id: 'user_1',
+						membership_billing_type: 'one_time',
+						membership_full_name: 'Old Name',
+						membership_email: 'old@example.com',
+						membership_phone: '555-0000'
+					}
+				})
+			}
+		})
+	};
+
+	const res = await finalizeMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			payment_intent_id: 'pi_sync_1',
+			profile: {
+				full_name: 'Updated Cyclist',
+				email: 'updated@example.com',
+				phone: '555-9999'
+			}
+		}
+	});
+
+	assert.equal(res.ok, true);
+	assert.equal(tables.group_memberships[0].contact_full_name, 'Updated Cyclist');
+	assert.equal(tables.group_memberships[0].contact_email, 'updated@example.com');
+	assert.equal(tables.group_memberships[0].contact_phone, '555-9999');
+	assert.equal(tables.profiles[0].full_name, 'Updated Cyclist');
+	assert.equal(tables.profiles[0].phone, null);
+	// Existing non-blank global email is preserved
+	assert.equal(tables.profiles[0].email, 'user1@example.com');
+});
+
 test('all six membership transition helpers fail closed when serviceSupabase.rpc is missing or returns an RPC error', async () => {
 	const {
 		claimMembershipPaymentTransition,
