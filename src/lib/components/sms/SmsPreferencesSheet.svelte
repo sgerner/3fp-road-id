@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import IconMessageSquare from '@lucide/svelte/icons/message-square';
 	import { SMS_INLINE_DEFAULT_CONSENT_TEXT } from '#lib/sms/inlineEnrollment';
 
@@ -31,6 +31,34 @@
 	let sheetError = $state('');
 	let bannerNotice = $state('');
 	let sheetDialog = $state();
+	/** @type {(() => void) | null} */
+	let restoreDocumentOverflow = null;
+
+	function lockDocumentScroll() {
+		if (restoreDocumentOverflow || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const previousOverflow = root.style.overflow;
+		root.style.overflow = 'hidden';
+		restoreDocumentOverflow = () => {
+			root.style.overflow = previousOverflow;
+			restoreDocumentOverflow = null;
+		};
+	}
+
+	function unlockDocumentScroll() {
+		restoreDocumentOverflow?.();
+	}
+
+	function closeSheet() {
+		if (sheetDialog?.open) {
+			sheetDialog.close();
+		}
+		unlockDocumentScroll();
+	}
+
+	onDestroy(() => {
+		unlockDocumentScroll();
+	});
 
 	const activeRideReminders = $derived(subscriptionStatus === 'active' && rideReminders);
 	const activeAdminMessages = $derived(subscriptionStatus === 'active' && adminMessages);
@@ -94,7 +122,11 @@
 		sheetError = '';
 		phoneInvalid = false;
 		bannerNotice = '';
+		lockDocumentScroll();
 		sheetDialog?.showModal();
+		if (!sheetDialog?.open) {
+			unlockDocumentScroll();
+		}
 	}
 
 	function handleBackdropClick(event) {
@@ -108,7 +140,7 @@
 			event.clientY >= rect.top &&
 			event.clientY <= rect.bottom;
 		if (!clickedInside) {
-			event.currentTarget.close();
+			closeSheet();
 		}
 	}
 
@@ -162,7 +194,7 @@
 			bannerNotice = enablingAnyRideCategory
 				? 'Ride SMS preferences saved.'
 				: 'Ride SMS alerts turned off.';
-			if (sheetDialog?.open) sheetDialog.close();
+			closeSheet();
 			onSaved(savedPreferences);
 		} catch (err) {
 			sheetError = err?.message || 'Unable to save SMS preferences.';
@@ -187,7 +219,7 @@
 			<p class="text-surface-200 m-0 text-xs leading-relaxed">
 				Contact
 				<a
-					class="text-primary-300 hover:text-surface-50 font-bold underline"
+					class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
 					href="mailto:hi@3fp.org">hi@3fp.org</a
 				>
 				for help.
@@ -205,8 +237,9 @@
 				<p class="text-surface-200 m-0 text-xs leading-relaxed">
 					Reply START from your mobile phone or re-check consent online to resume text alerts, or
 					manage categories in your
-					<a class="text-primary-300 hover:text-surface-50 font-bold underline" href="/profile#sms"
-						>Profile</a
+					<a
+						class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+						href="/profile#sms">Profile</a
 					>.
 				</p>
 				{#if bannerNotice}
@@ -255,7 +288,7 @@
 					{#if !loading && !loadError}
 						Manage all SMS categories in your
 						<a
-							class="text-primary-300 hover:text-surface-50 font-bold underline"
+							class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
 							href="/profile#sms">Profile</a
 						>.
 					{/if}
@@ -284,7 +317,9 @@
 	bind:this={sheetDialog}
 	aria-labelledby={sheetHeadingId}
 	onclick={handleBackdropClick}
-	class="sms-preferences-sheet bg-surface-950 text-surface-50 border-surface-600 border-t-primary-400 fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-1.5rem),34rem)] max-w-none overflow-y-auto border-2 border-t-4 p-0"
+	onclose={unlockDocumentScroll}
+	oncancel={unlockDocumentScroll}
+	class="sms-preferences-sheet bg-surface-950 text-surface-50 border-surface-600 border-t-primary-400 fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-1.5rem),34rem)] max-w-none overflow-y-auto overscroll-contain border-2 border-t-4 p-0"
 >
 	<form class="flex flex-col gap-5 p-5 sm:p-6" onsubmit={savePreferences}>
 		<div class="flex items-start justify-between gap-4">
@@ -304,9 +339,9 @@
 			</div>
 			<button
 				type="button"
-				class="border-surface-300 text-surface-50 hover:border-primary-400 hover:text-primary-300 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+				class="border-surface-300 text-surface-50 hover:border-primary-400 hover:text-primary-300 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
 				aria-label="Close SMS preferences"
-				onclick={() => sheetDialog?.close()}
+				onclick={closeSheet}
 			>
 				Close
 			</button>
@@ -413,14 +448,14 @@
 		<p class="text-surface-200 m-0 text-xs leading-relaxed">
 			SMS is optional and not a condition of using 3FP. See our
 			<a
-				class="text-primary-300 hover:text-surface-50 font-bold underline"
+				class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
 				href="/terms"
 				target="_blank"
 				rel="noreferrer">Terms</a
 			>
 			and
 			<a
-				class="text-primary-300 hover:text-surface-50 font-bold underline"
+				class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
 				href="/privacy"
 				target="_blank"
 				rel="noreferrer">Privacy Policy</a
@@ -511,5 +546,33 @@
 
 	.sms-consent-box:checked::before {
 		transform: scale(1);
+	}
+
+	@media (pointer: coarse) {
+		.sms-sheet-switch input[role='switch'] {
+			min-width: 3.5rem;
+			width: 3.5rem;
+			min-height: 2.75rem;
+			height: 2.75rem;
+			background-position: 0.3rem center;
+			background-size: 1.25rem 1.25rem;
+		}
+
+		.sms-sheet-switch input[role='switch']:checked {
+			background-position: 1.7rem center;
+		}
+
+		.sms-consent-box {
+			margin-top: 0;
+			min-width: 2.75rem;
+			width: 2.75rem;
+			min-height: 2.75rem;
+			height: 2.75rem;
+		}
+
+		.sms-consent-box::before {
+			width: 1rem;
+			height: 1rem;
+		}
 	}
 </style>

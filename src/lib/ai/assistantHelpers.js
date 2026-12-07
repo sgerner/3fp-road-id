@@ -442,11 +442,56 @@ export function matchSafetyReportTemplates(report, question, rawTopic = '') {
 	return selected;
 }
 
-function getDiscoveryConfigForPathname(rawPathname = '/') {
+const RESERVED_OPEN_RIDE_SLUGS = new Set(['new', 'widget']);
+
+function normalizePathnameForMatch(rawPathname = '/') {
+	const raw = String(rawPathname || '/').trim() || '/';
+	const withoutQueryOrHash = raw.split(/[?#]/, 1)[0] || '/';
+	const collapsed = withoutQueryOrHash.replace(/\/+$/, '');
+	return collapsed || '/';
+}
+
+function isOpenRideDetailPathname(rawPathname = '/') {
+	const normalized = normalizePathnameForMatch(rawPathname);
+	const segments = normalized.split('/').filter(Boolean);
+	if (segments.length !== 2) return false;
+	if (segments[0].toLowerCase() !== 'ride') return false;
+	const slug = segments[1].toLowerCase();
+	return Boolean(slug) && !RESERVED_OPEN_RIDE_SLUGS.has(slug);
+}
+
+function clipInlineText(rawValue, maxLength = 96) {
+	const normalized = String(rawValue ?? '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!normalized || normalized.length <= maxLength) return normalized;
+	return `${normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
+function getDiscoveryConfigForPathname(rawPathname = '/', options = {}) {
 	const pathname = String(rawPathname || '/').trim() || '/';
+
+	if (isOpenRideDetailPathname(pathname)) {
+		const rideTitle = clipInlineText(options.rideTitle ?? options.openRide?.title, 96);
+		return {
+			isOpenRide: true,
+			subtitle: rideTitle
+				? `Grounded in ${rideTitle}`
+				: 'Grounded in this open ride · Meetup, pace & signup',
+			placeholder: 'Ask when this ride meets, how to RSVP, pace, or find similar rides…',
+			welcome:
+				'Ask about **this ride’s meetup spot**, **next start time**, **pace & bike setup**, or **how to RSVP or register**—or ask to search other upcoming rides and clubs nearby.',
+			starterPrompts: [
+				'When and where does this ride meet?',
+				'How do I RSVP or register for this ride?',
+				'What pace, distance, or bike setup should I expect?'
+			]
+		};
+	}
 
 	if (pathname.startsWith('/ride')) {
 		return {
+			isOpenRide: false,
 			subtitle: 'Find rides, clubs & route ideas',
 			placeholder: 'Ask for rides near you, pace options, or help posting a ride',
 			starterPrompts: [
@@ -693,9 +738,26 @@ export function getContextualModeDefaults(mode, options = {}) {
 			};
 		}
 		default: {
-			const discovery = getDiscoveryConfigForPathname(options.pathname);
+			const discovery = getDiscoveryConfigForPathname(options.pathname, options);
+			if (discovery.isOpenRide) {
+				return {
+					mode: 'discover',
+					isOpenRide: true,
+					tabLabel: 'Ride guide',
+					buttonBadge: 'Guide',
+					triggerSuffix: ', open 3FP assistant (Ride guide)',
+					subtitle: discovery.subtitle,
+					placeholder: discovery.placeholder,
+					maxLength: 500,
+					welcome:
+						discovery.welcome ||
+						'Ask about **this ride’s meetup spot**, **next start time**, **pace & bike setup**, or **how to RSVP or register**—or ask to search other upcoming rides and clubs nearby.',
+					starterPrompts: discovery.starterPrompts
+				};
+			}
 			return {
 				mode: 'discover',
+				isOpenRide: false,
 				tabLabel: 'General discovery',
 				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (General discovery)',

@@ -284,8 +284,35 @@
 	/** @type {any} */
 	const mobileNavItems = $derived(navItems.filter((item) => item.placement !== 'hidden'));
 
+	/**
+	 * @param {any} item
+	 */
+	function isHomeSelfNavItem(item) {
+		if (!item?.href) return true;
+		try {
+			const targetUrl = new URL(item.href, /** @type {any} */ (page.url));
+			return (
+				normalizePathname(targetUrl.pathname) === homePathname &&
+				!targetUrl.hash &&
+				!targetUrl.search
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	const hasMobileMenu = $derived(
+		group?.slug === '3-feet-please' || mobileNavItems.some((item) => !isHomeSelfNavItem(item))
+	);
+
 	/** @type {any} */
 	let mobileMenuOpen = $state(false);
+
+	$effect(() => {
+		if (!hasMobileMenu && mobileMenuOpen) {
+			mobileMenuOpen = false;
+		}
+	});
 	/** @type {any} */
 	let colorMode = $state('light');
 	/** @type {any} */
@@ -519,23 +546,25 @@
 						{/if}
 						<span class="hidden sm:inline">{colorMode === 'dark' ? 'Light' : 'Dark'}</span>
 					</button>
-					<button
-						type="button"
-						class="microsite-menu-btn"
-						onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
-						aria-label="Site menu"
-						aria-expanded={mobileMenuOpen}
-					>
-						{#if mobileMenuOpen}
-							<IconX class="h-5 w-5" />
-						{:else}
-							<IconMenu class="h-5 w-5" />
-						{/if}
-					</button>
+					{#if hasMobileMenu}
+						<button
+							type="button"
+							class="microsite-menu-btn"
+							onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
+							aria-label="Site menu"
+							aria-expanded={mobileMenuOpen}
+						>
+							{#if mobileMenuOpen}
+								<IconX class="h-5 w-5" />
+							{:else}
+								<IconMenu class="h-5 w-5" />
+							{/if}
+						</button>
+					{/if}
 				</div>
 			</div>
 
-			{#if mobileMenuOpen}
+			{#if hasMobileMenu && mobileMenuOpen}
 				<div class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
 					<BreadcrumbNav
 						ariaLabel="Primary"
@@ -587,6 +616,7 @@
 
 <style>
 	.microsite-shell {
+		--microsite-header-offset: 6.25rem;
 		position: relative;
 		isolation: isolate;
 		color-scheme: light;
@@ -1191,8 +1221,11 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		position: relative;
 	}
 
+	:global(.microsite-shell :is(section[id], details[id], article[id], [data-site-block-id][id])) {
+		scroll-margin-top: var(--microsite-header-offset, 6.25rem);
+	}
+
 	/* Keep the first viewport light while preserving stable scroll geometry for long pages. */
-	:global(.microsite-shell .microsite-page > section:not([data-site-block-type='hero'])),
 	:global(.microsite-shell .microsite-updates-page > section:not(:first-child)) {
 		content-visibility: auto;
 		contain-intrinsic-size: auto 520px;
@@ -1215,7 +1248,9 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	:global(.microsite-shell .microsite-scroll-reveal.is-instant),
-	:global(.microsite-shell .microsite-scroll-reveal:focus-within) {
+	:global(.microsite-shell .microsite-scroll-reveal:focus-within),
+	:global(.microsite-shell .microsite-scroll-reveal:target),
+	:global(.microsite-shell .microsite-scroll-reveal:has(:target)) {
 		opacity: 1;
 		transform: none;
 		transition: none;

@@ -1,3 +1,4 @@
+import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
 	fetchExistingRideEventsBySourceId,
@@ -57,7 +58,8 @@ function normalizeBtwPhxEvent(rawEvent) {
 	const linkItems = uniq(
 		toArray(rawEvent?.links)
 			.map((link) => {
-				const url = normalizeLinkUrl(link?.url);
+				const candidateUrl = normalizeLinkUrl(link?.url);
+				const url = normalizeExternalRideUrl(candidateUrl);
 				if (!url) return null;
 				return {
 					url,
@@ -75,11 +77,18 @@ function normalizeBtwPhxEvent(rawEvent) {
 
 	const timezone = safeTrim(rawEvent?.timezone) || 'America/Phoenix';
 	const geocodeCountryCodes = inferGeocodeCountryCodeFromLocation(location) || 'us';
-	const primaryHttpLink =
-		linkItems.find((item) => /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(item.url)) || null;
-	const externalEventUrl = primaryHttpLink?.url || null;
+	const primaryHttpLink = linkItems[0] || null;
+	const registrationLink = linkItems.find((item) => isExternalRegistrationUrl(item.url)) || null;
+	const externalEventUrl = registrationLink?.url || null;
+	const nonRegistrationLink =
+		linkItems.find(
+			(item) =>
+				!isExternalRegistrationUrl(item.url) &&
+				item.url.toLowerCase() !== safeTrim(externalEventUrl).toLowerCase()
+		) || null;
+	const externalGroupUrl = nonRegistrationLink?.url || null;
 	const externalOrganizerName =
-		primaryHttpLink?.text || (externalEventUrl ? 'Bike To Work PHX' : null);
+		primaryHttpLink?.text || (externalEventUrl || externalGroupUrl ? 'Bike To Work PHX' : null);
 	const venueName =
 		safeTrim(rawEvent?.venue) ||
 		location
@@ -95,6 +104,7 @@ function normalizeBtwPhxEvent(rawEvent) {
 		location,
 		venueName,
 		externalEventUrl,
+		externalGroupUrl,
 		externalOrganizerName,
 		timezone,
 		start: rawEvent?.start,

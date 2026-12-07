@@ -611,7 +611,47 @@ export function isCommercialRideTour(ride) {
 	if (COMMERCIAL_TOUR_COPY_RE.test(combinedText)) return true;
 	if (COMMERCIAL_TOUR_GROUP_RE.test(combinedText)) return true;
 	if (MULTI_DAY_TOUR_SPAN_RE.test(combinedText)) return true;
+	if (
+		/[([]\s*(?:[3-9]|\d{2,})\s*(?:[-–]\s*\d+\s*)?(?:day|night)s?\s*[\])]/i.test(
+			safeTrim(ride.title)
+		)
+	) {
+		return true;
+	}
 
+	return false;
+}
+
+const NON_CYCLING_WORKOUT_TITLE_RE =
+	/\b(?:(?:triathlon|duathlon|aquathlon)\s+(?:workout|workouts|practice|session|sessions|training|clinic|swim|run|brick)|(?:beginner|morning|evening|weekly|open[- ]water|pool|track)\s+triathlon(?:\s+workout|\s+practice|\s+session)?|open[- ]water\s+swim|lap\s+swim|masters\s+swim|swim\s+workout|track\s+workout|running\s+workout|brick\s+workout|spin\s+class|indoor\s+spin)\b/i;
+
+const EXPLICIT_OUTDOOR_BIKE_RIDE_RE =
+	/\b(?:group\s+ride|bike\s+ride|bicycle\s+ride|cycling\s+ride|road\s+ride|gravel\s+ride|mountain\s+bike\s+ride|mtb\s+ride|social\s+ride|coffee\s+ride|no[- ]drop\s+ride)\b/i;
+
+export function isNonCyclingWorkout(ride) {
+	if (!ride || typeof ride !== 'object') return false;
+	const title = safeTrim(ride.title);
+	const summary = safeTrim(ride.summary);
+	const description = safeTrim(ride.description);
+	const primaryText = [title, summary].filter(Boolean).join('\n');
+	if (!primaryText) return false;
+
+	if (NON_CYCLING_WORKOUT_TITLE_RE.test(title)) {
+		return !EXPLICIT_OUTDOOR_BIKE_RIDE_RE.test(title);
+	}
+	if (
+		/\b(?:triathlon|duathlon|aquathlon)\b/i.test(title) &&
+		/\b(?:workout|swim|run|brick|track)\b/i.test(primaryText) &&
+		!EXPLICIT_OUTDOOR_BIKE_RIDE_RE.test(primaryText)
+	) {
+		return true;
+	}
+	if (
+		NON_CYCLING_WORKOUT_TITLE_RE.test(summary) &&
+		!EXPLICIT_OUTDOOR_BIKE_RIDE_RE.test(`${title}\n${summary}\n${description}`)
+	) {
+		return true;
+	}
 	return false;
 }
 

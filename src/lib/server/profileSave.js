@@ -174,7 +174,7 @@ export function normalizeProfileShape(profileRow, reconciled = null) {
  * Maps PostgreSQL / PostgREST RPC errors from `public.save_unified_profile_workspace`
  * to deterministic HTTP status codes without leaking raw schema-cache internals.
  * @param {any} rpcError
- * @returns {{ ok: false, status: number, error: string }}
+ * @returns {{ ok: false, status: number, error: string, targetTab?: 'profile' | 'sms' | 'road-id' }}
  */
 function mapProfileWorkspaceRpcError(rpcError) {
 	const code = String(rpcError?.code ?? '').trim();
@@ -182,14 +182,23 @@ function mapProfileWorkspaceRpcError(rpcError) {
 		return {
 			ok: false,
 			status: 409,
-			error: 'That mobile number is already associated with another account.'
+			error: 'That mobile number is already associated with another account.',
+			targetTab: 'sms'
 		};
 	}
 	if (code === '22023' || code === '22P02') {
+		const message = rpcError?.message || 'Invalid profile update.';
+		/** @type {'profile' | 'sms' | 'road-id'} */
+		const targetTab = /\bsms\b|mobile number/i.test(message)
+			? 'sms'
+			: /emergency|blood type|allerg|medicat|safety|contact/i.test(message)
+				? 'road-id'
+				: 'profile';
 		return {
 			ok: false,
 			status: 400,
-			error: rpcError?.message || 'Invalid profile update.'
+			error: message,
+			targetTab
 		};
 	}
 	if (code === '42501') {
@@ -231,7 +240,7 @@ function mapProfileWorkspaceRpcError(rpcError) {
  *   geocodeFn?: typeof searchGeocode
  * }} params
  * @returns {Promise<
- *   | { ok: false, status: number, error: string }
+ *   | { ok: false, status: number, error: string, targetTab?: 'profile' | 'sms' | 'road-id' }
  *   | {
  *       ok: true,
  *       status: number,
@@ -295,12 +304,12 @@ export async function saveUnifiedProfileWorkspace({
 	const rawPhoneInput = hasPhoneInput ? safeProfileText(body.phone, 64) : '';
 	const phone = hasPhoneInput && rawPhoneInput ? normalizeE164PhoneNumber(rawPhoneInput) : null;
 	if (hasPhoneInput && rawPhoneInput && !phone) {
-		return { ok: false, status: 400, error: 'Enter a valid phone number.' };
+		return { ok: false, status: 400, error: 'Enter a valid phone number.', targetTab: 'profile' };
 	}
 
 	const validatedSafety = validateSafetyPayload(body);
 	if (!validatedSafety.ok) {
-		return { ok: false, status: 400, error: validatedSafety.error };
+		return { ok: false, status: 400, error: validatedSafety.error, targetTab: 'road-id' };
 	}
 
 	const hasSmsObject =
@@ -350,7 +359,9 @@ export async function saveUnifiedProfileWorkspace({
 		hasSmsObject &&
 		shouldProcessUnifiedSmsPayload({
 			smsBody: body.sms,
-			existingSubscription: existingSms
+			existingSubscription: existingSms,
+			effectivePhone,
+			hasPhoneInput
 		});
 
 	/** @type {Record<string, any> | null} */
@@ -376,7 +387,10 @@ export async function saveUnifiedProfileWorkspace({
 				return {
 					ok: false,
 					status: smsValidation.status,
-					error: smsValidation.error
+					error: smsValidation.error,
+					...(smsValidation.status === 400 || smsValidation.status === 409
+						? { targetTab: 'sms' }
+						: {})
 				};
 			}
 			smsMutationPlan = smsValidation.plan;
@@ -385,7 +399,8 @@ export async function saveUnifiedProfileWorkspace({
 				return {
 					ok: false,
 					status: 409,
-					error: 'That mobile number is already associated with another account.'
+					error: 'That mobile number is already associated with another account.',
+					targetTab: 'sms'
 				};
 			}
 			return {

@@ -1517,3 +1517,42 @@ test('dispatchContextualAssistantRequest and AI endpoints return HTTP 503 JSON w
 		/return fail\(\s*'The report assistant could not answer right now\. Please try again\.',\s*503,\s*sections\s*\);/
 	);
 });
+
+test('getContextualModeDefaults serves Guide badge and open-ride prompts on /ride/[slug] while keeping /ride, /ride/new, /ride/widget, and /ride/[slug]/manage on directory or Ride Muse configs', () => {
+	const openRideMeta = getContextualModeDefaults('discover', {
+		pathname: '/ride/summer-night-ride',
+		rideTitle: 'Summer Night Ride'
+	});
+	assert.equal(openRideMeta.isOpenRide, true);
+	assert.equal(openRideMeta.buttonBadge, 'Guide');
+	assert.equal(openRideMeta.tabLabel, 'Ride guide');
+	assert.equal(openRideMeta.triggerSuffix, ', open 3FP assistant (Ride guide)');
+	assert.match(openRideMeta.subtitle, /Summer Night Ride/);
+	assert.equal(openRideMeta.starterPrompts.length, 3);
+	assert.deepEqual(openRideMeta.starterPrompts, [
+		'When and where does this ride meet?',
+		'How do I RSVP or register for this ride?',
+		'What pace, distance, or bike setup should I expect?'
+	]);
+
+	for (const nonDetailPath of [
+		'/ride',
+		'/ride/',
+		'/ride/new',
+		'/ride/widget',
+		'/ride/widget/frame',
+		'/ride/summer-night-ride/manage'
+	]) {
+		const meta = getContextualModeDefaults('discover', { pathname: nonDetailPath });
+		assert.equal(meta.isOpenRide, false, `Expected isOpenRide=false for ${nonDetailPath}`);
+		assert.equal(meta.buttonBadge, 'AI', `Expected AI badge for ${nonDetailPath}`);
+		assert.ok(
+			!meta.starterPrompts.includes('How do I RSVP or register for this ride?'),
+			`Expected directory prompts instead of open-ride prompts for ${nonDetailPath}`
+		);
+	}
+
+	const rideMuseMeta = getContextualModeDefaults('ride-write', { pathname: '/ride/new' });
+	assert.equal(rideMuseMeta.buttonBadge, 'Ride AI');
+	assert.equal(rideMuseMeta.tabLabel, 'Ride Muse');
+});

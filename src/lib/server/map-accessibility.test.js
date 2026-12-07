@@ -282,29 +282,31 @@ async function getSharedMapHarness() {
 				let { items = [] } = $props();
 				let expanded = $state(false);
 			</script>
-			<div style="height: 260px; display: flex; align-items: flex-end; justify-content: space-between; padding-bottom: 12px;">
-				<h1 style="margin: 0; font-size: 1.5rem;">Community Rides Map</h1>
-				<button
-					type="button"
-					class="bg-primary-500 text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center px-4 py-2 text-xs font-black uppercase"
-					onclick={() => (expanded = true)}
-				>
-					Expand Map
-				</button>
-			</div>
-			<DirectoryMapExplorer
-				regionLabel="Community rides map"
-				{items}
-				itemNounSingular="ride"
-				itemNounPlural="rides"
-				cluster={true}
-				expandable={true}
-				bind:expanded
-				expandedTitle="All Mapped Community Rides"
-				footerHint="Select any marker to inspect ride details."
-			/>
-			<div style="height: 640px; padding-top: 24px;">
-				<p>Additional directory listings below the map.</p>
+			<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip p-4">
+				<div style="height: 260px; display: flex; align-items: flex-end; justify-content: space-between; padding-bottom: 12px;">
+					<h1 style="margin: 0; font-size: 1.5rem;">Community Rides Map</h1>
+					<button
+						type="button"
+						class="bg-primary-500 text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center px-4 py-2 text-xs font-black uppercase"
+						onclick={() => (expanded = true)}
+					>
+						Expand Map
+					</button>
+				</div>
+				<DirectoryMapExplorer
+					regionLabel="Community rides map"
+					{items}
+					itemNounSingular="ride"
+					itemNounPlural="rides"
+					cluster={true}
+					expandable={true}
+					bind:expanded
+					expandedTitle="Expanded cycling group locations map"
+					footerHint="Select any marker to inspect ride details."
+				/>
+				<div style="height: 640px; padding-top: 24px;">
+					<p>Additional directory listings below the map.</p>
+				</div>
 			</div>
 		`,
 		'virtual:directory-harness': `
@@ -429,8 +431,8 @@ async function getSharedMapHarness() {
 	<link rel="icon" href="data:," />
 </head>
 <body style="margin:0">
-	<div class="app-shell" style="--app-header-height: 72px">
-		<header class="app-header" style="position:sticky;top:0;z-index:60;height:72px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
+	<div class="app-shell" style="--app-header-height: 77px">
+		<header class="app-header" style="position:sticky;top:0;z-index:60;height:77px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
 			<span>3 Feet Please</span>
 		</header>
 		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
@@ -1081,6 +1083,42 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	);
 	assert.match(pickerSource, /<input[\s\S]*?\btext-base\b/);
 	assert.match(pickerSource, /bind:singleFingerPan/);
+
+	for (const wrapperRel of [
+		'src/routes/ride/+page.svelte',
+		'src/routes/groups/+page.svelte',
+		'src/routes/volunteer/+page.svelte',
+		'src/lib/components/volunteer/VolunteerEventsExplorer.svelte'
+	]) {
+		const wrapperSource = fs.readFileSync(path.join(REPO_ROOT, wrapperRel), 'utf8');
+		assert.match(
+			wrapperSource,
+			/-m-4[^\n"]*overflow-x-clip/,
+			`${wrapperRel} root full-bleed wrapper must use overflow-x-clip so [data-map-inspector] stays viewport-sticky`
+		);
+		assert.doesNotMatch(
+			wrapperSource,
+			/-m-4[^\n"]*overflow-hidden/,
+			`${wrapperRel} root full-bleed wrapper must not use overflow-hidden`
+		);
+	}
+
+	assert.match(shellSource, /--map-top-obstruction/);
+	assert.match(shellSource, /--map-bottom-obstruction/);
+	assert.match(
+		leafletCss,
+		/\.accessible-map-shell\s+\.leaflet-top\s*\{[\s\S]*?var\(--map-top-obstruction,\s*0px\)/
+	);
+	assert.match(explorerSource, /pointer-coarse:hidden/);
+	assert.match(
+		explorerSource,
+		/@media\s*\(pointer:\s*coarse\)[\s\S]*?\.widget-inspector-kbd-hint\s*\{\s*display:\s*none/
+	);
+	assert.match(explorerSource, /h-\[98dvh\][\s\S]*?sm:h-\[94dvh\]/);
+	assert.match(
+		explorerSource,
+		/<span>Close\s*<span class="sr-only sm:not-sr-only">\s*Expanded Map<\/span><\/span>/
+	);
 });
 
 test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map toggle, inline/widget/modal selection-sheet tap targets, keyboard focus restoration, and CoordinatePinPicker 16px+/44px+ controls', async (t) => {
@@ -1256,24 +1294,129 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		await page.waitForTimeout(120);
 		assert.equal(await panToggle.getAttribute('aria-pressed'), 'false');
 
-		// 4. Selecting/tapping sheet targets: sticky inline sheet stays 100% in 375x667 & covered pin pans above sheet
+		// 4. Header obstruction offset/clamping & inline pin selection: sticky sheet stays 100% in 375x667, top controls stay below 77px .app-header, gesture hint clears sheet, & covered pin pans above sheet
+		await page.evaluate(() => {
+			const canvas = document.querySelector('.accessible-map-shell .leaflet-container');
+			if (canvas) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + canvas.getBoundingClientRect().top - 20),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(100);
+
+		const partiallyCoveredControls = await page.evaluate(() => {
+			const header = document.querySelector('.app-header');
+			const pan = document.querySelector('.accessible-map-shell .map-pan-toggle');
+			const zoomIn = document.querySelector('.accessible-map-shell .leaflet-control-zoom-in');
+			const zoomOut = document.querySelector('.accessible-map-shell .leaflet-control-zoom-out');
+			const hr = header?.getBoundingClientRect();
+			const checkHit = (/** @type {Element | null} */ el) => {
+				if (!el) return null;
+				const r = el.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					Math.round(r.left + r.width / 2),
+					Math.round(r.top + r.height / 2)
+				);
+				return {
+					top: r.top,
+					bottom: r.bottom,
+					unobstructed: Boolean(hit && (hit === el || el.contains(hit)))
+				};
+			};
+			return {
+				headerBottom: hr?.bottom ?? 0,
+				pan: checkHit(pan),
+				zoomIn: checkHit(zoomIn),
+				zoomOut: checkHit(zoomOut)
+			};
+		});
+		assert.equal(partiallyCoveredControls.headerBottom, 77);
+		assert.ok(
+			partiallyCoveredControls.pan &&
+				partiallyCoveredControls.pan.top >= partiallyCoveredControls.headerBottom - 0.5 &&
+				partiallyCoveredControls.pan.unobstructed,
+			`Expected Pan map below 77px .app-header when scrolled: ${JSON.stringify(partiallyCoveredControls)}`
+		);
+		assert.ok(
+			partiallyCoveredControls.zoomIn &&
+				partiallyCoveredControls.zoomIn.top >= partiallyCoveredControls.headerBottom - 0.5 &&
+				partiallyCoveredControls.zoomIn.unobstructed &&
+				partiallyCoveredControls.zoomOut &&
+				partiallyCoveredControls.zoomOut.unobstructed,
+			`Expected zoom +/- below 77px .app-header when scrolled: ${JSON.stringify(partiallyCoveredControls)}`
+		);
+
+		// Scroll nearly off screen and verify --map-top-obstruction clamps above .leaflet-control-attribution
+		await page.evaluate(() => {
+			const canvas = document.querySelector('.accessible-map-shell .leaflet-container');
+			if (canvas) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + canvas.getBoundingClientRect().bottom - 110),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(100);
+		const clampedControls = await page.evaluate(() => {
+			const attr = document
+				.querySelector('.accessible-map-shell .leaflet-control-attribution')
+				?.getBoundingClientRect();
+			const zoomOut = document
+				.querySelector('.accessible-map-shell .leaflet-control-zoom-out')
+				?.getBoundingClientRect();
+			const pan = document
+				.querySelector('.accessible-map-shell .map-pan-toggle')
+				?.getBoundingClientRect();
+			return {
+				attrTop: attr?.top ?? 0,
+				zoomOutBottom: zoomOut?.bottom ?? 0,
+				panBottom: pan?.bottom ?? 0
+			};
+		});
+		assert.ok(
+			clampedControls.zoomOutBottom <= clampedControls.attrTop + 0.5 &&
+				clampedControls.panBottom <= clampedControls.attrTop + 0.5,
+			`Expected top controls to clamp above attribution links: ${JSON.stringify(clampedControls)}`
+		);
+
+		// Position canvas partially under .app-header (top = 20 < 77) and tap lowest visible pin
+		await page.evaluate(() => {
+			const canvas = document.querySelector('.accessible-map-shell .leaflet-container');
+			if (canvas) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + canvas.getBoundingClientRect().top - 20),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(100);
+
 		const lowestPinIdx = await page.evaluate(() => {
+			const headerBottom =
+				document.querySelector('.app-header')?.getBoundingClientRect().bottom ?? 0;
 			const pins = Array.from(document.querySelectorAll('.map-pin-btn'));
 			let bestIdx = 0;
 			let bestTop = -Infinity;
 			pins.forEach((pin, idx) => {
-				const top = pin.getBoundingClientRect().top;
-				if (top > bestTop) {
-					bestTop = top;
+				const r = pin.getBoundingClientRect();
+				if (r.top >= headerBottom + 8 && r.bottom <= window.innerHeight - 8 && r.top > bestTop) {
+					bestTop = r.top;
 					bestIdx = idx;
 				}
 			});
 			return bestIdx;
 		});
 		await page.locator('.map-pin-btn').nth(lowestPinIdx).tap();
-		await page.waitForTimeout(350);
+		await page.waitForTimeout(550);
 
 		const inlineSheet = await page.evaluate(() => {
+			const header = document.querySelector('.app-header');
+			const canvas = document.querySelector('.accessible-map-shell .leaflet-container');
+			const panBtn = document.querySelector('.accessible-map-shell .map-pan-toggle');
+			const zoomIn = document.querySelector('.accessible-map-shell .leaflet-control-zoom-in');
+			const zoomOut = document.querySelector('.accessible-map-shell .leaflet-control-zoom-out');
 			const viewLink = Array.from(document.querySelectorAll('.accessible-map-shell a')).find((a) =>
 				/view ride/i.test(a.textContent || '')
 			);
@@ -1282,27 +1425,35 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			);
 			const selectedPin = document.querySelector('.map-pin-btn.is-selected');
 			const sheet = viewLink?.closest('[data-map-inspector]');
-			const kbdHint =
-				sheet?.querySelector('[data-inspector-keyboard-hint]')?.textContent?.trim() ?? '';
+			const kbdHintEl = sheet?.querySelector('[data-inspector-keyboard-hint]');
+			const hr = header?.getBoundingClientRect();
+			const canvasR = canvas?.getBoundingClientRect();
 			const vr = viewLink?.getBoundingClientRect();
 			const cr = clearBtn?.getBoundingClientRect();
 			const pr = selectedPin?.getBoundingClientRect();
 			const sr = sheet?.getBoundingClientRect();
-			const pinHit =
-				pr &&
-				document.elementFromPoint(
-					Math.round(pr.left + pr.width / 2),
-					Math.round(pr.top + pr.height / 2)
+			const hitMatches = (/** @type {Element | null | undefined} */ el) => {
+				if (!el) return false;
+				const r = el.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					Math.round(r.left + r.width / 2),
+					Math.round(r.top + r.height / 2)
 				);
+				return Boolean(hit && (hit === el || el.contains(hit)));
+			};
 			return {
 				activeIsViewLink: document.activeElement === viewLink,
-				kbdHint,
+				headerBottom: hr?.bottom ?? 0,
+				canvasTop: canvasR?.top ?? 0,
+				sheetPosition: sheet ? window.getComputedStyle(sheet).position : '',
+				kbdHintDisplay: kbdHintEl ? window.getComputedStyle(kbdHintEl).display : '',
+				panUnobstructed: hitMatches(panBtn),
+				zoomInUnobstructed: hitMatches(zoomIn),
+				zoomOutUnobstructed: hitMatches(zoomOut),
 				view: vr ? { top: vr.top, bottom: vr.bottom, width: vr.width, height: vr.height } : null,
 				clear: cr ? { top: cr.top, bottom: cr.bottom, width: cr.width, height: cr.height } : null,
 				pin: pr ? { top: pr.top, bottom: pr.bottom } : null,
-				pinUnobstructed: Boolean(
-					selectedPin && pinHit && (pinHit === selectedPin || selectedPin.contains(pinHit))
-				),
+				pinUnobstructed: hitMatches(selectedPin),
 				sheet: sr ? { top: sr.top, bottom: sr.bottom } : null
 			};
 		});
@@ -1311,7 +1462,27 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			false,
 			'Pointer tap must not steal focus onto the inspector CTA link'
 		);
-		assert.match(inlineSheet.kbdHint, /Enter[\s\S]*Escape/i);
+		assert.equal(inlineSheet.sheetPosition, 'sticky');
+		assert.equal(
+			inlineSheet.kbdHintDisplay,
+			'none',
+			'Coarse pointer must hide desktop [data-inspector-keyboard-hint]'
+		);
+		assert.ok(
+			inlineSheet.canvasTop >= inlineSheet.headerBottom + 4,
+			`Expected revealSelectionInline to restore header clearance: canvasTop=${inlineSheet.canvasTop}, headerBottom=${inlineSheet.headerBottom}`
+		);
+		assert.equal(inlineSheet.panUnobstructed, true, 'Expected Pan map unobstructed after pin tap');
+		assert.equal(
+			inlineSheet.zoomInUnobstructed,
+			true,
+			'Expected Zoom in unobstructed after pin tap'
+		);
+		assert.equal(
+			inlineSheet.zoomOutUnobstructed,
+			true,
+			'Expected Zoom out unobstructed after pin tap'
+		);
 		assert.ok(
 			inlineSheet.view &&
 				inlineSheet.view.top >= 0 &&
@@ -1334,6 +1505,22 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			inlineSheet.pinUnobstructed,
 			true,
 			'Expected selected pin to remain unobstructed after pointer tap'
+		);
+
+		// Single-finger swipe while sticky sheet overlaps map offsets .map-gesture-hint above [data-map-inspector]
+		await dispatchSingleFingerSwipe(page, '.accessible-map-shell .leaflet-container', {
+			deltaY: 40
+		});
+		const hintAboveSheet = await page.evaluate(() => {
+			const hint = document.querySelector('.accessible-map-shell .map-gesture-hint');
+			const sheet = document.querySelector('.accessible-map-shell [data-map-inspector]');
+			const hr = hint?.getBoundingClientRect();
+			const sr = sheet?.getBoundingClientRect();
+			return hr && sr ? { hintBottom: hr.bottom, sheetTop: sr.top } : null;
+		});
+		assert.ok(
+			hintAboveSheet && hintAboveSheet.hintBottom <= hintAboveSheet.sheetTop + 0.5,
+			`Expected .map-gesture-hint above sticky [data-map-inspector]: ${JSON.stringify(hintAboveSheet)}`
 		);
 
 		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
@@ -1558,6 +1745,31 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		);
 		assert.match(initialModalFocus, /Close Expanded Map/i);
 
+		const modalMetrics375 = await page.evaluate(() => {
+			const dlg = document.querySelector('[role="dialog"]');
+			const heading = dlg?.querySelector('h2');
+			const closeBtn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) =>
+				/close expanded map/i.test(b.textContent || '')
+			);
+			const canvas = dlg?.querySelector('.leaflet-container');
+			const kbdHintEl = dlg?.querySelector('[data-inspector-keyboard-hint]');
+			const hr = heading?.getBoundingClientRect();
+			const cr = closeBtn?.getBoundingClientRect();
+			return {
+				canvasHeight: canvas?.getBoundingClientRect().height ?? 0,
+				kbdHintDisplay: kbdHintEl ? window.getComputedStyle(kbdHintEl).display : '',
+				sameHeaderRow: Boolean(
+					hr && cr && Math.abs((hr.top + hr.bottom) / 2 - (cr.top + cr.bottom) / 2) <= 12
+				)
+			};
+		});
+		assert.equal(modalMetrics375.sameHeaderRow, true, '375x667 modal header must stay on one row');
+		assert.equal(modalMetrics375.kbdHintDisplay, 'none');
+		assert.ok(
+			modalMetrics375.canvasHeight > 380,
+			`375x667 Expand Map canvas must exceed 380px, got ${modalMetrics375.canvasHeight}`
+		);
+
 		await assertCoarseControlTargets(
 			page,
 			'DirectoryMapExplorer modal',
@@ -1673,6 +1885,122 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			(document.activeElement?.textContent || '').trim()
 		);
 		assert.match(restoredTrigger, /Expand Map/i);
+
+		// 6a. 320x568 phone regression: unobstructed Pan map & zoom hits on inline tap, single-row sheet actions, and >380px Expand Map modal
+		await page.setViewportSize({ width: 320, height: 568 });
+		await page.waitForTimeout(150);
+		await page.evaluate(() => {
+			const canvas = document.querySelector('.accessible-map-shell .leaflet-container');
+			if (canvas) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + canvas.getBoundingClientRect().top - 24),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(120);
+
+		const pinIdx320 = await page.evaluate(() => {
+			const headerBottom =
+				document.querySelector('.app-header')?.getBoundingClientRect().bottom ?? 0;
+			const pins = Array.from(document.querySelectorAll('.accessible-map-shell .map-pin-btn'));
+			for (let i = pins.length - 1; i >= 0; i--) {
+				const r = pins[i].getBoundingClientRect();
+				if (r.top >= headerBottom + 8 && r.bottom <= window.innerHeight - 8) {
+					return i;
+				}
+			}
+			return 0;
+		});
+		await page.locator('.accessible-map-shell .map-pin-btn').nth(pinIdx320).tap();
+		await page.waitForTimeout(550);
+
+		const inline320 = await page.evaluate(() => {
+			const header = document.querySelector('.app-header');
+			const pan = document.querySelector('.accessible-map-shell .map-pan-toggle');
+			const zoomIn = document.querySelector('.accessible-map-shell .leaflet-control-zoom-in');
+			const zoomOut = document.querySelector('.accessible-map-shell .leaflet-control-zoom-out');
+			const selectedPin = document.querySelector('.accessible-map-shell .map-pin-btn.is-selected');
+			const sheet = document.querySelector('.accessible-map-shell [data-map-inspector]');
+			const viewLink = sheet?.querySelector('[data-inspector-actions] a');
+			const clearBtn = sheet?.querySelector('[data-inspector-actions] button');
+			const kbdHint = sheet?.querySelector('[data-inspector-keyboard-hint]');
+			const hitOk = (/** @type {Element | null | undefined} */ el) => {
+				if (!el) return false;
+				const r = el.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					Math.round(r.left + r.width / 2),
+					Math.round(r.top + r.height / 2)
+				);
+				return Boolean(hit && (hit === el || el.contains(hit)));
+			};
+			const vr = viewLink?.getBoundingClientRect();
+			const cr = clearBtn?.getBoundingClientRect();
+			const sr = sheet?.getBoundingClientRect();
+			const hr = header?.getBoundingClientRect();
+			const panR = pan?.getBoundingClientRect();
+			const ziR = zoomIn?.getBoundingClientRect();
+			return {
+				headerBottom: hr?.bottom ?? 0,
+				panTop: panR?.top ?? 0,
+				zoomInTop: ziR?.top ?? 0,
+				panHit: hitOk(pan),
+				zoomInHit: hitOk(zoomIn),
+				zoomOutHit: hitOk(zoomOut),
+				pinHit: hitOk(selectedPin),
+				sheetPosition: sheet ? window.getComputedStyle(sheet).position : '',
+				sheetBottom: sr?.bottom ?? 999,
+				kbdHintDisplay: kbdHint ? window.getComputedStyle(kbdHint).display : '',
+				singleRowActions: Boolean(vr && cr && Math.abs(vr.top - cr.top) <= 4)
+			};
+		});
+		assert.equal(inline320.headerBottom, 77);
+		assert.ok(inline320.panTop >= 76.5 && inline320.zoomInTop >= 76.5);
+		assert.equal(inline320.panHit, true, '320x568: Pan map must remain unobstructed');
+		assert.equal(inline320.zoomInHit, true, '320x568: Zoom in must remain unobstructed');
+		assert.equal(inline320.zoomOutHit, true, '320x568: Zoom out must remain unobstructed');
+		assert.equal(inline320.pinHit, true, '320x568: Selected pin must remain unobstructed');
+		assert.equal(inline320.sheetPosition, 'sticky');
+		assert.ok(inline320.sheetBottom <= 568.5);
+		assert.equal(inline320.kbdHintDisplay, 'none');
+		assert.equal(inline320.singleRowActions, true, '320x568: CTA and Clear must stay on one row');
+
+		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
+		await page.waitForTimeout(150);
+
+		await expandBtn.focus();
+		await page.keyboard.press('Enter');
+		await dialog.waitFor({ state: 'visible' });
+		await page.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
+		await page.waitForTimeout(300);
+
+		const modalMetrics320 = await page.evaluate(() => {
+			const dlg = document.querySelector('[role="dialog"]');
+			const heading = dlg?.querySelector('h2');
+			const closeBtn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) =>
+				/close expanded map/i.test(b.textContent || '')
+			);
+			const canvas = dlg?.querySelector('.leaflet-container');
+			const kbdHintEl = dlg?.querySelector('[data-inspector-keyboard-hint]');
+			const hr = heading?.getBoundingClientRect();
+			const cr = closeBtn?.getBoundingClientRect();
+			return {
+				canvasHeight: canvas?.getBoundingClientRect().height ?? 0,
+				kbdHintDisplay: kbdHintEl ? window.getComputedStyle(kbdHintEl).display : '',
+				sameHeaderRow: Boolean(
+					hr && cr && Math.abs((hr.top + hr.bottom) / 2 - (cr.top + cr.bottom) / 2) <= 12
+				)
+			};
+		});
+		assert.equal(modalMetrics320.sameHeaderRow, true, '320x568 modal header must stay on one row');
+		assert.equal(modalMetrics320.kbdHintDisplay, 'none');
+		assert.ok(
+			modalMetrics320.canvasHeight > 380,
+			`320x568 Expand Map canvas must exceed 380px, got ${modalMetrics320.canvasHeight}`
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForTimeout(150);
+		assert.equal(await dialog.count(), 0);
 
 		// 6b. Short landscape (568x260) & zoomed reflow (320x256) modal regression:
 		//     canvas stays within its >=160px slot, modal body scrolls cleanly, and footer View ride & Clear actions activate
@@ -2032,9 +2360,11 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			const ctaEl = document.querySelector('.widget-inspector-cta');
 			const cta = ctaEl?.getBoundingClientRect();
 			const clr = document.querySelector('.widget-inspector-clear')?.getBoundingClientRect();
+			const kbdHint = document.querySelector('.widget-inspector-kbd-hint');
 			return {
 				scrollY: window.scrollY,
 				activeIsCta: document.activeElement === ctaEl,
+				kbdHintDisplay: kbdHint ? window.getComputedStyle(kbdHint).display : '',
 				cta: cta
 					? { top: cta.top, bottom: cta.bottom, width: cta.width, height: cta.height }
 					: null,
@@ -2048,6 +2378,11 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			widgetSheet.activeIsCta,
 			false,
 			'Widget pointer tap must not steal focus onto .widget-inspector-cta'
+		);
+		assert.equal(
+			widgetSheet.kbdHintDisplay,
+			'none',
+			'Widget must hide .widget-inspector-kbd-hint on coarse pointers'
 		);
 		assert.ok(
 			widgetSheet.cta &&
@@ -2495,6 +2830,10 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 				heading: inspector?.querySelector('h3')?.textContent?.trim() ?? '',
 				kbdHint:
 					inspector?.querySelector('[data-inspector-keyboard-hint]')?.textContent?.trim() ?? '',
+				kbdHintDisplay: (() => {
+					const el = inspector?.querySelector('[data-inspector-keyboard-hint]');
+					return el ? window.getComputedStyle(el).display : '';
+				})(),
 				inBody: Boolean(
 					r && br && r.top >= br.top - 2 && r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
 				),
@@ -2513,6 +2852,11 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 		assert.equal(afterEnterSelect.selectedAriaPressed, 'true');
 		assert.ok(afterEnterSelect.heading.length > 0, `${modeLabel}: footer must render item title`);
 		assert.match(afterEnterSelect.kbdHint, /Enter[\s\S]*Escape/i);
+		if (modeLabel.startsWith('coarse-pointer')) {
+			assert.equal(afterEnterSelect.kbdHintDisplay, 'none');
+		} else {
+			assert.notEqual(afterEnterSelect.kbdHintDisplay, 'none');
+		}
 		assert.equal(
 			afterEnterSelect.inBody,
 			true,

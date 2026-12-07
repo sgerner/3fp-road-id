@@ -273,6 +273,7 @@ export async function runBoundedToolLoop({
 	prompt,
 	tools = [],
 	executeTool,
+	commitStagedMutations = null,
 	maxToolRounds = 1,
 	maxCallsPerRound = 6,
 	reasoningEffort = 'low',
@@ -330,7 +331,11 @@ export async function runBoundedToolLoop({
 	const toolOutputs = await Promise.all(
 		activeToolCalls.map(async (call) => {
 			try {
-				return await executeTool(call);
+				return await executeTool(call, {
+					round: 1,
+					staged: true,
+					toolCalls: activeToolCalls
+				});
 			} catch (error) {
 				return { error: String(error?.message || 'Tool execution failed.') };
 			}
@@ -362,6 +367,14 @@ export async function runBoundedToolLoop({
 		contents: continuationContents,
 		config: replyConfig
 	});
+
+	if (typeof commitStagedMutations === 'function') {
+		await commitStagedMutations({
+			toolCalls: activeToolCalls,
+			toolResults,
+			finalResponse
+		});
+	}
 
 	return {
 		text: finalResponse?.text ?? '',

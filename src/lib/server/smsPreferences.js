@@ -58,23 +58,66 @@ export function smsPreferenceShape(subscription, phone) {
  * `sms_subscriptions`.
  * @param {{
  *   smsBody?: Record<string, any> | null,
- *   existingSubscription?: Record<string, any> | null
+ *   existingSubscription?: Record<string, any> | null,
+ *   effectivePhone?: string,
+ *   hasPhoneInput?: boolean
  * }} [params]
  * @returns {boolean}
  */
-export function shouldProcessUnifiedSmsPayload({ smsBody, existingSubscription } = {}) {
+export function shouldProcessUnifiedSmsPayload({
+	smsBody,
+	existingSubscription,
+	effectivePhone,
+	hasPhoneInput = false
+} = {}) {
 	if (!smsBody || typeof smsBody !== 'object' || Array.isArray(smsBody)) {
 		return false;
 	}
-	if (existingSubscription) return true;
-	if (asSmsBoolean(smsBody.sms_consent ?? smsBody.smsConsent, false)) return true;
-	if (SMS_CATEGORY_KEYS.some((key) => asSmsBoolean(smsBody[key], false))) return true;
+	const hasConsent = asSmsBoolean(smsBody.sms_consent ?? smsBody.smsConsent, false);
+	const hasCategory = SMS_CATEGORY_KEYS.some((key) => asSmsBoolean(smsBody[key], false));
+	if (hasConsent || hasCategory) return true;
+
 	const useSeparatePhone = asSmsBoolean(
 		smsBody.use_separate_phone ?? smsBody.useSeparatePhone,
 		false
 	);
-	if (useSeparatePhone) return true;
-	return false;
+	if (!existingSubscription) {
+		return useSeparatePhone;
+	}
+	if (existingSubscription.status === 'active') {
+		return true;
+	}
+
+	let phoneProvided = false;
+	let rawPhone = '';
+	if (useSeparatePhone) {
+		phoneProvided = true;
+		rawPhone = String(smsBody.phone ?? '').trim();
+	} else if (effectivePhone !== undefined) {
+		if (hasPhoneInput || Boolean(effectivePhone)) {
+			phoneProvided = true;
+			rawPhone = String(effectivePhone ?? '').trim();
+		} else if (smsBody.phone !== undefined) {
+			phoneProvided = true;
+			rawPhone = String(smsBody.phone ?? '').trim();
+		}
+	} else if (smsBody.phone !== undefined) {
+		phoneProvided = true;
+		rawPhone = String(smsBody.phone ?? '').trim();
+	}
+
+	if (!phoneProvided) {
+		return false;
+	}
+	const existingPhone = normalizeSmsPhone(existingSubscription.phone_e164 || '');
+	if (!rawPhone) {
+		return Boolean(existingPhone);
+	}
+	const normalizedSubmitted = normalizeSmsPhone(rawPhone);
+	if (!normalizedSubmitted) {
+		return true;
+	}
+	return normalizedSubmitted !== existingPhone;
 }
 
 /**
@@ -132,20 +175,18 @@ export async function validateSmsPreferencesMutation({
 		body.sms_consent !== undefined || body.smsConsent !== undefined
 			? asSmsBoolean(body.sms_consent ?? body.smsConsent, false)
 			: null;
-	const rejoiningFromUnsubscribed =
-		existingSubscription?.status === 'unsubscribed' && explicitSmsConsent === true;
+	const rejoiningFromInactive =
+		existingSubscription?.status !== 'active' && explicitSmsConsent === true;
 	const categories = Object.fromEntries(
 		SMS_CATEGORY_KEYS.map((key) => [
 			key,
-			asSmsBoolean(
-				body[key],
-				rejoiningFromUnsubscribed ? false : existingSubscription?.[key] === true
-			)
+			asSmsBoolean(body[key], rejoiningFromInactive ? false : existingSubscription?.[key] === true)
 		])
 	);
 	const hasCategory = Object.values(categories).some(Boolean);
 	const hasNewlyEnabledCategory = SMS_CATEGORY_KEYS.some(
 		(key) =>
+			body[key] !== undefined &&
 			categories[key] === true &&
 			!(existingSubscription?.status === 'active' && existingSubscription?.[key] === true)
 	);
@@ -181,6 +222,14 @@ export async function validateSmsPreferencesMutation({
 		};
 	}
 
+	if (smsConsent && !hasCategory) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Select at least one SMS category before enabling SMS updates.'
+		};
+	}
+
 	if (!isExplicitProfilePhoneClear && (hasCategory || smsConsent) && !submittedPhone) {
 		return {
 			ok: false,
@@ -202,6 +251,12 @@ export async function validateSmsPreferencesMutation({
 	}
 
 	const activeRequested = Boolean(submittedPhone && smsConsent && hasCategory);
+	const categoriesForPlan =
+		!activeRequested && existingSubscription && existingSubscription.status !== 'active'
+			? Object.fromEntries(
+					SMS_CATEGORY_KEYS.map((key) => [key, existingSubscription[key] === true])
+				)
+			: categories;
 	const phoneForSubscription = isExplicitProfilePhoneClear
 		? ''
 		: submittedPhone || existingSubscription?.phone_e164 || '';
@@ -231,7 +286,7 @@ export async function validateSmsPreferencesMutation({
 			phoneProvided,
 			rawSubmittedPhone,
 			submittedPhone,
-			categories,
+			categories: categoriesForPlan,
 			smsConsent,
 			consentSource,
 			sourceProvided: body.source !== undefined,

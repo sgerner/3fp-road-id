@@ -111,8 +111,69 @@ test('importBtwPhxCalendar keeps venue separate from organizer labels and falls 
 
 	assert.equal(result.mapped.length, 2);
 	assert.equal(result.mapped[0].activity.start_location_name, '1427 E Southern Ave');
-	assert.equal(result.mapped[0].ride.external_event_url, 'https://spokes.example/rides');
+	assert.equal(result.mapped[0].ride.external_event_url, null);
+	assert.equal(result.mapped[0].ride.external_group_url, 'https://spokes.example/rides');
 	assert.equal(result.mapped[0].ride.external_organizer_name, 'Spokes on Southern');
 	assert.equal(result.mapped[1].activity.start_location_name, 'Cartel Roasting Co');
 	assert.equal(result.mapped[1].ride.is_no_drop, true);
+});
+
+test('parseBtwPhxCalendarData drops v5.airtableusercontent.com attachments on Summer Night Ride and unwraps Google redirect links', async () => {
+	const fetchHttp = async () =>
+		new Response(
+			JSON.stringify({
+				result: true,
+				value: [
+					sourceEvent({
+						id: 'btw-summer-night-ride',
+						title: 'Summer Night Ride',
+						location: 'Civic Space Park, 424 N Central Ave, Phoenix, AZ',
+						links: [
+							{
+								url: 'https://v5.airtableusercontent.com/v3/u/50/50/1770000000000/xyz/summer-night-flyer.jpg',
+								text: 'Flyer'
+							}
+						]
+					}),
+					sourceEvent({
+						id: 'btw-google-redirect-instagram',
+						title: 'Phoenix Downtempo',
+						location: 'Hance Park, Phoenix, AZ',
+						links: [
+							{
+								url: 'https://www.google.com/url?q=https%3A%2F%2Fwww.instagram.com%2Fphxdowntemporide%2F%3Futm_source%3Dcalendar%26fbclid%3DIwAR99&sa=D',
+								text: 'Phoenix Downtempo'
+							}
+						]
+					})
+				]
+			}),
+			{
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			}
+		);
+
+	/** @type {any} */
+	const result = await importBtwPhxCalendar(
+		{},
+		{
+			dryRun: true,
+			onlyNew: false,
+			requireGeocoding: false,
+			skipGeocoding: true,
+			skipImageUpload: true,
+			fetchHttp
+		}
+	);
+
+	assert.equal(result.mapped.length, 2);
+	assert.equal(result.mapped[0].ride.external_event_url, null);
+	assert.equal(result.mapped[0].ride.external_group_url, null);
+	assert.equal(result.mapped[1].ride.external_event_url, null);
+	assert.equal(
+		result.mapped[1].ride.external_group_url,
+		'https://www.instagram.com/phxdowntemporide/'
+	);
+	assert.equal(result.mapped[1].ride.external_organizer_name, 'Phoenix Downtempo');
 });

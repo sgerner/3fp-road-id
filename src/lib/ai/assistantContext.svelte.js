@@ -45,6 +45,13 @@ function createAssistantStore() {
 		return config;
 	});
 
+	const openRideContext = $derived.by(() => {
+		if (!discoverContext?.openRide || typeof discoverContext.openRide !== 'object') {
+			return null;
+		}
+		return discoverContext.openRide;
+	});
+
 	const hasPageMode = $derived(Boolean(pageConfig?.mode));
 
 	const activeMode = $derived(
@@ -73,7 +80,13 @@ function createAssistantStore() {
 		};
 	});
 
-	const discoveryModeMeta = $derived(getContextualModeDefaults('discover', { pathname }));
+	const discoveryModeMeta = $derived(
+		getContextualModeDefaults('discover', {
+			pathname,
+			openRide: openRideContext,
+			rideTitle: openRideContext?.title || ''
+		})
+	);
 
 	const activeModeMeta = $derived(
 		activeMode !== 'discover' && pageModeMeta ? pageModeMeta : discoveryModeMeta
@@ -156,6 +169,9 @@ function createAssistantStore() {
 		get discoverContext() {
 			return discoverContext;
 		},
+		get openRideContext() {
+			return openRideContext;
+		},
 		get hasPageMode() {
 			return hasPageMode;
 		},
@@ -194,6 +210,7 @@ const FALLBACK_STORE = {
 	pathname: '/',
 	pageConfig: null,
 	discoverContext: null,
+	openRideContext: null,
 	hasPageMode: false,
 	activeMode: 'discover',
 	modePreference: 'page',

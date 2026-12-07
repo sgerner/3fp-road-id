@@ -91,7 +91,9 @@ function createMockSupabase(fixtures = {}) {
 		queryLog.push(state);
 
 		const evaluate = () => {
-			let rows = (tables[tableName] || []).map((row) => ({ ...row }));
+			let rows = (tables[tableName] || []).map((row) =>
+				tableName === 'activity_events' ? { timezone: 'America/Phoenix', ...row } : { ...row }
+			);
 			for (const fn of state.filters) {
 				rows = rows.filter(fn);
 			}
@@ -470,7 +472,10 @@ test('route selection covers Road ID, donate, volunteer, get-involved, learn, le
 	const searchCases = [
 		{ message: 'Show volunteer shifts in Phoenix, AZ', expectedUrl: '/volunteer' },
 		{ message: 'Do you have cycling safety guides?', expectedUrl: '/learn' },
-		{ message: 'Find bike rides in Phoenix, AZ', expectedUrl: '/ride' },
+		{
+			message: 'Find bike rides in Phoenix, AZ',
+			expectedUrl: '/ride?state_region=AZ&city=Phoenix'
+		},
 		{ message: 'Where do cycling groups meet in Madison, WI?', expectedUrl: '/groups' }
 	];
 
@@ -572,7 +577,7 @@ test('two-turn guest ride search checks geo-IP on turn 1, then searches and rank
 
 	assert.equal(turn1.context.locationHint, 'Tucson, AZ');
 	assert.equal(turn1.context.locationSource, 'geo_ip');
-	assert.equal(turn1.navigationTarget?.url, '/ride');
+	assert.equal(turn1.navigationTarget?.url, '/ride?state_region=AZ&city=Tucson');
 	assert.equal(turn1.recommendations[0]?.url, '/ride/mount-lemmon-climb');
 	assert.ok(turn1.recommendations.every((rec) => !rec.url.includes('austin')));
 
@@ -591,7 +596,7 @@ test('two-turn guest ride search checks geo-IP on turn 1, then searches and rank
 
 	assert.equal(turn2.context.locationHint, 'Phoenix, AZ');
 	assert.equal(turn2.context.locationSource, 'chat');
-	assert.equal(turn2.navigationTarget?.url, '/ride');
+	assert.equal(turn2.navigationTarget?.url, '/ride?state_region=AZ&city=Phoenix');
 	assert.ok(turn2.recommendations.length >= 1);
 	assert.equal(turn2.recommendations[0].url, '/ride/downtown-phoenix-social-roll');
 	assert.ok(
@@ -1065,17 +1070,17 @@ test('runAssistantTurn ride search preserves scoring weights, recency and affini
 		[
 			{
 				id: 'ride-joined-affinity-soon',
-				subtitle: 'Square, 1 Main St · Tempe, AZ',
+				subtitle: 'Square · Tempe, AZ',
 				reason: 'Matches gravel, tempe.'
 			},
 			{
 				id: 'ride-title-mid',
-				subtitle: 'Depot, 200 Oak St',
+				subtitle: 'Depot',
 				reason: 'Matches gravel.'
 			},
 			{
 				id: 'ride-body-far',
-				subtitle: 'Trailhead, 100 Pine Rd',
+				subtitle: 'Trailhead',
 				reason: 'Matches gravel.'
 			}
 		]
@@ -1303,4 +1308,138 @@ test('executeTool returns rides, groups, and volunteer_events envelopes and assi
 		byName.search_volunteer_events.volunteer_events[0].url,
 		'/volunteer/phoenix-bike-valet'
 	);
+});
+
+test('ride searches exclude Thai Culture Curry [8 Days] and TCSD Beginner Triathlon Workout, collapse recurring series to earliest future start, sanitize Meetup subtitles, and preserve q/state_region/city in Browse Rides URL', async () => {
+	const now = new Date('2026-12-01T00:00:00Z');
+	const supabase = createMockSupabase({
+		groups: [
+			{
+				id: 'grp-phx',
+				slug: 'phoenix-spokes-people',
+				name: 'Phoenix Spokes People',
+				city: 'Phoenix',
+				state_region: 'AZ',
+				country: 'US',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'tour-overseas',
+				slug: 'thai-culture-curry-8-days',
+				title: 'Thai Culture Curry [8 Days]',
+				summary: 'Guided culinary cycling tour across Chiang Mai.',
+				description: 'All-inclusive cycling vacation.',
+				timezone: 'Asia/Bangkok',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Chiang Mai, Thailand',
+				next_occurrence_start: '2026-12-05T02:00:00Z',
+				host_group_id: null
+			},
+			{
+				id: 'tour-us-tz-spoof',
+				slug: 'thai-culture-curry-8-days-us',
+				title: 'Thai Culture Curry [8 Days]',
+				summary: 'Multi-day tour in Phoenix.',
+				description: '8 days in saddle.',
+				timezone: 'America/Phoenix',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Civic Space Park',
+				start_location_address: '424 N Central Ave, Phoenix, AZ',
+				next_occurrence_start: '2026-12-05T15:00:00Z',
+				host_group_id: 'grp-phx'
+			},
+			...Array.from({ length: 6 }, (_, idx) => ({
+				id: `workout-tri-${idx + 1}`,
+				slug: `tcsd-beginner-triathlon-workout-${idx + 1}`,
+				title: 'TCSD Beginner Triathlon Workout',
+				summary: 'Swim and brick workout in Phoenix.',
+				description: 'Social triathlon practice.',
+				timezone: 'America/Phoenix',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Meetup event',
+				start_location_address: '424 N Central Ave, Phoenix, AZ',
+				next_occurrence_start: `2026-12-0${(idx % 6) + 2}T15:00:00Z`,
+				host_group_id: 'grp-phx'
+			})),
+			{
+				id: 'series-late',
+				slug: 'monday-night-social-ride-3',
+				title: 'Monday Night Social Ride',
+				summary: 'Relaxed social no-drop cruise.',
+				description: 'Weekly social ride.',
+				timezone: 'America/Phoenix',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Cartel Roasting Co, 1 N 1st St, Phoenix, AZ 85004, USA',
+				next_occurrence_start: '2026-12-21T01:00:00Z',
+				ride_details: [{ external_organizer_name: 'Valley Night Riders' }],
+				host_group_id: null
+			},
+			{
+				id: 'series-earliest',
+				slug: 'monday-night-social-ride-1',
+				title: 'Monday Night Social Ride',
+				summary: 'Relaxed social no-drop cruise.',
+				description: 'Weekly social ride.',
+				timezone: 'America/Phoenix',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Cartel Roasting Co, 1 N 1st St, Phoenix, AZ 85004, USA',
+				next_occurrence_start: '2026-12-07T01:00:00Z',
+				ride_details: [{ external_organizer_name: 'Valley Night Riders' }],
+				host_group_id: null
+			},
+			{
+				id: 'series-mid',
+				slug: 'monday-night-social-ride-2',
+				title: 'Monday Night Social Ride',
+				summary: 'Relaxed social no-drop cruise.',
+				description: 'Weekly social ride.',
+				timezone: 'America/Phoenix',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Cartel Roasting Co, 1 N 1st St, Phoenix, AZ 85004, USA',
+				next_occurrence_start: '2026-12-14T01:00:00Z',
+				ride_details: [{ external_organizer_name: 'Valley Night Riders' }],
+				host_group_id: null
+			}
+		]
+	});
+
+	for (const pathname of ['/', '/ride']) {
+		const turn = await runAssistantTurn({
+			supabase,
+			pathname,
+			messages: [{ role: 'user', content: 'Find social rides in Phoenix, AZ' }],
+			aiModelOverride: null,
+			now
+		});
+
+		assert.equal(turn.navigationTarget?.url, '/ride?q=social&state_region=AZ&city=Phoenix');
+		assert.equal(turn.navigationTarget?.label, 'Browse Rides');
+		assert.ok(
+			turn.recommendations.every((rec) => !rec.title.includes('Thai Culture Curry')),
+			`Expected Thai Culture Curry [8 Days] to be excluded on ${pathname}`
+		);
+		assert.ok(
+			turn.recommendations.every((rec) => !rec.title.includes('TCSD Beginner Triathlon Workout')),
+			`Expected TCSD Beginner Triathlon Workout to be excluded on ${pathname}`
+		);
+		const socialSeriesRecs = turn.recommendations.filter(
+			(rec) => rec.title === 'Monday Night Social Ride'
+		);
+		assert.equal(socialSeriesRecs.length, 1);
+		assert.equal(socialSeriesRecs[0].url, '/ride/monday-night-social-ride-1');
+		assert.equal(socialSeriesRecs[0].subtitle, 'Cartel Roasting Co · Phoenix, AZ');
+		assert.ok(!String(socialSeriesRecs[0].subtitle).includes('Meetup event'));
+	}
 });

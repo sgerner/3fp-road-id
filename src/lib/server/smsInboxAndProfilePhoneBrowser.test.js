@@ -71,7 +71,7 @@ async function launchChromiumOrSkip(t) {
  * @type {{
  *   baseUrl: string,
  *   vite: import('vite').ViteDevServer,
- *   registerFixture: (route: 'messages' | 'profile', payload: any) => string,
+ *   registerFixture: (route: 'messages' | 'profile' | 'sms-sheet' | 'sms-inline', payload: any) => string,
  *   close: () => Promise<void>
  * } | null}
  */
@@ -84,7 +84,17 @@ before(async () => {
 			export const dev = true;
 			export const building = false;
 		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
 		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
@@ -123,6 +133,27 @@ before(async () => {
 				props: { data: window.__FIXTURE_DATA }
 			});
 			window.__TEST_READY = true;
+		`,
+		'virtual:sms-sheet-harness': `
+			import { mount, unmount } from 'svelte';
+			import '/src/app.css';
+			import SmsPreferencesSheet from '/src/lib/components/sms/SmsPreferencesSheet.svelte';
+			const instance = mount(SmsPreferencesSheet, {
+				target: document.getElementById('app'),
+				props: window.__FIXTURE_DATA || {}
+			});
+			window.__UNMOUNT_SMS_SHEET = () => unmount(instance);
+			window.__TEST_READY = true;
+		`,
+		'virtual:sms-inline-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import SmsInlineSection from '/src/lib/components/sms/SmsInlineSection.svelte';
+			mount(SmsInlineSection, {
+				target: document.getElementById('app'),
+				props: window.__FIXTURE_DATA || {}
+			});
+			window.__TEST_READY = true;
 		`
 	};
 
@@ -146,24 +177,48 @@ before(async () => {
 				return;
 			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (url.pathname === '/__test/messages' || url.pathname === '/__test/profile') {
+			if (
+				url.pathname === '/__test/messages' ||
+				url.pathname === '/__test/profile' ||
+				url.pathname === '/__test/sms-sheet' ||
+				url.pathname === '/__test/sms-inline'
+			) {
 				const id = url.searchParams.get('id') || '';
+				const headerHeight = Number(url.searchParams.get('header') || '0');
 				const entry = fixtures.get(id) || { payload: {} };
 				const serialized = JSON.stringify(entry.payload).replace(/</g, '\\u003c');
 				const virtualHarness =
 					url.pathname === '/__test/messages'
 						? 'virtual:messages-page-harness'
-						: 'virtual:profile-page-harness';
+						: url.pathname === '/__test/sms-sheet'
+							? 'virtual:sms-sheet-harness'
+							: url.pathname === '/__test/sms-inline'
+								? 'virtual:sms-inline-harness'
+								: 'virtual:profile-page-harness';
+				const stickyHeaderMarkup =
+					headerHeight > 0
+						? `<header class="app-header sticky top-0 z-50 bg-surface-950 text-surface-50 border-b-2 border-surface-800 flex items-center px-4 text-xs font-black tracking-widest uppercase" style="height:${headerHeight}px;box-sizing:border-box;">3 Feet Please</header>`
+						: '';
+				const sheetSpacers =
+					url.pathname === '/__test/sms-sheet'
+						? {
+								before: '<div style="height:260px"></div>',
+								after: '<div style="height:1600px"></div>'
+							}
+						: { before: '', after: '' };
 				const rawHtml = `<!doctype html>
-<html lang="en" data-theme="3fp" data-mode="dark" style="--app-header-height: 48px;">
+<html lang="en" data-theme="3fp" data-mode="dark" style="--app-header-height: ${headerHeight > 0 ? headerHeight : 48}px;">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<link rel="icon" href="data:," />
 </head>
-<body style="margin:0">
+<body class="app-shell" style="margin:0">
+	${stickyHeaderMarkup}
 	<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+		${sheetSpacers.before}
 		<div id="app"></div>
+		${sheetSpacers.after}
 	</main>
 	<script>window.__FIXTURE_DATA = ${serialized};</script>
 	<script type="module" src="/@id/__x00__${virtualHarness}"></script>
@@ -202,7 +257,12 @@ before(async () => {
 			}
 		},
 		optimizeDeps: {
-			entries: ['src/routes/messages/+page.svelte', 'src/routes/profile/+page.svelte']
+			entries: [
+				'src/routes/messages/+page.svelte',
+				'src/routes/profile/+page.svelte',
+				'src/lib/components/sms/SmsPreferencesSheet.svelte',
+				'src/lib/components/sms/SmsInlineSection.svelte'
+			]
 		},
 		plugins: [
 			{
@@ -591,6 +651,825 @@ test('/profile#sms-heading without a saved primary phone renders visible <input 
 		assert.equal(await smsPanel.isVisible(), true);
 		assert.equal(await telInput.isVisible(), true);
 		assert.equal(await page.locator('[role="alert"]').count(), 0);
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+/**
+ * Waits until smooth or instant window scrolling settles.
+ * @param {import('playwright').Page} page
+ */
+async function waitForScrollSettle(page) {
+	await page.evaluate(async () => {
+		let last = window.scrollY;
+		let stable = 0;
+		for (let i = 0; i < 90; i += 1) {
+			await new Promise((r) => requestAnimationFrame(r));
+			const cur = window.scrollY;
+			if (Math.abs(cur - last) < 0.5) {
+				stable += 1;
+				if (stable >= 6) break;
+			} else {
+				stable = 0;
+			}
+			last = cur;
+		}
+	});
+}
+
+test('mobile /profile viewports (320x568, 360x800, 375x667) prevent pillar/QR clipping, keep clean tablist visible & save bar static, align #sms/#road-id below 77px header, and center/focus cross-tab invalid fields', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	try {
+		const fixtureId = sharedHarness.registerFixture('profile', {
+			currentUser: {
+				id: '00000000-0000-4000-8000-000000000320',
+				email: 'alexandria.rivera@3fp.org',
+				user_metadata: { full_name: 'Alexandria Montgomery-Rivera' }
+			},
+			profile: {
+				user_id: '00000000-0000-4000-8000-000000000320',
+				full_name: 'Alexandria Montgomery-Rivera',
+				email: 'alexandria.rivera@3fp.org',
+				phone: '+14805550199',
+				avatar_url: '',
+				bio: 'Tempe daily commuter'
+			},
+			context: {
+				location: 'Tempe, AZ',
+				home_location: { label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 },
+				interests: ['Commuting'],
+				recommendation_focus: ['rides']
+			},
+			recommendationOptions: [
+				{ value: 'rides', label: 'Community Rides', description: 'Local rides.' }
+			],
+			interestSuggestions: ['Commuting', 'Gravel'],
+			smsPreferences: {
+				phone: '+14805550199',
+				status: 'paused',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			},
+			hasSmsSubscription: false,
+			roadIdProfile: null,
+			safetyProfile: {
+				blood_type: '',
+				allergies: '',
+				medication: ''
+			},
+			emergencyContacts: [],
+			linkedCodes: [],
+			claimedCode: null,
+			claimStatus: null,
+			publicOrigin: 'https://3fp.org'
+		});
+
+		const viewports = [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		];
+
+		for (const viewport of viewports) {
+			const context = await browser.newContext({
+				viewport,
+				hasTouch: true,
+				isMobile: true
+			});
+			const page = await context.newPage();
+			const profileUrl = `${sharedHarness.baseUrl}/__test/profile?id=${fixtureId}&header=77`;
+
+			await page.goto(profileUrl, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+			// 1. Clean initial load: tablist inside viewport, static save bar, 0px pillar clipping, 0px radius
+			const cleanMetrics = await page.evaluate(() => {
+				const tablist = document.querySelector('[role="tablist"]');
+				const tlRect = tablist?.getBoundingClientRect();
+				const saveBar = document.getElementById('profile-sticky-save-bar');
+				const pillars = Array.from(
+					document.querySelectorAll('section[aria-labelledby="profile-heading"] .grid > div')
+				)
+					.filter((el) => /Discovery|Medical|Contacts|Bracelets/i.test(el.textContent || ''))
+					.map((el) => ({
+						text: (el.textContent || '').trim().replace(/\s+/g, ' '),
+						clientWidth: el.clientWidth,
+						scrollWidth: el.scrollWidth
+					}));
+				const hasRounded = Array.from(document.querySelectorAll('#app *')).some(
+					(el) => parseFloat(getComputedStyle(el).borderTopLeftRadius || '0') > 0
+				);
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					viewportHeight: window.innerHeight,
+					tablistTop: tlRect?.top ?? -1,
+					tablistBottom: tlRect?.bottom ?? 9999,
+					saveBarPosition: saveBar ? getComputedStyle(saveBar).position : '',
+					pillars,
+					hasRounded
+				};
+			});
+
+			assert.equal(cleanMetrics.docScrollWidth <= cleanMetrics.viewportWidth, true);
+			assert.ok(
+				cleanMetrics.tablistTop >= 77 && cleanMetrics.tablistBottom <= cleanMetrics.viewportHeight,
+				`Expected tablist inside ${viewport.width}x${viewport.height}, got top=${cleanMetrics.tablistTop} bottom=${cleanMetrics.tablistBottom}`
+			);
+			assert.equal(cleanMetrics.saveBarPosition, 'static');
+			assert.equal(cleanMetrics.pillars.length, 4);
+			for (const pillar of cleanMetrics.pillars) {
+				assert.ok(
+					pillar.scrollWidth <= pillar.clientWidth,
+					`Readiness pillar clipped at ${viewport.width}x${viewport.height}: ${JSON.stringify(pillar)}`
+				);
+			}
+			assert.equal(cleanMetrics.hasRounded, false);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && viewport.width !== 360) {
+				await page.screenshot({
+					path: `/tmp/profile-mobile-clean-${viewport.width}x${viewport.height}.png`
+				});
+			}
+
+			// 2. Activating #road-id keeps tablist >= 77px, QR button unclipped, and keyboard roving tabs working
+			await page.locator('a[href="#road-id"]').click();
+			await waitForScrollSettle(page);
+			const roadIdCheck = await page.evaluate(() => {
+				const tablist = document.querySelector('[role="tablist"]');
+				const qrBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
+					/Generate Digital QR Code/i.test(btn.textContent || '')
+				);
+				return {
+					tablistTop: tablist?.getBoundingClientRect().top ?? -1,
+					activeElementId: document.activeElement?.id ?? '',
+					qrClientWidth: qrBtn?.clientWidth ?? 0,
+					qrScrollWidth: qrBtn?.scrollWidth ?? 9999
+				};
+			});
+			assert.ok(
+				roadIdCheck.tablistTop >= 77,
+				`Expected #road-id tablist top >= 77 at ${viewport.width}x${viewport.height}, got ${roadIdCheck.tablistTop}`
+			);
+			assert.equal(roadIdCheck.activeElementId, 'road-id');
+			assert.ok(
+				roadIdCheck.qrClientWidth > 0 && roadIdCheck.qrScrollWidth <= roadIdCheck.qrClientWidth,
+				`Generate Digital QR Code clipped at ${viewport.width}x${viewport.height}`
+			);
+
+			if (viewport.width === 375) {
+				await page.locator('#tab-road-id').focus();
+				await page.keyboard.press('Home');
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-profile');
+				await page.keyboard.press('ArrowRight');
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-sms');
+				await page.keyboard.press('End');
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-road-id');
+				await page.keyboard.press('ArrowLeft');
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-sms');
+			}
+
+			// 3. Direct /profile#sms navigation keeps tablist >= 77px and all coarse SMS controls >= 44px
+			const smsPage = await context.newPage();
+			await smsPage.goto(`${profileUrl}#sms`, { waitUntil: 'networkidle' });
+			await smsPage.waitForFunction(() => Boolean(window.__TEST_READY));
+			await waitForScrollSettle(smsPage);
+			const smsHashMetrics = await smsPage.evaluate(() => {
+				const tablist = document.querySelector('[role="tablist"]');
+				const panelSms = document.getElementById('panel-sms');
+				const controls = Array.from(
+					panelSms?.querySelectorAll('a, input[role="switch"], input[type="checkbox"]') ?? []
+				).map((el) => ({
+					tag: el.tagName,
+					id: el.id || el.textContent?.trim() || '',
+					height: el.getBoundingClientRect().height
+				}));
+				return {
+					tablistTop: tablist?.getBoundingClientRect().top ?? -1,
+					controls
+				};
+			});
+			assert.ok(
+				smsHashMetrics.tablistTop >= 77,
+				`Expected /profile#sms tablist top >= 77 at ${viewport.width}x${viewport.height}, got ${smsHashMetrics.tablistTop}`
+			);
+			assert.ok(smsHashMetrics.controls.length >= 8);
+			for (const ctrl of smsHashMetrics.controls) {
+				assert.ok(
+					ctrl.height >= 44,
+					`Expected >=44px SMS control on /profile#sms (${ctrl.id}), got ${ctrl.height}`
+				);
+			}
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && viewport.width === 375) {
+				await smsPage.screenshot({ path: '/tmp/profile-mobile-sms-hash-375x667.png' });
+			}
+			await smsPage.close();
+
+			// 4. Cross-tab saveProfile validation from Profile tab: invalid SMS phone, consent box, and contact draft
+			await page.goto(profileUrl, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(window.__TEST_READY));
+			await page.locator('#tab-sms').click();
+			await page.locator('#sms-separate-phone-switch').click();
+			await page.locator('#sms-mobile-phone').fill('123');
+			await page
+				.locator('#panel-sms')
+				.getByRole('switch', { name: /Ride reminders/i })
+				.click();
+			await page.locator('#tab-profile').click();
+			await page.locator('#profile-unified-save-button').click();
+			await waitForScrollSettle(page);
+
+			const checkCenteredAndFocused = async (expectedTabId, expectedFieldId) => {
+				const metrics = await page.evaluate((fieldId) => {
+					const el = document.getElementById(fieldId);
+					const rect = el?.getBoundingClientRect();
+					const saveBar = document.getElementById('profile-sticky-save-bar');
+					const sbRect = saveBar?.getBoundingClientRect();
+					return {
+						selectedTabId: document.querySelector('[role="tab"][aria-selected="true"]')?.id ?? '',
+						activeElementId: document.activeElement?.id ?? '',
+						saveBarPosition: saveBar ? getComputedStyle(saveBar).position : '',
+						top: rect?.top ?? -1,
+						bottom: rect?.bottom ?? 9999,
+						center: rect ? (rect.top + rect.bottom) / 2 : -1,
+						viewportHeight: window.innerHeight,
+						saveBarTop: sbRect?.top ?? window.innerHeight
+					};
+				}, expectedFieldId);
+				assert.equal(metrics.selectedTabId, expectedTabId);
+				assert.equal(metrics.activeElementId, expectedFieldId);
+				assert.equal(metrics.saveBarPosition, 'sticky');
+				assert.ok(
+					metrics.top >= 77 && metrics.bottom <= metrics.saveBarTop,
+					`Expected ${expectedFieldId} unobstructed at ${viewport.width}x${viewport.height}, got ${JSON.stringify(metrics)}`
+				);
+				assert.ok(
+					Math.abs(metrics.center - metrics.viewportHeight / 2) <= 75,
+					`Expected ${expectedFieldId} centered near ${metrics.viewportHeight / 2}, got ${metrics.center}`
+				);
+			};
+
+			await checkCenteredAndFocused('tab-sms', 'sms-mobile-phone');
+
+			// Valid SMS phone, missing consent checkbox -> centers & focuses #sms-consent-checkbox
+			await page.locator('#sms-mobile-phone').fill('(480) 555-0144');
+			await page.locator('#tab-profile').click();
+			await page.locator('#profile-unified-save-button').click();
+			await waitForScrollSettle(page);
+			await checkCenteredAndFocused('tab-sms', 'sms-consent-checkbox');
+
+			// Check consent, leave partial emergency contact draft -> centers & focuses #new-emergency-contact-phone
+			await page.locator('#sms-consent-checkbox').check();
+			await page.locator('#tab-road-id').click();
+			await page.locator('#new-emergency-contact-name').fill('Jordan Contact');
+			await page.locator('#tab-profile').click();
+			await page.locator('#profile-unified-save-button').click();
+			await waitForScrollSettle(page);
+			await checkCenteredAndFocused('tab-road-id', 'new-emergency-contact-phone');
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && viewport.width === 375) {
+				await page.screenshot({ path: '/tmp/profile-mobile-validation-focus-375x667.png' });
+			}
+
+			await context.close();
+		}
+
+		// Also verify prefers-reduced-motion: reduce uses instant scroll without delay
+		const rmContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true,
+			reducedMotion: 'reduce'
+		});
+		const rmPage = await rmContext.newPage();
+		await rmPage.goto(`${sharedHarness.baseUrl}/__test/profile?id=${fixtureId}&header=77`, {
+			waitUntil: 'networkidle'
+		});
+		await rmPage.waitForFunction(() => Boolean(window.__TEST_READY));
+		await rmPage.locator('#tab-road-id').click();
+		await rmPage.locator('#new-emergency-contact-name').fill('Reduced Motion');
+		await rmPage.locator('#tab-profile').click();
+		await rmPage.locator('#profile-unified-save-button').click();
+		const rmInstant = await rmPage.evaluate(() => {
+			const el = document.getElementById('new-emergency-contact-phone');
+			const r = el?.getBoundingClientRect();
+			return {
+				activeId: document.activeElement?.id ?? '',
+				top: r?.top ?? -1,
+				bottom: r?.bottom ?? 9999
+			};
+		});
+		assert.equal(rmInstant.activeId, 'new-emergency-contact-phone');
+		assert.ok(rmInstant.top >= 77 && rmInstant.bottom < 560);
+		await rmContext.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/switches/checkboxes >=44px, lock window.scrollY on open dialog, and restore overflow across all close/unmount paths', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	try {
+		const sheetFixtureId = sharedHarness.registerFixture('sms-sheet', {});
+		const inlineFixtureId = sharedHarness.registerFixture('sms-inline', {
+			categories: [
+				{
+					key: 'volunteer_reminders',
+					label: 'Volunteer shift reminders',
+					description: 'Upcoming shifts you sign up for.'
+				},
+				{
+					key: 'admin_messages',
+					label: 'Coordinator updates',
+					description: 'Messages from event organizers.'
+				}
+			],
+			preferences: {
+				phone: '+14805550199',
+				status: 'unsubscribed',
+				volunteer_reminders: false,
+				admin_messages: false
+			},
+			selected: { volunteer_reminders: true },
+			phone: '(480) 555-0199',
+			consentChecked: false,
+			showPhoneInput: true,
+			standalone: true
+		});
+
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		]) {
+			const context = await browser.newContext({
+				viewport,
+				hasTouch: true,
+				isMobile: true
+			});
+			const page = await context.newPage();
+
+			await page.route('**/api/sms/preferences', async (route) => {
+				if (route.request().method() === 'GET') {
+					await route.fulfill({
+						status: 200,
+						contentType: 'application/json',
+						body: JSON.stringify({
+							preferences: {
+								phone: '+14805550199',
+								status: 'unsubscribed',
+								ride_reminders: false,
+								admin_messages: false
+							},
+							consentText:
+								'By checking this box, I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help. Additional disclosure paragraph to ensure vertical dialog overflow on compact mobile screens.'
+						})
+					});
+					return;
+				}
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						preferences: {
+							phone: '+14805550199',
+							status: 'active',
+							ride_reminders: true,
+							admin_messages: false
+						}
+					})
+				});
+			});
+
+			await page.goto(`${sharedHarness.baseUrl}/__test/sms-sheet?id=${sheetFixtureId}&header=77`, {
+				waitUntil: 'networkidle'
+			});
+			await page.waitForFunction(() => Boolean(window.__TEST_READY));
+			await page.waitForSelector('button[aria-haspopup="dialog"]:not([disabled])');
+
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+				window.scrollTo(0, 180);
+			});
+			await page.locator('button[aria-haspopup="dialog"]').click();
+
+			const sheetMetrics = await page.evaluate(() => {
+				const dialog = document.querySelector('dialog[open]');
+				const controls = Array.from(
+					document.querySelectorAll(
+						'#app a, #app input[role="switch"], #app input[type="checkbox"]'
+					)
+				).map((el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						tag: el.tagName,
+						label: (el.textContent || el.className || '').trim().slice(0, 32),
+						width: r.width,
+						height: r.height
+					};
+				});
+				const hasRounded = Array.from(document.querySelectorAll('#app *')).some(
+					(el) => parseFloat(getComputedStyle(el).borderTopLeftRadius || '0') > 0
+				);
+				return {
+					dialogOpen: Boolean(dialog),
+					htmlOverflow: document.documentElement.style.overflow,
+					scrollYBeforeWheel: window.scrollY,
+					controls,
+					hasRounded
+				};
+			});
+
+			assert.equal(sheetMetrics.dialogOpen, true);
+			assert.equal(sheetMetrics.htmlOverflow, 'hidden');
+			assert.equal(sheetMetrics.hasRounded, false);
+			assert.ok(sheetMetrics.controls.length >= 6);
+			for (const ctrl of sheetMetrics.controls) {
+				assert.ok(
+					ctrl.height >= 44,
+					`Expected >=44px control in SmsPreferencesSheet at ${viewport.width}x${viewport.height}: ${JSON.stringify(ctrl)}`
+				);
+			}
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && viewport.width === 375) {
+				await page.screenshot({ path: '/tmp/sms-preferences-sheet-mobile-375x667.png' });
+			}
+
+			// Scrolling the open SMS modal moves window.scrollY by 0px
+			await page.mouse.move(viewport.width / 2, viewport.height / 2);
+			await page.mouse.wheel(0, 500);
+			await page.mouse.wheel(0, -500);
+			await page.waitForTimeout(80);
+			const scrollYAfterWheel = await page.evaluate(() => window.scrollY);
+			assert.equal(scrollYAfterWheel - sheetMetrics.scrollYBeforeWheel, 0);
+
+			// 1. Close button restores prior document.documentElement.style.overflow ('clip')
+			await page.getByRole('button', { name: 'Close SMS preferences' }).click();
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// 2. Escape (cancel) restores overflow
+			await page.locator('button[aria-haspopup="dialog"]').click();
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.keyboard.press('Escape');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// 3. Backdrop click restores overflow
+			await page.locator('button[aria-haspopup="dialog"]').click();
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.mouse.click(2, 2);
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// 4. Save submission restores overflow
+			await page.locator('button[aria-haspopup="dialog"]').click();
+			await page.locator('dialog input[role="switch"]').first().click();
+			await page.locator('dialog input.sms-consent-box').check();
+			await page.locator('dialog button[type="submit"]').click();
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// 5. Unmounting while open restores overflow
+			await page.locator('button[aria-haspopup="dialog"]').click();
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_SMS_SHEET());
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// Verify SmsInlineSection coarse-pointer touch targets >= 44px and 0px horizontal overflow
+			const inlinePage = await context.newPage();
+			await inlinePage.goto(
+				`${sharedHarness.baseUrl}/__test/sms-inline?id=${inlineFixtureId}&header=77`,
+				{ waitUntil: 'networkidle' }
+			);
+			await inlinePage.waitForFunction(() => Boolean(window.__TEST_READY));
+			const inlineMetrics = await inlinePage.evaluate(() => {
+				const controls = Array.from(
+					document.querySelectorAll('#app a, #app input[type="checkbox"]')
+				).map((el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						tag: el.tagName,
+						label: (el.textContent || el.className || '').trim().slice(0, 32),
+						width: r.width,
+						height: r.height
+					};
+				});
+				const hasRounded = Array.from(document.querySelectorAll('#app *')).some(
+					(el) => parseFloat(getComputedStyle(el).borderTopLeftRadius || '0') > 0
+				);
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					controls,
+					hasRounded
+				};
+			});
+			assert.equal(inlineMetrics.docScrollWidth <= inlineMetrics.viewportWidth, true);
+			assert.equal(inlineMetrics.hasRounded, false);
+			assert.ok(inlineMetrics.controls.length >= 6);
+			for (const ctrl of inlineMetrics.controls) {
+				assert.ok(
+					ctrl.height >= 44,
+					`Expected >=44px control in SmsInlineSection at ${viewport.width}x${viewport.height}: ${JSON.stringify(ctrl)}`
+				);
+			}
+			await inlinePage.close();
+			await context.close();
+		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('/profile#sms gates inactive switches, renders flat paused and STOP guidance, and focuses offending tabs on client and HTTP 400/409 errors', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	const harness = sharedHarness;
+	if (!browser || !harness) return;
+
+	/** @param {'paused' | 'unsubscribed'} status */
+	const makeInactiveProfileFixture = (status) =>
+		harness.registerFixture('profile', {
+			currentUser: {
+				id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				email: `${status}@3fp.org`,
+				user_metadata: { full_name: 'Jordan Marquez' }
+			},
+			profile: {
+				user_id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				full_name: 'Jordan Marquez',
+				email: `${status}@3fp.org`,
+				phone: '+14805550177',
+				avatar_url: '',
+				bio: 'Tempe commuter'
+			},
+			context: {
+				location: 'Tempe, AZ',
+				home_location: { label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 },
+				interests: ['Commuting'],
+				recommendation_focus: ['rides']
+			},
+			recommendationOptions: [
+				{ value: 'rides', label: 'Community Rides', description: 'Local rides.' }
+			],
+			interestSuggestions: ['Commuting', 'Gravel'],
+			smsPreferences: {
+				phone: '+14805550177',
+				status,
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: true
+			},
+			hasSmsSubscription: true,
+			roadIdProfile: {
+				user_id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				full_name: null,
+				phone: null,
+				has_explicit_name: false,
+				has_explicit_phone: false,
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'None known'
+			},
+			safetyProfile: {
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'None known'
+			},
+			emergencyContacts: [
+				{
+					id: 1,
+					contact_name: 'Sam Marquez',
+					contact_phone: '+14805550188',
+					contact_relationship: 'Partner'
+				}
+			],
+			linkedCodes: [{ code: 'BAND2026', created_at: '2026-11-01T00:00:00Z' }],
+			claimedCode: null,
+			claimStatus: null,
+			publicOrigin: 'https://3fp.org'
+		});
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+
+		// 1. Paused subscription: all 4 category switches render unchecked with square flat paused callout
+		const pausedFixtureId = makeInactiveProfileFixture('paused');
+		await page.goto(`${harness.baseUrl}/__test/profile?id=${pausedFixtureId}#sms`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		const smsPanel = page.locator('#panel-sms');
+		await smsPanel.waitFor({ state: 'visible' });
+
+		const pausedStatusCallout = smsPanel.locator('[role="status"]');
+		await pausedStatusCallout.waitFor({ state: 'visible' });
+		const pausedText = await pausedStatusCallout.innerText();
+		assert.match(pausedText, /SMS updates paused/i);
+		assert.match(pausedText, /Select at least one category, check consent below, and save/i);
+
+		const pausedRadius = await pausedStatusCallout.evaluate(
+			(el) => getComputedStyle(el).borderRadius
+		);
+		assert.equal(pausedRadius, '0px', 'Paused status callout must use 0px square Lane Lines edges');
+		assert.equal(await page.locator('#profile-unified-save-button').count(), 1);
+
+		const categoryNames = [
+			/Ride reminders/i,
+			/Volunteer shift reminders/i,
+			/Ride and volunteer admin messages/i,
+			/Bike valet coordination/i
+		];
+		for (const label of categoryNames) {
+			const toggle = smsPanel.getByRole('switch', { name: label });
+			assert.equal(await toggle.isChecked(), false);
+			assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+		}
+		assert.equal(
+			await smsPanel.getByRole('checkbox', { name: /I agree to receive recurring/i }).isChecked(),
+			false
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-paused.png' });
+		}
+
+		// 2. Unsubscribed (STOP) subscription: all 4 category switches unchecked, updated STOP guidance,
+		//    off-tab zero-category consent client validation focuses #tab-sms, and server 400/409 focus targetTab
+		const stopFixtureId = makeInactiveProfileFixture('unsubscribed');
+		let nextServerOutcome = /** @type {'ok' | 'road-id-400' | 'sms-409'} */ ('road-id-400');
+		let putCalls = 0;
+
+		await page.route('**/api/profile', async (route) => {
+			if (route.request().method() !== 'PUT') {
+				await route.continue();
+				return;
+			}
+			putCalls += 1;
+			const reqBody = route.request().postDataJSON();
+			if (nextServerOutcome === 'road-id-400') {
+				await route.fulfill({
+					status: 400,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						error: 'Enter a valid emergency contact phone number.',
+						targetTab: 'road-id'
+					})
+				});
+				return;
+			}
+			if (nextServerOutcome === 'sms-409') {
+				await route.fulfill({
+					status: 409,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						error: 'That mobile number is already associated with another account.',
+						targetTab: 'sms'
+					})
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					profile: {
+						user_id: '00000000-0000-4000-8000-000000000302',
+						full_name: reqBody.full_name,
+						email: 'unsubscribed@3fp.org',
+						phone: '+14805550177',
+						avatar_url: '',
+						bio: reqBody.bio
+					},
+					context: {
+						location: 'Tempe, AZ',
+						home_location: { label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 },
+						interests: ['Commuting'],
+						recommendation_focus: ['rides']
+					},
+					smsPreferences: {
+						phone: '+14805550177',
+						status: 'unsubscribed',
+						ride_reminders: true,
+						volunteer_reminders: true,
+						admin_messages: true,
+						bike_valet_messages: true
+					},
+					hasSmsSubscription: true,
+					roadIdProfile: {
+						user_id: '00000000-0000-4000-8000-000000000302',
+						full_name: null,
+						phone: null,
+						has_explicit_name: false,
+						has_explicit_phone: false,
+						blood_type: 'O+',
+						allergies: reqBody.safety.allergies,
+						medication: 'None known'
+					},
+					safetyProfile: {
+						blood_type: 'O+',
+						allergies: reqBody.safety.allergies,
+						medication: 'None known'
+					},
+					emergencyContacts: reqBody.safety.emergency_contacts,
+					linkedCodes: [{ code: 'BAND2026', created_at: '2026-11-01T00:00:00Z' }]
+				})
+			});
+		});
+
+		await page.goto(`${harness.baseUrl}/__test/profile?id=${stopFixtureId}#sms`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		const stopStatusCallout = smsPanel.locator('[role="status"]');
+		await stopStatusCallout.waitFor({ state: 'visible' });
+		const stopText = await stopStatusCallout.innerText();
+		assert.match(stopText, /SMS opted out via STOP/i);
+		assert.match(stopText, /select at least one category, check consent below, and save/i);
+		for (const label of categoryNames) {
+			assert.equal(await smsPanel.getByRole('switch', { name: label }).isChecked(), false);
+		}
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-unsubscribed.png' });
+		}
+
+		// Check consent with zero categories, move to Emergency ID tab, and click Save -> client focuses the first category
+		const consentCheckbox = smsPanel.getByRole('checkbox', {
+			name: /I agree to receive recurring/i
+		});
+		await consentCheckbox.check();
+		await page.locator('#tab-road-id').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+
+		await page.locator('#profile-unified-save-button').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		assert.equal(putCalls, 0, 'Client zero-category consent check must block PUT /api/profile');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'sms-ride-reminders',
+			'Off-tab client SMS validation must focus the first category'
+		);
+		assert.match(
+			await page.locator('[role="alert"]').first().innerText(),
+			/at least one SMS category/i
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-zero-category-validation.png' });
+		}
+
+		// Uncheck consent and make a Profile edit while staying on #panel-profile; server HTTP 400 with targetTab: 'road-id' switches & focuses #tab-road-id
+		await consentCheckbox.uncheck();
+		await page.locator('#tab-profile').click();
+		await page.locator('#panel-profile').waitFor({ state: 'visible' });
+		await page.locator('#panel-profile textarea').fill('Updated Tempe commuter bio');
+
+		nextServerOutcome = 'road-id-400';
+		await page.locator('#profile-unified-save-button').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'tab-road-id',
+			'Off-tab server HTTP 400 must switch to targetTab and transfer keyboard focus'
+		);
+
+		// From #panel-road-id, server HTTP 409 switches & focuses #tab-sms
+		nextServerOutcome = 'sms-409';
+		await page.locator('#profile-unified-save-button').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'sms-separate-phone-switch',
+			'Off-tab server HTTP 409 must focus the SMS phone control'
+		);
+
+		// Saving Emergency ID allergy edits from #panel-road-id while unsubscribed succeeds with HTTP 200 and keeps switches unchecked
+		await page.locator('#tab-road-id').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+		await page.locator('#panel-road-id').getByRole('button', { name: 'Penicillin' }).click();
+		nextServerOutcome = 'ok';
+		await page.locator('#profile-unified-save-button').click();
+		await page.waitForFunction(() =>
+			document.body.innerText
+				.toLowerCase()
+				.includes('profile, sms preferences, and emergency id saved.')
+		);
+
+		await page.locator('#tab-sms').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		for (const label of categoryNames) {
+			assert.equal(await smsPanel.getByRole('switch', { name: label }).isChecked(), false);
+		}
 
 		await context.close();
 	} finally {

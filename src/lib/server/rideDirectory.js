@@ -1,5 +1,5 @@
 import { inferRideCountry } from './proximity.js';
-import { resolveExternalRideMetadata } from './ridePayload.js';
+import { normalizeExternalEventUrl, resolveExternalRideMetadata } from './ridePayload.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
@@ -102,15 +102,20 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		? (activity.ride_details[0] ?? null)
 		: (activity.ride_details ?? null);
 	const resolvedExternal = resolveExternalRideMetadata(activity, rawRideDetails);
+	const normalizedExternalGroupUrl = normalizeExternalEventUrl(rawRideDetails?.external_group_url);
 	const projected = projectRideReadFields(activity);
 	const rideDetails = projected.rideDetails
 		? {
 				...projected.rideDetails,
 				external_event_url: resolvedExternal.external_event_url,
+				...(rawRideDetails && 'external_group_url' in rawRideDetails
+					? { external_group_url: normalizedExternalGroupUrl }
+					: {}),
 				external_organizer_name: resolvedExternal.external_organizer_name
 			}
 		: null;
 	const externalEventUrl = resolvedExternal.external_event_url;
+	const externalGroupUrl = normalizedExternalGroupUrl;
 	const externalOrganizerName = resolvedExternal.external_organizer_name;
 	const sourceEventId = activity.source_event_id ?? null;
 	const embeddedOccurrences = activity.upcoming_occurrences ?? activity.activity_occurrences;
@@ -125,6 +130,8 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		sourceEventId,
 		external_event_url: externalEventUrl,
 		externalEventUrl,
+		external_group_url: externalGroupUrl,
+		externalGroupUrl,
 		external_organizer_name: externalOrganizerName,
 		externalOrganizerName,
 		title: activity.title,
@@ -301,9 +308,25 @@ function emptyResult(effectiveCeiling) {
 }
 
 function normalizeMaterializedRideRow(row) {
-	const rideDetails = row?.ride_details_json ?? null;
+	const rawRideDetails = row?.ride_details_json ?? null;
+	const resolvedExternal = resolveExternalRideMetadata(row, rawRideDetails);
+	const externalGroupUrl = normalizeExternalEventUrl(rawRideDetails?.external_group_url);
+	const rideDetails = rawRideDetails
+		? {
+				...rawRideDetails,
+				external_event_url: resolvedExternal.external_event_url,
+				...('external_group_url' in rawRideDetails ? { external_group_url: externalGroupUrl } : {}),
+				external_organizer_name: resolvedExternal.external_organizer_name
+			}
+		: null;
 	return {
 		id: row.id,
+		external_event_url: resolvedExternal.external_event_url,
+		externalEventUrl: resolvedExternal.external_event_url,
+		external_group_url: externalGroupUrl,
+		externalGroupUrl,
+		external_organizer_name: resolvedExternal.external_organizer_name,
+		externalOrganizerName: resolvedExternal.external_organizer_name,
 		title: row.title,
 		slug: row.slug,
 		summary: row.summary,

@@ -805,11 +805,8 @@ test('WeeklyRides import populates venue, external registration URL, organizer, 
 		mapped.activity.description,
 		/Event link:|WeeklyRides listing:|More information:/i
 	);
-	assert.equal(mapped.ride.external_event_url, 'https://www.nccyclocross.com/');
-	assert.equal(
-		mapped.ride.external_group_url,
-		'https://www.weeklyrides.com/index.php/rides-events/9343-nccx-2026-cyclo-cross-series-ncgp-46348'
-	);
+	assert.equal(mapped.ride.external_event_url, null);
+	assert.equal(mapped.ride.external_group_url, 'https://www.nccyclocross.com/');
 	assert.equal(mapped.ride.external_organizer_name, 'NC Cyclocross');
 	assert.equal(mapped.ride.pace_notes, null);
 });
@@ -859,7 +856,8 @@ test('BTWPHX and seed imports store external organizer/url without overwriting v
 		'Come join us for our annual fall beginner bikepacking trip!'
 	);
 	assert.doesNotMatch(mapped.activity.description, /More information:/i);
-	assert.equal(mapped.ride.external_event_url, 'https://www.instagram.com/p/example-rar/');
+	assert.equal(mapped.ride.external_event_url, null);
+	assert.equal(mapped.ride.external_group_url, 'https://www.instagram.com/p/example-rar/');
 	assert.equal(mapped.ride.external_organizer_name, 'RAR Tucson');
 	assert.equal(mapped.ride.pace_notes, null);
 });
@@ -1233,11 +1231,12 @@ test('rideDirectory search and row normalization resolve legacy external metadat
 	);
 	assert.equal(result.data[0].externalOrganizerName, 'One Love Cycling');
 
-	// Once migrated, explicit nulls on ride_details must NOT resurrect legacy source_event_id links.
+	// Once claimed, explicit nulls on ride_details must NOT resurrect legacy source_event_id links.
 	const clearedMigrated = resolveExternalRideMetadata(
 		{
 			source_event_id: 'https://www.meetup.com/one-love-cycling/events/99/',
 			slug: 'meetup-morning-tempo-ride',
+			host_user_id: 'host-1',
 			description: 'Tempo pace ride'
 		},
 		{
@@ -1249,6 +1248,29 @@ test('rideDirectory search and row normalization resolve legacy external metadat
 		external_event_url: null,
 		external_organizer_name: null
 	});
+
+	// Unclaimed migrated rides with null external URL columns recover inline trailing URLs (Phoenix Downtempo).
+	assert.deepEqual(
+		resolveExternalRideMetadata(
+			{
+				source_event_id: 'btwphx-phoenix-downtempo',
+				slug: 'phoenix-downtempo',
+				host_user_id: null,
+				host_group_id: null,
+				description:
+					'Easy social pace around downtown Phoenix. Details: https://www.instagram.com/phxdowntemporide/'
+			},
+			{
+				external_event_url: null,
+				external_group_url: null,
+				external_organizer_name: null
+			}
+		),
+		{
+			external_event_url: 'https://www.instagram.com/phxdowntemporide/',
+			external_organizer_name: null
+		}
+	);
 
 	// Native rides (no source_event_id) and venue names not in address must not synthesize external metadata.
 	assert.deepEqual(
