@@ -7,6 +7,28 @@ export const SMS_CATEGORY_BY_KIND = Object.freeze({
 	admin: 'admin_messages',
 	bike_valet: 'bike_valet_messages'
 });
+export const SMS_CATEGORY_CANCEL_SPECS = Object.freeze([
+	Object.freeze({
+		category: 'ride_reminders',
+		kind: 'ride_reminder',
+		reason: 'Cancelled because ride reminders were turned off.'
+	}),
+	Object.freeze({
+		category: 'volunteer_reminders',
+		kind: 'volunteer_reminder',
+		reason: 'Cancelled because volunteer reminders were turned off.'
+	}),
+	Object.freeze({
+		category: 'admin_messages',
+		kind: 'admin',
+		reason: 'Cancelled because admin messages were turned off.'
+	}),
+	Object.freeze({
+		category: 'bike_valet_messages',
+		kind: 'bike_valet',
+		reason: 'Cancelled because bike valet messages were turned off.'
+	})
+]);
 
 const STOP_KEYWORDS = new Set(['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit', 'arret']);
 const HELP_KEYWORDS = new Set(['help', 'info', 'support']);
@@ -163,6 +185,125 @@ export function subscriptionAllowsSms(subscription, { kind, phoneE164 } = {}) {
 	if (phoneE164 && subscription.phone_e164 !== phoneE164) return false;
 	const category = kind ? SMS_CATEGORY_BY_KIND[kind] : undefined;
 	return !category || subscription[category] === true;
+}
+
+/**
+ * Computes reply eligibility for a managed SMS thread from its status and
+ * latest matching `sms_subscriptions` row.
+ * @param {Record<string, any> | null | undefined} thread
+ * @param {Record<string, any> | null | undefined} subscription
+ * @returns {{
+ *   can_reply: boolean,
+ *   reason: 'eligible' | 'unsubscribed' | 'paused' | 'blocked' | 'category_disabled' | 'thread_closed' | 'not_subscribed',
+ *   subscription_status: string | null,
+ *   required_category: string
+ * }}
+ */
+export function resolveSmsThreadReplyEligibility(thread, subscription) {
+	const replyKind = resolveSmsThreadReplyKind(thread);
+	const requiredCategory = SMS_CATEGORY_BY_KIND[replyKind] || 'admin_messages';
+	const threadStatus = cleanText(thread?.status, 40).toLowerCase() || 'open';
+	const phoneE164 = cleanText(thread?.phone_e164, 64);
+	const rawSubStatus = cleanText(subscription?.status, 40).toLowerCase();
+	const subscriptionStatus = rawSubStatus || null;
+
+	if (
+		!subscription ||
+		(phoneE164 && subscription.phone_e164 && subscription.phone_e164 !== phoneE164)
+	) {
+		return {
+			can_reply: false,
+			reason: threadStatus !== 'open' ? 'thread_closed' : 'not_subscribed',
+			subscription_status: null,
+			required_category: requiredCategory
+		};
+	}
+
+	if (subscriptionStatus === 'unsubscribed') {
+		return {
+			can_reply: false,
+			reason: 'unsubscribed',
+			subscription_status: 'unsubscribed',
+			required_category: requiredCategory
+		};
+	}
+
+	if (subscriptionStatus === 'paused') {
+		return {
+			can_reply: false,
+			reason: 'paused',
+			subscription_status: 'paused',
+			required_category: requiredCategory
+		};
+	}
+
+	if (subscriptionStatus === 'blocked') {
+		return {
+			can_reply: false,
+			reason: 'blocked',
+			subscription_status: 'blocked',
+			required_category: requiredCategory
+		};
+	}
+
+	if (subscriptionStatus !== 'active') {
+		return {
+			can_reply: false,
+			reason: 'not_subscribed',
+			subscription_status: subscriptionStatus,
+			required_category: requiredCategory
+		};
+	}
+
+	if (!subscriptionAllowsSms(subscription, { kind: replyKind, phoneE164 })) {
+		return {
+			can_reply: false,
+			reason: 'category_disabled',
+			subscription_status: 'active',
+			required_category: requiredCategory
+		};
+	}
+
+	if (threadStatus !== 'open') {
+		return {
+			can_reply: false,
+			reason: 'thread_closed',
+			subscription_status: 'active',
+			required_category: requiredCategory
+		};
+	}
+
+	return {
+		can_reply: true,
+		reason: 'eligible',
+		subscription_status: 'active',
+		required_category: requiredCategory
+	};
+}
+
+/**
+ * Maps internal `enqueueSms` rejection codes to plain-language sentences without
+ * exposing raw snake_case tokens.
+ * @param {string | null | undefined} reason
+ * @param {{ kind?: string }} [options]
+ * @returns {string}
+ */
+export function formatSmsRejectionReason(reason, { kind = 'admin' } = {}) {
+	const normalized = cleanText(reason, 80).toLowerCase();
+	if (normalized === 'not_subscribed') {
+		return 'This recipient is not subscribed to 3FP SMS updates. Replies stay disabled until they text START or re-enable SMS updates at 3fp.org/profile#sms.';
+	}
+	if (normalized === 'category_disabled') {
+		const categoryLabel = kind === 'bike_valet' ? 'bike valet SMS messages' : 'admin SMS messages';
+		return `This recipient has turned off ${categoryLabel}. They can re-enable that category at 3fp.org/profile#sms.`;
+	}
+	if (normalized === 'daily_limit') {
+		return 'This recipient has reached the daily SMS limit. Try again tomorrow.';
+	}
+	if (normalized === 'invalid_phone') {
+		return 'This conversation does not have a valid mobile number for SMS replies.';
+	}
+	return 'This SMS reply could not be queued right now.';
 }
 
 export function shouldApplySmsStatus(currentStatus, nextStatus) {

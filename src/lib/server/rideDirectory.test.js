@@ -1887,3 +1887,224 @@ test('loadMonthCalendarEvents paginates dense months across PostgREST row caps a
 		/calendar occurrence batch failed/
 	);
 });
+
+test('queryPublishedUpcomingRides MV path enforces tour exclusion, US timezone/country scope, external_organizer_name search, and chunked reads', async () => {
+	const mvRows = [
+		{
+			id: 'mv-us-club',
+			title: 'Greater Dallas Saturday Ride',
+			slug: 'greater-dallas-saturday-ride',
+			summary: 'No-drop club ride',
+			description: 'Meet at White Rock Lake',
+			timezone: 'America/Chicago',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'White Rock Lake',
+			start_location_address: '8300 E Lawther Dr, Dallas, TX 75218',
+			start_latitude: 32.82,
+			start_longitude: -96.72,
+			next_occurrence_start: '2026-12-12T14:00:00.000Z',
+			next_occurrence_end: '2026-12-12T16:30:00.000Z',
+			recurrence_enabled: true,
+			group_json: null,
+			ride_details_json: {
+				external_organizer_name: 'Greater Dallas Bicyclists',
+				external_group_url: 'https://www.meetup.com/greater-dallas-bicyclists/'
+			},
+			difficulty_levels_json: [{ id: 1, name: 'Casual', slug: 'casual' }],
+			riding_disciplines_json: [{ id: 10, name: 'Road', slug: 'road' }],
+			search_text: 'greater dallas saturday ride no-drop club ride white rock lake dallas tx'
+		},
+		{
+			id: 'mv-commercial-tour',
+			title: 'Alps Luxury Cycling Tour (7 days)',
+			slug: 'alps-luxury-cycling-tour',
+			summary: 'Guided multi-day bike tour',
+			description: 'Supported 7-day vacation package with hotel transfers',
+			timezone: 'America/Denver',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Denver',
+			start_location_address: 'Denver, CO',
+			start_latitude: 39.73,
+			start_longitude: -104.99,
+			next_occurrence_start: '2026-12-13T15:00:00.000Z',
+			next_occurrence_end: '2026-12-20T15:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: [],
+			search_text: 'alps luxury cycling tour guided multi-day bike tour denver co'
+		},
+		{
+			id: 'mv-non-us-canada',
+			title: 'Toronto Waterfront Spin',
+			slug: 'toronto-waterfront-spin',
+			summary: 'Morning lakefront ride',
+			description: 'Meet at Harbourfront',
+			timezone: 'America/New_York',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Harbourfront',
+			start_location_address: '235 Queens Quay W, Toronto, ON M5J 2G8, Canada',
+			start_latitude: 43.6387,
+			start_longitude: -79.3817,
+			next_occurrence_start: '2026-12-14T13:00:00.000Z',
+			next_occurrence_end: '2026-12-14T15:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: [],
+			search_text: 'toronto waterfront spin harbourfront toronto on canada'
+		},
+		{
+			id: 'mv-non-us-eu',
+			title: 'London Thames Loop',
+			slug: 'london-thames-loop',
+			summary: 'Evening ride',
+			description: 'River path',
+			timezone: 'Europe/London',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Westminster',
+			start_location_address: 'London, UK',
+			start_latitude: 51.5,
+			start_longitude: -0.12,
+			next_occurrence_start: '2026-12-15T18:00:00.000Z',
+			next_occurrence_end: '2026-12-15T20:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: [],
+			search_text: 'london thames loop westminster london uk'
+		}
+	];
+
+	/** @type {Array<{ table: string, ors: string[], range: [number, number] | null }>} */
+	const mvCalls = [];
+	const mvSupabase = {
+		/** @param {string} table */
+		from(table) {
+			/** @type {string[]} */
+			const ors = [];
+			/** @type {[number, number] | null} */
+			let range = null;
+			const chain = {
+				select() {
+					return chain;
+				},
+				gte() {
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				is() {
+					return chain;
+				},
+				contains() {
+					return chain;
+				},
+				/** @param {string} expr */
+				or(expr) {
+					ors.push(expr);
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				/**
+				 * @param {number} from
+				 * @param {number} to
+				 */
+				range(from, to) {
+					range = [from, to];
+					return chain;
+				},
+				/**
+				 * @param {(value: any) => any} resolve
+				 * @param {(reason?: any) => any} reject
+				 */
+				then(resolve, reject) {
+					return Promise.resolve()
+						.then(() => {
+							mvCalls.push({ table, ors: [...ors], range });
+							if (table !== 'ride_directory_upcoming_mv') {
+								throw new Error(`Unexpected fallback table ${table}`);
+							}
+							let filtered = mvRows.slice();
+							const expr = ors[0] || '';
+							if (expr.includes('ride_details_json->>external_organizer_name.ilike.')) {
+								const m = /ride_details_json->>external_organizer_name\.ilike\."%(.+?)%"/.exec(
+									expr
+								);
+								const term = (m?.[1] || '').toLowerCase();
+								filtered = filtered.filter(
+									(row) =>
+										row.search_text.includes(term) ||
+										String(row.ride_details_json?.external_organizer_name ?? '')
+											.toLowerCase()
+											.includes(term)
+								);
+							}
+							const [from, to] = range ?? [0, filtered.length - 1];
+							return {
+								data: filtered.slice(from, to + 1),
+								count: filtered.length,
+								error: null
+							};
+						})
+						.then(resolve, reject);
+				}
+			};
+			return chain;
+		}
+	};
+
+	// Default US scope excludes commercial tours, Europe/London, and Toronto (Canada despite America/New_York)
+	const usResult = await queryPublishedUpcomingRides(mvSupabase, new URLSearchParams(), {
+		nowIso: '2026-12-07T00:00:00.000Z',
+		useMaterializedView: true,
+		chunkSize: 2
+	});
+	assert.deepEqual(
+		usResult.data.map((r) => r.id),
+		['mv-us-club']
+	);
+	assert.equal(usResult.count, 1);
+	assert.ok(mvCalls.length >= 2, 'Expected chunked MV pagination');
+	assert.ok(mvCalls.every((c) => c.table === 'ride_directory_upcoming_mv'));
+
+	// scope=global includes non-US rides while still excluding commercial tours
+	const globalResult = await queryPublishedUpcomingRides(
+		mvSupabase,
+		new URLSearchParams('scope=global'),
+		{
+			nowIso: '2026-12-07T00:00:00.000Z',
+			useMaterializedView: true
+		}
+	);
+	assert.deepEqual(
+		globalResult.data.map((r) => r.id),
+		['mv-us-club', 'mv-non-us-canada', 'mv-non-us-eu']
+	);
+
+	// Search matches ride_details_json->>external_organizer_name even when absent from search_text
+	const orgSearchResult = await queryPublishedUpcomingRides(
+		mvSupabase,
+		new URLSearchParams('search=Greater Dallas Bicyclists'),
+		{
+			nowIso: '2026-12-07T00:00:00.000Z',
+			useMaterializedView: true
+		}
+	);
+	assert.deepEqual(
+		orgSearchResult.data.map((r) => r.id),
+		['mv-us-club']
+	);
+	const lastOr = mvCalls[mvCalls.length - 1]?.ors[0] || '';
+	assert.match(lastOr, /ride_details_json->>external_organizer_name\.ilike\./);
+});

@@ -2007,16 +2007,17 @@
 <div class="printable-roster-table">
 	<h1>{event?.title ?? 'Event'} Volunteers</h1>
 	<table>
+		<caption class="sr-only">{event?.title ?? 'Event'} volunteer roster</caption>
 		<thead>
 			<tr>
-				<th>Shift</th>
-				<th>Name</th>
-				<th>Phone</th>
-				<th>Emergency Contact</th>
+				<th scope="col">Shift</th>
+				<th scope="col">Name</th>
+				<th scope="col">Phone</th>
+				<th scope="col">Emergency Contact</th>
 				{#if orderedCustomQuestions.questions.length > 0}
-					<th>Responses</th>
+					<th scope="col">Responses</th>
 				{/if}
-				<th>Check In</th>
+				<th scope="col">Check In</th>
 			</tr>
 		</thead>
 		<tbody>

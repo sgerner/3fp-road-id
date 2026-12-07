@@ -140,6 +140,15 @@ case "\${1:-}" in
 		fi
 		if [[ "\$format" == '{{.Image}}' ]]; then
 			cat "\$state_dir/current-image"
+		elif [[ "\$format" == *'org.opencontainers.image.revision'* ]]; then
+			img="\$(cat "\$state_dir/current-image")"
+			if [[ -f "\$state_dir/image-rev-\$img" ]]; then
+				cat "\$state_dir/image-rev-\$img"
+			else
+				printf '\\n'
+			fi
+		elif [[ "\$format" == *'supabase_default'* ]]; then
+			printf '172.18.0.10\\n'
 		else
 			touch "\$state_dir/health-poll-seen"
 			cat "\$state_dir/container-health"
@@ -160,6 +169,9 @@ case "\${1:-}" in
 					build_count=\$(( \$(cat "\$state_dir/build-count" 2>/dev/null || echo 0) + 1 ))
 					printf '%s\n' "\$build_count" > "\$state_dir/build-count"
 					printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/tagged-image"
+					if [[ -n "\${GIT_COMMIT:-}" ]]; then
+						printf '%s\n' "\$GIT_COMMIT" > "\$state_dir/image-rev-sha256:image-\$build_count"
+					fi
 					rm -f "\$state_dir/build-in-progress"
 					exit 0
 					;;
@@ -437,8 +449,40 @@ EOF
 	git -C "$scratch/work" config user.email 'farin-test@example.com'
 	cp "$repo_root/ops/farin/compose.yaml" "$scratch/work/ops/farin/compose.yaml"
 	cp "$repo_root/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/deploy-release.sh"
-	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/compose.yaml"
-	git -C "$scratch/work" add ops/farin/compose.yaml ops/farin/deploy-release.sh
+	cat > "$scratch/work/ops/farin/verify-host-headers.sh" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+printf 'verify-host-headers %s\n' "\$*" >> "\$state_dir/verify.log"
+mode="\$(cat "\$state_dir/verify-mode" 2>/dev/null || echo 'ok')"
+if [[ "\$*" == *'--connect-url'* && "\$mode" == 'fail-stage1-headers' ]]; then
+	printf 'FAIL: simulated stage 1 header failure\n' >&2
+	exit 1
+fi
+if [[ "\$*" != *'--connect-url'* && "\$mode" == 'fail-stage2-headers' ]]; then
+	printf 'FAIL: simulated stage 2 header failure\n' >&2
+	exit 1
+fi
+printf '[PASS] mock verify-host-headers\n'
+EOF
+	cat > "$scratch/work/ops/farin/verify-farin-ingress.sh" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+printf 'verify-farin-ingress %s\n' "\$*" >> "\$state_dir/verify.log"
+mode="\$(cat "\$state_dir/verify-mode" 2>/dev/null || echo 'ok')"
+if [[ "\$*" == *'--connect-url'* && "\$mode" == 'fail-stage1-ingress' ]]; then
+	printf 'FAIL: simulated stage 1 ingress failure\n' >&2
+	exit 1
+fi
+if [[ "\$*" != *'--connect-url'* && "\$mode" == 'fail-stage2-ingress' ]]; then
+	printf 'FAIL: simulated stage 2 ingress failure\n' >&2
+	exit 1
+fi
+printf '[PASS] mock verify-farin-ingress\n'
+EOF
+	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/compose.yaml" "$scratch/work/ops/farin/verify-host-headers.sh" "$scratch/work/ops/farin/verify-farin-ingress.sh"
+	git -C "$scratch/work" add ops/farin/compose.yaml ops/farin/deploy-release.sh ops/farin/verify-host-headers.sh ops/farin/verify-farin-ingress.sh
 	git -C "$scratch/work" commit --quiet -m 'v1 release'
 	local v1_sha
 	v1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
@@ -901,6 +945,43 @@ PY
 	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'rollback restored intermediate m1 image on 3fp-web'
 	assert_eq "$(cat "$scratch/state/tagged-image")" "$m1_image" 'rollback restored intermediate m1 image on 3fp-road-id:farin'
 	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'rollback preserved b4 as prior 3fp-road-id:rollback tag'
+
+	# 18. Stage 1 container verification failure triggers rollback before advancing state.
+	printf '# stage1-fail\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'stage 1 regression'
+	local s1_sha
+	s1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/rollback-tags.log"
+	printf 'fail-stage1-ingress\n' > "$scratch/state/verify-mode"
+	local s1_rc=0 s1_err=''
+	s1_err="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s1_rc=$?
+	assert_eq "$s1_rc" '1' 'Stage 1 ingress failure exit code'
+	assert_contains "$s1_err" 'Container route and ingress verification failed; restoring the previous image.' 'Stage 1 rollback message'
+	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'Stage 1 rollback restored m1 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'Stage 1 rollback restored b4 on 3fp-road-id:rollback'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'Stage 1 rollback kept last-successful-commit at m1'
+
+	# 19. Stage 2 public failure leaves 3fp-web running without advancing state, and retry preserves committed rollback lineage.
+	rm -f "$scratch/state/rollback-tags.log"
+	printf 'fail-stage2-ingress\n' > "$scratch/state/verify-mode"
+	local s2_rc=0 s2_err=''
+	s2_err="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s2_rc=$?
+	assert_eq "$s2_rc" '1' 'Stage 2 ingress failure exit code'
+	assert_contains "$s2_err" 'Leaving 3fp-web running without rollback or advancing last-successful-commit' 'Stage 2 remediation message'
+	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
+		fail 'Stage 2 failure must not roll back 3fp-web image'
+	fi
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'Stage 2 failure kept last-successful-commit at m1'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$m1_image" 'Stage 2 failure kept m1 on 3fp-road-id:rollback'
+
+	printf 'ok\n' > "$scratch/state/verify-mode"
+	local s2_retry_out=''
+	s2_retry_out="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	assert_eq "$s2_retry_out" "Deployed refs/heads/main at $s1_sha." 'Stage 2 retry stdout'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$s1_sha" 'Stage 2 retry promoted last-successful-commit'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$m1_image" 'Stage 2 retry preserved committed m1 image on 3fp-road-id:rollback'
 }
 
 if [[ "${1:-}" == '--inside-namespace' ]]; then

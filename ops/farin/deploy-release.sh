@@ -13,6 +13,9 @@ readonly local_health_attempts=10
 readonly local_health_delay_seconds=2
 readonly public_health_attempts=12
 readonly public_health_delay_seconds=5
+readonly public_verify_attempts=5
+readonly public_verify_delay_seconds=5
+readonly public_origin_ip='45.142.194.24'
 readonly lock_wait_seconds=1800
 readonly image_name='3fp-road-id:farin'
 readonly rollback_image_name='3fp-road-id:rollback'
@@ -478,6 +481,81 @@ verify_health() {
 	return 0
 }
 
+verify_container_release() {
+	if [[ ! -f "$compose_directory/verify-host-headers.sh" || ! -f "$compose_directory/verify-farin-ingress.sh" ]]; then
+		printf 'Farin verification scripts are missing from %s.\n' "$compose_directory" >&2
+		return 1
+	fi
+
+	local container_ip=''
+	container_ip="$(docker inspect --format '{{with index .NetworkSettings.Networks "supabase_default"}}{{.IPAddress}}{{end}}' 3fp-web 2>/dev/null || true)"
+	if [[ -z "$container_ip" ]]; then
+		printf 'Failed to resolve 3fp-web IP address on supabase_default.\n' >&2
+		return 1
+	fi
+
+	local container_connect_url=''
+	if [[ "$container_ip" == *:* ]]; then
+		container_connect_url="http://[${container_ip}]:3000"
+	else
+		container_connect_url="http://${container_ip}:3000"
+	fi
+
+	if ! bash "$compose_directory/verify-host-headers.sh" \
+		--connect-url "$container_connect_url" \
+		--hosts '3fp.org,www.3fp.org' \
+		--forwarded-proto https >&2; then
+		return 1
+	fi
+
+	if ! bash "$compose_directory/verify-farin-ingress.sh" \
+		--connect-url "$container_connect_url" \
+		--hosts '3fp.org,www.3fp.org' \
+		--forwarded-proto https \
+		--check-container 3fp-web \
+		--skip-header-matrix >&2; then
+		return 1
+	fi
+
+	return 0
+}
+
+run_public_verification_with_retries() {
+	local label="$1"
+	shift
+	local attempt
+	for ((attempt = 1; attempt <= public_verify_attempts; attempt++)); do
+		if "$@" >&2; then
+			return 0
+		fi
+		if ((attempt < public_verify_attempts)); then
+			printf '%s attempt %d/%d failed; retrying in %ss.\n' \
+				"$label" "$attempt" "$public_verify_attempts" "$public_verify_delay_seconds" >&2 || true
+			sleep "$public_verify_delay_seconds" >/dev/null 2>&1 9>&- &
+			health_sleep_pid=$!
+			wait "$health_sleep_pid" || true
+			health_sleep_pid=''
+		fi
+	done
+	printf '%s failed after %d attempts. Leaving 3fp-web running without rollback or advancing last-successful-commit; inspect Caddy (/root/wazi2/ops/Caddyfile) and Cloudflare edge routing.\n' \
+		"$label" "$public_verify_attempts" >&2 || true
+	return 1
+}
+
+verify_public_release() {
+	if ! run_public_verification_with_retries 'Public host header verification' \
+		bash "$compose_directory/verify-host-headers.sh" https://3fp.org https://www.3fp.org; then
+		return 1
+	fi
+
+	if ! run_public_verification_with_retries 'Public Farin ingress verification' \
+		bash "$compose_directory/verify-farin-ingress.sh" https://3fp.org https://www.3fp.org --origin-ip "$public_origin_ip" --skip-header-matrix; then
+		return 1
+	fi
+
+	return 0
+}
+
 rollback() {
 	local reason="${1:-Deployment health check failed}"
 	local exit_code="${2:-1}"
@@ -740,9 +818,21 @@ run_post_checkout() {
 
 	migrate_turnstile_env_to_production "$build_env_file" "$production_env_file"
 
-	previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+	local running_image=''
+	local running_revision=''
+	running_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
 	prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
-	if [[ -n "$previous_image" ]]; then
+	if [[ -n "$running_image" ]]; then
+		running_revision="$(docker inspect --format '{{if .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}' 3fp-web 2>/dev/null || true)"
+		if [[ -n "$previous_commit" && -n "$running_revision" && "$running_revision" != 'unknown' && "$running_revision" != '<no value>' && "$running_revision" != "$previous_commit" ]]; then
+			previous_image="$prior_rollback_image"
+		else
+			previous_image="$running_image"
+		fi
+	else
+		previous_image="$prior_rollback_image"
+	fi
+	if [[ -n "$previous_image" && "$previous_image" != "$prior_rollback_image" ]]; then
 		docker image tag "$previous_image" "$rollback_image_name"
 		rollback_tag_pinned=true
 	fi
@@ -763,6 +853,10 @@ run_post_checkout() {
 		rollback 'Deployment health check failed' 1
 	fi
 
+	if ! verify_container_release; then
+		rollback 'Container route and ingress verification failed' 1
+	fi
+
 	local permissions_policy_count
 	permissions_policy_count="$(grep -Eic '^permissions-policy[[:space:]]*:' "$health_headers" || true)"
 	cleanup_health_headers
@@ -777,6 +871,14 @@ run_post_checkout() {
 
 	if ! sync_3fp_microsite_config; then
 		rollback 'Failed to sync 3-feet-please site config' 1
+	fi
+
+	if ! verify_public_release; then
+		cutover_started=false
+		checkout_modified=false
+		build_started=false
+		rollback_tag_pinned=false
+		exit 1
 	fi
 
 	if ! commit_deployment_state; then

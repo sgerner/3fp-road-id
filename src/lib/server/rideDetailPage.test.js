@@ -261,8 +261,28 @@ test('ride detail template deduplicates stats and claim controls, guards empty r
 	assert.match(unclaimedMarkup, /\{#if claimError\}/);
 
 	// Only the hero primary RSVP / Log in to RSVP action branches use px-7 py-4
+	assert.match(heroMarkup, /\bpx-7\s+py-4\b/);
 	const [, afterHeroEnd] = source.split('<!-- UNCLAIMED CALLOUT -->');
 	assert.doesNotMatch(afterHeroEnd || '', /\bpx-7\s+py-4\b/);
+
+	// Shared RSVP participation actions and error alert snippets are defined once and rendered in all three bars
+	const [, templateMarkup = ''] = source.split('</script>');
+	assert.equal((templateMarkup.match(/\{#snippet rideParticipationActions\(/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/\{#snippet rsvpErrorAlert\(/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/submitRsvp\(/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/Log in to RSVP/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/Saving…/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/\{#if rsvpError\}/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/\{#if selectedCalendarLinks\.googleUrl\}/g) || []).length, 1);
+	assert.equal((templateMarkup.match(/\{#if selectedCalendarLinks\.icsUrl\}/g) || []).length, 1);
+	assert.match(
+		templateMarkup,
+		/\{#snippet rsvpErrorAlert\([^)]*\)\}[\s\S]*?<p\s+role="alert"[\s\S]*?\{\/snippet\}/
+	);
+	assert.equal((templateMarkup.match(/\{@render rideParticipationActions\(/g) || []).length, 3);
+	assert.equal((templateMarkup.match(/\{@render rsvpErrorAlert\(/g) || []).length, 3);
+	assert.match(heroMarkup, /id="ride-rsvp-actions"[\s\S]*?\{@render rideParticipationActions\(/);
+	assert.match(heroMarkup, /\{@render rsvpErrorAlert\([\s\S]*?\bm-0\b/);
 
 	// Ride Details removes repeated stats and wraps Pace, Surface, and Bike suitability in {#if} guards
 	const [, afterDetailsStart] = source.split('<!-- Ride Details -->');
@@ -295,14 +315,14 @@ test('ride detail template deduplicates stats and claim controls, guards empty r
 	assert.doesNotMatch(occurrencesSection, /renderLinkifiedText/);
 	assert.match(occurrencesOnlyMarkup, /data-testid="desktop-occurrence-actions"/);
 	assert.match(occurrencesOnlyMarkup, /\bhidden\b[\s\S]*?\bmd:flex\b/);
-	assert.match(occurrencesOnlyMarkup, /submitRsvp\(/);
-	assert.match(occurrencesOnlyMarkup, /open-login/);
-	assert.match(occurrencesOnlyMarkup, /\{#if rsvpError\}/);
-	assert.match(occurrencesOnlyMarkup, /selectedCalendarLinks\.googleUrl/);
-	assert.match(occurrencesOnlyMarkup, /selectedCalendarLinks\.icsUrl/);
+	assert.match(occurrencesOnlyMarkup, /\{@render rsvpErrorAlert\(/);
+	assert.match(occurrencesOnlyMarkup, /\{@render rideParticipationActions\(/);
 
-	// Mobile sticky bar keeps md:hidden and AccessibleMapShell preserves props
-	assert.match(source, /data-testid="sticky-ride-rsvp-bar"[\s\S]*?class="[^"]*\bmd:hidden\b[^"]*"/);
+	// Mobile sticky bar keeps md:hidden, renders shared snippets with compact calendar labels, and AccessibleMapShell preserves props
+	assert.match(
+		source,
+		/data-testid="sticky-ride-rsvp-bar"[\s\S]*?class="[^"]*\bmd:hidden\b[^"]*"[\s\S]*?\{@render rsvpErrorAlert\([\s\S]*?\{@render rideParticipationActions\([\s\S]*?googleLabel:\s*'Google'[\s\S]*?icsLabel:\s*'\.ICS'/
+	);
 	assert.match(
 		source,
 		/<AccessibleMapShell[\s\S]*?regionLabel=\{`Start location map for \$\{activity\?\.title \|\| 'this ride'\}`\}[\s\S]*?lazy[\s\S]*?lazyRootMargin="200px"[\s\S]*?center=\{\[Number\(mapLatitude\), Number\(mapLongitude\)\]\}[\s\S]*?zoom=\{13\}[\s\S]*?staticMarker=\{\{ lat: mapLatitude, lng: mapLongitude \}\}/
@@ -439,6 +459,20 @@ test('SSR renders populated claimed ride with hero stats, optional spec rows, Ho
 	assert.equal(findElements(doc, (el) => el.attribs?.id === 'hosting-heading').length, 1);
 	assert.match(body, /href="\/groups\/tempe-bicycle-action-group"/);
 	assert.equal(body.includes('Participant list'), false);
+
+	// Hero RSVP button includes disabled opacity and cursor styles alongside Leave ride state
+	const heroActions = findElements(doc, (el) => el.attribs?.id === 'ride-rsvp-actions');
+	assert.equal(heroActions.length, 1);
+	const heroRsvpButton = findElements(
+		heroActions[0],
+		(el) => el.name === 'button' && /Leave ride/.test(getTextContent(el))
+	);
+	assert.equal(heroRsvpButton.length, 1);
+	const heroRsvpClasses = classTokens(heroRsvpButton[0].attribs?.class);
+	assert.equal(heroRsvpClasses.has('disabled:cursor-not-allowed'), true);
+	assert.equal(heroRsvpClasses.has('disabled:opacity-60'), true);
+	assert.equal(heroRsvpClasses.has('px-7'), true);
+	assert.equal(heroRsvpClasses.has('py-4'), true);
 
 	// Desktop occurrence actions reflect active RSVP ('Leave ride' + "You're in")
 	const desktopBars = findElements(
@@ -1305,6 +1339,12 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 		/** @type {Array<Record<string, any>>} */
 		const rsvpPosts = [];
 		let smsPreferencesFetchCount = 0;
+		/** @type {null | (() => void)} */
+		let releaseNextRsvp = null;
+		let holdNextRsvp = false;
+		let failNextRsvp = false;
+		/** @type {null | (() => void)} */
+		let notifyRsvpReceived = null;
 
 		server = createHttpServer((req, res) => {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -1341,17 +1381,33 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 				req.on('end', () => {
 					const parsed = JSON.parse(raw || '{}');
 					rsvpPosts.push(parsed);
-					res.writeHead(200, { 'content-type': 'application/json' });
-					res.end(
-						JSON.stringify({
-							data: {
-								id: 'rsvp-6',
-								user_id: 'rider-7',
-								status: parsed.status,
-								participant_name: 'Casey Rider'
-							}
-						})
-					);
+					const sendResponse = () => {
+						if (failNextRsvp) {
+							failNextRsvp = false;
+							res.writeHead(500, { 'content-type': 'application/json' });
+							res.end(JSON.stringify({ error: 'Could not save RSVP.' }));
+							return;
+						}
+						res.writeHead(200, { 'content-type': 'application/json' });
+						res.end(
+							JSON.stringify({
+								data: {
+									id: 'rsvp-6',
+									user_id: 'rider-7',
+									status: parsed.status,
+									participant_name: 'Casey Rider'
+								}
+							})
+						);
+					};
+					if (holdNextRsvp) {
+						holdNextRsvp = false;
+						releaseNextRsvp = sendResponse;
+						notifyRsvpReceived?.();
+						notifyRsvpReceived = null;
+						return;
+					}
+					sendResponse();
 				});
 				return;
 			}
@@ -1393,11 +1449,31 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 		assert.equal(await sixthButton.getAttribute('aria-pressed'), 'true');
 		assert.equal(smsPreferencesFetchCount, 0);
 
-		// RSVP to 6th occurrence -> mounts SmsPreferencesSheet and fetches /api/sms/preferences
+		// RSVP to 6th occurrence -> shows Saving… in hero & desktop while in-flight, then mounts SmsPreferencesSheet
+		holdNextRsvp = true;
+		const rsvpInFlight = new Promise((resolvePromise) => {
+			notifyRsvpReceived = () => resolvePromise(undefined);
+		});
 		await page
 			.locator('[data-testid="desktop-occurrence-actions"]')
 			.getByRole('button', { name: 'RSVP' })
 			.click();
+		await rsvpInFlight;
+
+		const heroSavingBtn = page.locator('#ride-rsvp-actions').getByRole('button', {
+			name: 'Saving…'
+		});
+		assert.equal(await heroSavingBtn.count(), 1);
+		assert.equal(await heroSavingBtn.isDisabled(), true);
+		const desktopSavingBtn = page
+			.locator('[data-testid="desktop-occurrence-actions"]')
+			.getByRole('button', { name: 'Saving…' });
+		assert.equal(await desktopSavingBtn.count(), 1);
+		assert.equal(await desktopSavingBtn.isDisabled(), true);
+
+		const finishRsvp = /** @type {(() => void) | null} */ (releaseNextRsvp);
+		releaseNextRsvp = null;
+		finishRsvp?.();
 		await page.waitForFunction(
 			() => document.body.textContent?.includes('optional ride reminders'),
 			null,
@@ -1406,6 +1482,52 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 		assert.equal(rsvpPosts.length, 1);
 		assert.deepEqual(rsvpPosts[0], { occurrenceId: 'occ-6', status: 'going' });
 		assert.equal(smsPreferencesFetchCount, 1);
+
+		// Failed RSVP surfaces <p role="alert"> in hero and desktop bars
+		failNextRsvp = true;
+		await page.locator('#ride-rsvp-actions').getByRole('button', { name: 'Leave ride' }).click();
+		await page.waitForFunction(
+			() =>
+				Array.from(document.querySelectorAll('p[role="alert"]')).some((el) =>
+					el.textContent?.includes('Could not save RSVP.')
+				),
+			null,
+			{ timeout: 10_000 }
+		);
+		const heroAlert = page
+			.locator('section[aria-labelledby="ride-title"] p[role="alert"]')
+			.filter({ hasText: 'Could not save RSVP.' });
+		assert.equal(await heroAlert.count(), 1);
+		const desktopAlert = page
+			.locator('[data-testid="desktop-occurrence-actions"] p[role="alert"]')
+			.filter({ hasText: 'Could not save RSVP.' });
+		assert.equal(await desktopAlert.count(), 1);
+
+		// Mobile sticky bar renders alert and compact Google / .ICS links with explicit aria-labels when scrolled past hero
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.evaluate(() => {
+			window.scrollTo(0, document.body.scrollHeight);
+			window.dispatchEvent(new Event('scroll'));
+		});
+		const stickyBar = page.locator('[data-testid="sticky-ride-rsvp-bar"]');
+		await stickyBar.waitFor({ state: 'attached', timeout: 10_000 });
+		assert.equal(
+			await stickyBar
+				.locator('p[role="alert"]')
+				.filter({ hasText: 'Could not save RSVP.' })
+				.count(),
+			1
+		);
+		const stickyGoogleLink = stickyBar.getByRole('link', {
+			name: 'Add selected ride date to Google Calendar'
+		});
+		assert.equal(await stickyGoogleLink.count(), 1);
+		assert.equal((await stickyGoogleLink.textContent())?.trim(), 'Google');
+		const stickyIcsLink = stickyBar.getByRole('link', {
+			name: 'Download .ics calendar file for selected ride date'
+		});
+		assert.equal(await stickyIcsLink.count(), 1);
+		assert.equal((await stickyIcsLink.textContent())?.trim(), '.ICS');
 	} finally {
 		if (server) await new Promise((resolvePromise) => server?.close(resolvePromise));
 		await browser.close();

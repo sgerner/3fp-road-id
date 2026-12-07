@@ -7,14 +7,13 @@ import { resolveVerifiedSession } from '#lib/server/session';
 import { getGroupBySlug } from '#lib/server/groupNewsCore.js';
 
 export {
-	buildGroupNewsView,
 	getGroupNewsPostBySlug,
 	isGroupNewsPublished,
 	listPublishedGroupNewsSummaries,
 	loadGroupNewsArchive,
 	parseGroupNewsArchiveSearchParams
 } from '#lib/server/groupNewsArchive.js';
-export { getGroupNewsProfilesMap, getPublicGroupBySlug } from '#lib/server/groupNewsPublic.js';
+export { getPublicGroupBySlug } from '#lib/server/groupNewsPublic.js';
 export {
 	GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES,
 	canViewerReadPrivateGroupNews,

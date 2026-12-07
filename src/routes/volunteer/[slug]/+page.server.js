@@ -10,6 +10,7 @@ import {
 	buildVolunteerSignupStats,
 	loadVolunteerEventBundle
 } from '#lib/server/volunteerEventBundle.js';
+import { resolveFlagshipPublicHostGroup } from '#lib/microsites/threeFeetPlease.js';
 function buildQuery(params) {
 	const search = new URLSearchParams();
 	if (params && typeof params === 'object') {
@@ -101,7 +102,7 @@ export async function _loadVolunteerEvent(
 		eventResponse = await fetchSingle(fetch, 'volunteer-events', {
 			slug: `eq.${slug}`,
 			single: 'true',
-			select: '*,host_group_id(*)'
+			select: '*,host_group:host_group_id(*)'
 		});
 	} catch (err) {
 		if (err?.status === 404 && sessionUser?.id) {
@@ -134,10 +135,20 @@ export async function _loadVolunteerEvent(
 
 	if (!eventResponse) throw error(404, 'Volunteer event not found');
 
+	const rawHostGroupId =
+		typeof eventResponse?.host_group_id === 'string' ||
+		typeof eventResponse?.host_group_id === 'number'
+			? eventResponse.host_group_id
+			: (eventResponse?.host_group_id?.id ?? eventResponse?.host_group?.id ?? null);
+	const hostGroupDetails =
+		eventResponse?.host_group ??
+		(eventResponse?.host_group_id && typeof eventResponse.host_group_id === 'object'
+			? eventResponse.host_group_id
+			: null);
 	const event = {
 		...eventResponse,
-		host_group_details: eventResponse?.host_group_id ?? null,
-		host_group_id: eventResponse?.host_group_id?.id ?? null
+		host_group_details: hostGroupDetails,
+		host_group_id: rawHostGroupId
 	};
 
 	const eventFinished = computeEventFinished(event);
@@ -184,9 +195,12 @@ export async function _loadVolunteerEvent(
 			id: `eq.${event.host_group_id}`,
 			single: 'true'
 		}).catch((err) => {
-			if (err?.status === 403) return null;
+			if (err?.status === 403 || err?.status === 404) return null;
 			throw err;
 		});
+		if (!hostGroup) {
+			hostGroup = resolveFlagshipPublicHostGroup(event.host_group_id);
+		}
 	}
 
 	let eventType = null;

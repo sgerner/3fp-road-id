@@ -736,10 +736,12 @@ function micrositePageCacheKey({ siteSlug, url, publicPathname, isHostMounted = 
 	return `${origin}|${mountMode}|${normalizedSlug}|${pathname}`;
 }
 
+/** @internal */
 export function clearMicrositePageCache() {
 	MICROSITE_PAGE_CACHE.clear();
 }
 
+/** @internal */
 export function getMicrositePageCacheSize() {
 	return MICROSITE_PAGE_CACHE.size;
 }
@@ -940,6 +942,7 @@ function filterRidesByMicrositeHostScope(rides, { group = null, siteConfig = nul
 	return rows;
 }
 
+/** @internal */
 export async function loadAllPublishedRides(fetchImpl, optionsOrLimit = {}) {
 	const options =
 		typeof optionsOrLimit === 'number' ? { limit: optionsOrLimit } : optionsOrLimit || {};
@@ -964,6 +967,7 @@ export async function loadAllPublishedRides(fetchImpl, optionsOrLimit = {}) {
 	}
 }
 
+/** @internal */
 export function buildMicrositeRideWidgetRides({
 	allRides,
 	group,

@@ -2,13 +2,15 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
+	import IconUsers from '@lucide/svelte/icons/users';
 	import {
 		CONTACT_ICON_MAP,
 		CTA_ICON_MAP,
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks.js';
 	import { buildGroupProfileHref } from '#lib/groups/groupContext.js';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -37,20 +39,36 @@
 		discord: 'Discord'
 	};
 
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
 	const ctaIcons = CTA_ICON_MAP;
 	const contactIconByKey = CONTACT_ICON_MAP;
 	const IconComp = $derived(primaryCta ? ctaIcons[primaryCta.key] || IconLink : IconLink);
-	const coverImage = $derived(
-		group?.cover_photo_url
-			? optimizedImageUrl(group.cover_photo_url, { width: 1200, height: 736, quality: 68 })
+	const distinctCoverSource = $derived(resolveDistinctGroupCoverUrl(group));
+	const rawCoverImage = $derived(
+		distinctCoverSource
+			? optimizedImageUrl(distinctCoverSource, { width: 1200, height: 736, quality: 68 })
 			: ''
 	);
+	const coverImage = $derived(
+		rawCoverImage && !failedImageUrls[rawCoverImage] ? rawCoverImage : ''
+	);
 	const coverAlt = $derived(resolveGroupCoverAlt(group, group?.name || 'Group'));
-	const logoImage = $derived(
+	const rawLogoImage = $derived(
 		group?.logo_url
 			? optimizedImageUrl(group.logo_url, { width: 128, height: 128, quality: 68 })
 			: ''
 	);
+	const logoImage = $derived(rawLogoImage && !failedImageUrls[rawLogoImage] ? rawLogoImage : '');
 	const tagline = $derived((group?.tagline || '').trim());
 	const locationText = $derived.by(() => {
 		const locality = [group?.city, group?.state_region]
@@ -96,19 +114,24 @@
 
 		<div class="flex min-w-0 flex-col gap-5">
 			<div class="flex min-w-0 flex-col items-start gap-3 sm:flex-row sm:gap-5">
-				{#if logoImage}
+				{#if logoImage || group?.logo_url}
 					<div
-						class="bg-surface-50 border-surface-950 flex h-16 w-16 shrink-0 items-center justify-center border-[3px] p-1.5 sm:h-20 sm:w-20"
+						class="bg-surface-50 border-surface-950 text-surface-950 flex h-16 w-16 shrink-0 items-center justify-center border-[3px] p-1.5 sm:h-20 sm:w-20"
 					>
-						<img
-							src={logoImage}
-							alt="{group?.name || 'Group'} logo"
-							loading="eager"
-							class="h-full w-full object-contain"
-							width="96"
-							height="96"
-							decoding="async"
-						/>
+						{#if logoImage}
+							<img
+								src={logoImage}
+								alt="{group?.name || 'Group'} logo"
+								loading="eager"
+								class="h-full w-full object-contain"
+								width="96"
+								height="96"
+								decoding="async"
+								use:watchImageError={() => markImageFailed(logoImage)}
+							/>
+						{:else}
+							<IconUsers class="h-8 w-8" aria-hidden="true" />
+						{/if}
 					</div>
 				{/if}
 
@@ -193,6 +216,7 @@
 				height="736"
 				decoding="async"
 				class="absolute inset-0 h-full w-full object-cover"
+				use:watchImageError={() => markImageFailed(coverImage)}
 			/>
 		{:else}
 			<div
