@@ -19,9 +19,7 @@
 		title = 'Public presence preview',
 		dirty = false,
 		isPublished = true,
-		isFlagship = false,
-		republishAction = '',
-		republishReturnTo = ''
+		isFlagship = false
 	} = $props();
 
 	let device = $state('desktop');
@@ -64,15 +62,8 @@
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-2">
 				<p class="text-surface-50 text-sm font-bold tracking-wide uppercase">
-					{isSurfacePublished ? 'Published preview' : 'Unpublished surface'} · {activeLabel}
+					{isSurfacePublished ? 'Published preview' : 'Hidden surface'} · {activeLabel}
 				</p>
-				{#if !isSurfacePublished}
-					<span
-						class="badge preset-filled-warning-500 text-surface-950 rounded-none text-[0.68rem] font-black uppercase"
-					>
-						Unpublished
-					</span>
-				{/if}
 				{#if dirty}
 					<span class="badge preset-filled-warning-500 text-surface-950 text-[0.68rem] font-bold">
 						Publish to refresh live frame
@@ -182,25 +173,6 @@
 				>
 					<IconExternalLink class="h-4 w-4" /><span class="hidden sm:inline">Open</span>
 				</a>
-			{:else if republishAction}
-				<form method="POST" action={republishAction}>
-					{#if republishReturnTo}
-						<input type="hidden" name="return_to" value={republishReturnTo} />
-					{/if}
-					<button
-						type="submit"
-						class="btn btn-sm preset-filled-primary-500 text-surface-950 rounded-none font-black"
-					>
-						<IconRefresh class="h-4 w-4" />
-						<span>Republish Group</span>
-					</button>
-				</form>
-			{:else}
-				<span
-					class="border-warning-500 bg-warning-500 text-surface-950 inline-flex items-center border px-2.5 py-1 text-xs font-black tracking-[0.12em] uppercase"
-				>
-					Unpublished
-				</span>
 			{/if}
 		</div>
 	</div>
@@ -208,36 +180,17 @@
 	<div class="bg-surface-950 relative min-h-[34rem] overflow-auto p-3 sm:p-5">
 		{#if !isSurfacePublished}
 			<div
-				class="border-warning-500 bg-surface-900 mx-auto flex max-w-xl flex-col items-start gap-4 border-2 p-6"
+				class="border-surface-700 bg-surface-900 border-t-warning-500 mx-auto flex max-w-xl flex-col items-start gap-3 border border-t-4 p-6"
 			>
-				<span
-					class="bg-warning-500 text-surface-950 px-2.5 py-1 text-xs font-black tracking-[0.16em] uppercase"
-				>
-					Unpublished
-				</span>
 				<div class="space-y-1.5">
 					<h3 class="text-surface-50! m-0 text-lg font-black uppercase">
 						{activeLabel} is currently hidden
 					</h3>
 					<p class="text-surface-300 m-0 text-sm leading-relaxed">
 						This group is unpublished, so public visitors receive a 404 on this route. Republish the
-						group to restore live access and preview rendering.
+						group from the dashboard header above to restore live access and preview rendering.
 					</p>
 				</div>
-				{#if republishAction}
-					<form method="POST" action={republishAction}>
-						{#if republishReturnTo}
-							<input type="hidden" name="return_to" value={republishReturnTo} />
-						{/if}
-						<button
-							type="submit"
-							class="btn preset-filled-primary-500 text-surface-950 flex items-center gap-2 rounded-none font-black"
-						>
-							<IconRefresh class="h-4 w-4" />
-							<span>Republish Group</span>
-						</button>
-					</form>
-				{/if}
 			</div>
 		{:else}
 			{#if loading}

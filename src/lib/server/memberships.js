@@ -48,6 +48,7 @@ import {
 	buildMembershipTierTemplateKey,
 	DEFAULT_MEMBERSHIP_TIER_TEMPLATES
 } from '#lib/groups/membershipTemplates.js';
+import { DEFAULT_MEMBERSHIP_POLICY_MARKDOWN } from '#lib/groups/membershipFlowModel.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { getGroupClaimStatus } from '#lib/server/groupClaimStatus';
 import {
@@ -67,17 +68,7 @@ import {
 } from '#lib/server/membershipPaymentTransitions.js';
 
 const MANAGER_ROLES = ['owner', 'admin'];
-const DEFAULT_POLICY_MARKDOWN = `By joining, you agree to this membership policy.
-
-Cancellation:
-- You can cancel anytime.
-- Cancellation takes effect at the end of your current billing cycle.
-
-Refunds:
-- Payments are non-refundable unless required by law.
-
-Questions:
-- Contact group organizers through the group page.`;
+const DEFAULT_POLICY_MARKDOWN = DEFAULT_MEMBERSHIP_POLICY_MARKDOWN;
 
 const DEFAULT_PROGRAM = {
 	enabled: false,
@@ -107,7 +98,7 @@ const DEFAULT_APPLICATION_FIELDS = [
 		field_type: 'textarea',
 		label: 'What got you interested in joining us?',
 		help_text: 'Optional, but helpful for organizers.',
-		required: true,
+		required: false,
 		sort_order: 10
 	}
 ];
@@ -4533,6 +4524,8 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 	const sessionStatus = actualPaymentStatus || paymentStatus || 'succeeded';
 	const sessionPaymentStatus =
 		sessionStatus === 'succeeded' || sessionStatus === 'paid' ? 'paid' : sessionStatus;
+	const finalizeProfilePayload =
+		payload?.profile && typeof payload.profile === 'object' ? payload.profile : null;
 
 	const activation = await activateMembershipFromMetadata({
 		serviceSupabase: auth.serviceSupabase,
@@ -4548,7 +4541,9 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 		},
 		stripeAccountId: donationAccount.stripe_account_id,
 		fetchImpl,
-		retrievedSubscription
+		retrievedSubscription,
+		contactProfileOverride: finalizeProfilePayload,
+		currentEmail: auth.userEmail
 	});
 
 	if (!activation?.ok) {
@@ -4572,6 +4567,37 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 				stripe_refund_id: activation.stripe_refund_id || null
 			}
 		};
+	}
+
+	if (finalizeProfilePayload) {
+		await ensureUserGlobalProfileDefaults({
+			serviceSupabase: auth.serviceSupabase,
+			userId: auth.userId,
+			currentEmail: auth.userEmail,
+			profilePayload: finalizeProfilePayload
+		});
+		if (activation?.already_completed && activation?.membership_id) {
+			const finalizedContact = extractScopedContactColumns(finalizeProfilePayload, null);
+			/** @type {Record<string, any>} */
+			const contactPatch = {};
+			if (finalizedContact.contact_full_name) {
+				contactPatch.contact_full_name = finalizedContact.contact_full_name;
+			}
+			if (finalizedContact.contact_email) {
+				contactPatch.contact_email = finalizedContact.contact_email;
+			}
+			if (finalizedContact.contact_phone) {
+				contactPatch.contact_phone = finalizedContact.contact_phone;
+			}
+			if (Object.keys(contactPatch).length > 0) {
+				await updateExistingMembershipContactWithFallback(
+					auth.serviceSupabase,
+					{ id: activation.membership_id },
+					contactPatch,
+					toIsoNow()
+				);
+			}
+		}
 	}
 
 	return {
@@ -6509,7 +6535,9 @@ export async function processScheduledMembershipEmails({
  *   stripeAccountId?: string | null,
  *   fetchImpl?: any,
  *   retrievedSubscription?: any,
- *   fromBootstrapOrReplay?: boolean
+ *   fromBootstrapOrReplay?: boolean,
+ *   contactProfileOverride?: Record<string, any> | null,
+ *   currentEmail?: string | null
  * }} options
  * @returns {Promise<
  *   | { ok: false, matched: boolean, retryable?: boolean, error: string }
@@ -6533,7 +6561,9 @@ async function activateMembershipFromMetadata({
 	stripeAccountId = null,
 	fetchImpl,
 	retrievedSubscription = null,
-	fromBootstrapOrReplay = false
+	fromBootstrapOrReplay = false,
+	contactProfileOverride = null,
+	currentEmail = null
 }) {
 	if (!isMembershipMetadata(metadata)) {
 		return { ok: false, matched: false, error: 'Not a membership payment metadata payload.' };
@@ -6610,7 +6640,7 @@ async function activateMembershipFromMetadata({
 	const linkedApplication = applicationId
 		? await resolveApplicationContext(serviceSupabase, applicationId)
 		: null;
-	const metadataContact = extractScopedContactColumns(
+	const baseMetadataContact = extractScopedContactColumns(
 		{
 			full_name: metadata.membership_contact_name,
 			email: metadata.membership_contact_email,
@@ -6618,6 +6648,17 @@ async function activateMembershipFromMetadata({
 		},
 		linkedApplication
 	);
+	const metadataContact = contactProfileOverride
+		? extractScopedContactColumns(contactProfileOverride, baseMetadataContact)
+		: baseMetadataContact;
+	if (contactProfileOverride && currentEmail !== undefined) {
+		await ensureUserGlobalProfileDefaults({
+			serviceSupabase,
+			userId,
+			currentEmail,
+			profilePayload: contactProfileOverride
+		});
+	}
 
 	const subscriptionId = isOneTime
 		? null

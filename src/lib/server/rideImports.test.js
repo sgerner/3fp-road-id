@@ -606,6 +606,202 @@ test('mapGroupEventToSeedEvent and importMeetupRoadCyclingTopic filter non-US/to
 	assert.equal(guamSeed.startLocationName, 'Chamorro Village');
 });
 
+test('mapGroupEventToSeedEvent and importMeetupRoadCyclingTopic skip non-cycling sports, infer bike suitability, and collapse weeklyRecurrence clones into one recurring seed event', async () => {
+	const caGroup = {
+		id: 'g-lb',
+		name: 'Long Beach Bicycling Meetup',
+		urlname: 'long-beach-bicycling',
+		city: 'Long Beach',
+		state: 'CA',
+		country: 'US',
+		timezone: 'America/Los_Angeles'
+	};
+
+	// Off-topic sports are rejected
+	assert.equal(
+		mapGroupEventToSeedEvent(caGroup, {
+			id: 'ev-vb',
+			title: 'Beach Volleyball in Pismo Beach',
+			eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/vb/',
+			description: 'Casual sand volleyball games.',
+			dateTime: '2026-12-09T17:00:00-08:00',
+			endTime: '2026-12-09T19:00:00-08:00',
+			isOnline: false,
+			venue: { name: 'Pismo Beach', city: 'Pismo Beach', state: 'CA', country: 'US' }
+		}),
+		null
+	);
+	assert.equal(
+		mapGroupEventToSeedEvent(caGroup, {
+			id: 'ev-tri',
+			title: 'Wednesday Evening 5K Trail Run',
+			eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/tri/',
+			description: 'Casual jogging group on park paths.',
+			dateTime: '2026-12-09T17:00:00-08:00',
+			endTime: '2026-12-09T19:00:00-08:00',
+			isOnline: false,
+			venue: { name: 'Fiesta Island', city: 'San Diego', state: 'CA', country: 'US' }
+		}),
+		null
+	);
+
+	// Gravel suitability inferred from event copy instead of hardcoding Road
+	const gravelSeed = mapGroupEventToSeedEvent(caGroup, {
+		id: 'ev-gravel',
+		title: 'Pacific Coast Gravel Loop',
+		eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/gravel/',
+		description: 'Evening coastal gravel spin on unpaved fire roads.',
+		dateTime: '2026-12-10T18:00:00-08:00',
+		endTime: '2026-12-10T20:30:00-08:00',
+		isOnline: false,
+		venue: {
+			name: 'Santa Monica Pier',
+			address: '200 Santa Monica Pier',
+			city: 'Santa Monica',
+			state: 'CA',
+			country: 'US',
+			lat: 34.0094,
+			lon: -118.4973
+		},
+		series: {
+			description: 'Weekly on Thursday',
+			weeklyRecurrence: {
+				weeklyDaysOfWeek: ['THURSDAY'],
+				weeklyInterval: 1
+			}
+		}
+	});
+	assert.ok(gravelSeed);
+	assert.deepEqual(gravelSeed.categories.cat_L7VpwwziHgCs0DV1r7T6p, ['opt_gykJ9KX9fukVjmHVaXqXu']);
+	assert.deepEqual(gravelSeed.repeat, {
+		period: 'week',
+		value: 1,
+		week: { days: [4] }
+	});
+
+	const fetchHttp = async (_url, options) => {
+		const body = JSON.parse(String(options.body));
+		if (body.operationName === 'getAllTopicGroupsByUrlkey') {
+			return new Response(
+				JSON.stringify({
+					data: {
+						topicByUrlkey: {
+							id: 't1',
+							name: 'Road Cycling',
+							groups: {
+								edges: [{ node: caGroup }],
+								pageInfo: { endCursor: null, hasNextPage: false }
+							}
+						}
+					}
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		return new Response(
+			JSON.stringify({
+				data: {
+					groupByUrlname: {
+						...caGroup,
+						events: {
+							totalCount: 3,
+							pageInfo: { endCursor: null, hasNextPage: false },
+							edges: [
+								{
+									node: {
+										id: 'e-vb',
+										title: 'Beach Volleyball in Pismo Beach',
+										eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/vb/',
+										description: 'Sand volleyball social.',
+										dateTime: '2026-12-08T17:00:00-08:00',
+										endTime: '2026-12-08T19:00:00-08:00',
+										isOnline: false,
+										venue: { name: 'Pismo Beach', city: 'Pismo Beach', state: 'CA', country: 'US' }
+									}
+								},
+								{
+									node: {
+										id: 'e-w1',
+										title: "LET'S RIDE!",
+										eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/w1/',
+										description: 'Fun and casual social ride around Long Beach.',
+										dateTime: '2026-12-09T19:00:00-08:00',
+										endTime: '2026-12-09T22:00:00-08:00',
+										isOnline: false,
+										venue: {
+											name: 'Long Beach Windsurf Center',
+											address: '3850 E Ocean Blvd',
+											city: 'Long Beach',
+											state: 'CA',
+											country: 'US',
+											lat: 33.760357,
+											lon: -118.14827
+										},
+										series: {
+											description: 'Weekly on Wednesday',
+											weeklyRecurrence: {
+												weeklyDaysOfWeek: ['WEDNESDAY'],
+												weeklyInterval: 1
+											}
+										}
+									}
+								},
+								{
+									node: {
+										id: 'e-w2',
+										title: "LET'S RIDE!",
+										eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/w2/',
+										description: 'Fun and casual social ride around Long Beach.',
+										dateTime: '2026-12-16T19:00:00-08:00',
+										endTime: '2026-12-16T22:00:00-08:00',
+										isOnline: false,
+										venue: {
+											name: 'Long Beach Windsurf Center',
+											address: '3850 E Ocean Blvd',
+											city: 'Long Beach',
+											state: 'CA',
+											country: 'US',
+											lat: 33.760357,
+											lon: -118.14827
+										},
+										series: {
+											description: 'Weekly on Wednesday',
+											weeklyRecurrence: {
+												weeklyDaysOfWeek: ['WEDNESDAY'],
+												weeklyInterval: 1
+											}
+										}
+									}
+								}
+							]
+						}
+					}
+				}
+			}),
+			{ status: 200, headers: { 'content-type': 'application/json' } }
+		);
+	};
+
+	/** @type {any} */
+	const dryRun = await importMeetupRoadCyclingTopic(
+		{},
+		{
+			dryRun: true,
+			onlyNew: false,
+			skipGeocoding: true,
+			skipImageUpload: true,
+			horizonDays: 0,
+			fetchHttp
+		}
+	);
+
+	assert.equal(dryRun.feedEventCount, 1);
+	assert.equal(dryRun.mapped.length, 1);
+	assert.equal(dryRun.mapped[0].activity.title, "LET'S RIDE!");
+	assert.equal(dryRun.mapped[0].recurrenceRule?.frequency, 'weekly');
+	assert.deepEqual(dryRun.mapped[0].recurrenceRule?.by_weekdays, [3]);
+});
+
 test('parseWeeklyRidesRssFeed drops Touring and overseas listings and populates clean venue names when external links wrap images', () => {
 	const xml = `<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0">

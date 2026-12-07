@@ -2,6 +2,7 @@ import { inferRideCountry } from './proximity.js';
 import { normalizeExternalEventUrl, resolveExternalRideMetadata } from './ridePayload.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	compareIsoTimestamps,
 	isCommercialRideTour,
 	isNonCyclingRideEvent,
@@ -125,6 +126,11 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
 		: null;
 
+	const seriesOccurrenceCount = Number(activity.seriesOccurrenceCount) || 0;
+	const recurrenceEnabled = Boolean(
+		recurringActivityIds.has(activity.id) || seriesOccurrenceCount > 1
+	);
+
 	return {
 		id: activity.id,
 		source_event_id: sourceEventId,
@@ -152,7 +158,8 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		nextOccurrenceEnd: hasEmbeddedOccurrences
 			? (earliestOccurrence?.ends_at ?? null)
 			: (activity.next_occurrence_end ?? null),
-		recurrenceEnabled: recurringActivityIds.has(activity.id),
+		recurrenceEnabled,
+		...(seriesOccurrenceCount > 1 ? { seriesOccurrenceCount } : {}),
 		group: activity.group ?? null,
 		rideDetails,
 		isNoDrop: projected.isNoDrop,
@@ -406,6 +413,8 @@ async function queryRideDirectoryMaterializedView(
 		/** @type {any[]} */
 		const rows = [];
 		const seenIds = new Set();
+		/** @type {Map<string, { index: number; row: any; collapsedIds: string[] }>} */
+		const seriesByKey = new Map();
 		let from = 0;
 		let exactTotal = null;
 		let droppedInChunks = 0;
@@ -462,7 +471,38 @@ async function queryRideDirectoryMaterializedView(
 					}
 				}
 
+				const seriesKey = buildRideSeriesKey(normalized);
+				if (seriesKey && seriesByKey.has(seriesKey)) {
+					const existingRef = /** @type {{ index: number; row: any; collapsedIds: string[] }} */ (
+						seriesByKey.get(seriesKey)
+					);
+					if (!existingRef.collapsedIds.includes(normalized.id)) {
+						existingRef.collapsedIds.push(normalized.id);
+					}
+					const isEarlier =
+						Boolean(normalized.nextOccurrenceStart) &&
+						(!existingRef.row.nextOccurrenceStart ||
+							compareIsoTimestamps(
+								normalized.nextOccurrenceStart,
+								existingRef.row.nextOccurrenceStart
+							) < 0);
+					const base = isEarlier ? normalized : existingRef.row;
+					const updated = {
+						...base,
+						recurrenceEnabled: true,
+						seriesOccurrenceCount: existingRef.collapsedIds.length
+					};
+					rows[existingRef.index] = updated;
+					existingRef.row = updated;
+					droppedInChunks += 1;
+					continue;
+				}
+
+				const index = rows.length;
 				rows.push(normalized);
+				if (seriesKey) {
+					seriesByKey.set(seriesKey, { index, row: normalized, collapsedIds: [normalized.id] });
+				}
 			}
 
 			from += data.length;
@@ -630,6 +670,8 @@ export async function queryPublishedUpcomingRides(
 
 	const activities = [];
 	const seenIds = new Set();
+	/** @type {Map<string, { index: number; activity: any; collapsedIds: string[] }>} */
+	const seriesByKey = new Map();
 	let from = 0;
 	let exactTotal = null;
 	let droppedInChunks = 0;
@@ -697,7 +739,46 @@ export async function queryPublishedUpcomingRides(
 				}
 			}
 
-			activities.push(candidateRow);
+			const seriesKey = buildRideSeriesKey(candidateRow);
+			if (seriesKey && seriesByKey.has(seriesKey)) {
+				const existingRef =
+					/** @type {{ index: number; activity: any; collapsedIds: string[] }} */ (
+						seriesByKey.get(seriesKey)
+					);
+				if (!existingRef.collapsedIds.includes(candidateRow.id)) {
+					existingRef.collapsedIds.push(candidateRow.id);
+				}
+				const existingStart = existingRef.activity.upcoming_occurrences?.[0]?.starts_at ?? null;
+				const candidateStart = candidateRow.upcoming_occurrences?.[0]?.starts_at ?? null;
+				const isEarlier =
+					Boolean(candidateStart) &&
+					(!existingStart || compareIsoTimestamps(candidateStart, existingStart) < 0);
+				const base = isEarlier ? candidateRow : existingRef.activity;
+				const updated = {
+					...base,
+					collapsedEventIds: existingRef.collapsedIds.slice(),
+					seriesOccurrenceCount: existingRef.collapsedIds.length
+				};
+				activities[existingRef.index] = updated;
+				existingRef.activity = updated;
+				droppedInChunks += 1;
+				continue;
+			}
+
+			const indexedCandidate = {
+				...candidateRow,
+				collapsedEventIds: [candidateRow.id],
+				seriesOccurrenceCount: 1
+			};
+			const index = activities.length;
+			activities.push(indexedCandidate);
+			if (seriesKey) {
+				seriesByKey.set(seriesKey, {
+					index,
+					activity: indexedCandidate,
+					collapsedIds: [candidateRow.id]
+				});
+			}
 		}
 
 		from += batch.length;

@@ -8,6 +8,7 @@ import {
 	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
 import {
+	buildRideSeriesKey,
 	deriveVenueNameFromAddress,
 	isCommercialRideTour,
 	isNonCyclingRideEvent,
@@ -23,6 +24,25 @@ const MEETUP_ORIGIN = 'https://www.meetup.com';
 const MEETUP_GQL2_URL = `${MEETUP_ORIGIN}/gql2`;
 const MEETUP_TOPIC_URLKEY = 'road-cycling';
 const MEETUP_GROUPS_PAGE_SIZE = 50;
+const MEETUP_WEEKDAY_TO_ISO = new Map([
+	['MONDAY', 1],
+	['MON', 1],
+	['TUESDAY', 2],
+	['TUE', 2],
+	['TUES', 2],
+	['WEDNESDAY', 3],
+	['WED', 3],
+	['THURSDAY', 4],
+	['THU', 4],
+	['THUR', 4],
+	['THURS', 4],
+	['FRIDAY', 5],
+	['FRI', 5],
+	['SATURDAY', 6],
+	['SAT', 6],
+	['SUNDAY', 7],
+	['SUN', 7]
+]);
 
 const GET_TOPIC_GROUPS_QUERY = `
 query getAllTopicGroupsByUrlkey($first: Int!, $urlkey: String!, $after: String) {
@@ -250,6 +270,63 @@ function buildDescription(event) {
 	return safeTrim(event?.description);
 }
 
+function toMeetupIsoWeekday(value) {
+	if (typeof value === 'number' && Number.isInteger(value)) {
+		if (value === 0) return 7;
+		if (value >= 1 && value <= 7) return value;
+		return null;
+	}
+	const raw = safeTrim(value).toUpperCase();
+	if (!raw) return null;
+	if (/^\d+$/.test(raw)) {
+		const num = Number.parseInt(raw, 10);
+		if (num === 0) return 7;
+		if (num >= 1 && num <= 7) return num;
+		return null;
+	}
+	return MEETUP_WEEKDAY_TO_ISO.get(raw) ?? null;
+}
+
+function dateOnlyToIsoWeekday(dateOnly) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(safeTrim(dateOnly));
+	if (!match) return null;
+	const day = new Date(
+		Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+	).getUTCDay();
+	return day === 0 ? 7 : day;
+}
+
+function mapMeetupWeeklyRecurrence(event, startParts) {
+	const weekly = event?.series?.weeklyRecurrence;
+	if (!weekly || typeof weekly !== 'object') return null;
+
+	const rawDays = Array.isArray(weekly.weeklyDaysOfWeek) ? weekly.weeklyDaysOfWeek : [];
+	const mappedDays = Array.from(
+		new Set(rawDays.map(toMeetupIsoWeekday).filter((day) => day !== null))
+	);
+	const fallbackDay = dateOnlyToIsoWeekday(startParts?.dateOnly);
+	const days = mappedDays.length ? mappedDays : fallbackDay ? [fallbackDay] : [];
+	if (!days.length) return null;
+
+	const interval = clampPositiveInteger(weekly.weeklyInterval, 1);
+	return {
+		period: 'week',
+		value: interval,
+		week: {
+			days
+		}
+	};
+}
+
+function compareSeedEventStart(left, right) {
+	const leftDate = safeTrim(left?.startDate);
+	const rightDate = safeTrim(right?.startDate);
+	if (leftDate !== rightDate) return leftDate.localeCompare(rightDate);
+	const leftMins = (Number(left?.startHour) || 0) * 60 + (Number(left?.startMinutes) || 0);
+	const rightMins = (Number(right?.startHour) || 0) * 60 + (Number(right?.startMinutes) || 0);
+	return leftMins - rightMins;
+}
+
 export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false } = {}) {
 	const groupUrl = normalizeExternalRideUrl(toMeetupGroupUrl(group?.urlname)) || '';
 	const rawEventUrl = normalizeExternalRideUrl(normalizeMeetupUrl(event?.eventUrl)) || '';
@@ -321,6 +398,7 @@ export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false
 		},
 		{ defaultToRoad: true }
 	);
+	const repeat = mapMeetupWeeklyRecurrence(event, startParts);
 
 	const seedEvent = {
 		id: sourceEventId,
@@ -339,6 +417,7 @@ export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false
 		startMinutes: startParts.minute,
 		endHour: endParts.hour,
 		endMinutes: endParts.minute,
+		...(repeat ? { repeat } : {}),
 		links: [
 			eventUrl ? { url: eventUrl, text: externalOrganizerName || '' } : null,
 			resolvedGroupUrl ? { url: resolvedGroupUrl, text: externalOrganizerName || '' } : null
@@ -629,14 +708,38 @@ export async function importMeetupRoadCyclingTopic(
 	);
 
 	const sourceEventsById = new Map();
+	/** @type {Map<string, any>} */
+	const sourceEventsBySeriesKey = new Map();
+	/** @type {any[]} */
+	const sourceEvents = [];
 	for (const collection of groupEventCollections) {
 		for (const event of collection.events) {
 			const sourceEventId = safeTrim(event?.id);
 			if (!sourceEventId || sourceEventsById.has(sourceEventId)) continue;
 			sourceEventsById.set(sourceEventId, event);
+
+			const seriesKey = buildRideSeriesKey(event);
+			if (seriesKey && sourceEventsBySeriesKey.has(seriesKey)) {
+				const existingEntry = sourceEventsBySeriesKey.get(seriesKey);
+				const existingEvent = existingEntry.event;
+				const isEarlier = compareSeedEventStart(event, existingEvent) < 0;
+				const mergedRepeat = existingEvent.repeat ?? event.repeat ?? null;
+				const canonical = {
+					...(isEarlier ? event : existingEvent),
+					...(mergedRepeat ? { repeat: mergedRepeat } : {})
+				};
+				sourceEvents[existingEntry.index] = canonical;
+				existingEntry.event = canonical;
+				continue;
+			}
+
+			const index = sourceEvents.length;
+			sourceEvents.push(event);
+			if (seriesKey) {
+				sourceEventsBySeriesKey.set(seriesKey, { index, event });
+			}
 		}
 	}
-	const sourceEvents = Array.from(sourceEventsById.values());
 
 	if (!sourceEvents.length) {
 		return {

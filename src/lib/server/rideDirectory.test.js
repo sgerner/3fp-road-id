@@ -2292,3 +2292,357 @@ test('queryPublishedUpcomingRides MV path enforces tour exclusion, US timezone/c
 	const lastOr = mvCalls[mvCalls.length - 1]?.ors[0] || '';
 	assert.match(lastOr, /ride_details_json->>external_organizer_name\.ilike\./);
 });
+
+test('queryRideDirectoryPage filters non-cycling sports, collapses weekly Meetup clones onto earliest occurrence, expands calendar occurrences, and deduplicates map pins', async () => {
+	const nowIso = '2026-12-01T00:00:00.000Z';
+	const weeklyStarts = [
+		'2026-12-09T03:00:00.000Z',
+		'2026-12-16T03:00:00.000Z',
+		'2026-12-23T03:00:00.000Z'
+	];
+
+	const activities = [
+		makeActivityRow(1, {
+			id: 'ev-volleyball',
+			title: 'Beach Volleyball in Pismo Beach',
+			slug: 'meetup-beach-volleyball-in-pismo-beach-13',
+			summary: 'Weekly sand volleyball.',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Pismo Beach Pier',
+			start_location_address: 'Pismo Beach, CA, US',
+			start_latitude: 35.1397,
+			start_longitude: -120.6421,
+			next_occurrence_start: '2026-12-05T18:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-05T18:00:00.000Z',
+					ends_at: '2026-12-05T20:00:00.000Z',
+					status: 'scheduled'
+				}
+			]
+		}),
+		makeActivityRow(2, {
+			id: 'ev-triathlon',
+			title: 'Wednesday Evening 5K Trail Run',
+			slug: 'meetup-wednesday-evening-5k-trail-run-3',
+			summary: 'Casual jogging group.',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Fiesta Island',
+			start_location_address: 'San Diego, CA, US',
+			start_latitude: 32.7767,
+			start_longitude: -117.2169,
+			next_occurrence_start: '2026-12-06T15:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-06T15:00:00.000Z',
+					ends_at: '2026-12-06T17:00:00.000Z',
+					status: 'scheduled'
+				}
+			]
+		}),
+		makeActivityRow(3, {
+			id: 'ev-kayak',
+			title: 'Intro to Kayak Touring Program',
+			slug: 'meetup-intro-to-kayak-touring-program',
+			summary: 'Introductory coastal kayak class.',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Marina del Rey',
+			start_location_address: 'Marina del Rey, CA, US',
+			start_latitude: 33.9802,
+			start_longitude: -118.4517,
+			next_occurrence_start: '2026-12-07T16:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-07T16:00:00.000Z',
+					ends_at: '2026-12-07T19:00:00.000Z',
+					status: 'scheduled'
+				}
+			]
+		}),
+		...weeklyStarts.map((startsAt, idx) =>
+			makeActivityRow(10 + idx, {
+				id: `ev-lets-ride-${idx + 1}`,
+				title: "LET'S RIDE!",
+				slug: `meetup-lets-ride-${idx + 1}`,
+				summary: 'Fun and casual ride around Long Beach.',
+				timezone: 'America/Los_Angeles',
+				host_user_id: null,
+				host_group_id: null,
+				group: null,
+				start_location_name: 'Long Beach Windsurf Center',
+				start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+				start_latitude: 33.760357,
+				start_longitude: -118.14827,
+				next_occurrence_start: startsAt,
+				next_occurrence_end: new Date(Date.parse(startsAt) + 3 * 3600_000).toISOString(),
+				upcoming_occurrences: [
+					{
+						starts_at: startsAt,
+						ends_at: new Date(Date.parse(startsAt) + 3 * 3600_000).toISOString(),
+						status: 'scheduled'
+					}
+				],
+				ride_details: [
+					{
+						external_organizer_name: 'Long Beach Bicycling Meetup',
+						image_urls: []
+					}
+				]
+			})
+		),
+		makeActivityRow(20, {
+			id: 'ev-gravel',
+			title: 'Pacific Coast Gravel Loop',
+			slug: 'pacific-coast-gravel-loop',
+			summary: 'Evening coastal gravel spin.',
+			timezone: 'America/Los_Angeles',
+			host_user_id: null,
+			host_group_id: null,
+			group: null,
+			start_location_name: 'Santa Monica Pier',
+			start_location_address: 'Santa Monica, CA, US',
+			start_latitude: 34.0094,
+			start_longitude: -118.4973,
+			next_occurrence_start: '2026-12-10T02:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-10T02:00:00.000Z',
+					ends_at: '2026-12-10T04:30:00.000Z',
+					status: 'scheduled'
+				}
+			],
+			ride_details: [{ external_organizer_name: 'Westside Gravel Collective', image_urls: [] }]
+		})
+	];
+
+	const occurrences = [
+		...weeklyStarts.map((startsAt, idx) => ({
+			id: `occ-lets-ride-${idx + 1}`,
+			activity_event_id: `ev-lets-ride-${idx + 1}`,
+			starts_at: startsAt,
+			ends_at: new Date(Date.parse(startsAt) + 3 * 3600_000).toISOString(),
+			status: 'scheduled'
+		})),
+		{
+			id: 'occ-gravel-1',
+			activity_event_id: 'ev-gravel',
+			starts_at: '2026-12-10T02:00:00.000Z',
+			ends_at: '2026-12-10T04:30:00.000Z',
+			status: 'scheduled'
+		}
+	];
+
+	const supabase = createRidesSupabaseMock({
+		activities,
+		occurrences,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const listPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?country=US&state_region=CA'),
+		nowIso
+	});
+	assert.equal(listPage.rides.length, 2);
+	assert.deepEqual(
+		listPage.rides.map((r) => r.title),
+		["LET'S RIDE!", 'Pacific Coast Gravel Loop']
+	);
+	assert.equal(listPage.rides[0].recurrenceEnabled, true);
+	assert.equal(listPage.rides[0].seriesOccurrenceCount, 3);
+	assert.equal(listPage.rides[0].nextOccurrenceStart, weeklyStarts[0]);
+	assert.equal(listPage.rides[1].seriesOccurrenceCount, undefined);
+
+	const calendarPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=calendar&month=2026-12&country=US&state_region=CA'),
+		nowIso
+	});
+	const letsRideCalendarDates = calendarPage.calendarEvents
+		.filter((ev) => ev.title === "LET'S RIDE!")
+		.map((ev) => ev.nextOccurrenceStart);
+	assert.deepEqual(letsRideCalendarDates, weeklyStarts);
+
+	const mapPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=map&country=US&state_region=CA'),
+		nowIso
+	});
+	assert.equal(mapPage.mapPoints.length, 2);
+	assert.deepEqual(
+		mapPage.mapPoints.map((pt) => pt.title),
+		["LET'S RIDE!", 'Pacific Coast Gravel Loop']
+	);
+});
+
+test('queryPublishedUpcomingRides filters non-cycling sports and collapses duplicate series on both materialized view and PostgREST fallback queries', async () => {
+	const nowIso = '2026-12-01T00:00:00.000Z';
+	const fallbackActivities = [
+		makeActivityRow(1, {
+			id: 'ev-vb',
+			title: 'Beach Volleyball in Pismo Beach',
+			timezone: 'America/Los_Angeles',
+			start_location_address: 'Pismo Beach, CA, US',
+			next_occurrence_start: '2026-12-05T18:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-05T18:00:00.000Z',
+					ends_at: '2026-12-05T20:00:00.000Z',
+					status: 'scheduled'
+				}
+			]
+		}),
+		makeActivityRow(2, {
+			id: 'ev-clone-1',
+			title: "LET'S RIDE!",
+			timezone: 'America/Los_Angeles',
+			host_group_id: null,
+			group: null,
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			next_occurrence_start: '2026-12-09T03:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-09T03:00:00.000Z',
+					ends_at: '2026-12-09T06:00:00.000Z',
+					status: 'scheduled'
+				}
+			],
+			ride_details: [{ external_organizer_name: 'Long Beach Bicycling', image_urls: [] }]
+		}),
+		makeActivityRow(3, {
+			id: 'ev-clone-2',
+			title: "LET'S RIDE!",
+			timezone: 'America/Los_Angeles',
+			host_group_id: null,
+			group: null,
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			next_occurrence_start: '2026-12-16T03:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-16T03:00:00.000Z',
+					ends_at: '2026-12-16T06:00:00.000Z',
+					status: 'scheduled'
+				}
+			],
+			ride_details: [{ external_organizer_name: 'Long Beach Bicycling', image_urls: [] }]
+		})
+	];
+
+	const fallbackSupabase = createRidesSupabaseMock({ activities: fallbackActivities });
+	const fallbackRes = await queryPublishedUpcomingRides(fallbackSupabase, '', {
+		nowIso,
+		useMaterializedView: false
+	});
+	assert.equal(fallbackRes.data.length, 1);
+	assert.equal(fallbackRes.data[0].id, 'ev-clone-1');
+	assert.equal(fallbackRes.data[0].recurrenceEnabled, true);
+	assert.equal(fallbackRes.data[0].seriesOccurrenceCount, 2);
+
+	const mvRows = [
+		{
+			id: 'mv-tri',
+			title: 'Wednesday Evening 5K Trail Run',
+			slug: 'mv-tri',
+			summary: 'Casual jogging group.',
+			description: '',
+			timezone: 'America/Los_Angeles',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Fiesta Island',
+			start_location_address: 'San Diego, CA, US',
+			start_latitude: 32.7767,
+			start_longitude: -117.2169,
+			next_occurrence_start: '2026-12-05T15:00:00.000Z',
+			next_occurrence_end: '2026-12-05T17:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: { external_organizer_name: 'TCSD', image_urls: [] },
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		},
+		{
+			id: 'mv-ride-1',
+			title: "LET'S RIDE!",
+			slug: 'mv-ride-1',
+			summary: 'Long Beach weekly spin.',
+			description: '',
+			timezone: 'America/Los_Angeles',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-09T03:00:00.000Z',
+			next_occurrence_end: '2026-12-09T06:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: { external_organizer_name: 'Long Beach Bicycling', image_urls: [] },
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		},
+		{
+			id: 'mv-ride-2',
+			title: "LET'S RIDE!",
+			slug: 'mv-ride-2',
+			summary: 'Long Beach weekly spin.',
+			description: '',
+			timezone: 'America/Los_Angeles',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-16T03:00:00.000Z',
+			next_occurrence_end: '2026-12-16T06:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: { external_organizer_name: 'Long Beach Bicycling', image_urls: [] },
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		}
+	];
+
+	const mvSupabase = {
+		from(table) {
+			assert.equal(table, 'ride_directory_upcoming_mv');
+			/** @type {[number, number] | null} */
+			let range = null;
+			return {
+				select() {
+					return this;
+				},
+				gte() {
+					return this;
+				},
+				or() {
+					return this;
+				},
+				order() {
+					return this;
+				},
+				range(from, to) {
+					range = [from, to];
+					return this;
+				},
+				then(resolve) {
+					const [from, to] = range ?? [0, mvRows.length - 1];
+					return Promise.resolve({
+						data: mvRows.slice(from, to + 1),
+						error: null,
+						count: mvRows.length
+					}).then(resolve);
+				}
+			};
+		}
+	};
+
+	const mvRes = await queryPublishedUpcomingRides(mvSupabase, '', {
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.equal(mvRes.data.length, 1);
+	assert.equal(mvRes.data[0].id, 'mv-ride-1');
+	assert.equal(mvRes.data[0].recurrenceEnabled, true);
+	assert.equal(mvRes.data[0].seriesOccurrenceCount, 2);
+});

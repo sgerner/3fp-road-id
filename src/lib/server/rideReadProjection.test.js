@@ -4,6 +4,7 @@ import { buildGoogleCalendarUrl, buildIcsContent, eventLocation } from '../calen
 import {
 	US_IANA_TIMEZONES,
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	deriveVenueNameFromAddress,
 	inferCountryFromTimezone,
 	inferNoDropFlag,
@@ -389,6 +390,31 @@ test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWor
 		}),
 		false
 	);
+});
+
+test('buildRideSeriesKey normalizes title, organizer, and location across raw and projected ride shapes', () => {
+	const rawRow = {
+		title: "  LET'S   RIDE! ",
+		start_location_address: 'Long Beach Windsurf Center, 3850 E Ocean Blvd, Long Beach, CA',
+		ride_details: [{ external_organizer_name: 'Long Beach Bicycling Club' }]
+	};
+	const normalizedRow = {
+		title: "let's ride!",
+		startLocationAddress: 'Long Beach Windsurf Center,   3850 E Ocean Blvd, Long Beach, CA',
+		externalOrganizerName: 'long beach bicycling club'
+	};
+	const differentRide = {
+		title: 'BCBRT Wednesday Night Ride',
+		startLocationAddress: 'Rancho Cordova, CA',
+		externalOrganizerName: 'Body Concepts Bicycle Racing Team'
+	};
+
+	const rawKey = buildRideSeriesKey(rawRow);
+	const normKey = buildRideSeriesKey(normalizedRow);
+	assert.equal(rawKey, normKey);
+	assert.notEqual(rawKey, '');
+	assert.notEqual(rawKey, buildRideSeriesKey(differentRide));
+	assert.equal(buildRideSeriesKey({ title: '   ' }), '');
 });
 
 test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail workdays while preserving multi-sport cycling events', () => {

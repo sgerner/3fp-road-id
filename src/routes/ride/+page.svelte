@@ -1306,12 +1306,16 @@
 									{/if}
 									{#if ride.recurrenceEnabled}
 										<span
-											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black uppercase"
+											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black tracking-[0.14em] uppercase"
 										>
 											<svg class="h-3 w-3" aria-hidden="true">
 												<use href="#ride-icon-repeat" />
 											</svg>
-											Series
+											{#if Number(ride.seriesOccurrenceCount) > 1}
+												Series · {ride.seriesOccurrenceCount} dates
+											{:else}
+												Series
+											{/if}
 										</span>
 									{/if}
 								</div>
@@ -1441,10 +1445,7 @@
 						class="border-surface-800 flex items-center justify-end border-t-2 pt-6"
 						aria-label="Ride pages"
 					>
-						<div
-							class="border-surface-50 flex max-w-full items-stretch border-[3px]"
-							aria-label="Pagination controls"
-						>
+						<div class="border-surface-50 flex max-w-full items-stretch border-[3px]">
 							<button
 								type="button"
 								class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 min-w-11 cursor-pointer px-3 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:px-5 sm:tracking-[0.16em]"

@@ -10,6 +10,7 @@ import {
 import {
 	US_TERRITORY_COUNTRY_CODES,
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	compareIsoTimestamps,
 	inferCountryFromTimezone,
 	isCommercialRideTour,
@@ -367,6 +368,30 @@ function resolveFallbackTarget(location) {
 	};
 }
 
+/**
+ * Deduplicate sorted ride candidates by normalized series key while preserving order.
+ *
+ * @template {Record<string, any>} T
+ * @param {T[]} rides
+ * @returns {T[]}
+ */
+function dedupeRidesBySeriesKey(rides) {
+	/** @type {T[]} */
+	const result = [];
+	/** @type {Set<string>} */
+	const seenSeriesKeys = new Set();
+	for (const ride of rides) {
+		if (!ride) continue;
+		const seriesKey = buildRideSeriesKey(ride);
+		if (seriesKey) {
+			if (seenSeriesKeys.has(seriesKey)) continue;
+			seenSeriesKeys.add(seriesKey);
+		}
+		result.push(ride);
+	}
+	return result;
+}
+
 export function matchNearbyRidesInMemory(
 	rides,
 	location,
@@ -380,7 +405,7 @@ export function matchNearbyRidesInMemory(
 	const visitorCountry = normalizeCountryCode(location?.country);
 
 	if (visitorCoords.latitude !== null) {
-		return items
+		const sorted = items
 			.filter((ride) => {
 				if (visitorCountry === 'US') {
 					const tz = safeTrim(ride?.timezone);
@@ -414,14 +439,14 @@ export function matchNearbyRidesInMemory(
 				return String(a.nextOccurrenceStart || '').localeCompare(
 					String(b.nextOccurrenceStart || '')
 				);
-			})
-			.slice(0, safeLimit);
+			});
+		return dedupeRidesBySeriesKey(sorted).slice(0, safeLimit);
 	}
 
 	const target = resolveFallbackTarget(location);
 	if (!target) return [];
 
-	return items
+	const sortedFallback = items
 		.filter((ride) => {
 			if (target.country === 'US') {
 				const tz = safeTrim(ride?.timezone);
@@ -449,8 +474,8 @@ export function matchNearbyRidesInMemory(
 		.sort((a, b) => {
 			if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
 			return String(a.nextOccurrenceStart || '').localeCompare(String(b.nextOccurrenceStart || ''));
-		})
-		.slice(0, safeLimit);
+		});
+	return dedupeRidesBySeriesKey(sortedFallback).slice(0, safeLimit);
 }
 export function formatNearbyRideRow(row) {
 	if (!row) return null;
@@ -567,7 +592,7 @@ function postFilterRpcRideCandidates(
 
 	const visitorCountry = normalizeCountryCode(location?.country);
 
-	return formattedRows
+	const filtered = formattedRows
 		.filter((ride) => {
 			if (!ride || isCommercialRideTour(ride) || isNonCyclingRideEvent(ride)) return false;
 			if (visitorCountry === 'US') {
@@ -600,8 +625,8 @@ function postFilterRpcRideCandidates(
 			if (rpcDist === null || rpcDist > effectiveMaxMiles || !ride.group) return null;
 			return ride;
 		})
-		.filter(Boolean)
-		.slice(0, safeLimit);
+		.filter(Boolean);
+	return dedupeRidesBySeriesKey(filtered).slice(0, safeLimit);
 }
 
 async function fetchNearbyRidesFallback(
@@ -747,8 +772,8 @@ export async function fetchNearbyRides(
 					mergedById.set(ride.id, ride);
 				}
 			}
-			const merged = Array.from(mergedById.values())
-				.sort((left, right) => {
+			const merged = dedupeRidesBySeriesKey(
+				Array.from(mergedById.values()).sort((left, right) => {
 					if (left.distanceMiles !== null && right.distanceMiles !== null) {
 						if (left.distanceMiles !== right.distanceMiles) {
 							return left.distanceMiles - right.distanceMiles;
@@ -761,7 +786,7 @@ export async function fetchNearbyRides(
 						safeTrim(left.id).localeCompare(safeTrim(right.id))
 					);
 				})
-				.slice(0, safeLimit);
+			).slice(0, safeLimit);
 			return { data: merged, error: null };
 		}
 	}
@@ -921,10 +946,10 @@ export async function loadHomepageDiscoveryData({
 			(a, b) =>
 				compareIsoTimestamps(a.nextOccurrenceStart, b.nextOccurrenceStart) ||
 				safeTrim(a.id).localeCompare(safeTrim(b.id))
-		)
-		.slice(0, 2);
+		);
+	const dedupedFallbackRides = dedupeRidesBySeriesKey(fallbackRides).slice(0, 2);
 
-	const localRides = nearbyRides.length ? nearbyRides : fallbackRides;
+	const localRides = nearbyRides.length ? nearbyRides : dedupedFallbackRides;
 	const rideSource = nearbyRides.length ? 'local' : localRides.length ? 'featured' : null;
 	const locationSource = localGroupsAvailable ? visitorLocation.source : null;
 	const area = locationSource ? visitorLocation.label || '' : '';

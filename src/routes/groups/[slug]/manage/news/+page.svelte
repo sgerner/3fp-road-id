@@ -268,7 +268,7 @@
 											<p class="post-preview m-0">{post.preview_text}</p>
 										{/if}
 										{#if delivery && (delivery.queued > 0 || delivery.sent > 0 || delivery.failed > 0)}
-											<div class="post-delivery-counts" aria-label="Email delivery status">
+											<div class="post-delivery-counts">
 												{#if delivery.queued > 0}
 													<span class="delivery-chip queued">Queued {delivery.queued}</span>
 												{/if}

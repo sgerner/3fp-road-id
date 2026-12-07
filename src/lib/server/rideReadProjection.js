@@ -1,3 +1,4 @@
+import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import {
 	AU_STATES,
@@ -713,6 +714,56 @@ export function isNonCyclingWorkout(ride) {
 }
 
 /**
+ * Build a normalized deduplication key for collapsing duplicate single-occurrence
+ * series rows (e.g. weekly Meetup clones) onto a single recurring ride entry.
+ *
+ * @param {any} ride
+ * @param {{ hostGroup?: any; location?: string | null }} [options]
+ * @returns {string}
+ */
+export function buildRideSeriesKey(ride, { hostGroup = null, location = null } = {}) {
+	if (!ride || typeof ride !== 'object') return '';
+	const normTitle = safeTrim(ride.title).toLowerCase().replace(/\s+/g, ' ').trim();
+	if (!normTitle) return '';
+
+	const rawDetails = Array.isArray(ride.ride_details)
+		? (ride.ride_details[0] ?? null)
+		: (ride.rideDetails ?? ride.ride_details ?? ride.ride_details_json ?? null);
+	const rawGroup =
+		hostGroup ??
+		(Array.isArray(ride.group) ? (ride.group[0] ?? null) : (ride.group ?? ride.group_json ?? null));
+
+	const organizerKey = safeTrim(
+		rawGroup?.id ??
+			ride.host_group_id ??
+			ride.hostGroupId ??
+			ride.group_id ??
+			ride.externalOrganizerName ??
+			ride.external_organizer_name ??
+			rawDetails?.external_organizer_name ??
+			rawGroup?.name ??
+			ride.group_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	const locKey = safeTrim(
+		location ??
+			ride.startLocationAddress ??
+			ride.start_location_address ??
+			ride.location ??
+			ride.startLocationName ??
+			ride.start_location_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	return `${normTitle}::${organizerKey}::${locKey}`;
+}
+
+/**
  * @param {Record<string, any>} [input]
  */
 export function projectRideReadFields(input = {}) {
@@ -754,30 +805,32 @@ export function projectRideReadFields(input = {}) {
 		accessibilityNotes: rawRideDetails?.accessibility_notes ?? ''
 	});
 
-	const imageUrls = Array.isArray(rawRideDetails?.image_urls)
+	const rawImageUrls = Array.isArray(rawRideDetails?.image_urls)
 		? rawRideDetails.image_urls
 		: Array.isArray(input.image_urls)
 			? input.image_urls
 			: Array.isArray(input.imageUrls)
 				? input.imageUrls
 				: [];
+	const sanitizedImageUrls = sanitizeStorageMediaUrlList(rawImageUrls);
 	const imageAltByUrl = normalizeRideImageAltByUrl(
 		rawRideDetails?.image_alt_by_url ??
 			rawRideDetails?.imageAltByUrl ??
 			input.image_alt_by_url ??
 			input.imageAltByUrl,
-		imageUrls
+		sanitizedImageUrls
 	);
 
 	const rideDetails = rawRideDetails
 		? {
 				...rawRideDetails,
 				is_no_drop: isNoDrop,
+				...(Array.isArray(rawRideDetails.image_urls) ? { image_urls: sanitizedImageUrls } : {}),
 				image_alt_by_url: imageAltByUrl
 			}
 		: {
 				is_no_drop: isNoDrop,
-				image_urls: imageUrls,
+				image_urls: sanitizedImageUrls,
 				image_alt_by_url: imageAltByUrl
 			};
 

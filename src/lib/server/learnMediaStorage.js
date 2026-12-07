@@ -3,6 +3,9 @@ import {
 	resolveLearnAssetArchiveUrl,
 	rewriteLearnWikiArchiveUrl
 } from '#lib/learn/wikiArchive.js';
+import { isRetiredSupabaseHostUrl, sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
+
+export { isRetiredSupabaseHostUrl, sanitizeStorageMediaUrl };
 
 export const LEARN_MEDIA_BUCKET_ID = 'learn-media';
 const LEARN_MEDIA_BUCKET_CACHE_TTL_MS = 30_000;
@@ -90,23 +93,6 @@ export async function isLearnMediaBucketAvailable({
 }
 
 /**
- * Return `true` when `rawUrl` points to a retired `*.supabase.co` host.
- * @param {unknown} rawUrl
- * @returns {boolean}
- */
-export function isRetiredSupabaseHostUrl(rawUrl) {
-	const decoded = decodeHtmlAttributeEntities(rawUrl).trim();
-	if (!decoded || !/^https?:\/\//i.test(decoded)) return false;
-	try {
-		const parsed = new URL(decoded);
-		const hostname = parsed.hostname.toLowerCase();
-		return hostname === 'supabase.co' || hostname.endsWith('.supabase.co');
-	} catch {
-		return false;
-	}
-}
-
-/**
  * Return `true` when `rawUrl` references an object inside the `learn-media` storage bucket.
  * @param {unknown} rawUrl
  * @returns {boolean}
@@ -155,9 +141,9 @@ export function sanitizeLearnCoverImageUrl(
 		: null;
 	if (archiveFromAsset) return archiveFromAsset;
 
-	if (!trimmed) return null;
-	if (isRetiredSupabaseHostUrl(trimmed)) return null;
-	if (!learnMediaAvailable && isLearnMediaBucketUrl(trimmed)) return null;
+	const sanitized = sanitizeStorageMediaUrl(trimmed);
+	if (!sanitized) return null;
+	if (!learnMediaAvailable && isLearnMediaBucketUrl(sanitized)) return null;
 
-	return trimmed;
+	return sanitized;
 }
