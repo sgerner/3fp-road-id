@@ -2,9 +2,10 @@
 	import { page } from '$app/state';
 	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { isFlagshipGroupSlug } from '#lib/donations/constants';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
 	import { resolveGroupManageSectionTitle } from '#lib/seo';
-	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconGlobe from '@lucide/svelte/icons/earth';
 	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
 	import IconRss from '@lucide/svelte/icons/rss';
@@ -40,9 +41,10 @@
 		failedImageUrls = { ...failedImageUrls, [url]: true };
 	}
 
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(data.group?.logo_url));
 	const rawGroupLogoUrl = $derived(
-		data.group?.logo_url
-			? optimizedImageUrl(data.group.logo_url, { width: 128, height: 128, quality: 68 })
+		sanitizedLogoUrl
+			? optimizedImageUrl(sanitizedLogoUrl, { width: 128, height: 128, quality: 68 })
 			: ''
 	);
 	const groupLogoUrl = $derived(

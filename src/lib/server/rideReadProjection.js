@@ -1,3 +1,4 @@
+import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import {
 	AU_STATES,
@@ -804,30 +805,32 @@ export function projectRideReadFields(input = {}) {
 		accessibilityNotes: rawRideDetails?.accessibility_notes ?? ''
 	});
 
-	const imageUrls = Array.isArray(rawRideDetails?.image_urls)
+	const rawImageUrls = Array.isArray(rawRideDetails?.image_urls)
 		? rawRideDetails.image_urls
 		: Array.isArray(input.image_urls)
 			? input.image_urls
 			: Array.isArray(input.imageUrls)
 				? input.imageUrls
 				: [];
+	const sanitizedImageUrls = sanitizeStorageMediaUrlList(rawImageUrls);
 	const imageAltByUrl = normalizeRideImageAltByUrl(
 		rawRideDetails?.image_alt_by_url ??
 			rawRideDetails?.imageAltByUrl ??
 			input.image_alt_by_url ??
 			input.imageAltByUrl,
-		imageUrls
+		sanitizedImageUrls
 	);
 
 	const rideDetails = rawRideDetails
 		? {
 				...rawRideDetails,
 				is_no_drop: isNoDrop,
+				...(Array.isArray(rawRideDetails.image_urls) ? { image_urls: sanitizedImageUrls } : {}),
 				image_alt_by_url: imageAltByUrl
 			}
 		: {
 				is_no_drop: isNoDrop,
-				image_urls: imageUrls,
+				image_urls: sanitizedImageUrls,
 				image_alt_by_url: imageAltByUrl
 			};
 

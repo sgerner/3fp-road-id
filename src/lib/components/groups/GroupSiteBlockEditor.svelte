@@ -23,6 +23,8 @@
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
+	import { watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { reorderListItem, restoreControlFocus } from '#lib/ui/formControlHelpers';
 	import {
@@ -62,6 +64,21 @@
 	let mobilePaletteOpen = $state(false);
 	let suppressPaletteClick = false;
 	let editorRoot;
+	/** @type {Record<string, boolean>} */
+	let failedPreviewImageUrls = $state({});
+	/** @param {string | null | undefined} url */
+	function markPreviewImageFailed(url) {
+		if (!url || failedPreviewImageUrls[url]) return;
+		failedPreviewImageUrls = { ...failedPreviewImageUrls, [url]: true };
+	}
+	const previewCoverUrl = $derived(sanitizeStorageMediaUrl(group?.cover_photo_url));
+	const previewLogoUrl = $derived(sanitizeStorageMediaUrl(group?.logo_url));
+	const showPreviewCover = $derived(
+		Boolean(previewCoverUrl && !failedPreviewImageUrls[previewCoverUrl])
+	);
+	const showPreviewLogo = $derived(
+		Boolean(previewLogoUrl && !failedPreviewImageUrls[previewLogoUrl])
+	);
 	let editorVisible = $state(false);
 	let sequence = 0;
 
@@ -718,10 +735,11 @@
 												? '[clip-path:polygon(65%_0,100%_0,100%_100%,50%_100%)]'
 												: '[clip-path:polygon(55%_0,100%_0,100%_100%,40%_100%)]'}"
 										>
-											{#if group.cover_photo_url}<img
+											{#if showPreviewCover}<img
 													class="h-full w-full object-cover"
-													src={group.cover_photo_url}
+													src={previewCoverUrl}
 													alt=""
+													use:watchImageError={() => markPreviewImageFailed(previewCoverUrl)}
 												/>{:else}<div
 													class="from-secondary-500/30 via-tertiary-500/25 to-primary-500/30 h-full w-full bg-gradient-to-br"
 												></div>{/if}
@@ -740,12 +758,13 @@
 														: 'Website page'}</span
 												>
 												<div class="mt-4 flex min-w-0 items-start gap-4">
-													{#if group.logo_url}<img
+													{#if showPreviewLogo}<img
 															class="shrink-0 object-cover shadow-xl {isPhonePreview
 																? 'h-14 w-14'
 																: 'h-14 w-14 sm:h-20 sm:w-20'}"
-															src={group.logo_url}
+															src={previewLogoUrl}
 															alt=""
+															use:watchImageError={() => markPreviewImageFailed(previewLogoUrl)}
 														/>{/if}
 													<h2
 														class="min-w-0 font-black tracking-tight break-words {isPhonePreview
@@ -790,10 +809,11 @@
 											: 'min-h-80 p-5 sm:aspect-[21/9] sm:p-8'}"
 										data-preview-hero-style="orbit"
 									>
-										{#if group.cover_photo_url}<img
+										{#if showPreviewCover}<img
 												class="absolute inset-0 h-full w-full object-cover opacity-55"
-												src={group.cover_photo_url}
+												src={previewCoverUrl}
 												alt=""
+												use:watchImageError={() => markPreviewImageFailed(previewCoverUrl)}
 											/>{:else}<div
 												class="from-primary-500/25 via-surface-500/10 to-secondary-500/25 absolute inset-0 bg-gradient-to-br"
 											></div>{/if}
@@ -807,12 +827,13 @@
 													: 'px-6 py-8'}"
 											>
 												<div class="flex min-w-0 flex-col items-center">
-													{#if group.logo_url}<img
+													{#if showPreviewLogo}<img
 															class="object-cover shadow-2xl {isPhonePreview
 																? 'h-16 w-16'
 																: 'h-16 w-16 sm:h-20 sm:w-20'}"
-															src={group.logo_url}
+															src={previewLogoUrl}
 															alt=""
+															use:watchImageError={() => markPreviewImageFailed(previewLogoUrl)}
 														/>{/if}
 													<p
 														class="mt-3 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase opacity-70"
@@ -864,10 +885,11 @@
 											: 'min-h-80 p-5 sm:aspect-[21/9] sm:p-8'}"
 										data-preview-hero-style="immersive"
 									>
-										{#if group.cover_photo_url}<img
+										{#if showPreviewCover}<img
 												class="absolute inset-0 h-full w-full object-cover opacity-65 transition-transform duration-700 group-hover:scale-105"
-												src={group.cover_photo_url}
+												src={previewCoverUrl}
 												alt=""
+												use:watchImageError={() => markPreviewImageFailed(previewCoverUrl)}
 											/>{:else}<div
 												class="from-primary-500/30 via-secondary-500/20 to-tertiary-500/30 absolute inset-0 bg-gradient-to-br"
 											></div>{/if}
@@ -876,12 +898,13 @@
 										></div>
 										<div class="relative z-10 flex h-full min-w-0 flex-col justify-end gap-5">
 											<div class="flex min-w-0 items-start gap-4">
-												{#if group.logo_url}<img
+												{#if showPreviewLogo}<img
 														class="shrink-0 object-cover shadow-xl {isPhonePreview
 															? 'h-16 w-16'
 															: 'h-16 w-16 sm:h-20 sm:w-20'}"
-														src={group.logo_url}
+														src={previewLogoUrl}
 														alt=""
+														use:watchImageError={() => markPreviewImageFailed(previewLogoUrl)}
 													/>{:else}<div
 														class="from-primary-500 to-secondary-500 flex shrink-0 items-center justify-center bg-gradient-to-br shadow-2xl {isPhonePreview
 															? 'h-16 w-16'

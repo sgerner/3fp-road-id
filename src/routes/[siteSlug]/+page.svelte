@@ -25,7 +25,8 @@
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
 	import { getGroupSiteBlockTone } from '#lib/microsites/blocks';
 	import {
@@ -65,30 +66,48 @@
 	const groupWebsiteUrl = $derived(safeNavigationUrl(group?.website_url));
 	/** @type {any} */
 	const config = $derived(site.siteConfig);
+	/** @type {string | null} */
+	const sanitizedCoverPhotoUrl = $derived(sanitizeStorageMediaUrl(group?.cover_photo_url));
+	/** @type {string | null} */
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(group?.logo_url));
+	/** @type {Record<string, boolean>} */
+	let failedHeroImageUrls = $state({});
+	/** @param {string} url */
+	function markHeroImageFailed(url) {
+		if (!url || failedHeroImageUrls[url]) return;
+		failedHeroImageUrls = { ...failedHeroImageUrls, [url]: true };
+	}
 	/** @type {any} */
 	const heroImageHref = $derived(
-		optimizedImageUrl(group?.cover_photo_url, { width: 1600, quality: 58 })
+		optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 1600, quality: 58 })
 	);
 	/** @type {any} */
 	const heroImageSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(group.cover_photo_url, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageMobileSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(group.cover_photo_url, { width: 640, quality: 50 })} 640w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 640, quality: 50 })} 640w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageSmallSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 320, quality: 40 })} 320w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 320, quality: 40 })} 320w`
 			: ''
 	);
 	/** @type {any} */
-	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
+	const logoImageHref = $derived(optimizedImageUrl(sanitizedLogoUrl, { width: 128, quality: 58 }));
+	const showHeroCover = $derived(
+		Boolean(sanitizedCoverPhotoUrl && heroImageHref && !failedHeroImageUrls[heroImageHref])
+	);
+	const showHeroLogo = $derived(
+		Boolean(sanitizedLogoUrl && logoImageHref && !failedHeroImageUrls[logoImageHref])
+	);
+	const groupMonogramInitial = $derived((group?.name || 'G').trim().slice(0, 1));
 	/** @type {any} */
 	const currentPage = $derived(
 		data.currentPage || config?.site_pages?.find((page) => page.is_home) || config?.site_pages?.[0]
@@ -738,7 +757,7 @@
 </script>
 
 {#snippet heroCoverArt(pictureClass, imgClass, fallbackClass)}
-	{#if group.cover_photo_url}
+	{#if showHeroCover}
 		<picture class={pictureClass}>
 			<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
 			<source
@@ -754,6 +773,7 @@
 				srcset={heroImageSrcSet}
 				sizes="100vw"
 				class={imgClass}
+				use:watchImageError={() => markHeroImageFailed(heroImageHref)}
 			/>
 		</picture>
 	{:else}
@@ -784,15 +804,19 @@
 	{/if}
 {/snippet}
 
-{#snippet heroLogo(imgClass, fallbackClass, useIconFallback = false)}
-	{#if group.logo_url}
-		<img src={logoImageHref} alt={`${group.name} logo`} class={imgClass} decoding="async" />
-	{:else if useIconFallback}
-		<div class={fallbackClass}>
-			<IconUsers class="h-7 w-7 text-white/80" />
-		</div>
+{#snippet heroLogo(imgClass, fallbackClass)}
+	{#if showHeroLogo}
+		<img
+			src={logoImageHref}
+			alt={`${group.name} logo`}
+			class={imgClass}
+			decoding="async"
+			use:watchImageError={() => markHeroImageFailed(logoImageHref)}
+		/>
 	{:else}
-		<div class={fallbackClass}></div>
+		<div aria-hidden="true" class={fallbackClass}>
+			<span class="text-2xl font-black uppercase md:text-4xl">{groupMonogramInitial}</span>
+		</div>
 	{/if}
 {/snippet}
 
@@ -942,7 +966,7 @@ HERO — cinematic cover with integrated CTAs
 								<div class="site-hero-title-row mt-4 flex items-start gap-4 md:gap-6">
 									{@render heroLogo(
 										'h-14 w-14 rounded-xl object-cover shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20',
-										'skeleton h-14 w-14 rounded-xl md:h-20 md:w-20'
+										'bg-primary-500 text-primary-contrast-500 flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-xl shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20'
 									)}
 									<div class="min-w-0 flex-1">
 										{#if heroTitle}
@@ -1009,7 +1033,7 @@ HERO — cinematic cover with integrated CTAs
 									<div class="flex min-w-0 flex-col items-center text-center">
 										{@render heroLogo(
 											'ring-surface-50/30 h-16 w-16 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20',
-											'skeleton h-16 w-16 rounded-2xl md:h-20 md:w-20'
+											'bg-primary-500 text-primary-contrast-500 ring-surface-50/30 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-2xl ring-2 md:h-20 md:w-20'
 										)}
 										{@render heroLocationBadge(
 											'text-primary-200 mt-4 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase',
@@ -1066,8 +1090,7 @@ HERO — cinematic cover with integrated CTAs
 								<div class="flex min-w-0 items-start gap-4 md:items-end">
 									{@render heroLogo(
 										'ring-surface-50/20 h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20',
-										'from-primary-500 to-secondary-500 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br shadow-2xl md:h-20 md:w-20',
-										true
+										'bg-primary-500 text-primary-contrast-500 ring-surface-50/20 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-2xl ring-2 md:h-20 md:w-20'
 									)}
 									<div class="min-w-0 pb-0.5">
 										{@render heroLocationBadge(

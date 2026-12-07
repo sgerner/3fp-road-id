@@ -1,11 +1,10 @@
 import { optimizedImageUrl } from '#lib/media/optimized.js';
+import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
 
 export const DEFAULT_RIDE_IMAGE_URL = '/images/default-ride.webp';
 
 function cleanImageUrls(values) {
-	return (Array.isArray(values) ? values : [])
-		.map((value) => String(value || '').trim())
-		.filter(Boolean);
+	return sanitizeStorageMediaUrlList(values);
 }
 
 function extractRawImageUrls(ride) {
