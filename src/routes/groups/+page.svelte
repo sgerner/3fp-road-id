@@ -4,10 +4,11 @@
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import RovingTab from '#lib/components/ui/RovingTab.svelte';
+	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import {
 		applyGroupsUrlState,
-		countAdvancedGroupFilters,
 		normalizeDirectoryView,
 		parseGroupsUrlState,
 		resolveGroupMapBadge
@@ -15,7 +16,6 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconMaximize2 from '@lucide/svelte/icons/maximize-2';
@@ -23,7 +23,7 @@
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconLoader2 from '@lucide/svelte/icons/loader-circle';
 	import IconX from '@lucide/svelte/icons/x';
-	import { fade, slide } from 'svelte/transition';
+	import { fade } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
@@ -44,17 +44,16 @@
 	function getInitialUrlState() {
 		return parseGroupsUrlState(appPage.url.searchParams);
 	}
-	function getInitialShowAdvanced() {
+	function getInitialFacetTab() {
 		const initial = data.filters ?? {};
-		return (
-			countAdvancedGroupFilters({
-				groupTypes: data.group_types || [],
-				group_type_ids: initial.group_type_ids || [],
-				skill_level_ids: initial.skill_level_ids || [],
-				audience_focus_ids: initial.audience_focus_ids || [],
-				riding_discipline_ids: initial.riding_discipline_ids || []
-			}) > 0
-		);
+		const parsed = parseGroupsUrlState(appPage.url.searchParams);
+		if ((initial.group_type_ids ?? parsed.group_type_ids ?? []).length > 0) return 'type';
+		if ((initial.riding_discipline_ids ?? parsed.riding_discipline_ids ?? []).length > 0)
+			return 'disciplines';
+		if ((initial.audience_focus_ids ?? parsed.audience_focus_ids ?? []).length > 0)
+			return 'audience';
+		if ((initial.skill_level_ids ?? parsed.skill_level_ids ?? []).length > 0) return 'skills';
+		return 'type';
 	}
 	const initialFilters = getInitialFilters();
 	const initialUrlState = getInitialUrlState();
@@ -96,8 +95,8 @@
 	const limit = $derived(data.filters?.limit || 24);
 	const totalPages = $derived(Math.max(1, Math.ceil((data.totalGroups ?? 0) / limit)));
 
-	// Advanced filters collapse state
-	let showAdvanced = $state(getInitialShowAdvanced());
+	// Active category facet tab
+	let activeFacetTab = $state(getInitialFacetTab());
 	const showMap = $derived(view === 'map');
 	let showMapLightbox = $state(false);
 	/** @type {HTMLElement | undefined} */
@@ -134,18 +133,6 @@
 			[]
 		).slice();
 		page = next.page || parsed.page || 1;
-
-		if (
-			countAdvancedGroupFilters({
-				groupTypes: data.group_types || [],
-				group_type_ids: next.group_type_ids ?? parsed.group_type_ids ?? [],
-				skill_level_ids: next.skill_level_ids ?? parsed.skill_level_ids ?? [],
-				audience_focus_ids: next.audience_focus_ids ?? parsed.audience_focus_ids ?? [],
-				riding_discipline_ids: next.riding_discipline_ids ?? parsed.riding_discipline_ids ?? []
-			}) > 0
-		) {
-			showAdvanced = true;
-		}
 	}
 
 	beforeNavigate((navigation) => {
@@ -398,15 +385,133 @@
 			audience_focus_ids.length +
 			riding_discipline_ids.length
 	);
-	const advancedFilterCount = $derived(
-		countAdvancedGroupFilters({
-			groupTypes: data.group_types || [],
-			group_type_ids,
-			skill_level_ids,
-			audience_focus_ids,
-			riding_discipline_ids
-		})
+	/**
+	 * Filters facet options to hide zero-match chips when `data.facet_counts` is populated,
+	 * while always keeping currently selected options visible.
+	 *
+	 * @param {'group_types' | 'riding_disciplines' | 'audience_focuses' | 'skill_levels'} facetKey
+	 * @param {Array<{ id: number; name: string }>} options
+	 * @param {number[]} selectedIds
+	 */
+	function getVisibleFacetOptions(facetKey, options = [], selectedIds = []) {
+		const countsMap = data.facet_counts?.[facetKey];
+		const hasCounts = Boolean(countsMap && Object.keys(countsMap).length > 0);
+		if (!hasCounts) return options;
+		return options.filter(
+			(option) => selectedIds.includes(option.id) || Number(countsMap?.[option.id] ?? 0) > 0
+		);
+	}
+
+	/**
+	 * @param {'type' | 'disciplines' | 'audience' | 'skills'} tabKey
+	 */
+	function clearFacetSelections(tabKey) {
+		if (tabKey === 'type') group_type_ids = [];
+		else if (tabKey === 'disciplines') riding_discipline_ids = [];
+		else if (tabKey === 'audience') audience_focus_ids = [];
+		else if (tabKey === 'skills') skill_level_ids = [];
+		scheduleApply();
+	}
+
+	/**
+	 * @param {'type' | 'disciplines' | 'audience' | 'skills'} tabKey
+	 * @param {number} id
+	 */
+	function toggleFacetOption(tabKey, id) {
+		if (tabKey === 'type') toggleType(id);
+		else if (tabKey === 'disciplines') toggleDiscipline(id);
+		else if (tabKey === 'audience') toggleAudience(id);
+		else if (tabKey === 'skills') toggleSkill(id);
+	}
+
+	const facetTabs = $derived.by(() => [
+		{
+			key: /** @type {const} */ ('type'),
+			facetKey: /** @type {const} */ ('group_types'),
+			label: 'Type',
+			allLabel: 'All Types',
+			tabId: 'groups-facet-tab-type',
+			panelId: 'groups-facet-panel-type',
+			selectedIds: group_type_ids,
+			visibleOptions: getVisibleFacetOptions('group_types', data.group_types || [], group_type_ids)
+		},
+		{
+			key: /** @type {const} */ ('disciplines'),
+			facetKey: /** @type {const} */ ('riding_disciplines'),
+			label: 'Disciplines',
+			allLabel: 'All Disciplines',
+			tabId: 'groups-facet-tab-disciplines',
+			panelId: 'groups-facet-panel-disciplines',
+			selectedIds: riding_discipline_ids,
+			visibleOptions: getVisibleFacetOptions(
+				'riding_disciplines',
+				data.riding_disciplines || [],
+				riding_discipline_ids
+			)
+		},
+		{
+			key: /** @type {const} */ ('audience'),
+			facetKey: /** @type {const} */ ('audience_focuses'),
+			label: 'Audience',
+			allLabel: 'All Audiences',
+			tabId: 'groups-facet-tab-audience',
+			panelId: 'groups-facet-panel-audience',
+			selectedIds: audience_focus_ids,
+			visibleOptions: getVisibleFacetOptions(
+				'audience_focuses',
+				data.audience_focuses || [],
+				audience_focus_ids
+			)
+		},
+		{
+			key: /** @type {const} */ ('skills'),
+			facetKey: /** @type {const} */ ('skill_levels'),
+			label: 'Skills',
+			allLabel: 'All Skills',
+			tabId: 'groups-facet-tab-skills',
+			panelId: 'groups-facet-panel-skills',
+			selectedIds: skill_level_ids,
+			visibleOptions: getVisibleFacetOptions(
+				'skill_levels',
+				data.skill_levels || [],
+				skill_level_ids
+			)
+		}
+	]);
+
+	const facetTabValues = $derived(facetTabs.map((tab) => tab.key));
+	const currentFacetTab = $derived(
+		facetTabs.find((tab) => tab.key === activeFacetTab) ?? facetTabs[0]
 	);
+
+	const activeCategoryChips = $derived.by(() => {
+		/** @type {Array<{ uid: string; tabKey: 'type' | 'disciplines' | 'audience' | 'skills'; facetLabel: string; id: number; name: string }>} */
+		const chips = [];
+		const collect = (
+			/** @type {'type' | 'disciplines' | 'audience' | 'skills'} */ tabKey,
+			/** @type {string} */ facetLabel,
+			/** @type {number[]} */ selectedIds,
+			/** @type {Array<{ id: number; name: string }>} */ catalog
+		) => {
+			for (const id of selectedIds) {
+				const found = catalog.find((item) => item.id === id);
+				if (found) {
+					chips.push({
+						uid: `${tabKey}-${id}`,
+						tabKey,
+						facetLabel,
+						id,
+						name: found.name
+					});
+				}
+			}
+		};
+		collect('type', 'Type', group_type_ids, data.group_types || []);
+		collect('disciplines', 'Discipline', riding_discipline_ids, data.riding_disciplines || []);
+		collect('audience', 'Audience', audience_focus_ids, data.audience_focuses || []);
+		collect('skills', 'Skill', skill_level_ids, data.skill_levels || []);
+		return chips;
+	});
 	const hasAppliedFilters = $derived(
 		Boolean(
 			data.filters?.q ||
@@ -814,147 +919,107 @@
 				</div>
 			{/if}
 
-			<div class="flex flex-wrap items-center justify-between gap-4">
-				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="text-surface-400 mr-1 flex items-center gap-1.5 text-xs font-bold tracking-[0.18em] uppercase"
+			<div class="flex flex-col gap-3">
+				<div class="border-surface-800 flex flex-wrap items-end justify-between gap-3 border-b-2">
+					<div class="flex min-w-0 flex-1 items-center gap-3">
+						<span
+							class="text-surface-400 hidden shrink-0 items-center gap-1.5 pb-2.5 text-xs font-bold tracking-[0.18em] uppercase sm:inline-flex"
+						>
+							<IconSlidersHorizontal class="h-3.5 w-3.5" />
+							Filter:
+						</span>
+						<RovingTabList
+							ariaLabel="Category filter facets"
+							value={activeFacetTab}
+							values={facetTabValues}
+							onSelect={(nextValue) => {
+								activeFacetTab = /** @type {'type' | 'disciplines' | 'audience' | 'skills'} */ (
+									nextValue
+								);
+							}}
+							class="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto sm:gap-1"
+						>
+							{#each facetTabs as tab (tab.key)}
+								{@const isTabActive = currentFacetTab?.key === tab.key}
+								{@const isTabEmpty =
+									tab.visibleOptions.length === 0 && tab.selectedIds.length === 0}
+								<RovingTab
+									id={tab.tabId}
+									panelId={tab.panelId}
+									value={tab.key}
+									disabled={isTabEmpty}
+									class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 border-b-4 px-2 py-2.5 text-[11px] font-black tracking-[0.08em] uppercase transition sm:gap-2 sm:px-3.5 sm:text-xs sm:tracking-[0.18em] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isTabActive
+										? 'border-primary-500 text-primary-500 bg-surface-950'
+										: 'text-surface-300 hover:text-surface-50 hover:bg-surface-950/60 border-transparent disabled:cursor-not-allowed disabled:opacity-40'}"
+								>
+									<span>{tab.label}</span>
+									{#if tab.selectedIds.length > 0}
+										<span
+											class="bg-tertiary-500 text-surface-950 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black tabular-nums"
+										>
+											{tab.selectedIds.length}
+										</span>
+									{/if}
+								</RovingTab>
+							{/each}
+						</RovingTabList>
+					</div>
+				</div>
+
+				{#if currentFacetTab}
+					<div
+						id={currentFacetTab.panelId}
+						role="tabpanel"
+						aria-labelledby={currentFacetTab.tabId}
+						class="flex flex-wrap items-center gap-1.5 pt-1"
 					>
-						<IconSlidersHorizontal class="h-3.5 w-3.5" />
-						Type:
-					</span>
-					<button
-						type="button"
-						aria-pressed={group_type_ids.length === 0}
-						class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {group_type_ids.length ===
-						0
-							? 'bg-primary-500 text-surface-950'
-							: 'border-surface-700 bg-surface-950 text-surface-200 hover:border-primary-500 border'}"
-						onclick={() => {
-							group_type_ids = [];
-							scheduleApply();
-						}}
-					>
-						All
-					</button>
-					{#each (data.group_types || []).slice(0, 6) as t (t.id)}
 						<button
 							type="button"
-							aria-pressed={group_type_ids.includes(t.id)}
-							class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {group_type_ids.includes(
-								t.id
-							)
-								? 'bg-primary-500 text-surface-950'
-								: 'border-surface-700 bg-surface-950 text-surface-200 hover:border-primary-500 border'}"
-							onclick={() => toggleType(t.id)}
+							aria-pressed={currentFacetTab.selectedIds.length === 0}
+							class="{filterChipClass(
+								currentFacetTab.selectedIds.length === 0
+							)} border-surface-700 border"
+							onclick={() => clearFacetSelections(currentFacetTab.key)}
 						>
-							{t.name}
+							{currentFacetTab.allLabel}
 						</button>
-					{/each}
-				</div>
-
-				<button
-					type="button"
-					class="text-surface-300 hover:text-primary-500 inline-flex cursor-pointer items-center gap-2 py-1 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-					onclick={() => (showAdvanced = !showAdvanced)}
-					aria-expanded={showAdvanced}
-				>
-					<span>
-						More Filters
-						{#if advancedFilterCount > 0}
-							<span
-								class="bg-tertiary-500 text-surface-950 ml-1 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black"
+						{#each currentFacetTab.visibleOptions as option (option.id)}
+							{@const isChipSelected = currentFacetTab.selectedIds.includes(option.id)}
+							<button
+								type="button"
+								aria-pressed={isChipSelected}
+								class="{filterChipClass(isChipSelected)} border-surface-700 border"
+								onclick={() => toggleFacetOption(currentFacetTab.key, option.id)}
 							>
-								{advancedFilterCount}
-							</span>
-						{/if}
-					</span>
-					<IconChevronDown
-						class="h-4 w-4 transition-transform duration-200 {showAdvanced ? 'rotate-180' : ''}"
-					/>
-				</button>
+								{option.name}
+							</button>
+						{/each}
+					</div>
+				{/if}
+
+				{#if activeCategoryChips.length > 0}
+					<div
+						class="border-surface-800 flex flex-wrap items-center gap-1.5 border-t pt-3"
+						role="group"
+						aria-label="Active category filters"
+					>
+						<span class="text-surface-400 mr-1 text-[11px] font-bold tracking-[0.18em] uppercase">
+							Active:
+						</span>
+						{#each activeCategoryChips as chip (chip.uid)}
+							<button
+								type="button"
+								aria-pressed="true"
+								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-black tracking-[0.12em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+								onclick={() => toggleFacetOption(chip.tabKey, chip.id)}
+							>
+								<span>{chip.facetLabel}: {chip.name}</span>
+								<IconX class="h-3.5 w-3.5 shrink-0" />
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
-
-			{#if showAdvanced}
-				<div
-					class="border-surface-800 flex flex-col gap-4 border-t pt-4"
-					in:slide={{ duration: 180 }}
-					out:fade={{ duration: 120 }}
-				>
-					{#if (data.group_types || []).length > 6}
-						<div class="flex flex-col gap-2">
-							<div class="text-surface-400 text-xs font-bold tracking-[0.2em] uppercase">
-								More Types
-							</div>
-							<div class="flex flex-wrap gap-1.5">
-								{#each (data.group_types || []).slice(6) as t (t.id)}
-									<button
-										type="button"
-										aria-pressed={group_type_ids.includes(t.id)}
-										class="{filterChipClass(
-											group_type_ids.includes(t.id)
-										)} border-surface-700 border"
-										onclick={() => toggleType(t.id)}>{t.name}</button
-									>
-								{/each}
-							</div>
-						</div>
-					{/if}
-
-					<div class="flex flex-col gap-2">
-						<div class="text-surface-400 text-xs font-bold tracking-[0.2em] uppercase">
-							Skill Levels
-						</div>
-						<div class="flex flex-wrap gap-1.5">
-							{#each data.skill_levels || [] as t (t.id)}
-								<button
-									type="button"
-									aria-pressed={skill_level_ids.includes(t.id)}
-									class="{filterChipClass(
-										skill_level_ids.includes(t.id)
-									)} border-surface-700 border"
-									onclick={() => toggleSkill(t.id)}>{t.name}</button
-								>
-							{/each}
-						</div>
-					</div>
-
-					<div class="flex flex-col gap-2">
-						<div class="text-surface-400 text-xs font-bold tracking-[0.2em] uppercase">
-							Audience Focus
-						</div>
-						<div class="flex flex-wrap gap-1.5">
-							{#each data.audience_focuses || [] as t (t.id)}
-								<button
-									type="button"
-									aria-pressed={audience_focus_ids.includes(t.id)}
-									class="{filterChipClass(
-										audience_focus_ids.includes(t.id)
-									)} border-surface-700 border"
-									onclick={() => toggleAudience(t.id)}>{t.name}</button
-								>
-							{/each}
-						</div>
-					</div>
-
-					<div class="flex flex-col gap-2">
-						<div class="text-surface-400 text-xs font-bold tracking-[0.2em] uppercase">
-							Riding Disciplines
-						</div>
-						<div class="flex flex-wrap gap-1.5">
-							{#each data.riding_disciplines || [] as t (t.id)}
-								<button
-									type="button"
-									aria-pressed={riding_discipline_ids.includes(t.id)}
-									class="{filterChipClass(
-										riding_discipline_ids.includes(t.id)
-									)} border-surface-700 border"
-									onclick={() => toggleDiscipline(t.id)}>{t.name}</button
-								>
-							{/each}
-						</div>
-					</div>
-				</div>
-			{/if}
 		</div>
 	</section>
 

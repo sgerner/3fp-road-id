@@ -1451,6 +1451,25 @@ test('mapGroupPointWithBadge and resolveGroupMapBadge populate badge from embedd
 		'Advocacy Organization'
 	);
 	assert.equal(resolveGroupMapBadge(fallbackPoint, groupTypes, {}), '');
+
+	const canonicalGroupTypes = [
+		{ id: 1, name: 'Racing' },
+		{ id: 2, name: 'Advocacy' },
+		{ id: 5, name: 'Social' }
+	];
+	const socialOnlyAdvocacyPoint = {
+		id: 'group-beb',
+		slug: 'oakland-bike-east-bay',
+		name: '(Oakland) Bike East Bay',
+		tagline: 'Bicycle advocacy organization',
+		latitude: 37.8044,
+		longitude: -122.2712,
+		group_x_group_types: [{ group_type_id: 5 }]
+	};
+	assert.equal(
+		mapGroupPointWithBadge(socialOnlyAdvocacyPoint, canonicalGroupTypes).badge,
+		'Advocacy'
+	);
 });
 
 test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Casual, preserves host_group_id and calendar/map views on Clear filters, and enforces single CTA, single count, and 44px map targets with zero /api/rides fetches', async (t) => {
