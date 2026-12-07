@@ -5,44 +5,15 @@ import {
 	listGroupSocialPosts,
 	serializeSocialPost
 } from '#lib/server/social/db';
-import { isManagedSocialMediaUrl, normalizeMediaList } from '#lib/server/social/media';
+import { normalizeMediaList } from '#lib/server/social/media';
 import {
 	authorizeGroupSocialManager,
-	buildSocialPublishResponse
+	buildSocialPublishResponse,
+	validateRequestedPlatforms
 } from '#lib/server/social/postRoutes';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
 import { normalizeScheduledPostTime } from '#lib/server/social/scheduler';
 import { cleanSocialText, normalizePlatforms, normalizePostTarget } from '#lib/server/social/types';
-import { validatePlatformPostPayload } from '#lib/server/social/meta/permissions';
-
-function validateRequestedPlatforms({
-	requestedPlatforms,
-	connectedPlatforms,
-	media,
-	caption,
-	postTarget
-}) {
-	if (!requestedPlatforms.length) {
-		return 'Select at least one connected platform.';
-	}
-
-	for (const platform of requestedPlatforms) {
-		if (!connectedPlatforms.has(platform)) {
-			return `${platform} is not connected.`;
-		}
-		const validation = validatePlatformPostPayload(platform, { media, caption, postTarget });
-		if (!validation.ok) {
-			return validation.errors[0] || `Post payload is invalid for ${platform}.`;
-		}
-	}
-	for (const item of media) {
-		const mediaUrl = cleanSocialText(item?.url, 2000);
-		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: false })) {
-			return 'Media must be uploaded through the 3FP social uploader.';
-		}
-	}
-	return null;
-}
 
 export async function GET({ cookies, params, url }) {
 	try {

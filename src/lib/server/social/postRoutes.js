@@ -4,9 +4,11 @@ import {
 	serializeSocialPost,
 	updateGroupSocialPost
 } from '#lib/server/social/db';
+import { isManagedSocialMediaUrl } from '#lib/server/social/media';
+import { validatePlatformPostPayload } from '#lib/server/social/meta/permissions';
 import { requireGroupSocialManager } from '#lib/server/social/permissions';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
-import { SOCIAL_MAX_PUBLISH_ATTEMPTS } from '#lib/server/social/types';
+import { cleanSocialText, SOCIAL_MAX_PUBLISH_ATTEMPTS } from '#lib/server/social/types';
 
 /**
  * @typedef {{
@@ -61,6 +63,51 @@ function normalizeAllowedStatuses(value) {
 		throw new TypeError('allowedStatuses must contain at least one status.');
 	}
 	return normalized;
+}
+
+/**
+ * Validate requested social platforms, platform-specific payload constraints,
+ * and managed media URLs for scheduling or publishing a social post.
+ *
+ * @param {{
+ *   requestedPlatforms: string[],
+ *   connectedPlatforms: Set<string>,
+ *   media: Array<Record<string, any>>,
+ *   caption: string,
+ *   postTarget: string
+ * }} options
+ * @returns {string | null}
+ */
+export function validateRequestedPlatforms({
+	requestedPlatforms,
+	connectedPlatforms,
+	media,
+	caption,
+	postTarget
+}) {
+	if (!requestedPlatforms.length) {
+		return 'Select at least one connected platform.';
+	}
+
+	for (const platform of requestedPlatforms) {
+		if (!connectedPlatforms.has(platform)) {
+			return `${platform} is not connected.`;
+		}
+		const validation = validatePlatformPostPayload(
+			platform,
+			/** @type {any} */ ({ media, caption, postTarget })
+		);
+		if (!validation.ok) {
+			return validation.errors[0] || `Post payload is invalid for ${platform}.`;
+		}
+	}
+	for (const item of media) {
+		const mediaUrl = cleanSocialText(item?.url, 2000);
+		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: false })) {
+			return 'Media must be uploaded through the 3FP social uploader.';
+		}
+	}
+	return null;
 }
 
 /**

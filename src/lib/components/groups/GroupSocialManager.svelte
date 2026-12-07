@@ -50,10 +50,20 @@
 
 	const CALENDAR_HOURS = Array.from({ length: 16 }, (_, index) => index + 6);
 	const CALENDAR_STATUSES = new Set(['scheduled', 'queued', 'publishing', 'published', 'failed']);
-	const UPCOMING_CARD_STATUSES = new Set(['draft', 'scheduled', 'queued', 'publishing', 'failed']);
+	const UPCOMING_CARD_STATUSES = new Set([
+		'draft',
+		'scheduled',
+		'queued',
+		'publishing',
+		'failed',
+		'cancelled'
+	]);
 	const COMMENTS_PAGE_SIZE = 20;
 
 	const PUBLISHABLE_STATUSES = new Set(['draft', 'scheduled', 'queued', 'failed', 'cancelled']);
+	const CANCELLABLE_STATUSES = new Set(['scheduled', 'queued']);
+	const DELETABLE_STATUSES = new Set(['draft', 'scheduled', 'failed', 'cancelled']);
+	const READ_ONLY_STATUSES = new Set(['publishing', 'published']);
 
 	/** @type {any} */
 	let loading = $state(false);
@@ -105,6 +115,10 @@
 	let mobilePreviewOpen = $state(false);
 	/** @type {any} */
 	let composerReadOnly = $state(false);
+	/** @type {string} */
+	let editingPostId = $state('');
+	/** @type {string} */
+	let editingPostStatus = $state('');
 	/** @type {any} */
 	let calendarView = $state('month');
 	/** @type {any} */
@@ -526,6 +540,8 @@
 	}
 
 	function resetComposerDraftState() {
+		editingPostId = '';
+		editingPostStatus = '';
 		composerCaption = '';
 		composerPostTarget = 'page';
 		composerPlatforms = [...new Set([...connectedPlatforms])];
@@ -546,6 +562,10 @@
 	 */
 	function openComposerModal(prefillDate = null, options = {}) {
 		const sourcePost = options?.post && typeof options.post === 'object' ? options.post : null;
+		if (sourcePost && READ_ONLY_STATUSES.has(normalizeStatus(sourcePost?.status))) {
+			openPublishedPostModal(sourcePost);
+			return;
+		}
 		clearFeedback();
 		composerReadOnly = false;
 		composerPreviewExpanded = false;
@@ -557,6 +577,8 @@
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
 		if (sourcePost) {
+			editingPostId = typeof sourcePost?.id === 'string' ? sourcePost.id.trim() : '';
+			editingPostStatus = editingPostId ? normalizeStatus(sourcePost?.status) : '';
 			composerCaption = sourcePost?.caption || '';
 			composerPostTarget = normalizePostTarget(sourcePost?.post_target);
 			composerPlatforms = Array.isArray(sourcePost?.platforms) ? [...sourcePost.platforms] : [];
@@ -587,6 +609,8 @@
 
 	function closeComposerModal() {
 		if (composerDialog?.open) composerDialog.close();
+		editingPostId = '';
+		editingPostStatus = '';
 		composerReadOnly = false;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
@@ -602,6 +626,8 @@
 	 */
 	function openPublishedPostModal(post) {
 		clearFeedback();
+		editingPostId = '';
+		editingPostStatus = normalizeStatus(post?.status);
 		composerReadOnly = true;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
@@ -915,8 +941,8 @@
 	/**
 	 * @param {any} post
 	 */
-	function isPublishedPost(post) {
-		return normalizeStatus(post?.status) === 'published';
+	function isReadOnlyPost(post) {
+		return READ_ONLY_STATUSES.has(normalizeStatus(post?.status));
 	}
 
 	/**
@@ -940,7 +966,7 @@
 	 * @param {any} post
 	 */
 	function handleCalendarPostClick(post) {
-		if (isPublishedPost(post)) {
+		if (isReadOnlyPost(post)) {
 			openPublishedPostModal(post);
 			return;
 		}
@@ -953,6 +979,10 @@
 	function openUpcomingCard(post) {
 		if (!post?.id) return;
 		if (postActionPending[post.id]) return;
+		if (isReadOnlyPost(post)) {
+			openPublishedPostModal(post);
+			return;
+		}
 		openComposerModal(resolvePostDate(post) || new Date(), { post });
 	}
 
@@ -1536,16 +1566,26 @@
 				}
 				payload.scheduled_for = scheduleDate.toISOString();
 			}
-			await requestJson(`/api/groups/${slug}/social/posts`, {
-				method: 'POST',
+			const isEditing = Boolean(editingPostId);
+			const endpoint = isEditing
+				? `/api/groups/${slug}/social/posts/${editingPostId}`
+				: `/api/groups/${slug}/social/posts`;
+			const response = await requestJson(endpoint, {
+				method: isEditing ? 'PATCH' : 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
 
+			const savedPost = response?.data;
+			if (intent === 'save_draft' && typeof savedPost?.id === 'string' && savedPost.id.trim()) {
+				editingPostId = savedPost.id.trim();
+				editingPostStatus = normalizeStatus(savedPost.status) || 'draft';
+			}
+
 			if (intent === 'save_draft') {
 				actionNotice = 'Draft saved.';
 			} else if (intent === 'schedule') {
-				actionNotice = 'Post scheduled.';
+				actionNotice = isEditing ? 'Schedule updated.' : 'Post scheduled.';
 			} else {
 				actionNotice = 'Publish started.';
 			}
@@ -1768,8 +1808,8 @@
 				return;
 			}
 		}
-		if (action === 'delete' && status !== 'draft' && status !== 'scheduled') {
-			showActionError('Only draft and scheduled posts can be deleted.');
+		if (action === 'delete' && !DELETABLE_STATUSES.has(status)) {
+			showActionError('Only draft, scheduled, failed, and cancelled posts can be deleted.');
 			return;
 		}
 
@@ -2611,12 +2651,38 @@
 																<IconClock class="h-3 w-3" />
 																<span>{formatTimeAgo(post)}</span>
 															</div>
+
+															{#if normalizeStatus(post.status) === 'failed'}
+																<span
+																	class="border-error-500/40 bg-error-500/15 text-error-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
+																>
+																	Failed
+																</span>
+															{:else if normalizeStatus(post.status) === 'cancelled'}
+																<span
+																	class="border-surface-500/40 bg-surface-500/15 text-surface-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
+																>
+																	Cancelled
+																</span>
+															{:else if normalizeStatus(post.status) === 'publishing'}
+																<span
+																	class="border-warning-500/40 bg-warning-500/15 text-warning-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
+																>
+																	Publishing
+																</span>
+															{:else if normalizeStatus(post.status) === 'draft'}
+																<span
+																	class="border-surface-500/40 bg-surface-500/10 text-surface-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
+																>
+																	Draft
+																</span>
+															{/if}
 														</div>
 													</div>
 
 													<!-- Action buttons -->
 													<div class="mt-3 flex min-w-0 flex-wrap items-center gap-1.5">
-														{#if post.status === 'failed'}
+														{#if normalizeStatus(post.status) === 'failed'}
 															<button
 																type="button"
 																class="btn-icon btn-icon-sm preset-outlined-warning-500"
@@ -2646,20 +2712,38 @@
 															</button>
 														{/if}
 
-														<button
-															type="button"
-															class="btn-icon btn-icon-sm preset-outlined-secondary-500"
-															onclick={(event) => {
-																event.stopPropagation();
-																openComposerModal(resolvePostDate(post), { post });
-															}}
-															aria-label="Edit/Reschedule"
-															title="Edit/Reschedule"
-														>
-															<IconEdit3 class="h-4 w-4" />
-														</button>
+														{#if !isReadOnlyPost(post)}
+															<button
+																type="button"
+																class="btn-icon btn-icon-sm preset-outlined-secondary-500"
+																onclick={(event) => {
+																	event.stopPropagation();
+																	openComposerModal(resolvePostDate(post), { post });
+																}}
+																aria-label="Edit/Reschedule"
+																title="Edit/Reschedule"
+															>
+																<IconEdit3 class="h-4 w-4" />
+															</button>
+														{/if}
 
-														{#if normalizeStatus(post.status) === 'draft' || normalizeStatus(post.status) === 'scheduled'}
+														{#if CANCELLABLE_STATUSES.has(normalizeStatus(post.status))}
+															<button
+																type="button"
+																class="btn-icon btn-icon-sm preset-outlined-warning-500"
+																onclick={(event) => {
+																	event.stopPropagation();
+																	runPostAction(post.id, 'cancel');
+																}}
+																disabled={Boolean(postActionPending[post.id])}
+																aria-label="Cancel"
+																title="Cancel"
+															>
+																<IconX class="h-4 w-4" />
+															</button>
+														{/if}
+
+														{#if DELETABLE_STATUSES.has(normalizeStatus(post.status))}
 															<button
 																type="button"
 																class="btn-icon btn-icon-sm preset-outlined-error-500"
@@ -2713,12 +2797,24 @@
 								</div>
 								<div class="min-w-0">
 									<h3 id="social-composer-title" class="composer-title">
-										{composerReadOnly ? 'Scheduled Post Details' : 'Schedule Content'}
+										{composerReadOnly
+											? editingPostStatus === 'publishing'
+												? 'Publishing Post Details'
+												: 'Scheduled Post Details'
+											: editingPostId
+												? 'Edit Content'
+												: 'Schedule Content'}
 									</h3>
 									<p class="composer-subtitle">
 										{composerReadOnly
-											? 'Published content is shown in read-only mode.'
-											: 'Draft, schedule, or publish to social media'}
+											? editingPostStatus === 'publishing'
+												? 'Publishing content is shown in read-only mode while delivery is in progress.'
+												: 'Published content is shown in read-only mode.'
+											: editingPostId
+												? editingPostStatus === 'scheduled'
+													? 'Updating scheduled post in place without creating duplicates'
+													: 'Updating post in place without creating duplicates'
+												: 'Draft, schedule, or publish to social media'}
 									</p>
 								</div>
 							</div>
@@ -3303,10 +3399,10 @@
 									>
 										{#if submittingIntent === 'schedule'}
 											<IconLoader class="h-4 w-4 animate-spin" />
-											Scheduling…
+											{editingPostId ? 'Updating…' : 'Scheduling…'}
 										{:else}
 											<IconCalendar class="h-4 w-4" />
-											Schedule
+											{editingPostId ? 'Update Schedule' : 'Schedule'}
 										{/if}
 									</button>
 									<button
@@ -3328,7 +3424,11 @@
 										onclick={() => submitComposer('save_draft')}
 										disabled={Boolean(submittingIntent)}
 									>
-										{submittingIntent === 'save_draft' ? 'Saving…' : 'Draft'}
+										{submittingIntent === 'save_draft'
+											? 'Saving…'
+											: editingPostId
+												? 'Save Draft'
+												: 'Draft'}
 									</button>
 								</div>
 							{/if}

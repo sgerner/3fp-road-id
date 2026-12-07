@@ -203,14 +203,44 @@ export async function getGroupSocialPostById(supabase, groupId, postId) {
 }
 
 /**
+ * @param {Iterable<string> | null | undefined} allowedStatuses
+ * @returns {string[] | null}
+ */
+function normalizeStatusFilter(allowedStatuses) {
+	if (allowedStatuses === null || allowedStatuses === undefined) return null;
+	/** @type {string[]} */
+	const statuses = [];
+	const seen = new Set();
+	for (const entry of allowedStatuses) {
+		const normalized = normalizePostStatus(entry);
+		if (normalized && !seen.has(normalized)) {
+			seen.add(normalized);
+			statuses.push(normalized);
+		}
+	}
+	if (!statuses.length) {
+		throw new TypeError('allowedStatuses must contain at least one valid status.');
+	}
+	return statuses;
+}
+
+/**
  * @param {any} supabase
  * @param {string} groupId
  * @param {string} postId
  * @param {Record<string, any>} [patch]
+ * @param {{ allowedStatuses?: Iterable<string> | null }} [options]
  */
-export async function updateGroupSocialPost(supabase, groupId, postId, patch = {}) {
+export async function updateGroupSocialPost(
+	supabase,
+	groupId,
+	postId,
+	patch = {},
+	{ allowedStatuses = null } = {}
+) {
 	const id = cleanText(postId, 120);
 	if (!id) throw new Error('Post id is required.');
+	const statusFilter = normalizeStatusFilter(allowedStatuses);
 
 	/** @type {Record<string, any>} */
 	const payload = { updated_at: new Date().toISOString() };
@@ -243,26 +273,41 @@ export async function updateGroupSocialPost(supabase, groupId, postId, patch = {
 		payload.meta_publish_results = normalizeJsonObject(patch.meta_publish_results);
 	}
 
-	const { data, error } = await supabase
+	let query = supabase
 		.from('group_social_posts')
 		.update(payload)
 		.eq('group_id', groupId)
-		.eq('id', id)
-		.select('*')
-		.maybeSingle();
+		.eq('id', id);
+	if (statusFilter) {
+		query = query.in('status', statusFilter);
+	}
+	const { data, error } = await query.select('*').maybeSingle();
 	if (error) throw new Error(error.message);
 	return data ?? null;
 }
 
-export async function deleteGroupSocialPost(supabase, groupId, postId) {
+/**
+ * @param {any} supabase
+ * @param {string} groupId
+ * @param {string} postId
+ * @param {{ allowedStatuses?: Iterable<string> | null }} [options]
+ */
+export async function deleteGroupSocialPost(
+	supabase,
+	groupId,
+	postId,
+	{ allowedStatuses = null } = {}
+) {
 	const id = cleanText(postId, 120);
 	if (!id) throw new Error('Post id is required.');
-	const { error } = await supabase
-		.from('group_social_posts')
-		.delete()
-		.eq('group_id', groupId)
-		.eq('id', id);
+	const statusFilter = normalizeStatusFilter(allowedStatuses);
+	let query = supabase.from('group_social_posts').delete().eq('group_id', groupId).eq('id', id);
+	if (statusFilter) {
+		query = query.in('status', statusFilter);
+	}
+	const { data, error } = await query.select('*').maybeSingle();
 	if (error) throw new Error(error.message);
+	return data ?? null;
 }
 
 export async function listGroupSocialComments(supabase, groupId, { limit = 80 } = {}) {
