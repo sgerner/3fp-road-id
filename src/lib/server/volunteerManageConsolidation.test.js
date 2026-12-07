@@ -3655,3 +3655,203 @@ test('manual (/api/v1/email) and cron (/api/cron/volunteer-emails) scheduled sen
 		globalThis.__volunteerManageApiHarness.sesSend = prevSesSend;
 	}
 });
+
+test('volunteer-signup-shifts PUT and DELETE fail closed with HTTP 400 on 42703 and PGRST204 without retrying or mutating a newer revision', async () => {
+	const apiFetch = createApiV1Fetch();
+	const prevRequestSupabase = globalThis.__volunteerManageApiHarness.requestSupabase;
+
+	const errorCases = [
+		{
+			label: 'PostgreSQL 42703 undefined column',
+			error: {
+				code: '42703',
+				message: 'column volunteer_signup_shifts.revision does not exist'
+			}
+		},
+		{
+			label: 'PostgREST PGRST204 schema cache miss',
+			error: {
+				code: 'PGRST204',
+				message:
+					"Could not find the 'revision' column of 'volunteer_signup_shifts' in the schema cache"
+			}
+		}
+	];
+
+	try {
+		for (const { label, error: simulatedError } of errorCases) {
+			const rowId = 'asgn-fail-closed-1';
+			/** @type {Map<string, Record<string, any>>} */
+			const rows = new Map([
+				[
+					rowId,
+					{
+						id: rowId,
+						signup_id: 'signup-fc-1',
+						shift_id: 'shift-1',
+						status: 'approved',
+						revision: 3
+					}
+				]
+			]);
+			let updateQueries = 0;
+			let deleteQueries = 0;
+
+			/**
+			 * @param {Record<string, any>} row
+			 * @param {Array<{ op: string, col: string, val: any }>} filters
+			 */
+			const matchesFilters = (row, filters) =>
+				filters.every((filter) => {
+					const actual = row?.[filter.col];
+					if (filter.op === 'is') {
+						return actual === null || actual === undefined;
+					}
+					return actual !== null && actual !== undefined && String(actual) === String(filter.val);
+				});
+
+			globalThis.__volunteerManageApiHarness.requestSupabase = {
+				/** @param {string} tableName */
+				from(tableName) {
+					assert.equal(tableName, 'volunteer_signup_shifts');
+					return {
+						/** @param {Record<string, any>} patch */
+						update(patch) {
+							/** @type {Array<{ op: string, col: string, val: any }>} */
+							const filters = [];
+							const builder = {
+								/**
+								 * @param {string} col
+								 * @param {any} val
+								 */
+								eq(col, val) {
+									filters.push({ op: 'eq', col, val });
+									return builder;
+								},
+								/**
+								 * @param {string} col
+								 * @param {any} val
+								 */
+								is(col, val) {
+									filters.push({ op: 'is', col, val });
+									return builder;
+								},
+								async select() {
+									updateQueries += 1;
+									if (filters.some((filter) => filter.col === 'revision')) {
+										return { data: null, error: simulatedError };
+									}
+									// If a fallback retry stripped `revision`, it would match and overwrite the rev 3 row.
+									/** @type {Record<string, any>[]} */
+									const updated = [];
+									for (const [id, current] of rows.entries()) {
+										if (matchesFilters(current, filters)) {
+											const next = { ...current, ...patch, revision: current.revision + 1 };
+											rows.set(id, next);
+											updated.push({ ...next });
+										}
+									}
+									return { data: updated, error: null };
+								}
+							};
+							return builder;
+						},
+						delete() {
+							/** @type {Array<{ op: string, col: string, val: any }>} */
+							const filters = [];
+							const builder = {
+								/**
+								 * @param {string} col
+								 * @param {any} val
+								 */
+								eq(col, val) {
+									filters.push({ op: 'eq', col, val });
+									return builder;
+								},
+								/**
+								 * @param {string} col
+								 * @param {any} val
+								 */
+								is(col, val) {
+									filters.push({ op: 'is', col, val });
+									return builder;
+								},
+								async select() {
+									deleteQueries += 1;
+									if (filters.some((filter) => filter.col === 'revision')) {
+										return { data: null, error: simulatedError };
+									}
+									// If a fallback retry stripped `revision`, it would match and delete the rev 3 row.
+									/** @type {Record<string, any>[]} */
+									const deleted = [];
+									for (const [id, current] of [...rows.entries()]) {
+										if (matchesFilters(current, filters)) {
+											rows.delete(id);
+											deleted.push({ ...current });
+										}
+									}
+									return { data: deleted, error: null };
+								}
+							};
+							return builder;
+						}
+					};
+				}
+			};
+
+			const putResponse = await apiFetch(
+				`/api/v1/volunteer-signup-shifts/${rowId}?revision=eq.1&status=eq.approved&shift_id=eq.shift-1`,
+				{
+					method: 'PUT',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ status: 'waitlisted' })
+				}
+			);
+			assert.equal(putResponse.status, 400, `${label}: PUT must fail closed with HTTP 400`);
+			assert.deepEqual(await putResponse.json(), { error: 'Unable to complete request.' });
+			assert.equal(
+				updateQueries,
+				1,
+				`${label}: PUT must not issue a second query without revision`
+			);
+			assert.deepEqual(
+				rows.get(rowId),
+				{
+					id: rowId,
+					signup_id: 'signup-fc-1',
+					shift_id: 'shift-1',
+					status: 'approved',
+					revision: 3
+				},
+				`${label}: stale revision=eq.1 PUT must never overwrite revision 3 row`
+			);
+
+			const deleteResponse = await apiFetch(
+				`/api/v1/volunteer-signup-shifts/${rowId}?revision=eq.1&status=eq.approved&shift_id=eq.shift-1`,
+				{
+					method: 'DELETE'
+				}
+			);
+			assert.equal(deleteResponse.status, 400, `${label}: DELETE must fail closed with HTTP 400`);
+			assert.deepEqual(await deleteResponse.json(), { error: 'Unable to complete request.' });
+			assert.equal(
+				deleteQueries,
+				1,
+				`${label}: DELETE must not issue a second query without revision`
+			);
+			assert.deepEqual(
+				rows.get(rowId),
+				{
+					id: rowId,
+					signup_id: 'signup-fc-1',
+					shift_id: 'shift-1',
+					status: 'approved',
+					revision: 3
+				},
+				`${label}: stale revision=eq.1 DELETE must never delete revision 3 row`
+			);
+		}
+	} finally {
+		globalThis.__volunteerManageApiHarness.requestSupabase = prevRequestSupabase;
+	}
+});
