@@ -1,4 +1,5 @@
 import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
+import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import {
 	AU_STATES,
 	CA_PROVINCES,
@@ -706,16 +707,25 @@ export function projectRideReadFields(input = {}) {
 				? input.imageUrls
 				: [];
 	const sanitizedImageUrls = sanitizeStorageMediaUrlList(rawImageUrls);
+	const imageAltByUrl = normalizeRideImageAltByUrl(
+		rawRideDetails?.image_alt_by_url ??
+			rawRideDetails?.imageAltByUrl ??
+			input.image_alt_by_url ??
+			input.imageAltByUrl,
+		sanitizedImageUrls
+	);
 
 	const rideDetails = rawRideDetails
 		? {
 				...rawRideDetails,
 				is_no_drop: isNoDrop,
-				...(Array.isArray(rawRideDetails.image_urls) ? { image_urls: sanitizedImageUrls } : {})
+				...(Array.isArray(rawRideDetails.image_urls) ? { image_urls: sanitizedImageUrls } : {}),
+				image_alt_by_url: imageAltByUrl
 			}
 		: {
 				is_no_drop: isNoDrop,
-				image_urls: sanitizedImageUrls
+				image_urls: sanitizedImageUrls,
+				image_alt_by_url: imageAltByUrl
 			};
 
 	return {

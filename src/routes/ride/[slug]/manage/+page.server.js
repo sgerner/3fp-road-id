@@ -8,9 +8,14 @@ import {
 import { loadActiveEventSponsorshipRequest } from '#lib/server/eventSponsorships';
 import { loadHostGroupDirectory } from '#lib/server/hostGroupDirectory';
 
-export const load = async ({ params, cookies }) => {
+export const load = async ({ params, cookies, url }) => {
 	const { supabase, user } = await getActivityClient(cookies);
-	if (!user?.id) throw redirect(303, `/ride/${params.slug}`);
+	if (!user?.id) {
+		throw redirect(
+			303,
+			`/ride/${params.slug}?auth=required&returnTo=${encodeURIComponent(url.pathname + url.search)}`
+		);
+	}
 
 	const ride = await loadRideBySlug(supabase, params.slug, {
 		includeTemplates: true,
@@ -27,7 +32,7 @@ export const load = async ({ params, cookies }) => {
 		console.error('Unable to verify manage ride permissions', err);
 		return false;
 	});
-	if (!canManageResult) throw redirect(303, `/ride/${params.slug}`);
+	if (!canManageResult) throw redirect(303, `/ride/${params.slug}?auth=forbidden`);
 
 	const [lookups, directory, activeSponsorshipRequest] = await Promise.all([
 		loadRideLookups(supabase),
