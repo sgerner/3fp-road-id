@@ -2,8 +2,10 @@ import { inferRideCountry } from './proximity.js';
 import { normalizeExternalEventUrl, resolveExternalRideMetadata } from './ridePayload.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	compareIsoTimestamps,
 	isCommercialRideTour,
+	isNonCyclingWorkout,
 	isUsRideTimezone,
 	projectRideReadFields,
 	resolveEarliestFutureOccurrence
@@ -124,6 +126,11 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
 		: null;
 
+	const seriesOccurrenceCount = Number(activity.seriesOccurrenceCount) || 0;
+	const recurrenceEnabled = Boolean(
+		recurringActivityIds.has(activity.id) || seriesOccurrenceCount > 1
+	);
+
 	return {
 		id: activity.id,
 		source_event_id: sourceEventId,
@@ -151,7 +158,8 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		nextOccurrenceEnd: hasEmbeddedOccurrences
 			? (earliestOccurrence?.ends_at ?? null)
 			: (activity.next_occurrence_end ?? null),
-		recurrenceEnabled: recurringActivityIds.has(activity.id),
+		recurrenceEnabled,
+		...(seriesOccurrenceCount > 1 ? { seriesOccurrenceCount } : {}),
 		group: activity.group ?? null,
 		rideDetails,
 		isNoDrop: projected.isNoDrop,
@@ -352,52 +360,166 @@ function normalizeMaterializedRideRow(row) {
 async function queryRideDirectoryMaterializedView(
 	supabase,
 	params,
-	{ nowIso, effectiveCeiling, safetyCeiling }
+	{
+		nowIso,
+		effectiveCeiling,
+		safetyCeiling,
+		maxScanCeiling = safetyCeiling * RIDES_MAX_SCAN_MULTIPLIER,
+		chunkSize = RIDES_CHUNK_SIZE
+	}
 ) {
 	try {
-		let query = supabase
-			.from('ride_directory_upcoming_mv')
-			.select(
-				'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json',
-				{ count: 'exact' }
-			)
-			.gte('next_occurrence_start', nowIso);
+		const safeChunkSize = Math.min(Math.max(1, chunkSize), safetyCeiling);
+		const restrictToUsScope = params.scope !== 'global';
+		/** @type {any[]} */
+		const rows = [];
+		/** @type {Set<string>} */
+		const seenIds = new Set();
+		/** @type {Map<string, { index: number; row: any; collapsedIds: string[] }>} */
+		const seriesByKey = new Map();
+		let from = 0;
+		/** @type {number | null} */
+		let exactTotal = null;
+		let droppedInChunks = 0;
+		let exhaustedSource = false;
 
-		if (params.hostGroupId) {
-			query = query.eq('host_group_id', params.hostGroupId);
-		}
-		if (params.needsHost) {
-			query = query.is('host_user_id', null).is('host_group_id', null);
-		}
-		if (params.difficulty) {
-			query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
-		}
-		if (params.search) {
-			query = query.ilike('search_text', `%${sanitizeIlikeTerm(params.search).toLowerCase()}%`);
+		while (rows.length < effectiveCeiling && from < maxScanCeiling) {
+			const remainingRetention = effectiveCeiling - rows.length;
+			const remainingScan = maxScanCeiling - from;
+			const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
+			const windowSize = Math.min(
+				safeChunkSize,
+				remainingScan,
+				Math.max(remainingRetention, desiredWindow)
+			);
+			const includeCount = exactTotal === null;
+
+			let query = supabase
+				.from('ride_directory_upcoming_mv')
+				.select(
+					'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json',
+					includeCount ? { count: 'exact' } : undefined
+				)
+				.gte('next_occurrence_start', nowIso);
+
+			if (params.hostGroupId) {
+				query = query.eq('host_group_id', params.hostGroupId);
+			}
+			if (params.needsHost) {
+				query = query.is('host_user_id', null).is('host_group_id', null);
+			}
+			if (params.difficulty) {
+				query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
+			}
+			if (params.search) {
+				query = query.ilike('search_text', `%${sanitizeIlikeTerm(params.search).toLowerCase()}%`);
+			}
+
+			const { data, error, count } = await query
+				.order('next_occurrence_start', { ascending: true })
+				.order('id', { ascending: true })
+				.range(from, from + windowSize - 1);
+
+			if (error || !Array.isArray(data)) {
+				return null;
+			}
+			if (includeCount && Number.isFinite(count)) {
+				exactTotal = count;
+			}
+			if (!data.length) {
+				exhaustedSource = true;
+				break;
+			}
+
+			for (const rawRow of data) {
+				if (!rawRow?.id || seenIds.has(rawRow.id)) {
+					droppedInChunks += 1;
+					continue;
+				}
+				seenIds.add(rawRow.id);
+				const normalized = normalizeMaterializedRideRow(rawRow);
+				if (isCommercialRideTour(normalized) || isNonCyclingWorkout(normalized)) {
+					droppedInChunks += 1;
+					continue;
+				}
+				if (restrictToUsScope) {
+					if (!isUsRideTimezone(normalized.timezone)) {
+						droppedInChunks += 1;
+						continue;
+					}
+					const rideCountry = inferRideCountry(normalized);
+					if (rideCountry && rideCountry !== 'US') {
+						droppedInChunks += 1;
+						continue;
+					}
+				}
+
+				const seriesKey = buildRideSeriesKey(normalized);
+				if (seriesKey && seriesByKey.has(seriesKey)) {
+					const existingRef = /** @type {{ index: number; row: any; collapsedIds: string[] }} */ (
+						seriesByKey.get(seriesKey)
+					);
+					if (!existingRef.collapsedIds.includes(normalized.id)) {
+						existingRef.collapsedIds.push(normalized.id);
+					}
+					const isEarlier =
+						Boolean(normalized.nextOccurrenceStart) &&
+						(!existingRef.row.nextOccurrenceStart ||
+							compareIsoTimestamps(
+								normalized.nextOccurrenceStart,
+								existingRef.row.nextOccurrenceStart
+							) < 0);
+					const base = isEarlier ? normalized : existingRef.row;
+					const updated = {
+						...base,
+						recurrenceEnabled: true,
+						seriesOccurrenceCount: existingRef.collapsedIds.length
+					};
+					rows[existingRef.index] = updated;
+					existingRef.row = updated;
+					droppedInChunks += 1;
+					continue;
+				}
+
+				const index = rows.length;
+				rows.push(normalized);
+				if (seriesKey) {
+					seriesByKey.set(seriesKey, {
+						index,
+						row: normalized,
+						collapsedIds: [normalized.id]
+					});
+				}
+			}
+
+			from += data.length;
+			if (exactTotal !== null && from >= exactTotal) {
+				exhaustedSource = true;
+				break;
+			}
+			if (data.length < windowSize) {
+				exhaustedSource = true;
+				break;
+			}
 		}
 
-		const { data, error, count } = await query
-			.order('next_occurrence_start', { ascending: true })
-			.order('id', { ascending: true })
-			.range(0, effectiveCeiling - 1);
-
-		if (error || !Array.isArray(data)) {
-			return null;
-		}
-
-		const rows = data.map(normalizeMaterializedRideRow);
-		const total = Number.isFinite(count) ? count : rows.length;
+		const slicedRows = rows.slice(0, effectiveCeiling);
+		const total = exhaustedSource
+			? rows.length
+			: exactTotal !== null
+				? Math.max(rows.length, exactTotal - droppedInChunks)
+				: rows.length;
 
 		return {
-			data: rows,
+			data: slicedRows,
 			count: total,
 			meta: {
 				total,
 				count: total,
-				returned: rows.length,
+				returned: slicedRows.length,
 				limit: effectiveCeiling,
 				safetyCeiling,
-				truncated: total > rows.length
+				truncated: !exhaustedSource || total > slicedRows.length
 			}
 		};
 	} catch {
@@ -450,7 +572,9 @@ export async function queryPublishedUpcomingRides(
 		const materializedResult = await queryRideDirectoryMaterializedView(supabase, params, {
 			nowIso,
 			effectiveCeiling,
-			safetyCeiling
+			safetyCeiling,
+			maxScanCeiling,
+			chunkSize: safeChunkSize
 		});
 		if (materializedResult) {
 			return materializedResult;
@@ -531,6 +655,8 @@ export async function queryPublishedUpcomingRides(
 
 	const activities = [];
 	const seenIds = new Set();
+	/** @type {Map<string, { index: number; activity: any; collapsedIds: string[] }>} */
+	const seriesByKey = new Map();
 	let from = 0;
 	let exactTotal = null;
 	let droppedInChunks = 0;
@@ -582,6 +708,11 @@ export async function queryPublishedUpcomingRides(
 					...candidateRow,
 					next_occurrence_start: earliest.starts_at,
 					next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
+				}) ||
+				isNonCyclingWorkout({
+					...candidateRow,
+					next_occurrence_start: earliest.starts_at,
+					next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
 				})
 			) {
 				droppedInChunks += 1;
@@ -599,7 +730,46 @@ export async function queryPublishedUpcomingRides(
 				}
 			}
 
-			activities.push(candidateRow);
+			const seriesKey = buildRideSeriesKey(candidateRow);
+			if (seriesKey && seriesByKey.has(seriesKey)) {
+				const existingRef =
+					/** @type {{ index: number; activity: any; collapsedIds: string[] }} */ (
+						seriesByKey.get(seriesKey)
+					);
+				if (!existingRef.collapsedIds.includes(candidateRow.id)) {
+					existingRef.collapsedIds.push(candidateRow.id);
+				}
+				const existingStart = existingRef.activity.upcoming_occurrences?.[0]?.starts_at ?? null;
+				const candidateStart = candidateRow.upcoming_occurrences?.[0]?.starts_at ?? null;
+				const isEarlier =
+					Boolean(candidateStart) &&
+					(!existingStart || compareIsoTimestamps(candidateStart, existingStart) < 0);
+				const base = isEarlier ? candidateRow : existingRef.activity;
+				const updated = {
+					...base,
+					collapsedEventIds: existingRef.collapsedIds.slice(),
+					seriesOccurrenceCount: existingRef.collapsedIds.length
+				};
+				activities[existingRef.index] = updated;
+				existingRef.activity = updated;
+				droppedInChunks += 1;
+				continue;
+			}
+
+			const indexedCandidate = {
+				...candidateRow,
+				collapsedEventIds: [candidateRow.id],
+				seriesOccurrenceCount: 1
+			};
+			const index = activities.length;
+			activities.push(indexedCandidate);
+			if (seriesKey) {
+				seriesByKey.set(seriesKey, {
+					index,
+					activity: indexedCandidate,
+					collapsedIds: [candidateRow.id]
+				});
+			}
 		}
 
 		from += batch.length;

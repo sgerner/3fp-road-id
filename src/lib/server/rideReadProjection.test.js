@@ -4,6 +4,7 @@ import { buildGoogleCalendarUrl, buildIcsContent, eventLocation } from '../calen
 import {
 	US_IANA_TIMEZONES,
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	deriveVenueNameFromAddress,
 	inferCountryFromTimezone,
 	inferNoDropFlag,
@@ -388,4 +389,113 @@ test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWor
 		}),
 		false
 	);
+});
+
+test('isNonCyclingWorkout filters volleyball, kayak, paddle, hiking, court sports, yoga, and triathlon workouts while preserving explicit outdoor bike rides', () => {
+	const rejectedCases = [
+		{
+			title: 'Beach Volleyball in Pismo Beach',
+			summary: 'Weekly sand volleyball meetup.'
+		},
+		{
+			title: 'TCSD Beginner Triathlon Workout (Run / Cycle / Swim)',
+			summary: 'Beginner multisport practice session.'
+		},
+		{
+			title: 'Intro to Kayak Touring Program',
+			summary: 'Learn basic sea kayaking strokes and rescues.'
+		},
+		{
+			title: 'Sunset Stand-Up Paddleboard Social',
+			summary: 'Bring your SUP board to the bay.'
+		},
+		{
+			title: 'Saturday Morning Trail Hike',
+			summary: '5-mile scenic hiking loop.'
+		},
+		{
+			title: 'Open Play Pickleball Night',
+			summary: 'Doubles pickleball rotation.'
+		},
+		{
+			title: 'Evening Tennis Social',
+			summary: 'Friendly singles and doubles tennis.'
+		},
+		{
+			title: 'Sunset Park Yoga',
+			summary: 'Restorative outdoor yoga flow.'
+		},
+		{
+			title: 'Open-Water Swim Clinic',
+			summary: 'Ocean swim practice.'
+		},
+		{
+			title: 'Thursday Social Run Club',
+			summary: '5K group run through downtown.'
+		}
+	];
+
+	for (const sample of rejectedCases) {
+		assert.equal(
+			isNonCyclingWorkout(sample),
+			true,
+			`Expected isNonCyclingWorkout to reject "${sample.title}"`
+		);
+	}
+
+	const preservedCases = [
+		{
+			title: 'TCSD Sunday Group Ride',
+			summary: 'Road cycling group ride for triathlon club members.'
+		},
+		{
+			title: 'Triathlon Club Coastal Bike Ride',
+			summary: '40-mile outdoor bike ride along PCH.'
+		},
+		{
+			title: 'Hiking & Cycling Club: Road Ride',
+			summary: '25-mile paved loop.'
+		},
+		{
+			title: "LET'S RIDE!",
+			summary: 'Fun and casual ride around Long Beach.'
+		},
+		{
+			title: 'Pacific Coast Gravel Loop',
+			summary: 'Evening coastal gravel spin from the pier to Temescal Canyon.'
+		}
+	];
+
+	for (const sample of preservedCases) {
+		assert.equal(
+			isNonCyclingWorkout(sample),
+			false,
+			`Expected isNonCyclingWorkout to preserve "${sample.title}"`
+		);
+	}
+});
+
+test('buildRideSeriesKey normalizes title, organizer, and location across raw and projected ride shapes', () => {
+	const rawRow = {
+		title: "  LET'S   RIDE! ",
+		start_location_address: 'Long Beach Windsurf Center, 3850 E Ocean Blvd, Long Beach, CA',
+		ride_details: [{ external_organizer_name: 'Long Beach Bicycling Club' }]
+	};
+	const normalizedRow = {
+		title: "let's ride!",
+		startLocationAddress: 'Long Beach Windsurf Center,   3850 E Ocean Blvd, Long Beach, CA',
+		externalOrganizerName: 'long beach bicycling club'
+	};
+	const differentRide = {
+		title: 'BCBRT Wednesday Night Ride',
+		startLocationAddress: 'Rancho Cordova, CA',
+		externalOrganizerName: 'Body Concepts Bicycle Racing Team'
+	};
+
+	const rawKey = buildRideSeriesKey(rawRow);
+	const normKey = buildRideSeriesKey(normalizedRow);
+	assert.equal(rawKey, normKey);
+	assert.notEqual(rawKey, '');
+	assert.notEqual(rawKey, buildRideSeriesKey(differentRide));
+	assert.equal(buildRideSeriesKey({ title: '   ' }), '');
 });

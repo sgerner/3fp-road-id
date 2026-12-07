@@ -1453,12 +1453,16 @@
 									{/if}
 									{#if ride.recurrenceEnabled}
 										<span
-											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black uppercase"
+											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black tracking-[0.14em] uppercase"
 										>
 											<svg class="h-3 w-3" aria-hidden="true">
 												<use href="#ride-icon-repeat" />
 											</svg>
-											Series
+											{#if Number(ride.seriesOccurrenceCount) > 1}
+												Series · {ride.seriesOccurrenceCount} dates
+											{:else}
+												Series
+											{/if}
 										</span>
 									{/if}
 								</div>

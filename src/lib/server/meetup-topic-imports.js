@@ -6,8 +6,10 @@ import {
 	importRideSeedData
 } from './ride-imports.js';
 import {
+	buildRideSeriesKey,
 	deriveVenueNameFromAddress,
 	isCommercialRideTour,
+	isNonCyclingWorkout,
 	isUsOrTerritoryCountryCode,
 	isUsRideTimezone,
 	sanitizeCoordinatePair,
@@ -21,6 +23,32 @@ const MEETUP_GQL2_URL = `${MEETUP_ORIGIN}/gql2`;
 const MEETUP_TOPIC_URLKEY = 'road-cycling';
 const MEETUP_GROUPS_PAGE_SIZE = 50;
 const ROAD_BIKE_CATEGORY_OPTION_ID = 'opt_llcwDhK4lCNn0XY1BX5YW';
+const GRAVEL_BIKE_CATEGORY_OPTION_ID = 'opt_gykJ9KX9fukVjmHVaXqXu';
+const MOUNTAIN_BIKE_CATEGORY_OPTION_ID = 'opt_fZSPlKBeWn5sPfeyp1scr';
+const FIXIE_BIKE_CATEGORY_OPTION_ID = 'opt_7T2ItqNTzEnnPDW13BNiE';
+const BMX_BIKE_CATEGORY_OPTION_ID = 'opt_WOP1MjjIO6zTvUzsrx0gP';
+const EBIKE_CATEGORY_OPTION_ID = 'opt_mVJ7QvxyVs1zlG0dPvdLS';
+const ALL_BIKES_CATEGORY_OPTION_ID = 'opt_9QlEhHWlBP2oUsAr7EWC8';
+
+const MEETUP_WEEKDAY_TO_ISO = new Map([
+	['MONDAY', 1],
+	['MON', 1],
+	['TUESDAY', 2],
+	['TUE', 2],
+	['TUES', 2],
+	['WEDNESDAY', 3],
+	['WED', 3],
+	['THURSDAY', 4],
+	['THU', 4],
+	['THUR', 4],
+	['THURS', 4],
+	['FRIDAY', 5],
+	['FRI', 5],
+	['SATURDAY', 6],
+	['SAT', 6],
+	['SUNDAY', 7],
+	['SUN', 7]
+]);
 
 const GET_TOPIC_GROUPS_QUERY = `
 query getAllTopicGroupsByUrlkey($first: Int!, $urlkey: String!, $after: String) {
@@ -248,6 +276,115 @@ function buildDescription(event) {
 	return safeTrim(event?.description);
 }
 
+function inferMeetupBikeCategoryOptionIds({ title, description, groupName }) {
+	const eventCopy = [safeTrim(title), safeTrim(description)].filter(Boolean).join('\n');
+	const groupCopy = safeTrim(groupName);
+	/** @type {string[]} */
+	const matched = [];
+
+	/** @param {string} text */
+	function collectMatches(text) {
+		if (!text) return;
+		if (
+			/\b(?:gravel|dirt\s+road|fire\s+road|unpaved|mixed[- ]surface|cyclocross|cx)\b/i.test(text)
+		) {
+			matched.push(GRAVEL_BIKE_CATEGORY_OPTION_ID);
+		}
+		if (/\b(?:mountain\s+bik(?:e|ing)|mtb|single[- ]?track|downhill|enduro)\b/i.test(text)) {
+			matched.push(MOUNTAIN_BIKE_CATEGORY_OPTION_ID);
+		}
+		if (/\b(?:e-?bike|ebikes|electric\s+bike)\b/i.test(text)) {
+			matched.push(EBIKE_CATEGORY_OPTION_ID);
+		}
+		if (/\bbmx\b/i.test(text)) {
+			matched.push(BMX_BIKE_CATEGORY_OPTION_ID);
+		}
+		if (/\b(?:fixie|fixed[- ]gear)\b/i.test(text)) {
+			matched.push(FIXIE_BIKE_CATEGORY_OPTION_ID);
+		}
+		if (
+			/\b(?:road\s+(?:bike|cycling|ride|riders|club|race|racing)|peloton|paceline|pace\s+line|century|crit|criterium|tarmac|paved)\b/i.test(
+				text
+			)
+		) {
+			matched.push(ROAD_BIKE_CATEGORY_OPTION_ID);
+		}
+		if (
+			/\b(?:all\s+bikes|any\s+bike|cruiser|hybrid|commuter|family\s+ride|casual\s+ride|social\s+ride)\b/i.test(
+				text
+			)
+		) {
+			matched.push(ALL_BIKES_CATEGORY_OPTION_ID);
+		}
+	}
+
+	collectMatches(eventCopy);
+	if (!matched.length) {
+		collectMatches(groupCopy);
+	}
+	if (!matched.length) {
+		matched.push(ALL_BIKES_CATEGORY_OPTION_ID);
+	}
+	return Array.from(new Set(matched));
+}
+
+function toMeetupIsoWeekday(value) {
+	if (typeof value === 'number' && Number.isInteger(value)) {
+		if (value === 0) return 7;
+		if (value >= 1 && value <= 7) return value;
+		return null;
+	}
+	const raw = safeTrim(value).toUpperCase();
+	if (!raw) return null;
+	if (/^\d+$/.test(raw)) {
+		const num = Number.parseInt(raw, 10);
+		if (num === 0) return 7;
+		if (num >= 1 && num <= 7) return num;
+		return null;
+	}
+	return MEETUP_WEEKDAY_TO_ISO.get(raw) ?? null;
+}
+
+function dateOnlyToIsoWeekday(dateOnly) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(safeTrim(dateOnly));
+	if (!match) return null;
+	const day = new Date(
+		Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+	).getUTCDay();
+	return day === 0 ? 7 : day;
+}
+
+function mapMeetupWeeklyRecurrence(event, startParts) {
+	const weekly = event?.series?.weeklyRecurrence;
+	if (!weekly || typeof weekly !== 'object') return null;
+
+	const rawDays = Array.isArray(weekly.weeklyDaysOfWeek) ? weekly.weeklyDaysOfWeek : [];
+	const mappedDays = Array.from(
+		new Set(rawDays.map(toMeetupIsoWeekday).filter((day) => day !== null))
+	);
+	const fallbackDay = dateOnlyToIsoWeekday(startParts?.dateOnly);
+	const days = mappedDays.length ? mappedDays : fallbackDay ? [fallbackDay] : [];
+	if (!days.length) return null;
+
+	const interval = clampPositiveInteger(weekly.weeklyInterval, 1);
+	return {
+		period: 'week',
+		value: interval,
+		week: {
+			days
+		}
+	};
+}
+
+function compareSeedEventStart(left, right) {
+	const leftDate = safeTrim(left?.startDate);
+	const rightDate = safeTrim(right?.startDate);
+	if (leftDate !== rightDate) return leftDate.localeCompare(rightDate);
+	const leftMins = (Number(left?.startHour) || 0) * 60 + (Number(left?.startMinutes) || 0);
+	const rightMins = (Number(right?.startHour) || 0) * 60 + (Number(right?.startMinutes) || 0);
+	return leftMins - rightMins;
+}
+
 export function mapGroupEventToSeedEvent(group, event) {
 	const groupUrl = normalizeExternalRideUrl(toMeetupGroupUrl(group?.urlname)) || '';
 	const rawEventUrl = normalizeExternalRideUrl(normalizeMeetupUrl(event?.eventUrl)) || '';
@@ -307,10 +444,18 @@ export function mapGroupEventToSeedEvent(group, event) {
 	});
 	if (inferredCountry !== 'US') return null;
 
+	const description = buildDescription(event);
+	const bikeCategoryOptionIds = inferMeetupBikeCategoryOptionIds({
+		title,
+		description,
+		groupName: externalOrganizerName
+	});
+	const repeat = mapMeetupWeeklyRecurrence(event, startParts);
+
 	const seedEvent = {
 		id: sourceEventId,
 		title,
-		description: buildDescription(event),
+		description,
 		location,
 		venueName: startLocationName,
 		externalEventUrl: eventUrl || null,
@@ -324,12 +469,13 @@ export function mapGroupEventToSeedEvent(group, event) {
 		startMinutes: startParts.minute,
 		endHour: endParts.hour,
 		endMinutes: endParts.minute,
+		...(repeat ? { repeat } : {}),
 		links: [
 			eventUrl ? { url: eventUrl, text: externalOrganizerName || '' } : null,
 			resolvedGroupUrl ? { url: resolvedGroupUrl, text: externalOrganizerName || '' } : null
 		].filter(Boolean),
 		categories: {
-			cat_L7VpwwziHgCs0DV1r7T6p: [ROAD_BIKE_CATEGORY_OPTION_ID]
+			cat_L7VpwwziHgCs0DV1r7T6p: bikeCategoryOptionIds
 		},
 		image:
 			safeTrim(event?.displayPhoto?.highResUrl) || safeTrim(event?.displayPhoto?.baseUrl)
@@ -342,14 +488,15 @@ export function mapGroupEventToSeedEvent(group, event) {
 		startLongitude
 	};
 
-	if (
-		isCommercialRideTour({
-			...seedEvent,
-			starts_at: event?.dateTime,
-			ends_at: event?.endTime,
-			group_name: safeTrim(group?.name)
-		})
-	) {
+	const filterCandidate = {
+		...seedEvent,
+		summary: description,
+		starts_at: event?.dateTime,
+		ends_at: event?.endTime,
+		group_name: safeTrim(group?.name)
+	};
+
+	if (isCommercialRideTour(filterCandidate) || isNonCyclingWorkout(filterCandidate)) {
 		return null;
 	}
 
@@ -557,14 +704,38 @@ export async function importMeetupRoadCyclingTopic(
 	);
 
 	const sourceEventsById = new Map();
+	/** @type {Map<string, any>} */
+	const sourceEventsBySeriesKey = new Map();
+	/** @type {any[]} */
+	const sourceEvents = [];
 	for (const collection of groupEventCollections) {
 		for (const event of collection.events) {
 			const sourceEventId = safeTrim(event?.id);
 			if (!sourceEventId || sourceEventsById.has(sourceEventId)) continue;
 			sourceEventsById.set(sourceEventId, event);
+
+			const seriesKey = buildRideSeriesKey(event);
+			if (seriesKey && sourceEventsBySeriesKey.has(seriesKey)) {
+				const existingEntry = sourceEventsBySeriesKey.get(seriesKey);
+				const existingEvent = existingEntry.event;
+				const isEarlier = compareSeedEventStart(event, existingEvent) < 0;
+				const mergedRepeat = existingEvent.repeat ?? event.repeat ?? null;
+				const canonical = {
+					...(isEarlier ? event : existingEvent),
+					...(mergedRepeat ? { repeat: mergedRepeat } : {})
+				};
+				sourceEvents[existingEntry.index] = canonical;
+				existingEntry.event = canonical;
+				continue;
+			}
+
+			const index = sourceEvents.length;
+			sourceEvents.push(event);
+			if (seriesKey) {
+				sourceEventsBySeriesKey.set(seriesKey, { index, event });
+			}
 		}
 	}
-	const sourceEvents = Array.from(sourceEventsById.values());
 
 	if (!sourceEvents.length) {
 		return {

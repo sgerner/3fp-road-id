@@ -623,11 +623,15 @@ export function isCommercialRideTour(ride) {
 }
 
 const NON_CYCLING_WORKOUT_TITLE_RE =
-	/\b(?:(?:triathlon|duathlon|aquathlon)\s+(?:workout|workouts|practice|session|sessions|training|clinic|swim|run|brick)|(?:beginner|morning|evening|weekly|open[- ]water|pool|track)\s+triathlon(?:\s+workout|\s+practice|\s+session)?|open[- ]water\s+swim|lap\s+swim|masters\s+swim|swim\s+workout|track\s+workout|running\s+workout|brick\s+workout|spin\s+class|indoor\s+spin)\b/i;
+	/\b(?:(?:triathlon|duathlon|aquathlon)(?:\s+(?:workout|workouts|practice|session|sessions|training|clinic|swim|run|brick))?|(?:beginner|morning|evening|weekly|open[- ]water|pool|track)\s+triathlon(?:\s+workout|\s+practice|\s+session)?|(?:beach\s+)?volleyball|kayak(?:ing)?|(?:stand[- ]?up\s+)?paddleboard(?:ing)?|stand[- ]?up\s+paddle|paddling|paddle\s+(?:tour|touring|trip|outing|session|class|clinic|club|group|meetup|event|adventure|launch|social|workout)|hik(?:e|es|ing)|backpacking|pickleball|tennis|yoga|open[- ]water\s+swim|lap\s+swim|masters\s+swim|swim\s+(?:workout|workouts|practice|session|sessions|training|clinic|club|group)|swimming|track\s+workout|running\s+(?:workout|workouts|club|group|session|sessions)|(?:group|social|trail|morning|evening|fun|5k|10k|half[- ]?marathon|marathon)\s+run(?:ning|s)?|run\s+(?:club|group|workout|workouts|practice|session|sessions)|brick\s+workout|spin\s+class|indoor\s+spin)\b/i;
 
 const EXPLICIT_OUTDOOR_BIKE_RIDE_RE =
 	/\b(?:group\s+ride|bike\s+ride|bicycle\s+ride|cycling\s+ride|road\s+ride|gravel\s+ride|mountain\s+bike\s+ride|mtb\s+ride|social\s+ride|coffee\s+ride|no[- ]drop\s+ride)\b/i;
 
+/**
+ * @param {any} ride
+ * @returns {boolean}
+ */
 export function isNonCyclingWorkout(ride) {
 	if (!ride || typeof ride !== 'object') return false;
 	const title = safeTrim(ride.title);
@@ -653,6 +657,56 @@ export function isNonCyclingWorkout(ride) {
 		return true;
 	}
 	return false;
+}
+
+/**
+ * Build a normalized deduplication key for collapsing duplicate single-occurrence
+ * series rows (e.g. weekly Meetup clones) onto a single recurring ride entry.
+ *
+ * @param {any} ride
+ * @param {{ hostGroup?: any; location?: string | null }} [options]
+ * @returns {string}
+ */
+export function buildRideSeriesKey(ride, { hostGroup = null, location = null } = {}) {
+	if (!ride || typeof ride !== 'object') return '';
+	const normTitle = safeTrim(ride.title).toLowerCase().replace(/\s+/g, ' ').trim();
+	if (!normTitle) return '';
+
+	const rawDetails = Array.isArray(ride.ride_details)
+		? (ride.ride_details[0] ?? null)
+		: (ride.rideDetails ?? ride.ride_details ?? ride.ride_details_json ?? null);
+	const rawGroup =
+		hostGroup ??
+		(Array.isArray(ride.group) ? (ride.group[0] ?? null) : (ride.group ?? ride.group_json ?? null));
+
+	const organizerKey = safeTrim(
+		rawGroup?.id ??
+			ride.host_group_id ??
+			ride.hostGroupId ??
+			ride.group_id ??
+			ride.externalOrganizerName ??
+			ride.external_organizer_name ??
+			rawDetails?.external_organizer_name ??
+			rawGroup?.name ??
+			ride.group_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	const locKey = safeTrim(
+		location ??
+			ride.startLocationAddress ??
+			ride.start_location_address ??
+			ride.location ??
+			ride.startLocationName ??
+			ride.start_location_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	return `${normTitle}::${organizerKey}::${locKey}`;
 }
 
 /**

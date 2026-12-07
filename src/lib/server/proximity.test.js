@@ -1238,3 +1238,112 @@ test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacifi
 		['guam-ride', 'pago-pago-ride']
 	);
 });
+
+test('matchNearbyRidesInMemory, fetchNearbyRides, and loadHomepageDiscoveryData filter non-cycling sports and collapse duplicate series clones', async () => {
+	const visitor = {
+		city: 'Long Beach',
+		region: 'CA',
+		stateRegion: 'CA',
+		country: 'US',
+		label: 'Long Beach, CA',
+		latitude: 33.7604,
+		longitude: -118.1483,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const rides = [
+		{
+			id: 'vb-1',
+			title: 'Beach Volleyball in Long Beach',
+			slug: 'vb-1',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Rosie Beach',
+			startLocationAddress: 'Long Beach, CA, US',
+			startLatitude: 33.76,
+			startLongitude: -118.15,
+			nextOccurrenceStart: '2026-12-08T18:00:00Z'
+		},
+		{
+			id: 'clone-1',
+			title: "LET'S RIDE!",
+			slug: 'lets-ride-1',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Long Beach Windsurf Center',
+			startLocationAddress: '3850 E Ocean Blvd, Long Beach, CA, US',
+			startLatitude: 33.760357,
+			startLongitude: -118.14827,
+			nextOccurrenceStart: '2026-12-09T03:00:00Z',
+			rideDetails: { external_organizer_name: 'Long Beach Bicycling' }
+		},
+		{
+			id: 'clone-2',
+			title: "LET'S RIDE!",
+			slug: 'lets-ride-2',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Long Beach Windsurf Center',
+			startLocationAddress: '3850 E Ocean Blvd, Long Beach, CA, US',
+			startLatitude: 33.760357,
+			startLongitude: -118.14827,
+			nextOccurrenceStart: '2026-12-16T03:00:00Z',
+			rideDetails: { external_organizer_name: 'Long Beach Bicycling' }
+		}
+	];
+
+	const inMemory = matchNearbyRidesInMemory(rides, visitor, { maxMiles: 50, limit: 10 });
+	assert.deepEqual(
+		inMemory.map((r) => r.id),
+		['clone-1']
+	);
+
+	const rpcRows = [
+		{
+			id: 'rpc-kayak',
+			title: 'Intro to Kayak Touring Program',
+			slug: 'rpc-kayak',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Alamitos Bay',
+			start_location_address: 'Long Beach, CA, US',
+			start_latitude: 33.755,
+			start_longitude: -118.12,
+			next_occurrence_start: '2026-12-08T16:00:00Z',
+			distance_miles: 1.0
+		},
+		{
+			id: 'rpc-clone-1',
+			title: "LET'S RIDE!",
+			slug: 'rpc-clone-1',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-09T03:00:00Z',
+			distance_miles: 0.1
+		},
+		{
+			id: 'rpc-clone-2',
+			title: "LET'S RIDE!",
+			slug: 'rpc-clone-2',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-16T03:00:00Z',
+			distance_miles: 0.1
+		}
+	];
+
+	const rpcSupabase = {
+		rpc: async (fnName) =>
+			fnName === 'match_nearby_rides' ? { data: rpcRows, error: null } : { data: [], error: null }
+	};
+
+	const rpcRes = await fetchNearbyRides(rpcSupabase, visitor, { maxMiles: 50, limit: 10 });
+	assert.deepEqual(
+		rpcRes.data.map((r) => r.id),
+		['rpc-clone-1']
+	);
+});
