@@ -187,6 +187,14 @@ if [[ "\${1:-}" == 'inspect' ]]; then
 		printf 'sha256:previous-farin-image\\n'
 		exit 0
 	fi
+	if [[ "$*" == *'org.opencontainers.image.revision'* ]]; then
+		printf '%s\\n' "\${FARIN_TEST_CONTAINER_REVISION:-}"
+		exit 0
+	fi
+	if [[ "$*" == *'supabase_default'* ]]; then
+		printf '%s\\n' "\${FARIN_TEST_CONTAINER_IP:-172.18.0.10}"
+		exit 0
+	fi
 	printf '%s\\n' "\${FARIN_TEST_CONTAINER_HEALTH:-healthy}"
 	exit 0
 fi
@@ -277,6 +285,11 @@ exec /usr/bin/install "\${args[@]}"
 			'readonly public_health_delay_seconds=5',
 			'readonly public_health_delay_seconds=0'
 		);
+		harnessScript = replaceExactOnce(
+			harnessScript,
+			'readonly public_verify_delay_seconds=5',
+			'readonly public_verify_delay_seconds=0'
+		);
 		harnessScript = harnessScript
 			.replaceAll('/etc/3fp/build.env', `'${join(etcDir, 'build.env')}'`)
 			.replaceAll('/etc/3fp/production.env', `'${join(etcDir, 'production.env')}'`);
@@ -302,6 +315,40 @@ exec /usr/bin/install "\${args[@]}"
 		writeFileSync(join(authorDir, 'ops/farin/deploy-release.sh'), harnessScript, {
 			mode: 0o644
 		});
+		writeFileSync(
+			join(authorDir, 'ops/farin/verify-host-headers.sh'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$*" == *'--connect-url'* ]]; then
+	if [[ "\${FARIN_TEST_STAGE1_HEADERS_FAIL:-0}" == '1' ]]; then
+		printf 'FAIL: simulated stage 1 header regression\\n' >&2
+		exit 1
+	fi
+elif [[ "\${FARIN_TEST_STAGE2_HEADERS_FAIL:-0}" == '1' ]]; then
+	printf 'FAIL: simulated stage 2 header regression\\n' >&2
+	exit 1
+fi
+printf '[PASS] mock verify-host-headers %s\\n' "$*"
+`,
+			{ mode: 0o644 }
+		);
+		writeFileSync(
+			join(authorDir, 'ops/farin/verify-farin-ingress.sh'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$*" == *'--connect-url'* ]]; then
+	if [[ "\${FARIN_TEST_STAGE1_INGRESS_FAIL:-0}" == '1' ]]; then
+		printf 'FAIL: simulated stage 1 ingress regression\\n' >&2
+		exit 1
+	fi
+elif [[ "\${FARIN_TEST_STAGE2_INGRESS_FAIL:-0}" == '1' ]]; then
+	printf 'FAIL: simulated stage 2 ingress regression\\n' >&2
+	exit 1
+fi
+printf '[PASS] mock verify-farin-ingress %s\\n' "$*"
+`,
+			{ mode: 0o644 }
+		);
 		writeFileSync(join(authorDir, 'version.txt'), 'v1\n');
 		git(authorDir, ['add', '.'], gitEnv);
 		git(authorDir, ['commit', '-m', 'Initial production commit'], gitEnv);
@@ -505,6 +552,8 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	const postDeploySection = deploySection.slice(sshDeployIndex + '3fp-deploy@45.142.194.24'.length);
 
 	assert.match(postDeploySection, /Deployed refs\/heads\/main at/);
+	assert.match(postDeploySection, /Commit \$\{DEPLOY_SHA\} is already deployed\./);
+	assert.match(postDeploySection, /Skipping commit \$\{DEPLOY_SHA\}/);
 	assert.match(
 		postDeploySection,
 		/^\s+- name: Verify external Farin ingress and host headers\s*$/m
@@ -905,12 +954,25 @@ exit "\${MOCK_SSH_EXIT:-0}"
 			{ mode: 0o755 }
 		);
 
+		writeFileSync(
+			join(binDir, 'sleep'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+exit 0
+`,
+			{ mode: 0o755 }
+		);
+
 		for (const scriptName of ['verify-host-headers.sh', 'verify-farin-ingress.sh']) {
 			writeFileSync(
 				join(workDir, 'ops/farin', scriptName),
 				`#!/usr/bin/env bash
 set -Eeuo pipefail
 printf '%s %s\\n' '${scriptName}' "$*" >> "$FARIN_EXTERNAL_CALLS_LOG"
+if [[ "\${MOCK_VERIFY_FAIL_SCRIPT:-}" == '${scriptName}' ]]; then
+	printf 'FAIL: simulated %s failure\\n' '${scriptName}' >&2
+	exit 1
+fi
 `,
 				{ mode: 0o755 }
 			);
@@ -919,8 +981,9 @@ printf '%s %s\\n' '${scriptName}' "$*" >> "$FARIN_EXTERNAL_CALLS_LOG"
 		/**
 		 * @param {string} sshStdout
 		 * @param {number} [sshExit]
+		 * @param {Record<string, string>} [extraEnv]
 		 */
-		const runWorkflowSteps = (sshStdout, sshExit = 0) => {
+		const runWorkflowSteps = (sshStdout, sshExit = 0, extraEnv = {}) => {
 			const githubOutput = join(tempRoot, `github-output-${Date.now()}-${Math.random()}.txt`);
 			writeFileSync(githubOutput, '');
 			writeFileSync(externalCallsLog, '');
@@ -933,7 +996,8 @@ printf '%s %s\\n' '${scriptName}' "$*" >> "$FARIN_EXTERNAL_CALLS_LOG"
 				DEPLOY_SHA: sampleSha,
 				MOCK_SSH_STDOUT: sshStdout,
 				MOCK_SSH_EXIT: String(sshExit),
-				FARIN_EXTERNAL_CALLS_LOG: externalCallsLog
+				FARIN_EXTERNAL_CALLS_LOG: externalCallsLog,
+				...extraEnv
 			};
 			const deployRes = spawnSync('bash', ['-eo', 'pipefail', '-c', deployStepScript], {
 				cwd: workDir,
@@ -984,13 +1048,33 @@ printf '%s %s\\n' '${scriptName}' "$*" >> "$FARIN_EXTERNAL_CALLS_LOG"
 		assert.equal(supersededRun.directVerifyRes.status, 0);
 		assert.equal(supersededRun.externalCalls, '');
 
-		// 3. Duplicate already-deployed commit exits 0 and skips external checks cleanly.
+		// 3. Re-running the live already-deployed commit still executes external checks and succeeds when healthy.
 		const duplicateRun = runWorkflowSteps(`Commit ${sampleSha} is already deployed.`);
 		assert.equal(duplicateRun.deployRes.status, 0, duplicateRun.deployRes.stderr);
-		assert.equal(duplicateRun.outputText, 'deployed=false\n');
-		assert.equal(duplicateRun.verifyRes, null);
-		assert.equal(duplicateRun.directVerifyRes.status, 0);
-		assert.equal(duplicateRun.externalCalls, '');
+		assert.equal(duplicateRun.outputText, 'deployed=true\n');
+		assert.ok(duplicateRun.verifyRes);
+		assert.equal(duplicateRun.verifyRes.status, 0, duplicateRun.verifyRes.stderr);
+		assert.match(duplicateRun.externalCalls, /verify-host-headers\.sh https:\/\/3fp\.org/);
+		assert.match(duplicateRun.externalCalls, /verify-farin-ingress\.sh https:\/\/3fp\.org/);
+
+		// 3b. Re-running the live already-deployed commit propagates external verification failures.
+		const duplicateFailedVerifyRun = runWorkflowSteps(
+			`Commit ${sampleSha} is already deployed.`,
+			0,
+			{ MOCK_VERIFY_FAIL_SCRIPT: 'verify-farin-ingress.sh' }
+		);
+		assert.equal(duplicateFailedVerifyRun.deployRes.status, 0);
+		assert.equal(duplicateFailedVerifyRun.outputText, 'deployed=true\n');
+		assert.ok(duplicateFailedVerifyRun.verifyRes);
+		assert.equal(duplicateFailedVerifyRun.verifyRes.status, 1);
+		assert.match(
+			duplicateFailedVerifyRun.verifyRes.stderr,
+			/Farin ingress verification failed after 5 attempts/
+		);
+		assert.match(
+			duplicateFailedVerifyRun.externalCalls,
+			/verify-farin-ingress\.sh https:\/\/3fp\.org/
+		);
 
 		// 4. Failed SSH deploy/rollback propagates non-zero exit code despite tee pipeline.
 		const failedRun = runWorkflowSteps('Deployment health check failed', 1);

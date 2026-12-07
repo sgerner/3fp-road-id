@@ -1,8 +1,6 @@
 <script>
-	import { onMount } from 'svelte';
-	import IconArrowDown from '@lucide/svelte/icons/arrow-down';
+	import { onMount, tick } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
-	import IconArrowUp from '@lucide/svelte/icons/arrow-up';
 	import IconCalendar from '@lucide/svelte/icons/calendar-days';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconCopy from '@lucide/svelte/icons/copy';
@@ -22,8 +20,11 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconUndo from '@lucide/svelte/icons/undo-2';
 	import IconUsers from '@lucide/svelte/icons/users';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
+	import { reorderListItem, restoreControlFocus } from '#lib/ui/formControlHelpers';
 	import {
 		createGroupSiteBlock,
 		GROUP_SITE_BLOCK_LIMIT,
@@ -54,6 +55,9 @@
 	let draggedPaletteType = $state('');
 	let dropIndex = $state(-1);
 	let announcement = $state('');
+	let announcementKey = $state(0);
+	/** @type {number | null} */
+	let manualInsertIndex = $state(null);
 	let mobileInspectorOpen = $state(false);
 	let mobilePaletteOpen = $state(false);
 	let suppressPaletteClick = false;
@@ -74,6 +78,33 @@
 	const selectedIndex = $derived(
 		selectedBlock ? blocks.findIndex((block) => block.id === selectedBlock.id) : -1
 	);
+	const minInsertIndex = $derived(blocks.length > 0 ? 1 : 0);
+	const defaultInsertIndex = $derived(
+		selectedIndex >= 0
+			? Math.max(minInsertIndex, Math.min(selectedIndex + 1, blocks.length))
+			: blocks.length
+	);
+	const resolvedInsertIndex = $derived(
+		manualInsertIndex === null
+			? defaultInsertIndex
+			: Math.max(minInsertIndex, Math.min(manualInsertIndex, blocks.length))
+	);
+	const insertPositionOptions = $derived.by(() => {
+		const nextCount = blocks.length + 1;
+		const options = [];
+		for (let index = minInsertIndex; index <= blocks.length; index += 1) {
+			let label = `Position ${index + 1} of ${nextCount}`;
+			if (selectedIndex >= 0 && index === selectedIndex + 1) {
+				label = `After selected (Position ${index + 1} of ${nextCount})`;
+			} else if (selectedIndex > 0 && index === selectedIndex) {
+				label = `Before selected (Position ${index + 1} of ${nextCount})`;
+			} else if (index === blocks.length) {
+				label = `At bottom of page (Position ${index + 1} of ${nextCount})`;
+			}
+			options.push({ value: index, label });
+		}
+		return options;
+	});
 	const viewportClass = $derived(
 		device === 'phone' ? 'max-w-[24rem]' : device === 'tablet' ? 'max-w-[48rem]' : 'max-w-[72rem]'
 	);
@@ -216,8 +247,9 @@
 	});
 
 	function announce(message) {
-		announcement = '';
-		requestAnimationFrame(() => (announcement = message));
+		if (!message) return;
+		announcement = message;
+		announcementKey += 1;
 	}
 
 	function commit(nextBlocks, message, { record = true } = {}) {
@@ -254,13 +286,17 @@
 			overrides: type === 'ride_calendar' ? { title: config.ride_widget_title } : {}
 		});
 		if (!block) return;
-		const target = Math.max(1, Math.min(atIndex, blocks.length));
+		const target = Math.max(
+			1,
+			Math.min(Math.trunc(Number(atIndex) || blocks.length), blocks.length)
+		);
 		const next = [...blocks];
 		next.splice(target, 0, block);
 		selectedId = block.id;
+		manualInsertIndex = null;
 		mobilePaletteOpen = false;
 		mobileInspectorOpen = true;
-		commit(next, `${definition.label} section added.`);
+		commit(next, `${definition.label} section added at position ${target + 1} of ${next.length}.`);
 	}
 
 	function removeSelected() {
@@ -284,13 +320,16 @@
 		commit(next, `${GROUP_SITE_BLOCK_TYPES[block.type]?.label || 'Section'} moved.`);
 	}
 
-	function moveSelected(offset) {
+	function moveSelectedTo(targetIndex, focusKey = '') {
 		if (selectedIndex <= 0) return;
-		const target = selectedIndex + offset;
-		if (target < 1 || target >= blocks.length) return;
-		const next = [...blocks];
-		[next[selectedIndex], next[target]] = [next[target], next[selectedIndex]];
-		commit(next, `${GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section'} moved.`);
+		const target = Math.max(1, Math.min(Math.trunc(Number(targetIndex) || 1), blocks.length - 1));
+		if (target === selectedIndex) return;
+		const next = reorderListItem(blocks, selectedIndex, target);
+		commit(
+			next,
+			`${GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section'} moved to position ${target + 1} of ${next.length}.`
+		);
+		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
 	function duplicateSelected() {
@@ -382,7 +421,7 @@
 			suppressPaletteClick = false;
 			return;
 		}
-		addBlock(type);
+		addBlock(type, resolvedInsertIndex);
 	}
 
 	function handleEscape(event) {
@@ -407,7 +446,27 @@
 <svelte:window onkeydown={handleEscape} />
 
 {#snippet sectionPalette(compact = false)}
+	{@const insertSelectId = compact ? 'site-mobile-insert-position' : 'site-insert-position'}
 	<div class="grid gap-4">
+		<div class="grid gap-1 px-1">
+			<label for={insertSelectId} class="text-xs font-semibold tracking-wide uppercase opacity-70">
+				Insert position
+			</label>
+			<select
+				id={insertSelectId}
+				class="select border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 text-xs font-semibold tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+				value={resolvedInsertIndex}
+				disabled={blocks.length >= GROUP_SITE_BLOCK_LIMIT}
+				onchange={(event) => {
+					const parsed = Number.parseInt(event.currentTarget.value, 10);
+					manualInsertIndex = Number.isFinite(parsed) ? parsed : null;
+				}}
+			>
+				{#each insertPositionOptions as option (option.value)}
+					<option value={option.value}>{option.label}</option>
+				{/each}
+			</select>
+		</div>
 		{#each paletteGroups as paletteGroup}
 			<div class="grid gap-2">
 				<p class="px-1 text-xs font-semibold tracking-wide uppercase opacity-55">
@@ -479,7 +538,9 @@
 	>
 		<div class="px-1">
 			<p class="font-semibold">Add a section</p>
-			<p class="text-xs opacity-60">Click to add. Drag to choose exactly where it goes.</p>
+			<p class="text-xs opacity-60">
+				Select an insert position, then click or press Enter to add. You can also drag on desktop.
+			</p>
 		</div>
 		{@render sectionPalette()}
 		{#if blocks.length >= GROUP_SITE_BLOCK_LIMIT}
@@ -1161,19 +1222,18 @@
 				>
 			</div>
 
-			<div class="flex gap-1">
-				<button
-					class="btn btn-sm preset-tonal-surface grow"
-					type="button"
-					onclick={() => moveSelected(-1)}
-					disabled={selectedIndex <= 1}><IconArrowUp class="h-4 w-4" /> Up</button
-				><button
-					class="btn btn-sm preset-tonal-surface grow"
-					type="button"
-					onclick={() => moveSelected(1)}
-					disabled={selectedIndex <= 0 || selectedIndex >= blocks.length - 1}
-					>Down <IconArrowDown class="h-4 w-4" /></button
-				>
+			<div class="border-surface-700 bg-surface-900 border p-3">
+				<PositionAssignmentBar
+					itemLabel={GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section'}
+					index={selectedIndex}
+					count={blocks.length}
+					minIndex={1}
+					disabled={selectedBlock.type === 'hero'}
+					focusKey={`site-block-${selectedBlock.id}`}
+					onPositionChange={(targetIndex, focusKey) => moveSelectedTo(targetIndex, focusKey)}
+					onMove={(delta, focusKey) => moveSelectedTo(selectedIndex + delta, focusKey)}
+					onAnnounce={announce}
+				/>
 			</div>
 
 			<div class="preset-divider-top grid gap-3 pt-4">
@@ -1327,7 +1387,8 @@
 			<div class="grow">
 				<p class="font-semibold">Add a section</p>
 				<p class="text-xs opacity-60">
-					Tap to add. On a phone, reorder with Up and Down; precise drag placement is desktop-only.
+					Select an insert position, then tap a section to add it. Reorder sections anytime in
+					Section settings.
 				</p>
 			</div>
 			<button
@@ -1341,7 +1402,7 @@
 	</div>
 {/if}
 
-<p class="sr-only" aria-live="polite">{announcement}</p>
+<LiveStatusRegion message={announcement} announceKey={announcementKey} />
 
 <style>
 	.site-preview-block {

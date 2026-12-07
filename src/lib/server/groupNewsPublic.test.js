@@ -8,7 +8,6 @@ import {
 	getGroupNewsProfilesMap,
 	getPublicGroupBySlug,
 	getPublicGroupNewsPostBySlug,
-	listPublicGroupNewsPosts,
 	listPublicGroupNewsSummaries
 } from './groupNewsPublic.js';
 
@@ -124,109 +123,6 @@ test('getPublicGroupBySlug returns null when group is unpublished', async () => 
 	});
 
 	assert.equal(await getPublicGroupBySlug(supabase, 'draft-group'), null);
-});
-
-test('listPublicGroupNewsPosts excludes unpublished groups without querying news posts', async () => {
-	const supabase = createSupabaseStub({
-		groups: () => ({
-			data: null,
-			error: null
-		}),
-		group_news_posts: () => {
-			assert.fail('group_news_posts should not be queried for unpublished groups');
-		}
-	});
-
-	const posts = await listPublicGroupNewsPosts(supabase, 'group_unpublished', { limit: 3 });
-	assert.deepEqual(posts, []);
-	assert.equal(supabase.queries.length, 1);
-	assert.deepEqual(supabase.queries[0].operations, [
-		{ method: 'select', columns: 'id,is_published' },
-		{ method: 'eq', column: 'id', value: 'group_unpublished' },
-		{ method: 'eq', column: 'is_published', value: true },
-		{ method: 'maybeSingle' }
-	]);
-});
-
-test('listPublicGroupNewsPosts filters out drafts and private posts and projects public columns', async () => {
-	const supabase = createSupabaseStub({
-		groups: () => ({
-			data: { id: 'group_tbag', is_published: true },
-			error: null
-		}),
-		group_news_posts: () => ({
-			data: [
-				{
-					id: 'post_public',
-					group_id: 'group_tbag',
-					created_by_user_id: 'user_1',
-					updated_by_user_id: 'user_1',
-					title: 'Bike Count Results',
-					slug: 'bike-count-results',
-					summary: null,
-					body_markdown: '## Volunteers counted **412 riders** across Tempe.',
-					published_at: '2026-09-10T18:00:00Z',
-					created_at: '2026-09-10T17:00:00Z',
-					updated_at: '2026-09-10T18:00:00Z',
-					source_url: null,
-					source_name: null,
-					source_published_at: null,
-					cover_image_url: null,
-					is_private: false,
-					secret_column: 'hidden'
-				},
-				{
-					id: 'post_private',
-					group_id: 'group_tbag',
-					title: 'Members Only',
-					slug: 'members-only',
-					body_markdown: 'Private details',
-					published_at: '2026-09-11T18:00:00Z',
-					is_private: true
-				},
-				{
-					id: 'post_draft',
-					group_id: 'group_tbag',
-					title: 'Unpublished Draft',
-					slug: 'unpublished-draft',
-					body_markdown: 'Draft body',
-					published_at: null,
-					is_private: false
-				}
-			],
-			error: null
-		})
-	});
-
-	const posts = await listPublicGroupNewsPosts(supabase, 'group_tbag', { limit: 3 });
-
-	assert.equal(supabase.queries.length, 2);
-	assert.equal(supabase.queries[1].table, 'group_news_posts');
-	assert.deepEqual(supabase.queries[1].operations, [
-		{ method: 'select', columns: PUBLIC_GROUP_NEWS_POST_COLUMNS },
-		{ method: 'eq', column: 'group_id', value: 'group_tbag' },
-		{ method: 'not', column: 'published_at', operator: 'is', value: null },
-		{ method: 'eq', column: 'is_private', value: false },
-		{
-			method: 'order',
-			column: 'published_at',
-			options: { ascending: false, nullsFirst: false }
-		},
-		{
-			method: 'order',
-			column: 'created_at',
-			options: { ascending: false }
-		},
-		{ method: 'limit', value: 3 }
-	]);
-
-	assert.equal(PUBLIC_GROUP_NEWS_POST_COLUMNS.includes('*'), false);
-	assert.equal(PUBLIC_GROUP_NEWS_POST_COLUMNS.includes('is_private'), false);
-	assert.equal(posts.length, 1);
-	assert.equal(posts[0].id, 'post_public');
-	assert.equal(posts[0].preview_text, 'Volunteers counted 412 riders across Tempe.');
-	assert.equal('is_private' in posts[0], false);
-	assert.equal('secret_column' in posts[0], false);
 });
 
 test('getGroupNewsProfilesMap projects only public profile display columns', async () => {

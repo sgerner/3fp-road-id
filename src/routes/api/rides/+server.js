@@ -54,7 +54,8 @@ export async function GET({ url, cookies }) {
 
 	if (!pending) {
 		pending = (async () => {
-			const { supabase } = await getActivityClient(cookies);
+			const serviceSupabase = getActivityServiceClient();
+			const supabase = serviceSupabase ?? (await getActivityClient(cookies)).supabase;
 			return queryPublishedUpcomingRides(supabase, url.searchParams, {
 				useMaterializedView: true
 			});

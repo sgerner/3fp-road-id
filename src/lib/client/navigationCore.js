@@ -64,10 +64,40 @@ export function isNonShallowNavigation(navigation) {
 }
 
 /**
- * @param {{ shallow?: boolean, cancel?: () => void } | null | undefined} navigation
+ * @param {{
+ *   from?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
+ *   to?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null
+ * } | null | undefined} navigation
+ * @param {{ ignoreSearch?: boolean }} [options]
+ */
+export function isSamePathnameNavigation(navigation, { ignoreSearch = false } = {}) {
+	const fromUrl = navigation?.from?.url;
+	const toUrl = navigation?.to?.url;
+	if (!fromUrl || !toUrl) return false;
+	if (fromUrl.origin && toUrl.origin && fromUrl.origin !== toUrl.origin) {
+		return false;
+	}
+	if (!fromUrl.pathname || !toUrl.pathname || fromUrl.pathname !== toUrl.pathname) {
+		return false;
+	}
+	if (!ignoreSearch && (fromUrl.search ?? '') !== (toUrl.search ?? '')) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * @param {{
+ *   shallow?: boolean,
+ *   willUnload?: boolean,
+ *   from?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
+ *   to?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
+ *   cancel?: () => void
+ * } | null | undefined} navigation
  * @param {{
  *   shouldWarn?: boolean,
  *   message?: string,
+ *   skipSamePathname?: boolean,
  *   confirmFn?: ((message?: string) => boolean) | undefined
  * }} [options]
  */
@@ -76,10 +106,16 @@ export function guardUnsavedNavigation(
 	{
 		shouldWarn = false,
 		message = 'Leave without saving your changes?',
+		skipSamePathname = false,
 		confirmFn = globalThis.confirm
 	} = {}
 ) {
-	if (!isNonShallowNavigation(navigation) || !shouldWarn) {
+	if (
+		!isNonShallowNavigation(navigation) ||
+		navigation?.willUnload ||
+		isSamePathnameNavigation(navigation, { ignoreSearch: skipSamePathname }) ||
+		!shouldWarn
+	) {
 		return false;
 	}
 	if (typeof confirmFn === 'function' && !confirmFn(message)) {

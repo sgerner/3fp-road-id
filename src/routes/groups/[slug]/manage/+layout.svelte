@@ -4,6 +4,7 @@
 	import { isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
 	import { resolveGroupManageSectionTitle } from '#lib/seo';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconGlobe from '@lucide/svelte/icons/earth';
 	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
 	import IconRss from '@lucide/svelte/icons/rss';
@@ -28,6 +29,25 @@
 		normalizeMicrositeSlug(data.group?.microsite_slug || data.group?.slug || '')
 	);
 	const groupName = $derived(data.group?.name ?? 'Group');
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	const rawGroupLogoUrl = $derived(
+		data.group?.logo_url
+			? optimizedImageUrl(data.group.logo_url, { width: 128, height: 128, quality: 68 })
+			: ''
+	);
+	const groupLogoUrl = $derived(
+		rawGroupLogoUrl && !failedImageUrls[rawGroupLogoUrl] ? rawGroupLogoUrl : ''
+	);
 	const locationLabel = $derived(
 		[data.group?.city, data.group?.state_region, data.group?.country].filter(Boolean).join(', ') ||
 			'Location not set'
@@ -146,11 +166,15 @@
 		<section class="border-primary-500 bg-surface-900 overflow-hidden border-y-2">
 			<div class="flex flex-col gap-6 p-5 md:flex-row md:items-center md:justify-between md:p-6">
 				<div class="flex items-center gap-4 text-left">
-					{#if data.group?.logo_url}
+					{#if groupLogoUrl}
 						<img
-							src={data.group.logo_url}
+							src={groupLogoUrl}
 							alt="{groupName} logo"
+							width="80"
+							height="80"
+							decoding="async"
 							class="border-primary-500 h-16 w-16 flex-shrink-0 border-2 object-cover lg:h-20 lg:w-20"
+							use:watchImageError={() => markImageFailed(groupLogoUrl)}
 						/>
 					{:else}
 						<div

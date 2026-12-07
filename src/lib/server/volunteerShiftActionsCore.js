@@ -1,7 +1,9 @@
 import { fail } from '@sveltejs/kit';
 
+const CONFIRM_WINDOW_HOURS = 48;
 const CANCELLED_STATUSES = new Set(['cancelled', 'no_show', 'declined']);
 const WAITLIST_STATUSES = new Set(['waitlisted']);
+const APPROVED_STATUSES = new Set(['approved', 'confirmed', 'checked_in']);
 
 /**
  * @param {any} value
@@ -47,6 +49,129 @@ function isCancelledStatus(status) {
 function isWaitlistedStatus(status) {
 	if (!status) return false;
 	return WAITLIST_STATUSES.has(String(status).toLowerCase());
+}
+
+/**
+ * @param {any} status
+ */
+function isApprovedStatus(status) {
+	if (!status) return false;
+	return APPROVED_STATUSES.has(String(status).toLowerCase());
+}
+
+/**
+ * @param {any} shift
+ * @param {Date} [now]
+ */
+function ensureWithinConfirmWindow(shift, now = new Date()) {
+	const shiftStart = parseDate(shift?.starts_at ?? shift?.startsAt ?? null);
+	if (!shiftStart) return { ok: false, reason: 'missing_start' };
+	const diffMs = shiftStart.getTime() - now.getTime();
+	const hoursUntil = diffMs / (1000 * 60 * 60);
+	if (hoursUntil > CONFIRM_WINDOW_HOURS) {
+		return { ok: false, reason: 'too_early', hoursUntil };
+	}
+	if (hoursUntil < 0) {
+		return { ok: false, reason: 'already_started', hoursUntil };
+	}
+	return { ok: true, hoursUntil };
+}
+
+/**
+ * Compare-and-set linking of an unowned signup record to a verified user ID.
+ *
+ * @param {any} serviceSupabase
+ * @param {any} signup
+ * @param {any} userId
+ */
+async function linkUnownedSignupToUser(serviceSupabase, signup, userId) {
+	if (!serviceSupabase || !signup?.id || !userId) return null;
+	if (safeTrim(signup.volunteer_user_id ?? signup.volunteerUserId)) return null;
+	let query = serviceSupabase
+		.from('volunteer_signups')
+		.update({ volunteer_user_id: userId })
+		.eq('id', signup.id)
+		.is('volunteer_user_id', null);
+	const signupEmail = signup.volunteer_email ?? signup.volunteerEmail;
+	if (signupEmail) {
+		query = query.eq('volunteer_email', signupEmail);
+	}
+	const { data, error } = await query.select('id,volunteer_user_id').maybeSingle();
+	if (error) {
+		console.warn('Failed to backfill volunteer_user_id on signup', signup.id, error);
+		return null;
+	}
+	return data ?? null;
+}
+
+/**
+ * Loads signups owned by a verified user ID plus unowned signups matching their
+ * verified email address via the service-role client, compare-and-set backfilling
+ * volunteer_user_id on email-matched rows.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   userId: any,
+ *   sessionEmail?: string | null
+ * }} params
+ */
+export async function loadOwnedVolunteerSignupsViaService({
+	serviceSupabase,
+	userId,
+	sessionEmail = null
+}) {
+	if (!serviceSupabase || !userId) return [];
+
+	const normalizedEmail = safeTrim(sessionEmail).toLowerCase();
+	const emailPattern = normalizedEmail ? normalizedEmail.replace(/[\\%_]/g, '\\$&') : '';
+
+	const [byUserRes, byEmailRes] = await Promise.all([
+		serviceSupabase
+			.from('volunteer_signups')
+			.select('id,event_id,volunteer_user_id,volunteer_email')
+			.eq('volunteer_user_id', userId)
+			.order('created_at', { ascending: false })
+			.limit(200),
+		normalizedEmail
+			? serviceSupabase
+					.from('volunteer_signups')
+					.select('id,event_id,volunteer_user_id,volunteer_email')
+					.is('volunteer_user_id', null)
+					.ilike('volunteer_email', emailPattern)
+					.order('created_at', { ascending: false })
+					.limit(200)
+			: Promise.resolve({ data: [], error: null })
+	]);
+
+	if (byUserRes.error) throw byUserRes.error;
+	if (byEmailRes.error) throw byEmailRes.error;
+
+	const ownedByUser = Array.isArray(byUserRes.data) ? byUserRes.data : [];
+	const matchedUnowned = (Array.isArray(byEmailRes.data) ? byEmailRes.data : []).filter(
+		(row) =>
+			!safeTrim(row?.volunteer_user_id) &&
+			safeTrim(row?.volunteer_email).toLowerCase() === normalizedEmail
+	);
+
+	if (matchedUnowned.length) {
+		await Promise.all(
+			matchedUnowned.map(async (row) => {
+				const linked = await linkUnownedSignupToUser(serviceSupabase, row, userId);
+				if (linked?.volunteer_user_id) {
+					row.volunteer_user_id = linked.volunteer_user_id;
+				}
+			})
+		);
+	}
+
+	const deduped = new Map();
+	for (const row of [...ownedByUser, ...matchedUnowned]) {
+		const id = normalizeShiftActionId(row?.id);
+		if (id === null || deduped.has(String(id))) continue;
+		deduped.set(String(id), row);
+	}
+
+	return Array.from(deduped.values());
 }
 
 /**
@@ -462,6 +587,317 @@ export async function ensureTargetRoleSignup({
 }
 
 /**
+ * Core implementation of confirmShiftAction with verified session resolution,
+ * service-client fallback for email-matched signups, ownership verification,
+ * compare-and-set volunteer_user_id linking, and confirm window validation.
+ *
+ * @param {{
+ *   event: any,
+ *   assignmentId: any,
+ *   resolveSessionFn: (cookies: any) => Promise<any>,
+ *   getServiceSupabaseFn: () => any,
+ *   loadAssignmentContextFn?: (fetchImpl: any, assignmentId: any) => Promise<any>,
+ *   callApiFn: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   fetchSingleFn?: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   now?: Date
+ * }} params
+ */
+export async function confirmShiftActionCore({
+	event,
+	assignmentId,
+	resolveSessionFn,
+	getServiceSupabaseFn,
+	loadAssignmentContextFn,
+	callApiFn,
+	fetchSingleFn,
+	now = new Date()
+}) {
+	const fetchImpl = event?.fetch;
+	const serviceSupabase =
+		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
+
+	const session =
+		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
+	if (!session?.verified || !session?.user?.id) {
+		return buildActionResult({
+			success: false,
+			reason: 'login_required',
+			message: 'Please sign in to manage your volunteer shifts.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	/** @type {any} */
+	let context = null;
+	if (typeof loadAssignmentContextFn === 'function') {
+		try {
+			context = await loadAssignmentContextFn(fetchImpl, assignmentId);
+		} catch (err) {
+			if (err?.status === 404 && serviceSupabase) {
+				context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+			} else if (err?.status === 404) {
+				return buildActionResult({
+					success: false,
+					reason: 'not_found',
+					message: err.message,
+					assignmentId: normalizeShiftActionId(assignmentId)
+				});
+			} else {
+				throw err;
+			}
+		}
+	} else if (serviceSupabase) {
+		context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+	}
+
+	if (!context) {
+		return buildActionResult({
+			success: false,
+			reason: 'not_found',
+			message: 'Shift signup not found.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const ownership = await verifyShiftSignupOwnership({
+		event,
+		signup: context.signup,
+		resolveSessionFn: async () => session,
+		fetchSingleFn,
+		serviceSupabase
+	});
+	if (!ownership.ok) {
+		return buildActionResult({
+			success: false,
+			reason: ownership.reason,
+			message: ownership.message,
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	if (isCancelledStatus(context.assignment?.status) || context.assignment?.cancelled_at) {
+		return buildActionResult({
+			success: false,
+			reason: 'cancelled',
+			message: 'This shift has already been cancelled.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	if (isWaitlistedStatus(context.assignment?.status)) {
+		return buildActionResult({
+			success: false,
+			reason: 'waitlisted',
+			message: 'This shift is currently waitlisted and cannot be confirmed.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	if (!isApprovedStatus(context.assignment?.status)) {
+		return buildActionResult({
+			success: false,
+			reason: 'not_approved',
+			message: 'This shift has not been approved yet.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	if (context.assignment?.confirmed_at) {
+		return buildActionResult({
+			success: false,
+			reason: 'already_confirmed',
+			message: 'This shift has already been confirmed.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const confirmWindow = ensureWithinConfirmWindow(context.shift, now);
+	if (!confirmWindow.ok) {
+		return buildActionResult({
+			success: false,
+			reason: confirmWindow.reason,
+			message: `Shifts can only be confirmed within ${CONFIRM_WINDOW_HOURS} hours of the start time.`,
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const body = {
+		confirmed_at: now.toISOString(),
+		cancelled_at: null
+	};
+
+	if (serviceSupabase) {
+		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
+		const { error: updateErr } = await serviceSupabase
+			.from('volunteer_signup_shifts')
+			.update(body)
+			.eq('id', assignmentId);
+		if (updateErr) {
+			return buildActionResult({
+				success: false,
+				reason: 'update_failed',
+				message: 'Unable to confirm this shift.',
+				assignmentId: normalizeShiftActionId(assignmentId)
+			});
+		}
+	} else {
+		await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
+			id: assignmentId,
+			method: 'PUT',
+			body
+		});
+	}
+
+	return buildActionResult({
+		success: true,
+		assignmentId: normalizeShiftActionId(assignmentId),
+		event: context.event,
+		shift: context.shift
+	});
+}
+
+/**
+ * Core implementation of cancelShiftAction with verified session resolution,
+ * service-client fallback for email-matched signups, ownership verification,
+ * compare-and-set volunteer_user_id linking, and host notifications.
+ *
+ * @param {{
+ *   event: any,
+ *   assignmentId: any,
+ *   resolveSessionFn: (cookies: any) => Promise<any>,
+ *   getServiceSupabaseFn: () => any,
+ *   loadAssignmentContextFn?: (fetchImpl: any, assignmentId: any) => Promise<any>,
+ *   callApiFn: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   fetchSingleFn?: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   sendHostNotificationFn?: (fetchImpl: any, assignmentId: any, type: string) => Promise<any>,
+ *   now?: Date
+ * }} params
+ */
+export async function cancelShiftActionCore({
+	event,
+	assignmentId,
+	resolveSessionFn,
+	getServiceSupabaseFn,
+	loadAssignmentContextFn,
+	callApiFn,
+	fetchSingleFn,
+	sendHostNotificationFn,
+	now = new Date()
+}) {
+	const fetchImpl = event?.fetch;
+	const serviceSupabase =
+		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
+
+	const session =
+		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
+	if (!session?.verified || !session?.user?.id) {
+		return buildActionResult({
+			success: false,
+			reason: 'login_required',
+			message: 'Please sign in to manage your volunteer shifts.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	/** @type {any} */
+	let context = null;
+	if (typeof loadAssignmentContextFn === 'function') {
+		try {
+			context = await loadAssignmentContextFn(fetchImpl, assignmentId);
+		} catch (err) {
+			if (err?.status === 404 && serviceSupabase) {
+				context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+			} else if (err?.status === 404) {
+				return buildActionResult({
+					success: false,
+					reason: 'not_found',
+					message: err.message,
+					assignmentId: normalizeShiftActionId(assignmentId)
+				});
+			} else {
+				throw err;
+			}
+		}
+	} else if (serviceSupabase) {
+		context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+	}
+
+	if (!context) {
+		return buildActionResult({
+			success: false,
+			reason: 'not_found',
+			message: 'Shift signup not found.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const ownership = await verifyShiftSignupOwnership({
+		event,
+		signup: context.signup,
+		resolveSessionFn: async () => session,
+		fetchSingleFn,
+		serviceSupabase
+	});
+	if (!ownership.ok) {
+		return buildActionResult({
+			success: false,
+			reason: ownership.reason,
+			message: ownership.message,
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const cancellation = canCancelOrRescheduleShift(context.shift, context.assignment, now);
+	if (!cancellation.ok) {
+		return buildActionResult({
+			success: false,
+			reason: cancellation.reason,
+			message: 'This shift can no longer be cancelled.',
+			assignmentId: normalizeShiftActionId(assignmentId)
+		});
+	}
+
+	const body = {
+		cancelled_at: now.toISOString(),
+		status: 'cancelled',
+		confirmed_at: null
+	};
+
+	if (serviceSupabase) {
+		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
+		const { error: updateErr } = await serviceSupabase
+			.from('volunteer_signup_shifts')
+			.update(body)
+			.eq('id', assignmentId);
+		if (updateErr) {
+			return buildActionResult({
+				success: false,
+				reason: 'update_failed',
+				message: 'Unable to cancel this shift.',
+				assignmentId: normalizeShiftActionId(assignmentId)
+			});
+		}
+	} else {
+		await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
+			id: assignmentId,
+			method: 'PUT',
+			body
+		});
+	}
+
+	if (typeof sendHostNotificationFn === 'function') {
+		await sendHostNotificationFn(fetchImpl, assignmentId, 'cancel');
+	}
+
+	return buildActionResult({
+		success: true,
+		assignmentId: normalizeShiftActionId(assignmentId),
+		event: context.event,
+		shift: context.shift
+	});
+}
+
+/**
  * Core implementation of uncancelShiftAction with session ownership verification
  * and requires_approval status derivation.
  *
@@ -581,12 +1017,7 @@ export async function uncancelShiftActionCore({
 	};
 
 	if (serviceSupabase) {
-		if (!safeTrim(context.signup?.volunteer_user_id) && ownership.user?.id) {
-			await serviceSupabase
-				.from('volunteer_signups')
-				.update({ volunteer_user_id: ownership.user.id })
-				.eq('id', context.signup.id);
-		}
+		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
 		const { error: updateErr } = await serviceSupabase
 			.from('volunteer_signup_shifts')
 			.update(body)

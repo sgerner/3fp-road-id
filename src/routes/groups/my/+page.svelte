@@ -9,9 +9,22 @@
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
 	import { resolveGroupCoverAlt } from '#lib/groups/contactLinks.js';
+	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { fade } from 'svelte/transition';
 
 	const { data } = $props();
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
 	const ownedGroups = $derived((data?.ownedGroups ?? []).filter((group) => group?.slug));
 	const groupCount = $derived(ownedGroups.length);
 	const isSiteAdmin = $derived(Boolean(data?.isAdmin));
@@ -179,6 +192,21 @@
 			<div class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
 				{#each ownedGroups as group, i (group.id ?? group.slug)}
 					{@const canRepublish = isSiteAdmin || group.is_owner !== false}
+					{@const distinctCoverSource = resolveDistinctGroupCoverUrl(group)}
+					{@const coverUrl = distinctCoverSource
+						? optimizedImageUrl(distinctCoverSource, {
+								width: 768,
+								height: 576,
+								quality: 64
+							})
+						: ''}
+					{@const logoUrl = group.logo_url
+						? optimizedImageUrl(group.logo_url, {
+								width: 128,
+								height: 128,
+								quality: 68
+							})
+						: ''}
 					<div
 						class="border-surface-800 bg-surface-900 flex flex-col justify-between border-2"
 						in:fade={{ duration: 240, delay: i * 60 }}
@@ -188,17 +216,27 @@
 							<div
 								class="bg-secondary-500 border-surface-800 relative aspect-[16/9] w-full overflow-hidden border-b-2"
 							>
-								{#if group.cover_photo_url}
+								{#if coverUrl && !failedImageUrls[coverUrl]}
 									<img
-										src={group.cover_photo_url}
+										src={coverUrl}
 										alt={resolveGroupCoverAlt(group, group.name || 'Group')}
 										loading="lazy"
+										width="768"
+										height="576"
+										decoding="async"
 										class="absolute inset-0 h-full w-full object-cover"
+										use:watchImageError={() => markImageFailed(coverUrl)}
 									/>
 								{:else}
-									<div class="flex h-full w-full items-center justify-center">
+									<div
+										class="bg-secondary-500 relative flex h-full w-full items-center justify-center overflow-hidden"
+									>
+										<div
+											class="text-tertiary-500 absolute inset-y-0 left-0 w-2.5 bg-[repeating-linear-gradient(180deg,currentColor_0_2px,transparent_2px_10px)]"
+											aria-hidden="true"
+										></div>
 										<span
-											class="text-primary-500/30 text-7xl leading-none font-black italic select-none"
+											class="text-primary-500 text-5xl leading-none font-black tracking-tight italic select-none"
 											aria-hidden="true"
 										>
 											3FT
@@ -207,7 +245,7 @@
 								{/if}
 
 								<span
-									class="bg-surface-950 text-tertiary-500 absolute top-0 left-0 px-3 py-1.5 text-sm font-black italic tabular-nums"
+									class="bg-surface-950 text-tertiary-500 absolute top-2 left-3.5 px-2.5 py-1 text-xs font-black italic tabular-nums"
 								>
 									{String(i + 1).padStart(2, '0')}
 								</span>
@@ -226,12 +264,16 @@
 									<div
 										class="bg-surface-50 text-surface-950 flex h-14 w-14 shrink-0 items-center justify-center p-1.5"
 									>
-										{#if group.logo_url}
+										{#if logoUrl && !failedImageUrls[logoUrl]}
 											<img
-												src={group.logo_url}
+												src={logoUrl}
 												alt="{group.name} logo"
 												loading="lazy"
+												width="64"
+												height="64"
+												decoding="async"
 												class="h-full w-full object-contain"
+												use:watchImageError={() => markImageFailed(logoUrl)}
 											/>
 										{:else}
 											<IconUsers class="h-6 w-6" />
