@@ -30,6 +30,7 @@
 	import { slide } from 'svelte/transition';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
+	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import { buildAccountingBucketOptions } from '#lib/ui/formControlHelpers';
 	import ReconciliationWorkspace from '#lib/components/accounting/ReconciliationWorkspace.svelte';
@@ -1681,50 +1682,51 @@
 
 				<div class="space-y-2">
 					{#if report.monthly.length > 0}
-						<div
-							class="text-surface-700-300 hidden grid-cols-[minmax(80px,1.2fr)_repeat(3,minmax(0,1fr))] gap-3 px-4 pb-1 text-xs font-bold tracking-wider uppercase sm:grid"
-						>
-							<div>Month</div>
-							<div class="text-success-700-300">Income</div>
-							<div class="text-warning-700-300">Expenses</div>
-							<div class="text-right">Net</div>
-						</div>
-					{/if}
-
-					{#each report.monthly as month}
-						<div
-							class="bg-surface-500/5 hover:bg-surface-500/10 border-surface-500/5 grid grid-cols-2 items-center gap-x-3 gap-y-2 rounded-xl border p-3 text-sm font-medium transition-colors duration-150 sm:grid-cols-[minmax(80px,1.2fr)_repeat(3,minmax(0,1fr))] sm:gap-3 sm:p-4"
-						>
-							<div class="text-surface-900-100 min-w-0 font-semibold">
-								<span class="text-surface-500 mb-0.5 block text-[10px] font-semibold sm:hidden"
-									>Month</span
-								>
-								{monthLabel(month.month)}
-							</div>
-							<div class="text-success-700-300 min-w-0 [overflow-wrap:anywhere] tabular-nums">
-								<span class="text-surface-500 mb-0.5 block text-[10px] font-semibold sm:hidden"
-									>Income</span
-								>
-								{formatCents(month.income_cents)}
-							</div>
-							<div class="text-warning-700-300 min-w-0 [overflow-wrap:anywhere] tabular-nums">
-								<span class="text-surface-500 mb-0.5 block text-[10px] font-semibold sm:hidden"
-									>Expenses</span
-								>
-								{formatCents(month.expense_cents)}
-							</div>
-							<div
-								class="min-w-0 text-right font-bold [overflow-wrap:anywhere] tabular-nums {month.net_cents >=
-								0
-									? 'text-surface-900-100'
-									: 'text-error-700-300'}"
-							>
-								<span class="text-surface-500 mb-0.5 block text-[10px] font-semibold sm:hidden"
-									>Net</span
-								>
-								{formatCents(month.net_cents)}
-							</div>
-						</div>
+						<ResponsiveTableScroll label="Monthly performance summary">
+							<table class="w-full min-w-[26rem] border-collapse text-left text-sm">
+								<caption class="sr-only">
+									Monthly performance for {data.fiscal_year_label || `FY ${data.year}`}
+								</caption>
+								<thead>
+									<tr
+										class="text-surface-700-300 border-surface-500/15 border-b text-xs font-bold tracking-wider uppercase"
+									>
+										<th scope="col" class="px-4 py-2.5 text-left">Month</th>
+										<th scope="col" class="text-success-700-300 px-4 py-2.5 text-left">Income</th>
+										<th scope="col" class="text-warning-700-300 px-4 py-2.5 text-left">Expenses</th>
+										<th scope="col" class="px-4 py-2.5 text-right">Net</th>
+									</tr>
+								</thead>
+								<tbody class="divide-surface-500/10 divide-y font-medium">
+									{#each report.monthly as month}
+										<tr
+											class="bg-surface-500/5 hover:bg-surface-500/10 transition-colors duration-150"
+										>
+											<th
+												scope="row"
+												class="text-surface-900-100 px-4 py-3 text-left font-semibold whitespace-nowrap"
+											>
+												{monthLabel(month.month)}
+											</th>
+											<td class="text-success-700-300 px-4 py-3 whitespace-nowrap tabular-nums">
+												{formatCents(month.income_cents)}
+											</td>
+											<td class="text-warning-700-300 px-4 py-3 whitespace-nowrap tabular-nums">
+												{formatCents(month.expense_cents)}
+											</td>
+											<td
+												class="px-4 py-3 text-right font-bold whitespace-nowrap tabular-nums {month.net_cents >=
+												0
+													? 'text-surface-900-100'
+													: 'text-error-700-300'}"
+											>
+												{formatCents(month.net_cents)}
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</ResponsiveTableScroll>
 					{:else}
 						<div
 							class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center"
@@ -1732,7 +1734,7 @@
 							<IconChartColumn class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
 							<p class="text-surface-500 text-sm font-medium">No activity recorded yet.</p>
 						</div>
-					{/each}
+					{/if}
 				</div>
 			</div>
 

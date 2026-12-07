@@ -1,5 +1,9 @@
 export const CRON_APPROVED_STATUSES = new Set(['approved', 'confirmed', 'checked_in']);
 
+export const ATTENDANCE_RECORDED_STATUSES = new Set(['checked_in', 'no_show']);
+
+export const THANK_YOU_FALLBACK_STATUSES = new Set(['approved', 'confirmed']);
+
 const SKIPPED_SCHEDULED_HOUR_STATUSES = new Set(['no_show', 'cancelled', 'declined', 'waitlisted']);
 
 export const MANAGED_ALLOWED_EMAIL_TYPES = new Set([
@@ -9,6 +13,81 @@ export const MANAGED_ALLOWED_EMAIL_TYPES = new Set([
 	'custom',
 	'immediate'
 ]);
+
+/**
+ * @param {any} emailType
+ * @returns {boolean}
+ */
+export function isThankYouEmailType(emailType) {
+	if (typeof emailType !== 'string') return false;
+	const lowered = emailType.trim().toLowerCase();
+	return lowered === 'thankyou' || lowered === 'thank_you' || lowered === 'thank-you';
+}
+
+/**
+ * Determines whether Check-In Mode has recorded attendance for an event
+ * (at least one 'checked_in' or 'no_show' assignment/volunteer row).
+ *
+ * @param {any[]} [volunteers]
+ * @returns {boolean}
+ */
+export function hasRecordedEventAttendance(volunteers = []) {
+	if (!Array.isArray(volunteers)) return false;
+	return volunteers.some((volunteer) => {
+		const assignments = Array.isArray(volunteer?.assignments) ? volunteer.assignments : [];
+		if (assignments.length > 0) {
+			return assignments.some((assignment) =>
+				ATTENDANCE_RECORDED_STATUSES.has(normalizeAssignmentStatus(assignment?.status))
+			);
+		}
+		return ATTENDANCE_RECORDED_STATUSES.has(normalizeAssignmentStatus(volunteer?.status));
+	});
+}
+
+/**
+ * Determines whether Check-In Mode has recorded attendance from precomputed volunteerCounts.
+ *
+ * @param {Record<string, any>} [volunteerCounts]
+ * @returns {boolean}
+ */
+export function hasRecordedAttendanceFromCounts(volunteerCounts = {}) {
+	return Boolean((volunteerCounts?.checkedIn || 0) > 0 || (volunteerCounts?.noShow || 0) > 0);
+}
+
+/**
+ * Resolves target statuses for scheduled volunteer email sends.
+ * For thank-you emails, scopes strictly to 'checked_in' whenever attendance was recorded,
+ * and falls back to ['approved', 'confirmed'] only when zero 'checked_in' or 'no_show' rows exist.
+ *
+ * @param {any} emailType
+ * @param {{ hasAttendance?: boolean }} [options]
+ * @returns {string[]}
+ */
+export function resolveScheduledEmailTargetStatuses(emailType, { hasAttendance = false } = {}) {
+	if (isThankYouEmailType(emailType)) {
+		return hasAttendance ? ['checked_in'] : ['approved', 'confirmed'];
+	}
+	return ['approved', 'checked_in'];
+}
+
+/**
+ * Determines whether shift calendar blocks ("Add your shifts to calendar") should be appended.
+ * Only pre-event reminder emails include calendar blocks; post-event thank-you and follow-up
+ * emails omit them.
+ *
+ * @param {any} emailType
+ * @param {any} [sendOffsetMinutes]
+ * @returns {boolean}
+ */
+export function shouldIncludeShiftCalendarBlocks(emailType, sendOffsetMinutes = null) {
+	const lowered = typeof emailType === 'string' ? emailType.trim().toLowerCase() : '';
+	if (lowered !== 'reminder') return false;
+	if (sendOffsetMinutes !== null && sendOffsetMinutes !== undefined && sendOffsetMinutes !== '') {
+		const numeric = Number(sendOffsetMinutes);
+		if (Number.isFinite(numeric) && numeric < 0) return false;
+	}
+	return true;
+}
 
 /**
  * @param {any} status
@@ -37,13 +116,50 @@ export function deriveCronVolunteerStatus(assignments) {
 }
 
 /**
+ * Filters volunteers eligible for a scheduled cron email template.
+ * Thank-you templates target only 'checked_in' volunteers when Check-In Mode recorded any
+ * 'checked_in' or 'no_show' rows, falling back to 'approved' and 'confirmed' otherwise.
+ *
+ * @param {any[]} [volunteers]
+ * @param {any} [emailType]
+ * @returns {{ volunteers: any[], onlyCheckedIn: boolean }}
+ */
+export function filterCronEligibleVolunteers(volunteers = [], emailType = 'reminder') {
+	const list = Array.isArray(volunteers) ? volunteers : [];
+	if (isThankYouEmailType(emailType)) {
+		if (hasRecordedEventAttendance(list)) {
+			return {
+				volunteers: list.filter(
+					(volunteer) => normalizeAssignmentStatus(volunteer?.status) === 'checked_in'
+				),
+				onlyCheckedIn: true
+			};
+		}
+		return {
+			volunteers: list.filter((volunteer) =>
+				THANK_YOU_FALLBACK_STATUSES.has(normalizeAssignmentStatus(volunteer?.status))
+			),
+			onlyCheckedIn: false
+		};
+	}
+	return {
+		volunteers: list.filter((volunteer) =>
+			CRON_APPROVED_STATUSES.has(normalizeAssignmentStatus(volunteer?.status))
+		),
+		onlyCheckedIn: false
+	};
+}
+
+/**
  * @param {any} assignments
+ * @param {{ onlyCheckedIn?: boolean }} [options]
  * @returns {any[]}
  */
-export function filterCronEligibleAssignments(assignments) {
+export function filterCronEligibleAssignments(assignments, { onlyCheckedIn = false } = {}) {
 	if (!Array.isArray(assignments)) return [];
 	return assignments.filter((assignment) => {
 		const status = normalizeAssignmentStatus(assignment?.status);
+		if (onlyCheckedIn) return status === 'checked_in';
 		return status !== 'no_show' && CRON_APPROVED_STATUSES.has(status);
 	});
 }

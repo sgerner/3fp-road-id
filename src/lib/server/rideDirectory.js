@@ -360,40 +360,25 @@ function normalizeMaterializedRideRow(row) {
 async function queryRideDirectoryMaterializedView(
 	supabase,
 	params,
-	{
-		nowIso,
-		effectiveCeiling,
-		safetyCeiling,
-		maxScanCeiling = safetyCeiling * RIDES_MAX_SCAN_MULTIPLIER,
-		chunkSize = RIDES_CHUNK_SIZE
-	}
+	{ nowIso, effectiveCeiling, retentionCeiling, safetyCeiling, chunkSize, maxScanCeiling }
 ) {
 	try {
-		const safeChunkSize = Math.min(Math.max(1, chunkSize), safetyCeiling);
 		const restrictToUsScope = params.scope !== 'global';
-		/** @type {any[]} */
-		const rows = [];
-		/** @type {Set<string>} */
-		const seenIds = new Set();
-		/** @type {Map<string, { index: number; row: any; collapsedIds: string[] }>} */
-		const seriesByKey = new Map();
-		let from = 0;
-		/** @type {number | null} */
-		let exactTotal = null;
-		let droppedInChunks = 0;
-		let exhaustedSource = false;
+		const safeChunkSize = Math.min(Math.max(1, chunkSize || RIDES_CHUNK_SIZE), retentionCeiling);
+		const quotedSearchLower = params.search
+			? buildPostgrestQuotedIlikePattern(params.search.toLowerCase())
+			: '';
+		const quotedSearchRaw = params.search ? buildPostgrestQuotedIlikePattern(params.search) : '';
+		const searchOrFilter = params.search
+			? `search_text.ilike.${quotedSearchLower},ride_details_json->>external_organizer_name.ilike.${quotedSearchRaw}`
+			: '';
 
-		while (rows.length < effectiveCeiling && from < maxScanCeiling) {
-			const remainingRetention = effectiveCeiling - rows.length;
-			const remainingScan = maxScanCeiling - from;
-			const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
-			const windowSize = Math.min(
-				safeChunkSize,
-				remainingScan,
-				Math.max(remainingRetention, desiredWindow)
-			);
-			const includeCount = exactTotal === null;
-
+		/**
+		 * @param {number} from
+		 * @param {number} to
+		 * @param {boolean} includeCount
+		 */
+		function buildMvChunkQuery(from, to, includeCount) {
 			let query = supabase
 				.from('ride_directory_upcoming_mv')
 				.select(
@@ -411,14 +396,45 @@ async function queryRideDirectoryMaterializedView(
 			if (params.difficulty) {
 				query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
 			}
-			if (params.search) {
-				query = query.ilike('search_text', `%${sanitizeIlikeTerm(params.search).toLowerCase()}%`);
+			if (restrictToUsScope && searchOrFilter) {
+				query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
+			} else if (restrictToUsScope) {
+				query = query.or(US_TIMEZONE_POSTGREST_OR);
+			} else if (searchOrFilter) {
+				query = query.or(searchOrFilter);
 			}
 
-			const { data, error, count } = await query
+			return query
 				.order('next_occurrence_start', { ascending: true })
 				.order('id', { ascending: true })
-				.range(from, from + windowSize - 1);
+				.range(from, to);
+		}
+
+		/** @type {any[]} */
+		const rows = [];
+		const seenIds = new Set();
+		/** @type {Map<string, { index: number; row: any; collapsedIds: string[] }>} */
+		const seriesByKey = new Map();
+		let from = 0;
+		let exactTotal = null;
+		let droppedInChunks = 0;
+		let exhaustedSource = false;
+
+		while (rows.length < retentionCeiling && from < maxScanCeiling) {
+			const remainingRetention = retentionCeiling - rows.length;
+			const remainingScan = maxScanCeiling - from;
+			const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
+			const windowSize = Math.min(
+				safeChunkSize,
+				remainingScan,
+				Math.max(remainingRetention, desiredWindow)
+			);
+			const includeCount = exactTotal === null;
+			const { data, error, count } = await buildMvChunkQuery(
+				from,
+				from + windowSize - 1,
+				includeCount
+			);
 
 			if (error || !Array.isArray(data)) {
 				return null;
@@ -437,6 +453,7 @@ async function queryRideDirectoryMaterializedView(
 					continue;
 				}
 				seenIds.add(rawRow.id);
+
 				const normalized = normalizeMaterializedRideRow(rawRow);
 				if (isCommercialRideTour(normalized) || isNonCyclingWorkout(normalized)) {
 					droppedInChunks += 1;
@@ -484,16 +501,12 @@ async function queryRideDirectoryMaterializedView(
 				const index = rows.length;
 				rows.push(normalized);
 				if (seriesKey) {
-					seriesByKey.set(seriesKey, {
-						index,
-						row: normalized,
-						collapsedIds: [normalized.id]
-					});
+					seriesByKey.set(seriesKey, { index, row: normalized, collapsedIds: [normalized.id] });
 				}
 			}
 
 			from += data.length;
-			if (exactTotal !== null && from >= exactTotal) {
+			if (Number.isFinite(exactTotal) && from >= exactTotal) {
 				exhaustedSource = true;
 				break;
 			}
@@ -503,12 +516,13 @@ async function queryRideDirectoryMaterializedView(
 			}
 		}
 
-		const slicedRows = rows.slice(0, effectiveCeiling);
+		const retainedRows = rows.length > retentionCeiling ? rows.slice(0, retentionCeiling) : rows;
+		const slicedRows = retainedRows.slice(0, effectiveCeiling);
 		const total = exhaustedSource
-			? rows.length
-			: exactTotal !== null
-				? Math.max(rows.length, exactTotal - droppedInChunks)
-				: rows.length;
+			? retainedRows.length
+			: Number.isFinite(exactTotal)
+				? Math.max(retainedRows.length, exactTotal - droppedInChunks)
+				: retainedRows.length;
 
 		return {
 			data: slicedRows,
@@ -519,7 +533,7 @@ async function queryRideDirectoryMaterializedView(
 				returned: slicedRows.length,
 				limit: effectiveCeiling,
 				safetyCeiling,
-				truncated: !exhaustedSource || total > slicedRows.length
+				truncated: total > slicedRows.length
 			}
 		};
 	} catch {
@@ -572,9 +586,10 @@ export async function queryPublishedUpcomingRides(
 		const materializedResult = await queryRideDirectoryMaterializedView(supabase, params, {
 			nowIso,
 			effectiveCeiling,
+			retentionCeiling,
 			safetyCeiling,
-			maxScanCeiling,
-			chunkSize: safeChunkSize
+			chunkSize: safeChunkSize,
+			maxScanCeiling
 		});
 		if (materializedResult) {
 			return materializedResult;

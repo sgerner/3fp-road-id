@@ -18,6 +18,7 @@ import {
 	reassignAndOrderLearnArticles,
 	reorderListItem,
 	resolveComboboxBlurCommit,
+	restoreControlFocus,
 	shouldCloseComboboxOnFocusOut,
 	shouldCloseComboboxOnWindowClick
 } from '#lib/ui/formControlHelpers.js';
@@ -764,4 +765,100 @@ test('HostOrganizationSelector names its listbox, excludes options from Tab orde
 	const checkoutMarkup = readFileSync('src/routes/merch/checkout/+page.svelte', 'utf8');
 	assert.match(checkoutMarkup, /<Combobox\.Content[\s\S]*?z-\[65\]/);
 	assert.match(checkoutMarkup, /positioning=\{stateComboboxPositioning\}/);
+});
+
+test('restoreControlFocus focuses requested control and falls back to enabled sibling or position select at boundaries', async () => {
+	let focusedId = '';
+	const makeControl = (id, disabled = false) => ({
+		id,
+		disabled,
+		focus() {
+			focusedId = id;
+		}
+	});
+
+	const controls = new Map();
+	const mockRoot = {
+		querySelector(selector) {
+			const match = selector.match(/^\[data-focus-key="(.+)"\]$/);
+			if (!match) return null;
+			return controls.get(match[1]) || null;
+		}
+	};
+
+	let waited = false;
+	const wait = async () => {
+		waited = true;
+	};
+
+	// 1. Direct focus when requested control is enabled
+	controls.set('item-1-up', makeControl('up', false));
+	controls.set('item-1-down', makeControl('down', false));
+	controls.set('item-1-pos', makeControl('pos', false));
+	await restoreControlFocus('item-1-up', { wait, root: mockRoot });
+	assert.equal(waited, true);
+	assert.equal(focusedId, 'up');
+
+	// 2. Top boundary: -up becomes disabled -> falls back to enabled -down
+	controls.set('item-1-up', makeControl('up', true));
+	controls.set('item-1-down', makeControl('down', false));
+	focusedId = '';
+	await restoreControlFocus('item-1-up', { root: mockRoot });
+	assert.equal(focusedId, 'down');
+
+	// 3. Bottom boundary: -down becomes disabled -> falls back to enabled -up
+	controls.set('item-1-up', makeControl('up', false));
+	controls.set('item-1-down', makeControl('down', true));
+	focusedId = '';
+	await restoreControlFocus('item-1-down', { root: mockRoot });
+	assert.equal(focusedId, 'up');
+
+	// 4. Both step buttons disabled -> falls back to enabled -pos select
+	controls.set('item-1-up', makeControl('up', true));
+	controls.set('item-1-down', makeControl('down', true));
+	controls.set('item-1-pos', makeControl('pos', false));
+	focusedId = '';
+	await restoreControlFocus('item-1-up', { root: mockRoot });
+	assert.equal(focusedId, 'pos');
+
+	// 5. All controls disabled -> does not focus a disabled element
+	controls.set('item-1-pos', makeControl('pos', true));
+	focusedId = '';
+	const result = await restoreControlFocus('item-1-up', { root: mockRoot });
+	assert.equal(result, null);
+	assert.equal(focusedId, '');
+});
+
+test('group editors adopt PositionAssignmentBar, palette Insert position, keyed menu rows, and email canvas focus rings', () => {
+	const positionBarMarkup = readFileSync(
+		'src/lib/components/ui/PositionAssignmentBar.svelte',
+		'utf8'
+	);
+	const emailCanvasMarkup = readFileSync(
+		'src/lib/components/groups/GroupEmailCanvas.svelte',
+		'utf8'
+	);
+	const siteEditorMarkup = readFileSync(
+		'src/lib/components/groups/GroupSiteBlockEditor.svelte',
+		'utf8'
+	);
+	const presenceMarkup = readFileSync(
+		'src/routes/groups/[slug]/manage/presence/+page.svelte',
+		'utf8'
+	);
+
+	assert.match(positionBarMarkup, /minIndex\s*=\s*0/);
+	assert.match(emailCanvasMarkup, /Insert position/);
+	assert.match(
+		emailCanvasMarkup,
+		/focus:outline-none focus-visible:ring-4 focus-visible:ring-inset/
+	);
+	assert.doesNotMatch(emailCanvasMarkup, /Add or drop at top/);
+	assert.match(emailCanvasMarkup, /<PositionAssignmentBar/);
+	assert.match(siteEditorMarkup, /Insert position/);
+	assert.match(siteEditorMarkup, /minIndex=\{1\}/);
+	assert.doesNotMatch(siteEditorMarkup, /precise drag placement is desktop-only/i);
+	assert.doesNotMatch(siteEditorMarkup, /Drag to choose exactly where it goes/i);
+	assert.match(presenceMarkup, /\{#each navigationItems as item, index \(item\.id\)\}/);
+	assert.match(presenceMarkup, /<PositionAssignmentBar[\s\S]*?minIndex=\{1\}/);
 });

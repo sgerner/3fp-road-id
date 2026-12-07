@@ -15,6 +15,7 @@ export function formatDate(value) {
 }
 
 /**
+ * @internal
  * Estimates reading time in minutes from raw markdown or text at 200 words per minute.
  * @param {string | null | undefined} body
  * @returns {number}
