@@ -3487,9 +3487,14 @@
 							>
 								<div class="grid gap-3">
 									<div class="flex items-center justify-between gap-2">
-										<div class="flex gap-1" aria-label={`${template.label} color palette`}>
+										<div
+											class="flex gap-1"
+											role="img"
+											aria-label={`${template.label} color palette`}
+										>
 											{#each Object.values(template.design.colors) as color}
-												<span class="h-5 w-5" style:background-color={color}></span>
+												<span class="h-5 w-5" style:background-color={color} aria-hidden="true"
+												></span>
 											{/each}
 										</div>
 										{#if template.id === recommendedTemplateId}

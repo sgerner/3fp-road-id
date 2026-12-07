@@ -139,7 +139,7 @@
 				<p>Start with a connected set of messages, support, and places to deliver them.</p>
 			</div>
 		</div>
-		<div class="bundle-grid" aria-label="Choose a campaign package">
+		<div class="bundle-grid" role="group" aria-label="Choose a campaign package">
 			{#each bundles as bundle (bundle.id)}
 				<button
 					type="button"
@@ -162,7 +162,7 @@
 				<p>The package stays connected as you focus the plan on one priority.</p>
 			</div>
 		</div>
-		<div class="path-list" aria-label="Choose a campaign pathway">
+		<div class="path-list" role="group" aria-label="Choose a campaign pathway">
 			{#each paths as path (path.id)}
 				<button
 					type="button"

@@ -80,7 +80,12 @@
 		</p>
 	</div>
 	{#if modes.length > 1}
-		<div class="mode-list" style:--mode-cols={modes.length} aria-label="Choose an encounter">
+		<div
+			class="mode-list"
+			style:--mode-cols={modes.length}
+			role="group"
+			aria-label="Choose an encounter"
+		>
 			{#each modes as item (item.id)}
 				<button type="button" aria-pressed={mode === item.id} onclick={() => (mode = item.id)}
 					><span>{item.number}</span>{item.label}<b aria-hidden="true">↗</b></button

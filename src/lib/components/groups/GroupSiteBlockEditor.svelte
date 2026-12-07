@@ -556,7 +556,7 @@
 						<p class="text-xs opacity-55">Select a section to edit it.</p>
 					</div>
 				</div>
-				<div class="flex gap-1" aria-label="Preview width">
+				<div class="flex gap-1" role="group" aria-label="Preview width">
 					<button
 						class="btn btn-icon btn-sm {device === 'desktop'
 							? 'preset-filled-primary-500'
@@ -616,6 +616,7 @@
 					style:color={siteText}
 					style:font-family={siteFont}
 					class:site-preview-root={true}
+					role="region"
 					aria-label={`${device} page preview`}
 				>
 					{#each blocks as block, index (block.id)}

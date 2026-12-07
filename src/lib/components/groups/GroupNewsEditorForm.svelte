@@ -14,6 +14,7 @@
 	import { enhance } from '$app/forms';
 	import { completeFormUpdate, replaceShallowQueryParam } from '#lib/client/navigation.js';
 	import LearnEditor from '#lib/components/learn/LearnEditor.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { buildGroupNewsPreviewText } from '#lib/groups/newsPreview.js';
 
 	/** @type {Record<string, any>} */
@@ -500,7 +501,7 @@
 											<IconSparkles class="h-4 w-4" />
 										</div>
 										<div class="ai-message-content">
-											<div class="typing-indicator" aria-label="Generating draft">
+											<div class="typing-indicator" aria-hidden="true">
 												<span></span>
 												<span></span>
 												<span></span>
@@ -511,6 +512,7 @@
 							</div>
 						{/if}
 					</div>
+					<LiveStatusRegion message={aiLoading ? 'Generating draft' : ''} busy={aiLoading} />
 
 					<div class="ai-composer">
 						<div class="ai-style-select">

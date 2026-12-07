@@ -227,7 +227,7 @@
 		<h1 class="join-title">{pageHeading}</h1>
 		<AutoLinkText text={pageIntro} {basePath} className="join-lead" linkClass="join-inline-link" />
 		{#if capabilities.hasFollowOptions}
-			<div class="join-quick-jumps" aria-label="Page sections">
+			<nav class="join-quick-jumps" aria-label="Page sections">
 				{#if capabilities.hasEmailFollow}
 					<a href="#follow" class="join-jump-link">Email updates</a>
 				{/if}
@@ -240,7 +240,7 @@
 				{#if capabilities.hasContact}
 					<a href="#contact" class="join-jump-link">Contact & links</a>
 				{/if}
-			</div>
+			</nav>
 		{/if}
 	</header>
 
