@@ -1,6 +1,7 @@
 <script>
 	import { enhance } from '$app/forms';
 	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import { onMount, tick } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
@@ -35,7 +36,34 @@
 	let pendingActionId = $state(null);
 	let isCancelling = $state(false);
 
-	const showFeedbackBanner = $derived(Boolean(feedback && (user || feedback.type === 'error')));
+	const showFeedbackBanner = $derived(
+		Boolean(feedback && (user || feedback.type === 'error' || feedback.type === 'info'))
+	);
+	const noticeKey = $derived(
+		String(data?.notice ?? page.url.searchParams.get('notice') ?? '').toLowerCase()
+	);
+	const loginReturnTo = $derived(`${page.url.pathname}${page.url.search}`);
+	const signedOutCopy = $derived.by(() => {
+		if (noticeKey === 'review_confirm') {
+			return {
+				heading: 'Sign in to confirm your shift',
+				body: `Sign in with your volunteer email to review your highlighted shift, confirm attendance within ${confirmWindowHours} hours, or update your schedule.`,
+				cta: 'Sign in to review shift'
+			};
+		}
+		if (noticeKey === 'review_cancel') {
+			return {
+				heading: 'Sign in to cancel your shift',
+				body: 'Sign in with your volunteer email to review your highlighted shift and release your spot if plans changed.',
+				cta: 'Sign in to review shift'
+			};
+		}
+		return {
+			heading: 'Sign in to see your shifts',
+			body: 'Sign in to confirm, cancel, or reschedule your shifts here.',
+			cta: 'Sign in'
+		};
+	});
 
 	function prefersReducedMotion() {
 		return (
@@ -269,6 +297,7 @@
 	<!-- FEEDBACK BANNERS -->
 	{#if showFeedbackBanner && feedback}
 		<div
+			role={feedback.type === 'success' ? 'status' : 'alert'}
 			class="border-surface-950 flex items-center gap-3 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14 {feedbackClasses(
 				feedback.type
 			)}"
@@ -306,20 +335,26 @@
 				<h2
 					class="text-surface-50! m-0 text-3xl leading-[0.92] font-black uppercase italic sm:text-5xl"
 				>
-					Sign in to see your shifts
+					{signedOutCopy.heading}
 				</h2>
 				<p class="text-surface-300 m-0 max-w-xl text-lg leading-relaxed">
-					Sign in to confirm, cancel, or reschedule your shifts here.
+					{signedOutCopy.body}
 				</p>
 				<button
 					type="button"
 					class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-fit min-w-11 items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition"
 					onclick={(event) => {
 						event.stopPropagation();
-						window.dispatchEvent(new Event('open-login'));
+						window.dispatchEvent(
+							new CustomEvent('open-login', {
+								detail: {
+									returnTo: loginReturnTo
+								}
+							})
+						);
 					}}
 				>
-					Sign in
+					{signedOutCopy.cta}
 				</button>
 			</section>
 		{:else}

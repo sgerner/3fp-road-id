@@ -2,6 +2,12 @@
  * Pure state, filtering, assignment-reassignment, and broadcast-history helpers
  * for `/volunteer/[slug]/manage`, `SignupManagement.svelte`, and `CommunicationsStep.svelte`.
  */
+import {
+	hasRecordedEventAttendance,
+	isThankYouEmailType,
+	resolveScheduledEmailTargetStatuses,
+	shouldIncludeShiftCalendarBlocks
+} from './attendance-workflows.js';
 
 /**
  * @param {unknown} value
@@ -558,6 +564,8 @@ export function clearScheduledBroadcastDeliveryLedger(eventId, emailId, options 
  *   body: string,
  *   requireConfirmation?: boolean,
  *   emailId?: string,
+ *   emailType?: string,
+ *   sendOffsetMinutes?: number | null,
  *   targetStatuses?: string[],
  *   targetVolunteers?: any[],
  *   volunteers?: any[],
@@ -574,6 +582,7 @@ export function clearScheduledBroadcastDeliveryLedger(eventId, emailId, options 
  *   createMergeContextFn: (input: any) => any,
  *   renderSubjectFn: (template: string, context: any) => string,
  *   renderEmailBodyFn: (template: string, context: any) => any,
+ *   buildShiftCalendarBlocksFn?: ((context: any) => { html?: string, text?: string }) | null,
  *   sendEmailFn: (payload: any) => Promise<any>,
  *   updateVolunteerEventEmailFn?: (id: any, patch: any) => Promise<any>,
  *   createVolunteerEventEmailFn?: (payload: any) => Promise<any>,
@@ -590,6 +599,8 @@ export async function deliverVolunteerBroadcastEmail({
 	body,
 	requireConfirmation = false,
 	emailId = undefined,
+	emailType = undefined,
+	sendOffsetMinutes = undefined,
 	targetStatuses = ['approved'],
 	targetVolunteers = undefined,
 	volunteers = [],
@@ -606,6 +617,7 @@ export async function deliverVolunteerBroadcastEmail({
 	createMergeContextFn,
 	renderSubjectFn,
 	renderEmailBodyFn,
+	buildShiftCalendarBlocksFn = null,
 	sendEmailFn,
 	updateVolunteerEventEmailFn,
 	createVolunteerEventEmailFn,
@@ -627,11 +639,37 @@ export async function deliverVolunteerBroadcastEmail({
 		);
 	}
 
-	const matchedVolunteers = Array.isArray(targetVolunteers)
-		? targetVolunteers
-		: (volunteers ?? []).filter((/** @type {any} */ volunteer) =>
-				volunteerMatchesTargetStatuses(volunteer, targetStatuses)
-			);
+	const resolvedEmailType =
+		emailType ?? existingEmail?.emailType ?? existingEmail?.email_type ?? 'custom';
+	const resolvedSendOffsetMinutes =
+		sendOffsetMinutes ??
+		existingEmail?.sendOffsetMinutes ??
+		existingEmail?.send_offset_minutes ??
+		null;
+	const attendancePool =
+		Array.isArray(volunteers) && volunteers.length > 0
+			? volunteers
+			: Array.isArray(targetVolunteers)
+				? targetVolunteers
+				: [];
+	const isThankYou = isThankYouEmailType(resolvedEmailType);
+	const effectiveTargetStatuses = isThankYou
+		? resolveScheduledEmailTargetStatuses(resolvedEmailType, {
+				hasAttendance: hasRecordedEventAttendance(attendancePool)
+			})
+		: targetStatuses;
+	const candidateVolunteers =
+		isThankYou && Array.isArray(volunteers) && volunteers.length > 0
+			? volunteers
+			: Array.isArray(targetVolunteers)
+				? targetVolunteers
+				: (volunteers ?? []);
+	const matchedVolunteers =
+		isThankYou || !Array.isArray(targetVolunteers)
+			? candidateVolunteers.filter((/** @type {any} */ volunteer) =>
+					volunteerMatchesTargetStatuses(volunteer, effectiveTargetStatuses)
+				)
+			: targetVolunteers;
 	if (!matchedVolunteers.length) {
 		throw new Error('No volunteers matching the selected statuses are available to email.');
 	}
@@ -751,7 +789,12 @@ export async function deliverVolunteerBroadcastEmail({
 		return { recordedSentAt, historyRecorded, warning };
 	};
 
-	const onlyCheckedInTarget = targetStatuses.length === 1 && targetStatuses[0] === 'checked_in';
+	const onlyCheckedInTarget =
+		effectiveTargetStatuses.length === 1 && effectiveTargetStatuses[0] === 'checked_in';
+	const includeCalendarBlocks = shouldIncludeShiftCalendarBlocks(
+		resolvedEmailType,
+		resolvedSendOffsetMinutes
+	);
 	let sentCount = 0;
 	let skippedAlreadyDeliveredCount = 0;
 
@@ -799,6 +842,12 @@ export async function deliverVolunteerBroadcastEmail({
 		const htmlBody = bodyOutput?.html?.trim?.() ? bodyOutput.html : null;
 		const textBody = bodyOutput?.text?.trim?.() ? bodyOutput.text : null;
 		if (!htmlBody && !textBody) continue;
+		const calendarBlocks =
+			includeCalendarBlocks && typeof buildShiftCalendarBlocksFn === 'function'
+				? (buildShiftCalendarBlocksFn(context) ?? { html: '', text: '' })
+				: { html: '', text: '' };
+		const finalHtml = [htmlBody, calendarBlocks.html].filter(Boolean).join('\n\n') || undefined;
+		const finalText = [textBody, calendarBlocks.text].filter(Boolean).join('\n\n') || undefined;
 
 		const volunteerSignupId = resolveVolunteerSignupId(volunteer);
 		const includeScheduledDeliveryTags = Boolean(
@@ -816,8 +865,8 @@ export async function deliverVolunteerBroadcastEmail({
 			const sendResponse = await sendEmailFn({
 				to: recipientEmail,
 				subject: finalSubject,
-				html: htmlBody ?? undefined,
-				text: textBody ?? undefined,
+				html: finalHtml,
+				text: finalText,
 				replyTo: contactEmail || undefined,
 				tags: [
 					{ Name: 'context', Value: 'volunteer-manager' },

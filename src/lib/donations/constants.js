@@ -1,4 +1,5 @@
 export const MAIN_ORG_DONATION_ACCOUNT_ID = 'main';
+export const MAIN_ORG_GROUP_ID = '8c1526c9-8409-4c99-afac-166f25b7f898';
 export const MAIN_ORG_GROUP_SLUG = '3-feet-please';
 export const MAIN_ORG_NAME = '3 Feet Please';
 export const MAIN_ORG_LEGAL_NAME = 'CycleSafe Coalition';

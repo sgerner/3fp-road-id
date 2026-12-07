@@ -54,6 +54,8 @@ const { publishSingleGroupSocialPost } = await import('./social/publish.js');
 const socialDashboardRoute = await import('../../routes/api/groups/[slug]/social/+server.js');
 const socialAssetsRoute = await import('../../routes/api/groups/[slug]/social/assets/+server.js');
 const socialLibraryRoute = await import('../../routes/api/groups/[slug]/social/library/+server.js');
+const socialLibraryItemRoute =
+	await import('../../routes/api/groups/[slug]/social/library/[itemId]/+server.js');
 const socialCommentsRoute =
 	await import('../../routes/api/groups/[slug]/social/comments/+server.js');
 const socialPostsRoute = await import('../../routes/api/groups/[slug]/social/posts/+server.js');
@@ -1391,4 +1393,207 @@ test('parseMetaJsonResponse preserves emptyPayload, non-JSON { raw } fallbacks, 
 		accessToken: 'refreshed-ig-token',
 		expiresIn: 5184000
 	});
+});
+
+test('library POST persists captions and metadata, GET tracks draft usage under filter=all, and library/[itemId] supports PATCH and DELETE', async (t) => {
+	t.mock.method(console, 'error', () => {});
+
+	/** @type {Map<string, Record<string, any>>} */
+	const libraryRows = new Map();
+	let nextLibIndex = 1;
+
+	t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+		const reqUrl = new URL(
+			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+		);
+		const method = (
+			init.method ||
+			(typeof input === 'object' && 'method' in input && input.method) ||
+			'GET'
+		).toUpperCase();
+		const headers = new Headers(
+			init.headers || (typeof input === 'object' && 'headers' in input ? input.headers : undefined)
+		);
+		const expectsSingleObject = (headers.get('accept') || '').includes(
+			'application/vnd.pgrst.object+json'
+		);
+		const rowOrMaybeArray = (/** @type {any} */ row) =>
+			expectsSingleObject
+				? row
+					? jsonFetchResponse(row)
+					: notFoundObjectResponse()
+				: jsonFetchResponse(row ? [row] : []);
+
+		if (reqUrl.pathname === '/auth/v1/user') {
+			return jsonFetchResponse({ id: 'manager-lib-1', email: 'manager@3fp.org' });
+		}
+		if (reqUrl.pathname === '/rest/v1/profiles') {
+			return rowOrMaybeArray({ admin: false });
+		}
+		if (reqUrl.pathname === '/rest/v1/groups') {
+			return rowOrMaybeArray({ id: 'group-42', slug: 'phx-riders', name: 'PHX Riders' });
+		}
+		if (reqUrl.pathname === '/rest/v1/group_members') {
+			if (method === 'HEAD') {
+				return new Response(null, { status: 200, headers: { 'content-range': '0-0/1' } });
+			}
+			return jsonFetchResponse([{ user_id: 'manager-lib-1' }]);
+		}
+		if (reqUrl.pathname === '/rest/v1/group_social_content_library') {
+			const idFilter = reqUrl.searchParams.get('id');
+			const targetId = idFilter?.startsWith('eq.') ? idFilter.slice(3) : null;
+			if (method === 'POST') {
+				const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+				const inserted = { id: `lib-crud-${nextLibIndex++}`, ...body };
+				libraryRows.set(inserted.id, inserted);
+				return jsonFetchResponse(expectsSingleObject ? inserted : [inserted], 201);
+			}
+			if (method === 'GET') {
+				if (targetId) return rowOrMaybeArray(libraryRows.get(targetId) ?? null);
+				return jsonFetchResponse(Array.from(libraryRows.values()));
+			}
+			if (method === 'PATCH' && targetId) {
+				const existing = libraryRows.get(targetId);
+				if (!existing) return rowOrMaybeArray(null);
+				const patch = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+				const updated = { ...existing, ...patch };
+				libraryRows.set(targetId, updated);
+				return rowOrMaybeArray(updated);
+			}
+			if (method === 'DELETE' && targetId) {
+				libraryRows.delete(targetId);
+				return new Response(null, { status: 204 });
+			}
+		}
+		if (reqUrl.pathname === '/rest/v1/group_social_posts') {
+			return jsonFetchResponse([
+				{
+					id: 'post-draft-linked',
+					content_library_item_id: 'lib-crud-1',
+					status: 'draft'
+				}
+			]);
+		}
+
+		throw new Error(`Unexpected fetch in library CRUD test: ${method} ${reqUrl.href}`);
+	});
+
+	// Unauthenticated 401 guards for [itemId]
+	for (const handler of [socialLibraryItemRoute.PATCH, socialLibraryItemRoute.DELETE]) {
+		const res = await handler(
+			/** @type {any} */ ({
+				cookies: createUnauthCookies(),
+				params: { slug: 'phx-riders', itemId: 'lib-crud-1' },
+				request: new Request('https://3fp.org/api/groups/phx-riders/social/library/lib-crud-1', {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ caption: 'Unauth' })
+				})
+			})
+		);
+		assert.equal(res.status, 401);
+	}
+
+	const authCookies = createAuthCookies();
+
+	// POST JSON persists caption, post_target, ai_prompt, and ai_add_page_text
+	const createRes = await socialLibraryRoute.POST(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/library', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					media: [
+						'https://example.supabase.co/storage/v1/object/public/group-social-media/ride.jpg'
+					],
+					caption: 'Saved Tuesday twilight ride caption',
+					post_target: 'page',
+					ai_prompt: 'Sunset community ride poster',
+					ai_add_page_text: true
+				})
+			})
+		})
+	);
+	assert.equal(createRes.status, 200);
+	const createdBody = await createRes.json();
+	assert.equal(createdBody.data.id, 'lib-crud-1');
+	assert.equal(createdBody.data.caption, 'Saved Tuesday twilight ride caption');
+	assert.equal(createdBody.data.post_target, 'page');
+	assert.equal(createdBody.data.ai_prompt, 'Sunset community ride poster');
+	assert.equal(createdBody.data.ai_add_page_text, true);
+
+	// GET filter=all includes draft-linked item with usage.draft=true; filter=unused excludes it
+	const allRes = await socialLibraryRoute.GET(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders' },
+			url: new URL('https://3fp.org/api/groups/phx-riders/social/library?filter=all')
+		})
+	);
+	assert.equal(allRes.status, 200);
+	const allBody = await allRes.json();
+	assert.equal(allBody.filter, 'all');
+	assert.equal(allBody.data.length, 1);
+	assert.equal(allBody.data[0].usage.draft, true);
+	assert.equal(allBody.data[0].usage.usage_count, 1);
+
+	const unusedRes = await socialLibraryRoute.GET(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders' },
+			url: new URL('https://3fp.org/api/groups/phx-riders/social/library?filter=unused')
+		})
+	);
+	assert.equal(unusedRes.status, 200);
+	assert.equal((await unusedRes.json()).data.length, 0);
+
+	// PATCH updates caption and rejects empty media array
+	const patchRes = await socialLibraryItemRoute.PATCH(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', itemId: 'lib-crud-1' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/library/lib-crud-1', {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ caption: 'Edited library caption' })
+			})
+		})
+	);
+	assert.equal(patchRes.status, 200);
+	assert.equal((await patchRes.json()).data.caption, 'Edited library caption');
+
+	const emptyMediaPatch = await socialLibraryItemRoute.PATCH(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', itemId: 'lib-crud-1' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/library/lib-crud-1', {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ media: [] })
+			})
+		})
+	);
+	assert.equal(emptyMediaPatch.status, 400);
+
+	// DELETE removes item and subsequent DELETE returns 404
+	const deleteRes = await socialLibraryItemRoute.DELETE(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', itemId: 'lib-crud-1' }
+		})
+	);
+	assert.equal(deleteRes.status, 200);
+	const deleteBody = await deleteRes.json();
+	assert.equal(deleteBody.deleted, true);
+	assert.equal(deleteBody.data.id, 'lib-crud-1');
+
+	const missingDeleteRes = await socialLibraryItemRoute.DELETE(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', itemId: 'lib-crud-1' }
+		})
+	);
+	assert.equal(missingDeleteRes.status, 404);
 });
