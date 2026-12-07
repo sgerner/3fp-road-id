@@ -8,7 +8,6 @@ import {
 	resolveScheduledEmailTargetStatuses,
 	shouldIncludeShiftCalendarBlocks
 } from './attendance-workflows.js';
-import { buildShiftCalendarBlocks } from './merge-tags.js';
 
 /**
  * @param {unknown} value
@@ -583,7 +582,7 @@ export function clearScheduledBroadcastDeliveryLedger(eventId, emailId, options 
  *   createMergeContextFn: (input: any) => any,
  *   renderSubjectFn: (template: string, context: any) => string,
  *   renderEmailBodyFn: (template: string, context: any) => any,
- *   buildShiftCalendarBlocksFn?: (context: any) => { html?: string, text?: string },
+ *   buildShiftCalendarBlocksFn?: ((context: any) => { html?: string, text?: string }) | null,
  *   sendEmailFn: (payload: any) => Promise<any>,
  *   updateVolunteerEventEmailFn?: (id: any, patch: any) => Promise<any>,
  *   createVolunteerEventEmailFn?: (payload: any) => Promise<any>,
@@ -618,7 +617,7 @@ export async function deliverVolunteerBroadcastEmail({
 	createMergeContextFn,
 	renderSubjectFn,
 	renderEmailBodyFn,
-	buildShiftCalendarBlocksFn = buildShiftCalendarBlocks,
+	buildShiftCalendarBlocksFn = null,
 	sendEmailFn,
 	updateVolunteerEventEmailFn,
 	createVolunteerEventEmailFn,

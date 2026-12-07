@@ -752,6 +752,7 @@ test('Requirements 8, 9, 10: manual deliverVolunteerBroadcastEmail scopes thank_
 		createMergeContextFn: createMergeContext,
 		renderSubjectFn: renderSubject,
 		renderEmailBodyFn: renderEmailBody,
+		buildShiftCalendarBlocksFn: buildShiftCalendarBlocks,
 		sendEmailFn: async (payload) => {
 			manualThankYouSends.push(payload);
 			return { ok: true };
@@ -795,6 +796,7 @@ test('Requirements 8, 9, 10: manual deliverVolunteerBroadcastEmail scopes thank_
 		createMergeContextFn: createMergeContext,
 		renderSubjectFn: renderSubject,
 		renderEmailBodyFn: renderEmailBody,
+		buildShiftCalendarBlocksFn: buildShiftCalendarBlocks,
 		sendEmailFn: async (payload) => {
 			manualFallbackSends.push(payload);
 			return { ok: true };
@@ -823,6 +825,7 @@ test('Requirements 8, 9, 10: manual deliverVolunteerBroadcastEmail scopes thank_
 		createMergeContextFn: createMergeContext,
 		renderSubjectFn: renderSubject,
 		renderEmailBodyFn: renderEmailBody,
+		buildShiftCalendarBlocksFn: buildShiftCalendarBlocks,
 		sendEmailFn: async (payload) => {
 			manualReminderSends.push(payload);
 			return { ok: true };

@@ -42,6 +42,7 @@
 		volunteerMatchesTargetStatuses
 	} from '#lib/volunteer/manage-utils.js';
 	import {
+		buildShiftCalendarBlocks,
 		createMergeContext,
 		renderEmailBody,
 		renderSubject,
@@ -1955,6 +1956,7 @@
 			createMergeContextFn: createMergeContext,
 			renderSubjectFn: renderSubject,
 			renderEmailBodyFn: renderEmailBody,
+			buildShiftCalendarBlocksFn: buildShiftCalendarBlocks,
 			sendEmailFn: sendEmail,
 			updateVolunteerEventEmailFn: updateVolunteerEventEmail,
 			createVolunteerEventEmailFn: createVolunteerEventEmail,
