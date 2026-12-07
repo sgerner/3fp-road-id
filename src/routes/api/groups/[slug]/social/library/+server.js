@@ -7,13 +7,19 @@ import {
 } from '#lib/server/social/db';
 import { normalizeMediaList, uploadGroupSocialMediaFiles } from '#lib/server/social/media';
 import { authorizeGroupSocialManager } from '#lib/server/social/postRoutes';
-import { cleanSocialText } from '#lib/server/social/types';
+import { cleanSocialText, normalizePostTarget } from '#lib/server/social/types';
 import { enforceRateLimit, readFormData, readJsonBody } from '#lib/server/security';
 
 function normalizeFilter(value) {
 	const cleaned = cleanSocialText(value, 40).toLowerCase();
 	if (cleaned === 'posted' || cleaned === 'scheduled' || cleaned === 'unused') return cleaned;
 	return 'all';
+}
+
+function parseBooleanFlag(value) {
+	if (typeof value === 'boolean') return value;
+	const cleaned = cleanSocialText(value, 20).toLowerCase();
+	return cleaned === 'true' || cleaned === '1' || cleaned === 'yes' || cleaned === 'on';
 }
 
 function buildUsageByLibraryItem(posts = []) {
@@ -23,7 +29,7 @@ function buildUsageByLibraryItem(posts = []) {
 		if (!key) continue;
 		const status = cleanSocialText(post?.status, 40).toLowerCase();
 		if (!usage.has(key)) {
-			usage.set(key, { posted: false, scheduled: false, usage_count: 0 });
+			usage.set(key, { posted: false, scheduled: false, draft: false, usage_count: 0 });
 		}
 		const entry = usage.get(key);
 		entry.usage_count += 1;
@@ -31,6 +37,7 @@ function buildUsageByLibraryItem(posts = []) {
 		if (status === 'scheduled' || status === 'queued' || status === 'publishing') {
 			entry.scheduled = true;
 		}
+		if (status === 'draft') entry.draft = true;
 	}
 	return usage;
 }
@@ -58,6 +65,7 @@ export async function GET({ cookies, params, url }) {
 				const usage = usageMap.get(String(item.id)) || {
 					posted: false,
 					scheduled: false,
+					draft: false,
 					usage_count: 0
 				};
 				return {
@@ -91,6 +99,13 @@ export async function POST(event) {
 		const contentType = cleanSocialText(request.headers.get('content-type'), 200).toLowerCase();
 		/** @type {Array<Record<string, any>>} */
 		let media = [];
+		let caption = '';
+		/** @type {string | null} */
+		let aiPrompt = null;
+		let postTarget = 'page';
+		let aiAddPageText = false;
+		/** @type {Record<string, any>} */
+		let metadata = {};
 
 		if (contentType.includes('multipart/form-data')) {
 			const parsedForm = await readFormData(request, { maxBytes: 128 * 1024 * 1024 });
@@ -106,6 +121,10 @@ export async function POST(event) {
 				includeContentHash: false
 			});
 			media = uploadResult.files;
+			caption = cleanSocialText(formData.get('caption'), 4000);
+			aiPrompt = cleanSocialText(formData.get('ai_prompt'), 3000) || null;
+			postTarget = normalizePostTarget(formData.get('post_target'));
+			aiAddPageText = postTarget === 'page' && parseBooleanFlag(formData.get('ai_add_page_text'));
 		} else {
 			const parsedBody = await readJsonBody(request, { maxBytes: 256 * 1024 });
 			if (!parsedBody.ok) {
@@ -113,6 +132,13 @@ export async function POST(event) {
 			}
 			const body = parsedBody.value && typeof parsedBody.value === 'object' ? parsedBody.value : {};
 			media = normalizeMediaList(body.media);
+			caption = cleanSocialText(body.caption, 4000);
+			aiPrompt = cleanSocialText(body.ai_prompt, 3000) || null;
+			postTarget = normalizePostTarget(body.post_target);
+			aiAddPageText = postTarget === 'page' && parseBooleanFlag(body.ai_add_page_text);
+			if (body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)) {
+				metadata = body.metadata;
+			}
 		}
 
 		if (!media.length) {
@@ -125,12 +151,12 @@ export async function POST(event) {
 		const created = await createGroupSocialLibraryItem(auth.serviceSupabase, {
 			group_id: auth.group.id,
 			created_by: auth.userId,
-			caption: '',
-			ai_prompt: null,
-			post_target: 'page',
-			ai_add_page_text: false,
+			caption: postTarget === 'story' ? '' : caption,
+			ai_prompt: aiPrompt,
+			post_target: postTarget,
+			ai_add_page_text: aiAddPageText,
 			media,
-			metadata: {}
+			metadata
 		});
 
 		return json({ data: serializeSocialLibraryItem(created) });

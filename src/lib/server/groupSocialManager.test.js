@@ -1407,10 +1407,41 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 			fineSelectFontSize < 13,
 			`expected fine-pointer .artwork-compact-select font-size < 13px, got ${fineSelectFontSize}px`
 		);
+		await finePage.locator('button.composer-close-btn').click();
+		await finePage.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		if (screenshotDir) {
+			await finePage.screenshot({
+				path: path.join(screenshotDir, 'social-studio-desktop-1280x800.png'),
+				fullPage: true
+			});
+		}
 		await fineContext.close();
 	} finally {
 		server.closeAllConnections?.();
 		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 		await browser.close();
 	}
+});
+
+test('Social Studio tracks editingPostId for PATCH edits, exposes All library filter and Save/Delete, consolidates Sync & Refresh, and deduplicates comment chrome', () => {
+	assert.match(source, /let\s+editingPostId\s*=\s*\$state\(''\)/);
+	assert.match(
+		source,
+		/editingPostId\s*=\s*sourcePost\?\.id\s*\?\s*String\(sourcePost\.id\)\s*:\s*''/
+	);
+	assert.match(source, /method:\s*isEditing\s*\?\s*'PATCH'\s*:\s*'POST'/);
+	assert.match(source, /if\s*\(intent\s*===\s*'save_draft'\s*&&\s*savedPost\?\.id\)/);
+	assert.match(source, /Published Post Details/);
+	assert.match(source, /Publishing Post Details/);
+	assert.match(source, /runPostAction\(post\.id,\s*'cancel'\)/);
+	assert.match(source, /Save to Library/);
+	assert.match(source, /aria-label="Delete library item"/);
+	assert.match(source, /contentLibraryFilter\s*=\s*'all'/);
+	assert.match(source, /Sync & Refresh/);
+	assert.equal(source.includes('Refresh Posts'), false);
+	assert.equal(source.includes('Refresh Library'), false);
+	assert.equal(source.includes('>Sync Comments<'), false);
+	assert.equal(source.includes('Can Reply'), false);
+	assert.equal(source.includes('reply-disabled-notice'), false);
+	assert.equal(source.includes('meta-dot'), false);
 });
