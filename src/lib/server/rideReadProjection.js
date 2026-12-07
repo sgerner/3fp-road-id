@@ -1,3 +1,4 @@
+import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import {
 	AU_STATES,
 	CA_PROVINCES,
@@ -753,18 +754,31 @@ export function projectRideReadFields(input = {}) {
 		accessibilityNotes: rawRideDetails?.accessibility_notes ?? ''
 	});
 
+	const imageUrls = Array.isArray(rawRideDetails?.image_urls)
+		? rawRideDetails.image_urls
+		: Array.isArray(input.image_urls)
+			? input.image_urls
+			: Array.isArray(input.imageUrls)
+				? input.imageUrls
+				: [];
+	const imageAltByUrl = normalizeRideImageAltByUrl(
+		rawRideDetails?.image_alt_by_url ??
+			rawRideDetails?.imageAltByUrl ??
+			input.image_alt_by_url ??
+			input.imageAltByUrl,
+		imageUrls
+	);
+
 	const rideDetails = rawRideDetails
 		? {
 				...rawRideDetails,
-				is_no_drop: isNoDrop
+				is_no_drop: isNoDrop,
+				image_alt_by_url: imageAltByUrl
 			}
 		: {
 				is_no_drop: isNoDrop,
-				image_urls: Array.isArray(input.image_urls)
-					? input.image_urls
-					: Array.isArray(input.imageUrls)
-						? input.imageUrls
-						: []
+				image_urls: imageUrls,
+				image_alt_by_url: imageAltByUrl
 			};
 
 	return {

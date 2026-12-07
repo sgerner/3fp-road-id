@@ -1768,6 +1768,176 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 	}
 });
 
+test('writeRideDetails persists image_alt_by_url and retries once only on 42703/PGRST204 referencing image_alt_by_url', async () => {
+	const { isMissingImageAltByUrlColumnError, writeRideDetails } =
+		await import('#lib/server/rideMutations.js');
+	const { normalizeRidePayload } = await import('#lib/server/ridePayload.js');
+
+	assert.equal(
+		isMissingImageAltByUrlColumnError({
+			code: '42703',
+			message: 'column ride_details.image_alt_by_url does not exist'
+		}),
+		true
+	);
+	assert.equal(
+		isMissingImageAltByUrlColumnError({
+			code: 'PGRST204',
+			message: "Could not find the 'image_alt_by_url' column of 'ride_details' in the schema cache"
+		}),
+		true
+	);
+	assert.equal(
+		isMissingImageAltByUrlColumnError({
+			code: '42703',
+			message: 'column ride_details.other_column does not exist'
+		}),
+		false
+	);
+	assert.equal(
+		isMissingImageAltByUrlColumnError({
+			code: '23505',
+			message: 'duplicate key image_alt_by_url'
+		}),
+		false
+	);
+
+	// normalizeRidePayload sanitizes, truncates to 150 chars, drops filename-only values and inactive URLs
+	const longAlt = 'Cyclists climbing through desert canyon at sunrise '.repeat(5);
+	const normalized = normalizeRidePayload({
+		title: 'Desert Sunrise',
+		startsAt: '2026-12-12T07:00',
+		endsAt: '2026-12-12T09:00',
+		startLocationName: 'Tempe Beach Park',
+		imageUrls: ['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.jpg'],
+		imageAltByUrl: {
+			'https://cdn.example.com/a.jpg': `Photo of ${longAlt}`,
+			'https://cdn.example.com/b.jpg': 'IMG_1234.jpg',
+			'https://cdn.example.com/removed.jpg': 'Stale image alt'
+		}
+	});
+	assert.deepEqual(Object.keys(normalized.ride.image_alt_by_url), [
+		'https://cdn.example.com/a.jpg'
+	]);
+	assert.ok(normalized.ride.image_alt_by_url['https://cdn.example.com/a.jpg'].length <= 150);
+	assert.ok(
+		!normalized.ride.image_alt_by_url['https://cdn.example.com/a.jpg'].startsWith('Photo of')
+	);
+
+	// Create mode retries once on PGRST204 for image_alt_by_url
+	/** @type {Array<Record<string, any>>} */
+	const insertPayloads = [];
+	const createClient = {
+		from(table) {
+			assert.equal(table, 'ride_details');
+			return {
+				async insert(row) {
+					insertPayloads.push(row);
+					if (insertPayloads.length === 1) {
+						return {
+							error: {
+								code: 'PGRST204',
+								message:
+									"Could not find the 'image_alt_by_url' column of 'ride_details' in the schema cache"
+							}
+						};
+					}
+					return { error: null };
+				}
+			};
+		}
+	};
+	const createRes = await writeRideDetails({
+		writeClient: createClient,
+		mode: 'create',
+		activityEventId: 'ride-1',
+		rideFields: {
+			image_urls: ['https://cdn.example.com/a.jpg'],
+			image_alt_by_url: { 'https://cdn.example.com/a.jpg': 'Riders at dawn' }
+		},
+		nowIso: '2026-12-07T20:00:00.000Z'
+	});
+	assert.equal(createRes.error, null);
+	assert.equal(createRes.retriedWithoutImageAlt, true);
+	assert.equal(insertPayloads.length, 2);
+	assert.ok('image_alt_by_url' in insertPayloads[0]);
+	assert.ok(!('image_alt_by_url' in insertPayloads[1]));
+
+	// Update mode retries once on 42703 for image_alt_by_url
+	/** @type {Array<Record<string, any>>} */
+	const updatePayloads = [];
+	const updateClient = {
+		from(table) {
+			assert.equal(table, 'ride_details');
+			return {
+				update(patch) {
+					updatePayloads.push(patch);
+					return {
+						async eq(col, val) {
+							assert.equal(col, 'activity_event_id');
+							assert.equal(val, 'ride-1');
+							if (updatePayloads.length === 1) {
+								return {
+									error: {
+										code: '42703',
+										message: 'column ride_details.image_alt_by_url does not exist'
+									}
+								};
+							}
+							return { error: null };
+						}
+					};
+				}
+			};
+		}
+	};
+	const updateRes = await writeRideDetails({
+		writeClient: updateClient,
+		mode: 'update',
+		activityEventId: 'ride-1',
+		rideFields: {
+			image_urls: ['https://cdn.example.com/a.jpg'],
+			image_alt_by_url: { 'https://cdn.example.com/a.jpg': 'Riders at dawn' }
+		},
+		nowIso: '2026-12-07T20:00:00.000Z'
+	});
+	assert.equal(updateRes.error, null);
+	assert.equal(updateRes.retriedWithoutImageAlt, true);
+	assert.equal(updatePayloads.length, 2);
+	assert.ok('image_alt_by_url' in updatePayloads[0]);
+	assert.ok(!('image_alt_by_url' in updatePayloads[1]));
+
+	// Unrelated 42703 column error must NOT retry
+	let unrelatedAttempts = 0;
+	const unrelatedClient = {
+		from() {
+			return {
+				async insert() {
+					unrelatedAttempts += 1;
+					return {
+						error: {
+							code: '42703',
+							message: 'column ride_details.unrelated_col does not exist'
+						}
+					};
+				}
+			};
+		}
+	};
+	const unrelatedRes = await writeRideDetails({
+		writeClient: unrelatedClient,
+		mode: 'create',
+		activityEventId: 'ride-2',
+		rideFields: {
+			image_alt_by_url: { 'https://cdn.example.com/a.jpg': 'Riders at dawn' }
+		},
+		nowIso: '2026-12-07T20:00:00.000Z'
+	});
+	assert.equal(unrelatedAttempts, 1);
+	assert.equal(unrelatedRes.retriedWithoutImageAlt, false);
+	assert.equal(unrelatedRes.error?.code, '42703');
+});
+
 test('scoped ride modules report zero TS6133 unused-local diagnostics', () => {
 	const repoRoot = path.resolve(import.meta.dirname, '../../..');
 	const tsconfigPath = path.join(repoRoot, 'tsconfig.json');

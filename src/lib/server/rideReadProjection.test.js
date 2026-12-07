@@ -391,6 +391,7 @@ test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWor
 	);
 });
 
+
 test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail workdays while preserving multi-sport cycling events', () => {
 	assert.equal(
 		isNonCyclingRideEvent({
@@ -474,4 +475,46 @@ test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail 
 		}),
 		false
 	);
+});
+
+test('projectRideReadFields and projectLoadedRideRecord normalize image_alt_by_url to active image_urls', () => {
+	const projected = projectRideReadFields({
+		title: 'Tempe Sunrise Loop',
+		start_location_name: 'Tempe Beach Park',
+		ride_details: {
+			image_urls: ['https://cdn.example.com/hero.jpg', 'https://cdn.example.com/gallery.jpg'],
+			image_alt_by_url: {
+				'https://cdn.example.com/hero.jpg':
+					'Group of cyclists riding along Tempe Town Lake at dawn',
+				'https://cdn.example.com/stale.jpg': 'Removed photo alt',
+				'https://cdn.example.com/gallery.jpg': 'IMG_001.jpg'
+			}
+		}
+	});
+	assert.deepEqual(projected.rideDetails.image_alt_by_url, {
+		'https://cdn.example.com/hero.jpg': 'Group of cyclists riding along Tempe Town Lake at dawn'
+	});
+
+	const loaded = projectLoadedRideRecord({
+		activity: {
+			id: 'ride-1',
+			title: 'Tempe Sunrise Loop',
+			start_location_name: 'Tempe Beach Park'
+		},
+		rideDetails: {
+			image_urls: ['https://cdn.example.com/hero.jpg'],
+			image_alt_by_url: {
+				'https://cdn.example.com/hero.jpg': 'Cyclists crossing the pedestrian bridge'
+			}
+		}
+	});
+	assert.deepEqual(loaded.rideDetails.image_alt_by_url, {
+		'https://cdn.example.com/hero.jpg': 'Cyclists crossing the pedestrian bridge'
+	});
+
+	const fallbackEmpty = projectRideReadFields({
+		title: 'No Details Ride',
+		start_location_name: 'Tempe Beach Park'
+	});
+	assert.deepEqual(fallbackEmpty.rideDetails.image_alt_by_url, {});
 });
