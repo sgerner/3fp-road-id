@@ -1239,6 +1239,155 @@ test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacifi
 	);
 });
 
+test('proximity and homepage discovery exclude non-cycling events while keeping multi-sport cycling workouts', async () => {
+	const candidateRows = [
+		{
+			id: 'volleyball-pismo',
+			title: 'Beach Volleyball in Pismo Beach',
+			slug: 'meetup-beach-volleyball-in-pismo-beach',
+			summary: 'Community ride hosted by Central Coast Active',
+			description: 'Pickup beach volleyball games near the Pismo pier.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Pismo Pier Courts',
+			start_location_address: '100 Pomeroy Ave, Pismo Beach, CA 93449',
+			start_latitude: 35.14,
+			start_longitude: -120.643,
+			next_occurrence_start: '2026-12-03T17:00:00Z',
+			next_occurrence_end: '2026-12-03T19:00:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/volleyball.jpg'] }],
+			group: null
+		},
+		{
+			id: 'kayak-touring',
+			title: 'Intro to Kayak Touring Program',
+			slug: 'meetup-intro-to-kayak-touring-program',
+			summary: 'Community ride hosted by Morro Bay Paddlers',
+			description: 'Beginner sea kayaking strokes and rescue practice.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Morro Bay Launch',
+			start_location_address: 'Morro Bay, CA 93442',
+			start_latitude: 35.365,
+			start_longitude: -120.85,
+			next_occurrence_start: '2026-12-03T18:00:00Z',
+			next_occurrence_end: '2026-12-03T20:00:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/kayak.jpg'] }],
+			group: null
+		},
+		{
+			id: 'triathlon-brick',
+			title: 'Central Coast Triathlon Brick: 25mi Bike + 5K Run',
+			slug: 'central-coast-triathlon-brick',
+			summary: 'Road cycling leg followed by transition run',
+			description: 'Bring your road or tri bike, helmet, and running shoes.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Pismo Beach Plaza',
+			start_location_address: 'Pismo Beach, CA 93449',
+			start_latitude: 35.142,
+			start_longitude: -120.641,
+			next_occurrence_start: '2026-12-03T16:00:00Z',
+			next_occurrence_end: '2026-12-03T18:30:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/brick.jpg'] }],
+			group: null
+		}
+	];
+
+	const pismoVisitor = {
+		city: 'Pismo Beach',
+		region: 'CA',
+		stateRegion: 'CA',
+		country: 'US',
+		label: 'Pismo Beach, CA',
+		latitude: 35.1428,
+		longitude: -120.6413,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const inMemory = matchNearbyRidesInMemory(
+		candidateRows.map((row) => ({
+			...row,
+			startLocationName: row.start_location_name,
+			startLocationAddress: row.start_location_address,
+			startLatitude: row.start_latitude,
+			startLongitude: row.start_longitude,
+			nextOccurrenceStart: row.next_occurrence_start
+		})),
+		pismoVisitor
+	);
+	assert.deepEqual(
+		inMemory.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+
+	const makeChain = (rows) => {
+		const chain = {
+			select: () => chain,
+			eq: () => chain,
+			not: () => chain,
+			is: () => chain,
+			gte: () => chain,
+			in: () => chain,
+			or: () => chain,
+			order: () => chain,
+			limit: () => chain,
+			range: () => chain,
+			then: (resolve, reject) => Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+		};
+		return chain;
+	};
+
+	const supabase = {
+		rpc: async (fn) => {
+			if (fn === 'match_nearby_rides') {
+				return {
+					data: candidateRows.map((row, index) => ({
+						...row,
+						distance_miles: index + 0.4
+					})),
+					error: null
+				};
+			}
+			return { data: [], error: null };
+		},
+		from: (table) => makeChain(table === 'activity_events' ? candidateRows : [])
+	};
+
+	const nearbyRes = await fetchNearbyRides(supabase, pismoVisitor, {
+		nowIso: '2026-12-01T00:00:00Z'
+	});
+	assert.deepEqual(
+		nearbyRes.data.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+
+	const countryOnlyHomepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-12-01T00:00:00Z'
+	});
+	assert.deepEqual(
+		countryOnlyHomepage.localRides.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+	assert.equal(countryOnlyHomepage.rideSource, 'featured');
+});
+
 test('loadHomepageDiscoveryData prefers featured groups with distinct non-retired covers over duplicate logo, favicon, and retired covers', async () => {
 	const groupRows = [
 		{
@@ -1326,5 +1475,114 @@ test('loadHomepageDiscoveryData prefers featured groups with distinct non-retire
 	assert.deepEqual(
 		homepage.featuredGroups.map((g) => g.slug),
 		['delta-active', 'epsilon-active', 'gamma-retired']
+	);
+});
+
+test('matchNearbyRidesInMemory, fetchNearbyRides, and loadHomepageDiscoveryData filter non-cycling sports and collapse duplicate series clones', async () => {
+	const visitor = {
+		city: 'Long Beach',
+		region: 'CA',
+		stateRegion: 'CA',
+		country: 'US',
+		label: 'Long Beach, CA',
+		latitude: 33.7604,
+		longitude: -118.1483,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const rides = [
+		{
+			id: 'vb-1',
+			title: 'Beach Volleyball in Long Beach',
+			slug: 'vb-1',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Rosie Beach',
+			startLocationAddress: 'Long Beach, CA, US',
+			startLatitude: 33.76,
+			startLongitude: -118.15,
+			nextOccurrenceStart: '2026-12-08T18:00:00Z'
+		},
+		{
+			id: 'clone-1',
+			title: "LET'S RIDE!",
+			slug: 'lets-ride-1',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Long Beach Windsurf Center',
+			startLocationAddress: '3850 E Ocean Blvd, Long Beach, CA, US',
+			startLatitude: 33.760357,
+			startLongitude: -118.14827,
+			nextOccurrenceStart: '2026-12-09T03:00:00Z',
+			rideDetails: { external_organizer_name: 'Long Beach Bicycling' }
+		},
+		{
+			id: 'clone-2',
+			title: "LET'S RIDE!",
+			slug: 'lets-ride-2',
+			timezone: 'America/Los_Angeles',
+			startLocationName: 'Long Beach Windsurf Center',
+			startLocationAddress: '3850 E Ocean Blvd, Long Beach, CA, US',
+			startLatitude: 33.760357,
+			startLongitude: -118.14827,
+			nextOccurrenceStart: '2026-12-16T03:00:00Z',
+			rideDetails: { external_organizer_name: 'Long Beach Bicycling' }
+		}
+	];
+
+	const inMemory = matchNearbyRidesInMemory(rides, visitor, { maxMiles: 50, limit: 10 });
+	assert.deepEqual(
+		inMemory.map((r) => r.id),
+		['clone-1']
+	);
+
+	const rpcRows = [
+		{
+			id: 'rpc-kayak',
+			title: 'Intro to Kayak Touring Program',
+			slug: 'rpc-kayak',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Alamitos Bay',
+			start_location_address: 'Long Beach, CA, US',
+			start_latitude: 33.755,
+			start_longitude: -118.12,
+			next_occurrence_start: '2026-12-08T16:00:00Z',
+			distance_miles: 1.0
+		},
+		{
+			id: 'rpc-clone-1',
+			title: "LET'S RIDE!",
+			slug: 'rpc-clone-1',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-09T03:00:00Z',
+			distance_miles: 0.1
+		},
+		{
+			id: 'rpc-clone-2',
+			title: "LET'S RIDE!",
+			slug: 'rpc-clone-2',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Long Beach Windsurf Center',
+			start_location_address: '3850 E Ocean Blvd, Long Beach, CA, US',
+			start_latitude: 33.760357,
+			start_longitude: -118.14827,
+			next_occurrence_start: '2026-12-16T03:00:00Z',
+			distance_miles: 0.1
+		}
+	];
+
+	const rpcSupabase = {
+		rpc: async (fnName) =>
+			fnName === 'match_nearby_rides' ? { data: rpcRows, error: null } : { data: [], error: null }
+	};
+
+	const rpcRes = await fetchNearbyRides(rpcSupabase, visitor, { maxMiles: 50, limit: 10 });
+	assert.deepEqual(
+		rpcRes.data.map((r) => r.id),
+		['rpc-clone-1']
 	);
 });

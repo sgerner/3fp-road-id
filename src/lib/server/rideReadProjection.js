@@ -576,6 +576,62 @@ function parseTimestampMs(value) {
 	return Number.isFinite(parsed) ? parsed : null;
 }
 
+const SYNTHETIC_MEETUP_SUMMARY_RE = /^community\s+ride\s+hosted\s+by\s+[^\n.!?]+\.?$/gim;
+
+const MULTI_SPORT_CYCLING_RE =
+	/\b(?:triathlon|triathletes?|tri\s+(?:club|training|workout)|duathlon|aquabike|brick\s+(?:workout|session|training|run|ride)|swim\s*[/,+&-]\s*bike|bike\s*[/,+&-]\s*run|run\s*[/,+&-]\s*bike|(?:bike|cycling)\s+(?:leg|segment|portion|stage|course)|pedal\s*(?:&|and|\+)\s*paddle|(?:bike|ride)\s*(?:&|and|\+)\s*(?:kayak|paddle|hike|run|swim)|(?:kayak|paddle|hike|run|swim)\s*(?:&|and|\+)\s*(?:bike|ride))\b/i;
+
+const POST_WORK_RIDE_RE =
+	/\b(?:post[- ]?(?:work|dig|maintenance|cleanup)\s+(?:group\s+|trail\s+|mtb\s+)?ride|followed\s+by\s+(?:a\s+|an\s+|our\s+)?(?:optional\s+|casual\s+|social\s+|group\s+|trail\s+|mtb\s+|gravel\s+|road\s+)?ride|ride\s+after(?:ward|wards)?|trail\s+work(?:day)?\s*(?:&|and|\+)\s*(?:group\s+|trail\s+|mtb\s+)?ride)\b/i;
+
+const TRAIL_WORKDAY_NON_RIDE_RE =
+	/\b(?:trail\s+work\s*day|trail\s+work\b|trail\s+maintenance|trail\s+build(?:ing)?\s+(?:day|session|work|volunteer)|volunteer\s+trail\s+(?:day|work|maintenance|build)|trail\s+crew\s+work|(?:park|beach|river|coastal)\s+clean[- ]?up)\b/i;
+
+const NON_CYCLING_SPORT_RE =
+	/\b(?:beach\s+volleyball|volleyball|pickleball|tennis|badminton|basketball|soccer|softball|baseball|kickball|ultimate\s+frisbee|disc\s+golf|golf(?:ing|\s+tournament|\s+outing)|bowling|dodgeball|cornhole|kayak(?:ing|s|ers)?|canoe(?:ing|s)?|paddle\s*board(?:ing|s)?|stand[- ]up\s+paddle(?:\s*board(?:ing)?)?|sup\s+(?:tour|touring|paddle|paddling|lesson|session|outing|yoga)|whitewater\s+rafting|rafting|surfing|snorkeling|scuba(?:\s+diving)?|sailing|dragon\s+boat(?:ing)?|rowing\s+(?:club|program|clinic|session)|hik(?:e|es|ing|ers)|backpack(?:ing|ers)|snowshoe(?:ing)?|trail\s+run(?:ning|s|ners)?|fun\s+run|(?:5k|10k)\s+run|half[- ]marathon|marathon\s+(?:training|run)|jogging|run(?:ning)?\s+club|walking\s+(?:club|group|tour)|dog\s+walk(?:ing)?|nature\s+walk|ruck(?:ing|\s+march)|rock\s+climbing|bouldering|mountaineering|(?:downhill|alpine|cross[- ]country)\s+ski(?:ing)?|snowboard(?:ing)?|ice\s+skating|roller\s+skating|inline\s+skating)\b/i;
+
+const EXPLICIT_CYCLING_SIGNAL_RE =
+	/\b(?:bicyc(?:le|les|ling|list|lists)|e-?bikes?|bikes?|biking|cycling|cyclists?|mtb|mountain\s+bik(?:e|es|ing)|gravel\s+(?:bike|bikes|biking|ride|rides|riding|grinder)|road\s+(?:bike|bikes|biking|cycling|ride|rides)|bmx|cyclocross|bikepacking|peloton|paceline|criterium|single[- ]?track|wheels\s+down|no[- ]drop|\d{1,2}\s*(?:-|to)\s*\d{1,2}\s*mph)\b/i;
+
+function stripSyntheticSummary(value) {
+	const raw = safeTrim(value);
+	if (!raw) return '';
+	return raw.replace(SYNTHETIC_MEETUP_SUMMARY_RE, '').trim();
+}
+
+export function isNonCyclingRideEvent(ride) {
+	if (!ride || typeof ride !== 'object') return false;
+
+	const title = safeTrim(ride.title);
+	const summary = stripSyntheticSummary(ride.summary);
+	const description = safeTrim(ride.description);
+	const rideDetails = Array.isArray(ride.ride_details)
+		? ride.ride_details[0]
+		: (ride.rideDetails ?? ride.ride_details ?? null);
+	const paceNotes = safeTrim(ride.paceNotes ?? ride.pace_notes ?? rideDetails?.pace_notes);
+
+	const combinedText = [title, summary, description, paceNotes].filter(Boolean).join('\n');
+	if (!combinedText) return false;
+
+	if (MULTI_SPORT_CYCLING_RE.test(combinedText)) {
+		return false;
+	}
+
+	if (TRAIL_WORKDAY_NON_RIDE_RE.test(combinedText)) {
+		return !POST_WORK_RIDE_RE.test(combinedText);
+	}
+
+	if (!NON_CYCLING_SPORT_RE.test(combinedText)) {
+		return false;
+	}
+
+	if (NON_CYCLING_SPORT_RE.test(title)) {
+		return !EXPLICIT_CYCLING_SIGNAL_RE.test(title);
+	}
+
+	return !EXPLICIT_CYCLING_SIGNAL_RE.test(combinedText);
+}
+
 export function isCommercialRideTour(ride) {
 	if (!ride || typeof ride !== 'object') return false;
 
@@ -655,6 +711,56 @@ export function isNonCyclingWorkout(ride) {
 		return true;
 	}
 	return false;
+}
+
+/**
+ * Build a normalized deduplication key for collapsing duplicate single-occurrence
+ * series rows (e.g. weekly Meetup clones) onto a single recurring ride entry.
+ *
+ * @param {any} ride
+ * @param {{ hostGroup?: any; location?: string | null }} [options]
+ * @returns {string}
+ */
+export function buildRideSeriesKey(ride, { hostGroup = null, location = null } = {}) {
+	if (!ride || typeof ride !== 'object') return '';
+	const normTitle = safeTrim(ride.title).toLowerCase().replace(/\s+/g, ' ').trim();
+	if (!normTitle) return '';
+
+	const rawDetails = Array.isArray(ride.ride_details)
+		? (ride.ride_details[0] ?? null)
+		: (ride.rideDetails ?? ride.ride_details ?? ride.ride_details_json ?? null);
+	const rawGroup =
+		hostGroup ??
+		(Array.isArray(ride.group) ? (ride.group[0] ?? null) : (ride.group ?? ride.group_json ?? null));
+
+	const organizerKey = safeTrim(
+		rawGroup?.id ??
+			ride.host_group_id ??
+			ride.hostGroupId ??
+			ride.group_id ??
+			ride.externalOrganizerName ??
+			ride.external_organizer_name ??
+			rawDetails?.external_organizer_name ??
+			rawGroup?.name ??
+			ride.group_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	const locKey = safeTrim(
+		location ??
+			ride.startLocationAddress ??
+			ride.start_location_address ??
+			ride.location ??
+			ride.startLocationName ??
+			ride.start_location_name ??
+			''
+	)
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+
+	return `${normTitle}::${organizerKey}::${locKey}`;
 }
 
 /**
