@@ -1064,10 +1064,16 @@ async function loadRideRecord(
 		projectedRecord.activity,
 		projectedRecord.rideDetails
 	);
+	const normalizedExternalGroupUrl = normalizeExternalEventUrl(
+		projectedRecord.rideDetails?.external_group_url
+	);
 	const normalizedRideDetails = projectedRecord.rideDetails
 		? {
 				...projectedRecord.rideDetails,
 				external_event_url: resolvedExternal.external_event_url,
+				...('external_group_url' in projectedRecord.rideDetails
+					? { external_group_url: normalizedExternalGroupUrl }
+					: {}),
 				external_organizer_name: resolvedExternal.external_organizer_name
 			}
 		: null;
@@ -1076,6 +1082,7 @@ async function loadRideRecord(
 		activity: projectedRecord.activity,
 		source_event_id: projectedRecord.activity.source_event_id ?? null,
 		external_event_url: resolvedExternal.external_event_url,
+		external_group_url: normalizedExternalGroupUrl,
 		external_organizer_name: resolvedExternal.external_organizer_name,
 		canManageRsvps,
 		rideDetails: normalizedRideDetails,

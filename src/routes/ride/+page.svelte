@@ -16,6 +16,7 @@
 	import { navigating, page as appPage } from '$app/state';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
+	import { classifyExternalRideUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks';
 	import { DEFAULT_RIDE_IMAGE_URL, getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
 	import {
@@ -1270,6 +1271,17 @@
 						{@const cardDisciplines = nonDefaultDisciplines(ride)}
 						{@const metaBits = rideMeta(ride)}
 						{@const isPrivateRsvp = ride.rideDetails?.participant_visibility === 'private'}
+						{@const isCardUnclaimed = !ride.hostUserId && !ride.hostGroupId}
+						{@const cardExternalMeta = classifyExternalRideUrl(
+							normalizeExternalRideUrl(
+								ride.externalEventUrl ?? ride.rideDetails?.external_event_url
+							) ||
+								(isCardUnclaimed
+									? normalizeExternalRideUrl(
+											ride.externalGroupUrl ?? ride.rideDetails?.external_group_url
+										)
+									: null)
+						)}
 						{@const hasLocationData = Boolean(
 							ride.startLocationName ||
 							ride.startLocationAddress ||
@@ -1449,7 +1461,7 @@
 								<div
 									class="border-surface-800 mt-auto flex items-center justify-between gap-3 border-t pt-4"
 								>
-									{#if !ride.hostUserId && !ride.hostGroupId && (ride.externalOrganizerName || ride.rideDetails?.external_organizer_name)}
+									{#if isCardUnclaimed && (ride.externalOrganizerName || ride.rideDetails?.external_organizer_name)}
 										<div
 											class="text-surface-300 flex min-w-0 items-center gap-1.5 text-xs font-bold uppercase"
 										>
@@ -1460,14 +1472,14 @@
 												{ride.externalOrganizerName || ride.rideDetails?.external_organizer_name}
 											</span>
 										</div>
-									{:else if ride.externalEventUrl || ride.rideDetails?.external_event_url}
+									{:else if cardExternalMeta}
 										<div
 											class="text-surface-300 flex min-w-0 items-center gap-1.5 text-xs font-bold uppercase"
 										>
 											<svg class="h-3.5 w-3.5 shrink-0" aria-hidden="true">
 												<use href="#ride-icon-users" />
 											</svg>
-											<span class="truncate">External registration</span>
+											<span class="truncate">{cardExternalMeta.cardLabel}</span>
 										</div>
 									{:else if isPrivateRsvp}
 										<div
