@@ -1,7 +1,7 @@
 export const SMS_MAX_BODY_LENGTH = 480;
 export const SMS_MAX_SEGMENTS = 3;
 export const SMS_STOP_FOOTER = ' Reply STOP to opt out.';
-export const SMS_CATEGORY_BY_KIND = Object.freeze({
+const SMS_CATEGORY_BY_KIND = Object.freeze({
 	ride_reminder: 'ride_reminders',
 	volunteer_reminder: 'volunteer_reminders',
 	admin: 'admin_messages',

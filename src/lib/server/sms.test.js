@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { normalizeE164PhoneNumber } from '../utils/phone.js';
 import {
 	buildSmsContextKey,
@@ -42,8 +44,7 @@ const {
 	handleSignalWireInbound,
 	hasSmsInboxAccess,
 	loadSmsThreadsForUser,
-	normalizeSmsOutboxThreadMessage,
-	resolveSmsParticipantRole
+	normalizeSmsOutboxThreadMessage
 } = await import('./sms.js');
 const { executeSmsPreferencesMutation, validateSmsPreferencesMutation } =
 	await import('./smsPreferences.js');
@@ -624,6 +625,25 @@ test('loadSmsThreadsForUser merges unsettled sms_outbox rows, sanitizes email-li
 				last_message_at: '2026-10-12T15:30:00.000Z'
 			},
 			{
+				id: 'thread-valet',
+				user_id: 'vol-user',
+				phone_e164: '+14805550171',
+				bike_valet_reference: 'BV-1',
+				context_key: 'valet:BV-1',
+				subject: 'Bike Valet: BV-1',
+				status: 'open',
+				last_message_at: '2026-10-12T15:20:00.000Z'
+			},
+			{
+				id: 'thread-member',
+				user_id: 'vol-user',
+				phone_e164: '+14805550172',
+				context_key: 'general:vol-user',
+				subject: 'General Support',
+				status: 'open',
+				last_message_at: '2026-10-12T15:10:00.000Z'
+			},
+			{
 				id: 'thread-unauthorized',
 				user_id: 'vol-user',
 				phone_e164: '+16025550199',
@@ -633,6 +653,10 @@ test('loadSmsThreadsForUser merges unsettled sms_outbox rows, sanitizes email-li
 				status: 'open',
 				last_message_at: '2026-10-12T16:00:00.000Z'
 			}
+		],
+		sms_thread_members: [
+			{ thread_id: 'thread-valet', user_id: 'host-vol' },
+			{ thread_id: 'thread-member', user_id: 'host-vol' }
 		],
 		sms_messages: [
 			{
@@ -700,20 +724,17 @@ test('loadSmsThreadsForUser merges unsettled sms_outbox rows, sanitizes email-li
 		]
 	});
 
-	assert.equal(resolveSmsParticipantRole({ activity_event_id: 'r1' }), 'Rider');
-	assert.equal(resolveSmsParticipantRole({ volunteer_event_id: 'v1' }), 'Volunteer');
-	assert.equal(resolveSmsParticipantRole({ bike_valet_reference: 'BV-1' }), 'Valet guest');
-	assert.equal(resolveSmsParticipantRole({}), 'Member');
-
 	const loaded = await loadSmsThreadsForUser(db, 'host-vol', {
 		managementOnly: true,
 		managementClient: db
 	});
-	assert.equal(loaded.length, 2, 'Unauthorized thread must be filtered out');
+	assert.equal(loaded.length, 4, 'Unauthorized thread must be filtered out');
 
 	const volThread = loaded.find((t) => t.id === 'thread-vol');
 	const rideThread = loaded.find((t) => t.id === 'thread-ride');
-	assert.ok(volThread && rideThread);
+	const valetThread = loaded.find((t) => t.id === 'thread-valet');
+	const memberThread = loaded.find((t) => t.id === 'thread-member');
+	assert.ok(volThread && rideThread && valetThread && memberThread);
 
 	assert.equal(volThread.participant_name, 'Maya Lin');
 	assert.equal(volThread.participant_role, 'Volunteer');
@@ -737,6 +758,11 @@ test('loadSmsThreadsForUser merges unsettled sms_outbox rows, sanitizes email-li
 	assert.equal(rideThread.participant_role, 'Rider');
 	assert.equal(rideThread.context_href, '/ride/sunset-loop');
 	assert.equal(rideThread.context_link_label, 'Open ride');
+
+	assert.equal(valetThread.participant_role, 'Valet guest');
+	assert.equal(valetThread.context_title, 'Claim BV-1');
+	assert.equal(memberThread.participant_role, 'Member');
+	assert.equal(memberThread.context_title, 'General Support');
 
 	const normalized = normalizeSmsOutboxThreadMessage(db.tables.sms_outbox[2], 'thread-vol');
 	assert.equal(normalized?.status, 'queued');
@@ -860,6 +886,102 @@ test('executeSmsPreferencesMutation closes general welcome threads and handleSig
 		),
 		true
 	);
+});
+
+test('scoped SMS modules report zero TS6133 unused-local diagnostics', () => {
+	const repoRoot = path.resolve(import.meta.dirname, '../../..');
+	const tsconfigPath = path.join(repoRoot, 'tsconfig.json');
+	const scopedModules = [
+		'src/lib/server/sms.js',
+		'src/lib/server/smsPreferences.js',
+		'src/lib/utils/sms.js',
+		'src/lib/sms/inlineEnrollment.js'
+	];
+
+	const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+	assert.equal(configFile.error, undefined, 'Expected tsconfig.json to parse without errors');
+
+	const rawConfig = existsSync(path.join(repoRoot, '.svelte-kit/tsconfig.json'))
+		? configFile.config
+		: { ...configFile.config, extends: undefined };
+	const parsedConfig = ts.parseJsonConfigFileContent(
+		rawConfig,
+		ts.sys,
+		repoRoot,
+		{
+			allowJs: true,
+			checkJs: true,
+			noUnusedLocals: true,
+			noEmit: true
+		},
+		tsconfigPath
+	);
+
+	const resolvedModules = scopedModules.map((relativePath) => path.join(repoRoot, relativePath));
+	const virtualProbePath = path.join(
+		repoRoot,
+		'src/lib/server/__ts6133_sms_unused_local_probe__.js'
+	);
+	const virtualProbeSource =
+		'function unusedLocalProbe() {\n\treturn 1;\n}\nexport const ok = 1;\n';
+
+	const baseHost = ts.createCompilerHost(parsedConfig.options, true);
+	/** @type {ts.CompilerHost} */
+	const host = {
+		...baseHost,
+		fileExists(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return true;
+			return baseHost.fileExists(fileName);
+		},
+		readFile(fileName) {
+			if (path.resolve(fileName) === virtualProbePath) return virtualProbeSource;
+			return baseHost.readFile(fileName);
+		},
+		getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile) {
+			if (path.resolve(fileName) === virtualProbePath) {
+				return ts.createSourceFile(
+					fileName,
+					virtualProbeSource,
+					languageVersion,
+					true,
+					ts.ScriptKind.JS
+				);
+			}
+			return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+		}
+	};
+
+	const program = ts.createProgram({
+		rootNames: [...resolvedModules, virtualProbePath],
+		options: parsedConfig.options,
+		host
+	});
+
+	const probeFile = program.getSourceFile(virtualProbePath);
+	assert.ok(probeFile, 'Expected virtual probe source file in TypeScript program');
+	const probeTs6133 = program
+		.getSemanticDiagnostics(probeFile)
+		.filter((diagnostic) => diagnostic.code === 6133);
+	assert.equal(probeTs6133.length, 1, 'Expected TS6133 harness to detect unused local function');
+
+	/** @type {string[]} */
+	const unusedLocalDiagnostics = [];
+	for (const relativePath of scopedModules) {
+		const absolutePath = path.join(repoRoot, relativePath);
+		const sourceFile = program.getSourceFile(absolutePath);
+		assert.ok(sourceFile, `Expected ${relativePath} to be loaded by TypeScript`);
+
+		for (const diagnostic of program.getSemanticDiagnostics(sourceFile)) {
+			if (diagnostic.code !== 6133) continue;
+			const position = sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+			const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+			unusedLocalDiagnostics.push(
+				`${relativePath}:${position.line + 1}:${position.character + 1} TS6133: ${message}`
+			);
+		}
+	}
+
+	assert.deepEqual(unusedLocalDiagnostics, []);
 });
 
 test('handleSignalWireInbound STOP closes all open sms_threads, unsubscribes, and cancels pending outbox rows', async () => {

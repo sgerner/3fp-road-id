@@ -11,6 +11,7 @@
 	} from '#lib/client/navigation';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { verifyAppliedFingerprint } from '#lib/ai/assistantHelpers.js';
+	import { resolveTaxonomyCategoryIds } from '#lib/groups/taxonomyClassifier.js';
 	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconBrush from '@lucide/svelte/icons/brush';
@@ -1295,6 +1296,42 @@
 					}
 				}
 			}
+			const enrichedCategories = payload?.categories || {};
+			/**
+			 * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facetKey
+			 * @param {number[]} currentIds
+			 * @param {unknown[]} rawNames
+			 * @param {Array<{ id: number | string; name?: string | null }>} catalogRows
+			 */
+			const mergeEnrichedCategoryIds = (facetKey, currentIds, rawNames, catalogRows) => {
+				const incomingIds = resolveTaxonomyCategoryIds(facetKey, rawNames || [], catalogRows || []);
+				if (!incomingIds.length) return currentIds;
+				return Array.from(new Set([...(currentIds || []), ...incomingIds])).sort((a, b) => a - b);
+			};
+			profileDraft.group_type_ids = mergeEnrichedCategoryIds(
+				'group_types',
+				profileDraft.group_type_ids,
+				enrichedCategories.group_types,
+				data.group_types
+			);
+			profileDraft.audience_focus_ids = mergeEnrichedCategoryIds(
+				'audience_focuses',
+				profileDraft.audience_focus_ids,
+				enrichedCategories.audience_focuses,
+				data.audience_focuses
+			);
+			profileDraft.riding_discipline_ids = mergeEnrichedCategoryIds(
+				'riding_disciplines',
+				profileDraft.riding_discipline_ids,
+				enrichedCategories.riding_disciplines,
+				data.riding_disciplines
+			);
+			profileDraft.skill_level_ids = mergeEnrichedCategoryIds(
+				'skill_levels',
+				profileDraft.skill_level_ids,
+				enrichedCategories.skill_levels,
+				data.skill_levels
+			);
 			deepEnrichSuccess = 'AI profile enrichment staged. Review and publish changes when ready.';
 		} catch (error) {
 			deepEnrichError = error?.message || 'Failed to run deep AI enrichment.';
