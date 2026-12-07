@@ -528,7 +528,7 @@
 		syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
 	}
 	/**
-	 * @param {'all' | 'rule' | 'no-specific-law'} nextFilter
+	 * @param {'all' | 'rule' | 'higher-standard' | 'no-specific-law'} nextFilter
 	 */
 	function setMicrositeLawFilter(nextFilter) {
 		lawsFilter = nextFilter;
@@ -617,6 +617,7 @@
 	const lawCounts = $derived.by(() => ({
 		all: THREE_FEET_LAWS.length,
 		rule: THREE_FEET_LAWS.filter((law) => law.status !== 'no-specific-law').length,
+		'higher-standard': THREE_FEET_LAWS.filter((law) => law.status === 'higher-standard').length,
 		'no-specific-law': THREE_FEET_LAWS.filter((law) => law.status === 'no-specific-law').length
 	}));
 	/**
@@ -736,6 +737,122 @@
 	}
 </script>
 
+{#snippet heroCoverArt(pictureClass, imgClass, fallbackClass)}
+	{#if group.cover_photo_url}
+		<picture class={pictureClass}>
+			<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
+			<source
+				media="(min-width: 481px) and (max-width: 767px)"
+				srcset={heroImageMobileSrcSet}
+				sizes="100vw"
+			/>
+			<img
+				src={heroImageHref}
+				alt={heroCoverAlt}
+				fetchpriority="high"
+				decoding="async"
+				srcset={heroImageSrcSet}
+				sizes="100vw"
+				class={imgClass}
+			/>
+		</picture>
+	{:else}
+		<div class={fallbackClass}></div>
+	{/if}
+{/snippet}
+
+{#snippet heroLocationBadge(
+	badgeClass,
+	iconClass,
+	fallbackClass = '',
+	pill = false,
+	hideFallbackOnAdvocacy = true
+)}
+	{#if location && !isAdvocacySite}
+		{#if pill}
+			<div class={badgeClass}>
+				<IconMapPin class={iconClass} />
+				<span>{location}</span>
+			</div>
+		{:else}
+			<p class={badgeClass}>
+				<IconMapPin class={iconClass} />{location}
+			</p>
+		{/if}
+	{:else if fallbackClass && (!hideFallbackOnAdvocacy || !isAdvocacySite)}
+		<div class={fallbackClass}></div>
+	{/if}
+{/snippet}
+
+{#snippet heroLogo(imgClass, fallbackClass, useIconFallback = false)}
+	{#if group.logo_url}
+		<img src={logoImageHref} alt={`${group.name} logo`} class={imgClass} decoding="async" />
+	{:else if useIconFallback}
+		<div class={fallbackClass}>
+			<IconUsers class="h-7 w-7 text-white/80" />
+		</div>
+	{:else}
+		<div class={fallbackClass}></div>
+	{/if}
+{/snippet}
+
+{#snippet heroAdvocacyKicker()}
+	{#if isAdvocacySite && currentPage?.is_home && heroBlock?.eyebrow}
+		<div class="site-advocacy-hero-kicker">{heroBlock.eyebrow}</div>
+	{/if}
+{/snippet}
+
+{#snippet heroTaglineBlock(className, linkClass, fallbackClass = '')}
+	{#if heroTagline}
+		<AutoLinkText text={heroTagline} {basePath} {className} {linkClass} />
+	{:else if fallbackClass}
+		<div class={fallbackClass}></div>
+	{/if}
+{/snippet}
+
+{#snippet heroActionsList(containerClass, baseClass, primaryClass, secondaryClass)}
+	{#if heroActions.length}
+		<div class={containerClass}>
+			{#each heroActions as action, i}
+				<a
+					href={action.href}
+					target={action.external ? '_blank' : undefined}
+					rel={action.external ? 'noopener noreferrer' : undefined}
+					class="{baseClass} {i === 0 ? primaryClass : secondaryClass}"
+				>
+					<span class="min-w-0 break-words">{action.label}</span>
+					<IconArrowRight class="h-4 w-4 shrink-0" />
+				</a>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet sponsorCardBody(sponsor, sponsorIndex, fallbackTitle)}
+	{#if sponsor.logo}
+		<div
+			class="sponsor-logo-frame {sponsorLogoFrameMode[sponsorIndex] === 'dark'
+				? 'logo-bg-dark'
+				: sponsorLogoFrameMode[sponsorIndex] === 'light'
+					? 'logo-bg-light'
+					: 'logo-bg-auto'}"
+		>
+			<img
+				src={sponsor.logo}
+				alt={(sponsor.name || 'Sponsor') + ' logo'}
+				crossorigin="anonymous"
+				onload={(event) => detectSponsorLogoTone(event, sponsorIndex)}
+			/>
+		</div>
+	{/if}
+	<div class="sponsor-content">
+		<h3 class="sponsor-name">{sponsor.name || fallbackTitle}</h3>
+		{#if sponsor.text}
+			<p class="sponsor-text">{sponsor.text}</p>
+		{/if}
+	</div>
+{/snippet}
+
 <svelte:head>
 	<title
 		>{currentPage?.is_home
@@ -800,29 +917,11 @@ HERO — cinematic cover with integrated CTAs
 						<div
 							class="absolute inset-0 [clip-path:polygon(55%_0,100%_0,100%_100%,40%_100%)] max-md:[clip-path:polygon(65%_0,100%_0,100%_100%,50%_100%)]"
 						>
-							{#if group.cover_photo_url}
-								<picture class="absolute inset-0 block">
-									<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
-									<source
-										media="(min-width: 481px) and (max-width: 767px)"
-										srcset={heroImageMobileSrcSet}
-										sizes="100vw"
-									/>
-									<img
-										src={heroImageHref}
-										alt={heroCoverAlt}
-										fetchpriority="high"
-										decoding="async"
-										srcset={heroImageSrcSet}
-										sizes="100vw"
-										class="h-full w-full object-cover"
-									/>
-								</picture>
-							{:else}
-								<div
-									class="from-secondary-500/30 via-tertiary-500/25 to-primary-500/30 h-full w-full bg-gradient-to-br"
-								></div>
-							{/if}
+							{@render heroCoverArt(
+								'absolute inset-0 block',
+								'h-full w-full object-cover',
+								'from-secondary-500/30 via-tertiary-500/25 to-primary-500/30 h-full w-full bg-gradient-to-br'
+							)}
 						</div>
 						<!-- Content overlay -->
 						<div
@@ -832,28 +931,19 @@ HERO — cinematic cover with integrated CTAs
 								class="site-advocacy-hero-copy max-w-[600px] min-w-0 rounded-2xl border [border-color:color-mix(in_oklab,var(--color-surface-50)_8%,transparent)] p-[clamp(1.25rem,3vw,2rem)] [backdrop-filter:blur(12px)] [background:color-mix(in_oklab,var(--color-surface-950)_90%,transparent)] [webkit-backdrop-filter:blur(12px)] max-md:max-w-full"
 							>
 								<!-- Location badge -->
-								{#if location && !isAdvocacySite}
-									<div
-										class="text-primary-200 inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold tracking-[0.1em] uppercase [background:color-mix(in_oklab,var(--color-surface-950)_86%,var(--color-primary-500)_14%)]"
-									>
-										<IconMapPin class="h-3.5 w-3.5" />
-										<span>{location}</span>
-									</div>
-								{:else if !isAdvocacySite}
-									<div class="skeleton mb-3 h-4 w-32 rounded-full"></div>
-								{/if}
+								{@render heroLocationBadge(
+									'text-primary-200 inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold tracking-[0.1em] uppercase [background:color-mix(in_oklab,var(--color-surface-950)_86%,var(--color-primary-500)_14%)]',
+									'h-3.5 w-3.5',
+									'skeleton mb-3 h-4 w-32 rounded-full',
+									true,
+									true
+								)}
 								<!-- Logo + Title row -->
 								<div class="site-hero-title-row mt-4 flex items-start gap-4 md:gap-6">
-									{#if group.logo_url}
-										<img
-											src={logoImageHref}
-											alt={`${group.name} logo`}
-											class="h-14 w-14 rounded-xl object-cover shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20"
-											decoding="async"
-										/>
-									{:else}
-										<div class="skeleton h-14 w-14 rounded-xl md:h-20 md:w-20"></div>
-									{/if}
+									{@render heroLogo(
+										'h-14 w-14 rounded-xl object-cover shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20',
+										'skeleton h-14 w-14 rounded-xl md:h-20 md:w-20'
+									)}
 									<div class="min-w-0 flex-1">
 										{#if heroTitle}
 											<h1
@@ -867,39 +957,20 @@ HERO — cinematic cover with integrated CTAs
 										{/if}
 									</div>
 								</div>
-								{#if isAdvocacySite && currentPage?.is_home && heroBlock?.eyebrow}
-									<div class="site-advocacy-hero-kicker">{heroBlock.eyebrow}</div>
-								{/if}
+								{@render heroAdvocacyKicker()}
 								<!-- Tagline -->
-								{#if heroTagline}
-									<AutoLinkText
-										text={heroTagline}
-										{basePath}
-										className="!text-white block mt-4 max-w-xl break-words text-base [text-shadow:0_1px_12px_color-mix(in_oklab,black_30%,transparent)] md:text-lg"
-										linkClass="!text-white underline underline-offset-2"
-									/>
-								{:else}
-									<div class="skeleton mt-4 h-4 w-full max-w-xl rounded"></div>
-								{/if}
+								{@render heroTaglineBlock(
+									'!text-white block mt-4 max-w-xl break-words text-base [text-shadow:0_1px_12px_color-mix(in_oklab,black_30%,transparent)] md:text-lg',
+									'!text-white underline underline-offset-2',
+									'skeleton mt-4 h-4 w-full max-w-xl rounded'
+								)}
 								<!-- CTAs -->
-								{#if heroActions.length}
-									<div class="mt-6 flex min-w-0 flex-wrap items-center gap-3">
-										{#each heroActions as action, i}
-											<a
-												href={action.href}
-												target={action.external ? '_blank' : undefined}
-												rel={action.external ? 'noopener noreferrer' : undefined}
-												class="inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 {i ===
-												0
-													? 'bg-primary-500 text-primary-contrast-500 shadow-lg [box-shadow:0_4px_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_50%,transparent)] hover:-translate-y-0.5 hover:[box-shadow:0_8px_28px_-4px_color-mix(in_oklab,var(--color-primary-500)_60%,transparent)]'
-													: 'text-surface-100 border [border-color:color-mix(in_oklab,var(--color-surface-50)_15%,transparent)] [background:color-mix(in_oklab,var(--color-surface-50)_10%,transparent)] hover:[background:color-mix(in_oklab,var(--color-surface-50)_18%,transparent)]'}"
-											>
-												<span class="min-w-0 break-words">{action.label}</span>
-												<IconArrowRight class="h-4 w-4 shrink-0" />
-											</a>
-										{/each}
-									</div>
-								{/if}
+								{@render heroActionsList(
+									'mt-6 flex min-w-0 flex-wrap items-center gap-3',
+									'inline-flex max-w-full items-center gap-2 rounded-full px-6 py-3.5 text-sm font-bold transition-all duration-150 max-md:px-4 max-md:py-2.5 max-md:whitespace-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11',
+									'bg-primary-500 text-primary-contrast-500 shadow-lg [box-shadow:0_4px_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_50%,transparent)] hover:-translate-y-0.5 hover:[box-shadow:0_8px_28px_-4px_color-mix(in_oklab,var(--color-primary-500)_60%,transparent)]',
+									'text-surface-100 border [border-color:color-mix(in_oklab,var(--color-surface-50)_15%,transparent)] [background:color-mix(in_oklab,var(--color-surface-50)_10%,transparent)] hover:[background:color-mix(in_oklab,var(--color-surface-50)_18%,transparent)]'
+								)}
 							</div>
 						</div>
 					</div>
@@ -910,29 +981,11 @@ HERO — cinematic cover with integrated CTAs
 					<div
 						class="bg-surface-950 relative aspect-[21/9] overflow-hidden rounded-3xl max-md:aspect-auto"
 					>
-						{#if group.cover_photo_url}
-							<picture class="absolute inset-0 block">
-								<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
-								<source
-									media="(min-width: 481px) and (max-width: 767px)"
-									srcset={heroImageMobileSrcSet}
-									sizes="100vw"
-								/>
-								<img
-									src={heroImageHref}
-									alt={heroCoverAlt}
-									fetchpriority="high"
-									decoding="async"
-									srcset={heroImageSrcSet}
-									sizes="100vw"
-									class="h-full w-full object-cover"
-								/>
-							</picture>
-						{:else}
-							<div
-								class="from-primary-500/25 via-surface-500/10 to-secondary-500/25 absolute inset-0 bg-gradient-to-br"
-							></div>
-						{/if}
+						{@render heroCoverArt(
+							'absolute inset-0 block',
+							'h-full w-full object-cover',
+							'from-primary-500/25 via-surface-500/10 to-secondary-500/25 absolute inset-0 bg-gradient-to-br'
+						)}
 						<!-- Vignette overlay -->
 						<div
 							class="from-surface-950/88 via-surface-950/72 to-surface-950/85 absolute inset-0 bg-gradient-to-b"
@@ -954,25 +1007,17 @@ HERO — cinematic cover with integrated CTAs
 									class="border-surface-50/15 bg-surface-950/85 relative rounded-3xl border px-6 py-8 shadow-2xl shadow-black/50 backdrop-blur-xl max-md:px-4 max-md:py-6"
 								>
 									<div class="flex min-w-0 flex-col items-center text-center">
-										{#if group.logo_url}
-											<img
-												src={logoImageHref}
-												alt={`${group.name} logo`}
-												class="ring-surface-50/30 h-16 w-16 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20"
-												decoding="async"
-											/>
-										{:else}
-											<div class="skeleton h-16 w-16 rounded-2xl md:h-20 md:w-20"></div>
-										{/if}
-										{#if location && !isAdvocacySite}
-											<p
-												class="text-primary-200 mt-4 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase"
-											>
-												<IconMapPin class="h-3 w-3" />{location}
-											</p>
-										{:else}
-											<div class="skeleton mt-4 h-3 w-24 rounded"></div>
-										{/if}
+										{@render heroLogo(
+											'ring-surface-50/30 h-16 w-16 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20',
+											'skeleton h-16 w-16 rounded-2xl md:h-20 md:w-20'
+										)}
+										{@render heroLocationBadge(
+											'text-primary-200 mt-4 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.3em] uppercase',
+											'h-3 w-3',
+											'skeleton mt-4 h-3 w-24 rounded',
+											false,
+											false
+										)}
 										{#if heroTitle}
 											<h1
 												class="text-primary-200 mt-3 max-w-full text-3xl leading-[0.95] font-black tracking-tight break-words [text-shadow:0_4px_20px_color-mix(in_oklab,black_40%,transparent)] md:text-5xl"
@@ -982,36 +1027,18 @@ HERO — cinematic cover with integrated CTAs
 										{:else}
 											<div class="skeleton mt-3 h-10 w-48 rounded"></div>
 										{/if}
-										{#if heroTagline}
-											<AutoLinkText
-												text={heroTagline}
-												{basePath}
-												className="mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/92"
-												linkClass="text-surface-50 underline underline-offset-2"
-											/>
-										{:else}
-											<div class="skeleton mt-3 h-4 w-64 rounded"></div>
-										{/if}
+										{@render heroTaglineBlock(
+											'mt-3 block max-w-md break-words text-base leading-relaxed text-surface-50/92',
+											'text-surface-50 underline underline-offset-2',
+											'skeleton mt-3 h-4 w-64 rounded'
+										)}
 									</div>
-									{#if heroActions.length}
-										<div
-											class="mt-6 flex min-w-0 flex-wrap items-center justify-center gap-3 md:mt-8"
-										>
-											{#each heroActions as action, i}
-												<a
-													href={action.href}
-													target={action.external ? '_blank' : undefined}
-													rel={action.external ? 'noopener noreferrer' : undefined}
-													class="btn max-w-full {i === 0
-														? 'preset-filled-primary-500 shadow-primary-500/25 shadow-lg'
-														: 'preset-tonal-secondary border-surface-50/20 border'} gap-2 px-5 py-2.5 text-sm font-bold max-md:whitespace-normal"
-												>
-													<span class="min-w-0 break-words">{action.label}</span>
-													<IconArrowRight class="h-4 w-4 shrink-0" />
-												</a>
-											{/each}
-										</div>
-									{/if}
+									{@render heroActionsList(
+										'mt-6 flex min-w-0 flex-wrap items-center justify-center gap-3 md:mt-8',
+										'btn max-w-full gap-2 px-5 py-2.5 text-sm font-bold max-md:whitespace-normal',
+										'preset-filled-primary-500 shadow-primary-500/25 shadow-lg',
+										'preset-tonal-secondary border-surface-50/20 border'
+									)}
 								</div>
 							</div>
 						</div>
@@ -1020,29 +1047,11 @@ HERO — cinematic cover with integrated CTAs
 					<div
 						class="card bg-surface-950 relative grid aspect-[21/9] min-h-72 overflow-hidden rounded-3xl border-0 max-md:aspect-auto md:min-h-80"
 					>
-						{#if group.cover_photo_url}
-							<picture class="site-advocacy-hero-image absolute inset-0 block">
-								<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
-								<source
-									media="(min-width: 481px) and (max-width: 767px)"
-									srcset={heroImageMobileSrcSet}
-									sizes="100vw"
-								/>
-								<img
-									src={heroImageHref}
-									alt={heroCoverAlt}
-									fetchpriority="high"
-									decoding="async"
-									srcset={heroImageSrcSet}
-									sizes="100vw"
-									class="absolute inset-0 h-full w-full object-cover"
-								/>
-							</picture>
-						{:else}
-							<div
-								class="from-primary-500/30 via-secondary-500/20 to-tertiary-500/30 absolute inset-0 bg-gradient-to-br"
-							></div>
-						{/if}
+						{@render heroCoverArt(
+							'site-advocacy-hero-image absolute inset-0 block',
+							'absolute inset-0 h-full w-full object-cover',
+							'from-primary-500/30 via-secondary-500/20 to-tertiary-500/30 absolute inset-0 bg-gradient-to-br'
+						)}
 						<div
 							class="site-advocacy-hero-vignette absolute inset-0 bg-gradient-to-t from-[#071923] via-[#071923]/78 to-[#071923]/35 opacity-95"
 						></div>
@@ -1053,32 +1062,18 @@ HERO — cinematic cover with integrated CTAs
 							class="site-advocacy-hero-content relative z-10 flex h-full min-w-0 flex-col justify-end p-5 md:p-8"
 						>
 							<div class="flex min-w-0 flex-col gap-6">
-								{#if isAdvocacySite && currentPage?.is_home && heroBlock?.eyebrow}
-									<div class="site-advocacy-hero-kicker">{heroBlock.eyebrow}</div>
-								{/if}
+								{@render heroAdvocacyKicker()}
 								<div class="flex min-w-0 items-start gap-4 md:items-end">
-									{#if group.logo_url}
-										<img
-											src={logoImageHref}
-											alt={`${group.name} logo`}
-											class="ring-surface-50/20 h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20"
-											decoding="async"
-										/>
-									{:else}
-										<div
-											class="from-primary-500 to-secondary-500 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br shadow-2xl md:h-20 md:w-20"
-										>
-											<IconUsers class="h-7 w-7 text-white/80" />
-										</div>
-									{/if}
+									{@render heroLogo(
+										'ring-surface-50/20 h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20',
+										'from-primary-500 to-secondary-500 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br shadow-2xl md:h-20 md:w-20',
+										true
+									)}
 									<div class="min-w-0 pb-0.5">
-										{#if location && !isAdvocacySite}
-											<p
-												class="text-primary-200 mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-[0.3em] uppercase"
-											>
-												<IconMapPin class="h-3 w-3 shrink-0" />{location}
-											</p>
-										{/if}
+										{@render heroLocationBadge(
+											'text-primary-200 mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-[0.3em] uppercase',
+											'h-3 w-3 shrink-0'
+										)}
 										<h1
 											class="text-primary-200 text-3xl leading-tight font-black tracking-tight break-words md:text-4xl lg:text-5xl"
 										>
@@ -1089,34 +1084,16 @@ HERO — cinematic cover with integrated CTAs
 								<div
 									class="flex min-w-0 flex-col gap-4 md:flex-row md:items-end md:justify-between"
 								>
-									{#if heroTagline}
-										<AutoLinkText
-											text={heroTagline}
-											{basePath}
-											className="block max-w-xl break-words text-lg leading-relaxed font-medium text-white/90 md:text-xl"
-											linkClass="text-white underline underline-offset-2"
-										/>
-									{/if}
-									{#if heroActions.length}
-										<div
-											class="flex max-w-full min-w-0 flex-wrap items-center gap-2 md:flex-nowrap md:gap-3"
-										>
-											{#each heroActions as action, i}
-												<a
-													href={action.href}
-													target={action.external ? '_blank' : undefined}
-													rel={action.external ? 'noopener noreferrer' : undefined}
-													class="btn btn-sm md:btn-base max-w-full whitespace-nowrap max-md:whitespace-normal {i ===
-													0
-														? 'preset-filled-primary-500'
-														: 'preset-tonal-tertiary'} gap-2"
-												>
-													<span class="min-w-0 break-words">{action.label}</span>
-													<IconArrowRight class="h-4 w-4 shrink-0" />
-												</a>
-											{/each}
-										</div>
-									{/if}
+									{@render heroTaglineBlock(
+										'block max-w-xl break-words text-lg leading-relaxed font-medium text-white/90 md:text-xl',
+										'text-white underline underline-offset-2'
+									)}
+									{@render heroActionsList(
+										'flex max-w-full min-w-0 flex-wrap items-center gap-2 md:flex-nowrap md:gap-3',
+										'btn btn-sm md:btn-base max-w-full gap-2 whitespace-nowrap max-md:whitespace-normal',
+										'preset-filled-primary-500',
+										'preset-tonal-tertiary'
+									)}
 								</div>
 							</div>
 						</div>
@@ -1184,6 +1161,14 @@ HERO — cinematic cover with integrated CTAs
 								onclick={() => setMicrositeLawFilter('rule')}
 							>
 								Passing rule <span>{lawCounts.rule}</span>
+							</button>
+							<button
+								type="button"
+								aria-pressed={lawsFilter === 'higher-standard'}
+								class:active={lawsFilter === 'higher-standard'}
+								onclick={() => setMicrositeLawFilter('higher-standard')}
+							>
+								4ft+ <span>{lawCounts['higher-standard']}</span>
 							</button>
 							<button
 								type="button"
@@ -1976,54 +1961,12 @@ SPONSORS — Community partners showcase
 									rel="noopener noreferrer"
 									class="sponsor-item-link"
 								>
-									{#if sponsor.logo}
-										<div
-											class="sponsor-logo-frame {sponsorLogoFrameMode[sponsorIndex] === 'dark'
-												? 'logo-bg-dark'
-												: sponsorLogoFrameMode[sponsorIndex] === 'light'
-													? 'logo-bg-light'
-													: 'logo-bg-auto'}"
-										>
-											<img
-												src={sponsor.logo}
-												alt={(sponsor.name || 'Sponsor') + ' logo'}
-												crossorigin="anonymous"
-												onload={(event) => detectSponsorLogoTone(event, sponsorIndex)}
-											/>
-										</div>
-									{/if}
-									<div class="sponsor-content">
-										<h3 class="sponsor-name">{sponsor.name || sponsor.url || 'Sponsor'}</h3>
-										{#if sponsor.text}
-											<p class="sponsor-text">{sponsor.text}</p>
-										{/if}
-									</div>
+									{@render sponsorCardBody(sponsor, sponsorIndex, sponsor.url || 'Sponsor')}
 									<IconArrowRight class="sponsor-arrow" />
 								</a>
 							{:else}
 								<div class="sponsor-item">
-									{#if sponsor.logo}
-										<div
-											class="sponsor-logo-frame {sponsorLogoFrameMode[sponsorIndex] === 'dark'
-												? 'logo-bg-dark'
-												: sponsorLogoFrameMode[sponsorIndex] === 'light'
-													? 'logo-bg-light'
-													: 'logo-bg-auto'}"
-										>
-											<img
-												src={sponsor.logo}
-												alt={(sponsor.name || 'Sponsor') + ' logo'}
-												crossorigin="anonymous"
-												onload={(event) => detectSponsorLogoTone(event, sponsorIndex)}
-											/>
-										</div>
-									{/if}
-									<div class="sponsor-content">
-										<h3 class="sponsor-name">{sponsor.name || 'Sponsor'}</h3>
-										{#if sponsor.text}
-											<p class="sponsor-text">{sponsor.text}</p>
-										{/if}
-									</div>
+									{@render sponsorCardBody(sponsor, sponsorIndex, 'Sponsor')}
 								</div>
 							{/if}
 						{/each}

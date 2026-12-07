@@ -6,10 +6,32 @@
 	import IconTrendingDown from '@lucide/svelte/icons/trending-down';
 	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
+	import IconUsers from '@lucide/svelte/icons/users';
 	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
+
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	const rawGroupLogoUrl = $derived(
+		data.group?.logo_url
+			? optimizedImageUrl(data.group.logo_url, { width: 128, height: 128, quality: 68 })
+			: ''
+	);
+	const groupLogoUrl = $derived(
+		rawGroupLogoUrl && !failedImageUrls[rawGroupLogoUrl] ? rawGroupLogoUrl : ''
+	);
 
 	const report = $derived(data.report ?? null);
 	const snapshot = $derived(report?.snapshot ?? {});
@@ -110,12 +132,23 @@
 		>
 			<div class="space-y-2">
 				<div class="flex items-center gap-2">
-					{#if data.group.logo_url}
+					{#if groupLogoUrl}
 						<img
-							src={data.group.logo_url}
+							src={groupLogoUrl}
 							alt={data.group.name}
-							class="border-surface-200-800/40 h-8 w-8 rounded-md border object-cover"
+							width="32"
+							height="32"
+							decoding="async"
+							class="border-surface-200-800/40 h-8 w-8 border object-cover"
+							use:watchImageError={() => markImageFailed(groupLogoUrl)}
 						/>
+					{:else if data.group?.logo_url}
+						<div
+							class="border-surface-200-800/40 bg-surface-900 text-surface-200 flex h-8 w-8 items-center justify-center border"
+							aria-hidden="true"
+						>
+							<IconUsers class="h-4 w-4" />
+						</div>
 					{/if}
 					<span class="text-surface-600-400 text-xs font-bold tracking-wider uppercase"
 						>{data.group.name}</span

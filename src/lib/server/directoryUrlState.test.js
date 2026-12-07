@@ -8,6 +8,7 @@ import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { build as buildVite, createServer as createViteServer } from 'vite';
+import { DIRECTORY_STATES_BY_COUNTRY, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import {
 	applyGroupsUrlState,
 	applyLearnUrlState,
@@ -15,14 +16,18 @@ import {
 	applyVolunteerUrlState,
 	countAdvancedGroupFilters,
 	countOverflowGroupTypes,
+	createDirectoryUrlSyncController,
 	formatMonthParam,
+	isFocusInsideContainer,
+	isInputFocused,
 	mapGroupPointWithBadge,
 	parseGroupsUrlState,
 	parseLearnUrlState,
 	parseMonthParam,
 	parseRideUrlState,
 	parseVolunteerUrlState,
-	resolveGroupMapBadge
+	resolveGroupMapBadge,
+	resolveSyncedInputValue
 } from '#lib/url/directoryUrlState.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
@@ -2048,9 +2053,56 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		await page.selectOption('select[aria-label="Country"]', 'US');
 		await page.waitForFunction(() => window.location.search === '?country=US');
 		assert.equal(await page.inputValue('select[aria-label="State or region"]'), '');
+		assert.equal(
+			await page.locator('select[aria-label="State or region"] option[value="PR"]').count(),
+			1,
+			'expected /groups US region select to include PR'
+		);
+		assert.equal(
+			await page
+				.locator('select[aria-label="Country"]')
+				.evaluate((el) => el.classList.contains('border-surface-500')),
+			true,
+			'expected /groups Country select to use border-surface-500'
+		);
+		assert.equal(
+			await page
+				.locator('select[aria-label="State or region"]')
+				.evaluate((el) => el.classList.contains('border-surface-500')),
+			true,
+			'expected /groups State or region select to use border-surface-500'
+		);
+		await page.selectOption('select[aria-label="State or region"]', 'PR');
+		await page.waitForFunction(() => window.location.search === '?country=US&state_region=PR');
 		await page.selectOption('select[aria-label="Country"]', '');
 		await page.waitForFunction(() => window.location.search === '');
 		assert.equal(await page.inputValue('input[aria-label="State or region"]'), '');
+		assert.equal(
+			await page
+				.locator('input[aria-label="State or region"]')
+				.evaluate((el) => el.classList.contains('border-surface-500')),
+			true,
+			'expected /groups State or region text input to use border-surface-500'
+		);
+
+		// Pressing Enter on /groups State or region text input flushes immediately without waiting for debounce
+		await armNavGate(page);
+		await page.focus('input[aria-label="State or region"]');
+		await page.keyboard.type('new york');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 1, null, {
+			timeout: 200
+		});
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS[0].target),
+			'/groups?state_region=new+york'
+		);
+		await releaseNavGate(page);
+		await page.waitForFunction(() => window.location.search === '?state_region=new+york');
+		await page.click('section[aria-label="Directory filters"] button:has-text("Clear (1)")');
+		await page.waitForFunction(() => window.location.search === '?sort=name');
+		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
 
 		// 2c. In-flight __NAV_GATE races across both /groups inputs
 		const groupsRaceCases = [
@@ -2169,4 +2221,141 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 	} finally {
 		await context.close();
 	}
+});
+
+test('DIRECTORY_STATES_BY_COUNTRY derives US codes from US_STATE_OPTIONS including PR alongside CA and AU', () => {
+	assert.deepEqual(
+		DIRECTORY_STATES_BY_COUNTRY.US,
+		US_STATE_OPTIONS.map((entry) => entry.code)
+	);
+	assert.equal(DIRECTORY_STATES_BY_COUNTRY.US.includes('DC'), true);
+	assert.equal(DIRECTORY_STATES_BY_COUNTRY.US.includes('PR'), true);
+	assert.equal(DIRECTORY_STATES_BY_COUNTRY.CA.includes('ON'), true);
+	assert.equal(DIRECTORY_STATES_BY_COUNTRY.AU.includes('NSW'), true);
+});
+
+test('headless directory focus helpers handle Node environments without DOM globals', () => {
+	assert.equal(isInputFocused(null), false);
+	assert.equal(isFocusInsideContainer(null), false);
+	assert.equal(resolveSyncedInputValue('desert ', 'desert', null, false), 'desert ');
+	assert.equal(resolveSyncedInputValue('desert ', 'desert', null, true), 'desert');
+	assert.equal(resolveSyncedInputValue('desert ', '', null, false), '');
+});
+
+test('createDirectoryUrlSyncController chains active goto targets, deduplicates baselines, and resets on non-goto navigation', async () => {
+	let currentHref = 'https://3fp.org/groups';
+	/** @type {Array<{ target: string; options: { replace: boolean; reset: false }; resolve: () => void }>} */
+	const gotoCalls = [];
+	/** @type {Array<{ cb: () => void; delay: number; cleared: boolean }>} */
+	const timers = [];
+
+	const controller = createDirectoryUrlSyncController({
+		goto: (target, options) =>
+			new Promise((resolve) => {
+				gotoCalls.push({ target, options, resolve: () => resolve(undefined) });
+			}),
+		getHref: () => currentHref,
+		setTimeoutFn: /** @type {any} */ (
+			(cb, delay) => {
+				const handle = { cb, delay, cleared: false };
+				timers.push(handle);
+				return handle;
+			}
+		),
+		clearTimeoutFn: /** @type {any} */ (
+			(handle) => {
+				if (handle && typeof handle === 'object') handle.cleared = true;
+			}
+		)
+	});
+
+	assert.equal(controller.canSyncFromServer(), true);
+
+	let scheduledCount = 0;
+	controller.scheduleApply(() => {
+		scheduledCount += 1;
+	});
+	assert.equal(controller.canSyncFromServer(), false);
+	assert.equal(timers.length, 1);
+	assert.equal(timers[0].delay, 280);
+
+	// Canceling clears the pending debounce timer and re-enables server sync
+	controller.cancelPendingApply();
+	assert.equal(timers[0].cleared, true);
+	assert.equal(controller.canSyncFromServer(), true);
+	assert.equal(scheduledCount, 0);
+
+	// First navigation sets activeGotoTarget and blocks server sync while in flight
+	let firstSettled = 0;
+	const firstStarted = controller.navigate(
+		(baseUrl) => applyGroupsUrlState(baseUrl, { q: 'desert' }),
+		{
+			replace: true,
+			onSettled: () => {
+				firstSettled += 1;
+			}
+		}
+	);
+	assert.equal(firstStarted, true);
+	assert.equal(controller.canSyncFromServer(), false);
+	assert.equal(gotoCalls.length, 1);
+	assert.deepEqual(gotoCalls[0].options, { replace: true, reset: false });
+	assert.equal(gotoCalls[0].target, '/groups?q=desert');
+
+	// Duplicate target while first goto is in flight is skipped
+	const dupStarted = controller.navigate((baseUrl) =>
+		applyGroupsUrlState(baseUrl, { q: 'desert ' })
+	);
+	assert.equal(dupStarted, false);
+	assert.equal(gotoCalls.length, 1);
+
+	// Second navigation chains from activeGotoTarget and supersedes token
+	let secondSettled = 0;
+	const secondStarted = controller.navigate(
+		(baseUrl) => {
+			assert.equal(baseUrl.search, '?q=desert');
+			return applyGroupsUrlState(baseUrl, { q: 'desert peloton' });
+		},
+		{
+			replace: false,
+			onSettled: () => {
+				secondSettled += 1;
+			}
+		}
+	);
+	assert.equal(secondStarted, true);
+	assert.equal(gotoCalls.length, 2);
+	assert.equal(gotoCalls[1].target, '/groups?q=desert+peloton');
+	assert.deepEqual(gotoCalls[1].options, { replace: false, reset: false });
+
+	// Resolving the stale first goto must not clear activeGotoTarget
+	gotoCalls[0].resolve();
+	await Promise.resolve();
+	assert.equal(firstSettled, 1);
+	assert.equal(controller.canSyncFromServer(), false);
+
+	// Resolving the latest goto clears activeGotoTarget
+	currentHref = 'https://3fp.org/groups?q=desert+peloton';
+	gotoCalls[1].resolve();
+	await Promise.resolve();
+	assert.equal(secondSettled, 1);
+	assert.equal(controller.canSyncFromServer(), true);
+
+	// Non-goto navigation cancels pending timers and clears active goto
+	controller.scheduleApply(() => {
+		scheduledCount += 1;
+	});
+	let beforeNonGoto = 0;
+	let afterNonGoto = 0;
+	controller.handleBeforeNavigate({ type: 'popstate' }, () => {
+		beforeNonGoto += 1;
+	});
+	assert.equal(beforeNonGoto, 1);
+	assert.equal(controller.canSyncFromServer(), true);
+	controller.handleAfterNavigate({ type: 'popstate' }, () => {
+		afterNonGoto += 1;
+	});
+	assert.equal(afterNonGoto, 1);
+
+	controller.destroy();
 });

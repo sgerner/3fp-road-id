@@ -651,3 +651,198 @@ export function mapGroupPointWithBadge(point, groupTypes = [], fallbackTypesMap 
 	delete mapped.group_x_group_types;
 	return mapped;
 }
+
+/**
+ * @param {Element | null | undefined} inputEl
+ * @returns {boolean}
+ */
+export function isInputFocused(inputEl) {
+	return Boolean(inputEl && typeof document !== 'undefined' && document.activeElement === inputEl);
+}
+
+/**
+ * @param {string} currentValue
+ * @param {string} nextValue
+ * @param {Element | null | undefined} inputEl
+ * @param {boolean} [forceInputs]
+ * @returns {string}
+ */
+export function resolveSyncedInputValue(currentValue, nextValue, inputEl, forceInputs = false) {
+	if (forceInputs) return nextValue;
+	if (isInputFocused(inputEl)) return currentValue;
+	if (nextValue && currentValue.trim() === nextValue) return currentValue;
+	return nextValue;
+}
+
+/**
+ * @param {Node | null | undefined} containerEl
+ * @returns {boolean}
+ */
+export function isFocusInsideContainer(containerEl) {
+	return Boolean(
+		containerEl &&
+		typeof document !== 'undefined' &&
+		typeof Node !== 'undefined' &&
+		document.activeElement instanceof Node &&
+		containerEl.contains(document.activeElement)
+	);
+}
+
+/**
+ * @typedef {{
+ *   type?: string | null;
+ *   to?: { url?: URL | null } | null;
+ * } | null | undefined} DirectoryNavigationLike
+ */
+
+/**
+ * Dependency-injected URL sync controller for directory routes that navigate with `goto`.
+ * Kept free of `$app/*` imports so server modules and Node tests can import this module directly.
+ *
+ * @param {{
+ *   goto: (target: string, options: { replace: boolean; reset: false }) => any;
+ *   debounceMs?: number;
+ *   getHref?: () => string;
+ *   setTimeoutFn?: typeof setTimeout;
+ *   clearTimeoutFn?: typeof clearTimeout;
+ * }} deps
+ */
+export function createDirectoryUrlSyncController({
+	goto,
+	debounceMs = 280,
+	getHref = () => window.location.href,
+	setTimeoutFn = setTimeout,
+	clearTimeoutFn = clearTimeout
+}) {
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let applyTimer;
+	let hasPendingApply = false;
+	/** @type {string | null} */
+	let activeGotoTarget = null;
+	let activeGotoToken = 0;
+	let gotoRequestSeq = 0;
+
+	function cancelPendingApply() {
+		clearTimeoutFn(applyTimer);
+		applyTimer = undefined;
+		hasPendingApply = false;
+	}
+
+	function clearActiveGoto() {
+		activeGotoTarget = null;
+		activeGotoToken = 0;
+	}
+
+	function canSyncFromServer() {
+		return !hasPendingApply && activeGotoTarget === null;
+	}
+
+	/**
+	 * @param {() => void} callback
+	 */
+	function scheduleApply(callback) {
+		clearTimeoutFn(applyTimer);
+		hasPendingApply = true;
+		applyTimer = setTimeoutFn(() => {
+			hasPendingApply = false;
+			applyTimer = undefined;
+			callback();
+		}, debounceMs);
+	}
+
+	/**
+	 * @param {DirectoryNavigationLike} navigation
+	 * @param {() => void} [onNonGoto]
+	 */
+	function handleBeforeNavigate(navigation, onNonGoto) {
+		if (navigation?.type !== 'goto') {
+			cancelPendingApply();
+			clearActiveGoto();
+			onNonGoto?.();
+		}
+	}
+
+	/**
+	 * @param {DirectoryNavigationLike} navigation
+	 * @param {() => void} [onNonGoto]
+	 */
+	function handleAfterNavigate(navigation, onNonGoto) {
+		if (navigation?.type === 'goto') {
+			if (activeGotoTarget !== null && navigation.to?.url) {
+				const committedTarget = `${navigation.to.url.pathname}${navigation.to.url.search}`;
+				if (committedTarget === activeGotoTarget) {
+					clearActiveGoto();
+				}
+			}
+			return;
+		}
+		cancelPendingApply();
+		clearActiveGoto();
+		onNonGoto?.();
+	}
+
+	/**
+	 * @param {(baseUrl: URL, currentUrl: URL) => URL | null | undefined} buildNextUrl
+	 * @param {{
+	 *   replace?: boolean;
+	 *   onSettled?: () => void;
+	 * }} [options]
+	 * @returns {boolean}
+	 */
+	function navigate(buildNextUrl, { replace = true, onSettled } = {}) {
+		let gotoToken = 0;
+		try {
+			cancelPendingApply();
+			const currentUrl = new URL(getHref());
+			const baseUrl =
+				activeGotoTarget !== null ? new URL(activeGotoTarget, currentUrl.origin) : currentUrl;
+
+			const nextUrl = buildNextUrl(baseUrl, currentUrl);
+			if (!nextUrl) return false;
+
+			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
+			const baselineTarget = activeGotoTarget ?? currentTarget;
+			const target = `${nextUrl.pathname}${nextUrl.search}`;
+			if (target === baselineTarget) return false;
+
+			gotoToken = ++gotoRequestSeq;
+			activeGotoToken = gotoToken;
+			activeGotoTarget = target;
+
+			void Promise.resolve(goto(target, { replace, reset: false })).then(
+				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
+					onSettled?.();
+				},
+				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
+				}
+			);
+			return true;
+		} catch {
+			if (gotoToken && gotoToken === activeGotoToken) {
+				clearActiveGoto();
+			}
+			return false;
+		}
+	}
+
+	function destroy() {
+		cancelPendingApply();
+	}
+
+	return {
+		cancelPendingApply,
+		clearActiveGoto,
+		canSyncFromServer,
+		scheduleApply,
+		handleBeforeNavigate,
+		handleAfterNavigate,
+		navigate,
+		destroy
+	};
+}
