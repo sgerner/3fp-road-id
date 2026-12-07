@@ -10,7 +10,12 @@ export const TBAG_SOURCE_URL = 'https://www.biketempe.org';
 export const TBAG_SOURCE_NAME = 'Tempe Bicycle Action Group';
 export const TBAG_MICROSITE_VARIANT = 'tbag';
 export const TBAG_SOURCE_CONTENT_REVISION = '2026-08-31-source-audit';
-export const TBAG_FOLLOW_CALENDAR_REVISION = '2026-11-21-follow-calendar';
+export const TBAG_FOLLOW_CALENDAR_REVISION = '2026-12-07-take-action-signup-v2';
+
+const TBAG_LEGACY_HOME_EMAIL_SIGNUP_BODY =
+	'Choose the updates you want—from advocacy alerts and volunteer opportunities to rides, events, and fun.';
+const TBAG_HOME_EMAIL_SIGNUP_BODY =
+	'Sign up for TBAG advocacy alerts, volunteer opportunities, rides, and community updates. You can unsubscribe at any time.';
 
 const TBAG_FOLLOW_CALENDAR_PAGE_IDS = new Set(['take-action', 'calendar']);
 
@@ -832,6 +837,24 @@ export function ensureTempeBicycleActionGroupPages(value, { group = {}, homeBloc
 		if (sourcePage && TBAG_SOURCE_AUDITED_PAGE_IDS.has(page.id) && !page.source_revision) {
 			return sourcePage;
 		}
+		if (page.is_home && Array.isArray(page.blocks)) {
+			const hasLegacyEmailCopy = page.blocks.some(
+				(candidate) =>
+					candidate?.type === 'email_signup' &&
+					clean(candidate.body) === TBAG_LEGACY_HOME_EMAIL_SIGNUP_BODY
+			);
+			if (hasLegacyEmailCopy) {
+				return {
+					...page,
+					blocks: page.blocks.map((candidate) =>
+						candidate?.type === 'email_signup' &&
+						clean(candidate.body) === TBAG_LEGACY_HOME_EMAIL_SIGNUP_BODY
+							? { ...candidate, body: TBAG_HOME_EMAIL_SIGNUP_BODY }
+							: candidate
+					)
+				};
+			}
+		}
 		return page;
 	});
 	const currentIds = new Set(refreshedPages.map((page) => page.id));
@@ -885,7 +908,7 @@ export function buildTempeBicycleActionGroupSite(group = {}) {
 		block('email_signup', {
 			eyebrow: 'Stay connected',
 			title: 'Get the next useful update',
-			body: 'Choose the updates you want—from advocacy alerts and volunteer opportunities to rides, events, and fun.'
+			body: TBAG_HOME_EMAIL_SIGNUP_BODY
 		}),
 		block('contact', {
 			eyebrow: 'Keep in touch',
@@ -916,7 +939,7 @@ export function buildTempeBicycleActionGroupSite(group = {}) {
 					block('hero', {
 						title: 'Your voice belongs in the transportation conversation.',
 						button_label: 'Join the email list',
-						button_url: TBAG_INTERNAL_ROUTES.join
+						button_url: '#email-signup'
 					}),
 					block('text', {
 						eyebrow: 'Start here',
@@ -926,14 +949,12 @@ export function buildTempeBicycleActionGroupSite(group = {}) {
 					block('volunteer', {
 						eyebrow: 'Lend a hand',
 						title: 'Help make the next project happen.',
-						body: 'There are many ways to help: count bikes, share information, support events, write a letter, or contribute a skill.',
-						button_label: 'Join the email list',
-						button_url: TBAG_INTERNAL_ROUTES.join
+						body: 'There are many ways to help: count bikes, share information, support events, write a letter, or contribute a skill.'
 					}),
 					block('email_signup', {
 						eyebrow: 'Stay ready',
 						title: 'Get advocacy alerts and volunteer asks',
-						body: 'Choose only the topics you want to hear about. You can unsubscribe at any time.'
+						body: 'Sign up for TBAG advocacy alerts, volunteer opportunities, and local cycling updates. You can unsubscribe at any time.'
 					}),
 					block(
 						'call_to_action',

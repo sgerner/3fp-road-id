@@ -333,12 +333,17 @@ function sortGroupAssets(assets = []) {
 	});
 }
 
+export function isUsableGroupAsset(asset) {
+	return Boolean(asset && !asset.isUnavailable && asset.href);
+}
+
 function normalizeGroupAssetBucket(bucket, assets = []) {
 	const normalizedAssets = sortGroupAssets(
 		assets
 			.map(normalizeGroupAsset)
 			.filter((asset) => Boolean(asset.href) || (asset.isDocument && asset.isUnavailable))
 	);
+	const usableAssets = normalizedAssets.filter(isUsableGroupAsset);
 	const meta = getGroupAssetBucketMeta(bucket);
 	return {
 		slug: meta.slug,
@@ -347,6 +352,7 @@ function normalizeGroupAssetBucket(bucket, assets = []) {
 		emptyLabel: meta.emptyLabel,
 		assets: normalizedAssets,
 		asset_count: normalizedAssets.length,
+		usable_asset_count: usableAssets.length,
 		image_assets: normalizedAssets.filter((asset) => asset.isImage),
 		file_assets: normalizedAssets.filter((asset) => asset.isFile),
 		document_assets: normalizedAssets.filter((asset) => asset.isDocument),
