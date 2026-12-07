@@ -27,6 +27,11 @@
 	import { fade, slide } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import {
+		hasActiveDistinctGroupCover,
+		hasDistinctGroupCover,
+		resolveDistinctGroupCoverUrl
+	} from '#lib/groups/media.js';
 
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
@@ -62,10 +67,15 @@
 	const authRequired = $derived(
 		appPage.url.searchParams.get('auth') === 'required' && !data?.user?.id
 	);
-	const heroGroup = $derived((data.groups ?? []).find((group) => group.cover_photo_url) ?? null);
+	const heroGroup = $derived(
+		(data.groups ?? []).find((group) => hasActiveDistinctGroupCover(group)) ??
+			(data.groups ?? []).find((group) => hasDistinctGroupCover(group)) ??
+			null
+	);
+	const heroCoverSource = $derived(resolveDistinctGroupCoverUrl(heroGroup));
 	const rawHeroImage = $derived(
-		heroGroup?.cover_photo_url
-			? optimizedImageUrl(heroGroup.cover_photo_url, { width: 1200, height: 736, quality: 68 })
+		heroCoverSource
+			? optimizedImageUrl(heroCoverSource, { width: 1200, height: 736, quality: 68 })
 			: ''
 	);
 	const heroImage = $derived(rawHeroImage && !failedImageUrls[rawHeroImage] ? rawHeroImage : '');
@@ -1151,8 +1161,9 @@
 			{:else}
 				<div class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
 					{#each data.groups as g, index (g.id)}
-						{@const coverUrl = g.cover_photo_url
-							? optimizedImageUrl(g.cover_photo_url, {
+						{@const distinctCoverSource = resolveDistinctGroupCoverUrl(g)}
+						{@const coverUrl = distinctCoverSource
+							? optimizedImageUrl(distinctCoverSource, {
 									width: 768,
 									height: 576,
 									quality: 64
@@ -1186,9 +1197,15 @@
 											use:watchImageError={() => markImageFailed(coverUrl)}
 										/>
 									{:else}
-										<div class="flex h-full w-full items-center justify-center">
+										<div
+											class="bg-secondary-500 relative flex h-full w-full items-center justify-center overflow-hidden"
+										>
+											<div
+												class="text-tertiary-500 absolute inset-y-0 left-0 w-2.5 bg-[repeating-linear-gradient(180deg,currentColor_0_2px,transparent_2px_10px)]"
+												aria-hidden="true"
+											></div>
 											<span
-												class="text-surface-700 text-5xl leading-none font-black italic select-none"
+												class="text-primary-500 text-5xl leading-none font-black tracking-tight italic select-none"
 												aria-hidden="true"
 											>
 												3FT
@@ -1198,7 +1215,7 @@
 
 									<!-- Top-left index numeral -->
 									<span
-										class="bg-surface-950/90 text-tertiary-400 absolute top-0 left-0 px-2.5 py-1 text-xs font-black italic tabular-nums"
+										class="bg-surface-950/90 text-tertiary-400 absolute top-2 left-3.5 px-2 py-0.5 text-xs font-black italic tabular-nums"
 									>
 										{String((page - 1) * limit + index + 1).padStart(2, '0')}
 									</span>
