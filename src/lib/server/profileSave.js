@@ -7,6 +7,7 @@ import {
 } from '#lib/server/roadIdProfile';
 import { SMS_CONSENT_TEXT, SMS_CONSENT_VERSION, validateSmsBody } from '#lib/server/sms';
 import {
+	cancelDisabledSmsCategoryOutbox,
 	shouldProcessUnifiedSmsPayload,
 	smsPreferenceShape,
 	validateSmsPreferencesMutation
@@ -526,6 +527,26 @@ export async function saveUnifiedProfileWorkspace({
 
 	if (rpcResult?.error) {
 		return mapProfileWorkspaceRpcError(rpcResult.error);
+	}
+
+	// Enforce category-level queued outbox cancellation post-RPC as an idempotent
+	// safety net during rolling deploy skew before the forward SQL migration lands.
+	if (
+		smsMutationPlan?.activeRequested &&
+		smsMutationPlan.phoneForSubscription &&
+		existingSms &&
+		typeof trustedServiceClient.from === 'function'
+	) {
+		try {
+			await cancelDisabledSmsCategoryOutbox({
+				serviceSupabase: trustedServiceClient,
+				phoneForSubscription: smsMutationPlan.phoneForSubscription,
+				existingSubscription: existingSms,
+				categories: smsMutationPlan.categories
+			});
+		} catch (cleanupError) {
+			console.error('Unable to cancel disabled SMS category outbox rows post-RPC', cleanupError);
+		}
 	}
 
 	const rpcData =

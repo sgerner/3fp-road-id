@@ -335,7 +335,7 @@ test('rejects stale or equal migration prefixes on branches, working tree, and a
 
 	const beforeMerge = checkSupabaseMigrations({ cwd: workDir, env: {}, now: FIXED_NOW });
 	assert.equal(beforeMerge.ok, false);
-	assert.equal(beforeMerge.errors.length, 1);
+	assert.equal(beforeMerge.errors.length, 2);
 	assert.match(
 		beforeMerge.errors[0] ?? '',
 		/Out-of-order migration "supabase\/migrations\/20261125000000_branch_migration\.sql": version 20261125000000 must be strictly greater than 20261126000000/
@@ -344,11 +344,16 @@ test('rejects stale or equal migration prefixes on branches, working tree, and a
 		beforeMerge.errors[0] ?? '',
 		/git mv supabase\/migrations\/20261125000000_branch_migration\.sql supabase\/migrations\/20261128183000_branch_migration\.sql/
 	);
+	assert.match(
+		beforeMerge.errors[1] ?? '',
+		/Branch modifies supabase\/migrations\/ while behind origin\/main/
+	);
 
-	// Merge origin/main into the feature branch (reproducing PR #121) — still rejected
+	// Merge origin/main into the feature branch (reproducing PR #121) — still rejected for ordering only
 	git(workDir, ['merge', '--no-edit', 'origin/main']);
 	const afterMerge = checkSupabaseMigrations({ cwd: workDir, env: {}, now: FIXED_NOW });
 	assert.equal(afterMerge.ok, false);
+	assert.equal(afterMerge.errors.length, 1);
 	assert.match(afterMerge.errors[0] ?? '', /Out-of-order migration/);
 
 	// Untracked migration with equal prefix on main is also rejected
@@ -737,6 +742,22 @@ test('CI pull_request merge-commit workflow (--filter=blob:none --unshallow) res
 	assert.match(validCli.stdout, new RegExp(`base ${m2Sha}`));
 	assert.match(validCli.stdout, new RegExp(`merge-base ${m2Sha}`));
 
+	// 2b. Diverged migration PR (monotonic > M2, but synthesized at M1 while live origin/main is M2) exits 1
+	const divergedMonotonicPr = checkoutPrMergeRefLikeCi('diverged-monotonic', m1Sha, 'pr-valid-ci');
+	const divergedMonotonicRes = checkSupabaseMigrations({
+		cwd: divergedMonotonicPr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(divergedMonotonicRes.ok, false);
+	assert.equal(divergedMonotonicRes.mergeBaseSha, m1Sha);
+	assert.equal(divergedMonotonicRes.baseSha, m2Sha);
+	assert.equal(divergedMonotonicRes.errors.length, 1);
+	assert.match(
+		divergedMonotonicRes.errors[0] ?? '',
+		/Branch modifies supabase\/migrations\/ while behind origin\/main/
+	);
+
 	// 3. Stale migration PR (20261126120000 > M1, synthesized at M1, but <= live M2 20261127000000)
 	git(workDir, ['checkout', '-b', 'pr-stale-vs-m2', m1Sha]);
 	writeMigration(workDir, '20261126120000_stale_after_m2.sql', 'select 22;\n');
@@ -815,7 +836,222 @@ test('CI pull_request merge-commit workflow (--filter=blob:none --unshallow) res
 	assert.ok(deletedRes.errors.some((e) => /Deleted committed migration/.test(e)));
 });
 
-test('CI main push workflow (--filter=blob:none --deepen=1) compares against GITHUB_EVENT_BEFORE or HEAD~1 and blocks bad pushes', (t) => {
+test('tip-scoped migration recovery permits forward git mv and git revert PRs for broken main tip while keeping resolvedBase~1 immutable', (t) => {
+	const { originDir, root, workDir } = createMigrationFixture(t);
+	const originUrl = pathToFileURLString(originDir);
+
+	// M_prev on main: max version 20261127000000
+	writeMigration(workDir, '20261127000000_main_healthy.sql', 'select 100;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Healthy main commit M_prev']);
+	git(workDir, ['push', 'origin', 'main']);
+	const mPrevSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	/**
+	 * @param {string} name
+	 * @param {string} baseSha
+	 * @param {string} prBranch
+	 */
+	function checkoutPrLikeCi(name, baseSha, prBranch) {
+		const synthDir = path.join(root, `rec-synth-${name}`);
+		git(root, ['clone', originDir, synthDir]);
+		configureGitIdentity(synthDir);
+		git(synthDir, ['checkout', '--detach', baseSha]);
+		git(synthDir, ['merge', '--no-ff', '--no-edit', `origin/${prBranch}`]);
+		const mergeSha = git(synthDir, ['rev-parse', 'HEAD']);
+		git(synthDir, ['push', 'origin', `${mergeSha}:refs/pull/rec-${name}/merge`]);
+
+		const ciDir = createDetachedShallowCheckout(root, `rec-ci-${name}`, originUrl, mergeSha);
+		git(ciDir, [
+			'fetch',
+			'--no-tags',
+			'--filter=blob:none',
+			'--unshallow',
+			'origin',
+			'+refs/heads/main:refs/remotes/origin/main'
+		]);
+		return ciDir;
+	}
+
+	// --- Scenario A: Out-of-order tip migration on origin/main ---
+	writeMigration(workDir, '20261126120000_broken_ooo.sql', 'select 200;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Bad out-of-order merge on main']);
+	git(workDir, ['push', 'origin', 'main']);
+	const mBadOooSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	// A1. Forward git mv PR (unchanged SQL, version > maxBaseVersion 20261127000000) exits 0
+	git(workDir, ['checkout', '-b', 'fix/ooo-mv', mBadOooSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261126120000_broken_ooo.sql',
+		'supabase/migrations/20261128010000_broken_ooo.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Recover out-of-order tip via forward git mv']);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-mv']);
+	const oooMvCiDir = checkoutPrLikeCi('ooo-mv', mBadOooSha, 'fix/ooo-mv');
+	const oooMvRes = checkSupabaseMigrations({
+		cwd: oooMvCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooMvRes.ok, true, oooMvRes.errors.join('\n'));
+	assert.deepEqual(oooMvRes.addedFiles, ['20261128010000_broken_ooo.sql']);
+
+	// A2. git revert PR exits 0
+	git(workDir, ['checkout', '-b', 'fix/ooo-revert', mBadOooSha]);
+	git(workDir, ['revert', '--no-edit', mBadOooSha]);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-revert']);
+	const oooRevertCiDir = checkoutPrLikeCi('ooo-revert', mBadOooSha, 'fix/ooo-revert');
+	const oooRevertRes = checkSupabaseMigrations({
+		cwd: oooRevertCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooRevertRes.ok, true, oooRevertRes.errors.join('\n'));
+	assert.deepEqual(oooRevertRes.addedFiles, []);
+
+	// A3. Recovery rename that alters SQL content exits 1
+	git(workDir, ['checkout', '-b', 'fix/ooo-altered-sql', mBadOooSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261126120000_broken_ooo.sql',
+		'supabase/migrations/20261128020000_broken_ooo.sql'
+	]);
+	writeMigration(workDir, '20261128020000_broken_ooo.sql', 'select 200; -- altered\n');
+	git(workDir, ['add', '-A']);
+	git(workDir, ['commit', '-m', 'Attempt recovery rename with altered SQL']);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-altered-sql']);
+	const oooAlteredCiDir = checkoutPrLikeCi('ooo-altered', mBadOooSha, 'fix/ooo-altered-sql');
+	const oooAlteredRes = checkSupabaseMigrations({
+		cwd: oooAlteredCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooAlteredRes.ok, false);
+	assert.ok(
+		oooAlteredRes.errors.some((e) => /Altered or replaced broken tip migration/.test(e)),
+		oooAlteredRes.errors.join('\n')
+	);
+
+	// A4. Recovery rename with prefix <= maxBaseVersion (20261127000000) exits 1
+	git(workDir, ['checkout', '-b', 'fix/ooo-still-stale', mBadOooSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261126120000_broken_ooo.sql',
+		'supabase/migrations/20261126235959_broken_ooo.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Attempt recovery rename still <= maxBaseVersion']);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-still-stale']);
+	const oooStillStaleCiDir = checkoutPrLikeCi('ooo-stale', mBadOooSha, 'fix/ooo-still-stale');
+	const oooStillStaleRes = checkSupabaseMigrations({
+		cwd: oooStillStaleCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooStillStaleRes.ok, false);
+	assert.ok(
+		oooStillStaleRes.errors.some((e) => /Out-of-order migration/.test(e)),
+		oooStillStaleRes.errors.join('\n')
+	);
+
+	// A5. Editing the broken tip file in place exits 1
+	git(workDir, ['checkout', '-b', 'fix/ooo-edit-in-place', mBadOooSha]);
+	writeMigration(workDir, '20261126120000_broken_ooo.sql', 'select 999;\n');
+	git(workDir, ['add', '-A']);
+	git(workDir, ['commit', '-m', 'Edit broken tip in place']);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-edit-in-place']);
+	const oooEditCiDir = checkoutPrLikeCi('ooo-edit', mBadOooSha, 'fix/ooo-edit-in-place');
+	const oooEditRes = checkSupabaseMigrations({
+		cwd: oooEditCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooEditRes.ok, false);
+	assert.ok(oooEditRes.errors.some((e) => /Edited committed migration/.test(e)));
+
+	// A6. Renaming, editing, or deleting any migration committed in resolvedBase~1 still exits 1
+	git(workDir, ['checkout', '-b', 'fix/ooo-mutate-prev', mBadOooSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261127000000_main_healthy.sql',
+		'supabase/migrations/20261128030000_main_healthy.sql'
+	]);
+	writeMigration(workDir, '20261124041500_add_item_status.sql', '-- mutated prev\n');
+	git(workDir, ['rm', 'supabase/migrations/20261120120000_create_initial_tables.sql']);
+	git(workDir, ['add', '-A']);
+	git(workDir, ['commit', '-m', 'Mutate resolvedBase~1 migrations during tip recovery']);
+	git(workDir, ['push', '-u', 'origin', 'fix/ooo-mutate-prev']);
+	const oooMutatePrevCiDir = checkoutPrLikeCi('ooo-prev', mBadOooSha, 'fix/ooo-mutate-prev');
+	const oooMutatePrevRes = checkSupabaseMigrations({
+		cwd: oooMutatePrevCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(oooMutatePrevRes.ok, false);
+	assert.ok(oooMutatePrevRes.errors.some((e) => /Renamed committed migration/.test(e)));
+	assert.ok(oooMutatePrevRes.errors.some((e) => /Edited committed migration/.test(e)));
+	assert.ok(oooMutatePrevRes.errors.some((e) => /Deleted committed migration/.test(e)));
+
+	// --- Scenario B: Duplicate-prefix tip migration on origin/main ---
+	git(workDir, ['checkout', 'main']);
+	git(workDir, ['reset', '--hard', mPrevSha]);
+	writeMigration(workDir, '20261127000000_duplicate_tip.sql', 'select 300;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Bad duplicate-prefix merge on main']);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const mBadDupSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	// B1. Forward git mv PR of the newly added duplicate tip file exits 0
+	git(workDir, ['checkout', '-b', 'fix/dup-mv', mBadDupSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261127000000_duplicate_tip.sql',
+		'supabase/migrations/20261128040000_duplicate_tip.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Recover duplicate tip via forward git mv']);
+	git(workDir, ['push', '-u', 'origin', 'fix/dup-mv']);
+	const dupMvCiDir = checkoutPrLikeCi('dup-mv', mBadDupSha, 'fix/dup-mv');
+	const dupMvRes = checkSupabaseMigrations({
+		cwd: dupMvCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(dupMvRes.ok, true, dupMvRes.errors.join('\n'));
+	assert.deepEqual(dupMvRes.addedFiles, ['20261128040000_duplicate_tip.sql']);
+
+	// B2. git revert PR deleting the duplicate tip file exits 0
+	git(workDir, ['checkout', '-b', 'fix/dup-revert', mBadDupSha]);
+	git(workDir, ['revert', '--no-edit', mBadDupSha]);
+	git(workDir, ['push', '-u', 'origin', 'fix/dup-revert']);
+	const dupRevertCiDir = checkoutPrLikeCi('dup-revert', mBadDupSha, 'fix/dup-revert');
+	const dupRevertRes = checkSupabaseMigrations({
+		cwd: dupRevertCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(dupRevertRes.ok, true, dupRevertRes.errors.join('\n'));
+
+	// B3. Renaming the original resolvedBase~1 file with the colliding prefix still exits 1
+	git(workDir, ['checkout', '-b', 'fix/dup-wrong-file', mBadDupSha]);
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261127000000_main_healthy.sql',
+		'supabase/migrations/20261128050000_main_healthy.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Wrongly rename resolvedBase~1 file instead of broken tip']);
+	git(workDir, ['push', '-u', 'origin', 'fix/dup-wrong-file']);
+	const dupWrongCiDir = checkoutPrLikeCi('dup-wrong', mBadDupSha, 'fix/dup-wrong-file');
+	const dupWrongRes = checkSupabaseMigrations({
+		cwd: dupWrongCiDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(dupWrongRes.ok, false);
+	assert.ok(dupWrongRes.errors.some((e) => /Renamed committed migration/.test(e)));
+});
+
+test('CI main push workflow (--filter=blob:none --deepen=2) compares against GITHUB_EVENT_BEFORE or HEAD~1, blocks bad pushes, and permits tip recovery pushes', (t) => {
 	const { originDir, root, workDir } = createMigrationFixture(t);
 	const originUrl = pathToFileURLString(originDir);
 	const ciWorkflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
@@ -825,7 +1061,11 @@ test('CI main push workflow (--filter=blob:none --deepen=1) compares against GIT
 	assert.match(ciWorkflow, /GITHUB_EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/);
 	assert.match(
 		ciWorkflow,
-		/git fetch --no-tags --filter=blob:none --deepen=1 origin "\$GITHUB_SHA"/
+		/git fetch --no-tags --filter=blob:none --deepen=2 origin "\$GITHUB_SHA"/
+	);
+	assert.match(
+		ciWorkflow,
+		/git fetch --no-tags --filter=blob:none --depth=2 origin "\$GITHUB_EVENT_BEFORE"/
 	);
 
 	/**
@@ -1138,6 +1378,106 @@ test('CI main push workflow (--filter=blob:none --deepen=1) compares against GIT
 		deletedPushCli.stderr,
 		/Deleted committed migration "supabase\/migrations\/20261120120000_create_initial_tables\.sql"/
 	);
+
+	// 6. Post-recovery push onto main (forward git mv and git revert over broken tip) exits 0
+	git(workDir, ['reset', '--hard', m2Sha]);
+	writeMigration(workDir, '20261126120000_bad_tip_for_recovery.sql', 'select 400;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Bad out-of-order tip on main']);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const badTipSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	// 6a. Squash-merged forward git mv recovery push exits 0 (unlocking deploy-farin)
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261126120000_bad_tip_for_recovery.sql',
+		'supabase/migrations/20261128060000_bad_tip_for_recovery.sql'
+	]);
+	git(workDir, ['commit', '-m', 'Recover bad tip via forward git mv']);
+	git(workDir, ['push', 'origin', 'main']);
+	const mvRecoveryPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const mvRecoveryPushDir = createMainPushShallowCheckout('push-mv-recovery', mvRecoveryPushSha);
+	fetchPushPriorLikeCi(mvRecoveryPushDir, mvRecoveryPushSha, badTipSha);
+	const mvRecoveryPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: mvRecoveryPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: badTipSha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(mvRecoveryPushCli.status, 0, mvRecoveryPushCli.stderr);
+	assert.match(mvRecoveryPushCli.stdout, new RegExp(`1 new after ${badTipSha}`));
+
+	// Also passes with all-zero GITHUB_EVENT_BEFORE via HEAD~1 + HEAD~2 deepened history
+	const mvRecoveryZeroCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: mvRecoveryPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: '0'.repeat(40),
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(mvRecoveryZeroCli.status, 0, mvRecoveryZeroCli.stderr);
+
+	// Subsequent push attempting to delete the now-valid recovered migration exits 1
+	git(workDir, ['rm', 'supabase/migrations/20261128060000_bad_tip_for_recovery.sql']);
+	git(workDir, ['commit', '-m', 'Attempt to delete recovered valid migration']);
+	git(workDir, ['push', 'origin', 'main']);
+	const deleteRecoveredPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const deleteRecoveredPushDir = createMainPushShallowCheckout(
+		'push-delete-recovered',
+		deleteRecoveredPushSha
+	);
+	fetchPushPriorLikeCi(deleteRecoveredPushDir, deleteRecoveredPushSha, mvRecoveryPushSha);
+	const deleteRecoveredPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: deleteRecoveredPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: mvRecoveryPushSha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(deleteRecoveredPushCli.status, 1);
+	assert.match(
+		deleteRecoveredPushCli.stderr,
+		/Deleted committed migration "supabase\/migrations\/20261128060000_bad_tip_for_recovery\.sql"/
+	);
+
+	// 6b. Squash-merged git revert recovery push exits 0 (unlocking deploy-farin)
+	git(workDir, ['reset', '--hard', badTipSha]);
+	git(workDir, ['revert', '--no-edit', badTipSha]);
+	git(workDir, ['push', '--force', 'origin', 'main']);
+	const revertRecoveryPushSha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const revertRecoveryPushDir = createMainPushShallowCheckout(
+		'push-revert-recovery',
+		revertRecoveryPushSha
+	);
+	fetchPushPriorLikeCi(revertRecoveryPushDir, revertRecoveryPushSha, badTipSha);
+	const revertRecoveryPushCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: revertRecoveryPushDir,
+		encoding: 'utf8',
+		env: {
+			PATH: process.env.PATH,
+			GITHUB_EVENT_NAME: 'push',
+			GITHUB_EVENT_BEFORE: badTipSha,
+			GITHUB_BASE_REF: '',
+			GIT_NO_LAZY_FETCH: '1'
+		}
+	});
+	assert.equal(revertRecoveryPushCli.status, 0, revertRecoveryPushCli.stderr);
 });
 
 /**

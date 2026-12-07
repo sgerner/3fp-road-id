@@ -12,8 +12,7 @@ import {
 	expandStateCandidates,
 	isPostalCodeQuery,
 	resolvePostalGeocodeBounds,
-	resolveStandaloneStateCandidates,
-	tokenizeSearch
+	resolveStandaloneStateCandidates
 } from './groupSearch.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -197,14 +196,6 @@ test('expands Delaware, DE, and multi-word state names while matching standalone
 });
 
 test('preserves standalone and uppercase IN, OR, and ON as plain tsquery lexemes', () => {
-	assert.deepEqual(tokenizeSearch('IN'), ['in']);
-	assert.deepEqual(tokenizeSearch('in'), ['in']);
-	assert.deepEqual(tokenizeSearch('OR'), ['or']);
-	assert.deepEqual(tokenizeSearch('ON'), ['on']);
-	assert.deepEqual(tokenizeSearch('Portland, OR'), ['portland', 'or']);
-	assert.deepEqual(tokenizeSearch('Indianapolis, IN'), ['indianapolis', 'in']);
-	assert.deepEqual(tokenizeSearch('Toronto, ON'), ['toronto', 'on']);
-
 	assert.equal(buildSearchQueryText('IN'), '(in | indiana)');
 	assert.equal(buildSearchQueryText('OR'), '(or | oregon)');
 	assert.equal(buildSearchQueryText('ON'), '(on | ontario)');
@@ -232,11 +223,6 @@ test('preserves standalone and uppercase IN, OR, and ON as plain tsquery lexemes
 });
 
 test('strips lowercase stop words including in, or, and on inside multi-word phrases', () => {
-	assert.deepEqual(tokenizeSearch('clubs in seattle'), ['clubs', 'seattle']);
-	assert.deepEqual(tokenizeSearch('In Seattle'), ['seattle']);
-	assert.deepEqual(tokenizeSearch('road or gravel'), ['road', 'gravel']);
-	assert.deepEqual(tokenizeSearch('rides on sunday with the team'), ['rides', 'sunday', 'team']);
-
 	const seattleClubs = buildSearchQueryText('clubs in seattle');
 	assert.ok(!/\bindiana\b/.test(seattleClubs));
 	assert.ok(!/\bin\b/.test(seattleClubs));

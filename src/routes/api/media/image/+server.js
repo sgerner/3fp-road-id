@@ -7,6 +7,13 @@ import { sniffIcoImageMimeType, sniffRasterImageMimeType } from '#lib/server/sto
 import { readLocalLearnMediaImageSource } from '#lib/server/wikiArchive.js';
 
 const PUBLIC_STORAGE_PATH_PREFIX = '/storage/v1/object/public/';
+const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 40_000_000;
+const RESTRICTED_HOST_TTL_MS = 5 * 60 * 1000;
+const MISSING_BUCKET_TTL_MS = 5 * 60 * 1000;
+const RESTRICTED_HOST_CACHE_CONTROL = 'public, max-age=300';
+const restrictedHostExpiry = new Map();
+const missingInternalBucketExpiry = new Map();
 
 function isSafePublicStoragePathname(pathname) {
 	if (!pathname.startsWith(PUBLIC_STORAGE_PATH_PREFIX)) return false;
@@ -22,6 +29,29 @@ function isSafePublicStoragePathname(pathname) {
 	} catch {
 		return false;
 	}
+}
+
+function extractPublicStorageBucket(pathname) {
+	if (!pathname.startsWith(PUBLIC_STORAGE_PATH_PREFIX)) return '';
+	const remainder = pathname.slice(PUBLIC_STORAGE_PATH_PREFIX.length);
+	const slashIndex = remainder.indexOf('/');
+	const bucket = (slashIndex === -1 ? remainder : remainder.slice(0, slashIndex)).trim();
+	return bucket;
+}
+
+function isInternalBucketTemporarilyMissing(bucketCacheKey) {
+	if (!bucketCacheKey) return false;
+	const expiresAt = missingInternalBucketExpiry.get(bucketCacheKey);
+	if (!expiresAt) return false;
+	if (Date.now() < expiresAt) return true;
+	missingInternalBucketExpiry.delete(bucketCacheKey);
+	return false;
+}
+
+function markInternalBucketTemporarilyMissing(bucketCacheKey) {
+	if (!bucketCacheKey) return;
+	if (missingInternalBucketExpiry.size > 100) missingInternalBucketExpiry.clear();
+	missingInternalBucketExpiry.set(bucketCacheKey, Date.now() + MISSING_BUCKET_TTL_MS);
 }
 
 function resolveInternalSupabaseStorageUrl(source) {
@@ -54,17 +84,23 @@ function resolveInternalSupabaseStorageUrl(source) {
 		if (!matchesPublicOrigin && !matchesLegacySupabaseOrigin) {
 			return null;
 		}
-		return `${parsedTarget.origin}${parsedSource.pathname}${parsedSource.search}`;
+		const bucket = extractPublicStorageBucket(parsedSource.pathname);
+		const bucketCacheKey = bucket ? `${parsedTarget.origin}::${bucket}` : '';
+		if (
+			matchesLegacySupabaseOrigin &&
+			!matchesPublicOrigin &&
+			isInternalBucketTemporarilyMissing(bucketCacheKey)
+		) {
+			return null;
+		}
+		return {
+			url: `${parsedTarget.origin}${parsedSource.pathname}${parsedSource.search}`,
+			bucketCacheKey
+		};
 	} catch {
 		return null;
 	}
 }
-
-const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
-const MAX_IMAGE_PIXELS = 40_000_000;
-const RESTRICTED_HOST_TTL_MS = 5 * 60 * 1000;
-const RESTRICTED_HOST_CACHE_CONTROL = 'public, max-age=300';
-const restrictedHostExpiry = new Map();
 
 function getSourceHost(source) {
 	try {
@@ -110,9 +146,10 @@ export const GET = async (event) => {
 	if (limited) return limited;
 
 	const source = String(url.searchParams.get('src') || '').trim();
-	const internalStorageUrl = /^https?:\/\//i.test(source)
+	const internalStorageTarget = /^https?:\/\//i.test(source)
 		? resolveInternalSupabaseStorageUrl(source)
 		: null;
+	const internalStorageUrl = internalStorageTarget?.url || null;
 	const localLearnImage = await readLocalLearnMediaImageSource(source);
 	if (
 		!/^https?:\/\//i.test(source) ||
@@ -131,8 +168,8 @@ export const GET = async (event) => {
 		if (!sourceBuffer) {
 			const sourceHost = internalStorageUrl ? '' : getSourceHost(source);
 			if (sourceHost && isHostTemporarilyRestricted(sourceHost)) {
-				return new Response('Unable to load image', {
-					status: 502,
+				return new Response('Image not found', {
+					status: 404,
 					headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
 				});
 			}
@@ -148,10 +185,22 @@ export const GET = async (event) => {
 						{ timeoutMs: 8_000, maxRedirects: 2 }
 					);
 			if (!upstream) return new Response('Unable to load image', { status: 502 });
-			if (upstream.status === 402 && sourceHost) {
-				markHostTemporarilyRestricted(sourceHost);
-				return new Response('Unable to load image', {
-					status: 502,
+			if (upstream.status === 402) {
+				if (sourceHost) markHostTemporarilyRestricted(sourceHost);
+				return new Response('Image not found', {
+					status: 404,
+					headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
+				});
+			}
+			if (upstream.status === 400 || upstream.status === 404 || upstream.status === 410) {
+				if (internalStorageTarget?.bucketCacheKey) {
+					const errorBody = await upstream.text().catch(() => '');
+					if (/bucket\s+not\s+found/i.test(errorBody)) {
+						markInternalBucketTemporarilyMissing(internalStorageTarget.bucketCacheKey);
+					}
+				}
+				return new Response('Image not found', {
+					status: 404,
 					headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
 				});
 			}

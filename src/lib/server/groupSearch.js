@@ -11,7 +11,7 @@
 
 const AMBIGUOUS_REGION_STOP_WORDS = new Set(['in', 'or', 'on']);
 
-export const SEARCH_STOP_WORDS = new Set([
+const SEARCH_STOP_WORDS = new Set([
 	'a',
 	'an',
 	'and',
@@ -30,7 +30,7 @@ export const SEARCH_STOP_WORDS = new Set([
 	'with'
 ]);
 
-export const SEARCH_SYNONYM_GROUPS = [
+const SEARCH_SYNONYM_GROUPS = [
 	['bike', 'bikes', 'bicycle', 'bicycles', 'biking', 'bicycling', 'cycling', 'cyclist', 'cyclists'],
 	['ride', 'rides', 'riding', 'rider', 'riders', 'peloton'],
 	[
@@ -69,7 +69,7 @@ export const SEARCH_SYNONYM_GROUPS = [
 	['st', 'saint']
 ];
 
-export const US_STATES = {
+const US_STATES = {
 	AL: 'Alabama',
 	AK: 'Alaska',
 	AZ: 'Arizona',
@@ -124,7 +124,7 @@ export const US_STATES = {
 	PR: 'Puerto Rico'
 };
 
-export const CA_PROVINCES = {
+const CA_PROVINCES = {
 	AB: 'Alberta',
 	BC: 'British Columbia',
 	MB: 'Manitoba',
@@ -140,7 +140,7 @@ export const CA_PROVINCES = {
 	YT: 'Yukon'
 };
 
-export const AU_STATES = {
+const AU_STATES = {
 	ACT: 'Australian Capital Territory',
 	NSW: 'New South Wales',
 	NT: 'Northern Territory',
@@ -151,8 +151,8 @@ export const AU_STATES = {
 	WA: 'Western Australia'
 };
 
-export const DEFAULT_POSTAL_RADIUS_MILES = 25;
-export const DEFAULT_POSTAL_GEOCODE_TIMEOUT_MS = 1800;
+const DEFAULT_POSTAL_RADIUS_MILES = 25;
+const DEFAULT_POSTAL_GEOCODE_TIMEOUT_MS = 1800;
 
 const MAX_TOKEN_VARIANTS = 12;
 
@@ -168,7 +168,7 @@ function stripDiacritics(text) {
 		.replace(/[\u0300-\u036f]/g, '');
 }
 
-export function normalizeSearchText(text) {
+function normalizeSearchText(text) {
 	return stripDiacritics(text)
 		.toLowerCase()
 		.replace(/[^a-z0-9\s]/g, ' ')
@@ -198,6 +198,7 @@ function getRegionMaps(country) {
 	return maps;
 }
 
+/** @internal */
 export function expandStateCandidates(country, input) {
 	const val = (input || '').toString().trim();
 	if (!val) return [];
@@ -261,14 +262,7 @@ function shouldKeepRawToken(rawToken, isStandalone) {
 	return !SEARCH_STOP_WORDS.has(lower);
 }
 
-export function tokenizeSearch(text) {
-	const rawTokens = extractRawTokens(text);
-	const isStandalone = rawTokens.length === 1;
-	return rawTokens
-		.filter((rawToken) => shouldKeepRawToken(rawToken, isStandalone))
-		.map((rawToken) => rawToken.toLowerCase());
-}
-
+/** @internal */
 export function resolveStandaloneStateCandidates(country, input) {
 	const rawTokens = extractRawTokens(input);
 	if (rawTokens.length !== 1) return [];
@@ -309,7 +303,7 @@ function formatVariantExpression(variants) {
 	return `(${formatted.join(' | ')})`;
 }
 
-export function expandTokenVariants(token, { country = '' } = {}) {
+function expandTokenVariants(token, { country = '' } = {}) {
 	const normalized = normalizeSearchText(token);
 	if (!normalized) return [];
 	const out = new Set([normalized]);
@@ -382,6 +376,7 @@ function buildPostalQueryExpression(input, country = '') {
 	return '';
 }
 
+/** @internal */
 export function buildSearchQueryText(input, { country = '' } = {}) {
 	const postalExpression = buildPostalQueryExpression(input, country);
 	if (postalExpression) return postalExpression;
@@ -450,7 +445,7 @@ export function isPostalCodeQuery(query, country = '') {
 	return false;
 }
 
-export function inferPostalCountryCodes(query, country = '') {
+function inferPostalCountryCodes(query, country = '') {
 	const cn = (country || '').toString().trim().toUpperCase();
 	if (cn && cn !== 'OTHER') return cn.toLowerCase();
 
@@ -461,6 +456,7 @@ export function inferPostalCountryCodes(query, country = '') {
 	return '';
 }
 
+/** @internal */
 export function buildCoordinateBounds(
 	latitude,
 	longitude,
