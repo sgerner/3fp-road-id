@@ -1,5 +1,9 @@
 import { goto, refreshAll } from '$app/navigation';
-import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
+import {
+	focusScrollTarget,
+	isElementVisibleAndFocusable,
+	observeFocusEviction
+} from '#lib/client/focusTarget.js';
 import {
 	alignHorizontalScroll,
 	computeHorizontalCenterScrollLeft,
@@ -42,5 +46,6 @@ export {
 	horizontalScrollAlign,
 	isElementVisibleAndFocusable,
 	isNonShallowNavigation,
+	observeFocusEviction,
 	resolveHorizontalScrollBehavior
 };

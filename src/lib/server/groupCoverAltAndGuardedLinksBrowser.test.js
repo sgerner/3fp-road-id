@@ -555,20 +555,114 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 			'Flagstaff cyclists rolling out at dusk'
 		);
 
-		await page.getByRole('button', { name: 'Show Preview' }).click();
+		await page.getByRole('button', { name: 'Show Live Preview' }).click();
 		await page.getByText('Directory listing is currently hidden').waitFor({ state: 'visible' });
 		assert.equal(
 			await page.locator('iframe').count(),
 			0,
 			'unpublished preview must not render 404 iframe'
 		);
-		assert.ok(
-			(await page.getByRole('button', { name: 'Republish Group' }).count()) >= 2,
-			'expected Republish Group actions in header/preview/visibility'
+		assert.equal(
+			await page.getByRole('button', { name: 'Republish Group' }).count(),
+			1,
+			'expected exactly one consolidated Republish Group button in the management shell'
 		);
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
 			await page.screenshot({ path: '/tmp/presence-unpublished-preview.png', fullPage: false });
+		}
+
+		// Switching to Sections & Pages hides GroupSitePreview and disables Show Live Preview
+		await page.getByRole('tab', { name: /Sections & Pages/i }).click();
+		await page.getByText('Arrange Pages & Sections').waitFor({ state: 'visible' });
+		assert.equal(
+			await page.getByText('Directory listing is currently hidden').count(),
+			0,
+			'Sections & Pages must hide GroupSitePreview'
+		);
+		assert.equal(
+			await page
+				.getByRole('button', { name: /Show Live Preview \(available on form tabs\)/i })
+				.isDisabled(),
+			true,
+			'Show Live Preview toggle must be disabled on Sections & Pages'
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/presence-sections-pages.png', fullPage: false });
+		}
+
+		// Add a custom page, verify single-source page fields, and edit its menu label in Menu
+		await page.getByRole('button', { name: /Add page/i }).click();
+		await page.getByLabel('Page title').fill('Local Routes');
+		assert.equal(
+			await page.getByLabel('Menu label').count(),
+			0,
+			'Sections & Pages must not render duplicate Menu label input'
+		);
+		assert.equal(
+			await page.getByLabel('Show in website menu').count(),
+			0,
+			'Sections & Pages must not render duplicate Show in website menu checkbox'
+		);
+		await page.getByRole('button', { name: /Edit menu label & placement in Menu/i }).click();
+		const newPageNavInput = page.locator('input[maxlength="40"]').last();
+		await newPageNavInput.fill('Canal Loops');
+		const syncedSitePages = await page.evaluate(() =>
+			JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('input[name="site_pages_json"]'))
+					.value || '[]'
+			)
+		);
+		const customPage = syncedSitePages.find((p) => !p.is_home);
+		assert.equal(customPage?.nav_label, 'Canal Loops');
+		assert.equal(
+			syncedSitePages[0]?.navigation?.items?.find((i) => i.id === `page:${customPage?.id}`)?.label,
+			'Canal Loops'
+		);
+
+		// Editing a custom hex color in Theme & Style seeds all 4 colors and sets theme_mode = 'custom'
+		await page.getByRole('tab', { name: /Theme & Style/i }).click();
+		await page.locator('summary', { hasText: /Fine-tune typography/i }).click();
+		const primaryColorInput = page.locator('input[type="color"]').first();
+		const initialColor = await primaryColorInput.inputValue();
+		assert.match(initialColor, /^#[0-9a-f]{6}$/i);
+		assert.notEqual(initialColor.toLowerCase(), '#000000');
+		await primaryColorInput.fill('#12ab34');
+		const themeState = await page.evaluate(() => ({
+			mode: /** @type {HTMLInputElement} */ (document.querySelector('input[name="theme_mode"]'))
+				?.value,
+			primary: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="theme_primary"]')
+			)?.value,
+			secondary: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="theme_secondary"]')
+			)?.value,
+			accent: /** @type {HTMLInputElement} */ (document.querySelector('input[name="theme_accent"]'))
+				?.value,
+			surface: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="theme_surface"]')
+			)?.value
+		}));
+		assert.equal(themeState.mode, 'custom');
+		assert.equal(themeState.primary?.toLowerCase(), '#12ab34');
+		for (const slot of [themeState.secondary, themeState.accent, themeState.surface]) {
+			assert.match(slot || '', /^#[0-9a-f]{6}$/i);
+			assert.notEqual((slot || '').toLowerCase(), '#000000');
+		}
+
+		// Switching to Publishing shows disabled Allow search engine indexing checkbox with notice
+		await page.getByRole('tab', { name: /Publishing/i }).click();
+		const indexingCheckbox = page.getByLabel(/Allow search engine indexing/i);
+		await indexingCheckbox.waitFor({ state: 'visible' });
+		assert.equal(
+			await indexingCheckbox.isDisabled(),
+			true,
+			'Allow search engine indexing must be disabled when non-flagship group is unpublished'
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/presence-publishing-unpublished.png', fullPage: false });
 		}
 
 		// 3. My Groups when owning both unpublished and published groups

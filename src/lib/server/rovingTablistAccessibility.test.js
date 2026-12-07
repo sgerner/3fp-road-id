@@ -2133,6 +2133,13 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				});
 				assert.equal(stageNewTierPin, true);
 
+				// Public mode collapses Custom Questions until switched to Private
+				assert.equal(
+					await page.locator('[data-testid="manage-custom-questions-collapsed"]').count(),
+					1
+				);
+				await page.locator('#setting-access').selectOption('private_request');
+
 				// Scroll to Stage Custom Question & GroupStripePaymentCard and verify neither is covered
 				const bottomClearance = await page.evaluate(() => {
 					const newQuestionInput = document.getElementById('new-question-label');
@@ -2172,8 +2179,9 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 					clientWidth: viewport.width
 				});
 
-				// Reset Stage New Tier for next viewport iteration
+				// Reset Stage New Tier and access mode for next viewport iteration
 				await page.locator('input[aria-label="New tier name"]').fill('');
+				await page.locator('#setting-access').selectOption('public');
 			}
 
 			await page.setViewportSize({ width: 1280, height: 900 });

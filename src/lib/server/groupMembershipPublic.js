@@ -166,11 +166,7 @@ export function sanitizeAnonymousMembershipProgram(
 /**
  * @param {{ program?: any, tiers?: any[], formFields?: any[] }} [summary]
  */
-export function sanitizeAnonymousMembershipSummary({
-	program = null,
-	tiers = [],
-	formFields = []
-} = {}) {
+export function sanitizeAnonymousMembershipSummary({ program = null, tiers = [] } = {}) {
 	const sanitizedProgram = sanitizeAnonymousMembershipProgram(program, {
 		allowDefaultPublicAccessMode: program?.access_mode === undefined
 	});
@@ -181,13 +177,9 @@ export function sanitizeAnonymousMembershipSummary({
 		.filter((tier) => tier && typeof tier === 'object' && tier.is_active !== false)
 		.map((tier) => sanitizeMembershipTierForViewer(tier, { canManage: false }))
 		.filter(Boolean);
-	const sanitizedFormFields =
-		program?.access_mode === 'public'
-			? (Array.isArray(formFields) ? formFields : [])
-					.filter((field) => field && typeof field === 'object' && field.active !== false)
-					.map((field) => pickFields(field, PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST))
-					.filter(Boolean)
-			: [];
+	// Public programs do not ask custom application questions, and private_request
+	// intake questions remain redacted until the applicant signs in.
+	const sanitizedFormFields = [];
 	return {
 		program: sanitizedProgram,
 		tiers: sanitizedTiers,
@@ -311,7 +303,7 @@ export async function getPublicMembershipProgram(serviceSupabase, groupSlug) {
 	}
 
 	const { tiers, fields } = await loadPublicProgramBundle(serviceSupabase, program.id, {
-		includeFormFields: program.access_mode === 'public'
+		includeFormFields: false
 	});
 	if (!tiers.length) {
 		return {
@@ -402,7 +394,11 @@ export async function resolveMembershipProgramForViewer({
 			if (program?.enabled === false) {
 				program = null;
 			}
-			if (program && ensureDefaultApplicationFieldsFn) {
+			if (
+				program &&
+				program.access_mode === 'private_request' &&
+				ensureDefaultApplicationFieldsFn
+			) {
 				await ensureDefaultApplicationFieldsFn(serviceSupabase, program.id);
 			}
 		}
@@ -442,13 +438,16 @@ export async function resolveMembershipProgramForViewer({
 		};
 	}
 
+	const visibleFormFields =
+		canManage || program.access_mode === 'private_request' ? fields || [] : [];
+
 	return {
 		ok: true,
 		data: {
 			group,
 			program,
 			tiers: viewerTiers,
-			form_fields: fields || [],
+			form_fields: visibleFormFields,
 			stripe_connection: stripeConnection,
 			can_manage: canManage
 		}

@@ -1,6 +1,7 @@
+import { isRetiredSupabaseHostUrl } from '#lib/media/storageUrls.js';
+
 const OPTIMIZABLE_HOSTS = [
 	(hostname) => hostname === 's3.amazonaws.com' || hostname.endsWith('.amazonaws.com'),
-	(hostname) => hostname === 'supabase.co' || hostname.endsWith('.supabase.co'),
 	(hostname) => hostname === 'supabase.3fp.org',
 	(hostname) => hostname === 'clubexpress.com' || hostname.endsWith('.clubexpress.com'),
 	(hostname) => hostname === 'pmbcaz.org' || hostname.endsWith('.pmbcaz.org'),
@@ -28,7 +29,9 @@ export function isOptimizableImageHost(source) {
  */
 export function optimizedImageUrl(source, options = {}) {
 	const value = String(source || '').trim();
-	if (!value || !/^https?:\/\//i.test(value)) return value;
+	if (!value) return '';
+	if (isRetiredSupabaseHostUrl(value)) return '';
+	if (!/^https?:\/\//i.test(value)) return value;
 	if (!isOptimizableImageHost(value)) return value.replace(/^http:\/\//i, 'https://');
 
 	const width = Math.min(1600, Math.max(32, Math.round(Number(options.width) || 768)));

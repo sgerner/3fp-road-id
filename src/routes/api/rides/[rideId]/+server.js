@@ -13,7 +13,8 @@ import {
 	finalizeRideMutation,
 	parseRideRequestJson,
 	prepareRideMutationPayload,
-	rideErrorResponse
+	rideErrorResponse,
+	writeRideDetails
 } from '#lib/server/rideMutations';
 
 /**
@@ -82,13 +83,13 @@ export async function PUT(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await supabase
-		.from('ride_details')
-		.update({
-			...payload.ride,
-			updated_at: nowIso
-		})
-		.eq('activity_event_id', rideId);
+	const { error: rideError } = await writeRideDetails({
+		writeClient: supabase,
+		mode: 'update',
+		activityEventId: rideId,
+		rideFields: payload.ride,
+		nowIso
+	});
 	if (rideError) {
 		console.error('Unable to update ride details', rideError);
 		return rideErrorResponse(rideError.message, 400);

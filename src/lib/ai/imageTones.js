@@ -95,8 +95,6 @@ export const COVER_MOOD_OPTIONS = [
 	}
 ];
 
-export const IMAGE_TONE_OPTIONS = COVER_MOOD_OPTIONS;
-
 export function getImageTonePreset(toneId) {
 	return COVER_MOOD_OPTIONS.find((option) => option.id === toneId) ?? null;
 }
