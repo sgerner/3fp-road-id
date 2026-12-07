@@ -14,6 +14,7 @@
 	} from '#lib/calendar/monthGrid';
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { navigating, page as appPage } from '$app/state';
+	import { DIRECTORY_STATES_BY_COUNTRY } from '#lib/geo/usStates';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
 	import { classifyExternalRideUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks';
@@ -21,9 +22,12 @@
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
 	import {
 		applyRideUrlState,
+		createDirectoryUrlSyncController,
 		formatMonthParam,
+		isFocusInsideContainer,
 		parseMonthParam,
-		parseRideUrlState
+		parseRideUrlState,
+		resolveSyncedInputValue
 	} from '#lib/url/directoryUrlState';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBike from '@lucide/svelte/icons/bike';
@@ -124,73 +128,8 @@
 	let scrollToCardsAfterNav = $state(false);
 	let scrollNavigationToken = 0;
 
-	/** @type {ReturnType<typeof setTimeout> | undefined} */
-	let applyTimer;
-	let hasPendingApply = false;
-	/** @type {string | null} */
-	let activeGotoTarget = null;
-	let activeGotoToken = 0;
-	let gotoRequestSeq = 0;
-
-	const statesByCountry = /** @type {Record<string, string[]>} */ ({
-		US: [
-			'AL',
-			'AK',
-			'AZ',
-			'AR',
-			'CA',
-			'CO',
-			'CT',
-			'DE',
-			'FL',
-			'GA',
-			'HI',
-			'ID',
-			'IL',
-			'IN',
-			'IA',
-			'KS',
-			'KY',
-			'LA',
-			'ME',
-			'MD',
-			'MA',
-			'MI',
-			'MN',
-			'MS',
-			'MO',
-			'MT',
-			'NE',
-			'NV',
-			'NH',
-			'NJ',
-			'NM',
-			'NY',
-			'NC',
-			'ND',
-			'OH',
-			'OK',
-			'OR',
-			'PA',
-			'RI',
-			'SC',
-			'SD',
-			'TN',
-			'TX',
-			'UT',
-			'VT',
-			'VA',
-			'WA',
-			'WV',
-			'WI',
-			'WY',
-			'DC',
-			'PR'
-		],
-		CA: ['AB', 'BC', 'MB', 'NB', 'NL', 'NT', 'NS', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'],
-		AU: ['ACT', 'NSW', 'NT', 'QLD', 'SA', 'TAS', 'VIC', 'WA']
-	});
-	const hasStateList = $derived(Boolean(statesByCountry[country]?.length));
+	const urlSync = createDirectoryUrlSyncController({ goto });
+	const hasStateList = $derived(Boolean(DIRECTORY_STATES_BY_COUNTRY[country]?.length));
 
 	const rides = $derived(Array.isArray(data?.rides) ? data.rides : []);
 	const calendarEvents = $derived(Array.isArray(data?.calendarEvents) ? data.calendarEvents : []);
@@ -352,39 +291,6 @@
 			})
 	);
 
-	function cancelPendingApply() {
-		clearTimeout(applyTimer);
-		applyTimer = undefined;
-		hasPendingApply = false;
-	}
-
-	function clearActiveGoto() {
-		activeGotoTarget = null;
-		activeGotoToken = 0;
-	}
-
-	/**
-	 * @param {HTMLInputElement | null} inputEl
-	 */
-	function isInputFocused(inputEl) {
-		return Boolean(
-			inputEl && typeof document !== 'undefined' && document.activeElement === inputEl
-		);
-	}
-
-	/**
-	 * @param {string} currentValue
-	 * @param {string} nextValue
-	 * @param {HTMLInputElement | null} inputEl
-	 * @param {boolean} forceInputs
-	 */
-	function resolveSyncedInputValue(currentValue, nextValue, inputEl, forceInputs) {
-		if (forceInputs) return nextValue;
-		if (isInputFocused(inputEl)) return currentValue;
-		if (nextValue && currentValue.trim() === nextValue) return currentValue;
-		return nextValue;
-	}
-
 	/**
 	 * @param {{ forceInputs?: boolean }} [options]
 	 */
@@ -410,29 +316,18 @@
 	}
 
 	beforeNavigate((navigation) => {
-		if (navigation.type !== 'goto') {
+		urlSync.handleBeforeNavigate(navigation, () => {
 			scrollNavigationToken += 1;
 			scrollToCardsAfterNav = false;
-			cancelPendingApply();
-			clearActiveGoto();
-		}
+		});
 	});
 
 	afterNavigate((navigation) => {
-		if (navigation.type === 'goto') {
-			if (activeGotoTarget !== null && navigation.to?.url) {
-				const committedTarget = `${navigation.to.url.pathname}${navigation.to.url.search}`;
-				if (committedTarget === activeGotoTarget) {
-					clearActiveGoto();
-				}
-			}
-			return;
-		}
-		scrollNavigationToken += 1;
-		scrollToCardsAfterNav = false;
-		cancelPendingApply();
-		clearActiveGoto();
-		syncStateFromServer({ forceInputs: true });
+		urlSync.handleAfterNavigate(navigation, () => {
+			scrollNavigationToken += 1;
+			scrollToCardsAfterNav = false;
+			syncStateFromServer({ forceInputs: true });
+		});
 	});
 
 	$effect(() => {
@@ -440,29 +335,20 @@
 		void data?.activeMonth;
 		void data?.defaultMonth;
 		void appPage.url.search;
-		if (!hasPendingApply && activeGotoTarget === null) {
+		if (urlSync.canSyncFromServer()) {
 			syncStateFromServer();
 		}
 	});
 
 	onDestroy(() => {
-		clearTimeout(applyTimer);
+		urlSync.destroy();
 	});
-
-	function isFocusInsideRidePagination() {
-		return Boolean(
-			ridePaginationNavEl &&
-			typeof document !== 'undefined' &&
-			document.activeElement instanceof Node &&
-			ridePaginationNavEl.contains(document.activeElement)
-		);
-	}
 
 	$effect(() => {
 		if (!scrollToCardsAfterNav) return;
 		if (navigating.to !== null) return;
 		scrollToCardsAfterNav = false;
-		if (isFocusInsideRidePagination()) return;
+		if (isFocusInsideContainer(ridePaginationNavEl)) return;
 		setTimeout(() => scrollToRideCards(), 10);
 	});
 
@@ -471,7 +357,7 @@
 	});
 
 	function scrollToRideCards() {
-		if (!rideListEl || isFocusInsideRidePagination()) return;
+		if (!rideListEl || isFocusInsideContainer(ridePaginationNavEl)) return;
 		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 		rideListEl.scrollIntoView({
 			behavior: reduceMotion ? 'instant' : 'smooth',
@@ -480,13 +366,7 @@
 	}
 
 	function scheduleApply() {
-		clearTimeout(applyTimer);
-		hasPendingApply = true;
-		applyTimer = setTimeout(() => {
-			hasPendingApply = false;
-			applyTimer = undefined;
-			applyFilters(true);
-		}, 280);
+		urlSync.scheduleApply(() => applyFilters(true));
 	}
 
 	/**
@@ -499,83 +379,56 @@
 	 * }} [options]
 	 */
 	function applyFilters(resetPage = true, options = {}) {
-		let gotoToken = 0;
-		try {
-			const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
-			cancelPendingApply();
-			const token = ++scrollNavigationToken;
-			scrollToCardsAfterNav = false;
-			if (resetPage) currentPage = 1;
+		const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
+		const token = ++scrollNavigationToken;
+		scrollToCardsAfterNav = false;
+		if (resetPage) currentPage = 1;
 
-			const currentUrl = new URL(window.location.href);
-			const baseUrl =
-				activeGotoTarget !== null ? new URL(activeGotoTarget, currentUrl.origin) : currentUrl;
-
-			const nextView = viewOverride !== undefined ? viewOverride : view;
-			let nextSort = '';
-			if (sortOverride !== undefined) {
-				nextSort = sortOverride;
-			} else if (sort === 'name') {
-				nextSort = 'name';
-			} else if (country.trim() || stateRegion.trim() || city.trim() || hostGroupId.trim()) {
-				const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
-				nextSort =
-					explicitUrlSort === 'date' || explicitUrlSort === 'soonest' ? explicitUrlSort : '';
-			} else {
-				const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
-				if (explicitUrlSort === 'date' || explicitUrlSort === 'soonest') {
-					nextSort = explicitUrlSort;
-				}
-			}
-
-			const nextUrl = applyRideUrlState(baseUrl, {
-				q: search,
-				difficulty: selectedDifficulty,
-				needsHost,
-				host_group_id: hostGroupId,
-				country,
-				state_region: stateRegion,
-				city,
-				scope: baseUrl.searchParams.get('scope') ?? '',
-				sort: nextSort,
-				view: nextView,
-				page: currentPage,
-				monthDate: calendarReference,
-				defaultMonthDate: defaultCalendarMonth,
-				monthTouched: calendarMonthTouched
-			});
-
-			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
-			const baselineTarget = activeGotoTarget ?? currentTarget;
-			const target = `${nextUrl.pathname}${nextUrl.search}`;
-			if (target === baselineTarget) return false;
-
-			gotoToken = ++gotoRequestSeq;
-			activeGotoToken = gotoToken;
-			activeGotoTarget = target;
-
-			void Promise.resolve(goto(target, { replace, reset: false })).then(
-				() => {
-					if (gotoToken === activeGotoToken) {
-						clearActiveGoto();
+		return urlSync.navigate(
+			(baseUrl) => {
+				const nextView = viewOverride !== undefined ? viewOverride : view;
+				let nextSort = '';
+				if (sortOverride !== undefined) {
+					nextSort = sortOverride;
+				} else if (sort === 'name') {
+					nextSort = 'name';
+				} else if (country.trim() || stateRegion.trim() || city.trim() || hostGroupId.trim()) {
+					const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
+					nextSort =
+						explicitUrlSort === 'date' || explicitUrlSort === 'soonest' ? explicitUrlSort : '';
+				} else {
+					const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
+					if (explicitUrlSort === 'date' || explicitUrlSort === 'soonest') {
+						nextSort = explicitUrlSort;
 					}
+				}
+
+				return applyRideUrlState(baseUrl, {
+					q: search,
+					difficulty: selectedDifficulty,
+					needsHost,
+					host_group_id: hostGroupId,
+					country,
+					state_region: stateRegion,
+					city,
+					scope: baseUrl.searchParams.get('scope') ?? '',
+					sort: nextSort,
+					view: nextView,
+					page: currentPage,
+					monthDate: calendarReference,
+					defaultMonthDate: defaultCalendarMonth,
+					monthTouched: calendarMonthTouched
+				});
+			},
+			{
+				replace,
+				onSettled: () => {
 					if (scrollToCards && token === scrollNavigationToken) {
 						scrollToCardsAfterNav = true;
 					}
-				},
-				() => {
-					if (gotoToken === activeGotoToken) {
-						clearActiveGoto();
-					}
 				}
-			);
-			return true;
-		} catch {
-			if (gotoToken && gotoToken === activeGotoToken) {
-				clearActiveGoto();
 			}
-			return false;
-		}
+		);
 	}
 
 	function handleSearchInput() {
@@ -583,36 +436,36 @@
 	}
 
 	function flushSearchSync() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
 	function handleSearchButtonClick() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		if (!applyFilters(true, { scrollToCards: true })) {
 			scrollToCardsAfterNav = true;
 		}
 	}
 
 	function clearSearch() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		search = '';
 		applyFilters(true);
 	}
 
 	function handleCountryChange() {
 		stateRegion = '';
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
 	function handleRegionSelectChange() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
 	function clearHostGroup() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		hostGroupId = '';
 		applyFilters(true);
 	}
@@ -621,7 +474,7 @@
 	 * @param {'proximity' | 'date' | 'name'} nextMode
 	 */
 	function setScopeMode(nextMode) {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		if (nextMode === 'proximity') {
 			country = '';
 			stateRegion = '';
@@ -635,7 +488,7 @@
 	}
 
 	function clearFilters() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const hadLocationOrProximity = Boolean(
 			data?.visitorHasLocalScope &&
 			(data?.proximityActive || country.trim() || stateRegion.trim() || city.trim())
@@ -658,13 +511,13 @@
 	 * @param {string} difficulty
 	 */
 	function selectDifficulty(difficulty) {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		selectedDifficulty = difficulty;
 		applyFilters(true);
 	}
 
 	function toggleNeedsHost() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		needsHost = !needsHost;
 		applyFilters(true);
 	}
@@ -673,7 +526,7 @@
 	 * @param {'list' | 'calendar' | 'map'} nextView
 	 */
 	function selectView(nextView) {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		view = nextView;
 		applyFilters(false, { viewOverride: nextView });
 	}
@@ -685,7 +538,7 @@
 		if (!Number.isFinite(nextPage) || navigating.to !== null) return;
 		if (nextPage < currentPage && currentPage <= 1) return;
 		if (nextPage > currentPage && currentPage >= totalPages) return;
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const clamped = Math.min(Math.max(Math.trunc(nextPage), 1), totalPages);
 		if (clamped === currentPage) {
 			const urlPage = parseRideUrlState(new URL(window.location.href).searchParams).page;
@@ -699,7 +552,7 @@
 	 * @param {number} offset
 	 */
 	function changeMonth(offset) {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const next = new Date(calendarReference);
 		next.setMonth(next.getMonth() + offset);
 		calendarReference = startOfMonth(next);
@@ -708,7 +561,7 @@
 	}
 
 	function resetCalendarToToday() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const todayMonth = startOfMonth(new Date());
 		calendarReference = todayMonth;
 		calendarMonthTouched = formatMonthParam(todayMonth) !== formatMonthParam(defaultCalendarMonth);
@@ -976,10 +829,10 @@
 							onchange={handleRegionSelectChange}
 						>
 							<option value="">Any Region</option>
-							{#each statesByCountry[country] as st (st)}
+							{#each DIRECTORY_STATES_BY_COUNTRY[country] as st (st)}
 								<option value={st}>{st}</option>
 							{/each}
-							{#if stateRegion && !statesByCountry[country].includes(stateRegion)}
+							{#if stateRegion && !DIRECTORY_STATES_BY_COUNTRY[country].includes(stateRegion)}
 								<option value={stateRegion}>{stateRegion}</option>
 							{/if}
 						</select>
