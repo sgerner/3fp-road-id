@@ -14,6 +14,7 @@
 	const { data } = $props();
 	const ownedGroups = $derived((data?.ownedGroups ?? []).filter((group) => group?.slug));
 	const groupCount = $derived(ownedGroups.length);
+	const isSiteAdmin = $derived(Boolean(data?.isAdmin));
 </script>
 
 <svelte:head>
@@ -177,6 +178,7 @@
 			<!-- Groups grid -->
 			<div class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
 				{#each ownedGroups as group, i (group.id ?? group.slug)}
+					{@const canRepublish = isSiteAdmin || group.is_owner !== false}
 					<div
 						class="border-surface-800 bg-surface-900 flex flex-col justify-between border-2"
 						in:fade={{ duration: 240, delay: i * 60 }}
@@ -267,22 +269,28 @@
 						</div>
 
 						<!-- Actions -->
-						<div class="border-surface-800 grid grid-cols-2 border-t-2">
+						<div
+							class="border-surface-800 grid {group.is_published === false && !canRepublish
+								? 'grid-cols-1'
+								: 'grid-cols-2'} border-t-2"
+						>
 							{#if group.is_published === false}
-								<form
-									method="POST"
-									action={`/groups/${encodeURIComponent(group.slug)}/manage/presence?/republish`}
-									class="border-surface-800 flex border-r"
-								>
-									<input type="hidden" name="return_to" value="/groups/my" />
-									<button
-										type="submit"
-										class="bg-surface-950 text-warning-400 hover:bg-warning-500 hover:text-surface-950 flex w-full items-center justify-center gap-2 px-2 py-3.5 text-xs font-black tracking-[0.14em] uppercase transition"
+								{#if canRepublish}
+									<form
+										method="POST"
+										action={`/groups/${encodeURIComponent(group.slug)}/manage/presence?/republish`}
+										class="border-surface-800 flex border-r"
 									>
-										<IconRefresh class="h-3.5 w-3.5 shrink-0" />
-										<span>Republish Group</span>
-									</button>
-								</form>
+										<input type="hidden" name="return_to" value="/groups/my" />
+										<button
+											type="submit"
+											class="bg-surface-950 text-warning-400 hover:bg-warning-500 hover:text-surface-950 flex w-full items-center justify-center gap-2 px-2 py-3.5 text-xs font-black tracking-[0.14em] uppercase transition"
+										>
+											<IconRefresh class="h-3.5 w-3.5 shrink-0" />
+											<span>Republish Group</span>
+										</button>
+									</form>
+								{/if}
 							{:else}
 								<a
 									class="border-surface-800 text-surface-50 hover:bg-secondary-500 flex items-center justify-center gap-2 border-r py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"

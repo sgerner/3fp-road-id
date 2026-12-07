@@ -79,6 +79,40 @@ test('navigation hides redundant automatic destinations by default', () => {
 	);
 });
 
+test('normalizeGroupSiteNavigation prefers page.nav_label for page:* items while preserving special:* custom labels', () => {
+	const pages = normalizeGroupSitePages([
+		{
+			id: 'home',
+			title: 'Home',
+			nav_label: 'Start',
+			is_home: true,
+			blocks: [createGroupSiteBlock('hero')]
+		},
+		{
+			id: 'routes',
+			title: 'Local Routes',
+			nav_label: 'Canal Loops',
+			slug: 'routes',
+			blocks: [createGroupSiteBlock('hero')]
+		}
+	]);
+
+	const navigation = normalizeGroupSiteNavigation(
+		{
+			items: [
+				{ id: 'page:home', label: 'Stale Home', placement: 'primary' },
+				{ id: 'page:routes', label: 'Stale Routes', placement: 'primary' },
+				{ id: 'special:updates', label: 'Club News', placement: 'more' }
+			]
+		},
+		{ pages }
+	);
+
+	assert.equal(navigation.items.find((item) => item.id === 'page:home')?.label, 'Start');
+	assert.equal(navigation.items.find((item) => item.id === 'page:routes')?.label, 'Canal Loops');
+	assert.equal(navigation.items.find((item) => item.id === 'special:updates')?.label, 'Club News');
+});
+
 test('site pages are bounded and every page has normalized blocks', () => {
 	const pages = normalizeGroupSitePages(
 		Array.from({ length: GROUP_SITE_PAGE_LIMIT + 5 }, (_, index) => ({

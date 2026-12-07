@@ -109,6 +109,7 @@
 		pageBlock
 	} from '#lib/microsites/pages';
 	import { buildGroupSiteTemplate, GROUP_SITE_TEMPLATES } from '#lib/microsites/templates';
+	import { normalizePalette } from '#lib/microsites/theme';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 
 	let { data, form } = $props();
@@ -465,8 +466,14 @@
 
 	const isGroupPublished = $derived(data.group?.is_published !== false);
 	const isFlagshipGroup = $derived(isFlagshipGroupSlug(data.group?.slug));
-	const republishAction = $derived(
-		`/groups/${encodeURIComponent(data.group?.slug || '')}/manage/presence?/republish`
+	const isWebsiteHiddenByGroupStatus = $derived(!isGroupPublished && !isFlagshipGroup);
+	const isBuilderView = $derived(activeView === 'builder');
+	const canShowLivePreview = $derived(showPreview && !isBuilderView);
+	const resolvedThemeColors = $derived(
+		normalizePalette(
+			siteConfig.theme_colors,
+			liveGroupDraft?.slug || liveGroupDraft?.name || data.group?.slug || data.group?.name || ''
+		)
 	);
 
 	const syncedSiteConfig = $derived(
@@ -962,11 +969,6 @@
 		const resolved = normalizePresenceStudioView(view, 'profile');
 		activeView = resolved;
 		void replaceShallowQueryParam('view', resolved);
-	}
-
-	function openPreviewSurface(surface) {
-		previewMode = surface;
-		showPreview = true;
 	}
 
 	function toggleTaxonomyId(listKey, id, checked) {
@@ -1470,6 +1472,17 @@
 		siteConfig.theme_name = '';
 		siteConfig.theme_colors = { ...palette.colors };
 	}
+	function updateThemeColor(colorKey, value) {
+		const seed =
+			liveGroupDraft?.slug || liveGroupDraft?.name || data.group?.slug || data.group?.name || '';
+		const nextPalette = normalizePalette({ ...resolvedThemeColors, [colorKey]: value }, seed);
+		siteConfig = {
+			...siteConfig,
+			theme_mode: 'custom',
+			theme_name: '',
+			theme_colors: nextPalette
+		};
+	}
 	async function refreshBrandPalette() {
 		localNotice = '';
 		localError = '';
@@ -1697,7 +1710,38 @@
 		};
 	}
 
+	function updateRideWidgetTitle(nextTitle) {
+		const value = String(nextTitle ?? '').slice(0, 120);
+		sitePages = sitePages.map((page) => ({
+			...page,
+			blocks: (page.blocks || []).map((block) =>
+				block?.type === 'ride_calendar' ? { ...block, title: value } : block
+			)
+		}));
+		pageBlocks = pageBlocks.map((block) =>
+			block?.type === 'ride_calendar' ? { ...block, title: value } : block
+		);
+		siteConfig = {
+			...siteConfig,
+			ride_widget_title: value,
+			site_pages: sitePages,
+			page_blocks: sitePages[0]?.blocks || pageBlocks
+		};
+	}
+
 	function updateSiteConfig(patch) {
+		if (patch && 'ride_widget_title' in patch) {
+			const nextTitle = String(patch.ride_widget_title ?? '').slice(0, 120);
+			sitePages = sitePages.map((page) => ({
+				...page,
+				blocks: (page.blocks || []).map((block) =>
+					block?.type === 'ride_calendar' ? { ...block, title: nextTitle } : block
+				)
+			}));
+			pageBlocks = pageBlocks.map((block) =>
+				block?.type === 'ride_calendar' ? { ...block, title: nextTitle } : block
+			);
+		}
 		siteConfig = {
 			...siteConfig,
 			...patch,
@@ -1798,16 +1842,25 @@
 	}
 
 	function setNavigationItems(nextItems) {
-		const pagesWithVisibility = sitePages.map((page) => {
-			if (page.is_home) return page;
+		const pagesWithNavigation = sitePages.map((page) => {
 			const navItem = nextItems.find((item) => item.id === `page:${page.id}`);
-			return navItem ? { ...page, show_in_nav: navItem.placement !== 'hidden' } : page;
+			if (!navItem) return page;
+			const nextNavLabel =
+				typeof navItem.label === 'string' ? navItem.label.slice(0, 40) : page.nav_label;
+			if (page.is_home) {
+				return { ...page, nav_label: nextNavLabel };
+			}
+			return {
+				...page,
+				nav_label: nextNavLabel,
+				show_in_nav: navItem.placement !== 'hidden'
+			};
 		});
 		const navigation = normalizeGroupSiteNavigation(
 			{ items: nextItems },
-			{ pages: pagesWithVisibility }
+			{ pages: pagesWithNavigation }
 		);
-		sitePages = pagesWithVisibility.map((page) => (page.is_home ? { ...page, navigation } : page));
+		sitePages = pagesWithNavigation.map((page) => (page.is_home ? { ...page, navigation } : page));
 		siteConfig = {
 			...siteConfig,
 			site_pages: sitePages,
@@ -1818,24 +1871,6 @@
 	function updateNavigationItem(itemId, patch) {
 		setNavigationItems(
 			navigationItems.map((item) => (item.id === itemId ? { ...item, ...patch } : item))
-		);
-	}
-
-	function setSelectedPageNavigationVisible(visible) {
-		const itemId = `page:${selectedPageId}`;
-		setNavigationItems(
-			navigationItems.map((item) =>
-				item.id === itemId
-					? {
-							...item,
-							placement: visible
-								? item.placement === 'hidden'
-									? 'more'
-									: item.placement
-								: 'hidden'
-						}
-					: item
-			)
 		);
 	}
 
@@ -2102,13 +2137,6 @@
 				</span>
 			{/snippet}
 			{#snippet badges()}
-				{#if !isGroupPublished}
-					<span
-						class="badge preset-filled-warning-500 text-surface-950 rounded-none font-black uppercase"
-					>
-						Unpublished
-					</span>
-				{/if}
 				{#if dirty}
 					<span class="badge preset-filled-warning-500 text-surface-950 font-bold">
 						Unpublished changes
@@ -2135,7 +2163,7 @@
 					</a>
 				{:else}
 					<span
-						class="text-warning-400 inline-flex max-w-full min-w-0 items-center gap-1 font-bold tracking-wide uppercase"
+						class="text-surface-300 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold"
 					>
 						<IconList class="h-3.5 w-3.5 shrink-0" />
 						<span class="truncate">Directory: Unpublished</span>
@@ -2154,7 +2182,7 @@
 					</a>
 				{:else}
 					<span
-						class="text-warning-400 inline-flex max-w-full min-w-0 items-center gap-1 font-bold tracking-wide uppercase"
+						class="text-surface-300 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold"
 					>
 						<IconGlobe class="h-3.5 w-3.5 shrink-0" />
 						<span class="truncate">Website: Unpublished</span>
@@ -2162,72 +2190,19 @@
 				{/if}
 			</div>
 			{#snippet actions()}
-				{#if !isGroupPublished}
-					<form method="POST" action="?/republish">
-						<button
-							type="submit"
-							class="btn btn-sm preset-filled-primary-500 text-surface-950 flex items-center gap-1.5 rounded-none font-black"
-						>
-							<IconRefresh class="h-4 w-4 shrink-0" />
-							<span>Republish Group</span>
-						</button>
-					</form>
-				{/if}
-				<div
-					class="border-surface-700 bg-surface-950 flex max-w-full flex-wrap items-center border p-1"
-					role="group"
-					aria-label="Preview mode"
-				>
-					{#if isGroupPublished}
-						<button
-							type="button"
-							class="btn btn-sm {showPreview && previewMode === 'directory'
-								? 'preset-filled-primary-500 text-surface-950 font-bold'
-								: 'text-surface-200 hover:bg-surface-800'}"
-							aria-pressed={showPreview && previewMode === 'directory'}
-							onclick={() => openPreviewSurface('directory')}
-						>
-							<IconList class="h-4 w-4 shrink-0" />
-							<span>Directory Preview</span>
-						</button>
-					{:else}
-						<span
-							class="text-warning-400 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold tracking-wide uppercase"
-						>
-							<IconList class="h-4 w-4 shrink-0" />
-							<span>Directory: Unpublished</span>
-						</span>
-					{/if}
-					{#if isGroupPublished || isFlagshipGroup}
-						<button
-							type="button"
-							class="btn btn-sm {showPreview && previewMode === 'website'
-								? 'preset-filled-primary-500 text-surface-950 font-bold'
-								: 'text-surface-200 hover:bg-surface-800'}"
-							aria-pressed={showPreview && previewMode === 'website'}
-							onclick={() => openPreviewSurface('website')}
-						>
-							<IconGlobe class="h-4 w-4 shrink-0" />
-							<span>Website Preview</span>
-						</button>
-					{:else}
-						<span
-							class="text-warning-400 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold tracking-wide uppercase"
-						>
-							<IconGlobe class="h-4 w-4 shrink-0" />
-							<span>Website: Unpublished</span>
-						</span>
-					{/if}
-				</div>
-
 				<button
-					class="btn btn-sm border-surface-700 bg-surface-950 text-surface-100 hover:bg-surface-800 border"
+					class="btn btn-sm border-surface-700 bg-surface-950 text-surface-100 hover:bg-surface-800 border disabled:cursor-not-allowed disabled:opacity-60"
 					type="button"
-					aria-pressed={showPreview}
+					disabled={isBuilderView}
+					aria-pressed={canShowLivePreview}
 					onclick={() => (showPreview = !showPreview)}
 				>
 					<IconEye class="h-4 w-4 shrink-0" />
-					{showPreview ? 'Hide Preview' : 'Show Preview'}
+					{#if isBuilderView}
+						Show Live Preview (available on form tabs)
+					{:else}
+						{showPreview ? 'Hide Live Preview' : 'Show Live Preview'}
+					{/if}
 				</button>
 			{/snippet}
 		</ManageCardHeader>
@@ -2362,11 +2337,11 @@
 
 	<!-- Main Studio Split Area -->
 	<div
-		class="grid items-start gap-4 {showPreview
+		class="grid items-start gap-4 {canShowLivePreview
 			? '2xl:grid-cols-[minmax(0,1fr)_minmax(34rem,0.9fr)]'
 			: ''}"
 	>
-		{#if showPreview}
+		{#if canShowLivePreview}
 			<LandmarkAside
 				ariaLabel="Published presence preview"
 				class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last"
@@ -2381,8 +2356,6 @@
 					{dirty}
 					isPublished={isGroupPublished}
 					isFlagship={isFlagshipGroup}
-					{republishAction}
-					republishReturnTo={`/groups/${data.group.slug}/manage/presence`}
 				/>
 			</LandmarkAside>
 		{/if}
@@ -3188,62 +3161,6 @@
 						{/if}
 					</section>
 				</div>
-
-				<!-- Visibility / Unpublish or Republish Group -->
-				{#if isGroupPublished}
-					<section
-						class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-5"
-					>
-						<div class="flex items-start gap-3">
-							<span
-								class="bg-error-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
-							>
-								<IconAlertTriangle class="h-5 w-5" />
-							</span>
-							<div>
-								<h3 class="text-surface-50 text-base font-bold">Hide group from public display</h3>
-								<p class="text-surface-300 text-sm">
-									Unpublishes this group from directory listings and custom website routes.
-								</p>
-							</div>
-						</div>
-						<form method="POST" action="?/delete" onsubmit={confirmDeleteGroup}>
-							<button type="submit" class="btn preset-filled-error-500 flex items-center gap-2">
-								<IconTrash class="h-4 w-4" />
-								<span>Delete from display</span>
-							</button>
-						</form>
-					</section>
-				{:else}
-					<section
-						class="border-surface-700 bg-surface-900 border-t-warning-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-5"
-					>
-						<div class="flex items-start gap-3">
-							<span
-								class="bg-warning-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
-							>
-								<IconAlertTriangle class="h-5 w-5" />
-							</span>
-							<div>
-								<h3 class="text-surface-50 text-base font-bold">
-									Group is hidden from public display
-								</h3>
-								<p class="text-surface-300 text-sm">
-									Republish this group to restore your directory listing and custom website routes.
-								</p>
-							</div>
-						</div>
-						<form method="POST" action="?/republish">
-							<button
-								type="submit"
-								class="btn preset-filled-primary-500 text-surface-950 flex items-center gap-2 rounded-none font-black"
-							>
-								<IconRefresh class="h-4 w-4" />
-								<span>Republish Group</span>
-							</button>
-						</form>
-					</section>
-				{/if}
 			</TabPanelShell>
 
 			<TabPanelShell
@@ -3325,63 +3242,53 @@
 									</button>
 								</div>
 							{:else}
-								<div
-									class="border-surface-800 grid gap-3 border-t pt-4 md:grid-cols-2 xl:grid-cols-4"
-								>
-									<label class="label text-sm">
-										<span class="text-surface-200 font-semibold">Page title</span>
-										<input
-											class="input border-surface-700 bg-surface-950 border"
-											value={sitePage.title}
-											oninput={(event) => updateSelectedPage({ title: event.currentTarget.value })}
-											maxlength="120"
-										/>
-									</label>
-									<label class="label text-sm">
-										<span class="text-surface-200 font-semibold">Menu label</span>
-										<input
-											class="input border-surface-700 bg-surface-950 border"
-											value={sitePage.nav_label}
-											oninput={(event) =>
-												updateSelectedPage({ nav_label: event.currentTarget.value })}
-											maxlength="40"
-										/>
-									</label>
-									<label class="label text-sm">
-										<span class="text-surface-200 font-semibold">Page address</span>
-										<div
-											class="input border-surface-700 bg-surface-950 flex items-center gap-1 border"
-										>
-											<span class="opacity-50">/</span>
+								<div class="border-surface-800 grid gap-4 border-t pt-4">
+									<div class="grid gap-3 md:grid-cols-12">
+										<label class="label text-sm md:col-span-3">
+											<span class="text-surface-200 font-semibold">Page title</span>
 											<input
-												class="min-w-0 grow bg-transparent outline-none"
-												value={sitePage.slug}
-												oninput={(event) => updateSelectedPage({ slug: event.currentTarget.value })}
-												placeholder="about"
+												class="input border-surface-700 bg-surface-950 border"
+												value={sitePage.title}
+												oninput={(event) =>
+													updateSelectedPage({ title: event.currentTarget.value })}
+												maxlength="120"
 											/>
-										</div>
-									</label>
-									<label class="label text-sm">
-										<span class="text-surface-200 font-semibold">Page introduction</span>
-										<input
-											class="input border-surface-700 bg-surface-950 border"
-											value={sitePage.description}
-											oninput={(event) =>
-												updateSelectedPage({ description: event.currentTarget.value })}
-											maxlength="360"
-										/>
-									</label>
-									<label class="flex items-center gap-2 text-sm md:col-span-2">
-										<input
-											class="checkbox"
-											type="checkbox"
-											checked={sitePage.show_in_nav}
-											onchange={(event) =>
-												setSelectedPageNavigationVisible(event.currentTarget.checked)}
-										/>
-										<span>Show in website menu</span>
-									</label>
-									<div class="flex flex-wrap gap-2 md:col-span-2">
+										</label>
+										<label class="label text-sm md:col-span-3">
+											<span class="text-surface-200 font-semibold">Page address</span>
+											<div
+												class="input border-surface-700 bg-surface-950 flex items-center gap-1 border"
+											>
+												<span class="opacity-50">/</span>
+												<input
+													class="min-w-0 grow bg-transparent outline-none"
+													value={sitePage.slug}
+													oninput={(event) =>
+														updateSelectedPage({ slug: event.currentTarget.value })}
+													placeholder="about"
+												/>
+											</div>
+										</label>
+										<label class="label text-sm md:col-span-6">
+											<span class="text-surface-200 font-semibold">Page introduction</span>
+											<input
+												class="input border-surface-700 bg-surface-950 border"
+												value={sitePage.description}
+												oninput={(event) =>
+													updateSelectedPage({ description: event.currentTarget.value })}
+												maxlength="360"
+											/>
+										</label>
+									</div>
+									<div class="flex flex-wrap items-center gap-2">
+										<button
+											class="btn btn-sm border-surface-700 bg-surface-950 text-surface-200 hover:bg-surface-800 border"
+											type="button"
+											onclick={() => selectView('navigation')}
+										>
+											<span>Edit menu label & placement in Menu</span>
+											<IconArrowRight class="h-4 w-4" />
+										</button>
 										<button
 											class="btn btn-sm border-surface-700 bg-surface-950 border"
 											type="button"
@@ -3400,7 +3307,7 @@
 											Later <IconArrowRight class="h-4 w-4" />
 										</button>
 										<button
-											class="btn btn-sm preset-outlined-error-500 md:ml-auto"
+											class="btn btn-sm preset-outlined-error-500 sm:ml-auto"
 											type="button"
 											onclick={removeSelectedPage}
 										>
@@ -3476,7 +3383,6 @@
 					page={selectedSitePage}
 					onchange={updatePageBlocks}
 					onconfigchange={updateSiteConfig}
-					onpagechange={updateSelectedPage}
 					oneditcore={() => selectView('profile')}
 				/>
 			</TabPanelShell>
@@ -3869,7 +3775,8 @@
 									<input
 										class="input border-surface-700 bg-surface-950 h-12 border"
 										type="color"
-										bind:value={siteConfig.theme_colors[color]}
+										value={resolvedThemeColors[color]}
+										oninput={(event) => updateThemeColor(color, event.currentTarget.value)}
 									/>
 								</label>
 							{/each}
@@ -3904,7 +3811,8 @@
 								<span class="text-surface-200 font-semibold">Section title</span>
 								<input
 									class="input border-surface-700 bg-surface-950 border"
-									bind:value={siteConfig.ride_widget_title}
+									value={siteConfig.ride_widget_title}
+									oninput={(event) => updateRideWidgetTitle(event.currentTarget.value)}
 									maxlength="120"
 								/>
 							</label>
@@ -4125,12 +4033,31 @@
 								Control whether search engines index your custom website.
 							</p>
 						</div>
+						{#if isWebsiteHiddenByGroupStatus}
+							<div
+								class="border-surface-700 bg-surface-950 border-l-warning-500 flex items-start gap-3 border border-l-4 p-3 text-sm"
+							>
+								<IconAlertTriangle class="text-warning-400 mt-0.5 h-4 w-4 shrink-0" />
+								<p class="text-surface-200 m-0">
+									This group is currently unpublished, so both the directory listing and custom
+									website are hidden from visitors and search engines. Republish the group from the
+									dashboard header above to make search indexing active.
+								</p>
+							</div>
+						{/if}
 						<label
-							class="border-surface-700 bg-surface-950 flex cursor-pointer items-start gap-3 border p-4"
+							class="border-surface-700 bg-surface-950 flex items-start gap-3 border p-4 {isWebsiteHiddenByGroupStatus
+								? 'cursor-not-allowed opacity-65'
+								: 'cursor-pointer'}"
 						>
-							<input class="checkbox mt-1" type="checkbox" bind:checked={siteConfig.published} />
+							<input
+								class="checkbox mt-1"
+								type="checkbox"
+								disabled={isWebsiteHiddenByGroupStatus}
+								bind:checked={siteConfig.published}
+							/>
 							<span>
-								<span class="text-surface-50 block font-bold">Website is public</span>
+								<span class="text-surface-50 block font-bold">Allow search engine indexing</span>
 								<span class="text-surface-300 mt-1 block text-sm">
 									Included in sitemaps and open to search engines. Turn off to mark the custom
 									website as noindex while drafting.
@@ -4159,6 +4086,32 @@
 						</label>
 					</section>
 				</div>
+
+				{#if isGroupPublished}
+					<section
+						class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-4 border border-t-4 p-4 sm:p-5"
+					>
+						<div class="flex items-start gap-3">
+							<span
+								class="bg-error-500 text-surface-950 flex h-10 w-10 shrink-0 items-center justify-center"
+							>
+								<IconAlertTriangle class="h-5 w-5" />
+							</span>
+							<div>
+								<h3 class="text-surface-50 text-base font-bold">Hide group from public display</h3>
+								<p class="text-surface-300 text-sm">
+									Unpublishes this group from directory listings and custom website routes.
+								</p>
+							</div>
+						</div>
+						<form method="POST" action="?/delete" onsubmit={confirmDeleteGroup}>
+							<button type="submit" class="btn preset-filled-error-500 flex items-center gap-2">
+								<IconTrash class="h-4 w-4" />
+								<span>Delete from display</span>
+							</button>
+						</form>
+					</section>
+				{/if}
 
 				<section
 					class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-3 border border-t-4 p-4 sm:p-5"
