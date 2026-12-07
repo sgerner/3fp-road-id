@@ -31,6 +31,7 @@
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import {
 		IMAGE_STYLE_PRESETS,
 		buildArtworkStyleOptions,
@@ -2406,66 +2407,68 @@
 								{/each}
 							</div>
 							<div class="hidden overflow-x-auto lg:block">
-								<table class="table min-w-[1100px]">
-									<thead>
-										<tr>
-											<th class="w-24">Time</th>
-											{#each weekDays as day}
-												<th>
-													{new Intl.DateTimeFormat(undefined, {
-														weekday: 'short',
-														month: 'short',
-														day: 'numeric'
-													}).format(day.date)}
-												</th>
-											{/each}
-										</tr>
-									</thead>
-									<tbody>
-										{#each weekRows as row}
+								<ResponsiveTableScroll label="Weekly social post schedule">
+									<table class="table min-w-[1100px]" aria-label="Weekly social post schedule">
+										<thead>
 											<tr>
-												<td class="text-xs font-semibold whitespace-nowrap">
-													{formatHourLabel(row.hour)}
-												</td>
-												{#each row.slots as slot}
-													<td class="p-1 align-top">
-														<div
-															class="border-surface-400-600/40 min-h-16 w-full rounded-lg border p-2 text-left"
-														>
-															<div class="mb-1 flex justify-end">
-																<button
-																	type="button"
-																	class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
-																	onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
-																	>Add<span class="sr-only"
-																		>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
-																	></button
-																>
-															</div>
-															{#if slot.posts.length > 0}
-																{#each slot.posts as post}
-																	<button
-																		type="button"
-																		class={`mb-1 block w-full rounded px-2 py-1 text-left text-[10px] ${calendarPostClass(post)}`}
-																		onclick={(event) => {
-																			event.stopPropagation();
-																			handleCalendarPostClick(post);
-																		}}
-																	>
-																		[{postTargetLabel(post?.post_target)}] {captionPreview(
-																			post.caption,
-																			38
-																		)}
-																	</button>
-																{/each}
-															{/if}
-														</div>
-													</td>
+												<th scope="col" class="w-24">Time</th>
+												{#each weekDays as day}
+													<th scope="col">
+														{new Intl.DateTimeFormat(undefined, {
+															weekday: 'short',
+															month: 'short',
+															day: 'numeric'
+														}).format(day.date)}
+													</th>
 												{/each}
 											</tr>
-										{/each}
-									</tbody>
-								</table>
+										</thead>
+										<tbody>
+											{#each weekRows as row}
+												<tr>
+													<th scope="row" class="text-left text-xs font-semibold whitespace-nowrap">
+														{formatHourLabel(row.hour)}
+													</th>
+													{#each row.slots as slot}
+														<td class="p-1 align-top">
+															<div
+																class="border-surface-400-600/40 min-h-16 w-full rounded-lg border p-2 text-left"
+															>
+																<div class="mb-1 flex justify-end">
+																	<button
+																		type="button"
+																		class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
+																		onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
+																		>Add<span class="sr-only"
+																			>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
+																		></button
+																	>
+																</div>
+																{#if slot.posts.length > 0}
+																	{#each slot.posts as post}
+																		<button
+																			type="button"
+																			class={`mb-1 block w-full rounded px-2 py-1 text-left text-[10px] ${calendarPostClass(post)}`}
+																			onclick={(event) => {
+																				event.stopPropagation();
+																				handleCalendarPostClick(post);
+																			}}
+																		>
+																			[{postTargetLabel(post?.post_target)}] {captionPreview(
+																				post.caption,
+																				38
+																			)}
+																		</button>
+																	{/each}
+																{/if}
+															</div>
+														</td>
+													{/each}
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</ResponsiveTableScroll>
 							</div>
 						{:else if calendarView === 'day'}
 							<div class="card border-surface-300-700 border p-3">
