@@ -61,9 +61,7 @@
 	];
 
 	const difficultyOptions = $derived(
-		Array.isArray(data?.difficultyOptions) && data.difficultyOptions.length
-			? data.difficultyOptions
-			: CANONICAL_DIFFICULTY_FALLBACK
+		Array.isArray(data?.difficultyOptions) ? data.difficultyOptions : CANONICAL_DIFFICULTY_FALLBACK
 	);
 
 	function startOfMonth(date) {
@@ -76,10 +74,12 @@
 
 	function resolveInitialState() {
 		const serverFilters = data?.filters ?? {};
-		const options =
-			Array.isArray(data?.difficultyOptions) && data.difficultyOptions.length
-				? data.difficultyOptions
-				: CANONICAL_DIFFICULTY_FALLBACK;
+		const options = Array.from(
+			new Set([
+				...(Array.isArray(data?.difficultyOptions) ? data.difficultyOptions : []),
+				...CANONICAL_DIFFICULTY_FALLBACK
+			])
+		);
 		const parsed = parseRideUrlState(appPage.url.searchParams, { difficultyOptions: options });
 		const defaultMonth = resolveDefaultMonthDate();
 		const activeMonthDate = parsed.monthDate ?? parseMonthParam(data?.activeMonth) ?? defaultMonth;
@@ -1306,12 +1306,16 @@
 									{/if}
 									{#if ride.recurrenceEnabled}
 										<span
-											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black uppercase"
+											class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-black tracking-[0.14em] uppercase"
 										>
 											<svg class="h-3 w-3" aria-hidden="true">
 												<use href="#ride-icon-repeat" />
 											</svg>
-											Series
+											{#if Number(ride.seriesOccurrenceCount) > 1}
+												Series · {ride.seriesOccurrenceCount} dates
+											{:else}
+												Series
+											{/if}
 										</span>
 									{/if}
 								</div>
