@@ -20,10 +20,13 @@ import {
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
 
+/** @internal */
 export const GROUP_SNAPSHOT_CACHE_TTL_MS = 60_000;
-export const GROUP_SNAPSHOT_CACHE_MAX_ENTRIES = 256;
+const GROUP_SNAPSHOT_CACHE_MAX_ENTRIES = 256;
+/** @internal */
 export const GROUP_PUBLIC_CACHE_CONTROL =
 	'public, max-age=60, s-maxage=60, stale-while-revalidate=300';
+/** @internal */
 export const GROUP_PRIVATE_CACHE_CONTROL = 'private, no-store';
 
 const GROUP_TAXONOMY_CACHE_TTL_MS = 5 * 60_000;
@@ -51,7 +54,7 @@ function cleanText(value) {
 	return String(value).trim();
 }
 
-export function normalizeGroupSlug(value) {
+function normalizeGroupSlug(value) {
 	return cleanText(value).toLowerCase();
 }
 
@@ -76,7 +79,7 @@ function buildPublicNewsPreviewText(post, maxLength = 180) {
 	return source.length > maxLength ? `${source.slice(0, maxLength - 1).trimEnd()}…` : source;
 }
 
-export function deepFreezePlainData(value) {
+function deepFreezePlainData(value) {
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
@@ -95,6 +98,7 @@ export function deepFreezePlainData(value) {
 }
 
 /**
+ * @internal
  * @param {{ isAuthenticated?: boolean, url?: URL | null }} [options]
  */
 export function resolveGroupPageCacheControl({ isAuthenticated = false, url = null } = {}) {
@@ -112,10 +116,12 @@ export function resolveGroupPageCacheControl({ isAuthenticated = false, url = nu
 	return GROUP_PUBLIC_CACHE_CONTROL;
 }
 
+/** @internal */
 export function getGroupSnapshotCacheSize() {
 	return GROUP_SNAPSHOT_CACHE.size;
 }
 
+/** @internal */
 export function clearGroupSnapshotCache() {
 	GROUP_SNAPSHOT_CACHE.clear();
 	taxonomyCacheEntry = null;
@@ -552,6 +558,7 @@ function hasEmbeddedRecurrenceRule(recurrenceRules) {
 	return Boolean(recurrenceRules?.activity_event_id);
 }
 
+/** @internal */
 export async function loadPublicGroupRides(publicSupabase, groupId, nowIso) {
 	try {
 		const { data: activities, error } = await publicSupabase
@@ -765,6 +772,7 @@ async function loadPublicGroupSnapshotUncached({
 }
 
 /**
+ * @internal
  * @param {Record<string, any>} [options]
  */
 export async function loadPublicGroupSnapshot({
@@ -848,7 +856,7 @@ export async function loadPublicGroupSnapshot({
  *   membership_program?: any
  * }}
  */
-export function createAnonymousViewerOverlay() {
+function createAnonymousViewerOverlay() {
 	return {
 		session_user_id: null,
 		session_is_admin: false,
@@ -862,7 +870,7 @@ export function createAnonymousViewerOverlay() {
 /**
  * @param {Record<string, any>} [options]
  */
-export async function loadGroupViewerOverlay({
+async function loadGroupViewerOverlay({
 	groupId,
 	volunteerEvents = [],
 	viewerUserId,
@@ -1024,6 +1032,7 @@ export async function loadGroupViewerOverlay({
 }
 
 /**
+ * @internal
  * @param {any} snapshot
  * @param {Record<string, any> | null} [overlay]
  */

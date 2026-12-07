@@ -9,6 +9,12 @@
 	} from '#lib/calendar/monthGrid';
 	import { buildAbsoluteUrl, limitSeoText, resolveSeoImageUrl } from '#lib/seo';
 	import { DEFAULT_RIDE_IMAGE_URL, getRideImage } from '#lib/rides/media';
+	import {
+		hasActiveDistinctGroupCover,
+		hasDistinctGroupCover,
+		isRetiredSupabaseStorageUrl,
+		resolveDistinctGroupCoverUrl
+	} from '#lib/groups/media.js';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -58,20 +64,28 @@
 		data.locationSource ? (data.localGroups ?? []) : (data.featuredGroups ?? [])
 	);
 	const groupsHref = $derived(data.groupsHref || '/groups');
-	const heroGroup = $derived(
-		[...(data.localGroups ?? []), ...(data.featuredGroups ?? [])].find(
-			(group) => group.cover_photo_url
-		) ?? null
+	const heroGroup = $derived.by(() => {
+		const candidates = [...(data.localGroups ?? []), ...(data.featuredGroups ?? [])];
+		return (
+			candidates.find((group) => hasActiveDistinctGroupCover(group)) ??
+			candidates.find((group) => hasDistinctGroupCover(group)) ??
+			candidates[0] ??
+			null
+		);
+	});
+	const heroCoverSource = $derived(resolveDistinctGroupCoverUrl(heroGroup));
+	const shouldPreloadHeroImage = $derived(
+		Boolean(heroCoverSource && !isRetiredSupabaseStorageUrl(heroCoverSource))
 	);
 	const nextRide = $derived(data.localRides?.[0] ?? null);
 	const heroImageSmall = $derived(
-		heroGroup?.cover_photo_url
-			? optimizedImageUrl(heroGroup.cover_photo_url, { width: 768, height: 736, quality: 64 })
+		heroCoverSource
+			? optimizedImageUrl(heroCoverSource, { width: 768, height: 736, quality: 64 })
 			: ''
 	);
 	const heroImageLarge = $derived(
-		heroGroup?.cover_photo_url
-			? optimizedImageUrl(heroGroup.cover_photo_url, { width: 1200, height: 736, quality: 68 })
+		heroCoverSource
+			? optimizedImageUrl(heroCoverSource, { width: 1200, height: 736, quality: 68 })
 			: ''
 	);
 	const nextRideImage = $derived(
@@ -219,7 +233,7 @@
 	siteName={seoTitle}
 	structuredData={seoStructuredData}
 >
-	{#if heroImageLarge}
+	{#if shouldPreloadHeroImage && heroImageLarge}
 		<link
 			rel="preload"
 			as="image"
@@ -291,28 +305,32 @@
 			</div>
 
 			<div class="bg-surface-950 relative min-h-[12rem] sm:min-h-[30rem]">
-				<img
-					src={heroImageSmall && !failedImageUrls[heroImageSmall]
-						? heroImageSmall
-						: DEFAULT_RIDE_IMAGE_URL}
-					srcset={heroImageSmall && !failedImageUrls[heroImageSmall]
-						? `${heroImageSmall} 768w, ${heroImageLarge} 1200w`
-						: undefined}
-					sizes={heroImageSmall && !failedImageUrls[heroImageSmall]
-						? '(min-width: 1024px) 50vw, 100vw'
-						: undefined}
-					alt={heroGroup
-						? `Cyclists from ${heroGroup.name}`
-						: 'Cyclists riding together on an open road'}
-					class="absolute inset-0 h-full w-full object-cover"
-					width="1200"
-					height="736"
-					fetchpriority="high"
-					use:watchImageError={{
-						fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
-						onError: () => markImageFailed(heroImageSmall)
-					}}
-				/>
+				{#if heroImageSmall && !failedImageUrls[heroImageSmall]}
+					<img
+						src={heroImageSmall}
+						srcset={`${heroImageSmall} 768w, ${heroImageLarge} 1200w`}
+						sizes="(min-width: 1024px) 50vw, 100vw"
+						alt={heroGroup
+							? `Cyclists from ${heroGroup.name}`
+							: 'Cyclists riding together on an open road'}
+						class="absolute inset-0 h-full w-full object-cover"
+						width="1200"
+						height="736"
+						fetchpriority="high"
+						use:watchImageError={() => markImageFailed(heroImageSmall)}
+					/>
+				{:else}
+					<div
+						class="bg-secondary-500 absolute inset-0 flex items-center justify-center overflow-hidden"
+					>
+						<span
+							class="text-primary-500 text-[clamp(6rem,18vw,13rem)] leading-none font-black italic select-none"
+							aria-hidden="true"
+						>
+							3FT
+						</span>
+					</div>
+				{/if}
 
 				<!-- Signature: the 3-foot ruler -->
 				<div

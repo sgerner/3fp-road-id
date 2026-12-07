@@ -9,7 +9,6 @@
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
-	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import IconImageUp from '@lucide/svelte/icons/image-up';
 	import IconX from '@lucide/svelte/icons/x';

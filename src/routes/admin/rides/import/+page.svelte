@@ -4,6 +4,7 @@
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -179,12 +180,15 @@
 			{#if result.inserted?.length}
 				<div class="border-surface-800 flex min-w-0 flex-col gap-3 border-t-2 pt-6">
 					<h3 class="m-0 text-base">Inserted Items</h3>
-					<div class="max-w-full min-w-0 overflow-x-auto">
+					<ResponsiveTableScroll label="Inserted rides">
 						<table class="table w-full text-sm">
 							<thead class="text-surface-300 border-surface-700 border-b-2">
 								<tr>
 									{#each ['Title', 'Slug', 'Source ID', 'Images', 'Occurs'] as heading (heading)}
-										<th class="px-3 py-2 text-left text-xs font-bold tracking-[0.18em] uppercase">
+										<th
+											scope="col"
+											class="px-3 py-2 text-left text-xs font-bold tracking-[0.18em] uppercase"
+										>
 											{heading}
 										</th>
 									{/each}
@@ -202,7 +206,7 @@
 								{/each}
 							</tbody>
 						</table>
-					</div>
+					</ResponsiveTableScroll>
 				</div>
 			{/if}
 

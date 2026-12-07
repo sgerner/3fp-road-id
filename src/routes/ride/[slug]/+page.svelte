@@ -824,6 +824,82 @@
 	structuredData={seoStructuredData}
 />
 
+{#snippet rsvpErrorAlert(alertClass)}
+	{#if rsvpError}
+		<p role="alert" class={alertClass}>
+			{rsvpError}
+		</p>
+	{/if}
+{/snippet}
+
+{#snippet rideParticipationActions(options)}
+	{@const {
+		primaryActionClass,
+		externalIconClass = 'h-4 w-4 shrink-0',
+		calendarActionClass,
+		googleLabel = 'Add to Google Calendar',
+		googleAriaLabel = undefined,
+		icsLabel = 'Download .ics',
+		icsAriaLabel = undefined
+	} = options}
+	{#if !isSponsorshipPreview && primaryExternalUrl}
+		<a
+			href={primaryExternalUrl}
+			target="_blank"
+			rel="noopener noreferrer"
+			class={`${primaryActionClass} hover:no-underline`}
+		>
+			<span>{externalActionLabel}</span>
+			<IconArrowUpRight class={externalIconClass} />
+		</a>
+	{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence && currentUser}
+		<button
+			type="button"
+			class={`${primaryActionClass} disabled:cursor-not-allowed disabled:opacity-60`}
+			onclick={() =>
+				submitRsvp(currentUserRsvp(selectedOccurrence)?.status === 'going' ? 'cancelled' : 'going')}
+			disabled={rsvpLoadingId === selectedOccurrence?.id}
+		>
+			{#if rsvpLoadingId === selectedOccurrence?.id}
+				Saving…
+			{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+				Leave ride
+			{:else}
+				RSVP
+			{/if}
+		</button>
+	{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence}
+		<button
+			type="button"
+			class={primaryActionClass}
+			onclick={(event) => {
+				event.stopPropagation();
+				window.dispatchEvent(new Event('open-login'));
+			}}
+		>
+			Log in to RSVP
+		</button>
+	{/if}
+
+	{#if selectedCalendarLinks.googleUrl}
+		<a
+			href={selectedCalendarLinks.googleUrl}
+			target="_blank"
+			rel="noopener noreferrer"
+			aria-label={googleAriaLabel}
+			class={calendarActionClass}
+		>
+			{googleLabel}
+		</a>
+	{/if}
+
+	{#if selectedCalendarLinks.icsUrl}
+		<a href={selectedCalendarLinks.icsUrl} aria-label={icsAriaLabel} class={calendarActionClass}>
+			{icsLabel}
+		</a>
+	{/if}
+{/snippet}
+
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
 		!isSponsorshipPreview && selectedOccurrence && (primaryExternalUrl || showLocalRsvp)
@@ -959,76 +1035,22 @@
 					bind:this={heroRsvpEl}
 					class="flex flex-wrap items-center gap-3"
 				>
-					{#if !isSponsorshipPreview && primaryExternalUrl}
-						<a
-							href={primaryExternalUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						>
-							{externalActionLabel}
-							<IconArrowUpRight class="h-5 w-5 shrink-0" />
-						</a>
-					{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence && currentUser}
-						<button
-							type="button"
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition"
-							onclick={() =>
-								submitRsvp(
-									currentUserRsvp(selectedOccurrence)?.status === 'going' ? 'cancelled' : 'going'
-								)}
-							disabled={rsvpLoadingId === selectedOccurrence?.id}
-						>
-							{#if currentUserRsvp(selectedOccurrence)?.status === 'going'}
-								Leave ride
-							{:else}
-								RSVP
-							{/if}
-						</button>
-					{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence}
-						<button
-							type="button"
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-							onclick={(event) => {
-								event.stopPropagation();
-								window.dispatchEvent(new Event('open-login'));
-							}}
-						>
-							Log in to RSVP
-						</button>
-					{/if}
-
-					{#if selectedCalendarLinks.googleUrl}
-						<a
-							class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center border-[3px] px-5 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-							href={selectedCalendarLinks.googleUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							Add to Google Calendar
-						</a>
-					{/if}
-					{#if selectedCalendarLinks.icsUrl}
-						<a
-							class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center border-[3px] px-5 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-							href={selectedCalendarLinks.icsUrl}
-						>
-							Download .ics
-						</a>
-					{/if}
+					{@render rideParticipationActions({
+						primaryActionClass:
+							'bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition',
+						externalIconClass: 'h-5 w-5 shrink-0',
+						calendarActionClass:
+							'border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center border-[3px] px-5 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline'
+					})}
 
 					{#if !isSponsorshipPreview && activity?.status !== 'draft'}
 						<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="ride" />
 					{/if}
 				</div>
 
-				{#if rsvpError}
-					<div
-						class="bg-tertiary-500 text-surface-950 border-surface-950 border-[3px] p-4 text-sm font-black uppercase"
-					>
-						{rsvpError}
-					</div>
-				{/if}
+				{@render rsvpErrorAlert(
+					'bg-tertiary-500 text-surface-950 border-surface-950 m-0 border-[3px] p-4 text-sm font-black uppercase'
+				)}
 			</div>
 		</div>
 
@@ -1519,78 +1541,17 @@
 									{/if}
 								</div>
 
-								{#if rsvpError}
-									<p
-										role="alert"
-										class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase"
-									>
-										{rsvpError}
-									</p>
-								{/if}
+								{@render rsvpErrorAlert(
+									'bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase'
+								)}
 
 								<div class="flex flex-wrap items-center gap-3">
-									{#if primaryExternalUrl}
-										<a
-											href={primaryExternalUrl}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
-										>
-											<span>{externalActionLabel}</span>
-											<IconArrowUpRight class="h-4 w-4 shrink-0" />
-										</a>
-									{:else if showLocalRsvp && currentUser}
-										<button
-											type="button"
-											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
-											onclick={() =>
-												submitRsvp(
-													currentUserRsvp(selectedOccurrence)?.status === 'going'
-														? 'cancelled'
-														: 'going'
-												)}
-											disabled={rsvpLoadingId === selectedOccurrence?.id}
-										>
-											{#if rsvpLoadingId === selectedOccurrence?.id}
-												Saving…
-											{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
-												Leave ride
-											{:else}
-												RSVP
-											{/if}
-										</button>
-									{:else if showLocalRsvp}
-										<button
-											type="button"
-											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition"
-											onclick={(event) => {
-												event.stopPropagation();
-												window.dispatchEvent(new Event('open-login'));
-											}}
-										>
-											Log in to RSVP
-										</button>
-									{/if}
-
-									{#if selectedCalendarLinks.googleUrl}
-										<a
-											href={selectedCalendarLinks.googleUrl}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-										>
-											Add to Google Calendar
-										</a>
-									{/if}
-
-									{#if selectedCalendarLinks.icsUrl}
-										<a
-											href={selectedCalendarLinks.icsUrl}
-											class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-										>
-											Download .ics
-										</a>
-									{/if}
+									{@render rideParticipationActions({
+										primaryActionClass:
+											'bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition',
+										calendarActionClass:
+											'border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline'
+									})}
 								</div>
 							</div>
 						{/if}
@@ -1863,82 +1824,21 @@
 					{/if}
 				</div>
 
-				{#if rsvpError}
-					<p class="text-error-200 m-0 text-xs font-semibold" role="alert">{rsvpError}</p>
-				{/if}
+				{@render rsvpErrorAlert('text-error-200 m-0 text-xs font-semibold')}
 
 				<div class="flex items-center gap-2">
-					{#if primaryExternalUrl}
-						<a
-							href={primaryExternalUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
-						>
-							<span>{externalActionLabel}</span>
-							<IconArrowUpRight class="h-4 w-4 shrink-0" />
-						</a>
-					{:else if showLocalRsvp && currentUser}
-						<button
-							type="button"
-							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
-							onclick={() =>
-								submitRsvp(
-									currentUserRsvp(selectedOccurrence)?.status === 'going' ? 'cancelled' : 'going'
-								)}
-							disabled={rsvpLoadingId === selectedOccurrence?.id}
-						>
-							{#if rsvpLoadingId === selectedOccurrence?.id}
-								Saving…
-							{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
-								Leave ride
-							{:else}
-								RSVP
-							{/if}
-						</button>
-					{:else if showLocalRsvp}
-						<button
-							type="button"
-							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
-							onclick={(event) => {
-								event.stopPropagation();
-								window.dispatchEvent(new Event('open-login'));
-							}}
-						>
-							Log in to RSVP
-						</button>
-					{/if}
-
-					{#if selectedCalendarLinks.googleUrl}
-						<a
-							href={selectedCalendarLinks.googleUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							aria-label="Add selected ride date to Google Calendar"
-							class="border-surface-300 text-surface-50 hover:border-primary-400 hover:text-primary-300 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3 py-2 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-						>
-							Google
-						</a>
-					{/if}
-
-					{#if selectedCalendarLinks.icsUrl}
-						<a
-							href={selectedCalendarLinks.icsUrl}
-							aria-label="Download .ics calendar file for selected ride date"
-							class="border-surface-300 text-surface-50 hover:border-primary-400 hover:text-primary-300 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3 py-2 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
-						>
-							.ICS
-						</a>
-					{/if}
+					{@render rideParticipationActions({
+						primaryActionClass:
+							'bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition',
+						calendarActionClass:
+							'border-surface-300 text-surface-50 hover:border-primary-400 hover:text-primary-300 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3 py-2 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline',
+						googleLabel: 'Google',
+						googleAriaLabel: 'Add selected ride date to Google Calendar',
+						icsLabel: '.ICS',
+						icsAriaLabel: 'Download .ics calendar file for selected ride date'
+					})}
 				</div>
 			</div>
 		</div>
 	{/if}
 </div>
-
-<style>
-	:global(.linkified-url) {
-		word-break: break-word;
-		overflow-wrap: anywhere;
-	}
-</style>
