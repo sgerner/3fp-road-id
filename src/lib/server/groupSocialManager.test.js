@@ -9,7 +9,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { compile, parse } from 'svelte/compiler';
 import { build as buildVite } from 'vite';
-import { BIKE_VIBE_STYLE_ID, STATE_MASCOT_STYLE_ID } from '../ai/artworkStudio.js';
+import { BIKE_VIBE_STYLE_ID, STATE_MASCOT_STYLE_ID } from '../ai/imageStyles.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const componentUrl = new URL('../components/groups/GroupSocialManager.svelte', import.meta.url);
