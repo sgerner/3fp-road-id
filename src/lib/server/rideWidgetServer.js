@@ -6,6 +6,7 @@ import {
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
 } from '../rides/widgetConfig.js';
+import { isNonCyclingRideEvent } from './rideReadProjection.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HOST_SCOPE_VALUES = new Set(['all', 'group_only', 'selected_groups']);
@@ -256,7 +257,9 @@ export async function loadRideWidgetFrameData({ url, fetchImpl, geocode }) {
 
 	const ridesResponse = await fetchImpl('/api/rides').catch(() => null);
 	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};
-	const rides = Array.isArray(ridesPayload?.data) ? ridesPayload.data : [];
+	const rides = (Array.isArray(ridesPayload?.data) ? ridesPayload.data : []).filter(
+		(ride) => !isNonCyclingRideEvent(ride)
+	);
 
 	const { center, geocodeUnmatched, geocodeQuery, unresolvedReason } = await resolveRadiusState(
 		config,
@@ -343,7 +346,9 @@ export async function loadRideWidgetBuilderData({
 	]);
 
 	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};
-	const upcomingRides = Array.isArray(ridesPayload?.data) ? ridesPayload.data : [];
+	const upcomingRides = (Array.isArray(ridesPayload?.data) ? ridesPayload.data : []).filter(
+		(ride) => !isNonCyclingRideEvent(ride)
+	);
 	const activeOrganizations = aggregateUpcomingRideOrganizations(upcomingRides);
 	const activeBySlug = new Map(activeOrganizations.map((org) => [org.slug, org]));
 

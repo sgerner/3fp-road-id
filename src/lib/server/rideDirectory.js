@@ -4,6 +4,7 @@ import {
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
 	isCommercialRideTour,
+	isNonCyclingRideEvent,
 	isUsRideTimezone,
 	projectRideReadFields,
 	resolveEarliestFutureOccurrence
@@ -362,8 +363,14 @@ async function queryRideDirectoryMaterializedView(
 			return null;
 		}
 
-		const rows = data.map(normalizeMaterializedRideRow);
-		const total = Number.isFinite(count) ? count : rows.length;
+		const allNormalized = data.map(normalizeMaterializedRideRow);
+		const rows = allNormalized.filter(
+			(row) => !isCommercialRideTour(row) && !isNonCyclingRideEvent(row)
+		);
+		const droppedCount = allNormalized.length - rows.length;
+		const total = Number.isFinite(count)
+			? Math.max(rows.length, count - droppedCount)
+			: rows.length;
 
 		return {
 			data: rows,
@@ -554,13 +561,12 @@ export async function queryPublishedUpcomingRides(
 				upcoming_occurrences: [earliest]
 			};
 
-			if (
-				isCommercialRideTour({
-					...candidateRow,
-					next_occurrence_start: earliest.starts_at,
-					next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
-				})
-			) {
+			const timedCandidate = {
+				...candidateRow,
+				next_occurrence_start: earliest.starts_at,
+				next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
+			};
+			if (isCommercialRideTour(timedCandidate) || isNonCyclingRideEvent(timedCandidate)) {
 				droppedInChunks += 1;
 				continue;
 			}

@@ -13,6 +13,7 @@ import {
 	queryPublishedUpcomingRides,
 	queryRideDirectoryPage
 } from './rideDirectory.js';
+import { loadRideWidgetFrameData } from './rideWidgetServer.js';
 
 /**
  * @param {number} index
@@ -1014,13 +1015,7 @@ test('queryRideDirectoryPage paginates 964 rides to 24 summary cards, omits desc
 	assert.equal(pageData.totalRides, 964);
 	assert.equal(pageData.calendarEvents.length, 0);
 	assert.equal(pageData.mapPoints.length, 0);
-	assert.deepEqual(pageData.difficultyOptions, [
-		'Beginner',
-		'Casual',
-		'Challenging',
-		'Expert',
-		'Uncategorized'
-	]);
+	assert.deepEqual(pageData.difficultyOptions, ['Beginner', 'Casual']);
 	assert.equal(pageData.featuredRide?.id, activities[5].id);
 
 	for (const ride of pageData.rides) {
@@ -1169,7 +1164,7 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 	);
 });
 
-test('queryRideDirectoryPage returns all canonical difficulty chips even when filtered to Casual', async () => {
+test('queryRideDirectoryPage omits zero-match canonical difficulty chips unless explicitly selected in the URL', async () => {
 	const activities = [
 		makeActivityRow(0, {
 			id: 'ride-casual-1',
@@ -1205,10 +1200,18 @@ test('queryRideDirectoryPage returns all canonical difficulty chips even when fi
 
 	assert.equal(casualPage.totalRides, 2);
 	assert.equal(casualPage.rides.length, 2);
-	assert.deepEqual(casualPage.difficultyOptions, [
+	assert.deepEqual(casualPage.difficultyOptions, ['Casual', 'Expert', 'Uncategorized']);
+
+	const selectedZeroMatchPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?difficulty=Beginner'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+
+	assert.equal(selectedZeroMatchPage.totalRides, 0);
+	assert.equal(selectedZeroMatchPage.filters.difficulty, 'Beginner');
+	assert.deepEqual(selectedZeroMatchPage.difficultyOptions, [
 		'Beginner',
 		'Casual',
-		'Challenging',
 		'Expert',
 		'Uncategorized'
 	]);
@@ -1885,5 +1888,185 @@ test('loadMonthCalendarEvents paginates dense months across PostgREST row caps a
 				recurrenceBatchSize: 2
 			}),
 		/calendar occurrence batch failed/
+	);
+});
+
+test('non-cycling Meetup listings are blocked across /ride, /api/rides (table & MV), and /ride/widget/frame while Beginner & MTB rides render cleanly', async () => {
+	const volleyballRow = makeActivityRow(0, {
+		id: '00000000-0000-4000-8000-000000000901',
+		title: 'Beach Volleyball in Pismo Beach',
+		slug: 'meetup-beach-volleyball-in-pismo-beach',
+		summary: 'Community ride hosted by Central Coast Active',
+		description: 'Sand courts pickup doubles near the pier.',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[0] }]
+	});
+	const kayakRow = makeActivityRow(1, {
+		id: '00000000-0000-4000-8000-000000000902',
+		title: 'Intro to Kayak Touring Program',
+		slug: 'meetup-intro-to-kayak-touring-program',
+		summary: 'Community ride hosted by Harbor Paddlers',
+		description: 'Sea kayaking safety, paddle strokes, and rescue skills.',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[0] }]
+	});
+	const beginnerRoadRow = makeActivityRow(2, {
+		id: '00000000-0000-4000-8000-000000000903',
+		title: 'BTWPHX Group Ride: Multiple Paces Welcome',
+		slug: 'btwphx-multiple-paces-welcome',
+		summary: 'Friendly beginner and social groups rolling from Phoenix',
+		description: 'Beginner-friendly no-drop C/D group plus faster groups.',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[0] }],
+		discipline_links: [{ discipline: { id: 1, name: 'Road Cycling', slug: 'road' } }]
+	});
+	const mtbRow = makeActivityRow(3, {
+		id: '00000000-0000-4000-8000-000000000904',
+		title: 'Cycle Craft NJ Rides: Mahlon Dickerson Singletrack',
+		slug: 'meetup-cycle-craft-nj-mahlon',
+		summary: 'Intermediate terrain mountain bike ride',
+		description: 'MTB intermediate ride with rocky tech, flowy fire roads, and singletrack.',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[2] }],
+		discipline_links: [{ discipline: { id: 2, name: 'Mountain Biking (MTB)', slug: 'mountain' } }]
+	});
+	const triathlonRow = makeActivityRow(4, {
+		id: '00000000-0000-4000-8000-000000000905',
+		title: 'Tempe Triathlon Brick Workout: 20mi Bike + 5K Run',
+		slug: 'tempe-triathlon-brick-workout',
+		summary: 'Road bike loop and transition run',
+		description: 'Multi-sport brick session around Tempe Town Lake.',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[2] }],
+		discipline_links: [{ discipline: { id: 1, name: 'Road Cycling', slug: 'road' } }]
+	});
+
+	const activities = [volleyballRow, kayakRow, beginnerRoadRow, mtbRow, triathlonRow];
+	const supabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	// 1. /ride directory and /ride?difficulty=Beginner
+	const directoryPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		directoryPage.rides.map((r) => r.slug),
+		[
+			'btwphx-multiple-paces-welcome',
+			'meetup-cycle-craft-nj-mahlon',
+			'tempe-triathlon-brick-workout'
+		]
+	);
+	assert.deepEqual(directoryPage.difficultyOptions, ['Beginner', 'Challenging']);
+
+	const beginnerPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?difficulty=Beginner'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		beginnerPage.rides.map((r) => r.slug),
+		['btwphx-multiple-paces-welcome']
+	);
+
+	// 2. /api/rides standard table scan path
+	const apiResult = await queryPublishedUpcomingRides(supabase, new URLSearchParams(), {
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		apiResult.data.map((r) => r.slug),
+		[
+			'btwphx-multiple-paces-welcome',
+			'meetup-cycle-craft-nj-mahlon',
+			'tempe-triathlon-brick-workout'
+		]
+	);
+
+	// 3. /api/rides materialized view path (ride_directory_upcoming_mv)
+	const mvRows = activities.map((row) => ({
+		id: row.id,
+		slug: row.slug,
+		title: row.title,
+		summary: row.summary,
+		description: row.description,
+		timezone: row.timezone,
+		host_user_id: null,
+		host_group_id: null,
+		start_location_name: row.start_location_name,
+		start_location_address: row.start_location_address,
+		start_latitude: row.start_latitude,
+		start_longitude: row.start_longitude,
+		next_occurrence_start: row.next_occurrence_start,
+		next_occurrence_end: row.next_occurrence_end,
+		recurrence_enabled: false,
+		ride_details_json: row.ride_details[0],
+		group_json: null,
+		difficulty_levels_json: row.difficulty_links.map((d) => d.level),
+		riding_disciplines_json: row.discipline_links.map((d) => d.discipline)
+	}));
+	const mvSupabase = {
+		from(table) {
+			assert.equal(table, 'ride_directory_upcoming_mv');
+			const chain = {
+				select: () => chain,
+				gte: () => chain,
+				or: () => chain,
+				order: () => chain,
+				range: async (from, to) => ({
+					data: mvRows.slice(from, to + 1),
+					count: mvRows.length,
+					error: null
+				})
+			};
+			return chain;
+		}
+	};
+	const mvResult = await queryPublishedUpcomingRides(mvSupabase, new URLSearchParams(), {
+		nowIso: '2026-11-21T00:00:00.000Z',
+		useMaterializedView: true
+	});
+	assert.deepEqual(
+		mvResult.data.map((r) => r.slug),
+		[
+			'btwphx-multiple-paces-welcome',
+			'meetup-cycle-craft-nj-mahlon',
+			'tempe-triathlon-brick-workout'
+		]
+	);
+
+	// 4. /ride/widget/frame (even if upstream JSON still contained stale non-cycling rows)
+	const widgetFrame = await loadRideWidgetFrameData({
+		url: new URL('https://3fp.org/ride/widget/frame'),
+		fetchImpl: async () =>
+			new Response(
+				JSON.stringify({
+					data: [
+						...apiResult.data,
+						{
+							id: volleyballRow.id,
+							slug: volleyballRow.slug,
+							title: volleyballRow.title,
+							summary: volleyballRow.summary,
+							description: volleyballRow.description,
+							nextOccurrenceStart: volleyballRow.next_occurrence_start
+						},
+						{
+							id: kayakRow.id,
+							slug: kayakRow.slug,
+							title: kayakRow.title,
+							summary: kayakRow.summary,
+							description: kayakRow.description,
+							nextOccurrenceStart: kayakRow.next_occurrence_end
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			),
+		geocode: async () => []
+	});
+	assert.deepEqual(
+		widgetFrame.rides.map((r) => r.slug),
+		[
+			'btwphx-multiple-paces-welcome',
+			'meetup-cycle-craft-nj-mahlon',
+			'tempe-triathlon-brick-workout'
+		]
 	);
 });

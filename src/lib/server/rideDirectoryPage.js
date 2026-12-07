@@ -27,6 +27,7 @@ import {
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
 	isCommercialRideTour,
+	isNonCyclingRideEvent,
 	isUsRideTimezone,
 	projectRideReadFields,
 	resolveEarliestFutureOccurrence
@@ -147,6 +148,104 @@ async function loadCanonicalDifficultyCatalog(supabase) {
 			options: CANONICAL_RIDE_DIFFICULTY_LEVELS.slice()
 		};
 	}
+}
+
+/**
+ * @param {any} row
+ * @param {{ nowIso: string; restrictToUsScope: boolean }} options
+ */
+function isPublishedCyclingFacetMatch(row, { nowIso, restrictToUsScope }) {
+	const rawOccurrences = row?.upcoming_occurrences ?? row?.activity_occurrences;
+	const earliest = resolveEarliestFutureOccurrence(rawOccurrences, nowIso);
+	if (!earliest) return false;
+
+	const timedCandidate = {
+		...row,
+		upcoming_occurrences: [earliest],
+		next_occurrence_start: earliest.starts_at,
+		next_occurrence_end: earliest.ends_at ?? row?.next_occurrence_end ?? null
+	};
+	if (isCommercialRideTour(timedCandidate) || isNonCyclingRideEvent(timedCandidate)) {
+		return false;
+	}
+	if (restrictToUsScope) {
+		if (!isUsRideTimezone(timedCandidate.timezone)) return false;
+		const rideCountry = inferRideCountry(timedCandidate);
+		if (rideCountry && rideCountry !== 'US') return false;
+	}
+	return true;
+}
+
+/**
+ * Omit canonical difficulty options that have zero published upcoming cycling matches
+ * unless the active URL explicitly selects that difficulty filter.
+ *
+ * @param {any} supabase
+ * @param {Array<Record<string, any>>} difficultyRows
+ * @param {string[]} canonicalOptions
+ * @param {{ selectedDifficulty?: string; nowIso: string; restrictToUsScope: boolean }} options
+ */
+async function resolvePopulatedDifficultyOptions(
+	supabase,
+	difficultyRows,
+	canonicalOptions,
+	{ selectedDifficulty = 'all', nowIso, restrictToUsScope }
+) {
+	if (!Array.isArray(difficultyRows) || !difficultyRows.length) {
+		return canonicalOptions;
+	}
+	const selectedNeedle =
+		selectedDifficulty && selectedDifficulty !== 'all'
+			? safeTrim(selectedDifficulty).toLowerCase()
+			: '';
+	const probeSelect = buildSelectColumns({ filterByDifficulty: true });
+
+	const checks = await Promise.all(
+		difficultyRows.map(async (level) => {
+			const name = safeTrim(level?.name);
+			if (!name) return null;
+			const slug = safeTrim(level?.slug).toLowerCase();
+			if (selectedNeedle && (name.toLowerCase() === selectedNeedle || slug === selectedNeedle)) {
+				return name;
+			}
+			if (level?.id === null || level?.id === undefined) {
+				return name;
+			}
+			try {
+				let probeQuery = supabase
+					.from('activity_events')
+					.select(probeSelect)
+					.eq('activity_type', 'ride')
+					.eq('status', 'published')
+					.eq('upcoming_occurrences.status', 'scheduled')
+					.gte('upcoming_occurrences.starts_at', nowIso)
+					.in('difficulty_filter.difficulty_level_id', [level.id]);
+				if (restrictToUsScope) {
+					probeQuery = probeQuery.or(US_TIMEZONE_POSTGREST_OR);
+				}
+				const { data, error } = await probeQuery
+					.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+					.limit(1, { referencedTable: 'upcoming_occurrences' })
+					.limit(25);
+				if (error) return name;
+				const hasMatch = (Array.isArray(data) ? data : []).some((row) =>
+					isPublishedCyclingFacetMatch(row, { nowIso, restrictToUsScope })
+				);
+				return hasMatch ? name : null;
+			} catch {
+				return name;
+			}
+		})
+	);
+
+	/** @type {string[]} */
+	const populated = [];
+	for (const name of checks) {
+		if (name && !populated.includes(name)) {
+			populated.push(name);
+		}
+	}
+	return populated;
 }
 
 /**
@@ -674,11 +773,24 @@ export async function queryRideDirectoryPage(
 	const difficultyCatalogPromise = loadCanonicalDifficultyCatalog(supabase);
 	const scope = resolveRideDirectoryScope({ url, visitorLocation });
 
-	const { levels: difficultyRows, options: difficultyOptions } = await difficultyCatalogPromise;
-	const parsedUrl = parseRideUrlState(url.searchParams, { difficultyOptions });
+	const { levels: difficultyRows, options: canonicalDifficultyOptions } =
+		await difficultyCatalogPromise;
+	const parsedUrl = parseRideUrlState(url.searchParams, {
+		difficultyOptions: canonicalDifficultyOptions
+	});
 	const hasLocationFilter = Boolean(parsedUrl.country || parsedUrl.state_region || parsedUrl.city);
 	const restrictToUsScope =
 		parsedUrl.scope !== 'global' && (!parsedUrl.country || parsedUrl.country === 'US');
+	const difficultyOptions = await resolvePopulatedDifficultyOptions(
+		supabase,
+		difficultyRows,
+		canonicalDifficultyOptions,
+		{
+			selectedDifficulty: parsedUrl.difficulty,
+			nowIso,
+			restrictToUsScope
+		}
+	);
 	const activeHostGroupPromise = parsedUrl.host_group_id
 		? loadActiveHostGroup(supabase, parsedUrl.host_group_id)
 		: Promise.resolve(null);
@@ -863,13 +975,12 @@ export async function queryRideDirectoryPage(
 			upcoming_occurrences: [earliest]
 		};
 
-		if (
-			isCommercialRideTour({
-				...candidateRow,
-				next_occurrence_start: earliest.starts_at,
-				next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
-			})
-		) {
+		const timedCandidate = {
+			...candidateRow,
+			next_occurrence_start: earliest.starts_at,
+			next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
+		};
+		if (isCommercialRideTour(timedCandidate) || isNonCyclingRideEvent(timedCandidate)) {
 			return null;
 		}
 

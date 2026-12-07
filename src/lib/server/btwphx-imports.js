@@ -1,8 +1,11 @@
 import {
 	DEFAULT_CREATED_BY_USER_ID,
+	classifyRideBikeCategoryOptionIds,
 	fetchExistingRideEventsBySourceId,
-	importRideSeedData
+	importRideSeedData,
+	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
+import { isNonCyclingRideEvent } from './rideReadProjection.js';
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
 import { inferGeocodeCountryCodeFromLocation } from './weeklyrides-imports.js';
 
@@ -48,12 +51,28 @@ function toArray(value) {
 	return Array.isArray(value) ? value : [];
 }
 
-function normalizeBtwPhxEvent(rawEvent) {
+function normalizeBtwPhxEvent(rawEvent, { allowNonCycling = false } = {}) {
 	const sourceEventId = safeTrim(rawEvent?.id);
 	const title = safeTrim(rawEvent?.title);
 	if (!sourceEventId || !title) return null;
 
 	const location = safeTrim(rawEvent?.location);
+	const description = safeTrim(rawEvent?.description);
+	const summary = safeTrim(rawEvent?.summary ?? rawEvent?.subtitle) || null;
+	const paceNotes = safeTrim(rawEvent?.paceNotes ?? rawEvent?.pace_notes ?? rawEvent?.pace) || null;
+
+	if (
+		!allowNonCycling &&
+		isNonCyclingRideEvent({
+			title,
+			summary,
+			description,
+			paceNotes
+		})
+	) {
+		return null;
+	}
+
 	const linkItems = uniq(
 		toArray(rawEvent?.links)
 			.map((link) => {
@@ -88,10 +107,35 @@ function normalizeBtwPhxEvent(rawEvent) {
 			.find(Boolean) ||
 		'';
 
+	const rawCategories =
+		rawEvent?.categories && typeof rawEvent.categories === 'object'
+			? { ...rawEvent.categories }
+			: {};
+	const existingBikeCategoryIds = Array.isArray(rawCategories.cat_L7VpwwziHgCs0DV1r7T6p)
+		? rawCategories.cat_L7VpwwziHgCs0DV1r7T6p
+		: [];
+	if (!existingBikeCategoryIds.length) {
+		const classifiedBikes = classifyRideBikeCategoryOptionIds(
+			{
+				title,
+				summary,
+				description,
+				paceNotes,
+				externalOrganizerName
+			},
+			{ defaultToRoad: false }
+		);
+		if (classifiedBikes.length) {
+			rawCategories.cat_L7VpwwziHgCs0DV1r7T6p = classifiedBikes;
+		}
+	}
+
 	return {
 		id: sourceEventId,
 		title,
-		description: safeTrim(rawEvent?.description),
+		summary,
+		description,
+		paceNotes,
 		location,
 		venueName,
 		externalEventUrl,
@@ -106,21 +150,22 @@ function normalizeBtwPhxEvent(rawEvent) {
 		endHour: rawEvent?.endHour,
 		endMinutes: rawEvent?.endMinutes,
 		repeat: rawEvent?.repeat && typeof rawEvent.repeat === 'object' ? rawEvent.repeat : null,
-		categories:
-			rawEvent?.categories && typeof rawEvent.categories === 'object' ? rawEvent.categories : {},
+		categories: rawCategories,
 		links: linkItems,
 		image: imageUrl ? { url: imageUrl } : null,
 		geocodeCountryCodes
 	};
 }
 
-export function parseBtwPhxCalendarData(payload) {
+export function parseBtwPhxCalendarData(payload, { allowNonCycling = false } = {}) {
 	const events = Array.isArray(payload?.value) ? payload.value : payload?.project?.data?.events;
 	if (!Array.isArray(events)) {
 		throw new Error('Invalid BTWPHX calendar response payload.');
 	}
 
-	const normalized = events.map(normalizeBtwPhxEvent).filter((event) => event !== null);
+	const normalized = events
+		.map((event) => normalizeBtwPhxEvent(event, { allowNonCycling }))
+		.filter((event) => event !== null);
 	return {
 		projectId: safeTrim(payload?.project?.id) || BTWPHX_PROJECT_ID,
 		events: normalized
@@ -179,6 +224,10 @@ async function fetchCalendarPayload(
 	return JSON.parse(responseBuffer.toString('utf8'));
 }
 
+/**
+ * @param {any} supabase
+ * @param {{ dataUrl?: string, projectId?: string, referrer?: string, origin?: string, platform?: string, app?: string, fetchHttp?: typeof fetchPublicHttp, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, reconcileTaxonomy?: boolean, existingOnly?: boolean, maintenance?: string | null, taxonomyCursorId?: string | null, taxonomyDbOnly?: boolean, taxonomyMaxBatches?: number | null, limit?: number | null }} [options]
+ */
 export async function importBtwPhxCalendar(
 	supabase,
 	{
@@ -198,11 +247,50 @@ export async function importBtwPhxCalendar(
 		skipGeocoding = false,
 		skipImageUpload = false,
 		reconcileMissingImages = false,
+		reconcileTaxonomy = false,
 		existingOnly = false,
 		maintenance = null,
+		taxonomyCursorId = null,
+		taxonomyDbOnly = false,
+		taxonomyMaxBatches = 1,
 		limit = null
 	} = {}
 ) {
+	const isTaxonomyMaintenance = maintenance === 'taxonomy';
+	const effectiveReconcileTaxonomy = Boolean(reconcileTaxonomy || isTaxonomyMaintenance);
+
+	if (isTaxonomyMaintenance && taxonomyDbOnly) {
+		const dbTaxonomy = await reconcileImportedRideTaxonomy(supabase, {
+			source: 'btwphx',
+			batchSize: limit || 100,
+			maxBatches: taxonomyMaxBatches || 1,
+			cursorId: taxonomyCursorId,
+			dryRun,
+			refreshMv: true
+		});
+		return {
+			dataUrl,
+			projectId,
+			feedEventCount: 0,
+			candidateEventCount: dbTaxonomy.scannedCount,
+			scannedCount: dbTaxonomy.scannedCount,
+			nextCursorId: dbTaxonomy.nextCursorId,
+			inserted: [],
+			skipped: 0,
+			skippedExisting: [],
+			skippedGeocoding: [],
+			skippedInvalid: [],
+			skippedEquivalent: [],
+			reconciledImages: [],
+			reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+			unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+			skippedClaimed: dbTaxonomy.skippedClaimed,
+			coordinatesUpdated: [],
+			mvRefreshed: dbTaxonomy.mvRefreshed,
+			maintenance
+		};
+	}
+
 	let requestedDataUrl = dataUrl;
 	let payload;
 	try {
@@ -226,7 +314,9 @@ export async function importBtwPhxCalendar(
 			fetchHttp
 		);
 	}
-	const parsedData = parseBtwPhxCalendarData(payload);
+	const parsedData = parseBtwPhxCalendarData(payload, {
+		allowNonCycling: effectiveReconcileTaxonomy
+	});
 
 	if (!parsedData.events.length) {
 		return {
@@ -246,18 +336,20 @@ export async function importBtwPhxCalendar(
 
 	let candidateEvents = parsedData.events;
 	let preSkippedExisting = [];
-	if (maintenance === 'images' || maintenance === 'geocoding') {
+	if (maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy') {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
-			parsedData.events.map((event) => event.id)
+			parsedData.events.map((event) => event.id),
+			{ includeClaimFields: maintenance === 'taxonomy' }
 		);
 		candidateEvents = parsedData.events.filter((event) => {
 			const existing = existingBySourceId.get(event.id);
 			if (!existing) return false;
 			if (maintenance === 'images') return !existing.hasImage && Boolean(event.image?.url);
-			return !hasCoordinates(existing);
+			if (maintenance === 'geocoding') return !hasCoordinates(existing);
+			return !existing.host_user_id && !existing.host_group_id;
 		});
-	} else if (onlyNew && !reconcileMissingImages) {
+	} else if (onlyNew && !reconcileMissingImages && !effectiveReconcileTaxonomy) {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
 			parsedData.events.map((event) => event.id)
@@ -268,12 +360,33 @@ export async function importBtwPhxCalendar(
 		candidateEvents = parsedData.events.filter((event) => !existingBySourceId.has(event.id));
 	}
 
+	const dbTaxonomy = isTaxonomyMaintenance
+		? await reconcileImportedRideTaxonomy(supabase, {
+				source: 'btwphx',
+				batchSize: limit || 100,
+				maxBatches: taxonomyMaxBatches || 1,
+				cursorId: taxonomyCursorId,
+				dryRun,
+				refreshMv: true
+			})
+		: null;
+
 	if (!candidateEvents.length) {
 		return {
 			dataUrl: requestedDataUrl,
 			projectId: parsedData.projectId,
 			feedEventCount: parsedData.events.length,
-			candidateEventCount: 0,
+			candidateEventCount: dbTaxonomy?.scannedCount ?? 0,
+			...(dbTaxonomy
+				? {
+						scannedCount: dbTaxonomy.scannedCount,
+						nextCursorId: dbTaxonomy.nextCursorId,
+						reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+						unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+						skippedClaimed: dbTaxonomy.skippedClaimed,
+						mvRefreshed: dbTaxonomy.mvRefreshed
+					}
+				: {}),
 			inserted: [],
 			skipped: 0,
 			skippedExisting: preSkippedExisting,
@@ -281,7 +394,7 @@ export async function importBtwPhxCalendar(
 			skippedInvalid: [],
 			skippedEquivalent: [],
 			reason:
-				maintenance === 'images' || maintenance === 'geocoding'
+				maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy'
 					? `No BTWPHX ${maintenance} maintenance work is pending.`
 					: 'No new BTWPHX events to import.',
 			maintenance
@@ -289,6 +402,7 @@ export async function importBtwPhxCalendar(
 	}
 
 	const effectiveSkipGeocoding = requireGeocoding ? false : skipGeocoding;
+	const skipGeocodeForMaintenance = maintenance === 'images' || maintenance === 'taxonomy';
 	const importResult = await importRideSeedData(
 		supabase,
 		{ events: candidateEvents },
@@ -298,11 +412,14 @@ export async function importBtwPhxCalendar(
 			dryRun,
 			slugPrefix,
 			limit,
-			requireGeocoding: maintenance === 'images' ? false : requireGeocoding,
-			skipGeocoding: maintenance === 'images' ? true : effectiveSkipGeocoding,
+			requireGeocoding: skipGeocodeForMaintenance ? false : requireGeocoding,
+			skipGeocoding: skipGeocodeForMaintenance ? true : effectiveSkipGeocoding,
 			skipImageUpload:
-				maintenance === 'images' ? false : maintenance === 'geocoding' || skipImageUpload,
+				maintenance === 'images'
+					? false
+					: maintenance === 'geocoding' || maintenance === 'taxonomy' || skipImageUpload,
 			reconcileMissingImages: maintenance === 'images' ? true : reconcileMissingImages,
+			reconcileTaxonomy: effectiveReconcileTaxonomy,
 			existingOnly: maintenance ? true : existingOnly,
 			updateExistingCoordinates: maintenance === 'geocoding'
 		}
@@ -313,10 +430,26 @@ export async function importBtwPhxCalendar(
 		: [];
 	return {
 		...importResult,
+		...(dbTaxonomy
+			? {
+					scannedCount: dbTaxonomy.scannedCount,
+					nextCursorId: dbTaxonomy.nextCursorId,
+					reconciledTaxonomy: [
+						...(importResult.reconciledTaxonomy || []),
+						...dbTaxonomy.reconciledTaxonomy
+					],
+					unpublishedNonCycling: [
+						...(importResult.unpublishedNonCycling || []),
+						...dbTaxonomy.unpublishedNonCycling
+					],
+					skippedClaimed: [...(importResult.skippedClaimed || []), ...dbTaxonomy.skippedClaimed],
+					mvRefreshed: Boolean(importResult.mvRefreshed || dbTaxonomy.mvRefreshed)
+				}
+			: {}),
 		dataUrl: requestedDataUrl,
 		projectId: parsedData.projectId,
 		feedEventCount: parsedData.events.length,
-		candidateEventCount: candidateEvents.length,
+		candidateEventCount: candidateEvents.length + (dbTaxonomy?.scannedCount ?? 0),
 		skippedExisting: [...preSkippedExisting, ...existingFromImport],
 		maintenance
 	};

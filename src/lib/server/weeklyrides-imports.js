@@ -1,13 +1,17 @@
 import { inferRideCountry } from './proximity.js';
 import {
+	BIKE_OPTION_IDS,
 	DEFAULT_CREATED_BY_USER_ID,
+	classifyRideBikeCategoryOptionIds,
 	fetchExistingRideEventsBySourceId,
-	importRideSeedData
+	importRideSeedData,
+	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
 import {
 	deriveVenueNameFromAddress,
 	isCommercialRideTour,
 	isCorruptedLocationName,
+	isNonCyclingRideEvent,
 	sanitizeRideLocationName
 } from './rideReadProjection.js';
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
@@ -271,16 +275,39 @@ function parseDescriptionMetadata(descriptionHtml) {
 
 	const locationMatch = /<strong>\s*Location:\s*<\/strong>\s*([^<]+)/i.exec(html);
 	const categoryMatch = /<strong>\s*Category:\s*<\/strong>\s*([^<]+)/i.exec(html);
+	const paceMatch =
+		/<strong>\s*(?:Pace|Difficulty|Skill\s+Level|Level):\s*<\/strong>\s*([^<]+)/i.exec(html);
 	const dateBadgeMatch =
 		/<strong[^>]*>\s*([A-Z]{3})\s*<\/strong>\s*<br\s*\/?>\s*<strong[^>]*>\s*([0-9]{1,2}(?:\s*-\s*[0-9]{1,2})?)\s*<\/strong>/i.exec(
 			html
 		);
+
+	const strippedBody = compactWhitespace(
+		decodeHtmlEntities(
+			stripTags(
+				html
+					.replace(
+						/<strong[^>]*>\s*[A-Z]{3}\s*<\/strong>\s*<br\s*\/?>\s*<strong[^>]*>\s*[0-9]{1,2}(?:\s*-\s*[0-9]{1,2})?\s*<\/strong>/gi,
+						' '
+					)
+					.replace(/<strong>\s*Location:\s*<\/strong>\s*[^<]+/gi, ' ')
+					.replace(/<strong>\s*Category:\s*<\/strong>\s*[^<]+/gi, ' ')
+					.replace(
+						/<strong>\s*(?:Pace|Difficulty|Skill\s+Level|Level):\s*<\/strong>\s*[^<]+/gi,
+						' '
+					)
+					.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ')
+			)
+		)
+	);
 
 	return {
 		imageUrl,
 		links: uniqueLinks,
 		location: compactWhitespace(decodeHtmlEntities(locationMatch?.[1] || '')),
 		category: compactWhitespace(decodeHtmlEntities(categoryMatch?.[1] || '')),
+		paceNotes: compactWhitespace(decodeHtmlEntities(paceMatch?.[1] || '')),
+		notes: strippedBody,
 		dateBadgeMonthAbbrev: safeTrim(dateBadgeMatch?.[1]).toLowerCase(),
 		dateBadgeDayText: safeTrim(dateBadgeMatch?.[2])
 	};
@@ -359,8 +386,13 @@ export function inferGeocodeCountryCodeFromLocation(location) {
 	return '';
 }
 
-function buildEventDescription({ location, category }) {
-	return [location ? `Location: ${location}` : '', category ? `Category: ${category}` : '']
+function buildEventDescription({ location, category, paceNotes, notes }) {
+	return [
+		notes || '',
+		paceNotes ? `Pace: ${paceNotes}` : '',
+		location ? `Location: ${location}` : '',
+		category ? `Category: ${category}` : ''
+	]
 		.filter(Boolean)
 		.join('\n');
 }
@@ -480,13 +512,32 @@ function buildSeedEventFromRssItem(itemXml) {
 			? externalLink.text
 			: startLocationName;
 
+	const description = buildEventDescription({
+		location: metadata.location,
+		category: metadata.category,
+		paceNotes: metadata.paceNotes,
+		notes: metadata.notes
+	});
+	const mappedBikeIds = mapCategoryToBikeIds(metadata.category);
+	const hasSpecificMappedBike = mappedBikeIds.some((id) => id !== BIKE_OPTION_IDS.ALL_BIKES);
+	const inferredBikeIds = hasSpecificMappedBike
+		? []
+		: classifyRideBikeCategoryOptionIds(
+				{
+					title: cleanTitle,
+					description,
+					paceNotes: metadata.paceNotes,
+					externalOrganizerName
+				},
+				{ defaultToRoad: false }
+			);
+	const effectiveBikeIds = inferredBikeIds.length ? inferredBikeIds : mappedBikeIds;
+
 	const seedEvent = {
 		id: sourceEventId,
 		title: cleanTitle,
-		description: buildEventDescription({
-			location: metadata.location,
-			category: metadata.category
-		}),
+		description,
+		paceNotes: metadata.paceNotes || null,
 		location: metadata.location,
 		startLocationName,
 		venueName,
@@ -512,9 +563,13 @@ function buildSeedEventFromRssItem(itemXml) {
 		})),
 		image: metadata.imageUrl ? { url: metadata.imageUrl } : null,
 		categories: {
-			cat_L7VpwwziHgCs0DV1r7T6p: mapCategoryToBikeIds(metadata.category)
+			cat_L7VpwwziHgCs0DV1r7T6p: effectiveBikeIds
 		}
 	};
+
+	if (isNonCyclingRideEvent(seedEvent)) {
+		return null;
+	}
 
 	if (isCommercialRideTour({ ...seedEvent, category: metadata.category })) {
 		return null;
@@ -540,6 +595,10 @@ export function parseWeeklyRidesRssFeed(xmlText) {
 	};
 }
 
+/**
+ * @param {any} supabase
+ * @param {{ feedUrl?: string, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, reconcileTaxonomy?: boolean, existingOnly?: boolean, maintenance?: string | null, taxonomyCursorId?: string | null, taxonomyDbOnly?: boolean, taxonomyMaxBatches?: number | null, limit?: number | null }} [options]
+ */
 export async function importWeeklyRidesFeed(
 	supabase,
 	{
@@ -553,11 +612,50 @@ export async function importWeeklyRidesFeed(
 		skipGeocoding = false,
 		skipImageUpload = false,
 		reconcileMissingImages = false,
+		reconcileTaxonomy = false,
 		existingOnly = false,
 		maintenance = null,
+		taxonomyCursorId = null,
+		taxonomyDbOnly = false,
+		taxonomyMaxBatches = 1,
 		limit = null
 	} = {}
 ) {
+	const isTaxonomyMaintenance = maintenance === 'taxonomy';
+	const effectiveReconcileTaxonomy = Boolean(reconcileTaxonomy || isTaxonomyMaintenance);
+
+	if (isTaxonomyMaintenance && taxonomyDbOnly) {
+		const dbTaxonomy = await reconcileImportedRideTaxonomy(supabase, {
+			source: 'weeklyrides',
+			batchSize: limit || 100,
+			maxBatches: taxonomyMaxBatches || 1,
+			cursorId: taxonomyCursorId,
+			dryRun,
+			refreshMv: true
+		});
+		return {
+			feedUrl,
+			feedLastBuildDate: null,
+			feedEventCount: 0,
+			candidateEventCount: dbTaxonomy.scannedCount,
+			scannedCount: dbTaxonomy.scannedCount,
+			nextCursorId: dbTaxonomy.nextCursorId,
+			inserted: [],
+			skipped: 0,
+			skippedExisting: [],
+			skippedGeocoding: [],
+			skippedInvalid: [],
+			skippedEquivalent: [],
+			reconciledImages: [],
+			reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+			unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+			skippedClaimed: dbTaxonomy.skippedClaimed,
+			coordinatesUpdated: [],
+			mvRefreshed: dbTaxonomy.mvRefreshed,
+			maintenance
+		};
+	}
+
 	const effectiveSkipGeocoding = requireGeocoding ? false : skipGeocoding;
 	const response = await fetchPublicHttp(
 		feedUrl,
@@ -599,19 +697,23 @@ export async function importWeeklyRidesFeed(
 
 	let candidateEvents = parsedFeed.events;
 	let preSkippedExisting = [];
-	if (maintenance === 'images' || maintenance === 'geocoding') {
+	if (maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy') {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
 			parsedFeed.events.map((event) => event.id),
-			{ includeWeeklyRidesAliases: true }
+			{
+				includeWeeklyRidesAliases: true,
+				includeClaimFields: maintenance === 'taxonomy'
+			}
 		);
 		candidateEvents = parsedFeed.events.filter((event) => {
 			const existing = existingBySourceId.get(event.id);
 			if (!existing) return false;
 			if (maintenance === 'images') return !existing.hasImage && Boolean(event.image?.url);
-			return !hasCoordinates(existing);
+			if (maintenance === 'geocoding') return !hasCoordinates(existing);
+			return !existing.host_user_id && !existing.host_group_id;
 		});
-	} else if (onlyNew && !reconcileMissingImages) {
+	} else if (onlyNew && !reconcileMissingImages && !effectiveReconcileTaxonomy) {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
 			parsedFeed.events.map((event) => event.id),
@@ -623,12 +725,33 @@ export async function importWeeklyRidesFeed(
 		candidateEvents = parsedFeed.events.filter((event) => !existingBySourceId.has(event.id));
 	}
 
+	const dbTaxonomy = isTaxonomyMaintenance
+		? await reconcileImportedRideTaxonomy(supabase, {
+				source: 'weeklyrides',
+				batchSize: limit || 100,
+				maxBatches: taxonomyMaxBatches || 1,
+				cursorId: taxonomyCursorId,
+				dryRun,
+				refreshMv: true
+			})
+		: null;
+
 	if (!candidateEvents.length) {
 		return {
 			feedUrl,
 			feedLastBuildDate: parsedFeed.lastBuildDate,
 			feedEventCount: parsedFeed.events.length,
-			candidateEventCount: 0,
+			candidateEventCount: dbTaxonomy?.scannedCount ?? 0,
+			...(dbTaxonomy
+				? {
+						scannedCount: dbTaxonomy.scannedCount,
+						nextCursorId: dbTaxonomy.nextCursorId,
+						reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+						unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+						skippedClaimed: dbTaxonomy.skippedClaimed,
+						mvRefreshed: dbTaxonomy.mvRefreshed
+					}
+				: {}),
 			inserted: [],
 			skipped: 0,
 			skippedExisting: preSkippedExisting,
@@ -636,13 +759,14 @@ export async function importWeeklyRidesFeed(
 			skippedInvalid: [],
 			skippedEquivalent: [],
 			reason:
-				maintenance === 'images' || maintenance === 'geocoding'
+				maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy'
 					? `No WeeklyRides ${maintenance} maintenance work is pending.`
 					: 'No new WeeklyRides events to import.',
 			maintenance
 		};
 	}
 
+	const skipGeocodeForMaintenance = maintenance === 'images' || maintenance === 'taxonomy';
 	const importResult = await importRideSeedData(
 		supabase,
 		{ events: candidateEvents },
@@ -652,11 +776,14 @@ export async function importWeeklyRidesFeed(
 			dryRun,
 			slugPrefix,
 			limit,
-			requireGeocoding: maintenance === 'images' ? false : requireGeocoding,
-			skipGeocoding: maintenance === 'images' ? true : effectiveSkipGeocoding,
+			requireGeocoding: skipGeocodeForMaintenance ? false : requireGeocoding,
+			skipGeocoding: skipGeocodeForMaintenance ? true : effectiveSkipGeocoding,
 			skipImageUpload:
-				maintenance === 'images' ? false : maintenance === 'geocoding' || skipImageUpload,
+				maintenance === 'images'
+					? false
+					: maintenance === 'geocoding' || maintenance === 'taxonomy' || skipImageUpload,
 			reconcileMissingImages: maintenance === 'images' ? true : reconcileMissingImages,
+			reconcileTaxonomy: effectiveReconcileTaxonomy,
 			existingOnly: maintenance ? true : existingOnly,
 			updateExistingCoordinates: maintenance === 'geocoding'
 		}
@@ -667,10 +794,26 @@ export async function importWeeklyRidesFeed(
 		: [];
 	return {
 		...importResult,
+		...(dbTaxonomy
+			? {
+					scannedCount: dbTaxonomy.scannedCount,
+					nextCursorId: dbTaxonomy.nextCursorId,
+					reconciledTaxonomy: [
+						...(importResult.reconciledTaxonomy || []),
+						...dbTaxonomy.reconciledTaxonomy
+					],
+					unpublishedNonCycling: [
+						...(importResult.unpublishedNonCycling || []),
+						...dbTaxonomy.unpublishedNonCycling
+					],
+					skippedClaimed: [...(importResult.skippedClaimed || []), ...dbTaxonomy.skippedClaimed],
+					mvRefreshed: Boolean(importResult.mvRefreshed || dbTaxonomy.mvRefreshed)
+				}
+			: {}),
 		feedUrl,
 		feedLastBuildDate: parsedFeed.lastBuildDate,
 		feedEventCount: parsedFeed.events.length,
-		candidateEventCount: candidateEvents.length,
+		candidateEventCount: candidateEvents.length + (dbTaxonomy?.scannedCount ?? 0),
 		skippedExisting: [...preSkippedExisting, ...existingFromImport],
 		maintenance
 	};
