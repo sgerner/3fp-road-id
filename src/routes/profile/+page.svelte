@@ -1,8 +1,9 @@
 <script>
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
 	import IconContact from '@lucide/svelte/icons/contact';
@@ -408,6 +409,15 @@
 			window.clearTimeout(timerId);
 			window.removeEventListener('load', realignAfterNativeFragmentJump);
 		};
+	});
+
+	beforeNavigate((navigation) => {
+		guardUnsavedNavigation(navigation, {
+			shouldWarn: Boolean(currentUser?.id && hasUnsavedChanges && !saving),
+			skipSamePathname: true,
+			message:
+				'Leave without saving your profile and Emergency ID changes? Public QR scans only show saved edits.'
+		});
 	});
 
 	afterNavigate(() => {
@@ -2869,6 +2879,27 @@
 							{/if}
 
 							{#if linkedCodes.length}
+								{#if hasUnsavedChanges}
+									<div
+										class="bg-warning-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 p-4"
+										role="status"
+										data-testid="emergency-id-unsaved-banner"
+									>
+										<p class="m-0 min-w-0 flex-1 text-xs leading-snug font-bold">
+											<strong class="font-black tracking-wide uppercase">
+												Unsaved Emergency ID draft:
+											</strong>
+											Save changes before opening Responder View so public scans show your latest edits.
+										</p>
+										<button
+											type="button"
+											class="bg-surface-950 text-surface-50 hover:bg-surface-800 inline-flex min-h-11 shrink-0 items-center justify-center px-3.5 py-2 text-xs font-black tracking-wider uppercase transition"
+											onclick={() => focusScrollTarget('profile-unified-save-button')}
+										>
+											Jump to Save
+										</button>
+									</div>
+								{/if}
 								<ul
 									class="border-surface-50 divide-surface-800 m-0 list-none divide-y border-t-2 p-0"
 								>
@@ -2957,6 +2988,7 @@
 
 							<RoadIdResponderCard
 								preview={true}
+								dirty={hasUnsavedChanges}
 								code={activePreviewCode}
 								profile={liveEmergencyProfile}
 								contacts={previewContacts}

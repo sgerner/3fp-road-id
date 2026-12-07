@@ -127,6 +127,7 @@
 			{#if question.help_text}
 				<div
 					class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+					data-prose-links
 				>
 					{@html renderMarkdown(question.help_text)}
 				</div>

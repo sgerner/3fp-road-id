@@ -282,6 +282,7 @@ exit 1
 	let acceptDirectSpoof = false;
 	let acceptEdgeSpoof = false;
 	let rejectAllCfConnectingIp = false;
+	let connectUrlMode = false;
 	let edgeAntiSpoofFailureMode = 'none';
 	let sawDirectRegionCfConnectingIp = false;
 	let sawDirectRateLimitCfConnectingIp = false;
@@ -306,6 +307,19 @@ exit 1
 			return;
 		}
 		if (req.url === '/api/location/region') {
+			if (connectUrlMode) {
+				res.statusCode = 200;
+				if (!xff) {
+					res.end(JSON.stringify({ stateCode: null, source: null }));
+					return;
+				}
+				if (xff.includes('198.51.100.249')) {
+					res.end(JSON.stringify({ stateCode: 'OR', source: 'ip_lookup' }));
+					return;
+				}
+				res.end(JSON.stringify({ stateCode: 'AZ', source: 'request_header' }));
+				return;
+			}
 			const isDirectProbe =
 				!rejectAllCfConnectingIp && xff.includes('172.70.42.10') && xff.includes('203.0.113.13');
 			const isEdgeAntiSpoofProbe = !isDirectProbe && xff.includes('198.51.100.13');
@@ -472,6 +486,46 @@ exit 1
 		assert.equal(edgeSpoofAcceptedRun.code, 1);
 		assert.match(edgeSpoofAcceptedRun.stderr, /edge path accepted spoofed CF-Region-Code=ZZ/);
 		acceptEdgeSpoof = false;
+
+		// --connect-url combined with --check-container verifies both container env/loopback and direct ingress
+		acceptDirectSpoof = false;
+		connectUrlMode = true;
+		const connectWithContainerPass = await runIngressScript([
+			'--connect-url',
+			localTarget,
+			'--hosts',
+			'3fp.org',
+			'--forwarded-proto',
+			'https',
+			'--check-container',
+			'3fp-web',
+			'--skip-header-matrix'
+		]);
+		assert.equal(
+			connectWithContainerPass.code,
+			0,
+			`Expected --connect-url + --check-container to pass, stderr: ${connectWithContainerPass.stderr}`
+		);
+		assert.match(connectWithContainerPass.stdout, /\[PASS\] container-probe\s+container=3fp-web/);
+		assert.match(connectWithContainerPass.stdout, /\[PASS\] direct-bypass/);
+
+		const connectWithContainerFail = await runIngressScript(
+			[
+				'--connect-url',
+				localTarget,
+				'--hosts',
+				'3fp.org',
+				'--forwarded-proto',
+				'https',
+				'--check-container',
+				'3fp-web',
+				'--skip-header-matrix'
+			],
+			{ MOCK_MISSING_XFF_DEPTH: '1' }
+		);
+		assert.equal(connectWithContainerFail.code, 1);
+		assert.match(connectWithContainerFail.stderr, /missing XFF_DEPTH=2/);
+		connectUrlMode = false;
 
 		// Regression detection when direct origin accepts spoofed headers or container misses XFF_DEPTH=2
 		acceptDirectSpoof = true;

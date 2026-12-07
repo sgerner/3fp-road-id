@@ -76,7 +76,7 @@
 
 	const groupLogoSrc = $derived(
 		data.group?.logo_url
-			? optimizedImageUrl(data.group.logo_url, { width: 160, height: 160, quality: 68 })
+			? optimizedImageUrl(data.group.logo_url, { width: 128, height: 128, quality: 68 })
 			: ''
 	);
 	const showGroupLogo = $derived(Boolean(groupLogoSrc && !failedImageUrls[groupLogoSrc]));

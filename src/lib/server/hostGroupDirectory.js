@@ -1,11 +1,5 @@
-import {
-	fetchAllGroupDirectoryRows,
-	fetchUserManagedGroupIds,
-	loadHostGroupDirectoryCore
-} from '#lib/server/hostGroupDirectoryCore.js';
+import { loadHostGroupDirectoryCore } from '#lib/server/hostGroupDirectoryCore.js';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient.js';
-
-export { fetchAllGroupDirectoryRows, fetchUserManagedGroupIds };
 
 /**
  * @param {Parameters<typeof loadHostGroupDirectoryCore>[0]} [options]

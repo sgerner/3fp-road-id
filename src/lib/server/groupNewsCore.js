@@ -459,6 +459,7 @@ export async function getGroupNewsPostById(
 	};
 }
 
+/** @internal */
 export async function listGroupUpdateEmailRecipients(
 	supabase,
 	groupId,
@@ -539,6 +540,7 @@ export async function countGroupUpdateEmailRecipients(
 	return recipients.length;
 }
 
+/** @internal */
 export async function buildGroupUpdateEmailSnapshot({
 	group,
 	post,
@@ -1402,6 +1404,7 @@ export async function processQueuedGroupUpdateEmails(
 	};
 }
 
+/** @internal */
 export async function renderGroupUpdateEmailContent(emailCampaign) {
 	const audienceFilters =
 		emailCampaign?.audience_filters && typeof emailCampaign.audience_filters === 'object'
