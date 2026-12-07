@@ -1429,7 +1429,7 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			// Reorder `a_2Fb` earlier (`[home, a_2Fb, a/b]`) and verify unique IDs + reciprocal ARIA wiring
 			await page
 				.locator('#presence-site-page-panel-a_005f2Fb')
-				.getByRole('button', { name: 'Earlier' })
+				.getByRole('button', { name: /Move up.*Encoded Page/i })
 				.click();
 			const afterMoveEarlierSnapshot = await assertTabListContract(page, nestedPagesTablist);
 			const afterMoveEarlierTabIds = afterMoveEarlierSnapshot.tabs.map((tab) => tab.id);
@@ -1449,11 +1449,11 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			);
 			await assertRovingKeyboardNavigation(page, nestedPagesTablist, afterMoveEarlierTabIds);
 
-			// Select `a_2Fb` again and move Later (`[home, a/b, a_2Fb]`) and re-verify reciprocal ARIA wiring
+			// Select `a_2Fb` again and move later (`[home, a/b, a_2Fb]`) and re-verify reciprocal ARIA wiring
 			await page.locator('#presence-site-page-tab-a_005f2Fb').click();
 			await page
 				.locator('#presence-site-page-panel-a_005f2Fb')
-				.getByRole('button', { name: 'Later' })
+				.getByRole('button', { name: /Move down.*Encoded Page/i })
 				.click();
 			const afterMoveLaterSnapshot = await assertTabListContract(page, nestedPagesTablist);
 			assert.deepEqual(
