@@ -391,7 +391,6 @@ test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWor
 	);
 });
 
-
 test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail workdays while preserving multi-sport cycling events', () => {
 	assert.equal(
 		isNonCyclingRideEvent({
