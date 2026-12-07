@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
+import {
+	focusScrollTarget,
+	isElementVisibleAndFocusable,
+	observeFocusEviction
+} from '#lib/client/focusTarget.js';
+import { rankContainerFocusFallbacks } from '#lib/ui/formControlHelpers.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -86,6 +91,7 @@ test('focusTarget.js stays free of $app/* imports and is re-exported from naviga
 	);
 	assert.match(navigationSource, /\bfocusScrollTarget\b/);
 	assert.match(navigationSource, /\bisElementVisibleAndFocusable\b/);
+	assert.match(navigationSource, /\bobserveFocusEviction\b/);
 });
 
 test('focusScrollTarget opens ancestor <details> and focuses child <summary> when target is <details>', () => {
@@ -366,4 +372,379 @@ test('focusScrollTarget clears fixed parent microsite headers for same-origin if
 	assert.doesNotThrow(() => {
 		focusScrollTarget(calendarWrap, { doc: childDoc, win: crossOriginWin });
 	});
+});
+
+/**
+ * Helper to create an interactive mock document + MutationObserver for `observeFocusEviction` tests.
+ */
+function createObserverTestEnv() {
+	const body = createMockElement('body');
+	body.isConnected = true;
+
+	/** @type {Map<string, Set<(event: any) => void>>} */
+	const listeners = new Map();
+	/** @type {Array<() => void>} */
+	const microtasks = [];
+	/** @type {{ callback: (() => void) | null, observedTarget: any, observedOptions: any, disconnected: boolean }} */
+	const observerState = {
+		callback: null,
+		observedTarget: null,
+		observedOptions: null,
+		disconnected: false
+	};
+
+	class MockMutationObserver {
+		/** @param {() => void} cb */
+		constructor(cb) {
+			observerState.callback = cb;
+			observerState.disconnected = false;
+		}
+		/**
+		 * @param {any} target
+		 * @param {any} opts
+		 */
+		observe(target, opts) {
+			observerState.observedTarget = target;
+			observerState.observedOptions = opts;
+		}
+		disconnect() {
+			observerState.disconnected = true;
+		}
+	}
+
+	/** @type {any} */
+	const doc = {
+		body,
+		documentElement: createMockElement('html'),
+		activeElement: body,
+		/**
+		 * @param {string} type
+		 * @param {(event: any) => void} fn
+		 */
+		addEventListener(type, fn) {
+			if (!listeners.has(type)) listeners.set(type, new Set());
+			listeners.get(type)?.add(fn);
+		},
+		/**
+		 * @param {string} type
+		 * @param {(event: any) => void} fn
+		 */
+		removeEventListener(type, fn) {
+			listeners.get(type)?.delete(fn);
+		},
+		/**
+		 * @param {string} type
+		 * @param {any} event
+		 */
+		dispatch(type, event = {}) {
+			for (const fn of listeners.get(type) ?? []) {
+				fn(event);
+			}
+		},
+		/** @param {string} selector */
+		querySelector(selector) {
+			const cleanId = selector.startsWith('#') ? selector.slice(1) : '';
+			/** @type {any[]} */
+			const stack = [...body.children];
+			while (stack.length) {
+				const node = stack.shift();
+				if (cleanId && node.id === cleanId) return node;
+				if (node.children?.length) stack.push(...node.children);
+			}
+			return null;
+		},
+		/** @param {string} id */
+		getElementById(id) {
+			return doc.querySelector(`#${id}`);
+		}
+	};
+
+	/**
+	 * Wire focus() on a mock element to update doc.activeElement and emit focusin.
+	 * @param {any} el
+	 */
+	function wireElement(el) {
+		el.isConnected = true;
+		el.querySelector = (selector) => {
+			const cleanId = selector.startsWith('#') ? selector.slice(1) : '';
+			/** @type {any[]} */
+			const stack = [...el.children];
+			while (stack.length) {
+				const node = stack.shift();
+				if (cleanId && node.id === cleanId) return node;
+				if (node.children?.length) stack.push(...node.children);
+			}
+			return null;
+		};
+		const origFocus = el.focus;
+		el.focus = (opts) => {
+			origFocus(opts);
+			doc.activeElement = el;
+			doc.dispatch('focusin', { target: el });
+		};
+		return el;
+	}
+
+	/**
+	 * @param {any} parent
+	 * @param {any} child
+	 */
+	function detach(parent, child) {
+		const idx = parent.children.indexOf(child);
+		if (idx !== -1) parent.children.splice(idx, 1);
+		child.parentElement = null;
+		child.isConnected = false;
+		if (doc.activeElement === child) {
+			doc.activeElement = body;
+		}
+	}
+
+	function triggerMutation() {
+		observerState.callback?.();
+		while (microtasks.length) {
+			const fn = microtasks.shift();
+			fn?.();
+		}
+	}
+
+	const win = {
+		getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+		matchMedia: () => ({ matches: true })
+	};
+
+	return {
+		body,
+		doc,
+		win,
+		observerState,
+		MockMutationObserver,
+		scheduleMicrotask: (/** @type {() => void} */ cb) => microtasks.push(cb),
+		wireElement,
+		detach,
+		triggerMutation,
+		listeners
+	};
+}
+
+test('rankContainerFocusFallbacks prioritizes paired input/select in search and filter containers', () => {
+	const searchInput = createMockElement('input', {
+		id: 'ride-search',
+		attrs: { type: 'search', 'aria-label': 'Search rides' }
+	});
+	const countrySelect = createMockElement('select', {
+		id: 'ride-country',
+		attrs: { 'aria-label': 'Country' }
+	});
+	const submitBtn = createMockElement('button', {
+		id: 'run-search',
+		attrs: { 'aria-label': 'Run ride search' }
+	});
+
+	const inputCandidates = [submitBtn, countrySelect, searchInput];
+	const ranked = rankContainerFocusFallbacks(inputCandidates, {
+		containerTag: 'DIV',
+		containerClass: 'search-bar',
+		triggerTag: 'BUTTON',
+		triggerLabel: 'Clear search',
+		siblingIndex: 1
+	});
+
+	assert.equal(ranked[0], searchInput);
+	assert.equal(ranked[1], countrySelect);
+	assert.equal(ranked[2], submitBtn);
+	// Must not mutate caller array
+	assert.deepEqual(inputCandidates, [submitBtn, countrySelect, searchInput]);
+});
+
+test('rankContainerFocusFallbacks prioritizes surviving same-index button in list containers', () => {
+	const row0Remove = createMockElement('button', {
+		id: 'rm-0',
+		attrs: { 'aria-label': 'Remove Jersey' }
+	});
+	const row1Remove = createMockElement('button', {
+		id: 'rm-1',
+		attrs: { 'aria-label': 'Remove Cap' }
+	});
+	const row2Remove = createMockElement('button', {
+		id: 'rm-2',
+		attrs: { 'aria-label': 'Remove Socks' }
+	});
+
+	// Removing middle row at siblingIndex 1 -> surviving slot 1 (row1Remove) ranks first
+	const rankedMiddle = rankContainerFocusFallbacks([row0Remove, row1Remove, row2Remove], {
+		containerTag: 'UL',
+		triggerTag: 'BUTTON',
+		triggerLabel: 'Remove Bottle',
+		siblingIndex: 1
+	});
+	assert.equal(rankedMiddle[0], row1Remove);
+
+	// Removing last row at siblingIndex 5 (out of bounds for 2 survivors) -> clamps to last survivor
+	const rankedLast = rankContainerFocusFallbacks([row0Remove, row1Remove], {
+		containerTag: 'UL',
+		triggerTag: 'BUTTON',
+		triggerLabel: 'Remove Socks',
+		siblingIndex: 5
+	});
+	assert.equal(rankedLast[0], row1Remove);
+});
+
+test('observeFocusEviction recovers focus on DOM unmount and disabled toggle with scroll: false', () => {
+	const env = createObserverTestEnv();
+	const searchWrap = env.wireElement(createMockElement('div'));
+	searchWrap.className = 'search-input-wrap';
+	const searchInput = env.wireElement(
+		createMockElement('input', { id: 'q', attrs: { type: 'search' } })
+	);
+	const clearBtn = env.wireElement(
+		createMockElement('button', { id: 'clear', attrs: { 'aria-label': 'Clear search' } })
+	);
+	const submitBtn = env.wireElement(
+		createMockElement('button', { id: 'submit', attrs: { 'aria-label': 'Run search' } })
+	);
+	searchWrap.appendChild(searchInput);
+	searchWrap.appendChild(clearBtn);
+	searchWrap.appendChild(submitBtn);
+	env.body.appendChild(searchWrap);
+
+	const cleanup = observeFocusEviction(env.doc, {
+		win: env.win,
+		MutationObserverImpl: env.MockMutationObserver,
+		scheduleMicrotask: env.scheduleMicrotask
+	});
+
+	assert.equal(env.observerState.observedTarget, env.body);
+	assert.deepEqual(env.observerState.observedOptions, {
+		childList: true,
+		subtree: true,
+		attributes: true,
+		attributeFilter: ['disabled', 'hidden', 'inert']
+	});
+
+	// 1. Unmount active clear button -> recovers to paired search input with preventScroll: true and no scrollIntoView
+	clearBtn.focus();
+	env.doc.dispatch('keydown', { key: 'Enter' });
+	env.detach(searchWrap, clearBtn);
+	env.triggerMutation();
+
+	assert.equal(env.doc.activeElement, searchInput);
+	assert.deepEqual(searchInput.focusCalls, [{ preventScroll: true }]);
+	assert.deepEqual(searchInput.scrollCalls, []);
+
+	// 2. Self-disabling "Add option" button -> recovers to paired draft input
+	const draftRow = env.wireElement(createMockElement('div'));
+	const draftInput = env.wireElement(
+		createMockElement('input', { id: 'draft', attrs: { type: 'text' } })
+	);
+	const addBtn = env.wireElement(
+		createMockElement('button', { id: 'add-opt', attrs: { 'aria-label': 'Add option' } })
+	);
+	draftRow.appendChild(draftInput);
+	draftRow.appendChild(addBtn);
+	env.body.appendChild(draftRow);
+
+	addBtn.focus();
+	addBtn.disabled = true;
+	addBtn.setAttribute('disabled', '');
+	env.doc.activeElement = env.body;
+	env.triggerMutation();
+
+	assert.equal(env.doc.activeElement, draftInput);
+	assert.deepEqual(draftInput.focusCalls, [{ preventScroll: true }]);
+	assert.deepEqual(draftInput.scrollCalls, []);
+
+	cleanup();
+	assert.equal(env.observerState.disconnected, true);
+	assert.equal(env.listeners.get('focusin')?.size ?? 0, 0);
+	assert.equal(env.listeners.get('keydown')?.size ?? 0, 0);
+	assert.equal(env.listeners.get('pointerdown')?.size ?? 0, 0);
+});
+
+test('observeFocusEviction respects intentional focus transfers, data-focus-fallback, open/closed dialogs, and shouldSkip', () => {
+	const env = createObserverTestEnv();
+
+	// 1. Intentional focus transfer: handler moves focus to customTarget before microtask runs
+	const bar = env.wireElement(createMockElement('div'));
+	const trigger = env.wireElement(createMockElement('button', { id: 'trigger' }));
+	const sibling = env.wireElement(createMockElement('button', { id: 'sibling' }));
+	const intentionalTarget = env.wireElement(createMockElement('button', { id: 'intentional' }));
+	bar.appendChild(trigger);
+	bar.appendChild(sibling);
+	env.body.appendChild(bar);
+	env.body.appendChild(intentionalTarget);
+
+	let skipFlag = false;
+	const cleanup = observeFocusEviction(env.doc, {
+		win: env.win,
+		shouldSkip: () => skipFlag,
+		MutationObserverImpl: env.MockMutationObserver,
+		scheduleMicrotask: env.scheduleMicrotask
+	});
+
+	trigger.focus();
+	env.detach(bar, trigger);
+	intentionalTarget.focus();
+	env.triggerMutation();
+	assert.equal(env.doc.activeElement, intentionalTarget);
+	assert.equal(sibling.focusCalls.length, 0);
+
+	// 2. Explicit data-focus-fallback="#custom-heading" on trigger
+	const customHeading = env.wireElement(createMockElement('h2', { id: 'custom-heading' }));
+	const customBtn = env.wireElement(
+		createMockElement('button', {
+			id: 'custom-btn',
+			attrs: { 'data-focus-fallback': '#custom-heading' }
+		})
+	);
+	bar.appendChild(customBtn);
+	env.body.appendChild(customHeading);
+
+	customBtn.focus();
+	env.detach(bar, customBtn);
+	env.triggerMutation();
+	assert.equal(env.doc.activeElement, customHeading);
+	assert.equal(customHeading.getAttribute('tabindex'), '-1');
+
+	// 3. Open <dialog> containment (WCAG F85): never escape to outside controls, even if data-focus-fallback points outside
+	const dialog = env.wireElement(
+		createMockElement('dialog', { id: 'mobile-cart-dialog', open: true, attrs: { open: '' } })
+	);
+	const closeCartBtn = env.wireElement(
+		createMockElement('button', { id: 'close-cart', attrs: { 'aria-label': 'Close cart' } })
+	);
+	const removeCartItemBtn = env.wireElement(
+		createMockElement('button', {
+			id: 'remove-item',
+			attrs: { 'aria-label': 'Remove item', 'data-focus-fallback': '#intentional' }
+		})
+	);
+	dialog.appendChild(closeCartBtn);
+	dialog.appendChild(removeCartItemBtn);
+	env.body.appendChild(dialog);
+
+	removeCartItemBtn.focus();
+	env.detach(dialog, removeCartItemBtn);
+	env.triggerMutation();
+	assert.equal(env.doc.activeElement, closeCartBtn);
+
+	// 4. Closed <dialog>: observer skips recovery so dialog onclose / handleDayModalClose can restore focus
+	const focusCallsBeforeClose = intentionalTarget.focusCalls.length;
+	closeCartBtn.focus();
+	dialog.open = false;
+	dialog.hasAttribute = (name) => name !== 'open' && false;
+	env.doc.activeElement = env.body;
+	env.triggerMutation();
+	assert.equal(env.doc.activeElement, env.body);
+	assert.equal(intentionalTarget.focusCalls.length, focusCallsBeforeClose);
+
+	// 5. shouldSkip() returning true (non-shallow navigation) skips recovery
+	const navBtn = env.wireElement(createMockElement('button', { id: 'nav-btn' }));
+	bar.appendChild(navBtn);
+	navBtn.focus();
+	skipFlag = true;
+	env.detach(bar, navBtn);
+	env.triggerMutation();
+	assert.equal(env.doc.activeElement, env.body);
+
+	cleanup();
 });

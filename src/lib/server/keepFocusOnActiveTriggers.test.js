@@ -488,10 +488,13 @@ async function getFocusHarness() {
 			'virtual:focus-harness-entry': `
 				import { mount } from 'svelte';
 				import '/src/app.css';
+				import { observeFocusEviction } from '/src/lib/client/focusTarget.js';
 				import ArchiveShell from 'virtual:ArchiveShell.svelte';
 				import GroupsShell from 'virtual:GroupsShell.svelte';
 				import RideShell from 'virtual:RideShell.svelte';
 				import WidgetFrameShell from 'virtual:WidgetFrameShell.svelte';
+
+				observeFocusEviction(document);
 
 				const pathname = window.location.pathname;
 				const ShellComponent = pathname.startsWith('/ride/widget/frame')
@@ -1207,6 +1210,185 @@ for (const browserKind of /** @type {const} */ (['chromium', 'firefox'])) {
 			});
 			assert.equal(afterMicroPrevUnmount.insideNav, true);
 			assert.equal(afterMicroPrevUnmount.text, 'Older updates');
+		} finally {
+			await context.close();
+		}
+	});
+
+	test(`[${browserKind}] root focus eviction observer restores focus on /ride, /ride/widget/frame, list removals, disabled buttons, and open dialogs`, async (t) => {
+		const browser = await getSharedBrowserOrSkip(t, browserKind);
+		if (!browser) return;
+		const harness = await getFocusHarness();
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		try {
+			const page = await context.newPage();
+
+			// 1. /ride: Clear search unmounts -> focus restores to search input (not document.body)
+			await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+			const rideSearchInputSel = 'input[placeholder*="Search by title"]';
+			await page.fill(rideSearchInputSel, 'Tempe');
+			const rideClearSearchSel = 'button[aria-label="Clear search"]';
+			await page.waitForSelector(rideClearSearchSel);
+			await page.focus(rideClearSearchSel);
+			await page.keyboard.press('Enter');
+			await page.waitForFunction(
+				() => !document.querySelector('button[aria-label="Clear search"]')
+			);
+
+			const afterRideClearSearch = await page.evaluate((sel) => {
+				const input = document.querySelector(sel);
+				return {
+					activeTag: document.activeElement?.tagName,
+					isBody: document.activeElement === document.body,
+					isSearchInput: document.activeElement === input
+				};
+			}, rideSearchInputSel);
+			assert.equal(afterRideClearSearch.isBody, false);
+			assert.equal(
+				afterRideClearSearch.isSearchInput,
+				true,
+				'expected /ride Clear search unmount to restore focus to paired search input'
+			);
+
+			// 2. /ride: Clear filters unmounts -> focus restores inside filter bar input/select
+			await page.selectOption('select[aria-label="Country"]', 'US');
+			const clearFiltersBtn = page.locator('button', { hasText: 'Clear filters' });
+			await clearFiltersBtn.waitFor({ state: 'visible' });
+			await clearFiltersBtn.focus();
+			await page.keyboard.press('Enter');
+			await clearFiltersBtn.waitFor({ state: 'detached' });
+
+			const afterRideClearFilters = await page.evaluate(() => {
+				const active = document.activeElement;
+				return {
+					isBody: active === document.body,
+					tag: active?.tagName
+				};
+			});
+			assert.equal(afterRideClearFilters.isBody, false);
+			assert.ok(
+				afterRideClearFilters.tag === 'INPUT' || afterRideClearFilters.tag === 'SELECT',
+				`expected /ride Clear filters unmount to restore focus to input/select, got ${afterRideClearFilters.tag}`
+			);
+
+			// 3. /ride/widget/frame: Clear search unmounts -> focus restores to widget search input
+			await page.goto(`${harness.baseUrl}/ride/widget/frame`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+			const widgetFilterToggle = page.locator('button', { hasText: 'Filter' }).first();
+			if ((await widgetFilterToggle.count()) > 0) {
+				await widgetFilterToggle.click();
+			}
+			const widgetSearchInputSel = '.search-input-wrap input';
+			await page.waitForSelector(widgetSearchInputSel);
+			await page.fill(widgetSearchInputSel, 'Tempe');
+			const widgetClearSel = '.search-input-wrap button[aria-label="Clear search"]';
+			await page.waitForSelector(widgetClearSel);
+			await page.focus(widgetClearSel);
+			await page.keyboard.press('Enter');
+			await page.waitForFunction(
+				() => !document.querySelector('.search-input-wrap button[aria-label="Clear search"]')
+			);
+
+			const afterWidgetClearSearch = await page.evaluate((sel) => {
+				const input = document.querySelector(sel);
+				return {
+					isBody: document.activeElement === document.body,
+					isSearchInput: document.activeElement === input
+				};
+			}, widgetSearchInputSel);
+			assert.equal(afterWidgetClearSearch.isBody, false);
+			assert.equal(
+				afterWidgetClearSearch.isSearchInput,
+				true,
+				'expected /ride/widget/frame Clear search unmount to restore focus to widget search input'
+			);
+
+			// 4. Open <dialog> cart line removal + list same-index recovery + self-disabling button
+			const dialogAndListResult = await page.evaluate(async () => {
+				// Self-disabling "Add option" button next to draft input
+				const draftWrap = document.createElement('div');
+				const draftInput = document.createElement('input');
+				draftInput.id = 'test-draft-input';
+				const addBtn = document.createElement('button');
+				addBtn.type = 'button';
+				addBtn.textContent = 'Add option';
+				addBtn.addEventListener('click', () => {
+					addBtn.disabled = true;
+				});
+				draftWrap.append(draftInput, addBtn);
+				document.body.appendChild(draftWrap);
+				addBtn.focus();
+				addBtn.click();
+				await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+				const focusedAfterDisable = document.activeElement?.id ?? null;
+				draftWrap.remove();
+
+				// Open <dialog> with 2 cart rows -> deleting row 1 focuses row 2 Remove; deleting row 2 stays inside dialog (Close cart)
+				const dialog = document.createElement('dialog');
+				dialog.id = 'test-mobile-cart-dialog';
+				const closeBtn = document.createElement('button');
+				closeBtn.id = 'test-close-cart';
+				closeBtn.type = 'button';
+				closeBtn.textContent = 'Close';
+				closeBtn.setAttribute('aria-label', 'Close cart');
+				const ul = document.createElement('ul');
+				const li1 = document.createElement('li');
+				const rm1 = document.createElement('button');
+				rm1.id = 'test-remove-1';
+				rm1.type = 'button';
+				rm1.textContent = 'Remove';
+				rm1.setAttribute('aria-label', 'Remove Jersey');
+				rm1.addEventListener('click', () => li1.remove());
+				li1.appendChild(rm1);
+
+				const li2 = document.createElement('li');
+				const rm2 = document.createElement('button');
+				rm2.id = 'test-remove-2';
+				rm2.type = 'button';
+				rm2.textContent = 'Remove';
+				rm2.setAttribute('aria-label', 'Remove Cap');
+				rm2.addEventListener('click', () => {
+					li2.remove();
+					ul.remove();
+				});
+				li2.appendChild(rm2);
+
+				ul.append(li1, li2);
+				dialog.append(closeBtn, ul);
+				document.body.appendChild(dialog);
+				dialog.showModal();
+
+				rm1.focus();
+				rm1.click();
+				await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+				const focusedAfterFirstRemove = document.activeElement?.id ?? null;
+				const insideDialogAfterFirst = dialog.contains(document.activeElement);
+
+				rm2.click();
+				await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+				const focusedAfterLastRemove = document.activeElement?.id ?? null;
+				const insideDialogAfterLast = dialog.contains(document.activeElement);
+
+				dialog.close();
+				dialog.remove();
+
+				return {
+					focusedAfterDisable,
+					focusedAfterFirstRemove,
+					insideDialogAfterFirst,
+					focusedAfterLastRemove,
+					insideDialogAfterLast
+				};
+			});
+
+			assert.equal(dialogAndListResult.focusedAfterDisable, 'test-draft-input');
+			assert.equal(dialogAndListResult.focusedAfterFirstRemove, 'test-remove-2');
+			assert.equal(dialogAndListResult.insideDialogAfterFirst, true);
+			assert.equal(dialogAndListResult.focusedAfterLastRemove, 'test-close-cart');
+			assert.equal(dialogAndListResult.insideDialogAfterLast, true);
 		} finally {
 			await context.close();
 		}

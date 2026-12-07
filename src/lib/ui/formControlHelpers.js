@@ -114,6 +114,266 @@ export function shouldCloseComboboxOnWindowClick(container, target) {
 	}
 }
 
+const FOCUS_FALLBACK_PRIMARY_INPUT_TYPES = new Set([
+	'',
+	'text',
+	'search',
+	'email',
+	'tel',
+	'url',
+	'number',
+	'date',
+	'datetime-local',
+	'month',
+	'time',
+	'week',
+	'password'
+]);
+
+const FOCUS_FALLBACK_LIST_TAGS = new Set(['UL', 'OL', 'TBODY', 'TABLE', 'DL']);
+const FOCUS_FALLBACK_LIST_ROLES = new Set(['list', 'listbox', 'grid', 'tree', 'menu', 'tablist']);
+const FOCUS_FALLBACK_SEARCH_FILTER_PATTERN = /\b(search|filter|query|find|lookup|clear|reset)\b/i;
+const FOCUS_FALLBACK_CLEAR_TRIGGER_PATTERN =
+	/\b(clear|reset|show all|hide results|add option|add choice|remove club|remove filter)\b/i;
+const FOCUS_FALLBACK_DESTRUCTIVE_TRIGGER_PATTERN = /\b(remove|delete|trash|discard)\b/i;
+
+/**
+ * @param {any} candidate
+ * @returns {{
+ *   tag: string;
+ *   type: string;
+ *   role: string;
+ *   label: string;
+ *   isSearchInput: boolean;
+ *   isPrimaryInput: boolean;
+ *   isSelect: boolean;
+ *   isButtonLike: boolean;
+ *   isLink: boolean;
+ * }}
+ */
+function describeFocusFallbackCandidate(candidate) {
+	const rawTag = candidate?.tagName ?? candidate?.nodeName ?? candidate?.tag ?? '';
+	const tag = String(rawTag).toUpperCase();
+	const rawType =
+		typeof candidate?.getAttribute === 'function'
+			? (candidate.getAttribute('type') ?? candidate.type ?? '')
+			: (candidate?.type ?? '');
+	const type = String(rawType).trim().toLowerCase();
+	const rawRole =
+		typeof candidate?.getAttribute === 'function'
+			? (candidate.getAttribute('role') ?? candidate.role ?? '')
+			: (candidate?.role ?? '');
+	const role = String(rawRole).trim().toLowerCase();
+	const ariaLabel =
+		typeof candidate?.getAttribute === 'function'
+			? (candidate.getAttribute('aria-label') ?? '')
+			: (candidate?.ariaLabel ?? candidate?.label ?? '');
+	const text = typeof candidate?.textContent === 'string' ? candidate.textContent : '';
+	const label = String(ariaLabel || text || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const isSearchInput =
+		tag === 'INPUT' && (type === 'search' || role === 'searchbox' || role === 'combobox');
+	const isPrimaryInput =
+		(tag === 'INPUT' && FOCUS_FALLBACK_PRIMARY_INPUT_TYPES.has(type)) || tag === 'TEXTAREA';
+	const isSelect = tag === 'SELECT';
+	const isButtonLike =
+		tag === 'BUTTON' ||
+		role === 'button' ||
+		(tag === 'INPUT' && (type === 'button' || type === 'submit' || type === 'reset'));
+	const isLink = tag === 'A' || role === 'link';
+
+	return {
+		tag,
+		type,
+		role,
+		label,
+		isSearchInput,
+		isPrimaryInput,
+		isSelect,
+		isButtonLike,
+		isLink
+	};
+}
+
+/**
+ * @param {any} snapshot
+ * @param {ReturnType<typeof describeFocusFallbackCandidate>[]} described
+ * @returns {'search' | 'filter' | 'list' | 'generic'}
+ */
+function resolveContainerFallbackKind(snapshot, described) {
+	const explicitKind = String(snapshot?.containerKind ?? '')
+		.trim()
+		.toLowerCase();
+	if (explicitKind === 'search' || explicitKind === 'filter' || explicitKind === 'list') {
+		return explicitKind;
+	}
+
+	const containerTag = String(snapshot?.containerTag ?? '').toUpperCase();
+	const containerRole = String(snapshot?.containerRole ?? '')
+		.trim()
+		.toLowerCase();
+	const containerHints = [
+		snapshot?.containerLabel ?? '',
+		snapshot?.containerClass ?? '',
+		snapshot?.containerId ?? ''
+	]
+		.map((part) => String(part))
+		.join(' ');
+	const triggerLabel = String(snapshot?.triggerLabel ?? '').trim();
+
+	if (FOCUS_FALLBACK_LIST_TAGS.has(containerTag) || FOCUS_FALLBACK_LIST_ROLES.has(containerRole)) {
+		return 'list';
+	}
+
+	const hasInputOrSelect = described.some((item) => item.isPrimaryInput || item.isSelect);
+
+	if (
+		containerTag === 'SEARCH' ||
+		containerRole === 'search' ||
+		containerTag === 'LABEL' ||
+		containerTag === 'FORM' ||
+		FOCUS_FALLBACK_SEARCH_FILTER_PATTERN.test(containerHints)
+	) {
+		if (hasInputOrSelect) {
+			return /\bsearch\b/i.test(containerHints) ||
+				containerTag === 'SEARCH' ||
+				containerRole === 'search'
+				? 'search'
+				: 'filter';
+		}
+	}
+
+	if (hasInputOrSelect && FOCUS_FALLBACK_CLEAR_TRIGGER_PATTERN.test(triggerLabel)) {
+		return /\bsearch\b/i.test(triggerLabel) ? 'search' : 'filter';
+	}
+
+	if (
+		described.length > 0 &&
+		described.every((item) => item.isButtonLike || item.isLink) &&
+		FOCUS_FALLBACK_DESTRUCTIVE_TRIGGER_PATTERN.test(triggerLabel)
+	) {
+		return 'list';
+	}
+
+	return 'generic';
+}
+
+/**
+ * Ranks surviving focusable candidates inside a container after an active control
+ * unmounts or becomes disabled/hidden/inert.
+ *
+ * - In search/filter containers, prioritizes paired `input` (especially search/text)
+ *   and `select` controls over sibling buttons.
+ * - In list containers, prioritizes surviving buttons/controls closest to the
+ *   recorded `siblingIndex`.
+ *
+ * @template T
+ * @param {readonly T[]} candidates
+ * @param {{
+ *   containerKind?: 'search' | 'filter' | 'list' | 'dialog' | 'toolbar' | 'generic' | string;
+ *   containerTag?: string;
+ *   containerRole?: string;
+ *   containerLabel?: string;
+ *   containerClass?: string;
+ *   containerId?: string;
+ *   triggerTag?: string;
+ *   triggerLabel?: string;
+ *   siblingIndex?: number;
+ * }} [snapshot]
+ * @returns {T[]}
+ */
+export function rankContainerFocusFallbacks(candidates, snapshot = {}) {
+	if (!Array.isArray(candidates) || candidates.length === 0) {
+		return [];
+	}
+
+	const described = candidates.map((candidate) => describeFocusFallbackCandidate(candidate));
+	const containerKind = resolveContainerFallbackKind(snapshot, described);
+	const rawSiblingIndex = Number(snapshot?.siblingIndex);
+	const hasSiblingIndex = Number.isFinite(rawSiblingIndex) && rawSiblingIndex >= 0;
+	const clampedTargetIndex = hasSiblingIndex
+		? Math.min(Math.trunc(rawSiblingIndex), Math.max(0, candidates.length - 1))
+		: 0;
+	const triggerTag = String(snapshot?.triggerTag ?? '').toUpperCase();
+	const triggerLabel = String(snapshot?.triggerLabel ?? '').trim();
+	const triggerIsDestructive = FOCUS_FALLBACK_DESTRUCTIVE_TRIGGER_PATTERN.test(triggerLabel);
+	const triggerIsClearOrDraft = FOCUS_FALLBACK_CLEAR_TRIGGER_PATTERN.test(triggerLabel);
+
+	const scored = candidates.map((candidate, index) => {
+		const info = described[index];
+		const distance = Math.abs(index - clampedTargetIndex);
+		let score = 0;
+
+		if (containerKind === 'search' || containerKind === 'filter') {
+			if (info.isSearchInput) {
+				score += 400;
+			} else if (info.isPrimaryInput) {
+				score += 350;
+			} else if (info.isSelect) {
+				score += 300;
+			} else if (info.tag === 'INPUT') {
+				score += 200;
+			} else if (info.isButtonLike) {
+				score += 100;
+			} else if (info.isLink) {
+				score += 80;
+			} else {
+				score += 50;
+			}
+			// Prefer earlier primary controls in search/filter bars, with gentle proximity tie-break.
+			score -= index * 2;
+		} else if (containerKind === 'list') {
+			if (info.isButtonLike) {
+				score += 300;
+			} else if (info.isLink) {
+				score += 220;
+			} else if (info.isPrimaryInput || info.isSelect) {
+				score += 180;
+			} else {
+				score += 100;
+			}
+			if (triggerTag && info.tag === triggerTag) {
+				score += 30;
+			}
+			if (triggerIsDestructive && FOCUS_FALLBACK_DESTRUCTIVE_TRIGGER_PATTERN.test(info.label)) {
+				score += 25;
+			}
+			// Strongly prefer the surviving control at the recorded sibling index.
+			score -= distance * 40;
+			if (index === clampedTargetIndex) {
+				score += 35;
+			}
+		} else {
+			if (triggerIsClearOrDraft && (info.isSearchInput || info.isPrimaryInput || info.isSelect)) {
+				score += 300;
+			} else if (info.isButtonLike || info.isPrimaryInput || info.isSelect) {
+				score += 200;
+			} else if (info.isLink) {
+				score += 150;
+			} else {
+				score += 100;
+			}
+			if (triggerTag && info.tag === triggerTag) {
+				score += 15;
+			}
+			score -= distance * 25;
+			if (index === clampedTargetIndex) {
+				score += 20;
+			}
+		}
+
+		return { candidate, index, score };
+	});
+
+	scored.sort((a, b) => {
+		if (b.score !== a.score) return b.score - a.score;
+		return a.index - b.index;
+	});
+
+	return scored.map((entry) => entry.candidate);
+}
+
 export const COMBOBOX_FLIP_THRESHOLD_PX = 160;
 
 /**

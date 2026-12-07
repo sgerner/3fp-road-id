@@ -4,12 +4,16 @@
 	let { children, data } = $props();
 	import { Toast } from '@skeletonlabs/skeleton-svelte';
 	import { onMount, tick } from 'svelte';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { toaster } from './toaster-svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
-	import { refreshPageData } from '#lib/client/navigation';
-	import { navigateAfterMutation } from '#lib/client/navigation';
+	import {
+		isNonShallowNavigation,
+		navigateAfterMutation,
+		refreshPageData
+	} from '#lib/client/navigation';
 	import {
 		allowServerSessionToken,
 		beginServerSessionSignOut,
@@ -36,7 +40,7 @@
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { focusScrollTarget, observeFocusEviction } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import { resolveAppShellFallbackTitle } from '#lib/seo';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
@@ -842,6 +846,30 @@
 			return;
 		}
 		void initSession();
+	});
+
+	let isNonShallowRouteChange = false;
+
+	beforeNavigate((navigation) => {
+		if (
+			isNonShallowNavigation(navigation) &&
+			navigation?.from?.url?.pathname !== navigation?.to?.url?.pathname
+		) {
+			isNonShallowRouteChange = true;
+			void Promise.resolve(navigation.complete).finally(() => {
+				isNonShallowRouteChange = false;
+			});
+		}
+	});
+
+	afterNavigate(() => {
+		isNonShallowRouteChange = false;
+	});
+
+	onMount(() => {
+		return observeFocusEviction(document, {
+			shouldSkip: () => isNonShallowRouteChange
+		});
 	});
 
 	onMount(() => {
