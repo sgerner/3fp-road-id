@@ -31,7 +31,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
 
 	let { data } = $props();
@@ -110,6 +110,12 @@
 	let calendarMonthTouched = $state(initial.monthTouched);
 	let viewerTimezone = $state('UTC');
 
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let stateRegionInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let cityInputEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let rideListEl = $state(null);
 	/** @type {HTMLElement | null} */
@@ -120,6 +126,10 @@
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let applyTimer;
 	let hasPendingApply = false;
+	/** @type {string | null} */
+	let activeGotoTarget = null;
+	let activeGotoToken = 0;
+	let gotoRequestSeq = 0;
 
 	const statesByCountry = /** @type {Record<string, string[]>} */ ({
 		US: [
@@ -347,15 +357,50 @@
 		hasPendingApply = false;
 	}
 
-	function syncStateFromServer() {
+	function clearActiveGoto() {
+		activeGotoTarget = null;
+		activeGotoToken = 0;
+	}
+
+	/**
+	 * @param {HTMLInputElement | null} inputEl
+	 */
+	function isInputFocused(inputEl) {
+		return Boolean(
+			inputEl && typeof document !== 'undefined' && document.activeElement === inputEl
+		);
+	}
+
+	/**
+	 * @param {string} currentValue
+	 * @param {string} nextValue
+	 * @param {HTMLInputElement | null} inputEl
+	 * @param {boolean} forceInputs
+	 */
+	function resolveSyncedInputValue(currentValue, nextValue, inputEl, forceInputs) {
+		if (forceInputs) return nextValue;
+		if (isInputFocused(inputEl)) return currentValue;
+		if (nextValue && currentValue.trim() === nextValue) return currentValue;
+		return nextValue;
+	}
+
+	/**
+	 * @param {{ forceInputs?: boolean }} [options]
+	 */
+	function syncStateFromServer({ forceInputs = false } = {}) {
 		const next = resolveInitialState();
-		search = next.q;
+		search = resolveSyncedInputValue(search, next.q, searchInputEl, forceInputs);
 		selectedDifficulty = next.difficulty;
 		needsHost = next.needsHost;
 		hostGroupId = next.host_group_id;
 		country = next.country;
-		stateRegion = next.state_region;
-		city = next.city;
+		stateRegion = resolveSyncedInputValue(
+			stateRegion,
+			next.state_region,
+			stateRegionInputEl,
+			forceInputs
+		);
+		city = resolveSyncedInputValue(city, next.city, cityInputEl, forceInputs);
 		sort = next.sort;
 		view = next.view;
 		currentPage = next.page;
@@ -368,16 +413,25 @@
 			scrollNavigationToken += 1;
 			scrollToCardsAfterNav = false;
 			cancelPendingApply();
+			clearActiveGoto();
 		}
 	});
 
 	afterNavigate((navigation) => {
-		if (navigation.type !== 'goto') {
-			scrollNavigationToken += 1;
-			scrollToCardsAfterNav = false;
-			cancelPendingApply();
-			syncStateFromServer();
+		if (navigation.type === 'goto') {
+			if (activeGotoTarget !== null && navigation.to?.url) {
+				const committedTarget = `${navigation.to.url.pathname}${navigation.to.url.search}`;
+				if (committedTarget === activeGotoTarget) {
+					clearActiveGoto();
+				}
+			}
+			return;
 		}
+		scrollNavigationToken += 1;
+		scrollToCardsAfterNav = false;
+		cancelPendingApply();
+		clearActiveGoto();
+		syncStateFromServer({ forceInputs: true });
 	});
 
 	$effect(() => {
@@ -385,12 +439,13 @@
 		void data?.activeMonth;
 		void data?.defaultMonth;
 		void appPage.url.search;
-		if (!hasPendingApply) {
+		if (!hasPendingApply && activeGotoTarget === null) {
 			syncStateFromServer();
 		}
-		return () => {
-			clearTimeout(applyTimer);
-		};
+	});
+
+	onDestroy(() => {
+		clearTimeout(applyTimer);
 	});
 
 	function isFocusInsideRidePagination() {
@@ -443,12 +498,17 @@
 	 * }} [options]
 	 */
 	function applyFilters(resetPage = true, options = {}) {
+		let gotoToken = 0;
 		try {
 			const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
 			cancelPendingApply();
 			const token = ++scrollNavigationToken;
 			scrollToCardsAfterNav = false;
 			if (resetPage) currentPage = 1;
+
+			const currentUrl = new URL(window.location.href);
+			const baseUrl =
+				activeGotoTarget !== null ? new URL(activeGotoTarget, currentUrl.origin) : currentUrl;
 
 			const nextView = viewOverride !== undefined ? viewOverride : view;
 			let nextSort = '';
@@ -457,18 +517,17 @@
 			} else if (sort === 'name') {
 				nextSort = 'name';
 			} else if (country.trim() || stateRegion.trim() || city.trim() || hostGroupId.trim()) {
-				const explicitUrlSort = (appPage.url.searchParams.get('sort') || '').trim().toLowerCase();
+				const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
 				nextSort =
 					explicitUrlSort === 'date' || explicitUrlSort === 'soonest' ? explicitUrlSort : '';
 			} else {
-				const explicitUrlSort = (appPage.url.searchParams.get('sort') || '').trim().toLowerCase();
+				const explicitUrlSort = (baseUrl.searchParams.get('sort') || '').trim().toLowerCase();
 				if (explicitUrlSort === 'date' || explicitUrlSort === 'soonest') {
 					nextSort = explicitUrlSort;
 				}
 			}
 
-			const currentUrl = new URL(window.location.href);
-			const nextUrl = applyRideUrlState(currentUrl, {
+			const nextUrl = applyRideUrlState(baseUrl, {
 				q: search,
 				difficulty: selectedDifficulty,
 				needsHost,
@@ -476,7 +535,7 @@
 				country,
 				state_region: stateRegion,
 				city,
-				scope: currentUrl.searchParams.get('scope') ?? '',
+				scope: baseUrl.searchParams.get('scope') ?? '',
 				sort: nextSort,
 				view: nextView,
 				page: currentPage,
@@ -486,19 +545,34 @@
 			});
 
 			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
+			const baselineTarget = activeGotoTarget ?? currentTarget;
 			const target = `${nextUrl.pathname}${nextUrl.search}`;
-			if (target === currentTarget) return false;
+			if (target === baselineTarget) return false;
+
+			gotoToken = ++gotoRequestSeq;
+			activeGotoToken = gotoToken;
+			activeGotoTarget = target;
 
 			void Promise.resolve(goto(target, { replace, reset: false })).then(
 				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
 					if (scrollToCards && token === scrollNavigationToken) {
 						scrollToCardsAfterNav = true;
 					}
 				},
-				() => {}
+				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
+				}
 			);
 			return true;
 		} catch {
+			if (gotoToken && gotoToken === activeGotoToken) {
+				clearActiveGoto();
+			}
 			return false;
 		}
 	}
@@ -841,6 +915,7 @@
 						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm"
 						type="text"
 						aria-label="Search rides"
+						bind:this={searchInputEl}
 						bind:value={search}
 						oninput={handleSearchInput}
 						onkeydown={(event) => {
@@ -912,6 +987,7 @@
 							type="text"
 							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus:outline-none sm:text-xs"
 							aria-label="State or region"
+							bind:this={stateRegionInputEl}
 							bind:value={stateRegion}
 							oninput={scheduleApply}
 							onkeydown={(event) => {
@@ -928,6 +1004,7 @@
 						type="text"
 						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus:outline-none sm:text-xs"
 						aria-label="City"
+						bind:this={cityInputEl}
 						bind:value={city}
 						oninput={scheduleApply}
 						onkeydown={(event) => {
