@@ -11,7 +11,7 @@
  * @param {unknown} value
  * @returns {string}
  */
-export function cleanGroupSlugSegment(value) {
+function cleanGroupSlugSegment(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
 }
@@ -20,7 +20,7 @@ export function cleanGroupSlugSegment(value) {
  * @param {unknown} slug
  * @returns {string}
  */
-export function encodeGroupSlugSegment(slug) {
+function encodeGroupSlugSegment(slug) {
 	const cleaned = cleanGroupSlugSegment(slug);
 	return cleaned ? encodeURIComponent(cleaned) : '';
 }
@@ -35,6 +35,7 @@ export function buildGroupProfileHref(slug) {
 }
 
 /**
+ * @internal
  * @param {unknown} slug
  * @returns {string}
  */
@@ -44,6 +45,7 @@ export function buildGroupNewsHref(slug) {
 }
 
 /**
+ * @internal
  * @param {unknown} slug
  * @returns {string}
  */
@@ -65,7 +67,7 @@ export function buildGroupManageHref(slug) {
  * @param {Record<string, any> | null | undefined} candidate
  * @returns {NormalizedGroupContext | null}
  */
-export function normalizeGroupContextRecord(candidate) {
+function normalizeGroupContextRecord(candidate) {
 	if (!candidate || typeof candidate !== 'object') return null;
 	const slug = cleanGroupSlugSegment(candidate.slug);
 	if (!slug) return null;
@@ -83,7 +85,7 @@ export function normalizeGroupContextRecord(candidate) {
  * @param {Record<string, any> | null | undefined} pageData
  * @returns {NormalizedGroupContext[]}
  */
-export function resolveOwnedGroupsList(layoutData = null, pageData = null) {
+function resolveOwnedGroupsList(layoutData = null, pageData = null) {
 	const rawSources = [
 		layoutData?.groupsNavOwnedGroups,
 		layoutData?.ownedGroups,

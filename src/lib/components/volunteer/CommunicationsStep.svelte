@@ -23,7 +23,12 @@
 		VOLUNTEER_MERGE_TAGS,
 		getMergeTagExample
 	} from '#lib/volunteer/merge-tags';
-	import { computeTargetVolunteerCount } from '#lib/volunteer/attendance-workflows';
+	import {
+		computeTargetVolunteerCount,
+		hasRecordedAttendanceFromCounts,
+		isThankYouEmailType,
+		resolveScheduledEmailTargetStatuses
+	} from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 
 	/** @type {any[]} */
@@ -497,11 +502,25 @@
 		else setSendNowFeedback(key, { sending: false, error: '', success: '', warning: '' });
 
 		const draft = immediate ? immediateEmail : email;
-		const recipientError = hasRecipients
+		const scheduledEmailType = !immediate ? (email?.emailType ?? email?.email_type ?? '') : '';
+		const hasRecordedAttendance = hasRecordedAttendanceFromCounts(volunteerCounts);
+		const scheduledTargetStatuses = !immediate
+			? resolveScheduledEmailTargetStatuses(scheduledEmailType, {
+					hasAttendance: hasRecordedAttendance
+				})
+			: [];
+		const thankYouCheckedInOnly =
+			!immediate && isThankYouEmailType(scheduledEmailType) && hasRecordedAttendance;
+		const effectiveHasRecipients = thankYouCheckedInOnly
+			? Boolean(volunteerCounts.checkedIn)
+			: hasRecipients;
+		const recipientError = effectiveHasRecipients
 			? ''
 			: immediate
 				? 'No volunteers match your selected statuses.'
-				: 'No approved volunteers are ready to email yet.';
+				: thankYouCheckedInOnly
+					? 'No checked-in volunteers are ready to email yet.'
+					: 'No approved volunteers are ready to email yet.';
 		const subjectError = draft.subject?.trim() ? '' : 'Subject is required before sending.';
 		let bodyToSend = draft.body ?? '';
 		let validationError = immediate ? subjectError : recipientError || subjectError;
@@ -521,7 +540,11 @@
 			return;
 		}
 
-		const noun = immediate ? 'volunteer' : 'approved volunteer';
+		const noun = immediate
+			? 'volunteer'
+			: thankYouCheckedInOnly
+				? 'checked-in volunteer'
+				: 'approved volunteer';
 		const historyMsg = `The email was delivered${immediate ? ' to recipients' : ''}, but ${HISTORY_WARNING_SUFFIX}`;
 		applyFeedback({ sending: true });
 		try {
@@ -533,14 +556,18 @@
 							body: bodyToSend,
 							requireConfirmation: email.requireConfirmation,
 							emailId: key,
-							targetStatuses: ['approved', 'checked_in']
+							emailType: scheduledEmailType,
+							sendOffsetMinutes: email.sendOffsetMinutes ?? email.send_offset_minutes ?? null,
+							targetStatuses: scheduledTargetStatuses
 						}
 			);
 			const sentCount =
 				result?.sentCount ??
 				(immediate
 					? targetVolunteerCount
-					: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
+					: thankYouCheckedInOnly
+						? volunteerCounts.checkedIn || 0
+						: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
 			const skippedCount = toPositiveCount(result?.skippedAlreadyDeliveredCount);
 			reconcileSentDraft(immediate, key, result?.lastSentAt);
 			const warning =
@@ -725,7 +752,10 @@
 								</div>
 								<div class="space-y-1">
 									<span class="text-surface-600-400 text-[11px] tracking-wide uppercase">Body</span>
-									<div class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case">
+									<div
+										class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
+										data-prose-links
+									>
 										{#if historyBody?.html}
 											<div aria-live="polite">{@html historyBody.html}</div>
 										{:else if historyBody?.text}
@@ -854,6 +884,7 @@
 				<div
 					class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
 					id={previewId}
+					data-prose-links
 				>
 					{@html brandedHtml}
 				</div>

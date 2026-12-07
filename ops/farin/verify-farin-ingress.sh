@@ -8,7 +8,7 @@ usage() {
 	cat >&2 <<'EOF'
 Usage:
   verify-farin-ingress.sh [https://3fp.org https://www.3fp.org] [--origin-ip <ip>] [--check-container [3fp-web]] [--verify-rate-limit] [--skip-header-matrix] [--cacert <pem>]
-  verify-farin-ingress.sh --connect-url http://127.0.0.1:3000 [--hosts 3fp.org,www.3fp.org] [--forwarded-proto https] [--verify-rate-limit] [--skip-header-matrix]
+  verify-farin-ingress.sh --connect-url http://127.0.0.1:3000 [--hosts 3fp.org,www.3fp.org] [--forwarded-proto https] [--check-container [3fp-web]] [--verify-rate-limit] [--skip-header-matrix]
 
 Verifies the Farin Cloudflare -> Caddy -> 3fp-web (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2) ingress path:
   1. Dual-host security, framing, and route status checks via ops/farin/verify-host-headers.sh.
@@ -345,7 +345,7 @@ verify_health_endpoint() {
 }
 
 if [[ -n "$connect_url" ]]; then
-	[[ ${#target_urls[@]} -eq 0 && -z "$origin_ip" && -z "$check_container" ]] || usage
+	[[ ${#target_urls[@]} -eq 0 && -z "$origin_ip" ]] || usage
 	IFS=',' read -r -a host_list <<< "$hosts_csv"
 	[[ ${#host_list[@]} -gt 0 ]] || usage
 
@@ -353,6 +353,10 @@ if [[ -n "$connect_url" ]]; then
 		if ! bash "$verify_headers_script" --connect-url "$connect_url" --hosts "$hosts_csv" --forwarded-proto "$forwarded_proto"; then
 			record_failure "verify-host-headers.sh failed via ${connect_url}"
 		fi
+	fi
+
+	if [[ -n "$check_container" ]]; then
+		verify_container_loopback "$check_container"
 	fi
 
 	# Loopback zero-header health & region checks

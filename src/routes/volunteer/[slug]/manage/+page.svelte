@@ -42,6 +42,7 @@
 		volunteerMatchesTargetStatuses
 	} from '#lib/volunteer/manage-utils.js';
 	import {
+		buildShiftCalendarBlocks,
 		createMergeContext,
 		renderEmailBody,
 		renderSubject,
@@ -1913,6 +1914,8 @@
 	 *   body: string,
 	 *   requireConfirmation?: boolean,
 	 *   emailId?: string,
+	 *   emailType?: string,
+	 *   sendOffsetMinutes?: number | null,
 	 *   targetStatuses?: string[]
 	 * }} params
 	 */
@@ -1921,6 +1924,8 @@
 		body,
 		requireConfirmation,
 		emailId,
+		emailType,
+		sendOffsetMinutes,
 		targetStatuses = ['approved']
 	}) {
 		const targetVolunteers = volunteers.filter((/** @type {any} */ volunteer) =>
@@ -1933,8 +1938,11 @@
 			body,
 			requireConfirmation,
 			emailId,
+			emailType,
+			sendOffsetMinutes,
 			targetStatuses,
 			targetVolunteers,
+			volunteers,
 			event,
 			eventTimezone,
 			opportunityGroups,
@@ -1948,6 +1956,7 @@
 			createMergeContextFn: createMergeContext,
 			renderSubjectFn: renderSubject,
 			renderEmailBodyFn: renderEmailBody,
+			buildShiftCalendarBlocksFn: buildShiftCalendarBlocks,
 			sendEmailFn: sendEmail,
 			updateVolunteerEventEmailFn: updateVolunteerEventEmail,
 			createVolunteerEventEmailFn: createVolunteerEventEmail,

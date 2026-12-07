@@ -556,18 +556,46 @@ function htmlToPlainText(html: string): string {
 		.trim();
 }
 
+function normalizeHttpUrlForCount(rawUrl: string): string {
+	const decoded = rawUrl
+		.trim()
+		.replace(/&amp;/gi, '&')
+		.replace(/[.,;!?]+$/g, '');
+	if (!decoded) return '';
+	try {
+		return new URL(decoded).toString();
+	} catch {
+		return decoded.toLowerCase();
+	}
+}
+
+function extractNormalizedHttpUrls(text: string): Set<string> {
+	const urls = new Set<string>();
+	for (const match of text.match(/https?:\/\/[^\s<>")]+/gi) ?? []) {
+		const normalized = normalizeHttpUrlForCount(match);
+		if (normalized) urls.add(normalized);
+	}
+	return urls;
+}
+
 function countHttpUrlsInPlainText(text: string): number {
-	return (text.match(/https?:\/\/[^\s<>")]+/gi) ?? []).length;
+	return extractNormalizedHttpUrls(text).size;
 }
 
 function countHttpUrlsInHtml(subject: string, html: string): number {
-	const hrefMatches = Array.from(
-		html.matchAll(/\bhref\s*=\s*(?:(['"])(https?:\/\/[^'"]+)\1|(https?:\/\/[^\s>]+))/gi),
-		(match) => match[2] || match[3] || ''
-	).filter(Boolean);
+	const uniqueUrls = new Set<string>();
+	for (const match of html.matchAll(
+		/\bhref\s*=\s*(?:(['"])(https?:\/\/[^'"]+)\1|(https?:\/\/[^\s>]+))/gi
+	)) {
+		const rawUrl = match[2] || match[3] || '';
+		const normalized = normalizeHttpUrlForCount(rawUrl);
+		if (normalized) uniqueUrls.add(normalized);
+	}
 	const withoutAnchors = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ');
-	const bareTextUrls = countHttpUrlsInPlainText(`${subject}\n${htmlToPlainText(withoutAnchors)}`);
-	return hrefMatches.length + bareTextUrls;
+	for (const url of extractNormalizedHttpUrls(`${subject}\n${htmlToPlainText(withoutAnchors)}`)) {
+		uniqueUrls.add(url);
+	}
+	return uniqueUrls.size;
 }
 
 type ContentValidationOptions = {
@@ -773,13 +801,25 @@ async function loadEventRecipientEmails(
 		.map((value) => value.toLowerCase());
 }
 
+const SESSION_AUTHORIZED_SKIP_PUBLIC_CAPS_CONTEXTS = new Set([
+	'volunteer-manager',
+	'volunteer-signup-confirmation'
+]);
+
+const INTERNAL_AUTHORIZED_SKIP_PUBLIC_CAPS_CONTEXTS = new Set([
+	'group-update',
+	'volunteer-cron',
+	'volunteer-manager',
+	'volunteer-signup-confirmation'
+]);
+
 type ScheduledDeliveryContext = {
 	templateId: string;
 	signupId: string;
 };
 
 type EmailAuthorizationResult =
-	| { ok: true; scheduledDelivery?: ScheduledDeliveryContext | null }
+	| { ok: true; scheduledDelivery?: ScheduledDeliveryContext | null; skipPublicCaps?: boolean }
 	| { ok: false; response: Response };
 
 async function authorizePublicVolunteerQuestion(
@@ -835,6 +875,7 @@ async function authorizeEmailRequest(
 	const rawSignupId = getTagValue(payload, 'volunteer_signup_id');
 
 	if (hasInternalEmailCapability(event.request)) {
+		const skipPublicCaps = INTERNAL_AUTHORIZED_SKIP_PUBLIC_CAPS_CONTEXTS.has(context);
 		if (context === 'volunteer-manager' || rawSignupId) {
 			if (
 				context !== 'volunteer-manager' ||
@@ -848,10 +889,11 @@ async function authorizeEmailRequest(
 			}
 			return {
 				ok: true,
-				scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId }
+				scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId },
+				skipPublicCaps
 			};
 		}
-		return { ok: true, scheduledDelivery: null };
+		return { ok: true, scheduledDelivery: null, skipPublicCaps };
 	}
 
 	const hasScheduledDeliveryTag = Boolean(rawTemplateId || rawSignupId);
@@ -913,6 +955,8 @@ async function authorizeEmailRequest(
 		return { ok: false, response: json({ error: 'Email permission denied.' }, { status: 403 }) };
 	}
 
+	const sessionSkipPublicCaps = SESSION_AUTHORIZED_SKIP_PUBLIC_CAPS_CONTEXTS.has(context);
+
 	if (hasScheduledDeliveryTag) {
 		if (recipients.length !== 1) {
 			return {
@@ -951,11 +995,12 @@ async function authorizeEmailRequest(
 		}
 		return {
 			ok: true,
-			scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId }
+			scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId },
+			skipPublicCaps: sessionSkipPublicCaps
 		};
 	}
 
-	return { ok: true, scheduledDelivery: null };
+	return { ok: true, scheduledDelivery: null, skipPublicCaps: sessionSkipPublicCaps };
 }
 
 export const _detectContentIssues = detectContentIssues;
@@ -987,10 +1032,12 @@ export const POST: RequestHandler = async (event) => {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
 	const payload = parsedBody.value as Record<string, unknown>;
-	const isInternalGroupUpdate =
-		isInternalRequest && getTagValue(payload, 'context').toLowerCase() === 'group-update';
+	const requestContext = getTagValue(payload, 'context').toLowerCase();
+	const isInternalGroupUpdate = isInternalRequest && requestContext === 'group-update';
+	const allowExpandedInternalBody =
+		isInternalRequest && (requestContext === 'group-update' || requestContext === 'volunteer-cron');
 	if (
-		!isInternalGroupUpdate &&
+		!allowExpandedInternalBody &&
 		Buffer.byteLength(JSON.stringify(payload), 'utf8') > PUBLIC_MAX_JSON_BYTES
 	) {
 		return json({ error: 'Request payload is too large.' }, { status: 413 });
@@ -1002,7 +1049,7 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const validation = validateRequestPayload(payload, {
-		skipPublicCaps: isInternalGroupUpdate
+		skipPublicCaps: isInternalGroupUpdate || authorization.skipPublicCaps === true
 	});
 	if (validation.errors.length > 0) {
 		return json(

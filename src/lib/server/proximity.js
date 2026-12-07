@@ -20,6 +20,7 @@ import {
 	sanitizeRideLocationName
 } from './rideReadProjection.js';
 import { resolveTimezoneFromCoordinates } from './timezones.js';
+import { rankGroupsForCoverDiscovery } from '../groups/media.js';
 
 export const DEFAULT_PROXIMITY_RADIUS_MILES = 250;
 export const HOMEPAGE_NEARBY_CANDIDATE_LIMIT = 100;
@@ -862,7 +863,7 @@ export async function loadHomepageDiscoveryData({
 			.eq('is_published', true)
 			.not('cover_photo_url', 'is', null)
 			.order('name')
-			.limit(3),
+			.limit(24),
 		hasLocalScope
 			? fetchNearbyRides(supabase, visitorLocation, {
 					maxMiles: DEFAULT_PROXIMITY_RADIUS_MILES,
@@ -881,7 +882,9 @@ export async function loadHomepageDiscoveryData({
 	const localGroupsAvailable = hasLocalScope && !nearbyGroupsRes.error;
 	const localGroups =
 		localGroupsAvailable && Array.isArray(nearbyGroupsRes.data) ? nearbyGroupsRes.data : [];
-	const featuredGroups = Array.isArray(featuredGroupsRes.data) ? featuredGroupsRes.data : [];
+	const featuredGroups = rankGroupsForCoverDiscovery(
+		Array.isArray(featuredGroupsRes.data) ? featuredGroupsRes.data : []
+	).slice(0, 3);
 	const nearbyCandidates =
 		!nearbyRidesRes.error && Array.isArray(nearbyRidesRes.data) ? nearbyRidesRes.data : [];
 	const nearbyRides = rankHomepageNearbyRides(nearbyCandidates, visitorLocation, { nowIso }).slice(

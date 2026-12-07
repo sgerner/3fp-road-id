@@ -823,5 +823,5 @@ test('organizer manage view passes customQuestions and renders Lane Lines Signup
 	);
 	assert.match(signupManagementSource, /Signup Responses/);
 	assert.match(signupManagementSource, /rounded-none border-l-4/);
-	assert.match(signupManagementSource, /<th>Responses<\/th>/);
+	assert.match(signupManagementSource, /<th scope="col">Responses<\/th>/);
 });

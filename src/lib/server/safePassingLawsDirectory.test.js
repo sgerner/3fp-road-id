@@ -1733,6 +1733,59 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 				el.attribs?.href === 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
 		);
 		assert.equal(micrositeNewMexicoLink.length, 1);
+
+		// 7. Verify search label omits ZIP and 4ft+ (5) filter renders on both /learn/safe-passing-laws and /3feetplease/laws
+		const searchLabel = findElements(
+			utahDoc,
+			(el) => el.name === 'label' && el.attribs?.for === 'laws-search'
+		)[0];
+		assert.ok(searchLabel, 'renders label[for="laws-search"]');
+		assert.doesNotMatch(getElementText(searchLabel), /\bZIP\b/i);
+
+		for (const filterUrl of [
+			'https://3fp.org/learn/safe-passing-laws?filter=higher-standard',
+			'https://3fp.org/learn/safe-passing-laws?filter=4ft%2B'
+		]) {
+			setTestUrl(filterUrl);
+			const higherDoc = parseDocument(
+				render(SafePassingLawsPage, { props: { data: basePageData } }).body
+			);
+			const fourFtBtn = findElements(
+				higherDoc,
+				(el) => el.name === 'button' && /4ft\+\s*\(5\)/i.test(getElementText(el))
+			)[0];
+			assert.ok(fourFtBtn, `renders 4ft+ (5) filter button for ${filterUrl}`);
+			assert.equal(fourFtBtn.attribs?.['aria-pressed'], 'true');
+			assert.match(fourFtBtn.attribs?.class || '', /\bmin-h-11\b/);
+			assert.doesNotMatch(fourFtBtn.attribs?.class || '', /\brounded(?:-[a-z0-9[\]]+)?\b/);
+			const higherDetails = findElements(
+				higherDoc,
+				(el) => el.name === 'details' && Boolean(el.attribs?.id)
+			);
+			assert.deepEqual(
+				higherDetails.map((el) => el.attribs.id),
+				['massachusetts', 'new-jersey', 'pennsylvania', 'south-dakota', 'vermont']
+			);
+		}
+
+		setTestUrl('https://3fp.org/3feetplease/laws?filter=4ft%2B');
+		const micrositeHigherDoc = parseDocument(
+			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeFourFtBtn = findElements(
+			micrositeHigherDoc,
+			(el) => el.name === 'button' && /4ft\+\s*5/i.test(getElementText(el))
+		)[0];
+		assert.ok(micrositeFourFtBtn, 'renders 4ft+ 5 filter button on /3feetplease/laws');
+		assert.equal(micrositeFourFtBtn.attribs?.['aria-pressed'], 'true');
+		const micrositeHigherEntries = findElements(
+			micrositeHigherDoc,
+			(el) => el.name === 'details' && (el.attribs?.class || '').includes('law-entry')
+		);
+		assert.deepEqual(
+			micrositeHigherEntries.map((el) => el.attribs.id),
+			['massachusetts', 'new-jersey', 'pennsylvania', 'south-dakota', 'vermont']
+		);
 	});
 
 	test('Find a state law anchor clears sticky .app-header and blank or cleared queries keep all 51 jurisdictions collapsed', async (t) => {
@@ -1860,8 +1913,33 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					import RootLayout from '/src/routes/+layout.svelte';
 					import LearnLayout from '/src/routes/learn/+layout.svelte';
 					import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
+					import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 
 					let activeInstance = null;
+
+					globalThis.__mountMicrositeLawsRoute = async ({ href, data }) => {
+						const appTarget = document.getElementById('app');
+						if (activeInstance) {
+							unmount(activeInstance);
+							activeInstance = null;
+						}
+						appTarget.innerHTML = '';
+						window.scrollTo(0, 0);
+						const resolvedUrl = new URL(href, window.location.origin);
+						window.history.replaceState(null, '', resolvedUrl.pathname + resolvedUrl.search + resolvedUrl.hash);
+						globalThis.__ROUTE_HREF = window.location.href;
+						globalThis.__PAGE_DATA = data;
+
+						flushSync(() => {
+							activeInstance = mount(MicrositePage, {
+								target: appTarget,
+								props: { data }
+							});
+						});
+
+						await tick();
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+					};
 
 					globalThis.__mountLawsRoute = async ({ href, data }) => {
 						const appTarget = document.getElementById('app');
@@ -2164,6 +2242,122 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 				assert.equal(afterClearUtah.total, 51);
 				assert.deepEqual(afterClearUtah.openIds, []);
 				assert.equal(afterClearUtah.pathnameAndSearch, '/learn/safe-passing-laws');
+
+				// 4. Clicking 4ft+ (5) on /learn/safe-passing-laws filters to the 5 higher-standard states and syncs ?filter=higher-standard
+				await page.locator('button', { hasText: /4ft\+\s*\(5\)/i }).click();
+				const afterFourFtFilter = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						ids: details.map((el) => el.id),
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id),
+						pathnameAndSearch:
+							window.location.pathname + window.location.search + window.location.hash
+					};
+				});
+				assert.deepEqual(afterFourFtFilter.ids, [
+					'massachusetts',
+					'new-jersey',
+					'pennsylvania',
+					'south-dakota',
+					'vermont'
+				]);
+				assert.deepEqual(afterFourFtFilter.openIds, []);
+				assert.equal(
+					afterFourFtFilter.pathnameAndSearch,
+					'/learn/safe-passing-laws?filter=higher-standard'
+				);
+
+				// 5. Microsite /3feetplease/laws supports 4ft+ filter and resets openLawSlugs on Clear law search and Show all states
+				const micrositeConfig = buildThreeFeetPleaseSite({
+					group: { slug: '3-feet-please', name: '3 Feet Please' }
+				});
+				const micrositeLawsPage = micrositeConfig.site_pages.find((p) => p.slug === 'laws');
+				const micrositePageData = {
+					site: {
+						basePath: '/3feetplease',
+						group: {
+							id: '3fp-group',
+							slug: '3-feet-please',
+							name: '3 Feet Please',
+							tagline: 'Cycling is freedom'
+						},
+						siteConfig: micrositeConfig,
+						rides: [],
+						volunteerEvents: [],
+						newsPosts: [],
+						assetBuckets: [],
+						photoBucket: null,
+						instagramPosts: [],
+						storyParagraphs: [],
+						taxonomy: { audiences: [], disciplines: [], skills: [] }
+					},
+					currentPage: micrositeLawsPage
+				};
+
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountMicrositeLawsRoute');
+						await fn(payload);
+					},
+					{ href: '/3feetplease/laws', data: micrositePageData }
+				);
+
+				await page.locator('.laws-directory-filters button', { hasText: /4ft\+/i }).click();
+				const micrositeFourFtState = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#state-laws details.law-entry'));
+					return {
+						ids: details.map((el) => el.id),
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id),
+						pathnameAndSearch:
+							window.location.pathname + window.location.search + window.location.hash
+					};
+				});
+				assert.deepEqual(micrositeFourFtState.ids, [
+					'massachusetts',
+					'new-jersey',
+					'pennsylvania',
+					'south-dakota',
+					'vermont'
+				]);
+				assert.deepEqual(micrositeFourFtState.openIds, ['massachusetts']);
+				assert.equal(
+					micrositeFourFtState.pathnameAndSearch,
+					'/3feetplease/laws?filter=higher-standard'
+				);
+
+				// Search "Vermont" under 4ft+ filter (opens ["vermont"]), then click Clear law search -> resets openLawSlugs to ["massachusetts"]
+				await page.locator('.laws-directory-search input').fill('Vermont');
+				const micrositeVermontOpen = await page.evaluate(() =>
+					Array.from(document.querySelectorAll('#state-laws details.law-entry[open]')).map(
+						(el) => el.id
+					)
+				);
+				assert.deepEqual(micrositeVermontOpen, ['vermont']);
+
+				await page.locator('button[aria-label="Clear law search"]').click();
+				const micrositeAfterClear = await page.evaluate(() => ({
+					total: document.querySelectorAll('#state-laws details.law-entry').length,
+					openIds: Array.from(document.querySelectorAll('#state-laws details.law-entry[open]')).map(
+						(el) => el.id
+					)
+				}));
+				assert.equal(micrositeAfterClear.total, 5);
+				assert.deepEqual(micrositeAfterClear.openIds, ['massachusetts']);
+
+				// Search non-matching "Utah negligently" -> empty state -> click "Show all states" -> resets filter to all (51) and openLawSlugs to ["alabama"]
+				await page.locator('.laws-directory-search input').fill('Utah negligently');
+				await page.locator('button', { hasText: /Show all states/i }).click();
+				const micrositeAfterResetAll = await page.evaluate(() => ({
+					total: document.querySelectorAll('#state-laws details.law-entry').length,
+					openIds: Array.from(document.querySelectorAll('#state-laws details.law-entry[open]')).map(
+						(el) => el.id
+					),
+					pathnameAndSearch:
+						window.location.pathname + window.location.search + window.location.hash
+				}));
+				assert.equal(micrositeAfterResetAll.total, 51);
+				assert.deepEqual(micrositeAfterResetAll.openIds, ['alabama']);
+				assert.equal(micrositeAfterResetAll.pathnameAndSearch, '/3feetplease/laws');
 			} finally {
 				await context.close();
 			}

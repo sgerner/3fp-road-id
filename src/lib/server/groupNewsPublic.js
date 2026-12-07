@@ -43,9 +43,12 @@ const PUBLIC_GROUP_NEWS_POST_FIELD_LIST = [
 
 const PUBLIC_GROUP_NEWS_PROFILE_FIELD_LIST = ['user_id', 'full_name', 'avatar_url'];
 
+/** @internal */
 export const PUBLIC_GROUP_NEWS_GROUP_COLUMNS = PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST.join(',');
 export const PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS = PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST.join(',');
+/** @internal */
 export const PUBLIC_GROUP_NEWS_POST_COLUMNS = PUBLIC_GROUP_NEWS_POST_FIELD_LIST.join(',');
+/** @internal */
 export const PUBLIC_GROUP_NEWS_PROFILE_COLUMNS = PUBLIC_GROUP_NEWS_PROFILE_FIELD_LIST.join(',');
 
 /**
@@ -78,6 +81,7 @@ export function normalizeGroupNewsSearch(value) {
 }
 
 /**
+ * @internal
  * @param {any} value
  * @returns {string[]}
  */
@@ -150,45 +154,6 @@ async function isPublishedPublicGroup(serviceSupabase, groupId) {
 
 	if (queryError) throw queryError;
 	return Boolean(data?.id && data.is_published === true);
-}
-
-/**
- * @param {any} serviceSupabase
- * @param {any} groupId
- * @param {{ limit?: number | null }} [options]
- */
-export async function listPublicGroupNewsPosts(serviceSupabase, groupId, { limit = null } = {}) {
-	const normalizedGroupId = safeTrim(groupId);
-	if (!serviceSupabase || !normalizedGroupId) return [];
-
-	const groupPublished = await isPublishedPublicGroup(serviceSupabase, normalizedGroupId);
-	if (!groupPublished) return [];
-
-	let query = serviceSupabase
-		.from('group_news_posts')
-		.select(PUBLIC_GROUP_NEWS_POST_COLUMNS)
-		.eq('group_id', normalizedGroupId)
-		.not('published_at', 'is', null)
-		.eq('is_private', false)
-		.order('published_at', { ascending: false, nullsFirst: false })
-		.order('created_at', { ascending: false });
-
-	if (typeof limit === 'number' && limit > 0) {
-		query = query.limit(limit);
-	}
-
-	const { data, error: queryError } = await query;
-	if (queryError) throw queryError;
-
-	return (data ?? [])
-		.filter((post) => Boolean(post?.published_at) && post?.is_private !== true)
-		.map((post) => {
-			const projected = pickFields(post, PUBLIC_GROUP_NEWS_POST_FIELD_LIST);
-			return {
-				...projected,
-				preview_text: buildGroupNewsPreviewText(projected)
-			};
-		});
 }
 
 /**

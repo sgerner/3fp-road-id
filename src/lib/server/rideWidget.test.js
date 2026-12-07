@@ -1885,3 +1885,627 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 		await browser.close();
 	}
 });
+
+test('club attribution map matches unclaimed rides by externalGroupUrl and externalOrganizerName, disambiguates duplicate names, and keeps hostGroupId null', async () => {
+	const organizations = [
+		{
+			id: 'org-gdb',
+			slug: 'greater-dallas-bicyclists-dallas-tx',
+			name: 'Greater Dallas Bicyclists',
+			city: 'Dallas',
+			state_region: 'TX',
+			website_url: 'https://www.greaterdallasbicyclists.org/',
+			social_links: {
+				meetup: 'https://www.meetup.com/greater-dallas-bicyclists/',
+				cover_photo_alt: 'https://example.com/ignored-alt'
+			}
+		},
+		{
+			id: 'org-dup-tx',
+			slug: 'valley-riders-austin-tx',
+			name: 'Valley Riders',
+			city: 'Austin',
+			state_region: 'TX',
+			website_url: 'https://valleyriderstx.org'
+		},
+		{
+			id: 'org-dup-az',
+			slug: 'valley-riders-tempe-az',
+			name: 'Valley Riders',
+			city: 'Tempe',
+			state_region: 'AZ',
+			website_url: 'https://valleyridersaz.org'
+		},
+		{
+			id: 'org-generic',
+			slug: 'generic-meetup-club',
+			name: 'Generic Meetup Club',
+			city: 'Phoenix',
+			state_region: 'AZ',
+			social_links: {
+				meetup: 'https://www.meetup.com/'
+			}
+		}
+	];
+
+	const rides = [
+		{
+			id: 'gdb-url-match',
+			slug: 'gdb-white-rock-loop',
+			title: 'White Rock Loop',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: 'Dallas, TX',
+			externalGroupUrl: 'http://meetup.com/Greater-Dallas-Bicyclists?utm_source=3fp',
+			externalOrganizerName: 'GDB'
+		},
+		{
+			id: 'gdb-name-match',
+			slug: 'gdb-sunday-social',
+			title: 'Sunday Social',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: 'Dallas, TX',
+			externalGroupUrl: null,
+			externalOrganizerName: '  Greater  Dallas Bicyclists '
+		},
+		{
+			id: 'dup-by-state',
+			slug: 'valley-tempe-spin',
+			title: 'Tempe Morning Spin',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+			externalGroupUrl: null,
+			externalOrganizerName: 'Valley Riders'
+		},
+		{
+			id: 'dup-by-url',
+			slug: 'valley-austin-climb',
+			title: 'Austin Hill Climb',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: 'Unknown Location',
+			externalGroupUrl: 'https://www.valleyriderstx.org/',
+			externalOrganizerName: 'Valley Riders'
+		},
+		{
+			id: 'dup-ambiguous',
+			slug: 'valley-unknown',
+			title: 'Ambiguous Valley Ride',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: 'Anywhere',
+			externalGroupUrl: null,
+			externalOrganizerName: 'Valley Riders'
+		},
+		{
+			id: 'generic-bare-host',
+			slug: 'bare-meetup',
+			title: 'Bare Meetup Ride',
+			hostGroupId: null,
+			group: null,
+			startLocationAddress: 'Phoenix, AZ',
+			externalGroupUrl: 'https://www.meetup.com/',
+			externalOrganizerName: 'Unrelated Organizer'
+		}
+	];
+
+	const gdbFiltered = filterRidesForWidget(
+		rides,
+		{ organizationSlug: 'greater-dallas-bicyclists-dallas-tx' },
+		{ organizations }
+	);
+	assert.deepEqual(
+		gdbFiltered.map((r) => r.id),
+		['gdb-url-match', 'gdb-name-match']
+	);
+	assert.ok(gdbFiltered.every((r) => r.hostGroupId === null));
+
+	const azDupFiltered = filterRidesForWidget(
+		rides,
+		{ organizationSlug: 'valley-riders-tempe-az' },
+		{ organizations }
+	);
+	assert.deepEqual(
+		azDupFiltered.map((r) => r.id),
+		['dup-by-state']
+	);
+
+	const txDupFiltered = filterRidesForWidget(
+		rides,
+		{ organizationSlug: 'valley-riders-austin-tx' },
+		{ organizations }
+	);
+	assert.deepEqual(
+		txDupFiltered.map((r) => r.id),
+		['dup-by-url']
+	);
+
+	const genericFiltered = filterRidesForWidget(
+		rides,
+		{ organizationSlug: 'generic-meetup-club' },
+		{ organizations }
+	);
+	assert.deepEqual(genericFiltered, []);
+
+	const aggregated = aggregateUpcomingRideOrganizations(rides, { organizations });
+	assert.deepEqual(
+		aggregated.map((org) => [org.slug, org.rideCount]),
+		[
+			['greater-dallas-bicyclists-dallas-tx', 2],
+			['valley-riders-austin-tx', 1],
+			['valley-riders-tempe-az', 1]
+		]
+	);
+
+	// Verify fetchAllWidgetOrganizations selects website_url and social_links and builder counts unclaimed rides
+	/** @type {string[]} */
+	const groupSelectColumns = [];
+	const mockSupabase = {
+		/** @param {string} table */
+		from(table) {
+			assert.equal(table, 'groups');
+			const chain = {
+				/** @param {string} cols */
+				select(cols) {
+					groupSelectColumns.push(cols);
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				async range() {
+					return { data: organizations, error: null };
+				}
+			};
+			return chain;
+		}
+	};
+
+	const builderData = await loadRideWidgetBuilderData({
+		url: new URL('https://3fp.org/ride/widget'),
+		supabase: mockSupabase,
+		fetchImpl: /** @type {any} */ (
+			async () => new Response(JSON.stringify({ data: rides }), { status: 200 })
+		)
+	});
+	assert.match(groupSelectColumns[0] || '', /\bwebsite_url\b/);
+	assert.match(groupSelectColumns[0] || '', /\bsocial_links\b/);
+	assert.equal(
+		builderData.activeOrganizations.find((o) => o.slug === 'greater-dallas-bicyclists-dallas-tx')
+			?.rideCount,
+		2
+	);
+	const gdbOrg = builderData.organizations.find(
+		(o) => o.slug === 'greater-dallas-bicyclists-dallas-tx'
+	);
+	assert.equal(gdbOrg?.rideCount, 2);
+	assert.equal('website_url' in (gdbOrg || {}), false);
+	assert.equal('social_links' in (gdbOrg || {}), false);
+});
+
+test('loadRideWidgetFrameData reads ride_directory_upcoming_mv via service client, expands 6-month recurring occurrences, strips description/rideDetails, and stays under 180 KB', async () => {
+	const gdbOrg = {
+		id: 'org-gdb',
+		slug: 'greater-dallas-bicyclists-dallas-tx',
+		name: 'Greater Dallas Bicyclists',
+		city: 'Dallas',
+		state_region: 'TX',
+		website_url: 'https://greaterdallasbicyclists.org',
+		social_links: { meetup: 'https://www.meetup.com/greater-dallas-bicyclists/' }
+	};
+
+	const mvRows = Array.from({ length: 58 }, (_, idx) => ({
+		id: `gdb-ride-${String(idx + 1).padStart(2, '0')}`,
+		title: `GDB Weekly Ride ${idx + 1}`,
+		slug: `gdb-weekly-ride-${idx + 1}`,
+		summary: `Weekly pace group ${idx + 1} around White Rock Lake.`,
+		description: `Long HTML description ${'x'.repeat(8000)}`,
+		timezone: 'America/Chicago',
+		host_user_id: null,
+		host_group_id: null,
+		start_location_name: 'White Rock Lake',
+		start_location_address: '8300 E Lawther Dr, Dallas, TX 75218',
+		start_latitude: 32.82,
+		start_longitude: -96.72,
+		next_occurrence_start: '2026-12-08T14:00:00.000Z',
+		next_occurrence_end: '2026-12-08T16:00:00.000Z',
+		recurrence_enabled: idx < 2,
+		group_json: null,
+		ride_details_json: {
+			external_organizer_name: 'Greater Dallas Bicyclists',
+			external_group_url: 'https://www.meetup.com/greater-dallas-bicyclists/',
+			pace_notes: `Detailed pace notes ${'p'.repeat(2000)}`,
+			image_urls: ['https://cdn.example.com/ride.jpg', 'https://cdn.example.com/extra.jpg']
+		},
+		difficulty_levels_json: [{ id: 1, name: 'Casual', slug: 'casual', description: 'Unused' }],
+		riding_disciplines_json: [{ id: 10, name: 'Road', slug: 'road' }]
+	}));
+
+	const occurrenceRows = [
+		{
+			id: 'occ-1',
+			activity_event_id: 'gdb-ride-01',
+			starts_at: '2026-12-08T14:00:00.000Z',
+			ends_at: '2026-12-08T16:00:00.000Z',
+			status: 'scheduled'
+		},
+		{
+			id: 'occ-2',
+			activity_event_id: 'gdb-ride-01',
+			starts_at: '2026-12-15T14:00:00.000Z',
+			ends_at: '2026-12-15T16:00:00.000Z',
+			status: 'scheduled'
+		},
+		{
+			id: 'occ-3',
+			activity_event_id: 'gdb-ride-01',
+			starts_at: '2027-01-05T14:00:00.000Z',
+			ends_at: '2027-01-05T16:00:00.000Z',
+			status: 'scheduled'
+		}
+	];
+
+	/** @type {string[]} */
+	const queriedTables = [];
+	const serviceSupabase = {
+		/** @param {string} table */
+		from(table) {
+			queriedTables.push(table);
+			/** @type {Array<[string, any]>} */
+			const ins = [];
+			const chain = {
+				select() {
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				is() {
+					return chain;
+				},
+				in(/** @type {string} */ col, /** @type {any[]} */ vals) {
+					ins.push([col, vals]);
+					return chain;
+				},
+				contains() {
+					return chain;
+				},
+				or() {
+					return chain;
+				},
+				gte() {
+					return chain;
+				},
+				lte() {
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				range() {
+					return chain;
+				},
+				/**
+				 * @param {(value: any) => any} resolve
+				 * @param {(reason?: any) => any} reject
+				 */
+				then(resolve, reject) {
+					return Promise.resolve()
+						.then(() => {
+							if (table === 'ride_directory_upcoming_mv') {
+								return { data: mvRows, count: mvRows.length, error: null };
+							}
+							if (table === 'groups') {
+								return { data: [gdbOrg], error: null };
+							}
+							if (table === 'activity_occurrences') {
+								const ids = new Set(ins.find(([c]) => c === 'activity_event_id')?.[1] ?? []);
+								return {
+									data: occurrenceRows.filter((occ) => ids.has(occ.activity_event_id)),
+									error: null
+								};
+							}
+							throw new Error(`Unexpected table ${table}`);
+						})
+						.then(resolve, reject);
+				}
+			};
+			return chain;
+		}
+	};
+
+	const frameData = await loadRideWidgetFrameData({
+		url: new URL('https://3fp.org/ride/widget/frame?org=greater-dallas-bicyclists-dallas-tx'),
+		fetchImpl: /** @type {any} */ (
+			async () => {
+				throw new Error('Should not call fetchImpl when service client is available');
+			}
+		),
+		geocode: async () => [],
+		supabase: serviceSupabase,
+		nowIso: '2026-12-07T12:00:00.000Z'
+	});
+
+	assert.ok(queriedTables.includes('ride_directory_upcoming_mv'));
+	assert.ok(queriedTables.includes('groups'));
+	assert.ok(queriedTables.includes('activity_occurrences'));
+	assert.equal(frameData.rides.length, 58);
+
+	const firstRide = frameData.rides[0];
+	assert.equal(firstRide.hostGroupId, null);
+	assert.equal(firstRide.externalOrganizerName, 'Greater Dallas Bicyclists');
+	assert.equal('description' in firstRide, false);
+	assert.equal('rideDetails' in firstRide, false);
+	assert.deepEqual(firstRide.imageUrls, ['https://cdn.example.com/ride.jpg']);
+	assert.deepEqual(firstRide.difficultyLevels, [{ name: 'Casual' }]);
+	assert.deepEqual(firstRide.occurrences, [
+		['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z'],
+		['2026-12-15T14:00:00.000Z', '2026-12-15T16:00:00.000Z'],
+		['2027-01-05T14:00:00.000Z', '2027-01-05T16:00:00.000Z']
+	]);
+
+	const serializedBytes = Buffer.byteLength(JSON.stringify(frameData), 'utf8');
+	assert.ok(
+		serializedBytes < 180_000,
+		`Expected compact widget frame payload < 180 KB, got ${serializedBytes} bytes`
+	);
+});
+
+test('widget frame SSR renders tab=calendar synchronously without flash, plots December 2026 & January 2027 recurring occurrences, filters Next week by all occurrences, and deduplicates list cards', async (t) => {
+	const browser = await launchChromiumForWidgetTestOrSkip(t);
+	if (!browser) return;
+
+	const frameData = {
+		config: normalizeRideWidgetConfig({
+			location: 'Tempe, AZ',
+			city: 'Tempe',
+			state: 'AZ',
+			defaultTab: 'calendar',
+			showUserFilters: true
+		}),
+		rides: [
+			{
+				id: 'ride-coffee',
+				slug: 'asu-coffee-ride',
+				title: 'ASU Coffee Ride',
+				summary: 'Weekly Monday social coffee spin.',
+				timezone: 'America/Phoenix',
+				hostGroupId: null,
+				startLocationName: 'Tempe Beach Park',
+				startLocationAddress: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+				startLatitude: 33.43,
+				startLongitude: -111.94,
+				nextOccurrenceStart: '2026-12-07T13:30:00.000Z',
+				nextOccurrenceEnd: '2026-12-07T15:00:00.000Z',
+				recurrenceEnabled: true,
+				group: { slug: 'tbag', name: 'Bike Tempe', city: 'Tempe', state_region: 'AZ' },
+				externalOrganizerName: null,
+				imageUrls: [],
+				difficultyLevels: [{ name: 'Casual' }],
+				occurrences: [
+					['2026-12-07T13:30:00.000Z', '2026-12-07T15:00:00.000Z'],
+					['2026-12-14T13:30:00.000Z', '2026-12-14T15:00:00.000Z'],
+					['2026-12-21T13:30:00.000Z', '2026-12-21T15:00:00.000Z'],
+					['2026-12-28T13:30:00.000Z', '2026-12-28T15:00:00.000Z'],
+					['2027-01-04T13:30:00.000Z', '2027-01-04T15:00:00.000Z'],
+					['2027-01-11T13:30:00.000Z', '2027-01-11T15:00:00.000Z']
+				]
+			},
+			{
+				id: 'ride-crap',
+				slug: 'crap-ride',
+				title: 'CRAP Ride',
+				summary: 'Fast evening loop.',
+				timezone: 'America/Phoenix',
+				hostGroupId: null,
+				startLocationName: 'Papago Park',
+				startLocationAddress: 'Tempe, AZ',
+				startLatitude: 33.45,
+				startLongitude: -111.95,
+				nextOccurrenceStart: '2026-12-08T01:45:00.000Z',
+				nextOccurrenceEnd: '2026-12-08T03:30:00.000Z',
+				recurrenceEnabled: true,
+				group: null,
+				externalOrganizerName: 'Tempe Night Riders',
+				imageUrls: [],
+				difficultyLevels: [{ name: 'Challenging' }],
+				occurrences: [
+					['2026-12-08T01:45:00.000Z', '2026-12-08T03:30:00.000Z'],
+					['2026-12-15T01:45:00.000Z', '2026-12-15T03:30:00.000Z'],
+					['2027-01-05T01:45:00.000Z', '2027-01-05T03:30:00.000Z']
+				]
+			}
+		],
+		center: null,
+		geocodeUnmatched: false,
+		geocodeQuery: '',
+		widgetId: null,
+		totalRides: 2,
+		notice: null
+	};
+
+	const virtualModules = {
+		'$app/env':
+			'export const browser = true; export const dev = false; export const building = false;',
+		'$app/environment':
+			'export const browser = true; export const dev = false; export const building = false;',
+		'$env/dynamic/public': 'export const env = { PUBLIC_URL_BASE: "https://3fp.org" };',
+		'$env/static/public': 'export const PUBLIC_URL_BASE = "https://3fp.org";'
+	};
+
+	const ssrVirtualModules = {
+		...virtualModules,
+		'$app/env':
+			'export const browser = false; export const dev = false; export const building = false;',
+		'$app/environment':
+			'export const browser = false; export const dev = false; export const building = false;'
+	};
+
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-widget-calendar-ssr-'));
+	/** @type {http.Server | null} */
+	let server = null;
+	try {
+		const ssrEntry = path.join(tempDir, 'ssr.js');
+		const clientEntry = path.join(tempDir, 'client.js');
+		fs.writeFileSync(
+			ssrEntry,
+			`
+		import { render } from 'svelte/server';
+		import Page from ${JSON.stringify(path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'))};
+		export function renderFrame(data) {
+			return render(Page, { props: { data } });
+		}
+		`
+		);
+		fs.writeFileSync(
+			clientEntry,
+			`
+		import { mount } from 'svelte';
+		import Page from ${JSON.stringify(path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'))};
+		mount(Page, {
+			target: document.getElementById('app'),
+			props: { data: window.__FRAME_DATA__ }
+		});
+		window.__FRAME_READY__ = true;
+		`
+		);
+
+		/** @param {Record<string, string>} mods */
+		const makeVirtualPlugin = (mods) => ({
+			name: 'virtual-widget-ssr',
+			/** @param {string} id */
+			resolveId(id) {
+				if (id in mods) return `\0${id}`;
+				return null;
+			},
+			/** @param {string} id */
+			load(id) {
+				if (id.startsWith('\0') && id.slice(1) in mods) {
+					return mods[id.slice(1)];
+				}
+				return null;
+			}
+		});
+
+		await buildVite({
+			root: repoRoot,
+			configFile: false,
+			logLevel: 'silent',
+			resolve: { alias: { '#lib': path.join(repoRoot, 'src/lib') } },
+			ssr: { noExternal: true },
+			plugins: [makeVirtualPlugin(ssrVirtualModules), svelte({ preprocess: vitePreprocess() })],
+			build: {
+				ssr: ssrEntry,
+				outDir: path.join(tempDir, 'ssr-out'),
+				emptyOutDir: true,
+				rollupOptions: { output: { entryFileNames: 'ssr.mjs' } }
+			}
+		});
+
+		const { renderFrame } = await import(path.join(tempDir, 'ssr-out/ssr.mjs'));
+		const ssrOutput = renderFrame(frameData);
+		assert.match(ssrOutput.body, /class="calendar-wrap/);
+		assert.doesNotMatch(ssrOutput.body, /class="ride-grid/);
+		assert.match(
+			ssrOutput.body,
+			/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Calendar[\s\S]*?<\/button>/
+		);
+		assert.match(ssrOutput.body, /calendar-summary-badge/);
+
+		await buildVite({
+			root: repoRoot,
+			configFile: false,
+			logLevel: 'silent',
+			resolve: { alias: { '#lib': path.join(repoRoot, 'src/lib') } },
+			plugins: [
+				makeVirtualPlugin(virtualModules),
+				tailwindcss(),
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				outDir: path.join(tempDir, 'client-out'),
+				emptyOutDir: true,
+				rollupOptions: {
+					input: clientEntry,
+					output: { entryFileNames: 'client.js', assetFileNames: 'client.[ext]' }
+				}
+			}
+		});
+
+		const clientJs = fs.readFileSync(path.join(tempDir, 'client-out/client.js'), 'utf8');
+		const clientCssPath = path.join(tempDir, 'client-out/client.css');
+		const clientCss = fs.existsSync(clientCssPath) ? fs.readFileSync(clientCssPath, 'utf8') : '';
+
+		server = http.createServer((req, res) => {
+			const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+			if (pathname === '/client.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(clientJs);
+				return;
+			}
+			if (pathname === '/client.css') {
+				res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+				res.end(clientCss);
+				return;
+			}
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(
+				`<!doctype html><html><head><meta charset="utf-8"/><link rel="stylesheet" href="/client.css"/></head><body><div id="app"></div><script>window.__FRAME_DATA__=${JSON.stringify(frameData)};</script><script type="module" src="/client.js"></script></body></html>`
+			);
+		});
+
+		const activeServer = server;
+		await new Promise((resolve) => activeServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+		const addr = /** @type {import('node:net').AddressInfo} */ (activeServer.address());
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		await page.clock.setFixedTime(new Date('2026-12-07T18:00:00.000Z'));
+		await page.goto(`http://127.0.0.1:${addr.port}/`, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() => /** @type {any} */ (window).__FRAME_READY__);
+
+		// December 2026 shows all 4 in-month Mondays of ASU Coffee Ride
+		const decHeading = await page.locator('#widget-calendar-heading').textContent();
+		assert.equal(decHeading?.trim(), 'December 2026');
+		const decCoffeeLinks = await page
+			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
+			.count();
+		assert.equal(decCoffeeLinks, 4);
+
+		// Flipping to January 2027 shows January recurring occurrences
+		await page.getByRole('button', { name: 'Next month' }).click();
+		const janHeading = await page.locator('#widget-calendar-heading').textContent();
+		assert.equal(janHeading?.trim(), 'January 2027');
+		const janCoffeeLinks = await page
+			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
+			.count();
+		assert.equal(janCoffeeLinks, 2);
+
+		// Selecting "Next week" retains recurring series that have an occurrence during next week (Dec 13-19)
+		await page.getByRole('button', { name: 'Previous month' }).click();
+		await page.locator('.widget-filters select').selectOption('next_week');
+		const nextWeekCoffeeLinks = await page
+			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
+			.count();
+		assert.equal(nextWeekCoffeeLinks, 1);
+
+		// Switching to List deduplicates to 1 card per ride series
+		await page.getByRole('button', { name: 'List' }).click();
+		const listCards = await page.locator('.ride-grid .ride-card').count();
+		assert.equal(listCards, 2);
+
+		await context.close();
+	} finally {
+		if (server) {
+			server.closeAllConnections?.();
+			const closingServer = server;
+			await new Promise((resolveClose) => closingServer.close(() => resolveClose(undefined)));
+		}
+		await browser.close();
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	}
+});
