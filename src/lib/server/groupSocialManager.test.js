@@ -26,6 +26,13 @@ function selectorText(rule) {
 	return source.slice(rule.prelude.start, rule.prelude.end).trim();
 }
 
+function selectorList(rule) {
+	return selectorText(rule)
+		.split(',')
+		.map((sel) => sel.trim())
+		.filter(Boolean);
+}
+
 function declarationsMap(rule) {
 	const map = new Map();
 	for (const child of rule.block?.children ?? []) {
@@ -36,10 +43,31 @@ function declarationsMap(rule) {
 	return map;
 }
 
+function mergedDeclarations(rules) {
+	const map = new Map();
+	for (const rule of rules) {
+		for (const [prop, value] of declarationsMap(rule).entries()) {
+			map.set(prop, value);
+		}
+	}
+	return map;
+}
+
 function findTopLevelRules(targetSelector) {
 	return (ast.css?.children ?? []).filter(
-		(node) => node.type === 'Rule' && selectorText(node) === targetSelector
+		(node) => node.type === 'Rule' && selectorList(node).includes(targetSelector)
 	);
+}
+
+function findExactTopLevelGroupRules(expectedSelectors) {
+	return (ast.css?.children ?? []).filter((node) => {
+		if (node.type !== 'Rule') return false;
+		const selectors = selectorList(node);
+		return (
+			selectors.length === expectedSelectors.length &&
+			expectedSelectors.every((sel, idx) => selectors[idx] === sel)
+		);
+	});
 }
 
 function findMediaRules(mediaQuerySubstring, targetSelector) {
@@ -208,8 +236,8 @@ test('AI settings row wraps without hidden scrollbars and enforces 44px touch ta
 	assert.equal(findTopLevelRules('.ai-settings-row::-webkit-scrollbar').length, 0);
 
 	const selectRules = findTopLevelRules('.ai-setting__select');
-	assert.equal(selectRules.length, 1);
-	const selectDecls = declarationsMap(selectRules[0]);
+	assert.ok(selectRules.length >= 1);
+	const selectDecls = mergedDeclarations(selectRules);
 	assert.notEqual(selectDecls.get('width'), 'max-content');
 	assert.equal(selectDecls.get('width'), '100%');
 	assert.equal(selectDecls.get('max-width'), '100%');
@@ -276,8 +304,8 @@ test('week calendar renders lg:hidden day cards without slicing posts and hides 
 	assert.match(mobileMarkup, /\{#each\s+weekDays\s+as\s+day/);
 	assert.match(mobileMarkup, /\{#each\s+day\.posts\s+as\s+post\}/);
 	assert.doesNotMatch(mobileMarkup, /day\.posts\.slice/);
-	assert.match(mobileMarkup, /handleCalendarSlotClick\(day\.date,\s*9\)/);
-	assert.match(mobileMarkup, /handleCalendarPostClick\(post\)/);
+	assert.match(mobileMarkup, /\{@render\s+calendarSlotAddButton\(\s*day\.date,\s*9/);
+	assert.match(mobileMarkup, /\{@render\s+calendarPostButton\(\s*post,\s*40/);
 	assert.match(weekMarkup, /<table class="table min-w-\[1100px\]">/);
 });
 
@@ -363,27 +391,163 @@ test('Schedule Content places core post fields above a collapsed Draft with AI d
 	assert.equal(declarationsMap(panelRules[0]).has('border-radius'), false);
 });
 
-test('Month, Week, and Day calendar views render zero Open slot labels while keeping + and Add slot buttons', () => {
+test('Month, Week, and Day calendar views consolidate slot/post snippets, day headings, and grouped control CSS without Open slot labels', () => {
 	assert.equal(
 		source.includes('Open slot'),
 		false,
 		'GroupSocialManager must not render Open slot labels in any calendar view'
 	);
+
+	// Shared date-heading formatter used across all 3 calendar day-heading locations
+	assert.match(source, /function\s+formatCalendarDayHeading\(date\)/);
+	assert.equal(
+		(source.match(/formatCalendarDayHeading\(day\.date\)/g) ?? []).length,
+		3,
+		'expected formatCalendarDayHeading(day.date) across mobile month, mobile week, and desktop week headings'
+	);
+
+	// Single slot-add and post-button snippets rendered across all 5 calendar branches
+	/** @type {any[]} */
+	const calendarSnippets = [];
+	walkTemplate(ast.fragment, (node) => {
+		if (
+			node.type === 'SnippetBlock' &&
+			(node.expression?.name === 'calendarSlotAddButton' ||
+				node.expression?.name === 'calendarPostButton')
+		) {
+			calendarSnippets.push(node);
+		}
+	});
+	const slotSnippet = calendarSnippets.find(
+		(node) => node.expression?.name === 'calendarSlotAddButton'
+	);
+	const postSnippet = calendarSnippets.find(
+		(node) => node.expression?.name === 'calendarPostButton'
+	);
+	assert.equal(calendarSnippets.length, 2, 'expected single slot-add and post-button snippets');
+	assert.ok(slotSnippet, 'expected calendarSlotAddButton snippet');
+	assert.ok(postSnippet, 'expected calendarPostButton snippet');
+
+	const slotSnippetSource = source.slice(slotSnippet.start, slotSnippet.end);
+	assert.match(slotSnippetSource, /social-slot-add-btn/);
+	assert.match(slotSnippetSource, /handleCalendarSlotClick\(date,\s*hour\)/);
 	assert.match(
-		source,
-		/<span aria-hidden="true">\+<\/span><span class="sr-only"\s*>Schedule a post on \{day\.date\.toLocaleDateString\(\)\}<\/span\s*>/
+		slotSnippetSource,
+		/<span aria-hidden="true">\+<\/span><span class="sr-only"\s*>Schedule a post on \{date\.toLocaleDateString\(\)\}<\/span\s*>/
 	);
 	assert.match(
-		source,
-		/Add<span class="sr-only"\s*>, schedule a post on \{day\.date\.toLocaleDateString\(\)\}<\/span\s*>/
+		slotSnippetSource,
+		/Add<span class="sr-only"\s*>, schedule a post\{includeTime \? ` at \$\{formatHourLabel\(hour\)\}` : ''\} on \{date\.toLocaleDateString\(\)\}<\/span\s*>/
 	);
-	assert.match(
-		source,
-		/Add<span class="sr-only"\s*>, schedule a post at \{formatHourLabel\(row\.hour\)\} on \{slot\.day\.date\.toLocaleDateString\(\)\}<\/span\s*>/
+
+	const postSnippetSource = source.slice(postSnippet.start, postSnippet.end);
+	assert.match(postSnippetSource, /social-calendar-post-btn/);
+	assert.match(postSnippetSource, /event\.stopPropagation\(\)/);
+	assert.match(postSnippetSource, /handleCalendarPostClick\(post\)/);
+	assert.match(postSnippetSource, /captionPreview\(\s*post\.caption,\s*captionLimit\s*\)/);
+
+	assert.equal(
+		(source.match(/\{@render\s+calendarSlotAddButton\(/g) ?? []).length,
+		5,
+		'expected calendarSlotAddButton rendered in all 5 calendar branches'
 	);
+	assert.equal(
+		(source.match(/\{@render\s+calendarPostButton\(/g) ?? []).length,
+		5,
+		'expected calendarPostButton rendered in all 5 calendar branches'
+	);
+
+	// Month desktop cells preserve min-h-0 flex-1 overflow-y-auto inside h-28 containers
+	assert.match(source, /class="mt-1 min-h-0 flex-1 space-y-1 overflow-y-auto"/);
+
+	// Grouped control CSS selectors for composer inputs, AI chips, and AI selects
+	assert.equal(
+		findExactTopLevelGroupRules(['.composer-input', '.composer-textarea']).length,
+		1,
+		'expected grouped .composer-input, .composer-textarea base rule'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules(['.composer-input:focus', '.composer-textarea:focus']).length,
+		1,
+		'expected grouped .composer-input:focus, .composer-textarea:focus rule'
+	);
+
+	assert.equal(
+		findExactTopLevelGroupRules(['.ai-model-chip', '.ai-style-item']).length,
+		1,
+		'expected grouped .ai-model-chip, .ai-style-item base rule'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules([
+			'.ai-model-chip:hover:not(:disabled)',
+			'.ai-style-item:hover:not(:disabled)'
+		]).length,
+		1,
+		'expected grouped .ai-model-chip / .ai-style-item hover rule'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules(['.ai-model-chip--selected', '.ai-style-item--selected']).length,
+		1,
+		'expected grouped .ai-model-chip--selected / .ai-style-item--selected rule'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules([
+			'.ai-model-chip--selected:hover:not(:disabled)',
+			'.ai-style-item--selected:hover:not(:disabled)'
+		]).length,
+		1,
+		'expected grouped selected hover rule for AI chips'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules(['.ai-model-chip:disabled', '.ai-style-item:disabled']).length,
+		1,
+		'expected grouped disabled rule for AI chips'
+	);
+
+	const selectGroupBase = findExactTopLevelGroupRules([
+		'.ai-setting__select',
+		'.ai-select',
+		'.ai-conditional-field__select'
+	]);
+	assert.equal(selectGroupBase.length, 1, 'expected grouped base rule for AI selects');
 	assert.match(
-		source,
-		/Add<span class="sr-only"\s*>, schedule a post at \{formatHourLabel\(slot\.hour\)\} on \{calendarReference\.toLocaleDateString\(\)\}<\/span\s*>/
+		declarationsMap(selectGroupBase[0]).get('background-image') || '',
+		/data:image\/svg\+xml/,
+		'expected shared SVG chevron on grouped AI select rule'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules([
+			'.ai-setting__select:hover:not(:disabled)',
+			'.ai-select:hover:not(:disabled)',
+			'.ai-conditional-field__select:hover:not(:disabled)'
+		]).length,
+		1,
+		'expected grouped hover rule for AI selects'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules([
+			'.ai-setting__select:focus',
+			'.ai-select:focus',
+			'.ai-conditional-field__select:focus'
+		]).length,
+		1,
+		'expected grouped focus rule for AI selects'
+	);
+	assert.equal(
+		findExactTopLevelGroupRules([
+			'.ai-setting__select:disabled',
+			'.ai-select:disabled',
+			'.ai-conditional-field__select:disabled'
+		]).length,
+		1,
+		'expected grouped disabled rule for AI selects'
+	);
+
+	const settingFocusDecls = mergedDeclarations(findTopLevelRules('.ai-setting__select:focus'));
+	assert.match(
+		settingFocusDecls.get('box-shadow') || '',
+		/^0 0 0 2px\b/,
+		'expected .ai-setting__select:focus to preserve 2px focus ring'
 	);
 });
 
@@ -1357,6 +1521,63 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 
 			await page.locator('button.composer-close-btn').click();
 			await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		}
+
+		// Coarse-pointer landscape phone (667x375 -> sm:block month grid) and tablet (1024x768 -> lg:block week table)
+		for (const vp of [
+			{ width: 667, height: 375 },
+			{ width: 1024, height: 768 }
+		]) {
+			await page.setViewportSize(vp);
+			const vpTag = `${vp.width}x${vp.height}`;
+
+			await page.locator('button.social-segmented-btn', { hasText: 'Month' }).click();
+			await page.waitForTimeout(240);
+			await assertZeroOverflowAndTargets(`Month grid coarse (${vpTag})`);
+			const monthBtnCounts = await page.evaluate(() => ({
+				slotAdd: [...document.querySelectorAll('.social-slot-add-btn')].filter(
+					(el) => el.getBoundingClientRect().width > 0
+				).length,
+				postBtn: [...document.querySelectorAll('.social-calendar-post-btn')].filter(
+					(el) => el.getBoundingClientRect().width > 0
+				).length
+			}));
+			assert.ok(
+				monthBtnCounts.slotAdd > 0 && monthBtnCounts.postBtn > 0,
+				`expected visible .social-slot-add-btn and .social-calendar-post-btn in Month (${vpTag}), got ${JSON.stringify(monthBtnCounts)}`
+			);
+			if (screenshotDir) {
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-month-coarse-${vpTag}.png`),
+					fullPage: false
+				});
+			}
+
+			await page.locator('button.social-segmented-btn', { hasText: 'Week' }).click();
+			await page.waitForTimeout(240);
+			await assertZeroOverflowAndTargets(`Week view coarse (${vpTag})`);
+			const weekBtnCounts = await page.evaluate(() => ({
+				slotAdd: [...document.querySelectorAll('.social-slot-add-btn')].filter(
+					(el) => el.getBoundingClientRect().width > 0
+				).length,
+				postBtn: [...document.querySelectorAll('.social-calendar-post-btn')].filter(
+					(el) => el.getBoundingClientRect().width > 0
+				).length
+			}));
+			assert.ok(
+				weekBtnCounts.slotAdd > 0 && weekBtnCounts.postBtn > 0,
+				`expected visible .social-slot-add-btn and .social-calendar-post-btn in Week (${vpTag}), got ${JSON.stringify(weekBtnCounts)}`
+			);
+			if (screenshotDir) {
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-week-coarse-${vpTag}.png`),
+					fullPage: false
+				});
+			}
+
+			await page.locator('button.social-segmented-btn', { hasText: 'Day' }).click();
+			await page.waitForTimeout(240);
+			await assertZeroOverflowAndTargets(`Day view coarse (${vpTag})`);
 		}
 
 		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
