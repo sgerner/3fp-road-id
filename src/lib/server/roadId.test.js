@@ -4,6 +4,8 @@ import * as nodeModule from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 import { compile, parse } from 'svelte/compiler';
+import { render as renderSvelteComponent } from 'svelte/server';
+import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
 import {
 	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
@@ -2139,6 +2141,8 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		handleUnlinkBracelet
 	};`;
 
+	/** @type {Array<(navigation: any) => void>} */
+	const beforeNavigateCallbacks = [];
 	const sandbox = vm.createContext({
 		console,
 		URL,
@@ -2147,6 +2151,10 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		FormData,
 		page: { url: new URL('https://3fp.org/profile') },
 		afterNavigate: () => {},
+		beforeNavigate: (/** @type {(navigation: any) => void} */ cb) => {
+			beforeNavigateCallbacks.push(cb);
+		},
+		guardUnsavedNavigation,
 		onMount: () => {},
 		onDestroy: () => {},
 		flushSync: (/** @type {() => void} */ fn) => fn(),
@@ -2225,6 +2233,9 @@ function createProfilePageHarness(initialData, fetchImpl) {
 
 	return {
 		api: /** @type {any} */ (sandbox).__harnessApi,
+		triggerBeforeNavigate(/** @type {any} */ navigation) {
+			for (const cb of beforeNavigateCallbacks) cb(navigation);
+		},
 		updateData(/** @type {Record<string, any>} */ nextData) {
 			propsHolder.data = nextData;
 			flushEffects();
@@ -2964,4 +2975,245 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 		'Server-seeded pre-save Road ID name must be cleared on save so Emergency ID inherits Section 01'
 	);
 	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, false);
+});
+
+test('/profile guards dirty client exits via beforeNavigate and shows amber save cue and Unsaved Draft preview tag', () => {
+	const profileSource = readSource('../../routes/profile/+page.svelte');
+	assert.match(
+		profileSource,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		profileSource,
+		/import\s*\{\s*guardUnsavedNavigation\s*\}\s*from\s*'#lib\/client\/navigationCore\.js'/
+	);
+	assert.match(profileSource, /data-testid="emergency-id-unsaved-banner"/);
+	assert.match(profileSource, /Unsaved Emergency ID draft:/);
+	assert.match(profileSource, /<RoadIdResponderCard[\s\S]*?dirty=\{hasUnsavedChanges\}/);
+
+	const harness = createProfilePageHarness(
+		{
+			currentUser: { id: 'user-guard-1', email: 'maya@3fp.org' },
+			profile: { full_name: 'Maya Chen', phone: '+14805550101', bio: '', avatar_url: '' },
+			roadIdProfile: {
+				user_id: 'user-guard-1',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				blood_type: 'O+',
+				allergies: 'Penicillin',
+				medication: 'Albuterol'
+			},
+			emergencyContacts: [
+				{
+					id: 1,
+					contact_name: 'Alex Rivera',
+					contact_phone: '+447700900077',
+					contact_relationship: 'Partner'
+				}
+			],
+			linkedCodes: [{ code: 'qr-9x4m2k7p', created_at: '2026-12-01T00:00:00Z' }],
+			context: { location: '', interests: [], recommendation_focus: [] },
+			smsPreferences: {
+				phone: '',
+				status: 'paused',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			}
+		},
+		async () => new Response('{}', { status: 200 })
+	);
+
+	const originalConfirm = globalThis.confirm;
+	let confirmCalls = 0;
+	let confirmReturnValue = false;
+	globalThis.confirm = () => {
+		confirmCalls += 1;
+		return confirmReturnValue;
+	};
+
+	try {
+		// Clean state does not prompt when opening Responder View
+		let cancelled = false;
+		harness.triggerBeforeNavigate({
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
+		assert.equal(confirmCalls, 0);
+		assert.equal(cancelled, false);
+
+		// Make an unsaved edit
+		harness.api.setFields({ fullName: 'Maya Chen Edited' });
+		assert.equal(harness.api.getState().hasUnsavedChanges, true);
+
+		// Same-pathname /profile hash jump does not prompt
+		harness.triggerBeforeNavigate({
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://3fp.org/profile#sms') },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
+		assert.equal(confirmCalls, 0);
+		assert.equal(cancelled, false);
+
+		// willUnload defers to window.onbeforeunload without calling confirm()
+		harness.triggerBeforeNavigate({
+			shallow: false,
+			willUnload: true,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://external.example/') },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
+		assert.equal(confirmCalls, 0);
+		assert.equal(cancelled, false);
+
+		// Navigating to /roadid/qr-9x4m2k7p prompts and cancels when user declines
+		confirmReturnValue = false;
+		harness.triggerBeforeNavigate({
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
+		assert.equal(confirmCalls, 1);
+		assert.equal(cancelled, true);
+
+		// Allowing confirmation lets navigation proceed
+		cancelled = false;
+		confirmReturnValue = true;
+		harness.triggerBeforeNavigate({
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
+		assert.equal(confirmCalls, 2);
+		assert.equal(cancelled, false);
+	} finally {
+		globalThis.confirm = originalConfirm;
+	}
+});
+
+test('RoadIdResponderCard renders RFC 3966 global tel:+ links, domestic fallbacks, and preview Unsaved Draft tag', async () => {
+	const cardSource = readSource('../components/RoadIdResponderCard.svelte');
+	const compiled = compile(cardSource, {
+		filename: 'RoadIdResponderCard.svelte',
+		generate: 'server'
+	});
+	const rewritten = compiled.js.code
+		.replace(
+			/from 'svelte\/internal\/server';/,
+			`from '${import.meta.resolve('svelte/internal/server')}';`
+		)
+		.replace(
+			/import IconPhone from '@lucide\/svelte\/icons\/phone';/,
+			'const IconPhone = () => {};'
+		)
+		.replace(
+			/from '#lib\/utils\/phone';/,
+			`from '${new URL('../utils/phone.js', import.meta.url).href}';`
+		)
+		.replace(
+			/from '#lib\/utils\/roadId';/,
+			`from '${new URL('../utils/roadId.js', import.meta.url).href}';`
+		);
+	const mod = await import(
+		`data:text/javascript;base64,${Buffer.from(rewritten, 'utf8').toString('base64')}`
+	);
+	const RoadIdResponderCard = mod.default;
+
+	// Preview mode with dirty=true renders Unsaved Draft badge and preserves global tel:+ links
+	const dirtyPreview = renderSvelteComponent(RoadIdResponderCard, {
+		props: {
+			preview: true,
+			dirty: true,
+			code: 'qr-9x4m2k7p',
+			profile: {
+				full_name: 'Maya Chen',
+				phone: '+49 30 123456',
+				blood_type: 'O+',
+				allergies: 'Penicillin',
+				medication: 'Albuterol'
+			},
+			contacts: [
+				{
+					id: 1,
+					contact_name: 'Alex Rivera',
+					contact_phone: '+447700900077',
+					contact_relationship: 'Partner'
+				},
+				{
+					id: 2,
+					contact_name: 'Sam Local',
+					contact_phone: '(480) 555-0199',
+					contact_relationship: 'Friend'
+				},
+				{
+					id: 3,
+					contact_name: 'Bad Prefix',
+					contact_phone: '+0123456789',
+					contact_relationship: 'Invalid'
+				}
+			]
+		}
+	});
+	assert.match(dirtyPreview.body, /Unsaved Draft/);
+	assert.match(dirtyPreview.body, /Code:\s*qr-9x4m2k7p/);
+	assert.match(dirtyPreview.body, /href="tel:\+4930123456"/);
+	assert.match(dirtyPreview.body, /href="tel:\+447700900077"/);
+	assert.match(dirtyPreview.body, /href="tel:4805550199"/);
+	assert.doesNotMatch(dirtyPreview.body, /href="tel:\+0123456789"/);
+	assert.match(dirtyPreview.body, /\+0123456789/);
+
+	// Preview mode with dirty=false omits Unsaved Draft badge
+	const cleanPreview = renderSvelteComponent(RoadIdResponderCard, {
+		props: {
+			preview: true,
+			dirty: false,
+			code: 'qr-9x4m2k7p',
+			profile: { full_name: 'Maya Chen', phone: '+14805550101', blood_type: 'O+' },
+			contacts: []
+		}
+	});
+	assert.doesNotMatch(cleanPreview.body, /Unsaved Draft/);
+	assert.match(cleanPreview.body, /href="tel:\+14805550101"/);
+
+	// Public responder card (preview=false) omits preview banner and Unsaved Draft even if dirty is passed
+	const publicCard = renderSvelteComponent(RoadIdResponderCard, {
+		props: {
+			preview: false,
+			dirty: true,
+			code: '3feetpls',
+			profile: { full_name: 'Maya Chen', phone: '555-0123', blood_type: 'O+' },
+			contacts: [
+				{
+					id: 1,
+					contact_name: 'Alex Rivera',
+					contact_phone: '+44 20 7946 0958',
+					contact_relationship: 'Partner'
+				}
+			]
+		}
+	});
+	assert.doesNotMatch(publicCard.body, /Unsaved Draft/);
+	assert.doesNotMatch(publicCard.body, /Responder View Preview/);
+	assert.match(publicCard.body, /href="tel:5550123"/);
+	assert.match(publicCard.body, /href="tel:\+442079460958"/);
 });

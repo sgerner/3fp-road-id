@@ -15,18 +15,13 @@ import { optimizeImageForStorage } from '#lib/server/storageImages.js';
 import { parseGroupEditorImageDataUrl } from '#lib/server/groupEditorImages.js';
 import { prepareRemoteImage as defaultPrepareRemoteImage } from '#lib/server/remoteImages.js';
 
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
-export const GROUP_MEDIA_BUCKET = 'storage';
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
+const GROUP_MEDIA_BUCKET = 'storage';
 export const SPONSOR_LOGO_BUCKET = 'group-assets';
-export const SPONSOR_LOGO_MAX_BYTES = 5 * 1024 * 1024; // 5MB
-export const SPONSOR_LOGO_MIME_TYPES = new Set([
-	'image/png',
-	'image/jpeg',
-	'image/webp',
-	'image/gif'
-]);
+const SPONSOR_LOGO_MAX_BYTES = 5 * 1024 * 1024; // 5MB
+const SPONSOR_LOGO_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-export const ALLOWED_PREFERRED_CTA_KINDS = new Set([
+const ALLOWED_PREFERRED_CTA_KINDS = new Set([
 	'auto',
 	'website',
 	'email',
@@ -39,7 +34,7 @@ export const ALLOWED_PREFERRED_CTA_KINDS = new Set([
 	'tiktok'
 ]);
 
-export const GROUP_TAXONOMY_TABLES = Object.freeze([
+const GROUP_TAXONOMY_TABLES = Object.freeze([
 	{ table: 'group_x_group_types', column: 'group_type_id', formKey: 'group_type_ids' },
 	{
 		table: 'group_x_audience_focuses',
@@ -112,7 +107,7 @@ export function managedSponsorLogoObjectPaths(config, groupId) {
 	);
 }
 
-export function extractManagedGroupMediaObjectPath(rawUrl, groupId) {
+function extractManagedGroupMediaObjectPath(rawUrl, groupId) {
 	if (!rawUrl || !groupId) return '';
 	const marker = `/storage/v1/object/public/${GROUP_MEDIA_BUCKET}/`;
 	const prefix = `groups/${groupId}/`;
@@ -141,7 +136,7 @@ export async function removeStorageObjects(storageClient, bucket, paths) {
  * @param {string} groupId
  * @returns {Promise<{ ok: true, snapshot: Record<string, number[]> } | { ok: false, error: any }>}
  */
-export async function snapshotGroupTaxonomies(supabase, groupId) {
+async function snapshotGroupTaxonomies(supabase, groupId) {
 	const results = await Promise.all(
 		GROUP_TAXONOMY_TABLES.map(({ table, column }) =>
 			supabase.from(table).select(column).eq('group_id', groupId)
@@ -206,7 +201,7 @@ async function syncSingleTaxonomyTable(supabase, groupId, table, column, targetI
  * @param {string} groupId
  * @param {Record<string, number[]> | null | undefined} snapshot
  */
-export async function restoreGroupTaxonomySnapshot(supabase, groupId, snapshot) {
+async function restoreGroupTaxonomySnapshot(supabase, groupId, snapshot) {
 	if (!supabase || !snapshot) return;
 	const currentResult = await snapshotGroupTaxonomies(supabase, groupId);
 	if (currentResult.ok && currentResult.snapshot) {

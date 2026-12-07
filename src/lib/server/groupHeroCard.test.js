@@ -97,3 +97,92 @@ test('GroupHeroCard derives rectangular Group Profile link to /groups/[slug] wit
 	assert.match(source, /<span>Group Profile<\/span>/);
 	assert.doesNotMatch(source, /\bbackdrop-blur\b/);
 });
+
+test('GroupHeroCard deduplicates covers and guards logo and cover images with watchImageError', async () => {
+	const source = await readFile(groupHeroCardPath, 'utf8');
+
+	assert.match(source, /resolveDistinctGroupCoverUrl\(group\)/);
+	assert.match(source, /watchImageError/);
+	assert.match(source, /markImageFailed\(logoImage\)/);
+	assert.match(source, /markImageFailed\(coverImage\)/);
+	assert.match(source, /<IconUsers\b/);
+});
+
+test('group media helpers suppress duplicate logos, favicons, and rank active distinct covers first', async () => {
+	const {
+		isFaviconMediaUrl,
+		isRetiredSupabaseStorageUrl,
+		normalizeMediaUrl,
+		rankGroupsForCoverDiscovery,
+		resolveDistinctGroupCoverUrl
+	} = await import('../groups/media.js');
+
+	assert.equal(
+		normalizeMediaUrl('http://Example.COM/assets/logo.png/#top'),
+		'https://example.com/assets/logo.png'
+	);
+	assert.equal(isFaviconMediaUrl('https://club.org/favicon.ico'), true);
+	assert.equal(isFaviconMediaUrl('https://club.org/apple-touch-icon-180x180.png'), true);
+	assert.equal(isFaviconMediaUrl('https://club.org/photos/group-ride.jpg'), false);
+
+	assert.equal(
+		isRetiredSupabaseStorageUrl(
+			'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/cover.jpg'
+		),
+		true
+	);
+	assert.equal(
+		isRetiredSupabaseStorageUrl(
+			'https://supabase.3fp.org/storage/v1/object/public/group-assets/cover.jpg'
+		),
+		false
+	);
+
+	// Duplicate logo URL (even across http vs https / trailing slash) is suppressed
+	assert.equal(
+		resolveDistinctGroupCoverUrl({
+			cover_photo_url: 'http://bikeeastbay.org/logo.png/',
+			logo_url: 'https://BikeEastBay.org/logo.png'
+		}),
+		''
+	);
+	// Favicon cover is suppressed
+	assert.equal(
+		resolveDistinctGroupCoverUrl({
+			cover_photo_url: 'https://club.org/favicon.ico',
+			logo_url: 'https://club.org/logo.png'
+		}),
+		''
+	);
+	// Distinct photo cover is preserved
+	assert.equal(
+		resolveDistinctGroupCoverUrl({
+			cover_photo_url: 'https://club.org/photos/trail.jpg',
+			logo_url: 'https://club.org/logo.png'
+		}),
+		'https://club.org/photos/trail.jpg'
+	);
+
+	const ranked = rankGroupsForCoverDiscovery([
+		{
+			slug: 'dup-logo',
+			cover_photo_url: 'https://club.org/logo.png',
+			logo_url: 'https://club.org/logo.png'
+		},
+		{
+			slug: 'retired-cover',
+			cover_photo_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/cover.jpg',
+			logo_url: 'https://club.org/logo.png'
+		},
+		{
+			slug: 'active-cover',
+			cover_photo_url: 'https://images.club.org/trail.jpg',
+			logo_url: 'https://images.club.org/logo.png'
+		}
+	]);
+	assert.deepEqual(
+		ranked.map((g) => g.slug),
+		['active-cover', 'retired-cover', 'dup-logo']
+	);
+});

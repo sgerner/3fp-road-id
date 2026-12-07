@@ -1238,3 +1238,93 @@ test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacifi
 		['guam-ride', 'pago-pago-ride']
 	);
 });
+
+test('loadHomepageDiscoveryData prefers featured groups with distinct non-retired covers over duplicate logo, favicon, and retired covers', async () => {
+	const groupRows = [
+		{
+			id: 'g-dup',
+			slug: 'alpha-dup',
+			name: 'Alpha Dup',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://alpha.org/logo.png',
+			logo_url: 'https://alpha.org/logo.png'
+		},
+		{
+			id: 'g-fav',
+			slug: 'beta-favicon',
+			name: 'Beta Favicon',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://beta.org/favicon.ico',
+			logo_url: 'https://beta.org/logo.png'
+		},
+		{
+			id: 'g-retired',
+			slug: 'gamma-retired',
+			name: 'Gamma Retired',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/gamma-cover.jpg',
+			logo_url: 'https://gamma.org/logo.png'
+		},
+		{
+			id: 'g-active-1',
+			slug: 'delta-active',
+			name: 'Delta Active',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://cdn.delta.org/trail-ride.jpg',
+			logo_url: 'https://cdn.delta.org/logo.png'
+		},
+		{
+			id: 'g-active-2',
+			slug: 'epsilon-active',
+			name: 'Epsilon Active',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps.jpg',
+			logo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps-logo.png'
+		}
+	];
+
+	const supabase = {
+		rpc: async () => ({ data: [], error: null }),
+		from: (table) =>
+			createQueryChain(() => {
+				if (table === 'groups') {
+					return { data: groupRows, error: null };
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const homepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-11-28T00:00:00Z'
+	});
+
+	assert.deepEqual(
+		homepage.featuredGroups.map((g) => g.slug),
+		['delta-active', 'epsilon-active', 'gamma-retired']
+	);
+});

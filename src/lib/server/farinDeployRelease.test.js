@@ -97,6 +97,7 @@ function git(cwd, args) {
  *   curlBehavior?: Record<string, unknown>;
  *   mvBehavior?: Record<string, unknown>;
  *   chmodBehavior?: Record<string, unknown>;
+ *   verifyBehavior?: Record<string, unknown>;
  * }} [options]
  */
 function createDeployHarness(options = {}) {
@@ -106,7 +107,8 @@ function createDeployHarness(options = {}) {
 		dockerBehavior = {},
 		curlBehavior = {},
 		mvBehavior = {},
-		chmodBehavior = {}
+		chmodBehavior = {},
+		verifyBehavior = {}
 	} = options;
 
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
@@ -139,6 +141,7 @@ function createDeployHarness(options = {}) {
 	 *   healthPollSeconds?: number;
 	 *   localHealthDelaySeconds?: number;
 	 *   publicHealthDelaySeconds?: number;
+	 *   publicVerifyDelaySeconds?: number;
 	 *   lockWaitSeconds?: number;
 	 * }} [scriptOptions]
 	 */
@@ -148,6 +151,7 @@ function createDeployHarness(options = {}) {
 			healthPollSeconds = 2,
 			localHealthDelaySeconds = 0,
 			publicHealthDelaySeconds = 0,
+			publicVerifyDelaySeconds = 0,
 			lockWaitSeconds = 1800
 		} = scriptOptions;
 		/** @type {Array<[string, string]>} */
@@ -176,6 +180,10 @@ function createDeployHarness(options = {}) {
 				'readonly public_health_delay_seconds=5',
 				`readonly public_health_delay_seconds=${publicHealthDelaySeconds}`
 			],
+			[
+				'readonly public_verify_delay_seconds=5',
+				`readonly public_verify_delay_seconds=${publicVerifyDelaySeconds}`
+			],
 			['readonly lock_wait_seconds=1800', `readonly lock_wait_seconds=${lockWaitSeconds}`],
 			['sleep 2', `sleep ${healthPollSeconds}`]
 		];
@@ -187,6 +195,62 @@ function createDeployHarness(options = {}) {
 		return rewritten;
 	}
 
+	const verifyMockHelperPath = path.join(rootDir, 'mock-verify.mjs');
+	fs.writeFileSync(
+		verifyMockHelperPath,
+		`import fs from 'node:fs';
+
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const markerFile = process.env.FARIN_TEST_MARKER_FILE || '';
+const tool = process.argv[2] || '';
+const args = process.argv.slice(3);
+const isStage1 = args.includes('--connect-url');
+
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+state.calls.push({ bin: tool, args });
+const vb = state.verifyBehavior || {};
+
+let shouldFail = false;
+if (tool === 'verify-host-headers') {
+	if (isStage1) {
+		shouldFail = Boolean(vb.failStage1Headers);
+	} else {
+		state.stage2HeadersCount = (state.stage2HeadersCount || 0) + 1;
+		if (markerFile) {
+			fs.appendFileSync(markerFile, 'stage2-headers:' + state.stage2HeadersCount + '\\n');
+		}
+		shouldFail =
+			Boolean(vb.failStage2Headers) ||
+			state.stage2HeadersCount <= Number(vb.failStage2HeadersCount || 0);
+	}
+} else if (tool === 'verify-farin-ingress') {
+	if (isStage1) {
+		shouldFail = Boolean(vb.failStage1Ingress);
+	} else {
+		state.stage2IngressCount = (state.stage2IngressCount || 0) + 1;
+		if (markerFile) {
+			fs.appendFileSync(markerFile, 'stage2-ingress:' + state.stage2IngressCount + '\\n');
+		}
+		shouldFail =
+			Boolean(vb.failStage2Ingress) ||
+			state.stage2IngressCount <= Number(vb.failStage2IngressCount || 0);
+	}
+}
+
+const tmp = statePath + '.' + process.pid + '.tmp';
+fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+fs.renameSync(tmp, statePath);
+
+if (shouldFail) {
+	fs.writeSync(2, 'FAIL: simulated ' + tool + (isStage1 ? ' stage1' : ' stage2') + ' failure\\n');
+	process.exit(1);
+}
+fs.writeSync(1, '[PASS] ' + tool + ' ' + args.join(' ') + '\\n');
+process.exit(0);
+`,
+		{ mode: 0o644 }
+	);
+
 	git(originWorkDir, ['init', '--initial-branch=main']);
 	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), VALID_COMPOSE_YAML);
 	fs.writeFileSync(
@@ -195,6 +259,16 @@ function createDeployHarness(options = {}) {
 		{
 			mode: 0o755
 		}
+	);
+	fs.writeFileSync(
+		path.join(originWorkDir, 'ops/farin/verify-host-headers.sh'),
+		`#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(verifyMockHelperPath)} verify-host-headers "$@"\n`,
+		{ mode: 0o644 }
+	);
+	fs.writeFileSync(
+		path.join(originWorkDir, 'ops/farin/verify-farin-ingress.sh'),
+		`#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(verifyMockHelperPath)} verify-farin-ingress "$@"\n`,
+		{ mode: 0o644 }
 	);
 	fs.writeFileSync(path.join(originWorkDir, 'VERSION'), 'v1\n');
 	git(originWorkDir, ['add', '.']);
@@ -218,6 +292,7 @@ function createDeployHarness(options = {}) {
 		calls: [],
 		tags: initialDeployed ? { '3fp-road-id:farin': initialImageId } : {},
 		availableImages: initialDeployed ? [initialImageId] : [],
+		imageRevisions: initialDeployed ? { [initialImageId]: initialCommit } : {},
 		container: initialDeployed
 			? {
 					exists: true,
@@ -237,12 +312,15 @@ function createDeployHarness(options = {}) {
 		curlCount: 0,
 		targetCurlCount: 0,
 		syncRunCount: 0,
+		stage2HeadersCount: 0,
+		stage2IngressCount: 0,
 		dockerBehavior: {
 			failBuild: false,
 			pauseDuringBuildMs: 0,
 			resetUpCountOnBuild: false,
 			/** @type {Record<string, string> | null} */
 			imageByCommit: null,
+			containerIp: '172.18.0.10',
 			failFirstUp: false,
 			targetHealthSequence: ['healthy'],
 			rollbackHealthSequence: ['healthy'],
@@ -272,6 +350,15 @@ function createDeployHarness(options = {}) {
 		chmodBehavior: {
 			signalAfterStagingStateTmp: '',
 			...chmodBehavior
+		},
+		verifyBehavior: {
+			failStage1Headers: false,
+			failStage1Ingress: false,
+			failStage2Headers: false,
+			failStage2Ingress: false,
+			failStage2HeadersCount: 0,
+			failStage2IngressCount: 0,
+			...verifyBehavior
 		}
 	};
 	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
@@ -320,6 +407,16 @@ if (args[0] === 'inspect') {
 	}
 	if (format === '{{.Image}}') {
 		fs.writeSync(1, state.container.image + '\\n');
+		process.exit(0);
+	}
+	if (format.includes('org.opencontainers.image.revision')) {
+		const rev = state.imageRevisions?.[state.container.image] || '';
+		fs.writeSync(1, rev + '\\n');
+		process.exit(0);
+	}
+	if (format.includes('supabase_default')) {
+		const ip = state.dockerBehavior?.containerIp ?? '172.18.0.10';
+		fs.writeSync(1, ip + '\\n');
 		process.exit(0);
 	}
 	state.inspectHealthCount += 1;
@@ -458,6 +555,10 @@ if (args[0] === 'compose') {
 			refreshed.upCount = 0;
 		}
 		refreshed.tags['3fp-road-id:farin'] = refreshed.builtImageId;
+		if (process.env.GIT_COMMIT) {
+			refreshed.imageRevisions = refreshed.imageRevisions || {};
+			refreshed.imageRevisions[refreshed.builtImageId] = process.env.GIT_COMMIT;
+		}
 		if (!refreshed.availableImages.includes(refreshed.builtImageId)) {
 			refreshed.availableImages.push(refreshed.builtImageId);
 		}
@@ -656,6 +757,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 	 *   healthPollSeconds?: number;
 	 *   localHealthDelaySeconds?: number;
 	 *   publicHealthDelaySeconds?: number;
+	 *   publicVerifyDelaySeconds?: number;
 	 *   lockWaitSeconds?: number;
 	 * }} [scriptOptions]
 	 */
@@ -665,6 +767,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 			healthPollSeconds = 0.05,
 			localHealthDelaySeconds = 0,
 			publicHealthDelaySeconds = 0,
+			publicVerifyDelaySeconds = 0,
 			lockWaitSeconds = 1800
 		} = scriptOptions;
 		const rewritten = rewriteSandboxScript({
@@ -672,6 +775,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 			healthPollSeconds,
 			localHealthDelaySeconds,
 			publicHealthDelaySeconds,
+			publicVerifyDelaySeconds,
 			lockWaitSeconds
 		});
 		const scriptPath = path.join(
@@ -2424,6 +2528,213 @@ test('deploy-release.sh migrates legacy TURNSTILE_* keys to production.env with 
 			firstPublicSha,
 			'Expected editing a PUBLIC_* value in build.env to invalidate PUBLIC_ENV_SHA256'
 		);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('Stage 1 container header/ingress regression rolls back before microsite sync and state promotion', async () => {
+	for (const failureMode of ['headers', 'ingress', 'missing-ip']) {
+		const harness = createDeployHarness({
+			dockerBehavior: {
+				containerIp: failureMode === 'missing-ip' ? '' : '172.18.0.42'
+			},
+			verifyBehavior: {
+				failStage1Headers: failureMode === 'headers',
+				failStage1Ingress: failureMode === 'ingress'
+			}
+		});
+		try {
+			fs.mkdirSync(path.join(harness.originWorkDir, 'scripts'), { recursive: true });
+			fs.writeFileSync(
+				path.join(harness.originWorkDir, 'scripts/publish-3fp-site.mjs'),
+				'// sync entrypoint\n'
+			);
+			fs.writeFileSync(
+				harness.productionEnvFile,
+				"NODE_ENV=production\nSUPABASE_SERVICE_ROLE_KEY='non-empty'\n"
+			);
+			const v2Commit = harness.pushOriginCommit({ version: `v2-stage1-${failureMode}` });
+			const result = await harness.runDeploy({ sha: v2Commit });
+
+			assert.equal(result.code, 1, `Expected Stage 1 ${failureMode} failure to exit 1`);
+			assert.match(
+				result.stderr,
+				/Container route and ingress verification failed; restoring the previous image\./
+			);
+			assert.equal(harness.readStoredCommit(), harness.initialCommit);
+			assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+
+			const state = harness.readMockState();
+			assert.equal(state.syncRunCount, 0, 'Microsite sync must not run when Stage 1 fails');
+			assert.equal(state.container.image, harness.initialImageId);
+			assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
+			assert.equal(state.stage2HeadersCount, 0, 'Stage 2 must not run when Stage 1 fails');
+			assert.equal(state.stage2IngressCount, 0, 'Stage 2 must not run when Stage 1 fails');
+			if (failureMode !== 'missing-ip') {
+				const stage1HeaderCall = state.calls.find(
+					(call) => call.bin === 'verify-host-headers' && call.args.includes('--connect-url')
+				);
+				assert.ok(stage1HeaderCall, 'Expected Stage 1 verify-host-headers call');
+				assert.ok(stage1HeaderCall.args.includes('http://172.18.0.42:3000'));
+				assert.ok(stage1HeaderCall.args.includes('3fp.org,www.3fp.org'));
+				assert.ok(stage1HeaderCall.args.includes('https'));
+			}
+			if (failureMode === 'ingress') {
+				const stage1IngressCall = state.calls.find(
+					(call) => call.bin === 'verify-farin-ingress' && call.args.includes('--connect-url')
+				);
+				assert.ok(stage1IngressCall, 'Expected Stage 1 verify-farin-ingress call');
+				assert.ok(stage1IngressCall.args.includes('--check-container'));
+				assert.ok(stage1IngressCall.args.includes('3fp-web'));
+				assert.ok(stage1IngressCall.args.includes('--skip-header-matrix'));
+				assert.ok(!stage1IngressCall.args.includes('--verify-rate-limit'));
+			}
+		} finally {
+			harness.cleanup();
+		}
+	}
+});
+
+test('Stage 2 public failure leaves 3fp-web running without advancing state and retry preserves committed rollback lineage', async () => {
+	const harness = createDeployHarness({
+		verifyBehavior: {
+			failStage2Ingress: true
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-stage2-fail' });
+		const firstAttempt = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(firstAttempt.code, 1);
+		assert.match(
+			firstAttempt.stderr,
+			/Public Farin ingress verification failed after 5 attempts\. Leaving 3fp-web running without rollback or advancing last-successful-commit/
+		);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const afterFail = harness.readMockState();
+		assert.equal(afterFail.container.image, harness.builtImageId);
+		assert.equal(afterFail.tags['3fp-road-id:farin'], harness.builtImageId);
+		assert.equal(afterFail.tags['3fp-road-id:rollback'], harness.initialImageId);
+		assert.equal(afterFail.stage2IngressCount, 5);
+
+		// Retry after external proxy fix with a new build digest: must keep initialImageId on 3fp-road-id:rollback.
+		const retryImageId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+		harness.updateMockState((state) => {
+			state.builtImageId = retryImageId;
+			state.verifyBehavior.failStage2Ingress = false;
+			state.stage2HeadersCount = 0;
+			state.stage2IngressCount = 0;
+		});
+
+		const retryAttempt = await harness.runDeploy({ sha: v2Commit });
+		assert.equal(retryAttempt.code, 0, retryAttempt.stderr);
+		assert.match(retryAttempt.stdout, new RegExp(`Deployed refs/heads/main at ${v2Commit}\\.`));
+		assert.equal(harness.readStoredCommit(), v2Commit);
+
+		const afterRetry = harness.readMockState();
+		assert.equal(afterRetry.container.image, retryImageId);
+		assert.equal(afterRetry.tags['3fp-road-id:farin'], retryImageId);
+		assert.equal(
+			afterRetry.tags['3fp-road-id:rollback'],
+			harness.initialImageId,
+			'Retry after Stage 2 failure must keep committed image on 3fp-road-id:rollback'
+		);
+		const stage2IngressCall = afterRetry.calls.find(
+			(call) => call.bin === 'verify-farin-ingress' && call.args.includes('--origin-ip')
+		);
+		assert.ok(stage2IngressCall, 'Expected Stage 2 verify-farin-ingress call');
+		assert.ok(stage2IngressCall.args.includes('https://3fp.org'));
+		assert.ok(stage2IngressCall.args.includes('https://www.3fp.org'));
+		assert.ok(stage2IngressCall.args.includes('45.142.194.24'));
+		assert.ok(stage2IngressCall.args.includes('--skip-header-matrix'));
+		assert.ok(!stage2IngressCall.args.includes('--verify-rate-limit'));
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('Retry after Stage 2 failure that regresses in Stage 1 rolls back to committed 3fp-road-id:rollback image', async () => {
+	const harness = createDeployHarness({
+		verifyBehavior: {
+			failStage2Headers: true
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-stage2-fail' });
+		const firstAttempt = await harness.runDeploy({ sha: v2Commit });
+		assert.equal(firstAttempt.code, 1);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readMockState().container.image, harness.builtImageId);
+		assert.equal(harness.readMockState().tags['3fp-road-id:rollback'], harness.initialImageId);
+
+		// A follow-up commit v3 regresses in Stage 1: rollback must restore initialImageId (committed), not v2's unpromoted build.
+		const v3Commit = harness.pushOriginCommit({ version: 'v3-stage1-regression' });
+		const v3ImageId = 'sha256:4444444444444444444444444444444444444444444444444444444444444444';
+		harness.updateMockState((state) => {
+			state.builtImageId = v3ImageId;
+			state.verifyBehavior.failStage2Headers = false;
+			state.verifyBehavior.failStage1Headers = true;
+		});
+
+		const v3Attempt = await harness.runDeploy({ sha: v3Commit });
+		assert.equal(v3Attempt.code, 1);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		const afterRollback = harness.readMockState();
+		assert.equal(afterRollback.container.image, harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:rollback'], harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('SIGTERM during Stage 2 retry sleep interrupts health_sleep_pid and rolls back cleanly', async () => {
+	const harness = createDeployHarness({
+		verifyBehavior: {
+			failStage2Headers: true
+		}
+	});
+	try {
+		const slowStage2Script = harness.createSandboxScript({
+			publicVerifyDelaySeconds: 10
+		});
+		fs.writeFileSync(
+			path.join(harness.originWorkDir, 'ops/farin/deploy-release.sh'),
+			fs.readFileSync(slowStage2Script, 'utf8'),
+			{ mode: 0o755 }
+		);
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-stage2-signal' });
+		const markerFile = path.join(harness.rootDir, 'stage2-marker.log');
+
+		const child = spawn('bash', [slowStage2Script], {
+			cwd: harness.rootDir,
+			env: harness.buildEnv({ FARIN_TEST_MARKER_FILE: markerFile }),
+			stdio: ['pipe', 'pipe', 'pipe']
+		});
+		let stderr = '';
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk.toString();
+		});
+		child.stdin.end(`refs/heads/main\n${v2Commit}\n`);
+
+		await waitForMarker(markerFile, 'stage2-headers:1');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		child.kill('SIGTERM');
+
+		const exitCode = await new Promise((resolve, reject) => {
+			child.once('error', reject);
+			child.once('close', (code) => resolve(code));
+		});
+		assert.equal(exitCode, 143, `Expected SIGTERM exit 143, stderr: ${stderr}`);
+		assert.match(stderr, /Deployment interrupted by SIGTERM; restoring the previous image\./);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		const state = harness.readMockState();
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
 	} finally {
 		harness.cleanup();
 	}
