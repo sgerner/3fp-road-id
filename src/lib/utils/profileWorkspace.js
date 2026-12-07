@@ -376,7 +376,7 @@ export function inspectContactDraft(draft) {
  *   emergencyContacts?: Array<{ id?: any, contact_name?: string, contact_phone?: string, contact_relationship?: string }>,
  *   newContact?: { contact_name?: string, contact_phone?: string, contact_relationship?: string }
  * }} state
- * @returns {{ ok: true } | { ok: false, error: string, contactError?: string, targetTab?: 'profile' | 'sms' | 'road-id' }}
+ * @returns {{ ok: true } | { ok: false, error: string, contactError?: string, targetTab?: 'profile' | 'sms' | 'road-id', targetFieldId?: string }}
  */
 export function validateUnifiedProfileForm(state = {}) {
 	const rawPrimaryPhone = String(state.phone ?? '').trim();
@@ -384,7 +384,8 @@ export function validateUnifiedProfileForm(state = {}) {
 		return {
 			ok: false,
 			error: 'Enter a valid phone number in Essentials (Section 01).',
-			targetTab: 'profile'
+			targetTab: 'profile',
+			targetFieldId: 'profile-phone'
 		};
 	}
 
@@ -397,7 +398,12 @@ export function validateUnifiedProfileForm(state = {}) {
 		: '';
 
 	if (usesDirectSmsPhone && rawCustomSmsPhone && !normalizedSmsPhone) {
-		return { ok: false, error: 'Enter a valid SMS mobile number.', targetTab: 'sms' };
+		return {
+			ok: false,
+			error: 'Enter a valid SMS mobile number.',
+			targetTab: 'sms',
+			targetFieldId: 'sms-mobile-phone'
+		};
 	}
 
 	const categories = state.smsCategories ?? {};
@@ -423,7 +429,8 @@ export function validateUnifiedProfileForm(state = {}) {
 		return {
 			ok: false,
 			error: 'Enter a separate SMS mobile number or turn off the separate SMS number switch.',
-			targetTab: 'sms'
+			targetTab: 'sms',
+			targetFieldId: 'sms-mobile-phone'
 		};
 	}
 
@@ -431,7 +438,8 @@ export function validateUnifiedProfileForm(state = {}) {
 		return {
 			ok: false,
 			error: 'Enter a valid mobile number before enabling SMS updates.',
-			targetTab: 'sms'
+			targetTab: 'sms',
+			targetFieldId: 'sms-mobile-phone'
 		};
 	}
 
@@ -439,7 +447,8 @@ export function validateUnifiedProfileForm(state = {}) {
 		return {
 			ok: false,
 			error: 'Check the SMS consent box before enabling SMS updates.',
-			targetTab: 'sms'
+			targetTab: 'sms',
+			targetFieldId: 'sms-consent-checkbox'
 		};
 	}
 
@@ -450,7 +459,8 @@ export function validateUnifiedProfileForm(state = {}) {
 			return {
 				ok: false,
 				error: 'Enter a valid phone number for your Emergency ID card.',
-				targetTab: 'road-id'
+				targetTab: 'road-id',
+				targetFieldId: 'emergency-override-phone'
 			};
 		}
 	}
@@ -468,27 +478,49 @@ export function validateUnifiedProfileForm(state = {}) {
 		activeContactsCount += 1;
 		if (!cName) {
 			const msg = `Enter a name for Emergency Contact #${i + 1}, or remove that contact.`;
-			return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
+			return {
+				ok: false,
+				error: msg,
+				contactError: msg,
+				targetTab: 'road-id',
+				targetFieldId: `emergency-contact-${i}-name`
+			};
 		}
 		if (!cPhone || normalizePhoneNumber(cPhone).length < 7) {
 			const msg = `Enter a valid phone number for Emergency Contact #${i + 1} (${cName}).`;
-			return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
+			return {
+				ok: false,
+				error: msg,
+				contactError: msg,
+				targetTab: 'road-id',
+				targetFieldId: `emergency-contact-${i}-phone`
+			};
 		}
 	}
 
 	const draftCheck = inspectContactDraft(state.newContact);
 	if (draftCheck.hasAnyContent && !draftCheck.isComplete) {
+		const draftName = String(state.newContact?.contact_name ?? '').trim();
 		return {
 			ok: false,
 			error: draftCheck.error,
 			contactError: draftCheck.error,
-			targetTab: 'road-id'
+			targetTab: 'road-id',
+			targetFieldId: draftName ? 'new-emergency-contact-phone' : 'new-emergency-contact-name'
 		};
 	}
 
 	if (activeContactsCount + (draftCheck.isComplete ? 1 : 0) > 10) {
 		const msg = 'You can save up to 10 emergency contacts.';
-		return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
+		return {
+			ok: false,
+			error: msg,
+			contactError: msg,
+			targetTab: 'road-id',
+			targetFieldId: draftCheck.isComplete
+				? 'new-emergency-contact-name'
+				: 'emergency-contact-10-name'
+		};
 	}
 
 	return { ok: true };
