@@ -424,7 +424,6 @@ function buildShiftConfirmationBlock({ shiftDetails = [], portalUrl }) {
                 <a href="${escapeHtml(shift.confirmUrl)}" style="background:#34d399;color:#0f172a;padding:10px 14px;border-radius:999px;font-weight:600;text-decoration:none;">Confirm shift</a>
                 <a href="${escapeHtml(shift.cancelUrl)}" style="background:#f87171;color:#0f172a;padding:10px 14px;border-radius:999px;font-weight:600;text-decoration:none;">Cancel shift</a>
         </div>
-        <div style="margin-top:8px;color:#94a3b8;font-size:12px;">Buttons not working? Copy these links:<br /><a href="${escapeHtml(shift.confirmUrl)}" style="color:#38bdf8;text-decoration:underline;">Confirm</a> · <a href="${escapeHtml(shift.cancelUrl)}" style="color:#f87171;text-decoration:underline;">Cancel</a></div>
 </div>`;
 		})
 		.filter(Boolean)
@@ -468,7 +467,6 @@ function buildPortalBlock(portalUrl) {
         <h4 style="margin:0 0 8px;font-size:16px;font-weight:600;color:#e2e8f0;">Manage your volunteer shifts</h4>
         <p style="margin:0 0 12px;color:#cbd5f5;font-size:14px;">Review your schedule, update your availability, or grab another shift.</p>
         <a href="${url}" style="display:inline-block;background:#38bdf8;color:#0f172a;padding:12px 18px;border-radius:999px;font-weight:600;text-decoration:none;">Open volunteer portal</a>
-        <p style="margin:12px 0 0;font-size:12px;color:#94a3b8;">Link not working? Copy this URL: <span style="color:#38bdf8;">${url}</span></p>
 </section>
 `.trim();
 }

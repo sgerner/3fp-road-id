@@ -31,6 +31,7 @@
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import {
 		IMAGE_STYLE_PRESETS,
 		buildArtworkStyleOptions,
@@ -63,7 +64,6 @@
 	const PUBLISHABLE_STATUSES = new Set(['draft', 'scheduled', 'queued', 'failed', 'cancelled']);
 	const CANCELLABLE_STATUSES = new Set(['scheduled', 'queued']);
 	const DELETABLE_STATUSES = new Set(['draft', 'scheduled', 'failed', 'cancelled']);
-	const READ_ONLY_STATUSES = new Set(['publishing', 'published']);
 
 	/** @type {any} */
 	let loading = $state(false);
@@ -115,10 +115,10 @@
 	let mobilePreviewOpen = $state(false);
 	/** @type {any} */
 	let composerReadOnly = $state(false);
-	/** @type {string} */
+	/** @type {any} */
 	let editingPostId = $state('');
-	/** @type {string} */
-	let editingPostStatus = $state('');
+	/** @type {any} */
+	let composerSourceStatus = $state('');
 	/** @type {any} */
 	let calendarView = $state('month');
 	/** @type {any} */
@@ -162,11 +162,15 @@
 	/** @type {any} */
 	let contentLibrary = $state([]);
 	/** @type {any} */
-	let contentLibraryFilter = $state('unused');
+	let contentLibraryFilter = $state('all');
 	/** @type {any} */
 	let libraryUploadFiles = $state([]);
 	/** @type {any} */
 	let libraryUploading = $state(false);
+	/** @type {any} */
+	let savingToLibrary = $state(false);
+	/** @type {any} */
+	let libraryActionPending = $state({});
 
 	/** @type {any} */
 	let aiPromptInput = $state('');
@@ -541,7 +545,7 @@
 
 	function resetComposerDraftState() {
 		editingPostId = '';
-		editingPostStatus = '';
+		composerSourceStatus = '';
 		composerCaption = '';
 		composerPostTarget = 'page';
 		composerPlatforms = [...new Set([...connectedPlatforms])];
@@ -562,7 +566,7 @@
 	 */
 	function openComposerModal(prefillDate = null, options = {}) {
 		const sourcePost = options?.post && typeof options.post === 'object' ? options.post : null;
-		if (sourcePost && READ_ONLY_STATUSES.has(normalizeStatus(sourcePost?.status))) {
+		if (sourcePost && isReadOnlyPost(sourcePost)) {
 			openPublishedPostModal(sourcePost);
 			return;
 		}
@@ -577,8 +581,8 @@
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
 		if (sourcePost) {
-			editingPostId = typeof sourcePost?.id === 'string' ? sourcePost.id.trim() : '';
-			editingPostStatus = editingPostId ? normalizeStatus(sourcePost?.status) : '';
+			editingPostId = sourcePost?.id ? String(sourcePost.id) : '';
+			composerSourceStatus = normalizeStatus(sourcePost?.status);
 			composerCaption = sourcePost?.caption || '';
 			composerPostTarget = normalizePostTarget(sourcePost?.post_target);
 			composerPlatforms = Array.isArray(sourcePost?.platforms) ? [...sourcePost.platforms] : [];
@@ -609,9 +613,9 @@
 
 	function closeComposerModal() {
 		if (composerDialog?.open) composerDialog.close();
-		editingPostId = '';
-		editingPostStatus = '';
 		composerReadOnly = false;
+		editingPostId = '';
+		composerSourceStatus = '';
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
 		aiDraftOpen = false;
@@ -626,9 +630,9 @@
 	 */
 	function openPublishedPostModal(post) {
 		clearFeedback();
-		editingPostId = '';
-		editingPostStatus = normalizeStatus(post?.status);
 		composerReadOnly = true;
+		editingPostId = '';
+		composerSourceStatus = normalizeStatus(post?.status) || 'published';
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
 		aiDraftOpen = false;
@@ -942,7 +946,22 @@
 	 * @param {any} post
 	 */
 	function isReadOnlyPost(post) {
-		return READ_ONLY_STATUSES.has(normalizeStatus(post?.status));
+		const status = normalizeStatus(post?.status);
+		return status === 'published' || status === 'publishing';
+	}
+
+	/**
+	 * @param {any} item
+	 */
+	function libraryUsageLabel(item) {
+		const usage = item?.usage || {};
+		const count = Number(usage.usage_count || 0);
+		if (count <= 0) return 'Unused';
+		const base = `Used ${count} time${count === 1 ? '' : 's'}`;
+		if (usage.posted) return `${base} (Posted)`;
+		if (usage.scheduled) return `${base} (Scheduled)`;
+		if (usage.draft) return `${base} (Draft)`;
+		return base;
 	}
 
 	/**
@@ -1242,7 +1261,9 @@
 		return (
 			loading ||
 			loadingPosts ||
+			loadingLibrary ||
 			Boolean(submittingIntent) ||
+			savingToLibrary ||
 			generatingAi ||
 			syncingComments ||
 			uploadingMedia
@@ -1382,6 +1403,71 @@
 		} finally {
 			socialConnectionsResolved = true;
 			loading = false;
+		}
+	}
+
+	async function syncAndRefreshStudio() {
+		if (!canManageSocial || !slug || isBusy()) return;
+		await loadDashboard();
+		if (activeConnectedPlatforms().length > 0) {
+			await syncComments({ silent: false, auto: false });
+		}
+	}
+
+	async function saveComposerToLibrary() {
+		if (!slug || composerReadOnly || savingToLibrary) return;
+		if (!Array.isArray(composerMedia) || composerMedia.length === 0) {
+			showActionError('Add at least one image before saving to the Content Library.');
+			return;
+		}
+		clearFeedback();
+		savingToLibrary = true;
+		try {
+			const storyTarget = isComposerStoryTarget();
+			const payload = await requestJson(`/api/groups/${slug}/social/library`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					media: composerMedia,
+					caption: storyTarget ? '' : composerCaption,
+					post_target: normalizePostTarget(composerPostTarget),
+					ai_prompt: composerAiPrompt || null,
+					ai_add_page_text:
+						normalizePostTarget(composerPostTarget) === 'page' && composerAiAddPageText
+				})
+			});
+			if (payload?.data?.id) {
+				composerContentLibraryItemId = String(payload.data.id);
+			}
+			actionNotice = 'Saved to Content Library.';
+			await loadContentLibrary(contentLibraryFilter);
+		} catch (error) {
+			showActionError(error?.message || 'Unable to save to Content Library.');
+		} finally {
+			savingToLibrary = false;
+		}
+	}
+
+	/**
+	 * @param {any} itemId
+	 */
+	async function deleteLibraryItem(itemId) {
+		if (!slug || !itemId || libraryActionPending[itemId]) return;
+		clearFeedback();
+		libraryActionPending = { ...libraryActionPending, [itemId]: true };
+		try {
+			await requestJson(`/api/groups/${slug}/social/library/${itemId}`, {
+				method: 'DELETE'
+			});
+			contentLibrary = contentLibrary.filter((entry) => entry?.id !== itemId);
+			if (composerContentLibraryItemId === itemId) {
+				composerContentLibraryItemId = '';
+			}
+			actionNotice = 'Content library item deleted.';
+		} catch (error) {
+			showActionError(error?.message || 'Unable to delete content library item.');
+		} finally {
+			libraryActionPending = { ...libraryActionPending, [itemId]: false };
 		}
 	}
 
@@ -1570,22 +1656,20 @@
 			const endpoint = isEditing
 				? `/api/groups/${slug}/social/posts/${editingPostId}`
 				: `/api/groups/${slug}/social/posts`;
-			const response = await requestJson(endpoint, {
+			const responsePayload = await requestJson(endpoint, {
 				method: isEditing ? 'PATCH' : 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
-
-			const savedPost = response?.data;
-			if (intent === 'save_draft' && typeof savedPost?.id === 'string' && savedPost.id.trim()) {
-				editingPostId = savedPost.id.trim();
-				editingPostStatus = normalizeStatus(savedPost.status) || 'draft';
+			const savedPost = responsePayload?.data;
+			if (intent === 'save_draft' && savedPost?.id) {
+				editingPostId = String(savedPost.id);
 			}
 
 			if (intent === 'save_draft') {
 				actionNotice = 'Draft saved.';
 			} else if (intent === 'schedule') {
-				actionNotice = isEditing ? 'Schedule updated.' : 'Post scheduled.';
+				actionNotice = isEditing ? 'Post updated.' : 'Post scheduled.';
 			} else {
 				actionNotice = 'Publish started.';
 			}
@@ -1809,7 +1893,7 @@
 			}
 		}
 		if (action === 'delete' && !DELETABLE_STATUSES.has(status)) {
-			showActionError('Only draft, scheduled, failed, and cancelled posts can be deleted.');
+			showActionError('Only draft and scheduled posts can be deleted.');
 			return;
 		}
 
@@ -2042,12 +2126,9 @@
 							{shouldShowConnectionsPanel ? 'Hide Connections' : 'Manage Connections'}
 						</button>
 					{/if}
-					<button
-						class="btn btn-sm preset-outlined-primary-500"
-						onclick={loadDashboard}
-						disabled={isBusy()}
-					>
-						Refresh
+					<button type="button" class="sync-btn" onclick={syncAndRefreshStudio} disabled={isBusy()}>
+						<IconRefreshCw class="h-4 w-4 {loading || syncingComments ? 'animate-spin' : ''}" />
+						<span>{loading || syncingComments ? 'Syncing…' : 'Sync & Refresh'}</span>
 					</button>
 				</div>
 			{/if}
@@ -2185,14 +2266,6 @@
 						{#if loadingPosts}
 							<span class="text-surface-700-300 text-xs">Refreshing posts...</span>
 						{/if}
-						<button
-							type="button"
-							class="btn btn-sm preset-outlined-primary-500"
-							onclick={refreshPosts}
-							disabled={loadingPosts}
-						>
-							Refresh Posts
-						</button>
 						<button
 							type="button"
 							class="btn btn-sm preset-filled-secondary-500"
@@ -2446,66 +2519,68 @@
 								{/each}
 							</div>
 							<div class="hidden overflow-x-auto lg:block">
-								<table class="table min-w-[1100px]">
-									<thead>
-										<tr>
-											<th class="w-24">Time</th>
-											{#each weekDays as day}
-												<th>
-													{new Intl.DateTimeFormat(undefined, {
-														weekday: 'short',
-														month: 'short',
-														day: 'numeric'
-													}).format(day.date)}
-												</th>
-											{/each}
-										</tr>
-									</thead>
-									<tbody>
-										{#each weekRows as row}
+								<ResponsiveTableScroll label="Weekly social post schedule">
+									<table class="table min-w-[1100px]" aria-label="Weekly social post schedule">
+										<thead>
 											<tr>
-												<td class="text-xs font-semibold whitespace-nowrap">
-													{formatHourLabel(row.hour)}
-												</td>
-												{#each row.slots as slot}
-													<td class="p-1 align-top">
-														<div
-															class="border-surface-400-600/40 min-h-16 w-full rounded-lg border p-2 text-left"
-														>
-															<div class="mb-1 flex justify-end">
-																<button
-																	type="button"
-																	class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
-																	onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
-																	>Add<span class="sr-only"
-																		>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
-																	></button
-																>
-															</div>
-															{#if slot.posts.length > 0}
-																{#each slot.posts as post}
-																	<button
-																		type="button"
-																		class={`mb-1 block w-full rounded px-2 py-1 text-left text-[10px] ${calendarPostClass(post)}`}
-																		onclick={(event) => {
-																			event.stopPropagation();
-																			handleCalendarPostClick(post);
-																		}}
-																	>
-																		[{postTargetLabel(post?.post_target)}] {captionPreview(
-																			post.caption,
-																			38
-																		)}
-																	</button>
-																{/each}
-															{/if}
-														</div>
-													</td>
+												<th scope="col" class="w-24">Time</th>
+												{#each weekDays as day}
+													<th scope="col">
+														{new Intl.DateTimeFormat(undefined, {
+															weekday: 'short',
+															month: 'short',
+															day: 'numeric'
+														}).format(day.date)}
+													</th>
 												{/each}
 											</tr>
-										{/each}
-									</tbody>
-								</table>
+										</thead>
+										<tbody>
+											{#each weekRows as row}
+												<tr>
+													<th scope="row" class="text-left text-xs font-semibold whitespace-nowrap">
+														{formatHourLabel(row.hour)}
+													</th>
+													{#each row.slots as slot}
+														<td class="p-1 align-top">
+															<div
+																class="border-surface-400-600/40 min-h-16 w-full rounded-lg border p-2 text-left"
+															>
+																<div class="mb-1 flex justify-end">
+																	<button
+																		type="button"
+																		class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
+																		onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
+																		>Add<span class="sr-only"
+																			>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
+																		></button
+																	>
+																</div>
+																{#if slot.posts.length > 0}
+																	{#each slot.posts as post}
+																		<button
+																			type="button"
+																			class={`mb-1 block w-full rounded px-2 py-1 text-left text-[10px] ${calendarPostClass(post)}`}
+																			onclick={(event) => {
+																				event.stopPropagation();
+																				handleCalendarPostClick(post);
+																			}}
+																		>
+																			[{postTargetLabel(post?.post_target)}] {captionPreview(
+																				post.caption,
+																				38
+																			)}
+																		</button>
+																	{/each}
+																{/if}
+															</div>
+														</td>
+													{/each}
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</ResponsiveTableScroll>
 							</div>
 						{:else if calendarView === 'day'}
 							<div class="card border-surface-300-700 border p-3">
@@ -2651,38 +2726,12 @@
 																<IconClock class="h-3 w-3" />
 																<span>{formatTimeAgo(post)}</span>
 															</div>
-
-															{#if normalizeStatus(post.status) === 'failed'}
-																<span
-																	class="border-error-500/40 bg-error-500/15 text-error-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
-																>
-																	Failed
-																</span>
-															{:else if normalizeStatus(post.status) === 'cancelled'}
-																<span
-																	class="border-surface-500/40 bg-surface-500/15 text-surface-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
-																>
-																	Cancelled
-																</span>
-															{:else if normalizeStatus(post.status) === 'publishing'}
-																<span
-																	class="border-warning-500/40 bg-warning-500/15 text-warning-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
-																>
-																	Publishing
-																</span>
-															{:else if normalizeStatus(post.status) === 'draft'}
-																<span
-																	class="border-surface-500/40 bg-surface-500/10 text-surface-700-300 border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
-																>
-																	Draft
-																</span>
-															{/if}
 														</div>
 													</div>
 
 													<!-- Action buttons -->
 													<div class="mt-3 flex min-w-0 flex-wrap items-center gap-1.5">
-														{#if normalizeStatus(post.status) === 'failed'}
+														{#if post.status === 'failed'}
 															<button
 																type="button"
 																class="btn-icon btn-icon-sm preset-outlined-warning-500"
@@ -2798,22 +2847,20 @@
 								<div class="min-w-0">
 									<h3 id="social-composer-title" class="composer-title">
 										{composerReadOnly
-											? editingPostStatus === 'publishing'
+											? composerSourceStatus === 'publishing'
 												? 'Publishing Post Details'
-												: 'Scheduled Post Details'
+												: 'Published Post Details'
 											: editingPostId
-												? 'Edit Content'
+												? 'Edit Post'
 												: 'Schedule Content'}
 									</h3>
 									<p class="composer-subtitle">
 										{composerReadOnly
-											? editingPostStatus === 'publishing'
-												? 'Publishing content is shown in read-only mode while delivery is in progress.'
+											? composerSourceStatus === 'publishing'
+												? 'This post is currently publishing and shown in read-only mode.'
 												: 'Published content is shown in read-only mode.'
 											: editingPostId
-												? editingPostStatus === 'scheduled'
-													? 'Updating scheduled post in place without creating duplicates'
-													: 'Updating post in place without creating duplicates'
+												? 'Update this draft or scheduled post in place'
 												: 'Draft, schedule, or publish to social media'}
 									</p>
 								</div>
@@ -3399,10 +3446,10 @@
 									>
 										{#if submittingIntent === 'schedule'}
 											<IconLoader class="h-4 w-4 animate-spin" />
-											{editingPostId ? 'Updating…' : 'Scheduling…'}
+											Scheduling…
 										{:else}
 											<IconCalendar class="h-4 w-4" />
-											{editingPostId ? 'Update Schedule' : 'Schedule'}
+											Schedule
 										{/if}
 									</button>
 									<button
@@ -3422,13 +3469,19 @@
 										type="button"
 										class="btn preset-outlined-secondary-500"
 										onclick={() => submitComposer('save_draft')}
-										disabled={Boolean(submittingIntent)}
+										disabled={Boolean(submittingIntent) || savingToLibrary}
 									>
-										{submittingIntent === 'save_draft'
-											? 'Saving…'
-											: editingPostId
-												? 'Save Draft'
-												: 'Draft'}
+										{submittingIntent === 'save_draft' ? 'Saving…' : 'Draft'}
+									</button>
+									<button
+										type="button"
+										class="btn preset-outlined-primary-500"
+										onclick={saveComposerToLibrary}
+										disabled={Boolean(submittingIntent) ||
+											savingToLibrary ||
+											composerMedia.length === 0}
+									>
+										{savingToLibrary ? 'Saving…' : 'Save to Library'}
 									</button>
 								</div>
 							{/if}
@@ -3450,6 +3503,16 @@
 						<div
 							class="bg-surface-200-800/70 border-surface-500/40 inline-flex max-w-full min-w-0 flex-wrap items-center overflow-hidden rounded-lg border"
 						>
+							<button
+								type="button"
+								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'all' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								onclick={() => {
+									contentLibraryFilter = 'all';
+									void loadContentLibrary('all');
+								}}
+							>
+								All
+							</button>
 							<button
 								type="button"
 								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'unused' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
@@ -3481,14 +3544,6 @@
 								Posted
 							</button>
 						</div>
-						<button
-							type="button"
-							class="btn btn-sm preset-outlined-primary-500"
-							onclick={() => loadContentLibrary(contentLibraryFilter)}
-							disabled={loadingLibrary}
-						>
-							{loadingLibrary ? 'Refreshing…' : 'Refresh Library'}
-						</button>
 					</div>
 				</div>
 				<div class="card border-surface-300-700 bg-surface-50-950 border p-4">
@@ -3534,21 +3589,31 @@
 								{/if}
 								<p class="mt-2 line-clamp-3 text-sm">{captionPreview(item.caption, 150)}</p>
 								<div class="text-surface-600-400 mt-2 text-xs">
-									Used {item?.usage?.usage_count || 0} time{item?.usage?.usage_count === 1
-										? ''
-										: 's'}
+									{libraryUsageLabel(item)}
 								</div>
 								<div class="mt-3 flex flex-wrap items-center justify-between gap-2">
 									<span class={postTargetClass(item.post_target)}
 										>{postTargetLabel(item.post_target)}</span
 									>
-									<button
-										type="button"
-										class="btn btn-sm preset-filled-secondary-500"
-										onclick={() => applyLibraryItemToComposer(item)}
-									>
-										Use in Composer
-									</button>
+									<div class="flex items-center gap-1.5">
+										<button
+											type="button"
+											class="btn btn-sm preset-filled-secondary-500"
+											onclick={() => applyLibraryItemToComposer(item)}
+										>
+											Use in Composer
+										</button>
+										<button
+											type="button"
+											class="btn-icon btn-icon-sm preset-outlined-error-500"
+											onclick={() => deleteLibraryItem(item.id)}
+											disabled={Boolean(libraryActionPending[item.id])}
+											aria-label="Delete library item"
+											title="Delete library item"
+										>
+											<IconTrash2 class="h-4 w-4" />
+										</button>
+									</div>
 								</div>
 							</div>
 						{/each}
@@ -3612,18 +3677,6 @@
 								</button>
 							</div>
 						{/if}
-						<button
-							type="button"
-							class="sync-btn"
-							onclick={syncComments}
-							disabled={syncingComments || loadingComments}
-						>
-							<IconRefreshCw class="h-4 w-4 {syncingComments ? 'animate-spin' : ''}" />
-							<span class="hidden sm:inline"
-								>{syncingComments ? 'Syncing...' : 'Sync Comments'}</span
-							>
-							<span class="sm:hidden">{syncingComments ? 'Syncing...' : 'Sync'}</span>
-						</button>
 					</div>
 				</div>
 
@@ -3734,17 +3787,12 @@
 																</span>
 															</div>
 															<div class="comment-meta flex flex-wrap items-center gap-x-3 gap-y-1">
-																{#if relativeTime}
-																	<span
-																		class="meta-item"
-																		title={formatDateTime(comment.commented_at)}
-																	>
-																		{relativeTime}
-																	</span>
-																{/if}
-																<span class="meta-dot"></span>
-																<span class="meta-item">{formatDateTime(comment.commented_at)}</span
+																<span
+																	class="meta-item"
+																	title={formatDateTime(comment.commented_at)}
 																>
+																	{relativeTime || formatDateTime(comment.commented_at)}
+																</span>
 
 																{#if comment.can_reply && activeReplyCommentId !== comment.id}
 																	<button
@@ -3759,12 +3807,7 @@
 															</div>
 														</div>
 													</div>
-													{#if comment.can_reply}
-														<span class="reply-status reply-status--enabled">
-															<IconCheck class="h-3 w-3" />
-															<span>Can Reply</span>
-														</span>
-													{:else}
+													{#if !comment.can_reply}
 														<span class="reply-status reply-status--disabled">
 															<span>Reply unavailable</span>
 														</span>
@@ -3873,12 +3916,6 @@
 																</div>
 															</div>
 														</div>
-													</div>
-												{/if}
-
-												{#if !comment.can_reply}
-													<div class="reply-disabled-notice mt-3">
-														<span>Reply not available for this comment</span>
 													</div>
 												{/if}
 											</article>
@@ -5535,13 +5572,6 @@
 		font-size: 0.8125rem;
 	}
 
-	.meta-dot {
-		width: 3px;
-		height: 3px;
-		border-radius: 50%;
-		background: var(--color-surface-600);
-	}
-
 	.reply-status {
 		display: inline-flex;
 		align-items: center;
@@ -5550,12 +5580,6 @@
 		border-radius: 0.5rem;
 		font-size: 0.75rem;
 		font-weight: 500;
-	}
-
-	.reply-status--enabled {
-		color: var(--color-success-400);
-		background: color-mix(in oklab, var(--color-success-500) 12%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-success-500) 25%, transparent);
 	}
 
 	.reply-status--disabled {
@@ -5850,15 +5874,6 @@
 		opacity: 0.5;
 		cursor: not-allowed;
 		transform: none;
-	}
-
-	.reply-disabled-notice {
-		padding: 0.75rem 1rem;
-		border-radius: 0.625rem;
-		font-size: 0.8125rem;
-		color: var(--color-surface-500);
-		background: color-mix(in oklab, var(--color-surface-800) 30%, transparent);
-		text-align: center;
 	}
 
 	/* Pagination Footer */

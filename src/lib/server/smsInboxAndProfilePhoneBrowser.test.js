@@ -1476,3 +1476,205 @@ test('/profile#sms gates inactive switches, renders flat paused and STOP guidanc
 		await browser.close();
 	}
 });
+
+test('/messages shows live eligibility tags, cancelled outbox replies with reasons, inline REPLIES BLOCKED banner, and disabled composer', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	try {
+		const fixtureId = sharedHarness.registerFixture('messages', {
+			currentUser: { id: 'host-1', email: 'host@3fp.org' },
+			canManageSms: true,
+			threads: [
+				{
+					id: 'thread-unsub-1',
+					user_id: 'vol-user-1',
+					phone_e164: '+14805550148',
+					formatted_phone: '(480) 555-0148',
+					participant_name: 'Maya Morales',
+					participant_role: 'Volunteer',
+					volunteer_event_id: 'vol-event-1',
+					context_title: 'Tempe Bike Count',
+					context_href: '/volunteer/tempe-bike-count/manage',
+					context_link_label: 'Open volunteer event',
+					status: 'closed',
+					reply_eligibility: {
+						can_reply: false,
+						reason: 'unsubscribed',
+						subscription_status: 'unsubscribed',
+						required_category: 'admin_messages'
+					},
+					last_message_at: '2026-12-07T18:18:00.000Z',
+					last_activity_at: '2026-12-07T18:18:00.000Z',
+					messages: [
+						{
+							id: 'outbox:cancelled-1',
+							outbox_id: 'cancelled-1',
+							thread_id: 'thread-unsub-1',
+							direction: 'outbound',
+							kind: 'admin',
+							body: 'Shift check-in moves to the north tent at 7:45 AM. Reply STOP to opt out.',
+							status: 'cancelled',
+							provider_status: 'cancelled',
+							last_error: 'Cancelled after STOP request.',
+							created_at: '2026-12-07T18:16:00.000Z',
+							from_outbox: true
+						},
+						{
+							id: 'msg-stop-in',
+							thread_id: 'thread-unsub-1',
+							direction: 'inbound',
+							kind: 'opt_out',
+							body: 'STOP',
+							provider_status: 'received',
+							created_at: '2026-12-07T18:18:00.000Z'
+						},
+						{
+							id: 'msg-stop-auto',
+							thread_id: 'thread-unsub-1',
+							direction: 'outbound',
+							kind: 'auto_reply',
+							body: '3FP: You are unsubscribed and will receive no further messages. Reply START to rejoin.',
+							provider_status: 'auto_reply',
+							created_at: '2026-12-07T18:18:05.000Z'
+						}
+					]
+				},
+				{
+					id: 'thread-catoff-2',
+					user_id: 'rider-user-2',
+					phone_e164: '+14805550192',
+					formatted_phone: '(480) 555-0192',
+					participant_name: 'Devon Park',
+					participant_role: 'Rider',
+					activity_event_id: 'ride-event-2',
+					context_title: 'Sunday Canal Cruise',
+					context_href: '/ride/sunday-canal-cruise',
+					context_link_label: 'Open ride',
+					status: 'open',
+					reply_eligibility: {
+						can_reply: false,
+						reason: 'category_disabled',
+						subscription_status: 'active',
+						required_category: 'admin_messages'
+					},
+					last_message_at: '2026-12-07T17:45:00.000Z',
+					last_activity_at: '2026-12-07T17:45:00.000Z',
+					messages: [
+						{
+							id: 'msg-catoff-in',
+							thread_id: 'thread-catoff-2',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Is the canal path open?',
+							provider_status: 'received',
+							created_at: '2026-12-07T17:45:00.000Z'
+						}
+					]
+				},
+				{
+					id: 'thread-valet-3',
+					user_id: 'guest-user-3',
+					phone_e164: '+14805550114',
+					formatted_phone: '(480) 555-0114',
+					participant_name: 'Elena Chen',
+					participant_role: 'Valet guest',
+					bike_valet_reference: 'BV-204',
+					context_title: 'Claim BV-204',
+					status: 'open',
+					reply_eligibility: {
+						can_reply: true,
+						reason: 'eligible',
+						subscription_status: 'active',
+						required_category: 'bike_valet_messages'
+					},
+					last_message_at: '2026-12-07T17:42:00.000Z',
+					last_activity_at: '2026-12-07T17:42:00.000Z',
+					messages: [
+						{
+							id: 'msg-valet-in',
+							thread_id: 'thread-valet-3',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Heading back to bike valet now.',
+							provider_status: 'received',
+							created_at: '2026-12-07T17:42:00.000Z'
+						}
+					]
+				}
+			]
+		});
+
+		const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+		const page = await context.newPage();
+
+		await page.route('**/api/sms/threads/thread-valet-3/messages', async (route) => {
+			await route.fulfill({
+				status: 429,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					error: 'This recipient has reached the daily SMS limit. Try again tomorrow.'
+				})
+			});
+		});
+
+		await page.goto(`${sharedHarness.baseUrl}/__test/messages?id=${fixtureId}`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		const aside = page.locator('aside[aria-label="SMS conversations"]');
+		const pane = page.locator('section[aria-label="Selected SMS conversation"]');
+
+		// Left list shows UNSUBSCRIBED and CATEGORY OFF tags
+		const asideText = await aside.innerText();
+		assert.match(asideText, /UNSUBSCRIBED/i);
+		assert.match(asideText, /CATEGORY OFF/i);
+
+		// Selected unsubscribed thread header shows UNSUBSCRIBED (not OPEN), cancelled message + reason, blocked banner, disabled composer
+		const paneText = await pane.innerText();
+		assert.match(paneText, /UNSUBSCRIBED/i);
+		assert.match(paneText, /CANCELLED/i);
+		assert.match(paneText, /Cancelled after STOP request\./);
+		assert.match(paneText, /REPLIES BLOCKED:/i);
+		assert.match(paneText, /3fp\.org\/profile#sms/);
+		assert.equal(await page.locator('#sms-reply').isDisabled(), true);
+		assert.equal(await pane.getByRole('button', { name: /Queue reply/i }).isDisabled(), true);
+
+		// Verify 0px square geometry
+		const hasRounded = await page.evaluate(() =>
+			Array.from(document.querySelectorAll('#app *')).some(
+				(el) => parseFloat(getComputedStyle(el).borderTopLeftRadius || '0') > 0
+			)
+		);
+		assert.equal(hasRounded, false, 'Lane Lines square geometry must have 0px radius');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/sms-inbox-eligibility-blocked.png', fullPage: true });
+		}
+
+		// Switch to Category Off thread -> shows CATEGORY OFF tag and disabled composer
+		await aside.getByRole('button', { name: /Devon Park/i }).click();
+		await pane.getByRole('heading', { name: 'Devon Park' }).waitFor();
+		assert.match(await pane.innerText(), /CATEGORY OFF/i);
+		assert.equal(await page.locator('#sms-reply').isDisabled(), true);
+
+		// Switch to eligible Valet Guest thread -> composer enabled; HTTP 429 keeps draft and shows plain-language alert
+		await aside.getByRole('button', { name: /Elena Chen/i }).click();
+		await pane.getByRole('heading', { name: 'Elena Chen' }).waitFor();
+		assert.equal(await page.locator('#sms-reply').isDisabled(), false);
+		await page.locator('#sms-reply').fill('Your bike is ready at rack B.');
+		await pane.getByRole('button', { name: /Queue reply/i }).click();
+		await pane.locator('[role="alert"]').waitFor();
+		assert.match(await pane.locator('[role="alert"]').innerText(), /reached the daily SMS limit/i);
+		assert.equal(
+			await page.locator('#sms-reply').inputValue(),
+			'Your bike is ready at rack B.',
+			'Failed reply submit must preserve drafted message text'
+		);
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});

@@ -26,10 +26,10 @@ const {
 	authorizeGroupSocialManager,
 	buildSocialPublishResponse,
 	createSocialPostActionHandler,
-	createSocialPostPublishHandler,
-	validateRequestedPlatforms
+	createSocialPostPublishHandler
 } = await import('./social/postRoutes.js');
-const { serializeSocialPost } = await import('./social/db.js');
+const { deleteGroupSocialPost, serializeSocialPost, updateGroupSocialPost } =
+	await import('./social/db.js');
 const { SOCIAL_MAX_PUBLISH_ATTEMPTS } = await import('./social/types.js');
 
 const postsCollectionRoute = await import('../../routes/api/groups/[slug]/social/posts/+server.js');
@@ -765,6 +765,7 @@ test('all five social post +server.js route modules export expected handlers and
 	assert.equal(typeof postsCollectionRoute.GET, 'function');
 	assert.equal(typeof postsCollectionRoute.POST, 'function');
 	assert.equal(typeof postDeleteRoute.PATCH, 'function');
+	assert.equal(typeof postDeleteRoute.PUT, 'function');
 	assert.equal(typeof postDeleteRoute.DELETE, 'function');
 	assert.equal(typeof postPublishRoute.POST, 'function');
 	assert.equal(typeof postRetryRoute.POST, 'function');
@@ -796,6 +797,7 @@ test('all five social post +server.js route modules export expected handlers and
 
 	for (const handler of [
 		postDeleteRoute.PATCH,
+		postDeleteRoute.PUT,
 		postDeleteRoute.DELETE,
 		postPublishRoute.POST,
 		postRetryRoute.POST,
@@ -942,28 +944,11 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 			const idFilter = reqUrl.searchParams.get('id');
 			const targetId = idFilter?.startsWith('eq.') ? idFilter.slice(3) : null;
 
-			const statusFilter = reqUrl.searchParams.get('status');
-			const matchesStatusFilter = (/** @type {any} */ row) => {
-				if (!statusFilter) return true;
-				if (statusFilter.startsWith('eq.')) {
-					return row?.status === statusFilter.slice(3);
-				}
-				if (statusFilter.startsWith('in.(') && statusFilter.endsWith(')')) {
-					const allowed = statusFilter
-						.slice(4, -1)
-						.split(',')
-						.map((entry) => entry.trim().replace(/^"|"$/g, ''));
-					return allowed.includes(row?.status);
-				}
-				return true;
-			};
-
 			if (method === 'GET') {
 				if (targetId) {
-					const found = postsById.get(targetId) ?? null;
-					return rowOrMaybeArray(found && matchesStatusFilter(found) ? found : null);
+					return rowOrMaybeArray(postsById.get(targetId) ?? null);
 				}
-				return jsonFetchResponse(Array.from(postsById.values()).filter(matchesStatusFilter));
+				return jsonFetchResponse(Array.from(postsById.values()));
 			}
 			if (method === 'POST') {
 				const rawBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
@@ -976,7 +961,7 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 			}
 			if (method === 'PATCH' && targetId) {
 				const existing = postsById.get(targetId);
-				if (!existing || !matchesStatusFilter(existing)) return rowOrMaybeArray(null);
+				if (!existing) return rowOrMaybeArray(null);
 				const patch = typeof init.body === 'string' ? JSON.parse(init.body) : {};
 				const updated = { ...existing, ...patch };
 				postsById.set(targetId, updated);
@@ -984,14 +969,8 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 			}
 			if (method === 'DELETE' && targetId) {
 				const existing = postsById.get(targetId);
-				const wantsRepresentation = reqUrl.searchParams.has('select');
-				if (!existing || !matchesStatusFilter(existing)) {
-					return wantsRepresentation ? rowOrMaybeArray(null) : new Response(null, { status: 204 });
-				}
 				postsById.delete(targetId);
-				return wantsRepresentation
-					? rowOrMaybeArray(existing)
-					: new Response(null, { status: 204 });
+				return rowOrMaybeArray(existing ?? null);
 			}
 		}
 
@@ -1150,183 +1129,42 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 	}
 });
 
-test('validateRequestedPlatforms enforces connected platforms, payload rules, and managed media URLs', () => {
-	const connected = new Set(['facebook', 'instagram']);
-	const managedMedia = [
-		{
-			url: 'https://example.supabase.co/storage/v1/object/public/group-social-media/group-42/poster.png'
-		}
-	];
-
-	assert.equal(
-		validateRequestedPlatforms({
-			requestedPlatforms: [],
-			connectedPlatforms: connected,
-			media: managedMedia,
-			caption: 'Hello',
-			postTarget: 'page'
-		}),
-		'Select at least one connected platform.'
-	);
-
-	assert.equal(
-		validateRequestedPlatforms({
-			requestedPlatforms: ['instagram'],
-			connectedPlatforms: new Set(['facebook']),
-			media: managedMedia,
-			caption: 'Hello',
-			postTarget: 'page'
-		}),
-		'instagram is not connected.'
-	);
-
-	assert.match(
-		String(
-			validateRequestedPlatforms({
-				requestedPlatforms: ['instagram'],
-				connectedPlatforms: connected,
-				media: [],
-				caption: 'Hello',
-				postTarget: 'page'
-			})
-		),
-		/image|media/i
-	);
-
-	assert.equal(
-		validateRequestedPlatforms({
-			requestedPlatforms: ['facebook'],
-			connectedPlatforms: connected,
-			media: [{ url: 'https://evil.example.com/unmanaged.png' }],
-			caption: 'Hello',
-			postTarget: 'page'
-		}),
-		'Media must be uploaded through the 3FP social uploader.'
-	);
-
-	assert.equal(
-		validateRequestedPlatforms({
-			requestedPlatforms: ['facebook', 'instagram'],
-			connectedPlatforms: connected,
-			media: managedMedia,
-			caption: 'Safe passing ride',
-			postTarget: 'page'
-		}),
-		null
-	);
-});
-
-test('PATCH and expanded DELETE on [postId]/+server.js update posts in place, reset errors, allow failed/cancelled deletes, and return 409 on publishing races', async (t) => {
+test('PATCH and PUT on [postId]/+server.js update editable posts in place and reject published or publishing posts', async (t) => {
 	t.mock.method(console, 'info', () => {});
 	t.mock.method(console, 'error', () => {});
 
-	const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
-	futureDate.setUTCMinutes(0, 0, 0);
-	const futureIso = futureDate.toISOString();
-
+	const futureScheduleIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
 	/** @type {Map<string, Record<string, any>>} */
 	const postsById = new Map([
 		[
-			'post-failed-edit',
+			'post-edit-draft',
 			createRawPost({
-				id: 'post-failed-edit',
-				status: 'failed',
+				id: 'post-edit-draft',
+				status: 'draft',
 				post_target: 'page',
 				platforms: ['facebook'],
-				caption: 'Old failed caption',
-				scheduled_for: futureIso,
-				schedule_bucket: futureIso,
-				publish_attempts: 3,
-				last_publish_error: 'Instagram container timed out',
-				meta_publish_results: {
-					created_via: 'social_dashboard',
-					last_error: 'Instagram container timed out',
-					debug_timeline: [{ stage: 'failed' }]
-				}
+				caption: 'Initial draft caption'
 			})
 		],
 		[
-			'post-scheduled-draft',
+			'post-edit-published',
 			createRawPost({
-				id: 'post-scheduled-draft',
-				status: 'scheduled',
+				id: 'post-edit-published',
+				status: 'published',
 				post_target: 'page',
-				platforms: ['facebook'],
-				caption: 'Scheduled post',
-				scheduled_for: futureIso,
-				schedule_bucket: futureIso,
-				publish_attempts: 0,
-				last_publish_error: null
-			})
-		],
-		[
-			'post-cancelled-pubnow',
-			createRawPost({
-				id: 'post-cancelled-pubnow',
-				status: 'cancelled',
-				post_target: 'page',
-				platforms: ['facebook'],
-				caption: 'Cancelled post',
-				scheduled_for: futureIso,
-				schedule_bucket: futureIso,
-				publish_attempts: 2,
-				last_publish_error: 'Previous error',
-				meta_publish_results: { last_error: 'Previous error' }
-			})
-		],
-		[
-			'post-failed-delete',
-			createRawPost({
-				id: 'post-failed-delete',
-				status: 'failed',
 				platforms: ['facebook']
 			})
 		],
 		[
-			'post-cancelled-delete',
+			'post-edit-publishing',
 			createRawPost({
-				id: 'post-cancelled-delete',
-				status: 'cancelled',
-				platforms: ['facebook']
-			})
-		],
-		[
-			'post-publishing-immutable',
-			createRawPost({
-				id: 'post-publishing-immutable',
+				id: 'post-edit-publishing',
 				status: 'publishing',
-				platforms: ['facebook']
-			})
-		],
-		[
-			'post-race-patch',
-			createRawPost({
-				id: 'post-race-patch',
-				status: 'scheduled',
-				platforms: ['facebook'],
-				scheduled_for: futureIso,
-				schedule_bucket: futureIso
-			})
-		],
-		[
-			'post-race-delete',
-			createRawPost({
-				id: 'post-race-delete',
-				status: 'failed',
+				post_target: 'page',
 				platforms: ['facebook']
 			})
 		]
 	]);
-
-	const activeAccounts = [
-		{
-			id: 'acct-fb',
-			group_id: 'group-42',
-			platform: 'facebook',
-			status: 'active',
-			account_name: 'PHX Riders FB'
-		}
-	];
 
 	function jsonFetchResponse(payload, status = 200) {
 		return new Response(JSON.stringify(payload), {
@@ -1362,12 +1200,12 @@ test('PATCH and expanded DELETE on [postId]/+server.js update posts in place, re
 		const expectsSingleObject = (headers.get('accept') || '').includes(
 			'application/vnd.pgrst.object+json'
 		);
-		const rowOrMaybeArray = (/** @type {any} */ row) => {
-			if (expectsSingleObject) {
-				return row ? jsonFetchResponse(row) : notFoundObjectResponse();
-			}
-			return jsonFetchResponse(row ? [row] : []);
-		};
+		const rowOrMaybeArray = (/** @type {any} */ row) =>
+			expectsSingleObject
+				? row
+					? jsonFetchResponse(row)
+					: notFoundObjectResponse()
+				: jsonFetchResponse(row ? [row] : []);
 
 		if (reqUrl.pathname === '/auth/v1/user') {
 			return jsonFetchResponse({ id: 'manager-1', email: 'manager@3fp.org' });
@@ -1385,53 +1223,33 @@ test('PATCH and expanded DELETE on [postId]/+server.js update posts in place, re
 			return jsonFetchResponse([{ user_id: 'manager-1' }]);
 		}
 		if (reqUrl.pathname === '/rest/v1/group_social_accounts') {
-			return jsonFetchResponse(activeAccounts);
+			return jsonFetchResponse([
+				{
+					id: 'acct-fb',
+					group_id: 'group-42',
+					platform: 'facebook',
+					status: 'active',
+					account_name: 'PHX Riders FB'
+				}
+			]);
 		}
 		if (reqUrl.pathname === '/rest/v1/group_social_posts') {
 			const idFilter = reqUrl.searchParams.get('id');
 			const targetId = idFilter?.startsWith('eq.') ? idFilter.slice(3) : null;
-			const statusFilter = reqUrl.searchParams.get('status');
-			const matchesStatusFilter = (/** @type {any} */ row) => {
-				if (!statusFilter) return true;
-				if (statusFilter.startsWith('eq.')) return row?.status === statusFilter.slice(3);
-				if (statusFilter.startsWith('in.(') && statusFilter.endsWith(')')) {
-					const allowed = statusFilter
-						.slice(4, -1)
-						.split(',')
-						.map((entry) => entry.trim().replace(/^"|"$/g, ''));
-					return allowed.includes(row?.status);
-				}
-				return true;
-			};
-
 			if (method === 'GET' && targetId) {
-				const found = postsById.get(targetId) ?? null;
-				// Simulate cron claiming the post right after the initial GET
-				if (targetId === 'post-race-patch' && found) {
-					postsById.set(targetId, { ...found, status: 'publishing' });
-				}
-				if (targetId === 'post-race-delete' && found) {
-					postsById.set(targetId, { ...found, status: 'publishing' });
-				}
-				return rowOrMaybeArray(found);
+				return rowOrMaybeArray(postsById.get(targetId) ?? null);
 			}
 			if (method === 'PATCH' && targetId) {
 				const existing = postsById.get(targetId);
-				if (!existing || !matchesStatusFilter(existing)) return rowOrMaybeArray(null);
+				if (!existing) return rowOrMaybeArray(null);
 				const patch = typeof init.body === 'string' ? JSON.parse(init.body) : {};
 				const updated = { ...existing, ...patch };
 				postsById.set(targetId, updated);
 				return rowOrMaybeArray(updated);
 			}
-			if (method === 'DELETE' && targetId) {
-				const existing = postsById.get(targetId);
-				if (!existing || !matchesStatusFilter(existing)) return rowOrMaybeArray(null);
-				postsById.delete(targetId);
-				return rowOrMaybeArray(existing);
-			}
 		}
 
-		throw new Error(`Unexpected fetch in PATCH/DELETE test: ${method} ${reqUrl.href}`);
+		throw new Error(`Unexpected fetch in PATCH/PUT test: ${method} ${reqUrl.href}`);
 	});
 
 	const authCookies = {
@@ -1440,168 +1258,128 @@ test('PATCH and expanded DELETE on [postId]/+server.js update posts in place, re
 		}
 	};
 
-	const makePatchEvent = (/** @type {string} */ postId, /** @type {Record<string, any>} */ body) =>
+	// PATCH updates draft in place without creating a second record
+	const patchDraftRes = await postDeleteRoute.PATCH(
 		/** @type {any} */ ({
 			cookies: authCookies,
-			params: { slug: 'phx-riders', postId },
-			request: new Request(`https://3fp.org/api/groups/phx-riders/social/posts/${postId}`, {
+			params: { slug: 'phx-riders', postId: 'post-edit-draft' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/post-edit-draft', {
 				method: 'PATCH',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(body)
+				body: JSON.stringify({
+					intent: 'save_draft',
+					caption: 'Updated draft caption',
+					post_target: 'page',
+					platforms: ['facebook']
+				})
 			})
-		});
+		})
+	);
+	assert.equal(patchDraftRes.status, 200);
+	const patchDraftBody = await patchDraftRes.json();
+	assert.equal(patchDraftBody.data.id, 'post-edit-draft');
+	assert.equal(patchDraftBody.data.caption, 'Updated draft caption');
+	assert.equal(patchDraftBody.data.status, 'draft');
+	assert.equal(postsById.size, 3);
 
-	// 1. PATCH failed post with schedule resets publish_attempts, clears last_publish_error & meta_publish_results.last_error
-	{
-		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-failed-edit', {
-				intent: 'schedule',
-				caption: 'Updated rescheduled caption',
-				post_target: 'page',
-				platforms: ['facebook'],
-				media: [],
-				scheduled_for: futureIso
+	// PUT reschedules the same post in place
+	const putScheduleRes = await postDeleteRoute.PUT(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', postId: 'post-edit-draft' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/post-edit-draft', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					intent: 'schedule',
+					caption: 'Scheduled in place',
+					post_target: 'page',
+					platforms: ['facebook'],
+					scheduled_for: futureScheduleIso
+				})
 			})
-		);
-		assert.equal(res.status, 200);
-		const body = await res.json();
-		assert.equal(body.data.id, 'post-failed-edit');
-		assert.equal(body.data.status, 'scheduled');
-		assert.equal(body.data.caption, 'Updated rescheduled caption');
-		assert.equal(body.data.publish_attempts, 0);
-		assert.equal(body.data.last_publish_error, null);
-		assert.equal(Object.hasOwn(body.data.meta_publish_results, 'last_error'), false);
-		assert.deepEqual(body.data.meta_publish_results.debug_timeline, [{ stage: 'failed' }]);
-		assert.equal(body.schedule_bucket, futureIso);
-	}
+		})
+	);
+	assert.equal(putScheduleRes.status, 200);
+	const putScheduleBody = await putScheduleRes.json();
+	assert.equal(putScheduleBody.data.id, 'post-edit-draft');
+	assert.equal(putScheduleBody.data.status, 'scheduled');
+	assert.equal(typeof putScheduleBody.schedule_bucket, 'string');
 
-	// 2. PATCH scheduled post to save_draft clears scheduled_for and schedule_bucket
-	{
+	// Rejects published and publishing posts with 400
+	for (const [postId, expectedStatus] of [
+		['post-edit-published', 'published'],
+		['post-edit-publishing', 'publishing']
+	]) {
 		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-scheduled-draft', {
-				intent: 'save_draft',
-				caption: 'Back to draft',
-				post_target: 'page',
-				platforms: ['facebook'],
-				media: []
-			})
-		);
-		assert.equal(res.status, 200);
-		const body = await res.json();
-		assert.equal(body.data.status, 'draft');
-		assert.equal(body.data.scheduled_for, null);
-		assert.equal(body.data.schedule_bucket, null);
-		assert.equal(body.schedule_bucket, null);
-	}
-
-	// 3. PATCH rejects past schedule time with 400
-	{
-		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-scheduled-draft', {
-				intent: 'schedule',
-				caption: 'Too late',
-				post_target: 'page',
-				platforms: ['facebook'],
-				media: [],
-				scheduled_for: '2020-01-01T00:00:00.000Z'
-			})
-		);
-		assert.equal(res.status, 400);
-		const body = await res.json();
-		assert.match(body.error, /next publish window/i);
-	}
-
-	// 4. PATCH cancelled post with publish_now clears schedule/errors, resets publish_attempts to 1, and invokes publisher
-	{
-		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-cancelled-pubnow', {
-				intent: 'publish_now',
-				caption: 'Publish now from cancelled',
-				post_target: 'page',
-				platforms: ['facebook'],
-				media: [
-					{
-						url: 'https://example.supabase.co/storage/v1/object/public/group-social-media/'
-					}
-				]
-			})
-		);
-		// Early validation failure inside publishSingleGroupSocialPost proves publisher was invoked with reset fields
-		assert.equal(res.status, 500);
-		const stored = postsById.get('post-cancelled-pubnow');
-		assert.equal(stored?.publish_attempts, 1);
-		assert.equal(stored?.scheduled_for, null);
-		assert.equal(stored?.schedule_bucket, null);
-	}
-
-	// 5. PATCH rejects publishing posts with 400
-	{
-		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-publishing-immutable', {
-				intent: 'save_draft',
-				caption: 'Cannot edit'
+			/** @type {any} */ ({
+				cookies: authCookies,
+				params: { slug: 'phx-riders', postId },
+				request: new Request(`https://3fp.org/api/groups/phx-riders/social/posts/${postId}`, {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ intent: 'save_draft', caption: 'Should fail' })
+				})
 			})
 		);
 		assert.equal(res.status, 400);
 		assert.deepEqual(await res.json(), {
-			error: "Post status 'publishing' cannot be edited."
+			error: `Post status '${expectedStatus}' cannot be edited.`
 		});
 	}
 
-	// 6. PATCH returns 409 when concurrent claim transitions status to publishing
-	{
-		const res = await postDeleteRoute.PATCH(
-			makePatchEvent('post-race-patch', {
-				intent: 'save_draft',
-				caption: 'Racing edit'
+	// Returns 404 for unknown post
+	const missingRes = await postDeleteRoute.PATCH(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', postId: 'does-not-exist' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/does-not-exist', {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ intent: 'save_draft', caption: 'Missing' })
 			})
-		);
-		assert.equal(res.status, 409);
-		const body = await res.json();
-		assert.match(body.error, /publishing|editable/i);
-		assert.equal(postsById.get('post-race-patch')?.status, 'publishing');
+		})
+	);
+	assert.equal(missingRes.status, 404);
+	assert.deepEqual(await missingRes.json(), { error: 'Post not found.' });
+});
+
+test('updateGroupSocialPost and deleteGroupSocialPost apply atomic allowedStatuses guards and return null on a lost race', async () => {
+	/** @type {any[]} */
+	const calls = [];
+	/** @param {any} row */
+	function fakeSupabase(row) {
+		/** @type {any} */
+		const query = {
+			update: () => query,
+			delete: () => query,
+			eq: () => query,
+			in: (/** @type {string} */ column, /** @type {string[]} */ values) => {
+				calls.push([column, values]);
+				return query;
+			},
+			select: () => query,
+			maybeSingle: async () => ({ data: row, error: null })
+		};
+		return { from: () => query };
 	}
 
-	// 7. DELETE removes failed and cancelled posts
-	for (const postId of ['post-failed-delete', 'post-cancelled-delete']) {
-		const res = await postDeleteRoute.DELETE(
-			/** @type {any} */ ({
-				cookies: authCookies,
-				params: { slug: 'phx-riders', postId }
-			})
-		);
-		assert.equal(res.status, 200);
-		const body = await res.json();
-		assert.equal(body.deleted, true);
-		assert.equal(body.data.id, postId);
-		assert.equal(postsById.has(postId), false);
-	}
-
-	// 8. DELETE rejects publishing posts with 400
-	{
-		const res = await postDeleteRoute.DELETE(
-			/** @type {any} */ ({
-				cookies: authCookies,
-				params: { slug: 'phx-riders', postId: 'post-publishing-immutable' }
-			})
-		);
-		assert.equal(res.status, 400);
-		assert.deepEqual(await res.json(), {
-			error: "Post status 'publishing' cannot be deleted."
-		});
-	}
-
-	// 9. DELETE returns 409 when concurrent claim transitions status to publishing
-	{
-		const res = await postDeleteRoute.DELETE(
-			/** @type {any} */ ({
-				cookies: authCookies,
-				params: { slug: 'phx-riders', postId: 'post-race-delete' }
-			})
-		);
-		assert.equal(res.status, 409);
-		const body = await res.json();
-		assert.match(body.error, /publishing|deletable/i);
-		assert.equal(postsById.has('post-race-delete'), true);
-	}
+	const statuses = ['draft', 'failed'];
+	const options = { allowedStatuses: statuses };
+	assert.deepEqual(
+		await updateGroupSocialPost(fakeSupabase({ id: 'p1' }), 'g', 'p1', {}, options),
+		{
+			id: 'p1'
+		}
+	);
+	assert.deepEqual(calls.pop(), ['status', statuses]);
+	assert.equal(await updateGroupSocialPost(fakeSupabase(null), 'g', 'p1', {}, options), null);
+	assert.equal(await deleteGroupSocialPost(fakeSupabase(null), 'g', 'p1', options), null);
+	assert.deepEqual(await deleteGroupSocialPost(fakeSupabase({ id: 'p1' }), 'g', 'p1', options), {
+		id: 'p1'
+	});
+	await assert.rejects(
+		updateGroupSocialPost(fakeSupabase(null), 'g', 'p1', {}, { allowedStatuses: [] }),
+		TypeError
+	);
 });

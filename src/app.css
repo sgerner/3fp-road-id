@@ -334,8 +334,37 @@ body::after {
 }
 
 .app-shell main .btn:hover,
-.app-shell main a:hover {
+.app-shell main a:is(.btn, .chip, .badge, .no-underline):hover {
 	text-decoration: none;
+}
+
+:is(.linkified-url, [data-prose-links] a) {
+	color: currentColor;
+	text-decoration-line: underline;
+	text-decoration-color: currentColor;
+	text-decoration-thickness: 2px;
+	text-underline-offset: 3px;
+	text-decoration-skip-ink: auto;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+}
+
+:is(.linkified-url, [data-prose-links] a):is(:hover, :focus, :focus-visible) {
+	text-decoration-line: underline;
+	text-decoration-thickness: 3px;
+}
+
+:is(.linkified-url, [data-prose-links] a)[target='_blank']::after {
+	content: ' \2197\FE0E';
+	content: ' \2197\FE0E' / '';
+	font-style: normal;
+	white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+	:is(.linkified-url, [data-prose-links] a) {
+		color: LinkText;
+	}
 }
 
 .app-shell main .card {

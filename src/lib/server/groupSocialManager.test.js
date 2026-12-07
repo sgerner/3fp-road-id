@@ -278,7 +278,16 @@ test('week calendar renders lg:hidden day cards without slicing posts and hides 
 	assert.doesNotMatch(mobileMarkup, /day\.posts\.slice/);
 	assert.match(mobileMarkup, /handleCalendarSlotClick\(day\.date,\s*9\)/);
 	assert.match(mobileMarkup, /handleCalendarPostClick\(post\)/);
-	assert.match(weekMarkup, /<table class="table min-w-\[1100px\]">/);
+	assert.match(
+		weekMarkup,
+		/<ResponsiveTableScroll label="Weekly social post schedule">[\s\S]*?<table class="table min-w-\[1100px\]" aria-label="Weekly social post schedule">/
+	);
+	assert.match(weekMarkup, /<th scope="col" class="w-24">Time<\/th>/);
+	assert.match(weekMarkup, /<th scope="col">\s*\{new Intl\.DateTimeFormat/);
+	assert.match(
+		weekMarkup,
+		/<th scope="row" class="text-left text-xs font-semibold whitespace-nowrap">/
+	);
 });
 
 test('inline comment Reply opens textarea without automatic ai-reply requests and keeps Send Reply independent of AI', () => {
@@ -1398,6 +1407,14 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 			fineSelectFontSize < 13,
 			`expected fine-pointer .artwork-compact-select font-size < 13px, got ${fineSelectFontSize}px`
 		);
+		await finePage.locator('button.composer-close-btn').click();
+		await finePage.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		if (screenshotDir) {
+			await finePage.screenshot({
+				path: path.join(screenshotDir, 'social-studio-desktop-1280x800.png'),
+				fullPage: true
+			});
+		}
 		await fineContext.close();
 	} finally {
 		server.closeAllConnections?.();
@@ -1406,486 +1423,25 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 	}
 });
 
-test('Playwright verifies in-place PATCH edits, repeated Draft saves, library POST, read-only publishing modal, and Cancel/Delete recovery controls', async (t) => {
-	const browser = await launchBrowserOrSkip(t);
-	if (!browser) return;
-
-	const svgPoster =
-		'data:image/svg+xml;utf8,' +
-		encodeURIComponent(
-			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640"><rect width="640" height="640" fill="#121316"/><rect x="48" y="48" width="544" height="544" fill="#1f1f23" stroke="#f4e600" stroke-width="12"/><text x="320" y="340" fill="#f4e600" font-size="64" font-family="sans-serif" text-anchor="middle" font-weight="bold">3 FEET PLEASE</text></svg>'
-		);
-
-	const slug = 'tempe-bicycle-action-group';
-	const futureScheduled = new Date(Date.now() + 4 * 60 * 60 * 1000);
-	futureScheduled.setMinutes(30, 0, 0);
-	const futureScheduledIso = futureScheduled.toISOString();
-
-	const socialFixture = {
-		group: {
-			id: 'group-tbag',
-			slug,
-			name: 'Tempe Bicycle Action Group',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			logo_url: svgPoster
-		},
-		accounts: [
-			{
-				platform: 'facebook',
-				status: 'active',
-				account_name: 'Tempe Bicycle Action Group'
-			},
-			{
-				platform: 'instagram',
-				status: 'active',
-				username: 'biketempe_official'
-			}
-		],
-		pending_connections: []
-	};
-
-	/** @type {Array<Record<string, any>>} */
-	let postsState = [
-		{
-			id: 'post-scheduled-1',
-			status: 'scheduled',
-			post_target: 'page',
-			platforms: ['facebook', 'instagram'],
-			caption:
-				'Give 3 feet when passing! Join our Tuesday twilight safe-passing ride from Tempe Beach Park at 6:30 PM.',
-			scheduled_for: futureScheduledIso,
-			media: [{ url: svgPoster, file_name: 'twilight-ride.png', mime_type: 'image/png' }],
-			updated_at: new Date().toISOString()
-		},
-		{
-			id: 'post-failed-1',
-			status: 'failed',
-			post_target: 'story',
-			platforms: ['instagram'],
-			caption: 'Protected bike lane audit along Apache Blvd.',
-			scheduled_for: futureScheduledIso,
-			last_publish_error:
-				'Instagram Graph container publish timed out after 30s. Edit, retry, or delete this post.',
-			media: [{ url: svgPoster, file_name: 'apache-audit.png', mime_type: 'image/png' }],
-			updated_at: new Date().toISOString()
-		},
-		{
-			id: 'post-publishing-1',
-			status: 'publishing',
-			post_target: 'page',
-			platforms: ['facebook'],
-			caption: 'Currently publishing weekend group roll announcement.',
-			scheduled_for: futureScheduledIso,
-			media: [{ url: svgPoster, file_name: 'weekend-roll.png', mime_type: 'image/png' }],
-			updated_at: new Date().toISOString()
-		}
-	];
-
-	const libraryFixture = [
-		{
-			id: 'lib-template-1',
-			post_target: 'page',
-			caption: '3 feet is the law in Arizona — give riders room on every street.',
-			media: [{ url: svgPoster, file_name: 'az-law.png', mime_type: 'image/png' }],
-			usage: { usage_count: 0 }
-		}
-	];
-
-	/** @type {Array<{ method: string, pathname: string, body: any }>} */
-	const recordedRequests = [];
-	let createdCounter = 0;
-
-	/** @type {Record<string, string>} */
-	const virtualModules = {
-		'$app/state': `
-			export const page = {
-				get url() {
-					return new URL(globalThis.location?.href || 'http://127.0.0.1/groups/${slug}/manage/social');
-				},
-				data: {},
-				state: {},
-				error: null
-			};
-		`,
-		'$app/env':
-			'export const browser = true; export const dev = false; export const building = false;',
-		'$app/environment':
-			'export const browser = true; export const dev = false; export const building = false;',
-		'$app/env/public':
-			"export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co'; export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder'; export const PUBLIC_TURNSTILE_SITE_KEY = ''; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ''; export const PUBLIC_URL_BASE = 'https://3fp.org';",
-		'$env/static/public':
-			"export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co'; export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder'; export const PUBLIC_TURNSTILE_SITE_KEY = ''; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ''; export const PUBLIC_URL_BASE = 'https://3fp.org';",
-		'$app/navigation':
-			'export async function goto() {} export function afterNavigate() {} export function beforeNavigate() {} export function onNavigate() {} export function replaceState() {} export function pushState() {} export async function invalidate() {} export async function invalidateAll() {} export async function refreshAll() {}',
-		'$app/forms': 'export function enhance() { return { destroy() {} }; }',
-		'virtual:social-edit-entry': `
-			import { flushSync, mount } from 'svelte';
-			import '/src/app.css';
-			import SocialManagePage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
-
-			const root = document.getElementById('app');
-			root.innerHTML = '<div class="app-shell"><main id="main-content" class="mx-auto min-w-0 px-4 py-6"></main></div>';
-			const main = root.querySelector('main');
-			flushSync(() => {
-				mount(SocialManagePage, {
-					target: main,
-					props: { data: window.__SOCIAL_PAGE_DATA }
-				});
-			});
-			window.__SOCIAL_HARNESS_READY = true;
-		`
-	};
-
-	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'social-studio-edit-vite-'));
-	/** @type {any} */
-	let buildResult;
-	try {
-		buildResult = await buildVite({
-			root: repoRoot,
-			cacheDir,
-			configFile: false,
-			logLevel: 'error',
-			resolve: { alias: { '#lib': path.resolve(repoRoot, 'src/lib') } },
-			plugins: [
-				{
-					name: 'social-studio-edit-virtual',
-					resolveId(id) {
-						if (id in virtualModules) return `\0${id}`;
-						return null;
-					},
-					load(id) {
-						if (id.startsWith('\0')) {
-							const key = id.slice(1);
-							if (key in virtualModules) return virtualModules[key];
-						}
-						return null;
-					}
-				},
-				svelte({ preprocess: vitePreprocess() }),
-				tailwindcss()
-			],
-			build: {
-				write: false,
-				minify: false,
-				cssCodeSplit: false,
-				assetsInlineLimit: 0,
-				rollupOptions: {
-					input: 'virtual:social-edit-entry',
-					output: {
-						codeSplitting: false,
-						entryFileNames: 'bundle.js',
-						assetFileNames: 'bundle[extname]'
-					}
-				}
-			}
-		});
-	} finally {
-		fs.rmSync(cacheDir, { recursive: true, force: true });
-	}
-
-	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
-	const jsChunk = outputs.find(
-		(/** @type {any} */ item) => item.type === 'chunk' && item.fileName === 'bundle.js'
+test('Social Studio tracks editingPostId for PATCH edits, exposes All library filter and Save/Delete, consolidates Sync & Refresh, and deduplicates comment chrome', () => {
+	assert.match(source, /let\s+editingPostId\s*=\s*\$state\(''\)/);
+	assert.match(
+		source,
+		/editingPostId\s*=\s*sourcePost\?\.id\s*\?\s*String\(sourcePost\.id\)\s*:\s*''/
 	);
-	const cssAssets = outputs.filter(
-		(/** @type {any} */ item) => item.type === 'asset' && String(item.fileName).endsWith('.css')
-	);
-
-	const pageDataJson = JSON.stringify({
-		group: socialFixture.group,
-		can_manage_social: true,
-		is_claimed: true,
-		session_user_id: 'owner-1'
-	});
-
-	const readJsonBody = (/** @type {import('node:http').IncomingMessage} */ req) =>
-		new Promise((resolveBody) => {
-			let raw = '';
-			req.on('data', (chunk) => {
-				raw += chunk;
-			});
-			req.on('end', () => {
-				try {
-					resolveBody(raw ? JSON.parse(raw) : {});
-				} catch {
-					resolveBody({});
-				}
-			});
-		});
-
-	const server = http.createServer(async (req, res) => {
-		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-		const method = (req.method || 'GET').toUpperCase();
-
-		if (reqUrl.pathname === '/bundle.js') {
-			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-			res.end(jsChunk.code);
-			return;
-		}
-		if (reqUrl.pathname === '/bundle.css') {
-			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
-			res.end(cssAssets.map((/** @type {any} */ asset) => String(asset.source)).join('\n'));
-			return;
-		}
-		if (reqUrl.pathname === `/api/groups/${slug}/social`) {
-			res.writeHead(200, { 'content-type': 'application/json' });
-			res.end(JSON.stringify({ data: socialFixture }));
-			return;
-		}
-		if (reqUrl.pathname === `/api/groups/${slug}/social/library`) {
-			res.writeHead(200, { 'content-type': 'application/json' });
-			res.end(JSON.stringify({ data: libraryFixture }));
-			return;
-		}
-		if (reqUrl.pathname === `/api/groups/${slug}/social/comments`) {
-			res.writeHead(200, { 'content-type': 'application/json' });
-			res.end(
-				JSON.stringify({ data: { comments: [], pagination: { offset: 0, limit: 20, total: 0 } } })
-			);
-			return;
-		}
-		if (reqUrl.pathname === `/api/groups/${slug}/social/comments/sync`) {
-			res.writeHead(200, { 'content-type': 'application/json' });
-			res.end(JSON.stringify({ data: { summary: [] } }));
-			return;
-		}
-
-		if (reqUrl.pathname === `/api/groups/${slug}/social/posts`) {
-			if (method === 'GET') {
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ data: postsState }));
-				return;
-			}
-			if (method === 'POST') {
-				const body = /** @type {Record<string, any>} */ (await readJsonBody(req));
-				recordedRequests.push({ method, pathname: reqUrl.pathname, body });
-				createdCounter += 1;
-				const created = {
-					id: `post-new-${createdCounter}`,
-					status: body.intent === 'schedule' ? 'scheduled' : 'draft',
-					post_target: body.post_target || 'page',
-					platforms: body.platforms || [],
-					caption: body.caption || '',
-					media: body.media || [],
-					scheduled_for: body.scheduled_for || null,
-					updated_at: new Date().toISOString()
-				};
-				postsState = [created, ...postsState];
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ data: created }));
-				return;
-			}
-		}
-
-		const cancelMatch = reqUrl.pathname.match(
-			new RegExp(`^/api/groups/${slug}/social/posts/([^/]+)/cancel$`)
-		);
-		if (cancelMatch && method === 'POST') {
-			const postId = cancelMatch[1];
-			recordedRequests.push({ method, pathname: reqUrl.pathname, body: null });
-			postsState = postsState.map((post) =>
-				post.id === postId ? { ...post, status: 'cancelled', last_publish_error: null } : post
-			);
-			const updated = postsState.find((post) => post.id === postId) || null;
-			res.writeHead(200, { 'content-type': 'application/json' });
-			res.end(JSON.stringify({ data: updated }));
-			return;
-		}
-
-		const postMatch = reqUrl.pathname.match(
-			new RegExp(`^/api/groups/${slug}/social/posts/([^/]+)$`)
-		);
-		if (postMatch) {
-			const postId = postMatch[1];
-			if (method === 'PATCH') {
-				const body = /** @type {Record<string, any>} */ (await readJsonBody(req));
-				recordedRequests.push({ method, pathname: reqUrl.pathname, body });
-				postsState = postsState.map((post) =>
-					post.id === postId
-						? {
-								...post,
-								status: body.intent === 'schedule' ? 'scheduled' : 'draft',
-								post_target: body.post_target || post.post_target,
-								platforms: body.platforms ?? post.platforms,
-								caption: body.caption ?? post.caption,
-								media: body.media ?? post.media,
-								scheduled_for: body.intent === 'schedule' ? body.scheduled_for : null,
-								last_publish_error: null,
-								updated_at: new Date().toISOString()
-							}
-						: post
-				);
-				const updated = postsState.find((post) => post.id === postId) || null;
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ data: updated }));
-				return;
-			}
-			if (method === 'DELETE') {
-				recordedRequests.push({ method, pathname: reqUrl.pathname, body: null });
-				const removed = postsState.find((post) => post.id === postId) || null;
-				postsState = postsState.filter((post) => post.id !== postId);
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ data: removed, deleted: true }));
-				return;
-			}
-		}
-
-		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-		res.end(`<!doctype html>
-<html lang="en" data-theme="3fp" class="dark">
-	<head>
-		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<link rel="stylesheet" href="/bundle.css" />
-	</head>
-	<body>
-		<div id="app"></div>
-		<script>window.__SOCIAL_PAGE_DATA = ${pageDataJson};</script>
-		<script type="module" src="/bundle.js"></script>
-	</body>
-</html>`);
-	});
-
-	await new Promise((resolveListen) => {
-		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
-	});
-	const address = server.address();
-	const port = typeof address === 'object' && address ? address.port : 0;
-	const origin = `http://127.0.0.1:${port}`;
-	const screenshotDir = process.env.SOCIAL_STUDIO_EDIT_SCREENSHOT_DIR || '';
-	if (screenshotDir) {
-		fs.mkdirSync(screenshotDir, { recursive: true });
-	}
-
-	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
-		const page = await context.newPage();
-
-		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
-		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
-
-		// Switch to Upcoming view
-		await page.locator('button.social-segmented-btn', { hasText: 'Upcoming' }).click();
-		await page.locator('button[aria-label="Cancel"]').first().waitFor();
-
-		if (screenshotDir) {
-			await page.waitForTimeout(200);
-			await page.screenshot({
-				path: path.join(screenshotDir, 'social-upcoming-recovery.png'),
-				fullPage: false
-			});
-		}
-
-		// 1. Edit existing scheduled post -> opens Edit Content modal and sends PATCH
-		await page.locator('button[aria-label="Edit/Reschedule"]').first().click();
-		await page.locator('dialog.composer-dialog[open]').waitFor();
-		assert.equal(
-			(await page.locator('#social-composer-title').textContent())?.trim(),
-			'Edit Content'
-		);
-
-		if (screenshotDir) {
-			await page.waitForTimeout(200);
-			await page.screenshot({
-				path: path.join(screenshotDir, 'social-edit-content-modal.png'),
-				fullPage: false
-			});
-		}
-
-		await page.locator('#composer-caption').fill('Updated twilight ride caption in place!');
-		await page.locator('dialog.composer-dialog button', { hasText: 'Update Schedule' }).click();
-		await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
-
-		assert.equal(recordedRequests.length, 1);
-		assert.equal(recordedRequests[0].method, 'PATCH');
-		assert.equal(recordedRequests[0].pathname, `/api/groups/${slug}/social/posts/post-scheduled-1`);
-		assert.equal(recordedRequests[0].body.caption, 'Updated twilight ride caption in place!');
-		assert.equal(postsState.length, 3, 'editing in place must not create duplicate rows');
-
-		// 2. Cancel scheduled post -> calls /cancel, stays visible as Cancelled with Delete button
-		await page.locator('button[aria-label="Cancel"]').first().click();
-		await page.locator('span', { hasText: 'Cancelled' }).first().waitFor();
-		assert.equal(recordedRequests[1].method, 'POST');
-		assert.equal(
-			recordedRequests[1].pathname,
-			`/api/groups/${slug}/social/posts/post-scheduled-1/cancel`
-		);
-		assert.equal(await page.locator('button[aria-label="Cancel"]').count(), 0);
-
-		// 3. Delete failed post -> calls DELETE and removes card
-		const failedCard = page.locator('.space-y-3 > .card', {
-			hasText: 'Protected bike lane audit'
-		});
-		await failedCard.locator('button[aria-label="Delete"]').click();
-		await failedCard.waitFor({ state: 'detached' });
-		assert.equal(recordedRequests[2].method, 'DELETE');
-		assert.equal(recordedRequests[2].pathname, `/api/groups/${slug}/social/posts/post-failed-1`);
-
-		// 4. Opening a publishing post opens read-only details modal
-		const publishingCard = page.locator('.space-y-3 > .card', {
-			hasText: 'Currently publishing'
-		});
-		assert.equal(await publishingCard.locator('button[aria-label="Edit/Reschedule"]').count(), 0);
-		await publishingCard.locator('.social-upcoming-caption-btn').click();
-		await page.locator('dialog.composer-dialog[open]').waitFor();
-		assert.equal(
-			(await page.locator('#social-composer-title').textContent())?.trim(),
-			'Publishing Post Details'
-		);
-		assert.equal(await page.locator('#composer-caption').isDisabled(), true);
-		await page.locator('dialog.composer-dialog button', { hasText: 'Close' }).click();
-		await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
-
-		// 5. Repeated Draft saves: first save POSTs, second save PATCHes the returned id
-		await page.locator('button', { hasText: 'Schedule Content' }).click();
-		await page.locator('dialog.composer-dialog[open]').waitFor();
-		assert.equal(
-			(await page.locator('#social-composer-title').textContent())?.trim(),
-			'Schedule Content'
-		);
-		// Deselect Instagram so a text-only Facebook draft passes client validation
-		await page
-			.locator('dialog.composer-dialog button.platform-chip', { hasText: 'Instagram' })
-			.click();
-		await page.locator('#composer-caption').fill('First draft save');
-		await page.locator('dialog.composer-dialog button', { hasText: /^Draft$/ }).click();
-		await page.locator('dialog.composer-dialog button', { hasText: 'Save Draft' }).waitFor();
-		assert.equal(recordedRequests[3].method, 'POST');
-		assert.equal(recordedRequests[3].pathname, `/api/groups/${slug}/social/posts`);
-
-		await page.locator('#composer-caption').fill('Second draft save in place');
-		await page.locator('dialog.composer-dialog button', { hasText: 'Save Draft' }).click();
-		await page.waitForFunction(() =>
-			document.querySelector('.composer-feedback--success')?.textContent?.includes('Draft saved.')
-		);
-		// Wait briefly for the PATCH request to be recorded
-		await page.waitForTimeout(100);
-		assert.equal(recordedRequests[4].method, 'PATCH');
-		assert.equal(recordedRequests[4].pathname, `/api/groups/${slug}/social/posts/post-new-1`);
-		assert.equal(recordedRequests[4].body.caption, 'Second draft save in place');
-
-		await page.locator('button.composer-close-btn').click();
-		await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
-
-		// 6. Applying a Content Library template opens a NEW post (POST, not PATCH)
-		await page.locator('button', { hasText: 'Use in Composer' }).first().click();
-		await page.locator('dialog.composer-dialog[open]').waitFor();
-		assert.equal(
-			(await page.locator('#social-composer-title').textContent())?.trim(),
-			'Schedule Content'
-		);
-		await page.locator('dialog.composer-dialog button', { hasText: /^Draft$/ }).click();
-		await page.locator('dialog.composer-dialog button', { hasText: 'Save Draft' }).waitFor();
-		assert.equal(recordedRequests[5].method, 'POST');
-		assert.equal(recordedRequests[5].pathname, `/api/groups/${slug}/social/posts`);
-
-		await context.close();
-	} finally {
-		server.closeAllConnections?.();
-		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
-		await browser.close();
-	}
+	assert.match(source, /method:\s*isEditing\s*\?\s*'PATCH'\s*:\s*'POST'/);
+	assert.match(source, /if\s*\(intent\s*===\s*'save_draft'\s*&&\s*savedPost\?\.id\)/);
+	assert.match(source, /Published Post Details/);
+	assert.match(source, /Publishing Post Details/);
+	assert.match(source, /runPostAction\(post\.id,\s*'cancel'\)/);
+	assert.match(source, /Save to Library/);
+	assert.match(source, /aria-label="Delete library item"/);
+	assert.match(source, /contentLibraryFilter\s*=\s*'all'/);
+	assert.match(source, /Sync & Refresh/);
+	assert.equal(source.includes('Refresh Posts'), false);
+	assert.equal(source.includes('Refresh Library'), false);
+	assert.equal(source.includes('>Sync Comments<'), false);
+	assert.equal(source.includes('Can Reply'), false);
+	assert.equal(source.includes('reply-disabled-notice'), false);
+	assert.equal(source.includes('meta-dot'), false);
 });

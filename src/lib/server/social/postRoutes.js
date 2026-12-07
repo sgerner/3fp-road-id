@@ -4,11 +4,17 @@ import {
 	serializeSocialPost,
 	updateGroupSocialPost
 } from '#lib/server/social/db';
-import { isManagedSocialMediaUrl } from '#lib/server/social/media';
+import { isManagedSocialMediaUrl, normalizeMediaList } from '#lib/server/social/media';
 import { validatePlatformPostPayload } from '#lib/server/social/meta/permissions';
 import { requireGroupSocialManager } from '#lib/server/social/permissions';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
-import { cleanSocialText, SOCIAL_MAX_PUBLISH_ATTEMPTS } from '#lib/server/social/types';
+import { normalizeScheduledPostTime } from '#lib/server/social/scheduler';
+import {
+	cleanSocialText,
+	normalizePlatforms,
+	normalizePostTarget,
+	SOCIAL_MAX_PUBLISH_ATTEMPTS
+} from '#lib/server/social/types';
 
 /**
  * @typedef {{
@@ -66,51 +72,6 @@ function normalizeAllowedStatuses(value) {
 }
 
 /**
- * Validate requested social platforms, platform-specific payload constraints,
- * and managed media URLs for scheduling or publishing a social post.
- *
- * @param {{
- *   requestedPlatforms: string[],
- *   connectedPlatforms: Set<string>,
- *   media: Array<Record<string, any>>,
- *   caption: string,
- *   postTarget: string
- * }} options
- * @returns {string | null}
- */
-export function validateRequestedPlatforms({
-	requestedPlatforms,
-	connectedPlatforms,
-	media,
-	caption,
-	postTarget
-}) {
-	if (!requestedPlatforms.length) {
-		return 'Select at least one connected platform.';
-	}
-
-	for (const platform of requestedPlatforms) {
-		if (!connectedPlatforms.has(platform)) {
-			return `${platform} is not connected.`;
-		}
-		const validation = validatePlatformPostPayload(
-			platform,
-			/** @type {any} */ ({ media, caption, postTarget })
-		);
-		if (!validation.ok) {
-			return validation.errors[0] || `Post payload is invalid for ${platform}.`;
-		}
-	}
-	for (const item of media) {
-		const mediaUrl = cleanSocialText(item?.url, 2000);
-		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: false })) {
-			return 'Media must be uploaded through the 3FP social uploader.';
-		}
-	}
-	return null;
-}
-
-/**
  * Authorize a group social manager for a route event, returning an HTTP error
  * response when unauthenticated, not found, or forbidden.
  *
@@ -138,6 +99,179 @@ export async function authorizeGroupSocialManager(event, dependencies = {}) {
 	return {
 		ok: true,
 		auth,
+		response: null
+	};
+}
+
+/**
+ * Validate requested platforms and uploaded media for scheduling or publishing.
+ *
+ * @param {{
+ *   requestedPlatforms: string[],
+ *   connectedPlatforms: Set<string>,
+ *   media: Array<Record<string, any>>,
+ *   caption: string,
+ *   postTarget: string
+ * }} options
+ * @returns {string | null}
+ */
+export function validateRequestedPlatforms({
+	requestedPlatforms,
+	connectedPlatforms,
+	media,
+	caption,
+	postTarget
+}) {
+	if (!requestedPlatforms.length) {
+		return 'Select at least one connected platform.';
+	}
+
+	for (const platform of requestedPlatforms) {
+		if (!connectedPlatforms.has(platform)) {
+			return `${platform} is not connected.`;
+		}
+		const validation = validatePlatformPostPayload(platform, {
+			media: /** @type {any} */ (media),
+			caption,
+			postTarget
+		});
+		if (!validation.ok) {
+			return validation.errors[0] || `Post payload is invalid for ${platform}.`;
+		}
+	}
+	for (const item of media) {
+		const mediaUrl = cleanSocialText(item?.url, 2000);
+		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: false })) {
+			return 'Media must be uploaded through the 3FP social uploader.';
+		}
+	}
+	return null;
+}
+
+/**
+ * Parse and validate a social post creation or update request body.
+ *
+ * @param {Record<string, any> | null | undefined} body
+ * @param {{
+ *   connectedPlatforms: Set<string>,
+ *   now?: Date,
+ *   existingPost?: Record<string, any> | null,
+ *   maxPublishAttempts?: number
+ * }} options
+ * @returns {
+ *   | {
+ *       ok: true,
+ *       intent: string,
+ *       fields: {
+ *         status: string,
+ *         post_target: string,
+ *         platforms: string[],
+ *         title: string | null,
+ *         caption: string,
+ *         ai_prompt: string | null,
+ *         ai_add_page_text: boolean,
+ *         content_library_item_id: string | null,
+ *         media: Array<Record<string, any>>,
+ *         scheduled_for: Date | null,
+ *         schedule_bucket: Date | null,
+ *         publish_attempts: number
+ *       },
+ *       response: null
+ *     }
+ *   | { ok: false, intent: null, fields: null, response: Response }
+ * }
+ */
+export function prepareSocialPostSubmission(
+	body,
+	{
+		connectedPlatforms,
+		now = new Date(),
+		existingPost = null,
+		maxPublishAttempts = SOCIAL_MAX_PUBLISH_ATTEMPTS
+	}
+) {
+	const raw = body && typeof body === 'object' ? body : {};
+	const intent = cleanSocialText(raw.intent, 40).toLowerCase() || 'save_draft';
+	const caption = cleanSocialText(raw.caption, 4000);
+	const title = cleanSocialText(raw.title, 200) || null;
+	const aiPrompt = cleanSocialText(raw.ai_prompt, 3000) || null;
+	const postTarget = normalizePostTarget(raw.post_target);
+	const aiAddPageText = postTarget === 'page' && raw.ai_add_page_text === true;
+	const contentLibraryItemId = cleanSocialText(raw.content_library_item_id, 120) || null;
+	const media = normalizeMediaList(raw.media);
+	const requestedPlatforms = normalizePlatforms(raw.platforms);
+
+	if (intent === 'publish_now' || intent === 'schedule') {
+		const platformError = validateRequestedPlatforms({
+			requestedPlatforms,
+			connectedPlatforms,
+			media,
+			caption,
+			postTarget
+		});
+		if (platformError) {
+			return {
+				ok: false,
+				intent: null,
+				fields: null,
+				response: json({ error: platformError }, { status: 400 })
+			};
+		}
+	}
+
+	let status = 'draft';
+	/** @type {Date | null} */
+	let scheduledFor = null;
+	/** @type {Date | null} */
+	let scheduleBucket = null;
+	const currentAttempts = Number(existingPost?.publish_attempts || 0);
+	let publishAttempts = currentAttempts;
+
+	if (intent === 'schedule') {
+		const normalizedSchedule = normalizeScheduledPostTime(raw.scheduled_for, { now });
+		if (!normalizedSchedule.ok) {
+			return {
+				ok: false,
+				intent: null,
+				fields: null,
+				response: json({ error: normalizedSchedule.error }, { status: 400 })
+			};
+		}
+		status = 'scheduled';
+		scheduledFor = normalizedSchedule.scheduledFor ?? null;
+		scheduleBucket = normalizedSchedule.scheduleBucket ?? null;
+	}
+
+	if (intent === 'publish_now') {
+		if (currentAttempts >= maxPublishAttempts) {
+			return {
+				ok: false,
+				intent: null,
+				fields: null,
+				response: json({ error: 'Post reached max publish attempts.' }, { status: 400 })
+			};
+		}
+		status = 'publishing';
+		publishAttempts = currentAttempts + 1;
+	}
+
+	return {
+		ok: true,
+		intent,
+		fields: {
+			status,
+			post_target: postTarget,
+			platforms: requestedPlatforms,
+			title,
+			caption: postTarget === 'story' ? '' : caption,
+			ai_prompt: aiPrompt,
+			ai_add_page_text: aiAddPageText,
+			content_library_item_id: contentLibraryItemId,
+			media,
+			scheduled_for: scheduledFor,
+			schedule_bucket: scheduleBucket,
+			publish_attempts: publishAttempts
+		},
 		response: null
 	};
 }

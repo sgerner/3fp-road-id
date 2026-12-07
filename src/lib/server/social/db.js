@@ -508,6 +508,62 @@ export async function listGroupSocialLibraryItems(supabase, groupId, { limit = 1
 	return Array.isArray(data) ? data : [];
 }
 
+export async function getGroupSocialLibraryItemById(supabase, groupId, itemId) {
+	const id = cleanText(itemId, 120);
+	if (!id) return null;
+	const { data, error } = await supabase
+		.from('group_social_content_library')
+		.select('*')
+		.eq('group_id', groupId)
+		.eq('id', id)
+		.maybeSingle();
+	if (error) throw new Error(error.message);
+	return data ?? null;
+}
+
+/**
+ * @param {any} supabase
+ * @param {string} groupId
+ * @param {string} itemId
+ * @param {Record<string, any>} [patch]
+ */
+export async function updateGroupSocialLibraryItem(supabase, groupId, itemId, patch = {}) {
+	const id = cleanText(itemId, 120);
+	if (!id) throw new Error('Library item id is required.');
+
+	/** @type {Record<string, any>} */
+	const payload = { updated_at: new Date().toISOString() };
+	if (patch.caption !== undefined) payload.caption = safeCaption(patch.caption);
+	if (patch.ai_prompt !== undefined) payload.ai_prompt = safePrompt(patch.ai_prompt) || null;
+	if (patch.post_target !== undefined) payload.post_target = normalizePostTarget(patch.post_target);
+	if (patch.ai_add_page_text !== undefined) {
+		payload.ai_add_page_text = patch.ai_add_page_text === true;
+	}
+	if (patch.media !== undefined) payload.media = normalizeJsonArray(patch.media);
+	if (patch.metadata !== undefined) payload.metadata = normalizeJsonObject(patch.metadata);
+
+	const { data, error } = await supabase
+		.from('group_social_content_library')
+		.update(payload)
+		.eq('group_id', groupId)
+		.eq('id', id)
+		.select('*')
+		.maybeSingle();
+	if (error) throw new Error(error.message);
+	return data ?? null;
+}
+
+export async function deleteGroupSocialLibraryItem(supabase, groupId, itemId) {
+	const id = cleanText(itemId, 120);
+	if (!id) throw new Error('Library item id is required.');
+	const { error } = await supabase
+		.from('group_social_content_library')
+		.delete()
+		.eq('group_id', groupId)
+		.eq('id', id);
+	if (error) throw new Error(error.message);
+}
+
 export function serializeSocialLibraryItem(item) {
 	if (!item) return null;
 	return {

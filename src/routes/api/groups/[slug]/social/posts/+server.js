@@ -5,15 +5,13 @@ import {
 	listGroupSocialPosts,
 	serializeSocialPost
 } from '#lib/server/social/db';
-import { normalizeMediaList } from '#lib/server/social/media';
 import {
 	authorizeGroupSocialManager,
 	buildSocialPublishResponse,
-	validateRequestedPlatforms
+	prepareSocialPostSubmission
 } from '#lib/server/social/postRoutes';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
-import { normalizeScheduledPostTime } from '#lib/server/social/scheduler';
-import { cleanSocialText, normalizePlatforms, normalizePostTarget } from '#lib/server/social/types';
+import { cleanSocialText } from '#lib/server/social/types';
 
 export async function GET({ cookies, params, url }) {
 	try {
@@ -41,72 +39,25 @@ export async function POST({ cookies, params, request }) {
 		const { auth } = authResult;
 
 		const body = await request.json().catch(() => ({}));
-		const intent = cleanSocialText(body.intent, 40).toLowerCase() || 'save_draft';
-		const caption = cleanSocialText(body.caption, 4000);
-		const title = cleanSocialText(body.title, 200) || null;
-		const aiPrompt = cleanSocialText(body.ai_prompt, 3000) || null;
-		const aiAddPageText = body.ai_add_page_text === true;
-		const contentLibraryItemId = cleanSocialText(body.content_library_item_id, 120) || null;
-		const media = normalizeMediaList(body.media);
-		const postTarget = normalizePostTarget(body.post_target);
-		const requestedPlatforms = normalizePlatforms(body.platforms);
-
 		const accounts = await listGroupSocialAccounts(auth.serviceSupabase, auth.group.id);
 		const connectedPlatforms = new Set(
 			accounts.filter((account) => account.status === 'active').map((account) => account.platform)
 		);
 
-		if (intent === 'publish_now' || intent === 'schedule') {
-			const platformError = validateRequestedPlatforms({
-				requestedPlatforms,
-				connectedPlatforms,
-				media,
-				caption,
-				postTarget
-			});
-			if (platformError) {
-				return json({ error: platformError }, { status: 400 });
-			}
+		const prepared = prepareSocialPostSubmission(body, {
+			connectedPlatforms,
+			now: new Date()
+		});
+		if (!prepared.ok) {
+			return prepared.response;
 		}
-
-		let status = 'draft';
-		let scheduledFor = null;
-		let scheduleBucket = null;
-		let publishAttempts = 0;
-
-		if (intent === 'schedule') {
-			const normalizedSchedule = normalizeScheduledPostTime(body.scheduled_for, {
-				now: new Date()
-			});
-			if (!normalizedSchedule.ok) {
-				return json({ error: normalizedSchedule.error }, { status: 400 });
-			}
-			status = 'scheduled';
-			scheduledFor = normalizedSchedule.scheduledFor;
-			scheduleBucket = normalizedSchedule.scheduleBucket;
-		}
-
-		if (intent === 'publish_now') {
-			status = 'publishing';
-			publishAttempts = 1;
-		}
+		const { intent, fields } = prepared;
 
 		const createdPost = await createGroupSocialPost(auth.serviceSupabase, {
 			group_id: auth.group.id,
 			created_by: auth.userId,
 			updated_by: auth.userId,
-			status,
-			post_target: postTarget,
-			platforms: requestedPlatforms,
-			title,
-			caption,
-			ai_prompt: aiPrompt,
-			ai_add_page_text: aiAddPageText,
-			content_library_item_id: contentLibraryItemId,
-			media,
-			scheduled_for: scheduledFor,
-			schedule_bucket: scheduleBucket,
-			publish_attempts: publishAttempts,
+			...fields,
 			meta_publish_results: {
 				created_via: 'social_dashboard',
 				intent
@@ -116,7 +67,7 @@ export async function POST({ cookies, params, request }) {
 		if (intent !== 'publish_now') {
 			return json({
 				data: serializeSocialPost(createdPost),
-				schedule_bucket: scheduleBucket ? scheduleBucket.toISOString() : null
+				schedule_bucket: fields.schedule_bucket ? fields.schedule_bucket.toISOString() : null
 			});
 		}
 
