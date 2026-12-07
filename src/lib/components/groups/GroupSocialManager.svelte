@@ -1989,11 +1989,11 @@
 {#if canManageSocial || showClaimMessage}
 	<section class="card border-surface-300-700 bg-surface-100-900 space-y-6 border p-5">
 		<div class="flex flex-wrap items-start justify-between gap-3">
-			<div>
+			<div class="min-w-0">
 				<h2 class="text-xl font-semibold">Social Media Manager</h2>
 			</div>
 			{#if canManageSocial}
-				<div class="flex items-center gap-2">
+				<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 					{#if socialConnectionsResolved}
 						<button
 							class="btn btn-sm preset-outlined-secondary-500"
@@ -2058,8 +2058,8 @@
 							{@const account = accountByPlatform(platform)}
 							{@const pending = pendingByPlatform(platform)}
 							<div class="card border-surface-300-700 border p-4">
-								<div class="flex items-start justify-between gap-3">
-									<div>
+								<div class="flex flex-wrap items-start justify-between gap-3">
+									<div class="min-w-0 break-words">
 										<div class="font-semibold">{platformLabel(platform)}</div>
 										<div class="text-surface-700-300 mt-1 text-sm">
 											{accountStatusSummary(platform)}
@@ -2107,8 +2107,8 @@
 										</div>
 										{#each pending.options as option}
 											{@const optionKey = `${platform}:${option.option_id}`}
-											<div class="flex items-center justify-between gap-2">
-												<div class="text-xs">
+											<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+												<div class="min-w-0 text-xs break-words">
 													<div class="font-semibold">{option.label || option.option_id}</div>
 													{#if option.description}
 														<div class="text-surface-700-300">{option.description}</div>
@@ -2141,7 +2141,7 @@
 							View scheduled content by month, week, day, or upcoming cards.
 						</p>
 					</div>
-					<div class="flex flex-wrap items-center gap-2">
+					<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 						{#if loadingPosts}
 							<span class="text-surface-700-300 text-xs">Refreshing posts...</span>
 						{/if}
@@ -2164,32 +2164,32 @@
 				</div>
 
 				<div
-					class="bg-surface-200-800/70 border-surface-500/40 inline-flex items-center overflow-hidden rounded-lg border"
+					class="bg-surface-200-800/70 border-surface-500/40 inline-flex max-w-full min-w-0 flex-wrap items-center overflow-hidden rounded-lg border"
 				>
 					<button
 						type="button"
-						class={`px-3 py-1.5 text-sm transition-colors ${calendarView === 'month' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'month' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 						onclick={() => (calendarView = 'month')}
 					>
 						Month
 					</button>
 					<button
 						type="button"
-						class={`px-3 py-1.5 text-sm transition-colors ${calendarView === 'week' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'week' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 						onclick={() => (calendarView = 'week')}
 					>
 						Week
 					</button>
 					<button
 						type="button"
-						class={`px-3 py-1.5 text-sm transition-colors ${calendarView === 'day' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'day' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 						onclick={() => (calendarView = 'day')}
 					>
 						Day
 					</button>
 					<button
 						type="button"
-						class={`px-3 py-1.5 text-sm transition-colors ${calendarView === 'upcoming' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'upcoming' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 						onclick={() => (calendarView = 'upcoming')}
 					>
 						Upcoming
@@ -2198,7 +2198,7 @@
 
 				{#if calendarView !== 'upcoming'}
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="text-sm font-semibold">
+						<div class="min-w-0 text-sm font-semibold">
 							{calendarView === 'month'
 								? calendarHeaderText
 								: calendarView === 'week'
@@ -2210,24 +2210,24 @@
 											year: 'numeric'
 										}).format(calendarReference)}
 						</div>
-						<div class="flex gap-2">
+						<div class="flex max-w-full min-w-0 flex-wrap gap-2">
 							<button
 								type="button"
-								class="bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
+								class="social-date-nav-btn bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
 								onclick={() => shiftCalendar(-1)}
 							>
 								Prev
 							</button>
 							<button
 								type="button"
-								class="bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
+								class="social-date-nav-btn bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
 								onclick={resetCalendarToToday}
 							>
 								Today
 							</button>
 							<button
 								type="button"
-								class="bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
+								class="social-date-nav-btn bg-surface-200-800/80 hover:bg-surface-300-700 text-surface-900-100 rounded-lg px-3 py-1.5 text-sm"
 								onclick={() => shiftCalendar(1)}
 							>
 								Next
@@ -2244,7 +2244,7 @@
 									<div
 										class={`event-card bg-surface-50-950 border-surface-500/20 border p-3 text-left ${day.inMonth ? 'text-surface-900-100' : 'text-surface-500'}`}
 									>
-										<div class="flex items-center justify-between">
+										<div class="flex flex-wrap items-center justify-between gap-2">
 											<div class="text-xs font-semibold">
 												{new Intl.DateTimeFormat(undefined, {
 													weekday: 'short',
@@ -2256,7 +2256,7 @@
 												<div class="text-[11px]">{day.items.length} posts</div>
 												<button
 													type="button"
-													class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
+													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
 													onclick={() => handleCalendarSlotClick(day.date, 9)}
 													>Add<span class="sr-only"
 														>, schedule a post on {day.date.toLocaleDateString()}</span
@@ -2269,7 +2269,7 @@
 												{#each day.items.slice(0, 2) as post}
 													<button
 														type="button"
-														class={`w-full rounded px-1 py-0.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
+														class={`social-calendar-post-btn w-full rounded px-1 py-0.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
 														onclick={(event) => {
 															event.stopPropagation();
 															handleCalendarPostClick(post);
@@ -2359,7 +2359,7 @@
 									<div
 										class="event-card bg-surface-50-950 border-surface-500/20 text-surface-900-100 border p-3 text-left"
 									>
-										<div class="flex items-center justify-between gap-2">
+										<div class="flex flex-wrap items-center justify-between gap-2">
 											<div class="text-xs font-semibold">
 												{new Intl.DateTimeFormat(undefined, {
 													weekday: 'short',
@@ -2371,7 +2371,7 @@
 												<div class="text-[11px]">{day.posts.length} posts</div>
 												<button
 													type="button"
-													class="text-secondary-700-300 hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs font-semibold"
+													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs font-semibold"
 													onclick={() => handleCalendarSlotClick(day.date, 9)}
 													>Add<span class="sr-only"
 														>, schedule a post on {day.date.toLocaleDateString()}</span
@@ -2384,7 +2384,7 @@
 												{#each day.posts as post}
 													<button
 														type="button"
-														class={`inline-flex min-h-[44px] w-full items-center rounded px-2 py-1.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
+														class={`social-calendar-post-btn inline-flex min-h-[44px] w-full items-center rounded px-2 py-1.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
 														onclick={(event) => {
 															event.stopPropagation();
 															handleCalendarPostClick(post);
@@ -2435,7 +2435,7 @@
 															<div class="mb-1 flex justify-end">
 																<button
 																	type="button"
-																	class="text-secondary-700-300 text-[10px] font-semibold"
+																	class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
 																	onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
 																	>Add<span class="sr-only"
 																		>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
@@ -2483,7 +2483,7 @@
 												}).format(slot.date)}
 												<button
 													type="button"
-													class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
+													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
 													onclick={() => handleCalendarSlotClick(calendarReference, slot.hour)}
 													>Add<span class="sr-only"
 														>, schedule a post at {formatHourLabel(slot.hour)} on {calendarReference.toLocaleDateString()}</span
@@ -2495,7 +2495,7 @@
 													{#each slot.posts as post}
 														<button
 															type="button"
-															class={`mb-1 block w-full rounded px-2 py-1 text-left text-xs ${calendarPostClass(post)}`}
+															class={`social-calendar-post-btn mb-1 block w-full rounded px-2 py-1 text-left text-xs ${calendarPostClass(post)}`}
 															onclick={(event) => {
 																event.stopPropagation();
 																handleCalendarPostClick(post);
@@ -2537,12 +2537,12 @@
 												class="absolute top-0 bottom-0 left-0 w-1 {getStatusColor(post.status)}"
 											></div>
 
-											<div class="flex gap-4 p-4">
+											<div class="flex flex-col gap-3 p-4 sm:flex-row sm:gap-4">
 												<!-- Media thumbnail -->
 												<div
 													role="button"
 													tabindex="0"
-													class="bg-surface-200-800 border-surface-300-700 relative h-24 w-24 flex-shrink-0 overflow-hidden rounded-lg border transition-transform duration-200 hover:scale-105"
+													class="bg-surface-200-800 border-surface-300-700 relative h-36 w-full flex-shrink-0 overflow-hidden rounded-lg border transition-transform duration-200 sm:h-24 sm:w-24 sm:hover:scale-105"
 													onclick={() => openUpcomingCard(post)}
 													onkeydown={(event) =>
 														(event.key === 'Enter' || event.key === ' ') && openUpcomingCard(post)}
@@ -2576,13 +2576,13 @@
 														<div
 															role="button"
 															tabindex="0"
-															class="hover:text-primary-400 line-clamp-2 cursor-pointer text-sm leading-snug font-medium transition-colors"
+															class="social-upcoming-caption-btn hover:text-primary-400 cursor-pointer text-sm leading-snug font-medium transition-colors"
 															onclick={() => openUpcomingCard(post)}
 															onkeydown={(event) =>
 																(event.key === 'Enter' || event.key === ' ') &&
 																openUpcomingCard(post)}
 														>
-															{captionPreview(post.caption, 100)}
+															<span class="line-clamp-2">{captionPreview(post.caption, 100)}</span>
 														</div>
 
 														<!-- Meta row: platforms + time -->
@@ -2615,7 +2615,7 @@
 													</div>
 
 													<!-- Action buttons -->
-													<div class="mt-3 flex items-center gap-1">
+													<div class="mt-3 flex min-w-0 flex-wrap items-center gap-1.5">
 														{#if post.status === 'failed'}
 															<button
 																type="button"
@@ -2635,7 +2635,7 @@
 														{#if PUBLISHABLE_STATUSES.has(normalizeStatus(post.status))}
 															<button
 																type="button"
-																class="btn btn-sm preset-filled-primary-500"
+																class="btn btn-sm preset-filled-primary-500 shrink-0 whitespace-nowrap"
 																onclick={(event) => {
 																	event.stopPropagation();
 																	runPostAction(post.id, 'publish');
@@ -2707,11 +2707,11 @@
 					<div class="composer-panel">
 						<!-- Header -->
 						<div class="composer-header">
-							<div class="flex items-center gap-3">
+							<div class="flex min-w-0 items-center gap-3">
 								<div class="composer-header-icon">
 									<IconSparkles class="h-4 w-4" />
 								</div>
-								<div>
+								<div class="min-w-0">
 									<h3 id="social-composer-title" class="composer-title">
 										{composerReadOnly ? 'Scheduled Post Details' : 'Schedule Content'}
 									</h3>
@@ -2722,7 +2722,7 @@
 									</p>
 								</div>
 							</div>
-							<div class="flex items-center gap-2">
+							<div class="flex shrink-0 items-center gap-2">
 								{#if generatingAi}
 									<span class="composer-generating-badge">
 										<IconLoader class="h-3 w-3 animate-spin" />
@@ -2778,7 +2778,7 @@
 										{#each POST_TARGETS as target}
 											<button
 												type="button"
-												class={`w-full px-3 py-1.5 text-sm transition-colors ${normalizePostTarget(composerPostTarget) === target ? 'bg-primary-500/20 text-primary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+												class={`social-segmented-btn w-full px-3 py-1.5 text-sm transition-colors ${normalizePostTarget(composerPostTarget) === target ? 'bg-primary-500/20 text-primary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 												onclick={() => (composerPostTarget = target)}
 												disabled={composerReadOnly}
 											>
@@ -2905,7 +2905,7 @@
 									</div>
 									<div class="schedule-row">
 										<div class="schedule-row__input-wrap">
-											<IconCalendar class="schedule-row__icon h-4 w-4" />
+											<IconCalendar class="schedule-row__icon h-4 w-4" aria-hidden="true" />
 											<input
 												class="composer-input schedule-row__input"
 												type="datetime-local"
@@ -3346,13 +3346,13 @@
 							Reuse saved image + caption combos for future posts.
 						</p>
 					</div>
-					<div class="flex flex-wrap items-center gap-2">
+					<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 						<div
-							class="bg-surface-200-800/70 border-surface-500/40 inline-flex items-center overflow-hidden rounded-lg border"
+							class="bg-surface-200-800/70 border-surface-500/40 inline-flex max-w-full min-w-0 flex-wrap items-center overflow-hidden rounded-lg border"
 						>
 							<button
 								type="button"
-								class={`px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'unused' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'unused' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 								onclick={() => {
 									contentLibraryFilter = 'unused';
 									void loadContentLibrary('unused');
@@ -3362,7 +3362,7 @@
 							</button>
 							<button
 								type="button"
-								class={`px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'scheduled' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'scheduled' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 								onclick={() => {
 									contentLibraryFilter = 'scheduled';
 									void loadContentLibrary('scheduled');
@@ -3372,7 +3372,7 @@
 							</button>
 							<button
 								type="button"
-								class={`px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'posted' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'posted' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 								onclick={() => {
 									contentLibraryFilter = 'posted';
 									void loadContentLibrary('posted');
@@ -3438,7 +3438,7 @@
 										? ''
 										: 's'}
 								</div>
-								<div class="mt-3 flex items-center justify-between gap-2">
+								<div class="mt-3 flex flex-wrap items-center justify-between gap-2">
 									<span class={postTargetClass(item.post_target)}
 										>{postTargetLabel(item.post_target)}</span
 									>
@@ -3484,9 +3484,11 @@
 							{/if}
 						</p>
 					</div>
-					<div class="flex flex-wrap items-center gap-2">
+					<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 						{#if commentsTotal > COMMENTS_PAGE_SIZE}
-							<div class="bg-surface-800/50 flex items-center gap-1 rounded-lg p-1">
+							<div
+								class="bg-surface-800/50 flex max-w-full flex-wrap items-center gap-1 rounded-lg p-1"
+							>
 								<button
 									type="button"
 									class="pagination-btn"
@@ -3631,7 +3633,7 @@
 																	<span>{platformLabel(comment.platform)}</span>
 																</span>
 															</div>
-															<div class="comment-meta flex items-center gap-3">
+															<div class="comment-meta flex flex-wrap items-center gap-x-3 gap-y-1">
 																{#if relativeTime}
 																	<span
 																		class="meta-item"
@@ -3647,7 +3649,7 @@
 																{#if comment.can_reply && activeReplyCommentId !== comment.id}
 																	<button
 																		type="button"
-																		class="text-secondary-400 hover:text-secondary-300 flex items-center gap-1 text-xs font-semibold transition-colors"
+																		class="comment-reply-trigger text-secondary-400 hover:text-secondary-300 inline-flex items-center gap-1 text-xs font-semibold transition-colors"
 																		onclick={() => openInlineReply(comment)}
 																	>
 																		<IconReply class="h-3 w-3" />
@@ -3726,7 +3728,7 @@
 																		updateReplyDraft(comment.id, event.currentTarget.value)}
 																	rows="2"></textarea>
 																<div class="reply-actions">
-																	<div class="flex items-center gap-2">
+																	<div class="flex flex-wrap items-center gap-2">
 																		<button
 																			type="button"
 																			class="ai-reply-btn"
@@ -3790,7 +3792,7 @@
 					<!-- Bottom Pagination -->
 					{#if commentsTotal > COMMENTS_PAGE_SIZE}
 						<div class="comments-pagination-footer">
-							<div class="flex items-center gap-2">
+							<div class="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-2">
 								<button
 									type="button"
 									class="pagination-btn pagination-btn--wide"
@@ -4003,6 +4005,7 @@
 
 	.ai-draft-disclosure__summary {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
@@ -4487,6 +4490,8 @@
 	/* ─── Form inputs ─── */
 	.composer-input {
 		width: 100%;
+		max-width: 100%;
+		min-width: 0;
 		padding: 0.5625rem 0.75rem;
 		border-radius: 0.625rem;
 		font-size: 0.875rem;
@@ -4749,6 +4754,7 @@
 	@media (min-width: 480px) {
 		.schedule-row {
 			flex-direction: row;
+			flex-wrap: wrap;
 			align-items: center;
 		}
 	}
@@ -4756,9 +4762,11 @@
 	.schedule-row__input-wrap {
 		position: relative;
 		flex: 1;
+		min-width: 0;
+		max-width: 100%;
 	}
 
-	.schedule-row__icon {
+	.schedule-row__input-wrap :global(svg.schedule-row__icon) {
 		position: absolute;
 		left: 0.625rem;
 		top: 50%;
@@ -4775,6 +4783,7 @@
 		display: flex;
 		align-items: center;
 		flex-shrink: 0;
+		max-width: 100%;
 	}
 
 	.schedule-slot-badge {
@@ -5372,6 +5381,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.875rem;
+		min-width: 0;
 	}
 
 	.author-avatar {
@@ -5391,12 +5401,14 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.25rem;
+		min-width: 0;
 	}
 
 	.author-name {
 		font-weight: 600;
 		color: var(--color-surface-100);
 		font-size: 0.9375rem;
+		overflow-wrap: anywhere;
 	}
 
 	.platform-badge {
@@ -5412,6 +5424,7 @@
 
 	.comment-meta {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.375rem;
 		font-size: 0.8125rem;
@@ -5682,6 +5695,7 @@
 
 	.reply-actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
@@ -6429,12 +6443,60 @@
 	@media (pointer: coarse) {
 		.ai-style-select,
 		.composer-input,
-		.composer-textarea,
-		.reply-textarea,
 		.ai-setting__select,
 		.ai-select,
 		.ai-conditional-field__select {
+			min-height: 2.75rem;
 			font-size: max(16px, 1rem);
+		}
+
+		.composer-textarea,
+		.reply-textarea {
+			font-size: max(16px, 1rem);
+		}
+
+		.social-segmented-btn,
+		.social-date-nav-btn,
+		.social-slot-add-btn,
+		.ai-generated-history__btn {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.social-calendar-post-btn,
+		.composer-close-btn,
+		.platform-chip,
+		.composer-preview-toggle,
+		.composer-btn,
+		.ai-draft-panel__clear-btn,
+		.ai-generated-history__preview,
+		.ai-generated-history__icon-btn,
+		.ai-model-toggle__btn,
+		.pagination-btn,
+		.sync-btn,
+		.permalink-link,
+		.comment-reply-trigger,
+		.ai-reply-btn,
+		.send-reply-btn {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.social-upcoming-caption-btn {
+			display: flex;
+			align-items: center;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.media-thumb__remove {
+			top: 0;
+			right: 0;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
 		}
 	}
 </style>
