@@ -734,7 +734,7 @@
 	/>
 </svelte:head>
 
-<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip">
 	<!-- HERO -->
 	<section
 		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 {heroRide &&
