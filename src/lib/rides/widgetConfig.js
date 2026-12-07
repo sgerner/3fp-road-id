@@ -914,9 +914,289 @@ function matchesState(ride, state) {
 	return normalizeText(extractRideState(ride)) === normalizeText(state);
 }
 
-function matchesOrganization(ride, organizationSlug) {
+const GENERIC_SOCIAL_HOSTS = new Set([
+	'facebook.com',
+	'm.facebook.com',
+	'instagram.com',
+	'meetup.com',
+	'strava.com',
+	'x.com',
+	'twitter.com',
+	'youtube.com',
+	'tiktok.com',
+	'linkedin.com',
+	'eventbrite.com',
+	'bikereg.com',
+	'ridewithgps.com',
+	'linktr.ee',
+	'discord.gg',
+	'discord.com'
+]);
+
+const RESERVED_SOCIAL_LINK_KEYS = new Set(['cover_photo_alt', 'instagram_posts']);
+
+/**
+ * Normalize an organization or external group URL for club attribution matching.
+ * Strips protocol, `www.`, query params, hash fragments, and trailing slashes.
+ * @param {unknown} rawUrl
+ * @returns {string}
+ */
+export function normalizeOrganizationAttributionUrl(rawUrl) {
+	const raw = safeTrim(rawUrl);
+	if (!raw || !/^https?:\/\//i.test(raw)) return '';
+	try {
+		const parsed = new URL(raw);
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+		const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+		if (!host) return '';
+		const pathname = parsed.pathname.replace(/\/+$/g, '').toLowerCase();
+		if (GENERIC_SOCIAL_HOSTS.has(host) && (!pathname || pathname === '/')) {
+			return '';
+		}
+		return pathname ? `${host}${pathname}` : host;
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Normalize an organization or external organizer name for case- and whitespace-insensitive matching.
+ * @param {unknown} rawName
+ * @returns {string}
+ */
+function normalizeOrganizationAttributionName(rawName) {
+	return safeTrim(rawName).toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Normalize a state or subdivision string to a canonical uppercase code when recognized.
+ * @param {unknown} rawState
+ * @returns {string}
+ */
+function normalizeAttributionStateCode(rawState) {
+	const cleaned = safeTrim(rawState, 80);
+	if (!cleaned) return '';
+	const sub = parseSubdivisionToken(cleaned);
+	if (sub?.code) return sub.code.toUpperCase();
+	return cleaned.toUpperCase();
+}
+
+/**
+ * Extract normalized candidate URLs from a published organization record.
+ * @param {any} org
+ * @returns {string[]}
+ */
+function extractOrganizationAttributionUrls(org) {
+	if (!org || typeof org !== 'object') return [];
+	/** @type {Set<string>} */
+	const urls = new Set();
+	const addUrl = (/** @type {unknown} */ candidate) => {
+		const normalized = normalizeOrganizationAttributionUrl(candidate);
+		if (normalized) urls.add(normalized);
+	};
+
+	addUrl(org.websiteUrl ?? org.website_url);
+
+	const rawSocialLinks = org.socialLinks ?? org.social_links;
+	if (rawSocialLinks && typeof rawSocialLinks === 'object' && !Array.isArray(rawSocialLinks)) {
+		for (const [key, value] of Object.entries(rawSocialLinks)) {
+			if (RESERVED_SOCIAL_LINK_KEYS.has(key)) continue;
+			if (typeof value === 'string') {
+				addUrl(value);
+			}
+		}
+	}
+
+	return Array.from(urls);
+}
+
+/**
+ * Extract the ride's external group URL from normalized or nested ride fields.
+ * @param {any} ride
+ * @returns {string}
+ */
+function extractRideExternalGroupUrl(ride) {
+	return normalizeOrganizationAttributionUrl(
+		ride?.externalGroupUrl ??
+			ride?.external_group_url ??
+			ride?.rideDetails?.external_group_url ??
+			ride?.rideDetails?.externalGroupUrl
+	);
+}
+
+/**
+ * Extract the ride's external organizer name from normalized or nested ride fields.
+ * @param {any} ride
+ * @returns {string}
+ */
+function extractRideExternalOrganizerName(ride) {
+	return normalizeOrganizationAttributionName(
+		ride?.externalOrganizerName ??
+			ride?.external_organizer_name ??
+			ride?.rideDetails?.external_organizer_name ??
+			ride?.rideDetails?.externalOrganizerName
+	);
+}
+
+/**
+ * Build a lookup index mapping normalized group URLs and club names to published organizations
+ * for attributing unclaimed rides (`hostGroupId == null`).
+ * @param {any[] | null | undefined} organizations
+ * @returns {{
+ *   byUrl: Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>,
+ *   byName: Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>
+ * } | null}
+ */
+export function buildOrganizationAttributionIndex(organizations) {
+	if (!Array.isArray(organizations) || organizations.length === 0) return null;
+
+	/** @type {Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>} */
+	const byUrl = new Map();
+	/** @type {Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>} */
+	const byName = new Map();
+	/** @type {Set<string>} */
+	const seenSlugs = new Set();
+
+	for (const org of organizations) {
+		const slug = safeTrim(org?.slug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase();
+		const name = safeTrim(org?.name);
+		if (!slug || !name || seenSlugs.has(slug)) continue;
+		seenSlugs.add(slug);
+
+		const state = safeTrim(org?.state_region || org?.state, 80);
+		const urlList = extractOrganizationAttributionUrls(org);
+		const entry = {
+			slug,
+			name,
+			city: safeTrim(org?.city),
+			state,
+			stateCode: normalizeAttributionStateCode(state),
+			urls: new Set(urlList)
+		};
+
+		for (const normalizedUrl of urlList) {
+			const existing = byUrl.get(normalizedUrl);
+			if (existing) existing.push(entry);
+			else byUrl.set(normalizedUrl, [entry]);
+		}
+
+		const normalizedName = normalizeOrganizationAttributionName(name);
+		if (normalizedName) {
+			const existing = byName.get(normalizedName);
+			if (existing) existing.push(entry);
+			else byName.set(normalizedName, [entry]);
+		}
+	}
+
+	if (byUrl.size === 0 && byName.size === 0) return null;
+	return { byUrl, byName };
+}
+
+/**
+ * Resolve a unique candidate organization, disambiguating duplicates with normalized group URL
+ * or state code before assigning a club slug.
+ * @param {Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }> | undefined} candidates
+ * @param {string} rideGroupUrl
+ * @param {string} rideStateCode
+ */
+function pickDisambiguatedOrganization(candidates, rideGroupUrl, rideStateCode) {
+	if (!Array.isArray(candidates) || candidates.length === 0) return null;
+	if (candidates.length === 1) return candidates[0];
+
+	if (rideGroupUrl) {
+		const urlMatches = candidates.filter((candidate) => candidate.urls.has(rideGroupUrl));
+		if (urlMatches.length === 1) return urlMatches[0];
+	}
+
+	if (rideStateCode) {
+		const stateMatches = candidates.filter(
+			(candidate) => candidate.stateCode && candidate.stateCode === rideStateCode
+		);
+		if (stateMatches.length === 1) return stateMatches[0];
+	}
+
+	return null;
+}
+
+/**
+ * Resolve the attributed organization for a ride. Claimed rides use `ride.group` directly;
+ * unclaimed rides (`hostGroupId` null and no `group.slug`) are matched against the club
+ * attribution index via normalized `externalGroupUrl` and `externalOrganizerName`.
+ * @param {any} ride
+ * @param {{
+ *   byUrl: Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>,
+ *   byName: Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>
+ * } | null} [attributionIndex=null]
+ * @returns {{ slug: string, name: string, city: string, state: string } | null}
+ */
+export function resolveRideOrganization(ride, attributionIndex = null) {
+	const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
+	const directSlug = safeTrim(rawGroup?.slug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase();
+	if (directSlug) {
+		return {
+			slug: directSlug,
+			name: safeTrim(rawGroup?.name),
+			city: safeTrim(rawGroup?.city),
+			state: safeTrim(rawGroup?.state_region || rawGroup?.state, 80)
+		};
+	}
+
+	if (!attributionIndex || ride?.hostGroupId || ride?.host_group_id) {
+		return null;
+	}
+
+	const rideGroupUrl = extractRideExternalGroupUrl(ride);
+	const rideStateCode = normalizeAttributionStateCode(extractRideState(ride));
+
+	if (rideGroupUrl) {
+		const matchedByUrl = pickDisambiguatedOrganization(
+			attributionIndex.byUrl.get(rideGroupUrl),
+			rideGroupUrl,
+			rideStateCode
+		);
+		if (matchedByUrl) {
+			return {
+				slug: matchedByUrl.slug,
+				name: matchedByUrl.name,
+				city: matchedByUrl.city,
+				state: matchedByUrl.state
+			};
+		}
+	}
+
+	const rideOrganizerName = extractRideExternalOrganizerName(ride);
+	if (rideOrganizerName) {
+		const matchedByName = pickDisambiguatedOrganization(
+			attributionIndex.byName.get(rideOrganizerName),
+			rideGroupUrl,
+			rideStateCode
+		);
+		if (matchedByName) {
+			return {
+				slug: matchedByName.slug,
+				name: matchedByName.name,
+				city: matchedByName.city,
+				state: matchedByName.state
+			};
+		}
+	}
+
+	return null;
+}
+
+/**
+ * @param {any} ride
+ * @param {string} organizationSlug
+ * @param {ReturnType<typeof buildOrganizationAttributionIndex>} [attributionIndex=null]
+ */
+function matchesOrganization(ride, organizationSlug, attributionIndex = null) {
 	if (!organizationSlug) return true;
-	return normalizeText(ride?.group?.slug) === normalizeText(organizationSlug);
+	const targetSlug = normalizeText(organizationSlug);
+	const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
+	if (normalizeText(rawGroup?.slug) === targetSlug) return true;
+	if (!attributionIndex) return false;
+	const attributed = resolveRideOrganization(ride, attributionIndex);
+	return normalizeText(attributed?.slug) === targetSlug;
 }
 
 function matchesExcludeList(ride, excludeRideSlugs) {
@@ -977,10 +1257,23 @@ function matchesLocation(ride, locationQuery) {
 /**
  * @param {any[]} rides
  * @param {Record<string, any>} config
- * @param {{ center?: { latitude: number, longitude: number, label?: string } | null }} [options]
+ * @param {{
+ *   center?: { latitude: number, longitude: number, label?: string } | null,
+ *   organizations?: any[] | null,
+ *   organizationAttribution?: ReturnType<typeof buildOrganizationAttributionIndex>
+ * }} [options]
  */
-export function filterRidesForWidget(rides, config, { center = null } = {}) {
+export function filterRidesForWidget(
+	rides,
+	config,
+	{ center = null, organizations = null, organizationAttribution = null } = {}
+) {
 	const normalized = normalizeRideWidgetConfig(config);
+	const attributionIndex =
+		organizationAttribution ??
+		(normalized.organizationSlug && Array.isArray(organizations)
+			? buildOrganizationAttributionIndex(organizations)
+			: null);
 	const effectiveCenter =
 		center ??
 		(normalized.latitude !== null && normalized.longitude !== null
@@ -997,7 +1290,7 @@ export function filterRidesForWidget(rides, config, { center = null } = {}) {
 			matchesState(ride, normalized.state);
 
 		return (
-			matchesOrganization(ride, normalized.organizationSlug) &&
+			matchesOrganization(ride, normalized.organizationSlug, attributionIndex) &&
 			(locationActsAsRadiusFallback ||
 				matchesLocation(ride, normalized.location) ||
 				matchesLegacyCityState) &&
@@ -1010,28 +1303,38 @@ export function filterRidesForWidget(rides, config, { center = null } = {}) {
 /**
  * Aggregate active host organizations from published upcoming rides (`rideCount >= 1`).
  * @param {any[]} [rides]
+ * @param {{
+ *   organizations?: any[] | null,
+ *   organizationAttribution?: ReturnType<typeof buildOrganizationAttributionIndex>
+ * }} [options]
  * @returns {{ slug: string, name: string, city: string, state: string, rideCount: number }[]}
  */
-export function aggregateUpcomingRideOrganizations(rides = []) {
+export function aggregateUpcomingRideOrganizations(
+	rides = [],
+	{ organizations = null, organizationAttribution = null } = {}
+) {
+	const attributionIndex =
+		organizationAttribution ??
+		(Array.isArray(organizations) ? buildOrganizationAttributionIndex(organizations) : null);
 	/** @type {Map<string, { slug: string, name: string, city: string, state: string, rideCount: number }>} */
 	const bySlug = new Map();
 	for (const ride of Array.isArray(rides) ? rides : []) {
-		const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
-		const slug = safeTrim(rawGroup?.slug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase();
-		const name = safeTrim(rawGroup?.name);
-		if (!slug || !name) continue;
-		const existing = bySlug.get(slug);
+		const resolved = resolveRideOrganization(ride, attributionIndex);
+		if (!resolved?.slug || !resolved?.name) continue;
+		const existing = bySlug.get(resolved.slug);
 		if (existing) {
 			existing.rideCount += 1;
 		} else {
-			bySlug.set(slug, {
-				slug,
-				name,
-				city: safeTrim(rawGroup?.city),
-				state: safeTrim(rawGroup?.state_region || rawGroup?.state, 80),
+			bySlug.set(resolved.slug, {
+				slug: resolved.slug,
+				name: resolved.name,
+				city: resolved.city,
+				state: resolved.state,
 				rideCount: 1
 			});
 		}
 	}
-	return Array.from(bySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
+	return Array.from(bySlug.values()).sort(
+		(a, b) => a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug)
+	);
 }

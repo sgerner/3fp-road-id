@@ -352,52 +352,147 @@ function normalizeMaterializedRideRow(row) {
 async function queryRideDirectoryMaterializedView(
 	supabase,
 	params,
-	{ nowIso, effectiveCeiling, safetyCeiling }
+	{ nowIso, effectiveCeiling, retentionCeiling, safetyCeiling, chunkSize, maxScanCeiling }
 ) {
 	try {
-		let query = supabase
-			.from('ride_directory_upcoming_mv')
-			.select(
-				'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json',
-				{ count: 'exact' }
-			)
-			.gte('next_occurrence_start', nowIso);
+		const restrictToUsScope = params.scope !== 'global';
+		const safeChunkSize = Math.min(Math.max(1, chunkSize || RIDES_CHUNK_SIZE), retentionCeiling);
+		const quotedSearchLower = params.search
+			? buildPostgrestQuotedIlikePattern(params.search.toLowerCase())
+			: '';
+		const quotedSearchRaw = params.search ? buildPostgrestQuotedIlikePattern(params.search) : '';
+		const searchOrFilter = params.search
+			? `search_text.ilike.${quotedSearchLower},ride_details_json->>external_organizer_name.ilike.${quotedSearchRaw}`
+			: '';
 
-		if (params.hostGroupId) {
-			query = query.eq('host_group_id', params.hostGroupId);
-		}
-		if (params.needsHost) {
-			query = query.is('host_user_id', null).is('host_group_id', null);
-		}
-		if (params.difficulty) {
-			query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
-		}
-		if (params.search) {
-			query = query.ilike('search_text', `%${sanitizeIlikeTerm(params.search).toLowerCase()}%`);
+		/**
+		 * @param {number} from
+		 * @param {number} to
+		 * @param {boolean} includeCount
+		 */
+		function buildMvChunkQuery(from, to, includeCount) {
+			let query = supabase
+				.from('ride_directory_upcoming_mv')
+				.select(
+					'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json',
+					includeCount ? { count: 'exact' } : undefined
+				)
+				.gte('next_occurrence_start', nowIso);
+
+			if (params.hostGroupId) {
+				query = query.eq('host_group_id', params.hostGroupId);
+			}
+			if (params.needsHost) {
+				query = query.is('host_user_id', null).is('host_group_id', null);
+			}
+			if (params.difficulty) {
+				query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
+			}
+			if (restrictToUsScope && searchOrFilter) {
+				query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
+			} else if (restrictToUsScope) {
+				query = query.or(US_TIMEZONE_POSTGREST_OR);
+			} else if (searchOrFilter) {
+				query = query.or(searchOrFilter);
+			}
+
+			return query
+				.order('next_occurrence_start', { ascending: true })
+				.order('id', { ascending: true })
+				.range(from, to);
 		}
 
-		const { data, error, count } = await query
-			.order('next_occurrence_start', { ascending: true })
-			.order('id', { ascending: true })
-			.range(0, effectiveCeiling - 1);
+		/** @type {any[]} */
+		const rows = [];
+		const seenIds = new Set();
+		let from = 0;
+		let exactTotal = null;
+		let droppedInChunks = 0;
+		let exhaustedSource = false;
 
-		if (error || !Array.isArray(data)) {
-			return null;
+		while (rows.length < retentionCeiling && from < maxScanCeiling) {
+			const remainingRetention = retentionCeiling - rows.length;
+			const remainingScan = maxScanCeiling - from;
+			const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
+			const windowSize = Math.min(
+				safeChunkSize,
+				remainingScan,
+				Math.max(remainingRetention, desiredWindow)
+			);
+			const includeCount = exactTotal === null;
+			const { data, error, count } = await buildMvChunkQuery(
+				from,
+				from + windowSize - 1,
+				includeCount
+			);
+
+			if (error || !Array.isArray(data)) {
+				return null;
+			}
+			if (includeCount && Number.isFinite(count)) {
+				exactTotal = count;
+			}
+			if (!data.length) {
+				exhaustedSource = true;
+				break;
+			}
+
+			for (const rawRow of data) {
+				if (!rawRow?.id || seenIds.has(rawRow.id)) {
+					droppedInChunks += 1;
+					continue;
+				}
+				seenIds.add(rawRow.id);
+
+				const normalized = normalizeMaterializedRideRow(rawRow);
+				if (isCommercialRideTour(normalized)) {
+					droppedInChunks += 1;
+					continue;
+				}
+				if (restrictToUsScope) {
+					if (!isUsRideTimezone(normalized.timezone)) {
+						droppedInChunks += 1;
+						continue;
+					}
+					const rideCountry = inferRideCountry(normalized);
+					if (rideCountry && rideCountry !== 'US') {
+						droppedInChunks += 1;
+						continue;
+					}
+				}
+
+				rows.push(normalized);
+			}
+
+			from += data.length;
+			if (Number.isFinite(exactTotal) && from >= exactTotal) {
+				exhaustedSource = true;
+				break;
+			}
+			if (data.length < windowSize) {
+				exhaustedSource = true;
+				break;
+			}
 		}
 
-		const rows = data.map(normalizeMaterializedRideRow);
-		const total = Number.isFinite(count) ? count : rows.length;
+		const retainedRows = rows.length > retentionCeiling ? rows.slice(0, retentionCeiling) : rows;
+		const slicedRows = retainedRows.slice(0, effectiveCeiling);
+		const total = exhaustedSource
+			? retainedRows.length
+			: Number.isFinite(exactTotal)
+				? Math.max(retainedRows.length, exactTotal - droppedInChunks)
+				: retainedRows.length;
 
 		return {
-			data: rows,
+			data: slicedRows,
 			count: total,
 			meta: {
 				total,
 				count: total,
-				returned: rows.length,
+				returned: slicedRows.length,
 				limit: effectiveCeiling,
 				safetyCeiling,
-				truncated: total > rows.length
+				truncated: total > slicedRows.length
 			}
 		};
 	} catch {
@@ -450,7 +545,10 @@ export async function queryPublishedUpcomingRides(
 		const materializedResult = await queryRideDirectoryMaterializedView(supabase, params, {
 			nowIso,
 			effectiveCeiling,
-			safetyCeiling
+			retentionCeiling,
+			safetyCeiling,
+			chunkSize: safeChunkSize,
+			maxScanCeiling
 		});
 		if (materializedResult) {
 			return materializedResult;
