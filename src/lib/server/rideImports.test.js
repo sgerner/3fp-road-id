@@ -5,9 +5,16 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { importMeetupRoadCyclingTopic, mapGroupEventToSeedEvent } from './meetup-topic-imports.js';
 import {
+	BIKE_OPTION_IDS,
+	DIFFICULTY_LEVEL_IDS,
+	classifyRideBikeCategoryOptionIds,
+	deriveRideTraits,
 	extractLocationName,
 	fetchExistingRideEventsBySourceId,
-	importRideSeedData
+	hasNegatedBeginnerPhrase,
+	importRideSeedData,
+	inferRideDifficultyLevelIds,
+	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
 import {
 	extractRideCity,
@@ -627,9 +634,9 @@ test('mapGroupEventToSeedEvent and importMeetupRoadCyclingTopic skip non-cycling
 	assert.equal(
 		mapGroupEventToSeedEvent(caGroup, {
 			id: 'ev-tri',
-			title: 'TCSD Beginner Triathlon Workout (Run / Cycle / Swim)',
+			title: 'Wednesday Evening 5K Trail Run',
 			eventUrl: 'https://www.meetup.com/long-beach-bicycling/events/tri/',
-			description: 'Weekly triathlon swim and run practice.',
+			description: 'Casual jogging group on park paths.',
 			dateTime: '2026-12-09T17:00:00-08:00',
 			endTime: '2026-12-09T19:00:00-08:00',
 			isOnline: false,
@@ -2239,3 +2246,513 @@ test(
 		}
 	}
 );
+
+test('Meetup topic mapping rejects pure non-cycling events, keeps triathlon brick workouts, and classifies MTB/Gravel/BMX/E-bike disciplines instead of hardcoding Road', async () => {
+	const baseGroup = {
+		id: 'g-coastal',
+		name: 'Central Coast Active Club',
+		urlname: 'central-coast-active',
+		city: 'Pismo Beach',
+		state: 'CA',
+		country: 'us',
+		timezone: 'America/Los_Angeles'
+	};
+
+	// Pure non-cycling sports are rejected
+	assert.equal(
+		mapGroupEventToSeedEvent(baseGroup, {
+			id: 'ev-volleyball',
+			title: 'Beach Volleyball in Pismo Beach',
+			description: 'Pickup 4v4 games on the sand courts near the pier.',
+			eventUrl: 'https://www.meetup.com/central-coast-active/events/volleyball-1/',
+			dateTime: '2026-11-14T10:00:00-08:00',
+			venue: { name: 'Pismo Pier Courts', city: 'Pismo Beach', state: 'CA', country: 'us' }
+		}),
+		null
+	);
+	assert.equal(
+		mapGroupEventToSeedEvent(baseGroup, {
+			id: 'ev-kayak',
+			title: 'Intro to Kayak Touring Program',
+			description: 'Learn sea kayaking paddle technique, wet exits, and harbor navigation.',
+			eventUrl: 'https://www.meetup.com/central-coast-active/events/kayak-2/',
+			dateTime: '2026-11-15T09:00:00-08:00',
+			venue: { name: 'Morro Bay Launch', city: 'Morro Bay', state: 'CA', country: 'us' }
+		}),
+		null
+	);
+
+	// Multi-sport events with cycling segments are retained
+	const brickSeed = mapGroupEventToSeedEvent(baseGroup, {
+		id: 'ev-brick',
+		title: 'Saturday Triathlon Brick Workout: 20mi Bike + 5K Run',
+		description: 'Road bike tempo loop followed by a 5K transition run along the coast.',
+		eventUrl: 'https://www.meetup.com/central-coast-active/events/brick-3/',
+		dateTime: '2026-11-16T07:30:00-08:00',
+		venue: { name: 'Pismo Plaza', city: 'Pismo Beach', state: 'CA', country: 'us' }
+	});
+	assert.ok(brickSeed);
+
+	// Cycle Craft NJ Rides (even mentioning "flowy fire roads") links strictly to Mountain Biking (MTB) ID 2, NOT Road ID 1
+	const cycleCraftSeed = mapGroupEventToSeedEvent(
+		{
+			id: 'g-ccnj',
+			name: 'Cycle Craft NJ Rides',
+			urlname: 'cycle-craft-nj-rides',
+			city: 'Jefferson',
+			state: 'NJ',
+			country: 'us',
+			timezone: 'America/New_York'
+		},
+		{
+			id: 'ev-ccnj-mtb',
+			title: 'Jefferson/Mahlon Saturday Morning Intermediate Terrain Mountain Bike Ride',
+			description:
+				'MTB: Intermediate. Expect rocky tech, classic rock gardens, log rollovers, punchy climbs, flowy fire roads, and fast descents.',
+			eventUrl: 'https://www.meetup.com/cycle-craft-nj-rides/events/mtb-101/',
+			dateTime: '2026-11-21T08:30:00-05:00',
+			venue: { name: 'Safford Pond', city: 'Jefferson', state: 'NJ', country: 'us' }
+		}
+	);
+	assert.ok(cycleCraftSeed);
+	assert.deepEqual(cycleCraftSeed.categories.cat_L7VpwwziHgCs0DV1r7T6p, [BIKE_OPTION_IDS.MOUNTAIN]);
+
+	// SWAMP Mountain Bike Club links strictly to Mountain Biking (MTB) ID 2, NOT Road ID 1
+	const swampSeed = mapGroupEventToSeedEvent(
+		{
+			id: 'g-swamp',
+			name: 'SWAMP Mountain Bike Club',
+			urlname: 'swamp-mountain-bike-club',
+			city: 'Lithia',
+			state: 'FL',
+			country: 'us',
+			timezone: 'America/New_York'
+		},
+		{
+			id: 'ev-swamp-1',
+			title: 'Alafia River Singletrack Morning Session',
+			description: 'Beginner-friendly no-drop trail ride on blue and green loops.',
+			eventUrl: 'https://www.meetup.com/swamp-mountain-bike-club/events/swamp-202/',
+			dateTime: '2026-11-22T08:00:00-05:00',
+			venue: { name: 'Alafia River State Park', city: 'Lithia', state: 'FL', country: 'us' }
+		}
+	);
+	assert.ok(swampSeed);
+	assert.deepEqual(swampSeed.categories.cat_L7VpwwziHgCs0DV1r7T6p, [BIKE_OPTION_IDS.MOUNTAIN]);
+
+	const gravelSeed = mapGroupEventToSeedEvent(baseGroup, {
+		id: 'ev-gravel',
+		title: 'Pozo Mixed-Surface Gravel Grinder',
+		description: '40 miles of dirt roads and gravel climbs. 38mm+ tires recommended.',
+		eventUrl: 'https://www.meetup.com/central-coast-active/events/gravel-4/',
+		dateTime: '2026-11-23T08:00:00-08:00',
+		venue: { name: 'Santa Margarita Park', city: 'Santa Margarita', state: 'CA', country: 'us' }
+	});
+	assert.ok(gravelSeed);
+	assert.deepEqual(gravelSeed.categories.cat_L7VpwwziHgCs0DV1r7T6p, [BIKE_OPTION_IDS.GRAVEL]);
+
+	assert.deepEqual(
+		classifyRideBikeCategoryOptionIds({
+			title: 'Friday Night BMX Track Practice',
+			description: 'Bring full-face helmet and 20-inch BMX bike.'
+		}),
+		[BIKE_OPTION_IDS.BMX]
+	);
+	assert.deepEqual(
+		classifyRideBikeCategoryOptionIds({
+			title: 'Greenway E-Bike Social Cruise',
+			description: 'Class 1 and Class 2 e-bikes welcome.'
+		}),
+		[BIKE_OPTION_IDS.EBIKE]
+	);
+	assert.deepEqual(
+		classifyRideBikeCategoryOptionIds({
+			title: 'Sunday Road Peloton',
+			description: 'Traditional road bikes only — no e-bikes on this paceline.'
+		}),
+		[BIKE_OPTION_IDS.ROAD]
+	);
+
+	/** @type {any} */
+	const dryRun = await importRideSeedData(
+		{},
+		{ events: [cycleCraftSeed, swampSeed, gravelSeed] },
+		{
+			slugPrefix: 'meetup-',
+			dryRun: true,
+			requireGeocoding: false,
+			skipGeocoding: true
+		}
+	);
+	assert.equal(dryRun.mapped.length, 3);
+	assert.deepEqual(dryRun.mapped[0].ridingDisciplineIds, [2]);
+	assert.deepEqual(dryRun.mapped[0].difficultyLevelIds, [DIFFICULTY_LEVEL_IDS.CHALLENGING]);
+	assert.deepEqual(dryRun.mapped[1].ridingDisciplineIds, [2]);
+	assert.deepEqual(dryRun.mapped[1].difficultyLevelIds, [DIFFICULTY_LEVEL_IDS.BEGINNER]);
+	assert.deepEqual(dryRun.mapped[2].ridingDisciplineIds, [3]);
+});
+
+test('deriveRideTraits and inferRideDifficultyLevelIds map beginner pace options to ID 1 and enforce negation guards across BTWPHX, WeeklyRides, and Meetup', () => {
+	// Negation guard unit checks
+	assert.equal(hasNegatedBeginnerPhrase("Fast drop ride. This is not a beginner's ride."), true);
+	assert.equal(hasNegatedBeginnerPhrase('Advanced hills — not a beginners ride!'), true);
+	assert.equal(hasNegatedBeginnerPhrase('20+ mph tempo, no beginners allowed.'), true);
+	assert.equal(
+		hasNegatedBeginnerPhrase('Experienced riders only; not suitable for beginners.'),
+		true
+	);
+	assert.equal(hasNegatedBeginnerPhrase('Beginner-friendly no-drop ride for new cyclists!'), false);
+
+	// BTWPHX Multiple Paces option opt_yELFx9Bk1VZjsikBw6wvo maps to Beginner (ID 1)
+	const btwParsed = parseBtwPhxCalendarData({
+		project: {
+			id: 'proj_W0ZyzxfO5LSngvzL903Xy',
+			data: {
+				events: [
+					{
+						id: 'btw-multi-1',
+						title: 'Wednesday Evening Social & Beginner Group Ride',
+						description: 'Multiple pace groups rolling at 6pm, including a welcoming C/D group.',
+						location: 'Phoenix, AZ',
+						timezone: 'America/Phoenix',
+						startDate: '2026-11-25',
+						endDate: '2026-11-25',
+						startHour: 18,
+						startMinutes: 0,
+						endHour: 20,
+						endMinutes: 0,
+						categories: {
+							cat_0y33s01hL2ce9k36cAA89: ['opt_yELFx9Bk1VZjsikBw6wvo'],
+							cat_L7VpwwziHgCs0DV1r7T6p: [BIKE_OPTION_IDS.ROAD]
+						}
+					}
+				]
+			}
+		}
+	});
+	assert.equal(btwParsed.events.length, 1);
+	const btwTraits = deriveRideTraits(btwParsed.events[0]);
+	assert.ok(btwTraits.difficultyLevelIds.includes(DIFFICULTY_LEVEL_IDS.BEGINNER));
+	assert.equal(btwTraits.difficultyLevelIds.includes(DIFFICULTY_LEVEL_IDS.UNCATEGORIZED), false);
+
+	// Negated beginner copy suppresses Beginner (1) even if copy contains the word "beginner"
+	const negatedChallenging = deriveRideTraits({
+		title: 'Thursday Fast Drop Ride',
+		description:
+			"18-20 mph intermediate/advanced tempo ride. Please note this is not a beginner's ride and no beginners allowed.",
+		categories: {}
+	});
+	assert.equal(
+		negatedChallenging.difficultyLevelIds.includes(DIFFICULTY_LEVEL_IDS.BEGINNER),
+		false
+	);
+	assert.deepEqual(negatedChallenging.difficultyLevelIds, [
+		DIFFICULTY_LEVEL_IDS.CHALLENGING,
+		DIFFICULTY_LEVEL_IDS.EXPERT
+	]);
+
+	// Expert (4) and Casual (2) text inference
+	assert.deepEqual(
+		inferRideDifficultyLevelIds({
+			title: 'Saturday A-Group Hammerfest',
+			description: '22+ mph race pace drop ride for Cat 1/2/3 racers.'
+		}),
+		[DIFFICULTY_LEVEL_IDS.EXPERT]
+	);
+	assert.deepEqual(
+		inferRideDifficultyLevelIds({
+			title: 'Sunday Morning Coffee Cruise',
+			description: 'Relaxed conversational 13-15 mph party pace to the bakery.'
+		}),
+		[DIFFICULTY_LEVEL_IDS.CASUAL]
+	);
+
+	// WeeklyRides RSS item with Pace copy extracts paceNotes and infers Beginner + Casual
+	const weeklyXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <lastBuildDate>Sat, 21 Nov 2026 10:00:00 GMT</lastBuildDate>
+    <item>
+      <title>First-Timers Greenway Roll</title>
+      <link>https://www.weeklyrides.com/index.php/rides-events/first-timers-greenway-roll</link>
+      <guid>https://www.weeklyrides.com/index.php/rides-events/first-timers-greenway-roll</guid>
+      <pubDate>Sat, 21 Nov 2026 14:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <div><strong>NOV</strong><br/><strong>28</strong></div>
+        <p><strong>Location:</strong> Raleigh, NC</p>
+        <p><strong>Category:</strong> Events</p>
+        <p><strong>Pace:</strong> 11-13 mph beginner-friendly casual pace</p>
+      ]]></description>
+    </item>
+  </channel>
+</rss>`;
+	const weeklyParsed = parseWeeklyRidesRssFeed(weeklyXml);
+	assert.equal(weeklyParsed.events.length, 1);
+	assert.equal(weeklyParsed.events[0].paceNotes, '11-13 mph beginner-friendly casual pace');
+	const weeklyTraits = deriveRideTraits(weeklyParsed.events[0]);
+	assert.deepEqual(weeklyTraits.difficultyLevelIds, [
+		DIFFICULTY_LEVEL_IDS.BEGINNER,
+		DIFFICULTY_LEVEL_IDS.CASUAL
+	]);
+
+	// Unclassified listing falls back cleanly to Uncategorized (5)
+	assert.deepEqual(
+		deriveRideTraits({
+			title: 'Annual Solstice Roll',
+			description: 'Meet at the clocktower at 7am sharp.',
+			categories: {}
+		}).difficultyLevelIds,
+		[DIFFICULTY_LEVEL_IDS.UNCATEGORIZED]
+	);
+});
+
+test('reconcileImportedRideTaxonomy archives non-cycling rows, updates MTB/Beginner links in bounded batches, skips claimed rides, and refreshes ride_directory_upcoming_mv', async () => {
+	const liveRows = [
+		{
+			id: '00000000-0000-4000-8000-000000000101',
+			slug: 'meetup-beach-volleyball-in-pismo-beach',
+			title: 'Beach Volleyball in Pismo Beach',
+			summary: 'Community ride hosted by Central Coast Active',
+			description: 'Pickup beach volleyball games on the sand courts.',
+			source_event_id: 'meetup:central-coast-active:volleyball-1',
+			status: 'published',
+			host_user_id: null,
+			host_group_id: null,
+			ride_details: [{ pace_notes: null, external_organizer_name: 'Central Coast Active' }],
+			difficulty_links: [{ difficulty_level_id: 5 }],
+			discipline_links: [{ riding_discipline_id: 1 }]
+		},
+		{
+			id: '00000000-0000-4000-8000-000000000102',
+			slug: 'meetup-cycle-craft-nj-mahlon',
+			title: 'Jefferson/Mahlon Saturday Morning Intermediate Terrain Mountain Bike Ride',
+			summary: 'Community ride hosted by Cycle Craft NJ Rides',
+			description:
+				'MTB: Intermediate. Expect rocky tech, log rollovers, flowy fire roads, and fast descents.',
+			source_event_id: 'meetup:cycle-craft-nj-rides:mtb-101',
+			status: 'published',
+			host_user_id: null,
+			host_group_id: null,
+			ride_details: [{ pace_notes: null, external_organizer_name: 'Cycle Craft NJ Rides' }],
+			difficulty_links: [{ difficulty_level_id: 5 }],
+			discipline_links: [{ riding_discipline_id: 1 }]
+		},
+		{
+			id: '00000000-0000-4000-8000-000000000103',
+			slug: 'meetup-claimed-club-ride',
+			title: 'Claimed Club Beginner MTB Spin',
+			summary: 'Claimed by local club host',
+			description: 'Beginner-friendly singletrack mountain bike ride.',
+			source_event_id: 'meetup:claimed-club:303',
+			status: 'published',
+			host_user_id: 'user-claimed-1',
+			host_group_id: 'group-claimed-1',
+			ride_details: [{ pace_notes: null, external_organizer_name: 'Claimed Club' }],
+			difficulty_links: [{ difficulty_level_id: 2 }],
+			discipline_links: [{ riding_discipline_id: 1 }]
+		},
+		{
+			id: '00000000-0000-4000-8000-000000000104',
+			slug: 'meetup-swamp-beginner-mtb',
+			title: 'Alafia Beginner Singletrack Ride',
+			summary: 'Community ride hosted by SWAMP Mountain Bike Club',
+			description: 'Welcoming first-timer no-drop trail spin.',
+			source_event_id: 'meetup:swamp-mountain-bike-club:404',
+			status: 'published',
+			host_user_id: null,
+			host_group_id: null,
+			ride_details: [{ pace_notes: null, external_organizer_name: 'SWAMP Mountain Bike Club' }],
+			difficulty_links: [{ difficulty_level_id: 5 }],
+			discipline_links: [{ riding_discipline_id: 1 }]
+		},
+		{
+			id: '00000000-0000-4000-8000-000000000105',
+			slug: 'meetup-fast-drop-tempo',
+			title: 'Wednesday Tempo Paceline',
+			summary: 'Community ride hosted by Metro Roadies',
+			description: "19-21 mph brisk drop ride. This is not a beginner's ride.",
+			source_event_id: 'meetup:metro-roadies:505',
+			status: 'published',
+			host_user_id: null,
+			host_group_id: null,
+			ride_details: [{ pace_notes: null, external_organizer_name: 'Metro Roadies' }],
+			difficulty_links: [{ difficulty_level_id: 1 }],
+			discipline_links: [{ riding_discipline_id: 1 }]
+		}
+	];
+
+	const activityUpdates = [];
+	const deletedDifficultyFor = [];
+	const insertedDifficultyRows = [];
+	const deletedDisciplineFor = [];
+	const insertedDisciplineRows = [];
+	const rideDetailsUpserts = [];
+	const rpcCalls = [];
+
+	const mockSupabase = {
+		rpc: async (fnName) => {
+			rpcCalls.push(fnName);
+			return { data: null, error: null };
+		},
+		from(table) {
+			if (table === 'activity_events') {
+				/** @type {{ gtId: string | null, limitCount: number }} */
+				const state = { gtId: null, limitCount: 100 };
+				const chain = {
+					select: () => chain,
+					eq: () => chain,
+					is: () => chain,
+					not: () => chain,
+					like: () => chain,
+					or: () => chain,
+					gt: (_col, val) => {
+						state.gtId = val;
+						return chain;
+					},
+					order: () => chain,
+					limit: async (n) => {
+						state.limitCount = n;
+						const sorted = [...liveRows].sort((a, b) => a.id.localeCompare(b.id));
+						const gtCursor = state.gtId;
+						const afterCursor = gtCursor ? sorted.filter((row) => row.id > gtCursor) : sorted;
+						return { data: afterCursor.slice(0, state.limitCount), error: null };
+					},
+					update(payload) {
+						return {
+							eq(col, val) {
+								const builder = {
+									is: () => builder,
+									then: (resolve, reject) => {
+										activityUpdates.push({ col, val, payload });
+										return Promise.resolve({ error: null }).then(resolve, reject);
+									}
+								};
+								return builder;
+							}
+						};
+					}
+				};
+				return chain;
+			}
+			if (table === 'activity_x_ride_difficulty_levels') {
+				return {
+					delete: () => ({
+						eq: async (_col, id) => {
+							deletedDifficultyFor.push(id);
+							return { error: null };
+						}
+					}),
+					insert: async (rows) => {
+						insertedDifficultyRows.push(...rows);
+						return { error: null };
+					}
+				};
+			}
+			if (table === 'activity_x_riding_disciplines') {
+				return {
+					delete: () => ({
+						eq: async (_col, id) => {
+							deletedDisciplineFor.push(id);
+							return { error: null };
+						}
+					}),
+					insert: async (rows) => {
+						insertedDisciplineRows.push(...rows);
+						return { error: null };
+					}
+				};
+			}
+			if (table === 'ride_details') {
+				return {
+					upsert: async (payload) => {
+						rideDetailsUpserts.push(payload);
+						return { error: null };
+					}
+				};
+			}
+			throw new Error(`Unexpected table in reconciliation mock: ${table}`);
+		}
+	};
+
+	// Bounded 1-batch dry run signals hasMore: true with keyset cursor at row 2
+	const firstPageDryResult = await reconcileImportedRideTaxonomy(mockSupabase, {
+		source: 'meetup-road-cycling',
+		batchSize: 2,
+		maxBatches: 1,
+		dryRun: true,
+		refreshMv: true
+	});
+	assert.equal(firstPageDryResult.scannedCount, 2);
+	assert.equal(firstPageDryResult.batchesProcessed, 1);
+	assert.equal(firstPageDryResult.hasMore, true);
+	assert.equal(firstPageDryResult.nextCursorId, '00000000-0000-4000-8000-000000000102');
+
+	// Dry run across all 3 batches performs zero mutations and zero MV refreshes
+	const dryResult = await reconcileImportedRideTaxonomy(mockSupabase, {
+		source: 'meetup-road-cycling',
+		batchSize: 2,
+		maxBatches: 3,
+		dryRun: true,
+		refreshMv: true
+	});
+	assert.equal(dryResult.scannedCount, 5);
+	assert.equal(dryResult.batchesProcessed, 3);
+	assert.equal(dryResult.hasMore, false);
+	assert.equal(dryResult.unpublishedNonCycling.length, 1);
+	assert.equal(dryResult.skippedClaimed.length, 1);
+	assert.equal(dryResult.reconciledTaxonomy.length, 3);
+	assert.equal(activityUpdates.length, 0);
+	assert.equal(rpcCalls.length, 0);
+
+	// Live run across bounded batches of 2 rows updates unclaimed rows, archives non-cycling, skips claimed, and refreshes MV
+	const liveResult = await reconcileImportedRideTaxonomy(mockSupabase, {
+		source: 'meetup-road-cycling',
+		batchSize: 2,
+		maxBatches: 3,
+		dryRun: false,
+		refreshMv: true
+	});
+
+	assert.equal(liveResult.scannedCount, 5);
+	assert.equal(liveResult.batchesProcessed, 3);
+	assert.equal(liveResult.hasMore, false);
+	assert.equal(liveResult.mvRefreshed, true);
+	assert.deepEqual(rpcCalls, ['refresh_ride_directory_upcoming_mv']);
+
+	// Beach Volleyball transitioned out of published -> archived (published_at: null)
+	assert.equal(activityUpdates.length, 1);
+	assert.equal(activityUpdates[0].val, '00000000-0000-4000-8000-000000000101');
+	assert.equal(activityUpdates[0].payload.status, 'archived');
+	assert.equal(activityUpdates[0].payload.published_at, null);
+
+	// Claimed ride (0103) was untouched
+	assert.equal(deletedDifficultyFor.includes('00000000-0000-4000-8000-000000000103'), false);
+	assert.equal(deletedDisciplineFor.includes('00000000-0000-4000-8000-000000000103'), false);
+
+	// Cycle Craft NJ (0102) & SWAMP (0104) updated to Mountain Biking (MTB) discipline ID 2
+	assert.deepEqual(
+		insertedDisciplineRows.filter(
+			(r) => r.activity_event_id === '00000000-0000-4000-8000-000000000102'
+		),
+		[{ activity_event_id: '00000000-0000-4000-8000-000000000102', riding_discipline_id: 2 }]
+	);
+	assert.deepEqual(
+		insertedDisciplineRows.filter(
+			(r) => r.activity_event_id === '00000000-0000-4000-8000-000000000104'
+		),
+		[{ activity_event_id: '00000000-0000-4000-8000-000000000104', riding_discipline_id: 2 }]
+	);
+
+	// SWAMP (0104) linked to Beginner (1), and negated "not a beginner's ride" (0105) stripped Beginner (1) -> Challenging (3) & Expert (4)
+	assert.deepEqual(
+		insertedDifficultyRows
+			.filter((r) => r.activity_event_id === '00000000-0000-4000-8000-000000000104')
+			.map((r) => r.difficulty_level_id),
+		[DIFFICULTY_LEVEL_IDS.BEGINNER]
+	);
+	const tempoDiffIds = insertedDifficultyRows
+		.filter((r) => r.activity_event_id === '00000000-0000-4000-8000-000000000105')
+		.map((r) => r.difficulty_level_id);
+	assert.equal(tempoDiffIds.includes(DIFFICULTY_LEVEL_IDS.BEGINNER), false);
+	assert.ok(tempoDiffIds.includes(DIFFICULTY_LEVEL_IDS.CHALLENGING));
+});

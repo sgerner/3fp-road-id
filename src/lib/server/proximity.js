@@ -14,7 +14,7 @@ import {
 	compareIsoTimestamps,
 	inferCountryFromTimezone,
 	isCommercialRideTour,
-	isNonCyclingWorkout,
+	isNonCyclingRideEvent,
 	isUsRideTimezone,
 	projectRideReadFields,
 	resolveEarliestFutureOccurrence,
@@ -398,7 +398,7 @@ export function matchNearbyRidesInMemory(
 	{ maxMiles = DEFAULT_PROXIMITY_RADIUS_MILES, limit = 25 } = {}
 ) {
 	const items = (Array.isArray(rides) ? rides : []).filter(
-		(ride) => !isCommercialRideTour(ride) && !isNonCyclingWorkout(ride)
+		(ride) => !isCommercialRideTour(ride) && !isNonCyclingRideEvent(ride)
 	);
 	const visitorCoords = parseCoordinates(location?.latitude, location?.longitude);
 	const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : items.length;
@@ -594,7 +594,7 @@ function postFilterRpcRideCandidates(
 
 	const filtered = formattedRows
 		.filter((ride) => {
-			if (!ride || isCommercialRideTour(ride) || isNonCyclingWorkout(ride)) return false;
+			if (!ride || isCommercialRideTour(ride) || isNonCyclingRideEvent(ride)) return false;
 			if (visitorCountry === 'US') {
 				const tz = safeTrim(ride.timezone);
 				if (tz && tz.toUpperCase() !== 'UTC' && !isUsRideTimezone(tz)) return false;
@@ -937,7 +937,7 @@ export async function loadHomepageDiscoveryData({
 				if (!mapped?.nextOccurrenceStart) return [];
 				if (compareIsoTimestamps(mapped.nextOccurrenceStart, nowIso) < 0) return [];
 			}
-			if (!mapped || isCommercialRideTour(mapped) || isNonCyclingWorkout(mapped)) return [];
+			if (!mapped || isCommercialRideTour(mapped) || isNonCyclingRideEvent(mapped)) return [];
 			const rideCountry = inferRideCountry(mapped);
 			if (rideCountry !== 'US' || rideCountry !== verifiedVisitorCountry) return [];
 			return [mapped];

@@ -61,9 +61,7 @@
 	];
 
 	const difficultyOptions = $derived(
-		Array.isArray(data?.difficultyOptions) && data.difficultyOptions.length
-			? data.difficultyOptions
-			: CANONICAL_DIFFICULTY_FALLBACK
+		Array.isArray(data?.difficultyOptions) ? data.difficultyOptions : CANONICAL_DIFFICULTY_FALLBACK
 	);
 
 	function startOfMonth(date) {
@@ -76,10 +74,12 @@
 
 	function resolveInitialState() {
 		const serverFilters = data?.filters ?? {};
-		const options =
-			Array.isArray(data?.difficultyOptions) && data.difficultyOptions.length
-				? data.difficultyOptions
-				: CANONICAL_DIFFICULTY_FALLBACK;
+		const options = Array.from(
+			new Set([
+				...(Array.isArray(data?.difficultyOptions) ? data.difficultyOptions : []),
+				...CANONICAL_DIFFICULTY_FALLBACK
+			])
+		);
 		const parsed = parseRideUrlState(appPage.url.searchParams, { difficultyOptions: options });
 		const defaultMonth = resolveDefaultMonthDate();
 		const activeMonthDate = parsed.monthDate ?? parseMonthParam(data?.activeMonth) ?? defaultMonth;

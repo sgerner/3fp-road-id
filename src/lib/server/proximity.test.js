@@ -1239,6 +1239,245 @@ test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacifi
 	);
 });
 
+test('proximity and homepage discovery exclude non-cycling events while keeping multi-sport cycling workouts', async () => {
+	const candidateRows = [
+		{
+			id: 'volleyball-pismo',
+			title: 'Beach Volleyball in Pismo Beach',
+			slug: 'meetup-beach-volleyball-in-pismo-beach',
+			summary: 'Community ride hosted by Central Coast Active',
+			description: 'Pickup beach volleyball games near the Pismo pier.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Pismo Pier Courts',
+			start_location_address: '100 Pomeroy Ave, Pismo Beach, CA 93449',
+			start_latitude: 35.14,
+			start_longitude: -120.643,
+			next_occurrence_start: '2026-12-03T17:00:00Z',
+			next_occurrence_end: '2026-12-03T19:00:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/volleyball.jpg'] }],
+			group: null
+		},
+		{
+			id: 'kayak-touring',
+			title: 'Intro to Kayak Touring Program',
+			slug: 'meetup-intro-to-kayak-touring-program',
+			summary: 'Community ride hosted by Morro Bay Paddlers',
+			description: 'Beginner sea kayaking strokes and rescue practice.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Morro Bay Launch',
+			start_location_address: 'Morro Bay, CA 93442',
+			start_latitude: 35.365,
+			start_longitude: -120.85,
+			next_occurrence_start: '2026-12-03T18:00:00Z',
+			next_occurrence_end: '2026-12-03T20:00:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/kayak.jpg'] }],
+			group: null
+		},
+		{
+			id: 'triathlon-brick',
+			title: 'Central Coast Triathlon Brick: 25mi Bike + 5K Run',
+			slug: 'central-coast-triathlon-brick',
+			summary: 'Road cycling leg followed by transition run',
+			description: 'Bring your road or tri bike, helmet, and running shoes.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Pismo Beach Plaza',
+			start_location_address: 'Pismo Beach, CA 93449',
+			start_latitude: 35.142,
+			start_longitude: -120.641,
+			next_occurrence_start: '2026-12-03T16:00:00Z',
+			next_occurrence_end: '2026-12-03T18:30:00Z',
+			ride_details: [{ image_urls: ['https://cdn.example.org/brick.jpg'] }],
+			group: null
+		}
+	];
+
+	const pismoVisitor = {
+		city: 'Pismo Beach',
+		region: 'CA',
+		stateRegion: 'CA',
+		country: 'US',
+		label: 'Pismo Beach, CA',
+		latitude: 35.1428,
+		longitude: -120.6413,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const inMemory = matchNearbyRidesInMemory(
+		candidateRows.map((row) => ({
+			...row,
+			startLocationName: row.start_location_name,
+			startLocationAddress: row.start_location_address,
+			startLatitude: row.start_latitude,
+			startLongitude: row.start_longitude,
+			nextOccurrenceStart: row.next_occurrence_start
+		})),
+		pismoVisitor
+	);
+	assert.deepEqual(
+		inMemory.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+
+	const makeChain = (rows) => {
+		const chain = {
+			select: () => chain,
+			eq: () => chain,
+			not: () => chain,
+			is: () => chain,
+			gte: () => chain,
+			in: () => chain,
+			or: () => chain,
+			order: () => chain,
+			limit: () => chain,
+			range: () => chain,
+			then: (resolve, reject) => Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+		};
+		return chain;
+	};
+
+	const supabase = {
+		rpc: async (fn) => {
+			if (fn === 'match_nearby_rides') {
+				return {
+					data: candidateRows.map((row, index) => ({
+						...row,
+						distance_miles: index + 0.4
+					})),
+					error: null
+				};
+			}
+			return { data: [], error: null };
+		},
+		from: (table) => makeChain(table === 'activity_events' ? candidateRows : [])
+	};
+
+	const nearbyRes = await fetchNearbyRides(supabase, pismoVisitor, {
+		nowIso: '2026-12-01T00:00:00Z'
+	});
+	assert.deepEqual(
+		nearbyRes.data.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+
+	const countryOnlyHomepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-12-01T00:00:00Z'
+	});
+	assert.deepEqual(
+		countryOnlyHomepage.localRides.map((ride) => ride.id),
+		['triathlon-brick']
+	);
+	assert.equal(countryOnlyHomepage.rideSource, 'featured');
+});
+
+test('loadHomepageDiscoveryData prefers featured groups with distinct non-retired covers over duplicate logo, favicon, and retired covers', async () => {
+	const groupRows = [
+		{
+			id: 'g-dup',
+			slug: 'alpha-dup',
+			name: 'Alpha Dup',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://alpha.org/logo.png',
+			logo_url: 'https://alpha.org/logo.png'
+		},
+		{
+			id: 'g-fav',
+			slug: 'beta-favicon',
+			name: 'Beta Favicon',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://beta.org/favicon.ico',
+			logo_url: 'https://beta.org/logo.png'
+		},
+		{
+			id: 'g-retired',
+			slug: 'gamma-retired',
+			name: 'Gamma Retired',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url:
+				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/gamma-cover.jpg',
+			logo_url: 'https://gamma.org/logo.png'
+		},
+		{
+			id: 'g-active-1',
+			slug: 'delta-active',
+			name: 'Delta Active',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://cdn.delta.org/trail-ride.jpg',
+			logo_url: 'https://cdn.delta.org/logo.png'
+		},
+		{
+			id: 'g-active-2',
+			slug: 'epsilon-active',
+			name: 'Epsilon Active',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			cover_photo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps.jpg',
+			logo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps-logo.png'
+		}
+	];
+
+	const supabase = {
+		rpc: async () => ({ data: [], error: null }),
+		from: (table) =>
+			createQueryChain(() => {
+				if (table === 'groups') {
+					return { data: groupRows, error: null };
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const homepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-11-28T00:00:00Z'
+	});
+
+	assert.deepEqual(
+		homepage.featuredGroups.map((g) => g.slug),
+		['delta-active', 'epsilon-active', 'gamma-retired']
+	);
+});
+
 test('matchNearbyRidesInMemory, fetchNearbyRides, and loadHomepageDiscoveryData filter non-cycling sports and collapse duplicate series clones', async () => {
 	const visitor = {
 		city: 'Long Beach',
@@ -1345,95 +1584,5 @@ test('matchNearbyRidesInMemory, fetchNearbyRides, and loadHomepageDiscoveryData 
 	assert.deepEqual(
 		rpcRes.data.map((r) => r.id),
 		['rpc-clone-1']
-	);
-});
-
-test('loadHomepageDiscoveryData prefers featured groups with distinct non-retired covers over duplicate logo, favicon, and retired covers', async () => {
-	const groupRows = [
-		{
-			id: 'g-dup',
-			slug: 'alpha-dup',
-			name: 'Alpha Dup',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			cover_photo_url: 'https://alpha.org/logo.png',
-			logo_url: 'https://alpha.org/logo.png'
-		},
-		{
-			id: 'g-fav',
-			slug: 'beta-favicon',
-			name: 'Beta Favicon',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			cover_photo_url: 'https://beta.org/favicon.ico',
-			logo_url: 'https://beta.org/logo.png'
-		},
-		{
-			id: 'g-retired',
-			slug: 'gamma-retired',
-			name: 'Gamma Retired',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			cover_photo_url:
-				'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/group-assets/gamma-cover.jpg',
-			logo_url: 'https://gamma.org/logo.png'
-		},
-		{
-			id: 'g-active-1',
-			slug: 'delta-active',
-			name: 'Delta Active',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			cover_photo_url: 'https://cdn.delta.org/trail-ride.jpg',
-			logo_url: 'https://cdn.delta.org/logo.png'
-		},
-		{
-			id: 'g-active-2',
-			slug: 'epsilon-active',
-			name: 'Epsilon Active',
-			city: 'Tempe',
-			state_region: 'AZ',
-			country: 'US',
-			cover_photo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps.jpg',
-			logo_url: 'https://supabase.3fp.org/storage/v1/object/public/group-assets/eps-logo.png'
-		}
-	];
-
-	const supabase = {
-		rpc: async () => ({ data: [], error: null }),
-		from: (table) =>
-			createQueryChain(() => {
-				if (table === 'groups') {
-					return { data: groupRows, error: null };
-				}
-				return { data: [], error: null };
-			})
-	};
-
-	const homepage = await loadHomepageDiscoveryData({
-		supabase,
-		visitorLocation: {
-			city: '',
-			region: '',
-			stateRegion: '',
-			country: 'US',
-			label: '',
-			latitude: null,
-			longitude: null,
-			source: null,
-			hasCoordinates: false,
-			hasLocalScope: false
-		},
-		siteOrigin: 'https://3fp.org',
-		nowIso: '2026-11-28T00:00:00Z'
-	});
-
-	assert.deepEqual(
-		homepage.featuredGroups.map((g) => g.slug),
-		['delta-active', 'epsilon-active', 'gamma-retired']
 	);
 });

@@ -10,6 +10,7 @@ import {
 	inferNoDropFlag,
 	isCommercialRideTour,
 	isCorruptedLocationName,
+	isNonCyclingRideEvent,
 	isNonCyclingWorkout,
 	isUsRideTimezone,
 	projectLoadedRideRecord,
@@ -391,90 +392,6 @@ test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWor
 	);
 });
 
-test('isNonCyclingWorkout filters volleyball, kayak, paddle, hiking, court sports, yoga, and triathlon workouts while preserving explicit outdoor bike rides', () => {
-	const rejectedCases = [
-		{
-			title: 'Beach Volleyball in Pismo Beach',
-			summary: 'Weekly sand volleyball meetup.'
-		},
-		{
-			title: 'TCSD Beginner Triathlon Workout (Run / Cycle / Swim)',
-			summary: 'Beginner multisport practice session.'
-		},
-		{
-			title: 'Intro to Kayak Touring Program',
-			summary: 'Learn basic sea kayaking strokes and rescues.'
-		},
-		{
-			title: 'Sunset Stand-Up Paddleboard Social',
-			summary: 'Bring your SUP board to the bay.'
-		},
-		{
-			title: 'Saturday Morning Trail Hike',
-			summary: '5-mile scenic hiking loop.'
-		},
-		{
-			title: 'Open Play Pickleball Night',
-			summary: 'Doubles pickleball rotation.'
-		},
-		{
-			title: 'Evening Tennis Social',
-			summary: 'Friendly singles and doubles tennis.'
-		},
-		{
-			title: 'Sunset Park Yoga',
-			summary: 'Restorative outdoor yoga flow.'
-		},
-		{
-			title: 'Open-Water Swim Clinic',
-			summary: 'Ocean swim practice.'
-		},
-		{
-			title: 'Thursday Social Run Club',
-			summary: '5K group run through downtown.'
-		}
-	];
-
-	for (const sample of rejectedCases) {
-		assert.equal(
-			isNonCyclingWorkout(sample),
-			true,
-			`Expected isNonCyclingWorkout to reject "${sample.title}"`
-		);
-	}
-
-	const preservedCases = [
-		{
-			title: 'TCSD Sunday Group Ride',
-			summary: 'Road cycling group ride for triathlon club members.'
-		},
-		{
-			title: 'Triathlon Club Coastal Bike Ride',
-			summary: '40-mile outdoor bike ride along PCH.'
-		},
-		{
-			title: 'Hiking & Cycling Club: Road Ride',
-			summary: '25-mile paved loop.'
-		},
-		{
-			title: "LET'S RIDE!",
-			summary: 'Fun and casual ride around Long Beach.'
-		},
-		{
-			title: 'Pacific Coast Gravel Loop',
-			summary: 'Evening coastal gravel spin from the pier to Temescal Canyon.'
-		}
-	];
-
-	for (const sample of preservedCases) {
-		assert.equal(
-			isNonCyclingWorkout(sample),
-			false,
-			`Expected isNonCyclingWorkout to preserve "${sample.title}"`
-		);
-	}
-});
-
 test('buildRideSeriesKey normalizes title, organizer, and location across raw and projected ride shapes', () => {
 	const rawRow = {
 		title: "  LET'S   RIDE! ",
@@ -498,6 +415,91 @@ test('buildRideSeriesKey normalizes title, organizer, and location across raw an
 	assert.notEqual(rawKey, '');
 	assert.notEqual(rawKey, buildRideSeriesKey(differentRide));
 	assert.equal(buildRideSeriesKey({ title: '   ' }), '');
+});
+
+test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail workdays while preserving multi-sport cycling events', () => {
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Beach Volleyball in Pismo Beach',
+			summary: 'Community ride hosted by Central Coast Outdoor Adventures',
+			description: 'Meet at the sand courts near the pier for pickup doubles and 4v4 games.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Intro to Kayak Touring Program',
+			summary: 'Community ride hosted by Bay Area Adventure Club',
+			description: 'Learn paddle strokes, wet exits, and sea kayaking safety in calm harbor water.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Sunday Ridge Trail Hike & Backpacking Prep',
+			description: 'Bring trekking poles and 2L of water for an 8-mile out-and-back hike.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Wednesday Evening 5K Trail Run',
+			description: 'Casual jogging group on crushed-granite park paths.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Saturday Trail Maintenance Workday',
+			description:
+				'Help clear brush and repair berms on our local mountain bike trails. Tools provided.'
+		}),
+		true
+	);
+
+	// Multi-sport events with cycling segments and cycling false-positive phrases must be kept
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Saturday Triathlon Brick Workout: 20mi Bike + 5K Run',
+			description: 'Transition practice from road cycling loop into a tempo run.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Spring Duathlon Run-Bike-Run Clinic',
+			description: 'Bring your road bike, helmet, and running shoes.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Pedal and Paddle Saturday Adventure',
+			description: '15-mile greenway bike ride to the boathouse followed by a harbor kayak loop.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Trail Dig & Post-Work Group Ride',
+			description: 'Two hours of trail work followed by a ride on the upper singletrack loop.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Sonoran Overnight Bikepacking Gravel Loop',
+			description: 'Self-supported gravel ride and campout.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingRideEvent({
+			title: 'Boardwalk Social Spin',
+			description: 'Casual beach cruiser bike ride — meet behind the beach volleyball courts.'
+		}),
+		false
+	);
 });
 
 test('projectRideReadFields and projectLoadedRideRecord normalize image_alt_by_url to active image_urls', () => {

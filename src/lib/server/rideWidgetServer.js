@@ -7,6 +7,7 @@ import {
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
 } from '../rides/widgetConfig.js';
+import { isNonCyclingRideEvent } from './rideReadProjection.js';
 import {
 	RECURRENCE_LOOKUP_BATCH_SIZE,
 	chunkArray,
@@ -529,7 +530,9 @@ export async function loadRideWidgetFrameData({
 			: Promise.resolve(null)
 	]);
 
-	const rides = Array.isArray(ridesResult?.data) ? ridesResult.data : [];
+	const rides = (Array.isArray(ridesResult?.data) ? ridesResult.data : []).filter(
+		(ride) => !isNonCyclingRideEvent(ride)
+	);
 	const resolvedOrganizations = Array.isArray(organizations)
 		? organizations
 		: Array.isArray(fetchedOrganizations)
@@ -638,7 +641,9 @@ export async function loadRideWidgetBuilderData({
 	]);
 
 	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};
-	const upcomingRides = Array.isArray(ridesPayload?.data) ? ridesPayload.data : [];
+	const upcomingRides = (Array.isArray(ridesPayload?.data) ? ridesPayload.data : []).filter(
+		(ride) => !isNonCyclingRideEvent(ride)
+	);
 	const activeOrganizations = aggregateUpcomingRideOrganizations(upcomingRides, {
 		organizations: directoryOrganizations
 	});
