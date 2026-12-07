@@ -42,6 +42,7 @@
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
+	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
 
 	// UI state
 	let showSticky = $state(false);
@@ -65,9 +66,10 @@
 	const lat = $derived(hasCoords ? Number(group.latitude) : 37.8);
 	const lng = $derived(hasCoords ? Number(group.longitude) : -96);
 
+	const distinctCoverSource = $derived(resolveDistinctGroupCoverUrl(group));
 	const rawCoverImage = $derived(
-		group?.cover_photo_url
-			? optimizedImageUrl(group.cover_photo_url, { width: 1200, height: 736, quality: 68 })
+		distinctCoverSource
+			? optimizedImageUrl(distinctCoverSource, { width: 1200, height: 736, quality: 68 })
 			: ''
 	);
 	const coverImage = $derived(

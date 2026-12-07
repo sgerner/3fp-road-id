@@ -218,7 +218,7 @@ test('GET /api/media/image falls back to PUBLIC_SUPABASE_URL when SUPABASE_URL i
 	}
 });
 
-test('GET /api/media/image preserves HTTP 400, 415, 502, and RESTRICTED_HOST_CACHE_CONTROL for external HTTP 402 hosts', async () => {
+test('GET /api/media/image preserves HTTP 400/415/502, caches missing buckets and HTTP 402 hosts as HTTP 404 with cache-control', async () => {
 	const originalFetch = globalThis.fetch;
 	const prevSupabaseUrl = process.env.SUPABASE_URL;
 	const prevPublicSupabaseUrl = process.env.PUBLIC_SUPABASE_URL;
@@ -249,16 +249,68 @@ test('GET /api/media/image preserves HTTP 400, 415, 502, and RESTRICTED_HOST_CAC
 		const svgRes = await callGetMediaImage(svgUrl);
 		assert.equal(svgRes.status, 415);
 
-		// 502 when internal storage returns 404 for configured PUBLIC_SUPABASE_URL
+		// 404 with 5-minute cache-control when internal storage returns 404 for a missing object
 		globalThis.fetch = async () => new Response('Missing object', { status: 404 });
 		const missingUrl = new URL(
 			'http://localhost/api/media/image?src=' +
 				encodeURIComponent('https://api.3fp.org/storage/v1/object/public/ride-media/missing.png')
 		);
 		const missingRes = await callGetMediaImage(missingUrl);
-		assert.equal(missingRes.status, 502);
+		assert.equal(missingRes.status, 404);
+		assert.equal(missingRes.headers.get('cache-control'), 'public, max-age=300');
 
-		// External allowlisted host returning HTTP 402 sets RESTRICTED_HOST_CACHE_CONTROL and caches restriction
+		// 502 preserved for genuine upstream 5xx server failures
+		globalThis.fetch = async () => new Response('Upstream error', { status: 503 });
+		const serverErrorUrl = new URL(
+			'http://localhost/api/media/image?src=' +
+				encodeURIComponent('https://api.3fp.org/storage/v1/object/public/group-assets/temp.png')
+		);
+		const serverErrorRes = await callGetMediaImage(serverErrorUrl);
+		assert.equal(serverErrorRes.status, 502);
+
+		// Retired *.supabase.co requests return HTTP 404 with 5-minute cache-control and zero upstream calls
+		let internalBucketCalls = 0;
+		globalThis.fetch = async () => {
+			internalBucketCalls += 1;
+			return new Response(
+				JSON.stringify({
+					statusCode: '404',
+					error: 'Bucket not found',
+					message: 'Bucket not found'
+				}),
+				{ status: 400, headers: { 'content-type': 'application/json' } }
+			);
+		};
+		let retiredHostPublicCalls = 0;
+		globalThis.__mediaProxyPublicFetchImpl = async () => {
+			retiredHostPublicCalls += 1;
+			return new Response('Payment Required', { status: 402 });
+		};
+		const firstRetiredUrl = new URL(
+			'http://localhost/api/media/image?src=' +
+				encodeURIComponent(
+					'https://retired-bucket-test.supabase.co/storage/v1/object/public/empty-bucket/first.png'
+				)
+		);
+		const firstRetiredRes = await callGetMediaImage(firstRetiredUrl);
+		assert.equal(firstRetiredRes.status, 404);
+		assert.equal(firstRetiredRes.headers.get('cache-control'), 'public, max-age=300');
+		assert.equal(internalBucketCalls, 0);
+		assert.equal(retiredHostPublicCalls, 0);
+
+		const secondRetiredUrl = new URL(
+			'http://localhost/api/media/image?src=' +
+				encodeURIComponent(
+					'https://retired-bucket-test.supabase.co/storage/v1/object/public/empty-bucket/second.png'
+				)
+		);
+		const secondRetiredRes = await callGetMediaImage(secondRetiredUrl);
+		assert.equal(secondRetiredRes.status, 404);
+		assert.equal(secondRetiredRes.headers.get('cache-control'), 'public, max-age=300');
+		assert.equal(internalBucketCalls, 0);
+		assert.equal(retiredHostPublicCalls, 0);
+
+		// External allowlisted host returning HTTP 402 sets RESTRICTED_HOST_CACHE_CONTROL and caches HTTP 404
 		let externalCalls = 0;
 		globalThis.__mediaProxyPublicFetchImpl = async () => {
 			externalCalls += 1;
@@ -269,12 +321,12 @@ test('GET /api/media/image preserves HTTP 400, 415, 502, and RESTRICTED_HOST_CAC
 				encodeURIComponent('https://quota-test.files.cdn.printful.com/files/preview.png')
 		);
 		const first402 = await callGetMediaImage(external402Url);
-		assert.equal(first402.status, 502);
+		assert.equal(first402.status, 404);
 		assert.equal(first402.headers.get('cache-control'), 'public, max-age=300');
 		assert.equal(externalCalls, 1);
 
 		const cached402 = await callGetMediaImage(external402Url);
-		assert.equal(cached402.status, 502);
+		assert.equal(cached402.status, 404);
 		assert.equal(cached402.headers.get('cache-control'), 'public, max-age=300');
 		assert.equal(externalCalls, 1);
 	} finally {
@@ -368,8 +420,11 @@ async function ensureHarness() {
 		'/': '/src/routes/+page.svelte',
 		'/ride': '/src/routes/ride/+page.svelte',
 		'/ride/tempe-twilight': '/src/routes/ride/[slug]/+page.svelte',
+		'/groups': '/src/routes/groups/+page.svelte',
 		'/groups/tempe-bike': '/src/routes/groups/[slug]/+page.svelte',
 		'/groups/tempe-bike/assets': '/src/routes/groups/[slug]/assets/+page.svelte',
+		'/groups/tempe-bicycle-action-group/membership':
+			'/src/routes/groups/[slug]/membership/+page.svelte',
 		'/learn/safe-passing': '/src/routes/learn/[slug]/+page.svelte',
 		'/learn/volunteers': '/src/routes/learn/[slug]/+page.svelte',
 		'/learn/new': '/src/routes/learn/new/+page.svelte',
@@ -1316,6 +1371,11 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 					homeDefaultImgs: Array.from(document.querySelectorAll('img')).filter(
 						(img) => img.getAttribute('src') === '/images/default-ride.webp' && img.naturalWidth > 0
 					).length,
+					homePreloadImageLinks: document.querySelectorAll('link[rel="preload"][as="image"]')
+						.length,
+					homeHeroHas3ftFallback: Boolean(
+						document.querySelector('main section .bg-secondary-500')?.textContent?.includes('3FT')
+					),
 					staggerButtons: document.querySelectorAll(
 						'button.gallery-item[data-scroll-reveal="stagger"]'
 					).length
@@ -1334,8 +1394,30 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 			if (tc.name === '/') {
 				assert.equal(
 					check.homeDefaultImgs,
-					2,
-					'Expected / hero and next-ride photos to swap to /images/default-ride.webp'
+					1,
+					'Expected / to render /images/default-ride.webp at most once (only on next-ride)'
+				);
+				assert.equal(
+					check.homePreloadImageLinks,
+					1,
+					'Expected / to keep image preload for active supabase.3fp.org hero cover'
+				);
+				assert.equal(
+					check.homeHeroHas3ftFallback,
+					true,
+					'Expected / hero to swap to Lane Lines 3FT fallback band on cover error'
+				);
+			}
+			if (tc.name === '/groups/[slug]/assets') {
+				assert.ok(
+					harness.requestedMediaUrls.some(
+						(entry) =>
+							entry.includes('logo-broken.png') &&
+							entry.includes('width=128') &&
+							entry.includes('height=128') &&
+							entry.includes('quality=68')
+					),
+					'Expected /groups/[slug]/assets group logo to use 128x128 q68 cache key'
 				);
 			}
 			if (tc.name === '/learn/[slug]') {
@@ -1644,6 +1726,220 @@ test("/learn/volunteers renders kid's_bikes_donation_drive.jpg with collapsed he
 
 		await page.getByRole('button', { name: 'Create cover art' }).click();
 		await page.waitForSelector('dialog.artwork-studio-dialog[open]', { timeout: 10_000 });
+	} finally {
+		await context.close();
+	}
+});
+
+test('/groups suppresses duplicate logo and favicon covers to 3FT bands and /groups/tempe-bicycle-action-group/membership swaps failing legacy logo to .hero-logo-placeholder', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+	const page = await context.newPage();
+
+	try {
+		await page.goto(`${harness.origin}/groups`, { waitUntil: 'load' });
+		await page.waitForFunction(() => /** @type {any} */ (window).__MEDIA_HARNESS_READY === true);
+
+		harness.requestedMediaUrls.length = 0;
+
+		await page.evaluate(
+			async ({ storageBase }) => {
+				await globalThis.__renderRoute({
+					routeKey: '/groups',
+					pathname: '/groups',
+					data: {
+						groups: [
+							{
+								id: 'g-1',
+								slug: 'bike-east-bay',
+								name: '(Oakland) Bike East Bay',
+								city: 'Oakland',
+								state_region: 'CA',
+								country: 'US',
+								tagline: 'Bicycle advocacy organization',
+								logo_url: `${storageBase}/group-assets/eb-logo.png`,
+								cover_photo_url: `${storageBase}/group-assets/eb-logo.png`
+							},
+							{
+								id: 'g-2',
+								slug: 'maine-mtb',
+								name: '207MTB - Maine Mountain Biking',
+								city: 'Portland',
+								state_region: 'ME',
+								country: 'US',
+								tagline: 'Cycling club',
+								logo_url: '/3fp-64.webp',
+								cover_photo_url: '/images/default-ride.webp'
+							},
+							{
+								id: 'g-3',
+								slug: 'favicon-club',
+								name: '3 Feet Cycling',
+								city: 'Olathe',
+								state_region: 'KS',
+								country: 'US',
+								tagline: 'Community riders',
+								logo_url: '/3fp-64.webp',
+								cover_photo_url: 'https://club.example.org/favicon.ico'
+							}
+						],
+						group_types: [{ id: 1, name: 'Social' }],
+						group_types_map: {
+							'g-1': ['Social'],
+							'g-2': ['Social'],
+							'g-3': ['Advocacy']
+						},
+						totalGroups: 3,
+						directoryTotalGroups: 3,
+						regionCount: 3,
+						mapPoints: [],
+						filters: { page: 1, limit: 24, view: 'list', sort: 'name' }
+					}
+				});
+			},
+			{ storageBase: LEGACY_STORAGE_BASE }
+		);
+
+		await page.waitForFunction(
+			() => {
+				const cards = Array.from(document.querySelectorAll('#group-list a[href^="/groups/"]'));
+				if (cards.length < 3) return false;
+				const broken = Array.from(document.querySelectorAll('img')).filter((img) => {
+					const rect = img.getBoundingClientRect();
+					return rect.width > 0 && rect.height > 0 && img.complete && img.naturalWidth === 0;
+				});
+				return broken.length === 0;
+			},
+			null,
+			{ timeout: 10_000 }
+		);
+
+		const groupsResult = await page.evaluate(() => {
+			const cards = Array.from(document.querySelectorAll('#group-list a[href^="/groups/"]'));
+			const cardStates = cards.map((card) => {
+				const banner = card.querySelector('.aspect-\\[16\\/9\\]');
+				const coverImg = banner?.querySelector('img') ?? null;
+				const has3ftBand = Boolean(
+					banner?.querySelector('.bg-secondary-500')?.textContent?.includes('3FT')
+				);
+				return {
+					href: card.getAttribute('href'),
+					hasCoverImg: Boolean(coverImg),
+					has3ftBand
+				};
+			});
+			const visibleBroken = Array.from(document.querySelectorAll('img')).filter((img) => {
+				const rect = img.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0 && img.complete && img.naturalWidth === 0;
+			}).length;
+			return { cardStates, visibleBroken };
+		});
+
+		assert.equal(groupsResult.visibleBroken, 0);
+		assert.deepEqual(groupsResult.cardStates, [
+			{ href: '/groups/bike-east-bay', hasCoverImg: false, has3ftBand: true },
+			{ href: '/groups/maine-mtb', hasCoverImg: true, has3ftBand: false },
+			{ href: '/groups/favicon-club', hasCoverImg: false, has3ftBand: true }
+		]);
+		assert.equal(
+			harness.requestedMediaUrls.some((entry) => entry.includes('favicon.ico')),
+			false,
+			'Expected suppressed favicon cover never to request /api/media/image'
+		);
+
+		// Verify /groups/tempe-bicycle-action-group/membership swaps failing active storage logo to .hero-logo-placeholder
+		harness.requestedMediaUrls.length = 0;
+
+		await page.evaluate(
+			async ({ storageBase }) => {
+				await globalThis.__renderRoute({
+					routeKey: '/groups/tempe-bicycle-action-group/membership',
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data: {
+						group: {
+							id: 'group-tbag',
+							slug: 'tempe-bicycle-action-group',
+							name: 'Tempe Bicycle Action Group',
+							logo_url: `${storageBase}/group-assets/tbag-logo.png`
+						},
+						is_claimed: true,
+						program_data: {
+							program: { enabled: false, access_mode: 'public' },
+							tiers: [],
+							stripe_connection: null
+						},
+						my_memberships: [],
+						my_applications: []
+					}
+				});
+			},
+			{ storageBase: ACTIVE_STORAGE_BASE }
+		);
+
+		await page.waitForSelector('.hero-logo-placeholder', { timeout: 10_000 });
+
+		const membershipResult = await page.evaluate(() => {
+			const brokenImgs = Array.from(document.querySelectorAll('img')).filter(
+				(img) => img.complete && img.naturalWidth === 0
+			);
+			return {
+				placeholderCount: document.querySelectorAll('.hero-logo-placeholder').length,
+				heroLogoImgCount: document.querySelectorAll('img.hero-logo').length,
+				brokenImgCount: brokenImgs.length
+			};
+		});
+
+		assert.equal(membershipResult.placeholderCount, 1);
+		assert.equal(membershipResult.heroLogoImgCount, 0);
+		assert.equal(membershipResult.brokenImgCount, 0);
+		assert.ok(
+			harness.requestedMediaUrls.some(
+				(entry) =>
+					entry.includes('tbag-logo.png') &&
+					entry.includes('width=128') &&
+					entry.includes('height=128') &&
+					entry.includes('quality=68')
+			),
+			'Expected membership hero logo to route through /api/media/image with 128x128 q68'
+		);
+
+		// Verify retired *.supabase.co logo on membership page renders .hero-logo-placeholder with zero proxy requests
+		harness.requestedMediaUrls.length = 0;
+		await page.evaluate(
+			async ({ storageBase }) => {
+				await globalThis.__renderRoute({
+					routeKey: '/groups/tempe-bicycle-action-group/membership',
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data: {
+						group: {
+							id: 'group-tbag',
+							slug: 'tempe-bicycle-action-group',
+							name: 'Tempe Bicycle Action Group',
+							logo_url: `${storageBase}/group-assets/tbag-logo-retired.png`
+						},
+						is_claimed: true,
+						program_data: {
+							program: { enabled: false, access_mode: 'public' },
+							tiers: [],
+							stripe_connection: null
+						},
+						my_memberships: [],
+						my_applications: []
+					}
+				});
+			},
+			{ storageBase: LEGACY_STORAGE_BASE }
+		);
+		await page.waitForSelector('.hero-logo-placeholder', { timeout: 10_000 });
+		assert.equal(
+			harness.requestedMediaUrls.some((entry) => entry.includes('tbag-logo-retired.png')),
+			false,
+			'Expected retired *.supabase.co membership logo to skip /api/media/image'
+		);
 	} finally {
 		await context.close();
 	}

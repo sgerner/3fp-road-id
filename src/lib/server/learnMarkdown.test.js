@@ -63,7 +63,7 @@ test('article rendering removes executable HTML while retaining outline and safe
 	assert.ok(!html.includes('onerror'));
 });
 
-test('markdown tables receive data-stackable and plain-text data-label attributes from headers', async () => {
+test('markdown tables receive scoped th headers without data-stackable or data-label attributes', async () => {
 	const markdown = [
 		'| **Organization Type** | *Role* & "Scope" | `Contact` [Guide](https://example.com) |',
 		'| :--- | :---: | ---: |',
@@ -72,30 +72,45 @@ test('markdown tables receive data-stackable and plain-text data-label attribute
 	].join('\n');
 
 	const html = await renderLearnMarkdown(markdown);
-	assert.ok(html.includes('<table data-stackable="true">'));
-	assert.ok(html.includes('<td data-label="Organization Type">Neighborhood Assoc.</td>'));
+	assert.ok(html.includes('<table>'));
+	assert.ok(!html.includes('data-stackable'));
+	assert.ok(!html.includes('data-label'));
+	assert.ok(html.includes('<th scope="col"><strong>Organization Type</strong></th>'));
+	assert.ok(html.includes('<th scope="col"><em>Role</em> &amp; "Scope"</th>'));
 	assert.ok(
-		html.includes('<td data-label="Role &amp; &quot;Scope&quot;">Safety &amp; speeds</td>')
+		html.includes(
+			'<th scope="col"><code>Contact</code> <a href="https://example.com" rel="noopener noreferrer">Guide</a></th>'
+		)
 	);
-	assert.ok(html.includes('<td data-label="Contact Guide"><code>info@example.com</code></td>'));
-	assert.ok(html.includes('<td data-label="Role &amp; &quot;Scope&quot;"></td>'));
+	assert.ok(html.includes('<td>Neighborhood Assoc.</td>'));
+	assert.ok(html.includes('<td>Safety &amp; speeds</td>'));
+	assert.ok(html.includes('<td><code>info@example.com</code></td>'));
 });
 
-test('headerless tables omit data-stackable and strip untrusted table attributes', async () => {
+test('headerless tables omit header scope and strip untrusted table attributes', async () => {
 	const rawHeaderless = await renderLearnMarkdown(
 		'<table data-stackable="true"><tbody><tr><td data-label="Fake">Alpha</td><td>Beta</td></tr></tbody></table>'
 	);
 	assert.ok(rawHeaderless.includes('<table>'));
 	assert.ok(!rawHeaderless.includes('data-stackable'));
 	assert.ok(!rawHeaderless.includes('data-label'));
+	assert.ok(!rawHeaderless.includes('scope='));
+
+	const untrustedScope = await renderLearnMarkdown(
+		'<table><thead><tr><th scope="evil" onclick="alert(1)"></th><th scope="col"></th></tr></thead><tbody><tr><td>Alpha</td><td>Beta</td></tr></tbody></table>'
+	);
+	assert.ok(untrustedScope.includes('<table>'));
+	assert.ok(!untrustedScope.includes('scope='));
+	assert.ok(!untrustedScope.includes('onclick'));
 
 	const emptyHeaderGfm = await renderLearnMarkdown('|   |   |\n| --- | --- |\n| Alpha | Beta |');
 	assert.ok(emptyHeaderGfm.includes('<table>'));
 	assert.ok(!emptyHeaderGfm.includes('data-stackable'));
 	assert.ok(!emptyHeaderGfm.includes('data-label'));
+	assert.ok(!emptyHeaderGfm.includes('scope='));
 });
 
-test('tables nested inside list items preserve list structure and receive data-label attributes', async () => {
+test('tables nested inside list items preserve list structure and receive scoped column headers', async () => {
 	const markdown = [
 		'1. **Summary Table of Document Relevance Scores:**',
 		'',
@@ -105,34 +120,39 @@ test('tables nested inside list items preserve list structure and receive data-l
 	].join('\n');
 
 	const html = await renderLearnMarkdown(markdown);
-	assert.match(html, /<ol>\s*<li>[\s\S]*<table data-stackable="true">/);
-	assert.ok(html.includes('<td data-label="Document Type">General/Comprehensive Plan</td>'));
-	assert.ok(
-		html.includes('<td data-label="Overall Relevance Score (Average)">[Average Score]</td>')
-	);
-	assert.ok(html.includes('<td data-label="Summary of Relevance (Brief)">[Brief Summary]</td>'));
+	assert.match(html, /<ol>\s*<li>[\s\S]*<table>/);
+	assert.ok(!html.includes('data-stackable'));
+	assert.ok(!html.includes('data-label'));
+	assert.ok(html.includes('<th scope="col">Document Type</th>'));
+	assert.ok(html.includes('<th scope="col">Overall Relevance Score (Average)</th>'));
+	assert.ok(html.includes('<th scope="col">Summary of Relevance (Brief)</th>'));
+	assert.ok(html.includes('<td>General/Comprehensive Plan</td>'));
 });
 
-test('real Learn guide tables and templates stamp stackable cells and preserve template blocks', async () => {
+test('real Learn guide tables emit scoped headers across all wiki tables and preserve template blocks', async () => {
 	const policyAuditHtml = await renderLearnMarkdown(
 		await readGuideFixture('../../../docs/3ftwiki/policies/complete-streets/policy-audit.md')
 	);
-	assert.ok(policyAuditHtml.includes('<table data-stackable="true">'));
-	assert.ok(policyAuditHtml.includes('<td data-label="Relevant Document Names (Example)">'));
+	assert.ok(policyAuditHtml.includes('<table>'));
+	assert.ok(!policyAuditHtml.includes('data-stackable'));
+	assert.ok(!policyAuditHtml.includes('data-label'));
+	assert.ok(policyAuditHtml.includes('<th scope="col">Document Type</th>'));
+	assert.ok(policyAuditHtml.includes('<th scope="col">Relevant Document Names (Example)</th>'));
+	assert.ok(policyAuditHtml.includes('<th scope="col">Overall Relevance Score (Average)</th>'));
+	assert.ok(policyAuditHtml.includes('<th scope="col">Summary of Relevance (Brief)</th>'));
 
 	const partnershipsHtml = await renderLearnMarkdown(
 		await readGuideFixture('../../../docs/3ftwiki/outreach/partnerships.md')
 	);
-	assert.ok(partnershipsHtml.includes('data-label="Organization Type"'));
-	assert.ok(partnershipsHtml.includes('data-label="Best Collaboration Strategies"'));
-	assert.ok(!partnershipsHtml.includes('data-label="<strong>'));
+	assert.ok(partnershipsHtml.includes('<th scope="col">'));
+	assert.ok(!partnershipsHtml.includes('data-label='));
 
 	const advocacyMeetingHtml = await renderLearnMarkdown(
 		await readGuideFixture('../../../docs/3ftwiki/community/advocacy-meeting.md')
 	);
 	assert.ok(
 		advocacyMeetingHtml.includes(
-			'<td data-label="I can help with: (circle) Testimony / Data Collection / Outreach / Other"></td>'
+			'<th scope="col">I can help with: (circle) Testimony / Data Collection / Outreach / Other</th>'
 		)
 	);
 
@@ -140,6 +160,27 @@ test('real Learn guide tables and templates stamp stackable cells and preserve t
 		await readGuideFixture('../../../docs/3ftwiki/policies/tragedy-action-guide.md')
 	);
 	assert.ok(tragedyGuideHtml.includes('<pre><code>Subject: Urgent Safety Improvements Needed'));
+
+	let totalTables = 0;
+	for (const filePath of collectMarkdownFiles(wikiRoot)) {
+		const raw = fs.readFileSync(filePath, 'utf8');
+		const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+		const rendered = await renderLearnMarkdown(body);
+		const tables = rendered.match(/<table\b[\s\S]*?<\/table>/gi) ?? [];
+		for (const tableHtml of tables) {
+			totalTables += 1;
+			assert.ok(
+				tableHtml.includes('<th scope="col">'),
+				`expected <th scope="col"> in table from ${path.relative(wikiRoot, filePath)}`
+			);
+			assert.doesNotMatch(
+				tableHtml,
+				/<th(?:\s+(?!scope="(?:col|row)")[^>]*)?>/i,
+				`found unscoped <th> in ${path.relative(wikiRoot, filePath)}`
+			);
+		}
+	}
+	assert.ok(totalTables >= 20, `expected at least 20 wiki tables, found ${totalTables}`);
 });
 
 test('Wiki.js callout and links-list directives emit zero literal braces and preserve data-callout', async () => {

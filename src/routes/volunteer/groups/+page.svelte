@@ -18,8 +18,20 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconBuilding2 from '@lucide/svelte/icons/building-complex';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	const { data } = $props();
+
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
 
 	let searchTerm = $state('');
 	let viewerTimezone = $state('UTC');
@@ -158,8 +170,13 @@
 						Volunteer <span class="text-secondary-500">by Group.</span>
 					</h1>
 					<p class="m-0 max-w-xl text-lg leading-snug font-medium text-balance sm:text-2xl">
-						Discover upcoming ways to pitch in with local organizers. Each group below is hosting
-						volunteer events—join one or explore everything they have planned.
+						{#if groups.length > 0}
+							Discover upcoming ways to pitch in with local organizers. Each group below is hosting
+							volunteer events—join one or explore everything they have planned.
+						{:else}
+							Local organizers post group volunteer shifts here as events are scheduled. Pitch in
+							through ongoing roles on Get Involved or browse riding groups below.
+						{/if}
 					</p>
 				</div>
 
@@ -298,6 +315,13 @@
 		{#if filteredGroups.length}
 			<ol class="border-surface-50 m-0 list-none border-t-2 p-0" transition:slide>
 				{#each filteredGroups as group, i (group.id ?? group.slug ?? i)}
+					{@const logoUrl = group.logo_url
+						? optimizedImageUrl(group.logo_url, {
+								width: 128,
+								height: 128,
+								quality: 68
+							})
+						: ''}
 					<li class="border-surface-800 flex flex-col gap-6 border-b-2 py-10" transition:slide>
 						<!-- Group header row -->
 						<div
@@ -312,12 +336,17 @@
 
 								<!-- Logo / initials tile -->
 								<div class="shrink-0">
-									{#if group.logo_url}
+									{#if logoUrl && !failedImageUrls[logoUrl]}
 										<span class="bg-surface-50 flex h-16 w-16 items-center justify-center p-1.5">
 											<img
-												src={group.logo_url}
+												src={logoUrl}
 												alt="{group.name} logo"
+												loading="lazy"
+												width="64"
+												height="64"
+												decoding="async"
 												class="h-full w-full object-contain"
+												use:watchImageError={() => markImageFailed(logoUrl)}
 											/>
 										</span>
 									{:else}

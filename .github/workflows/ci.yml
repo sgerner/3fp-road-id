@@ -47,12 +47,12 @@ jobs:
             exit 1
           fi
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-            git fetch --no-tags --filter=blob:none --deepen=1 origin "$GITHUB_SHA"
+            git fetch --no-tags --filter=blob:none --deepen=2 origin "$GITHUB_SHA"
           fi
           if [ -n "$GITHUB_EVENT_BEFORE" ] && [[ ! "$GITHUB_EVENT_BEFORE" =~ ^(0{40}|0{64})$ ]]; then
-            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null || ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}~1^{commit}" 2>/dev/null; then
               if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-                git fetch --no-tags --filter=blob:none --depth=1 origin "$GITHUB_EVENT_BEFORE"
+                git fetch --no-tags --filter=blob:none --depth=2 origin "$GITHUB_EVENT_BEFORE"
               else
                 git fetch --no-tags --filter=blob:none origin "$GITHUB_EVENT_BEFORE"
               fi
