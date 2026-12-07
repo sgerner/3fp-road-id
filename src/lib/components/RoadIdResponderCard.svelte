@@ -1,13 +1,13 @@
 <script>
 	import IconPhone from '@lucide/svelte/icons/phone';
-	import { normalizePhoneNumber, formatPhoneNumber } from '#lib/utils/phone';
+	import { formatPhoneNumber, formatTelHref } from '#lib/utils/phone';
 	import { normalizeMedicationItem, splitCommaItems } from '#lib/utils/roadId';
 
-	let { profile = null, contacts = null, code = '', preview = false } = $props();
+	let { profile = null, contacts = null, code = '', preview = false, dirty = false } = $props();
 
 	const fullName = $derived(String(profile?.full_name ?? '').trim());
 	const rawPhone = $derived(String(profile?.phone ?? '').trim());
-	const dialablePhone = $derived(normalizePhoneNumber(rawPhone));
+	const phoneHref = $derived(formatTelHref(rawPhone));
 	const bloodType = $derived(String(profile?.blood_type ?? '').trim());
 	const allergiesText = $derived(splitCommaItems(profile?.allergies ?? '').join(', '));
 	const medicationText = $derived(
@@ -43,12 +43,23 @@
 				<span class="bg-surface-950 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
 				<span class="text-xs font-black tracking-[0.2em] uppercase"> Responder View Preview </span>
 			</div>
-			{#if code}
-				<span
-					class="bg-surface-950 text-primary-500 px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase"
-				>
-					Code: {code}
-				</span>
+			{#if dirty || code}
+				<div class="flex flex-wrap items-center gap-2">
+					{#if dirty}
+						<span
+							class="bg-surface-950 text-surface-50 px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase"
+						>
+							Unsaved Draft
+						</span>
+					{/if}
+					{#if code}
+						<span
+							class="bg-surface-950 text-primary-500 px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase"
+						>
+							Code: {code}
+						</span>
+					{/if}
+				</div>
 			{/if}
 		</div>
 	{/if}
@@ -78,13 +89,13 @@
 					class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-1.5 sm:items-center sm:py-3.5"
 				>
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Phone</span>
-					{#if rawPhone && dialablePhone}
+					{#if rawPhone && phoneHref}
 						<a
-							href={`tel:${dialablePhone}`}
+							href={phoneHref}
 							class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-3 py-1.5 text-sm font-black whitespace-nowrap transition sm:px-3.5 sm:py-2 sm:text-base"
 						>
 							<IconPhone class="h-4 w-4 shrink-0" />
-							{formatPhoneNumber(rawPhone)}
+							{formatPhoneNumber(rawPhone) || rawPhone}
 						</a>
 					{:else if rawPhone}
 						<span class="text-sm font-black wrap-anywhere sm:text-base">{rawPhone}</span>
@@ -152,7 +163,7 @@
 				{#if visibleContacts.length}
 					<ul class="divide-surface-800 m-0 list-none divide-y p-0">
 						{#each visibleContacts as contact, idx (contact.id ?? `${contact.contact_name}-${idx}`)}
-							{@const contactPhone = normalizePhoneNumber(contact.contact_phone)}
+							{@const contactPhoneHref = formatTelHref(contact.contact_phone)}
 							<li
 								class="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 sm:gap-3 sm:py-3.5 sm:first:pt-1"
 							>
@@ -166,13 +177,13 @@
 										</span>
 									{/if}
 								</div>
-								{#if contactPhone}
+								{#if contactPhoneHref}
 									<a
-										href={`tel:${contactPhone}`}
+										href={contactPhoneHref}
 										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-3.5 py-1.5 text-sm font-black whitespace-nowrap uppercase transition sm:px-4 sm:py-2"
 									>
 										<IconPhone class="h-4 w-4 shrink-0" />
-										{formatPhoneNumber(contact.contact_phone)}
+										{formatPhoneNumber(contact.contact_phone) || contact.contact_phone}
 									</a>
 								{:else if contact.contact_phone}
 									<span class="font-black">{contact.contact_phone}</span>
