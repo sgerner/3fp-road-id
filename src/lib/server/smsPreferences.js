@@ -9,7 +9,7 @@ import {
 	normalizeSmsPhone
 } from '#lib/server/sms.js';
 
-export const SMS_CATEGORY_KEYS = [
+const SMS_CATEGORY_KEYS = [
 	'ride_reminders',
 	'volunteer_reminders',
 	'admin_messages',
@@ -29,7 +29,7 @@ const CONSENT_SOURCES = new Set([
  * @param {any} value
  * @param {boolean} [fallback]
  */
-export function asSmsBoolean(value, fallback = false) {
+function asSmsBoolean(value, fallback = false) {
 	if (typeof value === 'boolean') return value;
 	if (typeof value === 'string') return ['true', '1', 'yes', 'on'].includes(value.toLowerCase());
 	return fallback;
