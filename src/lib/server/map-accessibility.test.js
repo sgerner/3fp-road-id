@@ -2465,17 +2465,32 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		await page.waitForTimeout(250);
 		// Zoom in several levels so nationwide clusters/pins extend well outside visible modal bounds
 		const modalZoomIn = page.locator('[role="dialog"] .leaflet-control-zoom-in').first();
+		const waitForModalZoomSettled = async () => {
+			await page.waitForTimeout(350);
+			await page.waitForFunction(
+				() => {
+					const dlg = document.querySelector('[role="dialog"]');
+					if (!dlg) return false;
+					if (dlg.querySelector('.leaflet-zoom-anim, .leaflet-cluster-anim')) return false;
+					const markers = Array.from(dlg.querySelectorAll('.map-pin-btn, .map-cluster-btn'));
+					return (
+						markers.length > 0 && markers.every((el) => window.getComputedStyle(el).opacity !== '0')
+					);
+				},
+				undefined,
+				{ timeout: 3000 }
+			);
+			await page.evaluate(
+				() =>
+					new Promise((resolve) =>
+						requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))
+					)
+			);
+		};
 		for (let z = 0; z < 3; z++) {
 			await modalZoomIn.click();
-			await page.waitForTimeout(250);
+			await waitForModalZoomSettled();
 		}
-		await page
-			.waitForFunction(
-				() => !document.querySelector('[role="dialog"] .leaflet-cluster-anim'),
-				undefined,
-				{ timeout: 1500 }
-			)
-			.catch(() => {});
 
 		const expectedModalMarkerCount = await page.evaluate(() => {
 			const dlg = document.querySelector('[role="dialog"]');
