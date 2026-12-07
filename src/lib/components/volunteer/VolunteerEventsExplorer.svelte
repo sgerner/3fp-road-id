@@ -36,6 +36,7 @@
 		user: _user = null,
 		title = 'Volunteer',
 		description = 'Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in.',
+		emptyDescription = 'Scheduled rides, pop-up shops, workshops, and community shifts appear here as organizers post them.',
 		scopedClub = false,
 		showCreateButton = true,
 		createButtonHref = '/volunteer/new',
@@ -278,6 +279,7 @@
 	);
 	const hasUpcomingEvents = $derived(upcomingEvents.length > 0);
 	const isUnfilteredEmpty = $derived(!hasUpcomingEvents);
+	const heroDescription = $derived(hasUpcomingEvents ? description : emptyDescription);
 	const filteredEvents = $derived(
 		upcomingEvents.filter((e) => {
 			if (normalizedSearch && !e._search.includes(normalizedSearch)) return false;
@@ -527,7 +529,7 @@
 						{/if}
 					</h1>
 					<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
-						{description}
+						{heroDescription}
 					</p>
 				</div>
 

@@ -158,8 +158,13 @@
 						Volunteer <span class="text-secondary-500">by Group.</span>
 					</h1>
 					<p class="m-0 max-w-xl text-lg leading-snug font-medium text-balance sm:text-2xl">
-						Discover upcoming ways to pitch in with local organizers. Each group below is hosting
-						volunteer events—join one or explore everything they have planned.
+						{#if groups.length > 0}
+							Discover upcoming ways to pitch in with local organizers. Each group below is hosting
+							volunteer events—join one or explore everything they have planned.
+						{:else}
+							Local organizers post group volunteer shifts here as events are scheduled. Pitch in
+							through ongoing roles on Get Involved or browse riding groups below.
+						{/if}
 					</p>
 				</div>
 

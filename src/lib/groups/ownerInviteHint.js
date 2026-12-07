@@ -3,6 +3,7 @@ import { isSafeInternalPath } from '#lib/security/navigation.js';
 export const OWNER_INVITE_TTL_MINUTES = 15;
 export const MIN_OWNER_INVITE_TTL_SECONDS = 60;
 export const MAX_OWNER_INVITE_TTL_SECONDS = 60 * 60;
+/** @internal */
 export const OWNER_INVITE_RESEND_CAP_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -72,6 +73,7 @@ export function humanizeGroupSlug(slug) {
 }
 
 /**
+ * @internal
  * Decode an `owner_invite` token's JSON payload solely for non-authoritative UI
  * hints on `/auth/confirm` (displaying club name, pre-filling the invited
  * address, reading the issued TTL in minutes, and detecting when the 24-hour

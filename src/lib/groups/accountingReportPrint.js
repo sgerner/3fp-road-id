@@ -102,6 +102,32 @@ function defaultFormatDate(value) {
 }
 
 /**
+ * Builds an accessible printable financial statement table with a visually hidden caption,
+ * scoped column headers, and scoped account row headers.
+ *
+ * @param {{
+ *   caption: string,
+ *   rowsHtml: string,
+ *   amountHeader?: string
+ * }} params
+ */
+function buildStatementTableHtml({ caption, rowsHtml, amountHeader = 'Amount' }) {
+	return `
+					<table>
+						<caption class="sr-only">${escapeHtml(caption)}</caption>
+						<thead>
+							<tr>
+								<th scope="col">Account</th>
+								<th scope="col" class="amount">${escapeHtml(amountHeader)}</th>
+							</tr>
+						</thead>
+						<tbody>
+							${rowsHtml}
+						</tbody>
+					</table>`;
+}
+
+/**
  * Builds isolated HTML and print styles for Profit & Loss ('pl') and Balance Sheet ('bs') statements.
  *
  * @param {AccountingReportPrintOptions} options
@@ -141,7 +167,7 @@ function buildAccountingReportHtml(options) {
 				.map(
 					(acc) => `
 				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
+					<th scope="row" class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</th>
 					<td class="amount positive">${escapeHtml(formatCents(acc.period_balance_cents))}</td>
 				</tr>
 			`
@@ -153,7 +179,7 @@ function buildAccountingReportHtml(options) {
 				.map(
 					(acc) => `
 				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
+					<th scope="row" class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</th>
 					<td class="amount negative">${escapeHtml(formatCents(acc.period_balance_cents))}</td>
 				</tr>
 			`
@@ -166,11 +192,7 @@ function buildAccountingReportHtml(options) {
 						<span>Money In</span>
 						<span class="total">${escapeHtml(formatCents(report.totals?.income_cents))}</span>
 					</div>
-					<table>
-						<tbody>
-							${incomeRows}
-						</tbody>
-					</table>
+					${buildStatementTableHtml({ caption: 'Money In', rowsHtml: incomeRows })}
 				</div>
 
 				<div class="section">
@@ -178,11 +200,7 @@ function buildAccountingReportHtml(options) {
 						<span>Money Out</span>
 						<span class="total">${escapeHtml(formatCents(report.totals?.expense_cents))}</span>
 					</div>
-					<table>
-						<tbody>
-							${expenseRows}
-						</tbody>
-					</table>
+					${buildStatementTableHtml({ caption: 'Money Out', rowsHtml: expenseRows })}
 				</div>
 
 				<div class="grand-total-row">
@@ -202,7 +220,7 @@ function buildAccountingReportHtml(options) {
 				.map(
 					(acc) => `
 				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
+					<th scope="row" class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</th>
 					<td class="amount">${escapeHtml(formatCents(acc.balance_cents))}</td>
 				</tr>
 			`
@@ -214,7 +232,7 @@ function buildAccountingReportHtml(options) {
 				.map(
 					(acc) => `
 				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
+					<th scope="row" class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</th>
 					<td class="amount negative">${escapeHtml(formatCents(acc.balance_cents))}</td>
 				</tr>
 			`
@@ -226,7 +244,7 @@ function buildAccountingReportHtml(options) {
 				.map(
 					(acc) => `
 				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
+					<th scope="row" class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</th>
 					<td class="amount">${escapeHtml(formatCents(acc.balance_cents))}</td>
 				</tr>
 			`
@@ -234,6 +252,11 @@ function buildAccountingReportHtml(options) {
 				.join('') || `<tr><td colspan="2" class="empty">No equity accounts recorded.</td></tr>`;
 
 		const retainedActivity = retainedActivityCents(report);
+		const equityTableRows = `${equityRows}${
+			retainedActivity !== 0
+				? `<tr><th scope="row" class="code-name">Retained activity</th><td class="amount">${escapeHtml(formatCents(retainedActivity))}</td></tr>`
+				: ''
+		}`;
 
 		const netPosition =
 			(report.totals?.assets_cents || 0) - (report.totals?.liabilities_cents || 0);
@@ -244,11 +267,7 @@ function buildAccountingReportHtml(options) {
 						<span>What We Have (Assets)</span>
 						<span class="total">${escapeHtml(formatCents(report.totals?.assets_cents))}</span>
 					</div>
-					<table>
-						<tbody>
-							${assetRows}
-						</tbody>
-					</table>
+					${buildStatementTableHtml({ caption: 'What We Have (Assets)', rowsHtml: assetRows })}
 				</div>
 
 				<div class="section">
@@ -256,11 +275,7 @@ function buildAccountingReportHtml(options) {
 						<span>What We Owe (Liabilities)</span>
 						<span class="total">${escapeHtml(formatCents(report.totals?.liabilities_cents))}</span>
 					</div>
-					<table>
-						<tbody>
-							${liabilityRows}
-						</tbody>
-					</table>
+					${buildStatementTableHtml({ caption: 'What We Owe (Liabilities)', rowsHtml: liabilityRows })}
 				</div>
 
 				<div class="section">
@@ -268,12 +283,7 @@ function buildAccountingReportHtml(options) {
 						<span>Equity</span>
 						<span class="total">${escapeHtml(formatCents(report.totals?.equity_cents))}</span>
 					</div>
-					<table>
-						<tbody>
-							${equityRows}
-							${retainedActivity !== 0 ? `<tr><td class="code-name">Retained activity</td><td class="amount">${escapeHtml(formatCents(retainedActivity))}</td></tr>` : ''}
-						</tbody>
-					</table>
+					${buildStatementTableHtml({ caption: 'Equity', rowsHtml: equityTableRows })}
 				</div>
 
 				<div class="grand-total-row">
@@ -348,15 +358,45 @@ function buildAccountingReportHtml(options) {
 						font-size: 16px;
 						font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 					}
+					.sr-only {
+						position: absolute;
+						width: 1px;
+						height: 1px;
+						padding: 0;
+						margin: -1px;
+						overflow: hidden;
+						clip: rect(0, 0, 0, 0);
+						white-space: nowrap;
+						border: 0;
+					}
 					table {
 						width: 100%;
 						border-collapse: collapse;
 					}
+					thead th {
+						padding: 6px 0;
+						border-bottom: 1px solid #cbd5e1;
+						font-size: 11px;
+						font-weight: 700;
+						text-transform: uppercase;
+						letter-spacing: 0.05em;
+						color: #64748b;
+						text-align: left;
+					}
+					thead th.amount {
+						text-align: right;
+					}
+					tbody th,
 					td {
 						padding: 8px 0;
 						border-bottom: 1px dashed #e2e8f0;
 						font-size: 14px;
 					}
+					tbody th {
+						font-weight: 400;
+						text-align: left;
+					}
+					tr:last-child th,
 					tr:last-child td {
 						border-bottom: none;
 					}

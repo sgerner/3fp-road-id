@@ -4,13 +4,17 @@
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import { DIRECTORY_STATES_BY_COUNTRY } from '#lib/geo/usStates';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import {
 		applyGroupsUrlState,
 		countAdvancedGroupFilters,
+		createDirectoryUrlSyncController,
+		isFocusInsideContainer,
 		normalizeDirectoryView,
 		parseGroupsUrlState,
-		resolveGroupMapBadge
+		resolveGroupMapBadge,
+		resolveSyncedInputValue
 	} from '#lib/url/directoryUrlState';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -112,46 +116,7 @@
 	let scrollToCardsAfterSearch = $state(false);
 	let scrollNavigationToken = 0;
 
-	/** @type {ReturnType<typeof setTimeout> | undefined} */
-	let applyTimer;
-	let hasPendingApply = false;
-	/** @type {string | null} */
-	let activeGotoTarget = null;
-	let activeGotoToken = 0;
-	let gotoRequestSeq = 0;
-
-	function cancelPendingApply() {
-		clearTimeout(applyTimer);
-		applyTimer = undefined;
-		hasPendingApply = false;
-	}
-
-	function clearActiveGoto() {
-		activeGotoTarget = null;
-		activeGotoToken = 0;
-	}
-
-	/**
-	 * @param {HTMLInputElement | null} inputEl
-	 */
-	function isInputFocused(inputEl) {
-		return Boolean(
-			inputEl && typeof document !== 'undefined' && document.activeElement === inputEl
-		);
-	}
-
-	/**
-	 * @param {string} currentValue
-	 * @param {string} nextValue
-	 * @param {HTMLInputElement | null} inputEl
-	 * @param {boolean} forceInputs
-	 */
-	function resolveSyncedInputValue(currentValue, nextValue, inputEl, forceInputs) {
-		if (forceInputs) return nextValue;
-		if (isInputFocused(inputEl)) return currentValue;
-		if (nextValue && currentValue.trim() === nextValue) return currentValue;
-		return nextValue;
-	}
+	const urlSync = createDirectoryUrlSyncController({ goto });
 
 	/**
 	 * @param {{ forceInputs?: boolean }} [options]
@@ -195,52 +160,35 @@
 	}
 
 	beforeNavigate((navigation) => {
-		if (navigation.type !== 'goto') {
+		urlSync.handleBeforeNavigate(navigation, () => {
 			scrollNavigationToken += 1;
 			scrollToCardsAfterSearch = false;
-			cancelPendingApply();
-			clearActiveGoto();
-		}
+		});
 	});
 
 	afterNavigate((navigation) => {
-		if (navigation.type === 'goto') {
-			if (activeGotoTarget !== null && navigation.to?.url) {
-				const committedTarget = `${navigation.to.url.pathname}${navigation.to.url.search}`;
-				if (committedTarget === activeGotoTarget) {
-					clearActiveGoto();
-				}
-			}
-			return;
-		}
-		scrollNavigationToken += 1;
-		scrollToCardsAfterSearch = false;
-		cancelPendingApply();
-		clearActiveGoto();
-		syncStateFromServer({ forceInputs: true });
+		urlSync.handleAfterNavigate(navigation, () => {
+			scrollNavigationToken += 1;
+			scrollToCardsAfterSearch = false;
+			syncStateFromServer({ forceInputs: true });
+		});
 	});
 
 	$effect(() => {
 		// Track server filter payload and URL search params
 		void data.filters;
 		void appPage.url.search;
-		if (!hasPendingApply && activeGotoTarget === null) {
+		if (urlSync.canSyncFromServer()) {
 			syncStateFromServer();
 		}
 	});
 
 	onDestroy(() => {
-		clearTimeout(applyTimer);
+		urlSync.destroy();
 	});
 
 	function scheduleApply() {
-		clearTimeout(applyTimer);
-		hasPendingApply = true;
-		applyTimer = setTimeout(() => {
-			hasPendingApply = false;
-			applyTimer = undefined;
-			applyFilters(true);
-		}, 300);
+		urlSync.scheduleApply(() => applyFilters(true));
 	}
 
 	/**
@@ -250,7 +198,7 @@
 		if (!Number.isFinite(p) || navigating.to !== null) return;
 		if (p < page && page <= 1) return;
 		if (p > page && page >= totalPages) return;
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const nextPage = Math.min(Math.max(Math.trunc(p), 1), totalPages);
 		if (nextPage === page) {
 			const currentUrlPage = parseGroupsUrlState(new URL(window.location.href).searchParams).page;
@@ -270,72 +218,45 @@
 	 * }} [options]
 	 */
 	function applyFilters(resetPage = true, options = {}) {
-		let gotoToken = 0;
-		try {
-			const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
-			cancelPendingApply();
-			const token = ++scrollNavigationToken;
-			scrollToCardsAfterSearch = false;
-			if (resetPage) page = 1;
+		const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
+		const token = ++scrollNavigationToken;
+		scrollToCardsAfterSearch = false;
+		if (resetPage) page = 1;
 
-			const currentUrl = new URL(window.location.href);
-			const baseUrl =
-				activeGotoTarget !== null ? new URL(activeGotoTarget, currentUrl.origin) : currentUrl;
+		return urlSync.navigate(
+			(baseUrl) => {
+				const nextView = viewOverride !== undefined ? viewOverride : view;
+				let nextSort = '';
+				if (sortOverride !== undefined) {
+					nextSort = sortOverride;
+				} else if ((country || '').trim() || (state_region || '').trim()) {
+					nextSort = '';
+				} else if (sort === 'name' && baseUrl.searchParams.get('sort') === 'name') {
+					nextSort = 'name';
+				}
 
-			const nextView = viewOverride !== undefined ? viewOverride : view;
-			let nextSort = '';
-			if (sortOverride !== undefined) {
-				nextSort = sortOverride;
-			} else if ((country || '').trim() || (state_region || '').trim()) {
-				nextSort = '';
-			} else if (sort === 'name' && baseUrl.searchParams.get('sort') === 'name') {
-				nextSort = 'name';
-			}
-
-			const nextUrl = applyGroupsUrlState(baseUrl, {
-				q,
-				country,
-				state_region,
-				group_type_ids,
-				skill_level_ids,
-				audience_focus_ids,
-				riding_discipline_ids,
-				sort: nextSort,
-				view: nextView,
-				page
-			});
-
-			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
-			const baselineTarget = activeGotoTarget ?? currentTarget;
-			const target = `${nextUrl.pathname}${nextUrl.search}`;
-			if (target === baselineTarget) return false;
-
-			gotoToken = ++gotoRequestSeq;
-			activeGotoToken = gotoToken;
-			activeGotoTarget = target;
-
-			void Promise.resolve(goto(target, { replace, reset: false })).then(
-				() => {
-					if (gotoToken === activeGotoToken) {
-						clearActiveGoto();
-					}
+				return applyGroupsUrlState(baseUrl, {
+					q,
+					country,
+					state_region,
+					group_type_ids,
+					skill_level_ids,
+					audience_focus_ids,
+					riding_discipline_ids,
+					sort: nextSort,
+					view: nextView,
+					page
+				});
+			},
+			{
+				replace,
+				onSettled: () => {
 					if (scrollToCards && token === scrollNavigationToken) {
 						scrollToCardsAfterSearch = true;
 					}
-				},
-				() => {
-					if (gotoToken === activeGotoToken) {
-						clearActiveGoto();
-					}
 				}
-			);
-			return true;
-		} catch {
-			if (gotoToken && gotoToken === activeGotoToken) {
-				clearActiveGoto();
 			}
-			return false;
-		}
+		);
 	}
 
 	/**
@@ -347,38 +268,29 @@
 	}
 
 	function flushSearch() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
 	function clearSearch() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		q = '';
 		applyFilters(true);
 	}
 
 	function handleCountryChange() {
 		state_region = '';
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
 	function handleRegionSelectChange() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		applyFilters(true);
 	}
 
-	function isFocusInsideGroupPagination() {
-		return Boolean(
-			groupPaginationNavEl &&
-			typeof document !== 'undefined' &&
-			document.activeElement instanceof Node &&
-			groupPaginationNavEl.contains(document.activeElement)
-		);
-	}
-
 	function scrollToGroupCards() {
-		if (!groupCardsEl || isFocusInsideGroupPagination()) return;
+		if (!groupCardsEl || isFocusInsideContainer(groupPaginationNavEl)) return;
 		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 		groupCardsEl.scrollIntoView({
 			behavior: reduceMotion ? 'instant' : 'smooth',
@@ -387,14 +299,14 @@
 	}
 
 	function handleSearchButtonClick() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		if (!applyFilters(true, { scrollToCards: true })) {
 			scrollToCardsAfterSearch = true;
 		}
 	}
 
 	function toggleMapView() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const nextView = view === 'map' ? 'list' : 'map';
 		if (nextView !== 'map') {
 			showMapLightbox = false;
@@ -407,7 +319,7 @@
 	 * @param {string} nextSort
 	 */
 	function setSortMode(nextSort) {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		if (nextSort === 'proximity') {
 			country = '';
 			state_region = '';
@@ -420,7 +332,7 @@
 	}
 
 	function clearAll() {
-		cancelPendingApply();
+		urlSync.cancelPendingApply();
 		const shouldDisableProximity = Boolean(data.proximityActive || country || state_region);
 		q = '';
 		country = '';
@@ -515,65 +427,7 @@
 			: `${base} bg-surface-950 text-surface-50 hover:bg-tertiary-500 hover:text-surface-950`;
 	}
 
-	// Country -> State/Region mapping
-	const statesByCountry = {
-		US: [
-			'AL',
-			'AK',
-			'AZ',
-			'AR',
-			'CA',
-			'CO',
-			'CT',
-			'DE',
-			'FL',
-			'GA',
-			'HI',
-			'ID',
-			'IL',
-			'IN',
-			'IA',
-			'KS',
-			'KY',
-			'LA',
-			'ME',
-			'MD',
-			'MA',
-			'MI',
-			'MN',
-			'MS',
-			'MO',
-			'MT',
-			'NE',
-			'NV',
-			'NH',
-			'NJ',
-			'NM',
-			'NY',
-			'NC',
-			'ND',
-			'OH',
-			'OK',
-			'OR',
-			'PA',
-			'RI',
-			'SC',
-			'SD',
-			'TN',
-			'TX',
-			'UT',
-			'VT',
-			'VA',
-			'WA',
-			'WV',
-			'WI',
-			'WY',
-			'DC'
-		],
-		CA: ['AB', 'BC', 'MB', 'NB', 'NL', 'NT', 'NS', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'],
-		AU: ['ACT', 'NSW', 'NT', 'QLD', 'SA', 'TAS', 'VIC', 'WA']
-	};
-	const hasStateList = $derived(!!statesByCountry[country]?.length);
+	const hasStateList = $derived(Boolean(DIRECTORY_STATES_BY_COUNTRY[country]?.length));
 
 	const groupMapItems = $derived(
 		(data.mapPoints || [])
@@ -602,7 +456,7 @@
 		if (!scrollToCardsAfterSearch) return;
 		if (navigating.to !== null) return;
 		scrollToCardsAfterSearch = false;
-		if (isFocusInsideGroupPagination()) return;
+		if (isFocusInsideContainer(groupPaginationNavEl)) return;
 		setTimeout(() => scrollToGroupCards(), 10);
 	});
 
@@ -792,7 +646,7 @@
 
 				<div class="grid grid-cols-2 gap-3">
 					<select
-						class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
+						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 						aria-label="Country"
 						bind:value={country}
 						onchange={handleCountryChange}
@@ -812,27 +666,33 @@
 
 					{#if hasStateList}
 						<select
-							class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:value={state_region}
 							onchange={handleRegionSelectChange}
 						>
 							<option value="">Any Region</option>
-							{#each statesByCountry[country] as st (st)}
+							{#each DIRECTORY_STATES_BY_COUNTRY[country] as st (st)}
 								<option value={st}>{st}</option>
 							{/each}
-							{#if state_region && !statesByCountry[country].includes(state_region)}
+							{#if state_region && !DIRECTORY_STATES_BY_COUNTRY[country].includes(state_region)}
 								<option value={state_region}>{state_region}</option>
 							{/if}
 						</select>
 					{:else}
 						<input
 							type="text"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-700 focus:border-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:this={stateRegionInputEl}
 							bind:value={state_region}
 							oninput={scheduleApply}
+							onkeydown={(event) => {
+								if (event.key === 'Enter') {
+									event.preventDefault();
+									flushSearch();
+								}
+							}}
 							placeholder="State/Region"
 						/>
 					{/if}

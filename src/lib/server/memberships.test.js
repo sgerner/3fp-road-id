@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
@@ -358,6 +359,879 @@ function createInMemorySupabase(tables, options = {}) {
 				}
 			};
 			return builder;
+		},
+
+		async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args = {}) {
+			operations.push({ role, table: fn, mode: 'rpc' });
+			if (role !== 'service') {
+				return {
+					data: null,
+					error: { code: '42501', message: `permission denied for function ${fn}` }
+				};
+			}
+			if (typeof shouldFailOperation === 'function') {
+				const injectedError = shouldFailOperation({
+					role,
+					table: fn,
+					mode: 'rpc',
+					payload: args,
+					filters: []
+				});
+				if (injectedError) {
+					return {
+						data: null,
+						error: typeof injectedError === 'string' ? { message: injectedError } : injectedError
+					};
+				}
+			}
+
+			const ensureTable = (/** @type {string} */ name) => {
+				if (!tables[name]) tables[name] = [];
+				return tables[name];
+			};
+			const cleanTrim = (/** @type {any} */ value) => {
+				if (value === null || value === undefined) return null;
+				const trimmed = String(value).trim();
+				return trimmed || null;
+			};
+			const activeStatuses = ['active', 'past_due', 'paused'];
+			const findActiveMembership = (
+				/** @type {string} */ groupId,
+				/** @type {string} */ userId
+			) => {
+				const matches = ensureTable('group_memberships')
+					.filter(
+						(/** @type {any} */ row) =>
+							row?.group_id === groupId &&
+							row?.user_id === userId &&
+							activeStatuses.includes(row?.status)
+					)
+					.sort((/** @type {any} */ a, /** @type {any} */ b) => {
+						const left = a?.created_at ?? '';
+						const right = b?.created_at ?? '';
+						if (left === right) return 0;
+						return left < right ? 1 : -1;
+					});
+				return matches[0] || null;
+			};
+			const findBilling = (/** @type {string | null} */ membershipId) => {
+				if (!membershipId) return null;
+				return (
+					ensureTable('group_membership_billing').find(
+						(/** @type {any} */ row) => row?.membership_id === membershipId
+					) || null
+				);
+			};
+
+			const nowMs = Date.now();
+			const nowIso = new Date(nowMs).toISOString();
+
+			if (fn === 'claim_group_membership_payment_transition') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				const paymentKey = cleanTrim(args.p_payment_key);
+				const billingType = cleanTrim(args.p_billing_type);
+				if (!groupId || !userId || !paymentKey) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'group_id, user_id, and payment_key are required' }
+					};
+				}
+				if (!billingType || !['recurring', 'one_time'].includes(billingType)) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'billing_type must be recurring or one_time' }
+					};
+				}
+
+				const subId = cleanTrim(args.p_stripe_subscription_id);
+				const piId = cleanTrim(args.p_stripe_payment_intent_id);
+				const chargeId = cleanTrim(args.p_stripe_charge_id);
+				const invoiceId = cleanTrim(args.p_stripe_invoice_id);
+				const csId = cleanTrim(args.p_stripe_checkout_session_id);
+				const expectedSubRaw = cleanTrim(args.p_expected_predecessor_sub_id);
+				const expectedSeq =
+					args.p_expected_predecessor_seq === null || args.p_expected_predecessor_seq === undefined
+						? null
+						: Number(args.p_expected_predecessor_seq);
+				const intervalUnit = cleanTrim(args.p_interval_unit);
+				const amountCents =
+					args.p_amount_cents === null || args.p_amount_cents === undefined
+						? null
+						: Number(args.p_amount_cents);
+				const forceLoser = Boolean(args.p_force_loser);
+
+				const currentMembership = findActiveMembership(groupId, userId);
+				const billing = findBilling(currentMembership?.id || null);
+				const currentSubId = cleanTrim(billing?.stripe_subscription_id);
+
+				const transitions = ensureTable('group_membership_payment_transitions');
+				const winnerRows = transitions.filter(
+					(/** @type {any} */ row) =>
+						row?.group_id === groupId &&
+						row?.user_id === userId &&
+						(row?.resolution === 'winner_pending' || row?.resolution === 'winner_completed')
+				);
+				let latestWinnerSeq = 0;
+				let completedWinnerSeq = 0;
+				for (const row of winnerRows) {
+					const seq = Number(row?.transition_seq) || 0;
+					if (seq > latestWinnerSeq) latestWinnerSeq = seq;
+					if (row?.resolution === 'winner_completed' && seq > completedWinnerSeq) {
+						completedWinnerSeq = seq;
+					}
+				}
+
+				const existing =
+					transitions.find(
+						(/** @type {any} */ row) => row?.group_id === groupId && row?.payment_key === paymentKey
+					) || null;
+
+				if (existing) {
+					if (
+						(subId && !existing.stripe_subscription_id) ||
+						(piId && !existing.stripe_payment_intent_id) ||
+						(chargeId && !existing.stripe_charge_id) ||
+						(invoiceId && !existing.stripe_invoice_id) ||
+						(csId && !existing.stripe_checkout_session_id)
+					) {
+						Object.assign(existing, {
+							stripe_subscription_id: existing.stripe_subscription_id || subId,
+							stripe_payment_intent_id: existing.stripe_payment_intent_id || piId,
+							stripe_charge_id: existing.stripe_charge_id || chargeId,
+							stripe_invoice_id: existing.stripe_invoice_id || invoiceId,
+							stripe_checkout_session_id: existing.stripe_checkout_session_id || csId,
+							updated_at: nowIso
+						});
+					}
+
+					const resolvedMembershipId = currentMembership?.id || existing.membership_id || null;
+					if (existing.resolution === 'winner_completed') {
+						if (
+							Number(existing.transition_seq || 0) < latestWinnerSeq ||
+							(subId && currentSubId !== subId)
+						) {
+							return {
+								data: structuredClone({
+									outcome: 'superseded_historical_winner',
+									transition: existing,
+									membership_id: resolvedMembershipId,
+									current_subscription_id: currentSubId,
+									completed_seq: completedWinnerSeq
+								}),
+								error: null
+							};
+						}
+						return {
+							data: structuredClone({
+								outcome: 'already_completed_winner',
+								transition: existing,
+								membership_id: resolvedMembershipId,
+								current_subscription_id: currentSubId,
+								completed_seq: completedWinnerSeq
+							}),
+							error: null
+						};
+					}
+					if (existing.resolution === 'winner_pending') {
+						return {
+							data: structuredClone({
+								outcome: 'winner_pending',
+								transition: existing,
+								membership_id: resolvedMembershipId,
+								current_subscription_id: currentSubId,
+								completed_seq: completedWinnerSeq
+							}),
+							error: null
+						};
+					}
+					if (existing.resolution === 'loser_pending') {
+						return {
+							data: structuredClone({
+								outcome: 'loser_pending',
+								transition: existing,
+								membership_id: resolvedMembershipId,
+								current_subscription_id: currentSubId,
+								completed_seq: completedWinnerSeq
+							}),
+							error: null
+						};
+					}
+					return {
+						data: structuredClone({
+							outcome: 'already_reconciled_loser',
+							transition: existing,
+							membership_id: resolvedMembershipId,
+							current_subscription_id: currentSubId,
+							completed_seq: completedWinnerSeq
+						}),
+						error: null
+					};
+				}
+
+				if (
+					subId &&
+					winnerRows.some(
+						(/** @type {any} */ row) =>
+							row?.observed_predecessor_sub_id === subId ||
+							row?.expected_predecessor_sub_id === subId
+					)
+				) {
+					return {
+						data: structuredClone({
+							outcome: 'superseded_historical_winner',
+							transition: null,
+							membership_id: currentMembership?.id || null,
+							current_subscription_id: currentSubId,
+							completed_seq: completedWinnerSeq
+						}),
+						error: null
+					};
+				}
+
+				let activeWinner =
+					transitions.find(
+						(/** @type {any} */ row) =>
+							row?.group_id === groupId &&
+							row?.user_id === userId &&
+							row?.resolution === 'winner_pending'
+					) || null;
+				/** @type {string | null} */
+				let reclaimedZeroPredecessorSub = null;
+				if (activeWinner && activeWinner.billing_type === 'zero') {
+					const updatedMs = Date.parse(activeWinner.updated_at || activeWinner.created_at || '');
+					if (Number.isFinite(updatedMs) && updatedMs < nowMs - 5 * 60 * 1000) {
+						reclaimedZeroPredecessorSub = cleanTrim(activeWinner.observed_predecessor_sub_id);
+						tables.group_membership_payment_transitions = transitions.filter(
+							(/** @type {any} */ row) => row?.id !== activeWinner.id
+						);
+						activeWinner = null;
+					}
+				}
+
+				const effectiveCurrentSub = currentSubId || reclaimedZeroPredecessorSub;
+				const isSameCurrentSub = Boolean(subId && currentSubId === subId);
+				let isLoser = false;
+				/** @type {string | null} */
+				let loserReason = null;
+
+				if (forceLoser) {
+					isLoser = true;
+					loserReason = 'forced_stale_or_conflicting';
+				} else if (activeWinner) {
+					isLoser = true;
+					loserReason = 'concurrent_winner_pending';
+				} else if (
+					!isSameCurrentSub &&
+					expectedSeq !== null &&
+					expectedSeq !== completedWinnerSeq
+				) {
+					isLoser = true;
+					loserReason = 'predecessor_seq_mismatch';
+				} else if (!isSameCurrentSub && expectedSubRaw !== null) {
+					const expectedSub = expectedSubRaw.toLowerCase() === 'none' ? null : expectedSubRaw;
+					if (expectedSub !== currentSubId && expectedSub !== effectiveCurrentSub) {
+						isLoser = true;
+						loserReason = 'predecessor_sub_mismatch';
+					}
+				}
+
+				if (isLoser) {
+					const insertedLoser = {
+						id: `group_membership_payment_transitions_${++idCounter}`,
+						group_id: groupId,
+						user_id: userId,
+						membership_id: currentMembership?.id || null,
+						payment_key: paymentKey,
+						transition_seq: completedWinnerSeq,
+						billing_type: billingType,
+						stripe_subscription_id: subId,
+						stripe_payment_intent_id: piId,
+						stripe_charge_id: chargeId,
+						stripe_invoice_id: invoiceId,
+						stripe_checkout_session_id: csId,
+						expected_predecessor_sub_id: expectedSubRaw,
+						expected_predecessor_seq: expectedSeq,
+						observed_predecessor_sub_id: effectiveCurrentSub,
+						observed_predecessor_seq: completedWinnerSeq,
+						resolution: 'loser_pending',
+						reconciliation_action: loserReason,
+						stripe_refund_id: null,
+						tier_id: args.p_tier_id || null,
+						interval_unit: intervalUnit,
+						amount_cents: amountCents,
+						last_error: null,
+						created_at: nowIso,
+						updated_at: nowIso,
+						completed_at: null
+					};
+					ensureTable('group_membership_payment_transitions').push(insertedLoser);
+					return {
+						data: structuredClone({
+							outcome: 'loser_pending',
+							reason: loserReason,
+							transition: insertedLoser,
+							membership_id: currentMembership?.id || null,
+							current_subscription_id: currentSubId,
+							completed_seq: completedWinnerSeq
+						}),
+						error: null
+					};
+				}
+
+				const observedSub = effectiveCurrentSub !== subId ? effectiveCurrentSub : null;
+				const insertedWinner = {
+					id: `group_membership_payment_transitions_${++idCounter}`,
+					group_id: groupId,
+					user_id: userId,
+					membership_id: currentMembership?.id || null,
+					payment_key: paymentKey,
+					transition_seq: completedWinnerSeq + 1,
+					billing_type: billingType,
+					stripe_subscription_id: subId,
+					stripe_payment_intent_id: piId,
+					stripe_charge_id: chargeId,
+					stripe_invoice_id: invoiceId,
+					stripe_checkout_session_id: csId,
+					expected_predecessor_sub_id: expectedSubRaw,
+					expected_predecessor_seq: expectedSeq,
+					observed_predecessor_sub_id: observedSub,
+					observed_predecessor_seq: completedWinnerSeq,
+					resolution: 'winner_pending',
+					reconciliation_action: null,
+					stripe_refund_id: null,
+					tier_id: args.p_tier_id || null,
+					interval_unit: intervalUnit,
+					amount_cents: amountCents,
+					last_error: null,
+					created_at: nowIso,
+					updated_at: nowIso,
+					completed_at: null
+				};
+				ensureTable('group_membership_payment_transitions').push(insertedWinner);
+				return {
+					data: structuredClone({
+						outcome: 'winner_pending',
+						transition: insertedWinner,
+						membership_id: currentMembership?.id || null,
+						current_subscription_id: currentSubId,
+						completed_seq: completedWinnerSeq
+					}),
+					error: null
+				};
+			}
+
+			if (fn === 'complete_group_membership_payment_transition') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				const paymentKey = cleanTrim(args.p_payment_key);
+				if (!groupId || !userId || !paymentKey) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'group_id, user_id, and payment_key are required' }
+					};
+				}
+
+				const row =
+					ensureTable('group_membership_payment_transitions').find(
+						(/** @type {any} */ entry) =>
+							entry?.group_id === groupId &&
+							entry?.user_id === userId &&
+							entry?.payment_key === paymentKey
+					) || null;
+				if (!row) {
+					return { data: { ok: false, reason: 'not_found' }, error: null };
+				}
+				if (row.resolution === 'winner_completed') {
+					return {
+						data: structuredClone({ ok: true, already_completed: true, transition: row }),
+						error: null
+					};
+				}
+				if (row.resolution !== 'winner_pending') {
+					return {
+						data: structuredClone({ ok: false, reason: 'not_winner_pending', transition: row }),
+						error: null
+					};
+				}
+				Object.assign(row, {
+					resolution: 'winner_completed',
+					membership_id: args.p_membership_id || row.membership_id || null,
+					last_error: null,
+					completed_at: nowIso,
+					updated_at: nowIso
+				});
+				return {
+					data: structuredClone({ ok: true, already_completed: false, transition: row }),
+					error: null
+				};
+			}
+
+			if (fn === 'mark_group_membership_loser_reconciled') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				const paymentKey = cleanTrim(args.p_payment_key);
+				if (!groupId || !userId || !paymentKey) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'group_id, user_id, and payment_key are required' }
+					};
+				}
+				const action = (cleanTrim(args.p_reconciliation_action) || 'reconciled').slice(0, 80);
+				const refundId = cleanTrim(args.p_stripe_refund_id);
+				const errorText = cleanTrim(args.p_error);
+
+				const row =
+					ensureTable('group_membership_payment_transitions').find(
+						(/** @type {any} */ entry) =>
+							entry?.group_id === groupId &&
+							entry?.user_id === userId &&
+							entry?.payment_key === paymentKey
+					) || null;
+				if (!row) {
+					return { data: { ok: false, reason: 'not_found' }, error: null };
+				}
+				if (row.resolution === 'loser_reconciled') {
+					return {
+						data: structuredClone({
+							ok: true,
+							reconciled: true,
+							already_reconciled: true,
+							transition: row
+						}),
+						error: null
+					};
+				}
+				if (row.resolution !== 'loser_pending') {
+					return {
+						data: structuredClone({ ok: false, reason: 'not_loser_pending', transition: row }),
+						error: null
+					};
+				}
+				if (errorText) {
+					Object.assign(row, {
+						stripe_refund_id: refundId || row.stripe_refund_id || null,
+						last_error: errorText.slice(0, 500),
+						updated_at: nowIso
+					});
+					return {
+						data: structuredClone({ ok: true, reconciled: false, transition: row }),
+						error: null
+					};
+				}
+				Object.assign(row, {
+					resolution: 'loser_reconciled',
+					reconciliation_action: action,
+					stripe_refund_id: refundId || row.stripe_refund_id || null,
+					last_error: null,
+					completed_at: nowIso,
+					updated_at: nowIso
+				});
+				return {
+					data: structuredClone({
+						ok: true,
+						reconciled: true,
+						already_reconciled: false,
+						transition: row
+					}),
+					error: null
+				};
+			}
+
+			if (fn === 'reserve_group_membership_zero_transition') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				if (!groupId || !userId) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'group_id and user_id are required' }
+					};
+				}
+				const tierId = args.p_tier_id || null;
+				const intervalUnit = cleanTrim(args.p_interval_unit);
+
+				const currentMembership = findActiveMembership(groupId, userId);
+				const billing = findBilling(currentMembership?.id || null);
+				const currentSubId = cleanTrim(billing?.stripe_subscription_id);
+
+				const transitions = ensureTable('group_membership_payment_transitions');
+				const activeWinner =
+					transitions.find(
+						(/** @type {any} */ row) =>
+							row?.group_id === groupId &&
+							row?.user_id === userId &&
+							row?.resolution === 'winner_pending'
+					) || null;
+
+				if (activeWinner) {
+					if (activeWinner.billing_type !== 'zero') {
+						return {
+							data: {
+								ok: false,
+								reason: 'winner_pending_conflict',
+								current_subscription_id: currentSubId
+							},
+							error: null
+						};
+					}
+					const updatedMs = Date.parse(activeWinner.updated_at || activeWinner.created_at || '');
+					if (
+						(activeWinner.tier_id || null) !== tierId &&
+						(!Number.isFinite(updatedMs) || updatedMs > nowMs - 2 * 60 * 1000)
+					) {
+						return {
+							data: {
+								ok: false,
+								reason: 'winner_pending_conflict',
+								current_subscription_id: currentSubId
+							},
+							error: null
+						};
+					}
+					const priorObservedSub = cleanTrim(activeWinner.observed_predecessor_sub_id);
+					if (currentSubId && priorObservedSub && currentSubId !== priorObservedSub) {
+						return {
+							data: {
+								ok: false,
+								reason: 'predecessor_changed',
+								current_subscription_id: currentSubId
+							},
+							error: null
+						};
+					}
+					const observedSub = priorObservedSub || currentSubId;
+					Object.assign(activeWinner, {
+						membership_id: currentMembership?.id || activeWinner.membership_id || null,
+						observed_predecessor_sub_id: observedSub,
+						tier_id: tierId,
+						interval_unit: intervalUnit,
+						updated_at: nowIso
+					});
+					return {
+						data: structuredClone({
+							ok: true,
+							reused: true,
+							transition: activeWinner,
+							membership: currentMembership,
+							observed_predecessor_sub_id: observedSub
+						}),
+						error: null
+					};
+				}
+
+				let completedSeq = 0;
+				for (const row of transitions) {
+					if (
+						row?.group_id === groupId &&
+						row?.user_id === userId &&
+						row?.resolution === 'winner_completed'
+					) {
+						const seq = Number(row?.transition_seq) || 0;
+						if (seq > completedSeq) completedSeq = seq;
+					}
+				}
+
+				const inserted = {
+					id: `group_membership_payment_transitions_${++idCounter}`,
+					group_id: groupId,
+					user_id: userId,
+					membership_id: currentMembership?.id || null,
+					payment_key: `zero:${randomUUID()}`,
+					transition_seq: completedSeq + 1,
+					billing_type: 'zero',
+					stripe_subscription_id: null,
+					stripe_payment_intent_id: null,
+					stripe_charge_id: null,
+					stripe_invoice_id: null,
+					stripe_checkout_session_id: null,
+					expected_predecessor_sub_id: null,
+					expected_predecessor_seq: null,
+					observed_predecessor_sub_id: currentSubId,
+					observed_predecessor_seq: completedSeq,
+					resolution: 'winner_pending',
+					reconciliation_action: null,
+					stripe_refund_id: null,
+					tier_id: tierId,
+					interval_unit: intervalUnit,
+					amount_cents: 0,
+					last_error: null,
+					created_at: nowIso,
+					updated_at: nowIso,
+					completed_at: null
+				};
+				transitions.push(inserted);
+				return {
+					data: structuredClone({
+						ok: true,
+						reused: false,
+						transition: inserted,
+						membership: currentMembership,
+						observed_predecessor_sub_id: currentSubId
+					}),
+					error: null
+				};
+			}
+
+			if (fn === 'release_group_membership_zero_transition') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				const paymentKey = cleanTrim(args.p_payment_key);
+				if (!groupId || !userId || !paymentKey) {
+					return {
+						data: null,
+						error: { code: '22023', message: 'group_id, user_id, and payment_key are required' }
+					};
+				}
+				const transitions = ensureTable('group_membership_payment_transitions');
+				const row =
+					transitions.find(
+						(/** @type {any} */ entry) =>
+							entry?.group_id === groupId &&
+							entry?.user_id === userId &&
+							entry?.payment_key === paymentKey
+					) || null;
+				if (!row || row.billing_type !== 'zero' || row.resolution !== 'winner_pending') {
+					return { data: { ok: true, released: false }, error: null };
+				}
+				const currentMembership = findActiveMembership(groupId, userId);
+				const billing = findBilling(currentMembership?.id || null);
+				const currentSubId = cleanTrim(billing?.stripe_subscription_id);
+				if (cleanTrim(row.observed_predecessor_sub_id) && !currentSubId) {
+					return {
+						data: { ok: true, released: false, preserved_for_recovery: true },
+						error: null
+					};
+				}
+				tables.group_membership_payment_transitions = transitions.filter(
+					(/** @type {any} */ entry) => entry?.id !== row.id
+				);
+				return { data: { ok: true, released: true }, error: null };
+			}
+
+			if (fn === 'finalize_group_membership_zero_transition') {
+				const groupId = args.p_group_id;
+				const userId = args.p_user_id;
+				const paymentKey = cleanTrim(args.p_payment_key);
+				const tierId = args.p_tier_id || null;
+				if (!groupId || !userId || !paymentKey || !tierId) {
+					return {
+						data: null,
+						error: {
+							code: '22023',
+							message: 'group_id, user_id, payment_key, and tier_id are required'
+						}
+					};
+				}
+				const isOneTime = Boolean(args.p_is_one_time);
+				const intervalUnit = isOneTime ? null : cleanTrim(args.p_interval_unit);
+				const renewsAt = isOneTime ? null : cleanTrim(args.p_renews_at);
+				const rawTargetStatus = cleanTrim(args.p_target_status);
+				const targetStatus =
+					rawTargetStatus &&
+					['active', 'past_due', 'cancelled', 'expired', 'paused'].includes(rawTargetStatus)
+						? rawTargetStatus
+						: 'active';
+				const rawSource = cleanTrim(args.p_source);
+				const source =
+					rawSource && ['online', 'manual_offline'].includes(rawSource) ? rawSource : 'online';
+				const applicationId = args.p_application_id || null;
+				const contactName = cleanTrim(args.p_contact_full_name);
+				const contactEmail = cleanTrim(args.p_contact_email);
+				const contactPhone = cleanTrim(args.p_contact_phone);
+
+				const transitions = ensureTable('group_membership_payment_transitions');
+				const row =
+					transitions.find(
+						(/** @type {any} */ entry) =>
+							entry?.group_id === groupId &&
+							entry?.user_id === userId &&
+							entry?.payment_key === paymentKey
+					) || null;
+				if (!row) {
+					return { data: { ok: false, reason: 'reservation_not_found' }, error: null };
+				}
+
+				const existingMembership = findActiveMembership(groupId, userId);
+				const observedSub = cleanTrim(row.observed_predecessor_sub_id);
+
+				if (row.resolution === 'winner_completed') {
+					return {
+						data: structuredClone({
+							ok: true,
+							already_completed: true,
+							action: cleanTrim(row.reconciliation_action) || 'changed_immediately',
+							membership: existingMembership,
+							superseded_subscription_id: observedSub,
+							transition: row
+						}),
+						error: null
+					};
+				}
+
+				if (row.resolution !== 'winner_pending' || row.billing_type !== 'zero') {
+					return {
+						data: structuredClone({
+							ok: false,
+							reason: 'not_zero_winner_pending',
+							transition: row
+						}),
+						error: null
+					};
+				}
+
+				const existingBilling = findBilling(existingMembership?.id || null);
+				const currentSubId = cleanTrim(existingBilling?.stripe_subscription_id);
+				if (currentSubId && currentSubId !== observedSub) {
+					return {
+						data: {
+							ok: false,
+							reason: 'predecessor_changed',
+							current_subscription_id: currentSubId
+						},
+						error: null
+					};
+				}
+
+				/** @type {any} */
+				let finalMembership = null;
+				let action = 'changed_immediately';
+
+				if (!existingMembership) {
+					action = 'joined';
+					finalMembership = {
+						id: `group_memberships_${++idCounter}`,
+						group_id: groupId,
+						user_id: userId,
+						tier_id: tierId,
+						status: targetStatus,
+						source,
+						started_at: nowIso,
+						renews_at: renewsAt,
+						ends_at: null,
+						cancel_at_period_end: false,
+						interval_unit: intervalUnit,
+						contribution_amount_cents: 0,
+						created_by_owner_id: null,
+						created_from_application_id: applicationId,
+						created_at: nowIso,
+						updated_at: nowIso,
+						...(contactName ? { contact_full_name: contactName } : {}),
+						...(contactEmail ? { contact_email: contactEmail } : {}),
+						...(contactPhone ? { contact_phone: contactPhone } : {})
+					};
+					ensureTable('group_memberships').push(finalMembership);
+				} else {
+					if (observedSub) {
+						const billingStore = ensureTable('group_membership_billing');
+						if (existingBilling) {
+							Object.assign(existingBilling, {
+								stripe_customer_id: existingBilling.stripe_customer_id ?? null,
+								stripe_subscription_id: null,
+								stripe_price_id: null,
+								last_payment_status: 'canceled',
+								next_billing_at: null,
+								updated_at: nowIso
+							});
+						} else {
+							billingStore.push({
+								id: `group_membership_billing_${++idCounter}`,
+								membership_id: existingMembership.id,
+								stripe_customer_id: null,
+								stripe_subscription_id: null,
+								stripe_price_id: null,
+								last_payment_status: 'canceled',
+								next_billing_at: null,
+								created_at: nowIso,
+								updated_at: nowIso
+							});
+						}
+					} else if (existingBilling) {
+						Object.assign(existingBilling, {
+							stripe_subscription_id: null,
+							stripe_price_id: null,
+							next_billing_at: null,
+							updated_at: nowIso
+						});
+					}
+
+					for (const reqRow of ensureTable('group_membership_tier_change_requests')) {
+						if (reqRow?.membership_id === existingMembership.id && reqRow?.status === 'pending') {
+							Object.assign(reqRow, { status: 'cancelled', updated_at: nowIso });
+						}
+					}
+
+					const nextRenewsAt = isOneTime
+						? null
+						: observedSub ||
+							  existingMembership.tier_id !== tierId ||
+							  existingMembership.interval_unit !== intervalUnit ||
+							  !existingMembership.renews_at
+							? renewsAt
+							: existingMembership.renews_at;
+
+					const nextStatus =
+						existingMembership.status === 'active' ? targetStatus : existingMembership.status;
+
+					Object.assign(existingMembership, {
+						tier_id: tierId,
+						status: nextStatus,
+						contribution_amount_cents: 0,
+						renews_at: nextRenewsAt,
+						interval_unit: intervalUnit,
+						cancel_at_period_end: false,
+						ends_at: null,
+						updated_at: nowIso,
+						...(contactName ? { contact_full_name: contactName } : {}),
+						...(contactEmail ? { contact_email: contactEmail } : {}),
+						...(contactPhone ? { contact_phone: contactPhone } : {})
+					});
+					finalMembership = existingMembership;
+				}
+
+				if (applicationId) {
+					for (const appRow of ensureTable('group_membership_applications')) {
+						if (
+							appRow?.id === applicationId &&
+							appRow?.group_id === groupId &&
+							appRow?.user_id === userId &&
+							(appRow?.status === 'approved' || appRow?.status === 'payment_pending')
+						) {
+							Object.assign(appRow, { status: 'completed', updated_at: nowIso });
+						}
+					}
+				}
+
+				Object.assign(row, {
+					resolution: 'winner_completed',
+					reconciliation_action: action,
+					membership_id: finalMembership.id,
+					tier_id: tierId,
+					interval_unit: intervalUnit,
+					last_error: null,
+					completed_at: nowIso,
+					updated_at: nowIso
+				});
+
+				return {
+					data: structuredClone({
+						ok: true,
+						already_completed: false,
+						action,
+						membership: finalMembership,
+						superseded_subscription_id: observedSub,
+						transition: row
+					}),
+					error: null
+				};
+			}
+
+			return {
+				data: null,
+				error: {
+					code: 'PGRST202',
+					message: `Could not find the function public.${fn} in the schema cache`
+				}
+			};
 		}
 	};
 }
@@ -1873,7 +2747,11 @@ test('downgrade boundary (b): Stripe cancel succeeds then DB update fails -> err
 			}
 		],
 		shouldFailOperation({ table, mode }) {
-			if (failBillingUpsert && table === 'group_membership_billing' && mode === 'upsert') {
+			if (
+				failBillingUpsert &&
+				table === 'finalize_group_membership_zero_transition' &&
+				mode === 'rpc'
+			) {
 				return 'database write timeout';
 			}
 			return null;
@@ -3553,9 +4431,9 @@ test('interruption and crash recovery preserve winner exclusivity and finish los
 			}
 			if (
 				failLoserMarkReconciled &&
-				table === 'group_membership_payment_transitions' &&
-				mode === 'update' &&
-				payload?.resolution === 'loser_reconciled'
+				table === 'mark_group_membership_loser_reconciled' &&
+				mode === 'rpc' &&
+				!payload?.p_error
 			) {
 				return 'simulated crash before marking loser reconciled';
 			}
@@ -5619,7 +6497,11 @@ test('finalizeZeroMembershipTransition rolls back atomically on mid-finalization
 			}
 		],
 		shouldFailOperation({ table, mode }) {
-			if (failMembershipUpdateOnce && table === 'group_memberships' && mode === 'update') {
+			if (
+				failMembershipUpdateOnce &&
+				table === 'finalize_group_membership_zero_transition' &&
+				mode === 'rpc'
+			) {
 				return 'simulated crash after billing clear before membership update';
 			}
 			return null;
@@ -6919,4 +7801,148 @@ test('finalizeMembershipPaymentIntent persists final edited contact details even
 	assert.equal(tables.profiles[0].phone, null);
 	// Existing non-blank global email is preserved
 	assert.equal(tables.profiles[0].email, 'user1@example.com');
+});
+
+test('all six membership transition helpers fail closed when serviceSupabase.rpc is missing or returns an RPC error', async () => {
+	const {
+		claimMembershipPaymentTransition,
+		completeMembershipPaymentTransition,
+		markMembershipLoserReconciled,
+		reserveZeroMembershipTransition,
+		releaseZeroMembershipTransition,
+		finalizeZeroMembershipTransition
+	} = await import('./membershipPaymentTransitions.js');
+
+	const nonRpcClient = {
+		from() {
+			throw new Error('non-RPC fallback table query must not be invoked');
+		}
+	};
+
+	const rpcCalls = [
+		() =>
+			claimMembershipPaymentTransition(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				paymentKey: 'sub:sub_fail_closed',
+				billingType: 'recurring'
+			}),
+		() =>
+			completeMembershipPaymentTransition(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				paymentKey: 'sub:sub_fail_closed',
+				membershipId: 'mem_1'
+			}),
+		() =>
+			markMembershipLoserReconciled(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				paymentKey: 'sub:sub_fail_closed'
+			}),
+		() =>
+			reserveZeroMembershipTransition(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				tierId: 'tier_free'
+			}),
+		() =>
+			releaseZeroMembershipTransition(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				paymentKey: 'zero:fail-closed-key'
+			}),
+		() =>
+			finalizeZeroMembershipTransition(nonRpcClient, {
+				groupId: 'group_1',
+				userId: 'user_1',
+				paymentKey: 'zero:fail-closed-key',
+				tierId: 'tier_free'
+			})
+	];
+
+	for (const invoke of rpcCalls) {
+		await assert.rejects(invoke, /Service Supabase client with \.rpc\(\) is required/);
+	}
+
+	// Early no-op for blank keys in releaseZeroMembershipTransition is preserved before calling RPC
+	const blankRelease = await releaseZeroMembershipTransition(nonRpcClient, {
+		groupId: 'group_1',
+		userId: 'user_1',
+		paymentKey: '   '
+	});
+	assert.deepEqual(blankRelease, { ok: true, released: false });
+
+	// RPC errors (including PGRST202 and 42883) fail closed without falling back to table queries
+	for (const rpcError of [
+		{ code: 'PGRST202', message: 'function not found' },
+		{ code: '42883', message: 'undefined_function' },
+		{ code: '42501', message: 'permission denied for function' }
+	]) {
+		const failingRpcClient = {
+			from() {
+				throw new Error('non-RPC fallback table query must not be invoked');
+			},
+			async rpc() {
+				return { data: null, error: rpcError };
+			}
+		};
+
+		await assert.rejects(
+			() =>
+				claimMembershipPaymentTransition(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					paymentKey: 'sub:sub_rpc_err',
+					billingType: 'recurring'
+				}),
+			new RegExp(rpcError.message)
+		);
+		await assert.rejects(
+			() =>
+				completeMembershipPaymentTransition(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					paymentKey: 'sub:sub_rpc_err'
+				}),
+			new RegExp(rpcError.message)
+		);
+		await assert.rejects(
+			() =>
+				markMembershipLoserReconciled(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					paymentKey: 'sub:sub_rpc_err'
+				}),
+			new RegExp(rpcError.message)
+		);
+		await assert.rejects(
+			() =>
+				reserveZeroMembershipTransition(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					tierId: 'tier_free'
+				}),
+			new RegExp(rpcError.message)
+		);
+		await assert.rejects(
+			() =>
+				releaseZeroMembershipTransition(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					paymentKey: 'zero:rpc-err-key'
+				}),
+			new RegExp(rpcError.message)
+		);
+		await assert.rejects(
+			() =>
+				finalizeZeroMembershipTransition(failingRpcClient, {
+					groupId: 'group_1',
+					userId: 'user_1',
+					paymentKey: 'zero:rpc-err-key',
+					tierId: 'tier_free'
+				}),
+			new RegExp(rpcError.message)
+		);
+	}
 });

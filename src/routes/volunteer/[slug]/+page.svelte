@@ -22,6 +22,11 @@
 	import { notifyVolunteerHosts } from '#lib/services/volunteerHostNotifications';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates.js';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
+	import { getTimezoneShortName } from '#lib/calendar/monthGrid';
+	import {
+		isThreeFeetPleaseGroup,
+		THREE_FEET_PLEASE_PUBLIC_HOST_HREF
+	} from '#lib/microsites/threeFeetPlease.js';
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import IconCalendar from '@lucide/svelte/icons/calendar';
@@ -72,6 +77,22 @@
 	const event = $derived(pageData.event ?? {});
 	const eventFinished = $derived(pageData.eventFinished ?? false);
 	const hostGroup = $derived(pageData.hostGroup ?? null);
+	const isFlagshipHostGroup = $derived(isThreeFeetPleaseGroup(hostGroup));
+	const isHostGroupPublished = $derived(Boolean(hostGroup && hostGroup.is_published !== false));
+	const hostProfileHref = $derived(
+		isFlagshipHostGroup
+			? THREE_FEET_PLEASE_PUBLIC_HOST_HREF
+			: isHostGroupPublished && hostGroup?.slug
+				? `/groups/${hostGroup.slug}`
+				: ''
+	);
+	const hostBreadcrumbHref = $derived(
+		isFlagshipHostGroup
+			? THREE_FEET_PLEASE_PUBLIC_HOST_HREF
+			: isHostGroupPublished && hostGroup?.slug
+				? `/volunteer/groups/${hostGroup.slug}`
+				: ''
+	);
 	const eventType = $derived(pageData.eventType ?? null);
 	const customQuestions = $derived(pageData.customQuestions ?? []);
 	const eventQuestions = $derived(customQuestions.filter((question) => !question?.opportunity_id));
@@ -1192,6 +1213,24 @@
 		return start || end || 'Shift timing TBD';
 	}
 
+	function formatShiftTimezoneLabel(shift) {
+		const tz = shift?.timezone || event.timezone;
+		if (!tz) return 'Timezone TBD';
+		const referenceInstant =
+			shift?.starts_at || shift?.ends_at || event.event_start || event.event_end || new Date();
+		return getTimezoneShortName(referenceInstant, tz) || 'Local time';
+	}
+
+	function formatShiftCapacityLabel(approvedCount, cap) {
+		if (cap > 0) {
+			return `${approvedCount}/${cap} spots filled`;
+		}
+		if (approvedCount > 0) {
+			return `${approvedCount} registered`;
+		}
+		return 'Open capacity';
+	}
+
 	function isShiftPast(shift, now = new Date()) {
 		if (eventFinished) return true;
 		const endRaw = shift?.ends_at || shift?.starts_at;
@@ -2231,7 +2270,7 @@
 				? {
 						'@type': 'Organization',
 						name: hostGroup.name,
-						url: buildAbsoluteUrl(page.url.origin, `/groups/${hostGroup.slug}`)
+						url: hostProfileHref ? buildAbsoluteUrl(page.url.origin, hostProfileHref) : undefined
 					}
 				: undefined
 		};
@@ -2310,14 +2349,17 @@
 			</a>
 			<span aria-hidden="true">/</span>
 			<span class="text-surface-50 min-w-0 wrap-anywhere">{seoTitle}</span>
-			{#if hostGroup?.slug}
+			{#if hostBreadcrumbHref && hostGroup?.name}
 				<span aria-hidden="true">·</span>
 				<a
 					class="text-surface-300 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center py-2 wrap-anywhere transition hover:no-underline"
-					href={`/volunteer/groups/${hostGroup.slug}`}
+					href={hostBreadcrumbHref}
 				>
 					{hostGroup.name}
 				</a>
+			{:else if hostGroup?.name}
+				<span aria-hidden="true">·</span>
+				<span class="text-surface-300 wrap-anywhere">{hostGroup.name}</span>
 			{/if}
 		</BreadcrumbNav>
 
@@ -2416,13 +2458,13 @@
 						>
 							{event.title || 'Untitled volunteer event'}
 						</h1>
-						{#if eventType?.description}
-							<p class="m-0 max-w-3xl text-lg leading-snug font-medium sm:text-xl">
-								{eventType.description}
-							</p>
-						{:else if event.summary}
+						{#if event.summary?.trim()}
 							<p class="m-0 max-w-3xl text-lg leading-snug font-medium sm:text-2xl">
-								{event.summary}
+								{event.summary.trim()}
+							</p>
+						{:else if eventType?.description?.trim()}
+							<p class="m-0 max-w-3xl text-lg leading-snug font-medium sm:text-xl">
+								{eventType.description.trim()}
 							</p>
 						{/if}
 					</div>
@@ -2442,16 +2484,16 @@
 							>
 								<span>Edit</span>
 							</a>
-						{:else if hostGroup?.slug}
+						{:else if hostProfileHref}
 							<a
-								href={`/groups/${hostGroup.slug}`}
+								href={hostProfileHref}
 								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								<IconBuilding class="h-4 w-4" />
-								<span>View host profile</span>
+								<span>{isFlagshipHostGroup ? 'Visit 3 Feet Please' : 'View host profile'}</span>
 							</a>
 						{/if}
-						{#if event.status !== 'draft'}
+						{#if event.status !== 'draft' && !eventFinished}
 							<ShareButton
 								title={seoTitle}
 								text={seoDescription}
@@ -2646,13 +2688,13 @@
 				<div
 					class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
 				>
-					{#if showFullOverview || eventDescriptionPlain.length <= TRUNCATE_LIMIT}
+					{#if eventFinished || showFullOverview || eventDescriptionPlain.length <= TRUNCATE_LIMIT}
 						{@html eventDescriptionHtml}
 					{:else}
 						<p>{truncateText(eventDescriptionPlain)}</p>
 					{/if}
 				</div>
-				{#if eventDescriptionPlain.length > TRUNCATE_LIMIT}
+				{#if !eventFinished && eventDescriptionPlain.length > TRUNCATE_LIMIT}
 					<button
 						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:text-surface-950 hover:border-primary-500 mt-6 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
 						type="button"
@@ -2788,7 +2830,7 @@
 							id="roles-shifts-heading"
 							class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
 						>
-							Volunteer roles &amp; shifts
+							{eventFinished ? 'Past roles & shifts' : 'Volunteer roles & shifts'}
 						</h2>
 					</div>
 				</div>
@@ -2870,13 +2912,13 @@
 											<div
 												class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
 											>
-												{#if expandedOpportunityDescriptions.has(opportunity.id) || opportunity.descriptionPlain.length <= TRUNCATE_LIMIT}
+												{#if eventFinished || expandedOpportunityDescriptions.has(opportunity.id) || opportunity.descriptionPlain.length <= TRUNCATE_LIMIT}
 													{@html opportunity.descriptionHtml}
 												{:else}
 													<p>{truncateText(opportunity.descriptionPlain)}</p>
 												{/if}
 											</div>
-											{#if opportunity.descriptionPlain.length > TRUNCATE_LIMIT}
+											{#if !eventFinished && opportunity.descriptionPlain.length > TRUNCATE_LIMIT}
 												<button
 													class="text-primary-500 hover:text-surface-50 mt-2 inline-flex min-h-11 min-w-11 items-center py-2 text-xs font-black tracking-[0.16em] uppercase transition"
 													type="button"
@@ -2896,9 +2938,43 @@
 											<p
 												class="border-surface-800 text-surface-300 m-0 border-t border-b py-4 text-sm"
 											>
-												Organizers will add shift timing soon. Volunteers can still express interest
-												below.
+												{eventFinished
+													? 'No shift times were listed for this role.'
+													: 'Organizers will add shift timing soon. Volunteers can still express interest below.'}
 											</p>
+										{:else if eventFinished}
+											<ul
+												class="border-surface-800 divide-surface-800 m-0 list-none divide-y border-t border-b p-0"
+											>
+												{#each opportunity.shifts as shift (shift.id)}
+													{@const approvedCount = getShiftSignupCount(shift.id)}
+													{@const waitlistedCount = getShiftWaitlistCount(shift.id)}
+													{@const cap = Number(shift.capacity) || 0}
+													{@const shiftTzLabel = formatShiftTimezoneLabel(shift)}
+													<li class="flex flex-col gap-1.5 py-3">
+														<div
+															class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
+														>
+															<p
+																class="text-surface-50 m-0 text-sm leading-snug font-bold uppercase"
+															>
+																{formatShiftRange(shift)}{shiftTzLabel ? ` · ${shiftTzLabel}` : ''}
+															</p>
+															<div
+																class="text-surface-300 shrink-0 text-xs font-bold tracking-[0.12em] uppercase tabular-nums"
+															>
+																<span>{formatShiftCapacityLabel(approvedCount, cap)}</span>
+																{#if waitlistedCount > 0}
+																	<span class="ml-2">{waitlistedCount} waitlisted</span>
+																{/if}
+															</div>
+														</div>
+														{#if shift.notes}
+															<p class="text-surface-300 m-0 text-xs">{shift.notes}</p>
+														{/if}
+													</li>
+												{/each}
+											</ul>
 										{:else}
 											<ul class="m-0 grid list-none gap-4 p-0 md:grid-cols-2">
 												{#each opportunity.shifts as shift (shift.id)}
@@ -2919,9 +2995,9 @@
 																	: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
 															}`}
 															aria-pressed={user && !isSponsorshipPreview ? isSelected : undefined}
-															disabled={eventFinished || isSponsorshipPreview}
+															disabled={isSponsorshipPreview}
 															onclick={() => {
-																if (eventFinished || isSponsorshipPreview) return;
+																if (isSponsorshipPreview) return;
 																if (!user) {
 																	window.dispatchEvent(new CustomEvent('open-login'));
 																	return;
@@ -2962,13 +3038,13 @@
 																			class="m-0 mt-1 flex items-center gap-1 text-[11px] font-bold uppercase opacity-80"
 																		>
 																			<IconClock class="h-3 w-3" />
-																			{shift.timezone || event.timezone || 'Timezone TBD'}
+																			{formatShiftTimezoneLabel(shift)}
 																		</p>
 																	</div>
 																</div>
 																<div class="text-right text-xs font-black uppercase tabular-nums">
 																	<span>
-																		{approvedCount}{cap ? `/${cap}` : ''} spots
+																		{formatShiftCapacityLabel(approvedCount, cap)}
 																	</span>
 																	{#if waitlistedCount > 0}
 																		<p class="m-0 text-[11px]">
@@ -2980,7 +3056,7 @@
 															{#if shift.notes}
 																<p class="m-0 mt-2 text-xs opacity-85">{shift.notes}</p>
 															{/if}
-															{#if !user && !eventFinished && !isSponsorshipPreview}<span
+															{#if !user && !isSponsorshipPreview}<span
 																	class="mt-2 block text-xs font-bold">Sign in to select</span
 																>{/if}
 														</button>
@@ -3216,7 +3292,7 @@
 		{/if}
 
 		<!-- HAVE A QUESTION (collapsible) -->
-		{#if !isSponsorshipPreview && organizerEmail}
+		{#if !eventFinished && !isSponsorshipPreview && organizerEmail}
 			<section
 				class="bg-surface-950 text-surface-50 border-surface-800 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14"
 			>
@@ -3329,7 +3405,7 @@
 					</div>
 				{/if}
 			</section>
-		{:else if !isSponsorshipPreview}
+		{:else if !eventFinished && !isSponsorshipPreview}
 			<section
 				class="bg-surface-950 text-surface-50 border-surface-800 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14"
 			>

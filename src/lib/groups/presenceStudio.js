@@ -23,7 +23,7 @@ const PRESENCE_SOCIAL_KEYS = [
 ];
 const MAX_SERIALIZED_CROP_LENGTH = 14 * 1024 * 1024;
 
-export const PRESENCE_STUDIO_VIEWS = [
+const PRESENCE_STUDIO_VIEWS = [
 	'profile',
 	'builder',
 	'quick',
@@ -34,7 +34,7 @@ export const PRESENCE_STUDIO_VIEWS = [
 	'more'
 ];
 
-export const WEBSITE_LAYER_VIEWS = [
+const WEBSITE_LAYER_VIEWS = [
 	'builder',
 	'quick',
 	'navigation',
