@@ -375,13 +375,35 @@ test('/volunteer/groups loader returns total_event_count and +page.svelte sums f
 	);
 });
 
-test('/volunteer/shifts hides signed-out review banners, anchors highlighted shifts with solid styling, gates Confirm and Reschedule, and uses native cancel dialog', () => {
-	mockPageState.url = new URL('https://3fp.org/volunteer/shifts?shift=42&notice=review_cancel');
-
-	// Signed-out review link must hide the review banner
-	const { body: signedOutBody } = renderComponent(VolunteerShiftsPage, {
+test('/volunteer/shifts renders signed-out review and login banners with returnTo, anchors highlighted shifts with solid styling, gates Confirm and Reschedule, and uses native cancel dialog', () => {
+	// Signed-out review_confirm link renders violet banner and confirm-specific sign-in guidance
+	mockPageState.url = new URL('https://3fp.org/volunteer/shifts?shift=42&notice=review_confirm');
+	const { body: reviewConfirmBody } = renderComponent(VolunteerShiftsPage, {
 		data: {
 			user: null,
+			notice: 'review_confirm',
+			feedback: {
+				type: 'info',
+				message: 'Review your highlighted shift before confirming it.'
+			},
+			highlightedShiftId: 42,
+			upcomingEvents: [],
+			pastEvents: [],
+			confirmWindowHours: 48
+		},
+		form: null
+	});
+	assert.match(reviewConfirmBody, /bg-secondary-500/);
+	assert.match(reviewConfirmBody, /Review your highlighted shift before confirming it\./);
+	assert.match(reviewConfirmBody, /Sign in to confirm your shift/);
+	assert.match(reviewConfirmBody, /Sign in to review shift/);
+
+	// Signed-out review_cancel link renders violet banner and cancel-specific sign-in guidance
+	mockPageState.url = new URL('https://3fp.org/volunteer/shifts?shift=42&notice=review_cancel');
+	const { body: reviewCancelBody } = renderComponent(VolunteerShiftsPage, {
+		data: {
+			user: null,
+			notice: 'review_cancel',
 			feedback: {
 				type: 'info',
 				message: 'Review your highlighted shift before cancelling it.'
@@ -393,8 +415,31 @@ test('/volunteer/shifts hides signed-out review banners, anchors highlighted shi
 		},
 		form: null
 	});
-	assert.doesNotMatch(signedOutBody, /Review your highlighted shift/);
-	assert.match(signedOutBody, /Sign in to see your shifts/);
+	assert.match(reviewCancelBody, /bg-secondary-500/);
+	assert.match(reviewCancelBody, /Review your highlighted shift before cancelling it\./);
+	assert.match(reviewCancelBody, /Sign in to cancel your shift/);
+	assert.match(reviewCancelBody, /Sign in to review shift/);
+
+	// Signed-out login_required link renders violet banner and standard sign-in guidance
+	mockPageState.url = new URL('https://3fp.org/volunteer/shifts?shift=42&notice=login_required');
+	const { body: loginRequiredBody } = renderComponent(VolunteerShiftsPage, {
+		data: {
+			user: null,
+			notice: 'login_required',
+			feedback: {
+				type: 'info',
+				message: 'Please sign in to manage your volunteer shifts.'
+			},
+			highlightedShiftId: 42,
+			upcomingEvents: [],
+			pastEvents: [],
+			confirmWindowHours: 48
+		},
+		form: null
+	});
+	assert.match(loginRequiredBody, /bg-secondary-500/);
+	assert.match(loginRequiredBody, /Please sign in to manage your volunteer shifts\./);
+	assert.match(loginRequiredBody, /Sign in to see your shifts/);
 
 	// Signed-in state with one blocked/non-reschedulable shift and one confirmable/reschedulable highlighted shift
 	const { body: signedInBody } = renderComponent(VolunteerShiftsPage, {
@@ -534,6 +579,7 @@ test('/volunteer/shifts hides signed-out review banners, anchors highlighted shi
 	);
 	assert.match(shiftsSource, /\buse:enhance\b/);
 	assert.match(shiftsSource, /\(prefers-reduced-motion: reduce\)/);
+	assert.match(shiftsSource, /new CustomEvent\('open-login',\s*\{\s*detail:\s*\{\s*returnTo:/);
 });
 
 test('/volunteer/hosted eliminates preset-tonal-* classes, defaults to Upcoming tab alongside Drafts and Past & Cancelled, and hides View/Manage on drafts', () => {
