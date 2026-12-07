@@ -290,7 +290,6 @@ export const actions = {
 		const { user, supabase: requestSupabase } = await requireAdmin(cookies);
 		const formData = await request.formData();
 		const groupId = formData.get('group_id');
-		const method = formData.get('method') || 'email';
 		if (!groupId) return fail(400, { error: 'Missing group id' });
 
 		const supabase = createServiceSupabaseClient();

@@ -98,6 +98,7 @@ function createDeployHarness() {
 		['/etc/3fp/production.env', path.join(etcDir, 'production.env')],
 		['readonly local_health_delay_seconds=2', 'readonly local_health_delay_seconds=0'],
 		['readonly public_health_delay_seconds=5', 'readonly public_health_delay_seconds=0'],
+		['readonly public_verify_delay_seconds=5', 'readonly public_verify_delay_seconds=0'],
 		['sleep 2', 'sleep "${FARIN_MOCK_POLL_SLEEP:-0}"']
 	];
 	let rewrittenScript = originalScript;
@@ -109,6 +110,30 @@ function createDeployHarness() {
 	fs.writeFileSync(path.join(workTree, 'ops/farin/deploy-release.sh'), rewrittenScript, {
 		mode: 0o644
 	});
+	fs.writeFileSync(
+		path.join(workTree, 'ops/farin/verify-host-headers.sh'),
+		`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$*" != *'--connect-url'* && "\${FARIN_MOCK_FAIL_STAGE2_HEADERS:-0}" == '1' ]]; then
+	printf 'FAIL: simulated stage 2 header check failure\\n' >&2
+	exit 1
+fi
+exit 0
+`,
+		{ mode: 0o644 }
+	);
+	fs.writeFileSync(
+		path.join(workTree, 'ops/farin/verify-farin-ingress.sh'),
+		`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$*" != *'--connect-url'* && "\${FARIN_MOCK_FAIL_STAGE2_INGRESS:-0}" == '1' ]]; then
+	printf 'FAIL: simulated stage 2 ingress check failure\\n' >&2
+	exit 1
+fi
+exit 0
+`,
+		{ mode: 0o644 }
+	);
 
 	/**
 	 * @param {string} label
@@ -180,6 +205,11 @@ if (args[0] === 'inspect') {
 	}
 	if (fmt.includes('{{.Image}}')) {
 		process.stdout.write(container.image + '\\n');
+	} else if (fmt.includes('org.opencontainers.image.revision')) {
+		const rev = state.images[container.image]?.labels?.['org.opencontainers.image.revision'] || '';
+		process.stdout.write(rev + '\\n');
+	} else if (fmt.includes('supabase_default')) {
+		process.stdout.write('172.18.0.10\\n');
 	} else if (fmt.includes('.State.Health')) {
 		if (process.env.MOCK_HEALTH_POLL_MARKER) {
 			fs.writeFileSync(process.env.MOCK_HEALTH_POLL_MARKER, '1');
@@ -288,7 +318,12 @@ if (args[0] === 'compose') {
 			process.exit(1);
 		}
 		state.images[state.nextBuildImageId] = {
-			labels: state.nextBuildLabels || { 'org.3fp.service': 'web' }
+			labels: {
+				...(state.nextBuildLabels || { 'org.3fp.service': 'web' }),
+				...(process.env.GIT_COMMIT
+					? { 'org.opencontainers.image.revision': process.env.GIT_COMMIT }
+					: {})
+			}
 		};
 		state.tags['3fp-road-id:farin'] = state.nextBuildImageId;
 		save();
@@ -353,8 +388,9 @@ process.exit(2);
 	/**
 	 * @param {string} deployRef
 	 * @param {string} commitSha
+	 * @param {Record<string, string>} [extraEnv]
 	 */
-	const runDeploy = (deployRef, commitSha) =>
+	const runDeploy = (deployRef, commitSha, extraEnv = {}) =>
 		spawnSync('bash', [sandboxedScriptPath], {
 			input: `${deployRef}\n${commitSha}\n`,
 			encoding: 'utf8',
@@ -362,7 +398,8 @@ process.exit(2);
 				...process.env,
 				PATH: `${binDir}:${process.env.PATH ?? ''}`,
 				MOCK_DOCKER_STATE_FILE: mockStatePath,
-				MOCK_STATE_DIR: stateDir
+				MOCK_STATE_DIR: stateDir,
+				...extraEnv
 			}
 		});
 
@@ -829,6 +866,90 @@ test('deploy-release.sh interruption-safe post-checkout rollback restores farin 
 		assert.equal(afterSigterm.images[interruptedDanglingStage], undefined);
 		assert.ok(afterSigterm.images[activeImage]);
 		assert.ok(afterSigterm.images[rollbackImage]);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh preserves prior_rollback_image and 3fp-road-id:rollback on Stage 2 failure and retry', () => {
+	const harness = createDeployHarness();
+	try {
+		const commit1 = harness.addCommit('commit 1');
+		const commit2 = harness.addCommit('commit 2');
+		const commit3 = harness.addCommit('commit 3 stage 2 failure');
+
+		fs.mkdirSync(harness.stateDir, { recursive: true });
+		fs.writeFileSync(path.join(harness.stateDir, 'last-successful-commit'), `${commit2}\n`);
+
+		const priorRollbackImage = 'sha256:' + '1'.repeat(64);
+		const committedActiveImage = 'sha256:' + '2'.repeat(64);
+		const unpromotedBuildImage = 'sha256:' + '3'.repeat(64);
+		const retryBuildImage = 'sha256:' + '4'.repeat(64);
+
+		harness.writeState({
+			images: {
+				[priorRollbackImage]: {
+					labels: { 'org.3fp.service': 'web', 'org.opencontainers.image.revision': commit1 }
+				},
+				[committedActiveImage]: {
+					labels: { 'org.3fp.service': 'web', 'org.opencontainers.image.revision': commit2 }
+				}
+			},
+			tags: {
+				'3fp-road-id:rollback': priorRollbackImage,
+				'3fp-road-id:farin': committedActiveImage
+			},
+			containers: {
+				'3fp-web': { image: committedActiveImage, health: 'healthy', execHealthy: true }
+			},
+			nextBuildImageId: unpromotedBuildImage,
+			commands: [],
+			events: []
+		});
+
+		// First attempt passes Stage 1 but fails Stage 2: leaves 3fp-web running, preserves state and both rollback images.
+		const stage2Fail = harness.runDeploy('refs/heads/main', commit3, {
+			FARIN_MOCK_FAIL_STAGE2_INGRESS: '1'
+		});
+		assert.equal(stage2Fail.status, 1);
+		assert.equal(harness.readLastSuccessfulCommit(), commit2);
+		const afterStage2Fail = harness.readState();
+		assert.equal(afterStage2Fail.containers['3fp-web'].image, unpromotedBuildImage);
+		assert.equal(afterStage2Fail.tags['3fp-road-id:farin'], unpromotedBuildImage);
+		assert.equal(afterStage2Fail.tags['3fp-road-id:rollback'], committedActiveImage);
+		assert.ok(
+			afterStage2Fail.images[committedActiveImage],
+			'Committed rollback image must remain present after Stage 2 failure'
+		);
+		assert.ok(
+			afterStage2Fail.images[priorRollbackImage],
+			'prior_rollback_image must not be deleted on Stage 2 failure'
+		);
+
+		// Retry after external proxy fix: preserves committedActiveImage as 3fp-road-id:rollback (not unpromotedBuildImage).
+		harness.writeState({
+			...afterStage2Fail,
+			nextBuildImageId: retryBuildImage,
+			commands: [],
+			events: []
+		});
+		const retrySuccess = harness.runDeploy('refs/heads/main', commit3);
+		assert.equal(retrySuccess.status, 0, retrySuccess.stderr);
+		assert.equal(harness.readLastSuccessfulCommit(), commit3);
+		const afterRetry = harness.readState();
+		assert.equal(afterRetry.containers['3fp-web'].image, retryBuildImage);
+		assert.equal(afterRetry.tags['3fp-road-id:farin'], retryBuildImage);
+		assert.equal(
+			afterRetry.tags['3fp-road-id:rollback'],
+			committedActiveImage,
+			'Retry must keep committed image on 3fp-road-id:rollback instead of unpromoted build'
+		);
+		assert.ok(afterRetry.images[committedActiveImage]);
+		assert.equal(
+			afterRetry.images[unpromotedBuildImage],
+			undefined,
+			'Dangling unpromoted build should be pruned after successful promotion'
+		);
 	} finally {
 		harness.cleanup();
 	}

@@ -71,7 +71,125 @@
 	const replyKindLabel = $derived(
 		replyKind === 'bike_valet' ? 'Bike valet coordination' : 'Admin update'
 	);
+	const selectedEligibility = $derived(threadReplyEligibility(selectedThread));
+	const canReplySelected = $derived(selectedEligibility.can_reply);
 	const smsBudget = $derived(measureSmsBudget(message, { appendStopFooter: true }));
+
+	function threadReplyEligibility(thread) {
+		if (!thread) {
+			return {
+				can_reply: false,
+				reason: 'not_subscribed',
+				subscription_status: null,
+				required_category: 'admin_messages'
+			};
+		}
+		if (thread.reply_eligibility && typeof thread.reply_eligibility === 'object') {
+			return thread.reply_eligibility;
+		}
+		const requiredCategory =
+			resolveSmsThreadReplyKind(thread) === 'bike_valet' ? 'bike_valet_messages' : 'admin_messages';
+		const isOpen = String(thread.status || 'open').toLowerCase() === 'open';
+		return {
+			can_reply: isOpen,
+			reason: isOpen ? 'eligible' : 'thread_closed',
+			subscription_status: null,
+			required_category: requiredCategory
+		};
+	}
+
+	function eligibilityBadgeMeta(thread) {
+		const eligibility = threadReplyEligibility(thread);
+		if (eligibility.can_reply) {
+			return {
+				label: 'Open',
+				tone: 'open'
+			};
+		}
+		if (eligibility.reason === 'unsubscribed' || eligibility.reason === 'not_subscribed') {
+			return {
+				label: 'Unsubscribed',
+				tone: 'danger'
+			};
+		}
+		if (eligibility.reason === 'blocked') {
+			return {
+				label: 'Blocked',
+				tone: 'danger'
+			};
+		}
+		if (eligibility.reason === 'paused') {
+			return {
+				label: 'Paused',
+				tone: 'warning'
+			};
+		}
+		if (eligibility.reason === 'category_disabled') {
+			return {
+				label: 'Category off',
+				tone: 'warning'
+			};
+		}
+		return {
+			label: 'Closed',
+			tone: 'muted'
+		};
+	}
+
+	function eligibilityCallout(thread) {
+		const eligibility = threadReplyEligibility(thread);
+		const recipient = participantName(thread) || 'this recipient';
+		const requiredCategoryLabel =
+			eligibility.required_category === 'bike_valet_messages'
+				? 'bike valet SMS messages'
+				: 'admin SMS messages';
+		if (eligibility.reason === 'unsubscribed') {
+			return {
+				title: 'Replies blocked:',
+				body: `Recipient opted out via STOP. Replies stay disabled until ${recipient} texts START or re-enables SMS updates at 3fp.org/profile#sms.`,
+				placeholder: 'Replies unavailable while recipient is unsubscribed',
+				tone: 'danger'
+			};
+		}
+		if (eligibility.reason === 'paused') {
+			return {
+				title: 'Replies paused:',
+				body: `SMS updates are paused for ${recipient}. Replies stay disabled until they re-enable SMS updates at 3fp.org/profile#sms.`,
+				placeholder: 'Replies unavailable while SMS updates are paused',
+				tone: 'warning'
+			};
+		}
+		if (eligibility.reason === 'blocked') {
+			return {
+				title: 'Replies blocked:',
+				body: `SMS delivery is blocked for this number. Replies cannot be queued.`,
+				placeholder: 'Replies unavailable while number is blocked',
+				tone: 'danger'
+			};
+		}
+		if (eligibility.reason === 'category_disabled') {
+			return {
+				title: 'Category off:',
+				body: `${recipient} turned off ${requiredCategoryLabel}. Replies stay disabled until they re-enable that category at 3fp.org/profile#sms.`,
+				placeholder: `Replies unavailable while ${requiredCategoryLabel} are turned off`,
+				tone: 'warning'
+			};
+		}
+		if (eligibility.reason === 'thread_closed') {
+			return {
+				title: 'Conversation closed:',
+				body: `This conversation is closed. Replies stay disabled unless ${recipient} starts a new SMS thread.`,
+				placeholder: 'Replies unavailable on a closed conversation',
+				tone: 'muted'
+			};
+		}
+		return {
+			title: 'Replies blocked:',
+			body: `This number is not subscribed to 3FP SMS updates. Replies stay disabled until ${recipient} opts in at 3fp.org/profile#sms.`,
+			placeholder: 'Replies unavailable while recipient is not subscribed',
+			tone: 'danger'
+		};
+	}
 
 	function participantName(thread) {
 		return sanitizeAccountDisplayName(thread?.participant_name ?? '');
@@ -136,11 +254,18 @@
 		return status === 'failed' || status === 'undelivered';
 	}
 
+	function isCancelledOutbound(sms) {
+		if (sms?.direction !== 'outbound') return false;
+		const status = normalizedOutboundStatus(sms);
+		return status === 'cancelled' || status === 'canceled';
+	}
+
 	function outboundStatusLabel(sms) {
 		const status = normalizedOutboundStatus(sms);
 		if (status === 'queued') return 'Queued';
 		if (status === 'sending') return 'Sending';
 		if (status === 'failed' || status === 'undelivered') return 'Failed';
+		if (status === 'cancelled' || status === 'canceled') return 'Cancelled';
 		if (status === 'delivered') return 'Delivered';
 		if (status === 'auto_reply') return 'Auto-reply';
 		if (status === 'sent') return 'Sent';
@@ -189,7 +314,14 @@
 	}
 
 	async function sendMessage() {
-		if (!selectedThread?.id || !message.trim() || smsBudget.overLimit || sending) return;
+		if (
+			!selectedThread?.id ||
+			!canReplySelected ||
+			!message.trim() ||
+			smsBudget.overLimit ||
+			sending
+		)
+			return;
 		const targetThreadId = selectedThread.id;
 		const submittedBody = message;
 		sending = true;
@@ -438,6 +570,8 @@
 					{#each threads as thread, index (thread.id)}
 						{@const active = selectedThread?.id === thread.id}
 						{@const role = participantRole(thread)}
+						{@const eligibility = threadReplyEligibility(thread)}
+						{@const eligibilityBadge = eligibilityBadgeMeta(thread)}
 						{@const pendingState = threadLatestOutboundState(thread)}
 						{@const threadTimestamp = formatLocalTimestamp(
 							thread.last_activity_at || thread.last_message_at,
@@ -478,9 +612,27 @@
 								<div class="mt-1 truncate text-xs font-bold">
 									{contextTitle(thread)}
 								</div>
-								<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs opacity-85">
+								<div
+									class="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs opacity-90"
+								>
 									<span class="tabular-nums">{formattedPhone(thread)}</span>
-									{#if pendingState === 'Failed'}
+									{#if !eligibility.can_reply}
+										<span
+											class={`px-1.5 py-0.5 text-[0.65rem] font-black tracking-wider uppercase ${
+												eligibilityBadge.tone === 'danger'
+													? 'bg-tertiary-500 text-surface-950'
+													: eligibilityBadge.tone === 'warning'
+														? active
+															? 'border-surface-950 bg-surface-950 text-primary-500 border'
+															: 'border-primary-500 text-primary-500 border'
+														: active
+															? 'bg-surface-950 text-surface-50'
+															: 'border-surface-600 text-surface-200 border'
+											}`}
+										>
+											{eligibilityBadge.label}
+										</span>
+									{:else if pendingState === 'Failed'}
 										<span
 											class="bg-tertiary-500 text-surface-950 px-1.5 py-0.5 text-[0.65rem] font-black tracking-wider uppercase"
 										>
@@ -497,10 +649,10 @@
 											{pendingState}
 										</span>
 									{:else}
-										<span>· {thread.messages?.length || 0} msgs</span>
-									{/if}
-									{#if threadTimestamp}
-										<span class="tabular-nums">· {threadTimestamp}</span>
+										<span class="tabular-nums">
+											{thread.messages?.length || 0} msgs{#if threadTimestamp}
+												· {threadTimestamp}{/if}
+										</span>
 									{/if}
 								</div>
 							</div>
@@ -516,6 +668,8 @@
 				{#if selectedThread}
 					{@const activeRole = participantRole(selectedThread)}
 					{@const activeName = participantName(selectedThread)}
+					{@const activeEligibilityBadge = eligibilityBadgeMeta(selectedThread)}
+					{@const activeCallout = eligibilityCallout(selectedThread)}
 					{@const activeTimestamp = formatLocalTimestamp(
 						selectedThread.last_activity_at || selectedThread.last_message_at,
 						selectedThread.formatted_last_message_at
@@ -539,9 +693,17 @@
 										{threadLabel(selectedThread)}
 									</h2>
 									<span
-										class="bg-primary-500 text-surface-950 px-2.5 py-0.5 text-[0.68rem] font-black tracking-[0.18em] uppercase"
+										class={`px-2.5 py-0.5 text-[0.68rem] font-black tracking-[0.18em] uppercase ${
+											activeEligibilityBadge.tone === 'open'
+												? 'bg-primary-500 text-surface-950'
+												: activeEligibilityBadge.tone === 'danger'
+													? 'bg-tertiary-500 text-surface-950'
+													: activeEligibilityBadge.tone === 'warning'
+														? 'border-primary-500 bg-surface-950 text-primary-500 border-2'
+														: 'border-surface-500 bg-surface-950 text-surface-200 border-2'
+										}`}
 									>
-										{selectedThread.status}
+										{activeEligibilityBadge.label}
 									</span>
 								</div>
 								<p class="text-surface-300 m-0 mt-1 text-xs font-bold tracking-wide">
@@ -572,7 +734,35 @@
 								sms.sent_at || sms.created_at,
 								sms.formatted_timestamp
 							)}
-							{#if sms.direction === 'outbound' && isFailedOutbound(sms)}
+							{#if sms.direction === 'outbound' && isCancelledOutbound(sms)}
+								<div class="flex flex-col items-end">
+									<div
+										class="bg-surface-900 text-surface-50 border-surface-700 border-t-tertiary-500 max-w-[min(38rem,90%)] border border-t-4 p-4"
+									>
+										<div class="text-sm font-medium break-words whitespace-pre-wrap">
+											{sms.body}
+										</div>
+										<div
+											class="border-surface-800 mt-3 flex flex-wrap items-center justify-between gap-4 border-t pt-2 text-[0.68rem] font-bold tracking-wider uppercase"
+										>
+											<div class="flex items-center gap-2">
+												<span class="text-surface-300">3FP</span>
+												<span
+													class="bg-tertiary-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-widest uppercase"
+												>
+													Cancelled
+												</span>
+											</div>
+											{#if msgTimestamp}
+												<span class="text-surface-300 tabular-nums">{msgTimestamp}</span>
+											{/if}
+										</div>
+									</div>
+									<p class="text-surface-300 m-0 mt-1.5 text-xs font-medium">
+										{sms.last_error || 'Cancelled before delivery.'}
+									</p>
+								</div>
+							{:else if sms.direction === 'outbound' && isFailedOutbound(sms)}
 								<div class="flex justify-end">
 									<div
 										class="bg-surface-900 text-surface-50 border-surface-700 border-t-tertiary-500 max-w-[min(38rem,90%)] border border-t-4 p-4"
@@ -599,7 +789,8 @@
 										<div class="mt-3">
 											<button
 												type="button"
-												class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 text-xs font-black tracking-wide uppercase transition"
+												class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
+												disabled={!canReplySelected}
 												onclick={() => restoreFailedMessage(sms)}
 											>
 												Restore to composer
@@ -664,6 +855,34 @@
 							sendMessage();
 						}}
 					>
+						{#if !canReplySelected}
+							<div
+								id="sms-reply-blocked"
+								role="status"
+								class={`bg-surface-950 border-surface-700 border border-t-4 p-3.5 ${
+									activeCallout.tone === 'danger'
+										? 'border-t-tertiary-500'
+										: activeCallout.tone === 'warning'
+											? 'border-t-primary-500'
+											: 'border-t-surface-500'
+								}`}
+							>
+								<p class="text-surface-50 m-0 text-xs leading-relaxed sm:text-sm">
+									<span
+										class={`mr-1.5 font-black tracking-[0.14em] uppercase ${
+											activeCallout.tone === 'danger'
+												? 'text-tertiary-400'
+												: activeCallout.tone === 'warning'
+													? 'text-primary-500'
+													: 'text-surface-200'
+										}`}
+									>
+										{activeCallout.title}
+									</span>
+									{activeCallout.body}
+								</p>
+							</div>
+						{/if}
 						<div class="flex flex-wrap items-center justify-between gap-3">
 							<div class="flex flex-wrap items-center gap-2 text-xs">
 								<span class="text-primary-500 font-bold tracking-[0.22em] uppercase">
@@ -701,11 +920,16 @@
 						<textarea
 							id="sms-reply"
 							bind:this={replyTextarea}
-							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-24 w-full border-2 p-3 text-sm focus:ring-0 focus:outline-none"
+							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-24 w-full border-2 p-3 text-sm focus:ring-0 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
 							bind:value={message}
+							disabled={!canReplySelected || sending}
 							aria-invalid={smsBudget.overLimit}
-							aria-describedby="sms-reply-budget sms-reply-help"
-							placeholder="Write a plain-text reply…"></textarea>
+							aria-describedby={canReplySelected
+								? 'sms-reply-budget sms-reply-help'
+								: 'sms-reply-blocked sms-reply-budget sms-reply-help'}
+							placeholder={canReplySelected
+								? 'Write a plain-text reply…'
+								: activeCallout.placeholder}></textarea>
 						<div class="flex flex-wrap items-center justify-between gap-4">
 							<p id="sms-reply-help" class="text-surface-300 m-0 max-w-xl text-xs">
 								No photos or files. Links must be to 3fp.org.
@@ -716,9 +940,9 @@
 								{/if}
 							</p>
 							<button
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:opacity-50"
+								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
 								type="submit"
-								disabled={sending || !message.trim() || smsBudget.overLimit}
+								disabled={!canReplySelected || sending || !message.trim() || smsBudget.overLimit}
 							>
 								<IconSend class="h-4 w-4" aria-hidden="true" />
 								{sending ? 'Queueing…' : 'Queue reply'}

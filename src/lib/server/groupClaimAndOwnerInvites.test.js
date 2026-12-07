@@ -609,7 +609,6 @@ test('GET and HEAD /groups/[slug]/claim return stateless HTTP 303 redirects to ?
 test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_INVITE_TTL_SECONDS overrides, expires at minute 16, and caps resend renewals at 24 hours', async () => {
 	const invites = await harness.vite.ssrLoadModule('/src/lib/server/groupOwnerInvites.js');
 	assert.equal(invites.DEFAULT_OWNER_INVITE_TTL_SECONDS, 15 * 60);
-	assert.equal(invites.OWNER_INVITE_TTL_MS, 15 * 60 * 1000);
 	assert.equal(invites.resolveOwnerInviteTtlMinutes(), 15);
 	assert.equal(OWNER_INVITE_TTL_MINUTES, 15);
 	assert.equal(invites.OWNER_INVITE_MAX_RESEND_WINDOW_MS, OWNER_INVITE_RESEND_CAP_MS);
@@ -640,7 +639,7 @@ test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_I
 
 	// Redeemable across the 15-minute window including 14m59s boundary
 	for (const elapsedMs of [60 * 1000, 10 * 60 * 1000, 14 * 60 * 1000, (14 * 60 + 59) * 1000]) {
-		const verified = invites.verifyOwnerInviteState(token, {
+		const verified = invites.verifyOwnerInviteEnvelope(token, {
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			userEmail: 'coowner@madisonbikes.org',
@@ -648,21 +647,32 @@ test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_I
 			secretOverride: TEST_SECRET
 		});
 		assert.equal(verified.ok, true, `Expected invite to redeem at ${elapsedMs}ms`);
+		assert.equal(
+			verified.isTokenExpired,
+			false,
+			`Expected invite to be unexpired at ${elapsedMs}ms`
+		);
 		assert.equal(verified.payload.groupName, 'Madison Bikes');
 		assert.equal(verified.payload.origIat, Math.floor(t0 / 1000));
 	}
 
 	// Expired at exact 15m00s and minute 16 for direct redemption (even if hosted OTP link is still alive)
 	for (const expiredElapsedMs of [15 * 60 * 1000, 16 * 60 * 1000]) {
+		const expiredEnvelope = invites.verifyOwnerInviteEnvelope(token, {
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			userEmail: 'coowner@madisonbikes.org',
+			now: t0 + expiredElapsedMs,
+			secretOverride: TEST_SECRET
+		});
 		assert.equal(
-			invites.verifyOwnerInviteState(token, {
-				groupId: 'grp-madison-1',
-				groupSlug: 'madison-bikes-inc-madison-wi',
-				userEmail: 'coowner@madisonbikes.org',
-				now: t0 + expiredElapsedMs,
-				secretOverride: TEST_SECRET
-			}).ok,
-			false,
+			expiredEnvelope.ok,
+			true,
+			`Expected envelope signature valid at ${expiredElapsedMs}ms`
+		);
+		assert.equal(
+			expiredEnvelope.isTokenExpired,
+			true,
 			`Expected invite to expire at ${expiredElapsedMs}ms`
 		);
 	}
@@ -679,28 +689,26 @@ test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_I
 		ttlSecondsOverride: 1800
 	});
 	assert.equal(parseUntrustedOwnerInviteHint(custom30mToken, { now: t0 })?.ttlMinutes, 30);
-	assert.equal(
-		invites.verifyOwnerInviteState(custom30mToken, {
-			groupId: 'grp-madison-1',
-			groupSlug: 'madison-bikes-inc-madison-wi',
-			userEmail: 'coowner@madisonbikes.org',
-			now: t0 + 25 * 60 * 1000,
-			secretOverride: TEST_SECRET,
-			ttlSecondsOverride: 1800
-		}).ok,
-		true
-	);
-	assert.equal(
-		invites.verifyOwnerInviteState(custom30mToken, {
-			groupId: 'grp-madison-1',
-			groupSlug: 'madison-bikes-inc-madison-wi',
-			userEmail: 'coowner@madisonbikes.org',
-			now: t0 + 31 * 60 * 1000,
-			secretOverride: TEST_SECRET,
-			ttlSecondsOverride: 1800
-		}).ok,
-		false
-	);
+	const active30mEnvelope = invites.verifyOwnerInviteEnvelope(custom30mToken, {
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		userEmail: 'coowner@madisonbikes.org',
+		now: t0 + 25 * 60 * 1000,
+		secretOverride: TEST_SECRET,
+		ttlSecondsOverride: 1800
+	});
+	assert.equal(active30mEnvelope.ok, true);
+	assert.equal(active30mEnvelope.isTokenExpired, false);
+	const expired30mEnvelope = invites.verifyOwnerInviteEnvelope(custom30mToken, {
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		userEmail: 'coowner@madisonbikes.org',
+		now: t0 + 31 * 60 * 1000,
+		secretOverride: TEST_SECRET,
+		ttlSecondsOverride: 1800
+	});
+	assert.equal(expired30mEnvelope.ok, true);
+	assert.equal(expired30mEnvelope.isTokenExpired, true);
 
 	// Fresh unused-invite boundary check for OWNER_INVITE_TTL_SECONDS = 3600 near 59 minutes and at/after 60 minutes
 	const custom60mToken = invites.createOwnerInviteState({
@@ -715,30 +723,32 @@ test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_I
 	});
 	assert.equal(parseUntrustedOwnerInviteHint(custom60mToken, { now: t0 })?.ttlMinutes, 60);
 	for (const valid60mElapsedMs of [59 * 60 * 1000, (59 * 60 + 59) * 1000]) {
+		const active60mEnvelope = invites.verifyOwnerInviteEnvelope(custom60mToken, {
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			userEmail: 'coowner@madisonbikes.org',
+			now: t0 + valid60mElapsedMs,
+			secretOverride: TEST_SECRET,
+			ttlSecondsOverride: 3600
+		});
 		assert.equal(
-			invites.verifyOwnerInviteState(custom60mToken, {
-				groupId: 'grp-madison-1',
-				groupSlug: 'madison-bikes-inc-madison-wi',
-				userEmail: 'coowner@madisonbikes.org',
-				now: t0 + valid60mElapsedMs,
-				secretOverride: TEST_SECRET,
-				ttlSecondsOverride: 3600
-			}).ok,
+			active60mEnvelope.ok && !active60mEnvelope.isTokenExpired,
 			true,
 			`Expected 60m override invite to redeem at ${valid60mElapsedMs}ms`
 		);
 	}
 	for (const expired60mElapsedMs of [60 * 60 * 1000, 61 * 60 * 1000]) {
+		const expired60mEnvelope = invites.verifyOwnerInviteEnvelope(custom60mToken, {
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			userEmail: 'coowner@madisonbikes.org',
+			now: t0 + expired60mElapsedMs,
+			secretOverride: TEST_SECRET,
+			ttlSecondsOverride: 3600
+		});
 		assert.equal(
-			invites.verifyOwnerInviteState(custom60mToken, {
-				groupId: 'grp-madison-1',
-				groupSlug: 'madison-bikes-inc-madison-wi',
-				userEmail: 'coowner@madisonbikes.org',
-				now: t0 + expired60mElapsedMs,
-				secretOverride: TEST_SECRET,
-				ttlSecondsOverride: 3600
-			}).ok,
-			false,
+			expired60mEnvelope.ok && expired60mEnvelope.isTokenExpired,
+			true,
 			`Expected 60m override invite to expire at ${expired60mElapsedMs}ms`
 		);
 		assert.equal(
@@ -777,16 +787,15 @@ test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_I
 	});
 
 	// Renewed token minted at 23h50m remains redeemable 12m later (24h02m from t0) within its 15m window
-	assert.equal(
-		invites.verifyOwnerInviteState(renewedToken, {
-			groupId: 'grp-madison-1',
-			groupSlug: 'madison-bikes-inc-madison-wi',
-			userEmail: 'coowner@madisonbikes.org',
-			now: tRenew + 12 * 60 * 1000,
-			secretOverride: TEST_SECRET
-		}).ok,
-		true
-	);
+	const renewedEnvelope = invites.verifyOwnerInviteEnvelope(renewedToken, {
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		userEmail: 'coowner@madisonbikes.org',
+		now: tRenew + 12 * 60 * 1000,
+		secretOverride: TEST_SECRET
+	});
+	assert.equal(renewedEnvelope.ok, true);
+	assert.equal(renewedEnvelope.isTokenExpired, false);
 
 	// Renewal strictly rejected at and after 24 hours from origIat (cannot chain infinitely)
 	const expiredRenewal = invites.verifyOwnerInviteRenewal(renewedToken, {

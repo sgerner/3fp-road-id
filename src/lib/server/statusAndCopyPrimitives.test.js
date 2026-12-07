@@ -467,13 +467,17 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 		);
 	}
 
-	// Guardrail: /groups filter navigation uses SvelteKit 3 reset: false so active input retains focus (WCAG F103)
+	// Guardrail: /groups filter navigation delegates to createDirectoryUrlSyncController with SvelteKit 3 reset: false so active input retains focus (WCAG F103)
 	const groupsSource = readRepoFile('src/routes/groups/+page.svelte');
+	assert.match(groupsSource, /createDirectoryUrlSyncController\(\{\s*goto\s*\}\)/);
+	assert.doesNotMatch(groupsSource, /keepFocus|noScroll/);
+
+	const directoryUrlStateSource = readRepoFile('src/lib/url/directoryUrlState.js');
 	assert.match(
-		groupsSource,
+		directoryUrlStateSource,
 		/goto\(target,\s*\{\s*(?:replace:\s*true|replaceState:\s*true|replace),\s*reset:\s*false\s*\}\)/
 	);
-	assert.doesNotMatch(groupsSource, /keepFocus|noScroll/);
+	assert.doesNotMatch(directoryUrlStateSource, /keepFocus|noScroll/);
 
 	// Guardrail: microsite host layout wrapper resolution remains intact
 	const hostSource = readRepoFile('src/lib/microsites/host.js');

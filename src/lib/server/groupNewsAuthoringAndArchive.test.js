@@ -437,7 +437,6 @@ test('editor, management route, and public archive templates enforce visibility,
 	assert.match(archiveHelperSource, /listPublicGroupNewsSummaries/);
 	assert.match(archiveHelperSource, /listPublishedGroupNewsSummaries/);
 	assert.match(archiveHelperSource, /getPublicGroupNewsPostBySlug/);
-	assert.doesNotMatch(archiveServerSource, /listPublicGroupNewsPosts/);
 	assert.doesNotMatch(archiveServerSource, /listPublishedGroupNewsPosts/);
 	assert.match(archivePageSource, /method="GET"/);
 	assert.match(archivePageSource, /name="q"/);

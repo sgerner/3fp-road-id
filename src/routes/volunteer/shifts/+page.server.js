@@ -1,6 +1,8 @@
 import { redirect, fail } from '@sveltejs/kit';
 import { resolveVerifiedSession } from '#lib/server/session';
+import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { readFormData } from '#lib/server/security';
+import { loadOwnedVolunteerSignupsViaService } from '#lib/server/volunteerShiftActionsCore.js';
 import {
 	shiftActionsHelpers,
 	fetchList,
@@ -298,29 +300,19 @@ function categorizeAssignments(
 export const load = async ({ fetch, cookies, url }) => {
 	const now = new Date();
 	const notice = url.searchParams.get('notice');
+	const normalizedNotice = notice ? notice.toLowerCase() : null;
 	const errorMessage = url.searchParams.get('error');
 	const highlightedShiftId = normalizeId(url.searchParams.get('shift'));
 
 	const feedback = formatFeedback(notice, errorMessage);
 
-	const { user } = await resolveVerifiedSession(cookies);
-	let sessionEmail = user?.email?.toLowerCase?.() ?? null;
-	if (user?.id && !sessionEmail) {
-		const profile = await fetchSingle(fetch, 'profiles', {
-			params: {
-				user_id: `eq.${user.id}`,
-				select: 'email',
-				single: 'true'
-			}
-		}).catch(() => null);
-		sessionEmail = profile?.email?.toLowerCase?.() ?? null;
-	}
-
-	if (!user?.id && !sessionEmail) {
+	const { user, verified } = await resolveVerifiedSession(cookies);
+	if (!verified || !user?.id) {
 		return {
 			user: null,
 			profile: null,
 			feedback,
+			notice: normalizedNotice,
 			highlightedShiftId,
 			upcomingEvents: [],
 			pastEvents: [],
@@ -329,14 +321,41 @@ export const load = async ({ fetch, cookies, url }) => {
 		};
 	}
 
-	/** @type {any} */
-	const filters = [];
-	if (user?.id) filters.push(`volunteer_user_id.eq.${user.id}`);
-	if (sessionEmail) filters.push(`volunteer_email.eq.${sessionEmail}`);
+	const serviceSupabase = createServiceSupabaseClient();
+	let sessionEmail = user?.email?.trim?.().toLowerCase?.() || null;
+	if (!sessionEmail) {
+		if (serviceSupabase) {
+			const { data: profile } = await serviceSupabase
+				.from('profiles')
+				.select('email')
+				.eq('user_id', user.id)
+				.maybeSingle();
+			sessionEmail = profile?.email?.trim?.().toLowerCase?.() || null;
+		} else {
+			const profile = await fetchSingle(fetch, 'profiles', {
+				params: {
+					user_id: `eq.${user.id}`,
+					select: 'email',
+					single: 'true'
+				}
+			}).catch(() => null);
+			sessionEmail = profile?.email?.trim?.().toLowerCase?.() || null;
+		}
+	}
 
-	/** @type {any} */
+	/** @type {any[]} */
 	let signupRows = [];
-	if (filters.length) {
+	if (serviceSupabase) {
+		signupRows = await loadOwnedVolunteerSignupsViaService({
+			serviceSupabase,
+			userId: user.id,
+			sessionEmail
+		});
+	} else {
+		/** @type {string[]} */
+		const filters = [`volunteer_user_id.eq.${user.id}`];
+		if (sessionEmail) filters.push(`volunteer_email.eq.${sessionEmail}`);
+
 		const params = new URLSearchParams();
 		params.set('select', 'id,event_id,volunteer_user_id,volunteer_email');
 		params.set('order', 'created_at.desc');
@@ -345,13 +364,14 @@ export const load = async ({ fetch, cookies, url }) => {
 		signupRows = await fetchList(fetch, 'volunteer-signups', { params });
 	}
 
-	const signups = signupRows.map(normalizeSignup).filter(Boolean);
+	const signups = /** @type {any[]} */ (signupRows.map(normalizeSignup).filter(Boolean));
 	const signupIds = unique(signups.map((signup) => signup.id));
 	if (!signupIds.length) {
 		return {
 			user,
 			profile: null,
 			feedback,
+			notice: normalizedNotice,
 			highlightedShiftId,
 			upcomingEvents: [],
 			pastEvents: [],
@@ -363,25 +383,50 @@ export const load = async ({ fetch, cookies, url }) => {
 	const signupById = new Map(signups.map((signup) => [signup.id, signup]));
 	const eventIds = unique(signups.map((signup) => signup.event_id));
 
-	const [eventsRaw, opportunitiesRaw] = await Promise.all([
-		eventIds.length
-			? fetchList(fetch, 'volunteer-events', {
-					params: {
-						id: `in.(${eventIds.join(',')})`,
-						select:
+	let eventsRaw = [];
+	let opportunitiesRaw = [];
+	if (serviceSupabase) {
+		const [eventsRes, opportunitiesRes] = await Promise.all([
+			eventIds.length
+				? serviceSupabase
+						.from('volunteer_events')
+						.select(
 							'id,slug,title,event_start,event_end,timezone,location_name,location_address,status'
-					}
-				})
-			: Promise.resolve([]),
-		eventIds.length
-			? fetchList(fetch, 'volunteer-opportunities', {
-					params: {
-						event_id: `in.(${eventIds.join(',')})`,
-						select: 'id,event_id,title,description'
-					}
-				})
-			: Promise.resolve([])
-	]);
+						)
+						.in('id', eventIds)
+				: Promise.resolve({ data: [], error: null }),
+			eventIds.length
+				? serviceSupabase
+						.from('volunteer_opportunities')
+						.select('id,event_id,title,description')
+						.in('event_id', eventIds)
+				: Promise.resolve({ data: [], error: null })
+		]);
+		if (eventsRes.error) throw eventsRes.error;
+		if (opportunitiesRes.error) throw opportunitiesRes.error;
+		eventsRaw = eventsRes.data ?? [];
+		opportunitiesRaw = opportunitiesRes.data ?? [];
+	} else {
+		[eventsRaw, opportunitiesRaw] = await Promise.all([
+			eventIds.length
+				? fetchList(fetch, 'volunteer-events', {
+						params: {
+							id: `in.(${eventIds.join(',')})`,
+							select:
+								'id,slug,title,event_start,event_end,timezone,location_name,location_address,status'
+						}
+					})
+				: Promise.resolve([]),
+			eventIds.length
+				? fetchList(fetch, 'volunteer-opportunities', {
+						params: {
+							event_id: `in.(${eventIds.join(',')})`,
+							select: 'id,event_id,title,description'
+						}
+					})
+				: Promise.resolve([])
+		]);
+	}
 
 	const events = eventsRaw.map(normalizeEvent).filter(Boolean);
 	const eventById = new Map(events.map((event) => [/** @type {any} */ (event).id, event]));
@@ -389,39 +434,74 @@ export const load = async ({ fetch, cookies, url }) => {
 	const opportunitiesById = new Map(opportunities.map((op) => [/** @type {any} */ (op).id, op]));
 	const opportunityIds = unique(opportunities.map((op) => /** @type {any} */ (op).id));
 
-	const [shiftRows, assignmentRows] = await Promise.all([
-		opportunityIds.length
-			? fetchList(fetch, 'volunteer-opportunity-shifts', {
-					params: {
-						opportunity_id: `in.(${opportunityIds.join(',')})`,
-						select:
+	let shiftRows = [];
+	let assignmentRows = [];
+	if (serviceSupabase) {
+		const [shiftsRes, assignmentsRes] = await Promise.all([
+			opportunityIds.length
+				? serviceSupabase
+						.from('volunteer_opportunity_shifts')
+						.select(
 							'id,opportunity_id,starts_at,ends_at,timezone,location_name,location_address,capacity,notes'
-					}
-				})
-			: Promise.resolve([]),
-		signupIds.length
-			? fetchList(fetch, 'volunteer-signup-shifts', {
-					params: {
-						signup_id: `in.(${signupIds.join(',')})`,
-						select: 'id,signup_id,shift_id,status,confirmed_at,cancelled_at'
-					}
-				})
-			: Promise.resolve([])
-	]);
+						)
+						.in('opportunity_id', opportunityIds)
+				: Promise.resolve({ data: [], error: null }),
+			signupIds.length
+				? serviceSupabase
+						.from('volunteer_signup_shifts')
+						.select('id,signup_id,shift_id,status,confirmed_at,cancelled_at')
+						.in('signup_id', signupIds)
+				: Promise.resolve({ data: [], error: null })
+		]);
+		if (shiftsRes.error) throw shiftsRes.error;
+		if (assignmentsRes.error) throw assignmentsRes.error;
+		shiftRows = shiftsRes.data ?? [];
+		assignmentRows = assignmentsRes.data ?? [];
+	} else {
+		[shiftRows, assignmentRows] = await Promise.all([
+			opportunityIds.length
+				? fetchList(fetch, 'volunteer-opportunity-shifts', {
+						params: {
+							opportunity_id: `in.(${opportunityIds.join(',')})`,
+							select:
+								'id,opportunity_id,starts_at,ends_at,timezone,location_name,location_address,capacity,notes'
+						}
+					})
+				: Promise.resolve([]),
+			signupIds.length
+				? fetchList(fetch, 'volunteer-signup-shifts', {
+						params: {
+							signup_id: `in.(${signupIds.join(',')})`,
+							select: 'id,signup_id,shift_id,status,confirmed_at,cancelled_at'
+						}
+					})
+				: Promise.resolve([])
+		]);
+	}
 
 	const allShifts = shiftRows.map(normalizeShift).filter(Boolean);
 	const shiftsById = new Map(allShifts.map((shift) => [/** @type {any} */ (shift).id, shift]));
 	const assignments = assignmentRows.map(normalizeAssignment).filter(Boolean);
 
 	const shiftIds = unique(allShifts.map((shift) => /** @type {any} */ (shift).id));
-	const signupCountRows = shiftIds.length
-		? await fetchList(fetch, 'volunteer-signup-shifts', {
+	let signupCountRows = [];
+	if (shiftIds.length) {
+		if (serviceSupabase) {
+			const { data, error } = await serviceSupabase
+				.from('volunteer_signup_shifts')
+				.select('id,shift_id,status,cancelled_at')
+				.in('shift_id', shiftIds);
+			if (error) throw error;
+			signupCountRows = data ?? [];
+		} else {
+			signupCountRows = await fetchList(fetch, 'volunteer-signup-shifts', {
 				params: {
 					shift_id: `in.(${shiftIds.join(',')})`,
 					select: 'id,shift_id,status,cancelled_at'
 				}
-			})
-		: [];
+			});
+		}
+	}
 
 	const signupCounts = new Map();
 	for (const row of signupCountRows) {
@@ -527,6 +607,7 @@ export const load = async ({ fetch, cookies, url }) => {
 		user,
 		profile: null,
 		feedback,
+		notice: normalizedNotice,
 		highlightedShiftId,
 		upcomingEvents: annotatedUpcoming,
 		pastEvents: annotatedPast,
@@ -592,8 +673,9 @@ export const actions = {
 		if (result.reason === 'login_required') {
 			throw redirect(303, `/volunteer/shifts?${buildRedirectParams(result, 'login_required')}`);
 		}
-		return fail(400, {
+		return fail(result.reason === 'forbidden' ? 403 : 400, {
 			error: result.message ?? 'Unable to confirm shift.',
+			reason: result.reason ?? null,
 			assignmentId: normalizeId(assignmentId)
 		});
 	},
@@ -612,8 +694,9 @@ export const actions = {
 		if (result.reason === 'login_required') {
 			throw redirect(303, `/volunteer/shifts?${buildRedirectParams(result, 'login_required')}`);
 		}
-		return fail(400, {
+		return fail(result.reason === 'forbidden' ? 403 : 400, {
 			error: result.message ?? 'Unable to cancel shift.',
+			reason: result.reason ?? null,
 			assignmentId: normalizeId(assignmentId)
 		});
 	},

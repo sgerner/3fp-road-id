@@ -734,6 +734,12 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 	assert.equal(formatContactValue('tel:703-555-0199'), '703-555-0199');
 	assert.equal(formatContactValue(null), '');
 
+	const expectedCoverFallbacks = {
+		immersive: /from-primary-500\/30/,
+		bold: /from-secondary-500\/30/,
+		orbit: /from-primary-500\/25/
+	};
+
 	for (const heroStyle of ['immersive', 'bold', 'orbit']) {
 		const data = buildMicrositeFixture({
 			heroStyle,
@@ -741,6 +747,8 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 		});
 		const rendered = render(MicrositePage, { props: { data } });
 		assert.match(rendered.body, /Reston Bike Club/);
+		assert.match(rendered.body, /<picture\b/);
+		assert.ok(rendered.body.includes('Reston, VA'), `Expected location badge for ${heroStyle}`);
 		assert.ok(rendered.body.includes(EIGHTY_CHAR_BUTTON_LABEL));
 		assert.ok(
 			rendered.body.includes(
@@ -749,6 +757,34 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 			`Expected plain-text URL in How to join fact to render as AutoLinkText anchor for ${heroStyle}`
 		);
 		assert.ok(rendered.body.includes(`href="mailto:${LONG_EMAIL}"`));
+
+		// Gradient and logo fallbacks when cover_photo_url and logo_url are absent
+		const fallbackRendered = render(MicrositePage, {
+			props: { data: buildMicrositeFixture({ heroStyle, withMedia: false }) }
+		});
+		assert.doesNotMatch(fallbackRendered.body, /<picture\b/);
+		assert.match(fallbackRendered.body, expectedCoverFallbacks[heroStyle]);
+		assert.match(fallbackRendered.body, /bg-primary-500 text-primary-contrast-500/);
+		assert.match(fallbackRendered.body, />R<\/span>/);
+
+		// Advocacy hero variants suppress location badge and preserve kicker contract
+		const advocacyRendered = render(MicrositePage, {
+			props: { data: buildMicrositeFixture({ heroStyle, isAdvocacy: true }) }
+		});
+		assert.match(advocacyRendered.body, /3 Feet Please/);
+		assert.equal(
+			advocacyRendered.body.includes('Reston, VA'),
+			false,
+			`Expected advocacy hero to suppress location badge for ${heroStyle}`
+		);
+		if (heroStyle === 'orbit') {
+			assert.equal(advocacyRendered.body.includes('site-advocacy-hero-kicker'), false);
+		} else {
+			assert.match(
+				advocacyRendered.body,
+				/class="site-advocacy-hero-kicker(?:\s[^"]*)?"[^>]*>Safe passing saves lives<\/div>/
+			);
+		}
 	}
 
 	// Gradient cover and monogram logo fallback when cover_photo_url and logo_url are absent
@@ -758,6 +794,78 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 	assert.match(fallbackRendered.body, /from-primary-500\/30/);
 	assert.match(fallbackRendered.body, /bg-primary-500 text-primary-contrast-500/);
 	assert.match(fallbackRendered.body, />R<\/span>/);
+
+	// Linked, unlinked, and unnamed sponsor_items SSR output
+	const sponsorsBase = buildMicrositeFixture({ heroStyle: 'immersive' });
+	const sponsorsBlock = createGroupSiteBlock('sponsors', {
+		overrides: { title: 'Community Partners', body: 'Local shops supporting safe rides.' }
+	});
+	const sponsorsPage = {
+		...sponsorsBase.currentPage,
+		blocks: [...sponsorsBase.currentPage.blocks, sponsorsBlock]
+	};
+	const sponsorsRendered = render(MicrositePage, {
+		props: {
+			data: {
+				site: {
+					...sponsorsBase.site,
+					siteConfig: {
+						...sponsorsBase.site.siteConfig,
+						page_blocks: sponsorsPage.blocks,
+						site_pages: [sponsorsPage],
+						sponsor_items: [
+							{
+								name: 'Desert Cyclery',
+								text: 'Neutral support and repairs',
+								logo: SVG_DATA_LOGO,
+								url: 'https://desertcyclery.example.org'
+							},
+							{
+								name: '',
+								text: 'Unnamed linked supporter',
+								logo: SVG_DATA_LOGO,
+								url: 'https://unnamed-linked.example.org'
+							},
+							{
+								name: 'Neighborhood Coffee',
+								text: 'Post-ride espresso',
+								logo: '',
+								url: ''
+							},
+							{
+								name: '',
+								text: 'Anonymous community donor',
+								logo: '',
+								url: ''
+							}
+						]
+					}
+				},
+				currentPage: sponsorsPage
+			}
+		}
+	});
+	assert.match(
+		sponsorsRendered.body,
+		/<a[^>]*href="https:\/\/desertcyclery\.example\.org"[^>]*class="sponsor-item-link(?:\s[^"]*)?"[\s\S]*?class="sponsor-logo-frame logo-bg-auto(?:\s[^"]*)?"[\s\S]*?alt="Desert Cyclery logo"[\s\S]*?<h3[^>]*class="sponsor-name(?:\s[^"]*)?"[^>]*>Desert Cyclery<\/h3>[\s\S]*?<p[^>]*class="sponsor-text(?:\s[^"]*)?"[^>]*>Neutral support and repairs<\/p>[\s\S]*?sponsor-arrow[\s\S]*?<\/a>/
+	);
+	assert.match(
+		sponsorsRendered.body,
+		/<a[^>]*href="https:\/\/unnamed-linked\.example\.org"[^>]*class="sponsor-item-link(?:\s[^"]*)?"[\s\S]*?alt="Sponsor logo"[\s\S]*?<h3[^>]*class="sponsor-name(?:\s[^"]*)?"[^>]*>https:\/\/unnamed-linked\.example\.org<\/h3>[\s\S]*?sponsor-arrow[\s\S]*?<\/a>/
+	);
+	const unlinkedNamedMatch = sponsorsRendered.body.match(
+		/<div[^>]*class="sponsor-item(?:\s[^"]*)?"[^>]*>[\s\S]*?Neighborhood Coffee[\s\S]*?<\/div>\s*(?:<!--[\s\S]*?-->\s*)*<\/div>/
+	);
+	assert.ok(unlinkedNamedMatch, 'Expected unlinked named sponsor card to render as .sponsor-item');
+	assert.equal(unlinkedNamedMatch[0].includes('sponsor-arrow'), false);
+	const unlinkedUnnamedMatch = sponsorsRendered.body.match(
+		/<div[^>]*class="sponsor-item(?:\s[^"]*)?"[^>]*>[\s\S]*?<h3[^>]*class="sponsor-name(?:\s[^"]*)?"[^>]*>Sponsor<\/h3>[\s\S]*?Anonymous community donor[\s\S]*?<\/div>\s*(?:<!--[\s\S]*?-->\s*)*<\/div>/
+	);
+	assert.ok(
+		unlinkedUnnamedMatch,
+		'Expected unlinked unnamed sponsor card to fall back to "Sponsor"'
+	);
+	assert.equal(unlinkedUnnamedMatch[0].includes('sponsor-arrow'), false);
 
 	// TBAG keeps compact grid modifier class
 	const tbagRendered = render(MicrositePage, {

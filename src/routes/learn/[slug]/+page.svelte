@@ -2,6 +2,7 @@
 	import { tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import { enhanceScrollableTables } from '#lib/components/ui/responsiveTableScroll.js';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -279,85 +280,18 @@
 			block.append(header, pre);
 		});
 
-		/** @type {Array<() => void>} */
-		const overflowUpdaters = [];
-		const resizeObserver =
-			typeof ResizeObserver !== 'undefined'
-				? new ResizeObserver(() => {
-						overflowUpdaters.forEach((fn) => fn());
-					})
-				: null;
-
-		const tables = Array.from(container.querySelectorAll('table'));
-		tables.forEach((table, index) => {
-			if (table.dataset.learnEnhanced === 'true' || table.closest('.learn-table-wrap')) return;
-			table.dataset.learnEnhanced = 'true';
-
-			const headingText = findNearestSectionHeading(table, container);
-			const regionLabel = headingText
-				? `Scrollable table: ${headingText}`
-				: tables.length > 1
-					? `Scrollable table ${index + 1}`
-					: 'Scrollable table';
-
-			const wrap = document.createElement('div');
-			wrap.className = 'learn-table-wrap';
-			wrap.dataset.overflowing = 'false';
-			wrap.dataset.canScrollRight = 'false';
-
-			const cue = document.createElement('div');
-			cue.className = 'learn-table-cue no-print';
-			cue.setAttribute('aria-hidden', 'true');
-			cue.textContent = 'Scroll horizontally for more columns →';
-
-			const scrollBox = document.createElement('div');
-			scrollBox.className = 'learn-table-scroll';
-
-			table.parentNode?.insertBefore(wrap, table);
-			scrollBox.appendChild(table);
-			wrap.append(cue, scrollBox);
-
-			const updateTableOverflow = () => {
-				const maxScrollLeft = scrollBox.scrollWidth - scrollBox.clientWidth;
-				const isOverflowing = maxScrollLeft > 1;
-				const canScrollRight = isOverflowing && scrollBox.scrollLeft < maxScrollLeft - 1;
-				wrap.dataset.overflowing = isOverflowing ? 'true' : 'false';
-				wrap.dataset.canScrollRight = canScrollRight ? 'true' : 'false';
-				cue.textContent = canScrollRight
-					? 'Scroll horizontally for more columns →'
-					: '← Scroll horizontally to view all columns';
-				if (isOverflowing) {
-					scrollBox.setAttribute('tabindex', '0');
-					scrollBox.setAttribute('role', 'region');
-					scrollBox.setAttribute('aria-label', regionLabel);
-				} else {
-					scrollBox.removeAttribute('tabindex');
-					scrollBox.removeAttribute('role');
-					scrollBox.removeAttribute('aria-label');
+		cleanups.push(
+			enhanceScrollableTables(container, {
+				getRegionLabel: (table, index, total) => {
+					const headingText = findNearestSectionHeading(table, container);
+					return headingText
+						? `Scrollable table: ${headingText}`
+						: total > 1
+							? `Scrollable table ${index + 1}`
+							: 'Scrollable table';
 				}
-			};
-
-			scrollBox.addEventListener('scroll', updateTableOverflow, { passive: true });
-			overflowUpdaters.push(updateTableOverflow);
-			resizeObserver?.observe(scrollBox);
-			resizeObserver?.observe(table);
-			updateTableOverflow();
-
-			cleanups.push(() => {
-				scrollBox.removeEventListener('scroll', updateTableOverflow);
-			});
-		});
-
-		const handleWindowResize = () => {
-			overflowUpdaters.forEach((fn) => fn());
-		};
-		if (overflowUpdaters.length) {
-			window.addEventListener('resize', handleWindowResize, { passive: true });
-			cleanups.push(() => window.removeEventListener('resize', handleWindowResize));
-		}
-		if (resizeObserver) {
-			cleanups.push(() => resizeObserver.disconnect());
-		}
+			})
+		);
 
 		return () => {
 			cleanups.forEach((fn) => fn());
@@ -1347,6 +1281,8 @@
 
 	.learn-prose :global(.learn-table-scroll > table) {
 		display: table;
+		width: max-content;
+		min-width: 100%;
 		max-width: none;
 		margin: 0;
 		overflow-x: visible;
@@ -1356,91 +1292,12 @@
 	.learn-prose :global(td) {
 		padding: 0.5rem 0.75rem;
 		border: 1px solid var(--color-surface-800);
+		text-align: left;
+		vertical-align: top;
 	}
 
-	@media (max-width: 639.98px) {
-		.learn-prose :global(table[data-stackable='true']),
-		.learn-prose :global(.learn-table-scroll > table[data-stackable='true']) {
-			display: block;
-			width: 100%;
-			max-width: 100%;
-			overflow-x: visible;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > thead) {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			padding: 0;
-			margin: -1px;
-			overflow: hidden;
-			clip: rect(0, 0, 0, 0);
-			clip-path: inset(50%);
-			white-space: nowrap;
-			border: 0;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > tbody) {
-			display: block;
-			width: 100%;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > tbody > tr),
-		.learn-prose :global(table[data-stackable='true'] > tr) {
-			display: block;
-			width: 100%;
-			max-width: 100%;
-			box-sizing: border-box;
-			border: 2px solid var(--color-surface-800);
-			background: var(--color-surface-950);
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > tbody > tr + tr),
-		.learn-prose :global(table[data-stackable='true'] > tr + tr) {
-			margin-top: 0.75rem;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > tbody > tr > td),
-		.learn-prose :global(table[data-stackable='true'] > tr > td),
-		.learn-prose :global(table[data-stackable='true'] > tbody > tr > th),
-		.learn-prose :global(table[data-stackable='true'] > tr > th) {
-			display: block;
-			width: 100%;
-			max-width: 100%;
-			min-width: 0;
-			box-sizing: border-box;
-			padding: 0.625rem 0.75rem;
-			border: 0;
-			border-bottom: 1px solid var(--color-surface-800);
-			overflow-wrap: anywhere;
-			word-break: break-word;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] > tbody > tr > :last-child),
-		.learn-prose :global(table[data-stackable='true'] > tr > :last-child) {
-			border-bottom: 0;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] td[data-label]::before) {
-			content: attr(data-label);
-			display: block;
-			margin-bottom: 0.25rem;
-			color: var(--color-primary-500);
-			font-size: 0.7rem;
-			font-weight: 800;
-			line-height: 1.35;
-			letter-spacing: 0.14em;
-			text-transform: uppercase;
-			white-space: normal;
-			overflow-wrap: anywhere;
-			word-break: break-word;
-		}
-
-		.learn-prose :global(table[data-stackable='true'] td:empty::after) {
-			content: '\00a0';
-			display: block;
-			min-height: 1.25rem;
-		}
+	.learn-prose :global(th) {
+		font-weight: 700;
 	}
 
 	@media print {

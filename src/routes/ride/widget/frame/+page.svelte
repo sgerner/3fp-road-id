@@ -62,8 +62,8 @@
 		'#f43f5e'
 	];
 
-	let view = $state('list');
-	let hasInitializedView = $state(false);
+	/** @type {'list' | 'calendar' | 'map' | null} */
+	let selectedView = $state(null);
 	/** @type {Record<string, boolean>} */
 	let failedWidgetImageUrls = $state({});
 	/** @param {string} url */
@@ -95,6 +95,10 @@
 	const PAGE_SIZE = 8;
 	/** @type {Record<string, any>} */
 	const config = $derived(data?.config ?? {});
+	const defaultTabView = $derived(
+		['list', 'calendar', 'map'].includes(config?.defaultTab) ? config.defaultTab : 'list'
+	);
+	const view = $derived(selectedView ?? defaultTabView);
 	const rides = $derived((data?.rides ?? []).filter(Boolean));
 	const frameNotice = $derived.by(() => {
 		if (data?.notice && typeof data.notice === 'object') {
@@ -162,8 +166,17 @@
 			const matchesLocation =
 				!locationTokens.length || locationTokens.every((token) => locationHaystack.includes(token));
 
-			const rideDateKey = toEventDateKey(ride?.nextOccurrenceStart, ride?.timezone);
-			const inDateRange = matchesDateRange(rideDateKey, datePreset, customStartDate, customEndDate);
+			const rideOccurrences = getRideOccurrences(ride);
+			const inDateRange = rideOccurrences.length
+				? rideOccurrences.some((occ) =>
+						matchesDateRange(
+							toEventDateKey(occ.start, ride?.timezone),
+							datePreset,
+							customStartDate,
+							customEndDate
+						)
+					)
+				: matchesDateRange('', datePreset, customStartDate, customEndDate);
 
 			return matchesQuery && matchesLocation && inDateRange;
 		})
@@ -217,17 +230,45 @@
 		return countLabel;
 	});
 
-	const datedRides = $derived(
-		filteredRides
-			.map((ride) => {
-				const start = parseRideDate(ride?.nextOccurrenceStart);
+	const datedRides = $derived.by(() => {
+		/** @type {any[]} */
+		const entries = [];
+		const seen = new Set();
+		const activeDateFilter = showFilters && datePreset !== 'anytime';
+
+		for (const ride of filteredRides) {
+			const rideOccurrences = getRideOccurrences(ride);
+			for (const occ of rideOccurrences) {
+				const start = parseRideDate(occ.start);
 				const dateKey = start ? toEventDateKey(start, ride?.timezone) : '';
-				return start && dateKey
-					? { ...ride, _calendarStart: start, _calendarDateKey: dateKey }
-					: null;
-			})
-			.filter(Boolean)
-	);
+				if (!start || !dateKey) continue;
+				if (
+					activeDateFilter &&
+					!matchesDateRange(dateKey, datePreset, customStartDate, customEndDate)
+				) {
+					continue;
+				}
+				const occurrenceKey = `${ride.id ?? ride.slug}:${occ.start}`;
+				if (seen.has(occurrenceKey)) continue;
+				seen.add(occurrenceKey);
+				entries.push({
+					...ride,
+					nextOccurrenceStart: occ.start,
+					nextOccurrenceEnd: occ.end,
+					_calendarStart: start,
+					_calendarDateKey: dateKey,
+					_occurrenceKey: occurrenceKey
+				});
+			}
+		}
+
+		entries.sort(
+			(a, b) =>
+				a._calendarStart.getTime() - b._calendarStart.getTime() ||
+				String(a.title ?? '').localeCompare(String(b.title ?? ''))
+		);
+		return entries;
+	});
 
 	const ridesByDate = $derived(
 		datedRides.reduce((acc, ride) => {
@@ -235,13 +276,42 @@
 			if (!key) return acc;
 			(acc[key] ??= []).push(ride);
 			return acc;
-		}, {})
+		}, /** @type {Record<string, any[]>} */ ({}))
 	);
 
 	const calendarMatrix = $derived(buildMonthGrid(calendarReference, ridesByDate, toCivilDateKey));
 	const calendarHeader = $derived.by(() =>
 		new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' }).format(calendarReference)
 	);
+	const calendarMonthSummary = $derived.by(() => {
+		let scheduledDates = 0;
+		const hostKeys = new Set();
+		for (const week of calendarMatrix) {
+			for (const day of week) {
+				if (!day.inMonth) continue;
+				scheduledDates += day.items.length;
+				for (const item of day.items) {
+					const host =
+						item?.group?.slug ||
+						item?.group?.name ||
+						item?.externalOrganizerName ||
+						item?.rideDetails?.external_organizer_name;
+					if (host) hostKeys.add(String(host).trim().toLowerCase());
+				}
+			}
+		}
+		if (scheduledDates === 0) return '';
+		const parts = [];
+		const scopeLabel =
+			data?.center?.label ||
+			(config.city && config.state ? `${config.city}, ${config.state}` : config.location || '');
+		if (scopeLabel) parts.push(scopeLabel);
+		parts.push(`${scheduledDates} scheduled ${scheduledDates === 1 ? 'date' : 'dates'}`);
+		if (hostKeys.size > 0) {
+			parts.push(`${hostKeys.size} active ${hostKeys.size === 1 ? 'host' : 'hosts'}`);
+		}
+		return parts.join(' · ');
+	});
 
 	const legendEntries = $derived.by(() => {
 		const names = new Set();
@@ -249,15 +319,6 @@
 			names.add(getRideDifficultyLabel(ride));
 		}
 		return Array.from(names).map((name) => ({ name, color: difficultyColor(name) }));
-	});
-
-	$effect(() => {
-		if (hasInitializedView) return;
-		const nextDefaultTab = data?.config?.defaultTab;
-		if (['list', 'calendar', 'map'].includes(nextDefaultTab)) {
-			view = nextDefaultTab;
-		}
-		hasInitializedView = true;
 	});
 
 	$effect(() => {
@@ -272,6 +333,49 @@
 
 	function parseRideDate(value) {
 		return parseCalendarDate(value);
+	}
+
+	/**
+	 * Resolve all scheduled occurrences for a ride from compact `[starts_at, ends_at]` tuples
+	 * with fallback to `nextOccurrenceStart`.
+	 * @param {any} ride
+	 * @returns {Array<{ start: string, end: string | null }>}
+	 */
+	function getRideOccurrences(ride) {
+		if (Array.isArray(ride?.occurrences) && ride.occurrences.length > 0) {
+			/** @type {Array<{ start: string, end: string | null }>} */
+			const normalized = [];
+			for (const entry of ride.occurrences) {
+				if (Array.isArray(entry)) {
+					const start = typeof entry[0] === 'string' ? entry[0].trim() : '';
+					if (start) {
+						normalized.push({
+							start,
+							end: typeof entry[1] === 'string' && entry[1].trim() ? entry[1].trim() : null
+						});
+					}
+				} else if (entry && typeof entry === 'object') {
+					const start = String(entry.starts_at ?? entry.start ?? '').trim();
+					if (start) {
+						const endRaw = entry.ends_at ?? entry.end ?? null;
+						normalized.push({
+							start,
+							end: typeof endRaw === 'string' && endRaw.trim() ? endRaw.trim() : null
+						});
+					}
+				}
+			}
+			if (normalized.length > 0) return normalized;
+		}
+		if (ride?.nextOccurrenceStart) {
+			return [
+				{
+					start: String(ride.nextOccurrenceStart),
+					end: ride?.nextOccurrenceEnd ? String(ride.nextOccurrenceEnd) : null
+				}
+			];
+		}
+		return [];
 	}
 
 	function startOfMonth(date) {
@@ -460,7 +564,7 @@
 						type="button"
 						class:active={view === 'list'}
 						aria-pressed={view === 'list'}
-						onclick={() => (view = 'list')}
+						onclick={() => (selectedView = 'list')}
 					>
 						<IconList class="h-3.5 w-3.5" />
 						List
@@ -469,7 +573,7 @@
 						type="button"
 						class:active={view === 'calendar'}
 						aria-pressed={view === 'calendar'}
-						onclick={() => (view = 'calendar')}
+						onclick={() => (selectedView = 'calendar')}
 					>
 						<IconCalendarRange class="h-3.5 w-3.5" />
 						Calendar
@@ -478,7 +582,7 @@
 						type="button"
 						class:active={view === 'map'}
 						aria-pressed={view === 'map'}
-						onclick={() => (view = 'map')}
+						onclick={() => (selectedView = 'map')}
 					>
 						<IconMap class="h-3.5 w-3.5" />
 						Map
@@ -714,7 +818,12 @@
 				tabindex={-1}
 			>
 				<div class="calendar-head">
-					<h2 id="widget-calendar-heading">{calendarHeader}</h2>
+					<div class="calendar-head-title">
+						<h2 id="widget-calendar-heading">{calendarHeader}</h2>
+						{#if calendarMonthSummary}
+							<span class="calendar-summary-badge">{calendarMonthSummary}</span>
+						{/if}
+					</div>
 					<div class="calendar-nav">
 						<button type="button" onclick={() => changeMonth(-1)} aria-label="Previous month">
 							<IconChevronLeft class="h-4 w-4" />
@@ -740,7 +849,7 @@
 								})}
 							</h3>
 							<ul class="day-rides">
-								{#each day.items as ride (ride.slug)}
+								{#each day.items as ride (ride._occurrenceKey ?? ride.slug)}
 									{@const agendaTzBadge = rideTimezoneBadge(ride)}
 									<li>
 										<a
@@ -1635,6 +1744,23 @@
 		justify-content: space-between;
 		gap: 0.5rem;
 		padding: 0 0.1rem;
+	}
+	.calendar-head-title {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.calendar-summary-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.15rem 0.55rem;
+		font-size: 0.72rem;
+		font-weight: 500;
+		color: var(--widget-text-muted);
+		background: var(--widget-surface);
+		border: 1px solid var(--widget-line);
+		border-radius: 999px;
 	}
 	.calendar-head h2 {
 		margin: 0;

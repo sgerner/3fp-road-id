@@ -4,12 +4,15 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { formatPhoneNumber, normalizeE164PhoneNumber } from '#lib/utils/phone';
 import { sanitizeAccountDisplayName } from '#lib/utils/profileWorkspace';
 import {
+	SMS_CATEGORY_CANCEL_SPECS,
 	SMS_MAX_BODY_LENGTH,
 	SMS_MAX_SEGMENTS,
 	SMS_STOP_FOOTER,
 	buildSmsContextKey,
 	classifySmsKeyword,
+	formatSmsRejectionReason,
 	measureSmsBudget,
+	resolveSmsThreadReplyEligibility,
 	resolveSmsThreadReplyKind,
 	shouldApplySmsStatus,
 	smsSegmentCount,
@@ -20,12 +23,15 @@ import {
 } from '#lib/utils/sms';
 
 export {
+	SMS_CATEGORY_CANCEL_SPECS,
 	SMS_MAX_BODY_LENGTH,
 	SMS_MAX_SEGMENTS,
 	SMS_STOP_FOOTER,
 	buildSmsContextKey,
 	classifySmsKeyword,
+	formatSmsRejectionReason,
 	measureSmsBudget,
+	resolveSmsThreadReplyEligibility,
 	resolveSmsThreadReplyKind,
 	shouldApplySmsStatus,
 	smsSegmentCount,
@@ -57,6 +63,25 @@ function asArray(value) {
 
 function uniqueIds(values) {
 	return Array.from(new Set(asArray(values).map(asId).filter(Boolean)));
+}
+
+const SMS_QUERY_CHUNK_SIZE = 200;
+
+/**
+ * Splits an array into bounded chunks so PostgREST `.in(...)` queries never
+ * exceed URL length limits (HTTP 414).
+ * @template T
+ * @param {T[]} items
+ * @param {number} [chunkSize]
+ * @returns {T[][]}
+ */
+function chunkArray(items, chunkSize = SMS_QUERY_CHUNK_SIZE) {
+	/** @type {T[][]} */
+	const chunks = [];
+	for (let index = 0; index < items.length; index += chunkSize) {
+		chunks.push(items.slice(index, index + chunkSize));
+	}
+	return chunks;
 }
 
 function normalizeSpaceUrl(value) {
@@ -275,6 +300,22 @@ export async function closeSmsThreadsForPhone(supabase, userId, phoneE164) {
 			updated_at: new Date().toISOString()
 		})
 		.eq('user_id', id)
+		.eq('phone_e164', normalizedPhone)
+		.eq('status', 'open')
+		.select('id');
+	if (result.error) throw result.error;
+	return asArray(result.data).length;
+}
+
+export async function closeAllOpenSmsThreadsForPhone(supabase, phoneE164) {
+	const normalizedPhone = normalizeSmsPhone(phoneE164);
+	if (!normalizedPhone) return 0;
+	const result = await supabase
+		.from('sms_threads')
+		.update({
+			status: 'closed',
+			updated_at: new Date().toISOString()
+		})
 		.eq('phone_e164', normalizedPhone)
 		.eq('status', 'open')
 		.select('id');
@@ -789,6 +830,10 @@ export async function handleSignalWireInbound({
 			});
 		}
 		await cancelSmsOutboxForPhone(supabase, fromPhone, 'Cancelled after STOP request.');
+		await closeAllOpenSmsThreadsForPhone(supabase, fromPhone);
+		if (thread?.status === 'open') {
+			thread = { ...thread, status: 'closed' };
+		}
 	} else if (mediaCount > 0) {
 		reply =
 			'3FP: Text messages only are supported. Please use 3fp.org for photos or files. Reply STOP to opt out.';
@@ -828,14 +873,15 @@ export async function handleSignalWireInbound({
 			reply =
 				'3FP: You are re-subscribed to your selected updates. Msg frequency varies. Reply STOP to opt out.';
 		} else {
-			reply = '3FP: To subscribe, sign in at https://3fp.org/profile and choose your SMS updates.';
+			reply =
+				'3FP: To subscribe, sign in at https://3fp.org/profile#sms and choose your SMS updates.';
 		}
 	} else if (!subscription || subscription.status !== 'active') {
 		reply =
-			'3FP: This number is not subscribed. Sign in at https://3fp.org/profile to opt in. Reply HELP for help.';
+			'3FP: This number is not subscribed. Sign in at https://3fp.org/profile#sms to opt in. Reply HELP for help.';
 	} else if (!managerReplyAllowed) {
 		reply =
-			'3FP: Message received, but admin SMS replies are not enabled. Sign in at https://3fp.org/profile to enable admin messages. Reply STOP to opt out.';
+			'3FP: Message received, but admin SMS replies are not enabled. Sign in at https://3fp.org/profile#sms to enable admin messages. Reply STOP to opt out.';
 	} else {
 		reply =
 			'3FP: Message received. A ride or volunteer admin will reply here. Reply STOP to opt out.';
@@ -982,7 +1028,8 @@ export function normalizeSmsOutboxThreadMessage(outboxRow, fallbackThreadId = nu
 		body: String(outboxRow.body ?? ''),
 		status,
 		provider_message_id: cleanText(outboxRow.provider_message_id, 240) || null,
-		provider_status: status === 'failed' ? 'failed' : providerStatus,
+		provider_status:
+			status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : providerStatus,
 		last_error: cleanText(outboxRow.last_error, 500) || null,
 		created_at: createdAt,
 		sent_at: outboxRow.sent_at || null,
@@ -1057,6 +1104,8 @@ export async function loadSmsThreadsForUser(
 	const activityEventsById = new Map();
 	/** @type {Map<string, Record<string, any>>} */
 	const volunteerEventsById = new Map();
+	/** @type {Map<string, Array<Record<string, any>>>} */
+	const subscriptionsByPhone = new Map();
 
 	if (serviceClient && authorizedIds.length > 0) {
 		const authorizedRows = rows.filter((row) => manageableThreadIds.has(row.id));
@@ -1064,37 +1113,64 @@ export async function loadSmsThreadsForUser(
 		const signupIds = uniqueIds(authorizedRows.map((row) => row.volunteer_signup_id));
 		const activityIds = uniqueIds(authorizedRows.map((row) => row.activity_event_id));
 		const volunteerEventIds = uniqueIds(authorizedRows.map((row) => row.volunteer_event_id));
+		const phoneKeys = Array.from(
+			new Set(authorizedRows.map((row) => normalizeSmsPhone(row.phone_e164)).filter(Boolean))
+		);
 
-		const [outboxResult, profilesResult, signupsResult, activitiesResult, volunteerEventsResult] =
-			await Promise.all([
-				serviceClient
-					.from('sms_outbox')
-					.select('*')
-					.in('thread_id', authorizedIds)
-					.in('status', ['queued', 'sending', 'failed', 'sent'])
-					.order('created_at', { ascending: true }),
-				userIds.length
-					? serviceClient.from('profiles').select('user_id,full_name,email').in('user_id', userIds)
-					: Promise.resolve({ data: [], error: null }),
-				signupIds.length
-					? serviceClient
-							.from('volunteer_signups')
-							.select('id,volunteer_name,volunteer_email')
-							.in('id', signupIds)
-					: Promise.resolve({ data: [], error: null }),
-				activityIds.length
-					? serviceClient
-							.from('activity_events')
-							.select('id,title,slug,timezone')
-							.in('id', activityIds)
-					: Promise.resolve({ data: [], error: null }),
-				volunteerEventIds.length
-					? serviceClient
-							.from('volunteer_events')
-							.select('id,title,slug,timezone')
-							.in('id', volunteerEventIds)
-					: Promise.resolve({ data: [], error: null })
-			]);
+		const loadSubscriptionsChunked = async () => {
+			/** @type {Array<Record<string, any>>} */
+			const allSubscriptions = [];
+			for (const phoneChunk of chunkArray(phoneKeys, SMS_QUERY_CHUNK_SIZE)) {
+				const { data: subChunk, error: subError } = await serviceClient
+					.from('sms_subscriptions')
+					.select(
+						'id,user_id,phone_e164,status,ride_reminders,volunteer_reminders,admin_messages,bike_valet_messages,updated_at'
+					)
+					.in('phone_e164', phoneChunk)
+					.order('updated_at', { ascending: false });
+				if (subError) throw subError;
+				allSubscriptions.push(...asArray(subChunk));
+			}
+			return allSubscriptions;
+		};
+
+		const [
+			outboxResult,
+			profilesResult,
+			signupsResult,
+			activitiesResult,
+			volunteerEventsResult,
+			subscriptionRows
+		] = await Promise.all([
+			serviceClient
+				.from('sms_outbox')
+				.select('*')
+				.in('thread_id', authorizedIds)
+				.in('status', ['queued', 'sending', 'failed', 'sent', 'cancelled'])
+				.order('created_at', { ascending: true }),
+			userIds.length
+				? serviceClient.from('profiles').select('user_id,full_name,email').in('user_id', userIds)
+				: Promise.resolve({ data: [], error: null }),
+			signupIds.length
+				? serviceClient
+						.from('volunteer_signups')
+						.select('id,volunteer_name,volunteer_email')
+						.in('id', signupIds)
+				: Promise.resolve({ data: [], error: null }),
+			activityIds.length
+				? serviceClient
+						.from('activity_events')
+						.select('id,title,slug,timezone')
+						.in('id', activityIds)
+				: Promise.resolve({ data: [], error: null }),
+			volunteerEventIds.length
+				? serviceClient
+						.from('volunteer_events')
+						.select('id,title,slug,timezone')
+						.in('id', volunteerEventIds)
+				: Promise.resolve({ data: [], error: null }),
+			phoneKeys.length ? loadSubscriptionsChunked() : Promise.resolve([])
+		]);
 
 		if (outboxResult.error) throw outboxResult.error;
 		if (profilesResult.error) throw profilesResult.error;
@@ -1114,6 +1190,14 @@ export async function loadSmsThreadsForUser(
 		}
 		for (const event of asArray(volunteerEventsResult.data)) {
 			if (event?.id) volunteerEventsById.set(event.id, event);
+		}
+		for (const subscription of asArray(subscriptionRows)) {
+			const normalizedSubPhone = normalizeSmsPhone(subscription?.phone_e164);
+			if (!normalizedSubPhone) continue;
+			if (!subscriptionsByPhone.has(normalizedSubPhone)) {
+				subscriptionsByPhone.set(normalizedSubPhone, []);
+			}
+			subscriptionsByPhone.get(normalizedSubPhone)?.push(subscription);
 		}
 	}
 
@@ -1156,14 +1240,21 @@ export async function loadSmsThreadsForUser(
 				(providerId ? outboxByProviderId.get(providerId) : null) ||
 				null;
 			const outboxFailed = matchedOutbox?.status === 'failed';
+			const outboxCancelled = matchedOutbox?.status === 'cancelled';
 			const resolvedStatus = outboxFailed
 				? 'failed'
-				: cleanText(msg.provider_status || matchedOutbox?.status, 40).toLowerCase() || msg.kind;
+				: outboxCancelled
+					? 'cancelled'
+					: cleanText(msg.provider_status || matchedOutbox?.status, 40).toLowerCase() || msg.kind;
 			return {
 				...msg,
 				outbox_id: metaOutboxId || matchedOutbox?.id || null,
 				status: resolvedStatus,
-				provider_status: outboxFailed ? 'failed' : msg.provider_status,
+				provider_status: outboxFailed
+					? 'failed'
+					: outboxCancelled
+						? 'cancelled'
+						: msg.provider_status,
 				last_error: cleanText(matchedOutbox?.last_error, 500) || null,
 				formatted_timestamp: formatThreadTimestamp(msg.created_at)
 			};
@@ -1187,6 +1278,19 @@ export async function loadSmsThreadsForUser(
 		});
 
 		const isAuthorizedForMeta = manageableThreadIds.has(thread.id);
+		const normalizedThreadPhone = normalizeSmsPhone(thread.phone_e164);
+		const phoneSubscriptions =
+			isAuthorizedForMeta && normalizedThreadPhone
+				? (subscriptionsByPhone.get(normalizedThreadPhone) ?? [])
+				: [];
+		const matchedSubscription = isAuthorizedForMeta
+			? thread.user_id
+				? (phoneSubscriptions.find((sub) => sub.user_id === thread.user_id) ?? null)
+				: (phoneSubscriptions[0] ?? null)
+			: null;
+		const replyEligibility = isAuthorizedForMeta
+			? resolveSmsThreadReplyEligibility(thread, matchedSubscription)
+			: null;
 		const profile =
 			isAuthorizedForMeta && thread.user_id ? profilesByUserId.get(thread.user_id) : null;
 		const signup =
@@ -1256,6 +1360,7 @@ export async function loadSmsThreadsForUser(
 			context_title: contextTitle,
 			context_href: contextHref,
 			context_link_label: contextLinkLabel,
+			...(replyEligibility ? { reply_eligibility: replyEligibility } : {}),
 			last_activity_at: latestTimestampIso || thread.last_message_at || null,
 			formatted_last_message_at: formatThreadTimestamp(
 				latestTimestampIso || thread.last_message_at
