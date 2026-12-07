@@ -13,7 +13,7 @@ import {
 	THREE_FEET_PLEASE_COLORS
 } from '../microsites/threeFeetPlease.js';
 import { load as loadMicrositePage } from '../../routes/[siteSlug]/[pageSlug]/+page.server.js';
-import { resolveUsStateCodeFromZip, US_STATE_OPTIONS } from '../geo/usStates.js';
+import { US_STATE_OPTIONS } from '../geo/usStates.js';
 import {
 	applyLawDirectoryUrlState,
 	filterAndRankThreeFeetLaws,
@@ -1069,34 +1069,26 @@ test('filterAndRankThreeFeetLaws matches all 51 postal codes cleanly and ranks s
 		);
 	}
 
-	// City, ST and 5-digit ZIP lookup (including CA § 21760 + MD 217xx collision and invalid prefixes)
+	// City, ST / City, State lookup and omission of unverified 5-digit ZIP lookup
 	assert.equal(resolveLawJurisdiction('Tempe, AZ')?.stateCode, 'AZ');
-	assert.equal(resolveLawJurisdiction('85281')?.stateCode, 'AZ');
+	assert.equal(resolveLawJurisdiction('Tempe, Arizona')?.stateCode, 'AZ');
+	assert.equal(resolveLawJurisdiction('Washington, D.C.')?.stateCode, 'DC');
 	assert.deepEqual(
 		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: 'Tempe, AZ' }).map((law) => law.stateCode),
 		['AZ']
 	);
 	assert.deepEqual(
-		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '85281' }).map((law) => law.stateCode),
-		['AZ']
-	);
-	assert.deepEqual(
 		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '21760' }).map((law) => law.stateCode),
-		['MD', 'CA'],
-		'keeps California Vehicle Code 21760 matched alongside Maryland ZIP prefix 217'
+		['CA'],
+		'matches California Vehicle Code § 21760 without guessing a state from a 3-digit ZIP prefix'
 	);
-	for (const nonStateZip of [
-		'00601',
-		'00901',
-		'09012',
-		'21301',
-		'34011',
-		'96201',
-		'96799',
-		'96910'
-	]) {
-		assert.equal(resolveUsStateCodeFromZip(nonStateZip), '');
-		assert.equal(resolveLawJurisdiction(nonStateZip), null);
+	for (const zipQuery of ['06390', '42223', '85281', '00601', '96799']) {
+		assert.equal(resolveLawJurisdiction(zipQuery), null, `omits ZIP lookup for ${zipQuery}`);
+		assert.deepEqual(
+			filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: zipQuery }),
+			[],
+			`does not guess a jurisdiction for 5-digit ZIP ${zipQuery}`
+		);
 	}
 
 	// Higher-standard / 4ft+ directory filter normalization

@@ -464,7 +464,7 @@
 						for="laws-search"
 						class="text-surface-300 text-xs font-black tracking-[0.16em] uppercase"
 					>
-						Search state, 2-letter code, ZIP, distance, or statute
+						Search state, 2-letter code, distance, or statute
 					</label>
 					<div
 						class="border-surface-500 focus-within:border-primary-500 bg-surface-950 flex items-center border-2"
@@ -477,7 +477,7 @@
 							type="search"
 							value={lawQuery}
 							oninput={handleQueryInput}
-							placeholder="Try UT, 85281, Tempe, AZ, 4ft+, or 41-6a-706.5"
+							placeholder="Try UT, NY, DC, Virginia, 4ft+, or 41-6a-706.5"
 							autocomplete="off"
 							spellcheck="false"
 							class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full scroll-mt-[calc(var(--app-header-height,5rem)+5rem)] border-0 bg-transparent px-3 py-2.5 text-sm font-semibold focus:ring-0 focus:outline-none sm:text-base"

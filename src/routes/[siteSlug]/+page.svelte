@@ -1158,8 +1158,8 @@ HERO — cinematic cover with integrated CTAs
 							<IconSearch class="h-4 w-4 shrink-0" />
 							<input
 								type="search"
-								placeholder="Search a state, postal code (UT, DC, 85281), statute, or keyword"
-								aria-label="Search a state, postal code, ZIP, statute, or keyword"
+								placeholder="Search a state, postal code (UT, DC), statute, or keyword"
+								aria-label="Search a state, postal code, statute, or keyword"
 								value={lawsQuery}
 								oninput={handleMicrositeLawQueryInput}
 							/>

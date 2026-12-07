@@ -1734,13 +1734,13 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		);
 		assert.equal(micrositeNewMexicoLink.length, 1);
 
-		// 7. Verify ZIP label copy and 4ft+ (5) filter rendering on both /learn/safe-passing-laws and /3feetplease/laws
+		// 7. Verify search label omits ZIP and 4ft+ (5) filter renders on both /learn/safe-passing-laws and /3feetplease/laws
 		const searchLabel = findElements(
 			utahDoc,
 			(el) => el.name === 'label' && el.attribs?.for === 'laws-search'
 		)[0];
 		assert.ok(searchLabel, 'renders label[for="laws-search"]');
-		assert.match(getElementText(searchLabel), /\bZIP\b/i);
+		assert.doesNotMatch(getElementText(searchLabel), /\bZIP\b/i);
 
 		for (const filterUrl of [
 			'https://3fp.org/learn/safe-passing-laws?filter=higher-standard',

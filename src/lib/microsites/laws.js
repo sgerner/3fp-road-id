@@ -1,4 +1,4 @@
-import { normalizeUsStateCode, resolveUsStateCodeFromZip } from '../geo/usStates.js';
+import { normalizeUsStateCode } from '../geo/usStates.js';
 
 /**
  * State safe-passing reference data supplied in 3FT Laws.xlsx.
@@ -790,8 +790,8 @@ function isPostalCodeQuery(raw) {
 }
 
 /**
- * Resolves a 2-letter postal code, 5-digit US ZIP code, `City, ST` location,
- * URL slug, or full jurisdiction name to one of the 51 US jurisdictions in `laws`.
+ * Resolves a 2-letter postal code, `City, ST` location, URL slug, or full
+ * jurisdiction name to one of the 51 US jurisdictions in `laws`.
  *
  * @param {string | null | undefined} value
  * @param {readonly Record<string, any>[]} [laws]
@@ -807,17 +807,9 @@ export function resolveLawJurisdiction(value, laws = THREE_FEET_LAWS) {
 		return laws.find((law) => law.stateCode === code) || null;
 	}
 
-	const zipStateCode = resolveUsStateCodeFromZip(raw);
-	if (zipStateCode) {
-		return laws.find((law) => law.stateCode === zipStateCode) || null;
-	}
-
-	const cityStateMatch = raw.match(
-		/^([a-z][a-z\s.'’-]*),\s*([a-z.\s]+?)(?:\s+(\d{5}(?:-\d{4})?))?$/i
-	);
+	const cityStateMatch = raw.match(/^([a-z][a-z\s.'’-]*),\s*([a-z.\s]+)$/i);
 	if (cityStateMatch) {
 		const statePart = cityStateMatch[2].trim();
-		const trailingZip = cityStateMatch[3] || '';
 		let candidateCode = '';
 		if (isPostalCodeQuery(statePart)) {
 			candidateCode = statePart.replace(/[^a-z]/gi, '').toUpperCase();
@@ -827,12 +819,6 @@ export function resolveLawJurisdiction(value, laws = THREE_FEET_LAWS) {
 			candidateCode = normalizeUsStateCode(statePart);
 		}
 		if (candidateCode) {
-			if (trailingZip) {
-				const trailingZipState = resolveUsStateCodeFromZip(trailingZip);
-				if (!trailingZipState || trailingZipState !== candidateCode) {
-					return null;
-				}
-			}
 			return laws.find((law) => law.stateCode === candidateCode) || null;
 		}
 	}
@@ -898,7 +884,7 @@ function buildVehicleVariants(summary) {
 
 /**
  * Filters and ranks the 51 US jurisdictions by status, 2-letter postal code,
- * 5-digit ZIP, `City, ST`, state name, passing distance, statute citation, and summary keywords.
+ * `City, ST`, state name, passing distance, statute citation, and summary keywords.
  *
  * @param {readonly Record<string, any>[]} [laws]
  * @param {{ query?: string, filter?: string }} [options]
