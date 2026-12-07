@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
 import { compile, parse } from 'svelte/compiler';
+import { build as buildVite } from 'vite';
+import { BIKE_VIBE_STYLE_ID, STATE_MASCOT_STYLE_ID } from '../ai/artworkStudio.js';
 
+const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const componentUrl = new URL('../components/groups/GroupSocialManager.svelte', import.meta.url);
+const artworkStyleFieldsUrl = new URL(
+	'../components/ai/ArtworkStyleFields.svelte',
+	import.meta.url
+);
 const source = fs.readFileSync(componentUrl, 'utf8');
+const artworkStyleFieldsSource = fs.readFileSync(artworkStyleFieldsUrl, 'utf8');
 const ast = parse(source, { modern: true });
+const artworkAst = parse(artworkStyleFieldsSource, { modern: true });
 
 function selectorText(rule) {
 	return source.slice(rule.prelude.start, rule.prelude.end).trim();
@@ -370,4 +385,1023 @@ test('Month, Week, and Day calendar views render zero Open slot labels while kee
 		source,
 		/Add<span class="sr-only"\s*>, schedule a post at \{formatHourLabel\(slot\.hour\)\} on \{calendarReference\.toLocaleDateString\(\)\}<\/span\s*>/
 	);
+});
+
+test('Schedule Time SVG icon is scoped globally inside input wrap and coarse-pointer 2.75rem targets cover Social Studio and ArtworkStyleFields', () => {
+	assert.equal(
+		findTopLevelRules('.schedule-row__icon').length,
+		0,
+		'unscoped .schedule-row__icon fails to match IconCalendar child <svg>'
+	);
+
+	const scopedIconRules = findTopLevelRules(
+		'.schedule-row__input-wrap :global(svg.schedule-row__icon)'
+	);
+	assert.equal(scopedIconRules.length, 1);
+	const iconDecls = declarationsMap(scopedIconRules[0]);
+	assert.equal(iconDecls.get('position'), 'absolute');
+	assert.equal(iconDecls.get('left'), '0.625rem');
+	assert.equal(iconDecls.get('top'), '50%');
+	assert.equal(iconDecls.get('transform'), 'translateY(-50%)');
+	assert.equal(iconDecls.get('pointer-events'), 'none');
+
+	const scheduleInputRules = findTopLevelRules('.schedule-row__input');
+	assert.equal(scheduleInputRules.length, 1);
+	assert.equal(declarationsMap(scheduleInputRules[0]).get('padding-left'), '2.125rem');
+	assert.match(
+		source,
+		/<div class="schedule-row__input-wrap">\s*<IconCalendar class="schedule-row__icon h-4 w-4" aria-hidden="true"\s*\/>/
+	);
+
+	const coarseRules = [];
+	for (const node of ast.css?.children ?? []) {
+		if (
+			node.type === 'Atrule' &&
+			node.name === 'media' &&
+			node.prelude.includes('pointer: coarse')
+		) {
+			for (const child of node.block?.children ?? []) {
+				if (child.type === 'Rule') {
+					coarseRules.push({
+						selectors: selectorText(child)
+							.split(',')
+							.map((sel) => sel.trim()),
+						decls: declarationsMap(child)
+					});
+				}
+			}
+		}
+	}
+
+	const required44SquareSelectors = [
+		'.social-segmented-btn',
+		'.social-date-nav-btn',
+		'.social-slot-add-btn',
+		'.social-calendar-post-btn',
+		'.social-upcoming-caption-btn',
+		'.composer-close-btn',
+		'.platform-chip',
+		'.composer-preview-toggle',
+		'.composer-btn',
+		'.ai-draft-panel__clear-btn',
+		'.ai-generated-history__preview',
+		'.ai-generated-history__btn',
+		'.ai-generated-history__icon-btn',
+		'.ai-model-toggle__btn',
+		'.pagination-btn',
+		'.sync-btn',
+		'.permalink-link',
+		'.comment-reply-trigger',
+		'.ai-reply-btn',
+		'.send-reply-btn',
+		'.media-thumb__remove'
+	];
+
+	for (const requiredSelector of required44SquareSelectors) {
+		const matched = coarseRules.find((entry) => entry.selectors.includes(requiredSelector));
+		assert.ok(matched, `expected @media (pointer: coarse) rule for ${requiredSelector}`);
+		assert.ok(
+			parseMinHeightPx(matched.decls.get('min-width')) >= 44,
+			`expected ${requiredSelector} coarse min-width >= 44px`
+		);
+		assert.ok(
+			parseMinHeightPx(matched.decls.get('min-height')) >= 44,
+			`expected ${requiredSelector} coarse min-height >= 44px`
+		);
+	}
+
+	const removeCoarseRule = coarseRules.find((entry) =>
+		entry.selectors.includes('.media-thumb__remove')
+	);
+	assert.ok(removeCoarseRule);
+	assert.equal(removeCoarseRule.decls.get('top'), '0');
+	assert.equal(removeCoarseRule.decls.get('right'), '0');
+
+	const inputCoarseRule = coarseRules.find((entry) => entry.selectors.includes('.composer-input'));
+	assert.ok(inputCoarseRule);
+	assert.ok(
+		parseMinHeightPx(inputCoarseRule.decls.get('min-height')) >= 44,
+		'expected .composer-input coarse min-height >= 44px'
+	);
+
+	// Verify ArtworkStyleFields preserves fine-pointer 0.7rem while enforcing coarse-pointer 2.75rem and max-width: 100%
+	/** @type {any[]} */
+	const artworkTopRules = (artworkAst.css?.children ?? []).filter(
+		(node) =>
+			node.type === 'Rule' &&
+			artworkStyleFieldsSource.slice(node.prelude.start, node.prelude.end).trim() ===
+				'.artwork-compact-select'
+	);
+	assert.equal(artworkTopRules.length, 1);
+	const artworkBaseDecls = declarationsMap(artworkTopRules[0]);
+	assert.equal(artworkBaseDecls.get('font-size'), '0.7rem');
+	assert.equal(artworkBaseDecls.has('min-height'), false);
+
+	/** @type {any[]} */
+	const artworkCoarseRules = [];
+	for (const node of artworkAst.css?.children ?? []) {
+		if (
+			node.type === 'Atrule' &&
+			node.name === 'media' &&
+			node.prelude.includes('pointer: coarse')
+		) {
+			for (const child of node.block?.children ?? []) {
+				if (
+					child.type === 'Rule' &&
+					artworkStyleFieldsSource.slice(child.prelude.start, child.prelude.end).trim() ===
+						'.artwork-compact-select'
+				) {
+					artworkCoarseRules.push(child);
+				}
+			}
+		}
+	}
+	assert.equal(artworkCoarseRules.length, 1);
+	const artworkCoarseDecls = declarationsMap(artworkCoarseRules[0]);
+	assert.equal(artworkCoarseDecls.get('min-height'), '2.75rem');
+	assert.equal(artworkCoarseDecls.get('max-width'), '100%');
+	assert.equal(artworkCoarseDecls.get('font-size'), 'max(16px, 1rem)');
+});
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function launchBrowserOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		/** @type {string[]} */
+		const candidates = [];
+		for (const baseDir of [
+			process.env.PLAYWRIGHT_BROWSERS_PATH,
+			path.join(os.homedir(), '.cache/ms-playwright'),
+			'/opt/ms-playwright'
+		]) {
+			if (!baseDir || !fs.existsSync(baseDir)) continue;
+			for (const entry of fs.readdirSync(baseDir).sort().reverse()) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					candidates.push(
+						path.join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					candidates.push(path.join(baseDir, entry, 'chrome-linux64/chrome'));
+					candidates.push(path.join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		}
+		candidates.push(
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		);
+		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright test');
+			return null;
+		}
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actions, aligned Schedule Time SVG icon, and 44px coarse-pointer targets across 320px-375px viewports', async (t) => {
+	const browser = await launchBrowserOrSkip(t);
+	if (!browser) return;
+
+	const svgPosterA =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800"><rect width="640" height="800" fill="#111827"/><rect x="48" y="64" width="544" height="320" fill="#facc15"/><circle cx="320" cy="540" r="110" fill="#38bdf8"/></svg>'
+		);
+	const svgPosterB =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800"><rect width="640" height="800" fill="#0f172a"/><rect x="64" y="96" width="512" height="608" fill="#22c55e"/></svg>'
+		);
+
+	const now = new Date();
+	const todayTenAm = new Date(now);
+	todayTenAm.setHours(10, 0, 0, 0);
+	const tomorrowNoon = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+	tomorrowNoon.setHours(12, 15, 0, 0);
+	const publishedYesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+	publishedYesterday.setHours(14, 0, 0, 0);
+
+	const slug = 'tempe-bicycle-action-group';
+	const socialFixture = {
+		group: {
+			id: 'group-tbag',
+			slug,
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US',
+			logo_url: svgPosterA
+		},
+		accounts: [
+			{
+				platform: 'facebook',
+				status: 'active',
+				account_name: 'Tempe Bicycle Action Group Official Community Page'
+			},
+			{
+				platform: 'instagram',
+				status: 'error',
+				username: 'biketempe_community_advocacy',
+				last_error:
+					'Long-lived Instagram Graph API publishing token expired; reconnect professional account.'
+			}
+		],
+		pending_connections: [
+			{
+				id: 'pending-ig-1',
+				provider: 'instagram',
+				options: [
+					{
+						option_id: 'ig-opt-1',
+						label: 'Tempe Bicycle Action Group (@biketempe_official)',
+						description: 'Linked via East Valley Safe Streets Coalition Business Portfolio'
+					},
+					{
+						option_id: 'ig-opt-2',
+						label: 'Tempe Tuesday Night Community Ride (@tempetuesdayroll)',
+						description: 'Creator account connected to Tempe Bike Valet page'
+					}
+				]
+			}
+		]
+	};
+
+	const postsFixture = [
+		{
+			id: 'post-scheduled-1',
+			status: 'scheduled',
+			post_target: 'page',
+			platforms: ['facebook', 'instagram'],
+			caption:
+				'Give 3 feet when passing! Join our Tuesday twilight safe-passing ride from Tempe Beach Park at 6:30 PM.',
+			scheduled_for: todayTenAm.toISOString(),
+			media: [
+				{ url: svgPosterA, file_name: 'safe-passing-ride-1.png', mime_type: 'image/png' },
+				{ url: svgPosterB, file_name: 'safe-passing-ride-2.png', mime_type: 'image/png' }
+			]
+		},
+		{
+			id: 'post-failed-4btn',
+			status: 'failed',
+			post_target: 'story',
+			platforms: ['facebook', 'instagram'],
+			caption:
+				'Protected bike lane audit along Apache Blvd — meet at Mill Ave light rail station with reflective vests.',
+			scheduled_for: tomorrowNoon.toISOString(),
+			last_publish_error:
+				'Instagram Graph container publish timed out after 30s; tap Retry or Post Now to republish.',
+			media: [{ url: svgPosterB, file_name: 'apache-lane-audit.png', mime_type: 'image/png' }]
+		},
+		{
+			id: 'post-published-readonly',
+			status: 'published',
+			post_target: 'page',
+			platforms: ['facebook'],
+			caption: 'Thank you to all 84 riders who rolled out for Bike to Work Day in Tempe!',
+			scheduled_for: publishedYesterday.toISOString(),
+			media: [{ url: svgPosterA, file_name: 'bike-to-work.png', mime_type: 'image/png' }]
+		}
+	];
+
+	const libraryFixture = [
+		{
+			id: 'lib-1',
+			post_target: 'page',
+			caption: '3 feet is the law in Arizona — give riders room on every neighborhood street.',
+			media: [{ url: svgPosterA, file_name: 'az-3ft-law.png', mime_type: 'image/png' }],
+			usage: { usage_count: 2 }
+		},
+		{
+			id: 'lib-2',
+			post_target: 'story',
+			caption: 'Light the ride: free front and rear bike light giveaway tonight!',
+			media: [{ url: svgPosterB, file_name: 'light-giveaway.png', mime_type: 'image/png' }],
+			usage: { usage_count: 0 }
+		}
+	];
+
+	const commentsFixture = Array.from({ length: 3 }, (_, idx) => ({
+		id: `comment-${idx + 1}`,
+		platform: idx % 2 === 0 ? 'instagram' : 'facebook',
+		author_name:
+			idx === 0 ? 'tempe_corridor_safety_collective_organizer' : `East Valley Rider ${idx + 1}`,
+		body: 'Where is the meetup spot for first-time riders bringing cargo bikes?',
+		commented_at: new Date(now.getTime() - (idx + 1) * 3600_000).toISOString(),
+		can_reply: true,
+		post: {
+			id: 'post-published-readonly',
+			origin: 'group_social_post',
+			caption: 'Tuesday twilight safe-passing community roll from Tempe Beach Park.',
+			image_url: svgPosterA,
+			permalink_url: 'https://3fp.org/tempe-ride-post'
+		},
+		replies:
+			idx === 0
+				? [
+						{
+							id: 'reply-1',
+							body: 'Meet by the Tempe Beach Park amphitheater Arch — cargo bikes welcome!',
+							status: 'sent',
+							created_at: new Date(now.getTime() - 1800_000).toISOString()
+						}
+					]
+				: []
+	}));
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href || 'http://127.0.0.1/groups/${slug}/manage/social');
+				},
+				data: {},
+				state: {},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:social-studio-entry': `
+			import { flushSync, mount } from 'svelte';
+			import '/src/app.css';
+			import SocialManagePage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
+
+			const root = document.getElementById('app');
+			root.innerHTML = '<div class="app-shell"><main id="main-content" class="mx-auto min-w-0 px-4 py-6"></main></div>';
+			const main = root.querySelector('main');
+			flushSync(() => {
+				mount(SocialManagePage, {
+					target: main,
+					props: {
+						data: window.__SOCIAL_PAGE_DATA
+					}
+				});
+			});
+			window.__SOCIAL_HARNESS_READY = true;
+		`
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'social-studio-mobile-vite-'));
+	/** @type {any} */
+	let buildResult;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'social-studio-mobile-virtual',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) {
+								return virtualModules[key];
+							}
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				assetsInlineLimit: 0,
+				rollupOptions: {
+					input: 'virtual:social-studio-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
+	const jsChunk = outputs.find(
+		(/** @type {any} */ item) => item.type === 'chunk' && item.fileName === 'bundle.js'
+	);
+	const cssAssets = outputs.filter(
+		(/** @type {any} */ item) => item.type === 'asset' && String(item.fileName).endsWith('.css')
+	);
+	assert.ok(jsChunk, 'expected compiled client bundle.js');
+
+	let generatedCount = 0;
+	const pageDataJson = JSON.stringify({
+		group: socialFixture.group,
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'owner-1'
+	});
+
+	const server = http.createServer((req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		if (reqUrl.pathname === '/bundle.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (reqUrl.pathname === '/bundle.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(cssAssets.map((/** @type {any} */ asset) => String(asset.source)).join('\n'));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: socialFixture }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/posts`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: postsFixture }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/library`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: libraryFixture }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						comments: commentsFixture,
+						pagination: { offset: 0, limit: 20, total: 45 }
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments/sync`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { summary: [{ platform: 'facebook', ok: true }] } }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/ai-caption`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						caption:
+							'3 feet is the law in Arizona — roll with us Tuesday at 6:30 PM from Tempe Beach Park!',
+						ai_prompt: 'Bold safe-passing cycling advocacy poster'
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === '/api/ai/generate-image') {
+			generatedCount += 1;
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					url: generatedCount % 2 === 1 ? svgPosterA : svgPosterB,
+					file_name: `ai-generated-${generatedCount}.png`,
+					mime_type: 'image/png',
+					size_bytes: 2048
+				})
+			);
+			return;
+		}
+
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="/bundle.css" />
+	</head>
+	<body>
+		<div id="app"></div>
+		<script>window.__SOCIAL_PAGE_DATA = ${pageDataJson};</script>
+		<script type="module" src="/bundle.js"></script>
+	</body>
+</html>`);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	const port = typeof address === 'object' && address ? address.port : 0;
+	const origin = `http://127.0.0.1:${port}`;
+	const screenshotDir = process.env.SOCIAL_STUDIO_SCREENSHOT_DIR || '';
+	if (screenshotDir) {
+		fs.mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const coarseContext = await browser.newContext({
+			viewport: { width: 320, height: 568 },
+			hasTouch: true,
+			isMobile: true
+		});
+		await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await coarseContext.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('dialog', (dialog) => {
+			void dialog.accept();
+		});
+
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await page.locator('button', { hasText: /Manage Connections|Hide Connections/ }).waitFor();
+
+		/**
+		 * @param {string} phaseLabel
+		 * @param {string} [rootSelector]
+		 */
+		const assertZeroOverflowAndTargets = async (phaseLabel, rootSelector = '.social-manage') => {
+			const audit = await page.evaluate((sel) => {
+				const root = document.querySelector(sel);
+				if (!root) throw new Error(`Missing container ${sel}`);
+				const vw = window.innerWidth;
+				const docScrollWidth = document.documentElement.scrollWidth;
+
+				/** @param {Element} el */
+				const isVisible = (el) => {
+					if (el.classList.contains('sr-only')) return false;
+					if (el.getAttribute('aria-hidden') === 'true') return false;
+					let cur = /** @type {Element | null} */ (el);
+					while (cur) {
+						if (cur instanceof HTMLDialogElement && !cur.open) return false;
+						if (cur instanceof HTMLDetailsElement && !cur.open && cur !== el) {
+							const summary = cur.querySelector(':scope > summary');
+							if (!summary || !summary.contains(el)) return false;
+						}
+						const st = getComputedStyle(cur);
+						if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') {
+							return false;
+						}
+						cur = cur.parentElement;
+					}
+					const r = el.getBoundingClientRect();
+					return r.width > 0 && r.height > 0;
+				};
+
+				const overflowing = [...root.querySelectorAll('*')]
+					.filter((el) => {
+						if (!isVisible(el)) return false;
+						if (el.closest('.overflow-x-auto')) return false;
+						const r = el.getBoundingClientRect();
+						return r.right > vw + 0.75 || r.left < -0.75;
+					})
+					.slice(0, 5)
+					.map((el) => {
+						const r = el.getBoundingClientRect();
+						return {
+							tag: el.tagName,
+							cls: String(el.className || '').slice(0, 80),
+							text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+							left: Math.round(r.left * 10) / 10,
+							right: Math.round(r.right * 10) / 10
+						};
+					});
+
+				const interactiveSelector = [
+					'button',
+					'a[href]',
+					'select',
+					'summary',
+					'[role="button"]',
+					'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])'
+				].join(', ');
+
+				const undersized = [...root.querySelectorAll(interactiveSelector)]
+					.filter((el) => isVisible(el))
+					.map((el) => {
+						const target =
+							el instanceof HTMLInputElement && el.closest('label.ai-switch')
+								? /** @type {Element} */ (el.closest('label.ai-switch'))
+								: el;
+						const r = target.getBoundingClientRect();
+						return {
+							tag: target.tagName,
+							cls: String(target.className || '').slice(0, 80),
+							label:
+								target.getAttribute('aria-label') ||
+								(target.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+							width: Math.round(r.width * 10) / 10,
+							height: Math.round(r.height * 10) / 10
+						};
+					})
+					.filter((item) => item.width < 43.5 || item.height < 43.5);
+
+				return { vw, docScrollWidth, overflowing, undersized };
+			}, rootSelector);
+
+			assert.ok(
+				audit.docScrollWidth <= audit.vw,
+				`Expected docScrollWidth <= ${audit.vw} in ${phaseLabel}, got ${audit.docScrollWidth}`
+			);
+			assert.deepEqual(
+				audit.overflowing,
+				[],
+				`Unexpected horizontal overflow in ${phaseLabel}: ${JSON.stringify(audit.overflowing)}`
+			);
+			assert.deepEqual(
+				audit.undersized,
+				[],
+				`Found coarse-pointer controls < 44px in ${phaseLabel}: ${JSON.stringify(audit.undersized)}`
+			);
+		};
+
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			const vpTag = `${vp.width}x${vp.height}`;
+
+			// 1. Ensure Connections panel (with pending options) is open
+			const connToggle = page.locator('button', {
+				hasText: /Manage Connections|Hide Connections/
+			});
+			if (((await connToggle.textContent()) || '').includes('Manage Connections')) {
+				await connToggle.click();
+			}
+			await page.locator('button', { hasText: 'Use This' }).first().waitFor();
+			await assertZeroOverflowAndTargets(`Month + Connections (${vpTag})`);
+
+			// 2. Week & Day calendar views
+			await page.locator('button.social-segmented-btn', { hasText: 'Week' }).click();
+			await assertZeroOverflowAndTargets(`Week view (${vpTag})`);
+
+			await page.locator('button.social-segmented-btn', { hasText: 'Day' }).click();
+			await assertZeroOverflowAndTargets(`Day view (${vpTag})`);
+
+			// 3. Content Library filter tabs & inline comment reply composer
+			for (const filterLabel of ['Scheduled', 'Posted', 'Unused']) {
+				await page.locator('button.social-segmented-btn', { hasText: filterLabel }).click();
+			}
+			const replyBtn = page.locator('button.comment-reply-trigger').first();
+			if ((await replyBtn.count()) > 0 && (await replyBtn.isVisible())) {
+				await replyBtn.click();
+			}
+			await page.locator('button.ai-reply-btn').first().waitFor();
+			await assertZeroOverflowAndTargets(`Comments + inline reply (${vpTag})`);
+
+			// 4. Upcoming cards: verify stacked mobile thumbnail + unclipped action buttons
+			await page.locator('button.social-segmented-btn', { hasText: 'Upcoming' }).click();
+			await page.locator('button', { hasText: 'Post Now' }).first().waitFor();
+			await assertZeroOverflowAndTargets(`Upcoming view (${vpTag})`);
+
+			const upcomingMetrics = await page.evaluate(() => {
+				const postNowButtons = [...document.querySelectorAll('button')].filter(
+					(btn) => (btn.textContent || '').trim() === 'Post Now'
+				);
+				return postNowButtons.map((postNowBtn) => {
+					const card = postNowBtn.closest('.card');
+					if (!card) throw new Error('Missing Upcoming .card ancestor');
+					const cardRect = card.getBoundingClientRect();
+					const thumb = card.querySelector('[role="button"]');
+					const actionRow = postNowBtn.parentElement;
+					const contentCol = actionRow?.parentElement;
+					if (!thumb || !actionRow || !contentCol) {
+						throw new Error('Missing Upcoming thumbnail or content column');
+					}
+					const thumbRect = thumb.getBoundingClientRect();
+					const contentRect = contentCol.getBoundingClientRect();
+					const buttons = [...actionRow.querySelectorAll('button')].map((btn) => {
+						const r = btn.getBoundingClientRect();
+						return {
+							label: btn.getAttribute('aria-label') || (btn.textContent || '').trim(),
+							left: r.left,
+							right: r.right,
+							width: r.width,
+							height: r.height,
+							scrollWidth: btn.scrollWidth,
+							clientWidth: btn.clientWidth
+						};
+					});
+					return {
+						cardLeft: cardRect.left,
+						cardRight: cardRect.right,
+						stackedAboveContent: thumbRect.bottom <= contentRect.top + 1.5,
+						buttons
+					};
+				});
+			});
+
+			assert.equal(upcomingMetrics.length, 2, 'expected scheduled and failed Upcoming cards');
+			for (const cardMetric of upcomingMetrics) {
+				assert.equal(
+					cardMetric.stackedAboveContent,
+					true,
+					`expected Upcoming media preview stacked above content at ${vpTag}`
+				);
+				for (const btn of cardMetric.buttons) {
+					assert.ok(
+						btn.left >= cardMetric.cardLeft - 0.5 && btn.right <= cardMetric.cardRight + 0.5,
+						`expected Upcoming action "${btn.label}" inside card [${cardMetric.cardLeft}, ${cardMetric.cardRight}] at ${vpTag}, got [${btn.left}, ${btn.right}]`
+					);
+					assert.ok(
+						btn.width >= 43.5 && btn.height >= 43.5,
+						`expected Upcoming action "${btn.label}" >= 44x44px at ${vpTag}, got ${btn.width}x${btn.height}`
+					);
+					if (btn.label === 'Post Now') {
+						assert.ok(
+							btn.scrollWidth <= btn.clientWidth + 1 && btn.width >= 72,
+							`expected unclipped Post Now button at ${vpTag}, got width=${btn.width} clientWidth=${btn.clientWidth} scrollWidth=${btn.scrollWidth}`
+						);
+					}
+				}
+			}
+
+			if (screenshotDir && (vp.width === 320 || vp.width === 375)) {
+				await page.waitForTimeout(240);
+				await page
+					.locator('button[aria-label="Edit/Reschedule"]')
+					.first()
+					.evaluate((btn) => {
+						btn.closest('.card')?.scrollIntoView({ block: 'center' });
+					});
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-upcoming-${vpTag}.png`),
+					fullPage: false
+				});
+			}
+
+			// Cancel inline reply for next iteration cleanliness
+			const cancelReplyBtn = page.locator('.reply-actions button', { hasText: 'Cancel' });
+			if ((await cancelReplyBtn.count()) > 0 && (await cancelReplyBtn.isVisible())) {
+				await cancelReplyBtn.click();
+			}
+
+			// 5. Open composer modal on scheduled post (2 media thumbnails), generate AI draft twice so Clear + 2 history items render, and test Schedule Time SVG + compact selects
+			await page.locator('button[aria-label="Edit/Reschedule"]').first().click();
+			await page.locator('dialog.composer-dialog[open]').waitFor();
+
+			const aiDisclosure = page.locator('details.ai-draft-disclosure');
+			if ((await aiDisclosure.getAttribute('open')) === null) {
+				await aiDisclosure.locator('summary').click();
+			}
+
+			if ((await page.locator('.ai-draft-panel__clear-btn').count()) === 0) {
+				await page.locator('#social-ai-style-select').selectOption('comic_house');
+				await page.locator('.ai-draft-panel__textarea').fill('Promote Tuesday safe-passing ride');
+				await page.locator('.ai-draft-panel__send-btn').click();
+				await page.locator('.ai-draft-panel__clear-btn').waitFor();
+				await page.locator('.ai-draft-panel__textarea').fill('Add vibrant sunset contrast');
+				await page.locator('.ai-draft-panel__send-btn').click();
+				await page.waitForFunction(
+					() => document.querySelectorAll('.ai-generated-history__card').length >= 2
+				);
+			}
+
+			// Check Schedule Time SVG icon positioning and .media-thumb__remove containment
+			const composerMetrics = await page.evaluate(() => {
+				const form = document.querySelector('.composer-form');
+				const wrap = document.querySelector('.schedule-row__input-wrap');
+				const svg = wrap?.querySelector('svg.schedule-row__icon');
+				const input = wrap?.querySelector('input.schedule-row__input');
+				if (!form || !wrap || !svg || !input) {
+					throw new Error('Missing Schedule Time elements in composer');
+				}
+				const svgStyle = getComputedStyle(svg);
+				const inputStyle = getComputedStyle(input);
+				const svgRect = svg.getBoundingClientRect();
+				const inputRect = input.getBoundingClientRect();
+
+				const thumbs = [...document.querySelectorAll('.media-thumb')].map((thumb) => {
+					const removeBtn = thumb.querySelector('.media-thumb__remove');
+					if (!removeBtn) throw new Error('Missing .media-thumb__remove');
+					const tr = thumb.getBoundingClientRect();
+					const br = removeBtn.getBoundingClientRect();
+					return {
+						thumb: {
+							left: tr.left,
+							top: tr.top,
+							right: tr.right,
+							bottom: tr.bottom,
+							width: tr.width,
+							height: tr.height
+						},
+						remove: {
+							left: br.left,
+							top: br.top,
+							right: br.right,
+							bottom: br.bottom,
+							width: br.width,
+							height: br.height
+						}
+					};
+				});
+
+				return {
+					formClientWidth: form.clientWidth,
+					formScrollWidth: form.scrollWidth,
+					svgPosition: svgStyle.position,
+					svgAriaHidden: svg.getAttribute('aria-hidden'),
+					inputPaddingLeft: parseFloat(inputStyle.paddingLeft),
+					svgInsideInputHorizontally:
+						svgRect.left >= inputRect.left && svgRect.right <= inputRect.left + 34,
+					svgCenterDeltaY: Math.abs(
+						svgRect.top + svgRect.height / 2 - (inputRect.top + inputRect.height / 2)
+					),
+					inputHeight: inputRect.height,
+					thumbs
+				};
+			});
+
+			assert.ok(
+				composerMetrics.formScrollWidth <= composerMetrics.formClientWidth + 1,
+				`expected zero horizontal overflow in .composer-form at ${vpTag}, got scrollWidth=${composerMetrics.formScrollWidth} clientWidth=${composerMetrics.formClientWidth}`
+			);
+			assert.equal(composerMetrics.svgPosition, 'absolute');
+			assert.equal(composerMetrics.svgAriaHidden, 'true');
+			assert.equal(composerMetrics.inputPaddingLeft, 34);
+			assert.equal(
+				composerMetrics.svgInsideInputHorizontally,
+				true,
+				`expected Schedule Time icon inside left gutter of input at ${vpTag}`
+			);
+			assert.ok(
+				composerMetrics.svgCenterDeltaY <= 2,
+				`expected Schedule Time icon vertically centered inside input at ${vpTag}, delta=${composerMetrics.svgCenterDeltaY}px`
+			);
+			assert.ok(
+				composerMetrics.inputHeight >= 43.5,
+				`expected Schedule Time input >= 44px on coarse pointer at ${vpTag}, got ${composerMetrics.inputHeight}px`
+			);
+
+			assert.ok(composerMetrics.thumbs.length >= 2, 'expected >= 2 media thumbnails');
+			for (let i = 0; i < composerMetrics.thumbs.length; i++) {
+				const { thumb, remove } = composerMetrics.thumbs[i];
+				assert.ok(
+					remove.width >= 43.5 && remove.height >= 43.5,
+					`expected .media-thumb__remove >= 44x44px at ${vpTag}, got ${remove.width}x${remove.height}`
+				);
+				assert.ok(
+					remove.top >= thumb.top - 0.5 &&
+						remove.right <= thumb.right + 0.5 &&
+						remove.left >= thumb.left - 0.5 &&
+						remove.bottom <= thumb.bottom + 0.5,
+					`expected .media-thumb__remove anchored inside 72x72 .media-thumb at ${vpTag}`
+				);
+				for (let j = i + 1; j < composerMetrics.thumbs.length; j++) {
+					const otherRemove = composerMetrics.thumbs[j].remove;
+					const overlaps =
+						remove.left < otherRemove.right &&
+						remove.right > otherRemove.left &&
+						remove.top < otherRemove.bottom &&
+						remove.bottom > otherRemove.top;
+					assert.equal(overlaps, false, 'expected .media-thumb__remove buttons not to overlap');
+				}
+			}
+
+			// Exercise conditional State and Bike theme compact selects in ArtworkStyleFields
+			await page.locator('#social-ai-style-select').selectOption(STATE_MASCOT_STYLE_ID);
+			await page.locator('#social-ai-style-state').waitFor();
+			await assertZeroOverflowAndTargets(
+				`Composer modal + State compact select (${vpTag})`,
+				'dialog.composer-dialog[open]'
+			);
+
+			await page.locator('#social-ai-style-select').selectOption(BIKE_VIBE_STYLE_ID);
+			await page.locator('#social-ai-style-bike').waitFor();
+			await assertZeroOverflowAndTargets(
+				`Composer modal + Bike compact select (${vpTag})`,
+				'dialog.composer-dialog[open]'
+			);
+
+			if (screenshotDir && (vp.width === 320 || vp.width === 375)) {
+				await page.locator('.schedule-row__input-wrap').scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-schedule-time-${vpTag}.png`),
+					fullPage: false
+				});
+				await page.locator('#social-ai-style-bike').scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-composer-ai-${vpTag}.png`),
+					fullPage: false
+				});
+			}
+
+			await page.locator('button.composer-close-btn').click();
+			await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		}
+
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		await coarseContext.close();
+
+		// Fine-pointer desktop check: compact 0.7rem ArtworkStyleFields select and horizontal Upcoming card preserved
+		const fineContext = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			hasTouch: false,
+			isMobile: false
+		});
+		await fineContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const finePage = await fineContext.newPage();
+		await finePage.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await finePage.locator('button.social-segmented-btn', { hasText: 'Upcoming' }).click();
+		await finePage.locator('button', { hasText: 'Post Now' }).first().waitFor();
+
+		const desktopHorizontalCard = await finePage.evaluate(() => {
+			const postNow = [...document.querySelectorAll('button')].find(
+				(btn) => (btn.textContent || '').trim() === 'Post Now'
+			);
+			const card = postNow?.closest('.card');
+			const thumb = card?.querySelector('[role="button"]');
+			const content = postNow?.parentElement?.parentElement;
+			if (!thumb || !content) return false;
+			return thumb.getBoundingClientRect().right <= content.getBoundingClientRect().left + 1;
+		});
+		assert.equal(desktopHorizontalCard, true, 'expected side-by-side Upcoming card at >= sm:');
+
+		await finePage.locator('button', { hasText: 'Schedule Content' }).click();
+		await finePage.locator('details.ai-draft-disclosure summary').click();
+		const fineSelectFontSize = await finePage.evaluate(() => {
+			const sel = document.getElementById('social-ai-style-select');
+			if (!sel) throw new Error('Missing #social-ai-style-select');
+			return parseFloat(getComputedStyle(sel).fontSize);
+		});
+		assert.ok(
+			fineSelectFontSize < 13,
+			`expected fine-pointer .artwork-compact-select font-size < 13px, got ${fineSelectFontSize}px`
+		);
+		await fineContext.close();
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		await browser.close();
+	}
 });
