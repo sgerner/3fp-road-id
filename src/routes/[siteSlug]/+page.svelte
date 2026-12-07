@@ -493,7 +493,7 @@
 		syncMicrositeLawUrl({ query: nextQuery, filter: lawsFilter, slug: nextSlug });
 	}
 	/**
-	 * @param {'all' | 'rule' | 'no-specific-law'} nextFilter
+	 * @param {'all' | 'rule' | 'higher-standard' | 'no-specific-law'} nextFilter
 	 */
 	function setMicrositeLawFilter(nextFilter) {
 		lawsFilter = nextFilter;
@@ -582,6 +582,7 @@
 	const lawCounts = $derived.by(() => ({
 		all: THREE_FEET_LAWS.length,
 		rule: THREE_FEET_LAWS.filter((law) => law.status !== 'no-specific-law').length,
+		'higher-standard': THREE_FEET_LAWS.filter((law) => law.status === 'higher-standard').length,
 		'no-specific-law': THREE_FEET_LAWS.filter((law) => law.status === 'no-specific-law').length
 	}));
 	/**
@@ -1122,8 +1123,8 @@ HERO — cinematic cover with integrated CTAs
 							<IconSearch class="h-4 w-4 shrink-0" />
 							<input
 								type="search"
-								placeholder="Search a state, postal code (UT, DC), statute, or keyword"
-								aria-label="Search a state, postal code, statute, or keyword"
+								placeholder="Search a state, postal code (UT, DC, 85281), statute, or keyword"
+								aria-label="Search a state, postal code, ZIP, statute, or keyword"
 								value={lawsQuery}
 								oninput={handleMicrositeLawQueryInput}
 							/>
@@ -1134,6 +1135,11 @@ HERO — cinematic cover with integrated CTAs
 									onclick={() => {
 										lawsQuery = '';
 										expandedLawSlug = '';
+										openLawSlugs = computeDefaultOpenLawSlugs({
+											query: '',
+											filter: lawsFilter,
+											expandedSlug: ''
+										});
 										syncMicrositeLawUrl({ query: '', filter: lawsFilter, slug: '' });
 									}}>×</button
 								>
@@ -1155,6 +1161,14 @@ HERO — cinematic cover with integrated CTAs
 								onclick={() => setMicrositeLawFilter('rule')}
 							>
 								Passing rule <span>{lawCounts.rule}</span>
+							</button>
+							<button
+								type="button"
+								aria-pressed={lawsFilter === 'higher-standard'}
+								class:active={lawsFilter === 'higher-standard'}
+								onclick={() => setMicrositeLawFilter('higher-standard')}
+							>
+								4ft+ <span>{lawCounts['higher-standard']}</span>
 							</button>
 							<button
 								type="button"
@@ -1237,6 +1251,11 @@ HERO — cinematic cover with integrated CTAs
 									lawsQuery = '';
 									lawsFilter = 'all';
 									expandedLawSlug = '';
+									openLawSlugs = computeDefaultOpenLawSlugs({
+										query: '',
+										filter: 'all',
+										expandedSlug: ''
+									});
 									syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
 								}}
 							>

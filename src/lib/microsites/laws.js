@@ -1,4 +1,4 @@
-import { normalizeUsStateCode } from '../geo/usStates.js';
+import { normalizeUsStateCode, resolveUsStateCodeFromZip } from '../geo/usStates.js';
 
 /**
  * State safe-passing reference data supplied in 3FT Laws.xlsx.
@@ -644,12 +644,43 @@ const RAW_THREE_FEET_LAWS = [
 	}
 ];
 
+/**
+ * Extracts structured passing clearance values (in feet) from `law.distance`,
+ * ignoring speed increments such as `+1 foot per 10 mph` in New Hampshire.
+ *
+ * @param {unknown} distance
+ * @param {{ includeParenthetical?: boolean }} [options]
+ * @returns {number[]}
+ */
+function extractPassingClearanceFeet(distance, { includeParenthetical = true } = {}) {
+	const baseText = includeParenthetical
+		? String(distance ?? '')
+		: String(distance ?? '').replace(/\([^)]*\)/g, ' ');
+	const withoutIncrements = baseText.replace(
+		/\+\s*\d+\s*(?:feet|foot|ft)\b(?:\s+per\b[^;,]*)?/gi,
+		' '
+	);
+	/** @type {number[]} */
+	const values = [];
+	for (const match of withoutIncrements.matchAll(/\b(\d+)\s*(?:feet|foot|ft)\b/gi)) {
+		const parsed = Number.parseInt(match[1], 10);
+		if (Number.isFinite(parsed) && parsed > 0 && !values.includes(parsed)) {
+			values.push(parsed);
+		}
+	}
+	return values;
+}
+
 export const THREE_FEET_LAWS = Object.freeze(
 	RAW_THREE_FEET_LAWS.map((entry) =>
 		Object.freeze({
 			...entry,
 			stateCode: normalizeUsStateCode(entry.state),
-			slug: slugifyLawJurisdiction(entry.state)
+			slug: slugifyLawJurisdiction(entry.state),
+			clearanceFeet: Object.freeze(extractPassingClearanceFeet(entry.distance)),
+			primaryClearanceFeet: Object.freeze(
+				extractPassingClearanceFeet(entry.distance, { includeParenthetical: false })
+			)
 		})
 	)
 );
@@ -691,11 +722,64 @@ const ENGLISH_TWO_LETTER_STOPWORDS = new Set([
 	'we'
 ]);
 
+/** @type {Record<string, string>} */
+const NUMBER_WORD_TO_DIGITS = {
+	one: '1',
+	two: '2',
+	three: '3',
+	four: '4',
+	five: '5',
+	six: '6',
+	seven: '7',
+	eight: '8',
+	nine: '9',
+	ten: '10'
+};
+
+const GENERIC_LAW_TOPIC_TOKENS = new Set([
+	'law',
+	'laws',
+	'safe',
+	'passing',
+	'bike',
+	'bikes',
+	'bicycle',
+	'bicycles',
+	'cyclist',
+	'cyclists',
+	'bicyclist',
+	'bicyclists'
+]);
+
+/**
+ * @param {string} rawNum
+ */
+function toDigitToken(rawNum) {
+	const lower = rawNum.toLowerCase();
+	return NUMBER_WORD_TO_DIGITS[lower] || lower;
+}
+
 function normalizeSearchPhrase(value) {
 	return String(value ?? '')
 		.trim()
 		.toLowerCase()
-		.replace(/[.,/#!$%^&*;:{}=_`~()]/g, ' ')
+		.replace(/\be-?bikes?\b/g, 'ebike')
+		.replace(
+			/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s*\+\s*(?:feet|foot|ft)\b/g,
+			(_, num) => `${toDigitToken(num)}ftplus`
+		)
+		.replace(
+			/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)[\s-]*(?:feet|foot|ft)(?:\+(?=\s|$|[.,/#!$%^&*;:{}=_`~()—–-])|\s+\+(?=\s*$))/g,
+			(_, num) => `${toDigitToken(num)}ftplus`
+		)
+		.replace(
+			/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)[\s-]*(?:feet|foot|ft)\b/g,
+			(_, num) => `${toDigitToken(num)}ft`
+		)
+		.replace(/['’]/g, ' ')
+		.replace(/[.,/#!$%^&*;:{}=_`~()§+—–-]/g, ' ')
+		.replace(/\b(\d+)ftplus\b/g, '$1ft+')
+		.replace(/\b(?:feet|foot|ft)\b/g, 'ft')
 		.replace(/\s+/g, ' ')
 		.trim();
 }
@@ -706,8 +790,8 @@ function isPostalCodeQuery(raw) {
 }
 
 /**
- * Resolves a 2-letter postal code, URL slug, or full jurisdiction name to one of
- * the 51 US jurisdictions in `laws`.
+ * Resolves a 2-letter postal code, 5-digit US ZIP code, `City, ST` location,
+ * URL slug, or full jurisdiction name to one of the 51 US jurisdictions in `laws`.
  *
  * @param {string | null | undefined} value
  * @param {readonly Record<string, any>[]} [laws]
@@ -721,6 +805,36 @@ export function resolveLawJurisdiction(value, laws = THREE_FEET_LAWS) {
 	if (isPostalCodeQuery(raw)) {
 		const code = raw.replace(/[^a-z]/gi, '').toUpperCase();
 		return laws.find((law) => law.stateCode === code) || null;
+	}
+
+	const zipStateCode = resolveUsStateCodeFromZip(raw);
+	if (zipStateCode) {
+		return laws.find((law) => law.stateCode === zipStateCode) || null;
+	}
+
+	const cityStateMatch = raw.match(
+		/^([a-z][a-z\s.'’-]*),\s*([a-z.\s]+?)(?:\s+(\d{5}(?:-\d{4})?))?$/i
+	);
+	if (cityStateMatch) {
+		const statePart = cityStateMatch[2].trim();
+		const trailingZip = cityStateMatch[3] || '';
+		let candidateCode = '';
+		if (isPostalCodeQuery(statePart)) {
+			candidateCode = statePart.replace(/[^a-z]/gi, '').toUpperCase();
+		} else if (DC_ALIASES.has(normalizeSearchPhrase(statePart))) {
+			candidateCode = 'DC';
+		} else {
+			candidateCode = normalizeUsStateCode(statePart);
+		}
+		if (candidateCode) {
+			if (trailingZip) {
+				const trailingZipState = resolveUsStateCodeFromZip(trailingZip);
+				if (!trailingZipState || trailingZipState !== candidateCode) {
+					return null;
+				}
+			}
+			return laws.find((law) => law.stateCode === candidateCode) || null;
+		}
 	}
 
 	const normalizedPhrase = normalizeSearchPhrase(raw);
@@ -744,12 +858,15 @@ export function resolveLawJurisdiction(value, laws = THREE_FEET_LAWS) {
  * Normalizes the status filter value for law directories.
  *
  * @param {string | null | undefined} value
- * @returns {'all' | 'rule' | 'no-specific-law'}
+ * @returns {'all' | 'rule' | 'higher-standard' | 'no-specific-law'}
  */
 export function normalizeLawDirectoryFilter(value) {
 	const normalized = String(value ?? '')
 		.trim()
 		.toLowerCase();
+	if (normalized === 'higher-standard' || normalized === '4ft+') {
+		return 'higher-standard';
+	}
 	if (normalized === 'rule' || normalized === 'no-specific-law') {
 		return normalized;
 	}
@@ -758,18 +875,30 @@ export function normalizeLawDirectoryFilter(value) {
 
 function buildNumberWordVariants(text) {
 	const lower = String(text ?? '').toLowerCase();
+	/** @type {string[]} */
 	const extras = [];
 	if (/\b2\b/.test(lower) || /\btwo\b/.test(lower)) extras.push('2 two');
-	if (/\b3\b/.test(lower) || /\bthree\b/.test(lower)) extras.push('3 three 3ft');
-	if (/\b4\b/.test(lower) || /\bfour\b/.test(lower)) extras.push('4 four 4ft');
+	if (/\b3\b/.test(lower) || /\bthree\b/.test(lower)) extras.push('3 three');
+	if (/\b4\b/.test(lower) || /\bfour\b/.test(lower)) extras.push('4 four');
 	if (/\b5\b/.test(lower) || /\bfive\b/.test(lower)) extras.push('5 five');
 	if (/\b6\b/.test(lower) || /\bsix\b/.test(lower)) extras.push('6 six');
 	return extras.join(' ');
 }
 
+function buildVehicleVariants(summary) {
+	const text = String(summary ?? '');
+	if (
+		/\belectric(?:\s+(?:power[\s-]*)?assisted)?\s+bicycles?\b/i.test(text) ||
+		/\be-?bikes?\b/i.test(text)
+	) {
+		return 'ebike';
+	}
+	return '';
+}
+
 /**
  * Filters and ranks the 51 US jurisdictions by status, 2-letter postal code,
- * state name, passing distance, statute citation, and summary keywords.
+ * 5-digit ZIP, `City, ST`, state name, passing distance, statute citation, and summary keywords.
  *
  * @param {readonly Record<string, any>[]} [laws]
  * @param {{ query?: string, filter?: string }} [options]
@@ -781,6 +910,7 @@ export function filterAndRankThreeFeetLaws(
 	const normalizedFilter = normalizeLawDirectoryFilter(filter);
 	const statusFiltered = laws.filter((law) => {
 		if (normalizedFilter === 'rule') return law.status !== 'no-specific-law';
+		if (normalizedFilter === 'higher-standard') return law.status === 'higher-standard';
 		if (normalizedFilter === 'no-specific-law') return law.status === 'no-specific-law';
 		return true;
 	});
@@ -809,7 +939,51 @@ export function filterAndRankThreeFeetLaws(
 
 	const rawTokens = rawQuery.split(/[\s,]+/).filter(Boolean);
 	const queryTokens = queryPhrase.split(' ').filter(Boolean);
-	const exactJurisdiction = resolveLawJurisdiction(rawQuery, statusFiltered);
+	const specificTokens = queryTokens.filter((token) => !GENERIC_LAW_TOPIC_TOKENS.has(token));
+	const activeTokens = specificTokens.length > 0 ? specificTokens : queryTokens;
+	const activePhrase = activeTokens.join(' ');
+
+	const specificRawQuery =
+		specificTokens.length > 0 && specificTokens.length < queryTokens.length
+			? rawQuery
+					.replace(/\b(?:laws?|safe|passing|bikes?|bicycles?|bicyclists?|cyclists?)\b/gi, ' ')
+					.replace(/^[\s,;-]+|[\s,;-]+$/g, '')
+					.replace(/\s+/g, ' ')
+					.trim()
+			: '';
+
+	if (specificRawQuery && isPostalCodeQuery(specificRawQuery)) {
+		const code = specificRawQuery.replace(/[^a-z]/gi, '').toUpperCase();
+		if (laws.some((law) => law.stateCode === code)) {
+			const exact = statusFiltered.find((law) => law.stateCode === code);
+			return exact ? [exact] : [];
+		}
+	}
+
+	if (DC_ALIASES.has(activePhrase)) {
+		const dc = statusFiltered.find((law) => law.stateCode === 'DC');
+		return dc ? [dc] : [];
+	}
+
+	/** @type {Array<{ feet: number, atLeast: boolean }>} */
+	const bufferTokens = [];
+	/** @type {string[]} */
+	const keywordTokens = [];
+	for (const token of activeTokens) {
+		const bufferMatch = token.match(/^(\d+)ft(\+)?$/);
+		if (bufferMatch) {
+			bufferTokens.push({
+				feet: Number.parseInt(bufferMatch[1], 10),
+				atLeast: Boolean(bufferMatch[2])
+			});
+		} else {
+			keywordTokens.push(token);
+		}
+	}
+
+	const exactJurisdiction =
+		resolveLawJurisdiction(rawQuery, statusFiltered) ||
+		(specificRawQuery ? resolveLawJurisdiction(specificRawQuery, statusFiltered) : null);
 
 	/** @type {{ law: Record<string, any>, score: number }[]} */
 	const scored = [];
@@ -827,51 +1001,77 @@ export function filterAndRankThreeFeetLaws(
 		const statusLabelLower = String(THREE_FEET_LAW_STATUS_LABELS[law.status] || '').toLowerCase();
 		const summaryLower = String(law.summary || '').toLowerCase();
 		const passedStr = law.passed ? String(law.passed) : '';
-		const dcExtra = stateCode === 'DC' ? 'washington dc d.c. district of columbia' : '';
-		const numberExtras = buildNumberWordVariants(`${law.distance} ${law.summary}`);
+		const dcExtra = stateCode === 'DC' ? 'washington dc d c district of columbia' : '';
+		const clearanceFeet = Array.isArray(law.clearanceFeet)
+			? law.clearanceFeet
+			: extractPassingClearanceFeet(law.distance);
+		const primaryClearanceFeet = Array.isArray(law.primaryClearanceFeet)
+			? law.primaryClearanceFeet
+			: extractPassingClearanceFeet(law.distance, { includeParenthetical: false });
+		const numberExtras = buildNumberWordVariants(law.summary);
+		const vehicleExtras = buildVehicleVariants(law.summary);
+		const clearanceUnitExtra = clearanceFeet.length > 0 ? 'ft' : '';
 
-		const bodyHaystack = [
-			stateLower,
-			statePhrase,
-			slug.replace(/-/g, ' '),
-			distanceLower,
-			statuteLower,
-			sourceLabelLower,
-			statusLabelLower,
-			summaryLower,
-			passedStr,
-			dcExtra,
-			numberExtras
-		]
-			.join(' ')
-			.toLowerCase();
+		const normalizedHaystack = normalizeSearchPhrase(
+			[
+				stateLower,
+				slug.replace(/-/g, ' '),
+				distanceLower,
+				statuteLower,
+				sourceLabelLower,
+				statusLabelLower,
+				summaryLower,
+				passedStr,
+				dcExtra,
+				numberExtras,
+				vehicleExtras,
+				clearanceUnitExtra
+			].join(' ')
+		);
+		const haystackWords = new Set(normalizedHaystack.split(' ').filter(Boolean));
 
-		const matchesDirectPhrase =
-			bodyHaystack.includes(queryLower) || bodyHaystack.includes(queryPhrase);
-		const matchesAllTokens = queryTokens.every((token) => {
+		const matchesBuffers = bufferTokens.every(({ feet, atLeast }) =>
+			atLeast ? primaryClearanceFeet.some((value) => value >= feet) : clearanceFeet.includes(feet)
+		);
+		const matchesKeywords = keywordTokens.every((token) => {
 			if (token === stateCodeLower) return true;
-			return bodyHaystack.includes(token);
+			return haystackWords.has(token);
 		});
+		const matchesStructuredTokens =
+			(bufferTokens.length > 0 || keywordTokens.length > 0) && matchesBuffers && matchesKeywords;
+		const matchesStateSubstring =
+			bufferTokens.length === 0 && activePhrase.length >= 3 && statePhrase.includes(activePhrase);
 
-		if (!matchesDirectPhrase && !matchesAllTokens && exactJurisdiction !== law) {
+		if (!matchesStructuredTokens && !matchesStateSubstring && exactJurisdiction !== law) {
 			continue;
 		}
 
 		let score = 0;
 
-		if (stateCodeLower === queryPhrase) {
+		if (stateCodeLower === queryPhrase || stateCodeLower === activePhrase) {
 			score = 1000;
 		} else if (
 			exactJurisdiction === law ||
 			statePhrase === queryPhrase ||
+			statePhrase === activePhrase ||
 			slug === rawQuery.toLowerCase()
 		) {
 			score = 950;
-		} else if (stateLower.startsWith(queryLower) || statePhrase.startsWith(queryPhrase)) {
+		} else if (
+			stateLower.startsWith(queryLower) ||
+			statePhrase.startsWith(queryPhrase) ||
+			statePhrase.startsWith(activePhrase)
+		) {
 			score = 850;
-		} else if (stateWords.some((word) => word.startsWith(queryPhrase))) {
+		} else if (
+			stateWords.some((word) => word.startsWith(queryPhrase) || word.startsWith(activePhrase))
+		) {
 			score = 800;
-		} else if (stateLower.includes(queryLower) || statePhrase.includes(queryPhrase)) {
+		} else if (
+			stateLower.includes(queryLower) ||
+			statePhrase.includes(queryPhrase) ||
+			matchesStateSubstring
+		) {
 			score = 700;
 		}
 
@@ -889,23 +1089,33 @@ export function filterAndRankThreeFeetLaws(
 			}
 		}
 
-		if (
+		if (bufferTokens.length > 0 && matchesBuffers) {
+			const matchesPrimaryClearance = bufferTokens.every(({ feet, atLeast }) =>
+				atLeast
+					? primaryClearanceFeet.some((value) => value >= feet)
+					: primaryClearanceFeet.includes(feet)
+			);
+			score = Math.max(score, matchesPrimaryClearance ? 440 : 420);
+		} else if (
 			distanceLower.includes(queryLower) ||
-			normalizeSearchPhrase(distanceLower).includes(queryPhrase)
+			normalizeSearchPhrase(distanceLower).includes(activePhrase)
 		) {
 			score = Math.max(score, 420);
 		} else if (
 			statuteLower.includes(queryLower) ||
 			sourceLabelLower.includes(queryLower) ||
-			normalizeSearchPhrase(statuteLower).includes(queryPhrase)
+			normalizeSearchPhrase(statuteLower).includes(activePhrase)
 		) {
 			score = Math.max(score, 340);
-		} else if (passedStr && passedStr === queryPhrase) {
+		} else if (passedStr && (passedStr === queryPhrase || passedStr === activePhrase)) {
 			score = Math.max(score, 300);
-		} else if (statusLabelLower.includes(queryLower)) {
+		} else if (
+			statusLabelLower.includes(queryLower) ||
+			normalizeSearchPhrase(statusLabelLower).includes(activePhrase)
+		) {
 			score = Math.max(score, 220);
 		} else {
-			score = Math.max(score, matchesDirectPhrase ? 140 : 100);
+			score = Math.max(score, normalizedHaystack.includes(activePhrase) ? 140 : 100);
 		}
 
 		scored.push({ law, score });
