@@ -1,6 +1,7 @@
 <script>
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
+	import { classifyExternalRideUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks';
 	import { DEFAULT_RIDE_IMAGE_URL, getRideImages } from '#lib/rides/media';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
@@ -203,38 +204,24 @@
 			!activity?.host_group_id
 	);
 	const isUnclaimed = $derived(!activity?.host_user_id && !activity?.host_group_id);
-	const isImportedUnclaimed = $derived(
-		isUnclaimed && Boolean(String(activity?.source_event_id ?? '').trim())
+	const externalEventUrl = $derived(
+		normalizeExternalRideUrl(rideDetails?.external_event_url ?? ride?.external_event_url) ?? ''
 	);
-	const externalEventUrl = $derived.by(() => {
-		const raw = String(rideDetails?.external_event_url ?? ride?.external_event_url ?? '').trim();
-		if (!raw || /\s/.test(raw)) return '';
-		try {
-			const parsed = new URL(raw);
-			return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? raw : '';
-		} catch {
-			return '';
-		}
-	});
+	const externalGroupUrl = $derived(
+		normalizeExternalRideUrl(
+			rideDetails?.external_group_url ??
+				(ride && 'external_group_url' in ride ? ride.external_group_url : null)
+		) ?? ''
+	);
+	const primaryExternalUrl = $derived(externalEventUrl || (isUnclaimed ? externalGroupUrl : ''));
 	const externalOrganizerName = $derived(
 		String(rideDetails?.external_organizer_name ?? ride?.external_organizer_name ?? '').trim()
 	);
-	const externalRegistrationLabel = $derived.by(() => {
-		if (!externalEventUrl) return '';
-		try {
-			const host = new URL(externalEventUrl).hostname.replace(/^www\./i, '').toLowerCase();
-			if (host === 'meetup.com' || host.endsWith('.meetup.com')) return 'Register on Meetup';
-			if (host === 'bikereg.com' || host.endsWith('.bikereg.com')) return 'Register on BikeReg';
-			if (host === 'eventbrite.com' || host.endsWith('.eventbrite.com')) {
-				return 'Register on Eventbrite';
-			}
-		} catch {
-			// Fall back to generic external registration label.
-		}
-		return 'View event & register';
-	});
-	const showLocalRsvp = $derived(
-		!isSponsorshipPreview && !externalEventUrl && !isImportedUnclaimed
+	const externalLinkMeta = $derived(classifyExternalRideUrl(primaryExternalUrl));
+	const externalActionLabel = $derived(externalLinkMeta?.heroLabel ?? '');
+	const showLocalRsvp = $derived(!isSponsorshipPreview && !isUnclaimed && !externalEventUrl);
+	const showUnclaimedRsvpNotice = $derived(
+		!isSponsorshipPreview && isUnclaimed && !externalLinkMeta?.isRegistration
 	);
 	const hasActiveGoingRsvp = $derived(
 		Boolean(currentUser?.id) &&
@@ -769,7 +756,7 @@
 
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
-		!isSponsorshipPreview && selectedOccurrence && (externalEventUrl || showLocalRsvp)
+		!isSponsorshipPreview && selectedOccurrence && (primaryExternalUrl || showLocalRsvp)
 			? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0'
 			: ''
 	}`}
@@ -872,14 +859,14 @@
 
 			<div class="flex flex-col gap-6">
 				<div bind:this={heroRsvpEl} class="flex flex-wrap items-center gap-3">
-					{#if !isSponsorshipPreview && externalEventUrl}
+					{#if !isSponsorshipPreview && primaryExternalUrl}
 						<a
-							href={externalEventUrl}
+							href={primaryExternalUrl}
 							target="_blank"
 							rel="noopener noreferrer"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
 						>
-							{externalRegistrationLabel}
+							{externalActionLabel}
 							<IconArrowUpRight class="h-5 w-5 shrink-0" />
 						</a>
 					{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence && currentUser}
@@ -1442,14 +1429,14 @@
 								{/if}
 
 								<div class="flex flex-wrap items-center gap-3">
-									{#if externalEventUrl}
+									{#if primaryExternalUrl}
 										<a
-											href={externalEventUrl}
+											href={primaryExternalUrl}
 											target="_blank"
 											rel="noopener noreferrer"
 											class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 										>
-											<span>{externalRegistrationLabel}</span>
+											<span>{externalActionLabel}</span>
 											<IconArrowUpRight class="h-4 w-4 shrink-0" />
 										</a>
 									{:else if showLocalRsvp && currentUser}
@@ -1514,7 +1501,11 @@
 
 		<!-- SIDEBAR: MAP + PARTICIPANTS -->
 		<LandmarkAside
-			ariaLabel={showLocalRsvp || canManage ? 'Ride map and participants' : 'Ride map'}
+			ariaLabel={showLocalRsvp || canManage
+				? 'Ride map and participants'
+				: showUnclaimedRsvpNotice
+					? 'Ride map and RSVP status'
+					: 'Ride map'}
 			class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between"
 		>
 			<div class="flex flex-col">
@@ -1588,11 +1579,11 @@
 										There is no upcoming occurrence to show participants for.
 									</p>
 								{:else if !selectedOccurrence.rsvps?.some((entry) => entry.status === 'going')}
-									{#if externalEventUrl}
+									{#if externalLinkMeta?.isRegistration}
 										<p class="m-0 pt-4 text-sm font-medium opacity-90">
 											Registration for this ride is hosted externally.
 										</p>
-									{:else if isImportedUnclaimed}
+									{:else if isUnclaimed}
 										<p class="m-0 pt-4 text-sm font-medium opacity-90">
 											This ride is unclaimed and does not collect RSVPs on 3FP yet.
 										</p>
@@ -1608,6 +1599,28 @@
 								The organizer has kept the participant list private.
 							</p>
 						{/if}
+					</section>
+				{:else if showUnclaimedRsvpNotice}
+					<section
+						class="border-surface-950/30 border-t-2 px-6 py-10 sm:px-10"
+						aria-labelledby="unclaimed-rsvp-heading"
+					>
+						<div class="mb-4 flex flex-col gap-1">
+							<p
+								class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconUsers class="h-4 w-4" /> Roll call
+							</p>
+							<h2
+								id="unclaimed-rsvp-heading"
+								class="text-surface-50! m-0 text-3xl leading-[0.92] font-black uppercase italic"
+							>
+								RSVPs
+							</h2>
+						</div>
+						<p class="border-surface-50 m-0 border-t-2 pt-4 text-sm font-medium opacity-90">
+							This ride is unclaimed and does not collect RSVPs on 3FP yet.
+						</p>
 					</section>
 				{/if}
 			</div>
@@ -1716,7 +1729,7 @@
 		</section>
 	{/if}
 
-	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar && (externalEventUrl || showLocalRsvp)}
+	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar && (primaryExternalUrl || showLocalRsvp)}
 		{@const stickyOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
 		<div
 			role="region"
@@ -1752,14 +1765,14 @@
 				{/if}
 
 				<div class="flex items-center gap-2">
-					{#if externalEventUrl}
+					{#if primaryExternalUrl}
 						<a
-							href={externalEventUrl}
+							href={primaryExternalUrl}
 							target="_blank"
 							rel="noopener noreferrer"
 							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 						>
-							<span>{externalRegistrationLabel}</span>
+							<span>{externalActionLabel}</span>
 							<IconArrowUpRight class="h-4 w-4 shrink-0" />
 						</a>
 					{:else if showLocalRsvp && currentUser}
