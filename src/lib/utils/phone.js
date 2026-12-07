@@ -28,19 +28,62 @@ export function normalizeE164PhoneNumber(phone, defaultCountryCode = '+1') {
 	return '';
 }
 
+/**
+ * Normalize a phone number for `tel:` links per IETF RFC 3966 Section 5.1.
+ * Preserves a leading `+` for valid 8-to-15-digit global numbers with a
+ * non-zero country code, and returns digits-only for unprefixed local numbers.
+ *
+ * @param {string | null | undefined} phone
+ * @returns {string}
+ */
+export function normalizeDialablePhone(phone) {
+	if (!phone || typeof phone !== 'string') {
+		return '';
+	}
+	const trimmed = phone.trim();
+	if (!trimmed) return '';
+
+	const digits = normalizePhoneNumber(trimmed);
+	if (!digits) return '';
+
+	if (trimmed.startsWith('+')) {
+		if (digits.length < 8 || digits.length > 15 || digits.startsWith('0')) {
+			return '';
+		}
+		return `+${digits}`;
+	}
+
+	return digits;
+}
+
+/**
+ * Format a `tel:` URI for anchor `href` attributes, or return `''` when the
+ * input is blank, punctuation-only, or an invalid `+`-prefixed number.
+ *
+ * @param {string | null | undefined} phone
+ * @returns {string}
+ */
+export function formatTelHref(phone) {
+	const dialable = normalizeDialablePhone(phone);
+	return dialable ? `tel:${dialable}` : '';
+}
+
 export function formatPhoneNumber(phone) {
 	if (!phone || typeof phone !== 'string') {
 		return '';
 	}
 	const trimmed = phone.trim();
 	const digits = normalizePhoneNumber(trimmed);
+	if (!digits) {
+		return '';
+	}
 
 	if (digits.length === 11 && digits.startsWith('1')) {
 		const usDigits = digits.slice(1);
 		return `(${usDigits.slice(0, 3)}) ${usDigits.slice(3, 6)}-${usDigits.slice(6, 10)}`;
 	}
 
-	if (trimmed.startsWith('+') && digits.length !== 10) {
+	if (trimmed.startsWith('+')) {
 		return `+${digits}`;
 	}
 

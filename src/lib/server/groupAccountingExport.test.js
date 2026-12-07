@@ -421,10 +421,10 @@ test('printAccountingReport renders Profit & Loss rows, totals, escaped HTML, an
 	);
 	assert.match(
 		html,
-		/<td class="code-name">4000&lt;x&gt; &middot; Membership &amp; &quot;Dues&quot;<\/td>/
+		/<th scope="row" class="code-name">4000&lt;x&gt; &middot; Membership &amp; &quot;Dues&quot;<\/th>/
 	);
 	assert.match(html, /<td class="amount positive">\$1,250\.50<\/td>/);
-	assert.match(html, /<td class="code-name">5100 &middot; Supplies &#39;A&#39;<\/td>/);
+	assert.match(html, /<th scope="row" class="code-name">5100 &middot; Supplies &#39;A&#39;<\/th>/);
 	assert.match(html, /<td class="amount negative">\$1,500\.75<\/td>/);
 	assert.match(html, /<span>Money In<\/span>\s*<span class="total">\$1,250\.50<\/span>/);
 	assert.match(html, /<span>Money Out<\/span>\s*<span class="total">\$1,500\.75<\/span>/);
@@ -486,7 +486,7 @@ test('printAccountingReport renders Balance Sheet sections, retainedActivityCent
 	assert.match(bsHtml, /2000 &middot; Credit &amp; Card/);
 	assert.match(
 		bsHtml,
-		/<tr><td class="code-name">Retained activity<\/td><td class="amount">\$800\.00<\/td><\/tr>/
+		/<tr><th scope="row" class="code-name">Retained activity<\/th><td class="amount">\$800\.00<\/td><\/tr>/
 	);
 	assert.match(
 		bsHtml,
@@ -675,6 +675,85 @@ test('printAccountingReport cleans up via matchMedia("print"), onDestroy teardow
 	assert.equal(throwingEnv.appendedNodes.length, 0);
 	assert.equal(throwingEnv.mockDocument.title, 'Accounting | Throwing Print');
 	assert.equal(throwingEnv.windowAfterPrintListeners.size, 0);
+});
+
+test('printAccountingReport emits caption, thead, th scope="col", and th scope="row" across all 5 statement tables', () => {
+	const plEnv = createPrintDomEnvironment({ initialTitle: 'Accounting | P&L' });
+	const plTeardown = printAccountingReport({
+		type: 'pl',
+		groupName: 'Tempe Bicycle Action Group',
+		reportPeriodLabel: 'FY 2026',
+		window: plEnv.mockWindow,
+		document: plEnv.mockDocument,
+		report: {
+			totals: { income_cents: 12500, expense_cents: 4200, net_cents: 8300 },
+			income: [{ code: '4000', name: 'Membership Dues', period_balance_cents: 12500 }],
+			expenses: [{ code: '5100', name: 'Event Permits', period_balance_cents: 4200 }]
+		}
+	});
+	const plHtml = plEnv.createdIframes[0].iframe.srcdoc;
+	plTeardown();
+
+	const plTables = plHtml.match(/<table\b[\s\S]*?<\/table>/gi) ?? [];
+	assert.equal(plTables.length, 2, 'expected 2 statement tables in Profit & Loss report');
+	for (const [index, expectedCaption] of ['Money In', 'Money Out'].entries()) {
+		const tableHtml = plTables[index];
+		assert.ok(
+			tableHtml.includes(`<caption class="sr-only">${expectedCaption}</caption>`),
+			`expected sr-only caption "${expectedCaption}" in P&L table ${index + 1}`
+		);
+		assert.match(tableHtml, /<thead>[\s\S]*<th scope="col">Account<\/th>/);
+		assert.match(tableHtml, /<thead>[\s\S]*<th scope="col" class="amount">Amount<\/th>/);
+		assert.match(tableHtml, /<tbody>[\s\S]*<th scope="row" class="code-name">/);
+	}
+	assert.ok(
+		plHtml.includes('<th scope="row" class="code-name">4000 &middot; Membership Dues</th>')
+	);
+	assert.ok(plHtml.includes('<th scope="row" class="code-name">5100 &middot; Event Permits</th>'));
+
+	const bsEnv = createPrintDomEnvironment({ initialTitle: 'Accounting | BS' });
+	const bsTeardown = printAccountingReport({
+		type: 'bs',
+		groupName: 'Tempe Bicycle Action Group',
+		reportPeriodLabel: 'FY 2026',
+		window: bsEnv.mockWindow,
+		document: bsEnv.mockDocument,
+		report: {
+			totals: { assets_cents: 50000, liabilities_cents: 10000, equity_cents: 40000 },
+			assets: [{ code: '1000', name: 'Operating Checking', balance_cents: 50000 }],
+			liabilities: [{ code: '2000', name: 'Accounts Payable', balance_cents: 10000 }],
+			equity: [{ code: '3000', name: 'Unrestricted Net Assets', balance_cents: 32000 }]
+		}
+	});
+	const bsHtml = bsEnv.createdIframes[0].iframe.srcdoc;
+	bsTeardown();
+
+	const bsTables = bsHtml.match(/<table\b[\s\S]*?<\/table>/gi) ?? [];
+	assert.equal(bsTables.length, 3, 'expected 3 statement tables in Balance Sheet report');
+	for (const [index, expectedCaption] of [
+		'What We Have (Assets)',
+		'What We Owe (Liabilities)',
+		'Equity'
+	].entries()) {
+		const tableHtml = bsTables[index];
+		assert.ok(
+			tableHtml.includes(`<caption class="sr-only">${expectedCaption}</caption>`),
+			`expected sr-only caption "${expectedCaption}" in Balance Sheet table ${index + 1}`
+		);
+		assert.match(tableHtml, /<thead>[\s\S]*<th scope="col">Account<\/th>/);
+		assert.match(tableHtml, /<thead>[\s\S]*<th scope="col" class="amount">Amount<\/th>/);
+		assert.match(tableHtml, /<tbody>[\s\S]*<th scope="row" class="code-name">/);
+	}
+	assert.ok(
+		bsHtml.includes('<th scope="row" class="code-name">1000 &middot; Operating Checking</th>')
+	);
+	assert.ok(
+		bsHtml.includes('<th scope="row" class="code-name">2000 &middot; Accounts Payable</th>')
+	);
+	assert.ok(
+		bsHtml.includes('<th scope="row" class="code-name">3000 &middot; Unrestricted Net Assets</th>')
+	);
+	assert.ok(bsHtml.includes('<th scope="row" class="code-name">Retained activity</th>'));
 });
 
 test('accounting report print modules forbid document.write/window.open and emit zero TS6387 diagnostics', () => {

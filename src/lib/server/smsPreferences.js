@@ -1,4 +1,5 @@
 import {
+	SMS_CATEGORY_CANCEL_SPECS,
 	SMS_CONSENT_TEXT,
 	SMS_CONSENT_VERSION,
 	cancelQueuedSmsOutboxForKind,
@@ -15,6 +16,40 @@ export const SMS_CATEGORY_KEYS = [
 	'admin_messages',
 	'bike_valet_messages'
 ];
+
+/**
+ * Cancels queued `sms_outbox` rows for any SMS category that transitioned from
+ * enabled (`true`) to disabled (`false`) while the subscription stays active.
+ * @param {{
+ *   serviceSupabase: any,
+ *   phoneForSubscription: string,
+ *   existingSubscription: Record<string, any> | null | undefined,
+ *   categories: Record<string, boolean> | null | undefined
+ * }} params
+ * @returns {Promise<number>}
+ */
+export async function cancelDisabledSmsCategoryOutbox({
+	serviceSupabase,
+	phoneForSubscription,
+	existingSubscription,
+	categories
+}) {
+	if (!serviceSupabase || !phoneForSubscription || !existingSubscription || !categories) {
+		return 0;
+	}
+	let cancelled = 0;
+	for (const spec of SMS_CATEGORY_CANCEL_SPECS) {
+		if (existingSubscription[spec.category] === true && !categories[spec.category]) {
+			cancelled += await cancelQueuedSmsOutboxForKind(
+				serviceSupabase,
+				phoneForSubscription,
+				spec.kind,
+				spec.reason
+			);
+		}
+	}
+	return cancelled;
+}
 
 const CONSENT_SOURCES = new Set([
 	'profile',
@@ -421,14 +456,12 @@ export async function executeSmsPreferencesMutation({
 
 		if (activeRequested) {
 			await cancelSmsVerificationOutboxForPhone(serviceSupabase, phoneForSubscription);
-			if (existing?.ride_reminders === true && !categories.ride_reminders) {
-				await cancelQueuedSmsOutboxForKind(
-					serviceSupabase,
-					phoneForSubscription,
-					'ride_reminder',
-					'Cancelled because ride reminders were turned off.'
-				);
-			}
+			await cancelDisabledSmsCategoryOutbox({
+				serviceSupabase,
+				phoneForSubscription,
+				existingSubscription: existing,
+				categories
+			});
 		}
 		if (existing?.phone_e164 && existing.phone_e164 !== phoneForSubscription) {
 			await cancelSmsOutboxForPhone(
