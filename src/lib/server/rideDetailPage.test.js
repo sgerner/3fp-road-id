@@ -1412,3 +1412,98 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 });
+
+test('SSR renders stored image_alt_by_url on hero, SeoHead, and gallery, and falls back to title on default image', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RideDetailPage } = await vite.ssrLoadModule(
+		'/src/routes/ride/[slug]/+page.svelte'
+	);
+
+	const heroUrl = 'https://cdn.example.com/ride-hero.jpg';
+	const galleryTwoUrl = 'https://cdn.example.com/ride-gallery-2.jpg';
+	const galleryThreeUrl = 'https://cdn.example.com/ride-gallery-3.jpg';
+
+	const withCustomAlts = buildRidePageData({
+		slug: 'tempe-sunrise-loop',
+		hostUserId: 'host-1',
+		rideDetails: {
+			image_urls: [heroUrl, galleryTwoUrl, galleryThreeUrl],
+			image_alt_by_url: {
+				[heroUrl]: 'Cyclists rolling out past Tempe Town Lake at golden hour',
+				[galleryTwoUrl]: 'Coffee stop outside Cartel Roasting Co.',
+				[galleryThreeUrl]: 'Peloton crossing Mill Avenue Bridge'
+			}
+		}
+	});
+	const renderedCustom = render(RideDetailPage, { props: { data: withCustomAlts } });
+	assert.match(
+		renderedCustom.body,
+		/alt="Cyclists rolling out past Tempe Town Lake at golden hour"/
+	);
+	assert.match(
+		renderedCustom.head,
+		/property="og:image:alt"\s+content="Cyclists rolling out past Tempe Town Lake at golden hour"/
+	);
+	assert.match(renderedCustom.body, /alt="Coffee stop outside Cartel Roasting Co\."/);
+	assert.match(renderedCustom.body, /alt="Peloton crossing Mill Avenue Bridge"/);
+
+	// Fallback when no custom images exist (DEFAULT_RIDE_IMAGE_URL renders)
+	const withDefaultImage = buildRidePageData({
+		slug: 'tempe-sunrise-loop',
+		hostUserId: 'host-1',
+		rideDetails: {
+			image_urls: [],
+			image_alt_by_url: {}
+		}
+	});
+	const renderedDefault = render(RideDetailPage, { props: { data: withDefaultImage } });
+	assert.match(renderedDefault.body, /alt="Dawn to Dusk Social Roll"/);
+	assert.match(
+		renderedDefault.head,
+		/property="og:image:alt"\s+content="Dawn to Dusk Social Roll"/
+	);
+});
+
+test('ride manage route redirects with auth=required&returnTo and auth=forbidden, and public ride page renders authFlag banner and clean canonical URL', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { resolveSafeAuthRedirect } = await import('#lib/security/sessionReconciliation.js');
+	const { buildCanonicalUrl } = await import('#lib/seo.js');
+
+	const manageServerSource = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/ride/[slug]/manage/+page.server.js'),
+		'utf8'
+	);
+	assert.match(
+		manageServerSource,
+		/throw redirect\(\s*303,\s*`\/ride\/\$\{params\.slug\}\?auth=required&returnTo=\$\{encodeURIComponent\(url\.pathname \+ url\.search\)\}`\s*\)/
+	);
+	assert.match(
+		manageServerSource,
+		/throw redirect\(303,\s*`\/ride\/\$\{params\.slug\}\?auth=forbidden`\)/
+	);
+
+	// Verify the redirect URL works with resolveSafeAuthRedirect and strips auth/returnTo in canonical URL
+	const redirectUrl = new URL(
+		`/ride/tempe-sunrise-loop?auth=required&returnTo=${encodeURIComponent('/ride/tempe-sunrise-loop/manage?tab=occurrence')}`,
+		'https://3fp.org'
+	);
+	assert.equal(
+		resolveSafeAuthRedirect(redirectUrl),
+		'/ride/tempe-sunrise-loop/manage?tab=occurrence'
+	);
+	assert.equal(
+		buildCanonicalUrl(redirectUrl, ['auth', 'returnTo']),
+		'https://3fp.org/ride/tempe-sunrise-loop'
+	);
+
+	const detailPageSource = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/ride/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(detailPageSource, /buildCanonicalUrl\(page\.url,\s*\['auth',\s*'returnTo'\]\)/);
+	assert.match(detailPageSource, /Sign in to manage this ride/);
+	assert.match(detailPageSource, /You don't have permission to edit this ride\./);
+	assert.match(detailPageSource, /bg-primary-500 text-surface-950/);
+	assert.match(detailPageSource, /bg-tertiary-500 text-surface-950/);
+});

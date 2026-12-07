@@ -12,7 +12,8 @@ import {
 	finalizeRideMutation,
 	parseRideRequestJson,
 	prepareRideMutationPayload,
-	rideErrorResponse
+	rideErrorResponse,
+	writeRideDetails
 } from '#lib/server/rideMutations';
 
 const RIDE_LIST_CACHE_TTL_MS = 30_000;
@@ -145,10 +146,12 @@ export async function POST(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await writeSupabase.from('ride_details').insert({
-		activity_event_id: activity.id,
-		updated_at: nowIso,
-		...payload.ride
+	const { error: rideError } = await writeRideDetails({
+		writeClient: writeSupabase,
+		mode: 'create',
+		activityEventId: activity.id,
+		rideFields: payload.ride,
+		nowIso
 	});
 	if (rideError) {
 		console.error('Unable to create ride details', rideError);

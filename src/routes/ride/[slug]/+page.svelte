@@ -48,6 +48,22 @@
 	}
 
 	const rideImageSources = $derived.by(() => getRideImages(rideDetails));
+	const imageAltByUrl = $derived.by(() =>
+		rideDetails?.image_alt_by_url &&
+		typeof rideDetails.image_alt_by_url === 'object' &&
+		!Array.isArray(rideDetails.image_alt_by_url)
+			? rideDetails.image_alt_by_url
+			: {}
+	);
+	/**
+	 * @param {string | null | undefined} rawUrl
+	 * @param {string} fallbackAlt
+	 */
+	function resolveRideImageAlt(rawUrl, fallbackAlt) {
+		if (!rawUrl || rawUrl === DEFAULT_RIDE_IMAGE_URL) return fallbackAlt;
+		const custom = safeTrimText(imageAltByUrl[rawUrl]);
+		return custom || fallbackAlt;
+	}
 	const rideImages = $derived.by(() =>
 		rideImageSources.map((image) =>
 			optimizedImageUrl(image, { width: 768, height: 512, quality: 64 })
@@ -61,6 +77,12 @@
 			? rawLeadRideImage
 			: DEFAULT_RIDE_IMAGE_URL
 	);
+	const leadRideImageAlt = $derived.by(() => {
+		const fallback = activity?.title || 'Ride';
+		if (leadRideImage === DEFAULT_RIDE_IMAGE_URL) return fallback;
+		return resolveRideImageAlt(rideImageSources[0], fallback);
+	});
+	const authFlag = $derived((page && page.url && page.url.searchParams.get('auth')) || '');
 	const occurrences = $derived.by(() => ride?.occurrences ?? []);
 	let rsvpLoadingId = $state('');
 	let rsvpError = $state('');
@@ -359,7 +381,7 @@
 			165
 		)
 	);
-	const seoCanonical = $derived(buildCanonicalUrl(page.url));
+	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['auth', 'returnTo']));
 	const seoImage = $derived(resolveSeoImageUrl(leadRideImage, page.url.origin));
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
@@ -795,6 +817,7 @@
 	description={seoDescription}
 	canonicalUrl={seoCanonical}
 	image={seoImage}
+	imageAlt={leadRideImageAlt}
 	ogType="event"
 	noindex={isSponsorshipPreview || activity?.status === 'draft'}
 	nofollow={isSponsorshipPreview || activity?.status === 'draft'}
@@ -808,6 +831,32 @@
 			: ''
 	}`}
 >
+	{#if (authFlag === 'required' && !currentUser?.id) || authFlag === 'forbidden'}
+		<section
+			class="border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14 {authFlag === 'required'
+				? 'bg-primary-500 text-surface-950'
+				: 'bg-tertiary-500 text-surface-950'}"
+		>
+			{#if authFlag === 'required'}
+				<div class="text-sm">
+					<strong class="font-black uppercase">Sign in to manage this ride</strong>
+					<div>We'll return you to the page you requested.</div>
+					<button
+						type="button"
+						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 mt-3 inline-flex min-h-11 min-w-11 items-center justify-center px-4 text-xs font-black tracking-wide uppercase transition"
+						onclick={() => window.dispatchEvent(new Event('open-login'))}
+					>
+						Sign in
+					</button>
+				</div>
+			{:else}
+				<div class="text-sm">
+					<strong class="font-black uppercase">You don't have permission to edit this ride.</strong>
+					<div>Ask the ride host or an organization owner to add you as a co-host.</div>
+				</div>
+			{/if}
+		</section>
+	{/if}
 	{#if isSponsorshipPreview}
 		<section
 			role="status"
@@ -986,7 +1035,7 @@
 		<div class="bg-surface-950 relative min-h-[24rem] sm:min-h-[30rem]">
 			<img
 				src={leadRideImage || DEFAULT_RIDE_IMAGE_URL}
-				alt={activity?.title || 'Ride'}
+				alt={leadRideImageAlt}
 				class="absolute inset-0 h-full w-full object-cover"
 				width="1200"
 				height="576"
@@ -1723,7 +1772,7 @@
 					{#if rideImages[1] && !failedImageUrls[rideImages[1]]}
 						<img
 							src={rideImages[1]}
-							alt={`${activity?.title || 'Ride'} photo 2`}
+							alt={resolveRideImageAlt(rideImageSources[1], `${activity?.title || 'Ride'} photo 2`)}
 							class="h-full w-full object-cover"
 							loading="lazy"
 							width="768"
@@ -1748,7 +1797,10 @@
 							{#if imageUrl && !failedImageUrls[imageUrl]}
 								<img
 									src={imageUrl}
-									alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
+									alt={resolveRideImageAlt(
+										rideImageSources[index + 2],
+										`${activity?.title || 'Ride'} photo ${index + 3}`
+									)}
 									class="h-56 w-full object-cover"
 									loading="lazy"
 									width="768"
