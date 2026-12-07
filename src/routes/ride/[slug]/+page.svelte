@@ -223,6 +223,35 @@
 	const showUnclaimedRsvpNotice = $derived(
 		!isSponsorshipPreview && isUnclaimed && !externalLinkMeta?.isRegistration
 	);
+	const openRideParticipation = $derived.by(() => {
+		if (externalEventUrl) {
+			return {
+				mode: 'external_register',
+				label: externalRegistrationLabel || 'View event & register',
+				detail: externalOrganizerName
+					? `Hosted by ${externalOrganizerName}`
+					: 'External signup link',
+				externalEventUrl,
+				targetSelector: '#ride-rsvp-actions'
+			};
+		}
+		if (isImportedUnclaimed) {
+			return {
+				mode: 'unclaimed_imported',
+				label: 'Unclaimed import · Local RSVP off',
+				detail: `${ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride'} to enable 3FP RSVPs`,
+				externalEventUrl: '',
+				targetSelector: '#unclaimed-heading'
+			};
+		}
+		return {
+			mode: 'local_rsvp',
+			label: isUnclaimed ? 'On-page RSVP · Unclaimed ride' : 'On-page 3FP RSVP',
+			detail: currentUser ? 'RSVP on this page' : 'Log in on this page to RSVP',
+			externalEventUrl: '',
+			targetSelector: '#ride-rsvp-actions'
+		};
+	});
 	const hasActiveGoingRsvp = $derived(
 		Boolean(currentUser?.id) &&
 			upcomingOccurrences.some((occurrence) => currentUserRsvp(occurrence)?.status === 'going')
@@ -481,7 +510,16 @@
 			selectedOccurrenceId:
 				selectedOccurrence?.id !== null && selectedOccurrence?.id !== undefined
 					? String(selectedOccurrence.id)
-					: null
+					: null,
+			openRide: {
+				title: selectedTitle || activity?.title || 'Ride',
+				slug: activity?.slug || '',
+				participationMode: openRideParticipation.mode,
+				participationLabel: openRideParticipation.label,
+				participationDetail: openRideParticipation.detail,
+				externalEventUrl: openRideParticipation.externalEventUrl || null,
+				targetSelector: openRideParticipation.targetSelector
+			}
 		}));
 	});
 
@@ -858,7 +896,11 @@
 			</div>
 
 			<div class="flex flex-col gap-6">
-				<div bind:this={heroRsvpEl} class="flex flex-wrap items-center gap-3">
+				<div
+					id="ride-rsvp-actions"
+					bind:this={heroRsvpEl}
+					class="flex flex-wrap items-center gap-3"
+				>
 					{#if !isSponsorshipPreview && primaryExternalUrl}
 						<a
 							href={primaryExternalUrl}
