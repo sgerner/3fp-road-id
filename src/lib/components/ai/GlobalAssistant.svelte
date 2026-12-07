@@ -150,6 +150,11 @@
 	const pageModeMeta = $derived(assistantContext.pageModeMeta);
 	const discoveryModeMeta = $derived(assistantContext.discoveryModeMeta);
 	const activeModeMeta = $derived(assistantContext.activeModeMeta);
+	const openRideHeader = $derived(
+		activeMode === 'discover' && discoveryModeMeta?.isOpenRide
+			? assistantContext.openRideContext
+			: null
+	);
 	const effectiveTopic = $derived(
 		normalizeReportTopicLabel(activeTopicOverride || pageConfig?.topic || '')
 	);
@@ -825,6 +830,110 @@
 				});
 			}
 		}
+		closeAssistant();
+	}
+
+	function normalizePathnameForCompare(rawPathname = '/') {
+		const raw = String(rawPathname || '/').trim() || '/';
+		const withoutQueryOrHash = raw.split(/[?#]/, 1)[0] || '/';
+		return withoutQueryOrHash.replace(/\/+$/, '') || '/';
+	}
+
+	function isExternalHttpsUrl(rawUrl, currentOrigin = '') {
+		const trimmed = String(rawUrl || '').trim();
+		if (!/^https:\/\//i.test(trimmed)) return false;
+		try {
+			const parsed = new URL(trimmed);
+			if (parsed.protocol !== 'https:') return false;
+			if (currentOrigin && parsed.origin === currentOrigin) return false;
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * @param {string} rawUrl
+	 * @param {{ currentPathname?: string, currentSearch?: string, fallbackSelectors?: string[] }} [options]
+	 */
+	function resolveSamePageFocusTarget(
+		rawUrl,
+		{ currentPathname = '/', currentSearch = '', fallbackSelectors = [] } = {}
+	) {
+		const trimmed = String(rawUrl || '').trim();
+		let isSamePage = false;
+		let hashId = '';
+
+		if (trimmed.startsWith('#')) {
+			isSamePage = true;
+			hashId = trimmed.slice(1).trim();
+		} else if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+			try {
+				const parsed = new URL(trimmed, 'https://internal.invalid');
+				if (
+					normalizePathnameForCompare(parsed.pathname) ===
+						normalizePathnameForCompare(currentPathname) &&
+					parsed.search === (currentSearch || '')
+				) {
+					isSamePage = true;
+					hashId = parsed.hash.replace(/^#/, '').trim();
+				}
+			} catch {
+				isSamePage = false;
+			}
+		}
+
+		return {
+			isSamePage,
+			hashId,
+			candidateSelectors: [
+				hashId ? `#${hashId}` : '',
+				...fallbackSelectors,
+				'#ride-rsvp-actions',
+				'#unclaimed-heading',
+				'#ride-title',
+				'main h1',
+				'#main-content'
+			].filter(Boolean)
+		};
+	}
+
+	/**
+	 * @param {AssistantMessage} entry
+	 * @param {MouseEvent} event
+	 */
+	function handleNavigationTargetClick(entry, event) {
+		const targetUrl = entry?.navigationTarget?.url || '';
+		const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+		if (isExternalHttpsUrl(targetUrl, currentOrigin)) {
+			closeAssistant();
+			return;
+		}
+
+		const samePage = resolveSamePageFocusTarget(targetUrl, {
+			currentPathname: typeof window !== 'undefined' ? window.location.pathname : pathname,
+			currentSearch: typeof window !== 'undefined' ? window.location.search : '',
+			fallbackSelectors: openRideHeader?.targetSelector ? [openRideHeader.targetSelector] : []
+		});
+		if (samePage.isSamePage && typeof document !== 'undefined') {
+			event?.preventDefault();
+			closeAssistant({ restoreFocus: false });
+			document.documentElement.style.overflow = '';
+			void tick().then(() => {
+				for (const selector of samePage.candidateSelectors) {
+					const el = document.querySelector(selector);
+					if (el instanceof HTMLElement) {
+						if (samePage.hashId && typeof window !== 'undefined') {
+							window.history.pushState(window.history.state, '', `#${samePage.hashId}`);
+						}
+						focusScrollTarget(el);
+						return;
+					}
+				}
+			});
+			return;
+		}
+
 		closeAssistant();
 	}
 
@@ -1539,6 +1648,31 @@
 						</button>
 					</div>
 				</div>
+				{#if openRideHeader}
+					<div
+						class="border-surface-800 bg-surface-900 mt-2.5 flex flex-wrap items-center justify-between gap-2 border px-2.5 py-2 text-[11px]"
+						data-testid="assistant-open-ride-strip"
+					>
+						<div class="flex min-w-0 items-center gap-2">
+							<span
+								class="bg-primary-500 text-surface-950 shrink-0 px-2 py-0.5 font-black tracking-[0.16em] uppercase"
+							>
+								Open Ride
+							</span>
+							<span class="text-surface-50 truncate font-black">
+								{openRideHeader.title}
+							</span>
+						</div>
+						{#if openRideHeader.participationLabel}
+							<span
+								class="border-surface-600 bg-surface-950 text-surface-100 shrink-0 border px-2 py-0.5 text-[10px] font-bold tracking-[0.12em] uppercase"
+								data-testid="assistant-open-ride-participation"
+							>
+								{openRideHeader.participationLabel}
+							</span>
+						{/if}
+					</div>
+				{/if}
 				{#if activeMode === 'discover' && activeLocationHint}
 					<div
 						class="border-surface-800 mt-2.5 flex items-center gap-1.5 border-t pt-2 text-[11px]"
@@ -1668,11 +1802,17 @@
 							{/if}
 
 							{#if entry.navigationTarget}
+								{@const externalHttpsTarget = isExternalHttpsUrl(
+									entry.navigationTarget.url,
+									typeof window !== 'undefined' ? window.location.origin : ''
+								)}
 								<a
 									href={entry.navigationTarget.url}
+									target={externalHttpsTarget ? '_blank' : undefined}
+									rel={externalHttpsTarget ? 'noopener noreferrer' : undefined}
 									class="group bg-primary-500 text-surface-950 hover:bg-tertiary-500 mt-3 inline-flex items-center gap-1.5 rounded-none px-3 py-2 text-xs font-black tracking-wider uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									data-testid="assistant-action-button"
-									onclick={() => closeAssistant()}
+									onclick={(event) => handleNavigationTargetClick(entry, event)}
 								>
 									<IconArrowRight
 										class="h-3.5 w-3.5 transition-transform motion-safe:group-hover:translate-x-1"

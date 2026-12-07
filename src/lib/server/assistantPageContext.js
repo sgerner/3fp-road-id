@@ -11,12 +11,14 @@ import {
 	compareIsoTimestamps,
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
+import { resolveExternalRideMetadata } from '#lib/server/ridePayload.js';
+import { sanitizeRideLocationName } from '#lib/server/rideReadProjection.js';
 import { isDigitalRoadIdCode, ROAD_ID_CODE_PATTERN } from '#lib/server/roadId.js';
 
 export const MAX_CURRENT_PAGE_CONTEXT_CHARS = 2400;
 
 const RESERVED_GROUP_SLUGS = new Set(['new']);
-const RESERVED_RIDE_SLUGS = new Set(['new']);
+const RESERVED_RIDE_SLUGS = new Set(['new', 'widget']);
 const RESERVED_VOLUNTEER_SLUGS = new Set(['new', 'groups']);
 const RESERVED_ROAD_ID_SEGMENTS = new Set(['orders', 'claim', 'profile']);
 const RESERVED_LEARN_SLUGS = new Set(['new', 'category', 'categories', 'search', 'to-do', 'todo']);
@@ -517,6 +519,38 @@ async function resolveGroupPageContext(supabase, slug, now) {
 }
 
 /**
+ * @param {unknown} externalEventUrl
+ * @returns {string}
+ */
+function resolveExternalRegistrationLabel(externalEventUrl) {
+	const raw = safeTrim(externalEventUrl);
+	if (!raw) return '';
+	try {
+		const host = new URL(raw).hostname.replace(/^www\./i, '').toLowerCase();
+		if (host === 'meetup.com' || host.endsWith('.meetup.com')) return 'Register on Meetup';
+		if (host === 'bikereg.com' || host.endsWith('.bikereg.com')) return 'Register on BikeReg';
+		if (host === 'eventbrite.com' || host.endsWith('.eventbrite.com')) {
+			return 'Register on Eventbrite';
+		}
+	} catch {
+		// Fall back to generic external registration label.
+	}
+	return 'View event & register';
+}
+
+function joinSanitizedLocation(venueName, addressText) {
+	const cleanVenue = safeTrim(venueName);
+	const cleanAddress = safeTrim(addressText);
+	if (cleanVenue && cleanAddress) {
+		if (cleanAddress.toLowerCase().startsWith(cleanVenue.toLowerCase())) {
+			return cleanAddress;
+		}
+		return `${cleanVenue}, ${cleanAddress}`;
+	}
+	return cleanVenue || cleanAddress || '';
+}
+
+/**
  * @param {any} supabase
  * @param {string} slug
  * @param {Date} now
@@ -528,7 +562,7 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 	let q = supabase
 		.from('activity_events')
 		.select(
-			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,timezone,start_location_name,start_location_address,host_group_id,activity_type,status,upcoming_occurrences:activity_occurrences(id,starts_at,ends_at,status,title_override,start_location_name,start_location_address,end_location_name,end_location_address)'
+			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,is_recurring,timezone,start_location_name,start_location_address,host_user_id,host_group_id,source_event_id,activity_type,status,upcoming_occurrences:activity_occurrences(id,starts_at,ends_at,status,title_override,start_location_name,start_location_address,end_location_name,end_location_address)'
 		);
 	if (typeof q.eq === 'function') {
 		q = q.eq('slug', slug).eq('activity_type', 'ride').eq('status', 'published');
@@ -546,7 +580,7 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 	let detailsQuery = supabase
 		.from('ride_details')
 		.select(
-			'estimated_distance_miles,estimated_duration_minutes,elevation_gain_feet,pace_notes,is_no_drop,surface_types,bike_suitability,accessibility_notes,waiver_required,end_location_name,end_location_address'
+			'estimated_distance_miles,estimated_duration_minutes,elevation_gain_feet,pace_notes,is_no_drop,surface_types,bike_suitability,accessibility_notes,waiver_required,end_location_name,end_location_address,external_event_url,external_organizer_name'
 		);
 	if (typeof detailsQuery?.eq === 'function') {
 		detailsQuery = detailsQuery.eq('activity_event_id', ride.id);
@@ -584,19 +618,94 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 				: '')
 		: ride.next_occurrence_start || ride.starts_at;
 	const startWhen = formatDateLabel(activeStartIso, ride.timezone);
-	const startWhere = resolveOccurrenceLocation(
-		activeOccurrence?.start_location_name,
-		activeOccurrence?.start_location_address,
-		ride.start_location_name,
-		ride.start_location_address
+	const occurrenceTitleOverride = safeTrim(activeOccurrence?.title_override);
+	const effectiveTitle = occurrenceTitleOverride || safeTrim(ride.title);
+	const hasOccurrenceStartOverride = Boolean(
+		safeTrim(activeOccurrence?.start_location_name) ||
+		safeTrim(activeOccurrence?.start_location_address)
 	);
+	const rawStartName = hasOccurrenceStartOverride
+		? safeTrim(activeOccurrence?.start_location_name)
+		: safeTrim(ride.start_location_name);
+	const rawStartAddress = hasOccurrenceStartOverride
+		? safeTrim(activeOccurrence?.start_location_address)
+		: safeTrim(ride.start_location_address);
+	const sanitizedStartName = sanitizeRideLocationName({
+		startLocationName: rawStartName,
+		startLocationAddress: rawStartAddress,
+		title: effectiveTitle,
+		group: hostGroup
+	});
+	const startWhere = joinSanitizedLocation(sanitizedStartName, rawStartAddress);
 	const endWhere = resolveOccurrenceLocation(
 		activeOccurrence?.end_location_name,
 		activeOccurrence?.end_location_address,
 		details?.end_location_name,
 		details?.end_location_address
 	);
-	const occurrenceTitleOverride = safeTrim(activeOccurrence?.title_override);
+
+	const resolvedExternal = resolveExternalRideMetadata(ride, details);
+	const externalEventUrl = safeTrim(resolvedExternal?.external_event_url);
+	const externalOrganizerName = safeTrim(resolvedExternal?.external_organizer_name);
+	const externalRegistrationLabel = resolveExternalRegistrationLabel(externalEventUrl);
+	const isUnclaimed = !ride.host_user_id && !ride.host_group_id;
+	const isImportedUnclaimed = isUnclaimed && Boolean(safeTrim(ride.source_event_id));
+	const isRecurringSeries =
+		Boolean(ride.is_recurring) ||
+		(Array.isArray(embeddedOccurrences) && embeddedOccurrences.length > 1);
+	const claimActionLabel = isRecurringSeries ? 'Claim Ride Series' : 'Claim Ride';
+
+	/** @type {'external_register' | 'unclaimed_imported' | 'local_rsvp'} */
+	let participationMode = 'local_rsvp';
+	let participationSummary = '';
+	let participationLine = '';
+	/** @type {{ url: string; label: string; reason: string }} */
+	let actionTarget = {
+		url,
+		label: `View ${clipClean(ride.title, 36)}`,
+		reason: 'Currently open ride page.'
+	};
+
+	if (externalEventUrl) {
+		participationMode = 'external_register';
+		const claimSuffix = isUnclaimed
+			? ` This listing is unclaimed on 3FP (${claimActionLabel} available for organizers on ${url}).`
+			: '';
+		participationSummary = `Registration: ${externalRegistrationLabel} at ${externalEventUrl} (on-page 3FP RSVP is not used).`;
+		participationLine = `Participation / RSVP: External registration only — use "${externalRegistrationLabel}" (${externalEventUrl}); 3FP on-page RSVP is disabled.${claimSuffix}`;
+		actionTarget = /^https:\/\//i.test(externalEventUrl)
+			? {
+					url: externalEventUrl,
+					label: externalRegistrationLabel,
+					reason: `External registration for ${clipClean(ride.title, 48)}.`
+				}
+			: {
+					url,
+					label: externalRegistrationLabel,
+					reason: 'Currently open ride page.'
+				};
+	} else if (isImportedUnclaimed) {
+		participationMode = 'unclaimed_imported';
+		participationSummary = `RSVP: Unclaimed imported listing — on-page 3FP RSVP is disabled until an organizer clicks "${claimActionLabel}" on ${url}.`;
+		participationLine = `Participation / RSVP: Unclaimed imported ride — on-page 3FP RSVP is disabled until an organizer claims it via "${claimActionLabel}" on ${url}.`;
+		actionTarget = {
+			url,
+			label: claimActionLabel,
+			reason: `Claim this listing on ${url} to enable 3FP RSVPs.`
+		};
+	} else {
+		participationMode = 'local_rsvp';
+		const unclaimedNote = isUnclaimed
+			? ` (currently unclaimed by an organizer; "${claimActionLabel}" is also available on ${url})`
+			: '';
+		participationSummary = `RSVP on this 3FP page (${url}) using the on-page RSVP controls${unclaimedNote}.`;
+		participationLine = `Participation / RSVP: On-page 3FP RSVP is enabled on ${url} (Going, Maybe, or Can't go; log in if prompted)${unclaimedNote}.`;
+		actionTarget = {
+			url,
+			label: `View ${clipClean(ride.title, 36)}`,
+			reason: 'Currently open ride page.'
+		};
+	}
 
 	const lines = [`Active page: Published Ride (${url})`, `Ride title: ${safeTrim(ride.title)}`];
 	if (
@@ -610,7 +719,10 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 	if (hostGroup?.name && hostGroup.is_published !== false) {
 		const gSlug = safeTrim(hostGroup.slug);
 		lines.push(`Hosted by: ${safeTrim(hostGroup.name)}${gSlug ? ` (/groups/${gSlug})` : ''}`);
+	} else if (externalOrganizerName) {
+		lines.push(`Organizer: ${clipClean(externalOrganizerName, 140)}`);
 	}
+	lines.push(participationLine);
 	if (startWhen) {
 		lines.push(
 			`${isSelectedOccurrence ? 'Selected ride start' : 'Next scheduled ride start'}: ${startWhen}`
@@ -668,11 +780,12 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 	}
 
 	const summaryPieces = [
-		safeTrim(ride.summary) || clipClean(stripMarkdown(ride.description || ''), 220),
+		clipClean(safeTrim(ride.summary) || stripMarkdown(ride.description || ''), 170),
 		startWhen
 			? `${isSelectedOccurrence ? 'Selected ride starts' : 'Next scheduled ride starts'} ${startWhen}.`
 			: '',
-		startWhere ? `Meet at ${clipClean(startWhere, 140)}.` : ''
+		startWhere ? `Meet at ${clipClean(startWhere, 120)}.` : '',
+		participationSummary
 	].filter(Boolean);
 
 	return {
@@ -686,7 +799,13 @@ async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId 
 			selectedFuture?.id !== null && selectedFuture?.id !== undefined
 				? String(selectedFuture.id)
 				: null,
-		summary: clipClean(summaryPieces.join(' '), 420) || `${safeTrim(ride.title)} group ride.`,
+		participationMode,
+		externalEventUrl: externalEventUrl || null,
+		externalOrganizerName: externalOrganizerName || null,
+		isUnclaimed,
+		isImportedUnclaimed,
+		actionTarget,
+		summary: clipClean(summaryPieces.join(' '), 480) || `${safeTrim(ride.title)} group ride.`,
 		text: capCurrentPageContextText(lines.join('\n'))
 	};
 }

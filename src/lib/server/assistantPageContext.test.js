@@ -44,7 +44,10 @@ function createTableSupabase(fixtures = {}) {
 			let maxRows = rows.length || 50;
 
 			const evaluateRows = () => {
-				let matched = rows.filter((r) => filters.every((fn) => fn(r))).map((r) => ({ ...r }));
+				const withDefaults = rows.map((r) =>
+					table === 'activity_events' ? { timezone: 'America/Phoenix', ...r } : { ...r }
+				);
+				let matched = withDefaults.filter((r) => filters.every((fn) => fn(r)));
 				if (occStatus !== undefined || occMinStart !== null) {
 					const minEpoch = occMinStart ? Date.parse(occMinStart) : Number.NEGATIVE_INFINITY;
 					matched = matched
@@ -125,6 +128,10 @@ function createTableSupabase(fixtures = {}) {
 							if (inMatch) {
 								const allowed = inMatch[2].split(',').map((s) => s.trim());
 								return allowed.includes(String(row?.[inMatch[1]] ?? ''));
+							}
+							const eqMatch = part.match(/^([a-z0-9_]+)\.eq\.(.+)$/i);
+							if (eqMatch) {
+								return String(row?.[eqMatch[1]] ?? '') === eqMatch[2];
 							}
 							return false;
 						})
@@ -936,7 +943,7 @@ test('detail-page deterministic fallback preserves explicit navigation actions a
 		aiModelOverride: null,
 		now: new Date('2026-12-01T00:00:00.000Z')
 	});
-	assert.equal(emptyRideSearchTurn.navigationTarget?.url, '/ride');
+	assert.equal(emptyRideSearchTurn.navigationTarget?.url, '/ride?state_region=WI&city=Madison');
 	assert.equal(emptyRideSearchTurn.recommendations.length, 0);
 	assert.match(emptyRideSearchTurn.reply, /Madison, WI/);
 	assert.doesNotMatch(emptyRideSearchTurn.reply, /Safer biking and community rides in Tempe/);
@@ -1270,9 +1277,13 @@ test('selectedOccurrenceId grounds a later selected ride occurrence in both mode
 /** @type {Record<string, string>} */
 const RIDE_TEST_VIRTUAL_MODULES = {
 	'$app/state': `
+		const activePath =
+			typeof window !== 'undefined' && window.location?.pathname
+				? window.location.pathname
+				: '/ride/dawn-to-dusk';
 		export const page = {
-			url: new URL('https://3fp.org/ride/dawn-to-dusk'),
-			params: { slug: 'dawn-to-dusk' },
+			url: new URL(activePath, 'https://3fp.org'),
+			params: { slug: activePath.split('/').filter(Boolean)[1] || 'dawn-to-dusk' },
 			data: {}
 		};
 	`,
@@ -1315,7 +1326,7 @@ const RIDE_TEST_VIRTUAL_MODULES = {
 				target: document.getElementById('app'),
 				props: {
 					data: window.__RIDE_FIXTURE_DATA,
-					pathname: '/ride/dawn-to-dusk'
+					pathname: window.location.pathname || '/ride/dawn-to-dusk'
 				}
 			});
 			window.__RIDE_HOST_MOUNTED = true;
@@ -1480,9 +1491,10 @@ function buildRideAssistantPageData({ slug = 'dawn-to-dusk', occurrences }) {
 				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
 				start_latitude: 33.4323,
 				start_longitude: -111.9428,
-				host_user_id: null,
-				host_group_id: null,
-				group: null
+				host_user_id: /** @type {string | null} */ (null),
+				host_group_id: /** @type {string | null} */ (null),
+				source_event_id: /** @type {string | null} */ (null),
+				group: /** @type {Record<string, any> | null} */ (null)
 			},
 			rideDetails: {
 				estimated_distance_miles: null,
@@ -1494,6 +1506,8 @@ function buildRideAssistantPageData({ slug = 'dawn-to-dusk', occurrences }) {
 				bike_suitability: [],
 				accessibility_notes: null,
 				participant_visibility: 'public',
+				external_event_url: /** @type {string | null} */ (null),
+				external_organizer_name: /** @type {string | null} */ (null),
 				image_urls: []
 			},
 			difficultyLevels: [{ name: 'Casual' }],
@@ -1733,6 +1747,464 @@ test('selecting a later occurrence on /ride/[slug] forwards selectedOccurrenceId
 		assert.match(dialogText, /Selected ride starts Jan 15, 2027/);
 		assert.match(dialogText, /Papago Park Ramada, 625 N Galvin Pkwy, Phoenix, AZ/);
 		assert.doesNotMatch(dialogText, /Tempe Beach Park/);
+	} finally {
+		if (context) await context.close().catch(() => {});
+		await browser.close().catch(() => {});
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(resolveClose));
+	}
+});
+
+test('open-ride participation rules cover claimed, Meetup-linked, legacy, and unclaimed imported rides, and Round 2 timeouts after select_route("ride") preserve pageContext.summary and CTA without persisting page location', async () => {
+	const now = new Date('2026-12-01T00:00:00.000Z');
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'grp-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'ride-claimed',
+				slug: 'summer-night-claimed',
+				title: 'Summer Night Ride',
+				summary: 'Relaxed neighborhood social loop.',
+				description: 'Lights required after sunset.',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				next_occurrence_start: '2026-12-10T02:00:00.000Z',
+				host_user_id: 'user-host-1',
+				host_group_id: 'grp-tbag',
+				source_event_id: null,
+				activity_type: 'ride',
+				status: 'published'
+			},
+			{
+				id: 'ride-meetup',
+				slug: 'summer-night-meetup',
+				title: 'Monday Night Ride - 6:00 PM from Panera',
+				summary: 'No-drop Lake Bluff road ride.',
+				description: 'Register on Meetup before rolling.',
+				timezone: 'America/Chicago',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Panera Bread, 101 W Rockland Rd, Lake Bluff, IL 60044, USA',
+				next_occurrence_start: '2026-12-08T00:00:00.000Z',
+				host_user_id: null,
+				host_group_id: null,
+				source_event_id: 'meetup:12345',
+				activity_type: 'ride',
+				status: 'published'
+			},
+			{
+				id: 'ride-legacy-bikereg',
+				slug: 'legacy-desert-century',
+				title: 'Desert Century',
+				summary: 'Classic desert road event.',
+				description: 'Event link: https://www.bikereg.com/desert-century',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Desert Century',
+				start_location_address: 'Fountain Park, Fountain Hills, AZ',
+				next_occurrence_start: '2026-12-12T14:00:00.000Z',
+				host_user_id: null,
+				host_group_id: null,
+				source_event_id: 'https://www.bikereg.com/desert-century',
+				activity_type: 'ride',
+				status: 'published'
+			},
+			{
+				id: 'ride-unclaimed-import',
+				slug: 'unclaimed-weekly-roll',
+				title: 'Unclaimed Weekly Roll',
+				summary: 'Imported club ride.',
+				description: 'Weekly morning spin.',
+				is_recurring: true,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Kiwanis Park',
+				start_location_address: '6111 S All America Way, Tempe, AZ',
+				next_occurrence_start: '2026-12-09T15:00:00.000Z',
+				host_user_id: null,
+				host_group_id: null,
+				source_event_id: 'weeklyrides:777',
+				activity_type: 'ride',
+				status: 'published'
+			}
+		],
+		ride_details: [
+			{
+				activity_event_id: 'ride-claimed',
+				is_no_drop: true,
+				estimated_distance_miles: 14
+			},
+			{
+				activity_event_id: 'ride-meetup',
+				is_no_drop: true,
+				external_event_url: 'https://www.meetup.com/lake-bluff-cycling/events/12345/',
+				external_organizer_name: 'Lake Bluff Cycling Club'
+			},
+			{
+				activity_event_id: 'ride-unclaimed-import',
+				is_no_drop: false,
+				external_event_url: null,
+				external_organizer_name: null
+			}
+		]
+	});
+
+	// Reserved /ride/widget must not resolve as a ride slug
+	const widgetCtx = await resolveAssistantPageContext({
+		pathname: '/ride/widget',
+		supabase,
+		now
+	});
+	assert.equal(widgetCtx, null);
+
+	// 1. Claimed local RSVP ride
+	const claimedRsvpTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/summer-night-claimed',
+		messages: [{ role: 'user', content: 'How do I RSVP or register for this ride?' }],
+		aiModelOverride: null,
+		now
+	});
+	assert.match(claimedRsvpTurn.reply, /RSVP on this 3FP page \(\/ride\/summer-night-claimed\)/);
+	assert.equal(claimedRsvpTurn.navigationTarget?.url, '/ride/summer-night-claimed');
+
+	// 2. Meetup-linked ride (also sanitizes "Meetup event" venue name)
+	const meetupCtx = await resolveAssistantPageContext({
+		pathname: '/ride/summer-night-meetup',
+		supabase,
+		now
+	});
+	assert.equal(meetupCtx?.participationMode, 'external_register');
+	assert.doesNotMatch(meetupCtx?.text || '', /Meetup event/);
+	assert.match(meetupCtx?.text || '', /Panera Bread/);
+	assert.match(meetupCtx?.text || '', /Organizer: Lake Bluff Cycling Club/);
+	assert.equal(
+		meetupCtx?.actionTarget?.url,
+		'https://www.meetup.com/lake-bluff-cycling/events/12345/'
+	);
+	assert.equal(meetupCtx?.actionTarget?.label, 'Register on Meetup');
+
+	const meetupRsvpTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/summer-night-meetup',
+		messages: [{ role: 'user', content: 'How do I RSVP?' }],
+		aiModelOverride: null,
+		now
+	});
+	assert.match(meetupRsvpTurn.reply, /Register on Meetup/);
+	assert.match(meetupRsvpTurn.reply, /on-page 3FP RSVP is not used/);
+	assert.equal(
+		meetupRsvpTurn.navigationTarget?.url,
+		'https://www.meetup.com/lake-bluff-cycling/events/12345/'
+	);
+	assert.equal(meetupRsvpTurn.navigationTarget?.label, 'Register on Meetup');
+
+	// 3. Legacy external link fallback via resolveExternalRideMetadata
+	const legacyCtx = await resolveAssistantPageContext({
+		pathname: '/ride/legacy-desert-century',
+		supabase,
+		now
+	});
+	assert.equal(legacyCtx?.participationMode, 'external_register');
+	assert.equal(legacyCtx?.actionTarget?.url, 'https://www.bikereg.com/desert-century');
+	assert.equal(legacyCtx?.actionTarget?.label, 'Register on BikeReg');
+	assert.match(legacyCtx?.subtitle || '', /Fountain Park/);
+
+	// 4. Unclaimed imported ride
+	const unclaimedImportTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/unclaimed-weekly-roll',
+		messages: [{ role: 'user', content: 'How do I RSVP for this ride?' }],
+		aiModelOverride: null,
+		now
+	});
+	assert.match(unclaimedImportTurn.reply, /Unclaimed imported listing/);
+	assert.match(unclaimedImportTurn.reply, /Claim Ride Series/);
+	assert.equal(unclaimedImportTurn.navigationTarget?.url, '/ride/unclaimed-weekly-roll');
+	assert.equal(unclaimedImportTurn.navigationTarget?.label, 'Claim Ride Series');
+
+	// 5. Simulated Round 2 timeout after Round 1 calls select_route('ride') on both claimed and Meetup rides
+	const slowRound2Model = {
+		model: { provider: 'openai', model: 'gpt-6-luna' },
+		client: {
+			async generateContent({ config }) {
+				if (config.tools) {
+					return {
+						text: '',
+						toolCalls: [
+							{
+								id: 'call_route_ride',
+								callId: 'call_route_ride',
+								name: 'select_route',
+								args: { route_key: 'ride', reason: 'Ride inquiry' }
+							}
+						]
+					};
+				}
+				await new Promise((resolveDelay) => setTimeout(resolveDelay, 160));
+				return {
+					text: JSON.stringify({
+						reply: 'Too late response',
+						follow_up_question: null,
+						learned_context: { location: 'Lake Bluff, IL', interests: [], recommendation_focus: [] }
+					}),
+					toolCalls: []
+				};
+			}
+		}
+	};
+
+	const meetupTimeoutTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/summer-night-meetup',
+		messages: [{ role: 'user', content: 'How do I RSVP or register for this ride?' }],
+		user: { id: 'user-auth-1' },
+		aiModelOverride: slowRound2Model,
+		turnTimeoutMs: 45,
+		now
+	});
+	assert.equal(meetupTimeoutTurn.reply, meetupCtx?.summary);
+	assert.equal(
+		meetupTimeoutTurn.navigationTarget?.url,
+		'https://www.meetup.com/lake-bluff-cycling/events/12345/'
+	);
+	assert.equal(meetupTimeoutTurn.navigationTarget?.label, 'Register on Meetup');
+	assert.equal(meetupTimeoutTurn.learnedContext?.location ?? null, null);
+
+	const claimedCtx = await resolveAssistantPageContext({
+		pathname: '/ride/summer-night-claimed',
+		supabase,
+		now
+	});
+	const claimedTimeoutTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/summer-night-claimed',
+		messages: [{ role: 'user', content: 'When and where does this ride meet?' }],
+		user: { id: 'user-auth-1' },
+		aiModelOverride: slowRound2Model,
+		turnTimeoutMs: 45,
+		now
+	});
+	assert.equal(claimedTimeoutTurn.reply, claimedCtx?.summary);
+	assert.equal(claimedTimeoutTurn.navigationTarget?.url, '/ride/summer-night-claimed');
+	assert.equal(claimedTimeoutTurn.learnedContext?.location ?? null, null);
+});
+
+test('GlobalAssistant on /ride/[slug] renders Guide badge, open-ride header strip, three open-ride starter prompts, external https target=_blank CTA, and same-page RSVP focus', async (t) => {
+	let browser = await launchChromiumForRideTest();
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const bundleAssets = await buildRideAssistantClientBundle();
+	const cssLinks = [...bundleAssets.keys()]
+		.filter((assetPath) => assetPath.endsWith('.css'))
+		.map((assetPath) => `<link rel="stylesheet" href="${assetPath}" />`)
+		.join('');
+
+	const startIso = '2027-01-09T01:30:00.000Z';
+	const endIso = '2027-01-09T03:00:00.000Z';
+
+	const claimedPageData = buildRideAssistantPageData({
+		slug: 'summer-night-ride',
+		occurrences: [
+			{
+				id: 'occ-1',
+				status: 'scheduled',
+				starts_at: startIso,
+				ends_at: endIso,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				start_latitude: 33.4323,
+				start_longitude: -111.9428,
+				rsvps: []
+			}
+		]
+	});
+	claimedPageData.ride.activity.title = 'Summer Night Ride';
+	claimedPageData.ride.activity.host_user_id = 'host-1';
+
+	const meetupPageData = structuredClone(claimedPageData);
+	meetupPageData.ride.activity.slug = 'meetup-night-ride';
+	meetupPageData.ride.activity.title = 'Lake Bluff Monday Night Ride';
+	meetupPageData.ride.activity.host_user_id = null;
+	meetupPageData.ride.activity.source_event_id = 'meetup:999';
+	meetupPageData.ride.rideDetails.external_event_url =
+		'https://www.meetup.com/lake-bluff-cycling/events/999/';
+	meetupPageData.ride.rideDetails.external_organizer_name = 'Lake Bluff Cycling Club';
+
+	const dbFixture = createTableSupabase({
+		activity_events: [
+			{
+				...claimedPageData.ride.activity,
+				id: 'act-claimed',
+				activity_type: 'ride',
+				status: 'published',
+				upcoming_occurrences: claimedPageData.ride.occurrences
+			},
+			{
+				...meetupPageData.ride.activity,
+				id: 'act-meetup',
+				activity_type: 'ride',
+				status: 'published',
+				upcoming_occurrences: meetupPageData.ride.occurrences
+			}
+		],
+		ride_details: [
+			{ activity_event_id: 'act-claimed', is_no_drop: true },
+			{
+				activity_event_id: 'act-meetup',
+				is_no_drop: true,
+				external_event_url: 'https://www.meetup.com/lake-bluff-cycling/events/999/',
+				external_organizer_name: 'Lake Bluff Cycling Club'
+			}
+		]
+	});
+
+	const server = http.createServer(async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (req.method === 'POST' && url.pathname === '/api/ai/assistant') {
+				let raw = '';
+				for await (const chunk of req) raw += chunk;
+				const parsed = JSON.parse(raw || '{}');
+				const turn = await runAssistantTurn({
+					supabase: dbFixture,
+					pathname: parsed.pathname || null,
+					selectedOccurrenceId: parsed.selectedOccurrenceId || null,
+					messages: parsed.messages || [],
+					aiModelOverride: null,
+					now: new Date('2027-01-01T00:00:00.000Z')
+				});
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						mode: 'discover',
+						reply: turn.reply,
+						followUpQuestion: turn.followUpQuestion || null,
+						recommendations: turn.recommendations,
+						navigationTarget: turn.navigationTarget,
+						context: turn.context
+					})
+				);
+				return;
+			}
+			const bundled = bundleAssets.get(url.pathname);
+			if (bundled) {
+				res.writeHead(200, { 'content-type': bundled.contentType });
+				res.end(bundled.body);
+				return;
+			}
+			if (
+				url.pathname === '/ride/summer-night-ride' ||
+				url.pathname === '/ride/meetup-night-ride'
+			) {
+				const fixture =
+					url.pathname === '/ride/meetup-night-ride' ? meetupPageData : claimedPageData;
+				const serialized = JSON.stringify(fixture).replace(/</g, '\\u003c');
+				const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," />${cssLinks}</head><body><div id="app"></div><script>window.__RIDE_FIXTURE_DATA = ${serialized};</script><script type="module" src="/ride-harness.js"></script></body></html>`;
+				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				res.end(html);
+				return;
+			}
+			res.writeHead(204);
+			res.end();
+		} catch (err) {
+			res.writeHead(500);
+			res.end(String(err));
+		}
+	});
+
+	await new Promise((/** @type {(value?: void) => void} */ resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen())
+	);
+	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+
+	/** @type {import('playwright').BrowserContext | null} */
+	let context = null;
+	try {
+		context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		page.setDefaultTimeout(20000);
+
+		// A. Claimed ride: Guide badge, square corners, header strip, 3 starter prompts, and same-page focus
+		await page.goto(`http://127.0.0.1:${address.port}/ride/summer-night-ride`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED));
+
+		const triggerBtn = page.locator('.assistant-lane-root > button');
+		await page.waitForFunction(() => {
+			const btn = document.querySelector('.assistant-lane-root > button');
+			return btn?.textContent?.includes('Guide');
+		});
+		const triggerRadius = await triggerBtn.evaluate((el) => getComputedStyle(el).borderRadius);
+		assert.equal(triggerRadius, '0px');
+
+		await triggerBtn.click();
+		const dialog = page.getByRole('dialog', { name: '3FP assistant' });
+		const strip = dialog.getByTestId('assistant-open-ride-strip');
+		await strip.waitFor({ state: 'visible' });
+		const stripText = await strip.innerText();
+		assert.match(stripText, /Summer Night Ride/i);
+		assert.match(stripText, /On-page 3FP RSVP/i);
+
+		const stripRadius = await strip.evaluate((el) => getComputedStyle(el).borderRadius);
+		assert.equal(stripRadius, '0px');
+
+		const dialogInitialText = await dialog.innerText();
+		assert.match(dialogInitialText, /When and where does this ride meet\?/);
+		assert.match(dialogInitialText, /How do I RSVP or register for this ride\?/);
+		assert.match(dialogInitialText, /What pace, distance, or bike setup should I expect\?/);
+
+		await dialog.getByRole('button', { name: 'How do I RSVP or register for this ride?' }).click();
+		const actionBtn = dialog.getByTestId('assistant-action-button');
+		await actionBtn.waitFor({ state: 'visible' });
+		assert.equal(await actionBtn.getAttribute('href'), '/ride/summer-night-ride');
+		assert.equal(await actionBtn.getAttribute('target'), null);
+
+		await actionBtn.click();
+		await dialog.waitFor({ state: 'hidden' });
+		assert.equal(new URL(page.url()).pathname, '/ride/summer-night-ride');
+		const focusedId = await page.evaluate(() => document.activeElement?.id || '');
+		assert.equal(focusedId, 'ride-rsvp-actions');
+
+		// B. Meetup-linked ride: external https CTA opens in a new tab with rel="noopener noreferrer"
+		await page.goto(`http://127.0.0.1:${address.port}/ride/meetup-night-ride`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED));
+		await page.evaluate(() => window.localStorage.clear());
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED));
+
+		await page.locator('.assistant-lane-root > button').click();
+		const meetupDialog = page.getByRole('dialog', { name: '3FP assistant' });
+		const meetupStrip = meetupDialog.getByTestId('assistant-open-ride-strip');
+		await meetupStrip.waitFor({ state: 'visible' });
+		assert.match(await meetupStrip.innerText(), /Register on Meetup/i);
+
+		await meetupDialog
+			.getByRole('button', { name: 'How do I RSVP or register for this ride?' })
+			.click();
+		const meetupCta = meetupDialog.getByTestId('assistant-action-button');
+		await meetupCta.waitFor({ state: 'visible' });
+		assert.equal(
+			await meetupCta.getAttribute('href'),
+			'https://www.meetup.com/lake-bluff-cycling/events/999/'
+		);
+		assert.equal(await meetupCta.getAttribute('target'), '_blank');
+		assert.equal(await meetupCta.getAttribute('rel'), 'noopener noreferrer');
 	} finally {
 		if (context) await context.close().catch(() => {});
 		await browser.close().catch(() => {});
