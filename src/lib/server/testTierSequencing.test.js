@@ -19,10 +19,7 @@ import {
 	prepareTierChildEnv,
 	runNodeTestProcess
 } from '../../../scripts/run-test-tier.mjs';
-import {
-	SUPABASE_EXCLUDED_CONTAINERS,
-	resolveTestDatabaseUrl
-} from '../../../scripts/test-db.mjs';
+import { SUPABASE_EXCLUDED_CONTAINERS, resolveTestDatabaseUrl } from '../../../scripts/test-db.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../../..');
 const EXPECTED_PLAYWRIGHT_CACHE_KEY = '${{ steps.test-cache-keys.outputs.playwright_key }}';
