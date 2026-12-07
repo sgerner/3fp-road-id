@@ -1169,7 +1169,7 @@ HERO — cinematic cover with integrated CTAs
 								>
 							{/if}
 						</label>
-						<div class="laws-directory-filters" aria-label="Filter state laws">
+						<div class="laws-directory-filters" role="group" aria-label="Filter state laws">
 							<button
 								type="button"
 								aria-pressed={lawsFilter === 'all'}

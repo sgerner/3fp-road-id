@@ -814,6 +814,7 @@
 			{#if data.canEdit}
 				<div
 					class="border-surface-800 flex flex-wrap items-start gap-2 border-t pt-3"
+					role="group"
 					aria-label="Category editor actions"
 				>
 					<button

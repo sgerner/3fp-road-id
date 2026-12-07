@@ -684,7 +684,7 @@
 	<header class="report-header" class:motion-ready={motionReady}>
 		<div class="download-bar">
 			<a href="/learn" class="back-link">← Learn library</a>
-			<div class="download-links" aria-label="Download the report">
+			<div class="download-links" role="group" aria-label="Download the report">
 				<a href={report.meta.quickPdfUrl} target="_blank" rel="noopener noreferrer"
 					>One-page quick guide <span>PDF ↗</span></a
 				>
@@ -744,7 +744,7 @@
 					Matches open the containing workspace automatically and jump straight to the chapter,
 					template set, or study record.
 				</p>
-				<div class="search-chips" aria-label="Suggested searches">
+				<div class="search-chips" role="group" aria-label="Suggested searches">
 					{#each ['Passing', 'Before the door', 'R42', 'Evaluation'] as term (term)}
 						<button
 							type="button"

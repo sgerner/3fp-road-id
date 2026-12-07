@@ -284,7 +284,7 @@
 		</p>
 	</aside>
 
-	<div class="controls" aria-label="Filter template sets">
+	<div class="controls" role="group" aria-label="Filter template sets">
 		<label
 			>Format
 			<select
@@ -366,7 +366,7 @@
 						/>
 					</button>
 					{#if set.pageCount > 1}
-						<div class="page-stepper" aria-label={`Pages in ${set.title}`}>
+						<div class="page-stepper" role="group" aria-label={`Pages in ${set.title}`}>
 							<button
 								type="button"
 								aria-label={`Previous page of ${set.title}`}
