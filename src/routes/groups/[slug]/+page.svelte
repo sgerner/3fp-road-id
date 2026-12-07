@@ -41,6 +41,7 @@
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
 
 	// UI state
@@ -506,7 +507,11 @@
 		])
 	);
 	const seoImage = $derived(
-		resolveSeoImageUrl(data.group?.cover_photo_url || data.group?.logo_url, page.url.origin)
+		resolveSeoImageUrl(
+			sanitizeStorageMediaUrl(data.group?.cover_photo_url) ||
+				sanitizeStorageMediaUrl(data.group?.logo_url),
+			page.url.origin
+		)
 	);
 	const seoStructuredData = $derived.by(() => {
 		const sameAs = (contactLinks || [])

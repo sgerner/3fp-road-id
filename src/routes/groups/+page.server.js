@@ -1,4 +1,5 @@
 import { supabase } from '#lib/supabaseClient';
+import { sanitizeGroupMediaFields } from '#lib/media/storageUrls.js';
 import { searchGeocode } from '#lib/server/geocoding';
 import {
 	applyGroupSearchFilter,
@@ -558,7 +559,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 	const [levelsRes, typesAllRes, afRes, rdRes] = facetResults;
 	const allGroupTypes = typesAllRes.data || [];
 
-	const groups = groupsRes.data || [];
+	const groups = (groupsRes.data || []).map((group) => sanitizeGroupMediaFields(group));
 	const totalGroups = groupsRes.count || 0;
 	const totalPages = Math.max(1, Math.ceil(totalGroups / limit));
 	const clampedPage =
