@@ -26,6 +26,7 @@ export const load = async ({ fetch, cookies, parent, url }) => {
 	let ownedGroups = basicGroups;
 	if (basicGroups.length > 0) {
 		const groupIds = basicGroups.map((g) => g.id).filter(Boolean);
+		const ownershipById = new Map(basicGroups.map((g) => [String(g.id), g?.is_owner !== false]));
 		if (groupIds.length > 0) {
 			const fullGroups = await fetchList(fetch, 'groups', {
 				select:
@@ -33,7 +34,10 @@ export const load = async ({ fetch, cookies, parent, url }) => {
 				id: `in.(${groupIds.join(',')})`,
 				order: 'name.asc'
 			}).catch(() => []);
-			ownedGroups = fullGroups;
+			ownedGroups = fullGroups.map((group) => ({
+				...group,
+				is_owner: ownershipById.get(String(group?.id)) ?? false
+			}));
 		}
 	}
 
