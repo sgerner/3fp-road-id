@@ -1,5 +1,7 @@
 <script>
+	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import { navigateAfterMutation } from '#lib/client/navigation';
+	import { watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import {
 		DEFAULT_RIDE_EMAIL_TEMPLATES,
@@ -17,6 +19,9 @@
 		buildOccurrenceDraft,
 		buildRideSavePayload,
 		countActiveRsvpRecipients,
+		hasUnsavedOccurrenceDraft,
+		hasUnsavedOrganizerEmailDraft,
+		normalizeRideImageAltByUrl,
 		partitionOccurrenceRsvps,
 		resolveInitialRideHostedMode,
 		toLocalDateTimeValue
@@ -134,6 +139,10 @@
 			externalEventUrl: rideDetails.external_event_url || '',
 			externalOrganizerName: rideDetails.external_organizer_name || '',
 			imageUrls: rideDetails.image_urls ?? [],
+			imageAltByUrl: normalizeRideImageAltByUrl(
+				rideDetails.image_alt_by_url ?? rideDetails.imageAltByUrl,
+				rideDetails.image_urls ?? []
+			),
 			participantVisibility: rideDetails.participant_visibility || 'public',
 			estimatedDistanceMiles: rideDetails.estimated_distance_miles ?? '',
 			estimatedDurationMinutes: rideDetails.estimated_duration_minutes ?? '',
@@ -171,12 +180,28 @@
 		};
 	}
 
+	function getEffectiveImageAltByUrl(targetForm = form) {
+		const leadUrl = targetForm.imageUrls?.[0] || '';
+		const merged = {
+			...(targetForm.imageAltByUrl ?? {}),
+			...imageAltByUrl,
+			...(leadUrl ? { [leadUrl]: leadImageAlt } : {})
+		};
+		return normalizeRideImageAltByUrl(merged, targetForm.imageUrls ?? []);
+	}
+
 	function buildPayload() {
-		return buildRideSavePayload(form, {
-			sponsorshipGroupId,
-			sponsorshipMessage,
-			cancelPendingSponsorship
-		});
+		return buildRideSavePayload(
+			{
+				...form,
+				imageAltByUrl: getEffectiveImageAltByUrl(form)
+			},
+			{
+				sponsorshipGroupId,
+				sponsorshipMessage,
+				cancelPendingSponsorship
+			}
+		);
 	}
 
 	function mergeDraft(draft) {
@@ -546,21 +571,59 @@
 		return nextForm;
 	}
 
+	function clearFieldError(key) {
+		if (fieldErrors[key]) {
+			fieldErrors = { ...fieldErrors, [key]: '' };
+		}
+	}
+
+	function validateRequiredFields() {
+		const nextErrors = {
+			title: safeTrim(form.title) ? '' : 'Ride title is required.',
+			startsAt: safeTrim(form.startsAt) ? '' : 'Ride start time is required.',
+			endsAt: safeTrim(form.endsAt) ? '' : 'Ride end time is required.',
+			startLocationName: safeTrim(form.startLocationName) ? '' : 'Start location is required.'
+		};
+		fieldErrors = nextErrors;
+
+		const orderedChecks = [
+			{ key: 'title', id: 'ride-editor-title' },
+			{ key: 'startsAt', id: 'ride-editor-starts-at' },
+			{ key: 'endsAt', id: 'ride-editor-ends-at' },
+			{ key: 'startLocationName', id: 'ride-editor-start-location' }
+		];
+		const firstMissing = orderedChecks.find((entry) => Boolean(nextErrors[entry.key]));
+		if (!firstMissing) return true;
+
+		saveError = nextErrors[firstMissing.key];
+		focusScrollTarget(firstMissing.id, { block: 'center' });
+		return false;
+	}
+
 	async function saveRide() {
 		saveError = '';
 		saveSuccess = '';
-		saving = true;
 		geocodeError = '';
+		if (!validateRequiredFields()) {
+			return;
+		}
+		saving = true;
 		try {
 			const targetRideId = rideId || createdRideId;
 			const isUpdatingExisting = manageMode || Boolean(targetRideId);
 			const endpoint = isUpdatingExisting ? `/api/rides/${targetRideId}` : '/api/rides';
 			const geocodedForm = await ensureGeocodedForm();
-			const payload = buildRideSavePayload(geocodedForm, {
-				sponsorshipGroupId,
-				sponsorshipMessage,
-				cancelPendingSponsorship
-			});
+			const payload = buildRideSavePayload(
+				{
+					...geocodedForm,
+					imageAltByUrl: getEffectiveImageAltByUrl(geocodedForm)
+				},
+				{
+					sponsorshipGroupId,
+					sponsorshipMessage,
+					cancelPendingSponsorship
+				}
+			);
 			if (isUpdatingExisting && applyFromOccurrenceStart) {
 				payload.cutoffStart = applyFromOccurrenceStart;
 			}
@@ -823,33 +886,83 @@
 		const url = safeTrim(result?.url);
 		if (!url) return;
 		const generatedAlt = safeTrim(result?.alt_text || result?.altText);
+		const nextImages = [url, ...form.imageUrls.filter((imageUrl) => imageUrl !== url)].slice(0, 6);
+		let nextAltMap = { ...imageAltByUrl };
 		if (generatedAlt) {
-			imageAltByUrl = {
-				...imageAltByUrl,
+			nextAltMap = {
+				...nextAltMap,
 				[url]: generatedAlt
 			};
+			imageAltByUrl = nextAltMap;
 			leadImageAlt = generatedAlt;
 		}
 
 		form = {
 			...form,
-			imageUrls: [url, ...form.imageUrls.filter((imageUrl) => imageUrl !== url)].slice(0, 6)
+			imageUrls: nextImages,
+			imageAltByUrl: normalizeRideImageAltByUrl(nextAltMap, nextImages)
 		};
 	}
 
 	function removeImage(index) {
+		const removedUrl = form.imageUrls[index] || '';
+		const currentLeadUrl = form.imageUrls[0] || '';
+		const flushedAltMap = {
+			...imageAltByUrl,
+			...(currentLeadUrl ? { [currentLeadUrl]: leadImageAlt } : {})
+		};
+		const nextImages = form.imageUrls.filter((_, imageIndex) => imageIndex !== index);
+		const nextAltMap = normalizeRideImageAltByUrl(flushedAltMap, nextImages);
+		imageAltByUrl = nextAltMap;
+		if (removedUrl && failedGalleryUrls[removedUrl]) {
+			const { [removedUrl]: _removedFailed, ...remainingFailed } = failedGalleryUrls;
+			void _removedFailed;
+			failedGalleryUrls = remainingFailed;
+		}
 		form = {
 			...form,
-			imageUrls: form.imageUrls.filter((_, imageIndex) => imageIndex !== index)
+			imageUrls: nextImages,
+			imageAltByUrl: nextAltMap
 		};
+		leadImageAlt = nextImages[0] ? nextAltMap[nextImages[0]] || '' : '';
 	}
 
 	function promoteImage(index) {
 		if (index <= 0 || index >= form.imageUrls.length) return;
+		const currentLeadUrl = form.imageUrls[0] || '';
+		const flushedAltMap = {
+			...imageAltByUrl,
+			...(currentLeadUrl ? { [currentLeadUrl]: leadImageAlt } : {})
+		};
 		const nextImages = [...form.imageUrls];
 		const [selected] = nextImages.splice(index, 1);
 		nextImages.unshift(selected);
-		form = { ...form, imageUrls: nextImages };
+		const nextAltMap = normalizeRideImageAltByUrl(flushedAltMap, nextImages);
+		imageAltByUrl = nextAltMap;
+		form = {
+			...form,
+			imageUrls: nextImages,
+			imageAltByUrl: nextAltMap
+		};
+		leadImageAlt = nextAltMap[selected] || '';
+	}
+
+	function selectManageTab(nextTabId) {
+		if (nextTabId === activeManageTab) return;
+		const hasUnsavedDraft =
+			(activeManageTab === 'occurrence' &&
+				hasUnsavedOccurrenceDraft(
+					occurrenceDraft,
+					occurrenceEntries,
+					form.timezone || initialRide?.activity?.timezone
+				)) ||
+			(activeManageTab === 'email' &&
+				hasUnsavedOrganizerEmailDraft(organizerEmailSubject, organizerEmailBody));
+		if (hasUnsavedDraft && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+			const confirmed = window.confirm('You have unsaved edits in this tab. Leave without saving?');
+			if (!confirmed) return;
+		}
+		activeManageTab = nextTabId;
 	}
 
 	function applyRideAiProposal(proposal) {
@@ -1196,10 +1309,22 @@
 	let saving = $state(false);
 	let saveError = $state('');
 	let saveSuccess = $state('');
+	let fieldErrors = $state({
+		title: '',
+		startsAt: '',
+		endsAt: '',
+		startLocationName: ''
+	});
 	let imageUploading = $state(false);
 	let imageUploadError = $state('');
-	let imageAltByUrl = $state({});
-	let leadImageAlt = $state('');
+	/** @type {Record<string, boolean>} */
+	let failedGalleryUrls = $state({});
+	// svelte-ignore state_referenced_locally
+	let imageAltByUrl = $state(form.imageAltByUrl ?? {});
+	// svelte-ignore state_referenced_locally
+	let leadImageAlt = $state(
+		form.imageUrls?.[0] ? (form.imageAltByUrl?.[form.imageUrls[0]] ?? '') : ''
+	);
 	let geocodeLoading = $state('');
 	let geocodeError = $state('');
 	const assistantContext = getAssistantContext();
@@ -1275,6 +1400,19 @@
 	const activeOccurrenceRecipientCount = $derived(
 		countActiveRsvpRecipients(selectedOccurrenceRsvps)
 	);
+	const showHeroSeriesSave = $derived(!manageMode || activeManageTab === 'details');
+	const publicRideHref = $derived(rideSlug ? `/ride/${encodeURIComponent(rideSlug)}` : '/ride');
+	const primarySaveLabel = $derived(
+		manageMode ? 'Save changes' : form.status === 'draft' ? 'Save draft' : 'Create ride'
+	);
+	const actionBarHeadline = $derived.by(() => {
+		if (manageMode) {
+			return form.status === 'draft' ? 'Ready to update this draft?' : 'Ready to update this ride?';
+		}
+		if (form.status === 'draft') return 'Ready to save this draft?';
+		if (form.status === 'cancelled') return 'Ready to save this cancelled ride?';
+		return 'Ready to publish this ride?';
+	});
 
 	let initializedFromProps = $state(false);
 	let lastConsumedHandoffSlug = $state('');
@@ -1325,6 +1463,8 @@
 		}
 
 		form = nextForm;
+		imageAltByUrl = { ...(nextForm.imageAltByUrl ?? {}) };
+		leadImageAlt = nextForm.imageUrls?.[0] ? imageAltByUrl[nextForm.imageUrls[0]] || '' : '';
 		isHostedMode = nextHostedMode;
 		cancelPendingSponsorship = nextCancelPendingSponsorship;
 		sponsorshipGroupId = nextSponsorshipGroupId;
@@ -1490,22 +1630,32 @@
 				{/if}
 			</div>
 			<div class="flex shrink-0 flex-col gap-2">
-				{#if !currentUser}
-					<p class="text-sm opacity-70">Log in to save your ride.</p>
-				{/if}
-				<button
-					class="btn preset-filled-primary-500 min-h-11 gap-2"
-					onclick={saveRide}
-					disabled={!currentUser || saving}
-				>
-					{#if saving}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						Saving…
-					{:else}
-						<IconSave class="h-4 w-4" />
-						{manageMode ? 'Save changes' : 'Create ride'}
+				{#if showHeroSeriesSave}
+					{#if !currentUser}
+						<p class="text-sm opacity-70">Log in to save your ride.</p>
 					{/if}
-				</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 min-h-11 gap-2"
+						onclick={saveRide}
+						disabled={!currentUser || saving}
+					>
+						{#if saving}
+							<IconLoader class="h-4 w-4 animate-spin" />
+							Saving…
+						{:else}
+							<IconSave class="h-4 w-4" />
+							{primarySaveLabel}
+						{/if}
+					</button>
+				{:else}
+					<a
+						class="btn preset-outlined-surface-500 min-h-11 justify-center hover:no-underline"
+						href={publicRideHref}
+					>
+						View public ride
+					</a>
+				{/if}
 			</div>
 		</div>
 		{#if sponsorshipWarning}
@@ -1575,7 +1725,7 @@
 								: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'
 						}`}
 						aria-pressed={active}
-						onclick={() => (activeManageTab = section.id)}
+						onclick={() => selectManageTab(section.id)}
 					>
 						<Icon class="h-4 w-4 shrink-0" />
 						<span class="min-w-0 leading-tight">{section.label}</span>
@@ -1601,12 +1751,25 @@
 					</div>
 					<div class="p-5 pt-4">
 						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<label class="block min-w-0 md:col-span-2">
-								<span class="label mb-1">Ride title</span>
+							<label class="block min-w-0 md:col-span-2" for="ride-editor-title">
+								<span class="label mb-1 flex items-center justify-between gap-2">
+									<span>Ride title</span>
+									<span
+										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										>Required</span
+									>
+								</span>
 								<input
+									id="ride-editor-title"
 									class="input"
+									required
+									aria-required="true"
+									aria-invalid={fieldErrors.title ? 'true' : undefined}
 									value={form.title}
-									oninput={(event) => updateTitle(event.currentTarget.value)}
+									oninput={(event) => {
+										clearFieldError('title');
+										updateTitle(event.currentTarget.value);
+									}}
 									placeholder="Sunrise gravel loop"
 								/>
 							</label>
@@ -1825,9 +1988,17 @@
 							onAltChange={(nextAlt) => {
 								const leadUrl = form.imageUrls[0] || '';
 								if (leadUrl) {
-									imageAltByUrl = {
-										...imageAltByUrl,
-										[leadUrl]: nextAlt
+									const nextAltMap = normalizeRideImageAltByUrl(
+										{
+											...imageAltByUrl,
+											[leadUrl]: nextAlt
+										},
+										form.imageUrls
+									);
+									imageAltByUrl = nextAltMap;
+									form = {
+										...form,
+										imageAltByUrl: nextAltMap
 									};
 								}
 							}}
@@ -1865,14 +2036,28 @@
 											<div
 												class="ride-image-card border-surface-500 min-w-0 overflow-hidden border"
 											>
-												<img
-													src={imageUrl}
-													alt={imageAltByUrl[imageUrl] ||
-														(form.title
-															? `${form.title} ride photo ${index + 1}`
-															: `Community bike ride photo ${index + 1}`)}
-													class="h-44 w-full object-cover"
-												/>
+												{#if !failedGalleryUrls[imageUrl]}
+													<img
+														src={imageUrl}
+														alt={imageAltByUrl[imageUrl] ||
+															(form.title
+																? `${form.title} ride photo ${index + 1}`
+																: `Community bike ride photo ${index + 1}`)}
+														class="h-44 w-full object-cover"
+														use:watchImageError={{
+															onError: () => {
+																failedGalleryUrls = { ...failedGalleryUrls, [imageUrl]: true };
+															}
+														}}
+													/>
+												{:else}
+													<div
+														class="border-surface-700 bg-surface-950 text-surface-300 border-b px-3 py-2 text-xs"
+													>
+														<p class="m-0 font-bold uppercase">Image preview unavailable</p>
+														<p class="m-0 truncate opacity-75">{imageUrl}</p>
+													</div>
+												{/if}
 												<div class="flex flex-wrap items-center justify-between gap-2 p-3">
 													<div class="text-sm font-medium">Image {index + 1}</div>
 													<div class="flex flex-wrap gap-2">
@@ -1909,25 +2094,67 @@
 					</div>
 					<div class="p-5 pt-4">
 						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<label class="block min-w-0">
-								<span class="label mb-1">Start</span>
-								<input type="datetime-local" class="input" bind:value={form.startsAt} />
-							</label>
-							<label class="block min-w-0">
-								<span class="label mb-1">End</span>
-								<input type="datetime-local" class="input" bind:value={form.endsAt} />
-							</label>
-							<label class="block min-w-0 md:col-span-2">
-								<span class="label mb-1">Start location</span>
+							<label class="block min-w-0" for="ride-editor-starts-at">
+								<span class="label mb-1 flex items-center justify-between gap-2">
+									<span>Start</span>
+									<span
+										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										>Required</span
+									>
+								</span>
 								<input
+									id="ride-editor-starts-at"
+									type="datetime-local"
 									class="input"
+									required
+									aria-required="true"
+									aria-invalid={fieldErrors.startsAt ? 'true' : undefined}
+									bind:value={form.startsAt}
+									oninput={() => clearFieldError('startsAt')}
+								/>
+							</label>
+							<label class="block min-w-0" for="ride-editor-ends-at">
+								<span class="label mb-1 flex items-center justify-between gap-2">
+									<span>End</span>
+									<span
+										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										>Required</span
+									>
+								</span>
+								<input
+									id="ride-editor-ends-at"
+									type="datetime-local"
+									class="input"
+									required
+									aria-required="true"
+									aria-invalid={fieldErrors.endsAt ? 'true' : undefined}
+									bind:value={form.endsAt}
+									oninput={() => clearFieldError('endsAt')}
+								/>
+							</label>
+							<label class="block min-w-0 md:col-span-2" for="ride-editor-start-location">
+								<span class="label mb-1 flex items-center justify-between gap-2">
+									<span>Start location</span>
+									<span
+										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										>Required</span
+									>
+								</span>
+								<input
+									id="ride-editor-start-location"
+									class="input"
+									required
+									aria-required="true"
+									aria-invalid={fieldErrors.startLocationName ? 'true' : undefined}
 									value={form.startLocationName}
-									oninput={(event) =>
+									oninput={(event) => {
+										clearFieldError('startLocationName');
 										updateSeriesLocationField(
 											'start',
 											'startLocationName',
 											event.currentTarget.value
-										)}
+										);
+									}}
 									placeholder="Meet at..."
 								/>
 							</label>
@@ -2382,14 +2609,15 @@
 					</div>
 				</section>
 
-				<section class="card preset-tonal-primary hidden min-w-0 p-5 xl:block">
+				<section class="card preset-tonal-primary hidden min-w-0 space-y-3 p-5 xl:block">
 					<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
 						<div class="min-w-0">
 							<h2 class="text-lg font-semibold">
-								{manageMode ? 'Ready to update this ride?' : 'Ready to publish this ride?'}
+								{actionBarHeadline}
 							</h2>
 						</div>
 						<button
+							type="button"
 							class="btn preset-filled-primary-500 min-h-11 gap-2"
 							onclick={saveRide}
 							disabled={!currentUser || saving}
@@ -2399,10 +2627,18 @@
 								Saving…
 							{:else}
 								<IconSave class="h-4 w-4" />
-								{manageMode ? 'Save changes' : 'Create ride'}
+								{primarySaveLabel}
 							{/if}
 						</button>
 					</div>
+					{#if saveError}
+						<div
+							class="border-error-500 bg-error-500 text-surface-950 border p-3 text-sm font-medium"
+							role="alert"
+						>
+							{saveError}
+						</div>
+					{/if}
 				</section>
 
 				{#if manageMode}
@@ -2836,8 +3072,16 @@
 	{#if !manageMode || activeManageTab === 'details'}
 		<div
 			id="ride-editor-action-bar"
-			class="card border-primary-500 bg-surface-950 text-surface-50 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4 xl:hidden"
+			class="card border-primary-500 bg-surface-950 text-surface-50 sticky bottom-0 z-20 min-w-0 space-y-2 border-2 px-3 py-2 sm:bottom-3 sm:p-4 xl:hidden"
 		>
+			{#if saveError}
+				<div
+					class="border-error-500 bg-error-500 text-surface-950 border p-2.5 text-xs font-bold sm:text-sm"
+					role="alert"
+				>
+					{saveError}
+				</div>
+			{/if}
 			<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
 				<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">
 					<p class="text-surface-50 m-0 font-bold">
@@ -2845,10 +3089,8 @@
 							Log in to save your ride
 						{:else if saving}
 							Saving…
-						{:else if manageMode}
-							Ready to update this ride?
 						{:else}
-							Ready to publish this ride?
+							{actionBarHeadline}
 						{/if}
 					</p>
 					<p class="text-surface-300 m-0 text-xs">
@@ -2866,7 +3108,7 @@
 						<span>Saving…</span>
 					{:else}
 						<IconSave class="h-4 w-4 shrink-0" />
-						<span>{manageMode ? 'Save changes' : 'Create ride'}</span>
+						<span>{primarySaveLabel}</span>
 					{/if}
 				</button>
 			</div>

@@ -4,6 +4,7 @@ import {
 	toZonedIso
 } from '#lib/calendar/zonedDateTime.js';
 import { normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
+import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
 
 export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, toZonedIso };
@@ -306,6 +307,11 @@ export function normalizeRidePayload(payload = {}) {
 	const canonicalTimezone =
 		resolveTimezoneFromCoordinates(startLatitude, startLongitude) ||
 		normalizeTimezone(submittedTimezone);
+	const imageUrls = normalizeUrlList(payload.imageUrls ?? payload.image_urls);
+	const imageAltByUrl = normalizeRideImageAltByUrl(
+		payload.imageAltByUrl ?? payload.image_alt_by_url,
+		imageUrls
+	);
 
 	return {
 		activity: {
@@ -327,7 +333,8 @@ export function normalizeRidePayload(payload = {}) {
 			host_group_id: safeTrim(payload.hostGroupId ?? payload.host_group_id) || null
 		},
 		ride: {
-			image_urls: normalizeUrlList(payload.imageUrls ?? payload.image_urls),
+			image_urls: imageUrls,
+			image_alt_by_url: imageAltByUrl,
 			participant_visibility:
 				safeTrim(payload.participantVisibility ?? payload.participant_visibility) || 'public',
 			end_location_name: endLocationName,

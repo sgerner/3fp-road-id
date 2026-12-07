@@ -15,6 +15,9 @@ import {
 	buildOccurrenceDraft,
 	buildRideSavePayload,
 	countActiveRsvpRecipients,
+	hasUnsavedOccurrenceDraft,
+	hasUnsavedOrganizerEmailDraft,
+	normalizeRideImageAltByUrl,
 	partitionOccurrenceRsvps,
 	resolveInitialRideHostedMode,
 	toLocalDateTimeValue
@@ -3035,6 +3038,411 @@ test('RideEditor in headless Chromium restores default reminders, preserves empt
 	} finally {
 		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 		if (browser) await browser.close();
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+});
+
+test('normalizeRideImageAltByUrl and unsaved manage tab draft guards enforce alt sanitization and dirty checks', () => {
+	const normalized = normalizeRideImageAltByUrl(
+		{
+			'https://cdn.example.com/cover.jpg': 'Photo of Cyclists climbing South Mountain at dawn',
+			'https://cdn.example.com/gallery.jpg': 'IMG_2026.png',
+			'https://cdn.example.com/orphan.jpg': 'Removed photo'
+		},
+		['https://cdn.example.com/cover.jpg', 'https://cdn.example.com/gallery.jpg']
+	);
+	assert.deepEqual(normalized, {
+		'https://cdn.example.com/cover.jpg': 'Cyclists climbing South Mountain at dawn'
+	});
+
+	const occurrences = [
+		{
+			id: 'occ-1',
+			status: 'scheduled',
+			starts_at: '2026-12-12T14:00:00.000Z',
+			ends_at: '2026-12-12T16:30:00.000Z',
+			timezone: 'America/Phoenix',
+			title_override: '',
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ'
+		}
+	];
+	const cleanDraft = buildOccurrenceDraft(occurrences[0], 'America/Phoenix');
+	assert.equal(hasUnsavedOccurrenceDraft(cleanDraft, occurrences, 'America/Phoenix'), false);
+	assert.equal(
+		hasUnsavedOccurrenceDraft(
+			{ ...cleanDraft, titleOverride: 'Holiday Detour' },
+			occurrences,
+			'America/Phoenix'
+		),
+		true
+	);
+	assert.equal(hasUnsavedOrganizerEmailDraft('', '   '), false);
+	assert.equal(hasUnsavedOrganizerEmailDraft('Detour notice', ''), true);
+});
+
+test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, preserves alt across promotion, collapses HTTP 402/502 covers, and focuses missing required fields', async (t) => {
+	const browser = await launchChromiumForRideEditor(t);
+	if (!browser) return;
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), '3fp-ride-editor-scope-alt-'));
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		/** @type {Record<string, string>} */
+		const virtualModules = {
+			'$app/navigation':
+				'export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
+			'#lib/client/navigation': `export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
+			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
+			'virtual:ride-editor-scope-entry': `
+			import { mount } from 'svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+			const target = document.getElementById('app');
+			const props = window.__RIDE_EDITOR_PROPS || {};
+			mount(RideEditor, { target, props });
+		`
+		};
+
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+			},
+			plugins: [
+				{
+					name: 'ride-editor-scope-virtuals',
+					resolveId(id) {
+						return id in virtualModules ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in virtualModules
+							? virtualModules[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-editor-scope-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-editor-scope.js',
+						assetFileNames: 'ride-editor-scope.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk, 'Expected compiled client bundle');
+
+		/** @type {Array<Record<string, any>>} */
+		const savedPayloads = [];
+		const tinyPng = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+			'base64'
+		);
+
+		server = createHttpServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride-editor-scope.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname === '/img/good-cover.png' || url.pathname === '/img/good-gallery.png') {
+				res.writeHead(200, { 'content-type': 'image/png' });
+				res.end(tinyPng);
+				return;
+			}
+			if (url.pathname === '/img/broken-402.png') {
+				res.writeHead(402, { 'content-type': 'text/plain' });
+				res.end('Payment Required');
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1' && req.method === 'PUT') {
+				let body = '';
+				req.on('data', (chunk) => {
+					body += chunk;
+				});
+				req.on('end', () => {
+					savedPayloads.push(JSON.parse(body || '{}'));
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(
+						JSON.stringify({ data: { activity: { id: 'ride-1', slug: 'tempe-sunrise-loop' } } })
+					);
+				});
+				return;
+			}
+			if (url.pathname === '/api/rides' && req.method === 'POST') {
+				let body = '';
+				req.on('data', (chunk) => {
+					body += chunk;
+				});
+				req.on('end', () => {
+					savedPayloads.push(JSON.parse(body || '{}'));
+					res.writeHead(201, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ data: { activity: { id: 'ride-new', slug: 'new-ride' } } }));
+				});
+				return;
+			}
+			if (url.pathname === '/api/timezone') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: { timezone: 'America/Phoenix' } }));
+				return;
+			}
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(
+				`<!doctype html><html><head><meta charset="utf-8"></head><body><div id="app"></div><script type="module" src="/ride-editor-scope.js"></script></body></html>`
+			);
+		});
+
+		await new Promise((resolveListen) =>
+			server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		assert.ok(address && typeof address === 'object');
+		const baseUrl = `http://127.0.0.1:${address.port}`;
+
+		// 1) Manage mode: hero save scoping, View public ride link, unsaved tab confirm, and alt persistence across promotion
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		const heroImg = `${baseUrl}/img/good-cover.png`;
+		const galleryImg = `${baseUrl}/img/good-gallery.png`;
+
+		await page.addInitScript(
+			({ props }) => {
+				/** @type {any} */ (window).__RIDE_EDITOR_PROPS = props;
+			},
+			{
+				props: {
+					pageTitle: 'Manage Tempe Sunrise Loop',
+					manageMode: true,
+					currentUser: { id: 'host-1', email: 'host@3fp.org' },
+					initialRide: {
+						activity: {
+							id: 'ride-1',
+							slug: 'tempe-sunrise-loop',
+							title: 'Tempe Sunrise Loop',
+							status: 'published',
+							timezone: 'America/Phoenix',
+							starts_at: '2026-12-12T14:00:00.000Z',
+							ends_at: '2026-12-12T16:30:00.000Z',
+							start_location_name: 'Tempe Beach Park',
+							start_latitude: 33.4323,
+							start_longitude: -111.9428,
+							host_user_id: 'host-1'
+						},
+						rideDetails: {
+							image_urls: [heroImg, galleryImg],
+							image_alt_by_url: {
+								[heroImg]: 'Initial sunrise cover alt',
+								[galleryImg]: 'Gallery coffee stop alt'
+							},
+							participant_visibility: 'public',
+							is_no_drop: true
+						},
+						occurrences: [
+							{
+								id: 'occ-1',
+								status: 'scheduled',
+								starts_at: '2026-12-12T14:00:00.000Z',
+								ends_at: '2026-12-12T16:30:00.000Z',
+								timezone: 'America/Phoenix',
+								title_override: '',
+								start_location_name: 'Tempe Beach Park',
+								rsvps: []
+							}
+						]
+					}
+				}
+			}
+		);
+
+		await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		await page.locator('.editor-hero').waitFor({ state: 'visible' });
+
+		// On Series Details: hero Save changes is visible, View public ride is hidden
+		assert.equal(await page.locator('.editor-hero button', { hasText: 'Save changes' }).count(), 1);
+		assert.equal(await page.locator('.editor-hero a', { hasText: 'View public ride' }).count(), 0);
+
+		// Promote gallery image to cover and verify alt text switches cleanly and persists both alts on save
+		const altInput = page.getByLabel('Cover image alt text');
+		assert.equal(await altInput.inputValue(), 'Initial sunrise cover alt');
+		await altInput.fill('Updated sunrise cover alt');
+		await page.getByRole('button', { name: 'Use as cover' }).click();
+		assert.equal(await altInput.inputValue(), 'Gallery coffee stop alt');
+
+		await page.locator('.editor-hero button', { hasText: 'Save changes' }).click();
+		for (let i = 0; i < 40 && savedPayloads.length < 1; i += 1) {
+			await page.waitForTimeout(50);
+		}
+		assert.equal(savedPayloads.length, 1);
+		assert.deepEqual(savedPayloads[0].imageUrls, [galleryImg, heroImg]);
+		assert.deepEqual(savedPayloads[0].imageAltByUrl, {
+			[galleryImg]: 'Gallery coffee stop alt',
+			[heroImg]: 'Updated sunrise cover alt'
+		});
+
+		// Switch to Hosts, Email, and Edit One Occurrence -> hero hides Save changes and shows View public ride
+		for (const tabName of ['Hosts and Participants', 'Email Participants', 'Edit One Occurrence']) {
+			await page.getByRole('button', { name: tabName }).click();
+			assert.equal(
+				await page.locator('.editor-hero button', { hasText: 'Save changes' }).count(),
+				0,
+				`Hero Save changes must be hidden on ${tabName}`
+			);
+			const publicLink = page.locator('.editor-hero a', { hasText: 'View public ride' });
+			assert.equal(await publicLink.count(), 1);
+			assert.equal(await publicLink.getAttribute('href'), '/ride/tempe-sunrise-loop');
+		}
+
+		// Edit One Occurrence: dirty draft prompts window.confirm on tab switch
+		await page.locator('select').first().selectOption('occ-1');
+		await page.getByLabel('Title override').fill('Holiday Canal Detour');
+		/** @type {string[]} */
+		const dialogs = [];
+		page.once('dialog', async (dialog) => {
+			dialogs.push(dialog.message());
+			await dialog.dismiss();
+		});
+		await page.getByRole('button', { name: 'Series Details' }).click();
+		assert.equal(dialogs.length, 1);
+		assert.equal(
+			await page.getByRole('button', { name: 'Edit One Occurrence' }).getAttribute('aria-pressed'),
+			'true',
+			'Dismissing confirm must keep user on Edit One Occurrence'
+		);
+		assert.equal(await page.getByLabel('Title override').inputValue(), 'Holiday Canal Detour');
+
+		// Accepting confirm switches back to Series Details
+		page.once('dialog', async (dialog) => {
+			await dialog.accept();
+		});
+		await page.getByRole('button', { name: 'Series Details' }).click();
+		assert.equal(
+			await page.getByRole('button', { name: 'Series Details' }).getAttribute('aria-pressed'),
+			'true'
+		);
+		// No extra PUT /api/rides/[rideId] calls were triggered by non-series tabs
+		assert.equal(savedPayloads.length, 1);
+		await context.close();
+
+		// 2) Broken cover (HTTP 402) collapses into compact URL bar with Remove broken cover
+		const brokenContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const brokenPage = await brokenContext.newPage();
+		const brokenImgUrl = `${baseUrl}/img/broken-402.png`;
+		await brokenPage.addInitScript(
+			({ props }) => {
+				/** @type {any} */ (window).__RIDE_EDITOR_PROPS = props;
+			},
+			{
+				props: {
+					pageTitle: 'Manage Broken Cover Ride',
+					manageMode: true,
+					currentUser: { id: 'host-1', email: 'host@3fp.org' },
+					initialRide: {
+						activity: {
+							id: 'ride-1',
+							slug: 'broken-cover-ride',
+							title: 'Broken Cover Ride',
+							status: 'published',
+							timezone: 'America/Phoenix',
+							starts_at: '2026-12-12T14:00:00.000Z',
+							ends_at: '2026-12-12T16:30:00.000Z',
+							start_location_name: 'Tempe Beach Park',
+							host_user_id: 'host-1'
+						},
+						rideDetails: {
+							image_urls: [brokenImgUrl],
+							image_alt_by_url: {}
+						},
+						occurrences: []
+					}
+				}
+			}
+		);
+		await brokenPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		const removeBrokenBtn = brokenPage.getByRole('button', { name: 'Remove broken cover' });
+		await removeBrokenBtn.waitFor({ state: 'visible', timeout: 10_000 });
+		assert.equal(
+			await brokenPage.locator('.cover-media-preview-frame').count(),
+			0,
+			'Broken 393px preview frame must collapse automatically'
+		);
+		await removeBrokenBtn.click();
+		assert.equal(await removeBrokenBtn.count(), 0);
+		await brokenContext.close();
+
+		// 3) New ride draft on mobile: Required markers, status-matched copy, pre-fetch validation, focusScrollTarget, and saveError in #ride-editor-action-bar
+		const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+		const mobilePage = await mobileContext.newPage();
+		await mobilePage.addInitScript(
+			({ props }) => {
+				/** @type {any} */ (window).__RIDE_EDITOR_PROPS = props;
+			},
+			{
+				props: {
+					pageTitle: 'Create a Ride',
+					manageMode: false,
+					currentUser: { id: 'host-1', email: 'host@3fp.org' },
+					initialRide: null
+				}
+			}
+		);
+		await mobilePage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		await mobilePage.locator('#ride-editor-title').waitFor({ state: 'visible' });
+
+		for (const inputId of [
+			'#ride-editor-title',
+			'#ride-editor-starts-at',
+			'#ride-editor-ends-at',
+			'#ride-editor-start-location'
+		]) {
+			const el = mobilePage.locator(inputId);
+			assert.equal(await el.getAttribute('aria-required'), 'true');
+			assert.notEqual(await el.getAttribute('required'), null);
+		}
+
+		// Switch status to draft and confirm action bar copy matches draft status
+		await mobilePage.getByLabel('Status').selectOption('draft');
+		const actionBar = mobilePage.locator('#ride-editor-action-bar');
+		assert.match((await actionBar.textContent()) || '', /Save draft/);
+
+		// Click Save draft with empty required fields -> no POST, saveError shown in #ride-editor-action-bar, focus moves to #ride-editor-title
+		await actionBar.getByRole('button', { name: 'Save draft' }).click();
+		const actionBarAlert = actionBar.getByRole('alert');
+		await actionBarAlert.waitFor({ state: 'visible' });
+		assert.match((await actionBarAlert.textContent()) || '', /Ride title is required\./);
+		assert.equal(await mobilePage.evaluate(() => document.activeElement?.id), 'ride-editor-title');
+		assert.equal(
+			await mobilePage.locator('#ride-editor-title').getAttribute('aria-invalid'),
+			'true'
+		);
+		assert.equal(savedPayloads.length, 1, 'Pre-fetch validation must block POST /api/rides');
+
+		await mobileContext.close();
+	} finally {
+		await browser.close();
+		if (server) {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server?.close(() => resolveClose(undefined)));
+		}
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 });
