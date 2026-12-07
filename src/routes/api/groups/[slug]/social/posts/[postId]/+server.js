@@ -12,7 +12,7 @@ import {
 } from '#lib/server/social/postRoutes';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
 
-const DELETABLE_STATUSES = new Set(['draft', 'scheduled']);
+const DELETABLE_STATUSES = new Set(['draft', 'scheduled', 'failed', 'cancelled']);
 const EDITABLE_STATUSES = new Set(['draft', 'scheduled', 'queued', 'failed', 'cancelled']);
 
 export const PATCH = createSocialPostActionHandler({
@@ -37,11 +37,23 @@ export const PATCH = createSocialPostActionHandler({
 		}
 		const { intent, fields } = prepared;
 
-		const updatedPost = await updateGroupSocialPost(auth.serviceSupabase, auth.group.id, post.id, {
-			updated_by: auth.userId,
-			...fields,
-			last_publish_error: null
-		});
+		const updatedPost = await updateGroupSocialPost(
+			auth.serviceSupabase,
+			auth.group.id,
+			post.id,
+			{
+				updated_by: auth.userId,
+				...fields,
+				last_publish_error: null
+			},
+			{ allowedStatuses: EDITABLE_STATUSES }
+		);
+		if (!updatedPost) {
+			return json(
+				{ error: 'Post is currently publishing or no longer editable. Refresh and try again.' },
+				{ status: 409 }
+			);
+		}
 
 		if (intent !== 'publish_now') {
 			return json({
@@ -69,7 +81,15 @@ export const DELETE = createSocialPostActionHandler({
 	errorLabel: 'Unable to delete social post',
 	errorMessage: 'Unable to delete post.',
 	async runAction({ auth, post }) {
-		await deleteGroupSocialPost(auth.serviceSupabase, auth.group.id, post.id);
-		return { data: serializeSocialPost(post), deleted: true };
+		const deleted = await deleteGroupSocialPost(auth.serviceSupabase, auth.group.id, post.id, {
+			allowedStatuses: DELETABLE_STATUSES
+		});
+		if (!deleted) {
+			return json(
+				{ error: 'Post is currently publishing or no longer deletable. Refresh and try again.' },
+				{ status: 409 }
+			);
+		}
+		return { data: serializeSocialPost(deleted), deleted: true };
 	}
 });

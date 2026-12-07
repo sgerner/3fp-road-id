@@ -28,7 +28,8 @@ const {
 	createSocialPostActionHandler,
 	createSocialPostPublishHandler
 } = await import('./social/postRoutes.js');
-const { serializeSocialPost } = await import('./social/db.js');
+const { deleteGroupSocialPost, serializeSocialPost, updateGroupSocialPost } =
+	await import('./social/db.js');
 const { SOCIAL_MAX_PUBLISH_ATTEMPTS } = await import('./social/types.js');
 
 const postsCollectionRoute = await import('../../routes/api/groups/[slug]/social/posts/+server.js');
@@ -967,8 +968,9 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 				return rowOrMaybeArray(updated);
 			}
 			if (method === 'DELETE' && targetId) {
+				const existing = postsById.get(targetId);
 				postsById.delete(targetId);
-				return new Response(null, { status: 204 });
+				return rowOrMaybeArray(existing ?? null);
 			}
 		}
 
@@ -1340,4 +1342,44 @@ test('PATCH and PUT on [postId]/+server.js update editable posts in place and re
 	);
 	assert.equal(missingRes.status, 404);
 	assert.deepEqual(await missingRes.json(), { error: 'Post not found.' });
+});
+
+test('updateGroupSocialPost and deleteGroupSocialPost apply atomic allowedStatuses guards and return null on a lost race', async () => {
+	/** @type {any[]} */
+	const calls = [];
+	/** @param {any} row */
+	function fakeSupabase(row) {
+		/** @type {any} */
+		const query = {
+			update: () => query,
+			delete: () => query,
+			eq: () => query,
+			in: (/** @type {string} */ column, /** @type {string[]} */ values) => {
+				calls.push([column, values]);
+				return query;
+			},
+			select: () => query,
+			maybeSingle: async () => ({ data: row, error: null })
+		};
+		return { from: () => query };
+	}
+
+	const statuses = ['draft', 'failed'];
+	const options = { allowedStatuses: statuses };
+	assert.deepEqual(
+		await updateGroupSocialPost(fakeSupabase({ id: 'p1' }), 'g', 'p1', {}, options),
+		{
+			id: 'p1'
+		}
+	);
+	assert.deepEqual(calls.pop(), ['status', statuses]);
+	assert.equal(await updateGroupSocialPost(fakeSupabase(null), 'g', 'p1', {}, options), null);
+	assert.equal(await deleteGroupSocialPost(fakeSupabase(null), 'g', 'p1', options), null);
+	assert.deepEqual(await deleteGroupSocialPost(fakeSupabase({ id: 'p1' }), 'g', 'p1', options), {
+		id: 'p1'
+	});
+	await assert.rejects(
+		updateGroupSocialPost(fakeSupabase(null), 'g', 'p1', {}, { allowedStatuses: [] }),
+		TypeError
+	);
 });

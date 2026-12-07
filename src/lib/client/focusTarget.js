@@ -4,7 +4,66 @@
  * so Node unit tests (`node --test`) can verify focus and scroll behavior directly.
  */
 
+import { rankContainerFocusFallbacks } from '#lib/ui/formControlHelpers.js';
+
 const NATIVELY_FOCUSABLE_FORM_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
+const FOCUSABLE_CANDIDATE_SELECTOR = [
+	'a[href]',
+	'area[href]',
+	'button:not([disabled])',
+	'input:not([disabled]):not([type="hidden"])',
+	'select:not([disabled])',
+	'textarea:not([disabled])',
+	'summary',
+	'iframe',
+	'[contenteditable]:not([contenteditable="false"])',
+	'[tabindex]:not([tabindex="-1"])'
+].join(', ');
+const INTERACTIVE_TRIGGER_SELECTOR = [
+	'button',
+	'a[href]',
+	'input',
+	'select',
+	'textarea',
+	'summary',
+	'[role="button"]',
+	'[role="link"]',
+	'[role="tab"]',
+	'[role="menuitem"]',
+	'[role="option"]',
+	'[tabindex]'
+].join(', ');
+const SEMANTIC_CONTAINER_TAGS = new Set([
+	'LABEL',
+	'FORM',
+	'SEARCH',
+	'UL',
+	'OL',
+	'LI',
+	'TBODY',
+	'TABLE',
+	'NAV',
+	'SECTION',
+	'ASIDE',
+	'ARTICLE',
+	'FIELDSET',
+	'DIALOG',
+	'MAIN'
+]);
+const SEMANTIC_CONTAINER_ROLES = new Set([
+	'group',
+	'search',
+	'toolbar',
+	'region',
+	'list',
+	'listbox',
+	'grid',
+	'menu',
+	'tablist',
+	'dialog',
+	'alertdialog',
+	'form'
+]);
 
 /**
  * @param {any} node
@@ -414,4 +473,534 @@ export function focusScrollTarget(
 	}
 
 	return focusElement ?? target;
+}
+
+/**
+ * @param {any} el
+ * @returns {boolean}
+ */
+function isDialogOpen(el) {
+	if (!el || typeof el !== 'object') return false;
+	if ('isConnected' in el && el.isConnected === false) return false;
+	if (getUpperTagName(el) !== 'DIALOG') return false;
+	return Boolean(el.open) || (typeof el.hasAttribute === 'function' && el.hasAttribute('open'));
+}
+
+/**
+ * @param {any} el
+ * @returns {any}
+ */
+function findNearestOpenDialog(el) {
+	let cur = el;
+	while (cur && typeof cur === 'object') {
+		if (isDialogOpen(cur)) return cur;
+		cur = cur.parentElement ?? null;
+	}
+	return null;
+}
+
+/**
+ * @param {any} element
+ * @returns {string}
+ */
+function getElementLabel(element) {
+	if (!element || typeof element !== 'object') return '';
+	const ariaLabel =
+		typeof element.getAttribute === 'function' ? element.getAttribute('aria-label') : '';
+	if (ariaLabel && String(ariaLabel).trim()) {
+		return String(ariaLabel).replace(/\s+/g, ' ').trim();
+	}
+	const title = typeof element.getAttribute === 'function' ? element.getAttribute('title') : '';
+	const text = typeof element.textContent === 'string' ? element.textContent : '';
+	return String(text || title || element.value || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/**
+ * @param {any} element
+ * @param {any} doc
+ * @returns {boolean}
+ */
+function isDocumentRootOrBody(element, doc) {
+	if (!element || typeof element !== 'object') return true;
+	if (element === doc?.body || element === doc?.documentElement) return true;
+	const tag = getUpperTagName(element);
+	return tag === 'BODY' || tag === 'HTML';
+}
+
+/**
+ * @param {any} el
+ * @returns {boolean}
+ */
+function isSemanticContainer(el) {
+	if (!el || typeof el !== 'object') return false;
+	const tag = getUpperTagName(el);
+	if (SEMANTIC_CONTAINER_TAGS.has(tag)) return true;
+	const role =
+		typeof el.getAttribute === 'function'
+			? String(el.getAttribute('role') || '')
+					.trim()
+					.toLowerCase()
+			: '';
+	if (role && SEMANTIC_CONTAINER_ROLES.has(role)) return true;
+	if (typeof el.hasAttribute === 'function' && el.hasAttribute('data-focus-fallback')) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Collects focusable controls inside `container` (supports both real DOM `querySelectorAll`
+ * and lightweight tree mocks in Node unit tests).
+ *
+ * @param {any} container
+ * @param {{ win?: any, exclude?: any, requireFocusable?: boolean }} [options]
+ * @returns {any[]}
+ */
+function collectVisibleFocusableControls(
+	container,
+	{ win = globalThis.window, exclude = null, requireFocusable = true } = {}
+) {
+	if (!container || typeof container !== 'object') return [];
+	/** @type {any[]} */
+	let rawNodes = [];
+	if (typeof container.querySelectorAll === 'function') {
+		rawNodes = Array.from(container.querySelectorAll(FOCUSABLE_CANDIDATE_SELECTOR));
+	} else {
+		/** @type {any[]} */
+		const stack = [];
+		const pushChildren = (node) => {
+			const children = node?.children;
+			if (!children) return;
+			for (let i = children.length - 1; i >= 0; i -= 1) {
+				stack.push(children[i]);
+			}
+		};
+		pushChildren(container);
+		while (stack.length > 0) {
+			const node = stack.pop();
+			rawNodes.push(node);
+			pushChildren(node);
+		}
+	}
+
+	/** @type {any[]} */
+	const result = [];
+	for (const node of rawNodes) {
+		if (!node || node === exclude) continue;
+		if (requireFocusable && !isElementVisibleAndFocusable(node, { win })) continue;
+		result.push(node);
+	}
+	return result;
+}
+
+/**
+ * Checks if an explicit `data-focus-fallback` target is connected, visible, enabled,
+ * and inside `scopeRoot` (e.g. an open `<dialog>`). Unlike automatic candidates,
+ * explicit fallback targets may be headings or containers without `tabindex` because
+ * `focusScrollTarget` assigns `tabindex="-1"` when needed.
+ *
+ * @param {any} target
+ * @param {{ win?: any, scopeRoot?: any }} [options]
+ * @returns {boolean}
+ */
+function isValidExplicitFallbackTarget(target, { win = globalThis.window, scopeRoot = null } = {}) {
+	if (!target || typeof target !== 'object') return false;
+	if ('isConnected' in target && target.isConnected === false) return false;
+	if (
+		scopeRoot &&
+		target !== scopeRoot &&
+		typeof scopeRoot.contains === 'function' &&
+		!scopeRoot.contains(target)
+	) {
+		return false;
+	}
+	if (
+		Boolean(target.disabled) ||
+		(typeof target.hasAttribute === 'function' && target.hasAttribute('disabled'))
+	) {
+		return false;
+	}
+	let cur = target;
+	while (cur && typeof cur === 'object') {
+		if (
+			cur.hidden === true ||
+			(typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden'))
+		) {
+			return false;
+		}
+		if (
+			cur.inert === true ||
+			(typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert'))
+		) {
+			return false;
+		}
+		if (typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
+			return false;
+		}
+		if (typeof win?.getComputedStyle === 'function') {
+			const style = win.getComputedStyle(cur);
+			if (
+				style &&
+				(style.display === 'none' ||
+					style.visibility === 'hidden' ||
+					style.visibility === 'collapse')
+			) {
+				return false;
+			}
+		}
+		cur = cur.parentElement ?? null;
+	}
+	return true;
+}
+
+/**
+ * @param {string | null | undefined} selector
+ * @param {{ doc: any, win: any, scopeRoot: any, exclude: any }} options
+ * @returns {any}
+ */
+function resolveFallbackSelectorTarget(selector, { doc, win, scopeRoot, exclude }) {
+	const trimmed = String(selector || '').trim();
+	if (!trimmed) return null;
+	const queryRoot = scopeRoot ?? doc;
+	if (!queryRoot || typeof queryRoot.querySelector !== 'function') return null;
+	try {
+		const found = queryRoot.querySelector(trimmed);
+		if (!found || found === exclude) return null;
+		if (!isValidExplicitFallbackTarget(found, { win, scopeRoot })) return null;
+		return found;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {any} target
+ * @returns {any}
+ */
+function resolveInteractiveTrigger(target) {
+	if (!target || typeof target !== 'object') return null;
+	if (typeof target.closest === 'function') {
+		try {
+			const matched = target.closest(INTERACTIVE_TRIGGER_SELECTOR);
+			if (matched) return matched;
+		} catch {
+			// Fallback to ancestor walk in environments without full `closest` support.
+		}
+	}
+	let cur = target;
+	while (cur && typeof cur === 'object') {
+		if (isNativelyFocusable(cur) || hasExplicitTabIndex(cur)) {
+			return cur;
+		}
+		cur = cur.parentElement ?? null;
+	}
+	return null;
+}
+
+/**
+ * Captures a snapshot of the active control, its nearest open `<dialog>` (if any),
+ * and its chain of ancestor semantic containers with sibling indices.
+ *
+ * @param {any} trigger
+ * @param {any} doc
+ * @param {any} win
+ */
+function captureFocusSnapshot(trigger, doc, win) {
+	if (!trigger || isDocumentRootOrBody(trigger, doc)) return null;
+	if ('isConnected' in trigger && trigger.isConnected === false) return null;
+
+	const dialogEl = findNearestOpenDialog(trigger);
+	const triggerTag = getUpperTagName(trigger);
+	const triggerLabel = getElementLabel(trigger);
+	const triggerFallbackSelector =
+		typeof trigger.getAttribute === 'function' ? trigger.getAttribute('data-focus-fallback') : null;
+
+	/**
+	 * @type {Array<{
+	 *   el: any;
+	 *   fallbackSelector: string | null;
+	 *   siblingIndex: number;
+	 *   containerTag: string;
+	 *   containerRole: string;
+	 *   containerLabel: string;
+	 *   containerClass: string;
+	 *   containerId: string;
+	 * }>}
+	 */
+	const containers = [];
+	const seen = new Set();
+
+	/** @param {any} el */
+	const recordContainer = (el) => {
+		if (!el || seen.has(el) || isDocumentRootOrBody(el, doc)) return;
+		seen.add(el);
+		const controls = collectVisibleFocusableControls(el, { win });
+		const siblingIndex = controls.indexOf(trigger);
+		containers.push({
+			el,
+			fallbackSelector:
+				typeof el.getAttribute === 'function' ? el.getAttribute('data-focus-fallback') : null,
+			siblingIndex: siblingIndex >= 0 ? siblingIndex : 0,
+			containerTag: getUpperTagName(el),
+			containerRole: typeof el.getAttribute === 'function' ? el.getAttribute('role') || '' : '',
+			containerLabel:
+				typeof el.getAttribute === 'function' ? el.getAttribute('aria-label') || '' : '',
+			containerClass: typeof el.className === 'string' ? el.className : '',
+			containerId: typeof el.id === 'string' ? el.id : ''
+		});
+	};
+
+	const immediateParent = trigger.parentElement ?? null;
+	if (immediateParent && !isDocumentRootOrBody(immediateParent, doc)) {
+		recordContainer(immediateParent);
+	}
+
+	let cur = immediateParent;
+	while (cur && typeof cur === 'object' && !isDocumentRootOrBody(cur, doc)) {
+		if (isSemanticContainer(cur) || cur === dialogEl) {
+			recordContainer(cur);
+		}
+		if (dialogEl && cur === dialogEl) {
+			break;
+		}
+		cur = cur.parentElement ?? null;
+	}
+
+	return {
+		trigger,
+		triggerTag,
+		triggerLabel,
+		triggerFallbackSelector,
+		dialogEl,
+		containers
+	};
+}
+
+/**
+ * Observes `doc.body` for DOM removals and `disabled` / `hidden` / `inert` attribute
+ * mutations that evict the active control and drop focus to `doc.body`.
+ *
+ * When eviction occurs, resolves the best surviving fallback inside the active container
+ * (respecting `data-focus-fallback="#selector"`, open `<dialog>` containment, and
+ * `rankContainerFocusFallbacks`) and restores focus via `focusScrollTarget(target, { scroll: false })`.
+ *
+ * @param {Document | any} [doc]
+ * @param {{
+ *   win?: Window | any;
+ *   shouldSkip?: () => boolean;
+ *   MutationObserverImpl?: typeof MutationObserver | any;
+ *   scheduleMicrotask?: (callback: () => void) => void;
+ * }} [options]
+ * @returns {() => void}
+ */
+export function observeFocusEviction(doc = globalThis.document, options = {}) {
+	if (!doc || !doc.body) {
+		return () => {};
+	}
+
+	const win = options.win ?? doc.defaultView ?? globalThis.window;
+	const shouldSkip = typeof options.shouldSkip === 'function' ? options.shouldSkip : () => false;
+	const ObserverCtor =
+		options.MutationObserverImpl ?? win?.MutationObserver ?? globalThis.MutationObserver;
+	const scheduleMicrotask =
+		typeof options.scheduleMicrotask === 'function'
+			? options.scheduleMicrotask
+			: (cb) => queueMicrotask(cb);
+
+	if (typeof ObserverCtor !== 'function') {
+		return () => {};
+	}
+
+	/** @type {ReturnType<typeof captureFocusSnapshot>} */
+	let snapshot = null;
+	let recoveryScheduled = false;
+	let disposed = false;
+
+	const updateSnapshot = (element) => {
+		const next = captureFocusSnapshot(element, doc, win);
+		if (next) {
+			snapshot = next;
+		}
+	};
+
+	const handleFocusIn = (event) => {
+		if (disposed || shouldSkip()) return;
+		const target = event?.target ?? doc.activeElement;
+		if (!target || isDocumentRootOrBody(target, doc)) return;
+		updateSnapshot(target);
+	};
+
+	const handleKeyDown = (event) => {
+		if (disposed || shouldSkip()) return;
+		if (event?.key === 'Escape') {
+			snapshot = null;
+			return;
+		}
+		const active = doc.activeElement;
+		if (active && !isDocumentRootOrBody(active, doc)) {
+			updateSnapshot(active);
+		}
+	};
+
+	const handlePointerDown = (event) => {
+		if (disposed || shouldSkip()) return;
+		const interactive = resolveInteractiveTrigger(event?.target);
+		if (!interactive || isDocumentRootOrBody(interactive, doc)) {
+			snapshot = null;
+			return;
+		}
+		updateSnapshot(interactive);
+	};
+
+	const runRecovery = () => {
+		recoveryScheduled = false;
+		if (disposed) return;
+
+		if (shouldSkip()) {
+			snapshot = null;
+			return;
+		}
+
+		const current = snapshot;
+		if (!current) return;
+
+		const activeEl = doc.activeElement;
+		const triggerEvicted =
+			current.trigger.isConnected === false ||
+			!isElementVisibleAndFocusable(current.trigger, { win });
+
+		if (!triggerEvicted) {
+			return;
+		}
+
+		const focusDroppedToBody =
+			activeEl === doc.body || activeEl === doc.documentElement || activeEl == null;
+		const focusStuckOnDisabledTrigger = activeEl === current.trigger;
+
+		if (!focusDroppedToBody && !focusStuckOnDisabledTrigger) {
+			// Another handler (e.g., modal close or explicit focus handoff) already moved focus.
+			snapshot = null;
+			return;
+		}
+
+		// Dialog guard (WCAG Failure F85 + modal close handoff):
+		// If the trigger lived inside an open <dialog> that has since closed, let the dialog's
+		// own `onclose` handler restore focus rather than stealing it in a microtask.
+		// If the <dialog> is still open, keep all fallback resolution strictly inside it.
+		const dialogEl = current.dialogEl;
+		if (dialogEl && !isDialogOpen(dialogEl)) {
+			snapshot = null;
+			return;
+		}
+		const scopeRoot = dialogEl ?? null;
+
+		/** @type {any} */
+		let fallbackTarget = resolveFallbackSelectorTarget(current.triggerFallbackSelector, {
+			doc,
+			win,
+			scopeRoot,
+			exclude: current.trigger
+		});
+
+		if (!fallbackTarget) {
+			for (const containerInfo of current.containers) {
+				const containerEl = containerInfo.el;
+				if (!containerEl || containerEl.isConnected === false) continue;
+				if (
+					scopeRoot &&
+					containerEl !== scopeRoot &&
+					typeof scopeRoot.contains === 'function' &&
+					!scopeRoot.contains(containerEl)
+				) {
+					continue;
+				}
+
+				const explicitContainerTarget = resolveFallbackSelectorTarget(
+					containerInfo.fallbackSelector,
+					{
+						doc,
+						win,
+						scopeRoot,
+						exclude: current.trigger
+					}
+				);
+				if (explicitContainerTarget) {
+					fallbackTarget = explicitContainerTarget;
+					break;
+				}
+
+				const candidates = collectVisibleFocusableControls(containerEl, {
+					win,
+					exclude: current.trigger
+				}).filter(
+					(candidate) =>
+						!scopeRoot ||
+						candidate === scopeRoot ||
+						typeof scopeRoot.contains !== 'function' ||
+						scopeRoot.contains(candidate)
+				);
+
+				if (candidates.length > 0) {
+					const ranked = rankContainerFocusFallbacks(candidates, {
+						containerTag: containerInfo.containerTag,
+						containerRole: containerInfo.containerRole,
+						containerLabel: containerInfo.containerLabel,
+						containerClass: containerInfo.containerClass,
+						containerId: containerInfo.containerId,
+						triggerTag: current.triggerTag,
+						triggerLabel: current.triggerLabel,
+						siblingIndex: containerInfo.siblingIndex
+					});
+					fallbackTarget = ranked[0] ?? null;
+					if (fallbackTarget) break;
+				}
+			}
+		}
+
+		if (!fallbackTarget && scopeRoot && isValidExplicitFallbackTarget(scopeRoot, { win })) {
+			fallbackTarget = scopeRoot;
+		}
+
+		snapshot = null;
+
+		if (fallbackTarget) {
+			const focused = focusScrollTarget(fallbackTarget, { scroll: false, doc, win });
+			if (focused && !isDocumentRootOrBody(focused, doc)) {
+				updateSnapshot(focused);
+			}
+		}
+	};
+
+	const observer = new ObserverCtor(() => {
+		if (disposed || !snapshot || recoveryScheduled) return;
+		recoveryScheduled = true;
+		scheduleMicrotask(runRecovery);
+	});
+
+	observer.observe(doc.body, {
+		childList: true,
+		subtree: true,
+		attributes: true,
+		attributeFilter: ['disabled', 'hidden', 'inert']
+	});
+
+	doc.addEventListener?.('focusin', handleFocusIn, true);
+	doc.addEventListener?.('keydown', handleKeyDown, true);
+	doc.addEventListener?.('pointerdown', handlePointerDown, true);
+
+	if (doc.activeElement && !isDocumentRootOrBody(doc.activeElement, doc)) {
+		updateSnapshot(doc.activeElement);
+	}
+
+	return () => {
+		if (disposed) return;
+		disposed = true;
+		snapshot = null;
+		observer.disconnect?.();
+		doc.removeEventListener?.('focusin', handleFocusIn, true);
+		doc.removeEventListener?.('keydown', handleKeyDown, true);
+		doc.removeEventListener?.('pointerdown', handlePointerDown, true);
+	};
 }

@@ -405,12 +405,7 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 								return { data: [], error: null };
 							}
 							if (table === 'groups') {
-								if (
-									state.columns === 'country, state_region' ||
-									(state.columns.includes('country') &&
-										state.columns.includes('state_region') &&
-										state.columns.includes('zip_code'))
-								) {
+								if (state.columns.includes('zip_code')) {
 									if (statsError) {
 										return { data: null, error: statsError, count: null };
 									}
@@ -512,9 +507,9 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 		statsClient.recordedQueries.some(
 			(q) =>
 				q.table === 'groups' &&
+				q.columns.includes('zip_code') &&
 				q.columns.includes('country') &&
-				q.columns.includes('state_region') &&
-				q.columns.includes('zip_code')
+				q.columns.includes('state_region')
 		)
 	);
 	assert.ok(

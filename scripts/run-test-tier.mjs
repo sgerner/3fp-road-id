@@ -1,12 +1,17 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isCiEnvironment, resolveTestDatabaseUrl } from './test-db.mjs';
 
 /** @typedef {'unit' | 'browser' | 'database' | 'webhook'} TestTier */
 
 /** @type {readonly TestTier[]} */
 export const VALID_TEST_TIERS = Object.freeze(['unit', 'browser', 'database', 'webhook']);
+
+/** @type {ReadonlySet<TestTier>} */
+export const DATABASE_REQUIRED_TIERS = new Set(['database', 'webhook']);
 
 const DEFAULT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_SUITE_DIRECTORIES = ['src/lib/server', 'src/lib/security'];
@@ -144,35 +149,145 @@ function isValidTestTier(value) {
 }
 
 /**
+ * Validates database preflight requirements for `database` and `webhook` tiers
+ * and normalizes `ACCOUNTING_TEST_DATABASE_URL` and `SUPABASE_DB_URL` in the
+ * returned child environment whenever a local PostgreSQL URL is configured.
+ *
+ * @param {TestTier} tier
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function prepareTierChildEnv(tier, env = process.env) {
+	/** @type {NodeJS.ProcessEnv} */
+	const childEnv = { ...env };
+	if (!DATABASE_REQUIRED_TIERS.has(tier)) {
+		return childEnv;
+	}
+
+	const resolvedDbUrl = resolveTestDatabaseUrl(env);
+	if (!resolvedDbUrl) {
+		if (isCiEnvironment(env)) {
+			throw new Error(
+				`CI preflight failed for "${tier}" tier: set SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL to a local PostgreSQL URL.`
+			);
+		}
+		return childEnv;
+	}
+
+	childEnv.ACCOUNTING_TEST_DATABASE_URL = resolvedDbUrl;
+	childEnv.SUPABASE_DB_URL = resolvedDbUrl;
+	return childEnv;
+}
+
+/**
+ * Parses the top-level `# skipped <N>` summary count emitted by Node's built-in TAP reporter.
+ * Returns `null` when the summary line is absent.
+ *
+ * @param {string} tapOutput
+ * @returns {number | null}
+ */
+export function parseTapSkippedCount(tapOutput) {
+	const matches = Array.from(tapOutput.matchAll(/^# skipped (\d+)\s*$/gm));
+	if (matches.length === 0) {
+		return null;
+	}
+	const lastMatch = matches[matches.length - 1];
+	return Number.parseInt(lastMatch[1], 10);
+}
+
+/**
+ * @typedef {object} RunNodeTestProcessOptions
+ * @property {NodeJS.ProcessEnv} [env]
+ * @property {boolean} [enforceZeroSkips]
+ */
+
+/**
+ * @typedef {object} RunNodeTestProcessResult
+ * @property {number | null} code
+ * @property {NodeJS.Signals | null} signal
+ * @property {number | null} skippedCount
+ */
+
+/**
  * @param {string[]} args
  * @param {string} cwd
- * @returns {Promise<{ code: number | null, signal: NodeJS.Signals | null }>}
+ * @param {RunNodeTestProcessOptions} [options]
+ * @returns {Promise<RunNodeTestProcessResult>}
  */
-function runNodeTestProcess(args, cwd) {
-	return new Promise((resolvePromise, rejectPromise) => {
-		const child = spawn(process.execPath, args, {
-			cwd,
-			stdio: 'inherit',
-			env: process.env
-		});
-		/** @param {NodeJS.Signals} signal */
-		const forwardSignal = (signal) => {
-			if (!child.killed) child.kill(signal);
-		};
-		process.on('SIGINT', forwardSignal);
-		process.on('SIGTERM', forwardSignal);
+export async function runNodeTestProcess(args, cwd, options = {}) {
+	const env = options.env ?? process.env;
+	const enforceZeroSkips = options.enforceZeroSkips ?? false;
 
-		child.once('error', (error) => {
-			process.off('SIGINT', forwardSignal);
-			process.off('SIGTERM', forwardSignal);
-			rejectPromise(error);
+	let tempReportDir = '';
+	let tapReportPath = '';
+	let spawnArgs = args;
+
+	if (enforceZeroSkips) {
+		tempReportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-test-tier-tap-'));
+		tapReportPath = path.join(tempReportDir, 'results.tap');
+
+		const hasCustomReporter = args.some(
+			(arg) => arg === '--test-reporter' || arg.startsWith('--test-reporter=')
+		);
+		const hasCustomDestination = args.some(
+			(arg) =>
+				arg === '--test-reporter-destination' || arg.startsWith('--test-reporter-destination=')
+		);
+		/** @type {string[]} */
+		const reporterArgs = [];
+		if (!hasCustomReporter) {
+			reporterArgs.push('--test-reporter=spec', '--test-reporter-destination=stdout');
+		} else if (!hasCustomDestination) {
+			reporterArgs.push('--test-reporter-destination=stdout');
+		}
+		reporterArgs.push('--test-reporter=tap', `--test-reporter-destination=${tapReportPath}`);
+
+		if (args[0] === '--test') {
+			spawnArgs = ['--test', ...reporterArgs, ...args.slice(1)];
+		} else {
+			spawnArgs = [...reporterArgs, ...args];
+		}
+	}
+
+	try {
+		const { code, signal } = await new Promise((resolvePromise, rejectPromise) => {
+			const child = spawn(process.execPath, spawnArgs, {
+				cwd,
+				stdio: 'inherit',
+				env
+			});
+			/** @param {NodeJS.Signals} signalName */
+			const forwardSignal = (signalName) => {
+				if (!child.killed) child.kill(signalName);
+			};
+			process.on('SIGINT', forwardSignal);
+			process.on('SIGTERM', forwardSignal);
+
+			child.once('error', (error) => {
+				process.off('SIGINT', forwardSignal);
+				process.off('SIGTERM', forwardSignal);
+				rejectPromise(error);
+			});
+			child.once('exit', (exitCode, exitSignal) => {
+				process.off('SIGINT', forwardSignal);
+				process.off('SIGTERM', forwardSignal);
+				resolvePromise({ code: exitCode, signal: exitSignal });
+			});
 		});
-		child.once('exit', (code, signal) => {
-			process.off('SIGINT', forwardSignal);
-			process.off('SIGTERM', forwardSignal);
-			resolvePromise({ code, signal });
-		});
-	});
+
+		/** @type {number | null} */
+		let skippedCount = null;
+		if (enforceZeroSkips && tapReportPath && fs.existsSync(tapReportPath)) {
+			const tapOutput = fs.readFileSync(tapReportPath, 'utf8');
+			skippedCount = parseTapSkippedCount(tapOutput);
+		}
+
+		return { code, signal, skippedCount };
+	} finally {
+		if (tempReportDir) {
+			fs.rmSync(tempReportDir, { recursive: true, force: true });
+		}
+	}
 }
 
 const isDirectExecution =
@@ -204,13 +319,37 @@ if (isDirectExecution) {
 		process.exit(0);
 	}
 
-	const { code, signal } = await runNodeTestProcess(
+	/** @type {NodeJS.ProcessEnv} */
+	let childEnv;
+	try {
+		childEnv = prepareTierChildEnv(requestedTier, process.env);
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(1);
+	}
+
+	const enforceZeroSkips =
+		isCiEnvironment(process.env) && DATABASE_REQUIRED_TIERS.has(requestedTier);
+
+	const { code, signal, skippedCount } = await runNodeTestProcess(
 		['--test', ...forwardedNodeTestArgs, ...suites],
-		DEFAULT_ROOT_DIR
+		DEFAULT_ROOT_DIR,
+		{ env: childEnv, enforceZeroSkips }
 	);
 	if (signal) {
 		process.exitCode = 1;
-	} else {
+	} else if (code !== 0) {
 		process.exitCode = code ?? 1;
+	} else if (enforceZeroSkips && (skippedCount === null || skippedCount > 0)) {
+		const detail =
+			skippedCount === null
+				? 'unable to verify skipped test count from TAP output'
+				: `${skippedCount} test(s) were skipped`;
+		console.error(
+			`CI zero-skip gate failed for "${requestedTier}" tier: ${detail}. All tests must execute without skipping in CI.`
+		);
+		process.exitCode = 1;
+	} else {
+		process.exitCode = 0;
 	}
 }

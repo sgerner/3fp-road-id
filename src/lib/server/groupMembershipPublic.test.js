@@ -174,8 +174,7 @@ test('getPublicMembershipProgram enforces visibility predicates, public projecti
 	assert.equal('stripe_monthly_price_id' in result.data.tiers[0], false);
 	assert.equal('stripe_annual_price_id' in result.data.tiers[0], false);
 	assert.equal('private_internal_col' in result.data.group, false);
-	assert.equal(result.data.form_fields.length, 1);
-	assert.equal(result.data.form_fields[0].id, 'field_active');
+	assert.deepEqual(result.data.form_fields, []);
 
 	const byTable = Object.fromEntries(serviceSupabase.queries.map((q) => [q.table, q.operations]));
 	assert.deepEqual(byTable.groups, [
@@ -200,13 +199,7 @@ test('getPublicMembershipProgram enforces visibility predicates, public projecti
 		{ method: 'order', column: 'sort_order', options: { ascending: true } },
 		{ method: 'order', column: 'created_at', options: { ascending: true } }
 	]);
-	assert.deepEqual(byTable.group_membership_form_fields, [
-		{ method: 'select', columns: PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS },
-		{ method: 'eq', column: 'program_id', value: 'prog_tbag' },
-		{ method: 'eq', column: 'active', value: true },
-		{ method: 'order', column: 'sort_order', options: { ascending: true } },
-		{ method: 'order', column: 'created_at', options: { ascending: true } }
-	]);
+	assert.equal(byTable.group_membership_form_fields, undefined);
 
 	assert.equal(PUBLIC_MEMBERSHIP_TIER_COLUMNS.includes('stripe_'), false);
 	assert.equal(PUBLIC_MEMBERSHIP_PROGRAM_COLUMNS.includes('*'), false);

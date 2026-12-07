@@ -33,6 +33,7 @@
 		GROUP_SITE_BLOCK_TYPES,
 		getGroupSiteBlockTone
 	} from '#lib/microsites/blocks';
+	import { normalizePalette } from '#lib/microsites/theme';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -42,7 +43,6 @@
 		page = null,
 		onchange = () => {},
 		onconfigchange = () => {},
-		onpagechange = () => {},
 		oneditcore = null
 	} = $props();
 
@@ -130,16 +130,20 @@
 	const previewHeroStyle = $derived(config.hero_style || 'immersive');
 	const isTbagPreview = $derived(config.site_variant === 'tbag');
 	const previewLocation = $derived([group?.city, group?.state_region].filter(Boolean).join(', '));
-	const safeColor = (value, fallback) => (/^#[0-9a-f]{6}$/i.test(value) ? value : fallback);
-	const sitePrimary = $derived(safeColor(config.theme_colors?.primary, '#D7F205'));
-	const siteSecondary = $derived(safeColor(config.theme_colors?.secondary, '#5665E8'));
-	const siteAccent = $derived(safeColor(config.theme_colors?.accent, '#D946EF'));
-	const siteSurface = $derived(safeColor(config.theme_colors?.surface, '#FFFFFF'));
+	const resolvedPalette = $derived(
+		normalizePalette(
+			config.theme_mode === 'custom' ? config.theme_colors : null,
+			group?.slug || group?.name || ''
+		)
+	);
+	const sitePrimary = $derived(resolvedPalette.primary);
+	const siteSecondary = $derived(resolvedPalette.secondary);
+	const siteAccent = $derived(resolvedPalette.accent);
+	const siteSurface = $derived(resolvedPalette.surface);
 	const siteText = $derived.by(() => {
-		const channels = siteSurface
-			.slice(1)
-			.match(/.{2}/g)
-			.map((value) => Number.parseInt(value, 16));
+		const channels = (siteSurface.slice(1).match(/.{2}/g) || ['FF', 'FF', 'FF']).map((value) =>
+			Number.parseInt(value, 16)
+		);
 		const luminance = (channels[0] * 299 + channels[1] * 587 + channels[2] * 114) / 1000;
 		return luminance > 150 ? '#171717' : '#FAFAFA';
 	});
@@ -573,7 +577,7 @@
 						<p class="text-xs opacity-55">Select a section to edit it.</p>
 					</div>
 				</div>
-				<div class="flex gap-1" aria-label="Preview width">
+				<div class="flex gap-1" role="group" aria-label="Preview width">
 					<button
 						class="btn btn-icon btn-sm {device === 'desktop'
 							? 'preset-filled-primary-500'
@@ -633,6 +637,7 @@
 					style:color={siteText}
 					style:font-family={siteFont}
 					class:site-preview-root={true}
+					role="region"
 					aria-label={`${device} page preview`}
 				>
 					{#each blocks as block, index (block.id)}
@@ -1258,22 +1263,12 @@
 			<div class="preset-divider-top grid gap-3 pt-4">
 				{#if selectedBlock.type === 'hero'}
 					{#if page?.is_home === false}
-						<label class="label"
-							><span>Page title</span><input
-								class="input"
-								value={page.title || ''}
-								maxlength="120"
-								oninput={(event) => onpagechange({ title: event.currentTarget.value })}
-							/></label
-						><label class="label"
-							><span>Page introduction</span><textarea
-								class="textarea"
-								rows="3"
-								maxlength={360}
-								value={page.description || ''}
-								oninput={(event) => onpagechange({ description: event.currentTarget.value })}
-							></textarea></label
-						>
+						<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
+							<p class="text-surface-100 font-semibold">Managed in the page bar above</p>
+							<p class="text-surface-300 leading-relaxed">
+								Page title and introduction are managed in the page bar above.
+							</p>
+						</div>
 					{:else}
 						<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
 							<p class="text-surface-100 font-semibold">Synced with Core Profile</p>

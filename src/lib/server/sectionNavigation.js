@@ -29,17 +29,29 @@ function sortEventsForManagement(events) {
 export async function loadOwnedGroups(fetchImpl, userId) {
 	if (!userId) return [];
 	const membershipRows = await fetchList(fetchImpl, 'group-members', {
-		select: 'group_id',
+		select: 'group_id,role',
 		user_id: `eq.${userId}`,
-		role: 'eq.owner'
+		role: 'in.(owner,admin)'
 	}).catch((err) => {
 		console.warn('Failed to load owned groups for section nav', err);
 		return [];
 	});
 
-	const groupIds = membershipRows
-		.map((row) => row?.group_id)
-		.filter((value) => value !== null && value !== undefined);
+	const ownerGroupIds = new Set();
+	const groupIds = [];
+	const seenGroupIds = new Set();
+	for (const row of membershipRows) {
+		const groupId = row?.group_id;
+		if (groupId === null || groupId === undefined) continue;
+		const key = String(groupId);
+		if (row?.role === 'owner' || row?.role === undefined) {
+			ownerGroupIds.add(key);
+		}
+		if (!seenGroupIds.has(key)) {
+			seenGroupIds.add(key);
+			groupIds.push(groupId);
+		}
+	}
 	if (!groupIds.length) return [];
 
 	const groupRows = await fetchList(fetchImpl, 'groups', {
@@ -57,7 +69,8 @@ export async function loadOwnedGroups(fetchImpl, userId) {
 				id: row?.id ?? null,
 				slug: row?.slug ?? null,
 				name: row?.name ?? 'Untitled group',
-				is_published: row?.is_published !== false
+				is_published: row?.is_published !== false,
+				is_owner: ownerGroupIds.has(String(row?.id))
 			}))
 			.filter((row) => row.slug),
 		(row) => row.id ?? row.slug

@@ -193,13 +193,6 @@
 							>
 								Group Dashboard
 							</span>
-							{#if !isPublished}
-								<span
-									class="badge preset-filled-warning-500 text-surface-950 rounded-none text-[0.65rem] font-black uppercase"
-								>
-									Unpublished
-								</span>
-							{/if}
 							{#if data.is_admin}
 								<span
 									class="badge preset-filled-warning-500 flex items-center gap-1 text-[0.65rem] font-semibold"
@@ -248,7 +241,7 @@
 								/>
 								<button
 									type="submit"
-									class="btn preset-filled-primary-500 text-surface-950 flex items-center justify-center gap-2 rounded-none text-sm font-black"
+									class="btn preset-filled-primary-500 text-surface-950 flex items-center justify-center gap-2 text-sm font-black"
 								>
 									<IconRefresh class="h-4 w-4" />
 									<span>Republish Group</span>
