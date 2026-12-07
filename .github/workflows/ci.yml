@@ -439,7 +439,8 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=65 \
             3fp-deploy@45.142.194.24 | tee "$ssh_output"
-          if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output"; then
+          if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output" ||
+            grep -Fq "Commit ${DEPLOY_SHA} is already deployed." "$ssh_output"; then
             printf 'deployed=true\n' >> "$GITHUB_OUTPUT"
           else
             printf 'deployed=false\n' >> "$GITHUB_OUTPUT"
@@ -449,8 +450,14 @@ jobs:
         env:
           DEPLOY_SHA: ${{ github.sha }}
         run: |
-          if ! grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$RUNNER_TEMP/farin-ssh/deploy-output.log"; then
-            printf 'Commit %s was not newly deployed; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
+          ssh_output="$RUNNER_TEMP/farin-ssh/deploy-output.log"
+          if grep -Fq "Skipping commit ${DEPLOY_SHA}" "$ssh_output"; then
+            printf 'Commit %s was superseded by a newer deployment; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
+            exit 0
+          fi
+          if ! grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output" &&
+            ! grep -Fq "Commit ${DEPLOY_SHA} is already deployed." "$ssh_output"; then
+            printf 'Commit %s is not the active deployment on Farin; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
             exit 0
           fi
 
