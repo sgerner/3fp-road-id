@@ -737,6 +737,17 @@
 		return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date);
 	}
 
+	/**
+	 * @param {any} date
+	 */
+	function formatCalendarDayHeading(date) {
+		return new Intl.DateTimeFormat(undefined, {
+			weekday: 'short',
+			month: 'short',
+			day: 'numeric'
+		}).format(date);
+	}
+
 	function getDraftPreviewImage() {
 		const selectedAiImage =
 			aiGeneratedImages.find((entry) => entry?.url && entry.url === aiSelectedImageUrl) || null;
@@ -2349,6 +2360,51 @@
 					</div>
 				{/if}
 
+				{#snippet calendarSlotAddButton(
+					date,
+					hour = 9,
+					buttonClass = '',
+					compact = false,
+					includeTime = false
+				)}
+					<button
+						type="button"
+						class={`social-slot-add-btn text-secondary-700-300 font-semibold ${buttonClass}`}
+						onclick={() => handleCalendarSlotClick(date, hour)}
+					>
+						{#if compact}
+							<span aria-hidden="true">+</span><span class="sr-only"
+								>Schedule a post on {date.toLocaleDateString()}</span
+							>
+						{:else}
+							Add<span class="sr-only"
+								>, schedule a post{includeTime ? ` at ${formatHourLabel(hour)}` : ''} on {date.toLocaleDateString()}</span
+							>
+						{/if}
+					</button>
+				{/snippet}
+
+				{#snippet calendarPostButton(post, captionLimit, buttonClass = '', showTime = false)}
+					<button
+						type="button"
+						class={`social-calendar-post-btn w-full rounded text-left ${buttonClass} ${calendarPostClass(post)}`}
+						onclick={(event) => {
+							event.stopPropagation();
+							handleCalendarPostClick(post);
+						}}
+					>
+						{showTime
+							? `${new Intl.DateTimeFormat(undefined, {
+									hour: 'numeric',
+									minute: '2-digit'
+								}).format(post._scheduledAt)} - `
+							: ''}[{postTargetLabel(post?.post_target)}] {captionPreview(
+							post.caption,
+							captionLimit
+						)}
+					</button>
+				{/snippet}
+
 				{#key calendarView}
 					<div transition:fade={{ duration: 180 }}>
 						{#if calendarView === 'month'}
@@ -2359,44 +2415,26 @@
 									>
 										<div class="flex flex-wrap items-center justify-between gap-2">
 											<div class="text-xs font-semibold">
-												{new Intl.DateTimeFormat(undefined, {
-													weekday: 'short',
-													month: 'short',
-													day: 'numeric'
-												}).format(day.date)}
+												{formatCalendarDayHeading(day.date)}
 											</div>
 											<div class="flex items-center gap-2">
 												<div class="text-[11px]">{day.items.length} posts</div>
-												<button
-													type="button"
-													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
-													onclick={() => handleCalendarSlotClick(day.date, 9)}
-													>Add<span class="sr-only"
-														>, schedule a post on {day.date.toLocaleDateString()}</span
-													></button
-												>
+												{@render calendarSlotAddButton(
+													day.date,
+													9,
+													'hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs'
+												)}
 											</div>
 										</div>
 										{#if day.items.length > 0}
 											<div class="mt-2 space-y-1">
 												{#each day.items.slice(0, 2) as post}
-													<button
-														type="button"
-														class={`social-calendar-post-btn w-full rounded px-1 py-0.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
-														onclick={(event) => {
-															event.stopPropagation();
-															handleCalendarPostClick(post);
-														}}
-													>
-														{new Intl.DateTimeFormat(undefined, {
-															hour: 'numeric',
-															minute: '2-digit'
-														}).format(post._scheduledAt)}
-														- [{postTargetLabel(post?.post_target)}] {captionPreview(
-															post.caption,
-															30
-														)}
-													</button>
+													{@render calendarPostButton(
+														post,
+														30,
+														'inline-flex min-h-[44px] items-center px-2 py-1.5 text-[11px] font-medium',
+														true
+													)}
 												{/each}
 											</div>
 										{/if}
@@ -2424,35 +2462,22 @@
 											>
 												<div class="flex items-center justify-between gap-1">
 													<span class="text-[11px] font-semibold">{day.date.getDate()}</span>
-													<button
-														type="button"
-														class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-1 text-[10px] font-semibold"
-														onclick={() => handleCalendarSlotClick(day.date, 9)}
-														><span aria-hidden="true">+</span><span class="sr-only"
-															>Schedule a post on {day.date.toLocaleDateString()}</span
-														></button
-													>
+													{@render calendarSlotAddButton(
+														day.date,
+														9,
+														'hover:bg-secondary-500/10 rounded px-1 text-[10px]',
+														true
+													)}
 												</div>
-												<div class="mt-1 space-y-1 overflow-y-auto">
+												<div class="mt-1 min-h-0 flex-1 space-y-1 overflow-y-auto">
 													{#if day.items.length > 0}
 														{#each day.items.slice(0, 3) as post}
-															<button
-																type="button"
-																class={`block w-full rounded px-1 py-0.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
-																onclick={(event) => {
-																	event.stopPropagation();
-																	handleCalendarPostClick(post);
-																}}
-															>
-																{new Intl.DateTimeFormat(undefined, {
-																	hour: 'numeric',
-																	minute: '2-digit'
-																}).format(post._scheduledAt)}
-																- [{postTargetLabel(post?.post_target)}] {captionPreview(
-																	post.caption,
-																	36
-																)}
-															</button>
+															{@render calendarPostButton(
+																post,
+																36,
+																'block px-1 py-0.5 text-[11px] font-medium',
+																true
+															)}
 														{/each}
 														{#if day.items.length > 3}
 															<div class="text-secondary-700-300 text-[10px] font-medium">
@@ -2474,44 +2499,26 @@
 									>
 										<div class="flex flex-wrap items-center justify-between gap-2">
 											<div class="text-xs font-semibold">
-												{new Intl.DateTimeFormat(undefined, {
-													weekday: 'short',
-													month: 'short',
-													day: 'numeric'
-												}).format(day.date)}
+												{formatCalendarDayHeading(day.date)}
 											</div>
 											<div class="flex items-center gap-2">
 												<div class="text-[11px]">{day.posts.length} posts</div>
-												<button
-													type="button"
-													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs font-semibold"
-													onclick={() => handleCalendarSlotClick(day.date, 9)}
-													>Add<span class="sr-only"
-														>, schedule a post on {day.date.toLocaleDateString()}</span
-													></button
-												>
+												{@render calendarSlotAddButton(
+													day.date,
+													9,
+													'hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs'
+												)}
 											</div>
 										</div>
 										{#if day.posts.length > 0}
 											<div class="mt-2 space-y-1">
 												{#each day.posts as post}
-													<button
-														type="button"
-														class={`social-calendar-post-btn inline-flex min-h-[44px] w-full items-center rounded px-2 py-1.5 text-left text-[11px] font-medium ${calendarPostClass(post)}`}
-														onclick={(event) => {
-															event.stopPropagation();
-															handleCalendarPostClick(post);
-														}}
-													>
-														{new Intl.DateTimeFormat(undefined, {
-															hour: 'numeric',
-															minute: '2-digit'
-														}).format(post._scheduledAt)}
-														- [{postTargetLabel(post?.post_target)}] {captionPreview(
-															post.caption,
-															40
-														)}
-													</button>
+													{@render calendarPostButton(
+														post,
+														40,
+														'inline-flex min-h-[44px] items-center px-2 py-1.5 text-[11px] font-medium',
+														true
+													)}
 												{/each}
 											</div>
 										{/if}
@@ -2526,11 +2533,7 @@
 												<th scope="col" class="w-24">Time</th>
 												{#each weekDays as day}
 													<th scope="col">
-														{new Intl.DateTimeFormat(undefined, {
-															weekday: 'short',
-															month: 'short',
-															day: 'numeric'
-														}).format(day.date)}
+														{formatCalendarDayHeading(day.date)}
 													</th>
 												{/each}
 											</tr>
@@ -2547,30 +2550,21 @@
 																class="border-surface-400-600/40 min-h-16 w-full rounded-lg border p-2 text-left"
 															>
 																<div class="mb-1 flex justify-end">
-																	<button
-																		type="button"
-																		class="social-slot-add-btn text-secondary-700-300 text-[10px] font-semibold"
-																		onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
-																		>Add<span class="sr-only"
-																			>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
-																		></button
-																	>
+																	{@render calendarSlotAddButton(
+																		slot.day.date,
+																		row.hour,
+																		'text-[10px]',
+																		false,
+																		true
+																	)}
 																</div>
 																{#if slot.posts.length > 0}
 																	{#each slot.posts as post}
-																		<button
-																			type="button"
-																			class={`mb-1 block w-full rounded px-2 py-1 text-left text-[10px] ${calendarPostClass(post)}`}
-																			onclick={(event) => {
-																				event.stopPropagation();
-																				handleCalendarPostClick(post);
-																			}}
-																		>
-																			[{postTargetLabel(post?.post_target)}] {captionPreview(
-																				post.caption,
-																				38
-																			)}
-																		</button>
+																		{@render calendarPostButton(
+																			post,
+																			38,
+																			'mb-1 block px-2 py-1 text-[10px]'
+																		)}
 																	{/each}
 																{/if}
 															</div>
@@ -2596,31 +2590,22 @@
 													hour: 'numeric',
 													minute: '2-digit'
 												}).format(slot.date)}
-												<button
-													type="button"
-													class="social-slot-add-btn text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
-													onclick={() => handleCalendarSlotClick(calendarReference, slot.hour)}
-													>Add<span class="sr-only"
-														>, schedule a post at {formatHourLabel(slot.hour)} on {calendarReference.toLocaleDateString()}</span
-													></button
-												>
+												{@render calendarSlotAddButton(
+													calendarReference,
+													slot.hour,
+													'hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2 py-1 text-xs',
+													false,
+													true
+												)}
 											</div>
 											<div class="min-w-0 flex-1">
 												{#if slot.posts.length > 0}
 													{#each slot.posts as post}
-														<button
-															type="button"
-															class={`social-calendar-post-btn mb-1 block w-full rounded px-2 py-1 text-left text-xs ${calendarPostClass(post)}`}
-															onclick={(event) => {
-																event.stopPropagation();
-																handleCalendarPostClick(post);
-															}}
-														>
-															[{postTargetLabel(post?.post_target)}] {captionPreview(
-																post.caption,
-																72
-															)}
-														</button>
+														{@render calendarPostButton(
+															post,
+															72,
+															'mb-1 inline-flex min-h-[44px] items-center px-2 py-1 text-xs'
+														)}
 													{/each}
 												{/if}
 											</div>
@@ -4625,34 +4610,11 @@
 	}
 
 	/* ─── Form inputs ─── */
-	.composer-input {
-		width: 100%;
-		max-width: 100%;
-		min-width: 0;
-		padding: 0.5625rem 0.75rem;
-		border-radius: 0.625rem;
-		font-size: 0.875rem;
-		background: color-mix(in oklab, var(--color-surface-800) 70%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
-		color: var(--color-surface-100);
-		transition:
-			border-color 0.15s,
-			box-shadow 0.15s;
-		outline: none;
-	}
-
-	.composer-input:focus {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
-	}
-
+	.composer-input,
 	.composer-textarea {
 		width: 100%;
-		resize: vertical;
-		padding: 0.625rem 0.75rem;
 		border-radius: 0.625rem;
 		font-size: 0.875rem;
-		line-height: 1.5;
 		background: color-mix(in oklab, var(--color-surface-800) 70%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
 		color: var(--color-surface-100);
@@ -4662,9 +4624,22 @@
 		outline: none;
 	}
 
+	.composer-input:focus,
 	.composer-textarea:focus {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
+	}
+
+	.composer-input {
+		max-width: 100%;
+		min-width: 0;
+		padding: 0.5625rem 0.75rem;
+	}
+
+	.composer-textarea {
+		resize: vertical;
+		padding: 0.625rem 0.75rem;
+		line-height: 1.5;
 	}
 
 	.composer-textarea--tall {
@@ -6013,8 +5988,42 @@
 		color: var(--color-surface-400);
 	}
 
-	.ai-setting__select {
+	.ai-setting__select,
+	.ai-select,
+	.ai-conditional-field__select {
 		width: 100%;
+		color: var(--color-surface-100);
+		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
+		cursor: pointer;
+		outline: none;
+		transition: all 0.15s ease;
+		appearance: none;
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
+		background-repeat: no-repeat;
+	}
+
+	.ai-setting__select:hover:not(:disabled),
+	.ai-select:hover:not(:disabled),
+	.ai-conditional-field__select:hover:not(:disabled) {
+		background-color: color-mix(in oklab, var(--color-surface-700) 80%, transparent);
+		border-color: color-mix(in oklab, var(--color-secondary-500) 40%, transparent);
+	}
+
+	.ai-setting__select:focus,
+	.ai-select:focus,
+	.ai-conditional-field__select:focus {
+		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
+	}
+
+	.ai-setting__select:disabled,
+	.ai-select:disabled,
+	.ai-conditional-field__select:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+
+	.ai-setting__select {
 		max-width: 100%;
 		min-width: 0;
 		min-height: 44px;
@@ -6022,33 +6031,14 @@
 		font-size: 0.8125rem;
 		line-height: 1.25;
 		text-overflow: ellipsis;
-		color: var(--color-surface-100);
-		background: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
+		background-color: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
 		border-radius: 0.5rem;
-		cursor: pointer;
-		outline: none;
-		transition: all 0.15s ease;
-		appearance: none;
-		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
-		background-repeat: no-repeat;
 		background-position: right 0.5rem center;
 		background-size: 0.95rem;
 	}
 
-	.ai-setting__select:hover:not(:disabled) {
-		background-color: color-mix(in oklab, var(--color-surface-700) 80%, transparent);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 40%, transparent);
-	}
-
 	.ai-setting__select:focus {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
-	}
-
-	.ai-setting__select:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
 	}
 
 	/* Model Toggle */
@@ -6127,40 +6117,48 @@
 		gap: 0.5rem;
 	}
 
-	.ai-model-chip {
+	.ai-model-chip,
+	.ai-style-item {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0.5rem 0.875rem;
 		background: color-mix(in oklab, var(--color-surface-700) 40%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 40%, transparent);
 		border-radius: 9999px;
 		cursor: pointer;
 		transition: all 0.15s ease;
-		font-size: 0.8125rem;
-		font-weight: 500;
-		color: var(--color-surface-100);
 	}
 
-	.ai-model-chip:hover:not(:disabled) {
+	.ai-model-chip:hover:not(:disabled),
+	.ai-style-item:hover:not(:disabled) {
 		background: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
 		border-color: color-mix(in oklab, var(--color-surface-500) 50%, transparent);
 	}
 
-	.ai-model-chip--selected {
+	.ai-model-chip--selected,
+	.ai-style-item--selected {
 		background: color-mix(in oklab, var(--color-secondary-500) 12%, transparent);
 		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		color: var(--color-secondary-300);
 	}
 
-	.ai-model-chip--selected:hover:not(:disabled) {
+	.ai-model-chip--selected:hover:not(:disabled),
+	.ai-style-item--selected:hover:not(:disabled) {
 		background: color-mix(in oklab, var(--color-secondary-500) 18%, transparent);
 		border-color: color-mix(in oklab, var(--color-secondary-500) 70%, transparent);
 	}
 
-	.ai-model-chip:disabled {
+	.ai-model-chip:disabled,
+	.ai-style-item:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
+	}
+
+	.ai-model-chip {
+		padding: 0.5rem 0.875rem;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--color-surface-100);
 	}
 
 	.ai-model-chip__check {
@@ -6188,19 +6186,10 @@
 
 	/* ─── Simple Selects ─── */
 	.ai-select {
-		width: 100%;
 		padding: 0.625rem 0.875rem;
 		font-size: 0.875rem;
-		color: var(--color-surface-100);
-		background: color-mix(in oklab, var(--color-surface-700) 50%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
+		background-color: color-mix(in oklab, var(--color-surface-700) 50%, transparent);
 		border-radius: 0.625rem;
-		cursor: pointer;
-		outline: none;
-		transition: all 0.15s ease;
-		appearance: none;
-		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
-		background-repeat: no-repeat;
 		background-position: right 0.75rem center;
 		background-size: 1.25rem;
 		padding-right: 2.5rem;
@@ -6208,17 +6197,6 @@
 
 	.ai-select:hover:not(:disabled) {
 		background-color: color-mix(in oklab, var(--color-surface-700) 70%, transparent);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 40%, transparent);
-	}
-
-	.ai-select:focus {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
-	}
-
-	.ai-select:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
 	}
 
 	.ai-hint {
@@ -6236,36 +6214,7 @@
 	}
 
 	.ai-style-item {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
 		padding: 0.5rem 0.75rem;
-		background: color-mix(in oklab, var(--color-surface-700) 40%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-600) 40%, transparent);
-		border-radius: 9999px;
-		cursor: pointer;
-		transition: all 0.15s ease;
-	}
-
-	.ai-style-item:hover:not(:disabled) {
-		background: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
-		border-color: color-mix(in oklab, var(--color-surface-500) 50%, transparent);
-	}
-
-	.ai-style-item--selected {
-		background: color-mix(in oklab, var(--color-secondary-500) 12%, transparent);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
-		color: var(--color-secondary-300);
-	}
-
-	.ai-style-item--selected:hover:not(:disabled) {
-		background: color-mix(in oklab, var(--color-secondary-500) 18%, transparent);
-		border-color: color-mix(in oklab, var(--color-secondary-500) 70%, transparent);
-	}
-
-	.ai-style-item:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
 	}
 
 	.ai-style-item__dot {
@@ -6469,37 +6418,13 @@
 	}
 
 	.ai-conditional-field__select {
-		width: 100%;
 		padding: 0.5rem 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--color-surface-100);
-		background: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
+		background-color: color-mix(in oklab, var(--color-surface-700) 60%, transparent);
 		border-radius: 0.5rem;
-		cursor: pointer;
-		outline: none;
-		transition: all 0.15s ease;
-		appearance: none;
-		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
-		background-repeat: no-repeat;
 		background-position: right 0.625rem center;
 		background-size: 1rem;
 		padding-right: 2rem;
-	}
-
-	.ai-conditional-field__select:hover:not(:disabled) {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 40%, transparent);
-		background-color: color-mix(in oklab, var(--color-surface-700) 80%, transparent);
-	}
-
-	.ai-conditional-field__select:focus {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
-	}
-
-	.ai-conditional-field__select:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
 	}
 
 	.ai-conditional-field__hint {
