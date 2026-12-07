@@ -1186,3 +1186,293 @@ test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/swi
 		await browser.close();
 	}
 });
+
+test('/profile#sms gates inactive switches, renders flat paused and STOP guidance, and focuses offending tabs on client and HTTP 400/409 errors', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	const harness = sharedHarness;
+	if (!browser || !harness) return;
+
+	/** @param {'paused' | 'unsubscribed'} status */
+	const makeInactiveProfileFixture = (status) =>
+		harness.registerFixture('profile', {
+			currentUser: {
+				id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				email: `${status}@3fp.org`,
+				user_metadata: { full_name: 'Jordan Marquez' }
+			},
+			profile: {
+				user_id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				full_name: 'Jordan Marquez',
+				email: `${status}@3fp.org`,
+				phone: '+14805550177',
+				avatar_url: '',
+				bio: 'Tempe commuter'
+			},
+			context: {
+				location: 'Tempe, AZ',
+				home_location: { label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 },
+				interests: ['Commuting'],
+				recommendation_focus: ['rides']
+			},
+			recommendationOptions: [
+				{ value: 'rides', label: 'Community Rides', description: 'Local rides.' }
+			],
+			interestSuggestions: ['Commuting', 'Gravel'],
+			smsPreferences: {
+				phone: '+14805550177',
+				status,
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: true
+			},
+			hasSmsSubscription: true,
+			roadIdProfile: {
+				user_id: `00000000-0000-4000-8000-0000000003${status === 'paused' ? '01' : '02'}`,
+				full_name: null,
+				phone: null,
+				has_explicit_name: false,
+				has_explicit_phone: false,
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'None known'
+			},
+			safetyProfile: {
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'None known'
+			},
+			emergencyContacts: [
+				{
+					id: 1,
+					contact_name: 'Sam Marquez',
+					contact_phone: '+14805550188',
+					contact_relationship: 'Partner'
+				}
+			],
+			linkedCodes: [{ code: 'BAND2026', created_at: '2026-11-01T00:00:00Z' }],
+			claimedCode: null,
+			claimStatus: null,
+			publicOrigin: 'https://3fp.org'
+		});
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+
+		// 1. Paused subscription: all 4 category switches render unchecked with square flat paused callout
+		const pausedFixtureId = makeInactiveProfileFixture('paused');
+		await page.goto(`${harness.baseUrl}/__test/profile?id=${pausedFixtureId}#sms`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		const smsPanel = page.locator('#panel-sms');
+		await smsPanel.waitFor({ state: 'visible' });
+
+		const pausedStatusCallout = smsPanel.locator('[role="status"]');
+		await pausedStatusCallout.waitFor({ state: 'visible' });
+		const pausedText = await pausedStatusCallout.innerText();
+		assert.match(pausedText, /SMS updates paused/i);
+		assert.match(pausedText, /Select at least one category, check consent below, and save/i);
+
+		const pausedRadius = await pausedStatusCallout.evaluate(
+			(el) => getComputedStyle(el).borderRadius
+		);
+		assert.equal(pausedRadius, '0px', 'Paused status callout must use 0px square Lane Lines edges');
+		assert.equal(await page.locator('#profile-unified-save-button').count(), 1);
+
+		const categoryNames = [
+			/Ride reminders/i,
+			/Volunteer shift reminders/i,
+			/Ride and volunteer admin messages/i,
+			/Bike valet coordination/i
+		];
+		for (const label of categoryNames) {
+			const toggle = smsPanel.getByRole('switch', { name: label });
+			assert.equal(await toggle.isChecked(), false);
+			assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+		}
+		assert.equal(
+			await smsPanel.getByRole('checkbox', { name: /I agree to receive recurring/i }).isChecked(),
+			false
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-paused.png' });
+		}
+
+		// 2. Unsubscribed (STOP) subscription: all 4 category switches unchecked, updated STOP guidance,
+		//    off-tab zero-category consent client validation focuses #tab-sms, and server 400/409 focus targetTab
+		const stopFixtureId = makeInactiveProfileFixture('unsubscribed');
+		let nextServerOutcome = /** @type {'ok' | 'road-id-400' | 'sms-409'} */ ('road-id-400');
+		let putCalls = 0;
+
+		await page.route('**/api/profile', async (route) => {
+			if (route.request().method() !== 'PUT') {
+				await route.continue();
+				return;
+			}
+			putCalls += 1;
+			const reqBody = route.request().postDataJSON();
+			if (nextServerOutcome === 'road-id-400') {
+				await route.fulfill({
+					status: 400,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						error: 'Enter a valid emergency contact phone number.',
+						targetTab: 'road-id'
+					})
+				});
+				return;
+			}
+			if (nextServerOutcome === 'sms-409') {
+				await route.fulfill({
+					status: 409,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						error: 'That mobile number is already associated with another account.',
+						targetTab: 'sms'
+					})
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					profile: {
+						user_id: '00000000-0000-4000-8000-000000000302',
+						full_name: reqBody.full_name,
+						email: 'unsubscribed@3fp.org',
+						phone: '+14805550177',
+						avatar_url: '',
+						bio: reqBody.bio
+					},
+					context: {
+						location: 'Tempe, AZ',
+						home_location: { label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 },
+						interests: ['Commuting'],
+						recommendation_focus: ['rides']
+					},
+					smsPreferences: {
+						phone: '+14805550177',
+						status: 'unsubscribed',
+						ride_reminders: true,
+						volunteer_reminders: true,
+						admin_messages: true,
+						bike_valet_messages: true
+					},
+					hasSmsSubscription: true,
+					roadIdProfile: {
+						user_id: '00000000-0000-4000-8000-000000000302',
+						full_name: null,
+						phone: null,
+						has_explicit_name: false,
+						has_explicit_phone: false,
+						blood_type: 'O+',
+						allergies: reqBody.safety.allergies,
+						medication: 'None known'
+					},
+					safetyProfile: {
+						blood_type: 'O+',
+						allergies: reqBody.safety.allergies,
+						medication: 'None known'
+					},
+					emergencyContacts: reqBody.safety.emergency_contacts,
+					linkedCodes: [{ code: 'BAND2026', created_at: '2026-11-01T00:00:00Z' }]
+				})
+			});
+		});
+
+		await page.goto(`${harness.baseUrl}/__test/profile?id=${stopFixtureId}#sms`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		const stopStatusCallout = smsPanel.locator('[role="status"]');
+		await stopStatusCallout.waitFor({ state: 'visible' });
+		const stopText = await stopStatusCallout.innerText();
+		assert.match(stopText, /SMS opted out via STOP/i);
+		assert.match(stopText, /select at least one category, check consent below, and save/i);
+		for (const label of categoryNames) {
+			assert.equal(await smsPanel.getByRole('switch', { name: label }).isChecked(), false);
+		}
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-unsubscribed.png' });
+		}
+
+		// Check consent with zero categories, move to Emergency ID tab, and click Save -> client focuses the first category
+		const consentCheckbox = smsPanel.getByRole('checkbox', {
+			name: /I agree to receive recurring/i
+		});
+		await consentCheckbox.check();
+		await page.locator('#tab-road-id').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+
+		await page.locator('#profile-unified-save-button').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		assert.equal(putCalls, 0, 'Client zero-category consent check must block PUT /api/profile');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'sms-ride-reminders',
+			'Off-tab client SMS validation must focus the first category'
+		);
+		assert.match(
+			await page.locator('[role="alert"]').first().innerText(),
+			/at least one SMS category/i
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-sms-zero-category-validation.png' });
+		}
+
+		// Uncheck consent and make a Profile edit while staying on #panel-profile; server HTTP 400 with targetTab: 'road-id' switches & focuses #tab-road-id
+		await consentCheckbox.uncheck();
+		await page.locator('#tab-profile').click();
+		await page.locator('#panel-profile').waitFor({ state: 'visible' });
+		await page.locator('#panel-profile textarea').fill('Updated Tempe commuter bio');
+
+		nextServerOutcome = 'road-id-400';
+		await page.locator('#profile-unified-save-button').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'tab-road-id',
+			'Off-tab server HTTP 400 must switch to targetTab and transfer keyboard focus'
+		);
+
+		// From #panel-road-id, server HTTP 409 switches & focuses #tab-sms
+		nextServerOutcome = 'sms-409';
+		await page.locator('#profile-unified-save-button').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'sms-separate-phone-switch',
+			'Off-tab server HTTP 409 must focus the SMS phone control'
+		);
+
+		// Saving Emergency ID allergy edits from #panel-road-id while unsubscribed succeeds with HTTP 200 and keeps switches unchecked
+		await page.locator('#tab-road-id').click();
+		await page.locator('#panel-road-id').waitFor({ state: 'visible' });
+		await page.locator('#panel-road-id').getByRole('button', { name: 'Penicillin' }).click();
+		nextServerOutcome = 'ok';
+		await page.locator('#profile-unified-save-button').click();
+		await page.waitForFunction(() =>
+			document.body.innerText
+				.toLowerCase()
+				.includes('profile, sms preferences, and emergency id saved.')
+		);
+
+		await page.locator('#tab-sms').click();
+		await smsPanel.waitFor({ state: 'visible' });
+		for (const label of categoryNames) {
+			assert.equal(await smsPanel.getByRole('switch', { name: label }).isChecked(), false);
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});

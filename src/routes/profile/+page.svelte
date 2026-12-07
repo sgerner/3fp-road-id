@@ -96,20 +96,34 @@
 	let avatarUrl = $state(existingProfile?.avatar_url ?? '');
 	let bio = $state(existingProfile?.bio ?? '');
 
-	let hasSmsSubscription = $state(pageData.hasSmsSubscription === true);
-	let smsStatus = $state(pageData.smsPreferences?.status ?? 'paused');
+	const initialSmsStatus = pageData.smsPreferences?.status ?? 'paused';
+	const initialSmsActive = initialSmsStatus === 'active';
+	let hasSmsSubscription = $state(
+		typeof pageData.hasSmsSubscription === 'boolean'
+			? pageData.hasSmsSubscription
+			: Boolean(pageData.smsPreferences?.phone)
+	);
+	let smsStatus = $state(initialSmsStatus);
 	let smsPhoneOverridden = $state(initialSmsPhoneOverridden);
 	let customSmsPhone = $state(initialSmsPhoneOverridden ? initialSmsPhoneFormatted : '');
-	let smsConsent = $state(pageData.smsPreferences?.status === 'active');
-	let smsRideReminders = $state(pageData.smsPreferences?.ride_reminders === true);
-	let smsVolunteerReminders = $state(pageData.smsPreferences?.volunteer_reminders === true);
-	let smsAdminMessages = $state(pageData.smsPreferences?.admin_messages === true);
-	let smsBikeValetMessages = $state(pageData.smsPreferences?.bike_valet_messages === true);
+	let smsConsent = $state(initialSmsActive);
+	let smsRideReminders = $state(
+		initialSmsActive && pageData.smsPreferences?.ride_reminders === true
+	);
+	let smsVolunteerReminders = $state(
+		initialSmsActive && pageData.smsPreferences?.volunteer_reminders === true
+	);
+	let smsAdminMessages = $state(
+		initialSmsActive && pageData.smsPreferences?.admin_messages === true
+	);
+	let smsBikeValetMessages = $state(
+		initialSmsActive && pageData.smsPreferences?.bike_valet_messages === true
+	);
 	let baselineSmsCategories = $state({
-		ride_reminders: pageData.smsPreferences?.ride_reminders === true,
-		volunteer_reminders: pageData.smsPreferences?.volunteer_reminders === true,
-		admin_messages: pageData.smsPreferences?.admin_messages === true,
-		bike_valet_messages: pageData.smsPreferences?.bike_valet_messages === true
+		ride_reminders: initialSmsActive && pageData.smsPreferences?.ride_reminders === true,
+		volunteer_reminders: initialSmsActive && pageData.smsPreferences?.volunteer_reminders === true,
+		admin_messages: initialSmsActive && pageData.smsPreferences?.admin_messages === true,
+		bike_valet_messages: initialSmsActive && pageData.smsPreferences?.bike_valet_messages === true
 	});
 
 	let location = $state(existingContext?.location ?? '');
@@ -1004,6 +1018,7 @@
 			smsPhoneOverridden,
 			customSmsPhone,
 			hasSmsSubscription,
+			smsStatus,
 			smsConsent,
 			smsCategories: {
 				ride_reminders: smsRideReminders,
@@ -1119,7 +1134,8 @@
 			});
 			const payload = await response.json().catch(() => ({}));
 			if (!response.ok) {
-				if (response.status === 409) {
+				saveError = payload?.error || 'Unable to save profile.';
+				if (response.status === 409 && (!payload?.targetTab || payload.targetTab === 'sms')) {
 					if (activeTab !== 'sms') {
 						await selectTab('sms', { skipScroll: true });
 					}
@@ -1134,8 +1150,10 @@
 							}
 						);
 					}
+				} else if ((response.status === 400 || response.status === 409) && payload?.targetTab) {
+					await selectTab(payload.targetTab, { focusTab: true });
 				}
-				throw new Error(payload?.error || 'Unable to save profile.');
+				return;
 			}
 
 			const reconciled = reconcileProfileSaveResponse({
@@ -2035,8 +2053,18 @@
 							SMS opted out via STOP
 						</p>
 						<p class="text-surface-200 m-0 mt-1 text-sm leading-relaxed">
-							Reply START from your mobile phone or re-check consent below and save to resume text
-							alerts.
+							Reply START from your mobile phone, or select at least one category, check consent
+							below, and save to resume text alerts.
+						</p>
+					</div>
+				{:else if hasSmsSubscription && smsStatus === 'paused'}
+					<div class="bg-surface-950 border-t-primary-500 max-w-2xl border-t-4 p-5" role="status">
+						<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
+							SMS updates paused
+						</p>
+						<p class="text-surface-200 m-0 mt-1 text-sm leading-relaxed">
+							Text alerts are currently paused. Select at least one category, check consent below,
+							and save to resume text alerts.
 						</p>
 					</div>
 				{/if}
@@ -2096,6 +2124,7 @@
 						<input
 							type="checkbox"
 							role="switch"
+							id="sms-ride-reminders"
 							aria-checked={smsRideReminders}
 							bind:checked={smsRideReminders}
 							onchange={clearSaveConfirmation}

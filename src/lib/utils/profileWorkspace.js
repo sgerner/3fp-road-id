@@ -353,6 +353,7 @@ export function inspectContactDraft(draft) {
  *   smsPhoneOverridden?: boolean,
  *   customSmsPhone?: string,
  *   hasSmsSubscription?: boolean,
+ *   smsStatus?: string,
  *   smsConsent?: boolean,
  *   smsCategories?: {
  *     ride_reminders?: boolean,
@@ -415,8 +416,12 @@ export function validateUnifiedProfileForm(state = {}) {
 		'bike_valet_messages'
 	]);
 	const hasAnyCategory = categoryKeys.some((key) => categories[key] === true);
+	const isBaselineSmsActive =
+		state.smsStatus === undefined
+			? state.hasSmsSubscription !== false
+			: state.smsStatus === 'active';
 	const hasNewlyEnabledCategory = categoryKeys.some(
-		(key) => categories[key] === true && baselineCategories[key] !== true
+		(key) => categories[key] === true && !(isBaselineSmsActive && baselineCategories[key] === true)
 	);
 
 	if (
@@ -431,6 +436,15 @@ export function validateUnifiedProfileForm(state = {}) {
 			error: 'Enter a separate SMS mobile number or turn off the separate SMS number switch.',
 			targetTab: 'sms',
 			targetFieldId: 'sms-mobile-phone'
+		};
+	}
+
+	if (state.smsConsent && !hasAnyCategory) {
+		return {
+			ok: false,
+			error: 'Select at least one SMS category before enabling SMS updates.',
+			targetTab: 'sms',
+			targetFieldId: 'sms-ride-reminders'
 		};
 	}
 
@@ -939,11 +953,12 @@ export function reconcileProfileSaveResponse({
 		});
 		savedCustomSmsPhone = savedSmsPhoneOverridden ? formattedSavedSmsPhone : '';
 		savedSmsStatus = savedSms.status ?? 'paused';
-		savedSmsConsent = savedSmsStatus === 'active';
-		savedSmsRideReminders = savedSms.ride_reminders === true;
-		savedSmsVolunteerReminders = savedSms.volunteer_reminders === true;
-		savedSmsAdminMessages = savedSms.admin_messages === true;
-		savedSmsBikeValetMessages = savedSms.bike_valet_messages === true;
+		const isSavedSmsActive = savedSmsStatus === 'active';
+		savedSmsConsent = isSavedSmsActive;
+		savedSmsRideReminders = isSavedSmsActive && savedSms.ride_reminders === true;
+		savedSmsVolunteerReminders = isSavedSmsActive && savedSms.volunteer_reminders === true;
+		savedSmsAdminMessages = isSavedSmsActive && savedSms.admin_messages === true;
+		savedSmsBikeValetMessages = isSavedSmsActive && savedSms.bike_valet_messages === true;
 		savedBaselineSmsCategories = {
 			ride_reminders: savedSmsRideReminders,
 			volunteer_reminders: savedSmsVolunteerReminders,
