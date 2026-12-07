@@ -1,3 +1,4 @@
+import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { inferRideCountry } from './proximity.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
@@ -253,7 +254,8 @@ function parseDescriptionMetadata(descriptionHtml) {
 	const linkPattern = /<a\b[^>]*href=(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi;
 	let linkMatch;
 	while ((linkMatch = linkPattern.exec(html))) {
-		const url = toAbsoluteUrl(decodeHtmlEntities(linkMatch[2]));
+		const rawAbsoluteUrl = toAbsoluteUrl(decodeHtmlEntities(linkMatch[2]));
+		const url = normalizeExternalRideUrl(rawAbsoluteUrl);
 		if (!url) continue;
 		const text = compactWhitespace(stripTags(linkMatch[3]));
 		links.push({ url, text });
@@ -442,12 +444,20 @@ function buildSeedEventFromRssItem(itemXml) {
 	}
 
 	const cleanTitle = compactWhitespace(title);
+	const normalizedItemLink = normalizeExternalRideUrl(itemLink) || '';
 	const externalLink =
 		metadata.links.find((link) => !isWeeklyRidesUrl(link.url)) || metadata.links[0] || null;
-	const detailsLinks = uniq([externalLink?.url || '', itemLink]).filter(Boolean);
-	const externalEventUrl = externalLink?.url || itemLink || null;
-	const externalGroupUrl =
-		externalLink?.url && itemLink && externalLink.url !== itemLink ? itemLink : null;
+	const primaryCandidateUrl = externalLink?.url || normalizedItemLink || null;
+	const detailsLinks = uniq([externalLink?.url || '', normalizedItemLink]).filter(Boolean);
+	const externalEventUrl =
+		primaryCandidateUrl && isExternalRegistrationUrl(primaryCandidateUrl)
+			? primaryCandidateUrl
+			: null;
+	const externalGroupUrl = externalEventUrl
+		? normalizedItemLink && normalizedItemLink.toLowerCase() !== externalEventUrl.toLowerCase()
+			? normalizedItemLink
+			: null
+		: primaryCandidateUrl;
 	const externalOrganizerName = deriveWeeklyRidesOrganizerName(externalLink, title);
 	const venueName = extractWeeklyRidesVenueName(metadata.location);
 	const { hour: startHour, minute: startMinutes } = getTimePartsInTimeZone(

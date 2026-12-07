@@ -68,10 +68,13 @@ before(async () => {
 				params: { slug: 'dawn-to-dusk' },
 				data: {}
 			};
+			export const navigating = { to: null, from: null, type: null };
 		`,
 		'$app/env': `export const browser = false; export const dev = false;`,
 		'$app/environment': `export const browser = false; export const dev = false;`,
 		'$app/navigation': `
+			export const afterNavigate = () => {};
+			export const beforeNavigate = () => {};
 			export const goto = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
@@ -373,9 +376,18 @@ test('SSR renders sparse unclaimed ride without duplicate stats, empty spec rows
 		assert.equal(nestedControls.length, 0, 'Occurrence <button> must not nest buttons or links');
 	}
 
-	// Desktop bar includes RSVP button and Google + .ics links for selected occurrence
+	// Unclaimed ride renders zero RSVP buttons while keeping Google + .ics links in hero & desktop bar and unclaimed notice in sidebar
+	assert.doesNotMatch(body, />\s*(?:RSVP|Log in to RSVP|Leave ride)\s*</);
+	assert.equal(
+		findElements(doc, (el) => el.attribs?.['data-testid'] === 'sticky-ride-rsvp-bar').length,
+		0
+	);
+	assert.equal(findElements(doc, (el) => el.attribs?.id === 'participants-heading').length, 0);
+	assert.equal(findElements(doc, (el) => el.attribs?.id === 'unclaimed-rsvp-heading').length, 1);
+	assert.match(body, /This ride is unclaimed and does not collect RSVPs on 3FP yet\./);
+
 	const barText = getTextContent(desktopBars[0]);
-	assert.match(barText, /RSVP/);
+	assert.doesNotMatch(barText, /\bRSVP\b/);
 	assert.match(barText, /Add to Google Calendar/);
 	assert.match(barText, /Download \.ics/);
 });
@@ -800,8 +812,9 @@ test('SSR deduplicates Uncategorized badges, subtitles, addresses, and summary p
 		0
 	);
 
-	// 3. Unhosted community ride (no host, no source_event_id, no external_event_url) renders Participants with local empty copy,
-	//    strips leading summary prefix from About this ride, suppresses identical Finish address, and hides >500km Barcelona finish address
+	// 3. Unhosted community ride (no host, no source_event_id, no external_event_url) renders zero RSVP buttons,
+	//    shows unclaimed sidebar notice instead of Participants, strips leading summary prefix from About this ride,
+	//    suppresses identical Finish address, and hides >500km Barcelona finish address
 	const tipStyleData = buildRidePageData({
 		slug: 'tip-ride-2',
 		rideDetails: {
@@ -821,9 +834,10 @@ test('SSR deduplicates Uncategorized badges, subtitles, addresses, and summary p
 	const tipDoc = parseDocument(tipHtml);
 
 	assert.equal(tipHtml.includes('Uncategorized'), false);
-	assert.equal(findElements(tipDoc, (el) => el.attribs?.id === 'participants-heading').length, 1);
-	assert.match(tipHtml, /No RSVPs yet for the selected occurrence\./);
-	assert.equal(tipHtml.includes('does not collect RSVPs on 3FP yet'), false);
+	assert.doesNotMatch(tipHtml, />\s*(?:RSVP|Log in to RSVP|Leave ride)\s*</);
+	assert.equal(findElements(tipDoc, (el) => el.attribs?.id === 'participants-heading').length, 0);
+	assert.equal(findElements(tipDoc, (el) => el.attribs?.id === 'unclaimed-rsvp-heading').length, 1);
+	assert.match(tipHtml, /This ride is unclaimed and does not collect RSVPs on 3FP yet\./);
 
 	// Leading summary prefix is removed from About this ride while keeping distinct body copy
 	const [, afterAbout] = tipHtml.split('About this ride');
@@ -925,6 +939,200 @@ test('SSR activates showLocalRsvp, SmsPreferencesSheet, local roster copy, and o
 	];
 	const rsvpedRender = render(RidePage, { props: { data: claimedWithGoingRsvp } });
 	assert.match(rsvpedRender.body, /Checking your optional ride text alert preferences…/);
+});
+
+test('SSR renders destination-specific link labels across /ride/[slug] and /ride directory cards without Register copy on non-registration URLs', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+	const { default: RideDirectoryPage } = await vite.ssrLoadModule('/src/routes/ride/+page.svelte');
+
+	const detailCases = [
+		{
+			slug: 'phoenix-spokes-meetup',
+			groupUrl: 'https://www.meetup.com/phoenix-spokes-people/',
+			expectedLabel: 'View Meetup group'
+		},
+		{
+			slug: 'phoenix-velo-strava',
+			groupUrl: 'https://www.strava.com/clubs/phoenix-velo?utm_source=ig',
+			expectedLabel: 'View Strava club',
+			expectedHref: 'https://www.strava.com/clubs/phoenix-velo'
+		},
+		{
+			slug: 'phoenix-downtempo',
+			eventUrl:
+				'https://www.google.com/url?q=https%3A%2F%2Fwww.instagram.com%2Fphxdowntemporide%2F%3Ffbclid%3DIwAR1&sa=D',
+			expectedLabel: 'View on Instagram',
+			expectedHref: 'https://www.instagram.com/phxdowntemporide/'
+		},
+		{
+			slug: 'canal-loop-rwgps',
+			groupUrl: 'https://ridewithgps.com/routes/41234567?share_sig=abc',
+			expectedLabel: 'View route on Ride with GPS',
+			expectedHref: 'https://ridewithgps.com/routes/41234567'
+		},
+		{
+			slug: 'city-bike-month',
+			groupUrl: 'https://www.phoenix.gov/streets/bicycling',
+			expectedLabel: 'View official page'
+		}
+	];
+
+	for (const item of detailCases) {
+		const pageData = buildRidePageData({
+			slug: item.slug,
+			hostUserId: null,
+			hostGroupId: null,
+			currentUser: null,
+			recurrenceRule: { frequency: 'weekly' },
+			rideDetails: {
+				external_event_url: item.eventUrl ?? null,
+				external_group_url: item.groupUrl ?? null
+			}
+		});
+		const { body } = render(RidePage, { props: { data: pageData } });
+		assert.match(body, new RegExp(item.expectedLabel));
+		assert.doesNotMatch(body, /Register|External registration/i);
+		assert.doesNotMatch(body, />\s*(?:RSVP|Log in to RSVP|Leave ride)\s*</);
+		assert.match(body, /This ride is unclaimed and does not collect RSVPs on 3FP yet\./);
+		if (item.expectedHref) {
+			assert.equal(body.includes(`href="${item.expectedHref}"`), true);
+		}
+	}
+
+	// Summer Night Ride with rejected v5.airtableusercontent.com link falls back to calendar hero actions + unclaimed notice
+	const summerNightData = buildRidePageData({
+		slug: 'summer-night-ride',
+		hostUserId: null,
+		hostGroupId: null,
+		currentUser: null,
+		rideDetails: {
+			external_event_url:
+				'https://v5.airtableusercontent.com/v3/u/50/50/1770000000000/abc/summer-night.png',
+			external_group_url: null
+		}
+	});
+	const summerNightHtml = render(RidePage, { props: { data: summerNightData } }).body;
+	assert.equal(summerNightHtml.includes('airtableusercontent.com'), false);
+	assert.doesNotMatch(summerNightHtml, />\s*(?:RSVP|Log in to RSVP|Leave ride)\s*</);
+	assert.match(summerNightHtml, /Add to Google Calendar/);
+	assert.match(summerNightHtml, /Download \.ics/);
+	assert.match(summerNightHtml, /This ride is unclaimed and does not collect RSVPs on 3FP yet\./);
+
+	// /ride directory cards render destination-specific card labels and never show 'External registration' on non-registration links
+	const nextStart = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+	const nextEnd = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000 + 3600 * 1000).toISOString();
+	const directoryHtml = render(RideDirectoryPage, {
+		props: {
+			data: {
+				rides: [
+					{
+						id: 'dir-meetup-group',
+						slug: 'dir-meetup-group',
+						title: 'Meetup Club Ride',
+						timezone: 'America/Phoenix',
+						hostUserId: null,
+						hostGroupId: null,
+						startLocationName: 'Tempe Beach Park',
+						nextOccurrenceStart: nextStart,
+						nextOccurrenceEnd: nextEnd,
+						externalGroupUrl: 'https://www.meetup.com/phoenix-spokes-people/',
+						rideDetails: { participant_visibility: 'public' }
+					},
+					{
+						id: 'dir-strava-club',
+						slug: 'dir-strava-club',
+						title: 'Strava Club Ride',
+						timezone: 'America/Phoenix',
+						hostUserId: 'host-1',
+						hostGroupId: null,
+						startLocationName: 'Papago Park',
+						nextOccurrenceStart: nextStart,
+						nextOccurrenceEnd: nextEnd,
+						externalEventUrl: 'https://www.strava.com/clubs/phoenix-velo',
+						rideDetails: { participant_visibility: 'public' }
+					},
+					{
+						id: 'dir-instagram',
+						slug: 'dir-instagram',
+						title: 'Phoenix Downtempo',
+						timezone: 'America/Phoenix',
+						hostUserId: null,
+						hostGroupId: null,
+						startLocationName: 'Hance Park',
+						nextOccurrenceStart: nextStart,
+						nextOccurrenceEnd: nextEnd,
+						externalEventUrl: 'https://www.instagram.com/phxdowntemporide/',
+						rideDetails: { participant_visibility: 'public' }
+					},
+					{
+						id: 'dir-rwgps',
+						slug: 'dir-rwgps',
+						title: 'Canal Century',
+						timezone: 'America/Phoenix',
+						hostUserId: 'host-2',
+						hostGroupId: null,
+						startLocationName: 'Scottsdale Civic Center',
+						nextOccurrenceStart: nextStart,
+						nextOccurrenceEnd: nextEnd,
+						externalEventUrl: 'https://ridewithgps.com/routes/41234567',
+						rideDetails: { participant_visibility: 'public' }
+					},
+					{
+						id: 'dir-gov',
+						slug: 'dir-gov',
+						title: 'City Bike Safety Roll',
+						timezone: 'America/Phoenix',
+						hostUserId: null,
+						hostGroupId: null,
+						startLocationName: 'Phoenix City Hall',
+						nextOccurrenceStart: nextStart,
+						nextOccurrenceEnd: nextEnd,
+						externalGroupUrl: 'https://www.phoenix.gov/streets/bicycling',
+						rideDetails: { participant_visibility: 'public' }
+					}
+				],
+				calendarEvents: [],
+				mapPoints: [],
+				featuredRide: null,
+				difficultyOptions: [],
+				activeHostGroup: null,
+				totalRides: 5,
+				browsableRides: 5,
+				resultsTruncated: false,
+				totalRidesIsLowerBound: false,
+				safetyCeiling: 2000,
+				filters: {
+					q: '',
+					difficulty: 'all',
+					needsHost: false,
+					host_group_id: null,
+					country: '',
+					state_region: '',
+					city: '',
+					sort: 'date',
+					view: 'list',
+					page: 1,
+					limit: 24,
+					month: '2026-12'
+				},
+				activeMonth: '2026-12',
+				defaultMonth: '2026-12',
+				proximityActive: false,
+				proximityFallback: false,
+				proximityLabel: '',
+				proximitySource: null
+			}
+		}
+	}).body;
+
+	assert.match(directoryHtml, />Meetup group</);
+	assert.match(directoryHtml, />Strava club</);
+	assert.match(directoryHtml, />Instagram</);
+	assert.match(directoryHtml, />Ride with GPS route</);
+	assert.match(directoryHtml, />Official page</);
+	assert.doesNotMatch(directoryHtml, /Register|External registration/i);
 });
 
 function findCachedChromiumShells() {
@@ -1088,6 +1296,7 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 
 		const pageData = buildRidePageData({
 			slug: 'tip-ride-2',
+			hostUserId: 'host-1',
 			currentUser: { id: 'rider-7', email: 'rider@3fp.org' },
 			recurrenceRule: { frequency: 'weekly' },
 			occurrences

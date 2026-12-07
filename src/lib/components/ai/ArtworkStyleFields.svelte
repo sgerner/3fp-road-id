@@ -221,6 +221,8 @@
 
 	@media (pointer: coarse) {
 		.artwork-compact-select {
+			min-height: 2.75rem;
+			max-width: 100%;
 			font-size: max(16px, 1rem);
 		}
 	}

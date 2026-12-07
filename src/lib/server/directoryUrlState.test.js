@@ -198,7 +198,7 @@ async function getGroupsHarness() {
 							name: \`Desert Peloton Club \${String(num).padStart(2, '0')}\`,
 							tagline: 'Weekly no-drop road and gravel rides across central Arizona.',
 							city: 'Tempe',
-							state_region: 'AZ',
+							state_region: idx === 59 ? 'New York' : 'AZ',
 							country: 'US',
 							cover_photo_url: '',
 							logo_url: '',
@@ -217,7 +217,12 @@ async function getGroupsHarness() {
 						const parsed = parseGroupsUrlState(new URL(urlInput).searchParams);
 						const filtered = ALL_GROUPS.filter((g) => {
 							if (parsed.country && g.country !== parsed.country) return false;
-							if (parsed.state_region && g.state_region !== parsed.state_region) return false;
+							if (
+								parsed.state_region &&
+								g.state_region.toLowerCase() !== parsed.state_region.toLowerCase()
+							) {
+								return false;
+							}
 							if (parsed.q && !g.name.toLowerCase().includes(parsed.q.toLowerCase())) return false;
 							return true;
 						});
@@ -318,8 +323,8 @@ async function getGroupsHarness() {
 								? '80 W Rio Salado Pkwy, Tempe, AZ'
 								: '625 N Galvin Pkwy, Phoenix, AZ',
 							country: 'US',
-							state_region: 'AZ',
-							city: isClub1 ? 'Tempe' : 'Phoenix',
+							state_region: idx === 502 ? 'New Jersey' : 'AZ',
+							city: idx === 502 ? 'Long Beach' : isClub1 ? 'Tempe' : 'Phoenix',
 							lat: 33.4255 + (idx % 8) * 0.012,
 							lng: -111.94 - (idx % 8) * 0.012,
 							nextOccurrenceStart: start.toISOString(),
@@ -1748,4 +1753,420 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 	}
 
 	assert.deepEqual(apiRideRequests, []);
+});
+
+test('/ride and /groups preserve spaces and in-flight keystrokes across all five directory inputs while resetting on Clear filters, Country select, in-flight delete, and Browser Back', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+
+	const harness = await getGroupsHarness();
+	const context = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		isMobile: true,
+		hasTouch: true
+	});
+
+	/**
+	 * @param {import('playwright').Page} page
+	 */
+	async function armNavGate(page) {
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__GOTO_CALLS = [];
+			/** @type {any} */ (window).__NAV_GATE = new Promise((resolveGate) => {
+				/** @type {any} */ (window).__RELEASE_NAV_GATE = resolveGate;
+			});
+		});
+	}
+
+	/**
+	 * @param {import('playwright').Page} page
+	 */
+	async function releaseNavGate(page) {
+		await page.evaluate(() => {
+			const release = /** @type {any} */ (window).__RELEASE_NAV_GATE;
+			/** @type {any} */ (window).__NAV_GATE = null;
+			release?.();
+		});
+	}
+
+	try {
+		const page = await context.newPage();
+
+		// =========================================================================
+		// PART 1: /ride — Search rides, State or region, and City
+		// =========================================================================
+		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 1a. Paused multi-word typing on Search rides ('sonoran ' -> pause -> blur/focus -> 'dawn')
+		await page.focus('input[aria-label="Search rides"]');
+		await page.keyboard.type('sonoran ');
+		await page.waitForFunction(() => window.location.search === '?q=sonoran');
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), 'sonoran ');
+
+		// Blurring after sync still keeps the trailing space because trimmed text matches non-empty server q
+		await page.evaluate(() => {
+			/** @type {HTMLInputElement | null} */ (
+				document.querySelector('input[aria-label="Search rides"]')
+			)?.blur();
+		});
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), 'sonoran ');
+
+		await page.focus('input[aria-label="Search rides"]');
+		await page.evaluate(() => {
+			const el = /** @type {HTMLInputElement} */ (
+				document.querySelector('input[aria-label="Search rides"]')
+			);
+			el.setSelectionRange(el.value.length, el.value.length);
+		});
+		await page.keyboard.type('dawn');
+		await page.waitForFunction(() => window.location.search === '?q=sonoran+dawn');
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), 'sonoran dawn');
+		assert.equal(await page.locator('#ride-list article').count(), 1);
+
+		await page.click(
+			'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
+		);
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), '');
+		assert.equal(await page.locator('#ride-list article').count(), 24);
+
+		// 1b. Paused multi-word typing on State or region ('new ' -> pause -> 'jersey') + Country select reset
+		await page.focus('input[aria-label="State or region"]');
+		await page.keyboard.type('new ');
+		await page.waitForFunction(() => window.location.search === '?state_region=new');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), 'new ');
+
+		await page.keyboard.type('jersey');
+		await page.waitForFunction(() => window.location.search === '?state_region=new+jersey');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), 'new jersey');
+		assert.equal(await page.locator('#ride-list article').count(), 1);
+
+		// Switching Country to 'US' swaps State or region to <select> and resets stateRegion
+		await page.selectOption('select[aria-label="Country"]', 'US');
+		await page.waitForFunction(() => window.location.search === '?country=US');
+		assert.equal(await page.inputValue('select[aria-label="State or region"]'), '');
+		await page.selectOption('select[aria-label="Country"]', '');
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), '');
+
+		// 1c. Paused multi-word typing on City ('long ' -> pause -> 'beach')
+		await page.focus('input[aria-label="City"]');
+		await page.keyboard.type('long ');
+		await page.waitForFunction(() => window.location.search === '?city=long');
+		assert.equal(await page.inputValue('input[aria-label="City"]'), 'long ');
+
+		await page.keyboard.type('beach');
+		await page.waitForFunction(() => window.location.search === '?city=long+beach');
+		assert.equal(await page.inputValue('input[aria-label="City"]'), 'long beach');
+		assert.equal(await page.locator('#ride-list article').count(), 1);
+
+		await page.click(
+			'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
+		);
+		await page.waitForFunction(() => window.location.search === '?sort=date');
+		assert.equal(await page.inputValue('input[aria-label="City"]'), '');
+
+		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 1d. In-flight __NAV_GATE races across all three /ride inputs (duplicate goto skip + pending timer survival)
+		const rideRaceCases = [
+			{
+				selector: 'input[aria-label="Search rides"]',
+				firstWord: 'sonoran',
+				secondWord: 'dawn',
+				firstTarget: '/ride?q=sonoran',
+				finalSearch: '?q=sonoran+dawn',
+				finalValue: 'sonoran dawn',
+				clearedSearch: ''
+			},
+			{
+				selector: 'input[aria-label="State or region"]',
+				firstWord: 'new',
+				secondWord: 'jersey',
+				firstTarget: '/ride?state_region=new',
+				finalSearch: '?state_region=new+jersey',
+				finalValue: 'new jersey',
+				clearedSearch: '?sort=date'
+			},
+			{
+				selector: 'input[aria-label="City"]',
+				firstWord: 'long',
+				secondWord: 'beach',
+				firstTarget: '/ride?sort=date&city=long',
+				finalSearch: '?sort=date&city=long+beach',
+				finalValue: 'long beach',
+				clearedSearch: '?sort=date'
+			}
+		];
+
+		for (const raceCase of rideRaceCases) {
+			await armNavGate(page);
+			await page.focus(raceCase.selector);
+			await page.keyboard.type(raceCase.firstWord);
+			await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 1);
+			assert.equal(
+				await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS[0].target),
+				raceCase.firstTarget
+			);
+
+			// Typing trailing space while first goto is in flight should NOT trigger duplicate goto after 280ms
+			await page.keyboard.type(' ');
+			await page.waitForTimeout(340);
+			assert.equal(
+				await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS.length),
+				1,
+				`expected no duplicate goto for trailing space on ${raceCase.selector}`
+			);
+			assert.equal(await page.inputValue(raceCase.selector), `${raceCase.firstWord} `);
+
+			// Type second word and release __NAV_GATE while second debounce timer is still ticking
+			await page.keyboard.type(raceCase.secondWord);
+			await page.waitForTimeout(40);
+			await releaseNavGate(page);
+
+			await page.waitForFunction(
+				(expectedSearch) => window.location.search === expectedSearch,
+				raceCase.finalSearch
+			);
+			assert.equal(await page.inputValue(raceCase.selector), raceCase.finalValue);
+			assert.equal(await page.locator('#ride-list article').count(), 1);
+
+			await page.click(
+				'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
+			);
+			await page.waitForFunction(
+				(expectedCleared) => window.location.search === expectedCleared,
+				raceCase.clearedSearch
+			);
+			assert.equal(await page.inputValue(raceCase.selector), '');
+		}
+
+		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 1e. Deleting entire query while earlier goto is in flight compares against activeGotoTarget and loads /ride
+		await armNavGate(page);
+		await page.focus('input[aria-label="Search rides"]');
+		await page.keyboard.type('sonoran');
+		await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 1);
+		assert.equal(await page.evaluate(() => window.location.search), '');
+
+		await page.fill('input[aria-label="Search rides"]', '');
+		await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 2);
+		assert.deepEqual(
+			await page.evaluate(() =>
+				/** @type {any[]} */ (/** @type {any} */ (window).__GOTO_CALLS).map((c) => c.target)
+			),
+			['/ride?q=sonoran', '/ride']
+		);
+		await releaseNavGate(page);
+		await page.waitForFunction(
+			() =>
+				window.location.search === '' &&
+				document.querySelectorAll('#ride-list article').length === 24
+		);
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), '');
+
+		// 1f. Browser Back (popstate) resets all /ride inputs even while an input retains focus
+		await page.click('nav[aria-label="Ride pages"] button:has-text("Next")');
+		await page.waitForFunction(() => window.location.search === '?page=2');
+		await page.focus('input[aria-label="State or region"]');
+		await page.keyboard.type('new ');
+		await page.waitForFunction(() => window.location.search === '?state_region=new');
+		await page.focus('input[aria-label="City"]');
+		await page.keyboard.type('long ');
+		await page.waitForFunction(() => window.location.search === '?state_region=new&city=long');
+		await page.focus('input[aria-label="Search rides"]');
+		await page.keyboard.type('sonoran ');
+		await page.waitForFunction(() => {
+			const sp = new URL(window.location.href).searchParams;
+			return (
+				sp.get('q') === 'sonoran' && sp.get('state_region') === 'new' && sp.get('city') === 'long'
+			);
+		});
+		assert.equal(
+			await page.evaluate(
+				() => document.activeElement === document.querySelector('input[aria-label="Search rides"]')
+			),
+			true
+		);
+
+		await page.goBack();
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="Search rides"]'), '');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), '');
+		assert.equal(await page.inputValue('input[aria-label="City"]'), '');
+
+		// =========================================================================
+		// PART 2: /groups — Search groups and State or region
+		// =========================================================================
+		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 2a. Paused multi-word typing on Search groups ('desert ' -> pause -> blur/focus -> 'peloton')
+		await page.focus('input[aria-label="Search groups"]');
+		await page.keyboard.type('desert ');
+		await page.waitForFunction(() => window.location.search === '?q=desert');
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), 'desert ');
+
+		await page.evaluate(() => {
+			/** @type {HTMLInputElement | null} */ (
+				document.querySelector('input[aria-label="Search groups"]')
+			)?.blur();
+		});
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), 'desert ');
+
+		await page.focus('input[aria-label="Search groups"]');
+		await page.evaluate(() => {
+			const el = /** @type {HTMLInputElement} */ (
+				document.querySelector('input[aria-label="Search groups"]')
+			);
+			el.setSelectionRange(el.value.length, el.value.length);
+		});
+		await page.keyboard.type('peloton');
+		await page.waitForFunction(() => window.location.search === '?q=desert+peloton');
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), 'desert peloton');
+		assert.equal(await page.locator('#group-list h3').count(), 24);
+
+		await page.click('section[aria-label="Directory filters"] button:has-text("Clear (1)")');
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), '');
+
+		// 2b. Paused multi-word typing on State or region ('new ' -> pause -> 'york') + Country select reset
+		await page.focus('input[aria-label="State or region"]');
+		await page.keyboard.type('new ');
+		await page.waitForFunction(() => window.location.search === '?state_region=new');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), 'new ');
+
+		await page.keyboard.type('york');
+		await page.waitForFunction(() => window.location.search === '?state_region=new+york');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), 'new york');
+		assert.equal(await page.locator('#group-list a[href^="/groups/desert-peloton-"]').count(), 1);
+
+		await page.selectOption('select[aria-label="Country"]', 'US');
+		await page.waitForFunction(() => window.location.search === '?country=US');
+		assert.equal(await page.inputValue('select[aria-label="State or region"]'), '');
+		await page.selectOption('select[aria-label="Country"]', '');
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), '');
+
+		// 2c. In-flight __NAV_GATE races across both /groups inputs
+		const groupsRaceCases = [
+			{
+				selector: 'input[aria-label="Search groups"]',
+				firstWord: 'desert',
+				secondWord: 'peloton',
+				firstTarget: '/groups?q=desert',
+				finalSearch: '?q=desert+peloton',
+				finalValue: 'desert peloton',
+				expectedCards: 24,
+				clearedSearch: ''
+			},
+			{
+				selector: 'input[aria-label="State or region"]',
+				firstWord: 'new',
+				secondWord: 'york',
+				firstTarget: '/groups?state_region=new',
+				finalSearch: '?state_region=new+york',
+				finalValue: 'new york',
+				expectedCards: 1,
+				clearedSearch: '?sort=name'
+			}
+		];
+
+		for (const raceCase of groupsRaceCases) {
+			await armNavGate(page);
+			await page.focus(raceCase.selector);
+			await page.keyboard.type(raceCase.firstWord);
+			await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 1);
+			assert.equal(
+				await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS[0].target),
+				raceCase.firstTarget
+			);
+
+			await page.keyboard.type(' ');
+			await page.waitForTimeout(360);
+			assert.equal(
+				await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS.length),
+				1,
+				`expected no duplicate goto for trailing space on ${raceCase.selector}`
+			);
+			assert.equal(await page.inputValue(raceCase.selector), `${raceCase.firstWord} `);
+
+			await page.keyboard.type(raceCase.secondWord);
+			await page.waitForTimeout(40);
+			await releaseNavGate(page);
+
+			await page.waitForFunction(
+				(expectedSearch) => window.location.search === expectedSearch,
+				raceCase.finalSearch
+			);
+			assert.equal(await page.inputValue(raceCase.selector), raceCase.finalValue);
+			assert.equal(
+				await page.locator('#group-list a[href^="/groups/desert-peloton-"]').count(),
+				raceCase.expectedCards
+			);
+
+			await page.click('section[aria-label="Directory filters"] button:has-text("Clear (1)")');
+			await page.waitForFunction(
+				(expectedCleared) => window.location.search === expectedCleared,
+				raceCase.clearedSearch
+			);
+			assert.equal(await page.inputValue(raceCase.selector), '');
+		}
+
+		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 2d. Deleting entire query while earlier goto is in flight on /groups loads unfiltered /groups
+		await armNavGate(page);
+		await page.focus('input[aria-label="Search groups"]');
+		await page.keyboard.type('desert');
+		await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 1);
+		assert.equal(await page.evaluate(() => window.location.search), '');
+
+		await page.fill('input[aria-label="Search groups"]', '');
+		await page.waitForFunction(() => /** @type {any} */ (window).__GOTO_CALLS.length === 2);
+		assert.deepEqual(
+			await page.evaluate(() =>
+				/** @type {any[]} */ (/** @type {any} */ (window).__GOTO_CALLS).map((c) => c.target)
+			),
+			['/groups?q=desert', '/groups']
+		);
+		await releaseNavGate(page);
+		await page.waitForFunction(
+			() =>
+				window.location.search === '' &&
+				document.querySelectorAll('#group-list a[href^="/groups/desert-peloton-"]').length === 24
+		);
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), '');
+
+		// 2e. Browser Back (popstate) resets /groups inputs even while focused
+		await page.click('nav[aria-label="Group pages"] button:has-text("Next")');
+		await page.waitForFunction(() => window.location.search === '?page=2');
+		await page.focus('input[aria-label="State or region"]');
+		await page.keyboard.type('new ');
+		await page.waitForFunction(() => window.location.search === '?state_region=new');
+		await page.focus('input[aria-label="Search groups"]');
+		await page.keyboard.type('desert ');
+		await page.waitForFunction(() => {
+			const sp = new URL(window.location.href).searchParams;
+			return sp.get('q') === 'desert' && sp.get('state_region') === 'new';
+		});
+		assert.equal(
+			await page.evaluate(
+				() => document.activeElement === document.querySelector('input[aria-label="Search groups"]')
+			),
+			true
+		);
+
+		await page.goBack();
+		await page.waitForFunction(() => window.location.search === '');
+		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), '');
+		assert.equal(await page.inputValue('input[aria-label="State or region"]'), '');
+	} finally {
+		await context.close();
+	}
 });
