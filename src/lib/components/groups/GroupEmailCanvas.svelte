@@ -159,6 +159,7 @@
 	}
 
 	function closeMobilePalette() {
+		mobilePaletteOpen = false;
 		if (mobilePaletteDialog?.open) mobilePaletteDialog.close();
 	}
 
@@ -642,6 +643,9 @@
 	class="mobile-content-library card preset-tonal-surface border-surface-500 border-t-primary-500 backdrop:bg-surface-950/80 fixed inset-x-3 top-auto bottom-3 z-50 m-0 hidden max-h-[78dvh] w-auto max-w-none gap-3 overflow-y-auto overscroll-contain border-2 border-t-4 p-4 shadow-2xl open:grid"
 	aria-labelledby="email-content-library-title"
 	aria-modal="true"
+	oncancel={() => {
+		mobilePaletteOpen = false;
+	}}
 	onclose={handleMobilePaletteClose}
 	onclick={(event) => event.target === event.currentTarget && closeMobilePalette()}
 >
