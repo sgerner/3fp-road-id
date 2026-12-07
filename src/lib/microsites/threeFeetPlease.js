@@ -1,3 +1,4 @@
+import { MAIN_ORG_GROUP_ID, MAIN_ORG_GROUP_SLUG, MAIN_ORG_NAME } from '../donations/constants.js';
 import { createGroupSiteBlock } from './blocks.js';
 import { normalizeGroupSiteConfig } from './config.js';
 import {
@@ -9,6 +10,7 @@ import {
 const SHOP_URL = 'https://store.voler.com/collections/collection-3-feet-please';
 
 export const THREE_FEET_PLEASE_SITE_REVISION = '2026-12-05-updates-nav-v1';
+export const THREE_FEET_PLEASE_PUBLIC_HOST_HREF = '/3feetplease';
 
 export const THREE_FEET_PLEASE_COLORS = Object.freeze({
 	primary: '#C4D32D',
@@ -22,10 +24,35 @@ function cleanText(value) {
 }
 
 /**
+ * @param {unknown} groupId
+ */
+export function isThreeFeetPleaseGroupId(groupId) {
+	return cleanText(groupId).toLowerCase() === MAIN_ORG_GROUP_ID;
+}
+
+/**
  * @param {Record<string, any> | null | undefined} [group]
  */
 export function isThreeFeetPleaseGroup(group = null) {
-	return cleanText(group?.slug).toLowerCase() === '3-feet-please';
+	return (
+		cleanText(group?.slug).toLowerCase() === MAIN_ORG_GROUP_SLUG ||
+		isThreeFeetPleaseGroupId(group?.id)
+	);
+}
+
+/**
+ * Resolve public host attribution for the flagship 3 Feet Please organization when
+ * public RLS hides the unpublished `groups` row.
+ * @param {unknown} hostGroupId
+ */
+export function resolveFlagshipPublicHostGroup(hostGroupId) {
+	if (!isThreeFeetPleaseGroupId(hostGroupId)) return null;
+	return {
+		id: MAIN_ORG_GROUP_ID,
+		slug: MAIN_ORG_GROUP_SLUG,
+		name: MAIN_ORG_NAME,
+		is_published: false
+	};
 }
 
 function block(type, overrides = {}) {

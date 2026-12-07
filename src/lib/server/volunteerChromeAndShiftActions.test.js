@@ -208,7 +208,7 @@ test('single-group volunteer page renders one h1 hero, omits duplicate Group Pro
 	assert.doesNotMatch(body, /Host groups/i);
 });
 
-test('unfiltered empty /volunteer hides filters, zero-stat strip, view toggles, and filter-blaming copy while keeping one Create an event button and footer link', () => {
+test('unfiltered empty /volunteer hides filters, zero-stat strip, view toggles, duplicate footer banner, and filter-blaming copy while keeping one Create an event button and one /get-involved CTA', () => {
 	mockPageState.url = new URL('https://3fp.org/volunteer');
 
 	const { body } = renderComponent(VolunteerHubPage, {
@@ -243,6 +243,7 @@ test('unfiltered empty /volunteer hides filters, zero-stat strip, view toggles, 
 
 	assert.doesNotMatch(body, /01 \/ Metric/);
 	assert.doesNotMatch(body, /clear some filters/i);
+	assert.doesNotMatch(body, /Filter by host, type, and location/i);
 
 	const createLinks = findTags(
 		doc,
@@ -261,11 +262,15 @@ test('unfiltered empty /volunteer hides filters, zero-stat strip, view toggles, 
 	);
 	assert.equal(
 		getInvolvedLinks.length,
-		2,
-		'Expected empty-state Explore open roles CTA and /get-involved footer link'
+		1,
+		'Expected exactly one /get-involved CTA on empty /volunteer'
 	);
 	assert.ok(getInvolvedLinks.some((el) => /Explore open roles/i.test(getText(el))));
-	assert.ok(getInvolvedLinks.some((el) => /Visit Get Involved/i.test(getText(el))));
+	assert.equal(
+		getInvolvedLinks.some((el) => /Visit Get Involved/i.test(getText(el))),
+		false,
+		'Expected duplicate footer /get-involved banner to be hidden when empty'
+	);
 
 	const liveRegions = findTags(doc, (el) => el.attribs.role === 'status');
 	assert.equal(liveRegions.length, 1, 'Expected LiveStatusRegion to stay mounted');
