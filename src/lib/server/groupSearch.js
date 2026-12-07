@@ -279,29 +279,34 @@ export function resolveStandaloneStateCandidates(country, input) {
 	return dedupeCaseInsensitive(expandStateCandidates(country, code));
 }
 
-function formatWebsearchTerm(term) {
-	const cleaned = (term || '').toString().trim().toLowerCase();
+function formatTsqueryTerm(term) {
+	const cleaned = stripDiacritics(term)
+		.toLowerCase()
+		.replace(/[^a-z0-9\s-]/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
 	if (!cleaned) return '';
-	if (cleaned === 'or' || /[\s-]/.test(cleaned)) {
-		return `"${cleaned.replace(/"/g, '')}"`;
-	}
-	return cleaned;
+	const words = cleaned
+		.split(' ')
+		.map((word) => word.replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-'))
+		.filter(Boolean);
+	if (!words.length) return '';
+	return words.join(' <-> ');
 }
 
 function formatVariantExpression(variants) {
 	const formatted = [];
 	const seen = new Set();
 	for (const variant of variants) {
-		const normalized = (variant || '').toString().trim().toLowerCase();
-		if (normalized.length < 2 || seen.has(normalized)) continue;
-		seen.add(normalized);
-		const term = formatWebsearchTerm(normalized);
-		if (term) formatted.push(term);
+		const term = formatTsqueryTerm(variant);
+		if (term.length < 2 || seen.has(term)) continue;
+		seen.add(term);
+		formatted.push(term);
 		if (formatted.length >= MAX_TOKEN_VARIANTS) break;
 	}
 	if (!formatted.length) return '';
 	if (formatted.length === 1) return formatted[0];
-	return `(${formatted.join(' OR ')})`;
+	return `(${formatted.join(' | ')})`;
 }
 
 export function expandTokenVariants(token, { country = '' } = {}) {
@@ -384,7 +389,7 @@ export function buildSearchQueryText(input, { country = '' } = {}) {
 	const rawTokens = extractRawTokens(input);
 	if (!rawTokens.length) {
 		const fallback = normalizeSearchText(input);
-		return fallback ? formatWebsearchTerm(fallback) : '';
+		return fallback ? formatTsqueryTerm(fallback) : '';
 	}
 
 	const isStandalone = rawTokens.length === 1;
@@ -428,9 +433,9 @@ export function buildSearchQueryText(input, { country = '' } = {}) {
 
 	if (!expressions.length) {
 		const fallback = normalizeSearchText(input);
-		return fallback ? formatWebsearchTerm(fallback) : '';
+		return fallback ? formatTsqueryTerm(fallback) : '';
 	}
-	return expressions.join(' ');
+	return expressions.join(' & ');
 }
 
 export function isPostalCodeQuery(query, country = '') {
@@ -600,7 +605,6 @@ export function applyGroupSearchFilter(
 	const searchQuery = buildSearchQueryText(trimmed, { country });
 	if (searchQuery) {
 		query = query.textSearch('search_document', searchQuery, {
-			type: 'websearch',
 			config: 'simple'
 		});
 	}

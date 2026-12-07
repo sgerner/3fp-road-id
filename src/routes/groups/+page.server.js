@@ -42,7 +42,7 @@ async function fetchUncachedDirectoryStats() {
 		const includeCount = total === null;
 		const { data, error, count } = await supabase
 			.from('groups')
-			.select('state_region', includeCount ? { count: 'exact' } : undefined)
+			.select('country, state_region', includeCount ? { count: 'exact' } : undefined)
 			.order('id')
 			.range(from, from + pageSize - 1);
 
@@ -57,7 +57,7 @@ async function fetchUncachedDirectoryStats() {
 		const chunk = data || [];
 		rowCount += chunk.length;
 		for (const row of chunk) {
-			const region = typeof row?.state_region === 'string' ? row.state_region.trim() : '';
+			const region = normalizeRegionCode(row?.country, row?.state_region);
 			if (region) regions.add(region);
 		}
 
@@ -233,7 +233,10 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 			directoryTotalGroups: directoryStats.directoryTotalGroups,
 			regionCount: directoryStats.regionCount,
 			error: null,
-			filters: commonContext,
+			filters: {
+				...commonContext,
+				page: 1
+			},
 			proximityActive,
 			proximityLabel,
 			proximitySource,
@@ -288,15 +291,65 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 	}
 
 	/**
-	 * @param {{ postalBounds?: import('#lib/server/groupSearch').CoordinateBounds | null }} [options]
+	 * @param {any} result
 	 */
-	function buildListQuery({ postalBounds = null } = {}) {
+	function isRangeNotSatisfiableError(result) {
+		return Boolean(result?.status === 416 || result?.error?.code === 'PGRST103');
+	}
+
+	/**
+	 * @param {{ postalBounds?: import('#lib/server/groupSearch').CoordinateBounds | null, pageNumber?: number }} [options]
+	 */
+	function buildListQuery({ postalBounds = null, pageNumber = page } = {}) {
+		const safePage = Math.max(1, pageNumber);
 		const query = supabase
 			.from('groups')
 			.select(SEARCH_COLUMN_LIST, { count: 'exact' })
 			.order('name')
-			.range((page - 1) * limit, page * limit - 1);
+			.range((safePage - 1) * limit, safePage * limit - 1);
 		return applyCommonFilters(query, { includeSearch: true, postalBounds });
+	}
+
+	/**
+	 * @param {{ postalBounds?: import('#lib/server/groupSearch').CoordinateBounds | null }} [options]
+	 */
+	function buildFilteredCountQuery({ postalBounds = null } = {}) {
+		const query = supabase.from('groups').select('id', { count: 'exact', head: true });
+		return applyCommonFilters(query, { includeSearch: true, postalBounds });
+	}
+
+	/**
+	 * @param {{ postalBounds?: import('#lib/server/groupSearch').CoordinateBounds | null }} [options]
+	 */
+	async function fetchNameOrderedPage({ postalBounds = null } = {}) {
+		const initialRes = await buildListQuery({ postalBounds, pageNumber: page });
+		if (!isRangeNotSatisfiableError(initialRes)) {
+			const totalCount =
+				typeof initialRes.count === 'number' && Number.isFinite(initialRes.count)
+					? Math.max(0, initialRes.count)
+					: (initialRes.data || []).length;
+			const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+			const clampedPage = Math.min(Math.max(1, page), totalPages);
+			return { ...initialRes, page: clampedPage };
+		}
+
+		const countRes = await buildFilteredCountQuery({ postalBounds });
+		if (countRes.error) {
+			return { data: [], count: 0, error: countRes.error, page: 1 };
+		}
+
+		const totalCount =
+			typeof countRes.count === 'number' && Number.isFinite(countRes.count)
+				? Math.max(0, countRes.count)
+				: 0;
+		if (totalCount === 0) {
+			return { data: [], count: 0, error: null, page: 1 };
+		}
+
+		const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+		const clampedPage = Math.min(Math.max(1, page), totalPages);
+		const clampedRes = await buildListQuery({ postalBounds, pageNumber: clampedPage });
+		return { ...clampedRes, page: clampedPage };
 	}
 
 	/**
@@ -425,10 +478,10 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		]);
 		if (nearbyRes.error) {
 			proximityFallbackToName = true;
-			return buildListQuery({ postalBounds });
+			return fetchNameOrderedPage({ postalBounds });
 		}
 		if (catalogRes.error) {
-			return { data: [], count: 0, error: catalogRes.error };
+			return { data: [], count: 0, error: catalogRes.error, page: 1 };
 		}
 
 		const catalogRows = catalogRes.data || [];
@@ -441,9 +494,11 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 			...catalogRows.filter((row) => !nearbyById.has(row.id)).map((row) => row.id)
 		];
 		const totalCount = orderedIds.length;
-		const pageIds = orderedIds.slice((page - 1) * limit, page * limit);
+		const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+		const clampedPage = Math.min(Math.max(1, page), totalPages);
+		const pageIds = orderedIds.slice((clampedPage - 1) * limit, clampedPage * limit);
 		if (!pageIds.length) {
-			return { data: [], count: totalCount, error: null };
+			return { data: [], count: totalCount, error: null, page: clampedPage };
 		}
 
 		const missingIds = pageIds.filter((id) => !nearbyById.has(id));
@@ -454,13 +509,13 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 				.select(SEARCH_COLUMN_LIST)
 				.in('id', missingIds);
 			if (missingErr) {
-				return { data: [], count: totalCount, error: missingErr };
+				return { data: [], count: totalCount, error: missingErr, page: clampedPage };
 			}
 			fetchedById = new Map((missingRows || []).map((row) => [row.id, row]));
 		}
 
 		const pageRows = pageIds.map((id) => nearbyById.get(id) || fetchedById.get(id)).filter(Boolean);
-		return { data: pageRows, count: totalCount, error: null };
+		return { data: pageRows, count: totalCount, error: null, page: clampedPage };
 	}
 
 	/**
@@ -470,7 +525,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		if (proximityActive) {
 			return fetchProximityOrderedPage({ postalBounds });
 		}
-		return buildListQuery({ postalBounds });
+		return fetchNameOrderedPage({ postalBounds });
 	}
 
 	const emptyMapRes = { data: [], error: null, count: 0 };
@@ -505,6 +560,11 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 
 	const groups = groupsRes.data || [];
 	const totalGroups = groupsRes.count || 0;
+	const totalPages = Math.max(1, Math.ceil(totalGroups / limit));
+	const clampedPage =
+		typeof groupsRes.page === 'number' && Number.isFinite(groupsRes.page)
+			? groupsRes.page
+			: Math.min(Math.max(1, page), totalPages);
 	const group_types_map = await fetchGroupTypesMap(groups, allGroupTypes);
 	const mapPoints =
 		view === 'map'
@@ -516,7 +576,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		directoryStats.directoryTotalGroups || (!hasActiveFilters ? totalGroups : 0);
 	const fallbackRegionCount = new Set(
 		[...groups, ...mapPoints]
-			.map((group) => (typeof group?.state_region === 'string' ? group.state_region.trim() : ''))
+			.map((group) => normalizeRegionCode(group?.country, group?.state_region))
 			.filter(Boolean)
 	).size;
 	const regionCount = directoryStats.regionCount || fallbackRegionCount;
@@ -532,6 +592,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		error: groupsRes.error?.message || mapRes.error?.message || null,
 		filters: {
 			...commonContext,
+			page: clampedPage,
 			sort: effectiveSort
 		},
 		proximityActive: effectiveProximityActive,

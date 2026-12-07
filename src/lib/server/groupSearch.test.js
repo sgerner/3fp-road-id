@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	applyGroupSearchFilter,
 	buildCoordinateBounds,
@@ -12,6 +15,67 @@ import {
 	resolveStandaloneStateCandidates,
 	tokenizeSearch
 } from './groupSearch.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const VIRTUAL_GROUP_SEARCH_SUPABASE = 'virtual:group-search-test-supabase';
+const VIRTUAL_GROUP_SEARCH_GEOCODING = 'virtual:group-search-test-geocoding';
+
+/** @type {{ supabase: any, searchGeocode: any }} */
+const loaderTestRuntime = {
+	supabase: null,
+	searchGeocode: async () => []
+};
+/** @type {any} */ (globalThis).__GROUP_SEARCH_LOADER_TEST_RUNTIME__ = loaderTestRuntime;
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === '#lib/supabaseClient' || specifier === '#lib/supabaseClient.js') {
+			return { url: VIRTUAL_GROUP_SEARCH_SUPABASE, shortCircuit: true };
+		}
+		if (specifier === '#lib/server/geocoding' || specifier === '#lib/server/geocoding.js') {
+			return { url: VIRTUAL_GROUP_SEARCH_GEOCODING, shortCircuit: true };
+		}
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			const relPath = specifier.slice('#lib/'.length);
+			for (const ext of ['.js', '.ts', '/index.js', '/index.ts']) {
+				const candidate = path.join(repoRoot, 'src/lib', `${relPath}${ext}`);
+				if (fs.existsSync(candidate)) {
+					return { url: pathToFileURL(candidate).href, shortCircuit: true };
+				}
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url === VIRTUAL_GROUP_SEARCH_SUPABASE) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: `
+					export const supabase = new Proxy({}, {
+						get(_target, prop) {
+							const active = globalThis.__GROUP_SEARCH_LOADER_TEST_RUNTIME__?.supabase;
+							const value = active?.[prop];
+							return typeof value === 'function' ? value.bind(active) : value;
+						}
+					});
+				`
+			};
+		}
+		if (url === VIRTUAL_GROUP_SEARCH_GEOCODING) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: `
+					export async function searchGeocode(...args) {
+						return globalThis.__GROUP_SEARCH_LOADER_TEST_RUNTIME__.searchGeocode(...args);
+					}
+				`
+			};
+		}
+		return nextLoad(url, context);
+	}
+});
 
 function createMockQueryBuilder() {
 	const calls = [];
@@ -41,10 +105,10 @@ function createMockQueryBuilder() {
 	return builder;
 }
 
-test('preserves unstemmed city queries and applies simple websearch configuration', () => {
-	assert.equal(buildSearchQueryText('Los Angeles'), 'los angeles');
+test('preserves unstemmed city queries and applies simple tsquery configuration', () => {
+	assert.equal(buildSearchQueryText('Los Angeles'), 'los & angeles');
 	assert.equal(buildSearchQueryText('Montréal'), 'montreal');
-	assert.equal(buildSearchQueryText('St. Louis'), '(st OR saint) louis');
+	assert.equal(buildSearchQueryText('St. Louis'), '(st | saint) & louis');
 
 	const query = createMockQueryBuilder();
 	applyGroupSearchFilter(query, { q: 'Los Angeles' });
@@ -52,15 +116,15 @@ test('preserves unstemmed city queries and applies simple websearch configuratio
 		{
 			op: 'textSearch',
 			column: 'search_document',
-			query: 'los angeles',
-			options: { type: 'websearch', config: 'simple' }
+			query: 'los & angeles',
+			options: { config: 'simple' }
 		}
 	]);
 });
 
-test('expands unstemmed category and discipline synonyms', () => {
+test('expands unstemmed category and discipline synonyms with conjunctive precedence', () => {
 	const advocacyQuery = buildSearchQueryText('advocacy');
-	assert.match(advocacyQuery, /^\(advocacy OR /);
+	assert.match(advocacyQuery, /^\(advocacy \| /);
 	assert.match(advocacyQuery, /\badvocate\b/);
 	assert.match(advocacyQuery, /\badvocates\b/);
 	assert.match(advocacyQuery, /\bactivism\b/);
@@ -78,20 +142,32 @@ test('expands unstemmed category and discipline synonyms', () => {
 	assert.match(mtbQuery, /\btrail\b/);
 	assert.match(mtbQuery, /\btrails\b/);
 
+	const multiwordQuery = buildSearchQueryText('Tempe Bicycle Action Group');
+	assert.equal(
+		multiwordQuery,
+		'tempe & (bicycle | bike | bikes | bicycles | biking | bicycling | cycling | cyclist | cyclists) & action & (group | club | clubs | groups | community | communities | team | teams | coalition | alliance)'
+	);
+
 	const query = createMockQueryBuilder();
 	applyGroupSearchFilter(query, { q: 'advocacy' });
 	assert.equal(query.calls.length, 1);
 	assert.equal(query.calls[0].op, 'textSearch');
-	assert.deepEqual(query.calls[0].options, { type: 'websearch', config: 'simple' });
+	assert.deepEqual(query.calls[0].options, { config: 'simple' });
+});
+
+test('sanitizes punctuation, quotes, operators, and edge hyphens before to_tsquery', () => {
+	assert.equal(buildSearchQueryText('"Tempe" (Action) & !--- -foo- :*<>'), 'tempe & action & foo');
+	assert.equal(buildSearchQueryText('--- !!! ???'), '');
+	assert.equal(buildSearchQueryText('a'), 'a');
 });
 
 test('expands Delaware, DE, and multi-word state names while matching standalone codes against state_region', () => {
-	assert.equal(buildSearchQueryText('Delaware'), '(delaware OR de)');
-	assert.equal(buildSearchQueryText('DE'), '(de OR delaware)');
-	assert.equal(buildSearchQueryText('New York'), '("new york" OR ny)');
+	assert.equal(buildSearchQueryText('Delaware'), '(delaware | de)');
+	assert.equal(buildSearchQueryText('DE'), '(de | delaware)');
+	assert.equal(buildSearchQueryText('New York'), '(new <-> york | ny)');
 	assert.equal(
 		buildSearchQueryText('clubs in North Carolina'),
-		'(clubs OR club OR group OR groups OR community OR communities OR team OR teams OR coalition OR alliance) ("north carolina" OR nc)'
+		'(clubs | club | group | groups | community | communities | team | teams | coalition | alliance) & (north <-> carolina | nc)'
 	);
 
 	assert.deepEqual(resolveStandaloneStateCandidates('', 'DE'), ['DE', 'Delaware']);
@@ -105,8 +181,8 @@ test('expands Delaware, DE, and multi-word state names while matching standalone
 		{
 			op: 'textSearch',
 			column: 'search_document',
-			query: '(delaware OR de)',
-			options: { type: 'websearch', config: 'simple' }
+			query: '(delaware | de)',
+			options: { config: 'simple' }
 		}
 	]);
 
@@ -120,7 +196,7 @@ test('expands Delaware, DE, and multi-word state names while matching standalone
 	]);
 });
 
-test('preserves standalone and uppercase IN, OR, and ON and quotes literal "or"', () => {
+test('preserves standalone and uppercase IN, OR, and ON as plain tsquery lexemes', () => {
 	assert.deepEqual(tokenizeSearch('IN'), ['in']);
 	assert.deepEqual(tokenizeSearch('in'), ['in']);
 	assert.deepEqual(tokenizeSearch('OR'), ['or']);
@@ -129,12 +205,12 @@ test('preserves standalone and uppercase IN, OR, and ON and quotes literal "or"'
 	assert.deepEqual(tokenizeSearch('Indianapolis, IN'), ['indianapolis', 'in']);
 	assert.deepEqual(tokenizeSearch('Toronto, ON'), ['toronto', 'on']);
 
-	assert.equal(buildSearchQueryText('IN'), '(in OR indiana)');
-	assert.equal(buildSearchQueryText('OR'), '("or" OR oregon)');
-	assert.equal(buildSearchQueryText('ON'), '(on OR ontario)');
-	assert.equal(buildSearchQueryText('Portland, OR'), 'portland ("or" OR oregon)');
-	assert.equal(buildSearchQueryText('Indianapolis, IN'), 'indianapolis (in OR indiana)');
-	assert.equal(buildSearchQueryText('Toronto, ON'), 'toronto (on OR ontario)');
+	assert.equal(buildSearchQueryText('IN'), '(in | indiana)');
+	assert.equal(buildSearchQueryText('OR'), '(or | oregon)');
+	assert.equal(buildSearchQueryText('ON'), '(on | ontario)');
+	assert.equal(buildSearchQueryText('Portland, OR'), 'portland & (or | oregon)');
+	assert.equal(buildSearchQueryText('Indianapolis, IN'), 'indianapolis & (in | indiana)');
+	assert.equal(buildSearchQueryText('Toronto, ON'), 'toronto & (on | ontario)');
 
 	const indianaQuery = createMockQueryBuilder();
 	applyGroupSearchFilter(indianaQuery, { q: 'IN' });
@@ -168,7 +244,7 @@ test('strips lowercase stop words including in, or, and on inside multi-word phr
 
 	const roadOrGravel = buildSearchQueryText('road or gravel');
 	assert.ok(!/\boregon\b/.test(roadOrGravel));
-	assert.ok(!roadOrGravel.includes('"or"'));
+	assert.ok(!/\bor\b/.test(roadOrGravel));
 });
 
 test('handles postal queries, geocoding fallback bounds, USA retry, and short timeouts', async () => {
@@ -179,8 +255,8 @@ test('handles postal queries, geocoding fallback bounds, USA retry, and short ti
 	assert.equal(isPostalCodeQuery('Los Angeles'), false);
 
 	assert.equal(buildSearchQueryText('85281'), '85281');
-	assert.equal(buildSearchQueryText('85281-1234'), '("85281-1234" OR 85281)');
-	assert.equal(buildSearchQueryText('M5V 3L9'), '("m5v 3l9" OR m5v3l9)');
+	assert.equal(buildSearchQueryText('85281-1234'), '(85281-1234 | 85281)');
+	assert.equal(buildSearchQueryText('M5V 3L9'), '(m5v <-> 3l9 | m5v3l9)');
 
 	const seenQueries = [];
 	const bounds = await resolvePostalGeocodeBounds('85281-1234', {
@@ -229,6 +305,290 @@ test('handles postal queries, geocoding fallback bounds, USA retry, and short ti
 	assert.equal(timedOut, null);
 	assert.equal(signalAborted, true);
 	assert.ok(elapsed < 500, `Expected fast timeout, took ${elapsed}ms`);
+});
+
+test('groups loader clamps PGRST103 pages, proximity pages, and normalizes directory region counts', async () => {
+	const { load } = await import('../../routes/groups/+page.server.js');
+
+	const sampleGroups = [
+		{ id: 'g1', slug: 'alpha', name: 'Alpha', country: 'US', state_region: 'Arizona' },
+		{ id: 'g2', slug: 'beta', name: 'Beta', country: 'US', state_region: 'AZ' },
+		{ id: 'g3', slug: 'gamma', name: 'Gamma', country: 'US', state_region: 'California' }
+	];
+
+	/**
+	 * @param {{
+	 *   listRows?: any[],
+	 *   statsRows?: any[] | null,
+	 *   statsError?: any,
+	 *   nearbyRows?: any[] | null,
+	 *   postalRows?: any[] | null,
+	 *   filterJunctionRows?: any[] | null
+	 * }} [options]
+	 */
+	function createMockSupabase({
+		listRows = sampleGroups,
+		statsRows = null,
+		statsError = null,
+		nearbyRows = null,
+		postalRows = null,
+		filterJunctionRows = null
+	} = {}) {
+		/** @type {any[]} */
+		const recordedQueries = [];
+		const client = {
+			recordedQueries,
+			rpc(fnName, params) {
+				recordedQueries.push({ op: 'rpc', fnName, params });
+				return Promise.resolve({
+					data: nearbyRows || [],
+					error: null
+				});
+			},
+			from(table) {
+				/** @type {any} */
+				const state = {
+					table,
+					columns: '',
+					selectOptions: undefined,
+					range: null,
+					textSearch: null,
+					inFilter: null,
+					bounds: false
+				};
+				const builder = {
+					select(columns, options) {
+						state.columns = columns;
+						state.selectOptions = options;
+						return builder;
+					},
+					order() {
+						return builder;
+					},
+					neq() {
+						return builder;
+					},
+					eq() {
+						return builder;
+					},
+					or() {
+						return builder;
+					},
+					in(column, values) {
+						state.inFilter = { column, values };
+						return builder;
+					},
+					not() {
+						state.bounds = true;
+						return builder;
+					},
+					gte() {
+						state.bounds = true;
+						return builder;
+					},
+					lte() {
+						state.bounds = true;
+						return builder;
+					},
+					textSearch(column, query, options) {
+						state.textSearch = { column, query, options };
+						return builder;
+					},
+					range(from, to) {
+						state.range = [from, to];
+						return builder;
+					},
+					then(resolve, reject) {
+						recordedQueries.push({ ...state });
+						const execute = () => {
+							if (
+								table === 'skill_levels' ||
+								table === 'group_types' ||
+								table === 'audience_focuses' ||
+								table === 'riding_disciplines'
+							) {
+								return { data: [], error: null };
+							}
+							if (table === 'group_x_group_types') {
+								if (filterJunctionRows !== null && state.inFilter?.column === 'group_type_id') {
+									return { data: filterJunctionRows, error: null };
+								}
+								return { data: [], error: null };
+							}
+							if (table === 'groups') {
+								if (state.columns === 'country, state_region') {
+									if (statsError) {
+										return { data: null, error: statsError, count: null };
+									}
+									const rows = statsRows || [];
+									return { data: rows, error: null, count: rows.length };
+								}
+								const activeRows = state.bounds && postalRows ? postalRows : listRows;
+								if (state.selectOptions?.head === true) {
+									return { data: null, error: null, count: activeRows.length };
+								}
+								if (state.columns === 'id, name') {
+									const [from, to] = state.range || [0, activeRows.length - 1];
+									return {
+										data: activeRows.slice(from, to + 1).map((r) => ({ id: r.id, name: r.name })),
+										error: null,
+										count: activeRows.length
+									};
+								}
+								if (state.inFilter?.column === 'id') {
+									const idSet = new Set(state.inFilter.values);
+									return {
+										data: activeRows.filter((r) => idSet.has(r.id)),
+										error: null
+									};
+								}
+								const [from, to] = state.range || [0, 23];
+								if (from >= activeRows.length && (activeRows.length > 0 || from > 0)) {
+									return {
+										data: null,
+										count: null,
+										status: 416,
+										error: { code: 'PGRST103', message: 'Requested range not satisfiable' }
+									};
+								}
+								return {
+									data: activeRows.slice(from, to + 1),
+									count: activeRows.length,
+									status: 200,
+									error: null
+								};
+							}
+							return { data: [], error: null };
+						};
+						return Promise.resolve(execute()).then(resolve, reject);
+					}
+				};
+				return builder;
+			}
+		};
+		return client;
+	}
+
+	/**
+	 * @param {string} href
+	 * @param {Record<string, any>} [locals]
+	 */
+	function runLoad(href, locals = {}) {
+		return load(
+			/** @type {any} */ ({
+				url: new URL(href),
+				fetch: globalThis.fetch,
+				locals,
+				setHeaders: () => {}
+			})
+		);
+	}
+
+	// 1. Fallback region count normalizes 'Arizona' and 'AZ' when stats fetch errors (cache resets)
+	loaderTestRuntime.supabase = createMockSupabase({
+		listRows: sampleGroups.slice(0, 2),
+		statsError: new Error('stats unavailable')
+	});
+	const fallbackRes = await runLoad('https://3fp.org/groups?sort=name');
+	assert.equal(fallbackRes.regionCount, 1);
+
+	// 2. Directory stats selects 'country, state_region' and merges 'Arizona' + 'AZ'
+	const statsClient = createMockSupabase({
+		listRows: sampleGroups,
+		statsRows: [
+			{ country: 'US', state_region: 'Arizona' },
+			{ country: 'US', state_region: 'AZ' },
+			{ country: 'US', state_region: 'California' },
+			{ country: 'US', state_region: 'CA' },
+			{ country: 'CA', state_region: 'Ontario' },
+			{ country: 'CA', state_region: 'ON' }
+		]
+	});
+	loaderTestRuntime.supabase = statsClient;
+	const statsRes = await runLoad('https://3fp.org/groups?page=45&limit=2&sort=name');
+	assert.equal(statsRes.error, null);
+	assert.equal(statsRes.totalGroups, 3);
+	assert.equal(statsRes.filters.page, 2);
+	assert.deepEqual(
+		statsRes.groups.map((g) => g.slug),
+		['gamma']
+	);
+	assert.equal(statsRes.regionCount, 3);
+	assert.ok(
+		statsClient.recordedQueries.some(
+			(q) => q.table === 'groups' && q.columns === 'country, state_region'
+		)
+	);
+	assert.ok(
+		statsClient.recordedQueries.some((q) => q.table === 'groups' && q.selectOptions?.head === true)
+	);
+
+	// 3. PGRST103 with 0 matches clamps to page 1 without error and allows postal geocode fallback
+	loaderTestRuntime.searchGeocode = async () => [
+		{ label: 'Tempe, AZ 85281, USA', latitude: 33.4255, longitude: -111.94 }
+	];
+	loaderTestRuntime.supabase = createMockSupabase({
+		listRows: [],
+		postalRows: [sampleGroups[0]]
+	});
+	const postalLatePageRes = await runLoad(
+		'https://3fp.org/groups?q=85281&page=5&limit=2&sort=name'
+	);
+	assert.equal(postalLatePageRes.error, null);
+	assert.equal(postalLatePageRes.totalGroups, 1);
+	assert.equal(postalLatePageRes.filters.page, 1);
+	assert.deepEqual(
+		postalLatePageRes.groups.map((g) => g.slug),
+		['alpha']
+	);
+
+	// 4. Zero-match non-postal late page returns empty page 1 without error
+	loaderTestRuntime.supabase = createMockSupabase({ listRows: [] });
+	const zeroLatePageRes = await runLoad(
+		'https://3fp.org/groups?q=nonexistent&page=9&limit=2&sort=name'
+	);
+	assert.equal(zeroLatePageRes.error, null);
+	assert.equal(zeroLatePageRes.totalGroups, 0);
+	assert.equal(zeroLatePageRes.filters.page, 1);
+	assert.deepEqual(zeroLatePageRes.groups, []);
+
+	// 5. Proximity-ordered page clamps orderedIds slicing and filters.page
+	loaderTestRuntime.supabase = createMockSupabase({
+		listRows: sampleGroups,
+		nearbyRows: [sampleGroups[2], sampleGroups[0]]
+	});
+	const proximityRes = await runLoad('https://3fp.org/groups?page=10&limit=2&sort=proximity', {
+		visitorLocation: {
+			hasLocalScope: true,
+			latitude: 33.4255,
+			longitude: -111.94,
+			city: 'Tempe',
+			region: 'AZ',
+			country: 'US',
+			label: 'Tempe, AZ',
+			source: 'approximate'
+		}
+	});
+	assert.equal(proximityRes.proximityActive, true);
+	assert.equal(proximityRes.error, null);
+	assert.equal(proximityRes.totalGroups, 3);
+	assert.equal(proximityRes.filters.page, 2);
+	assert.deepEqual(
+		proximityRes.groups.map((g) => g.slug),
+		['beta']
+	);
+
+	// 6. Early empty filterIds return clamps filters.page to 1
+	loaderTestRuntime.supabase = createMockSupabase({
+		listRows: sampleGroups,
+		filterJunctionRows: []
+	});
+	const emptyFilterRes = await runLoad(
+		'https://3fp.org/groups?group_type_ids=999&page=8&sort=name'
+	);
+	assert.equal(emptyFilterRes.error, null);
+	assert.equal(emptyFilterRes.totalGroups, 0);
+	assert.equal(emptyFilterRes.filters.page, 1);
 });
 
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
@@ -317,7 +677,7 @@ test(
 			const matchSlugs = (queryText) =>
 				run(
 					url.toString(),
-					`select coalesce(string_agg(slug, ',' order by slug), '') from public.groups where search_document @@ websearch_to_tsquery('simple', '${queryText.replace(/'/g, "''")}');`
+					`select coalesce(string_agg(slug, ',' order by slug), '') from public.groups where search_document @@ to_tsquery('simple', '${queryText.replace(/'/g, "''")}');`
 				).trim();
 
 			assert.equal(matchSlugs(buildSearchQueryText('Los Angeles')), 'la-wheelmen');
@@ -325,7 +685,13 @@ test(
 			assert.equal(matchSlugs(buildSearchQueryText('Delaware')), 'first-state-velo');
 			assert.equal(matchSlugs(buildSearchQueryText('Portland, OR')), 'rose-city-riders');
 			assert.equal(matchSlugs(buildSearchQueryText('85281')), 'tbag');
+			assert.equal(matchSlugs(buildSearchQueryText('85281-1234')), 'tbag');
 			assert.equal(matchSlugs(buildSearchQueryText('Mill Ave')), 'tbag');
+			assert.equal(matchSlugs(buildSearchQueryText('Tempe Bicycle Action Group')), 'tbag');
+			assert.equal(
+				matchSlugs(buildSearchQueryText('"Tempe" (Bicycle) !Action | Group ---')),
+				'tbag'
+			);
 		} finally {
 			run(databaseUrl, `drop database ${dbName} with (force)`);
 		}
