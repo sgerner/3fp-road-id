@@ -4,6 +4,10 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { importWeeklyRidesFeed } from '#lib/server/weeklyrides-imports';
 import { importBtwPhxCalendar } from '#lib/server/btwphx-imports';
 import { importMeetupRoadCyclingTopic } from '#lib/server/meetup-topic-imports';
+import {
+	reconcileImportedRideTaxonomy,
+	refreshRideDirectoryMaterializedView
+} from '#lib/server/ride-imports';
 
 async function enforceCronSecret(request) {
 	const providedSecret =
@@ -29,6 +33,11 @@ function parseBoolean(value, fallback = false) {
 	return fallback;
 }
 
+/**
+ * @param {unknown} value
+ * @param {number | null} [fallback]
+ * @returns {number | null}
+ */
 function parseInteger(value, fallback = null) {
 	const parsed = Number.parseInt(String(value ?? '').trim(), 10);
 	if (!Number.isFinite(parsed)) return fallback;
@@ -52,6 +61,15 @@ function parseSources(query) {
 		return ['weeklyrides', 'btwphx', 'meetup-road-cycling'];
 	}
 	return Array.from(new Set(requested));
+}
+
+function parseMaintenanceMode(query) {
+	const raw = String(query.get('maintenance') ?? '')
+		.trim()
+		.toLowerCase();
+	if (!raw) return null;
+	if (['taxonomy', 'images', 'geocoding'].includes(raw)) return raw;
+	return 'invalid';
 }
 
 async function handleCron(event) {
@@ -81,6 +99,34 @@ async function handleCron(event) {
 		query.get('reconcile_missing_images') ?? query.get('reconcileMissingImages'),
 		true
 	);
+	const maintenance = parseMaintenanceMode(query);
+	if (maintenance === 'invalid') {
+		return json(
+			{
+				error: 'Invalid maintenance mode. Expected taxonomy, images, or geocoding.',
+				meta: { requestedMaintenance: query.get('maintenance') }
+			},
+			{ status: 400 }
+		);
+	}
+	const reconcileTaxonomy = parseBoolean(
+		query.get('reconcile_taxonomy') ?? query.get('reconcileTaxonomy'),
+		maintenance === 'taxonomy'
+	);
+	const taxonomyBatchSize = parseInteger(
+		query.get('taxonomy_batch_size') ?? query.get('taxonomyBatchSize'),
+		100
+	);
+	const taxonomyMaxBatches = parseInteger(
+		query.get('taxonomy_max_batches') ?? query.get('taxonomyMaxBatches'),
+		5
+	);
+	const taxonomyCursorId =
+		String(query.get('taxonomy_cursor') ?? query.get('taxonomyCursor') ?? '').trim() || null;
+	const taxonomyDbOnly = parseBoolean(
+		query.get('taxonomy_db_only') ?? query.get('taxonomyDbOnly'),
+		false
+	);
 	const meetupGroupLimit = parseInteger(
 		query.get('meetup_group_limit') ?? query.get('meetupGroupLimit')
 	);
@@ -103,12 +149,18 @@ async function handleCron(event) {
 			try {
 				result.weeklyrides = await importWeeklyRidesFeed(supabase, {
 					dryRun,
-					onlyNew,
+					onlyNew: maintenance ? false : onlyNew,
 					publish,
 					requireGeocoding: allowMissingGeocode ? false : undefined,
 					skipGeocoding,
 					skipImageUpload,
-					reconcileMissingImages
+					reconcileMissingImages,
+					reconcileTaxonomy,
+					maintenance,
+					taxonomyCursorId,
+					taxonomyDbOnly,
+					taxonomyMaxBatches,
+					limit: maintenance === 'taxonomy' ? taxonomyBatchSize : null
 				});
 			} catch (error) {
 				errors.push({
@@ -122,12 +174,18 @@ async function handleCron(event) {
 			try {
 				result.btwphx = await importBtwPhxCalendar(supabase, {
 					dryRun,
-					onlyNew,
+					onlyNew: maintenance ? false : onlyNew,
 					publish,
 					requireGeocoding: allowMissingGeocode ? false : undefined,
 					skipGeocoding,
 					skipImageUpload,
-					reconcileMissingImages
+					reconcileMissingImages,
+					reconcileTaxonomy,
+					maintenance,
+					taxonomyCursorId,
+					taxonomyDbOnly,
+					taxonomyMaxBatches,
+					limit: maintenance === 'taxonomy' ? taxonomyBatchSize : null
 				});
 			} catch (error) {
 				errors.push({
@@ -141,12 +199,18 @@ async function handleCron(event) {
 			try {
 				result.meetupRoadCycling = await importMeetupRoadCyclingTopic(supabase, {
 					dryRun,
-					onlyNew,
+					onlyNew: maintenance ? false : onlyNew,
 					publish,
 					requireGeocoding: allowMissingGeocode ? false : undefined,
 					skipGeocoding,
 					skipImageUpload,
 					reconcileMissingImages,
+					reconcileTaxonomy,
+					maintenance,
+					taxonomyCursorId,
+					taxonomyDbOnly,
+					taxonomyMaxBatches,
+					limit: maintenance === 'taxonomy' ? taxonomyBatchSize : null,
 					groupLimit: meetupGroupLimit
 				});
 			} catch (error) {
@@ -155,6 +219,31 @@ async function handleCron(event) {
 					error: error?.message || 'Unable to import Meetup Road Cycling events.'
 				});
 			}
+		}
+
+		if (reconcileTaxonomy && maintenance !== 'taxonomy') {
+			try {
+				const taxonomyScope = sources.length === 1 ? sources[0] : 'all';
+				result.taxonomyReconciliation = await reconcileImportedRideTaxonomy(supabase, {
+					source: taxonomyScope,
+					batchSize: taxonomyBatchSize || 100,
+					maxBatches: taxonomyMaxBatches || 5,
+					cursorId: taxonomyCursorId,
+					dryRun,
+					refreshMv: false
+				});
+			} catch (error) {
+				errors.push({
+					source: 'taxonomy-reconciliation',
+					error: error?.message || 'Unable to reconcile imported ride taxonomy.'
+				});
+			}
+		}
+
+		let mvRefreshed = false;
+		if (!dryRun) {
+			const mvRes = await refreshRideDirectoryMaterializedView(supabase);
+			mvRefreshed = Boolean(mvRes.refreshed);
 		}
 
 		if (errors.length) {
@@ -171,6 +260,9 @@ async function handleCron(event) {
 						skipGeocoding,
 						allowMissingGeocode,
 						reconcileMissingImages,
+						reconcileTaxonomy,
+						maintenance,
+						mvRefreshed,
 						sources
 					}
 				},
@@ -188,6 +280,9 @@ async function handleCron(event) {
 				skipGeocoding,
 				allowMissingGeocode,
 				reconcileMissingImages,
+				reconcileTaxonomy,
+				maintenance,
+				mvRefreshed,
 				sources
 			}
 		});

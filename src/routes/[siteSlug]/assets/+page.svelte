@@ -16,7 +16,8 @@
 		filterGroupAssetsByQuery,
 		parseGroupAssetSearchParams
 	} from '#lib/groups/assets';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import {
 		applyMicrositeResourceFilterUrlState,
 		buildMicrositeChildHref,
@@ -35,7 +36,12 @@
 	const basePath = $derived(data.basePath ?? site?.basePath ?? '');
 	const group = $derived(site.group);
 	const assetsBaseHref = $derived(buildMicrositeChildHref(basePath, '/assets'));
-	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(group?.logo_url));
+	const logoImageHref = $derived(optimizedImageUrl(sanitizedLogoUrl, { width: 128, quality: 58 }));
+	let failedLogoHref = $state('');
+	const showLogoImage = $derived(
+		Boolean(sanitizedLogoUrl && logoImageHref && failedLogoHref !== logoImageHref)
+	);
 	const pageStyleClass = $derived(
 		`hero-mode-${site.siteConfig?.hero_style || 'immersive'} panel-${site.siteConfig?.panel_style || 'glass'} tone-${site.siteConfig?.panel_tone || 'surface'}`
 	);
@@ -254,12 +260,13 @@
 	<section class="mx-auto w-full max-w-5xl px-4 pt-6 md:px-6" in:fade={{ duration: 220 }}>
 		<div class="resource-hero rounded-2xl p-5 sm:p-6">
 			<div class="flex items-start gap-4">
-				{#if group?.logo_url}
+				{#if showLogoImage}
 					<img
 						src={logoImageHref}
 						alt="{group.name} logo"
 						class="ring-surface-50/10 h-14 w-14 flex-shrink-0 rounded-xl object-cover shadow-lg ring-2"
 						decoding="async"
+						use:watchImageError={() => (failedLogoHref = logoImageHref)}
 					/>
 				{:else}
 					<div
