@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { groupGroupAssetsByBucket } from '#lib/groups/assets.js';
+import { sanitizeGroupMediaFields } from '#lib/media/storageUrls.js';
 import { scopeGroupAssetBuckets } from '#lib/microsites/capabilities.js';
 import { normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { publicAccountingReport } from '#lib/server/groupAccountingPublic.js';
@@ -223,7 +224,7 @@ async function loadPublishedGroupBySlug(publicSupabase, normalizedSlug) {
 		throw lookupError;
 	}
 
-	return data ?? null;
+	return data ? sanitizeGroupMediaFields(data) : null;
 }
 
 async function loadTaxonomyTable(publicSupabase, table, label) {

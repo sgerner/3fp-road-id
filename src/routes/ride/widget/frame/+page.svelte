@@ -15,7 +15,8 @@
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 	import { isValidLatLng } from '#lib/map/leaflet';
-	import { getRideImage } from '#lib/rides/media';
+	import { watchImageError } from '#lib/media/optimized';
+	import { getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
 	import { browser } from '$app/env';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCalendarRange from '@lucide/svelte/icons/calendar-range';
@@ -63,6 +64,13 @@
 
 	let view = $state('list');
 	let hasInitializedView = $state(false);
+	/** @type {Record<string, boolean>} */
+	let failedWidgetImageUrls = $state({});
+	/** @param {string} url */
+	function markWidgetImageFailed(url) {
+		if (!url || failedWidgetImageUrls[url]) return;
+		failedWidgetImageUrls = { ...failedWidgetImageUrls, [url]: true };
+	}
 	let search = $state('');
 	let selectedDifficulty = $state('all');
 	let locationFilter = $state('');
@@ -599,11 +607,17 @@
 						{@const dt = formatDayCellDate(ride)}
 						{@const tzBadge = rideTimezoneBadge(ride)}
 						{@const color = difficultyColor(primaryDifficulty(ride))}
+						{@const customRideImage = hasCustomRideImage(ride)
+							? getCustomRideImage(ride, { width: 320, height: 220, quality: 64 })
+							: ''}
+						{@const showRideImage = Boolean(
+							customRideImage && !failedWidgetImageUrls[customRideImage]
+						)}
 						<a
 							href={`/ride/${ride.slug}`}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="ride-card has-image"
+							class="ride-card {showRideImage ? 'has-image' : 'no-image'}"
 							style={config.difficultyColors ? `--diff-color:${color}` : ''}
 						>
 							<div
@@ -617,7 +631,15 @@
 									<span class="tz-badge">{tzBadge}</span>
 								{/if}
 							</div>
-							<img src={getRideImage(ride)} alt={ride.title} class="ride-image" loading="lazy" />
+							{#if showRideImage}
+								<img
+									src={customRideImage}
+									alt={ride.title}
+									class="ride-image"
+									loading="lazy"
+									use:watchImageError={() => markWidgetImageFailed(customRideImage)}
+								/>
+							{/if}
 							<div class="ride-main">
 								<div class="ride-card-head">
 									<h2>{rideTitle(ride)}</h2>

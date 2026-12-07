@@ -1,3 +1,4 @@
+import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
 import {
 	AU_STATES,
 	CA_PROVINCES,
@@ -697,18 +698,24 @@ export function projectRideReadFields(input = {}) {
 		accessibilityNotes: rawRideDetails?.accessibility_notes ?? ''
 	});
 
+	const rawImageUrls = Array.isArray(rawRideDetails?.image_urls)
+		? rawRideDetails.image_urls
+		: Array.isArray(input.image_urls)
+			? input.image_urls
+			: Array.isArray(input.imageUrls)
+				? input.imageUrls
+				: [];
+	const sanitizedImageUrls = sanitizeStorageMediaUrlList(rawImageUrls);
+
 	const rideDetails = rawRideDetails
 		? {
 				...rawRideDetails,
-				is_no_drop: isNoDrop
+				is_no_drop: isNoDrop,
+				...(Array.isArray(rawRideDetails.image_urls) ? { image_urls: sanitizedImageUrls } : {})
 			}
 		: {
 				is_no_drop: isNoDrop,
-				image_urls: Array.isArray(input.image_urls)
-					? input.image_urls
-					: Array.isArray(input.imageUrls)
-						? input.imageUrls
-						: []
+				image_urls: sanitizedImageUrls
 			};
 
 	return {

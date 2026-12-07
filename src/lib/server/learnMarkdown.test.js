@@ -216,9 +216,11 @@ test('markdown link normalization rewrites NN-slug.md, bare emails, and legacy e
 	assert.ok(html.includes('href="/learn/new"'));
 });
 
-test('markdown images route legacy Supabase storage URLs through /api/media/image', async () => {
+test('markdown images route supabase.3fp.org storage URLs through /api/media/image and omit retired *.supabase.co URLs', async () => {
 	const markdown = [
-		'![Legacy chart](https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/chart.png)',
+		'![Active chart](https://supabase.3fp.org/storage/v1/object/public/learn-media/chart.png)',
+		'',
+		'![Retired chart](https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/chart.png)',
 		'',
 		'![Local default](/images/default-ride.webp)',
 		'',
@@ -228,9 +230,11 @@ test('markdown images route legacy Supabase storage URLs through /api/media/imag
 	const html = await renderLearnMarkdown(markdown);
 	assert.ok(
 		html.includes(
-			'src="/api/media/image?src=https%3A%2F%2Fvhrvkhrvdtzgpagcmkzd.supabase.co%2Fstorage%2Fv1%2Fobject%2Fpublic%2Flearn-media%2Fchart.png&amp;width=1200&amp;quality=70"'
+			'src="/api/media/image?src=https%3A%2F%2Fsupabase.3fp.org%2Fstorage%2Fv1%2Fobject%2Fpublic%2Flearn-media%2Fchart.png&amp;width=1200&amp;quality=70"'
 		)
 	);
+	assert.ok(!html.includes('vhrvkhrvdtzgpagcmkzd.supabase.co'));
+	assert.ok(!html.includes('src=""'));
 	assert.ok(html.includes('src="/images/default-ride.webp"'));
 	assert.ok(html.includes('src="https://club.example.org/diagram.jpg"'));
 });

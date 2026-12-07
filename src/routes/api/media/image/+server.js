@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import * as privateEnv from '$app/env/private';
 import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import { isOptimizableImageHost } from '#lib/media/optimized';
+import { isRetiredSupabaseHostUrl } from '#lib/media/storageUrls.js';
 import { enforceRateLimit, fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 import { sniffIcoImageMimeType, sniffRasterImageMimeType } from '#lib/server/storageImages';
 import { readLocalLearnMediaImageSource } from '#lib/server/wikiArchive.js';
@@ -46,12 +47,8 @@ function resolveInternalSupabaseStorageUrl(source) {
 				(sourceHostname === parsedPublic.hostname.toLowerCase() &&
 					parsedSource.port === parsedPublic.port))
 		);
-		const matchesLegacySupabaseOrigin =
-			sourceHostname.endsWith('.supabase.co') &&
-			sourceHostname.length > '.supabase.co'.length &&
-			!parsedSource.port;
 
-		if (!matchesPublicOrigin && !matchesLegacySupabaseOrigin) {
+		if (!matchesPublicOrigin) {
 			return null;
 		}
 		return `${parsedTarget.origin}${parsedSource.pathname}${parsedSource.search}`;
@@ -110,10 +107,16 @@ export const GET = async (event) => {
 	if (limited) return limited;
 
 	const source = String(url.searchParams.get('src') || '').trim();
+	const localLearnImage = await readLocalLearnMediaImageSource(source);
+	if (!localLearnImage && isRetiredSupabaseHostUrl(source)) {
+		return new Response('Image not found', {
+			status: 404,
+			headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
+		});
+	}
 	const internalStorageUrl = /^https?:\/\//i.test(source)
 		? resolveInternalSupabaseStorageUrl(source)
 		: null;
-	const localLearnImage = await readLocalLearnMediaImageSource(source);
 	if (
 		!/^https?:\/\//i.test(source) ||
 		(!localLearnImage && !internalStorageUrl && !isOptimizableImageHost(source))

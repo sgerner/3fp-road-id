@@ -152,7 +152,8 @@ const sanitizeOptions = {
 			}
 			return { tagName, attribs: {} };
 		}
-	}
+	},
+	exclusiveFilter: (frame) => frame.tag === 'img' && !safeTrim(frame.attribs.src)
 };
 
 function stripMarkdown(text) {

@@ -94,7 +94,7 @@ before(async () => {
 		.toBuffer();
 });
 
-test('GET /api/media/image rewrites legacy *.supabase.co and PUBLIC_SUPABASE_URL public storage URLs to SUPABASE_URL without calling fetchPublicHttp', async () => {
+test('GET /api/media/image rejects retired *.supabase.co URLs with HTTP 404 and rewrites PUBLIC_SUPABASE_URL public storage URLs to SUPABASE_URL without calling fetchPublicHttp', async () => {
 	const originalFetch = globalThis.fetch;
 	const prevSupabaseUrl = process.env.SUPABASE_URL;
 	const prevPublicSupabaseUrl = process.env.PUBLIC_SUPABASE_URL;
@@ -126,10 +126,8 @@ test('GET /api/media/image rewrites legacy *.supabase.co and PUBLIC_SUPABASE_URL
 				'&width=640&quality=68'
 		);
 		const legacyRes = await callGetMediaImage(legacyUrl);
-		assert.equal(legacyRes.status, 200);
-		assert.equal(legacyRes.headers.get('content-type'), 'image/webp');
-		const legacyBytes = Buffer.from(await legacyRes.arrayBuffer());
-		assert.ok(legacyBytes.byteLength > 0);
+		assert.equal(legacyRes.status, 404);
+		assert.equal(legacyRes.headers.get('cache-control'), 'public, max-age=300');
 
 		const configuredPublicUrl = new URL(
 			'http://localhost/api/media/image?src=' +
@@ -141,7 +139,6 @@ test('GET /api/media/image rewrites legacy *.supabase.co and PUBLIC_SUPABASE_URL
 		assert.equal(publicRes.headers.get('content-type'), 'image/webp');
 
 		assert.deepEqual(internalFetchCalls, [
-			'http://kong.internal:8000/storage/v1/object/public/ride-media/sunset.png?v=1',
 			'http://kong.internal:8000/storage/v1/object/public/group-assets/logo.png'
 		]);
 		assert.deepEqual(globalThis.__mediaProxyTestHarness.publicFetchCalls, []);
@@ -181,7 +178,7 @@ test('GET /api/media/image falls back to PUBLIC_SUPABASE_URL when SUPABASE_URL i
 		const fallbackUrl = new URL(
 			'http://localhost/api/media/image?src=' +
 				encodeURIComponent(
-					'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/guide.png'
+					'https://supabase.3fp.org/storage/v1/object/public/learn-media/guide.png'
 				)
 		);
 		const okRes = await callGetMediaImage(fallbackUrl);
@@ -190,13 +187,14 @@ test('GET /api/media/image falls back to PUBLIC_SUPABASE_URL when SUPABASE_URL i
 			'https://supabase.3fp.org/storage/v1/object/public/learn-media/guide.png'
 		]);
 
-		// Blocked sources: non-Supabase host claiming /storage/v1/object/public/, traversal, private/rest paths
+		// Blocked sources: retired supabase.co host, non-Supabase host claiming /storage/v1/object/public/, traversal, private/rest paths
 		const blockedSources = [
+			'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/learn-media/guide.png',
 			'https://evil.example.com/storage/v1/object/public/ride-media/probe.png',
 			'https://supabase.3fp.org/rest/v1/profiles?select=*',
 			'https://supabase.3fp.org/storage/v1/object/authenticated/private/secret.png',
-			'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/%2e%2e/sign/secret.png',
-			'https://user:pass@vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/ride-media/a.png'
+			'https://supabase.3fp.org/storage/v1/object/public/%2e%2e/sign/secret.png',
+			'https://user:pass@supabase.3fp.org/storage/v1/object/public/ride-media/a.png'
 		];
 
 		for (const badSrc of blockedSources) {
@@ -251,13 +249,11 @@ test('GET /api/media/image preserves HTTP 400, 415, 502, and RESTRICTED_HOST_CAC
 		const svgRes = await callGetMediaImage(svgUrl);
 		assert.equal(svgRes.status, 415);
 
-		// 502 when internal storage returns 404
+		// 502 when internal storage returns 404 for configured PUBLIC_SUPABASE_URL
 		globalThis.fetch = async () => new Response('Missing object', { status: 404 });
 		const missingUrl = new URL(
 			'http://localhost/api/media/image?src=' +
-				encodeURIComponent(
-					'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public/ride-media/missing.png'
-				)
+				encodeURIComponent('https://api.3fp.org/storage/v1/object/public/ride-media/missing.png')
 		);
 		const missingRes = await callGetMediaImage(missingUrl);
 		assert.equal(missingRes.status, 502);
@@ -294,6 +290,7 @@ test('GET /api/media/image preserves HTTP 400, 415, 502, and RESTRICTED_HOST_CAC
 // ── Browser harness for 375x667 HTTP 502 fallback & scroll stability verification ──
 
 const LEGACY_STORAGE_BASE = 'https://vhrvkhrvdtzgpagcmkzd.supabase.co/storage/v1/object/public';
+const ACTIVE_STORAGE_BASE = 'https://supabase.3fp.org/storage/v1/object/public';
 
 /** @type {import('playwright').Browser | null} */
 let sharedBrowser = null;
@@ -773,7 +770,7 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			startLocationState: 'AZ',
 			hostUserId: isUnclaimed ? null : 'user-1',
 			hostGroupId: isUnclaimed ? null : 'group-1',
-			imageUrls: hasPhoto ? [`${LEGACY_STORAGE_BASE}/ride-media/ride-${idx + 1}.jpg`] : []
+			imageUrls: hasPhoto ? [`${ACTIVE_STORAGE_BASE}/ride-media/ride-${idx + 1}.jpg`] : []
 		};
 	});
 
@@ -945,7 +942,7 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 	}
 });
 
-test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, renders bg-surface-900 gallery fallback tiles, and reads --app-header-height from .app-shell', async (t) => {
+test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, hides broken galleries instead of rendering Photo unavailable boxes, and reads --app-header-height from .app-shell', async (t) => {
 	const browser = await getBrowserOrSkip(t);
 	if (!browser) return;
 	const harness = await ensureHarness();
@@ -1030,7 +1027,7 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 					}
 				});
 			},
-			{ storageBase: LEGACY_STORAGE_BASE }
+			{ storageBase: ACTIVE_STORAGE_BASE }
 		);
 
 		// Scroll through the page so lazy gallery images attempt to load and fail with 502
@@ -1046,15 +1043,12 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 				const gallerySection = Array.from(document.querySelectorAll('section')).find((sec) =>
 					sec.textContent?.includes('Route and ride vibe')
 				);
-				const tiles = gallerySection
-					? gallerySection.querySelectorAll('.bg-surface-900 [role="img"]').length
-					: 0;
 				return (
 					heroImg instanceof HTMLImageElement &&
 					heroImg.getAttribute('src') === '/images/default-ride.webp' &&
 					heroImg.complete &&
 					heroImg.naturalWidth > 0 &&
-					tiles === 2
+					!gallerySection
 				);
 			},
 			null,
@@ -1066,9 +1060,6 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 			const gallerySection = Array.from(document.querySelectorAll('section')).find((sec) =>
 				sec.textContent?.includes('Route and ride vibe')
 			);
-			const galleryFallbackTiles = gallerySection
-				? Array.from(gallerySection.querySelectorAll('.bg-surface-900 [role="img"]'))
-				: [];
 			const visibleBrokenImgs = Array.from(document.querySelectorAll('img')).filter((img) => {
 				const rect = img.getBoundingClientRect();
 				return rect.width > 0 && rect.height > 0 && img.complete && img.naturalWidth === 0;
@@ -1077,7 +1068,7 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 			return {
 				heroSrc: heroImg?.getAttribute('src') || '',
 				heroNaturalWidth: heroImg instanceof HTMLImageElement ? heroImg.naturalWidth : 0,
-				galleryFallbackCount: galleryFallbackTiles.length,
+				hasGallerySection: Boolean(gallerySection),
 				visibleBrokenCount: visibleBrokenImgs.length,
 				observedRootMargins: globalThis.__observedRootMargins || []
 			};
@@ -1086,9 +1077,9 @@ test('375x667 /ride/[slug] swaps failed hero to /images/default-ride.webp, rende
 		assert.equal(result.heroSrc, '/images/default-ride.webp');
 		assert.ok(result.heroNaturalWidth > 0);
 		assert.equal(
-			result.galleryFallbackCount,
-			2,
-			'Expected flat bg-surface-900 fallback tiles in gallery'
+			result.hasGallerySection,
+			false,
+			'Expected broken gallery section to be hidden cleanly'
 		);
 		assert.equal(result.visibleBrokenCount, 0);
 		assert.ok(
@@ -1110,7 +1101,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 		[
 			'## Safe Passing Field Diagram',
 			'',
-			`![Protected bike lane buffer diagram](${LEGACY_STORAGE_BASE}/learn-media/diagram-1.png)`,
+			`![Protected bike lane buffer diagram](${ACTIVE_STORAGE_BASE}/learn-media/diagram-1.png)`,
 			'',
 			'Maintain at least three feet when overtaking people biking.'
 		].join('\n')
@@ -1124,8 +1115,8 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 		city: 'Tempe',
 		state_region: 'AZ',
 		country: 'United States',
-		logo_url: `${LEGACY_STORAGE_BASE}/group-assets/logo-broken.png`,
-		cover_photo_url: `${LEGACY_STORAGE_BASE}/group-assets/cover-broken.jpg`
+		logo_url: `${ACTIVE_STORAGE_BASE}/group-assets/logo-broken.png`,
+		cover_photo_url: `${ACTIVE_STORAGE_BASE}/group-assets/cover-broken.jpg`
 	};
 
 	const photoBucket = {
@@ -1136,12 +1127,12 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 			{
 				id: 'photo-1',
 				title: 'Twilight Roll Start',
-				href: `${LEGACY_STORAGE_BASE}/group-assets/photo-1.jpg`
+				href: `${ACTIVE_STORAGE_BASE}/group-assets/photo-1.jpg`
 			},
 			{
 				id: 'photo-2',
 				title: 'Bridge Crossing',
-				href: `${LEGACY_STORAGE_BASE}/group-assets/photo-2.jpg`
+				href: `${ACTIVE_STORAGE_BASE}/group-assets/photo-2.jpg`
 			}
 		]
 	};
@@ -1155,7 +1146,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 				siteOrigin: 'https://3fp.org',
 				groupsHref: '/groups',
 				heroImage: {
-					src: `${LEGACY_STORAGE_BASE}/ride-media/home-hero.jpg`,
+					src: `${ACTIVE_STORAGE_BASE}/ride-media/home-hero.jpg`,
 					rideTitle: 'Sunrise Social Roll'
 				},
 				featuredGroups: [sampleGroup],
@@ -1167,7 +1158,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 						startLocationCity: 'Tempe',
 						startLocationState: 'AZ',
 						nextOccurrenceStart: '2027-05-12T18:30:00Z',
-						imageUrls: [`${LEGACY_STORAGE_BASE}/ride-media/next-ride.jpg`]
+						imageUrls: [`${ACTIVE_STORAGE_BASE}/ride-media/next-ride.jpg`]
 					}
 				]
 			}
@@ -1217,7 +1208,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 					summary: 'How to audit and sign safe passing corridors.',
 					category_name: 'Advocacy',
 					category_slug: 'advocacy',
-					cover_image_url: `${LEGACY_STORAGE_BASE}/learn-media/cover-broken.jpg`,
+					cover_image_url: `${ACTIVE_STORAGE_BASE}/learn-media/cover-broken.jpg`,
 					coverImageAlt: 'Cyclist in protected bike lane',
 					last_revision_number: 1,
 					estimatedReadMinutes: 3,

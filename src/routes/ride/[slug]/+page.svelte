@@ -10,7 +10,6 @@
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
-	import IconImage from '@lucide/svelte/icons/image';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconRoute from '@lucide/svelte/icons/route';
@@ -49,9 +48,12 @@
 
 	const rideImageSources = $derived.by(() => getRideImages(rideDetails));
 	const rideImages = $derived.by(() =>
-		rideImageSources.map((image) =>
-			optimizedImageUrl(image, { width: 768, height: 512, quality: 64 })
-		)
+		rideImageSources
+			.map((image) => optimizedImageUrl(image, { width: 768, height: 512, quality: 64 }))
+			.filter(Boolean)
+	);
+	const galleryImages = $derived.by(() =>
+		rideImages.slice(1).filter((imageUrl) => Boolean(imageUrl && !failedImageUrls[imageUrl]))
 	);
 	const rawLeadRideImage = $derived.by(
 		() => optimizedImageUrl(rideImageSources[0], { width: 1200, height: 576, quality: 68 }) || null
@@ -1697,7 +1699,9 @@
 	</div>
 
 	<!-- PHOTO GALLERY -->
-	{#if rideImages.length > 1}
+	{#if galleryImages.length > 0}
+		{@const visiblePhotoCount =
+			galleryImages.length + (leadRideImage !== DEFAULT_RIDE_IMAGE_URL ? 1 : 0)}
 		<section
 			class="bg-surface-950 text-surface-50 border-surface-800 border-t-2 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 			aria-labelledby="photos-heading"
@@ -1713,39 +1717,29 @@
 					</h2>
 				</div>
 				<div class="text-surface-300 text-xs font-bold tracking-[0.22em] uppercase">
-					{rideImages.length} images
+					{visiblePhotoCount}
+					{visiblePhotoCount === 1 ? 'image' : 'images'}
 				</div>
 			</div>
 			<div class="grid gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
 				<div
 					class="bg-surface-900 border-surface-800 flex min-h-72 items-center justify-center overflow-hidden border"
 				>
-					{#if rideImages[1] && !failedImageUrls[rideImages[1]]}
-						<img
-							src={rideImages[1]}
-							alt={`${activity?.title || 'Ride'} photo 2`}
-							class="h-full w-full object-cover"
-							loading="lazy"
-							width="768"
-							height="512"
-							decoding="async"
-							use:watchImageError={() => markImageFailed(rideImages[1])}
-						/>
-					{:else}
-						<div
-							class="text-surface-300 flex flex-col items-center justify-center gap-2 p-6 text-center"
-							role="img"
-							aria-label={`${activity?.title || 'Ride'} photo 2 unavailable`}
-						>
-							<IconImage class="text-primary-500 h-8 w-8" aria-hidden="true" />
-							<span class="text-xs font-bold tracking-[0.18em] uppercase">Photo unavailable</span>
-						</div>
-					{/if}
+					<img
+						src={galleryImages[0]}
+						alt={`${activity?.title || 'Ride'} photo 2`}
+						class="h-full w-full object-cover"
+						loading="lazy"
+						width="768"
+						height="512"
+						decoding="async"
+						use:watchImageError={() => markImageFailed(galleryImages[0])}
+					/>
 				</div>
-				<div class="grid gap-4 sm:grid-cols-2">
-					{#each rideImages.slice(2) as imageUrl, index (`${imageUrl}-${index}`)}
-						<div class="bg-surface-900 border-surface-800 overflow-hidden border">
-							{#if imageUrl && !failedImageUrls[imageUrl]}
+				{#if galleryImages.length > 1}
+					<div class="grid gap-4 sm:grid-cols-2">
+						{#each galleryImages.slice(1) as imageUrl, index (`${imageUrl}-${index}`)}
+							<div class="bg-surface-900 border-surface-800 overflow-hidden border">
 								<img
 									src={imageUrl}
 									alt={`${activity?.title || 'Ride'} photo ${index + 3}`}
@@ -1756,23 +1750,12 @@
 									decoding="async"
 									use:watchImageError={() => markImageFailed(imageUrl)}
 								/>
-							{:else}
-								<div
-									class="text-surface-300 flex h-56 w-full flex-col items-center justify-center gap-2 p-4 text-center"
-									role="img"
-									aria-label={`${activity?.title || 'Ride'} photo ${index + 3} unavailable`}
-								>
-									<IconImage class="text-primary-500 h-7 w-7" aria-hidden="true" />
-									<span class="text-xs font-bold tracking-[0.18em] uppercase">
-										Photo unavailable
-									</span>
-								</div>
-							{/if}
-						</div>
-					{/each}
-				</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
 			</div>
-			{#if rideImages.length === 2}
+			{#if galleryImages.length === 1}
 				<div class="text-surface-300 mt-4 text-sm">
 					More ride photos will appear here as organizers add them.
 				</div>

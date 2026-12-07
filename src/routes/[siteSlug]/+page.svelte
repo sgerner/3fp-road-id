@@ -25,7 +25,8 @@
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
 	import { getGroupSiteBlockTone } from '#lib/microsites/blocks';
 	import {
@@ -65,30 +66,48 @@
 	const groupWebsiteUrl = $derived(safeNavigationUrl(group?.website_url));
 	/** @type {any} */
 	const config = $derived(site.siteConfig);
+	/** @type {string | null} */
+	const sanitizedCoverPhotoUrl = $derived(sanitizeStorageMediaUrl(group?.cover_photo_url));
+	/** @type {string | null} */
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(group?.logo_url));
+	/** @type {Record<string, boolean>} */
+	let failedHeroImageUrls = $state({});
+	/** @param {string} url */
+	function markHeroImageFailed(url) {
+		if (!url || failedHeroImageUrls[url]) return;
+		failedHeroImageUrls = { ...failedHeroImageUrls, [url]: true };
+	}
 	/** @type {any} */
 	const heroImageHref = $derived(
-		optimizedImageUrl(group?.cover_photo_url, { width: 1600, quality: 58 })
+		optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 1600, quality: 58 })
 	);
 	/** @type {any} */
 	const heroImageSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(group.cover_photo_url, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageMobileSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(group.cover_photo_url, { width: 640, quality: 50 })} 640w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 640, quality: 50 })} 640w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageSmallSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 320, quality: 40 })} 320w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 320, quality: 40 })} 320w`
 			: ''
 	);
 	/** @type {any} */
-	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
+	const logoImageHref = $derived(optimizedImageUrl(sanitizedLogoUrl, { width: 128, quality: 58 }));
+	const showHeroCover = $derived(
+		Boolean(sanitizedCoverPhotoUrl && heroImageHref && !failedHeroImageUrls[heroImageHref])
+	);
+	const showHeroLogo = $derived(
+		Boolean(sanitizedLogoUrl && logoImageHref && !failedHeroImageUrls[logoImageHref])
+	);
+	const groupMonogramInitial = $derived((group?.name || 'G').trim().slice(0, 1));
 	/** @type {any} */
 	const currentPage = $derived(
 		data.currentPage || config?.site_pages?.find((page) => page.is_home) || config?.site_pages?.[0]
@@ -801,7 +820,7 @@ HERO — cinematic cover with integrated CTAs
 						<div
 							class="absolute inset-0 [clip-path:polygon(55%_0,100%_0,100%_100%,40%_100%)] max-md:[clip-path:polygon(65%_0,100%_0,100%_100%,50%_100%)]"
 						>
-							{#if group.cover_photo_url}
+							{#if showHeroCover}
 								<picture class="absolute inset-0 block">
 									<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
 									<source
@@ -817,6 +836,7 @@ HERO — cinematic cover with integrated CTAs
 										srcset={heroImageSrcSet}
 										sizes="100vw"
 										class="h-full w-full object-cover"
+										use:watchImageError={() => markHeroImageFailed(heroImageHref)}
 									/>
 								</picture>
 							{:else}
@@ -845,15 +865,23 @@ HERO — cinematic cover with integrated CTAs
 								{/if}
 								<!-- Logo + Title row -->
 								<div class="site-hero-title-row mt-4 flex items-start gap-4 md:gap-6">
-									{#if group.logo_url}
+									{#if showHeroLogo}
 										<img
 											src={logoImageHref}
 											alt={`${group.name} logo`}
 											class="h-14 w-14 rounded-xl object-cover shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20"
 											decoding="async"
+											use:watchImageError={() => markHeroImageFailed(logoImageHref)}
 										/>
 									{:else}
-										<div class="skeleton h-14 w-14 rounded-xl md:h-20 md:w-20"></div>
+										<div
+											aria-hidden="true"
+											class="bg-primary-500 text-primary-contrast-500 flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-xl shadow-xl ring-2 ring-[color-mix(in_oklab,var(--color-surface-50)_20%,transparent)] md:h-20 md:w-20"
+										>
+											<span class="text-2xl font-black uppercase md:text-4xl"
+												>{groupMonogramInitial}</span
+											>
+										</div>
 									{/if}
 									<div class="min-w-0 flex-1">
 										{#if heroTitle}
@@ -911,7 +939,7 @@ HERO — cinematic cover with integrated CTAs
 					<div
 						class="bg-surface-950 relative aspect-[21/9] overflow-hidden rounded-3xl max-md:aspect-auto"
 					>
-						{#if group.cover_photo_url}
+						{#if showHeroCover}
 							<picture class="absolute inset-0 block">
 								<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
 								<source
@@ -927,6 +955,7 @@ HERO — cinematic cover with integrated CTAs
 									srcset={heroImageSrcSet}
 									sizes="100vw"
 									class="h-full w-full object-cover"
+									use:watchImageError={() => markHeroImageFailed(heroImageHref)}
 								/>
 							</picture>
 						{:else}
@@ -955,15 +984,23 @@ HERO — cinematic cover with integrated CTAs
 									class="border-surface-50/15 bg-surface-950/85 relative rounded-3xl border px-6 py-8 shadow-2xl shadow-black/50 backdrop-blur-xl max-md:px-4 max-md:py-6"
 								>
 									<div class="flex min-w-0 flex-col items-center text-center">
-										{#if group.logo_url}
+										{#if showHeroLogo}
 											<img
 												src={logoImageHref}
 												alt={`${group.name} logo`}
 												class="ring-surface-50/30 h-16 w-16 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20"
 												decoding="async"
+												use:watchImageError={() => markHeroImageFailed(logoImageHref)}
 											/>
 										{:else}
-											<div class="skeleton h-16 w-16 rounded-2xl md:h-20 md:w-20"></div>
+											<div
+												aria-hidden="true"
+												class="bg-primary-500 text-primary-contrast-500 ring-surface-50/30 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-2xl ring-2 md:h-20 md:w-20"
+											>
+												<span class="text-2xl font-black uppercase md:text-4xl"
+													>{groupMonogramInitial}</span
+												>
+											</div>
 										{/if}
 										{#if location && !isAdvocacySite}
 											<p
@@ -1021,7 +1058,7 @@ HERO — cinematic cover with integrated CTAs
 					<div
 						class="card bg-surface-950 relative grid aspect-[21/9] min-h-72 overflow-hidden rounded-3xl border-0 max-md:aspect-auto md:min-h-80"
 					>
-						{#if group.cover_photo_url}
+						{#if showHeroCover}
 							<picture class="site-advocacy-hero-image absolute inset-0 block">
 								<source media="(max-width: 480px)" srcset={heroImageSmallSrcSet} sizes="100vw" />
 								<source
@@ -1037,6 +1074,7 @@ HERO — cinematic cover with integrated CTAs
 									srcset={heroImageSrcSet}
 									sizes="100vw"
 									class="absolute inset-0 h-full w-full object-cover"
+									use:watchImageError={() => markHeroImageFailed(heroImageHref)}
 								/>
 							</picture>
 						{:else}
@@ -1058,18 +1096,22 @@ HERO — cinematic cover with integrated CTAs
 									<div class="site-advocacy-hero-kicker">{heroBlock.eyebrow}</div>
 								{/if}
 								<div class="flex min-w-0 items-start gap-4 md:items-end">
-									{#if group.logo_url}
+									{#if showHeroLogo}
 										<img
 											src={logoImageHref}
 											alt={`${group.name} logo`}
 											class="ring-surface-50/20 h-16 w-16 flex-shrink-0 rounded-2xl object-cover shadow-2xl ring-2 md:h-20 md:w-20"
 											decoding="async"
+											use:watchImageError={() => markHeroImageFailed(logoImageHref)}
 										/>
 									{:else}
 										<div
-											class="from-primary-500 to-secondary-500 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br shadow-2xl md:h-20 md:w-20"
+											aria-hidden="true"
+											class="bg-primary-500 text-primary-contrast-500 ring-surface-50/20 flex h-16 w-16 flex-shrink-0 items-center justify-center rounded-2xl shadow-2xl ring-2 md:h-20 md:w-20"
 										>
-											<IconUsers class="h-7 w-7 text-white/80" />
+											<span class="text-2xl font-black uppercase md:text-4xl"
+												>{groupMonogramInitial}</span
+											>
 										</div>
 									{/if}
 									<div class="min-w-0 pb-0.5">
