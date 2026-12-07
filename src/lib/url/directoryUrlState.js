@@ -1,3 +1,5 @@
+import { resolveEffectiveGroupTypeNames } from '#lib/groups/taxonomyClassifier.js';
+
 const VALID_DIRECTORY_VIEWS = new Set(['list', 'calendar', 'map']);
 const VALID_RIDE_SORTS = new Set(['proximity', 'date', 'soonest', 'name']);
 const TRUTHY_PARAM_VALUES = new Set(['1', 'true', 'yes', 'on']);
@@ -603,6 +605,8 @@ export function resolveGroupMapBadge(point, groupTypes = [], fallbackTypesMap = 
 	const existingBadge = safeTrim(point.badge);
 	if (existingBadge) return existingBadge;
 
+	/** @type {string[]} */
+	const explicitNames = [];
 	if (Array.isArray(point.group_x_group_types) && point.group_x_group_types.length > 0) {
 		/** @type {Map<number, string>} */
 		const typeNameById = new Map();
@@ -616,13 +620,23 @@ export function resolveGroupMapBadge(point, groupTypes = [], fallbackTypesMap = 
 		for (const relation of point.group_x_group_types) {
 			const typeId = Number(relation?.group_type_id);
 			const name = typeNameById.get(typeId);
-			if (name) return name;
+			if (name) explicitNames.push(name);
 		}
 	}
 
-	const key = point.id !== null && point.id !== undefined ? String(point.id) : '';
-	const fallbackList = key && fallbackTypesMap ? fallbackTypesMap[key] : undefined;
-	return Array.isArray(fallbackList) && fallbackList.length > 0 ? safeTrim(fallbackList[0]) : '';
+	if (explicitNames.length === 0) {
+		const key = point.id !== null && point.id !== undefined ? String(point.id) : '';
+		const fallbackList = key && fallbackTypesMap ? fallbackTypesMap[key] : undefined;
+		if (Array.isArray(fallbackList)) {
+			for (const item of fallbackList) {
+				const trimmed = safeTrim(item);
+				if (trimmed) explicitNames.push(trimmed);
+			}
+		}
+	}
+
+	const effectiveNames = resolveEffectiveGroupTypeNames(point, explicitNames, groupTypes);
+	return effectiveNames.length > 0 ? safeTrim(effectiveNames[0]) : '';
 }
 
 /**

@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { parseDocument } from 'htmlparser2';
+import {
+	CANONICAL_TAXONOMY_DEFINITIONS,
+	inferTaxonomyFromGroupText,
+	normalizeEnrichedCategories,
+	normalizeTaxonomyCategoryList
+} from '#lib/groups/taxonomyClassifier.js';
 import { getHtmlNodeText } from '#lib/server/domText.js';
 import { searchGeocode } from '#lib/server/geocoding';
 import { optimizeImageForStorage } from '#lib/server/storageImages';
@@ -256,11 +262,12 @@ const RESPONSE_SCHEMA = {
 		categories: {
 			type: 'object',
 			additionalProperties: false,
-			required: ['group_types', 'audience_focuses', 'riding_disciplines'],
+			required: ['group_types', 'audience_focuses', 'riding_disciplines', 'skill_levels'],
 			properties: {
 				group_types: { type: 'array', items: { type: 'string' } },
 				audience_focuses: { type: 'array', items: { type: 'string' } },
-				riding_disciplines: { type: 'array', items: { type: 'string' } }
+				riding_disciplines: { type: 'array', items: { type: 'string' } },
+				skill_levels: { type: 'array', items: { type: 'string' } }
 			}
 		}
 	}
@@ -1024,6 +1031,13 @@ function buildExtractionContents(context, name) {
 	const deterministicSummary = buildDeterministicSummary(deterministicFacts);
 	const existingSummary = summarizeExistingProfile(existingProfile);
 
+	const canonicalTaxonomyGuide = [
+		`categories.group_types: ${CANONICAL_TAXONOMY_DEFINITIONS.group_types.map((d) => d.name).join(', ')}`,
+		`categories.audience_focuses: ${CANONICAL_TAXONOMY_DEFINITIONS.audience_focuses.map((d) => d.name).join(', ')}`,
+		`categories.riding_disciplines: ${CANONICAL_TAXONOMY_DEFINITIONS.riding_disciplines.map((d) => d.name).join(', ')}`,
+		`categories.skill_levels: ${CANONICAL_TAXONOMY_DEFINITIONS.skill_levels.map((d) => d.name).join(', ')}`
+	].join('\n');
+
 	const instruction = `You are helping populate a public directory entry for a cycling-related group.
 ${hintBlock}${socialOnlyNotice}
 Focus on capturing ${priorityList} whenever evidence exists. Highlight mission, audience focus, ride cadence, and concrete meeting/joining details.
@@ -1033,6 +1047,8 @@ Write narrative fields (${voiceList}) in the organization's own voice, but keep 
 Use dedicated join/membership/events/contact/about pages as high-value evidence.
 Never use navigation/footer/copyright boilerplate as name, tagline, or contact instructions.
 Only output phone numbers that are likely callable phones (ignore coordinates, IDs, timestamps, and query params).
+Use ONLY these exact canonical labels for categories when supported by evidence:
+${canonicalTaxonomyGuide}
 You may receive an existing profile baseline from admins. Treat those values as a starting draft: preserve them when no stronger evidence is found, but update when new evidence is clearly better.
 Existing profile baseline summary: ${existingSummary}
 Deterministic pre-extracted clues (may be incomplete): ${deterministicSummary}
@@ -1105,12 +1121,7 @@ function normalizeExistingProfileInput(input = {}) {
 	fields.social_links = normalizeSocialLinks(sourceFields.social_links || {});
 
 	/** @type {any} */
-	const categories = {
-		group_types: normalizeStringArray(sourceCategories.group_types || []),
-		audience_focuses: normalizeStringArray(sourceCategories.audience_focuses || []),
-		riding_disciplines: normalizeStringArray(sourceCategories.riding_disciplines || []),
-		skill_levels: normalizeStringArray(sourceCategories.skill_levels || [])
-	};
+	const categories = normalizeEnrichedCategories(sourceCategories);
 
 	/** @type {any} */
 	const extras = {};
@@ -1876,11 +1887,7 @@ function normalizeAndValidateResult({ fields = {}, categories = {} }) {
 	out.social_links = normalizeSocialLinks(fields.social_links || {});
 	return {
 		fields: out,
-		categories: {
-			group_types: normalizeStringArray(categories.group_types || []),
-			audience_focuses: normalizeStringArray(categories.audience_focuses || []),
-			riding_disciplines: normalizeStringArray(categories.riding_disciplines || [])
-		}
+		categories: normalizeEnrichedCategories(categories)
 	};
 }
 
@@ -1942,7 +1949,8 @@ function buildEnrichmentMetadata({
 		category_counts: {
 			group_types: categories?.group_types?.length || 0,
 			audience_focuses: categories?.audience_focuses?.length || 0,
-			riding_disciplines: categories?.riding_disciplines?.length || 0
+			riding_disciplines: categories?.riding_disciplines?.length || 0,
+			skill_levels: categories?.skill_levels?.length || 0
 		},
 		location_resolution: locationResolution || { applied: false },
 		ai_errors: aiErrors || []
@@ -2493,45 +2501,64 @@ function uniqueNormalizedValues(values = []) {
  * @param {any} [docs]
  */
 function inferCategoriesFromDocs(docs = []) {
-	const text = docs
-		.map((doc) => doc?.analysisText || doc?.text || '')
-		.join(' ')
-		.toLowerCase();
-	/** @type {any} */
+	const rawJoined = docs.map((doc) => doc?.analysisText || doc?.text || '').join(' ');
+	const text = rawJoined.toLowerCase();
+	const inferred = inferTaxonomyFromGroupText(rawJoined);
+
+	/** @type {Record<'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels', string[]>} */
 	const categories = {
-		group_types: [],
-		audience_focuses: [],
-		riding_disciplines: []
+		group_types: [...inferred.group_types],
+		audience_focuses: [...inferred.audience_focuses],
+		riding_disciplines: [...inferred.riding_disciplines],
+		skill_levels: [...inferred.skill_levels]
 	};
-	/** @type {any} */
+	/**
+	 * @param {string[]} list
+	 * @param {string} value
+	 */
 	const pushUnique = (list, value) => {
 		if (!list.includes(value)) list.push(value);
 	};
 
 	if (/\b(advocacy|nonprofit|campaign|policy)\b/.test(text))
 		pushUnique(categories.group_types, 'Advocacy');
-	if (/\b(team|race team|racing)\b/.test(text)) pushUnique(categories.group_types, 'Team');
+	if (/\b(team|race team|racing)\b/.test(text)) pushUnique(categories.group_types, 'Racing');
 	if (/\b(club|group ride|cycling club|chapter)\b/.test(text))
-		pushUnique(categories.group_types, 'Club');
-	if (!categories.group_types.length && text) pushUnique(categories.group_types, 'Club');
+		pushUnique(categories.group_types, 'Social');
+	if (!categories.group_types.length && text.trim()) pushUnique(categories.group_types, 'Social');
 
-	if (/\b(women|female|femme|ladies|non-binary)\b/.test(text))
-		pushUnique(categories.audience_focuses, 'Women');
-	if (/\b(beginner|new rider|no-drop|first ride)\b/.test(text))
-		pushUnique(categories.audience_focuses, 'Beginners');
-	if (/\b(youth|kids|teen|family|school)\b/.test(text))
-		pushUnique(categories.audience_focuses, 'Youth');
+	if (/\b(women|female|femme|ladies)\b/.test(text))
+		pushUnique(categories.audience_focuses, 'Women-Only');
+	if (/\b(lgbtq|queer|pride|non-binary|nonbinary)\b/.test(text))
+		pushUnique(categories.audience_focuses, 'LGBTQ+');
+	if (/\b(beginner|new rider|first ride)\b/.test(text))
+		pushUnique(categories.audience_focuses, 'Beginner Friendly');
+	if (/\b(no-drop|no drop)\b/.test(text)) pushUnique(categories.audience_focuses, 'No-Drop Rides');
+	if (/\b(youth|kids|teen|school)\b/.test(text)) pushUnique(categories.audience_focuses, 'Youth');
 
-	if (/\b(road|criterium|century)\b/.test(text)) pushUnique(categories.riding_disciplines, 'Road');
+	if (/\b(road|criterium|century)\b/.test(text))
+		pushUnique(categories.riding_disciplines, 'Road Cycling');
 	if (/\b(mtb|mountain|singletrack|trail)\b/.test(text))
-		pushUnique(categories.riding_disciplines, 'MTB');
-	if (/\b(gravel)\b/.test(text)) pushUnique(categories.riding_disciplines, 'Gravel');
+		pushUnique(categories.riding_disciplines, 'Mountain Biking (MTB)');
+	if (/\b(gravel)\b/.test(text)) pushUnique(categories.riding_disciplines, 'Gravel Riding');
 	if (/\b(cyclocross|cross race)\b/.test(text))
 		pushUnique(categories.riding_disciplines, 'Cyclocross');
-	if (/\b(track|velodrome)\b/.test(text)) pushUnique(categories.riding_disciplines, 'Track');
+	if (/\b(track|velodrome)\b/.test(text))
+		pushUnique(categories.riding_disciplines, 'Track Cycling');
 	if (/\b(bmx)\b/.test(text)) pushUnique(categories.riding_disciplines, 'BMX');
+	if (/\b(family|kid-friendly|kid friendly)\b/.test(text))
+		pushUnique(categories.riding_disciplines, 'Family/Kid-Friendly');
 
-	return categories;
+	if (/\b(beginner|novice|new rider|casual pace|easy pace)\b/.test(text))
+		pushUnique(categories.skill_levels, 'Beginner');
+	if (/\b(intermediate|moderate pace|b pace|c pace)\b/.test(text))
+		pushUnique(categories.skill_levels, 'Intermediate');
+	if (/\b(advanced|experienced|a pace|race pace|drop ride)\b/.test(text))
+		pushUnique(categories.skill_levels, 'Advanced');
+	if (/\b(all levels|all skill levels|all abilities|all paces)\b/.test(text))
+		pushUnique(categories.skill_levels, 'All Levels');
+
+	return normalizeEnrichedCategories(categories);
 }
 
 /**
@@ -2540,24 +2567,36 @@ function inferCategoriesFromDocs(docs = []) {
  */
 function mergeCategorySets(aiCategories = {}, deterministicCategories = {}) {
 	return {
-		group_types: unionCategoryList(aiCategories.group_types, deterministicCategories.group_types),
+		group_types: unionCategoryList(
+			'group_types',
+			aiCategories.group_types,
+			deterministicCategories.group_types
+		),
 		audience_focuses: unionCategoryList(
+			'audience_focuses',
 			aiCategories.audience_focuses,
 			deterministicCategories.audience_focuses
 		),
 		riding_disciplines: unionCategoryList(
+			'riding_disciplines',
 			aiCategories.riding_disciplines,
 			deterministicCategories.riding_disciplines
+		),
+		skill_levels: unionCategoryList(
+			'skill_levels',
+			aiCategories.skill_levels,
+			deterministicCategories.skill_levels
 		)
 	};
 }
 
 /**
+ * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facet
  * @param {any} [a]
  * @param {any} [b]
  */
-function unionCategoryList(a = [], b = []) {
-	return normalizeStringArray([...(a || []), ...(b || [])]).slice(0, 8);
+function unionCategoryList(facet, a = [], b = []) {
+	return normalizeTaxonomyCategoryList(facet, [...(a || []), ...(b || [])]).slice(0, 8);
 }
 
 /**
@@ -3094,7 +3133,8 @@ function shouldRetryExtractionPass(parsed) {
 	const categoryCount =
 		(parsed?.categories?.group_types?.length || 0) +
 		(parsed?.categories?.audience_focuses?.length || 0) +
-		(parsed?.categories?.riding_disciplines?.length || 0);
+		(parsed?.categories?.riding_disciplines?.length || 0) +
+		(parsed?.categories?.skill_levels?.length || 0);
 	return present < 3 || categoryCount < 2;
 }
 
@@ -3125,6 +3165,7 @@ function extractionPayloadScore(parsed) {
 	score += Math.min(parsed?.categories?.group_types?.length || 0, 3) * 0.4;
 	score += Math.min(parsed?.categories?.audience_focuses?.length || 0, 3) * 0.3;
 	score += Math.min(parsed?.categories?.riding_disciplines?.length || 0, 3) * 0.3;
+	score += Math.min(parsed?.categories?.skill_levels?.length || 0, 3) * 0.25;
 	return score;
 }
 
@@ -4186,7 +4227,8 @@ function buildHighLevelHints(
 		const baselineCats = [
 			...(existingProfile?.categories?.group_types || []),
 			...(existingProfile?.categories?.audience_focuses || []),
-			...(existingProfile?.categories?.riding_disciplines || [])
+			...(existingProfile?.categories?.riding_disciplines || []),
+			...(existingProfile?.categories?.skill_levels || [])
 		];
 		if (baselineCats.length)
 			add(true, `Existing categories include: ${baselineCats.slice(0, 8).join(', ')}.`);
