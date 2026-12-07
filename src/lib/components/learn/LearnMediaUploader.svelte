@@ -442,21 +442,21 @@
 	}
 </script>
 
-<section class="border-surface-700 bg-surface-900 space-y-4 border-2 p-5">
-	<div class="flex flex-wrap items-start justify-between gap-4">
-		<div class="space-y-1">
+<section class="border-surface-700 bg-surface-900 min-w-0 space-y-4 border-2 p-4 sm:p-5">
+	<div class="flex min-w-0 flex-wrap items-start justify-between gap-4">
+		<div class="min-w-0 space-y-1">
 			<p class="text-primary-500 m-0 text-xs font-black tracking-[0.2em] uppercase">{heading}</p>
-			<p class="text-surface-300 m-0 text-sm">
+			<p class="text-surface-300 m-0 min-w-0 text-sm wrap-anywhere">
 				{description ||
 					'Select files to upload immediately, review image alt text, and insert media into the article.'}
 			</p>
 		</div>
 
 		{#if allowUpload}
-			<div class="flex flex-wrap items-center gap-3">
+			<div class="flex min-w-0 flex-wrap items-center gap-3">
 				<label
 					for={fileInputId}
-					class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 focus-within:outline-primary-500 inline-flex min-h-11 cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition focus-within:outline-2 focus-within:outline-offset-2 {loading
+					class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 focus-within:outline-primary-500 inline-flex min-h-11 cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition focus-within:outline-2 focus-within:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {loading
 						? 'pointer-events-none opacity-60'
 						: ''}"
 				>
@@ -481,10 +481,10 @@
 		{/if}
 	</div>
 
-	<div aria-live="polite" role="status">
+	<div class="min-w-0" aria-live="polite" role="status">
 		{#if statusNotice && !copiedNotice}
 			<p
-				class="border-primary-500 bg-surface-950 text-surface-200 m-0 border-l-4 px-3 py-2 text-xs font-medium"
+				class="border-primary-500 bg-surface-950 text-surface-200 m-0 min-w-0 border-l-4 px-3 py-2 text-xs font-medium wrap-anywhere"
 			>
 				{statusNotice}
 			</p>
@@ -493,29 +493,32 @@
 
 	{#if copiedNotice}
 		<div
-			class="border-primary-500 bg-surface-950 text-surface-50 flex items-start gap-3 border-2 p-3 text-sm"
+			class="border-primary-500 bg-surface-950 text-surface-50 flex min-w-0 items-start gap-3 border-2 p-3 text-sm"
 			role="status"
 			aria-live="polite"
 		>
 			<IconCheck class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
-			<p class="m-0">{copiedNotice}</p>
+			<p class="m-0 min-w-0 wrap-anywhere">{copiedNotice}</p>
 		</div>
 	{/if}
 
 	{#if error}
-		<p class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-sm font-bold" role="alert">
+		<p
+			class="bg-tertiary-500 text-surface-950 m-0 min-w-0 px-3 py-2 text-sm font-bold wrap-anywhere"
+			role="alert"
+		>
 			{error}
 		</p>
 	{/if}
 
 	{#if displayItems.length}
-		<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-			<label class="relative block md:max-w-md md:flex-1">
+		<div class="flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
+			<label class="relative block min-w-0 md:max-w-md md:flex-1">
 				<IconSearch
 					class="text-surface-400 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 				/>
 				<input
-					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-10 w-full border-2 pr-3 pl-10 text-sm"
+					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-10 w-full min-w-0 border-2 pr-3 pl-10 text-sm pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="search"
 					placeholder="Search files, alt text, types, or paths"
 					bind:value={search}
@@ -525,12 +528,12 @@
 				/>
 			</label>
 
-			<div class="flex flex-wrap gap-1.5">
+			<div class="flex min-w-0 flex-wrap gap-1.5">
 				{#each visibleFilters as filter}
 					<button
 						type="button"
 						aria-pressed={activeFilter === filter.value}
-						class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition {activeFilter ===
+						class="inline-flex min-h-9 items-center justify-center border-2 px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {activeFilter ===
 						filter.value
 							? 'bg-primary-500 border-primary-500 text-surface-950'
 							: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500'}"
@@ -546,11 +549,13 @@
 		</div>
 
 		{#if filteredItems.length}
-			<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+			<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
 				{#each pagedItems as item (item.assetKey)}
-					<div class="border-surface-700 bg-surface-950 flex flex-col justify-between border-2">
+					<div
+						class="border-surface-700 bg-surface-950 flex min-w-0 flex-col justify-between border-2"
+					>
 						<div
-							class="bg-surface-900 border-surface-800 flex h-44 w-full items-center justify-center overflow-hidden border-b-2"
+							class="bg-surface-900 border-surface-800 flex h-28 w-full items-center justify-center overflow-hidden border-b-2 sm:h-44"
 						>
 							{#if item.isImage}
 								<img
@@ -562,18 +567,27 @@
 								/>
 							{:else}
 								{@const PreviewIcon = getPreviewIcon(item)}
-								<div class="flex flex-col items-center gap-2 px-6 text-center" aria-hidden="true">
-									<PreviewIcon class="h-10 w-10 opacity-70" />
-									<p class="m-0 text-xs font-bold uppercase">{item.mimeType || 'Document'}</p>
+								<div
+									class="flex min-w-0 flex-col items-center gap-2 px-4 text-center sm:px-6"
+									aria-hidden="true"
+								>
+									<PreviewIcon class="h-8 w-8 shrink-0 opacity-70 sm:h-10 sm:w-10" />
+									<p class="m-0 min-w-0 text-xs font-bold wrap-anywhere uppercase">
+										{item.mimeType || 'Document'}
+									</p>
 								</div>
 							{/if}
 						</div>
 
-						<div class="flex flex-1 flex-col justify-between gap-3 p-4">
-							<div class="space-y-2">
-								<div class="flex items-start justify-between gap-3">
-									<p class="m-0 line-clamp-2 text-sm font-bold">{item.fileName}</p>
-									<div class="flex flex-wrap justify-end gap-1 text-[10px] font-bold uppercase">
+						<div class="flex min-w-0 flex-1 flex-col justify-between gap-3 p-4">
+							<div class="min-w-0 space-y-2">
+								<div class="flex min-w-0 items-start justify-between gap-3">
+									<p class="m-0 line-clamp-2 min-w-0 text-sm font-bold wrap-anywhere">
+										{item.fileName}
+									</p>
+									<div
+										class="flex shrink-0 flex-wrap justify-end gap-1 text-[10px] font-bold uppercase"
+									>
 										{#if item.usageKind}
 											<span class="bg-surface-800 text-surface-200 px-2 py-0.5"
 												>{item.usageKind}</span
@@ -588,8 +602,8 @@
 									</div>
 								</div>
 
-								<div class="text-surface-400 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-									<span>{item.mimeType || 'file'}</span>
+								<div class="text-surface-400 flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs">
+									<span class="min-w-0 wrap-anywhere">{item.mimeType || 'file'}</span>
 									{#if item.sizeBytes}
 										<span>{formatSize(item.sizeBytes)}</span>
 									{/if}
@@ -600,8 +614,8 @@
 							</div>
 
 							{#if item.isImage}
-								<div class="border-surface-700 bg-surface-900 space-y-2 border p-3">
-									<div class="flex items-center justify-between gap-2">
+								<div class="border-surface-700 bg-surface-900 min-w-0 space-y-2 border p-3">
+									<div class="flex min-w-0 items-center justify-between gap-2">
 										<label
 											class="text-xs font-bold tracking-wide uppercase"
 											for={`card-alt-input-${item.assetKey}`}
@@ -614,7 +628,7 @@
 									</div>
 									<input
 										id={`card-alt-input-${item.assetKey}`}
-										class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-9 w-full border px-2.5 text-xs disabled:opacity-50"
+										class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-9 w-full min-w-0 border px-2.5 text-xs disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 										type="text"
 										maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 										disabled={item.isDecorative}
@@ -632,11 +646,13 @@
 											void persistAssetAlt(item);
 										}}
 									/>
-									<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-										<label class="flex items-center gap-2 text-xs">
+									<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5">
+										<label
+											class="flex min-w-0 cursor-pointer items-center gap-2 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+										>
 											<input
 												type="checkbox"
-												class="checkbox accent-secondary-500"
+												class="checkbox accent-secondary-500 shrink-0"
 												checked={item.isDecorative}
 												onchange={(event) => {
 													const checked = event.currentTarget.checked;
@@ -644,17 +660,17 @@
 													void persistAssetAlt(item, { isDecorative: checked });
 												}}
 											/>
-											<span>Decorative image (<code>alt=""</code>)</span>
+											<span class="min-w-0">Decorative image (<code>alt=""</code>)</span>
 										</label>
 										<button
 											type="button"
-											class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold uppercase transition disabled:opacity-50"
+											class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 											disabled={item.draftingAlt || item.isDecorative}
 											onclick={() => draftAssetAlt(item)}
 										>
 											{#if item.draftingAlt}
 												<IconLoader
-													class="h-3.5 w-3.5 motion-safe:animate-spin"
+													class="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
 													aria-hidden="true"
 												/>
 												<span
@@ -662,7 +678,7 @@
 													></span
 												>
 											{:else}
-												<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+												<IconSparkles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 												<span
 													>Draft with AI<span class="sr-only">, alt text for {item.fileName}</span
 													></span
@@ -673,26 +689,26 @@
 								</div>
 							{/if}
 
-							<div class="flex flex-wrap gap-2">
+							<div class="flex min-w-0 flex-wrap gap-2">
 								<button
-									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									type="button"
 									onclick={() => insertSnippet(item)}
 								>
 									{#if insertedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" aria-hidden="true" />
+										<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
 										<span>Inserted<span class="sr-only">, {item.fileName} into article</span></span>
 									{:else}
-										<IconFileImage class="h-4 w-4" aria-hidden="true" />
+										<IconFileImage class="h-4 w-4 shrink-0" aria-hidden="true" />
 										<span>Insert<span class="sr-only">, {item.fileName} into article</span></span>
 									{/if}
 								</button>
 								<button
-									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-2 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
+									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-2 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									type="button"
 									onclick={(event) => openAssetPreview(item, event)}
 								>
-									<IconEye class="h-4 w-4" aria-hidden="true" />
+									<IconEye class="h-4 w-4 shrink-0" aria-hidden="true" />
 									<span>Preview<span class="sr-only">, {item.fileName}</span></span>
 								</button>
 							</div>
@@ -702,16 +718,16 @@
 			</div>
 
 			{#if totalPages > 1}
-				<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
 					<p class="text-surface-400 m-0 text-xs">
 						Showing {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(
 							currentPage * PAGE_SIZE,
 							filteredItems.length
 						)} of {filteredItems.length}
 					</p>
-					<div class="flex items-center gap-2">
+					<div class="flex min-w-0 flex-wrap items-center gap-2">
 						<button
-							class="border-surface-600 text-surface-50 hover:border-primary-500 min-h-9 border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 inline-flex min-h-9 items-center justify-center border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							type="button"
 							disabled={currentPage <= 1}
 							onclick={() => {
@@ -722,7 +738,7 @@
 						</button>
 						<p class="text-surface-300 m-0 text-xs">Page {currentPage} / {totalPages}</p>
 						<button
-							class="border-surface-600 text-surface-50 hover:border-primary-500 min-h-9 border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 inline-flex min-h-9 items-center justify-center border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							type="button"
 							disabled={currentPage >= totalPages}
 							onclick={() => {
@@ -735,12 +751,12 @@
 				</div>
 			{/if}
 		{:else}
-			<div class="border-surface-700 bg-surface-950 text-surface-300 border-2 p-6 text-sm">
+			<div class="border-surface-700 bg-surface-950 text-surface-300 min-w-0 border-2 p-6 text-sm">
 				No assets match that search yet.
 			</div>
 		{/if}
 	{:else if !allowUpload}
-		<div class="border-surface-700 bg-surface-950 text-surface-300 border-2 p-6 text-sm">
+		<div class="border-surface-700 bg-surface-950 text-surface-300 min-w-0 border-2 p-6 text-sm">
 			No archive files are currently available.
 		</div>
 	{/if}
@@ -749,16 +765,18 @@
 {#if previewAsset}
 	<dialog
 		bind:this={previewDialog}
-		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-4xl overflow-hidden border-2 border-t-4 p-0"
+		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[min(56rem,calc(100vw-2rem))] min-w-0 overflow-hidden border-2 border-t-4 p-0"
 		aria-label={`Preview ${previewAsset.fileName}`}
 		onclose={handlePreviewClose}
 	>
-		<div class="flex max-h-[90dvh] flex-col">
-			<div class="border-surface-800 flex items-start justify-between gap-4 border-b-2 p-5">
-				<div class="space-y-1">
-					<p class="m-0 text-lg font-black uppercase">{previewAsset.fileName}</p>
-					<div class="text-surface-400 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-						<span>{previewAsset.mimeType || 'file'}</span>
+		<div class="flex max-h-[90dvh] min-w-0 flex-col">
+			<div class="border-surface-800 flex min-w-0 items-start justify-between gap-4 border-b-2 p-5">
+				<div class="min-w-0 space-y-1">
+					<p class="m-0 min-w-0 text-lg font-black wrap-anywhere uppercase">
+						{previewAsset.fileName}
+					</p>
+					<div class="text-surface-400 flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs">
+						<span class="min-w-0 wrap-anywhere">{previewAsset.mimeType || 'file'}</span>
 						{#if previewAsset.sizeBytes}
 							<span>{formatSize(previewAsset.sizeBytes)}</span>
 						{/if}
@@ -768,7 +786,7 @@
 					</div>
 				</div>
 				<button
-					class="border-surface-600 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-9 items-center justify-center border-2 p-2 transition"
+					class="border-surface-600 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center border-2 p-2 transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					aria-label="Close media preview"
 					onclick={() => previewDialog?.close()}
@@ -777,10 +795,10 @@
 				</button>
 			</div>
 
-			<div class="flex-1 overflow-auto p-5">
+			<div class="min-w-0 flex-1 overflow-auto p-5">
 				{#if previewAsset.isImage}
 					<img
-						class="mx-auto max-h-[52vh] object-contain"
+						class="mx-auto max-h-[52vh] max-w-full object-contain"
 						src={previewAsset.url}
 						alt={previewAsset.isDecorative
 							? ''
@@ -788,14 +806,14 @@
 					/>
 				{:else if previewAsset.isPdf}
 					<iframe
-						class="border-surface-700 bg-surface-900 h-[60vh] w-full border-2"
+						class="border-surface-700 bg-surface-900 h-[60vh] w-full min-w-0 border-2"
 						src={previewAsset.url}
 						title={previewAsset.fileName}
 					></iframe>
 				{:else}
 					{@const PreviewIcon = getPreviewIcon(previewAsset)}
 					<div
-						class="border-surface-700 bg-surface-900 flex h-[32vh] flex-col items-center justify-center border-2 px-6 text-center"
+						class="border-surface-700 bg-surface-900 flex h-[32vh] min-w-0 flex-col items-center justify-center border-2 px-6 text-center"
 					>
 						<PreviewIcon class="h-14 w-14 opacity-65" />
 						<p class="m-0 mt-4 text-base font-bold uppercase">
@@ -808,12 +826,14 @@
 				{/if}
 
 				{#if previewAsset.sourcePath}
-					<p class="text-surface-400 m-0 mt-4 text-xs">{previewAsset.sourcePath}</p>
+					<p class="text-surface-400 m-0 mt-4 min-w-0 text-xs wrap-anywhere">
+						{previewAsset.sourcePath}
+					</p>
 				{/if}
 
 				{#if previewAsset.isImage}
-					<div class="border-surface-700 bg-surface-900 mt-4 space-y-2 border-2 p-4">
-						<div class="flex items-center justify-between gap-2">
+					<div class="border-surface-700 bg-surface-900 mt-4 min-w-0 space-y-2 border-2 p-4">
+						<div class="flex min-w-0 items-center justify-between gap-2">
 							<label
 								class="text-xs font-bold tracking-wide uppercase"
 								for={`dialog-alt-input-${previewAsset.assetKey}`}
@@ -828,7 +848,7 @@
 						</div>
 						<input
 							id={`dialog-alt-input-${previewAsset.assetKey}`}
-							class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-10 w-full border-2 px-3 text-sm disabled:opacity-50"
+							class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-10 w-full min-w-0 border-2 px-3 text-sm disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							type="text"
 							maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 							disabled={previewAsset.isDecorative}
@@ -846,11 +866,13 @@
 								void persistAssetAlt(previewAsset);
 							}}
 						/>
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<label class="flex items-center gap-2 text-xs">
+						<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+							<label
+								class="flex min-w-0 cursor-pointer items-center gap-2 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							>
 								<input
 									type="checkbox"
-									class="checkbox accent-secondary-500"
+									class="checkbox accent-secondary-500 shrink-0"
 									checked={previewAsset.isDecorative}
 									onchange={(event) => {
 										const checked = event.currentTarget.checked;
@@ -858,22 +880,25 @@
 										void persistAssetAlt(previewAsset, { isDecorative: checked });
 									}}
 								/>
-								<span>Decorative image (empty <code>alt=""</code>)</span>
+								<span class="min-w-0">Decorative image (empty <code>alt=""</code>)</span>
 							</label>
 							<button
 								type="button"
-								class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase transition disabled:opacity-50"
+								class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								disabled={previewAsset.draftingAlt || previewAsset.isDecorative}
 								onclick={() => draftAssetAlt(previewAsset)}
 							>
 								{#if previewAsset.draftingAlt}
-									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+									<IconLoader
+										class="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+										aria-hidden="true"
+									/>
 									<span
 										>Drafting…<span class="sr-only">, alt text for {previewAsset.fileName}</span
 										></span
 									>
 								{:else}
-									<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+									<IconSparkles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 									<span
 										>Draft with AI<span class="sr-only">, alt text for {previewAsset.fileName}</span
 										></span
@@ -885,7 +910,7 @@
 				{/if}
 
 				<textarea
-					class="bg-surface-900 text-surface-200 border-surface-700 mt-4 min-h-24 w-full border-2 p-3 font-mono text-xs"
+					class="bg-surface-900 text-surface-200 border-surface-700 mt-4 min-h-24 w-full min-w-0 border-2 p-3 font-mono text-xs wrap-anywhere"
 					aria-label="Markdown snippet"
 					readonly
 					value={buildSnippet(previewAsset) ||
@@ -894,27 +919,27 @@
 							: '')}></textarea>
 			</div>
 
-			<div class="border-surface-800 flex flex-wrap gap-2 border-t-2 p-5">
+			<div class="border-surface-800 flex min-w-0 flex-wrap gap-2 border-t-2 p-5">
 				<button
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-10 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-10 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					onclick={() => copySnippet(previewAsset)}
 				>
 					{#if copiedAssetId === previewAsset.assetKey}
-						<IconCheck class="h-4 w-4" aria-hidden="true" />
+						<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>Copied<span class="sr-only">, markdown for {previewAsset.fileName}</span></span>
 					{:else}
-						<IconCopy class="h-4 w-4" aria-hidden="true" />
+						<IconCopy class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>Copy markdown<span class="sr-only">, for {previewAsset.fileName}</span></span>
 					{/if}
 				</button>
 				<a
-					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					href={previewAsset.url}
 					target="_blank"
 					rel="noreferrer"
 				>
-					<IconExternalLink class="h-4 w-4" aria-hidden="true" />
+					<IconExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span>Open file<span class="sr-only">, {previewAsset.fileName}</span></span>
 				</a>
 			</div>

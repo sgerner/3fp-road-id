@@ -393,8 +393,8 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<div class="mx-auto flex w-full max-w-5xl flex-col gap-6">
-	<header class="border-primary-500 space-y-2 border-l-4 pl-4">
+<div class="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6">
+	<header class="border-primary-500 min-w-0 space-y-2 border-l-4 pl-4">
 		<h1 class="m-0 text-3xl font-black tracking-tight uppercase italic sm:text-4xl">
 			{editing ? 'Edit article' : 'Create an article'}
 		</h1>
@@ -405,7 +405,7 @@
 	</header>
 
 	<form
-		class="space-y-6"
+		class="min-w-0 space-y-6"
 		method="POST"
 		bind:this={formEl}
 		use:enhance={() => {
@@ -421,13 +421,13 @@
 		<input type="hidden" name="coverImageAlt" value={coverImageAlt} />
 
 		<section
-			class="border-surface-800 bg-surface-950 space-y-5 border-2 p-4 sm:p-7"
+			class="border-surface-800 bg-surface-950 min-w-0 space-y-5 border-2 p-4 sm:p-7"
 			aria-label="Article metadata and draft"
 		>
-			<label class="block space-y-2">
+			<label class="block min-w-0 space-y-2">
 				<span class="text-xs font-black tracking-[0.18em] uppercase">Article title</span>
 				<input
-					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-12 w-full border-2 px-3.5 text-lg font-bold"
+					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-12 w-full min-w-0 border-2 px-3.5 text-lg font-bold"
 					name="title"
 					placeholder="A clear, useful title"
 					required
@@ -435,20 +435,20 @@
 				/>
 			</label>
 
-			<label class="block space-y-2">
+			<label class="block min-w-0 space-y-2">
 				<span class="text-xs font-black tracking-[0.18em] uppercase">Short summary</span>
 				<textarea
-					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 min-h-20 w-full border-2 p-3.5 text-sm"
+					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 min-h-20 w-full min-w-0 border-2 p-3.5 text-sm"
 					name="summary"
 					placeholder="A short description for article cards and search results."
 					bind:value={summaryValue}></textarea>
 			</label>
 
-			<div class="grid gap-4 md:grid-cols-2">
-				<label class="block space-y-2">
+			<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+				<label class="block min-w-0 space-y-2">
 					<span class="text-xs font-black tracking-[0.18em] uppercase">Category</span>
 					<select
-						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm font-bold"
+						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full min-w-0 border-2 px-3 text-sm font-bold"
 						name="categoryName"
 						value={selectedCategoryName}
 						onchange={handleCategoryChange}
@@ -459,10 +459,10 @@
 					</select>
 				</label>
 
-				<label class="block space-y-2">
+				<label class="block min-w-0 space-y-2">
 					<span class="text-xs font-black tracking-[0.18em] uppercase">Subcategory</span>
 					<select
-						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm font-bold"
+						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full min-w-0 border-2 px-3 text-sm font-bold"
 						name="subcategorySlug"
 						value={selectedSubcategorySlug}
 						onchange={(event) => {
@@ -501,25 +501,25 @@
 			/>
 
 			<details
-				class="border-surface-700 bg-surface-900 border-2"
+				class="border-surface-700 bg-surface-900 min-w-0 border-2"
 				open={Boolean(values.slug || coverImageUrl || !learnMediaAvailable)}
 			>
 				<summary
-					class="hover:bg-surface-800 flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase transition [&::-webkit-details-marker]:hidden"
+					class="hover:bg-surface-800 flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&::-webkit-details-marker]:hidden"
 				>
-					<span
+					<span class="min-w-0 wrap-anywhere"
 						>Cover art & custom URL slug <span class="font-normal opacity-70">(optional)</span
 						></span
 					>
-					<IconChevronDown class="h-4 w-4 shrink-0" />
+					<IconChevronDown class="h-4 w-4 shrink-0" aria-hidden="true" />
 				</summary>
-				<div class="border-surface-800 space-y-5 border-t-2 p-4 sm:p-5">
-					<label class="block space-y-2">
+				<div class="border-surface-800 min-w-0 space-y-5 border-t-2 p-4 sm:p-5">
+					<label class="block min-w-0 space-y-2">
 						<span class="text-xs font-black tracking-[0.18em] uppercase">
 							Custom URL slug <span class="font-normal opacity-65">(optional)</span>
 						</span>
 						<input
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-11 w-full min-w-0 border-2 px-3 text-sm"
 							name="slug"
 							placeholder="generated-from-title"
 							value={values.slug || ''}
@@ -559,61 +559,94 @@
 				</div>
 			</details>
 
-			<LearnMediaUploader
-				articleId={article?.id}
-				uploaded={mergedAssets}
-				allowUpload={learnMediaAvailable}
-				heading={learnMediaAvailable
-					? 'Photos, files, and attachments'
-					: 'Archive files & attachments'}
-				description={!learnMediaAvailable
-					? 'Browse and insert repository-backed safety manuals, templates, and graphics while file uploads are paused.'
-					: editing
-						? 'Select files to upload automatically, insert media into the draft, or reuse recent uploads.'
-						: 'Select files to upload automatically and insert images or attachments before publishing.'}
-				getContext={buildContext}
-				onAssetsUploaded={handleAssetsUploaded}
-				onUploadingChange={(uploading) => (mediaUploading = uploading)}
-				onInsertMedia={handleInsertMedia}
-				onInsertSnippet={(snippet) => editorApi?.insertSnippet?.(snippet) ?? false}
-			/>
-
-			{#if form?.error}
-				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-sm font-bold" role="alert">
-					{form.error}
-				</p>
-			{/if}
-
-			<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t-2 pt-5">
-				<button
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.18em] uppercase transition disabled:opacity-50"
-					type="submit"
-					disabled={!editorReady || saving || mediaUploading || coverUploading}
+			<details
+				class="border-surface-700 bg-surface-900 min-w-0 border-2"
+				open={extraUploadedAssets.length > 0}
+			>
+				<summary
+					class="hover:bg-surface-800 flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&::-webkit-details-marker]:hidden"
 				>
-					{#if saving}
-						Saving…
-					{:else if mediaUploading || coverUploading}
-						Uploading media…
-					{:else if !editorReady}
-						Preparing editor…
-					{:else if editing}
-						<IconPencil class="h-4 w-4" /> Save changes
-					{:else}
-						<IconBookPlus class="h-4 w-4" /> Publish article
-					{/if}
-				</button>
-				<a
-					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center border-2 px-5 py-3 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
-					href={editing ? `/learn/${article?.slug}` : '/learn'}
-				>
-					Cancel
-				</a>
-				<p class="text-surface-400 m-0 basis-full text-xs leading-5">
+					<span class="min-w-0 wrap-anywhere">
+						{learnMediaAvailable ? 'Photos, files, and attachments' : 'Archive files & attachments'}
+						<span class="font-normal opacity-70">
+							({mergedAssets.length}
+							{mergedAssets.length === 1 ? 'file' : 'files'})
+						</span>
+					</span>
+					<IconChevronDown class="h-4 w-4 shrink-0" aria-hidden="true" />
+				</summary>
+				<div class="border-surface-800 min-w-0 border-t-2 p-2 sm:p-4">
+					<LearnMediaUploader
+						articleId={article?.id}
+						uploaded={mergedAssets}
+						allowUpload={learnMediaAvailable}
+						heading={learnMediaAvailable
+							? 'Photos, files, and attachments'
+							: 'Archive files & attachments'}
+						description={!learnMediaAvailable
+							? 'Browse and insert repository-backed safety manuals, templates, and graphics while file uploads are paused.'
+							: editing
+								? 'Select files to upload automatically, insert media into the draft, or reuse recent uploads.'
+								: 'Select files to upload automatically and insert images or attachments before publishing.'}
+						getContext={buildContext}
+						onAssetsUploaded={handleAssetsUploaded}
+						onUploadingChange={(uploading) => (mediaUploading = uploading)}
+						onInsertMedia={handleInsertMedia}
+						onInsertSnippet={(snippet) => editorApi?.insertSnippet?.(snippet) ?? false}
+					/>
+				</div>
+			</details>
+		</section>
+
+		{#if form?.error}
+			<p
+				class="bg-tertiary-500 text-surface-950 m-0 min-w-0 px-4 py-3 text-sm font-bold wrap-anywhere"
+				role="alert"
+			>
+				{form.error}
+			</p>
+		{/if}
+
+		<div
+			id="learn-authoring-action-bar"
+			class="border-primary-500 bg-surface-950 text-surface-50 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4"
+		>
+			<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:gap-3">
+				<p class="text-surface-400 m-0 hidden min-w-0 flex-1 text-xs leading-5 sm:block">
 					{editing
 						? 'Saving updates the live article and keeps the previous version in its history.'
 						: 'New articles publish immediately and link any uploaded attachments.'}
 				</p>
+				<div
+					class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:gap-3"
+				>
+					<button
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 px-3 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition disabled:opacity-50 sm:flex-initial sm:px-6 sm:py-3 sm:tracking-[0.18em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						type="submit"
+						disabled={!editorReady || saving || mediaUploading || coverUploading}
+					>
+						{#if saving}
+							<span>Saving…</span>
+						{:else if mediaUploading || coverUploading}
+							<span>Uploading media…</span>
+						{:else if !editorReady}
+							<span>Preparing editor…</span>
+						{:else if editing}
+							<IconPencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>Save changes</span>
+						{:else}
+							<IconBookPlus class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>Publish article</span>
+						{/if}
+					</button>
+					<a
+						class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center justify-center border-2 px-3.5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline sm:px-5 sm:py-3 sm:tracking-[0.18em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						href={editing ? `/learn/${article?.slug}` : '/learn'}
+					>
+						Cancel
+					</a>
+				</div>
 			</div>
-		</section>
+		</div>
 	</form>
 </div>
