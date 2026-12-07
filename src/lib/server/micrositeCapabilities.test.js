@@ -641,7 +641,7 @@ test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[
 		'/volunteer/groups/mesa-velo'
 	);
 
-	// 5. Custom button_url on volunteer block (e.g. TBAG /biketempe/take-action -> /join) is preserved
+	// 5. Custom button_url on volunteer block is preserved even without active shifts
 	const tbagConfig = buildTempeBicycleActionGroupSite({
 		name: 'Tempe Bicycle Action Group',
 		city: 'Tempe',
@@ -649,10 +649,13 @@ test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[
 	});
 	const takeActionPage = tbagConfig.site_pages.find((page) => page.slug === 'take-action');
 	assert.ok(takeActionPage);
-	const tbagVolunteerBlock = takeActionPage.blocks.find((block) => block.type === 'volunteer');
-	assert.ok(tbagVolunteerBlock);
+	const customVolunteerBlock = {
+		type: 'volunteer',
+		button_label: 'Join the email list',
+		button_url: '/join'
+	};
 	assert.equal(
-		resolveMicrositeActionHref(tbagVolunteerBlock, {
+		resolveMicrositeActionHref(customVolunteerBlock, {
 			site: {
 				group: {
 					slug: 'tempe-bicycle-action-group',

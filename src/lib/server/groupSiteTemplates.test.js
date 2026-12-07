@@ -118,12 +118,9 @@ test('TBAG receives a focused advocacy site with a compact navigation', () => {
 			.blocks.find((block) => block.type === 'gallery').gallery_source_page,
 		'cyclists-feat'
 	);
-	assert.equal(
-		config.site_pages
-			.find((page) => page.slug === 'take-action')
-			.blocks.find((block) => block.type === 'volunteer').button_url,
-		TBAG_INTERNAL_ROUTES.join
-	);
+	const takeActionPage = config.site_pages.find((page) => page.slug === 'take-action');
+	assert.equal(takeActionPage.blocks[0].button_url, '#email-signup');
+	assert.equal(takeActionPage.blocks.find((block) => block.type === 'volunteer').button_url, '');
 	assert.equal(config.site_pages.find((page) => page.slug === 'board').show_in_nav, false);
 	assert.equal(
 		config.site_pages.find((page) => page.slug === 'general').blocks[0].button_url,

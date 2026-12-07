@@ -2376,8 +2376,8 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 						);
 					}
 					assert.ok(
-						homeMetrics.factLinks.length >= 2,
-						`Expected >=2 .about-fact-link anchors on ${themeEntry.label}/${heroStyle}`
+						homeMetrics.factLinks.length >= 1,
+						`Expected >=1 .about-fact-link anchor on ${themeEntry.label}/${heroStyle}`
 					);
 					for (const link of homeMetrics.factLinks) {
 						assert.ok(
@@ -3010,8 +3010,8 @@ test('Playwright verifies microsite header anchor offsets, focusScrollTarget law
 				)
 			};
 		});
-		assert.equal(singleLinkDesktopNav.visiblePrimaryNavCount, 1);
-		assert.deepEqual(singleLinkDesktopNav.links, ['Home']);
+		assert.equal(singleLinkDesktopNav.visiblePrimaryNavCount, 0);
+		assert.deepEqual(singleLinkDesktopNav.links, []);
 
 		await page.setViewportSize({ width: 390, height: 844 });
 		await gotoShellReady('/3feetplease');

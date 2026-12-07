@@ -384,7 +384,14 @@ test('loadGroupMicrosite prefixes path-mounted TBAG link assets and preserves un
 							return Promise.resolve({ data: tbagConfig, error: null });
 						}
 						if (state.table === 'donation_accounts') {
-							return Promise.resolve({ data: { is_connected: true }, error: null });
+							return Promise.resolve({
+								data: {
+									is_connected: true,
+									stripe_account_id: 'acct_tbag_test',
+									charges_enabled: true
+								},
+								error: null
+							});
 						}
 						return Promise.resolve({ data: null, error: null });
 					},

@@ -77,7 +77,8 @@ export const load = async ({ params, cookies, url }) => {
 	const basePath = normalizedMicrositeSlug ? `/${encodeURIComponent(normalizedMicrositeSlug)}` : '';
 	const buckets = scopeGroupAssetBuckets(rawBuckets, {
 		basePath,
-		internalizeTbag: Boolean(normalizedMicrositeSlug)
+		internalizeTbag: Boolean(normalizedMicrositeSlug),
+		excludeUnavailable: false
 	});
 	const bucketsWithAssets = buckets.filter((bucket) => bucket.asset_count > 0);
 	if (!bucketsWithAssets.length) throw error(404, 'No shared assets found for this group.');

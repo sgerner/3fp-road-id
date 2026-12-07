@@ -1,8 +1,15 @@
+import { redirect } from '@sveltejs/kit';
 import { parseGroupAssetSearchParams } from '#lib/groups/assets';
-import { parseMicrositeResourceFilterState } from '#lib/microsites/capabilities';
+import {
+	hasUsableMicrositeResources,
+	parseMicrositeResourceFilterState
+} from '#lib/microsites/capabilities';
 
 export const load = async ({ parent, url }) => {
 	const { site } = await parent();
+	if (!hasUsableMicrositeResources(site?.assetBuckets)) {
+		throw redirect(307, site?.basePath || '/');
+	}
 	const parsed = parseGroupAssetSearchParams(url?.searchParams, {
 		defaultCategory: 'all',
 		allowedCategories: ['all', 'files', 'links']

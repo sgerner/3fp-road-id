@@ -8,7 +8,12 @@ import {
 
 const SHOP_URL = 'https://store.voler.com/collections/collection-3-feet-please';
 
-export const THREE_FEET_PLEASE_SITE_REVISION = '2026-12-05-updates-nav-v1';
+export const THREE_FEET_PLEASE_SITE_REVISION = '2026-12-07-home-laws-nav-v2';
+
+export const THREE_FEET_PLEASE_LEGACY_HOSTNAMES = Object.freeze([
+	'3feetplease.org',
+	'www.3feetplease.org'
+]);
 
 export const THREE_FEET_PLEASE_COLORS = Object.freeze({
 	primary: '#C4D32D',
@@ -19,6 +24,37 @@ export const THREE_FEET_PLEASE_COLORS = Object.freeze({
 
 function cleanText(value) {
 	return value === null || value === undefined ? '' : String(value).trim();
+}
+
+/**
+ * @param {any} value
+ */
+export function isThreeFeetPleaseLegacyUrl(value) {
+	const raw = cleanText(value);
+	if (!raw) return false;
+	try {
+		const parsed = new URL(raw);
+		return THREE_FEET_PLEASE_LEGACY_HOSTNAMES.includes(parsed.hostname.toLowerCase());
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * @param {any} value
+ */
+export function mapThreeFeetPleaseLegacyUrl(value) {
+	const raw = cleanText(value);
+	if (!raw || !isThreeFeetPleaseLegacyUrl(raw)) return raw;
+	try {
+		const parsed = new URL(raw);
+		const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+		const search = parsed.search || '';
+		const hash = parsed.hash || '';
+		return `${pathname}${search}${hash}`;
+	} catch {
+		return raw;
+	}
 }
 
 /**
@@ -49,7 +85,8 @@ function buildThreeFeetPleaseNavigation(pages) {
 				{ id: 'page:page-advocacy', label: 'Advocacy', placement: 'primary' },
 				{ id: 'page:page-involved', label: 'Get Involved', placement: 'primary' },
 				{ id: 'page:page-about', label: 'About', placement: 'more' },
-				{ id: 'special:updates', label: 'News', placement: 'more' }
+				{ id: 'special:updates', label: 'News', placement: 'more' },
+				{ id: 'special:resources', label: 'Resources', placement: 'hidden' }
 			]
 		},
 		{ pages }
@@ -67,19 +104,46 @@ export function ensureThreeFeetPleasePages(pages = []) {
 			(entry) => !(entry && !entry.is_home && (entry.id === 'page-news' || entry.slug === 'news'))
 		)
 		.map((entry) => {
-			if (!entry?.is_home) return entry;
-			const nextBlocks = (entry.blocks || []).filter(
-				(candidate) =>
-					!(
-						candidate?.type === 'call_to_action' &&
-						cleanText(candidate.button_url) === 'https://3fp.org' &&
-						cleanText(candidate.button_label) === 'Explore 3fp.org'
-					)
-			);
+			const scopedBlocks = (entry?.blocks || [])
+				.filter(
+					(candidate) =>
+						!(
+							entry?.is_home &&
+							candidate?.type === 'call_to_action' &&
+							cleanText(candidate.button_url) === 'https://3fp.org' &&
+							cleanText(candidate.button_label) === 'Explore 3fp.org'
+						)
+				)
+				.map((candidate) => {
+					if (!candidate || typeof candidate !== 'object') return candidate;
+					let nextBlock = candidate;
+					if (
+						entry?.is_home &&
+						candidate.type === 'hero' &&
+						(!cleanText(candidate.button_url) || cleanText(candidate.button_url) === '/safety-tips')
+					) {
+						nextBlock = {
+							...nextBlock,
+							button_label:
+								!cleanText(candidate.button_label) ||
+								cleanText(candidate.button_label) === 'Explore safety resources'
+									? 'Check state passing laws'
+									: candidate.button_label,
+							button_url: '/laws'
+						};
+					}
+					if (isThreeFeetPleaseLegacyUrl(nextBlock.button_url)) {
+						nextBlock = {
+							...nextBlock,
+							button_url: mapThreeFeetPleaseLegacyUrl(nextBlock.button_url)
+						};
+					}
+					return nextBlock;
+				});
 			return {
 				...entry,
-				source_revision: THREE_FEET_PLEASE_SITE_REVISION,
-				blocks: nextBlocks
+				...(entry?.is_home ? { source_revision: THREE_FEET_PLEASE_SITE_REVISION } : {}),
+				blocks: scopedBlocks
 			};
 		});
 
@@ -87,18 +151,28 @@ export function ensureThreeFeetPleasePages(pages = []) {
 		? filteredPages[0].navigation.items.filter((item) => item?.id !== 'page:page-news')
 		: [];
 	const nextNavItems = existingItems.length
-		? existingItems.map((item) =>
-				item.id === 'special:updates'
-					? {
-							...item,
-							label: item.label && item.label !== 'Updates' ? item.label : 'News',
-							placement: item.placement === 'hidden' ? 'more' : item.placement
-						}
-					: item
-			)
+		? existingItems.map((item) => {
+				if (item.id === 'special:updates') {
+					return {
+						...item,
+						label: item.label && item.label !== 'Updates' ? item.label : 'News',
+						placement: item.placement === 'hidden' ? 'more' : item.placement
+					};
+				}
+				if (item.id === 'special:resources') {
+					return {
+						...item,
+						placement: 'hidden'
+					};
+				}
+				return item;
+			})
 		: buildThreeFeetPleaseNavigation(filteredPages).items;
 	if (!nextNavItems.some((item) => item.id === 'special:updates')) {
 		nextNavItems.push({ id: 'special:updates', label: 'News', placement: 'more' });
+	}
+	if (!nextNavItems.some((item) => item.id === 'special:resources')) {
+		nextNavItems.push({ id: 'special:resources', label: 'Resources', placement: 'hidden' });
 	}
 	filteredPages[0] = {
 		...filteredPages[0],
@@ -122,8 +196,8 @@ export function buildThreeFeetPleaseSite({ group = {}, currentConfig = {} } = {}
 				block('hero', {
 					eyebrow: 'The law: 3ft between cars & bikes',
 					title: 'Making roads safer for cyclists',
-					button_label: 'Explore safety resources',
-					button_url: '/safety-tips'
+					button_label: 'Check state passing laws',
+					button_url: '/laws'
 				}),
 				block('call_to_action', {
 					eyebrow: 'One road. Shared responsibility.',

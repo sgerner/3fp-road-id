@@ -24,7 +24,6 @@
 		formatContactValue,
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks';
-	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
 	import { getGroupSiteBlockTone } from '#lib/microsites/blocks';
@@ -62,7 +61,7 @@
 	const group = $derived(site.group);
 	const heroCoverAlt = $derived(resolveGroupCoverAlt(group, group?.name || 'Cycling Group'));
 	/** @type {any} */
-	const groupWebsiteUrl = $derived(safeNavigationUrl(group?.website_url));
+	const groupWebsiteUrl = $derived(capabilities.externalWebsiteUrl || '');
 	/** @type {any} */
 	const config = $derived(site.siteConfig);
 	/** @type {any} */
@@ -699,9 +698,7 @@
 			];
 		}
 		if (isAdvocacySite && currentPage?.is_home) {
-			return [
-				{ label: 'Explore safety resources', href: siteChildHref('/safety-tips'), external: false }
-			];
+			return [{ label: 'Check state passing laws', href: siteChildHref('/laws'), external: false }];
 		}
 		if (!currentPage?.is_home) return [];
 		return (site.actions || []).filter(
@@ -714,6 +711,41 @@
 				})
 		);
 	});
+	/**
+	 * @param {any} href
+	 */
+	function normalizeComparableHref(href) {
+		const raw = String(href || '').trim();
+		if (!raw) return '';
+		if (/^(?:mailto|tel):/i.test(raw)) {
+			return raw.toLowerCase();
+		}
+		try {
+			const parsed = new URL(raw, page.url.origin);
+			const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+			return `${parsed.origin.toLowerCase()}${normalizedPath}${parsed.search}${parsed.hash}`.toLowerCase();
+		} catch {
+			return raw.replace(/\/+$/, '').toLowerCase();
+		}
+	}
+	const heroActionHrefs = $derived(
+		new Set(heroActions.map((action) => normalizeComparableHref(action?.href)).filter(Boolean))
+	);
+	/** @type {any} */
+	const displayedContactLinks = $derived(
+		contactLinks.filter((link) => {
+			const normalized = normalizeComparableHref(link?.href);
+			return !normalized || !heroActionHrefs.has(normalized);
+		})
+	);
+	const hasVisibleContactSection = $derived(
+		pageBlocks.some((candidate) => candidate?.type === 'contact' && candidate.enabled !== false) &&
+			displayedContactLinks.length > 0
+	);
+	const showAboutFactsContactCells = $derived(!hasVisibleContactSection);
+	const firstEmailSignupBlockIndex = $derived(
+		pageBlocks.findIndex((candidate) => candidate?.type === 'email_signup')
+	);
 	/**
 	 * @param {any} link
 	 */
@@ -1546,7 +1578,7 @@ ABOUT — Comprehensive group profile
 								</div>
 							{/if}
 
-							{#if groupWebsiteUrl && !isTbagSite}
+							{#if showAboutFactsContactCells && groupWebsiteUrl && !isTbagSite && !heroActionHrefs.has(normalizeComparableHref(groupWebsiteUrl))}
 								<div class="about-fact">
 									<p class="about-fact-label">Website</p>
 									<a
@@ -1563,7 +1595,7 @@ ABOUT — Comprehensive group profile
 								</div>
 							{/if}
 
-							{#if group?.public_contact_email}
+							{#if showAboutFactsContactCells && group?.public_contact_email && !heroActionHrefs.has(normalizeComparableHref(`mailto:${group.public_contact_email}`))}
 								<div class="about-fact">
 									<p class="about-fact-label">Email</p>
 									<a href="mailto:{group.public_contact_email}" class="about-fact-link">
@@ -1573,7 +1605,7 @@ ABOUT — Comprehensive group profile
 								</div>
 							{/if}
 
-							{#if group?.public_phone_number}
+							{#if showAboutFactsContactCells && group?.public_phone_number && !heroActionHrefs.has(normalizeComparableHref(`tel:${group.public_phone_number}`))}
 								<div class="about-fact">
 									<p class="about-fact-label">Phone</p>
 									<a href="tel:{group.public_phone_number}" class="about-fact-link">
@@ -1908,7 +1940,7 @@ DONATE — Quick donation widget (optional)
 			<!-- ═══════════════════════════════════════════════════════════
 NEW RIDER NOTE — Helpful for newcomers (optional)
 ═══════════════════════════════════════════════════════════ -->
-		{:else if block.type === 'contact' && contactLinks.length}
+		{:else if block.type === 'contact' && displayedContactLinks.length}
 			<section
 				class="contact-section"
 				id="contact"
@@ -1932,7 +1964,7 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 						</div>
 					</div>
 					<div class="contact-links">
-						{#each contactLinks as link}
+						{#each displayedContactLinks as link}
 							{@const ContactIcon = CONTACT_ICON_MAP[link.key] || IconMapPin}
 							<a
 								href={link.href}
@@ -2039,8 +2071,11 @@ SPONSORS — Community partners showcase
 					</div>
 				</div>
 			</section>
-		{:else if (block.type === 'text' || actionBlockTypes.includes(block.type)) && (block.type !== 'updates' || capabilities.hasNewsPosts)}
+		{:else if (block.type === 'text' || actionBlockTypes.includes(block.type)) && (block.type !== 'updates' || capabilities.hasNewsPosts) && !(block.id === 'site-tbag-donate' && !capabilities.hasDonation)}
 			<section
+				id={block.type === 'email_signup' && blockIndex === firstEmailSignupBlockIndex
+					? 'email-signup'
+					: undefined}
 				class="custom-content-section {actionBlockTypes.includes(block.type)
 					? `custom-callout-section callout-tone-${getGroupSiteBlockTone(block.type, blockIndex)}`
 					: ''}"
