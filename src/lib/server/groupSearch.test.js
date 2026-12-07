@@ -384,6 +384,9 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 						state.range = [from, to];
 						return builder;
 					},
+					limit() {
+						return builder;
+					},
 					then(resolve, reject) {
 						recordedQueries.push({ ...state });
 						const execute = () => {
@@ -402,7 +405,7 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 								return { data: [], error: null };
 							}
 							if (table === 'groups') {
-								if (state.columns === 'country, state_region') {
+								if (state.columns.includes('zip_code')) {
 									if (statsError) {
 										return { data: null, error: statsError, count: null };
 									}
@@ -502,7 +505,11 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 	assert.equal(statsRes.regionCount, 3);
 	assert.ok(
 		statsClient.recordedQueries.some(
-			(q) => q.table === 'groups' && q.columns === 'country, state_region'
+			(q) =>
+				q.table === 'groups' &&
+				q.columns.includes('zip_code') &&
+				q.columns.includes('country') &&
+				q.columns.includes('state_region')
 		)
 	);
 	assert.ok(
