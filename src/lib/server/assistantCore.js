@@ -1978,7 +1978,6 @@ function buildDeterministicReply({
 	invokedSearchToolCount = 0
 } = {}) {
 	const routeUrl = navigationTarget?.url || '';
-	const lowerQuestion = safeTrim(latestUserMessage).toLowerCase();
 	const matchedDirectPlan = classifyDeterministicPlan([
 		{ role: 'user', content: latestUserMessage }
 	]);
