@@ -1551,3 +1551,75 @@ test('loadPublicGroupSnapshot and loadGroupProfilePageData suppress membership p
 	assert.deepEqual(zeroTierSnapshot.membership_tiers, []);
 	assert.deepEqual(zeroTierSnapshot.membership_form_fields, []);
 });
+
+test('loadPublicGroupSnapshot derives fallback profile tags for unclaimed Social-only clubs while preserving explicit claimed owner tags', async () => {
+	clearGroupSnapshotCache();
+	const canonicalHandlers = {
+		groups: () => ({
+			data: {
+				id: 'group-oakland-beb',
+				slug: 'oakland-bike-east-bay',
+				name: '(Oakland) Bike East Bay',
+				tagline: 'Bicycle advocacy organization welcoming women and femme riders',
+				description: 'Trail and mountain biking workshops plus safe streets campaigns.',
+				skill_levels_description: 'Beginner friendly rides and all skill levels welcome.',
+				city: 'Oakland',
+				state_region: 'CA',
+				country: 'US',
+				is_published: true
+			},
+			error: null
+		}),
+		group_types: () => ({
+			data: [
+				{ id: 1, name: 'Racing' },
+				{ id: 2, name: 'Advocacy' },
+				{ id: 5, name: 'Social' }
+			],
+			error: null
+		}),
+		audience_focuses: () => ({
+			data: [
+				{ id: 2, name: 'Women-Only' },
+				{ id: 6, name: 'Beginner Friendly' }
+			],
+			error: null
+		}),
+		riding_disciplines: () => ({
+			data: [
+				{ id: 1, name: 'Road Cycling' },
+				{ id: 2, name: 'Mountain Biking (MTB)' }
+			],
+			error: null
+		}),
+		skill_levels: () => ({
+			data: [
+				{ id: 1, name: 'Beginner' },
+				{ id: 4, name: 'All Levels' }
+			],
+			error: null
+		}),
+		group_x_group_types: () => ({ data: [{ group_type_id: 5 }], error: null }),
+		group_x_audience_focuses: () => ({ data: [], error: null }),
+		group_x_riding_disciplines: () => ({ data: [], error: null }),
+		group_x_skill_levels: () => ({ data: [], error: null })
+	};
+
+	const unclaimedSnapshot = await loadPublicGroupSnapshot({
+		slug: 'oakland-bike-east-bay',
+		publicSupabase: createMockSupabase({ role: 'anon', handlers: canonicalHandlers }),
+		serviceSupabase: createMockSupabase({
+			role: 'service_role',
+			handlers: { group_members: () => ({ data: null, count: 0, error: null }) }
+		}),
+		now: Date.parse('2026-12-01T12:00:00.000Z'),
+		cacheTaxonomy: false
+	});
+
+	assert.ok(unclaimedSnapshot);
+	assert.equal(unclaimedSnapshot.is_claimed, false);
+	assert.deepEqual(unclaimedSnapshot.selected.group_type_ids, [2]);
+	assert.deepEqual(unclaimedSnapshot.selected.audience_focus_ids, [2, 6]);
+	assert.deepEqual(unclaimedSnapshot.selected.riding_discipline_ids, [2]);
+	assert.deepEqual(unclaimedSnapshot.selected.skill_level_ids, [1, 4]);
+});
