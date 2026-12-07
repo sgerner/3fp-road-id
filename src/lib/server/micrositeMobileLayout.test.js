@@ -751,12 +751,13 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 		assert.ok(rendered.body.includes(`href="mailto:${LONG_EMAIL}"`));
 	}
 
-	// Gradient fallback when cover_photo_url and logo_url are absent
+	// Gradient cover and monogram logo fallback when cover_photo_url and logo_url are absent
 	const fallbackRendered = render(MicrositePage, {
 		props: { data: buildMicrositeFixture({ heroStyle: 'immersive', withMedia: false }) }
 	});
 	assert.match(fallbackRendered.body, /from-primary-500\/30/);
-	assert.match(fallbackRendered.body, /from-primary-500 to-secondary-500/);
+	assert.match(fallbackRendered.body, /bg-primary-500 text-primary-contrast-500/);
+	assert.match(fallbackRendered.body, />R<\/span>/);
 
 	// TBAG keeps compact grid modifier class
 	const tbagRendered = render(MicrositePage, {
