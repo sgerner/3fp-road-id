@@ -3,6 +3,7 @@ import { getActivityClient } from '#lib/server/activities';
 import { enforceRateLimit, readJsonBody } from '#lib/server/security';
 import {
 	canManageSmsThread,
+	formatSmsRejectionReason,
 	getSmsServiceClient,
 	enqueueSms,
 	normalizeSmsOutboxThreadMessage,
@@ -73,7 +74,7 @@ export async function POST(event) {
 
 		if (!result.queued && !result.duplicate) {
 			return json(
-				{ error: `This SMS was not queued (${result.reason || 'not available'}).` },
+				{ error: formatSmsRejectionReason(result.reason, { kind }) },
 				{ status: result.reason === 'daily_limit' ? 429 : 409 }
 			);
 		}

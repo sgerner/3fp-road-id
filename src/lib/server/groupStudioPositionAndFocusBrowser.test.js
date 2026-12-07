@@ -1,0 +1,582 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { newEmailBlock } from '../groups/emailEditor.js';
+import { syncSiteConfigWithCoreGroup } from '../groups/presenceStudio.js';
+import { createGroupSiteBlock } from '../microsites/blocks.js';
+import { buildDefaultGroupSiteConfig } from '../microsites/config.js';
+import { createGroupSitePage, normalizeGroupSitePages } from '../microsites/pages.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+const CAPTURE_SCREENSHOTS = process.env.CAPTURE_STUDIO_SCREENSHOTS === '1';
+
+async function launchChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
+			return null;
+		}
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+function buildPresenceFixture() {
+	const group = {
+		id: 'group-tbag',
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'tbag',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Advocating for protected bike lanes and community rides.',
+		description: 'Local cyclists partnering for safer streets across Tempe.',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		zip_code: '85281',
+		logo_url: '',
+		cover_photo_url: '',
+		website_url: 'https://tbag.example.org',
+		public_contact_email: 'hello@tbag.example.org',
+		social_links: {}
+	};
+	const defaultSiteConfig = buildDefaultGroupSiteConfig(group);
+	const customPages = normalizeGroupSitePages(
+		[
+			...defaultSiteConfig.site_pages,
+			createGroupSitePage({
+				id: 'routes',
+				title: 'Routes',
+				nav_label: 'Routes',
+				slug: 'routes',
+				description: 'Weekly group routes.'
+			}),
+			createGroupSitePage({
+				id: 'advocacy',
+				title: 'Advocacy',
+				nav_label: 'Advocacy',
+				slug: 'advocacy',
+				description: 'Bike lane initiatives.'
+			})
+		],
+		{ homeBlocks: defaultSiteConfig.page_blocks }
+	);
+	const siteConfig = syncSiteConfigWithCoreGroup(
+		{
+			...defaultSiteConfig,
+			site_pages: customPages
+		},
+		group
+	);
+	return {
+		group,
+		is_admin: false,
+		can_manage_social: false,
+		sponsorship_requests: [],
+		group_types: [{ id: 1, name: 'Advocacy' }],
+		audience_focuses: [{ id: 1, name: 'All Riders' }],
+		riding_disciplines: [{ id: 1, name: 'Urban' }],
+		skill_levels: [{ id: 1, name: 'Casual' }],
+		selected: {
+			group_type_ids: [1],
+			audience_focus_ids: [1],
+			riding_discipline_ids: [1],
+			skill_level_ids: [1]
+		},
+		owners: [{ user_id: 'owner-1', email: 'owner@tbag.example.org' }],
+		donation_account: null,
+		membership_billing_guard: { active_tier_count: 0 },
+		stripe_status: '',
+		stripe_reason: '',
+		current_user_id: 'owner-1',
+		current_profile: { user_id: 'owner-1', email: 'owner@tbag.example.org', admin: false },
+		turnstileEnabled: false,
+		customDomainIngressEnabled: false,
+		micrositeSlug: 'tbag',
+		availableGroups: [
+			{
+				id: group.id,
+				slug: group.slug,
+				name: group.name,
+				city: group.city,
+				state_region: group.state_region
+			}
+		],
+		groupTypeNames: ['Advocacy'],
+		recommendedSiteTemplateId: 'community',
+		siteConfig,
+		defaultSiteConfig,
+		previewPath: '/tbag',
+		directoryPreviewPath: `/groups/${group.slug}`,
+		liveUrl: 'https://3fp.org/tbag',
+		directoryUrl: `https://3fp.org/groups/${group.slug}`,
+		initialView: 'builder',
+		saved: '',
+		generated: '',
+		reset: ''
+	};
+}
+
+/** @type {any} */
+let harness = null;
+
+before(async () => {
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/groups/tempe-bicycle-action-group/manage/presence');
+				},
+				data: { turnstileEnabled: false }
+			};
+		`,
+		'$app/forms': `export function enhance() { return { destroy() {} }; }`,
+		'$app/navigation': `
+			export function beforeNavigate() {}
+			export function afterNavigate() {}
+			export async function refreshAll() {}
+			export function replaceState(url) {
+				if (typeof history !== 'undefined' && url) history.replaceState(history.state, '', String(url));
+			}
+			export async function goto(url) {
+				if (typeof history !== 'undefined' && url) history.replaceState(history.state, '', String(url));
+			}
+		`,
+		'$app/env': `export const browser = typeof window !== 'undefined'; export const dev = false; export const building = false;`,
+		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'virtual:SiteEditorHost.svelte': `
+			<script>
+				import GroupSiteBlockEditor from '/src/lib/components/groups/GroupSiteBlockEditor.svelte';
+				let { initialBlocks, config, group } = $props();
+				let blocks = $state(structuredClone(initialBlocks));
+			</script>
+			<div class="p-4">
+				<GroupSiteBlockEditor
+					{blocks}
+					{config}
+					{group}
+					onchange={(next) => {
+						blocks = next;
+						window.__SITE_BLOCKS = next;
+					}}
+				/>
+			</div>
+		`,
+		'virtual:EmailCanvasHost.svelte': `
+			<script>
+				import GroupEmailCanvas from '/src/lib/components/groups/GroupEmailCanvas.svelte';
+				let { initialBlocks, groupName } = $props();
+			</script>
+			<div class="p-4">
+				<GroupEmailCanvas
+					blocks={initialBlocks}
+					{groupName}
+					onchange={(next) => {
+						window.__EMAIL_BLOCKS = next;
+					}}
+				/>
+			</div>
+		`,
+		'virtual:PresenceHost.svelte': `
+			<script>
+				import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+				let { data } = $props();
+			</script>
+			<PresenceStudioPage {data} form={null} />
+		`,
+		'virtual:studio-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import EmailCanvasHost from 'virtual:EmailCanvasHost.svelte';
+			import SiteEditorHost from 'virtual:SiteEditorHost.svelte';
+			import PresenceHost from 'virtual:PresenceHost.svelte';
+
+			const mode = window.__HARNESS_MODE;
+			const target = document.getElementById('app');
+			if (mode === 'email') {
+				window.__EMAIL_BLOCKS = window.__FIXTURE_DATA.initialBlocks;
+				mount(EmailCanvasHost, { target, props: window.__FIXTURE_DATA });
+			} else if (mode === 'site') {
+				window.__SITE_BLOCKS = window.__FIXTURE_DATA.initialBlocks;
+				mount(SiteEditorHost, { target, props: window.__FIXTURE_DATA });
+			} else if (mode === 'presence') {
+				mount(PresenceHost, { target, props: { data: window.__FIXTURE_DATA } });
+			}
+			window.__TEST_READY = true;
+		`
+	};
+
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
+	let handleRequest = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Starting');
+	};
+	const server = http.createServer((req, res) => handleRequest(req, res));
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') throw new Error('Expected TCP server address');
+
+	const tempCacheDir = mkdtempSync(join(tmpdir(), 'vite-studio-position-focus-'));
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: tempCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: { alias: { '#lib': resolve(ROOT_DIR, 'src/lib') } },
+		plugins: [
+			{
+				name: 'studio-position-focus-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server } }
+	});
+
+	const fixtures = new Map();
+	let nextId = 1;
+	const registerFixture = (mode, payload) => {
+		const id = String(nextId++);
+		fixtures.set(id, { mode, payload });
+		return id;
+	};
+
+	handleRequest = (req, res) => {
+		const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${address.port}`);
+		if (reqUrl.pathname === '/fixture') {
+			const entry = fixtures.get(reqUrl.searchParams.get('id') || '');
+			if (!entry) {
+				res.statusCode = 404;
+				res.end('Not found');
+				return;
+			}
+			res.setHeader('Content-Type', 'text/html; charset=utf-8');
+			res.end(`<!doctype html>
+<html lang="en" class="dark" data-theme="3fp">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
+<body class="bg-surface-950 text-surface-50">
+<div id="app"></div>
+<script>
+window.__HARNESS_MODE = ${JSON.stringify(entry.mode)};
+window.__FIXTURE_DATA = ${JSON.stringify(entry.payload)};
+</script>
+<script type="module" src="/@id/__x00__virtual:studio-harness"></script>
+</body>
+</html>`);
+			return;
+		}
+		vite.middlewares(req, res, () => {
+			res.statusCode = 404;
+			res.end('Not found');
+		});
+	};
+
+	harness = {
+		baseUrl: `http://127.0.0.1:${address.port}`,
+		registerFixture,
+		async close() {
+			await vite.close();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+			rmSync(tempCacheDir, { recursive: true, force: true });
+		},
+		vite
+	};
+});
+
+async function openFixturePage(browser, url, viewport) {
+	let lastError = null;
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const page = await browser.newPage({ viewport });
+		let sawOutdatedOptimizeDep = false;
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+		try {
+			await page.goto(url, { waitUntil: 'domcontentloaded' });
+			if (sawOutdatedOptimizeDep) {
+				await harness?.vite?.waitForRequestsIdle?.();
+				await page.close().catch(() => {});
+				continue;
+			}
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+			return page;
+		} catch (err) {
+			lastError = err;
+			await harness?.vite?.waitForRequestsIdle?.().catch?.(() => {});
+			await page.close().catch(() => {});
+		}
+	}
+	throw lastError;
+}
+
+after(async () => {
+	await harness?.close();
+});
+
+test('GroupEmailCanvas supports Insert position, outline PositionAssignmentBar without adding headings, 4px focus ring, and boundary focus retention', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const initialBlocks = [
+			{ ...newEmailBlock('heading'), id: 'b-head', text: 'Spring Ride Roundup' },
+			{ ...newEmailBlock('text'), id: 'b-text', text: 'Meet at 7:30 AM sharp at Papago Park.' },
+			{ ...newEmailBlock('button'), id: 'b-btn', text: 'RSVP now' }
+		];
+		const id = harness.registerFixture('email', {
+			initialBlocks,
+			groupName: 'Tempe Bicycle Action Group'
+		});
+		const page = await openFixturePage(browser, `${harness.baseUrl}/fixture?id=${id}`, {
+			width: 1600,
+			height: 1000
+		});
+
+		// 1. Tab onto unselected [data-email-block-id] button and verify 4px inset focus ring
+		const secondBlock = page.locator('[data-email-block-id="b-text"]');
+		await page.locator('[data-email-block-id="b-head"]').focus();
+		await page.keyboard.press('Tab');
+		const activeBlockId = await page.evaluate(
+			() => document.activeElement?.getAttribute('data-email-block-id') || ''
+		);
+		assert.equal(activeBlockId, 'b-text');
+		await page.waitForFunction(
+			() => {
+				const el = document.querySelector('[data-email-block-id="b-text"]');
+				if (!el) return false;
+				const shadow = getComputedStyle(el).boxShadow;
+				return /inset/i.test(shadow) && /(?:^|\s)4px\b/.test(shadow);
+			},
+			null,
+			{ timeout: 2000 }
+		);
+		const focusRingShadow = await secondBlock.evaluate((el) => getComputedStyle(el).boxShadow);
+		assert.match(focusRingShadow, /inset/i, 'Expected inset focus ring on unselected email block');
+		assert.match(
+			focusRingShadow,
+			/(?:^|\s)4px\b/,
+			'Expected 4px inset focus ring on unselected email block'
+		);
+
+		// 2. Choose slot 0 (At top) in palette Insert position and activate Eyebrow/Label block
+		const insertSelect = page.locator('#email-insert-position');
+		await insertSelect.selectOption('0');
+		await page.getByRole('button', { name: /Label/i }).click();
+		const blocksAfterInsert = await page.evaluate(() => /** @type {any} */ (window).__EMAIL_BLOCKS);
+		assert.equal(blocksAfterInsert.length, 4);
+		assert.equal(blocksAfterInsert[0].type, 'eyebrow');
+		assert.equal(blocksAfterInsert[1].id, 'b-head');
+
+		// 3. Activate Reorder message and move bottom block to position 1 without adding headings
+		await page.getByRole('button', { name: 'Reorder message' }).click();
+		const outline = page.locator('[aria-label="Email structure"]');
+		assert.equal(await outline.getByRole('button', { name: /Add or drop at top/i }).count(), 0);
+		const outlinePosSelect = outline.locator('[data-focus-key="email-outline-b-btn-pos"]');
+		await outlinePosSelect.selectOption('1');
+		const blocksAfterOutlineMove = await page.evaluate(
+			() => /** @type {any} */ (window).__EMAIL_BLOCKS
+		);
+		assert.equal(blocksAfterOutlineMove.length, 4, 'Outline reorder must not insert extra blocks');
+		assert.equal(blocksAfterOutlineMove[0].id, 'b-btn');
+
+		// 4. Select second block and click inspector Move up to top boundary (index 0) -> focus moves to enabled Move down
+		await page.locator('[data-email-block-id="b-head"]').click();
+		// Move b-head to position 2 first via inspector Position select, then Move up to position 1
+		await page.locator('[data-focus-key="email-inspector-b-head-pos"]').selectOption('2');
+		const inspectorUp = page.locator('[data-focus-key="email-inspector-b-head-up"]');
+		await inspectorUp.focus();
+		await page.keyboard.press('Enter');
+		const activeAfterBoundary = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName,
+			focusKey: document.activeElement?.getAttribute('data-focus-key') || '',
+			disabled: /** @type {any} */ (document.activeElement)?.disabled ?? false
+		}));
+		assert.notEqual(activeAfterBoundary.tag, 'BODY');
+		assert.equal(activeAfterBoundary.focusKey, 'email-inspector-b-head-down');
+		assert.equal(activeAfterBoundary.disabled, false);
+
+		if (CAPTURE_SCREENSHOTS) {
+			// Focus an unselected canvas block so the screenshot shows the 4px focus ring + outline + inspector
+			await page.locator('[data-email-block-id="b-text"]').focus();
+			await page.screenshot({ path: '/tmp/email-canvas-verified.png' });
+		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('GroupSiteBlockEditor supports Insert position with hero lock and boundary-safe PositionAssignmentBar', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const group = {
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			tagline: 'Safer streets and better bicycling.'
+		};
+		const config = buildDefaultGroupSiteConfig(group);
+		const initialBlocks = [
+			createGroupSiteBlock('hero'),
+			createGroupSiteBlock('events', { id: 'sec-events' }),
+			createGroupSiteBlock('story', { id: 'sec-story' })
+		];
+		const id = harness.registerFixture('site', { initialBlocks, config, group });
+		const page = await openFixturePage(browser, `${harness.baseUrl}/fixture?id=${id}`, {
+			width: 1600,
+			height: 1000
+		});
+
+		// 1. Choose position 2 (index 1, right after Hero) in Insert position and add Email signup
+		await page.locator('#site-insert-position').selectOption('1');
+		await page.getByRole('button', { name: /Email signup/i }).click();
+		const blocksAfterInsert = await page.evaluate(() => /** @type {any} */ (window).__SITE_BLOCKS);
+		assert.equal(blocksAfterInsert[0].type, 'hero', 'Hero must stay locked at index 0');
+		assert.equal(blocksAfterInsert[1].type, 'email_signup', 'New section must insert at index 1');
+
+		// 2. Select Events (now at index 2) and press Move up to hit top movable boundary (index 1)
+		await page.locator('[data-editor-block-id="sec-events"] button').click();
+		const moveUpBtn = page.locator('[data-focus-key="site-block-sec-events-up"]');
+		await moveUpBtn.focus();
+		await page.keyboard.press('Enter');
+
+		const blocksAfterMove = await page.evaluate(() => /** @type {any} */ (window).__SITE_BLOCKS);
+		assert.equal(blocksAfterMove[0].type, 'hero');
+		assert.equal(blocksAfterMove[1].id, 'sec-events');
+
+		const activeAfterBoundary = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName,
+			focusKey: document.activeElement?.getAttribute('data-focus-key') || '',
+			disabled: /** @type {any} */ (document.activeElement)?.disabled ?? false
+		}));
+		assert.notEqual(activeAfterBoundary.tag, 'BODY');
+		assert.equal(activeAfterBoundary.focusKey, 'site-block-sec-events-down');
+		assert.equal(activeAfterBoundary.disabled, false);
+
+		if (CAPTURE_SCREENSHOTS) {
+			await page.screenshot({ path: '/tmp/site-block-editor-verified.png' });
+		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Presence Studio keeps focus on boundary page moves and moves the same menu link twice on consecutive Enter presses', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const fixture = buildPresenceFixture();
+		const id = harness.registerFixture('presence', fixture);
+		const page = await openFixturePage(browser, `${harness.baseUrl}/fixture?id=${id}`, {
+			width: 1440,
+			height: 1000
+		});
+
+		// 1. Custom page ordering: select Routes and move to position 2 (top movable boundary) via Move up
+		await page.getByRole('tab', { name: 'Routes', exact: true }).click();
+		const pagePosSelect = page.locator('[data-focus-key="presence-page-routes-pos"]');
+		await pagePosSelect.selectOption('3');
+		const pageMoveUp = page.locator('[data-focus-key="presence-page-routes-up"]');
+		await pageMoveUp.focus();
+		await page.keyboard.press('Enter');
+		const activeAfterPageBoundary = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName,
+			focusKey: document.activeElement?.getAttribute('data-focus-key') || '',
+			disabled: /** @type {any} */ (document.activeElement)?.disabled ?? false
+		}));
+		assert.notEqual(activeAfterPageBoundary.tag, 'BODY');
+		assert.equal(activeAfterPageBoundary.focusKey, 'presence-page-routes-down');
+		assert.equal(activeAfterPageBoundary.disabled, false);
+
+		// 2. Menu tab: press Enter twice on a menu link's Move down button -> same link moves two slots
+		await page.getByRole('tab', { name: /Menu/i }).click();
+		const getNavOrder = () =>
+			page.evaluate(() =>
+				Array.from(
+					document.querySelectorAll('[data-focus-key^="presence-nav-"][data-focus-key$="-pos"]')
+				).map((el) =>
+					el
+						.getAttribute('data-focus-key')
+						?.replace(/^presence-nav-/, '')
+						.replace(/-pos$/, '')
+				)
+			);
+		const beforeNavOrder = await getNavOrder();
+		assert.equal(beforeNavOrder[0], 'page:home', 'Home must stay fixed first');
+		const targetNavId = beforeNavOrder[1];
+		assert.ok(beforeNavOrder.length >= 4, 'Expected at least 4 navigation items');
+
+		const navMoveDown = page.locator(`[data-focus-key="presence-nav-${targetNavId}-down"]`);
+		await navMoveDown.focus();
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Enter');
+
+		const afterNavOrder = await getNavOrder();
+		assert.equal(afterNavOrder[0], 'page:home');
+		assert.equal(
+			afterNavOrder.indexOf(targetNavId),
+			3,
+			`Expected ${targetNavId} to move two positions from index 1 to index 3, got ${JSON.stringify(afterNavOrder)}`
+		);
+
+		const activeAfterNavMoves = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName,
+			focusKey: document.activeElement?.getAttribute('data-focus-key') || '',
+			disabled: /** @type {any} */ (document.activeElement)?.disabled ?? false
+		}));
+		assert.notEqual(activeAfterNavMoves.tag, 'BODY');
+		assert.ok(activeAfterNavMoves.focusKey.startsWith(`presence-nav-${targetNavId}-`));
+		assert.equal(activeAfterNavMoves.disabled, false);
+
+		if (CAPTURE_SCREENSHOTS) {
+			await page.screenshot({ path: '/tmp/presence-menu-verified.png' });
+		}
+	} finally {
+		await browser.close();
+	}
+});

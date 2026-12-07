@@ -1,7 +1,5 @@
 <script>
 	import { onDestroy, tick, untrack } from 'svelte';
-	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
-	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconGripVertical from '@lucide/svelte/icons/grip-vertical';
 	import IconMonitor from '@lucide/svelte/icons/monitor';
@@ -12,6 +10,9 @@
 	import IconLayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import IconX from '@lucide/svelte/icons/x';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
+	import { restoreControlFocus } from '#lib/ui/formControlHelpers';
 	import {
 		EMAIL_BLOCK_OPTIONS,
 		MAX_EMAIL_BLOCKS,
@@ -40,6 +41,10 @@
 	let previewDevice = $state('desktop');
 	/** @type {any} */
 	let showOutline = $state(false);
+	/** @type {number | null} */
+	let manualInsertIndex = $state(null);
+	let statusAnnouncement = $state('');
+	let statusAnnouncementKey = $state(0);
 	/** @type {any} */
 	let mobilePaletteDialog = $state(null);
 	/** @type {any} */
@@ -92,6 +97,39 @@
 	/** @type {any} */
 	const blockLabel = (type) =>
 		EMAIL_BLOCK_OPTIONS.find((option) => option.type === type)?.label || 'Content';
+	const defaultInsertIndex = $derived(selectedIndex >= 0 ? selectedIndex + 1 : blocks.length);
+	const resolvedInsertIndex = $derived(
+		manualInsertIndex === null
+			? defaultInsertIndex
+			: Math.max(0, Math.min(manualInsertIndex, blocks.length))
+	);
+	const insertPositionOptions = $derived.by(() => {
+		const nextCount = blocks.length + 1;
+		return Array.from({ length: nextCount }, (_, index) => {
+			let label = `Position ${index + 1} of ${nextCount}`;
+			if (blocks.length === 0) {
+				label = 'At top (Position 1 of 1)';
+			} else if (selectedIndex >= 0 && index === selectedIndex + 1) {
+				label = `After selected (Position ${index + 1} of ${nextCount})`;
+			} else if (selectedIndex >= 0 && index === selectedIndex) {
+				label = `Before selected (Position ${index + 1} of ${nextCount})`;
+			} else if (index === 0) {
+				label = `At top (Position 1 of ${nextCount})`;
+			} else if (index === blocks.length) {
+				label = `At bottom (Position ${index + 1} of ${nextCount})`;
+			}
+			return { value: index, label };
+		});
+	});
+
+	/**
+	 * @param {string} message
+	 */
+	function announceStatus(message) {
+		if (!message) return;
+		statusAnnouncement = message;
+		statusAnnouncementKey += 1;
+	}
 
 	/**
 	 * @param {any} next
@@ -132,8 +170,10 @@
 		if (blocks.length >= MAX_EMAIL_BLOCKS) return;
 		const block = newEmailBlock(type, defaultActionUrl);
 		const next = cloneEmailBlocks(blocks);
-		next.splice(Math.max(0, Math.min(index, next.length)), 0, block);
+		const targetIndex = Math.max(0, Math.min(Math.trunc(Number(index) || 0), next.length));
+		next.splice(targetIndex, 0, block);
 		selectedId = block.id;
+		manualInsertIndex = null;
 		if (mobilePaletteOpen) {
 			focusEditorAfterPaletteClose = true;
 			closeMobilePalette();
@@ -141,6 +181,7 @@
 			void focusSelectedEditor({ returnToSelectedBlock: true });
 		}
 		emit(next);
+		announceStatus(`Added ${blockLabel(type)} at position ${targetIndex + 1} of ${next.length}.`);
 	}
 
 	/**
@@ -222,11 +263,20 @@
 	}
 
 	/**
-	 * @param {any} direction
+	 * @param {string} blockId
+	 * @param {number} targetIndex
+	 * @param {string} [focusKey]
 	 */
-	function moveSelected(direction) {
-		if (selectedIndex < 0) return;
-		emit(moveEmailBlock(blocks, selectedIndex, selectedIndex + direction));
+	function moveBlockTo(blockId, targetIndex, focusKey = '') {
+		const fromIndex = blocks.findIndex((block) => block.id === blockId);
+		if (fromIndex < 0) return;
+		const clampedTarget = Math.max(
+			0,
+			Math.min(Math.trunc(Number(targetIndex) || 0), blocks.length - 1)
+		);
+		if (clampedTarget === fromIndex) return;
+		emit(moveEmailBlock(blocks, fromIndex, clampedTarget));
+		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
 	function duplicateSelected() {
@@ -289,6 +339,26 @@
 </script>
 
 {#snippet blockPalette(compact = false)}
+	{@const insertSelectId = compact ? 'email-mobile-insert-position' : 'email-insert-position'}
+	<div class="mb-3 grid gap-1">
+		<label for={insertSelectId} class="text-xs font-semibold tracking-wide uppercase opacity-70">
+			Insert position
+		</label>
+		<select
+			id={insertSelectId}
+			class="select border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 text-xs font-semibold tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+			value={resolvedInsertIndex}
+			disabled={blocks.length >= MAX_EMAIL_BLOCKS}
+			onchange={(event) => {
+				const parsed = Number.parseInt(event.currentTarget.value, 10);
+				manualInsertIndex = Number.isFinite(parsed) ? parsed : null;
+			}}
+		>
+			{#each insertPositionOptions as option (option.value)}
+				<option value={option.value}>{option.label}</option>
+			{/each}
+		</select>
+	</div>
 	<div class="grid grid-cols-2 gap-2 {compact ? 'sm:grid-cols-3' : ''}">
 		{#each EMAIL_BLOCK_OPTIONS as option}
 			<button
@@ -298,7 +368,7 @@
 				disabled={blocks.length >= MAX_EMAIL_BLOCKS}
 				ondragstart={(event) => startDrag(event, { kind: 'new', type: option.type })}
 				ondragend={() => (dragged = null)}
-				onclick={() => addBlock(option.type)}
+				onclick={() => addBlock(option.type, resolvedInsertIndex)}
 			>
 				<span
 					class="grid h-8 w-8 place-items-center text-lg font-black transition-transform duration-200 group-hover:scale-110"
@@ -323,7 +393,7 @@
 		<div class="mb-3">
 			<p id="email-canvas-palette-title" class="font-semibold">Add content</p>
 			<p class="text-xs opacity-65">
-				Tap a block to add it. Drag on desktop. {blocks.length}/{MAX_EMAIL_BLOCKS}
+				Select an insert position, then click or press Enter to add. {blocks.length}/{MAX_EMAIL_BLOCKS}
 			</p>
 		</div>
 		{@render blockPalette()}
@@ -337,25 +407,34 @@
 			{showOutline ? 'Hide outline' : 'Reorder message'}
 		</button>
 		{#if showOutline}
-			<div class="mt-2 grid gap-1" role="group" aria-label="Email structure">
-				<button
-					class="btn btn-sm preset-tonal-primary w-full"
-					type="button"
-					disabled={blocks.length >= MAX_EMAIL_BLOCKS}
-					onclick={() => addBlock('heading', 0)}
-					ondragover={(event) => event.preventDefault()}
-					ondrop={(event) => dropAt(0, event)}>Add or drop at top</button
-				>
-				{#each blocks as block, index}
-					<button
-						class="btn btn-sm preset-tonal-surface w-full justify-start text-left capitalize"
-						type="button"
-						draggable="true"
-						aria-pressed={selectedId === block.id}
-						ondragstart={(event) => startDrag(event, { kind: 'existing', id: block.id })}
-						onclick={(event) => selectBlock(block.id, event.currentTarget)}
-						>{index + 1}. {blockLabel(block.type)}</button
+			<div class="mt-2 grid gap-2" role="group" aria-label="Email structure">
+				{#each blocks as block, index (block.id)}
+					<div
+						class="border-surface-700 bg-surface-900 grid gap-2 border p-2"
+						ondragover={(event) => event.preventDefault()}
+						ondrop={(event) => dropAt(index, event)}
+						role="none"
 					>
+						<button
+							class="btn btn-sm preset-tonal-surface w-full justify-start text-left capitalize"
+							type="button"
+							draggable="true"
+							aria-pressed={selectedId === block.id}
+							ondragstart={(event) => startDrag(event, { kind: 'existing', id: block.id })}
+							onclick={(event) => selectBlock(block.id, event.currentTarget)}
+							>{index + 1}. {blockLabel(block.type)}</button
+						>
+						<PositionAssignmentBar
+							itemLabel={`${blockLabel(block.type)} block ${index + 1}`}
+							{index}
+							count={blocks.length}
+							focusKey={`email-outline-${block.id}`}
+							onPositionChange={(targetIndex, focusKey) =>
+								moveBlockTo(block.id, targetIndex, focusKey)}
+							onMove={(delta, focusKey) => moveBlockTo(block.id, index + delta, focusKey)}
+							onAnnounce={announceStatus}
+						/>
+					</div>
 				{/each}
 			</div>
 		{/if}
@@ -445,7 +524,7 @@
 						block.type === 'button' ||
 						(block.type === 'image' && (!safePreviewUrl(block.url) || Boolean(block.alt?.trim())))}
 					<button
-						class="relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 outline-none active:cursor-grabbing sm:px-10 {selectedId ===
+						class="focus-visible:ring-primary-500 relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-inset active:cursor-grabbing sm:px-10 {selectedId ===
 						block.id
 							? 'bg-primary-50/30 ring-primary-500 ring-2 ring-inset'
 							: 'hover:bg-primary-50/20 hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'}"
@@ -610,19 +689,21 @@
 				</div>
 			{/if}
 
+			<div class="border-surface-700 bg-surface-900 border p-3">
+				<PositionAssignmentBar
+					itemLabel={blockLabel(selectedBlock.type)}
+					index={selectedIndex}
+					count={blocks.length}
+					focusKey={`email-inspector-${selectedBlock.id}`}
+					onPositionChange={(targetIndex, focusKey) =>
+						moveBlockTo(selectedBlock.id, targetIndex, focusKey)}
+					onMove={(delta, focusKey) =>
+						moveBlockTo(selectedBlock.id, selectedIndex + delta, focusKey)}
+					onAnnounce={announceStatus}
+				/>
+			</div>
+
 			<div class="grid grid-cols-2 gap-2">
-				<button
-					class="btn btn-sm preset-tonal-surface"
-					type="button"
-					disabled={selectedIndex === 0}
-					onclick={() => moveSelected(-1)}><IconChevronUp class="h-4 w-4" /> Move up</button
-				>
-				<button
-					class="btn btn-sm preset-tonal-surface"
-					type="button"
-					disabled={selectedIndex === blocks.length - 1}
-					onclick={() => moveSelected(1)}><IconChevronDown class="h-4 w-4" /> Move down</button
-				>
 				<button
 					class="btn btn-sm preset-tonal-surface"
 					type="button"
@@ -652,7 +733,9 @@
 	<div class="flex items-start gap-3">
 		<div class="grow">
 			<p id="email-content-library-title" class="font-semibold">Add content</p>
-			<p class="text-xs opacity-60">Tap a block to add it to your message.</p>
+			<p class="text-xs opacity-60">
+				Select an insert position, then tap a block to add it to your message.
+			</p>
 		</div>
 		<button
 			bind:this={mobilePaletteCloseButton}
@@ -664,3 +747,5 @@
 	</div>
 	{@render blockPalette(true)}
 </dialog>
+
+<LiveStatusRegion message={statusAnnouncement} announceKey={statusAnnouncementKey} />

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
-import { formatPhoneNumber } from '../utils/phone.js';
+import {
+	formatPhoneNumber,
+	formatTelHref,
+	normalizeDialablePhone,
+	normalizePhoneNumber
+} from '../utils/phone.js';
 import {
 	claimBraceletForUser,
 	formatMedicationList,
@@ -580,6 +585,41 @@ test('formatPhoneNumber handles 10-digit, +1 E.164, and international numbers', 
 	assert.equal(formatPhoneNumber('+14805550123'), '(480) 555-0123');
 	assert.equal(formatPhoneNumber('1-480-555-0123'), '(480) 555-0123');
 	assert.equal(formatPhoneNumber('+44 20 7946 0958'), '+442079460958');
+	assert.equal(formatPhoneNumber('+447700900077'), '+447700900077');
+	assert.equal(formatPhoneNumber('+49 30 123456'), '+4930123456');
+	assert.equal(formatPhoneNumber('+'), '');
+	assert.equal(formatPhoneNumber('---'), '');
+});
+
+test('normalizeDialablePhone and formatTelHref preserve global + prefixes and reject broken tel:+ inputs', () => {
+	// Global E.164 numbers (8-15 digits, non-zero country code) preserve leading +
+	assert.equal(normalizeDialablePhone('+447700900077'), '+447700900077');
+	assert.equal(formatTelHref('+447700900077'), 'tel:+447700900077');
+	assert.equal(formatTelHref('+44 20 7946 0958'), 'tel:+442079460958');
+	assert.equal(formatTelHref('+1 (480) 555-0123'), 'tel:+14805550123');
+	assert.equal(formatTelHref('+49 30 123456'), 'tel:+4930123456');
+	assert.equal(formatTelHref('+61 412 345 678'), 'tel:+61412345678');
+
+	// Unprefixed domestic/local numbers remain digits-only
+	assert.equal(normalizeDialablePhone('(480) 555-0123'), '4805550123');
+	assert.equal(formatTelHref('(480) 555-0123'), 'tel:4805550123');
+	assert.equal(formatTelHref('555-0123'), 'tel:5550123');
+	assert.equal(formatTelHref('1-480-555-0123'), 'tel:14805550123');
+
+	// Blank, punctuation-only, and malformed + inputs return empty strings
+	assert.equal(formatTelHref(''), '');
+	assert.equal(formatTelHref('   '), '');
+	assert.equal(formatTelHref(null), '');
+	assert.equal(formatTelHref(undefined), '');
+	assert.equal(formatTelHref('---()'), '');
+	assert.equal(formatTelHref('+'), '');
+	assert.equal(formatTelHref('+---'), '');
+	assert.equal(formatTelHref('+0123456789'), '');
+	assert.equal(formatTelHref('+1234567'), '');
+	assert.equal(formatTelHref('+1234567890123456'), '');
+
+	// normalizePhoneNumber remains digits-only for length/digit counters
+	assert.equal(normalizePhoneNumber('+44 20 7946 0958'), '442079460958');
 });
 
 test('reconcileRiderSafetyData merges bracelet and profile fields without blanking medical data', () => {

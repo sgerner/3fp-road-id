@@ -3,7 +3,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { FileUpload } from '@skeletonlabs/skeleton-svelte';
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import {
 		applyFormUpdate,
 		guardUnsavedNavigation,
@@ -12,8 +12,6 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { verifyAppliedFingerprint } from '#lib/ai/assistantHelpers.js';
 	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
-	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
-	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconBrush from '@lucide/svelte/icons/brush';
 	import IconCalendar from '@lucide/svelte/icons/calendar';
@@ -40,6 +38,8 @@
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import {
@@ -109,6 +109,7 @@
 		pageBlock
 	} from '#lib/microsites/pages';
 	import { buildGroupSiteTemplate, GROUP_SITE_TEMPLATES } from '#lib/microsites/templates';
+	import { reorderListItem, restoreControlFocus } from '#lib/ui/formControlHelpers';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 
 	let { data, form } = $props();
@@ -1757,14 +1758,26 @@
 		};
 	}
 
-	function moveSelectedPage(offset) {
+	let reorderAnnouncement = $state('');
+	let reorderAnnouncementKey = $state(0);
+
+	function announceReorder(message) {
+		if (!message) return;
+		reorderAnnouncement = message;
+		reorderAnnouncementKey += 1;
+	}
+
+	function moveSelectedPageTo(targetIndex, focusKey = '') {
 		const index = sitePages.findIndex((page) => page.id === selectedPageId);
-		const target = index + offset;
-		if (index <= 0 || target <= 0 || target >= sitePages.length) return;
-		const next = [...sitePages];
-		[next[index], next[target]] = [next[target], next[index]];
-		sitePages = next;
+		if (index <= 0) return;
+		const target = Math.max(
+			1,
+			Math.min(Math.trunc(Number(targetIndex) || 1), sitePages.length - 1)
+		);
+		if (target === index) return;
+		sitePages = reorderListItem(sitePages, index, target);
 		siteConfig = { ...siteConfig, site_pages: sitePages, page_blocks: sitePages[0]?.blocks || [] };
+		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
 	function removeSelectedPage() {
@@ -1839,13 +1852,16 @@
 		);
 	}
 
-	function moveNavigationItem(itemId, offset) {
+	function moveNavigationItemTo(itemId, targetIndex, focusKey = '') {
 		const index = navigationItems.findIndex((item) => item.id === itemId);
-		const target = index + offset;
-		if (index < 0 || target < 0 || target >= navigationItems.length) return;
-		const next = [...navigationItems];
-		[next[index], next[target]] = [next[target], next[index]];
-		setNavigationItems(next);
+		if (index <= 0) return;
+		const target = Math.max(
+			1,
+			Math.min(Math.trunc(Number(targetIndex) || 1), navigationItems.length - 1)
+		);
+		if (target === index) return;
+		setNavigationItems(reorderListItem(navigationItems, index, target));
+		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
 	function confirmDeleteGroup(event) {
@@ -3381,24 +3397,21 @@
 										/>
 										<span>Show in website menu</span>
 									</label>
-									<div class="flex flex-wrap gap-2 md:col-span-2">
-										<button
-											class="btn btn-sm border-surface-700 bg-surface-950 border"
-											type="button"
-											onclick={() => moveSelectedPage(-1)}
-											disabled={sitePages.findIndex((page) => page.id === selectedPageId) <= 1}
-										>
-											<IconArrowLeft class="h-4 w-4" /> Earlier
-										</button>
-										<button
-											class="btn btn-sm border-surface-700 bg-surface-950 border"
-											type="button"
-											onclick={() => moveSelectedPage(1)}
-											disabled={sitePages.findIndex((page) => page.id === selectedPageId) >=
-												sitePages.length - 1}
-										>
-											Later <IconArrowRight class="h-4 w-4" />
-										</button>
+									<div class="flex flex-wrap items-end gap-3 md:col-span-2 xl:col-span-4">
+										<div class="border-surface-700 bg-surface-900 border p-3">
+											<PositionAssignmentBar
+												itemLabel={sitePage.title || 'Page'}
+												index={pageIndex}
+												count={sitePages.length}
+												minIndex={1}
+												focusKey={`presence-page-${sitePage.id}`}
+												onPositionChange={(targetIndex, focusKey) =>
+													moveSelectedPageTo(targetIndex, focusKey)}
+												onMove={(delta, focusKey) =>
+													moveSelectedPageTo(pageIndex + delta, focusKey)}
+												onAnnounce={announceReorder}
+											/>
+										</div>
 										<button
 											class="btn btn-sm preset-outlined-error-500 md:ml-auto"
 											type="button"
@@ -3661,30 +3674,25 @@
 					</div>
 
 					<div class="grid gap-2">
-						{#each navigationItems as item, index}
+						{#each navigationItems as item, index (item.id)}
 							{@const meta = navigationItemMeta(item)}
 							<div
-								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 sm:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] sm:items-center"
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 lg:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] lg:items-end"
 							>
-								<div class="flex gap-1">
-									<button
-										class="btn btn-sm border-surface-700 bg-surface-900 border"
-										type="button"
-										aria-label={`Move ${item.label} earlier`}
-										onclick={() => moveNavigationItem(item.id, -1)}
-										disabled={meta.locked || index <= 1}
-									>
-										<IconArrowLeft class="h-4 w-4" />
-									</button>
-									<button
-										class="btn btn-sm border-surface-700 bg-surface-900 border"
-										type="button"
-										aria-label={`Move ${item.label} later`}
-										onclick={() => moveNavigationItem(item.id, 1)}
-										disabled={meta.locked || index >= navigationItems.length - 1}
-									>
-										<IconArrowRight class="h-4 w-4" />
-									</button>
+								<div class="border-surface-700 bg-surface-900 border p-2.5">
+									<PositionAssignmentBar
+										itemLabel={item.label || 'Menu link'}
+										{index}
+										count={navigationItems.length}
+										minIndex={1}
+										disabled={meta.locked}
+										focusKey={`presence-nav-${item.id}`}
+										onPositionChange={(targetIndex, focusKey) =>
+											moveNavigationItemTo(item.id, targetIndex, focusKey)}
+										onMove={(delta, focusKey) =>
+											moveNavigationItemTo(item.id, index + delta, focusKey)}
+										onAnnounce={announceReorder}
+									/>
 								</div>
 								<label class="label min-w-0 text-sm">
 									<span class="text-surface-300 text-xs">
@@ -4298,3 +4306,5 @@
 		</div>
 	{/if}
 </dialog>
+
+<LiveStatusRegion message={reorderAnnouncement} announceKey={reorderAnnouncementKey} />

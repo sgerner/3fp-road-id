@@ -7,7 +7,8 @@ import {
 	buildShallowReplaceGotoOptions,
 	createClientNavigationHelpers,
 	guardUnsavedNavigation,
-	isNonShallowNavigation
+	isNonShallowNavigation,
+	isSamePathnameNavigation
 } from '#lib/client/navigationCore.js';
 
 test('SvelteKit 3 option builders emit non-deprecated option keys', () => {
@@ -207,6 +208,108 @@ test('guardUnsavedNavigation skips shallow tab updates and guards non-shallow ex
 	);
 	assert.equal(leaveAccepted, false);
 	assert.equal(cancelled, false);
+});
+
+test('guardUnsavedNavigation skips willUnload and same-pathname hash jumps while blocking cross-route exits', () => {
+	let cancelled = false;
+	let prompted = 0;
+
+	const unloadSkipped = guardUnsavedNavigation(
+		{
+			shallow: false,
+			willUnload: true,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://example.org/') },
+			cancel: () => {
+				cancelled = true;
+			}
+		},
+		{
+			shouldWarn: true,
+			confirmFn: () => {
+				prompted += 1;
+				return false;
+			}
+		}
+	);
+	assert.equal(unloadSkipped, false);
+	assert.equal(cancelled, false);
+	assert.equal(prompted, 0);
+
+	const sameHashSkipped = guardUnsavedNavigation(
+		{
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#profile') },
+			to: { url: new URL('https://3fp.org/profile#road-id') },
+			cancel: () => {
+				cancelled = true;
+			}
+		},
+		{
+			shouldWarn: true,
+			confirmFn: () => {
+				prompted += 1;
+				return false;
+			}
+		}
+	);
+	assert.equal(sameHashSkipped, false);
+	assert.equal(cancelled, false);
+	assert.equal(prompted, 0);
+	assert.equal(
+		isSamePathnameNavigation({
+			from: { url: new URL('https://3fp.org/profile#profile') },
+			to: { url: new URL('https://3fp.org/profile#road-id') }
+		}),
+		true
+	);
+
+	const samePathQuerySkipped = guardUnsavedNavigation(
+		{
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile?claimed=BAND0001#road-id') },
+			to: { url: new URL('https://3fp.org/profile#sms') },
+			cancel: () => {
+				cancelled = true;
+			}
+		},
+		{
+			shouldWarn: true,
+			skipSamePathname: true,
+			confirmFn: () => {
+				prompted += 1;
+				return false;
+			}
+		}
+	);
+	assert.equal(samePathQuerySkipped, false);
+	assert.equal(cancelled, false);
+	assert.equal(prompted, 0);
+
+	const responderExitBlocked = guardUnsavedNavigation(
+		{
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL('https://3fp.org/profile#road-id') },
+			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+			cancel: () => {
+				cancelled = true;
+			}
+		},
+		{
+			shouldWarn: true,
+			skipSamePathname: true,
+			confirmFn: () => {
+				prompted += 1;
+				return false;
+			}
+		}
+	);
+	assert.equal(responderExitBlocked, true);
+	assert.equal(cancelled, true);
+	assert.equal(prompted, 1);
 });
 
 test('post-mutation and location-replacement helpers map refreshAll and replace consistently', async () => {

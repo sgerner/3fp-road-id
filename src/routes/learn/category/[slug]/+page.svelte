@@ -13,7 +13,11 @@
 	} from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { isSafeInternalPath } from '#lib/security/navigation';
-	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
+	import {
+		reassignAndOrderLearnArticles,
+		reorderListItem,
+		restoreControlFocus as restoreSharedControlFocus
+	} from '#lib/ui/formControlHelpers';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
@@ -479,32 +483,8 @@
 		];
 	}
 
-	/** @param {Element | null} node */
-	function isControlDisabled(node) {
-		return (
-			(node instanceof HTMLButtonElement || node instanceof HTMLSelectElement) && node.disabled
-		);
-	}
-
-	async function restoreControlFocus(focusKey) {
-		if (!focusKey) return;
-		await tick();
-		let el = document.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
-		if (isControlDisabled(el)) {
-			const fallbackKey = focusKey.endsWith('-up')
-				? focusKey.replace(/-up$/, '-down')
-				: focusKey.endsWith('-down')
-					? focusKey.replace(/-down$/, '-up')
-					: focusKey;
-			const fallback = document.querySelector(`[data-focus-key="${CSS.escape(fallbackKey)}"]`);
-			if (fallback && !isControlDisabled(fallback)) {
-				el = fallback;
-			} else {
-				const posKey = focusKey.replace(/-(up|down|group)$/, '-pos');
-				el = document.querySelector(`[data-focus-key="${CSS.escape(posKey)}"]`);
-			}
-		}
-		if (el instanceof HTMLElement) el.focus();
+	function restoreControlFocus(focusKey) {
+		return restoreSharedControlFocus(focusKey, { wait: tick });
 	}
 
 	function enterReorderMode() {
