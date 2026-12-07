@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import { createGroupSiteBlock } from '../microsites/blocks.js';
 import { buildDefaultGroupSiteConfig, mergeGroupSiteConfig } from '../microsites/config.js';
+import { buildTempeBicycleActionGroupSite } from '../microsites/tempeBicycleActionGroup.js';
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
@@ -334,10 +335,19 @@ before(async () => {
 			import { createRawSnippet, mount, unmount } from 'svelte';
 			import '/src/app.css';
 			import MicrositeLayout from '/src/routes/[siteSlug]/+layout.svelte';
+			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 			import Subpage from '/src/routes/[siteSlug]/[pageSlug]/+page.svelte';
+			import JoinPage from '/src/routes/[siteSlug]/join/+page.svelte';
 			import UpdatesPage from '/src/routes/[siteSlug]/updates/+page.svelte';
 			const fixture = window.__FIXTURE_DATA;
-			const LeafComponent = fixture.__shellRoute === 'updates' ? UpdatesPage : Subpage;
+			const LeafComponent =
+				fixture.__shellRoute === 'updates'
+					? UpdatesPage
+					: fixture.__shellRoute === 'join'
+						? JoinPage
+						: fixture.__shellRoute === 'home'
+							? MicrositePage
+							: Subpage;
 			const children = createRawSnippet(() => ({
 				render: () => '<div data-microsite-leaf></div>',
 				setup(target) {
@@ -386,11 +396,16 @@ before(async () => {
 	};
 
 	const fixtures = new Map();
+	const shellRoutes = new Map();
 	let nextFixtureId = 1;
 	const registerFixture = (payload) => {
 		const id = String(nextFixtureId++);
 		fixtures.set(id, payload);
 		return id;
+	};
+	const registerShellRoute = (pathname, payload) => {
+		const normalized = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
+		shellRoutes.set(normalized, payload);
 	};
 
 	/** @type {import('vite').ViteDevServer | null} */
@@ -404,6 +419,35 @@ before(async () => {
 				return;
 			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			const normalizedPath = url.pathname === '/' ? '/' : url.pathname.replace(/\/+$/, '');
+			if (normalizedPath === '/ride/widget/frame') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end('<!doctype html><html lang="en"><body>Ride widget stub</body></html>');
+				return;
+			}
+			if (shellRoutes.has(normalizedPath)) {
+				const fixtureData = shellRoutes.get(normalizedPath) || {};
+				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+				const rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__FIXTURE_DATA = ${serialized};</script>
+	<script type="module" src="/@id/__x00__virtual:shell-subpage-harness"></script>
+</body>
+</html>`;
+				const html = await activeVite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
 			if (url.pathname.startsWith('/__test/')) {
 				const id = url.searchParams.get('id') || '';
 				const fixtureData = fixtures.get(id) || {};
@@ -566,6 +610,7 @@ before(async () => {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
+		registerShellRoute,
 		async close() {
 			await vite.close();
 			server.closeAllConnections?.();
@@ -2449,5 +2494,543 @@ test('Playwright coarse-pointer verifies 44px .microsite-shell targets, 44px .ab
 		);
 	} finally {
 		await fineContext.close();
+	}
+});
+
+test('Playwright verifies microsite header anchor offsets, focusScrollTarget law jumps, synced law resets, stable in-page jumps, and single-link mobile menu hiding', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const samplePhotoBucket = {
+		id: 'bucket-photos',
+		slug: 'photos',
+		name: 'Photos',
+		asset_count: 3,
+		image_assets: [
+			{ id: 'photo-1', title: 'Tempe Sunset Ride', href: SVG_DATA_COVER },
+			{ id: 'photo-2', title: 'Mill Avenue Bike Valet', href: SVG_DATA_COVER },
+			{ id: 'photo-3', title: 'Safe Passing Banner', href: SVG_DATA_COVER }
+		]
+	};
+
+	const joinCapabilitiesExtras = {
+		trust: { isClaimed: true, ownerCount: 1 },
+		donationEnabled: true,
+		membershipProgram: {
+			enabled: true,
+			access_mode: 'public',
+			cta_label: 'Join',
+			default_tier_id: 'tier-individual'
+		},
+		membershipTiers: [
+			{
+				id: 'tier-individual',
+				name: 'Individual Supporter',
+				description: 'Annual grassroots advocacy and ride support.',
+				billing_type: 'recurring',
+				monthly_amount_cents: 500,
+				annual_amount_cents: 5000
+			}
+		]
+	};
+
+	// 1. Flagship /3feetplease, /3feetplease/laws, and /3feetplease/join
+	const flagshipHomeFixture = buildMicrositeFixture({
+		slug: '3feetplease',
+		isAdvocacy: true
+	});
+	flagshipHomeFixture.__shellRoute = 'home';
+	flagshipHomeFixture.site.basePath = '/3feetplease';
+	flagshipHomeFixture.site.photoBucket = samplePhotoBucket;
+	flagshipHomeFixture.currentPage = flagshipHomeFixture.site.siteConfig.site_pages[0];
+	flagshipHomeFixture.site.siteConfig.page_blocks = flagshipHomeFixture.currentPage.blocks;
+
+	const flagshipLawsFixture = buildMicrositeFixture({
+		slug: '3feetplease',
+		isAdvocacy: true,
+		advocacyPageSlug: 'laws'
+	});
+	flagshipLawsFixture.__shellRoute = 'subpage';
+	flagshipLawsFixture.site.basePath = '/3feetplease';
+
+	const flagshipJoinFixture = {
+		...flagshipHomeFixture,
+		__shellRoute: 'join',
+		site: {
+			...flagshipHomeFixture.site,
+			...joinCapabilitiesExtras
+		}
+	};
+
+	// 2. TBAG /biketempe, /biketempe/join, and /biketempe/calendar
+	const tbagGroup = {
+		id: 'group-biketempe',
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'biketempe',
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		is_published: true,
+		cover_photo_url: SVG_DATA_COVER,
+		logo_url: SVG_DATA_LOGO,
+		public_contact_email: 'info@biketempe.org',
+		social_links: {
+			instagram: 'https://www.instagram.com/tempebicycleactiongroup/'
+		}
+	};
+	const tbagConfig = buildTempeBicycleActionGroupSite(tbagGroup);
+	const tbagHomePage = tbagConfig.site_pages[0];
+	const tbagCalendarPage =
+		tbagConfig.site_pages.find((entry) => entry.slug === 'calendar') || tbagHomePage;
+	const tbagBaseSite = {
+		group: tbagGroup,
+		siteConfig: tbagConfig,
+		basePath: '/biketempe',
+		announcementIsActive: false,
+		taxonomy: { audiences: ['All riders'], disciplines: ['Urban'], skills: ['All levels'] },
+		rides: [],
+		volunteerEvents: [],
+		newsPosts: [
+			{
+				id: 'tbag-news-1',
+				slug: 'tempe-bike-count',
+				title: 'Tempe Bike Count Volunteers Needed',
+				preview_text: 'Sign up for a two-hour shift.',
+				published_at: '2026-05-01T15:00:00Z'
+			}
+		],
+		instagramPosts: [],
+		photoBucket: samplePhotoBucket,
+		assetBuckets: [],
+		contactLinks: [
+			{ key: 'email', href: 'mailto:info@biketempe.org', label: 'info@biketempe.org' },
+			{ key: 'instagram', href: 'https://www.instagram.com/tempebicycleactiongroup/' }
+		],
+		storyParagraphs: [tbagConfig.home_intro],
+		actions: [],
+		...joinCapabilitiesExtras
+	};
+	const tbagHomeFixture = {
+		__shellRoute: 'home',
+		site: {
+			...tbagBaseSite,
+			siteConfig: { ...tbagConfig, page_blocks: tbagHomePage.blocks }
+		},
+		currentPage: tbagHomePage
+	};
+	const tbagJoinFixture = {
+		__shellRoute: 'join',
+		site: tbagBaseSite,
+		currentPage: tbagHomePage
+	};
+	const tbagCalendarFixture = {
+		__shellRoute: 'subpage',
+		site: {
+			...tbagBaseSite,
+			siteConfig: { ...tbagConfig, page_blocks: tbagCalendarPage.blocks }
+		},
+		currentPage: tbagCalendarPage
+	};
+
+	// 3. Standard single-page unclaimed partner club (/madisonbikesincmadisonwi)
+	const madisonGroup = {
+		id: 'group-madison',
+		slug: 'madison-bikes-inc-madison-wi',
+		microsite_slug: 'madisonbikesincmadisonwi',
+		name: 'Madison Bikes Inc',
+		city: 'Madison',
+		state_region: 'WI',
+		is_published: true,
+		cover_photo_url: SVG_DATA_COVER,
+		logo_url: SVG_DATA_LOGO,
+		website_url: 'https://www.madisonbikes.org',
+		public_contact_email: 'info@madisonbikes.org'
+	};
+	const madisonConfig = buildDefaultGroupSiteConfig(madisonGroup);
+	const madisonHomeFixture = {
+		__shellRoute: 'home',
+		site: {
+			group: madisonGroup,
+			siteConfig: madisonConfig,
+			basePath: '/madisonbikesincmadisonwi',
+			announcementIsActive: false,
+			taxonomy: { audiences: [], disciplines: [], skills: [] },
+			rides: [],
+			volunteerEvents: [],
+			newsPosts: [],
+			instagramPosts: [],
+			photoBucket: null,
+			assetBuckets: [],
+			trust: { isClaimed: false, ownerCount: 0 },
+			donationEnabled: false,
+			contactLinks: [{ key: 'website', href: 'https://www.madisonbikes.org', label: 'Website' }],
+			storyParagraphs: ['Community bike advocacy across Madison, Wisconsin.'],
+			actions: []
+		},
+		currentPage: madisonConfig.site_pages[0]
+	};
+
+	sharedHarness.registerShellRoute('/3feetplease', flagshipHomeFixture);
+	sharedHarness.registerShellRoute('/3feetplease/laws', flagshipLawsFixture);
+	sharedHarness.registerShellRoute('/3feetplease/join', flagshipJoinFixture);
+	sharedHarness.registerShellRoute('/biketempe', tbagHomeFixture);
+	sharedHarness.registerShellRoute('/biketempe/join', tbagJoinFixture);
+	sharedHarness.registerShellRoute('/biketempe/calendar', tbagCalendarFixture);
+	sharedHarness.registerShellRoute('/madisonbikesincmadisonwi', madisonHomeFixture);
+
+	const context = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+
+		/** @param {string} pathWithQueryAndHash */
+		const gotoShellReady = async (pathWithQueryAndHash) => {
+			const fullUrl = `${sharedHarness.origin}${pathWithQueryAndHash}`;
+			if (page.url() === fullUrl) {
+				await page.goto('about:blank');
+			}
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(fullUrl, { waitUntil: 'load', timeout: 60_000 });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 30_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+		};
+
+		// Criterion 1 & 2: /3feetplease/laws?state=UT#utah clears .microsite-nav-shell by >= 8px and focuses #utah > summary
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 390, height: 844 }
+		]) {
+			await page.setViewportSize(viewport);
+			await gotoShellReady('/3feetplease/laws?state=UT#utah');
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+
+			const utahMetrics = await page.evaluate(() => {
+				const header = document.querySelector('.microsite-nav-shell');
+				const summary = document.querySelector('#utah > summary');
+				const details = document.getElementById('utah');
+				const active = document.activeElement;
+				if (!header || !summary || !details) {
+					return {
+						missing: true,
+						href: window.location.href,
+						hasHeader: Boolean(header),
+						hasDetails: Boolean(details),
+						hasSummary: Boolean(summary),
+						lawIds: Array.from(document.querySelectorAll('details.law-entry')).map((el) => el.id)
+					};
+				}
+				const headerRect = header.getBoundingClientRect();
+				const summaryRect = summary.getBoundingClientRect();
+				return {
+					missing: false,
+					href: window.location.href,
+					headerBottom: headerRect.bottom,
+					summaryTop: summaryRect.top,
+					clearance: summaryRect.top - headerRect.bottom,
+					isOpen: details.hasAttribute('open'),
+					focusedIsSummary: active === summary,
+					activeTag: active?.tagName || '',
+					activeId: active?.id || '',
+					activeClass: active?.className || ''
+				};
+			});
+
+			assert.equal(
+				utahMetrics.missing,
+				false,
+				`Expected .microsite-nav-shell and #utah > summary to render: ${JSON.stringify(utahMetrics)}`
+			);
+			assert.equal(utahMetrics.isOpen, true, 'Expected #utah disclosure to be open');
+			assert.equal(
+				utahMetrics.focusedIsSummary,
+				true,
+				`Expected keyboard focus on #utah > summary at ${viewport.width}x${viewport.height}, got ${JSON.stringify(utahMetrics)}`
+			);
+			assert.ok(
+				utahMetrics.clearance >= 8,
+				`Expected #utah summary >= 8px below .microsite-nav-shell at ${viewport.width}x${viewport.height}, got ${utahMetrics.clearance}px (summaryTop=${utahMetrics.summaryTop}, headerBottom=${utahMetrics.headerBottom})`
+			);
+		}
+
+		// Criterion 4: Clear law search after UT or Virginia and Show all states after zero-match query leave only #alabama open
+		await page.locator('button[aria-label="Clear law search"]').click();
+		const afterClearUtah = await page.evaluate(() => {
+			const rows = Array.from(document.querySelectorAll('.laws-directory-list details.law-entry'));
+			return {
+				total: rows.length,
+				openIds: rows.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+			};
+		});
+		assert.equal(afterClearUtah.total, 51);
+		assert.deepEqual(afterClearUtah.openIds, ['alabama']);
+
+		const lawSearchInput = page.locator('.laws-directory-search input[type="search"]');
+		await lawSearchInput.fill('Virginia');
+		await page.locator('#virginia > summary').click();
+		await page.locator('button[aria-label="Clear law search"]').click();
+		const afterClearVirginia = await page.evaluate(() => {
+			const rows = Array.from(document.querySelectorAll('.laws-directory-list details.law-entry'));
+			return {
+				total: rows.length,
+				openIds: rows.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+			};
+		});
+		assert.equal(afterClearVirginia.total, 51);
+		assert.deepEqual(afterClearVirginia.openIds, ['alabama']);
+
+		await lawSearchInput.fill('zzznomatch');
+		await page.locator('.laws-directory-empty button', { hasText: 'Show all states' }).click();
+		const afterShowAllStates = await page.evaluate(() => {
+			const rows = Array.from(document.querySelectorAll('.laws-directory-list details.law-entry'));
+			return {
+				total: rows.length,
+				openIds: rows.filter((el) => el.hasAttribute('open')).map((el) => el.id)
+			};
+		});
+		assert.equal(afterShowAllStates.total, 51);
+		assert.deepEqual(afterShowAllStates.openIds, ['alabama']);
+
+		// In-page hashchange navigation to #colorado also clears .microsite-nav-shell and focuses #colorado > summary
+		await page.evaluate(() => {
+			window.location.hash = '#colorado';
+		});
+		await page.waitForFunction(
+			() => document.activeElement === document.querySelector('#colorado > summary'),
+			null,
+			{ timeout: 5_000 }
+		);
+		const coloradoHashMetrics = await page.evaluate(() => {
+			const header = document.querySelector('.microsite-nav-shell');
+			const summary = document.querySelector('#colorado > summary');
+			const details = document.getElementById('colorado');
+			if (!header || !summary || !details) return null;
+			return {
+				clearance: summary.getBoundingClientRect().top - header.getBoundingClientRect().bottom,
+				isOpen: details.hasAttribute('open'),
+				focusedIsSummary: document.activeElement === summary
+			};
+		});
+		assert.ok(coloradoHashMetrics, 'Expected #colorado > summary after hashchange');
+		assert.equal(coloradoHashMetrics.isOpen, true);
+		assert.equal(coloradoHashMetrics.focusedIsSummary, true);
+		assert.ok(
+			coloradoHashMetrics.clearance >= 8,
+			`Expected #colorado summary >= 8px below .microsite-nav-shell on hashchange, got ${coloradoHashMetrics.clearance}px`
+		);
+
+		// Criterion 2 & 3: Anchor links (#follow, #membership, #donate, #contact, #rides-widget) keep 100% of target headings visible
+		/**
+		 * @param {string} targetSelector
+		 * @param {string} headingSelector
+		 */
+		const measureAnchorHeadingVisibility = async (targetSelector, headingSelector) => {
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			return page.evaluate(
+				({ targetSel, headingSel }) => {
+					const header = document.querySelector('.microsite-nav-shell');
+					const section = document.querySelector(targetSel);
+					const heading = document.querySelector(headingSel);
+					if (!header || !section || !heading) return null;
+					const headerRect = header.getBoundingClientRect();
+					const sectionRect = section.getBoundingClientRect();
+					const headingRect = heading.getBoundingClientRect();
+					return {
+						headerBottom: headerRect.bottom,
+						sectionTop: sectionRect.top,
+						headingTop: headingRect.top,
+						headingBottom: headingRect.bottom,
+						viewportHeight: window.innerHeight,
+						opacity: getComputedStyle(section).opacity
+					};
+				},
+				{ targetSel: targetSelector, headingSel: headingSelector }
+			);
+		};
+
+		for (const joinRoute of ['/3feetplease/join', '/biketempe/join']) {
+			await page.setViewportSize({ width: 390, height: 844 });
+			await gotoShellReady(joinRoute);
+			for (const [hash, headingId] of [
+				['#follow', '#join-email-heading'],
+				['#membership', '#join-membership-heading'],
+				['#donate', '#join-donate-heading'],
+				['#contact', '#join-contact-heading']
+			]) {
+				await page.evaluate(() => window.scrollTo(0, 0));
+				await page.locator(`.join-quick-jumps a[href="${hash}"]`).click();
+				const metrics = await measureAnchorHeadingVisibility(hash, headingId);
+				assert.ok(metrics, `Expected ${hash} and ${headingId} on ${joinRoute}`);
+				assert.ok(
+					metrics.sectionTop >= metrics.headerBottom,
+					`Expected ${hash} top (${metrics.sectionTop}) >= headerBottom (${metrics.headerBottom}) on ${joinRoute}`
+				);
+				assert.ok(
+					metrics.headingTop >= metrics.headerBottom &&
+						metrics.headingBottom <= metrics.viewportHeight,
+					`Expected 100% of ${headingId} visible below header on ${joinRoute} (headingTop=${metrics.headingTop}, headingBottom=${metrics.headingBottom}, headerBottom=${metrics.headerBottom}, viewportHeight=${metrics.viewportHeight})`
+				);
+			}
+		}
+
+		// /biketempe mobile menu -> Contact lands #contact below header with zero negative top overscroll and keeps lazy gallery images intact
+		await page.setViewportSize({ width: 390, height: 844 });
+		await gotoShellReady('/biketempe');
+		const lazyGalleryAttrs = await page.evaluate(() => {
+			const imgs = Array.from(document.querySelectorAll('#gallery img'));
+			const sections = Array.from(
+				document.querySelectorAll(".microsite-page > section:not([data-site-block-type='hero'])")
+			);
+			return {
+				imageCount: imgs.length,
+				allLazyAttr: imgs.every((img) => img.getAttribute('loading') === 'lazy'),
+				contentVisibilityValues: sections.map((sec) => getComputedStyle(sec).contentVisibility)
+			};
+		});
+		assert.ok(lazyGalleryAttrs.imageCount >= 1, 'Expected gallery images on /biketempe');
+		assert.equal(lazyGalleryAttrs.allLazyAttr, true, 'Expected gallery images to stay lazy-loaded');
+		assert.ok(
+			lazyGalleryAttrs.contentVisibilityValues.every((value) => value !== 'auto'),
+			'Expected bounded .microsite-page sections not to use content-visibility: auto placeholders'
+		);
+
+		await page.locator('button.microsite-menu-btn').click();
+		await page.locator('.microsite-mobile-menu a', { hasText: 'Contact' }).click();
+		const biketempeContactMetrics = await measureAnchorHeadingVisibility(
+			'#contact',
+			'#contact h2.contact-title'
+		);
+		assert.ok(biketempeContactMetrics, 'Expected #contact and h2.contact-title on /biketempe');
+		assert.ok(
+			biketempeContactMetrics.sectionTop >= 0,
+			`Expected zero negative top overscroll on /biketempe#contact, got sectionTop=${biketempeContactMetrics.sectionTop}`
+		);
+		assert.ok(
+			biketempeContactMetrics.sectionTop >= biketempeContactMetrics.headerBottom &&
+				biketempeContactMetrics.headingTop >= biketempeContactMetrics.headerBottom &&
+				biketempeContactMetrics.headingBottom <= biketempeContactMetrics.viewportHeight,
+			`Expected 100% of /biketempe #contact heading visible below header (sectionTop=${biketempeContactMetrics.sectionTop}, headingTop=${biketempeContactMetrics.headingTop}, headingBottom=${biketempeContactMetrics.headingBottom}, headerBottom=${biketempeContactMetrics.headerBottom})`
+		);
+		assert.equal(biketempeContactMetrics.opacity, '1');
+
+		// /biketempe/calendar -> #rides-widget leaves 100% of heading visible and keeps lazy iframe loading intact
+		await gotoShellReady('/biketempe/calendar');
+		await page.locator('a[href="#rides-widget"]').click();
+		const calendarMetrics = await measureAnchorHeadingVisibility(
+			'#rides-widget',
+			'#rides-widget h2.rides-widget-title'
+		);
+		const calendarIframeLazy = await page
+			.locator('#rides-widget iframe.rides-widget-iframe')
+			.getAttribute('loading');
+		assert.equal(
+			calendarIframeLazy,
+			'lazy',
+			'Expected ride calendar iframe to keep loading="lazy"'
+		);
+		assert.ok(calendarMetrics, 'Expected #rides-widget heading on /biketempe/calendar');
+		assert.ok(
+			calendarMetrics.sectionTop >= calendarMetrics.headerBottom &&
+				calendarMetrics.headingTop >= calendarMetrics.headerBottom &&
+				calendarMetrics.headingBottom <= calendarMetrics.viewportHeight,
+			`Expected 100% of #rides-widget heading visible below header on /biketempe/calendar (headingTop=${calendarMetrics.headingTop}, headingBottom=${calendarMetrics.headingBottom}, headerBottom=${calendarMetrics.headerBottom})`
+		);
+
+		// Criterion 5: Single-page microsite with only Home hides .microsite-menu-btn below 1024px and exposes <= 1 Primary nav landmark, while /3feetplease preserves Visit the 3fp.org community
+		for (const mobileViewport of [
+			{ width: 320, height: 568 },
+			{ width: 390, height: 844 },
+			{ width: 1023, height: 768 }
+		]) {
+			await page.setViewportSize(mobileViewport);
+			await gotoShellReady('/madisonbikesincmadisonwi');
+			const singleLinkMobileNav = await page.evaluate(() => {
+				const menuBtn = document.querySelector('.microsite-menu-btn');
+				const themeBtn = document.querySelector('.microsite-theme-btn');
+				const primaryNavs = Array.from(document.querySelectorAll('nav[aria-label="Primary"]'));
+				const visiblePrimaryNavs = primaryNavs.filter(
+					(nav) => getComputedStyle(nav).display !== 'none'
+				);
+				return {
+					hasMenuBtn: Boolean(menuBtn),
+					hasThemeBtn: Boolean(themeBtn && getComputedStyle(themeBtn).display !== 'none'),
+					visiblePrimaryNavCount: visiblePrimaryNavs.length
+				};
+			});
+			assert.equal(
+				singleLinkMobileNav.hasMenuBtn,
+				false,
+				`Expected .microsite-menu-btn to be hidden on single-link microsite at ${mobileViewport.width}x${mobileViewport.height}`
+			);
+			assert.equal(
+				singleLinkMobileNav.hasThemeBtn,
+				true,
+				'Expected theme toggle to remain visible'
+			);
+			assert.ok(
+				singleLinkMobileNav.visiblePrimaryNavCount <= 1,
+				`Expected at most 1 visible Primary nav landmark, got ${singleLinkMobileNav.visiblePrimaryNavCount}`
+			);
+		}
+
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await gotoShellReady('/madisonbikesincmadisonwi');
+		const singleLinkDesktopNav = await page.evaluate(() => {
+			const primaryNavs = Array.from(document.querySelectorAll('nav[aria-label="Primary"]')).filter(
+				(nav) => getComputedStyle(nav).display !== 'none'
+			);
+			return {
+				visiblePrimaryNavCount: primaryNavs.length,
+				links: primaryNavs.flatMap((nav) =>
+					Array.from(nav.querySelectorAll('a')).map((a) => a.textContent?.trim() || '')
+				)
+			};
+		});
+		assert.equal(singleLinkDesktopNav.visiblePrimaryNavCount, 1);
+		assert.deepEqual(singleLinkDesktopNav.links, ['Home']);
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		await gotoShellReady('/3feetplease');
+		await page.locator('button.microsite-menu-btn').click();
+		const flagshipMobileMenu = await page.evaluate(() => {
+			const communityLink = document.querySelector(
+				'.microsite-mobile-menu a.microsite-mobile-community-link'
+			);
+			const primaryNavs = Array.from(document.querySelectorAll('nav[aria-label="Primary"]')).filter(
+				(nav) => getComputedStyle(nav).display !== 'none'
+			);
+			return {
+				communityText: communityLink?.textContent?.trim() || '',
+				visiblePrimaryNavCount: primaryNavs.length
+			};
+		});
+		assert.equal(flagshipMobileMenu.communityText, 'Visit the 3fp.org community');
+		assert.equal(flagshipMobileMenu.visiblePrimaryNavCount, 1);
+	} finally {
+		await context.close();
 	}
 });

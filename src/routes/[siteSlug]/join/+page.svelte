@@ -682,6 +682,10 @@
 		padding: 1.5rem;
 	}
 
+	.join-band[id] {
+		scroll-margin-top: var(--microsite-header-offset, 6.25rem);
+	}
+
 	.join-band-hero {
 		border-left-width: 1px;
 		border-top: 4px solid var(--join-accent);
