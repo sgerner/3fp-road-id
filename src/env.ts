@@ -82,6 +82,8 @@ const variables = defineEnvVars({
 		'STRIPE_WEBHOOK_SECRET',
 		'SUPABASE_SERVICE_ROLE_KEY',
 		'SUPABASE_URL',
+		'TURNSTILE_ENABLED',
+		'TURNSTILE_SECRET_KEY',
 		'VERCEL_API_TOKEN',
 		'VERCEL_CRON_SECRET',
 		'VERCEL_MICROSITE_PROJECT_ID',
@@ -92,7 +94,6 @@ const variables = defineEnvVars({
 		'VOLUNTEER_EMAIL_CRON_SECRET'
 	]),
 	...variablesFor(['PUBLIC_GOOGLE_MAPS_API_KEY'], { public: true }),
-	...variablesFor(['TURNSTILE_ENABLED', 'TURNSTILE_SECRET_KEY'], { static: true }),
 	...variablesFor(
 		[
 			'PUBLIC_STRIPE_PUBLISHABLE_KEY',

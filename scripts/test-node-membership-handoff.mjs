@@ -8,8 +8,7 @@ import { pathToFileURL } from 'node:url';
 import {
 	computeMembershipHandoffKeyFingerprint,
 	HANDOFF_DOMAIN_CONTEXT,
-	inspectMembershipHandoffKeyConfig,
-	sanitizeAndSealMembershipReturnPath
+	inspectMembershipHandoffKeyConfig
 } from '../src/lib/server/membershipHandoffCrypto.js';
 import { runInStagedNodeRuntime } from './with-staged-node-runtime.mjs';
 
@@ -244,6 +243,7 @@ function writeMockSupabasePreloader(scratchDir) {
 
 	const initialState = {
 		otpRequests: [],
+		turnstileVerifyRequests: [],
 		applications: [],
 		applicationAnswers: []
 	};
@@ -508,6 +508,32 @@ function formatPostgrestResponse(rows, headers, status = 200, method = 'GET') {
 globalThis.fetch = async (input, init) => {
 	const req = new Request(input, init);
 	const url = new URL(req.url);
+	if (
+		url.origin === 'https://challenges.cloudflare.com' &&
+		url.pathname === '/turnstile/v0/siteverify' &&
+		req.method === 'POST'
+	) {
+		const rawBody = await req.text().catch(() => '');
+		const form = new URLSearchParams(rawBody);
+		const secret = form.get('secret') || '';
+		const response = form.get('response') || '';
+		const state = readState();
+		state.turnstileVerifyRequests = Array.isArray(state.turnstileVerifyRequests)
+			? state.turnstileVerifyRequests
+			: [];
+		state.turnstileVerifyRequests.push({ secret, response });
+		writeState(state);
+		const valid = response === 'valid-runtime-turnstile-token' && secret.length > 0;
+		return new Response(
+			JSON.stringify(
+				valid ? { success: true } : { success: false, 'error-codes': ['invalid-input-response'] }
+			),
+			{
+				status: 200,
+				headers: { 'content-type': 'application/json; charset=utf-8' }
+			}
+		);
+	}
 	const isMockSupabase =
 		url.hostname.endsWith('.supabase.co') ||
 		(process.env.TEST_MOCK_SUPABASE_HOST && url.host === process.env.TEST_MOCK_SUPABASE_HOST);
@@ -651,6 +677,10 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 	let instanceA = null;
 	/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
 	let instanceB = null;
+	/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
+	let instanceTurnstileFailClosed = null;
+	/** @type {Awaited<ReturnType<typeof startProductionServer>> | null} */
+	let instanceTurnstileEnabled = null;
 
 	try {
 		const { stateFile, preloadModuleUrl } = writeMockSupabasePreloader(scratchDir);
@@ -706,6 +736,7 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
 				OWNER_INVITE_SECRET: '',
 				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_ENABLED: 'false',
 				TURNSTILE_SECRET_KEY: ''
 			}
 		});
@@ -717,6 +748,7 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
 				OWNER_INVITE_SECRET: 'farin-secondary-owner-secret',
 				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_ENABLED: 'false',
 				TURNSTILE_SECRET_KEY: ''
 			}
 		});
@@ -847,43 +879,18 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 			}),
 			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
 		});
+		assert.equal(loginRes.status, 200);
 		assert.equal(loginRes.headers.get('cache-control'), 'private, no-store');
 
-		let confirmSearch = '';
-		let sealedReturnTo = '';
-		if (loginRes.status === 200) {
-			const mockStateAfterLogin = JSON.parse(readFileSync(stateFile, 'utf8'));
-			assert.equal(mockStateAfterLogin.otpRequests.length, 1);
-			const otpReq = mockStateAfterLogin.otpRequests[0];
-			assert.equal(otpReq.email, 'applicant@example.com');
-			assert.deepEqual(otpReq.data ?? {}, {});
-			assert.ok(otpReq.redirect_to.startsWith('https://3fp.org/auth/confirm?'));
-			const confirmUrl = new URL(otpReq.redirect_to);
-			confirmSearch = confirmUrl.search;
-			sealedReturnTo = confirmUrl.searchParams.get('return_to') || '';
-		} else {
-			// In CI builds where static TURNSTILE_ENABLED defaults to true without TURNSTILE_SECRET_KEY,
-			// /api/v1/auth/login fails closed with 503 + private, no-store; seal with Instance A's runtime env
-			// to verify cross-instance /auth/confirm -> session -> membership decryption on Instance B.
-			assert.equal(loginRes.status, 503);
-			sealedReturnTo = sanitizeAndSealMembershipReturnPath({
-				returnPath:
-					'/groups/canyon-velo/membership?tier=44444444-4444-4444-8444-444444444444&interval=year&membership_handoff=mh1.forged.caller.value',
-				requestOrigin: 'https://3fp.org',
-				authEmail: 'Applicant@Example.com',
-				contact: {
-					full_name: 'Jordan Canyon Applicant',
-					email: 'Applicant@Example.com',
-					phone: '555-818-2026'
-				},
-				env: {
-					SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
-					OWNER_INVITE_SECRET: '',
-					SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey
-				}
-			});
-			confirmSearch = `?${new URLSearchParams({ return_to: sealedReturnTo }).toString()}`;
-		}
+		const mockStateAfterLogin = JSON.parse(readFileSync(stateFile, 'utf8'));
+		assert.equal(mockStateAfterLogin.otpRequests.length, 1);
+		const otpReq = mockStateAfterLogin.otpRequests[0];
+		assert.equal(otpReq.email, 'applicant@example.com');
+		assert.deepEqual(otpReq.data ?? {}, {});
+		assert.ok(otpReq.redirect_to.startsWith('https://3fp.org/auth/confirm?'));
+		const confirmUrl = new URL(otpReq.redirect_to);
+		const confirmSearch = confirmUrl.search;
+		const sealedReturnTo = confirmUrl.searchParams.get('return_to') || '';
 
 		assert.equal(sealedReturnTo.includes('forged.caller.value'), false);
 		assert.equal(sealedReturnTo.includes('Jordan'), false);
@@ -1084,12 +1091,112 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 
 		await instanceA.stopCleanly();
 		await instanceB.stopCleanly();
+
+		// 2d. Runtime Turnstile toggles against the same staged build/index.js without rebuilding:
+		//     - TURNSTILE_ENABLED=true with empty TURNSTILE_SECRET_KEY fails closed with HTTP 503.
+		//     - TURNSTILE_ENABLED=true with runtime TURNSTILE_SECRET_KEY enforces mocked siteverify (400/200).
+		instanceTurnstileFailClosed = await startProductionServer({
+			stagedRoot,
+			preloadModuleUrl,
+			extraEnv: {
+				TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
+				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_ENABLED: 'true',
+				TURNSTILE_SECRET_KEY: ''
+			}
+		});
+		const failClosedRes = await fetch(`${instanceTurnstileFailClosed.baseUrl}/api/v1/auth/login`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({
+				email: 'failclosed@example.com'
+			}),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(failClosedRes.status, 503);
+		assert.equal(failClosedRes.headers.get('cache-control'), 'private, no-store');
+		const failClosedBody = await failClosedRes.json();
+		assert.equal(failClosedBody?.error, 'Verification is temporarily unavailable.');
+		assert.equal(JSON.parse(readFileSync(stateFile, 'utf8')).otpRequests.length, 1);
+		await instanceTurnstileFailClosed.stopCleanly();
+
+		const runtimeTurnstileSecret = 'runtime-turnstile-secret-verify-check';
+		instanceTurnstileEnabled = await startProductionServer({
+			stagedRoot,
+			preloadModuleUrl,
+			extraEnv: {
+				TEST_MOCK_SUPABASE_HOST: mockSupabaseHost,
+				SOCIAL_TOKEN_ENCRYPTION_KEY: sharedSocialKey,
+				SUPABASE_SERVICE_ROLE_KEY: sharedServiceRoleKey,
+				TURNSTILE_ENABLED: 'true',
+				TURNSTILE_SECRET_KEY: runtimeTurnstileSecret
+			}
+		});
+		const missingTokenRes = await fetch(`${instanceTurnstileEnabled.baseUrl}/api/v1/auth/login`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({
+				email: 'turnstile-missing@example.com'
+			}),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(missingTokenRes.status, 400);
+		assert.equal(missingTokenRes.headers.get('cache-control'), 'private, no-store');
+
+		const invalidTokenRes = await fetch(`${instanceTurnstileEnabled.baseUrl}/api/v1/auth/login`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({
+				email: 'turnstile-invalid@example.com',
+				turnstileToken: 'invalid-runtime-turnstile-token'
+			}),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(invalidTokenRes.status, 400);
+		assert.equal(invalidTokenRes.headers.get('cache-control'), 'private, no-store');
+
+		const validTokenRes = await fetch(`${instanceTurnstileEnabled.baseUrl}/api/v1/auth/login`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: 'https://3fp.org'
+			},
+			body: JSON.stringify({
+				email: 'turnstile-valid@example.com',
+				turnstileToken: 'valid-runtime-turnstile-token'
+			}),
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(validTokenRes.status, 200);
+		assert.equal(validTokenRes.headers.get('cache-control'), 'private, no-store');
+
+		const finalMockState = JSON.parse(readFileSync(stateFile, 'utf8'));
+		assert.equal(finalMockState.otpRequests.length, 2);
+		assert.equal(finalMockState.otpRequests[1].email, 'turnstile-valid@example.com');
+		assert.deepEqual(finalMockState.turnstileVerifyRequests, [
+			{ secret: runtimeTurnstileSecret, response: 'invalid-runtime-turnstile-token' },
+			{ secret: runtimeTurnstileSecret, response: 'valid-runtime-turnstile-token' }
+		]);
+		await instanceTurnstileEnabled.stopCleanly();
+
 		console.log(
-			'Node production server passed /api/health, shared-key ring parity, cross-tab magic-link intake, and private, no-store redaction checks.'
+			'Node production server passed /api/health, shared-key ring parity, cross-tab magic-link intake, runtime Turnstile enforcement, and private, no-store redaction checks.'
 		);
 	} finally {
 		if (instanceA) await instanceA.forceCleanup();
 		if (instanceB) await instanceB.forceCleanup();
+		if (instanceTurnstileFailClosed) await instanceTurnstileFailClosed.forceCleanup();
+		if (instanceTurnstileEnabled) await instanceTurnstileEnabled.forceCleanup();
 		rmSync(scratchDir, { recursive: true, force: true });
 	}
 });

@@ -16,6 +16,8 @@ COPY docs/3ftwiki ./docs/3ftwiki
 ENV DEPLOY_TARGET=node
 ENV NODE_ENV=production
 
+# Invalidate the build layer when PUBLIC_* values in build.env change without busting npm ci.
+ARG PUBLIC_ENV_SHA256=unknown
 # Build-time values are mounted as a BuildKit secret and are not saved in a layer.
 RUN --mount=type=secret,id=production_env,target=/app/.env,required=true npm run build
 RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules/.vite && chmod -R a-w,a+rX ./docs/3ftwiki

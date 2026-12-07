@@ -160,13 +160,24 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 		'NODE_ENV=production must be set after npm ci so devDependencies install for vite build'
 	);
 
+	const publicEnvShaArgIndex = buildLines.findIndex(
+		(line) => line === 'ARG PUBLIC_ENV_SHA256=unknown'
+	);
+	assert.ok(
+		publicEnvShaArgIndex > envNodeProdIndex,
+		'ARG PUBLIC_ENV_SHA256=unknown must appear after ENV NODE_ENV=production so npm ci stays cached'
+	);
+
 	const buildRunIndex = buildLines.findIndex(
 		(line) =>
 			line.startsWith('RUN ') &&
 			line.includes('--mount=type=secret,id=production_env,target=/app/.env,required=true') &&
 			line.includes('npm run build')
 	);
-	assert.ok(buildRunIndex > envNodeProdIndex, 'Expected secret-mounted npm run build');
+	assert.ok(
+		buildRunIndex > publicEnvShaArgIndex,
+		'Expected secret-mounted npm run build after ARG PUBLIC_ENV_SHA256=unknown'
+	);
 
 	const pruneIndex = buildLines.findIndex(
 		(line) => line.startsWith('RUN ') && line.includes('npm prune --omit=dev --no-audit --no-fund')
@@ -258,8 +269,13 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 		assert.equal(entry.value, expectedValue);
 	}
 
+	assert.match(composeYaml, /^\s+PUBLIC_ENV_SHA256:\s*\$\{PUBLIC_ENV_SHA256:-unknown\}$/m);
 	assert.match(composeYaml, /^\s+GIT_COMMIT:\s*\$\{GIT_COMMIT:-unknown\}$/m);
 	assert.match(composeYaml, /^\s+BUILD_CREATED:\s*\$\{BUILD_CREATED:-unknown\}$/m);
+	assert.match(
+		composeYaml,
+		/^\s+env_file:\s*\n\s+-\s+\/etc\/3fp\/build\.env\s*\n\s+-\s+\/etc\/3fp\/production\.env$/m
+	);
 
 	assert.ok(runtimeLines.includes('USER node'));
 	assert.ok(runtimeLines.includes('CMD ["node", "build/index.js"]'));

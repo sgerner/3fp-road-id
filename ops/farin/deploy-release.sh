@@ -16,6 +16,8 @@ readonly public_health_delay_seconds=5
 readonly lock_wait_seconds=1800
 readonly image_name='3fp-road-id:farin'
 readonly rollback_image_name='3fp-road-id:rollback'
+readonly build_env_file=/etc/3fp/build.env
+readonly production_env_file=/etc/3fp/production.env
 
 target_commit=''
 previous_commit=''
@@ -196,17 +198,199 @@ commit_deployment_state() {
 	return 0
 }
 
+env_file_has_nonempty_var() {
+	local env_file="$1"
+	local key="$2"
+	awk -v target="$key" '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+				rest = line
+				sub(/^[[:space:]]*(export[[:space:]]+)?/, "", rest)
+				eq = index(rest, "=")
+				k = substr(rest, 1, eq - 1)
+				sub(/[[:space:]]+$/, "", k)
+				if (k == target) {
+					v = substr(rest, eq + 1)
+					sub(/^[[:space:]]+/, "", v)
+					if (substr(v, 1, 1) == "\"") {
+						sub(/^"/, "", v)
+						sub(/"[[:space:]]*(#.*)?$/, "", v)
+					} else if (substr(v, 1, 1) == "'"'"'") {
+						sub(/^'"'"'/, "", v)
+						sub(/'"'"'[[:space:]]*(#.*)?$/, "", v)
+					} else {
+						sub(/[[:space:]]*#.*$/, "", v)
+						sub(/[[:space:]]+$/, "", v)
+					}
+					has_nonempty = (length(v) > 0) ? 1 : 0
+				}
+			}
+		}
+		END { exit(has_nonempty ? 0 : 1) }
+	' "$env_file"
+}
+
+extract_nonempty_env_var_line() {
+	local env_file="$1"
+	local key="$2"
+	awk -v target="$key" '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+				rest = line
+				sub(/^[[:space:]]*(export[[:space:]]+)?/, "", rest)
+				eq = index(rest, "=")
+				k = substr(rest, 1, eq - 1)
+				sub(/[[:space:]]+$/, "", k)
+				if (k == target) {
+					v = substr(rest, eq + 1)
+					sub(/^[[:space:]]+/, "", v)
+					unquoted = v
+					if (substr(unquoted, 1, 1) == "\"") {
+						sub(/^"/, "", unquoted)
+						sub(/"[[:space:]]*(#.*)?$/, "", unquoted)
+					} else if (substr(unquoted, 1, 1) == "'"'"'") {
+						sub(/^'"'"'/, "", unquoted)
+						sub(/'"'"'[[:space:]]*(#.*)?$/, "", unquoted)
+					} else {
+						sub(/[[:space:]]*#.*$/, "", unquoted)
+						sub(/[[:space:]]+$/, "", unquoted)
+					}
+					if (length(unquoted) > 0) {
+						found = rest
+					} else {
+						found = ""
+					}
+				}
+			}
+		}
+		END {
+			if (length(found) > 0) {
+				print found
+			}
+		}
+	' "$env_file"
+}
+
+migrate_turnstile_env_to_production() {
+	local src_build_env="$1"
+	local dst_prod_env="$2"
+	if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?TURNSTILE_(ENABLED|SECRET_KEY)[[:space:]]*=' "$src_build_env"; then
+		return 0
+	fi
+
+	local -a lines_to_append=()
+	local -a keys_to_replace=()
+	local key val_line
+	for key in TURNSTILE_ENABLED TURNSTILE_SECRET_KEY; do
+		val_line="$(extract_nonempty_env_var_line "$src_build_env" "$key")"
+		if [[ -n "$val_line" ]] && ! env_file_has_nonempty_var "$dst_prod_env" "$key"; then
+			lines_to_append+=("$val_line")
+			keys_to_replace+=("$key")
+		fi
+	done
+
+	local prod_tmp=''
+	local build_tmp=''
+	if ((${#lines_to_append[@]} > 0)); then
+		prod_tmp="$(mktemp "$(dirname "$dst_prod_env")/.production.env.migrate.XXXXXX")"
+		chmod 0600 "$prod_tmp"
+		if [[ "$EUID" -eq 0 ]]; then
+			chown root:root "$prod_tmp"
+		fi
+		local strip_pattern=''
+		local k
+		for k in "${keys_to_replace[@]}"; do
+			if [[ -n "$strip_pattern" ]]; then
+				strip_pattern+="|"
+			fi
+			strip_pattern+="$k"
+		done
+		if ! awk -v keys="$strip_pattern" '
+			{
+				line = $0
+				sub(/\r$/, "", line)
+				if (line ~ ("^[[:space:]]*(export[[:space:]]+)?(" keys ")[[:space:]]*=")) {
+					next
+				}
+				print
+			}
+		' "$dst_prod_env" > "$prod_tmp"; then
+			rm -f "$prod_tmp" >/dev/null 2>&1 || true
+			return 1
+		fi
+		local line
+		for line in "${lines_to_append[@]}"; do
+			if ! printf '%s\n' "$line" >> "$prod_tmp"; then
+				rm -f "$prod_tmp" >/dev/null 2>&1 || true
+				return 1
+			fi
+		done
+		if ! mv -f "$prod_tmp" "$dst_prod_env"; then
+			rm -f "$prod_tmp" >/dev/null 2>&1 || true
+			return 1
+		fi
+	fi
+
+	build_tmp="$(mktemp "$(dirname "$src_build_env")/.build.env.migrate.XXXXXX")"
+	chmod 0600 "$build_tmp"
+	if [[ "$EUID" -eq 0 ]]; then
+		chown root:root "$build_tmp"
+	fi
+	if ! awk '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ /^[[:space:]]*(export[[:space:]]+)?TURNSTILE_(ENABLED|SECRET_KEY)[[:space:]]*=/) {
+				next
+			}
+			print
+		}
+	' "$src_build_env" > "$build_tmp"; then
+		rm -f "$build_tmp" >/dev/null 2>&1 || true
+		return 1
+	fi
+	if ! mv -f "$build_tmp" "$src_build_env"; then
+		rm -f "$build_tmp" >/dev/null 2>&1 || true
+		return 1
+	fi
+	return 0
+}
+
+compute_public_env_sha256() {
+	local env_file="$1"
+	local public_lines
+	public_lines="$(
+		awk '
+			{
+				sub(/\r$/, "")
+				if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?PUBLIC_[A-Za-z0-9_]+[[:space:]]*=/) {
+					print
+				}
+			}
+		' "$env_file"
+	)"
+	if command -v sha256sum >/dev/null 2>&1; then
+		printf '%s\n' "$public_lines" | sha256sum | awk '{print $1}'
+	else
+		printf '%s\n' "$public_lines" | shasum -a 256 | awk '{print $1}'
+	fi
+}
+
 sync_3fp_microsite_config() {
-	if ! grep -Eq "^[[:space:]]*(export[[:space:]]+)?SUPABASE_SERVICE_ROLE_KEY[[:space:]]*[:=][[:space:]]*(\"[^\"]*[^\"[:space:]][^\"]*\"|'[^']*[^'[:space:]][^']*'|[^[:space:]#\"']+)" /etc/3fp/production.env; then
+	if ! grep -Eq "^[[:space:]]*(export[[:space:]]+)?SUPABASE_SERVICE_ROLE_KEY[[:space:]]*[:=][[:space:]]*(\"[^\"]*[^\"[:space:]][^\"]*\"|'[^']*[^'[:space:]][^']*'|[^[:space:]#\"']+)" "$production_env_file"; then
 		return 0
 	fi
 	if [[ ! -f "$repository_path/scripts/publish-3fp-site.mjs" ]]; then
 		return 0
 	fi
 	{
-		cat /etc/3fp/build.env
+		cat "$build_env_file"
 		printf '\n'
-		cat /etc/3fp/production.env
+		cat "$production_env_file"
 	} | docker run --rm -i \
 		--network supabase_default \
 		-v "$repository_path/scripts:/app/scripts:ro" \
@@ -549,10 +733,12 @@ run_post_checkout() {
 		printf 'Checked-out repository HEAD does not match target commit.\n' >&2
 		exit 1
 	fi
-	if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
+	if [[ ! -f "$compose_file" || ! -r "$build_env_file" || ! -r "$production_env_file" ]]; then
 		printf 'Farin deployment files or environment files are missing.\n' >&2
 		exit 1
 	fi
+
+	migrate_turnstile_env_to_production "$build_env_file" "$production_env_file"
 
 	previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
 	prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
@@ -561,10 +747,11 @@ run_post_checkout() {
 		rollback_tag_pinned=true
 	fi
 
-	local build_created
+	local build_created public_env_sha256
 	build_created="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+	public_env_sha256="$(compute_public_env_sha256 "$build_env_file")"
 	build_started=true
-	GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" build web
+	PUBLIC_ENV_SHA256="$public_env_sha256" GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" build web
 	built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 	cutover_started=true
 	if ! "${compose[@]}" up -d --no-deps web; then

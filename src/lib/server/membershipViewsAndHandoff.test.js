@@ -2296,11 +2296,19 @@ test('header login forwards contact through encrypted handoff without localStora
 
 test('deployed runtime key resolution reads dynamic production secrets when build-time static env omits them', () => {
 	const envTsSource = fs.readFileSync(path.resolve('src/env.ts'), 'utf8');
-	const staticSection = envTsSource.slice(envTsSource.indexOf('{ static: true }') - 120);
+	const staticBlocks = Array.from(
+		envTsSource.matchAll(
+			/variablesFor\(\s*\[([^\]]*)\]\s*,\s*\{[^}]*\bstatic:\s*true\b[^}]*\}\s*\)/g
+		),
+		(match) => match[1]
+	).join('\n');
+	assert.ok(staticBlocks.length > 0, 'Expected src/env.ts to contain static public variables');
 	for (const runtimeSecretName of [
 		'SOCIAL_TOKEN_ENCRYPTION_KEY',
 		'OWNER_INVITE_SECRET',
-		'SUPABASE_SERVICE_ROLE_KEY'
+		'SUPABASE_SERVICE_ROLE_KEY',
+		'TURNSTILE_ENABLED',
+		'TURNSTILE_SECRET_KEY'
 	]) {
 		assert.equal(
 			envTsSource.includes(`'${runtimeSecretName}'`),
@@ -2308,7 +2316,7 @@ test('deployed runtime key resolution reads dynamic production secrets when buil
 			`Expected src/env.ts to declare ${runtimeSecretName}`
 		);
 		assert.equal(
-			staticSection.includes(`'${runtimeSecretName}'`),
+			staticBlocks.includes(`'${runtimeSecretName}'`),
 			false,
 			`Expected ${runtimeSecretName} to remain a dynamic runtime variable, not static build-time`
 		);
