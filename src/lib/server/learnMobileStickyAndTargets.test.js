@@ -8,6 +8,7 @@ import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { build as buildVite } from 'vite';
+import { listWikiArchiveEditorAssets } from './wikiArchive.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -260,15 +261,19 @@ before(async () => {
 			import LearnLayout from '/src/routes/learn/+layout.svelte';
 			import LearnIndexPage from '/src/routes/learn/+page.svelte';
 			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
+			import LearnNewPage from '/src/routes/learn/new/+page.svelte';
+			import LearnEditPage from '/src/routes/learn/[slug]/edit/+page.svelte';
 
 			const ROUTES = {
 				'/learn': LearnIndexPage,
-				'/learn/ghost-bikes': LearnArticlePage
+				'/learn/ghost-bikes': LearnArticlePage,
+				'/learn/new': LearnNewPage,
+				'/learn/[slug]/edit': LearnEditPage
 			};
 
 			let activeInstance = null;
 
-			globalThis.__mountLearnRoute = async ({ routeKey, pathname, data }) => {
+			globalThis.__mountLearnRoute = async ({ routeKey, pathname, data, form = null }) => {
 				const appTarget = document.getElementById('app');
 				if (activeInstance) {
 					unmount(activeInstance);
@@ -284,7 +289,7 @@ before(async () => {
 				const pageSnippet = createRawSnippet(() => ({
 					render: () => '<div data-learn-leaf></div>',
 					setup(target) {
-						const leaf = mount(RouteComponent, { target, props: { data, form: null } });
+						const leaf = mount(RouteComponent, { target, props: { data, form } });
 						return () => unmount(leaf);
 					}
 				}));
@@ -417,9 +422,20 @@ before(async () => {
 			);
 			return;
 		}
-		if (url.pathname.endsWith('.webp') || url.pathname.endsWith('.png')) {
+		if (
+			url.pathname.endsWith('.webp') ||
+			url.pathname.endsWith('.png') ||
+			url.pathname.endsWith('.jpg') ||
+			url.pathname.endsWith('.jpeg') ||
+			url.pathname.endsWith('.gif')
+		) {
 			res.writeHead(200, { 'content-type': 'image/svg+xml' });
 			res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+			return;
+		}
+		if (url.pathname.startsWith('/api/learn/archive/')) {
+			res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+			res.end('Archive preview fixture');
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -464,6 +480,20 @@ test('Learn routes and header-docked assistant preserve Lane Lines square geomet
 			/\brounded(?!-none\b)(?:-[a-z0-9[\]]+)?\b/.test(source),
 			false,
 			`${relPath} introduces zero nonzero rounded-* classes`
+		);
+	}
+
+	for (const relPath of [
+		'src/routes/learn/new/+page.svelte',
+		'src/routes/learn/[slug]/edit/+page.svelte',
+		'src/lib/components/learn/LearnAuthoringForm.svelte',
+		'src/lib/components/learn/LearnMediaUploader.svelte'
+	]) {
+		const source = readFileSync(resolve(ROOT_DIR, relPath), 'utf8');
+		assert.equal(
+			/\brounded(?:-[a-z0-9[\]]+)?\b/.test(source),
+			false,
+			`${relPath} introduces zero rounded-* classes`
 		);
 	}
 
@@ -899,6 +929,679 @@ test('Header-docked assistant trigger, topic filters, mobile TOC links, and View
 		assert.ok(
 			desktopHeights.assistantTrigger > 20 && desktopHeights.assistantTrigger < 44,
 			`Expected header assistant trigger to stay compact (< 44px) on fine pointer, got ${desktopHeights.assistantTrigger}px`
+		);
+	} finally {
+		await fineContext.close();
+	}
+});
+
+test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by default, size coarse-pointer controls >= 44px, and pin #learn-authoring-action-bar across 320x568 and 375x667', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const archiveAssets = listWikiArchiveEditorAssets();
+	assert.equal(archiveAssets.length, 44, 'Expected 44 docs/3ftwiki archive assets');
+	assert.ok(
+		archiveAssets.some(
+			(asset) =>
+				asset.fileName ===
+				'item_26_-_approval_of_the_city_of_sacramento_complete_streets_policy_pdf-930_kb.pdf'
+		),
+		'Expected 83-char Sacramento Complete Streets PDF in archiveAssets'
+	);
+
+	const editorCategories = EIGHT_TOPICS.map(([name, slug]) => ({ name, slug }));
+	const editorSubcategories = [
+		{ slug: 'municipal-ordinances', name: 'Municipal Ordinances', category_slug: 'advocacy-policy' }
+	];
+
+	const learnNewData = {
+		currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+		categories: editorCategories,
+		subcategories: editorSubcategories,
+		recentAssets: [],
+		learnMediaAvailable: true,
+		archiveAssets,
+		initialValues: {
+			title: '',
+			slug: '',
+			summary: '',
+			bodyMarkdown: '',
+			editorMode: 'wysiwyg',
+			categoryName: 'Advocacy & Policy',
+			subcategorySlug: '',
+			coverImageUrl: '',
+			coverImageAlt: '',
+			linkedAssetIds: '[]'
+		}
+	};
+
+	const learnEditData = {
+		currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+		categories: editorCategories,
+		subcategories: editorSubcategories,
+		recentAssets: [],
+		articleAssets: [],
+		learnMediaAvailable: false,
+		archiveAssets,
+		article: {
+			id: 'article-ghost-bikes',
+			slug: 'ghost-bikes',
+			title: 'Ghost Bikes & Roadside Memorial Stewardship',
+			category_slug: 'advocacy-policy',
+			category_name: 'Advocacy & Policy'
+		},
+		initialValues: {
+			title: 'Ghost Bikes & Roadside Memorial Stewardship',
+			slug: 'ghost-bikes',
+			summary:
+				'How cycling communities honor fallen riders, coordinate with families, and advocate for corridor safety.',
+			bodyMarkdown:
+				'## Family-First Coordination\n\nEvery roadside memorial starts with listening.',
+			editorMode: 'wysiwyg',
+			categoryName: 'Advocacy & Policy',
+			subcategorySlug: 'municipal-ordinances',
+			coverImageUrl: SVG_COVER,
+			coverImageAlt: 'Ghost bike memorial illustration',
+			linkedAssetIds: '[]'
+		}
+	};
+
+	const coarseContext = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await coarseContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+
+			for (const scenario of [
+				{
+					routeKey: '/learn/new',
+					pathname: '/learn/new',
+					data: learnNewData,
+					form: null,
+					expectedMediaOpen: false,
+					expectedUploadVisible: true,
+					expectedCancelHref: '/learn'
+				},
+				{
+					routeKey: '/learn/[slug]/edit',
+					pathname: '/learn/ghost-bikes/edit',
+					data: learnEditData,
+					form: { error: 'Please resolve draft validation issues before saving.' },
+					expectedMediaOpen: false,
+					expectedUploadVisible: false,
+					expectedCancelHref: '/learn/ghost-bikes'
+				}
+			]) {
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLearnRoute');
+						await fn(payload);
+					},
+					{
+						routeKey: scenario.routeKey,
+						pathname: scenario.pathname,
+						data: scenario.data,
+						form: scenario.form
+					}
+				);
+
+				// Wait for ToastUI editor hydration so submit button transitions out of "Preparing editor…"
+				await page.waitForFunction(
+					() => {
+						const submit = /** @type {HTMLButtonElement | null} */ (
+							document.querySelector('#learn-authoring-action-bar button[type="submit"]')
+						);
+						return Boolean(submit && !submit.disabled);
+					},
+					null,
+					{ timeout: 20_000 }
+				);
+
+				// 1. Verify initial collapsed media disclosure, zero horizontal overflow, and bottom-pinned #learn-authoring-action-bar
+				const initialMetrics = await page.evaluate(() => {
+					const header = document.querySelector('.app-header');
+					const actionBar = document.getElementById('learn-authoring-action-bar');
+					const detailsEls = Array.from(document.querySelectorAll('form details'));
+					const mediaDetails =
+						detailsEls.find((el) =>
+							(el.querySelector('summary')?.textContent || '').match(
+								/Photos, files, and attachments|Archive files & attachments/i
+							)
+						) ?? null;
+					const mediaSummary = mediaDetails?.querySelector('summary') ?? null;
+					const helperCopy = actionBar?.querySelector('p') ?? null;
+					const submitBtn = actionBar?.querySelector('button[type="submit"]') ?? null;
+					const cancelLink = actionBar?.querySelector('a') ?? null;
+					const formAlert = document.querySelector('form > [role="alert"]');
+					if (
+						!header ||
+						!actionBar ||
+						!mediaDetails ||
+						!mediaSummary ||
+						!submitBtn ||
+						!cancelLink
+					) {
+						return null;
+					}
+					const actionStyle = window.getComputedStyle(actionBar);
+					const headerStyle = window.getComputedStyle(header);
+					const actionRect = actionBar.getBoundingClientRect();
+					const submitRect = submitBtn.getBoundingClientRect();
+					const cancelRect = cancelLink.getBoundingClientRect();
+					const summaryRect = mediaSummary.getBoundingClientRect();
+
+					// Check rounded classes inside authoring form
+					const formEl = document.querySelector('form');
+					const roundedNodes = formEl
+						? Array.from(formEl.querySelectorAll('*'))
+								.filter((el) => !el.closest('.toastui-editor-defaultUI'))
+								.filter((el) => /\brounded(?:-[a-z0-9[\]]+)?\b/.test(String(el.className || '')))
+								.map((el) => `${el.tagName.toLowerCase()}.${String(el.className)}`)
+						: [];
+
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						viewportHeight: window.innerHeight,
+						mediaOpen: /** @type {HTMLDetailsElement} */ (mediaDetails).open,
+						mediaSummaryText: (mediaSummary.textContent || '').replace(/\s+/g, ' ').trim(),
+						mediaSummaryHeight: summaryRect.height,
+						mediaSummaryWidth: summaryRect.width,
+						actionPosition: actionStyle.position,
+						actionZIndex: Number(actionStyle.zIndex),
+						headerZIndex: Number(headerStyle.zIndex),
+						actionBorderRadius: actionStyle.borderRadius,
+						actionBottomDelta: Math.abs(actionRect.bottom - window.innerHeight),
+						actionHeight: actionRect.height,
+						helperDisplay: helperCopy ? window.getComputedStyle(helperCopy).display : null,
+						submitHeight: submitRect.height,
+						submitWidth: submitRect.width,
+						cancelHeight: cancelRect.height,
+						cancelWidth: cancelRect.width,
+						cancelHref: cancelLink.getAttribute('href'),
+						alertPrecedesActionBar: formAlert
+							? Boolean(
+									formAlert.compareDocumentPosition(actionBar) & Node.DOCUMENT_POSITION_FOLLOWING
+								)
+							: null,
+						roundedNodes
+					};
+				});
+
+				assert.ok(initialMetrics, `Expected authoring form metrics on ${scenario.pathname}`);
+				assert.ok(
+					initialMetrics.docScrollWidth <= initialMetrics.viewportWidth,
+					`Expected zero horizontal overflow on ${scenario.pathname} at ${vp.width}x${vp.height}, got scrollWidth=${initialMetrics.docScrollWidth}`
+				);
+				assert.equal(initialMetrics.mediaOpen, scenario.expectedMediaOpen);
+				assert.match(initialMetrics.mediaSummaryText, /\(44 files\)/);
+				assert.ok(
+					initialMetrics.mediaSummaryHeight >= 44 - 0.05 &&
+						initialMetrics.mediaSummaryWidth >= 44 - 0.05
+				);
+				assert.equal(initialMetrics.actionPosition, 'sticky');
+				assert.equal(initialMetrics.actionZIndex, 20);
+				assert.ok(initialMetrics.actionZIndex < initialMetrics.headerZIndex);
+				assert.equal(initialMetrics.actionBorderRadius, '0px');
+				assert.ok(
+					initialMetrics.actionBottomDelta <= 1.5,
+					`Expected #learn-authoring-action-bar pinned to bottom on ${scenario.pathname} at ${vp.width}x${vp.height}, delta=${initialMetrics.actionBottomDelta}`
+				);
+				assert.equal(initialMetrics.helperDisplay, 'none');
+				assert.ok(
+					initialMetrics.submitHeight >= 44 - 0.05 && initialMetrics.submitWidth >= 44 - 0.05,
+					`Expected submit button >= 44x44px, got ${initialMetrics.submitWidth}x${initialMetrics.submitHeight}`
+				);
+				assert.ok(
+					initialMetrics.cancelHeight >= 44 - 0.05 && initialMetrics.cancelWidth >= 44 - 0.05,
+					`Expected Cancel link >= 44x44px, got ${initialMetrics.cancelWidth}x${initialMetrics.cancelHeight}`
+				);
+				assert.equal(initialMetrics.cancelHref, scenario.expectedCancelHref);
+				assert.deepEqual(initialMetrics.roundedNodes, []);
+				if (scenario.form?.error) {
+					assert.equal(
+						initialMetrics.alertPrecedesActionBar,
+						true,
+						'Expected form error alert to precede #learn-authoring-action-bar in DOM'
+					);
+					const bottomClearance = await page.evaluate(() => {
+						window.scrollTo(0, document.documentElement.scrollHeight);
+						const formAlert = document.querySelector('form > [role="alert"]');
+						const actionBar = document.getElementById('learn-authoring-action-bar');
+						if (!formAlert || !actionBar) return false;
+						const alertBottom = formAlert.getBoundingClientRect().bottom;
+						const actionTop = actionBar.getBoundingClientRect().top;
+						window.scrollTo(0, 0);
+						return alertBottom <= actionTop + 1;
+					});
+					assert.equal(
+						bottomClearance,
+						true,
+						'Expected form error alert to render visibly above #learn-authoring-action-bar without overlap'
+					);
+				}
+
+				if (process.env.LEARN_AUTHORING_SCREENSHOT_DIR && vp.width === 375) {
+					await page.evaluate(() => window.scrollTo(0, 0));
+					const slug = scenario.routeKey === '/learn/new' ? 'learn-new' : 'learn-edit';
+					await page.screenshot({
+						path: resolve(
+							process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+							`${slug}-collapsed-sticky-${vp.width}x${vp.height}.png`
+						)
+					});
+				}
+
+				// 2. Expand media <details> disclosure and verify 12 paged cards, h-28 mobile preview frames, 44px touch targets, and zero overflow
+				await page
+					.locator('form details summary', {
+						hasText: /Photos, files, and attachments|Archive files & attachments/i
+					})
+					.click();
+
+				if (
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR &&
+					vp.width === 375 &&
+					scenario.routeKey === '/learn/new'
+				) {
+					await page
+						.locator('form details summary', { hasText: /Photos, files, and attachments/i })
+						.scrollIntoViewIfNeeded();
+					await page.screenshot({
+						path: resolve(
+							process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+							`learn-new-media-expanded-${vp.width}x${vp.height}.png`
+						)
+					});
+				}
+
+				const expandedMetrics = await page.evaluate(() => {
+					const detailsEls = Array.from(document.querySelectorAll('form details'));
+					const mediaDetails =
+						detailsEls.find((el) =>
+							(el.querySelector('summary')?.textContent || '').match(
+								/Photos, files, and attachments|Archive files & attachments/i
+							)
+						) ?? null;
+					const uploader = mediaDetails?.querySelector('section') ?? null;
+					const actionBar = document.getElementById('learn-authoring-action-bar');
+					if (!mediaDetails || !uploader || !actionBar) return null;
+
+					const cardFrames = Array.from(uploader.querySelectorAll('.grid > div > div:first-child'));
+					const controls = Array.from(
+						uploader.querySelectorAll(
+							'label[for], input[type="search"], input[type="text"]:not(:disabled), button, a[href]'
+						)
+					).filter((el) => {
+						if (el.tagName === 'LABEL') {
+							const forId = el.getAttribute('for') || '';
+							if (forId.startsWith('card-alt-input-')) return false;
+						}
+						const style = window.getComputedStyle(el);
+						return style.display !== 'none' && style.visibility !== 'hidden';
+					});
+					const decorativeLabels = Array.from(uploader.querySelectorAll('label')).filter((el) =>
+						Boolean(el.querySelector('input[type="checkbox"]'))
+					);
+
+					const allTargets = [...controls, ...decorativeLabels];
+					return {
+						mediaOpen: /** @type {HTMLDetailsElement} */ (mediaDetails).open,
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						actionBottomDelta: Math.abs(
+							actionBar.getBoundingClientRect().bottom - window.innerHeight
+						),
+						cardCount: cardFrames.length,
+						frameHeights: cardFrames.map((el) => Math.round(el.getBoundingClientRect().height)),
+						hasUploadTrigger: Boolean(uploader.querySelector('input[type="file"]')),
+						undersized: allTargets
+							.map((el) => {
+								const rect = el.getBoundingClientRect();
+								return {
+									label: (
+										el.textContent ||
+										el.getAttribute('aria-label') ||
+										el.getAttribute('placeholder') ||
+										el.tagName
+									)
+										.replace(/\s+/g, ' ')
+										.trim()
+										.slice(0, 60),
+									width: rect.width,
+									height: rect.height
+								};
+							})
+							.filter((item) => item.height < 44 - 0.05 || item.width < 44 - 0.05)
+					};
+				});
+
+				assert.ok(expandedMetrics);
+				assert.equal(expandedMetrics.mediaOpen, true);
+				assert.equal(expandedMetrics.hasUploadTrigger, scenario.expectedUploadVisible);
+				assert.equal(expandedMetrics.cardCount, 12);
+				assert.ok(
+					expandedMetrics.frameHeights.every((h) => Math.abs(h - 112) <= 2),
+					`Expected h-28 (112px) card preview frames on mobile, got ${JSON.stringify(expandedMetrics.frameHeights)}`
+				);
+				assert.ok(
+					expandedMetrics.docScrollWidth <= expandedMetrics.viewportWidth,
+					`Expected zero horizontal overflow with expanded archive cards on ${scenario.pathname} at ${vp.width}x${vp.height}, got scrollWidth=${expandedMetrics.docScrollWidth}`
+				);
+				assert.ok(
+					expandedMetrics.actionBottomDelta <= 1.5,
+					`Expected #learn-authoring-action-bar to stay pinned while media is expanded, delta=${expandedMetrics.actionBottomDelta}`
+				);
+				assert.deepEqual(
+					expandedMetrics.undersized,
+					[],
+					`Expected all LearnMediaUploader controls >= 44x44px on ${scenario.pathname} at ${vp.width}x${vp.height}: ${JSON.stringify(expandedMetrics.undersized)}`
+				);
+
+				// 3. Filter to Images to verify image card controls (alt-text input, Decorative checkbox label, Draft with AI) & image preview dialog
+				await page.locator('form details section button', { hasText: 'Images' }).first().click();
+
+				const imageFilterMetrics = await page.evaluate(() => {
+					const detailsEls = Array.from(document.querySelectorAll('form details'));
+					const mediaDetails =
+						detailsEls.find((el) =>
+							(el.querySelector('summary')?.textContent || '').match(
+								/Photos, files, and attachments|Archive files & attachments/i
+							)
+						) ?? null;
+					const uploader = mediaDetails?.querySelector('section') ?? null;
+					if (!uploader) return null;
+					const altInputs = Array.from(uploader.querySelectorAll('input[id^="card-alt-input-"]'));
+					const draftBtns = Array.from(uploader.querySelectorAll('button')).filter((btn) =>
+						(btn.textContent || '').includes('Draft with AI')
+					);
+					const decorativeLabels = Array.from(uploader.querySelectorAll('label')).filter((el) =>
+						Boolean(el.querySelector('input[type="checkbox"]'))
+					);
+					const targets = [...altInputs, ...draftBtns, ...decorativeLabels];
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						altInputCount: altInputs.length,
+						draftBtnCount: draftBtns.length,
+						undersized: targets
+							.map((el) => {
+								const rect = el.getBoundingClientRect();
+								return {
+									label: (el.textContent || el.getAttribute('id') || '')
+										.replace(/\s+/g, ' ')
+										.trim(),
+									width: rect.width,
+									height: rect.height
+								};
+							})
+							.filter((item) => item.height < 44 - 0.05 || item.width < 44 - 0.05)
+					};
+				});
+				assert.ok(imageFilterMetrics);
+				assert.ok(imageFilterMetrics.altInputCount > 0);
+				assert.ok(imageFilterMetrics.draftBtnCount > 0);
+				assert.ok(imageFilterMetrics.docScrollWidth <= imageFilterMetrics.viewportWidth);
+				assert.deepEqual(imageFilterMetrics.undersized, []);
+
+				// Open image preview dialog and verify dialog controls >= 44x44px and dialog width fits viewport
+				await page
+					.getByRole('button', { name: /^Preview\s*,/i })
+					.first()
+					.click();
+				await page.waitForSelector('dialog[open]');
+
+				const imageDialogMetrics = await page.evaluate(() => {
+					const dialog = /** @type {HTMLDialogElement | null} */ (
+						document.querySelector('dialog[open]')
+					);
+					if (!dialog) return null;
+					const rect = dialog.getBoundingClientRect();
+					const controls = [
+						...Array.from(dialog.querySelectorAll('button, a[href], input[type="text"]')),
+						...Array.from(dialog.querySelectorAll('label')).filter((el) =>
+							Boolean(el.querySelector('input[type="checkbox"]'))
+						)
+					];
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						dialogWidth: rect.width,
+						dialogRight: rect.right,
+						dialogLeft: rect.left,
+						undersized: controls
+							.map((el) => {
+								const r = el.getBoundingClientRect();
+								return {
+									label: (
+										el.textContent ||
+										el.getAttribute('aria-label') ||
+										el.getAttribute('id') ||
+										''
+									)
+										.replace(/\s+/g, ' ')
+										.trim(),
+									width: r.width,
+									height: r.height
+								};
+							})
+							.filter((item) => item.height < 44 - 0.05 || item.width < 44 - 0.05)
+					};
+				});
+				assert.ok(imageDialogMetrics);
+				assert.ok(imageDialogMetrics.docScrollWidth <= imageDialogMetrics.viewportWidth);
+				assert.ok(
+					imageDialogMetrics.dialogWidth <= imageDialogMetrics.viewportWidth - 28 &&
+						imageDialogMetrics.dialogLeft >= 0 &&
+						imageDialogMetrics.dialogRight <= imageDialogMetrics.viewportWidth,
+					`Expected image preview dialog within ${vp.width}px viewport, got width=${imageDialogMetrics.dialogWidth}`
+				);
+				assert.deepEqual(imageDialogMetrics.undersized, []);
+				await page.getByRole('button', { name: 'Close media preview' }).click();
+
+				// 4. Search for the 83-character Sacramento Complete Streets PDF, verify card + preview dialog wrap cleanly without overflow
+				await page.locator('form details section button', { hasText: 'All files' }).first().click();
+				await page
+					.getByPlaceholder('Search files, alt text, types, or paths')
+					.fill('item_26_-_approval_of_the_city_of_sacramento');
+
+				if (
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR &&
+					vp.width === 375 &&
+					scenario.routeKey === '/learn/new'
+				) {
+					await page
+						.getByPlaceholder('Search files, alt text, types, or paths')
+						.scrollIntoViewIfNeeded();
+					await page.screenshot({
+						path: resolve(
+							process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+							`learn-new-media-expanded-${vp.width}x${vp.height}.png`
+						)
+					});
+				}
+
+				await page
+					.getByRole('button', {
+						name: /Preview\s*,\s*item_26_-_approval_of_the_city_of_sacramento_complete_streets_policy_pdf-930_kb\.pdf/i
+					})
+					.click();
+				await page.waitForSelector('dialog[open]');
+
+				const pdfDialogMetrics = await page.evaluate(() => {
+					const dialog = /** @type {HTMLDialogElement | null} */ (
+						document.querySelector('dialog[open]')
+					);
+					if (!dialog) return null;
+					const rect = dialog.getBoundingClientRect();
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						dialogWidth: rect.width,
+						dialogScrollWidth: dialog.scrollWidth,
+						borderRadius: window.getComputedStyle(dialog).borderRadius
+					};
+				});
+				assert.ok(pdfDialogMetrics);
+				assert.equal(pdfDialogMetrics.borderRadius, '0px');
+				assert.ok(
+					pdfDialogMetrics.docScrollWidth <= pdfDialogMetrics.viewportWidth,
+					`Expected zero document overflow with 83-char Sacramento PDF preview open at ${vp.width}x${vp.height}, got ${pdfDialogMetrics.docScrollWidth}`
+				);
+				assert.ok(
+					pdfDialogMetrics.dialogWidth <= pdfDialogMetrics.viewportWidth - 28 &&
+						pdfDialogMetrics.dialogScrollWidth <= Math.ceil(pdfDialogMetrics.dialogWidth) + 1,
+					`Expected 83-char PDF preview dialog (${pdfDialogMetrics.dialogWidth}px, scrollWidth=${pdfDialogMetrics.dialogScrollWidth}px) bounded within ${vp.width}px viewport`
+				);
+				if (
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR &&
+					vp.width === 375 &&
+					scenario.routeKey === '/learn/new'
+				) {
+					await page.screenshot({
+						path: resolve(
+							process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+							`learn-new-pdf-preview-dialog-${vp.width}x${vp.height}.png`
+						)
+					});
+				}
+				await page.getByRole('button', { name: 'Close media preview' }).click();
+			}
+		}
+
+		// Verify extraUploadedAssets.length > 0 opens media <details> automatically
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.route('**/api/learn/assets', async (route) => {
+			if (route.request().method() === 'POST') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						files: [
+							{
+								id: 'uploaded-asset-1',
+								url: SVG_COVER,
+								fileName: 'fresh_corridor_diagram_with_unbroken_long_identifier_2026_v2.png',
+								mimeType: 'image/png',
+								altText: 'Protected bike lane buffer diagram'
+							}
+						],
+						aiAltSummary: { generated: 1, unavailable: 0 }
+					})
+				});
+				return;
+			}
+			await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+		});
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: learnNewData }
+		);
+
+		await page
+			.locator('input[type="file"]')
+			.last()
+			.setInputFiles({
+				name: 'fresh.png',
+				mimeType: 'image/png',
+				buffer: Buffer.from('fake-png')
+			});
+
+		await page.waitForFunction(() => {
+			const detailsEls = Array.from(document.querySelectorAll('form details'));
+			const mediaDetails = detailsEls.find((el) =>
+				(el.querySelector('summary')?.textContent || '').includes('Photos, files, and attachments')
+			);
+			return Boolean(mediaDetails && /** @type {HTMLDetailsElement} */ (mediaDetails).open);
+		});
+
+		const postUploadOverflow = await page.evaluate(() => ({
+			docScrollWidth: document.documentElement.scrollWidth,
+			viewportWidth: window.innerWidth
+		}));
+		assert.ok(postUploadOverflow.docScrollWidth <= postUploadOverflow.viewportWidth);
+	} finally {
+		await coarseContext.close();
+	}
+
+	// Verify desktop fine-pointer preserves sm:h-44 preview frames, visible helper copy, and compact controls
+	const fineContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+	try {
+		await fineContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await fineContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: learnNewData }
+		);
+		await page
+			.locator('form details summary', { hasText: /Photos, files, and attachments/i })
+			.click();
+		await page.locator('form details section button', { hasText: 'Images' }).first().click();
+
+		const desktopAuthoring = await page.evaluate(() => {
+			const actionBar = document.getElementById('learn-authoring-action-bar');
+			const helperCopy = actionBar?.querySelector('p') ?? null;
+			const detailsEls = Array.from(document.querySelectorAll('form details'));
+			const mediaDetails =
+				detailsEls.find((el) =>
+					(el.querySelector('summary')?.textContent || '').includes(
+						'Photos, files, and attachments'
+					)
+				) ?? null;
+			const firstFrame = mediaDetails?.querySelector('.grid > div > div:first-child') ?? null;
+			const draftBtn = Array.from(mediaDetails?.querySelectorAll('button') ?? []).find((btn) =>
+				(btn.textContent || '').includes('Draft with AI')
+			);
+			return {
+				helperDisplay: helperCopy ? window.getComputedStyle(helperCopy).display : null,
+				frameHeight: firstFrame ? Math.round(firstFrame.getBoundingClientRect().height) : 0,
+				draftBtnHeight: draftBtn ? draftBtn.getBoundingClientRect().height : 0
+			};
+		});
+		assert.equal(desktopAuthoring.helperDisplay, 'block');
+		assert.ok(
+			Math.abs(desktopAuthoring.frameHeight - 176) <= 2,
+			`Expected sm:h-44 (176px) preview frame on desktop, got ${desktopAuthoring.frameHeight}px`
+		);
+		assert.ok(
+			desktopAuthoring.draftBtnHeight > 20 && desktopAuthoring.draftBtnHeight < 44,
+			`Expected Draft with AI button to stay compact (< 44px) on fine pointer, got ${desktopAuthoring.draftBtnHeight}px`
 		);
 	} finally {
 		await fineContext.close();

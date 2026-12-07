@@ -1566,7 +1566,8 @@ test("/learn/volunteers renders kid's_bikes_donation_drive.jpg with collapsed he
 		const clearedCoverValue = await page.inputValue('input[name="coverImageUrl"]');
 		assert.equal(clearedCoverValue, '');
 
-		// Filter archive assets and insert kid's_bikes_donation_drive.jpg into the draft
+		// Expand collapsed archive disclosure, filter archive assets, and insert kid's_bikes_donation_drive.jpg into the draft
+		await page.locator('form details summary', { hasText: /Archive files & attachments/i }).click();
 		await page
 			.getByPlaceholder('Search files, alt text, types, or paths')
 			.fill("kid's_bikes_donation_drive");
