@@ -27,6 +27,8 @@
 		brand = {},
 		groupName = 'Your group',
 		defaultActionUrl = '',
+		mobilePaletteOpen = $bindable(false),
+		externalMobilePaletteTrigger = false,
 		onchange = () => {}
 	} = $props();
 
@@ -38,8 +40,6 @@
 	let previewDevice = $state('desktop');
 	/** @type {any} */
 	let showOutline = $state(false);
-	/** @type {any} */
-	let mobilePaletteOpen = $state(false);
 	/** @type {any} */
 	let mobilePaletteDialog = $state(null);
 	/** @type {any} */
@@ -144,10 +144,14 @@
 	}
 
 	/**
-	 * @param {any} trigger
+	 * @param {any} [trigger]
 	 */
-	async function openMobilePalette(trigger) {
-		mobilePaletteReturnFocus = trigger;
+	export async function openMobilePalette(trigger) {
+		mobilePaletteReturnFocus =
+			trigger ??
+			(externalMobilePaletteTrigger && typeof externalMobilePaletteTrigger === 'object'
+				? externalMobilePaletteTrigger
+				: null);
 		mobilePaletteDialog?.showModal();
 		mobilePaletteOpen = true;
 		await tick();
@@ -264,7 +268,23 @@
 		dragged = null;
 	}
 
-	onDestroy(() => clearTimeout(pendingHistoryTimer));
+	$effect(() => {
+		if (!mobilePaletteOpen || typeof document === 'undefined') return;
+		const previousOverflow = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			document.body.style.overflow = previousOverflow;
+		};
+	});
+
+	onDestroy(() => {
+		clearTimeout(pendingHistoryTimer);
+		if (mobilePaletteReturnFocus) {
+			const trigger = mobilePaletteReturnFocus;
+			mobilePaletteReturnFocus = null;
+			if (trigger?.isConnected) trigger.focus();
+		}
+	});
 </script>
 
 {#snippet blockPalette(compact = false)}
@@ -344,8 +364,19 @@
 		<div
 			class="preset-tonal-surface preset-divider-bottom flex flex-wrap items-center justify-between gap-2 p-3"
 		>
-			<div class="flex items-center gap-2">
+			<div class="flex flex-wrap items-center gap-2">
 				<span class="badge preset-filled-primary-500">Live canvas</span>
+				{#if !externalMobilePaletteTrigger}
+					<button
+						class="btn btn-sm preset-filled-primary-500 xl:hidden"
+						type="button"
+						onclick={(event) => openMobilePalette(event.currentTarget)}
+						aria-expanded={mobilePaletteOpen}
+						aria-controls="email-content-library"
+					>
+						<IconLayoutGrid class="h-4 w-4" /> Add content
+					</button>
+				{/if}
 				<button
 					class="btn btn-sm preset-tonal-surface"
 					type="button"
@@ -413,7 +444,7 @@
 						block.type === 'button' ||
 						(block.type === 'image' && (!safePreviewUrl(block.url) || Boolean(block.alt?.trim())))}
 					<button
-						class="relative block w-full cursor-grab px-6 py-3 text-left transition-all duration-200 outline-none active:cursor-grabbing sm:px-10 {selectedId ===
+						class="relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 outline-none active:cursor-grabbing sm:px-10 {selectedId ===
 						block.id
 							? 'bg-primary-50/30 ring-primary-500 ring-2 ring-inset'
 							: 'hover:bg-primary-50/20 hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'}"
@@ -605,20 +636,10 @@
 	{/if}
 </div>
 
-<button
-	class="btn preset-filled-primary-500 fixed right-4 bottom-4 z-40 shadow-2xl xl:hidden"
-	type="button"
-	onclick={(event) => openMobilePalette(event.currentTarget)}
-	aria-expanded={mobilePaletteOpen}
-	aria-controls="email-content-library"
->
-	<IconLayoutGrid class="h-5 w-5" /> Add content
-</button>
-
 <dialog
 	bind:this={mobilePaletteDialog}
 	id="email-content-library"
-	class="mobile-content-library card preset-tonal-surface fixed inset-x-3 bottom-3 z-50 m-0 hidden max-h-[78dvh] w-auto max-w-none gap-3 overflow-y-auto border-0 p-4 shadow-2xl open:grid"
+	class="mobile-content-library card preset-tonal-surface border-surface-500 border-t-primary-500 backdrop:bg-surface-950/80 fixed inset-x-3 top-auto bottom-3 z-50 m-0 hidden max-h-[78dvh] w-auto max-w-none gap-3 overflow-y-auto overscroll-contain border-2 border-t-4 p-4 shadow-2xl open:grid"
 	aria-labelledby="email-content-library-title"
 	aria-modal="true"
 	onclose={handleMobilePaletteClose}
@@ -639,10 +660,3 @@
 	</div>
 	{@render blockPalette(true)}
 </dialog>
-
-<style>
-	.mobile-content-library::backdrop {
-		background: rgba(9, 12, 18, 0.45);
-		backdrop-filter: blur(4px);
-	}
-</style>
