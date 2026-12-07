@@ -14,9 +14,12 @@ import {
 	VALID_TEST_TIERS,
 	classifyTestSuiteSource,
 	discoverTestSuiteFiles,
-	partitionTestSuites
+	parseTapSkippedCount,
+	partitionTestSuites,
+	prepareTierChildEnv,
+	runNodeTestProcess
 } from '../../../scripts/run-test-tier.mjs';
-import { SUPABASE_EXCLUDED_CONTAINERS } from '../../../scripts/test-db.mjs';
+import { SUPABASE_EXCLUDED_CONTAINERS, resolveTestDatabaseUrl } from '../../../scripts/test-db.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../../..');
 const EXPECTED_PLAYWRIGHT_CACHE_KEY = '${{ steps.test-cache-keys.outputs.playwright_key }}';
@@ -170,6 +173,23 @@ function collectTestsCacheGuardrailViolations(ciYaml) {
 	return violations;
 }
 
+/**
+ * Builds a clean child environment without Node test runner context, CI flags, or database URLs
+ * unless explicitly supplied by the caller.
+ *
+ * @param {Record<string, string>} [overrides]
+ * @returns {NodeJS.ProcessEnv}
+ */
+function buildCleanTierEnv(overrides = {}) {
+	/** @type {NodeJS.ProcessEnv} */
+	const nextEnv = { ...process.env };
+	delete nextEnv.NODE_TEST_CONTEXT;
+	delete nextEnv.CI;
+	delete nextEnv.ACCOUNTING_TEST_DATABASE_URL;
+	delete nextEnv.SUPABASE_DB_URL;
+	return { ...nextEnv, ...overrides };
+}
+
 test('partitionTestSuites partitions every server and security test file once into unit, browser, database, and webhook', () => {
 	const discovered = discoverTestSuiteFiles(ROOT_DIR);
 	const partitions = partitionTestSuites(ROOT_DIR);
@@ -287,13 +307,170 @@ test('run-test-tier.mjs CLI validates tier names and lists isolated suites deter
 
 	const webhookList = spawnSync(process.execPath, [scriptPath, 'webhook', '--list'], {
 		cwd: ROOT_DIR,
-		encoding: 'utf8'
+		encoding: 'utf8',
+		env: buildCleanTierEnv({ CI: 'true' })
 	});
 	assert.equal(webhookList.status, 0, webhookList.stderr);
 	assert.deepEqual(webhookList.stdout.trim().split('\n'), [
 		'src/lib/server/groupAccountingWebhook.test.js',
 		'src/lib/server/groupSiteDomains.test.js'
 	]);
+
+	const databaseList = spawnSync(process.execPath, [scriptPath, 'database', '--list'], {
+		cwd: ROOT_DIR,
+		encoding: 'utf8',
+		env: buildCleanTierEnv({ CI: 'true' })
+	});
+	assert.equal(databaseList.status, 0, databaseList.stderr);
+	assert.ok(databaseList.stdout.trim().split('\n').length > 0);
+});
+
+test('resolveTestDatabaseUrl prefers SUPABASE_DB_URL over ACCOUNTING_TEST_DATABASE_URL and validates local hosts', () => {
+	const localPrimary = 'postgresql://postgres:postgres@localhost:54322/postgres';
+	const localSecondary = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+
+	assert.equal(resolveTestDatabaseUrl({}), '');
+	assert.equal(
+		resolveTestDatabaseUrl({
+			SUPABASE_DB_URL: `  ${localPrimary}  `,
+			ACCOUNTING_TEST_DATABASE_URL: localSecondary
+		}),
+		localPrimary
+	);
+	assert.equal(
+		resolveTestDatabaseUrl({
+			SUPABASE_DB_URL: '   ',
+			ACCOUNTING_TEST_DATABASE_URL: localSecondary
+		}),
+		localSecondary
+	);
+
+	assert.throws(
+		() =>
+			resolveTestDatabaseUrl({
+				SUPABASE_DB_URL: 'postgresql://postgres:postgres@db.production.example.com:5432/postgres'
+			}),
+		/Refusing to run SQL test suites against non-local host: db\.production\.example\.com/
+	);
+	assert.throws(
+		() =>
+			resolveTestDatabaseUrl({
+				ACCOUNTING_TEST_DATABASE_URL: 'http://127.0.0.1:54322/postgres'
+			}),
+		/non-PostgreSQL protocol/
+	);
+});
+
+test('run-test-tier.mjs enforces fail-closed CI database preflight for database and webhook tiers', () => {
+	const scriptPath = path.join(ROOT_DIR, 'scripts/run-test-tier.mjs');
+
+	for (const tier of ['database', 'webhook']) {
+		const missingInCi = spawnSync(process.execPath, [scriptPath, tier], {
+			cwd: ROOT_DIR,
+			encoding: 'utf8',
+			env: buildCleanTierEnv({ CI: 'true' })
+		});
+		assert.equal(missingInCi.status, 1, `Expected CI=true ${tier} without database URLs to exit 1`);
+		assert.match(missingInCi.stderr, /CI preflight failed/);
+		assert.match(missingInCi.stderr, /SUPABASE_DB_URL/);
+
+		const nonLocalInCi = spawnSync(process.execPath, [scriptPath, tier], {
+			cwd: ROOT_DIR,
+			encoding: 'utf8',
+			env: buildCleanTierEnv({
+				CI: 'true',
+				SUPABASE_DB_URL: 'postgresql://postgres:postgres@db.example.com:5432/postgres'
+			})
+		});
+		assert.equal(
+			nonLocalInCi.status,
+			1,
+			`Expected CI=true ${tier} with non-local DB URL to exit 1`
+		);
+		assert.match(nonLocalInCi.stderr, /non-local host: db\.example\.com/);
+	}
+});
+
+test('run-test-tier.mjs bridges SUPABASE_DB_URL to ACCOUNTING_TEST_DATABASE_URL and enforces zero skips in CI', async (t) => {
+	const localDbUrl = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+	const bridgedEnv = prepareTierChildEnv(
+		'database',
+		buildCleanTierEnv({ CI: 'true', SUPABASE_DB_URL: localDbUrl })
+	);
+	assert.equal(bridgedEnv.SUPABASE_DB_URL, localDbUrl);
+	assert.equal(bridgedEnv.ACCOUNTING_TEST_DATABASE_URL, localDbUrl);
+
+	const bridgedWebhookEnv = prepareTierChildEnv(
+		'webhook',
+		buildCleanTierEnv({ CI: 'true', ACCOUNTING_TEST_DATABASE_URL: localDbUrl })
+	);
+	assert.equal(bridgedWebhookEnv.SUPABASE_DB_URL, localDbUrl);
+	assert.equal(bridgedWebhookEnv.ACCOUNTING_TEST_DATABASE_URL, localDbUrl);
+
+	const localUnsetEnv = prepareTierChildEnv('database', buildCleanTierEnv());
+	assert.equal(localUnsetEnv.SUPABASE_DB_URL, undefined);
+	assert.equal(localUnsetEnv.ACCOUNTING_TEST_DATABASE_URL, undefined);
+
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-test-tier-preflight-'));
+	t.after(() => {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	const envObj = 'process.env';
+	const dbKey = 'ACCOUNTING_TEST_DATABASE_URL';
+	const supaDbKey = 'SUPABASE_DB_URL';
+	const bridgeProbeFile = path.join(tempDir, 'bridge-probe.test.mjs');
+	fs.writeFileSync(
+		bridgeProbeFile,
+		[
+			"import assert from 'node:assert/strict';",
+			"import test from 'node:test';",
+			"test('receives bridged DB URLs', () => {",
+			`  assert.equal(${envObj}.${dbKey}, ${JSON.stringify(localDbUrl)});`,
+			`  assert.equal(${envObj}.${supaDbKey}, ${JSON.stringify(localDbUrl)});`,
+			'});',
+			''
+		].join('\n'),
+		'utf8'
+	);
+
+	const bridgeResult = await runNodeTestProcess(['--test', bridgeProbeFile], ROOT_DIR, {
+		env: bridgedEnv,
+		enforceZeroSkips: true
+	});
+	assert.equal(bridgeResult.code, 0);
+	assert.equal(bridgeResult.signal, null);
+	assert.equal(bridgeResult.skippedCount, 0);
+
+	const skippedProbeFile = path.join(tempDir, 'skipped-probe.test.mjs');
+	fs.writeFileSync(
+		skippedProbeFile,
+		[
+			"import test from 'node:test';",
+			"test('passes', () => {});",
+			"test('unexpectedly skipped', { skip: true }, () => {});",
+			''
+		].join('\n'),
+		'utf8'
+	);
+
+	const skipCheckResult = await runNodeTestProcess(['--test', skippedProbeFile], ROOT_DIR, {
+		env: bridgedEnv,
+		enforceZeroSkips: true
+	});
+	assert.equal(skipCheckResult.code, 0);
+	assert.equal(skipCheckResult.skippedCount, 1);
+
+	const nonCiSkipResult = await runNodeTestProcess(['--test', skippedProbeFile], ROOT_DIR, {
+		env: localUnsetEnv,
+		enforceZeroSkips: false
+	});
+	assert.equal(nonCiSkipResult.code, 0);
+	assert.equal(nonCiSkipResult.skippedCount, null);
+
+	assert.equal(parseTapSkippedCount('# tests 2\n# pass 2\n# skipped 0\n'), 0);
+	assert.equal(parseTapSkippedCount('# tests 2\n# pass 1\n# skipped 1\n'), 1);
+	assert.equal(parseTapSkippedCount('no summary'), null);
 });
 
 test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce isolated test phase sequencing', () => {
@@ -334,8 +511,8 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	const testsJobHeader = testsSection.slice(0, stepsIndex);
 	assert.doesNotMatch(
 		testsJobHeader,
-		/ACCOUNTING_TEST_DATABASE_URL/,
-		'ACCOUNTING_TEST_DATABASE_URL must be unset at the tests job level'
+		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset at the tests job level'
 	);
 
 	const unitIndex = testsSection.indexOf('run: npm run test:unit');
@@ -393,9 +570,31 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	const preSupabaseSection = testsSection.slice(0, supabaseStepHeaderIndex);
 	assert.doesNotMatch(
 		preSupabaseSection,
-		/ACCOUNTING_TEST_DATABASE_URL/,
-		'ACCOUNTING_TEST_DATABASE_URL must not be set on unit or browser steps'
+		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must not be set on unit or browser steps'
 	);
+
+	const postSupabaseSteps = [
+		'Start local Supabase stack',
+		'Run Supabase SQL suites',
+		'Run database test phase',
+		'Run webhook test phase'
+	];
+	for (const stepName of postSupabaseSteps) {
+		const stepHeader = `      - name: ${stepName}`;
+		const stepStart = testsSection.indexOf(stepHeader);
+		assert.notEqual(stepStart, -1, `Expected "${stepName}" step in tests job`);
+		const nextStepStart = testsSection.indexOf('\n      - name: ', stepStart + stepHeader.length);
+		const stepBlock =
+			nextStepStart === -1
+				? testsSection.slice(stepStart)
+				: testsSection.slice(stepStart, nextStepStart);
+		assert.match(
+			stepBlock,
+			/^\s{8}env:\n(?:.*\n)*?\s{10}(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL):\s*postgresql:\/\/[^\s]+@(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/[^\s]+/m,
+			`Expected "${stepName}" step in tests job to declare a local PostgreSQL ACCOUNTING_TEST_DATABASE_URL or SUPABASE_DB_URL`
+		);
+	}
 
 	const agentsDoc = fs.readFileSync(path.join(ROOT_DIR, 'AGENTS.md'), 'utf8');
 	assert.match(agentsDoc, /npm run test:unit/);
