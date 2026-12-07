@@ -224,29 +224,38 @@
 		!isSponsorshipPreview && isUnclaimed && !externalLinkMeta?.isRegistration
 	);
 	const openRideParticipation = $derived.by(() => {
-		if (externalEventUrl) {
+		if (externalLinkMeta?.isRegistration) {
 			return {
 				mode: 'external_register',
-				label: externalRegistrationLabel || 'View event & register',
+				label: externalActionLabel,
 				detail: externalOrganizerName
 					? `Hosted by ${externalOrganizerName}`
 					: 'External signup link',
-				externalEventUrl,
+				externalEventUrl: primaryExternalUrl,
 				targetSelector: '#ride-rsvp-actions'
 			};
 		}
-		if (isImportedUnclaimed) {
+		if (isUnclaimed) {
 			return {
-				mode: 'unclaimed_imported',
-				label: 'Unclaimed import · Local RSVP off',
+				mode: 'unclaimed',
+				label: 'Unclaimed ride · Local RSVP off',
 				detail: `${ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride'} to enable 3FP RSVPs`,
 				externalEventUrl: '',
 				targetSelector: '#unclaimed-heading'
 			};
 		}
+		if (externalEventUrl || !selectedOccurrence) {
+			return {
+				mode: externalEventUrl ? 'external_info' : 'closed',
+				label: externalActionLabel || 'RSVP closed',
+				detail: '3FP RSVP is unavailable',
+				externalEventUrl,
+				targetSelector: '#ride-rsvp-actions'
+			};
+		}
 		return {
 			mode: 'local_rsvp',
-			label: isUnclaimed ? 'On-page RSVP · Unclaimed ride' : 'On-page 3FP RSVP',
+			label: 'On-page 3FP RSVP',
 			detail: currentUser ? 'RSVP on this page' : 'Log in on this page to RSVP',
 			externalEventUrl: '',
 			targetSelector: '#ride-rsvp-actions'
