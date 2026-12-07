@@ -243,6 +243,8 @@
 	let activeTab = $state(
 		resolveProfileTab(page.url?.hash ?? '', page.url?.search ?? '', pageData.claimedCode ?? null)
 	);
+	/** @type {HTMLDivElement | null} */
+	let tabListEl = $state(null);
 	/** @type {Record<string, HTMLButtonElement | null>} */
 	let tabButtonEls = $state({
 		profile: null,
@@ -250,7 +252,34 @@
 		'road-id': null
 	});
 
-	async function selectTab(tabId, { focusTab = false, scrollToId = '' } = {}) {
+	const PROFILE_SECTION_ANCHORS = new Set([
+		'profile',
+		'essentials',
+		'essentials-heading',
+		'sms',
+		'sms-heading',
+		'road-id',
+		'safety',
+		'road-id-heading'
+	]);
+
+	/**
+	 * @param {{ behavior?: ScrollBehavior }} [options]
+	 */
+	function alignTabListBelowHeader({ behavior } = {}) {
+		if (typeof document === 'undefined') return;
+		const resolvedTabList =
+			tabListEl ?? /** @type {HTMLElement | null} */ (document.querySelector('[role="tablist"]'));
+		if (!resolvedTabList) return;
+		focusScrollTarget(resolvedTabList, {
+			focus: false,
+			scroll: true,
+			block: 'start',
+			...(behavior ? { behavior } : {})
+		});
+	}
+
+	async function selectTab(tabId, { focusTab = false, scrollToId = '', skipScroll = false } = {}) {
 		const matched = PROFILE_TABS.find((tab) => tab.id === tabId) ?? PROFILE_TABS[0];
 		activeTab = matched.id;
 		if (typeof window !== 'undefined') {
@@ -266,8 +295,27 @@
 		if (focusTab) {
 			tabButtonEls[matched.id]?.focus();
 		}
+		if (skipScroll) return;
 		if (scrollToId && typeof document !== 'undefined') {
-			focusScrollTarget(scrollToId, { focus: !focusTab });
+			const normalizedTarget = scrollToId.trim().replace(/^#/, '').toLowerCase();
+			const hasTabList = Boolean(tabListEl ?? document.querySelector('[role="tablist"]'));
+			if (PROFILE_SECTION_ANCHORS.has(normalizedTarget) && hasTabList) {
+				const focusId = normalizedTarget === 'safety' ? 'road-id' : scrollToId;
+				if (!focusTab) {
+					focusScrollTarget(focusId, { scroll: false, focus: true });
+				}
+				alignTabListBelowHeader();
+			} else {
+				focusScrollTarget(scrollToId, { focus: !focusTab });
+			}
+		} else if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+			const resolvedTabList =
+				tabListEl ?? /** @type {HTMLElement | null} */ (document.querySelector('[role="tablist"]'));
+			const headerEl = document.querySelector('.app-header');
+			const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 0;
+			if (resolvedTabList && resolvedTabList.getBoundingClientRect().top < headerBottom) {
+				alignTabListBelowHeader();
+			}
 		}
 	}
 
@@ -284,7 +332,7 @@
 		}
 	}
 
-	function syncTabFromLocation({ scroll = false } = {}) {
+	function syncTabFromLocation({ scroll = false, instant = false } = {}) {
 		if (typeof window === 'undefined') return;
 		const rawHash = window.location.hash ? window.location.hash.slice(1).trim() : '';
 		const nextTab = resolveProfileTab(
@@ -302,7 +350,20 @@
 			} catch {
 				// Ignore malformed URI fragments.
 			}
-			focusScrollTarget(targetId);
+			const normalizedTarget = targetId.trim().replace(/^#/, '').toLowerCase();
+			const hasTabList = Boolean(tabListEl ?? document.querySelector('[role="tablist"]'));
+			if (PROFILE_SECTION_ANCHORS.has(normalizedTarget) && hasTabList) {
+				const focusId = normalizedTarget === 'safety' ? 'road-id' : targetId;
+				focusScrollTarget(focusId, { scroll: false, focus: true });
+				alignTabListBelowHeader(instant ? { behavior: 'instant' } : {});
+				if (instant && typeof window.requestAnimationFrame === 'function') {
+					window.requestAnimationFrame(() => {
+						alignTabListBelowHeader({ behavior: 'instant' });
+					});
+				}
+			} else {
+				focusScrollTarget(targetId, instant ? { behavior: 'instant' } : {});
+			}
 		}
 	}
 
@@ -311,11 +372,32 @@
 	}
 
 	onMount(() => {
-		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
+		syncTabFromLocation({ scroll: Boolean(window.location.hash), instant: true });
+		if (!window.location.hash || typeof document === 'undefined') return;
+		const normalizedInitialHash = window.location.hash.slice(1).trim().toLowerCase();
+		if (!PROFILE_SECTION_ANCHORS.has(normalizedInitialHash)) return;
+		const realignAfterNativeFragmentJump = () => {
+			const resolvedTabList =
+				tabListEl ?? /** @type {HTMLElement | null} */ (document.querySelector('[role="tablist"]'));
+			if (!resolvedTabList) return;
+			const headerEl = document.querySelector('.app-header');
+			const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 0;
+			if (resolvedTabList.getBoundingClientRect().top < headerBottom) {
+				alignTabListBelowHeader({ behavior: 'instant' });
+			}
+		};
+		const timerId = window.setTimeout(realignAfterNativeFragmentJump, 0);
+		if (document.readyState !== 'complete') {
+			window.addEventListener('load', realignAfterNativeFragmentJump, { once: true });
+		}
+		return () => {
+			window.clearTimeout(timerId);
+			window.removeEventListener('load', realignAfterNativeFragmentJump);
+		};
 	});
 
 	afterNavigate(() => {
-		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
+		syncTabFromLocation({ scroll: Boolean(window.location.hash), instant: true });
 	});
 
 	let hydratedSeed = buildProfileServerSeed(pageData, {
@@ -428,6 +510,7 @@
 	let savedSnapshot = $state(currentWorkspaceSnapshot());
 	const liveSnapshot = $derived(currentWorkspaceSnapshot());
 	const hasUnsavedChanges = $derived(Boolean(currentUser?.id && liveSnapshot !== savedSnapshot));
+	const pinSaveBar = $derived(Boolean(hasUnsavedChanges || saving || saveError));
 
 	// Code issuance is persisted independently of the unified profile form.
 	// Advance only the saved code-list baseline so identity/contact drafts stay dirty.
@@ -944,7 +1027,17 @@
 				contactError = validation.contactError;
 			}
 			if (validation.targetTab && activeTab !== validation.targetTab) {
-				await selectTab(validation.targetTab);
+				await selectTab(validation.targetTab, {
+					skipScroll: Boolean(validation.targetFieldId)
+				});
+			}
+			if (validation.targetFieldId && typeof document !== 'undefined') {
+				await tick();
+				focusScrollTarget(validation.targetFieldId, {
+					scroll: true,
+					focus: true,
+					block: 'center'
+				});
 			}
 			return;
 		}
@@ -1026,8 +1119,21 @@
 			});
 			const payload = await response.json().catch(() => ({}));
 			if (!response.ok) {
-				if (response.status === 409 && activeTab !== 'sms') {
-					await selectTab('sms');
+				if (response.status === 409) {
+					if (activeTab !== 'sms') {
+						await selectTab('sms', { skipScroll: true });
+					}
+					if (typeof document !== 'undefined') {
+						await tick();
+						focusScrollTarget(
+							showSmsPhoneInput ? 'sms-mobile-phone' : 'sms-separate-phone-switch',
+							{
+								scroll: true,
+								focus: true,
+								block: 'center'
+							}
+						);
+					}
 				}
 				throw new Error(payload?.error || 'Unable to save profile.');
 			}
@@ -1365,24 +1471,24 @@
 		aria-labelledby="profile-heading"
 	>
 		<div
-			class="border-primary-500 flex min-w-0 flex-col justify-between gap-5 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			class="border-primary-500 flex min-w-0 flex-col justify-between gap-2.5 border-l-4 px-4 py-4 sm:gap-5 sm:px-10 sm:py-8 lg:col-start-1 lg:row-start-1 lg:px-12 lg:py-10"
 		>
 			<p
-				class="text-primary-500 m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase"
+				class="text-primary-500 m-0 flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.18em] uppercase sm:gap-3 sm:tracking-[0.22em]"
 			>
-				<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
-				<IconUserCircle2 class="h-4 w-4" />
+				<span class="bg-tertiary-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+				<IconUserCircle2 class="h-4 w-4 shrink-0" />
 				<span>Profile &amp; Emergency ID</span>
 			</p>
 
-			<div class="flex flex-col gap-3">
+			<div class="flex flex-col gap-2 sm:gap-3">
 				<h1
 					id="profile-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					class="text-surface-50! m-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
 				>
 					Shape your experience. <span class="text-primary-500">Ride prepared.</span>
 				</h1>
-				<p class="text-surface-300 m-0 max-w-2xl text-base leading-snug font-medium">
+				<p class="text-surface-300 m-0 max-w-2xl text-xs leading-snug font-medium sm:text-base">
 					Manage local group and ride recommendations, SMS preferences, Emergency ID medical
 					details, and linked In Case bracelets in one workspace.
 				</p>
@@ -1396,20 +1502,52 @@
 							event.preventDefault();
 							selectTab('road-id', { scrollToId: 'road-id' });
 						}}
-						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
+						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 max-w-full items-center gap-2 border-2 px-3 py-2 text-xs font-black tracking-[0.12em] uppercase transition sm:px-4 sm:py-2.5 sm:tracking-[0.18em]"
 					>
 						<IconContact class="h-4 w-4 shrink-0" />
-						Jump to Emergency ID &amp; Bracelets
+						<span>Jump to Emergency ID &amp; Bracelets</span>
 					</a>
 				</div>
 			{/if}
 		</div>
 
+		{#if currentUser}
+			<!-- WORKSPACE TABS -->
+			<div
+				bind:this={tabListEl}
+				class="bg-surface-900 border-surface-800 grid scroll-mt-24 grid-cols-3 border-t-2 lg:col-span-2 lg:row-start-2"
+				role="tablist"
+				aria-label="Profile sections"
+			>
+				{#each PROFILE_TABS as tab, idx (tab.id)}
+					{@const selected = activeTab === tab.id}
+					<button
+						type="button"
+						role="tab"
+						id={tab.tabId}
+						bind:this={tabButtonEls[tab.id]}
+						aria-selected={selected}
+						aria-controls={tab.panelId}
+						tabindex={selected ? 0 : -1}
+						class={`border-surface-800 flex min-h-11 min-w-0 scroll-mt-24 items-center justify-center border-r px-2 py-2.5 text-center text-[0.7rem] leading-tight font-black tracking-[0.08em] uppercase transition last:border-r-0 sm:min-h-12 sm:px-6 sm:py-3 sm:text-sm sm:tracking-[0.18em] ${
+							selected
+								? 'bg-primary-500 text-surface-950 border-b-tertiary-500 border-b-4'
+								: 'text-surface-200 hover:bg-surface-800 hover:text-primary-500 border-b-4 border-b-transparent'
+						}`}
+						onclick={() => selectTab(tab.id)}
+						onkeydown={(event) => handleTabKeydown(event, idx)}
+					>
+						<span class="min-w-0">{tab.label}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+
 		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 border-t-secondary-500 flex min-w-0 flex-col justify-between gap-5 border-t-4 px-6 py-7 sm:px-10 lg:border-l-2 lg:px-10 lg:py-8"
+			class="bg-surface-900 text-surface-50 border-surface-800 border-t-secondary-500 flex min-w-0 flex-col justify-between gap-4 border-t-4 px-4 py-5 sm:gap-5 sm:px-10 sm:py-7 lg:col-start-2 lg:row-start-1 lg:border-l-2 lg:px-10 lg:py-8"
 		>
 			{#if currentUser}
-				<div class="flex flex-col gap-4">
+				<div class="flex flex-col gap-3 sm:gap-4">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span
 							class={`px-2.5 py-1 text-xs font-black tracking-[0.2em] uppercase ${
@@ -1427,9 +1565,9 @@
 						</span>
 					</div>
 
-					<div class="flex items-center gap-4">
+					<div class="flex items-center gap-3 sm:gap-4">
 						<div
-							class="bg-surface-950 text-primary-500 border-primary-500 flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden border-2 text-base font-black"
+							class="bg-surface-950 text-primary-500 border-primary-500 flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden border-2 text-base font-black sm:h-14 sm:w-14"
 						>
 							{#if avatarUrl}
 								<img src={avatarUrl} alt="Profile" class="h-full w-full object-cover" />
@@ -1438,7 +1576,7 @@
 							{/if}
 						</div>
 						<div class="min-w-0">
-							<p class="m-0 truncate text-lg font-black uppercase">
+							<p class="m-0 truncate text-base font-black uppercase sm:text-lg">
 								{fullName || currentUser?.email || 'Rider profile'}
 							</p>
 							<p class="text-surface-300 m-0 mt-0.5 text-xs leading-snug">{profileSummary}</p>
@@ -1450,19 +1588,21 @@
 					<div class="-ml-0.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2">
 						{#each readiness.pillars as pillar (pillar.key)}
 							<div
-								class="border-surface-800 flex items-center justify-between gap-2 border-b-2 border-l-2 px-3 py-2.5"
+								class="border-surface-800 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b-2 border-l-2 px-3 py-2.5"
 							>
-								<span class="flex items-center gap-2 text-xs font-black tracking-wider uppercase">
+								<span
+									class="flex min-w-0 items-center gap-2 text-xs font-black tracking-wider uppercase"
+								>
 									<span
 										class={`h-2.5 w-2.5 shrink-0 ${
 											pillar.ready ? 'bg-success-500' : 'bg-warning-500'
 										}`}
 										aria-hidden="true"
 									></span>
-									<span>{pillar.label}</span>
+									<span class="min-w-0 break-words">{pillar.label}</span>
 								</span>
 								<span
-									class={`text-[0.7rem] font-bold tracking-wider uppercase ${
+									class={`min-w-0 text-[0.7rem] font-bold tracking-wider uppercase ${
 										pillar.ready ? 'text-primary-500' : 'text-surface-300'
 									}`}
 								>
@@ -1516,35 +1656,6 @@
 	</section>
 
 	{#if currentUser}
-		<!-- WORKSPACE TABS -->
-		<div
-			class="bg-surface-900 border-surface-800 grid scroll-mt-24 grid-cols-3 border-b-2"
-			role="tablist"
-			aria-label="Profile sections"
-		>
-			{#each PROFILE_TABS as tab, idx (tab.id)}
-				{@const selected = activeTab === tab.id}
-				<button
-					type="button"
-					role="tab"
-					id={tab.tabId}
-					bind:this={tabButtonEls[tab.id]}
-					aria-selected={selected}
-					aria-controls={tab.panelId}
-					tabindex={selected ? 0 : -1}
-					class={`border-surface-800 flex min-h-12 scroll-mt-24 items-center justify-center border-r px-3 py-3 text-center text-xs font-black tracking-[0.12em] uppercase transition last:border-r-0 sm:px-6 sm:text-sm sm:tracking-[0.18em] ${
-						selected
-							? 'bg-primary-500 text-surface-950 border-b-tertiary-500 border-b-4'
-							: 'text-surface-200 hover:bg-surface-800 hover:text-primary-500 border-b-4 border-b-transparent'
-					}`}
-					onclick={() => selectTab(tab.id)}
-					onkeydown={(event) => handleTabKeydown(event, idx)}
-				>
-					<span>{tab.label}</span>
-				</button>
-			{/each}
-		</div>
-
 		<!-- TAB 1: PROFILE (ESSENTIALS + INTERESTS/FOCUS) -->
 		<div
 			id="panel-profile"
@@ -1944,6 +2055,7 @@
 								</small>
 							</span>
 							<input
+								id="sms-separate-phone-switch"
 								type="checkbox"
 								role="switch"
 								aria-checked={smsPhoneOverridden}
@@ -2041,6 +2153,7 @@
 					class="bg-primary-500 text-surface-950 border-surface-950 flex min-h-11 items-start gap-4 border-[3px] p-5"
 				>
 					<input
+						id="sms-consent-checkbox"
 						class="mt-0.5 h-6 w-6 shrink-0 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:w-11"
 						type="checkbox"
 						bind:checked={smsConsent}
@@ -2201,6 +2314,7 @@
 												Emergency Name
 											</span>
 											<input
+												id="emergency-override-name"
 												type="text"
 												autocomplete="off"
 												class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
@@ -2222,6 +2336,7 @@
 												Rider Phone (Emergency Card)
 											</span>
 											<input
+												id="emergency-override-phone"
 												type="tel"
 												autocomplete="off"
 												class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
@@ -2499,6 +2614,7 @@
 														Name
 													</span>
 													<input
+														id={`emergency-contact-${idx}-name`}
 														type="text"
 														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 														bind:value={contact.contact_name}
@@ -2516,6 +2632,7 @@
 														Relationship
 													</span>
 													<input
+														id={`emergency-contact-${idx}-relationship`}
 														type="text"
 														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 														bind:value={contact.contact_relationship}
@@ -2533,6 +2650,7 @@
 														Phone
 													</span>
 													<input
+														id={`emergency-contact-${idx}-phone`}
 														type="tel"
 														autocomplete="off"
 														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
@@ -2572,6 +2690,7 @@
 											Name
 										</span>
 										<input
+											id="new-emergency-contact-name"
 											type="text"
 											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 											bind:value={newContact.contact_name}
@@ -2588,6 +2707,7 @@
 											Relationship
 										</span>
 										<input
+											id="new-emergency-contact-relationship"
 											type="text"
 											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 											bind:value={newContact.contact_relationship}
@@ -2604,6 +2724,7 @@
 											Phone
 										</span>
 										<input
+											id="new-emergency-contact-phone"
 											type="tel"
 											autocomplete="off"
 											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
@@ -2672,9 +2793,9 @@
 							</form>
 
 							<div
-								class="bg-surface-900 border-surface-700 flex flex-wrap items-center justify-between gap-3 border p-4"
+								class="bg-surface-900 border-surface-700 flex min-w-0 flex-wrap items-center justify-between gap-3 border p-4"
 							>
-								<div class="min-w-[12rem] flex-1">
+								<div class="min-w-0 basis-full sm:min-w-[12rem] sm:flex-1 sm:basis-auto">
 									<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
 										No wristband needed · Printable Stickers
 									</p>
@@ -2692,7 +2813,7 @@
 								</div>
 								<button
 									type="button"
-									class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
+									class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 w-full min-w-0 items-center justify-center gap-2 border-2 px-4 py-2.5 text-center text-xs font-black tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:shrink-0"
 									onclick={handleIssueDigitalCode}
 									disabled={digitalIssuanceDisabled}
 								>
@@ -2928,7 +3049,9 @@
 		<!-- UNIFIED STICKY PRIMARY SAVE BAR -->
 		<section
 			id="profile-sticky-save-bar"
-			class={`bg-surface-900 text-surface-50 sticky bottom-0 z-30 mt-auto flex flex-col items-stretch justify-between gap-3 border-t-4 px-6 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4 sm:px-10 lg:px-14 ${
+			class={`bg-surface-900 text-surface-50 mt-auto flex flex-col items-stretch justify-between gap-3 border-t-4 px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4 sm:px-10 sm:py-4 lg:px-14 ${
+				pinSaveBar ? 'sticky bottom-0 z-30' : ''
+			} ${
 				saveError
 					? 'border-t-error-500'
 					: hasUnsavedChanges

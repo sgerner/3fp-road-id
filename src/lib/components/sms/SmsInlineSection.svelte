@@ -84,16 +84,16 @@
 
 	const linkClass = $derived(
 		tone === 'violet'
-			? 'text-primary-500 inline-flex min-h-6 min-w-6 items-center py-0.5 font-bold underline underline-offset-4'
-			: 'inline-flex min-h-6 min-w-6 items-center py-0.5 font-bold underline underline-offset-4'
+			? 'text-primary-500 inline-flex min-h-6 min-w-6 items-center px-1 py-0.5 align-middle font-bold underline underline-offset-4 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2'
+			: 'inline-flex min-h-6 min-w-6 items-center px-1 py-0.5 align-middle font-bold underline underline-offset-4 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2'
 	);
 
 	const checkboxClass = $derived(
 		tone === 'violet'
-			? 'border-surface-950 bg-surface-50 text-surface-950 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2'
+			? 'border-surface-950 bg-surface-50 text-surface-950 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11'
 			: tone === 'lemon'
-				? 'border-surface-950 bg-surface-50 text-secondary-500 focus:ring-surface-950 mt-0.5 h-6 w-6 shrink-0 border-2'
-				: 'border-surface-500 bg-surface-50 text-secondary-500 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2'
+				? 'border-surface-950 bg-surface-50 text-secondary-500 focus:ring-surface-950 mt-0.5 h-6 w-6 shrink-0 border-2 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11'
+				: 'border-surface-500 bg-surface-50 text-secondary-500 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11'
 	);
 
 	const phoneInputClass = $derived(

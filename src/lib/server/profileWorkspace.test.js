@@ -2028,3 +2028,120 @@ test('supports direct SMS mobile phone entry on #panel-sms when primary phone is
 	assert.equal(reconciled.nextDraft.customSmsPhone, '(480) 555-0149');
 	assert.equal(reconciled.hasUnsavedChanges, false);
 });
+
+test('validateUnifiedProfileForm returns exact targetFieldId for every invalid field and mobile /profile + SMS templates preserve guardrails', () => {
+	const badPrimaryPhone = validateUnifiedProfileForm({ phone: '123' });
+	assert.equal(badPrimaryPhone.ok, false);
+	if (!badPrimaryPhone.ok) {
+		assert.equal(badPrimaryPhone.targetTab, 'profile');
+		assert.equal(badPrimaryPhone.targetFieldId, 'profile-phone');
+	}
+
+	const missingSmsPhone = validateUnifiedProfileForm({
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '',
+		hasSmsSubscription: false,
+		smsConsent: true,
+		smsCategories: { ride_reminders: true },
+		baselineSmsCategories: { ride_reminders: false }
+	});
+	assert.equal(missingSmsPhone.ok, false);
+	if (!missingSmsPhone.ok) {
+		assert.equal(missingSmsPhone.targetTab, 'sms');
+		assert.equal(missingSmsPhone.targetFieldId, 'sms-mobile-phone');
+	}
+
+	const missingSmsConsent = validateUnifiedProfileForm({
+		phone: '(480) 555-0199',
+		smsPhoneOverridden: false,
+		hasSmsSubscription: false,
+		smsConsent: false,
+		smsCategories: { ride_reminders: true },
+		baselineSmsCategories: { ride_reminders: false }
+	});
+	assert.equal(missingSmsConsent.ok, false);
+	if (!missingSmsConsent.ok) {
+		assert.equal(missingSmsConsent.targetTab, 'sms');
+		assert.equal(missingSmsConsent.targetFieldId, 'sms-consent-checkbox');
+	}
+
+	const badEmergencyOverridePhone = validateUnifiedProfileForm({
+		phone: '(480) 555-0199',
+		emergencyPhoneOverridden: true,
+		emergencyPhone: '555'
+	});
+	assert.equal(badEmergencyOverridePhone.ok, false);
+	if (!badEmergencyOverridePhone.ok) {
+		assert.equal(badEmergencyOverridePhone.targetTab, 'road-id');
+		assert.equal(badEmergencyOverridePhone.targetFieldId, 'emergency-override-phone');
+	}
+
+	const missingExistingContactName = validateUnifiedProfileForm({
+		emergencyContacts: [
+			{ contact_name: '', contact_phone: '(480) 555-0111', contact_relationship: '' }
+		]
+	});
+	assert.equal(missingExistingContactName.ok, false);
+	if (!missingExistingContactName.ok) {
+		assert.equal(missingExistingContactName.targetTab, 'road-id');
+		assert.equal(missingExistingContactName.targetFieldId, 'emergency-contact-0-name');
+	}
+
+	const badExistingContactPhone = validateUnifiedProfileForm({
+		emergencyContacts: [
+			{ contact_name: 'Jordan', contact_phone: '999', contact_relationship: 'Partner' }
+		]
+	});
+	assert.equal(badExistingContactPhone.ok, false);
+	if (!badExistingContactPhone.ok) {
+		assert.equal(badExistingContactPhone.targetTab, 'road-id');
+		assert.equal(badExistingContactPhone.targetFieldId, 'emergency-contact-0-phone');
+	}
+
+	const missingDraftContactName = validateUnifiedProfileForm({
+		newContact: { contact_name: '', contact_phone: '(480) 555-0111', contact_relationship: '' }
+	});
+	assert.equal(missingDraftContactName.ok, false);
+	if (!missingDraftContactName.ok) {
+		assert.equal(missingDraftContactName.targetTab, 'road-id');
+		assert.equal(missingDraftContactName.targetFieldId, 'new-emergency-contact-name');
+	}
+
+	const missingDraftContactPhone = validateUnifiedProfileForm({
+		newContact: { contact_name: 'Jordan', contact_phone: '', contact_relationship: '' }
+	});
+	assert.equal(missingDraftContactPhone.ok, false);
+	if (!missingDraftContactPhone.ok) {
+		assert.equal(missingDraftContactPhone.targetTab, 'road-id');
+		assert.equal(missingDraftContactPhone.targetFieldId, 'new-emergency-contact-phone');
+	}
+
+	const profileSource = fs.readFileSync(path.resolve('src/routes/profile/+page.svelte'), 'utf8');
+	const tablistIdx = profileSource.indexOf('role="tablist"');
+	const readinessIdx = profileSource.indexOf('Signals Ready');
+	assert.ok(
+		tablistIdx > 0 && readinessIdx > tablistIdx,
+		'Mobile DOM order places tablist before readiness'
+	);
+	assert.match(
+		profileSource,
+		/const pinSaveBar = \$derived\(Boolean\(hasUnsavedChanges \|\| saving \|\| saveError\)\)/
+	);
+	assert.match(profileSource, /pinSaveBar \? 'sticky bottom-0 z-30' : ''/);
+
+	const sheetSource = fs.readFileSync(
+		path.resolve('src/lib/components/sms/SmsPreferencesSheet.svelte'),
+		'utf8'
+	);
+	const inlineSource = fs.readFileSync(
+		path.resolve('src/lib/components/sms/SmsInlineSection.svelte'),
+		'utf8'
+	);
+	for (const s of [sheetSource, inlineSource]) {
+		assert.doesNotMatch(s, /\brounded-/);
+		assert.doesNotMatch(s, /\bbackdrop-blur\b/);
+	}
+	assert.match(sheetSource, /onclose=\{unlockDocumentScroll\}/);
+	assert.match(sheetSource, /oncancel=\{unlockDocumentScroll\}/);
+});
