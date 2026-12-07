@@ -1913,6 +1913,8 @@
 	 *   body: string,
 	 *   requireConfirmation?: boolean,
 	 *   emailId?: string,
+	 *   emailType?: string,
+	 *   sendOffsetMinutes?: number | null,
 	 *   targetStatuses?: string[]
 	 * }} params
 	 */
@@ -1921,6 +1923,8 @@
 		body,
 		requireConfirmation,
 		emailId,
+		emailType,
+		sendOffsetMinutes,
 		targetStatuses = ['approved']
 	}) {
 		const targetVolunteers = volunteers.filter((/** @type {any} */ volunteer) =>
@@ -1933,8 +1937,11 @@
 			body,
 			requireConfirmation,
 			emailId,
+			emailType,
+			sendOffsetMinutes,
 			targetStatuses,
 			targetVolunteers,
+			volunteers,
 			event,
 			eventTimezone,
 			opportunityGroups,

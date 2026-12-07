@@ -705,7 +705,13 @@
 			return total + getSelectedShiftEntries(opportunity, form).length;
 		}, 0)
 	);
-	let bulkSubmit = $state({ loading: false, success: '', error: '', mode: 'signup' });
+	let bulkSubmit = $state({
+		loading: false,
+		success: '',
+		error: '',
+		emailWarning: '',
+		mode: 'signup'
+	});
 	/** @type {HTMLElement | null} */
 	let signInSectionEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
@@ -871,7 +877,7 @@
 			editedEventQuestionIds = new Set();
 			volunteerPhoneEdited = false;
 			if (bulkSubmit.success || bulkSubmit.error) {
-				bulkSubmit = { loading: false, success: '', error: '', mode: 'signup' };
+				bulkSubmit = { loading: false, success: '', error: '', emailWarning: '', mode: 'signup' };
 			}
 			if (eventChanged) {
 				editedQuestionFieldKeys = new Set();
@@ -1462,6 +1468,7 @@
 				loading: false,
 				success: '',
 				error: 'Sign-ups have closed for this event.',
+				emailWarning: '',
 				mode: 'signup'
 			};
 			return;
@@ -1474,6 +1481,7 @@
 				loading: false,
 				success: '',
 				error: 'Select at least one shift above to enable signup.',
+				emailWarning: '',
 				mode: 'signup'
 			};
 			return;
@@ -1491,6 +1499,7 @@
 				loading: false,
 				success: '',
 				error: preflight.error || requireValidationMessage(preflight),
+				emailWarning: '',
 				mode: preflight.hasAnySelectedShifts ? 'signup' : 'removal'
 			};
 			return;
@@ -1509,6 +1518,7 @@
 					loading: false,
 					success: '',
 					error: smsValidation.error,
+					emailWarning: '',
 					mode: 'signup'
 				};
 				return;
@@ -1516,7 +1526,7 @@
 		}
 
 		const submitMode = preflight.hasAnySelectedShifts ? 'signup' : 'removal';
-		bulkSubmit = { loading: true, success: '', error: '', mode: submitMode };
+		bulkSubmit = { loading: true, success: '', error: '', emailWarning: '', mode: submitMode };
 
 		const allCreatedAssignmentIds = [];
 		const allNewlyAddedShifts = [];
@@ -1536,6 +1546,7 @@
 						loading: false,
 						success: '',
 						error: errorBanner,
+						emailWarning: '',
 						mode: submitMode
 					};
 					return;
@@ -1566,17 +1577,22 @@
 				});
 			}
 
+			let emailWarning = '';
 			if (allNewlyAddedShifts.length && volunteerInfo) {
 				const allShifts = allNewlyAddedShifts.flatMap((item) => item.shifts);
 				const status = allNewlyAddedShifts[0]?.status;
 				const firstOpportunity = allNewlyAddedShifts[0]?.opportunity;
 
-				await sendVolunteerStatusUpdateEmail({
+				const emailResult = await sendVolunteerStatusUpdateEmail({
 					shifts: allShifts,
 					opportunity: firstOpportunity,
 					status,
 					volunteer: volunteerInfo
 				});
+				if (emailResult && !emailResult.ok) {
+					emailWarning =
+						'Your volunteer registration is saved, but we could not send your confirmation email. View your schedule and calendar links on your shifts page.';
+				}
 			}
 
 			bulkSubmit = {
@@ -1586,6 +1602,7 @@
 						? 'Your volunteer shifts have been updated.'
 						: "Thanks for volunteering! We'll be in touch soon.",
 				error: '',
+				emailWarning,
 				mode: submitMode
 			};
 
@@ -1632,6 +1649,7 @@
 					completedRoles > 0
 						? `Saved ${completedRoles} of ${actionable.length} role updates before an error interrupted submission: ${baseMessage} Review your selections and submit again to finish.`
 						: baseMessage,
+				emailWarning: '',
 				mode: submitMode
 			};
 		} finally {
@@ -1775,10 +1793,10 @@
 	}
 
 	async function sendVolunteerStatusUpdateEmail({ shifts, opportunity, status, volunteer }) {
-		if (!Array.isArray(shifts) || !shifts.length) return;
+		if (!Array.isArray(shifts) || !shifts.length) return { ok: true, skipped: true };
 		const volunteerName = volunteer?.name ?? '';
 		const volunteerEmail = volunteer?.email ?? '';
-		if (!volunteerEmail) return;
+		if (!volunteerEmail) return { ok: true, skipped: true };
 
 		let eventUrl = '';
 		let origin = '';
@@ -1809,7 +1827,7 @@
 			status
 		});
 
-		if (!emailPayload) return;
+		if (!emailPayload) return { ok: true, skipped: true };
 
 		try {
 			const response = await fetch('/api/v1/email', {
@@ -1821,9 +1839,22 @@
 			if (!response.ok) {
 				const errorText = await response.text().catch(() => '');
 				console.error('Failed to send volunteer status update email', response.status, errorText);
+				return {
+					ok: false,
+					status: response.status,
+					error: errorText || `Email request failed with status ${response.status}`
+				};
 			}
+			return { ok: true };
 		} catch (emailError) {
 			console.error('Failed to send volunteer status update email', emailError);
+			return {
+				ok: false,
+				error:
+					emailError instanceof Error
+						? emailError.message
+						: 'Unable to send confirmation email right now.'
+			};
 		}
 	}
 
@@ -2723,6 +2754,19 @@
 							View my shifts
 						</a>
 					</div>
+					{#if bulkSubmit.emailWarning}
+						<div
+							class="border-surface-950 bg-surface-950 text-warning-300 border-2 px-4 py-3 text-sm font-medium"
+							role="status"
+						>
+							<p class="m-0">
+								{bulkSubmit.emailWarning}
+								<a href="/volunteer/shifts" class="text-primary-400 ml-1 font-bold underline">
+									Manage your shifts
+								</a>
+							</p>
+						</div>
+					{/if}
 					{#if volunteerSmsSuccess}
 						<p
 							class="bg-surface-950 text-primary-500 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase"

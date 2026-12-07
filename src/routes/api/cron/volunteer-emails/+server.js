@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import * as env from '$app/env/private';
+import { getCronSecretVerifier } from '#lib/server/activities';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	buildShiftCalendarBlocks,
@@ -16,34 +17,43 @@ import {
 	recordFailedVolunteerEmailDelivery
 } from '#lib/server/volunteerEmailDeliveries';
 import {
-	CRON_APPROVED_STATUSES,
 	deriveCronVolunteerStatus,
 	filterCronEligibleAssignments,
-	normalizeAssignmentStatus
+	filterCronEligibleVolunteers,
+	normalizeAssignmentStatus,
+	shouldIncludeShiftCalendarBlocks
 } from '#lib/volunteer/attendance-workflows';
 
-const APPROVED_STATUSES = CRON_APPROVED_STATUSES;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 
 /**
  * @param {any} request
  */
-function enforceCronSecret(request) {
-	const secret =
-		env.CRON_SECRET || env.VOLUNTEER_EMAIL_CRON_SECRET || env.VERCEL_CRON_SECRET || null;
-	if (!secret) return json({ error: 'Cron authentication is not configured.' }, { status: 503 });
-
+async function enforceCronSecret(request) {
 	const headerSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
 		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-secret');
-
-	if (!timingSafeStringEqual(headerSecret, secret)) {
+		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+		request.headers.get('x-vercel-secret') ||
+		'';
+	if (!headerSecret) {
 		return json({ error: 'Unauthorized cron request' }, { status: 401 });
 	}
 
-	return null;
+	try {
+		const verifiedByDb = await getCronSecretVerifier('volunteer_emails', headerSecret);
+		if (verifiedByDb) return null;
+	} catch (error) {
+		console.error('Unable to verify volunteer_emails cron secret via RPC', error);
+	}
+
+	const envSecret =
+		env.CRON_SECRET || env.VOLUNTEER_EMAIL_CRON_SECRET || env.VERCEL_CRON_SECRET || null;
+	if (envSecret && timingSafeStringEqual(headerSecret, envSecret)) {
+		return null;
+	}
+
+	return json({ error: 'Unauthorized cron request' }, { status: 401 });
 }
 
 /**
@@ -310,8 +320,14 @@ async function processEmailTemplate({
 		safeTrim(contextData.hostGroup?.name) ||
 		safeTrim(eventRecord?.contact_name);
 
-	const approvedVolunteers = contextData.volunteers.filter((volunteer) =>
-		APPROVED_STATUSES.has(volunteer.status)
+	const templateEmailType = template.email_type ?? template.emailType ?? 'custom';
+	const { volunteers: approvedVolunteers, onlyCheckedIn } = filterCronEligibleVolunteers(
+		contextData.volunteers,
+		templateEmailType
+	);
+	const includeCalendarBlocks = shouldIncludeShiftCalendarBlocks(
+		templateEmailType,
+		template.send_offset_minutes ?? template.sendOffsetMinutes ?? null
 	);
 
 	let sentCount = 0;
@@ -323,7 +339,7 @@ async function processEmailTemplate({
 		const to = safeTrim(volunteer.email);
 		if (!to) continue;
 
-		const assignments = filterCronEligibleAssignments(volunteer.assignments);
+		const assignments = filterCronEligibleAssignments(volunteer.assignments, { onlyCheckedIn });
 		if (!assignments.length) continue;
 
 		const mergeContext = createMergeContext({
@@ -353,7 +369,9 @@ async function processEmailTemplate({
 		const htmlBody = safeTrim(bodyOutput.html || '');
 		const textBody = safeTrim(bodyOutput.text || '');
 		if (!htmlBody && !textBody) continue;
-		const calendarBlocks = buildShiftCalendarBlocks(mergeContext);
+		const calendarBlocks = includeCalendarBlocks
+			? buildShiftCalendarBlocks(mergeContext)
+			: { html: '', text: '' };
 		const htmlWithCalendar = [htmlBody, calendarBlocks.html].filter(Boolean).join('\n\n');
 		const textWithCalendar = [textBody, calendarBlocks.text].filter(Boolean).join('\n\n');
 		eligibleCount += 1;
@@ -409,6 +427,7 @@ async function processEmailTemplate({
 						safeTrim(eventRecord?.contactEmail) ||
 						undefined,
 					tags: [
+						{ Name: 'context', Value: 'volunteer-cron' },
 						{ Name: 'volunteer_event_id', Value: toStringId(eventRecord?.id) ?? 'unknown' },
 						{ Name: 'volunteer_email_template_id', Value: toStringId(template.id) ?? 'unknown' },
 						{
@@ -529,7 +548,7 @@ function filterDueTemplates(records, now) {
  * @param {any} event
  */
 async function handleCron(event) {
-	const unauthorized = enforceCronSecret(event.request);
+	const unauthorized = await enforceCronSecret(event.request);
 	if (unauthorized) return unauthorized;
 
 	const supabase = createServiceSupabaseClient();
