@@ -515,7 +515,9 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		const countSelectColumns = useInnerGroupTypesJoin
 			? 'id, group_x_group_types!inner(group_type_id)'
 			: 'id';
-		const query = supabase.from('groups').select(countSelectColumns, { count: 'exact', head: true });
+		const query = supabase
+			.from('groups')
+			.select(countSelectColumns, { count: 'exact', head: true });
 		return applyCommonFilters(query, { includeSearch: true, postalBounds });
 	}
 
