@@ -343,7 +343,7 @@ body::after {
 }
 
 /* No panels inside panels: flatten nested cards into ruled sections. */
-.app-shell main .card .card:not(dialog, dialog *, button, a, label, [role='button']) {
+.app-shell main .card .card:not(:where(dialog, dialog *, button, a, label, [role='button'])) {
 	background: transparent;
 	border-width: 0;
 	border-top: 2px solid var(--color-surface-700);

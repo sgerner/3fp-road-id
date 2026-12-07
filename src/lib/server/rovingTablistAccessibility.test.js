@@ -1774,6 +1774,13 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			// Escape closes #email-content-library, unlocks body scroll, and returns focus to sticky Add content
 			await page.keyboard.press('Escape');
 			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+			await page.waitForFunction(
+				() =>
+					document.body.style.overflow === '' &&
+					(document.activeElement?.textContent || '').trim() === 'Add content',
+				null,
+				{ timeout: 5_000 }
+			);
 			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
 			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
 			assert.equal(
@@ -1789,6 +1796,13 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 			});
 			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+			await page.waitForFunction(
+				() =>
+					document.body.style.overflow === '' &&
+					(document.activeElement?.textContent || '').trim() === 'Add content',
+				null,
+				{ timeout: 5_000 }
+			);
 			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
 			assert.equal(
 				await page.evaluate(() => (document.activeElement?.textContent || '').trim()),
@@ -1803,6 +1817,9 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 					.locator('#email-content-library[open] button.card', { hasText: blockTileLabel })
 					.click();
 				await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+				await page.waitForFunction(() => document.body.style.overflow === '', null, {
+					timeout: 5_000
+				});
 				assert.equal(await page.evaluate(() => document.body.style.overflow), '');
 				await page.getByRole('button', { name: 'Done' }).click();
 			}
