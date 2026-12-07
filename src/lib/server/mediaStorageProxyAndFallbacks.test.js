@@ -268,6 +268,48 @@ test('GET /api/media/image preserves HTTP 400/415/502, caches missing buckets an
 		const serverErrorRes = await callGetMediaImage(serverErrorUrl);
 		assert.equal(serverErrorRes.status, 502);
 
+		// Retired *.supabase.co requests return HTTP 404 with 5-minute cache-control and zero upstream calls
+		let internalBucketCalls = 0;
+		globalThis.fetch = async () => {
+			internalBucketCalls += 1;
+			return new Response(
+				JSON.stringify({
+					statusCode: '404',
+					error: 'Bucket not found',
+					message: 'Bucket not found'
+				}),
+				{ status: 400, headers: { 'content-type': 'application/json' } }
+			);
+		};
+		let retiredHostPublicCalls = 0;
+		globalThis.__mediaProxyPublicFetchImpl = async () => {
+			retiredHostPublicCalls += 1;
+			return new Response('Payment Required', { status: 402 });
+		};
+		const firstRetiredUrl = new URL(
+			'http://localhost/api/media/image?src=' +
+				encodeURIComponent(
+					'https://retired-bucket-test.supabase.co/storage/v1/object/public/empty-bucket/first.png'
+				)
+		);
+		const firstRetiredRes = await callGetMediaImage(firstRetiredUrl);
+		assert.equal(firstRetiredRes.status, 404);
+		assert.equal(firstRetiredRes.headers.get('cache-control'), 'public, max-age=300');
+		assert.equal(internalBucketCalls, 0);
+		assert.equal(retiredHostPublicCalls, 0);
+
+		const secondRetiredUrl = new URL(
+			'http://localhost/api/media/image?src=' +
+				encodeURIComponent(
+					'https://retired-bucket-test.supabase.co/storage/v1/object/public/empty-bucket/second.png'
+				)
+		);
+		const secondRetiredRes = await callGetMediaImage(secondRetiredUrl);
+		assert.equal(secondRetiredRes.status, 404);
+		assert.equal(secondRetiredRes.headers.get('cache-control'), 'public, max-age=300');
+		assert.equal(internalBucketCalls, 0);
+		assert.equal(retiredHostPublicCalls, 0);
+
 		// External allowlisted host returning HTTP 402 sets RESTRICTED_HOST_CACHE_CONTROL and caches HTTP 404
 		let externalCalls = 0;
 		globalThis.__mediaProxyPublicFetchImpl = async () => {
@@ -1129,7 +1171,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 		state_region: 'AZ',
 		country: 'United States',
 		logo_url: `${ACTIVE_STORAGE_BASE}/group-assets/logo-broken.png`,
-		cover_photo_url: `${LEGACY_STORAGE_BASE}/group-assets/cover-broken.jpg`
+		cover_photo_url: `${ACTIVE_STORAGE_BASE}/group-assets/cover-broken.jpg`
 	};
 
 	const photoBucket = {
@@ -1159,7 +1201,7 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 				siteOrigin: 'https://3fp.org',
 				groupsHref: '/groups',
 				heroImage: {
-					src: `${LEGACY_STORAGE_BASE}/ride-media/home-hero.jpg`,
+					src: `${ACTIVE_STORAGE_BASE}/ride-media/home-hero.jpg`,
 					rideTitle: 'Sunrise Social Roll'
 				},
 				featuredGroups: [sampleGroup],
@@ -1357,8 +1399,8 @@ test('Public pages /, /groups/[slug], /groups/[slug]/assets, /learn/[slug], and 
 				);
 				assert.equal(
 					check.homePreloadImageLinks,
-					0,
-					'Expected / to suppress image preload for retired *.supabase.co hero cover'
+					1,
+					'Expected / to keep image preload for active supabase.3fp.org hero cover'
 				);
 				assert.equal(
 					check.homeHeroHas3ftFallback,
@@ -1809,7 +1851,7 @@ test('/groups suppresses duplicate logo and favicon covers to 3FT bands and /gro
 			'Expected suppressed favicon cover never to request /api/media/image'
 		);
 
-		// Verify /groups/tempe-bicycle-action-group/membership swaps failing legacy logo to .hero-logo-placeholder
+		// Verify /groups/tempe-bicycle-action-group/membership swaps failing active storage logo to .hero-logo-placeholder
 		harness.requestedMediaUrls.length = 0;
 
 		await page.evaluate(
@@ -1863,6 +1905,40 @@ test('/groups suppresses duplicate logo and favicon covers to 3FT bands and /gro
 					entry.includes('quality=68')
 			),
 			'Expected membership hero logo to route through /api/media/image with 128x128 q68'
+		);
+
+		// Verify retired *.supabase.co logo on membership page renders .hero-logo-placeholder with zero proxy requests
+		harness.requestedMediaUrls.length = 0;
+		await page.evaluate(
+			async ({ storageBase }) => {
+				await globalThis.__renderRoute({
+					routeKey: '/groups/tempe-bicycle-action-group/membership',
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data: {
+						group: {
+							id: 'group-tbag',
+							slug: 'tempe-bicycle-action-group',
+							name: 'Tempe Bicycle Action Group',
+							logo_url: `${storageBase}/group-assets/tbag-logo-retired.png`
+						},
+						is_claimed: true,
+						program_data: {
+							program: { enabled: false, access_mode: 'public' },
+							tiers: [],
+							stripe_connection: null
+						},
+						my_memberships: [],
+						my_applications: []
+					}
+				});
+			},
+			{ storageBase: LEGACY_STORAGE_BASE }
+		);
+		await page.waitForSelector('.hero-logo-placeholder', { timeout: 10_000 });
+		assert.equal(
+			harness.requestedMediaUrls.some((entry) => entry.includes('tbag-logo-retired.png')),
+			false,
+			'Expected retired *.supabase.co membership logo to skip /api/media/image'
 		);
 	} finally {
 		await context.close();

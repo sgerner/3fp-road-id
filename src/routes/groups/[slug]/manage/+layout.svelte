@@ -41,13 +41,10 @@
 		failedImageUrls = { ...failedImageUrls, [url]: true };
 	}
 
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(data.group?.logo_url));
 	const rawGroupLogoUrl = $derived(
-		sanitizeStorageMediaUrl(data.group?.logo_url)
-			? optimizedImageUrl(sanitizeStorageMediaUrl(data.group?.logo_url), {
-					width: 128,
-					height: 128,
-					quality: 68
-				})
+		sanitizedLogoUrl
+			? optimizedImageUrl(sanitizedLogoUrl, { width: 128, height: 128, quality: 68 })
 			: ''
 	);
 	const groupLogoUrl = $derived(
