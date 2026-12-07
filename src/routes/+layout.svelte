@@ -9,11 +9,8 @@
 	import { toaster } from './toaster-svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
-	import {
-		isNonShallowNavigation,
-		navigateAfterMutation,
-		refreshPageData
-	} from '#lib/client/navigation';
+	import { refreshPageData } from '#lib/client/navigation';
+	import { isNonShallowNavigation, navigateAfterMutation } from '#lib/client/navigation';
 	import {
 		allowServerSessionToken,
 		beginServerSessionSignOut,
