@@ -401,6 +401,64 @@ export function reorderListItem(items, fromIndex, toIndex) {
 }
 
 /**
+ * @param {unknown} node
+ */
+function isControlDisabled(node) {
+	return Boolean(node && typeof node === 'object' && 'disabled' in node && node.disabled);
+}
+
+/**
+ * Restores keyboard focus to a reordered control identified by `data-focus-key`,
+ * falling back to its enabled sibling (`-up` <-> `-down`) or `-pos` select at list boundaries.
+ * @param {string} focusKey
+ * @param {{
+ *   wait?: (() => Promise<unknown> | unknown) | undefined;
+ *   root?: { querySelector?: (selector: string) => any } | null;
+ * }} [options]
+ */
+export async function restoreControlFocus(
+	focusKey,
+	{ wait = undefined, root = typeof document !== 'undefined' ? document : null } = {}
+) {
+	if (!focusKey || !root || typeof root.querySelector !== 'function') return null;
+	if (typeof wait === 'function') {
+		await wait();
+	}
+	const escapeSelector = (/** @type {string} */ value) =>
+		typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+			? CSS.escape(value)
+			: String(value).replace(/["\\]/g, '\\$&');
+	const queryByKey = (/** @type {string} */ key) =>
+		root.querySelector?.(`[data-focus-key="${escapeSelector(key)}"]`) ?? null;
+
+	let el = queryByKey(focusKey);
+	if (!el || isControlDisabled(el)) {
+		const fallbackKey = focusKey.endsWith('-up')
+			? focusKey.replace(/-up$/, '-down')
+			: focusKey.endsWith('-down')
+				? focusKey.replace(/-down$/, '-up')
+				: focusKey;
+		const fallback = fallbackKey !== focusKey ? queryByKey(fallbackKey) : null;
+		if (fallback && !isControlDisabled(fallback)) {
+			el = fallback;
+		} else {
+			const posKey = focusKey.replace(/-(up|down|group)$/, '-pos');
+			const posEl = queryByKey(posKey);
+			if (posEl && !isControlDisabled(posEl)) {
+				el = posEl;
+			} else if (isControlDisabled(el)) {
+				el = null;
+			}
+		}
+	}
+	if (el && typeof el.focus === 'function') {
+		el.focus();
+		return el;
+	}
+	return null;
+}
+
+/**
  * @param {any[]} articles
  * @param {any[]} subcategories
  * @param {{ articleId?: any; targetSubcategorySlug?: any; targetIndex?: number }} [options]

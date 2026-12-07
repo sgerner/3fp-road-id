@@ -26,12 +26,20 @@ import {
 	mapEmailRecordToFormDetails
 } from '../components/volunteer/form-utils.js';
 import {
+	cancelShiftActionCore,
+	confirmShiftActionCore,
 	deriveInitialAssignmentStatus,
 	ensureTargetRoleSignup,
+	loadOwnedVolunteerSignupsViaService,
 	rescheduleShiftActionCore,
 	uncancelShiftActionCore,
 	verifyShiftSignupOwnership
 } from './volunteerShiftActionsCore.js';
+import {
+	fetchList,
+	fetchSingle,
+	loadAssignmentContext
+} from '../../routes/volunteer/shifts/shift-actions.server.js';
 
 function createMockServiceSupabase(initialState = {}) {
 	const state = {
@@ -860,4 +868,238 @@ test('Svelte components compile cleanly, clear immediate drafts on delivery, pre
 		encoding: 'utf8'
 	}).trim();
 	assert.equal(migrationStatus, '');
+});
+
+test('fetchSingle and fetchList return null/[] on { data: null, count: null } payloads so loadAssignmentContext throws 404', async () => {
+	const nullDataFetch = async () =>
+		new Response(JSON.stringify({ data: null, count: null }), {
+			status: 200,
+			headers: { 'Content-Type': 'application/json' }
+		});
+
+	const single = await fetchSingle(nullDataFetch, 'volunteer-signup-shifts', { id: 'assign-1' });
+	assert.equal(single, null);
+
+	const list = await fetchList(nullDataFetch, 'volunteer-signup-shifts', {
+		params: { shift_id: 'eq.shift-1' }
+	});
+	assert.deepEqual(list, []);
+
+	await assert.rejects(
+		() => loadAssignmentContext(nullDataFetch, 'assign-1'),
+		(/** @type {any} */ err) =>
+			err?.status === 404 && /Shift signup not found/.test(err?.message ?? '')
+	);
+});
+
+test('loadOwnedVolunteerSignupsViaService resolves user-owned and email-matched unowned signups, backfills volunteer_user_id, and excludes other users', async () => {
+	const mock = createMockServiceSupabase({
+		volunteer_signups: [
+			{
+				id: 'signup-owned',
+				event_id: 'evt-1',
+				volunteer_user_id: 'user-vol',
+				volunteer_email: 'volunteer@example.com'
+			},
+			{
+				id: 'signup-host-added',
+				event_id: 'evt-2',
+				volunteer_user_id: null,
+				volunteer_email: 'Volunteer@Example.com'
+			},
+			{
+				id: 'signup-other-user',
+				event_id: 'evt-3',
+				volunteer_user_id: 'user-other',
+				volunteer_email: 'other@example.com'
+			},
+			{
+				id: 'signup-other-unowned',
+				event_id: 'evt-4',
+				volunteer_user_id: null,
+				volunteer_email: 'different@example.com'
+			}
+		]
+	});
+
+	const owned = await loadOwnedVolunteerSignupsViaService({
+		serviceSupabase: mock.client,
+		userId: 'user-vol',
+		sessionEmail: 'volunteer@example.com'
+	});
+
+	assert.deepEqual(owned.map((row) => row.id).sort(), ['signup-host-added', 'signup-owned']);
+	assert.equal(
+		mock.state.volunteer_signups.find((row) => row.id === 'signup-host-added')?.volunteer_user_id,
+		'user-vol'
+	);
+	assert.equal(
+		mock.state.volunteer_signups.find((row) => row.id === 'signup-other-unowned')
+			?.volunteer_user_id,
+		null
+	);
+});
+
+test('confirmShiftActionCore and cancelShiftActionCore enforce session, ownership, compare-and-set linking, and reject non-owner event managers', async () => {
+	const now = new Date('2026-12-01T12:00:00.000Z');
+	const withinWindowStart = '2026-12-02T12:00:00.000Z';
+	const withinWindowEnd = '2026-12-02T15:00:00.000Z';
+
+	const mock = createMockServiceSupabase({
+		volunteer_events: [
+			{ id: 'evt-1', slug: 'holiday-ride', title: 'Holiday Ride', host_user_id: 'user-manager' }
+		],
+		volunteer_opportunities: [
+			{ id: 'opp-1', event_id: 'evt-1', title: 'Course Marshal', requires_approval: false }
+		],
+		volunteer_opportunity_shifts: [
+			{
+				id: 'shift-1',
+				opportunity_id: 'opp-1',
+				starts_at: withinWindowStart,
+				ends_at: withinWindowEnd,
+				capacity: 5
+			}
+		],
+		volunteer_signups: [
+			{
+				id: 'signup-host-added',
+				event_id: 'evt-1',
+				opportunity_id: 'opp-1',
+				volunteer_user_id: null,
+				volunteer_email: 'HostAdded@Example.com'
+			}
+		],
+		volunteer_signup_shifts: [
+			{
+				id: 'assign-1',
+				signup_id: 'signup-host-added',
+				shift_id: 'shift-1',
+				status: 'approved',
+				confirmed_at: null,
+				cancelled_at: null
+			}
+		]
+	});
+
+	const load404 = async () => {
+		const err = new Error('Shift signup not found.');
+		/** @type {any} */ (err).status = 404;
+		throw err;
+	};
+	const managerContextLoad = async () => ({
+		assignment: { ...mock.state.volunteer_signup_shifts[0] },
+		signup: { ...mock.state.volunteer_signups[0] },
+		shift: { ...mock.state.volunteer_opportunity_shifts[0] },
+		opportunity: { ...mock.state.volunteer_opportunities[0] },
+		event: { ...mock.state.volunteer_events[0] }
+	});
+	const notifications = [];
+
+	// 1. Expired / unauthenticated session redirects to login_required
+	const unauthConfirm = await confirmShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({ user: null, verified: false }),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(unauthConfirm.success, false);
+	assert.equal(unauthConfirm.reason, 'login_required');
+	assert.equal(unauthConfirm.assignmentId, 'assign-1');
+
+	const unauthCancel = await cancelShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({ user: null, verified: false }),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => notifications.push({ id, type }),
+		now
+	});
+	assert.equal(unauthCancel.success, false);
+	assert.equal(unauthCancel.reason, 'login_required');
+	assert.equal(unauthCancel.assignmentId, 'assign-1');
+
+	// 2. Non-owner event manager who can read via RLS is rejected with forbidden and zero mutations
+	const managerConfirm = await confirmShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({
+			user: { id: 'user-manager', email: 'manager@example.com' },
+			verified: true
+		}),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: managerContextLoad,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(managerConfirm.success, false);
+	assert.equal(managerConfirm.reason, 'forbidden');
+
+	const managerCancel = await cancelShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({
+			user: { id: 'user-manager', email: 'manager@example.com' },
+			verified: true
+		}),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: managerContextLoad,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => notifications.push({ id, type }),
+		now
+	});
+	assert.equal(managerCancel.success, false);
+	assert.equal(managerCancel.reason, 'forbidden');
+	assert.equal(mock.state.volunteer_signup_shifts[0].confirmed_at, null);
+	assert.equal(mock.state.volunteer_signup_shifts[0].cancelled_at, null);
+	assert.equal(mock.state.volunteer_signups[0].volunteer_user_id, null);
+	assert.equal(notifications.length, 0);
+
+	// 3. Verified email-matched volunteer confirms host-added shift -> succeeds and backfills volunteer_user_id
+	const confirmed = await confirmShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({
+			user: { id: 'user-vol', email: 'hostadded@example.com' },
+			verified: true
+		}),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(confirmed.success, true);
+	assert.equal(mock.state.volunteer_signup_shifts[0].confirmed_at, now.toISOString());
+	assert.equal(mock.state.volunteer_signups[0].volunteer_user_id, 'user-vol');
+
+	// 4. Verified owner cancels shift -> succeeds and sends cancel notification
+	const cancelled = await cancelShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-1',
+		resolveSessionFn: async () => ({
+			user: { id: 'user-vol', email: 'hostadded@example.com' },
+			verified: true
+		}),
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => notifications.push({ id, type }),
+		now
+	});
+	assert.equal(cancelled.success, true);
+	assert.equal(mock.state.volunteer_signup_shifts[0].status, 'cancelled');
+	assert.equal(mock.state.volunteer_signup_shifts[0].cancelled_at, now.toISOString());
+	assert.equal(mock.state.volunteer_signup_shifts[0].confirmed_at, null);
+	assert.deepEqual(notifications, [{ id: 'assign-1', type: 'cancel' }]);
 });

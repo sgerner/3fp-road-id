@@ -763,6 +763,8 @@ test('createSocialPostActionHandler preserves cancel and delete status guards, e
 test('all five social post +server.js route modules export expected handlers and enforce unauthenticated 401 guards', async () => {
 	assert.equal(typeof postsCollectionRoute.GET, 'function');
 	assert.equal(typeof postsCollectionRoute.POST, 'function');
+	assert.equal(typeof postDeleteRoute.PATCH, 'function');
+	assert.equal(typeof postDeleteRoute.PUT, 'function');
 	assert.equal(typeof postDeleteRoute.DELETE, 'function');
 	assert.equal(typeof postPublishRoute.POST, 'function');
 	assert.equal(typeof postRetryRoute.POST, 'function');
@@ -793,6 +795,8 @@ test('all five social post +server.js route modules export expected handlers and
 	assert.deepEqual(await createPostRes.json(), { error: 'Authentication required.' });
 
 	for (const handler of [
+		postDeleteRoute.PATCH,
+		postDeleteRoute.PUT,
 		postDeleteRoute.DELETE,
 		postPublishRoute.POST,
 		postRetryRoute.POST,
@@ -1121,4 +1125,219 @@ test('refactored +server.js routes preserve status errors, early-failure envelop
 		assert.equal(missingGroupRes.status, 404);
 		assert.deepEqual(await missingGroupRes.json(), { error: 'Group not found.' });
 	}
+});
+
+test('PATCH and PUT on [postId]/+server.js update editable posts in place and reject published or publishing posts', async (t) => {
+	t.mock.method(console, 'info', () => {});
+	t.mock.method(console, 'error', () => {});
+
+	const futureScheduleIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+	/** @type {Map<string, Record<string, any>>} */
+	const postsById = new Map([
+		[
+			'post-edit-draft',
+			createRawPost({
+				id: 'post-edit-draft',
+				status: 'draft',
+				post_target: 'page',
+				platforms: ['facebook'],
+				caption: 'Initial draft caption'
+			})
+		],
+		[
+			'post-edit-published',
+			createRawPost({
+				id: 'post-edit-published',
+				status: 'published',
+				post_target: 'page',
+				platforms: ['facebook']
+			})
+		],
+		[
+			'post-edit-publishing',
+			createRawPost({
+				id: 'post-edit-publishing',
+				status: 'publishing',
+				post_target: 'page',
+				platforms: ['facebook']
+			})
+		]
+	]);
+
+	function jsonFetchResponse(payload, status = 200) {
+		return new Response(JSON.stringify(payload), {
+			status,
+			headers: { 'content-type': 'application/json' }
+		});
+	}
+
+	function notFoundObjectResponse() {
+		return jsonFetchResponse(
+			{
+				code: 'PGRST116',
+				details: 'The result contains 0 rows',
+				hint: null,
+				message: 'JSON object requested, multiple (or no) rows returned'
+			},
+			406
+		);
+	}
+
+	t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+		const reqUrl = new URL(
+			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+		);
+		const method = (
+			init.method ||
+			(typeof input === 'object' && 'method' in input && input.method) ||
+			'GET'
+		).toUpperCase();
+		const headers = new Headers(
+			init.headers || (typeof input === 'object' && 'headers' in input ? input.headers : undefined)
+		);
+		const expectsSingleObject = (headers.get('accept') || '').includes(
+			'application/vnd.pgrst.object+json'
+		);
+		const rowOrMaybeArray = (/** @type {any} */ row) =>
+			expectsSingleObject
+				? row
+					? jsonFetchResponse(row)
+					: notFoundObjectResponse()
+				: jsonFetchResponse(row ? [row] : []);
+
+		if (reqUrl.pathname === '/auth/v1/user') {
+			return jsonFetchResponse({ id: 'manager-1', email: 'manager@3fp.org' });
+		}
+		if (reqUrl.pathname === '/rest/v1/profiles') {
+			return rowOrMaybeArray({ admin: false });
+		}
+		if (reqUrl.pathname === '/rest/v1/groups') {
+			return rowOrMaybeArray({ id: 'group-42', slug: 'phx-riders', name: 'PHX Riders' });
+		}
+		if (reqUrl.pathname === '/rest/v1/group_members') {
+			if (method === 'HEAD') {
+				return new Response(null, { status: 200, headers: { 'content-range': '0-0/1' } });
+			}
+			return jsonFetchResponse([{ user_id: 'manager-1' }]);
+		}
+		if (reqUrl.pathname === '/rest/v1/group_social_accounts') {
+			return jsonFetchResponse([
+				{
+					id: 'acct-fb',
+					group_id: 'group-42',
+					platform: 'facebook',
+					status: 'active',
+					account_name: 'PHX Riders FB'
+				}
+			]);
+		}
+		if (reqUrl.pathname === '/rest/v1/group_social_posts') {
+			const idFilter = reqUrl.searchParams.get('id');
+			const targetId = idFilter?.startsWith('eq.') ? idFilter.slice(3) : null;
+			if (method === 'GET' && targetId) {
+				return rowOrMaybeArray(postsById.get(targetId) ?? null);
+			}
+			if (method === 'PATCH' && targetId) {
+				const existing = postsById.get(targetId);
+				if (!existing) return rowOrMaybeArray(null);
+				const patch = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+				const updated = { ...existing, ...patch };
+				postsById.set(targetId, updated);
+				return rowOrMaybeArray(updated);
+			}
+		}
+
+		throw new Error(`Unexpected fetch in PATCH/PUT test: ${method} ${reqUrl.href}`);
+	});
+
+	const authCookies = {
+		get(/** @type {string} */ name) {
+			return name === 'sb_session' ? JSON.stringify({ access_token: 'valid-jwt' }) : null;
+		}
+	};
+
+	// PATCH updates draft in place without creating a second record
+	const patchDraftRes = await postDeleteRoute.PATCH(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', postId: 'post-edit-draft' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/post-edit-draft', {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					intent: 'save_draft',
+					caption: 'Updated draft caption',
+					post_target: 'page',
+					platforms: ['facebook']
+				})
+			})
+		})
+	);
+	assert.equal(patchDraftRes.status, 200);
+	const patchDraftBody = await patchDraftRes.json();
+	assert.equal(patchDraftBody.data.id, 'post-edit-draft');
+	assert.equal(patchDraftBody.data.caption, 'Updated draft caption');
+	assert.equal(patchDraftBody.data.status, 'draft');
+	assert.equal(postsById.size, 3);
+
+	// PUT reschedules the same post in place
+	const putScheduleRes = await postDeleteRoute.PUT(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', postId: 'post-edit-draft' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/post-edit-draft', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					intent: 'schedule',
+					caption: 'Scheduled in place',
+					post_target: 'page',
+					platforms: ['facebook'],
+					scheduled_for: futureScheduleIso
+				})
+			})
+		})
+	);
+	assert.equal(putScheduleRes.status, 200);
+	const putScheduleBody = await putScheduleRes.json();
+	assert.equal(putScheduleBody.data.id, 'post-edit-draft');
+	assert.equal(putScheduleBody.data.status, 'scheduled');
+	assert.equal(typeof putScheduleBody.schedule_bucket, 'string');
+
+	// Rejects published and publishing posts with 400
+	for (const [postId, expectedStatus] of [
+		['post-edit-published', 'published'],
+		['post-edit-publishing', 'publishing']
+	]) {
+		const res = await postDeleteRoute.PATCH(
+			/** @type {any} */ ({
+				cookies: authCookies,
+				params: { slug: 'phx-riders', postId },
+				request: new Request(`https://3fp.org/api/groups/phx-riders/social/posts/${postId}`, {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ intent: 'save_draft', caption: 'Should fail' })
+				})
+			})
+		);
+		assert.equal(res.status, 400);
+		assert.deepEqual(await res.json(), {
+			error: `Post status '${expectedStatus}' cannot be edited.`
+		});
+	}
+
+	// Returns 404 for unknown post
+	const missingRes = await postDeleteRoute.PATCH(
+		/** @type {any} */ ({
+			cookies: authCookies,
+			params: { slug: 'phx-riders', postId: 'does-not-exist' },
+			request: new Request('https://3fp.org/api/groups/phx-riders/social/posts/does-not-exist', {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ intent: 'save_draft', caption: 'Missing' })
+			})
+		})
+	);
+	assert.equal(missingRes.status, 404);
+	assert.deepEqual(await missingRes.json(), { error: 'Post not found.' });
 });

@@ -142,10 +142,12 @@ function scopeArchiveHtmlLinks(html, basePath = '', { internalizeTbag = false } 
 	});
 }
 
+/** @internal */
 export function internalizeTbagArchiveHtml(html, basePath = '') {
 	return scopeArchiveHtmlLinks(html, basePath, { internalizeTbag: true });
 }
 
+/** @internal */
 export async function buildGroupNewsView(post, { profiles = new Map(), basePath = '' } = {}) {
 	const isImportedTbagPost =
 		isTbagLegacyUrl(post?.source_url) || safeTrim(post?.source_name) === TBAG_SOURCE_NAME;

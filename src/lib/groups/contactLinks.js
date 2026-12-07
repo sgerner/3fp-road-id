@@ -13,20 +13,15 @@ import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 import BrandMastodon from '#lib/icons/BrandMastodon.svelte';
 import BrandStrava from '#lib/icons/BrandStrava.svelte';
 import {
-	RESERVED_GROUP_SOCIAL_LINK_KEYS,
 	isReservedGroupSocialLinkKey,
 	resolveGroupCoverAlt,
 	sanitizeGroupCoverAlt
 } from '#lib/groups/socialLinks.js';
 import { safeNavigationUrl } from '#lib/security/urls.js';
 
-export {
-	RESERVED_GROUP_SOCIAL_LINK_KEYS,
-	isReservedGroupSocialLinkKey,
-	resolveGroupCoverAlt,
-	sanitizeGroupCoverAlt
-};
+export { isReservedGroupSocialLinkKey, resolveGroupCoverAlt, sanitizeGroupCoverAlt };
 
+/** @internal */
 export function extractSocialLinks(group) {
 	if (group?.social_links && typeof group.social_links === 'object') {
 		try {
@@ -61,7 +56,7 @@ export function extractSocialLinks(group) {
 	return [];
 }
 
-export const CONTACT_LABELS = {
+const CONTACT_LABELS = {
 	website: 'Website',
 	email: 'Email',
 	phone: 'Phone',
@@ -78,6 +73,7 @@ export const CONTACT_LABELS = {
 	discord: 'Discord'
 };
 
+/** @internal */
 export function buildContactAriaLabel(groupName, key, fallback = 'Contact link') {
 	const channelLabel = CONTACT_LABELS[key] || fallback;
 	const cleanGroupName = typeof groupName === 'string' ? groupName.trim() : '';

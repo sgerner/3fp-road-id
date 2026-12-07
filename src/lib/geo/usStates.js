@@ -55,6 +55,13 @@ const US_STATE_OPTIONS_INTERNAL = [
 
 export const US_STATE_OPTIONS = [...US_STATE_OPTIONS_INTERNAL];
 
+/** @type {Record<string, string[]>} */
+export const DIRECTORY_STATES_BY_COUNTRY = {
+	US: US_STATE_OPTIONS.map((entry) => entry.code),
+	CA: ['AB', 'BC', 'MB', 'NB', 'NL', 'NT', 'NS', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'],
+	AU: ['ACT', 'NSW', 'NT', 'QLD', 'SA', 'TAS', 'VIC', 'WA']
+};
+
 const US_STATE_CODE_SET = new Set(US_STATE_OPTIONS.map((entry) => entry.code));
 const US_STATE_NAME_BY_CODE = new Map(US_STATE_OPTIONS.map((entry) => [entry.code, entry.name]));
 const US_STATE_CODE_BY_NAME = new Map(

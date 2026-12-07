@@ -9,7 +9,9 @@ import { normalizeE164PhoneNumber } from '../utils/phone.js';
 import {
 	buildSmsContextKey,
 	classifySmsKeyword,
+	formatSmsRejectionReason,
 	measureSmsBudget,
+	resolveSmsThreadReplyEligibility,
 	resolveSmsThreadReplyKind,
 	shouldApplySmsStatus,
 	smsSegmentCount,
@@ -980,4 +982,465 @@ test('scoped SMS modules report zero TS6133 unused-local diagnostics', () => {
 	}
 
 	assert.deepEqual(unusedLocalDiagnostics, []);
+});
+
+test('handleSignalWireInbound STOP closes all open sms_threads, unsubscribes, and cancels pending outbox rows', async () => {
+	const db = createSmsRuntimeSupabaseStub({
+		sms_subscriptions: [
+			{
+				id: 'sub-stop-1',
+				user_id: 'vol-stop-1',
+				phone_e164: '+14805550148',
+				status: 'active',
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: true,
+				consent_version: '2026-09-23',
+				consent_text: 'consent'
+			}
+		],
+		sms_threads: [
+			{
+				id: 'thread-stop-vol',
+				user_id: 'vol-stop-1',
+				phone_e164: '+14805550148',
+				volunteer_event_id: 'vol-ev-1',
+				context_key: 'volunteer:vol-ev-1:signup-1',
+				status: 'open',
+				last_message_at: '2026-12-07T18:10:00.000Z'
+			},
+			{
+				id: 'thread-stop-ride',
+				user_id: 'vol-stop-1',
+				phone_e164: '+14805550148',
+				activity_event_id: 'ride-ev-1',
+				context_key: 'ride:ride-ev-1:occ-1',
+				status: 'open',
+				last_message_at: '2026-12-07T18:05:00.000Z'
+			}
+		],
+		sms_outbox: [
+			{
+				id: 'outbox-stop-queued',
+				thread_id: 'thread-stop-vol',
+				phone_e164: '+14805550148',
+				kind: 'admin',
+				body: 'Shift check-in moves to the north tent at 7:45 AM. Reply STOP to opt out.',
+				status: 'queued',
+				created_at: '2026-12-07T18:16:00.000Z'
+			}
+		]
+	});
+
+	const result = await handleSignalWireInbound({
+		supabase: db,
+		payload: {
+			From: '+14805550148',
+			To: '+18556980165',
+			Body: 'STOP',
+			MessageSid: 'SM_STOP_1'
+		}
+	});
+
+	assert.equal(db.tables.sms_subscriptions[0].status, 'unsubscribed');
+	assert.equal(
+		db.tables.sms_threads.every((thread) => thread.status === 'closed'),
+		true,
+		'All open sms_threads for fromPhone must close on STOP'
+	);
+	assert.equal(result.thread?.status, 'closed');
+	assert.equal(db.tables.sms_outbox[0].status, 'cancelled');
+	assert.equal(db.tables.sms_outbox[0].last_error, 'Cancelled after STOP request.');
+});
+
+test('all three SignalWire inbound auto-replies link to https://3fp.org/profile#sms within one 160-char GSM-7 segment', async () => {
+	const extractMessage = (twiml) => {
+		const match = String(twiml || '').match(/<Message>([\s\S]*?)<\/Message>/);
+		return match ? match[1] : '';
+	};
+
+	// 1. START without an existing subscription
+	const db1 = createSmsRuntimeSupabaseStub();
+	const startRes = await handleSignalWireInbound({
+		supabase: db1,
+		payload: { From: '+14805550101', To: '+18556980165', Body: 'START', MessageSid: 'SM_A1' }
+	});
+	const startReply = extractMessage(startRes.responseBody);
+	assert.equal(startReply.includes('https://3fp.org/profile#sms'), true);
+	assert.equal(smsSegmentCount(startReply), 1);
+
+	// 2. General inbound from an unsubscribed phone
+	const db2 = createSmsRuntimeSupabaseStub();
+	const unsubRes = await handleSignalWireInbound({
+		supabase: db2,
+		payload: { From: '+14805550102', To: '+18556980165', Body: 'Hello?', MessageSid: 'SM_A2' }
+	});
+	const unsubReply = extractMessage(unsubRes.responseBody);
+	assert.equal(unsubReply.includes('https://3fp.org/profile#sms'), true);
+	assert.equal(smsSegmentCount(unsubReply), 1);
+
+	// 3. Active subscriber with admin_messages disabled
+	const db3 = createSmsRuntimeSupabaseStub({
+		sms_subscriptions: [
+			{
+				id: 'sub-no-admin',
+				user_id: 'u-no-admin',
+				phone_e164: '+14805550103',
+				status: 'active',
+				ride_reminders: true,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			}
+		]
+	});
+	const noAdminRes = await handleSignalWireInbound({
+		supabase: db3,
+		payload: {
+			From: '+14805550103',
+			To: '+18556980165',
+			Body: 'Where is start?',
+			MessageSid: 'SM_A3'
+		}
+	});
+	const noAdminReply = extractMessage(noAdminRes.responseBody);
+	assert.equal(noAdminReply.includes('https://3fp.org/profile#sms'), true);
+	assert.equal(smsSegmentCount(noAdminReply), 1);
+});
+
+test('loadSmsThreadsForUser projects reply_eligibility across states, includes cancelled outbox rows, and chunks >200 subscription lookups', async () => {
+	const db = createSmsRuntimeSupabaseStub({
+		profiles: [
+			{ user_id: 'admin-1', full_name: 'Admin User', admin: true },
+			{ user_id: 'u-unsub', full_name: 'Maya Morales', email: 'maya@example.com' },
+			{ user_id: 'u-catoff', full_name: 'Devon Park', email: 'devon@example.com' },
+			{ user_id: 'u-paused', full_name: 'Riley Patel', email: 'riley@example.com' },
+			{ user_id: 'u-valet', full_name: 'Elena Chen', email: 'elena@example.com' }
+		],
+		sms_subscriptions: [
+			{
+				id: 'sub-unsub',
+				user_id: 'u-unsub',
+				phone_e164: '+14805550148',
+				status: 'unsubscribed',
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: false,
+				updated_at: '2026-12-07T18:18:00.000Z'
+			},
+			{
+				id: 'sub-catoff',
+				user_id: 'u-catoff',
+				phone_e164: '+14805550192',
+				status: 'active',
+				ride_reminders: true,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false,
+				updated_at: '2026-12-07T18:10:00.000Z'
+			},
+			{
+				id: 'sub-paused',
+				user_id: 'u-paused',
+				phone_e164: '+14805550166',
+				status: 'paused',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false,
+				updated_at: '2026-12-07T18:05:00.000Z'
+			},
+			{
+				id: 'sub-valet',
+				user_id: 'u-valet',
+				phone_e164: '+14805550114',
+				status: 'active',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: true,
+				updated_at: '2026-12-07T18:00:00.000Z'
+			}
+		],
+		sms_threads: [
+			{
+				id: 't-unsub',
+				user_id: 'u-unsub',
+				phone_e164: '+14805550148',
+				volunteer_event_id: 've-1',
+				status: 'closed',
+				last_message_at: '2026-12-07T18:18:00.000Z'
+			},
+			{
+				id: 't-catoff',
+				user_id: 'u-catoff',
+				phone_e164: '+14805550192',
+				activity_event_id: 'ae-1',
+				status: 'open',
+				last_message_at: '2026-12-07T18:10:00.000Z'
+			},
+			{
+				id: 't-paused',
+				user_id: 'u-paused',
+				phone_e164: '+14805550166',
+				activity_event_id: 'ae-1',
+				status: 'open',
+				last_message_at: '2026-12-07T18:05:00.000Z'
+			},
+			{
+				id: 't-valet',
+				user_id: 'u-valet',
+				phone_e164: '+14805550114',
+				bike_valet_reference: 'BV-204',
+				status: 'open',
+				last_message_at: '2026-12-07T18:00:00.000Z'
+			}
+		],
+		sms_outbox: [
+			{
+				id: 'outbox-cancelled-1',
+				thread_id: 't-unsub',
+				phone_e164: '+14805550148',
+				kind: 'admin',
+				body: 'Shift check-in moves to the north tent at 7:45 AM. Reply STOP to opt out.',
+				status: 'cancelled',
+				last_error: 'Cancelled after STOP request.',
+				created_at: '2026-12-07T18:16:00.000Z'
+			}
+		]
+	});
+
+	const threads = await loadSmsThreadsForUser(db, 'admin-1', {
+		managementOnly: true,
+		managementClient: db
+	});
+	assert.equal(threads.length, 4);
+
+	const unsub = threads.find((t) => t.id === 't-unsub');
+	assert.deepEqual(unsub?.reply_eligibility, {
+		can_reply: false,
+		reason: 'unsubscribed',
+		subscription_status: 'unsubscribed',
+		required_category: 'admin_messages'
+	});
+	assert.equal(unsub?.messages.length, 1);
+	assert.equal(unsub?.messages[0].status, 'cancelled');
+	assert.equal(unsub?.messages[0].provider_status, 'cancelled');
+	assert.equal(unsub?.messages[0].last_error, 'Cancelled after STOP request.');
+
+	const catOff = threads.find((t) => t.id === 't-catoff');
+	assert.deepEqual(catOff?.reply_eligibility, {
+		can_reply: false,
+		reason: 'category_disabled',
+		subscription_status: 'active',
+		required_category: 'admin_messages'
+	});
+
+	const paused = threads.find((t) => t.id === 't-paused');
+	assert.deepEqual(paused?.reply_eligibility, {
+		can_reply: false,
+		reason: 'paused',
+		subscription_status: 'paused',
+		required_category: 'admin_messages'
+	});
+
+	const valet = threads.find((t) => t.id === 't-valet');
+	assert.deepEqual(valet?.reply_eligibility, {
+		can_reply: true,
+		reason: 'eligible',
+		subscription_status: 'active',
+		required_category: 'bike_valet_messages'
+	});
+
+	// Closed thread with an otherwise active subscription is ineligible
+	assert.deepEqual(
+		resolveSmsThreadReplyEligibility(
+			{ status: 'closed', phone_e164: '+14805550114', bike_valet_reference: 'BV-204' },
+			db.tables.sms_subscriptions[3]
+		),
+		{
+			can_reply: false,
+			reason: 'thread_closed',
+			subscription_status: 'active',
+			required_category: 'bike_valet_messages'
+		}
+	);
+});
+
+test('formatSmsRejectionReason maps all enqueueSms rejection codes to plain sentences without snake_case tokens', () => {
+	const cases = [
+		['not_subscribed', 'admin'],
+		['category_disabled', 'admin'],
+		['category_disabled', 'bike_valet'],
+		['daily_limit', 'admin'],
+		['invalid_phone', 'admin'],
+		['unknown_internal_code', 'admin']
+	];
+	for (const [reason, kind] of cases) {
+		const text = formatSmsRejectionReason(reason, { kind });
+		assert.equal(text.length > 20, true);
+		assert.equal(
+			/\b[a-z]+_[a-z]+\b/.test(text),
+			false,
+			`Plain error "${text}" must not leak raw snake_case token`
+		);
+	}
+	assert.match(
+		formatSmsRejectionReason('category_disabled', { kind: 'bike_valet' }),
+		/bike valet/i
+	);
+	assert.match(formatSmsRejectionReason('daily_limit'), /daily SMS limit/i);
+});
+
+test('executeSmsPreferencesMutation cancels queued outbox rows for all four disabled SMS categories', async () => {
+	const db = createSmsRuntimeSupabaseStub({
+		sms_subscriptions: [
+			{
+				id: 'sub-all-4',
+				user_id: 'user-all-4',
+				phone_e164: '+14805550188',
+				status: 'active',
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: true,
+				consent_version: '2026-09-23',
+				consent_text: 'consent',
+				consent_source: 'profile'
+			}
+		],
+		sms_outbox: [
+			{
+				id: 'ob-ride',
+				phone_e164: '+14805550188',
+				kind: 'ride_reminder',
+				body: 'Ride starts soon.',
+				status: 'queued'
+			},
+			{
+				id: 'ob-vol',
+				phone_e164: '+14805550188',
+				kind: 'volunteer_reminder',
+				body: 'Shift starts soon.',
+				status: 'queued'
+			},
+			{
+				id: 'ob-admin',
+				phone_e164: '+14805550188',
+				kind: 'admin',
+				body: 'Admin reply.',
+				status: 'queued'
+			},
+			{
+				id: 'ob-valet',
+				phone_e164: '+14805550188',
+				kind: 'bike_valet',
+				body: 'Bike ready for pickup.',
+				status: 'queued'
+			}
+		]
+	});
+
+	// Turn off volunteer_reminders, admin_messages, and bike_valet_messages while keeping ride_reminders active
+	const prepared = await validateSmsPreferencesMutation({
+		userId: 'user-all-4',
+		serviceSupabase: db,
+		existingSubscription: db.tables.sms_subscriptions[0],
+		body: {
+			phone: '+14805550188',
+			preserve_profile_phone: true,
+			sms_consent: true,
+			ride_reminders: true,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false,
+			source: 'profile'
+		}
+	});
+	assert.equal(prepared.ok, true);
+	if (!prepared.ok) throw new Error('Expected plan to validate');
+
+	await executeSmsPreferencesMutation({
+		plan: prepared.plan,
+		serviceSupabase: db,
+		enqueueSms
+	});
+
+	const byId = Object.fromEntries(db.tables.sms_outbox.map((row) => [row.id, row]));
+	assert.equal(byId['ob-ride'].status, 'queued', 'Enabled ride_reminders must stay queued');
+	assert.equal(byId['ob-vol'].status, 'cancelled');
+	assert.equal(byId['ob-vol'].last_error, 'Cancelled because volunteer reminders were turned off.');
+	assert.equal(byId['ob-admin'].status, 'cancelled');
+	assert.equal(byId['ob-admin'].last_error, 'Cancelled because admin messages were turned off.');
+	assert.equal(byId['ob-valet'].status, 'cancelled');
+	assert.equal(
+		byId['ob-valet'].last_error,
+		'Cancelled because bike valet messages were turned off.'
+	);
+});
+
+test('loadSmsThreadsForUser chunks sms_subscriptions queries in batches of <= 200 keys', async () => {
+	const threads = [];
+	const subscriptions = [];
+	for (let i = 1; i <= 205; i += 1) {
+		const suffix = String(i).padStart(4, '0');
+		const phone = `+1480555${suffix}`;
+		threads.push({
+			id: `chunk-t-${i}`,
+			user_id: `chunk-u-${i}`,
+			phone_e164: phone,
+			status: 'open',
+			last_message_at: '2026-12-07T18:00:00.000Z'
+		});
+		subscriptions.push({
+			id: `chunk-s-${i}`,
+			user_id: `chunk-u-${i}`,
+			phone_e164: phone,
+			status: 'active',
+			admin_messages: true,
+			updated_at: '2026-12-07T18:00:00.000Z'
+		});
+	}
+
+	const db = createSmsRuntimeSupabaseStub({
+		profiles: [{ user_id: 'admin-chunk', admin: true }],
+		sms_threads: threads,
+		sms_subscriptions: subscriptions
+	});
+
+	/** @type {number[]} */
+	const subInChunkSizes = [];
+	const origFrom = db.from.bind(db);
+	const wrappedDb = {
+		...db,
+		from(table) {
+			const builder = origFrom(table);
+			if (table === 'sms_subscriptions') {
+				const origIn = builder.in.bind(builder);
+				builder.in = (col, vals) => {
+					if (col === 'phone_e164') subInChunkSizes.push(vals.length);
+					return origIn(col, vals);
+				};
+			}
+			// Allow loading all 205 threads in this chunking test
+			if (table === 'sms_threads') {
+				const origLimit = builder.limit.bind(builder);
+				builder.limit = () => origLimit(500);
+			}
+			return builder;
+		}
+	};
+
+	const loaded = await loadSmsThreadsForUser(wrappedDb, 'admin-chunk', {
+		managementOnly: true,
+		managementClient: wrappedDb
+	});
+	assert.equal(loaded.length, 205);
+	assert.deepEqual(subInChunkSizes, [200, 5]);
+	assert.equal(
+		loaded.every((t) => t.reply_eligibility?.can_reply === true),
+		true
+	);
 });

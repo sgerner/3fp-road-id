@@ -7,6 +7,7 @@
 		itemLabel = 'Item',
 		index = 0,
 		count = 1,
+		minIndex = 0,
 		positionLabel = 'Position',
 		groups = [],
 		groupValue = '',
@@ -24,8 +25,15 @@
 	let localAnnouncement = $state('');
 
 	const safeCount = $derived(Math.max(1, Number(count) || 1));
+	const safeMinIndex = $derived(Math.max(0, Math.trunc(Number(minIndex) || 0)));
 	const safeIndex = $derived(Math.min(safeCount - 1, Math.max(0, Number(index) || 0)));
-	const positionNumbers = $derived(Array.from({ length: safeCount }, (_, i) => i + 1));
+	const isLockedSlot = $derived(safeIndex < safeMinIndex);
+	const movableCount = $derived(Math.max(0, safeCount - safeMinIndex));
+	const positionNumbers = $derived(
+		isLockedSlot
+			? [safeIndex + 1]
+			: Array.from({ length: movableCount }, (_, i) => safeMinIndex + i + 1)
+	);
 	const hasGroups = $derived(Array.isArray(groups) && groups.length > 0);
 
 	function announce(message) {
@@ -39,10 +47,10 @@
 	}
 
 	function handlePositionSelect(event) {
-		if (disabled) return;
+		if (disabled || isLockedSlot) return;
 		const chosenPos = Number.parseInt(event.currentTarget.value, 10);
 		if (!Number.isFinite(chosenPos)) return;
-		const targetIndex = Math.min(safeCount - 1, Math.max(0, chosenPos - 1));
+		const targetIndex = Math.min(safeCount - 1, Math.max(safeMinIndex, chosenPos - 1));
 		if (targetIndex === safeIndex) return;
 		announce(`Moved ${itemLabel} to position ${targetIndex + 1} of ${safeCount}.`);
 		if (typeof onPositionChange === 'function') {
@@ -51,9 +59,9 @@
 	}
 
 	function handleStep(delta) {
-		if (disabled) return;
+		if (disabled || isLockedSlot) return;
 		const targetIndex = safeIndex + delta;
-		if (targetIndex < 0 || targetIndex >= safeCount) return;
+		if (targetIndex < safeMinIndex || targetIndex >= safeCount) return;
 		const controlSuffix = delta < 0 ? 'up' : 'down';
 		announce(`Moved ${itemLabel} to position ${targetIndex + 1} of ${safeCount}.`);
 		if (typeof onMove === 'function') {
@@ -93,7 +101,7 @@
 			aria-label={`${positionLabel} for ${itemLabel}`}
 			class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 min-w-20 border-2 py-1 pr-8 pl-2.5 text-xs font-black tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40"
 			value={safeIndex + 1}
-			disabled={disabled || safeCount <= 1}
+			disabled={disabled || isLockedSlot || movableCount <= 1}
 			onchange={handlePositionSelect}
 		>
 			{#each positionNumbers as pos (pos)}
@@ -131,7 +139,7 @@
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-up` : undefined}
 			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
-			disabled={disabled || safeIndex <= 0}
+			disabled={disabled || isLockedSlot || safeIndex <= safeMinIndex}
 			onclick={() => handleStep(-1)}
 		>
 			<IconChevronUp class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -141,7 +149,7 @@
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-down` : undefined}
 			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
-			disabled={disabled || safeIndex >= safeCount - 1}
+			disabled={disabled || isLockedSlot || safeIndex >= safeCount - 1}
 			onclick={() => handleStep(1)}
 		>
 			<IconChevronDown class="h-4 w-4 shrink-0" aria-hidden="true" />
