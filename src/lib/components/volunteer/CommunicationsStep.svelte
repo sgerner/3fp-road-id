@@ -725,7 +725,10 @@
 								</div>
 								<div class="space-y-1">
 									<span class="text-surface-600-400 text-[11px] tracking-wide uppercase">Body</span>
-									<div class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case">
+									<div
+										class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
+										data-prose-links
+									>
 										{#if historyBody?.html}
 											<div aria-live="polite">{@html historyBody.html}</div>
 										{:else if historyBody?.text}
@@ -854,6 +857,7 @@
 				<div
 					class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
 					id={previewId}
+					data-prose-links
 				>
 					{@html brandedHtml}
 				</div>

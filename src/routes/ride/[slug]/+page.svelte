@@ -1883,10 +1883,3 @@
 		</div>
 	{/if}
 </div>
-
-<style>
-	:global(.linkified-url) {
-		word-break: break-word;
-		overflow-wrap: anywhere;
-	}
-</style>
