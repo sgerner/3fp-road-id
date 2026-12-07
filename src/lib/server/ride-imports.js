@@ -772,7 +772,7 @@ const CASUAL_POSITIVE_RE =
 	/\b(?:casual|social\s+(?:pace|ride|rides|roll|spin|cruise)|party\s+pace|relaxed\s+pace|conversational\s+pace|easy[- ]?(?:going\s+)?(?:pace|ride|spin|roll|cruise)|cruiser\s+ride|coffee\s+(?:ride|spin|roll|cruise)|slow\s+roll|family[- ]friendly\s+(?:ride|bike)|c[- ]pace|c\s+group|1[1-4]\s*(?:-|to)\s*1[3-5]\s*mph)\b/i;
 
 const CHALLENGING_POSITIVE_RE =
-	/\b(?:challenging|intermediate|moderate(?:ly)?[- ]fast|spirited\s+(?:pace|ride)|tempo\s+(?:pace|ride)|b\+?\s*[- ]?pace|b\+?\s+group|strenuous|punchy\s+climbs?|sustained\s+climbs?|hilly\s+(?:route|ride)|1[5-8]\s*(?:-|to)\s*1[7-9]\s*mph)\b/i;
+	/\b(?:challenging|intermediate|moderate(?:ly)?[- ]fast|spirited\s+(?:pace|rides?)|brisk\s+(?:pace|rides?|drop(?:\s+rides?)?)|tempo\s+(?:pace|pacelines?|rides?|groups?|spins?|rolls?|efforts?|workouts?)|b\+?\s*[- ]?pace|b\+?\s+group|strenuous|punchy\s+climbs?|sustained\s+climbs?|hilly\s+(?:route|rides?)|1[5-8]\s*(?:-|to)\s*1[7-9]\s*mph)\b/i;
 
 const EXPERT_POSITIVE_RE =
 	/\b(?:expert|advanced\s+(?:riders?|cyclists?|pace|only|mtb|terrain|trails?)|pro\s+pace|race[- ]pace|hammerfest|a\+?\s*[- ]?pace|a\+?\s+group|fast\s+drop\s+ride|(?:19|2\d)\s*(?:-|to)\s*2\d\s*mph|2\d\+\s*mph)\b/i;
@@ -1792,7 +1792,9 @@ export async function reconcileImportedRideTaxonomy(
 	if (!supabase || typeof supabase.from !== 'function') {
 		return {
 			batches: 0,
+			batchesProcessed: 0,
 			scannedCount: 0,
+			hasMore: false,
 			unpublishedNonCycling: [],
 			reconciledTaxonomy: [],
 			skippedClaimed: [],
@@ -1804,14 +1806,15 @@ export async function reconcileImportedRideTaxonomy(
 	const effectiveBatchSize = Math.max(1, Math.min(500, Number(batchSize) || 100));
 	const effectiveMaxBatches = Math.max(1, Math.min(100, Number(maxBatches) || 20));
 
-	let batches = 0;
+	let batchesProcessed = 0;
 	let scannedCount = 0;
+	let hasMore = false;
 	let currentCursor = safeTrim(cursorId) || null;
 	const unpublishedNonCycling = [];
 	const reconciledTaxonomy = [];
 	const skippedClaimed = [];
 
-	for (; batches < effectiveMaxBatches; batches += 1) {
+	for (let batchIndex = 0; batchIndex < effectiveMaxBatches; batchIndex += 1) {
 		let query = supabase
 			.from('activity_events')
 			.select(
@@ -1835,8 +1838,12 @@ export async function reconcileImportedRideTaxonomy(
 		const { data, error } = await query;
 		if (error) throw error;
 		const rows = Array.isArray(data) ? data : [];
-		if (!rows.length) break;
+		if (!rows.length) {
+			hasMore = false;
+			break;
+		}
 
+		batchesProcessed += 1;
 		scannedCount += rows.length;
 		const lastRow = rows[rows.length - 1];
 		const nextCursor = safeTrim(lastRow?.id) || null;
@@ -1966,8 +1973,10 @@ export async function reconcileImportedRideTaxonomy(
 		}
 
 		if (rows.length < effectiveBatchSize || !cursorAdvanced) {
+			hasMore = false;
 			break;
 		}
+		hasMore = batchIndex + 1 >= effectiveMaxBatches;
 	}
 
 	let mvRefreshed = false;
@@ -1977,8 +1986,10 @@ export async function reconcileImportedRideTaxonomy(
 	}
 
 	return {
-		batches,
+		batches: batchesProcessed,
+		batchesProcessed,
 		scannedCount,
+		hasMore,
 		unpublishedNonCycling,
 		reconciledTaxonomy,
 		skippedClaimed,

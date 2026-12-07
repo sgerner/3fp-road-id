@@ -2456,7 +2456,20 @@ test('reconcileImportedRideTaxonomy archives non-cycling rows, updates MTB/Begin
 		}
 	};
 
-	// Dry run performs zero mutations and zero MV refreshes
+	// Bounded 1-batch dry run signals hasMore: true with keyset cursor at row 2
+	const firstPageDryResult = await reconcileImportedRideTaxonomy(mockSupabase, {
+		source: 'meetup-road-cycling',
+		batchSize: 2,
+		maxBatches: 1,
+		dryRun: true,
+		refreshMv: true
+	});
+	assert.equal(firstPageDryResult.scannedCount, 2);
+	assert.equal(firstPageDryResult.batchesProcessed, 1);
+	assert.equal(firstPageDryResult.hasMore, true);
+	assert.equal(firstPageDryResult.nextCursorId, '00000000-0000-4000-8000-000000000102');
+
+	// Dry run across all 3 batches performs zero mutations and zero MV refreshes
 	const dryResult = await reconcileImportedRideTaxonomy(mockSupabase, {
 		source: 'meetup-road-cycling',
 		batchSize: 2,
@@ -2465,6 +2478,8 @@ test('reconcileImportedRideTaxonomy archives non-cycling rows, updates MTB/Begin
 		refreshMv: true
 	});
 	assert.equal(dryResult.scannedCount, 5);
+	assert.equal(dryResult.batchesProcessed, 3);
+	assert.equal(dryResult.hasMore, false);
 	assert.equal(dryResult.unpublishedNonCycling.length, 1);
 	assert.equal(dryResult.skippedClaimed.length, 1);
 	assert.equal(dryResult.reconciledTaxonomy.length, 3);

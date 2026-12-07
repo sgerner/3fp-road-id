@@ -274,6 +274,8 @@ export async function importBtwPhxCalendar(
 			feedEventCount: 0,
 			candidateEventCount: dbTaxonomy.scannedCount,
 			scannedCount: dbTaxonomy.scannedCount,
+			batchesProcessed: dbTaxonomy.batchesProcessed,
+			hasMore: dbTaxonomy.hasMore,
 			nextCursorId: dbTaxonomy.nextCursorId,
 			inserted: [],
 			skipped: 0,
@@ -380,6 +382,8 @@ export async function importBtwPhxCalendar(
 			...(dbTaxonomy
 				? {
 						scannedCount: dbTaxonomy.scannedCount,
+						batchesProcessed: dbTaxonomy.batchesProcessed,
+						hasMore: dbTaxonomy.hasMore,
 						nextCursorId: dbTaxonomy.nextCursorId,
 						reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
 						unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
@@ -433,6 +437,8 @@ export async function importBtwPhxCalendar(
 		...(dbTaxonomy
 			? {
 					scannedCount: dbTaxonomy.scannedCount,
+					batchesProcessed: dbTaxonomy.batchesProcessed,
+					hasMore: dbTaxonomy.hasMore,
 					nextCursorId: dbTaxonomy.nextCursorId,
 					reconciledTaxonomy: [
 						...(importResult.reconciledTaxonomy || []),

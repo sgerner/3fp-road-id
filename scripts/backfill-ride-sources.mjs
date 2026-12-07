@@ -193,7 +193,13 @@ async function runMaintenanceBatches(supabase, config, task, batchSize) {
 			);
 			const nextCursor = result.nextCursorId || null;
 			const scanned = Number(result.scannedCount || 0);
-			if (!scanned || scanned < batchSize || !nextCursor || nextCursor === taxonomyCursorId) {
+			if (
+				result.hasMore === false ||
+				!scanned ||
+				scanned < batchSize ||
+				!nextCursor ||
+				nextCursor === taxonomyCursorId
+			) {
 				batches += 1;
 				break;
 			}
