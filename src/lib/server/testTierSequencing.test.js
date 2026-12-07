@@ -5,6 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+	PLAYWRIGHT_APT_PACKAGES,
+	computeCiTestCacheKeys,
+	formatGithubOutput,
+	parseUbuntuVersionId
+} from '../../../scripts/ci-test-cache-keys.mjs';
+import {
 	VALID_TEST_TIERS,
 	classifyTestSuiteSource,
 	discoverTestSuiteFiles,
@@ -13,9 +19,162 @@ import {
 	prepareTierChildEnv,
 	runNodeTestProcess
 } from '../../../scripts/run-test-tier.mjs';
-import { resolveTestDatabaseUrl } from '../../../scripts/test-db.mjs';
+import {
+	SUPABASE_EXCLUDED_CONTAINERS,
+	resolveTestDatabaseUrl
+} from '../../../scripts/test-db.mjs';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../../..');
+const EXPECTED_PLAYWRIGHT_CACHE_KEY = '${{ steps.test-cache-keys.outputs.playwright_key }}';
+const EXPECTED_PLAYWRIGHT_RESTORE_KEYS =
+	'${{ steps.test-cache-keys.outputs.playwright_restore_keys }}';
+const EXPECTED_SUPABASE_CACHE_KEY = '${{ steps.test-cache-keys.outputs.supabase_key }}';
+const EXPECTED_SUPABASE_RESTORE_KEYS = '${{ steps.test-cache-keys.outputs.supabase_restore_keys }}';
+
+/**
+ * Validates scoped cache keys, restore-keys, prefix-hit reuse, and archive integrity checks
+ * in the `tests` job of `.github/workflows/ci.yml`.
+ *
+ * @param {string} ciYaml
+ * @returns {string[]}
+ */
+function collectTestsCacheGuardrailViolations(ciYaml) {
+	/** @type {string[]} */
+	const violations = [];
+	const testsStart = ciYaml.indexOf('\n  tests:\n');
+	const deployStart = ciYaml.indexOf('\n  deploy-farin:\n');
+	if (testsStart === -1 || deployStart === -1 || deployStart <= testsStart) {
+		violations.push('Expected tests and deploy-farin jobs in .github/workflows/ci.yml');
+		return violations;
+	}
+
+	const testsSection = ciYaml.slice(testsStart, deployStart);
+
+	if (
+		!/id: test-cache-keys\n[ \t]+run: node scripts\/ci-test-cache-keys\.mjs --github-output/.test(
+			testsSection
+		)
+	) {
+		violations.push(
+			'Expected tests job to compute scoped cache keys via scripts/ci-test-cache-keys.mjs --github-output'
+		);
+	}
+
+	const playwrightCacheMatch = testsSection.match(
+		/id: playwright-cache\n[ \t]+uses: actions\/cache@[0-9a-f]{40}[^\n]*\n[ \t]+with:\n[ \t]+path: \|\n(?:[ \t]+[^\n]+\n)+?[ \t]+key: ([^\n]+)(?:\n[ \t]+restore-keys: ([^\n]+))?/
+	);
+	if (!playwrightCacheMatch) {
+		violations.push('Expected playwright-cache actions/cache step in tests job');
+	} else {
+		const actualKey = playwrightCacheMatch[1].trim();
+		const actualRestoreKeys = (playwrightCacheMatch[2] ?? '').trim();
+		if (/hashFiles\([^)]*package-lock\.json/.test(actualKey)) {
+			violations.push('playwright-cache key must not hash package-lock.json directly');
+		}
+		if (actualKey !== EXPECTED_PLAYWRIGHT_CACHE_KEY) {
+			violations.push(
+				`Expected playwright-cache key to equal ${EXPECTED_PLAYWRIGHT_CACHE_KEY}, got ${actualKey}`
+			);
+		}
+		if (actualRestoreKeys !== EXPECTED_PLAYWRIGHT_RESTORE_KEYS) {
+			violations.push(
+				`Expected playwright-cache restore-keys to equal ${EXPECTED_PLAYWRIGHT_RESTORE_KEYS}, got ${actualRestoreKeys || '<missing>'}`
+			);
+		}
+	}
+
+	if (
+		!testsSection.includes(
+			'mapfile -t playwright_packages < <(node scripts/ci-test-cache-keys.mjs --print-playwright-packages)'
+		)
+	) {
+		violations.push(
+			'Expected Playwright setup step to load playwright_packages from scripts/ci-test-cache-keys.mjs'
+		);
+	}
+	if (testsSection.includes('rm -rf "$apt_cache_dir"')) {
+		violations.push(
+			'Playwright setup step must not delete "$apt_cache_dir" on cache misses (preserves restore-keys .deb files)'
+		);
+	}
+	if (!testsSection.includes('prune_stale_browser_revisions')) {
+		violations.push('Expected Playwright setup step to prune stale browser revisions');
+	}
+
+	const supabaseCacheMatch = testsSection.match(
+		/id: supabase-images-cache\n[ \t]+uses: actions\/cache@[0-9a-f]{40}[^\n]*\n[ \t]+with:\n[ \t]+path: ~\/\.cache\/supabase-docker\/images\.tar\.zst\n[ \t]+key: ([^\n]+)(?:\n[ \t]+restore-keys: ([^\n]+))?/
+	);
+	if (!supabaseCacheMatch) {
+		violations.push('Expected supabase-images-cache actions/cache step in tests job');
+	} else {
+		const actualKey = supabaseCacheMatch[1].trim();
+		const actualRestoreKeys = (supabaseCacheMatch[2] ?? '').trim();
+		if (/hashFiles\([^)]*(?:package-lock\.json|scripts\/test-db\.mjs)/.test(actualKey)) {
+			violations.push(
+				'supabase-images-cache key must not hash package-lock.json or scripts/test-db.mjs directly'
+			);
+		}
+		if (actualKey !== EXPECTED_SUPABASE_CACHE_KEY) {
+			violations.push(
+				`Expected supabase-images-cache key to equal ${EXPECTED_SUPABASE_CACHE_KEY}, got ${actualKey}`
+			);
+		}
+		if (actualRestoreKeys !== EXPECTED_SUPABASE_RESTORE_KEYS) {
+			violations.push(
+				`Expected supabase-images-cache restore-keys to equal ${EXPECTED_SUPABASE_RESTORE_KEYS}, got ${actualRestoreKeys || '<missing>'}`
+			);
+		}
+	}
+
+	const loadStepStart = testsSection.indexOf('- name: Load cached Supabase Docker images');
+	const startStepStart = testsSection.indexOf('- name: Start local Supabase stack');
+	if (loadStepStart === -1 || startStepStart === -1 || startStepStart <= loadStepStart) {
+		violations.push(
+			'Expected Load cached Supabase Docker images step before Start local Supabase stack'
+		);
+	} else {
+		const loadStepSection = testsSection.slice(loadStepStart, startStepStart);
+		if (
+			/if:\s*steps\.supabase-images-cache\.outputs\.cache-hit\s*==\s*'true'/.test(loadStepSection)
+		) {
+			violations.push(
+				'Load cached Supabase Docker images step must run on restore-keys prefix hits as well as exact hits'
+			);
+		}
+		if (!loadStepSection.includes('zstd -t "$archive"')) {
+			violations.push('Load cached Supabase Docker images step must verify archive with zstd -t');
+		}
+		if (!loadStepSection.includes('zstd -d -T0 -c "$archive" | docker load')) {
+			violations.push(
+				'Load cached Supabase Docker images step must run docker load on valid archives'
+			);
+		}
+		if (!loadStepSection.includes('rm -f "$archive"')) {
+			violations.push(
+				'Load cached Supabase Docker images step must delete corrupt archives on zstd -t or docker load failure'
+			);
+		}
+	}
+
+	const saveStepStart = testsSection.indexOf('- name: Save Supabase Docker images');
+	const sqlSuitesStart = testsSection.indexOf('- name: Run Supabase SQL suites');
+	if (saveStepStart === -1 || sqlSuitesStart === -1 || sqlSuitesStart <= saveStepStart) {
+		violations.push('Expected Save Supabase Docker images step before Run Supabase SQL suites');
+	} else {
+		const saveStepSection = testsSection.slice(saveStepStart, sqlSuitesStart);
+		if (
+			!saveStepSection.includes('zstd -T0 -3 -f -o "$tmp_archive"') ||
+			!saveStepSection.includes('zstd -t "$tmp_archive"') ||
+			!saveStepSection.includes('mv -f "$tmp_archive" "$archive"')
+		) {
+			violations.push(
+				'Save Supabase Docker images step must save atomically via temp file and verify with zstd -t'
+			);
+		}
+	}
+
+	return violations;
+}
 
 /**
  * Builds a clean child environment without Node test runner context, CI flags, or database URLs
@@ -360,6 +519,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	);
 
 	const unitIndex = testsSection.indexOf('run: npm run test:unit');
+	const cacheKeysIndex = testsSection.indexOf('id: test-cache-keys');
 	const playwrightCacheIndex = testsSection.indexOf('id: playwright-cache');
 	const playwrightInstallIndex = testsSection.indexOf(
 		'- name: Ensure Playwright OS dependencies and headless shell'
@@ -376,6 +536,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 
 	for (const [label, index] of [
 		['unit', unitIndex],
+		['test-cache-keys', cacheKeysIndex],
 		['playwright-cache', playwrightCacheIndex],
 		['playwright-install', playwrightInstallIndex],
 		['browser', browserIndex],
@@ -389,7 +550,11 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		assert.notEqual(index, -1, `Expected ${label} step in tests job`);
 	}
 
-	assert.ok(unitIndex < playwrightCacheIndex, 'unit phase must run before Playwright cache/setup');
+	assert.ok(unitIndex < cacheKeysIndex, 'unit phase must run before computing CI test cache keys');
+	assert.ok(
+		cacheKeysIndex < playwrightCacheIndex,
+		'cache keys must be computed before Playwright cache'
+	);
 	assert.ok(playwrightCacheIndex < playwrightInstallIndex);
 	assert.ok(playwrightInstallIndex < browserIndex, 'Playwright setup must precede browser phase');
 	assert.ok(
@@ -438,4 +603,291 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	assert.match(agentsDoc, /npm run test:unit/);
 	assert.match(agentsDoc, /npm run test:browser/);
 	assert.match(agentsDoc, /npm run test:integration/);
+});
+
+test('CI tests job enforces scoped Playwright and Supabase cache keys, restore-keys, and archive integrity checks', () => {
+	const ciYaml = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/ci.yml'), 'utf8');
+	const violations = collectTestsCacheGuardrailViolations(ciYaml);
+	assert.deepEqual(violations, [], violations.join('\n'));
+
+	/** @type {Array<{ name: string; mutate: (source: string) => string; expectedPattern: RegExp }>} */
+	const cases = [
+		{
+			name: 'reverting playwright-cache to coarse package-lock.json hash',
+			mutate: (source) =>
+				source.replace(
+					`key: ${EXPECTED_PLAYWRIGHT_CACHE_KEY}`,
+					"key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}"
+				),
+			expectedPattern: /playwright-cache key must not hash package-lock\.json directly/
+		},
+		{
+			name: 'dropping restore-keys from playwright-cache',
+			mutate: (source) =>
+				source.replace(`          restore-keys: ${EXPECTED_PLAYWRIGHT_RESTORE_KEYS}\n`, ''),
+			expectedPattern: /Expected playwright-cache restore-keys to equal/
+		},
+		{
+			name: 'wiping apt_cache_dir on Playwright cache miss',
+			mutate: (source) =>
+				source.replace(
+					'          else\n            download_and_install_missing_debs',
+					'          else\n            rm -rf "$apt_cache_dir"\n            download_and_install_missing_debs'
+				),
+			expectedPattern: /must not delete "\$apt_cache_dir"/
+		},
+		{
+			name: 'reverting supabase-images-cache to coarse package-lock.json and scripts/test-db.mjs hash',
+			mutate: (source) =>
+				source.replace(
+					`key: ${EXPECTED_SUPABASE_CACHE_KEY}`,
+					"key: ${{ runner.os }}-supabase-images-${{ hashFiles('package-lock.json', 'supabase/config.toml', 'scripts/test-db.mjs') }}"
+				),
+			expectedPattern:
+				/supabase-images-cache key must not hash package-lock\.json or scripts\/test-db\.mjs directly/
+		},
+		{
+			name: 'dropping restore-keys from supabase-images-cache',
+			mutate: (source) =>
+				source.replace(`          restore-keys: ${EXPECTED_SUPABASE_RESTORE_KEYS}\n`, ''),
+			expectedPattern: /Expected supabase-images-cache restore-keys to equal/
+		},
+		{
+			name: 'skipping docker load on restore-keys prefix hits',
+			mutate: (source) =>
+				source.replace(
+					'      - name: Load cached Supabase Docker images\n        run: |',
+					"      - name: Load cached Supabase Docker images\n        if: steps.supabase-images-cache.outputs.cache-hit == 'true'\n        run: |"
+				),
+			expectedPattern: /must run on restore-keys prefix hits as well as exact hits/
+		},
+		{
+			name: 'removing zstd -t integrity check from Supabase archive loader',
+			mutate: (source) => source.replace('if ! zstd -t "$archive"; then', 'if false; then'),
+			expectedPattern: /must verify archive with zstd -t/
+		},
+		{
+			name: 'saving Supabase archive without temp file atomic verification',
+			mutate: (source) => source.replace('          zstd -t "$tmp_archive"\n', ''),
+			expectedPattern: /must save atomically via temp file and verify with zstd -t/
+		}
+	];
+
+	for (const testCase of cases) {
+		const mutated = testCase.mutate(ciYaml);
+		assert.notEqual(mutated, ciYaml, `Mutation "${testCase.name}" did not modify ci.yml`);
+		const mutatedViolations = collectTestsCacheGuardrailViolations(mutated);
+		assert.ok(
+			mutatedViolations.some((violation) => testCase.expectedPattern.test(violation)),
+			`Expected violation matching ${testCase.expectedPattern} for "${testCase.name}", got: ${JSON.stringify(mutatedViolations)}`
+		);
+	}
+});
+
+test('ci-test-cache-keys.mjs preserves keys across unrelated edits and rotates on browser, package, OS, CLI, or config edits', () => {
+	assert.equal(PLAYWRIGHT_APT_PACKAGES.length, 33);
+	assert.deepEqual(
+		[...PLAYWRIGHT_APT_PACKAGES],
+		[...new Set(PLAYWRIGHT_APT_PACKAGES)].sort(),
+		'PLAYWRIGHT_APT_PACKAGES must be deduplicated and sorted'
+	);
+	assert.ok(
+		SUPABASE_EXCLUDED_CONTAINERS.includes('studio') &&
+			SUPABASE_EXCLUDED_CONTAINERS.includes('realtime'),
+		'Expected SUPABASE_EXCLUDED_CONTAINERS to be exported from scripts/test-db.mjs'
+	);
+
+	const baseOsRelease = 'NAME="Ubuntu"\nVERSION_ID="24.04"\n';
+	const baseBrowsersJson = fs.readFileSync(
+		path.join(ROOT_DIR, 'node_modules/playwright-core/browsers.json'),
+		'utf8'
+	);
+	const basePackageLockRaw = fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf8');
+	const basePackageLock = JSON.parse(basePackageLockRaw);
+	const baseConfigToml = fs.readFileSync(path.join(ROOT_DIR, 'supabase/config.toml'), 'utf8');
+
+	const baseline = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+
+	assert.equal(parseUbuntuVersionId(baseOsRelease), '24.04');
+	assert.equal(parseUbuntuVersionId('VERSION_ID=26.04\n'), '26.04');
+	assert.ok(baseline.playwright.key.startsWith(baseline.playwright.restoreKeys[0]));
+	assert.ok(baseline.playwright.restoreKeys[0].startsWith(baseline.playwright.restoreKeys[1]));
+	assert.ok(baseline.supabase.key.startsWith(baseline.supabase.restoreKeys[0]));
+	assert.ok(baseline.supabase.restoreKeys[0].startsWith(baseline.supabase.restoreKeys[1]));
+
+	// Unrelated lockfile edits (e.g., dompurify/minimatch overrides) preserve both keys.
+	const unrelatedLock = JSON.parse(basePackageLockRaw);
+	unrelatedLock.packages['node_modules/dompurify'] = {
+		...(unrelatedLock.packages['node_modules/dompurify'] ?? {}),
+		version: '9.9.9-unrelated'
+	};
+	unrelatedLock.packages['node_modules/minimatch'] = {
+		...(unrelatedLock.packages['node_modules/minimatch'] ?? {}),
+		version: '99.0.0-unrelated'
+	};
+	const afterUnrelatedLockEdit = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: JSON.stringify(unrelatedLock),
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.equal(afterUnrelatedLockEdit.playwright.key, baseline.playwright.key);
+	assert.equal(afterUnrelatedLockEdit.supabase.key, baseline.supabase.key);
+
+	// Reordering Playwright packages or excluded containers preserves keys (canonical sorting).
+	const afterReorder = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: [...PLAYWRIGHT_APT_PACKAGES].reverse(),
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS.split(',').reverse().join(',')
+	});
+	assert.equal(afterReorder.playwright.key, baseline.playwright.key);
+	assert.equal(afterReorder.supabase.key, baseline.supabase.key);
+
+	// Ubuntu VERSION_ID upgrade rotates playwright key AND restore-keys so old OS .debs are not restored.
+	const afterUbuntuUpgrade = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.notEqual(afterUbuntuUpgrade.playwright.key, baseline.playwright.key);
+	assert.notEqual(afterUbuntuUpgrade.playwright.restoreKeys[1], baseline.playwright.restoreKeys[1]);
+	assert.equal(afterUbuntuUpgrade.supabase.key, baseline.supabase.key);
+
+	// Browser revision bump rotates playwright key while keeping OS-scoped restore prefix.
+	const bumpedBrowsers = JSON.parse(baseBrowsersJson);
+	const headlessEntry = bumpedBrowsers.browsers.find(
+		(/** @type {{ name?: string }} */ b) => b.name === 'chromium-headless-shell'
+	);
+	headlessEntry.revision = '9999';
+	const afterBrowserBump = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: JSON.stringify(bumpedBrowsers),
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.notEqual(afterBrowserBump.playwright.key, baseline.playwright.key);
+	assert.equal(afterBrowserBump.playwright.restoreKeys[1], baseline.playwright.restoreKeys[1]);
+	assert.equal(afterBrowserBump.supabase.key, baseline.supabase.key);
+
+	// Apt package edit rotates playwright key while keeping OS+revision restore prefix.
+	const afterPackageEdit = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: [...PLAYWRIGHT_APT_PACKAGES, 'libgtk-3-0t64'],
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.notEqual(afterPackageEdit.playwright.key, baseline.playwright.key);
+	assert.equal(afterPackageEdit.playwright.restoreKeys[0], baseline.playwright.restoreKeys[0]);
+
+	// Supabase CLI version bump rotates supabase key while keeping schema-level restore prefix.
+	const bumpedSupabaseLock = JSON.parse(basePackageLockRaw);
+	bumpedSupabaseLock.packages['node_modules/supabase'] = {
+		...basePackageLock.packages['node_modules/supabase'],
+		version: '9.9.9'
+	};
+	const afterSupabaseCliBump = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: JSON.stringify(bumpedSupabaseLock),
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.notEqual(afterSupabaseCliBump.supabase.key, baseline.supabase.key);
+	assert.equal(afterSupabaseCliBump.supabase.restoreKeys[1], baseline.supabase.restoreKeys[1]);
+	assert.equal(afterSupabaseCliBump.playwright.key, baseline.playwright.key);
+
+	// supabase/config.toml edit rotates supabase key while keeping CLI-versioned restore prefix.
+	const afterConfigEdit = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml.replace('major_version = 17', 'major_version = 18'),
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: SUPABASE_EXCLUDED_CONTAINERS
+	});
+	assert.notEqual(afterConfigEdit.supabase.key, baseline.supabase.key);
+	assert.equal(afterConfigEdit.supabase.restoreKeys[0], baseline.supabase.restoreKeys[0]);
+
+	// SUPABASE_EXCLUDED_CONTAINERS edit rotates supabase key while keeping CLI-versioned restore prefix.
+	const afterExclusionsEdit = computeCiTestCacheKeys({
+		runnerOs: 'Linux',
+		osReleaseContent: baseOsRelease,
+		browsersJsonContent: baseBrowsersJson,
+		packageLockContent: basePackageLockRaw,
+		supabaseConfigContent: baseConfigToml,
+		playwrightPackages: PLAYWRIGHT_APT_PACKAGES,
+		supabaseExcludedContainers: `${SUPABASE_EXCLUDED_CONTAINERS},storage`
+	});
+	assert.notEqual(afterExclusionsEdit.supabase.key, baseline.supabase.key);
+	assert.equal(afterExclusionsEdit.supabase.restoreKeys[0], baseline.supabase.restoreKeys[0]);
+
+	// GITHUB_OUTPUT formatting produces single-line keys and multiline heredoc restore-keys.
+	const formatted = formatGithubOutput(baseline);
+	assert.match(
+		formatted,
+		/^playwright_key=Linux-playwright-v1-ubuntu-24\.04-rev-\d+-[0-9a-f]{16}$/m
+	);
+	assert.match(formatted, /^playwright_restore_keys<<EOF_CI_TEST_CACHE_KEYS$/m);
+	assert.match(formatted, /^supabase_key=Linux-supabase-images-v1-cli-[^\s]+-[0-9a-f]{16}$/m);
+	assert.match(formatted, /^supabase_restore_keys<<EOF_CI_TEST_CACHE_KEYS$/m);
+});
+
+test('ci-test-cache-keys.mjs CLI prints sorted Playwright packages and writes GITHUB_OUTPUT', () => {
+	const scriptPath = path.join(ROOT_DIR, 'scripts/ci-test-cache-keys.mjs');
+
+	const pkgResult = spawnSync(process.execPath, [scriptPath, '--print-playwright-packages'], {
+		cwd: ROOT_DIR,
+		encoding: 'utf8'
+	});
+	assert.equal(pkgResult.status, 0, pkgResult.stderr);
+	assert.deepEqual(pkgResult.stdout.trim().split('\n'), [...PLAYWRIGHT_APT_PACKAGES]);
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-test-cache-keys-'));
+	const githubOutputPath = path.join(tmpDir, 'github-output.txt');
+	try {
+		const outResult = spawnSync(process.execPath, [scriptPath, '--github-output'], {
+			cwd: ROOT_DIR,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				RUNNER_OS: 'Linux',
+				GITHUB_OUTPUT: githubOutputPath
+			}
+		});
+		assert.equal(outResult.status, 0, outResult.stderr);
+		const outputContent = fs.readFileSync(githubOutputPath, 'utf8');
+		assert.match(outputContent, /^playwright_key=Linux-playwright-v1-ubuntu-/m);
+		assert.match(outputContent, /^playwright_revision=\d+$/m);
+		assert.match(outputContent, /^supabase_key=Linux-supabase-images-v1-cli-/m);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
 });

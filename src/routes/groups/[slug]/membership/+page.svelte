@@ -46,6 +46,7 @@
 		submitMembershipMagicLinkHandoff
 	} from '#lib/groups/membershipHandoff';
 	import { renderMarkdown } from '#lib/markdown';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { isSafeInternalPath, registerLoginReturnPathBuilder } from '#lib/security/navigation';
 
 	/** @type {{ data: Record<string, any> }} */
@@ -128,6 +129,25 @@
 	})();
 
 	const group = $derived(data?.group || null);
+	/** @type {Record<string, boolean>} */
+	let failedImageUrls = $state({});
+
+	/**
+	 * @param {string} url
+	 */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	const rawGroupLogoUrl = $derived(
+		group?.logo_url
+			? optimizedImageUrl(group.logo_url, { width: 128, height: 128, quality: 68 })
+			: ''
+	);
+	const groupLogoUrl = $derived(
+		rawGroupLogoUrl && !failedImageUrls[rawGroupLogoUrl] ? rawGroupLogoUrl : ''
+	);
 	const isClaimed = $derived(Boolean(data?.is_claimed));
 	const program = $derived(data?.program_data?.program || null);
 	const stripeConnection = $derived(data?.program_data?.stripe_connection || null);
@@ -2061,8 +2081,16 @@
 	<section class="hero-section" in:fade={{ duration: 300 }}>
 		<div class="hero-content">
 			<div class="hero-left">
-				{#if group?.logo_url}
-					<img src={group.logo_url} alt="{group.name} logo" class="hero-logo" />
+				{#if groupLogoUrl}
+					<img
+						src={groupLogoUrl}
+						alt="{group?.name || 'Group'} logo"
+						class="hero-logo"
+						width="72"
+						height="72"
+						decoding="async"
+						use:watchImageError={() => markImageFailed(groupLogoUrl)}
+					/>
 				{:else}
 					<div class="hero-logo-placeholder" aria-hidden="true">
 						<IconUsers class="h-8 w-8 text-white/60" />

@@ -47,12 +47,12 @@ jobs:
             exit 1
           fi
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-            git fetch --no-tags --filter=blob:none --deepen=1 origin "$GITHUB_SHA"
+            git fetch --no-tags --filter=blob:none --deepen=2 origin "$GITHUB_SHA"
           fi
           if [ -n "$GITHUB_EVENT_BEFORE" ] && [[ ! "$GITHUB_EVENT_BEFORE" =~ ^(0{40}|0{64})$ ]]; then
-            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null || ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${GITHUB_EVENT_BEFORE}~1^{commit}" 2>/dev/null; then
               if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-                git fetch --no-tags --filter=blob:none --depth=1 origin "$GITHUB_EVENT_BEFORE"
+                git fetch --no-tags --filter=blob:none --depth=2 origin "$GITHUB_EVENT_BEFORE"
               else
                 git fetch --no-tags --filter=blob:none origin "$GITHUB_EVENT_BEFORE"
               fi
@@ -179,6 +179,9 @@ jobs:
       - run: npm ci
       - name: Run unit test phase
         run: npm run test:unit
+      - name: Compute CI test cache keys
+        id: test-cache-keys
+        run: node scripts/ci-test-cache-keys.mjs --github-output
       - name: Cache Playwright browsers and OS packages
         id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -186,50 +189,22 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/ms-playwright-apt
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          key: ${{ steps.test-cache-keys.outputs.playwright_key }}
+          restore-keys: ${{ steps.test-cache-keys.outputs.playwright_restore_keys }}
       - name: Ensure Playwright OS dependencies and headless shell
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+          PLAYWRIGHT_REVISION: ${{ steps.test-cache-keys.outputs.playwright_revision }}
         run: |
           apt_cache_dir="$HOME/.cache/ms-playwright-apt"
           apt_tmp_archives="${RUNNER_TEMP:-/tmp}/ms-playwright-apt-archives.$$"
           trap 'sudo rm -rf "$apt_tmp_archives"' EXIT
 
-          playwright_packages=(
-            xvfb
-            fonts-noto-color-emoji
-            fonts-unifont
-            libfontconfig1
-            libfreetype6
-            xfonts-cyrillic
-            xfonts-scalable
-            fonts-liberation
-            fonts-ipafont-gothic
-            fonts-wqy-zenhei
-            fonts-tlwg-loma-otf
-            fonts-freefont-ttf
-            libasound2t64
-            libatk-bridge2.0-0t64
-            libatk1.0-0t64
-            libatspi2.0-0t64
-            libcairo2
-            libcups2t64
-            libdbus-1-3
-            libdrm2
-            libgbm1
-            libglib2.0-0t64
-            libnspr4
-            libnss3
-            libpango-1.0-0
-            libx11-6
-            libxcb1
-            libxcomposite1
-            libxdamage1
-            libxext6
-            libxfixes3
-            libxkbcommon0
-            libxrandr2
-          )
+          mapfile -t playwright_packages < <(node scripts/ci-test-cache-keys.mjs --print-playwright-packages)
+          if [ "${#playwright_packages[@]}" -eq 0 ]; then
+            echo "Failed to load Playwright OS package list from scripts/ci-test-cache-keys.mjs." >&2
+            exit 1
+          fi
 
           apt_opts=(
             -o Acquire::Retries=3
@@ -237,9 +212,17 @@ jobs:
             -o Acquire::https::Timeout=15
           )
 
+          get_headless_shell_revision() {
+            if [ -n "${PLAYWRIGHT_REVISION:-}" ]; then
+              printf '%s\n' "$PLAYWRIGHT_REVISION"
+              return 0
+            fi
+            node --input-type=module -e "import fs from 'node:fs'; const data = JSON.parse(fs.readFileSync('node_modules/playwright-core/browsers.json', 'utf8')); const entry = data.browsers.find((b) => b.name === 'chromium-headless-shell'); if (!entry) process.exit(1); process.stdout.write(String(entry.revision));"
+          }
+
           find_headless_shell() {
             local revision browsers_dir shell_dir shell_bin
-            revision="$(node --input-type=module -e "import fs from 'node:fs'; const data = JSON.parse(fs.readFileSync('node_modules/playwright-core/browsers.json', 'utf8')); const entry = data.browsers.find((b) => b.name === 'chromium-headless-shell'); if (!entry) process.exit(1); process.stdout.write(String(entry.revision));")"
+            revision="$(get_headless_shell_revision)"
             browsers_dir="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
             shell_dir="${browsers_dir}/chromium_headless_shell-${revision}"
             if [ ! -d "$shell_dir" ]; then
@@ -250,6 +233,24 @@ jobs:
               return 1
             fi
             printf '%s\n' "$shell_bin"
+          }
+
+          prune_stale_browser_revisions() {
+            local revision browsers_dir entry base
+            revision="$(get_headless_shell_revision)"
+            browsers_dir="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+            if [ ! -d "$browsers_dir" ]; then
+              return 0
+            fi
+            shopt -s nullglob
+            for entry in "$browsers_dir"/chromium_headless_shell-* "$browsers_dir"/chromium-*; do
+              base="$(basename "$entry")"
+              if [ "$base" != "chromium_headless_shell-${revision}" ]; then
+                echo "Pruning stale Playwright browser directory: $base"
+                rm -rf "$entry"
+              fi
+            done
+            shopt -u nullglob
           }
 
           verify_playwright_deps() {
@@ -301,7 +302,7 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
             sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" \
               -o Dir::Cache::archives="$apt_tmp_archives" \
-              install --download-only -y --no-install-recommends \
+              install --download-only --fix-broken -y --no-install-recommends \
               "${missing_packages[@]}"
 
             shopt -s nullglob
@@ -320,14 +321,15 @@ jobs:
             fi
           }
 
+          mkdir -p "$apt_cache_dir"
+          shopt -s nullglob
+          cached_debs=("$apt_cache_dir"/*.deb)
+          shopt -u nullglob
+          if [ "${#cached_debs[@]}" -gt 0 ]; then
+            sudo DEBIAN_FRONTEND=noninteractive dpkg -i --auto-deconfigure --refuse-downgrade "${cached_debs[@]}" || true
+          fi
+
           if [ "${PLAYWRIGHT_CACHE_HIT:-}" = "true" ]; then
-            mkdir -p "$apt_cache_dir"
-            shopt -s nullglob
-            cached_debs=("$apt_cache_dir"/*.deb)
-            shopt -u nullglob
-            if [ "${#cached_debs[@]}" -gt 0 ]; then
-              sudo DEBIAN_FRONTEND=noninteractive dpkg -i --auto-deconfigure --refuse-downgrade "${cached_debs[@]}" || true
-            fi
             if ! verify_playwright_deps; then
               echo "Cached Playwright dependencies incomplete; falling back to bounded apt-get..." >&2
               sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
@@ -338,11 +340,21 @@ jobs:
               verify_playwright_deps
             fi
           else
-            rm -rf "$apt_cache_dir"
-            mkdir -p "$apt_cache_dir"
             download_and_install_missing_debs
-            npx playwright install chromium --only-shell
-            verify_playwright_deps
+            if ! find_headless_shell >/dev/null; then
+              npx playwright install chromium --only-shell
+            fi
+            prune_stale_browser_revisions
+            if ! verify_playwright_deps; then
+              echo "Restored Playwright cache incomplete; repairing OS dependencies..." >&2
+              sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" -y --fix-broken --no-upgrade --no-install-recommends install "${playwright_packages[@]}"
+              if ! find_headless_shell >/dev/null; then
+                npx playwright install chromium --only-shell
+              fi
+              prune_stale_browser_revisions
+              verify_playwright_deps
+            fi
           fi
       - name: Run browser test phase
         run: npm run test:browser
@@ -351,10 +363,26 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/supabase-docker/images.tar.zst
-          key: ${{ runner.os }}-supabase-images-${{ hashFiles('package-lock.json', 'supabase/config.toml', 'scripts/test-db.mjs') }}
+          key: ${{ steps.test-cache-keys.outputs.supabase_key }}
+          restore-keys: ${{ steps.test-cache-keys.outputs.supabase_restore_keys }}
       - name: Load cached Supabase Docker images
-        if: steps.supabase-images-cache.outputs.cache-hit == 'true'
-        run: zstd -d -T0 -c ~/.cache/supabase-docker/images.tar.zst | docker load
+        run: |
+          set -o pipefail
+          archive="$HOME/.cache/supabase-docker/images.tar.zst"
+          if [ ! -f "$archive" ]; then
+            echo "No cached Supabase Docker image archive present; starting with fresh pulls."
+            exit 0
+          fi
+          if ! zstd -t "$archive"; then
+            echo "Cached Supabase Docker image archive failed zstd integrity check; deleting corrupt archive." >&2
+            rm -f "$archive"
+            exit 0
+          fi
+          if ! zstd -d -T0 -c "$archive" | docker load; then
+            echo "Failed to load cached Supabase Docker image archive; deleting corrupt archive." >&2
+            rm -f "$archive"
+            exit 0
+          fi
       - name: Start local Supabase stack
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
@@ -362,7 +390,12 @@ jobs:
       - name: Save Supabase Docker images
         if: steps.supabase-images-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/.cache/supabase-docker
+          set -o pipefail
+          cache_dir="$HOME/.cache/supabase-docker"
+          archive="$cache_dir/images.tar.zst"
+          tmp_archive="$cache_dir/images.tar.zst.tmp.$$"
+          trap 'rm -f "$tmp_archive"' EXIT
+          mkdir -p "$cache_dir"
           mapfile -t supabase_images < <(
             docker ps -a --filter "label=com.supabase.cli.project=3fp-road-id" --format '{{.Image}}' | sort -u
           )
@@ -381,7 +414,9 @@ jobs:
           done
           printf 'Saving Supabase images:\n'
           printf '  %s\n' "${supabase_images[@]}"
-          docker save "${supabase_images[@]}" | zstd -T0 -3 -f -o ~/.cache/supabase-docker/images.tar.zst
+          docker save "${supabase_images[@]}" | zstd -T0 -3 -f -o "$tmp_archive"
+          zstd -t "$tmp_archive"
+          mv -f "$tmp_archive" "$archive"
       - name: Run Supabase SQL suites
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
@@ -439,7 +474,8 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=65 \
             3fp-deploy@45.142.194.24 | tee "$ssh_output"
-          if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output"; then
+          if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output" ||
+            grep -Fq "Commit ${DEPLOY_SHA} is already deployed." "$ssh_output"; then
             printf 'deployed=true\n' >> "$GITHUB_OUTPUT"
           else
             printf 'deployed=false\n' >> "$GITHUB_OUTPUT"
@@ -449,8 +485,14 @@ jobs:
         env:
           DEPLOY_SHA: ${{ github.sha }}
         run: |
-          if ! grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$RUNNER_TEMP/farin-ssh/deploy-output.log"; then
-            printf 'Commit %s was not newly deployed; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
+          ssh_output="$RUNNER_TEMP/farin-ssh/deploy-output.log"
+          if grep -Fq "Skipping commit ${DEPLOY_SHA}" "$ssh_output"; then
+            printf 'Commit %s was superseded by a newer deployment; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
+            exit 0
+          fi
+          if ! grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output" &&
+            ! grep -Fq "Commit ${DEPLOY_SHA} is already deployed." "$ssh_output"; then
+            printf 'Commit %s is not the active deployment on Farin; skipping external ingress and host header checks.\n' "$DEPLOY_SHA"
             exit 0
           fi
 

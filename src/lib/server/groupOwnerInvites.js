@@ -10,8 +10,9 @@ import {
 } from '#lib/groups/ownerInviteHint';
 import { timingSafeStringEqual } from '#lib/server/security';
 
+/** @internal */
 const DEFAULT_OWNER_INVITE_TTL_SECONDS = 15 * 60;
-const OWNER_INVITE_TTL_MS = DEFAULT_OWNER_INVITE_TTL_SECONDS * 1000;
+/** @internal */
 const OWNER_INVITE_MAX_RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_TOKEN_LENGTH = 4_096;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -26,6 +27,7 @@ function getInviteSecret(secretOverride) {
 }
 
 /**
+ * @internal
  * Generate a URL-safe cryptographic nonce bound to the active invitation token.
  */
 export function generateOwnerInviteNonce() {
@@ -53,6 +55,7 @@ function unwrapRpcSingleRow(data) {
 }
 
 /**
+ * @internal
  * Resolve the configured HMAC capability TTL in seconds, defaulting to `900`
  * (15 minutes — matching `main`'s conservative baseline) and clamping optional
  * `OWNER_INVITE_TTL_SECONDS` overrides to `[60, 3600]`.
@@ -212,6 +215,7 @@ function parseVerifiedInvitePayload(token, secret) {
 }
 
 /**
+ * @internal
  * Create a short-lived signed capability (default 15 minutes, or configured
  * `OWNER_INVITE_TTL_SECONDS`) bound to a durable `group_owner_invites` row
  * (`inviteId` + `nonce`), group, and invited email address.
@@ -347,32 +351,7 @@ export function verifyOwnerInviteEnvelope(
 }
 
 /**
- * Verify an unexpired signed capability and bind it to the route's group and
- * the canonical email returned by Supabase Auth.
- *
- * @param {any} token
- * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number | string | null }} [options]
- * @returns {{ ok: false } | { ok: true, payload: Record<string, any> }}
- */
-export function verifyOwnerInviteState(
-	token,
-	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
-) {
-	const envelope = verifyOwnerInviteEnvelope(token, {
-		groupId: String(groupId || ''),
-		groupSlug: String(groupSlug || ''),
-		userEmail,
-		now,
-		secretOverride,
-		ttlSecondsOverride
-	});
-	if (!envelope.ok || envelope.isTokenExpired) {
-		return { ok: false };
-	}
-	return { ok: true, payload: envelope.payload };
-}
-
-/**
+ * @internal
  * Verify a signed `owner_invite` token's cryptographic envelope for a
  * magic-link renewal on `/auth/confirm`. Allows tokens whose short-lived `exp`
  * has passed while enforcing HMAC authenticity, `inviteId`/`nonce`, target
@@ -977,4 +956,4 @@ export function buildGroupOwnerInviteEmail({
 	};
 }
 
-export { DEFAULT_OWNER_INVITE_TTL_SECONDS, OWNER_INVITE_MAX_RESEND_WINDOW_MS, OWNER_INVITE_TTL_MS };
+export { DEFAULT_OWNER_INVITE_TTL_SECONDS, OWNER_INVITE_MAX_RESEND_WINDOW_MS };

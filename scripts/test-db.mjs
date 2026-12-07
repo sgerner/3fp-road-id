@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DB_URL = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
-const SUPABASE_EXCLUDED_CONTAINERS =
+export const SUPABASE_EXCLUDED_CONTAINERS =
 	'studio,edge-runtime,logflare,vector,imgproxy,mailpit,realtime,supavisor,postgres-meta';
 const LOCAL_WORKDIR = path.join(DEFAULT_REPO_ROOT, '.cache/supabase-local');
 const SYNTHETIC_BASELINE_VERSION = '00000000000000';

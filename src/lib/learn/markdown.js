@@ -118,8 +118,12 @@ const sanitizeOptions = {
 			}
 		],
 		img: ['src', 'alt', 'title'],
-		table: ['data-stackable'],
-		td: ['data-label']
+		th: [
+			{
+				name: 'scope',
+				values: ['col', 'row']
+			}
+		]
 	},
 	allowedSchemes: ['http', 'https', 'mailto'],
 	transformTags: {
@@ -261,13 +265,10 @@ function replaceTopLevelTables(html, transformTable) {
 	return result;
 }
 
-function stampRowCells(rowHtml, headers) {
-	let colIndex = 0;
-	return rowHtml.replace(/<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (cellMatch, tag, attrs, inner) => {
-		const label = headers[colIndex] || '';
-		colIndex += 1;
-		if (tag.toLowerCase() !== 'td' || !label) return cellMatch;
-		return `<td${attrs} data-label="${escapeHtmlAttribute(label)}">${inner}</td>`;
+function stampHeaderCells(segmentHtml, scopeValue) {
+	return segmentHtml.replace(/<th\b([^>]*)>([\s\S]*?)<\/th>/gi, (_cellMatch, attrs, inner) => {
+		const cleanAttrs = String(attrs || '').replace(/\s*scope=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+		return `<th${cleanAttrs} scope="${scopeValue}">${inner}</th>`;
 	});
 }
 
@@ -284,7 +285,7 @@ function stampStackableTables(html) {
 
 		/** @type {string[]} */
 		let headers = [];
-		let skipLeadingBodyRow = false;
+		let hasLeadingHeaderRow = false;
 		const theadMatch = maskedInner.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i);
 
 		if (theadMatch) {
@@ -301,7 +302,7 @@ function stampStackableTables(html) {
 				const cells = Array.from(firstRow[1].matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi));
 				if (cells.length > 0 && cells.every((cell) => cell[1].toLowerCase() === 'th')) {
 					headers = cells.map((cell) => extractTableHeaderText(cell[2]));
-					skipLeadingBodyRow = true;
+					hasLeadingHeaderRow = true;
 				}
 			}
 		}
@@ -315,31 +316,33 @@ function stampStackableTables(html) {
 
 		let stampedBody;
 		if (theadMatch) {
-			let theadSkipped = false;
+			let theadStamped = false;
 			stampedBody = maskedInner.replace(
-				/<thead\b[^>]*>[\s\S]*?<\/thead>|<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi,
-				(segment, trAttrs, trInner) => {
-					if (!theadSkipped && /^<thead\b/i.test(segment)) {
-						theadSkipped = true;
-						return segment;
+				/<thead\b([^>]*)>([\s\S]*?)<\/thead>|<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi,
+				(segment, theadAttrs, theadInner, trAttrs, trInner) => {
+					if (!theadStamped && /^<thead\b/i.test(segment)) {
+						theadStamped = true;
+						return `<thead${theadAttrs}>${stampHeaderCells(theadInner, 'col')}</thead>`;
 					}
-					return `<tr${trAttrs}>${stampRowCells(trInner, headers)}</tr>`;
+					return `<tr${trAttrs}>${stampHeaderCells(trInner, 'row')}</tr>`;
 				}
 			);
 		} else {
 			let rowIndex = 0;
 			stampedBody = maskedInner.replace(
 				/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi,
-				(rowMatch, trAttrs, trInner) => {
+				(_rowMatch, trAttrs, trInner) => {
 					const currentRow = rowIndex;
 					rowIndex += 1;
-					if (skipLeadingBodyRow && currentRow === 0) return rowMatch;
-					return `<tr${trAttrs}>${stampRowCells(trInner, headers)}</tr>`;
+					if (hasLeadingHeaderRow && currentRow === 0) {
+						return `<tr${trAttrs}>${stampHeaderCells(trInner, 'col')}</tr>`;
+					}
+					return `<tr${trAttrs}>${stampHeaderCells(trInner, 'row')}</tr>`;
 				}
 			);
 		}
 
-		return `<table${openAttrs} data-stackable="true">${restoreNested(stampedBody)}</table>`;
+		return `<table${openAttrs}>${restoreNested(stampedBody)}</table>`;
 	});
 }
 

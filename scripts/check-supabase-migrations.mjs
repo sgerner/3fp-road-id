@@ -156,7 +156,7 @@ export function resolveBaseRef({ cwd, baseRef, env = process.env }) {
 		if (!sha) {
 			return {
 				ok: false,
-				error: `Supabase migration check failed: could not resolve push base ref "${pushBaseRef}". Deepen HEAD by one commit or fetch the prior commit first (for example: git fetch --no-tags --filter=blob:none --deepen=1 origin HEAD).`
+				error: `Supabase migration check failed: could not resolve push base ref "${pushBaseRef}". Deepen HEAD by two commits or fetch the prior commit first (for example: git fetch --no-tags --filter=blob:none --deepen=2 origin HEAD).`
 			};
 		}
 		return { ok: true, ref: pushBaseRef, sha };
@@ -311,6 +311,68 @@ function compareCodeUnits(a, b) {
 }
 
 /**
+ * Finds files newly added in `baseEntries` (not present in `prevBaseEntries`) that violate
+ * migration naming, UTC timestamp, ordering, or uniqueness rules at `resolvedBase`.
+ * Migrations present in `prevBaseEntries` are never recoverable.
+ *
+ * @param {Map<string, string>} baseEntries
+ * @param {Map<string, string>} prevBaseEntries
+ * @returns {Set<string>}
+ */
+function findRecoverableBrokenTipFiles(baseEntries, prevBaseEntries) {
+	/** @type {Set<string>} */
+	const prevBaseVersions = new Set();
+	/** @type {string | null} */
+	let maxPrevBaseVersion = null;
+	for (const prevName of [...prevBaseEntries.keys()].sort(compareCodeUnits)) {
+		const match = /^(\d{14})_/.exec(prevName);
+		if (!match) continue;
+		const version = match[1];
+		if (parseUtcTimestamp14(version) === null) continue;
+		prevBaseVersions.add(version);
+		if (maxPrevBaseVersion === null || version > maxPrevBaseVersion) {
+			maxPrevBaseVersion = version;
+		}
+	}
+
+	/** @type {string[]} */
+	const tipAddedFiles = [];
+	/** @type {Map<string, number>} */
+	const tipAddedVersionCounts = new Map();
+	for (const baseName of [...baseEntries.keys()].sort(compareCodeUnits)) {
+		if (prevBaseEntries.has(baseName)) continue;
+		tipAddedFiles.push(baseName);
+		if (!MIGRATION_FILENAME_PATTERN.test(baseName)) continue;
+		const version = baseName.slice(0, 14);
+		if (parseUtcTimestamp14(version) === null) continue;
+		tipAddedVersionCounts.set(version, (tipAddedVersionCounts.get(version) ?? 0) + 1);
+	}
+
+	/** @type {Set<string>} */
+	const recoverable = new Set();
+	for (const tipName of tipAddedFiles) {
+		if (!MIGRATION_FILENAME_PATTERN.test(tipName)) {
+			recoverable.add(tipName);
+			continue;
+		}
+		const version = tipName.slice(0, 14);
+		if (parseUtcTimestamp14(version) === null) {
+			recoverable.add(tipName);
+			continue;
+		}
+		if (
+			(maxPrevBaseVersion !== null && version <= maxPrevBaseVersion) ||
+			prevBaseVersions.has(version) ||
+			(tipAddedVersionCounts.get(version) ?? 0) > 1
+		) {
+			recoverable.add(tipName);
+		}
+	}
+
+	return recoverable;
+}
+
+/**
  * @param {CheckMigrationsOptions} [options]
  * @returns {CheckMigrationsResult}
  */
@@ -432,6 +494,17 @@ export function checkSupabaseMigrations(options = {}) {
 	}
 	const anchorEntries = anchorBlobsResult.entries;
 
+	/** @type {Set<string>} */
+	let recoverableTipFiles = new Set();
+	const prevBaseSha = resolveCommitSha(repoRoot, `${resolvedBase.sha}~1`);
+	if (prevBaseSha) {
+		const prevBaseBlobsResult = readCommittedMigrationBlobs(repoRoot, prevBaseSha);
+		if (prevBaseBlobsResult.ok) {
+			recoverableTipFiles = findRecoverableBrokenTipFiles(baseEntries, prevBaseBlobsResult.entries);
+		}
+	}
+	const canRecoverTip = anchorSha === resolvedBase.sha && recoverableTipFiles.size > 0;
+
 	/** @type {string[]} */
 	const errors = [];
 	const dirEntries = fs
@@ -442,9 +515,11 @@ export function checkSupabaseMigrations(options = {}) {
 	const workingFiles = new Map();
 	/** @type {Map<string, string>} */
 	const seenVersions = new Map();
+	let hasNonFileMigrationEntry = false;
 
 	for (const entry of dirEntries) {
 		if (!entry.isFile()) {
+			hasNonFileMigrationEntry = true;
 			errors.push(
 				`Invalid migration entry "${MIGRATIONS_SUBDIR}/${entry.name}": every entry in ${MIGRATIONS_SUBDIR}/ must be a regular SQL file matching ${MIGRATION_FILENAME_PATTERN}.`
 			);
@@ -517,6 +592,8 @@ export function checkSupabaseMigrations(options = {}) {
 
 	/** @type {Set<string>} */
 	const renameTargetFiles = new Set();
+	/** @type {string[]} */
+	const recoverableTipDeletions = [];
 
 	for (const anchorName of [...anchorEntries.keys()].sort(compareCodeUnits)) {
 		const anchorOid = anchorEntries.get(anchorName);
@@ -525,11 +602,19 @@ export function checkSupabaseMigrations(options = {}) {
 		if (!working) {
 			const matchingAdded = unclaimedAddedByOid.get(anchorOid);
 			const renamedTo = matchingAdded?.shift();
+			const isRecoverableTip = canRecoverTip && recoverableTipFiles.has(anchorName);
 			if (renamedTo) {
+				if (isRecoverableTip) {
+					// Permit forward rename of a broken tip migration with identical SQL;
+					// leave renamedTo out of renameTargetFiles so addedFiles validates version > maxBaseVersion.
+					continue;
+				}
 				renameTargetFiles.add(renamedTo);
 				errors.push(
 					`Renamed committed migration "${MIGRATIONS_SUBDIR}/${anchorName}" -> "${MIGRATIONS_SUBDIR}/${renamedTo}" (committed at ${anchorLabel}). Existing migrations on ${resolvedBase.ref} are immutable; restore "${anchorName}" and add a new forward migration instead.`
 				);
+			} else if (isRecoverableTip) {
+				recoverableTipDeletions.push(anchorName);
 			} else {
 				errors.push(
 					`Deleted committed migration "${MIGRATIONS_SUBDIR}/${anchorName}" (committed at ${anchorLabel}). Existing migrations on ${resolvedBase.ref} are immutable; restore "${anchorName}" and add a new forward migration instead.`
@@ -541,6 +626,23 @@ export function checkSupabaseMigrations(options = {}) {
 			errors.push(
 				`Edited committed migration "${MIGRATIONS_SUBDIR}/${anchorName}" (committed at ${anchorLabel}). Existing migrations on ${resolvedBase.ref} are immutable; revert "${anchorName}" and add a new forward migration instead.`
 			);
+		}
+	}
+
+	if (recoverableTipDeletions.length > 0) {
+		let hasUnclaimedAddedFiles = false;
+		for (const remaining of unclaimedAddedByOid.values()) {
+			if (remaining.length > 0) {
+				hasUnclaimedAddedFiles = true;
+				break;
+			}
+		}
+		if (hasUnclaimedAddedFiles) {
+			for (const deletedTipName of recoverableTipDeletions) {
+				errors.push(
+					`Altered or replaced broken tip migration "${MIGRATIONS_SUBDIR}/${deletedTipName}" (committed at ${anchorLabel}). Recover a broken tip migration either by renaming it with identical SQL to a version after ${maxBaseVersion ?? 'base'} (git mv) or by reverting it cleanly without adding modified migrations (git revert).`
+				);
+			}
 		}
 	}
 
@@ -575,6 +677,28 @@ export function checkSupabaseMigrations(options = {}) {
 			const suffix = fileName.slice(15);
 			errors.push(
 				`Out-of-order migration "${MIGRATIONS_SUBDIR}/${fileName}": version ${version} must be strictly greater than ${maxBaseVersion} ("${MIGRATIONS_SUBDIR}/${maxBaseFile}" on ${resolvedBase.ref}). Rename it to a newer 14-digit UTC timestamp prefix, for example: git mv ${MIGRATIONS_SUBDIR}/${fileName} ${MIGRATIONS_SUBDIR}/${suggestedVersion}_${suffix}`
+			);
+		}
+	}
+
+	if (!isPushEvent && mergeBaseSha !== null && mergeBaseSha !== resolvedBase.sha) {
+		let hasMigrationChanges = hasNonFileMigrationEntry;
+		if (!hasMigrationChanges) {
+			if (workingFiles.size !== anchorEntries.size) {
+				hasMigrationChanges = true;
+			} else {
+				for (const [anchorName, anchorOid] of anchorEntries) {
+					const working = workingFiles.get(anchorName);
+					if (!working || working.oid !== anchorOid) {
+						hasMigrationChanges = true;
+						break;
+					}
+				}
+			}
+		}
+		if (hasMigrationChanges) {
+			errors.push(
+				`Branch modifies ${MIGRATIONS_SUBDIR}/ while behind ${resolvedBase.ref} (merge-base ${mergeBaseSha} != ${resolvedBase.sha}). Update your branch against ${resolvedBase.ref} before running migration checks or merging.`
 			);
 		}
 	}
