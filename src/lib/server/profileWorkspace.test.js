@@ -22,6 +22,7 @@ import {
 	validateUnifiedProfileForm
 } from '../utils/profileWorkspace.js';
 import { ALLERGY_OPTIONS, MEDICATION_OPTIONS, normalizeMedicationItem } from '../utils/roadId.js';
+import { buildProfileServerSeed } from '../utils/profileHydration.js';
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
@@ -44,7 +45,9 @@ registerHooks({
 const { saveUnifiedProfileWorkspace } = await import('./profileSave.js');
 const { removePersistedAvatar, uploadAndPersistAvatar } = await import('./profileAvatar.js');
 const { syncVolunteerContactToProfile, validateSafetyPayload } = await import('./roadIdProfile.js');
-const { validateSmsPreferencesMutation } = await import('./smsPreferences.js');
+const { shouldProcessUnifiedSmsPayload, validateSmsPreferencesMutation } =
+	await import('./smsPreferences.js');
+const { handleSignalWireInbound } = await import('./sms.js');
 const { PUT: putProfileEndpoint } = await import('../../routes/api/profile/+server.js');
 const { PUT: putSmsPreferencesEndpoint } =
 	await import('../../routes/api/sms/preferences/+server.js');
@@ -2027,4 +2030,666 @@ test('supports direct SMS mobile phone entry on #panel-sms when primary phone is
 	assert.equal(reconciled.nextDraft.smsPhoneOverridden, true);
 	assert.equal(reconciled.nextDraft.customSmsPhone, '(480) 555-0149');
 	assert.equal(reconciled.hasUnsavedChanges, false);
+});
+
+test('validateUnifiedProfileForm returns exact targetFieldId for every invalid field and mobile /profile + SMS templates preserve guardrails', () => {
+	const badPrimaryPhone = validateUnifiedProfileForm({ phone: '123' });
+	assert.equal(badPrimaryPhone.ok, false);
+	if (!badPrimaryPhone.ok) {
+		assert.equal(badPrimaryPhone.targetTab, 'profile');
+		assert.equal(badPrimaryPhone.targetFieldId, 'profile-phone');
+	}
+
+	const missingSmsPhone = validateUnifiedProfileForm({
+		phone: '',
+		smsPhoneOverridden: false,
+		customSmsPhone: '',
+		hasSmsSubscription: false,
+		smsConsent: true,
+		smsCategories: { ride_reminders: true },
+		baselineSmsCategories: { ride_reminders: false }
+	});
+	assert.equal(missingSmsPhone.ok, false);
+	if (!missingSmsPhone.ok) {
+		assert.equal(missingSmsPhone.targetTab, 'sms');
+		assert.equal(missingSmsPhone.targetFieldId, 'sms-mobile-phone');
+	}
+
+	const missingSmsConsent = validateUnifiedProfileForm({
+		phone: '(480) 555-0199',
+		smsPhoneOverridden: false,
+		hasSmsSubscription: false,
+		smsConsent: false,
+		smsCategories: { ride_reminders: true },
+		baselineSmsCategories: { ride_reminders: false }
+	});
+	assert.equal(missingSmsConsent.ok, false);
+	if (!missingSmsConsent.ok) {
+		assert.equal(missingSmsConsent.targetTab, 'sms');
+		assert.equal(missingSmsConsent.targetFieldId, 'sms-consent-checkbox');
+	}
+
+	const badEmergencyOverridePhone = validateUnifiedProfileForm({
+		phone: '(480) 555-0199',
+		emergencyPhoneOverridden: true,
+		emergencyPhone: '555'
+	});
+	assert.equal(badEmergencyOverridePhone.ok, false);
+	if (!badEmergencyOverridePhone.ok) {
+		assert.equal(badEmergencyOverridePhone.targetTab, 'road-id');
+		assert.equal(badEmergencyOverridePhone.targetFieldId, 'emergency-override-phone');
+	}
+
+	const missingExistingContactName = validateUnifiedProfileForm({
+		emergencyContacts: [
+			{ contact_name: '', contact_phone: '(480) 555-0111', contact_relationship: '' }
+		]
+	});
+	assert.equal(missingExistingContactName.ok, false);
+	if (!missingExistingContactName.ok) {
+		assert.equal(missingExistingContactName.targetTab, 'road-id');
+		assert.equal(missingExistingContactName.targetFieldId, 'emergency-contact-0-name');
+	}
+
+	const badExistingContactPhone = validateUnifiedProfileForm({
+		emergencyContacts: [
+			{ contact_name: 'Jordan', contact_phone: '999', contact_relationship: 'Partner' }
+		]
+	});
+	assert.equal(badExistingContactPhone.ok, false);
+	if (!badExistingContactPhone.ok) {
+		assert.equal(badExistingContactPhone.targetTab, 'road-id');
+		assert.equal(badExistingContactPhone.targetFieldId, 'emergency-contact-0-phone');
+	}
+
+	const missingDraftContactName = validateUnifiedProfileForm({
+		newContact: { contact_name: '', contact_phone: '(480) 555-0111', contact_relationship: '' }
+	});
+	assert.equal(missingDraftContactName.ok, false);
+	if (!missingDraftContactName.ok) {
+		assert.equal(missingDraftContactName.targetTab, 'road-id');
+		assert.equal(missingDraftContactName.targetFieldId, 'new-emergency-contact-name');
+	}
+
+	const missingDraftContactPhone = validateUnifiedProfileForm({
+		newContact: { contact_name: 'Jordan', contact_phone: '', contact_relationship: '' }
+	});
+	assert.equal(missingDraftContactPhone.ok, false);
+	if (!missingDraftContactPhone.ok) {
+		assert.equal(missingDraftContactPhone.targetTab, 'road-id');
+		assert.equal(missingDraftContactPhone.targetFieldId, 'new-emergency-contact-phone');
+	}
+
+	const profileSource = fs.readFileSync(path.resolve('src/routes/profile/+page.svelte'), 'utf8');
+	const tablistIdx = profileSource.indexOf('role="tablist"');
+	const readinessIdx = profileSource.indexOf('Signals Ready');
+	assert.ok(
+		tablistIdx > 0 && readinessIdx > tablistIdx,
+		'Mobile DOM order places tablist before readiness'
+	);
+	assert.match(
+		profileSource,
+		/const pinSaveBar = \$derived\(Boolean\(hasUnsavedChanges \|\| saving \|\| saveError\)\)/
+	);
+	assert.match(profileSource, /pinSaveBar \? 'sticky bottom-0 z-30' : ''/);
+
+	const sheetSource = fs.readFileSync(
+		path.resolve('src/lib/components/sms/SmsPreferencesSheet.svelte'),
+		'utf8'
+	);
+	const inlineSource = fs.readFileSync(
+		path.resolve('src/lib/components/sms/SmsInlineSection.svelte'),
+		'utf8'
+	);
+	for (const s of [sheetSource, inlineSource]) {
+		assert.doesNotMatch(s, /\brounded-/);
+		assert.doesNotMatch(s, /\bbackdrop-blur\b/);
+	}
+	assert.match(sheetSource, /onclose=\{unlockDocumentScroll\}/);
+	assert.match(sheetSource, /oncancel=\{unlockDocumentScroll\}/);
+});
+
+test('all 30 paused and unsubscribed SMS category states save medical and profile edits with HTTP 200, skip SMS writes, and preserve categories for inbound START', async () => {
+	const categoryKeys = [
+		'ride_reminders',
+		'volunteer_reminders',
+		'admin_messages',
+		'bike_valet_messages'
+	];
+
+	let verifiedStates = 0;
+	for (const status of /** @type {const} */ (['paused', 'unsubscribed'])) {
+		for (let mask = 1; mask <= 15; mask += 1) {
+			verifiedStates += 1;
+			const storedCategories = {
+				ride_reminders: Boolean(mask & 1),
+				volunteer_reminders: Boolean(mask & 2),
+				admin_messages: Boolean(mask & 4),
+				bike_valet_messages: Boolean(mask & 8)
+			};
+			const userId = `user-${status}-${mask}`;
+			const phoneE164 = `+1480555${String(1000 + verifiedStates).slice(-4)}`;
+
+			const db = createWorkspaceMockSupabase({
+				tables: {
+					profiles: [
+						{
+							id: verifiedStates,
+							user_id: userId,
+							full_name: 'Alex Rider',
+							email: 'alex@3fp.org',
+							phone: phoneE164,
+							bio: 'Before bio',
+							metadata: {}
+						}
+					],
+					road_id_profiles: [
+						{
+							user_id: userId,
+							full_name: null,
+							phone: null,
+							blood_type: 'O+',
+							allergies: 'None known',
+							medication: 'None known'
+						}
+					],
+					emergency_contacts: [],
+					sms_subscriptions: [
+						{
+							id: 500 + verifiedStates,
+							user_id: userId,
+							phone_e164: phoneE164,
+							status,
+							...storedCategories,
+							consent_version: '2026-09-23',
+							opted_in_at: '2026-10-01T00:00:00.000Z',
+							opted_out_at: '2026-10-15T00:00:00.000Z'
+						}
+					]
+				}
+			});
+
+			// Hydrate client workspace seed from server row
+			const seed = buildProfileServerSeed(
+				{
+					currentUser: { id: userId, email: 'alex@3fp.org', user_metadata: {} },
+					profile: db.state.profiles[0],
+					roadIdProfile: db.state.road_id_profiles[0],
+					hasSmsSubscription: true,
+					smsPreferences: {
+						phone: phoneE164,
+						status,
+						...storedCategories
+					},
+					emergencyContacts: [],
+					linkedCodes: []
+				},
+				{ resolveEmergencyIdentity: resolveEmergencyIdentityState }
+			);
+
+			for (const key of categoryKeys) {
+				assert.equal(seed.baselineSmsCategories[key], false);
+			}
+			assert.equal(seed.smsConsent, false);
+			assert.equal(seed.smsRideReminders, false);
+			assert.equal(seed.smsVolunteerReminders, false);
+			assert.equal(seed.smsAdminMessages, false);
+			assert.equal(seed.smsBikeValetMessages, false);
+
+			const clientValidation = validateUnifiedProfileForm({
+				phone: seed.phone,
+				smsPhoneOverridden: seed.smsPhoneOverridden,
+				customSmsPhone: seed.customSmsPhone,
+				hasSmsSubscription: seed.hasSmsSubscription,
+				smsStatus: seed.smsStatus,
+				smsConsent: seed.smsConsent,
+				smsCategories: {
+					ride_reminders: seed.smsRideReminders,
+					volunteer_reminders: seed.smsVolunteerReminders,
+					admin_messages: seed.smsAdminMessages,
+					bike_valet_messages: seed.smsBikeValetMessages
+				},
+				baselineSmsCategories: seed.baselineSmsCategories,
+				emergencyNameOverridden: false,
+				emergencyPhoneOverridden: false,
+				emergencyFullName: seed.fullName,
+				emergencyPhone: seed.phone,
+				emergencyContacts: [],
+				newContact: {
+					contact_name: 'Jordan Contact',
+					contact_phone: '(480) 555-0199',
+					contact_relationship: 'Partner'
+				}
+			});
+			assert.deepEqual(clientValidation, { ok: true });
+
+			const response = await putProfileEndpoint(
+				{
+					cookies: {},
+					fetch: globalThis.fetch,
+					request: new Request('https://3fp.org/api/profile', {
+						method: 'PUT',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							full_name: 'Alex Rider Updated',
+							phone: seed.phone,
+							bio: 'Updated bio',
+							safety: {
+								blood_type: 'A-',
+								allergies: 'Penicillin',
+								medication: 'Albuterol',
+								emergency_contacts: [
+									{
+										id: null,
+										contact_name: 'Jordan Contact',
+										contact_phone: '(480) 555-0199',
+										contact_relationship: 'Partner'
+									}
+								]
+							},
+							sms: {
+								use_separate_phone: false,
+								phone: seed.phone,
+								sms_consent: false,
+								ride_reminders: seed.smsRideReminders,
+								volunteer_reminders: seed.smsVolunteerReminders,
+								admin_messages: seed.smsAdminMessages,
+								bike_valet_messages: seed.smsBikeValetMessages,
+								source: 'profile'
+							}
+						})
+					})
+				},
+				{
+					getActivityClient: async () => ({ user: { id: userId }, supabase: db }),
+					getSmsServiceClient: () => db,
+					hasSmsInboxAccess: async () => false,
+					geocodeFn: async () => []
+				}
+			);
+
+			assert.equal(response.status, 200, `Expected HTTP 200 for ${status} mask=${mask}`);
+			const payload = await response.json();
+
+			// Verify RPC omitted `sms` plan so zero SMS mutations or web_pause events ran
+			const rpcOp = db.operations.find(
+				(op) => op.kind === 'rpc' && op.action === 'save_unified_profile_workspace'
+			);
+			assert.ok(rpcOp);
+			assert.equal(rpcOp.detail.p_payload.sms, undefined);
+			assert.equal(db.state.sms_consent_events.length, 0);
+
+			// Profile & Emergency ID persisted while dormant SMS categories stayed intact
+			assert.equal(db.state.profiles[0].full_name, 'Alex Rider Updated');
+			assert.equal(db.state.road_id_profiles[0].allergies, 'Penicillin');
+			assert.equal(db.state.emergency_contacts.length, 1);
+			for (const key of categoryKeys) {
+				assert.equal(db.state.sms_subscriptions[0][key], storedCategories[key]);
+			}
+			assert.equal(db.state.sms_subscriptions[0].status, status);
+
+			// Reconciling response keeps switches & baseline false and marks form clean
+			const submittedDraft = cloneProfileWorkspaceDraft({
+				...seed,
+				fullName: 'Alex Rider Updated',
+				bio: 'Updated bio',
+				emergencyBloodType: 'A-',
+				emergencyAllergies: 'Penicillin',
+				emergencyMedication: 'Albuterol',
+				newContact: {
+					contact_name: 'Jordan Contact',
+					contact_phone: '(480) 555-0199',
+					contact_relationship: 'Partner'
+				}
+			});
+			const reconciled = reconcileProfileSaveResponse({
+				submittedDraft,
+				liveDraft: submittedDraft,
+				payload
+			});
+			assert.equal(reconciled.hasUnsavedChanges, false);
+			assert.equal(reconciled.nextDraft.smsConsent, false);
+			assert.equal(reconciled.nextDraft.smsRideReminders, false);
+			assert.equal(reconciled.nextDraft.smsVolunteerReminders, false);
+			assert.equal(reconciled.nextDraft.smsAdminMessages, false);
+			assert.equal(reconciled.nextDraft.smsBikeValetMessages, false);
+			assert.deepEqual(reconciled.nextDraft.baselineSmsCategories, {
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			});
+
+			// Verify inbound SignalWire START restores the exact saved categories
+			Object.assign(db.state, {
+				sms_messages: [],
+				group_members: [],
+				activity_rsvps: [],
+				activity_occurrences: [],
+				activity_events: [],
+				activity_hosts: [],
+				volunteer_signups: [],
+				volunteer_signup_shifts: [],
+				volunteer_opportunity_shifts: [],
+				volunteer_opportunities: [],
+				volunteer_events: [],
+				volunteer_event_hosts: []
+			});
+			const inboundRpc = async (fnName, params = {}) => {
+				if (fnName === 'enqueue_sms_outbox') {
+					const created = { id: 9000 + verifiedStates, ...params, status: 'queued' };
+					db.state.sms_outbox.push(created);
+					return { data: created, error: null };
+				}
+				return { data: null, error: null };
+			};
+			/** @type {any} */ (db).rpc = (fnName, params = {}) => {
+				const promise = inboundRpc(fnName, params);
+				return Object.assign(promise, {
+					single: () => promise
+				});
+			};
+
+			await handleSignalWireInbound({
+				supabase: db,
+				payload: {
+					From: phoneE164,
+					To: '+18556980165',
+					Body: 'START',
+					MessageSid: `SM_START_${status}_${mask}`
+				}
+			});
+			assert.equal(db.state.sms_subscriptions[0].status, 'active');
+			for (const key of categoryKeys) {
+				assert.equal(
+					db.state.sms_subscriptions[0][key],
+					storedCategories[key],
+					`START must restore ${key} for ${status} mask=${mask}`
+				);
+			}
+		}
+	}
+	assert.equal(verifiedStates, 30);
+});
+
+test('preserves explicit phone clear deletion on non-active rows, preserves dormant categories on phone-only edits, rejects zero-category consent, and returns targetTab on PUT /api/profile errors', async () => {
+	// 1. Explicit phone clear on an unsubscribed row with dormant true categories still deletes sms_subscriptions
+	const clearDb = createWorkspaceMockSupabase({
+		tables: {
+			profiles: [
+				{
+					id: 1,
+					user_id: 'user-clear-1',
+					full_name: 'Clear Phone Rider',
+					phone: '+14805550111',
+					metadata: {}
+				}
+			],
+			sms_subscriptions: [
+				{
+					id: 77,
+					user_id: 'user-clear-1',
+					phone_e164: '+14805550111',
+					status: 'unsubscribed',
+					ride_reminders: true,
+					volunteer_reminders: true,
+					admin_messages: false,
+					bike_valet_messages: false
+				}
+			]
+		}
+	});
+	assert.equal(
+		shouldProcessUnifiedSmsPayload({
+			smsBody: {
+				use_separate_phone: false,
+				phone: '',
+				sms_consent: false,
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			},
+			existingSubscription: clearDb.state.sms_subscriptions[0],
+			effectivePhone: '',
+			hasPhoneInput: true
+		}),
+		true
+	);
+	const clearRes = await saveUnifiedProfileWorkspace({
+		supabase: clearDb,
+		serviceSupabase: clearDb,
+		userId: 'user-clear-1',
+		geocodeFn: async () => [],
+		body: {
+			full_name: 'Clear Phone Rider',
+			phone: '',
+			sms: {
+				use_separate_phone: false,
+				phone: '',
+				sms_consent: false,
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false,
+				source: 'profile'
+			}
+		}
+	});
+	assert.equal(clearRes.ok, true);
+	assert.equal(clearDb.state.sms_subscriptions.length, 0);
+	assert.equal(clearRes.hasSmsSubscription, false);
+
+	// 2. Phone update on a paused row without enabling SMS updates phone_e164 while keeping dormant categories intact
+	const phoneEditDb = createWorkspaceMockSupabase({
+		tables: {
+			profiles: [
+				{
+					id: 2,
+					user_id: 'user-phone-edit',
+					full_name: 'Phone Edit Rider',
+					phone: '+14805550111',
+					metadata: {}
+				}
+			],
+			sms_subscriptions: [
+				{
+					id: 78,
+					user_id: 'user-phone-edit',
+					phone_e164: '+14805550111',
+					status: 'paused',
+					ride_reminders: true,
+					volunteer_reminders: false,
+					admin_messages: true,
+					bike_valet_messages: false
+				}
+			]
+		}
+	});
+	const phoneEditRes = await saveUnifiedProfileWorkspace({
+		supabase: phoneEditDb,
+		serviceSupabase: phoneEditDb,
+		userId: 'user-phone-edit',
+		geocodeFn: async () => [],
+		body: {
+			full_name: 'Phone Edit Rider',
+			phone: '(480) 555-0199',
+			sms: {
+				use_separate_phone: false,
+				phone: '(480) 555-0199',
+				sms_consent: false,
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false,
+				source: 'profile'
+			}
+		}
+	});
+	assert.equal(phoneEditRes.ok, true);
+	assert.equal(phoneEditDb.state.sms_subscriptions[0].phone_e164, '+14805550199');
+	assert.equal(phoneEditDb.state.sms_subscriptions[0].status, 'paused');
+	assert.equal(phoneEditDb.state.sms_subscriptions[0].ride_reminders, true);
+	assert.equal(phoneEditDb.state.sms_subscriptions[0].admin_messages, true);
+
+	// 3. Client validation treats enabled switches on non-active rows as newly enabled and rejects zero-category consent
+	for (const nonActiveStatus of ['paused', 'unsubscribed', 'blocked']) {
+		const missingConsentOnInactive = validateUnifiedProfileForm({
+			phone: '(480) 555-0101',
+			hasSmsSubscription: true,
+			smsStatus: nonActiveStatus,
+			smsConsent: false,
+			smsCategories: { ride_reminders: true },
+			baselineSmsCategories: { ride_reminders: true }
+		});
+		assert.equal(missingConsentOnInactive.ok, false);
+		if (!missingConsentOnInactive.ok) {
+			assert.equal(missingConsentOnInactive.targetTab, 'sms');
+			assert.match(missingConsentOnInactive.error, /consent/i);
+		}
+	}
+
+	const clientZeroCategoryConsent = validateUnifiedProfileForm({
+		phone: '(480) 555-0101',
+		hasSmsSubscription: true,
+		smsStatus: 'unsubscribed',
+		smsConsent: true,
+		smsCategories: {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		},
+		baselineSmsCategories: {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		}
+	});
+	assert.equal(clientZeroCategoryConsent.ok, false);
+	if (!clientZeroCategoryConsent.ok) {
+		assert.equal(clientZeroCategoryConsent.targetTab, 'sms');
+		assert.match(clientZeroCategoryConsent.error, /at least one SMS category/i);
+	}
+
+	// 4. Server rejects sms_consent: true with zero categories (explicit or omitted on paused/unsubscribed rows) with HTTP 400 and targetTab: 'sms', recording zero web_pause events
+	const errDb = createWorkspaceMockSupabase({
+		tables: {
+			profiles: [
+				{
+					id: 3,
+					user_id: 'user-err-1',
+					full_name: 'Error Target Rider',
+					phone: '+14805550122',
+					metadata: {}
+				}
+			],
+			sms_subscriptions: [
+				{
+					id: 79,
+					user_id: 'user-err-1',
+					phone_e164: '+14805550122',
+					status: 'paused',
+					ride_reminders: true,
+					volunteer_reminders: false,
+					admin_messages: false,
+					bike_valet_messages: false
+				},
+				{
+					id: 80,
+					user_id: 'other-owner',
+					phone_e164: '+16025550188',
+					status: 'active',
+					ride_reminders: true
+				}
+			]
+		}
+	});
+
+	const omittedCategoriesConsent = await validateSmsPreferencesMutation({
+		userId: 'user-err-1',
+		existingSubscription: errDb.state.sms_subscriptions[0],
+		serviceSupabase: errDb,
+		body: {
+			phone: '(480) 555-0122',
+			sms_consent: true
+		}
+	});
+	assert.equal(omittedCategoriesConsent.ok, false);
+	if (!omittedCategoriesConsent.ok) {
+		assert.equal(omittedCategoriesConsent.status, 400);
+		assert.match(omittedCategoriesConsent.error, /at least one SMS category/i);
+	}
+
+	const callPutProfile = async (body) =>
+		putProfileEndpoint(
+			{
+				cookies: {},
+				fetch: globalThis.fetch,
+				request: new Request('https://3fp.org/api/profile', {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(body)
+				})
+			},
+			{
+				getActivityClient: async () => ({ user: { id: 'user-err-1' }, supabase: errDb }),
+				getSmsServiceClient: () => errDb,
+				hasSmsInboxAccess: async () => false,
+				geocodeFn: async () => []
+			}
+		);
+
+	const zeroCatResp = await callPutProfile({
+		full_name: 'Error Target Rider',
+		phone: '(480) 555-0122',
+		sms: {
+			use_separate_phone: false,
+			phone: '(480) 555-0122',
+			sms_consent: true,
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false,
+			source: 'profile'
+		}
+	});
+	assert.equal(zeroCatResp.status, 400);
+	const zeroCatJson = await zeroCatResp.json();
+	assert.equal(zeroCatJson.targetTab, 'sms');
+	assert.match(zeroCatJson.error, /at least one SMS category/i);
+	assert.equal(errDb.state.sms_consent_events.length, 0);
+
+	// 5. PUT /api/profile returns targetTab: 'profile', 'road-id', and 'sms' across 400 and 409 errors
+	const badPrimaryPhoneResp = await callPutProfile({
+		full_name: 'Error Target Rider',
+		phone: '123'
+	});
+	assert.equal(badPrimaryPhoneResp.status, 400);
+	assert.equal((await badPrimaryPhoneResp.json()).targetTab, 'profile');
+
+	const badSafetyResp = await callPutProfile({
+		full_name: 'Error Target Rider',
+		phone: '(480) 555-0122',
+		safety: {
+			emergency_contacts: [{ contact_name: 'Incomplete', contact_phone: '' }]
+		}
+	});
+	assert.equal(badSafetyResp.status, 400);
+	assert.equal((await badSafetyResp.json()).targetTab, 'road-id');
+
+	const conflictSmsResp = await callPutProfile({
+		full_name: 'Error Target Rider',
+		phone: '(480) 555-0122',
+		sms: {
+			use_separate_phone: true,
+			phone: '(602) 555-0188',
+			sms_consent: true,
+			ride_reminders: true,
+			source: 'profile'
+		}
+	});
+	assert.equal(conflictSmsResp.status, 409);
+	assert.equal((await conflictSmsResp.json()).targetTab, 'sms');
 });

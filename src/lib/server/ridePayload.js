@@ -3,6 +3,7 @@ import {
 	resolveCivilDateTimeToUtcDate,
 	toZonedIso
 } from '#lib/calendar/zonedDateTime.js';
+import { normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
 
 export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, toZonedIso };
@@ -29,16 +30,7 @@ function normalizeUrlList(value) {
 }
 
 export function normalizeExternalEventUrl(value) {
-	const raw = safeTrim(value);
-	if (!raw || /\s/.test(raw)) return null;
-	try {
-		const parsed = new URL(raw);
-		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-		if (!parsed.hostname) return null;
-		return raw;
-	} catch {
-		return null;
-	}
+	return normalizeExternalRideUrl(value);
 }
 
 export function isValidExternalEventUrlInput(value) {
@@ -47,8 +39,19 @@ export function isValidExternalEventUrlInput(value) {
 	return normalizeExternalEventUrl(raw) !== null;
 }
 
+/**
+ * @param {unknown} rawUrl
+ * @returns {string | null}
+ */
 function sanitizeExtractedUrl(rawUrl) {
-	return normalizeExternalEventUrl(safeTrim(rawUrl).replace(/[.,;:]+$/, ''));
+	let candidate = safeTrim(rawUrl).replace(/[.,;:]+$/, '');
+	while (candidate.endsWith(')')) {
+		const openParens = (candidate.match(/\(/g) || []).length;
+		const closeParens = (candidate.match(/\)/g) || []).length;
+		if (closeParens <= openParens) break;
+		candidate = candidate.slice(0, -1).replace(/[.,;:]+$/, '');
+	}
+	return normalizeExternalEventUrl(candidate);
 }
 
 function humanizeMeetupSlug(slug) {
@@ -185,16 +188,36 @@ export function extractLegacyExternalRideMetadata(activity) {
  * @returns {{ external_event_url: string | null; external_organizer_name: string | null }}
  */
 export function resolveExternalRideMetadata(activity, rideDetails) {
+	const hasHost = Boolean(
+		safeTrim(activity?.host_user_id ?? activity?.hostUserId) ||
+		safeTrim(activity?.host_group_id ?? activity?.hostGroupId)
+	);
+
 	if (
 		rideDetails &&
 		typeof rideDetails === 'object' &&
-		('external_event_url' in rideDetails || 'external_organizer_name' in rideDetails)
+		('external_event_url' in rideDetails ||
+			'external_group_url' in rideDetails ||
+			'external_organizer_name' in rideDetails)
 	) {
+		const normalizedEventUrl = normalizeExternalEventUrl(rideDetails.external_event_url);
+		const normalizedGroupUrl = normalizeExternalEventUrl(rideDetails.external_group_url);
+		const normalizedOrganizer = safeTrim(rideDetails.external_organizer_name) || null;
+
+		if (!hasHost && !normalizedEventUrl && !normalizedGroupUrl) {
+			const legacy = extractLegacyExternalRideMetadata(activity);
+			return {
+				external_event_url: legacy.external_event_url,
+				external_organizer_name: normalizedOrganizer || legacy.external_organizer_name
+			};
+		}
+
 		return {
-			external_event_url: normalizeExternalEventUrl(rideDetails.external_event_url),
-			external_organizer_name: safeTrim(rideDetails.external_organizer_name) || null
+			external_event_url: normalizedEventUrl,
+			external_organizer_name: normalizedOrganizer
 		};
 	}
+
 	return extractLegacyExternalRideMetadata(activity);
 }
 

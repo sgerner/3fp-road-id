@@ -111,6 +111,11 @@ export function normalizeAssistantHref(raw) {
 		return cleanInternalPathCandidate(`${segment}${rest}`);
 	}
 
+	// Safe same-page fragment anchor: #ride-rsvp-actions, #unclaimed-heading
+	if (/^#[A-Za-z][A-Za-z0-9_-]{0,80}$/.test(candidate)) {
+		return candidate;
+	}
+
 	// Direct internal path: /roadid, /merch, /groups/madison-bikes-inc-madison-wi
 	if (candidate.startsWith('/')) {
 		return cleanInternalPathCandidate(candidate);
@@ -185,7 +190,7 @@ function isMalformedUrlDisplay(text) {
 }
 
 function renderAnchorTag(href, labelHtml) {
-	if (href.startsWith('/')) {
+	if (href.startsWith('/') || href.startsWith('#')) {
 		return `<a href="${escapeAssistantHtml(href)}" class="assistant-link">${labelHtml}</a>`;
 	}
 	return `<a href="${escapeAssistantHtml(href)}" class="assistant-link" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;

@@ -38,6 +38,7 @@
 		inferTbagSourceMediaPage,
 		tbagSourceMediaKey
 	} from '#lib/microsites/tempeBicycleActionGroup';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
 		THREE_FEET_LAWS,
@@ -468,16 +469,30 @@
 	async function scrollMicrositeLawIntoView(slug) {
 		if (!slug || typeof document === 'undefined') return;
 		await tick();
-		const el = document.getElementById(slug);
-		if (el) {
-			el.scrollIntoView({ block: 'start', behavior: 'auto' });
+		focusScrollTarget(slug, { behavior: 'instant' });
+		const restoreIfResetToBody = () => {
+			const active = document.activeElement;
+			if (!active || active === document.body || active === document.documentElement) {
+				focusScrollTarget(slug, { behavior: 'instant' });
+			}
+		};
+		if (typeof window !== 'undefined') {
+			window.requestAnimationFrame(restoreIfResetToBody);
+			if (document.readyState !== 'complete') {
+				window.addEventListener(
+					'load',
+					() => {
+						window.setTimeout(restoreIfResetToBody, 0);
+					},
+					{ once: true }
+				);
+			}
 		}
 	}
 	/**
-	 * @param {any} event
+	 * @param {string} nextQuery
 	 */
-	function handleMicrositeLawQueryInput(event) {
-		const nextQuery = event.currentTarget.value;
+	function updateMicrositeLawQuery(nextQuery) {
 		lawsQuery = nextQuery;
 		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
 			query: nextQuery,
@@ -491,6 +506,26 @@
 			expandedSlug: nextSlug
 		});
 		syncMicrositeLawUrl({ query: nextQuery, filter: lawsFilter, slug: nextSlug });
+	}
+	/**
+	 * @param {any} event
+	 */
+	function handleMicrositeLawQueryInput(event) {
+		updateMicrositeLawQuery(event.currentTarget.value);
+	}
+	function clearMicrositeLawQuery() {
+		updateMicrositeLawQuery('');
+	}
+	function resetMicrositeLawDirectoryFilters() {
+		lawsQuery = '';
+		lawsFilter = 'all';
+		expandedLawSlug = '';
+		openLawSlugs = computeDefaultOpenLawSlugs({
+			query: '',
+			filter: 'all',
+			expandedSlug: ''
+		});
+		syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
 	}
 	/**
 	 * @param {'all' | 'rule' | 'higher-standard' | 'no-specific-law'} nextFilter
@@ -1129,19 +1164,8 @@ HERO — cinematic cover with integrated CTAs
 								oninput={handleMicrositeLawQueryInput}
 							/>
 							{#if lawsQuery}
-								<button
-									type="button"
-									aria-label="Clear law search"
-									onclick={() => {
-										lawsQuery = '';
-										expandedLawSlug = '';
-										openLawSlugs = computeDefaultOpenLawSlugs({
-											query: '',
-											filter: lawsFilter,
-											expandedSlug: ''
-										});
-										syncMicrositeLawUrl({ query: '', filter: lawsFilter, slug: '' });
-									}}>×</button
+								<button type="button" aria-label="Clear law search" onclick={clearMicrositeLawQuery}
+									>×</button
 								>
 							{/if}
 						</label>
@@ -1247,17 +1271,7 @@ HERO — cinematic cover with integrated CTAs
 							<button
 								type="button"
 								class="btn preset-tonal-surface min-h-11"
-								onclick={() => {
-									lawsQuery = '';
-									lawsFilter = 'all';
-									expandedLawSlug = '';
-									openLawSlugs = computeDefaultOpenLawSlugs({
-										query: '',
-										filter: 'all',
-										expandedSlug: ''
-									});
-									syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
-								}}
+								onclick={resetMicrositeLawDirectoryFilters}
 							>
 								Show all states
 							</button>
@@ -2151,6 +2165,10 @@ SPONSORS — Community partners showcase
 		display: flex;
 		flex-direction: column;
 		gap: var(--ms-gap);
+	}
+	.microsite-page > section[id],
+	.law-entry {
+		scroll-margin-top: var(--microsite-header-offset, 6.25rem);
 	}
 	@media (min-width: 768px) {
 		.microsite-page {

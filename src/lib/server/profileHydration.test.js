@@ -108,6 +108,12 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 			customSmsPhone,
 			smsConsent,
 			smsRideReminders,
+			smsVolunteerReminders,
+			smsAdminMessages,
+			smsBikeValetMessages,
+			baselineSmsCategories,
+			saveError,
+			saveSuccess,
 			emergencyFullName,
 			emergencyPhone,
 			emergencyNameOverridden,
@@ -679,4 +685,159 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 		savedSnapshot,
 		'Workspace should be clean after unified save advances baseline'
 	);
+});
+
+test('gates SMS category switches and baselines on active status across initial hydration, server refresh, and non-SMS unified saves', async () => {
+	for (const inactiveStatus of ['paused', 'unsubscribed', 'blocked']) {
+		const seed = buildProfileServerSeed(
+			{
+				currentUser: { id: `user-${inactiveStatus}`, email: 'rider@3fp.org', user_metadata: {} },
+				profile: { full_name: 'Casey Rider', phone: '+14805550101', avatar_url: '', bio: '' },
+				hasSmsSubscription: true,
+				smsPreferences: {
+					phone: '+14805550101',
+					status: inactiveStatus,
+					ride_reminders: true,
+					volunteer_reminders: true,
+					admin_messages: true,
+					bike_valet_messages: true
+				}
+			},
+			{ resolveEmergencyIdentity: resolveEmergencyIdentityState }
+		);
+
+		assert.equal(seed.smsStatus, inactiveStatus);
+		assert.equal(seed.smsConsent, false);
+		assert.equal(seed.smsRideReminders, false);
+		assert.equal(seed.smsVolunteerReminders, false);
+		assert.equal(seed.smsAdminMessages, false);
+		assert.equal(seed.smsBikeValetMessages, false);
+		assert.deepEqual(seed.baselineSmsCategories, {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		});
+	}
+
+	/** @type {any} */
+	let submittedPayload = null;
+	const harness = createProfileRouteHarness(
+		{
+			currentUser: { id: 'user-stop-1', email: 'stop@3fp.org', user_metadata: {} },
+			profile: {
+				full_name: 'Riley Stop',
+				phone: '+14805550119',
+				avatar_url: '',
+				bio: 'Commuter'
+			},
+			roadIdProfile: {
+				user_id: 'user-stop-1',
+				full_name: null,
+				phone: null,
+				has_explicit_name: false,
+				has_explicit_phone: false,
+				blood_type: 'O+',
+				allergies: 'None known',
+				medication: 'None known'
+			},
+			hasSmsSubscription: true,
+			smsPreferences: {
+				phone: '+14805550119',
+				status: 'unsubscribed',
+				ride_reminders: true,
+				volunteer_reminders: true,
+				admin_messages: true,
+				bike_valet_messages: true
+			},
+			emergencyContacts: [],
+			linkedCodes: []
+		},
+		async (url, options = {}) => {
+			if (url.endsWith('/api/profile') && options.method === 'PUT') {
+				submittedPayload = JSON.parse(String(options.body));
+				return new Response(
+					JSON.stringify({
+						profile: {
+							full_name: 'Riley Stop',
+							phone: '+14805550119',
+							avatar_url: '',
+							bio: 'Commuter'
+						},
+						context: { location: '', interests: [], recommendation_focus: [] },
+						roadIdProfile: {
+							user_id: 'user-stop-1',
+							full_name: null,
+							phone: null,
+							has_explicit_name: false,
+							has_explicit_phone: false,
+							blood_type: 'O+',
+							allergies: 'Penicillin',
+							medication: 'None known'
+						},
+						safetyProfile: {
+							blood_type: 'O+',
+							allergies: 'Penicillin',
+							medication: 'None known'
+						},
+						emergencyContacts: [],
+						linkedCodes: [],
+						hasSmsSubscription: true,
+						smsPreferences: {
+							phone: '+14805550119',
+							status: 'unsubscribed',
+							ride_reminders: true,
+							volunteer_reminders: true,
+							admin_messages: true,
+							bike_valet_messages: true
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		}
+	);
+
+	const initial = harness.api.getState();
+	assert.equal(initial.smsConsent, false);
+	assert.equal(initial.smsRideReminders, false);
+	assert.equal(initial.smsVolunteerReminders, false);
+	assert.equal(initial.smsAdminMessages, false);
+	assert.equal(initial.smsBikeValetMessages, false);
+	assert.deepEqual(
+		{ ...initial.baselineSmsCategories },
+		{
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		}
+	);
+	assert.equal(initial.hasUnsavedChanges, false);
+
+	harness.api.setFields({ emergencyAllergies: 'Penicillin' });
+	await harness.api.saveProfile();
+
+	assert.ok(submittedPayload);
+	assert.equal(submittedPayload.sms.sms_consent, false);
+	assert.equal(submittedPayload.sms.ride_reminders, false);
+	assert.equal(submittedPayload.sms.volunteer_reminders, false);
+	assert.equal(submittedPayload.sms.admin_messages, false);
+	assert.equal(submittedPayload.sms.bike_valet_messages, false);
+
+	const afterSave = harness.api.getState();
+	assert.equal(afterSave.saveError, '');
+	assert.match(afterSave.saveSuccess, /saved/i);
+	assert.equal(afterSave.smsRideReminders, false);
+	assert.deepEqual(
+		{ ...afterSave.baselineSmsCategories },
+		{
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		}
+	);
+	assert.equal(afterSave.hasUnsavedChanges, false);
 });

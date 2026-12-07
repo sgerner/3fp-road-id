@@ -1,6 +1,7 @@
 <script>
 	import { beforeNavigate } from '$app/navigation';
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { guardUnsavedNavigation, replaceShallowQueryParam } from '#lib/client/navigation';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
@@ -11,6 +12,7 @@
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconGlobe from '@lucide/svelte/icons/earth';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
+	import IconLayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconPalette from '@lucide/svelte/icons/palette';
 	import IconRefresh from '@lucide/svelte/icons/refresh-cw';
@@ -151,6 +153,12 @@
 	/** @type {any} */
 	let canvasKey = $state(0);
 	/** @type {any} */
+	let emailCanvas = $state(null);
+	/** @type {any} */
+	let mobilePaletteOpen = $state(false);
+	/** @type {any} */
+	let mobilePaletteTrigger = $state(null);
+	/** @type {any} */
 	let savedSnapshot = $state(untrack(() => JSON.stringify(draft)));
 	/** @type {any} */
 	let scheduleAt = $state('');
@@ -242,10 +250,15 @@
 
 	/**
 	 * @param {any} view
+	 * @param {{ fromTablist?: boolean }} [options]
 	 */
-	function selectView(view) {
+	async function selectView(view, { fromTablist = false } = {}) {
 		activeView = view;
 		void replaceShallowQueryParam('view', view);
+		if (view === 'review' && !fromTablist) {
+			await tick();
+			focusScrollTarget('email-send-review-title');
+		}
 	}
 
 	function clearMessages() {
@@ -361,7 +374,9 @@
 		clearMessages();
 		if (blockingIssues.length) {
 			error = `Fix these before sending: ${blockingIssues.map((item) => item.label).join('; ')}.`;
-			selectView('review');
+			await selectView('review');
+			await tick();
+			focusScrollTarget('email-send-review-title');
 			return;
 		}
 		if (
@@ -683,7 +698,7 @@
 			ariaLabel="Newsletter workspace views"
 			value={activeView}
 			values={viewIds}
-			onSelect={selectView}
+			onSelect={(nextView) => selectView(nextView, { fromTablist: true })}
 			class="grid grid-cols-2 gap-1 sm:grid-cols-5"
 		>
 			{#each views as view}
@@ -852,6 +867,9 @@
 
 		<div class="card preset-outlined-surface-200-800 overflow-hidden">
 			{#key canvasKey}<GroupEmailCanvas
+					bind:this={emailCanvas}
+					bind:mobilePaletteOpen
+					externalMobilePaletteTrigger={mobilePaletteTrigger || true}
 					blocks={draft.blocks}
 					brand={draft.brand}
 					groupName={group.name}
@@ -860,23 +878,35 @@
 				/>{/key}
 		</div>
 		<div class="card preset-tonal-surface sticky bottom-3 z-20 p-3 shadow-xl">
-			<ManageActionRow>
-				{#snippet lead()}
+			<ManageActionRow align="between">
+				<div class="hidden min-w-[min(100%,11rem)] flex-1 sm:block">
 					<p class="m-0 text-sm font-semibold">
 						{dirty ? 'Unsaved changes' : currentCampaignId ? 'Draft saved' : 'New email'}
 					</p>
 					<p class="m-0 text-xs opacity-60">
 						{draft.blocks.length} blocks · {selectedAudienceCount.toLocaleString()} recipients
 					</p>
-				{/snippet}
-				<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
-					><IconSave class="h-4 w-4" /> Save</button
-				>
-				<button
-					class="btn preset-filled-primary-500"
-					type="button"
-					onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
-				>
+				</div>
+				<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+					<button
+						bind:this={mobilePaletteTrigger}
+						class="btn preset-tonal-surface xl:hidden"
+						type="button"
+						onclick={(event) => emailCanvas?.openMobilePalette(event.currentTarget)}
+						aria-expanded={mobilePaletteOpen}
+						aria-controls="email-content-library"
+					>
+						<IconLayoutGrid class="h-4 w-4" /> Add content
+					</button>
+					<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
+						><IconSave class="h-4 w-4" /> Save</button
+					>
+					<button
+						class="btn preset-filled-primary-500"
+						type="button"
+						onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
+					>
+				</div>
 			</ManageActionRow>
 		</div>
 	</TabPanelShell>
@@ -899,7 +929,11 @@
 					{draft.preheader || 'Your inbox preview will appear here.'}
 				</p>
 			</div>
-			<iframe class="min-h-[48rem] w-full" title="Email preview" sandbox="" srcdoc={previewHtml}
+			<iframe
+				class="h-60 min-h-60 w-full sm:h-80 sm:min-h-80 xl:h-auto xl:min-h-[48rem]"
+				title="Email preview"
+				sandbox=""
+				srcdoc={previewHtml}
 			></iframe>
 		</div>
 		<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-send-review-title">
@@ -1252,7 +1286,7 @@
 				<ManageActionRow>
 					{#snippet lead()}
 						<label
-							class="text-surface-50 flex cursor-pointer items-center gap-2.5 text-sm select-none"
+							class="text-surface-50 flex min-h-11 cursor-pointer items-center gap-2.5 py-2 text-sm select-none"
 						>
 							<input
 								class="checkbox border-surface-400 bg-surface-950 checked:border-secondary-500 checked:bg-secondary-500 border-2"

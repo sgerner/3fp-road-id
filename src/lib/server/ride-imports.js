@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { uploadCanonicalMediaAsset } from './mediaAssets.js';
 import { inferRideCountry } from './proximity.js';
 import {
@@ -400,15 +401,19 @@ const GENERIC_LINK_LABELS = new Set([
 ]);
 
 function normalizeExternalEventUrl(value) {
-	const raw = safeTrim(value);
-	if (!raw || /\s/.test(raw)) return null;
+	return normalizeExternalRideUrl(value);
+}
+
+/**
+ * @param {string} url
+ * @returns {boolean}
+ */
+function isAggregatorListingUrl(url) {
 	try {
-		const parsed = new URL(raw);
-		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-		if (!parsed.hostname) return null;
-		return raw;
+		const host = new URL(url).hostname.toLowerCase();
+		return host === 'weeklyrides.com' || host.endsWith('.weeklyrides.com');
 	} catch {
-		return null;
+		return false;
 	}
 }
 
@@ -416,10 +421,10 @@ function extractExternalEventUrl(event) {
 	const explicit = normalizeExternalEventUrl(
 		event?.externalEventUrl ?? event?.external_event_url ?? null
 	);
-	if (explicit) return explicit;
+	if (explicit && isExternalRegistrationUrl(explicit)) return explicit;
 	for (const link of Array.isArray(event?.links) ? event.links : []) {
 		const candidate = normalizeExternalEventUrl(link?.url);
-		if (candidate) return candidate;
+		if (candidate && isExternalRegistrationUrl(candidate)) return candidate;
 	}
 	return null;
 }
@@ -429,19 +434,39 @@ function extractExternalEventUrl(event) {
  * @param {string | null} [primaryEventUrl]
  */
 function extractExternalGroupUrl(event, primaryEventUrl = null) {
-	const explicit = normalizeExternalEventUrl(
+	const primaryLower = safeTrim(primaryEventUrl).toLowerCase();
+
+	const explicitGroup = normalizeExternalEventUrl(
 		event?.externalGroupUrl ?? event?.external_group_url ?? null
 	);
-	if (explicit && explicit.toLowerCase() !== safeTrim(primaryEventUrl).toLowerCase()) {
-		return explicit;
+	if (explicitGroup && explicitGroup.toLowerCase() !== primaryLower) {
+		return explicitGroup;
 	}
+
+	const explicitEvent = normalizeExternalEventUrl(
+		event?.externalEventUrl ?? event?.external_event_url ?? null
+	);
+	if (
+		explicitEvent &&
+		!isExternalRegistrationUrl(explicitEvent) &&
+		explicitEvent.toLowerCase() !== primaryLower
+	) {
+		return explicitEvent;
+	}
+
+	/** @type {string | null} */
+	let fallbackAggregatorCandidate = null;
 	for (const link of Array.isArray(event?.links) ? event.links : []) {
 		const candidate = normalizeExternalEventUrl(link?.url);
-		if (candidate && candidate.toLowerCase() !== safeTrim(primaryEventUrl).toLowerCase()) {
+		if (!candidate || candidate.toLowerCase() === primaryLower) continue;
+		if (!isAggregatorListingUrl(candidate)) {
 			return candidate;
 		}
+		if (!fallbackAggregatorCandidate) {
+			fallbackAggregatorCandidate = candidate;
+		}
 	}
-	return null;
+	return fallbackAggregatorCandidate;
 }
 
 function extractExternalOrganizerName(event) {

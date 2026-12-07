@@ -3,6 +3,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconMinimize2 from '@lucide/svelte/icons/minimize-2';
 	import IconX from '@lucide/svelte/icons/x';
@@ -615,12 +616,13 @@
 
 	function resolveCanvasSafeBounds(
 		canvasEl: HTMLElement,
-		canvasRect: Pick<DOMRectReadOnly, 'left' | 'width'>,
+		canvasRect: Pick<DOMRectReadOnly, 'left' | 'top' | 'width'>,
 		canvasTop: number,
 		pad: number,
 		options: {
 			avoidControls: boolean;
 			avoidPanToggle: boolean;
+			headerObstruction?: number;
 			visibleBand?: { visibleTop: number; visibleBottom: number };
 			canvasHeight?: number;
 		}
@@ -654,18 +656,27 @@
 		let top = visibleTop - canvasTop + pad;
 		const bottom = visibleBottom - canvasTop - pad;
 		if (options.avoidControls && options.avoidPanToggle) {
-			const shellEl = canvasEl.closest('.accessible-map-shell');
+			const shellEl = canvasEl.closest<HTMLElement>('.accessible-map-shell');
 			const panToggleEl = shellEl?.querySelector<HTMLElement>('.map-pan-toggle');
 			if (panToggleEl) {
 				const pr = panToggleEl.getBoundingClientRect();
-				if (pr.width > 0 && pr.height > 0 && pr.bottom > visibleTop) {
-					const belowPanToggle = Math.ceil(pr.bottom - canvasTop + pad);
-					if (bottom >= belowPanToggle) {
-						top = Math.max(top, belowPanToggle);
-					} else {
-						const leftOfPanToggle = Math.floor(pr.left - canvasRect.left - pad);
-						if (leftOfPanToggle >= left) {
-							right = Math.min(right, leftOfPanToggle);
+				if (pr.width > 0 && pr.height > 0) {
+					const currentTopObstruction =
+						parseFloat(shellEl?.style.getPropertyValue('--map-top-obstruction') || '0') || 0;
+					const basePanBottomInCanvas = pr.bottom - canvasRect.top - currentTopObstruction;
+					const inDialog = Boolean(shellEl?.closest('[role="dialog"]'));
+					const headerObs = !inDialog ? (options.headerObstruction ?? 0) : 0;
+					const nextTopObstruction = headerObs > 0 ? Math.max(0, headerObs - canvasTop) : 0;
+					const finalPanBottom = canvasTop + basePanBottomInCanvas + nextTopObstruction;
+					if (finalPanBottom > visibleTop) {
+						const belowPanToggle = Math.ceil(finalPanBottom - canvasTop + pad);
+						if (bottom >= belowPanToggle) {
+							top = Math.max(top, belowPanToggle);
+						} else {
+							const leftOfPanToggle = Math.floor(pr.left - canvasRect.left - pad);
+							if (leftOfPanToggle >= left) {
+								right = Math.min(right, leftOfPanToggle);
+							}
 						}
 					}
 				}
@@ -879,11 +890,11 @@
 			!options.focusingActions && shouldKeepFocusedPinVisible(surface, itemId);
 		const isSheetSticky = window.getComputedStyle(sheetEl).position === 'sticky';
 
-		const headerObstruction = getStickyHeaderObstruction(vh, keepFocusedPinVisible);
+		const headerObstruction = getStickyHeaderObstruction(vh, true);
 		const topClearance = headerObstruction + 8;
 
-		const attrHeight = getAttributionHeight(canvasEl, keepFocusedPinVisible);
-		const pad = getViewportPadding(keepFocusedPinVisible);
+		const attrHeight = getAttributionHeight(canvasEl, true);
+		const pad = getViewportPadding(true);
 		const minHeadroom = Math.min(88, Math.floor(canvasRect.height * 0.35));
 		let requestedScrollDelta = 0;
 
@@ -918,6 +929,13 @@
 				requestedScrollDelta = Math.floor(targetRect.top - topClearance);
 			}
 		} else if (
+			isSheetSticky &&
+			headerObstruction > 0 &&
+			canvasRect.top < topClearance &&
+			sheetRect.height <= vh - topClearance
+		) {
+			requestedScrollDelta = Math.floor(canvasRect.top - topClearance);
+		} else if (
 			sheetRect.bottom > vh ||
 			(isSheetSticky &&
 				sheetRect.top - Math.max(headerObstruction, canvasRect.top) < minHeadroom &&
@@ -931,7 +949,12 @@
 							Math.max(0, canvasRect.top - (vh - sheetRect.height - minHeadroom))
 						)
 					: 0;
-			requestedScrollDelta = Math.ceil(Math.max(scrollForBottom, scrollForHeadroom));
+			const rawDownwardDelta = Math.max(scrollForBottom, scrollForHeadroom);
+			requestedScrollDelta = Math.ceil(
+				isSheetSticky && sheetRect.height <= vh - topClearance
+					? Math.min(Math.max(0, canvasRect.top - topClearance), rawDownwardDelta)
+					: rawDownwardDelta
+			);
 		} else if (sheetRect.top < headerObstruction) {
 			requestedScrollDelta = Math.floor(sheetRect.top - topClearance);
 		}
@@ -961,8 +984,9 @@
 			attrHeight
 		);
 		const safeBounds = resolveCanvasSafeBounds(canvasEl, canvasRect, finalCanvasTop, pad, {
-			avoidControls: keepFocusedPinVisible,
-			avoidPanToggle: false,
+			avoidControls: true,
+			avoidPanToggle: isCoarsePointer,
+			headerObstruction,
 			visibleBand
 		});
 		panPointIntoSafeBounds(surface, lat, lng, safeBounds, keepFocusedPinVisible || reducedMotion);
@@ -1047,7 +1071,8 @@
 
 		const safeBounds = resolveCanvasSafeBounds(canvasEl, canvasRect, canvasRect.top, pad, {
 			avoidControls: true,
-			avoidPanToggle: false,
+			avoidPanToggle: isCoarsePointer,
+			headerObstruction,
 			visibleBand
 		});
 		panPointIntoSafeBounds(surface, lat, lng, safeBounds, true);
@@ -1289,13 +1314,13 @@
 		announceKey={!expanded || panelId === modalInspectorId ? mapStatusKey : ''}
 	/>
 	{#if selectedItem}
-		<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+		<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
 			<div class="min-w-0 flex-1">
-				<div class="flex flex-wrap items-center gap-2">
+				<div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
 					<span
 						class={variant === 'widget'
 							? 'widget-inspector-eyebrow'
-							: 'text-primary-500 text-xs font-black tracking-[0.2em] uppercase'}
+							: 'text-primary-500 text-[11px] font-black tracking-[0.2em] uppercase sm:text-xs'}
 					>
 						Selected {itemNounSingular}
 					</span>
@@ -1303,7 +1328,7 @@
 						<span
 							class={variant === 'widget'
 								? 'widget-inspector-badge'
-								: 'bg-primary-500 text-surface-950 px-2 py-0.5 text-[11px] font-black tracking-[0.14em] uppercase'}
+								: 'bg-primary-500 text-surface-950 px-1.5 py-0.5 text-[10px] font-black tracking-[0.14em] uppercase sm:px-2 sm:text-[11px]'}
 						>
 							{selectedItem.badge}
 						</span>
@@ -1312,7 +1337,7 @@
 				<h3
 					class={variant === 'widget'
 						? 'widget-inspector-title'
-						: 'text-surface-50! m-0 mt-1 text-xl leading-tight font-black uppercase italic'}
+						: 'text-surface-50! m-0 mt-0.5 text-base leading-snug font-black uppercase italic sm:mt-1 sm:text-xl sm:leading-tight'}
 				>
 					{selectedItem.title}
 				</h3>
@@ -1320,32 +1345,62 @@
 					<p
 						class={variant === 'widget'
 							? 'widget-inspector-sub'
-							: 'text-primary-500 m-0 mt-1 text-xs font-bold tracking-wide uppercase'}
+							: 'text-primary-500 m-0 mt-0.5 text-xs font-bold tracking-wide uppercase sm:mt-1'}
 					>
 						{selectedItem.subtitle}
 					</p>
 				{/if}
 				{#if selectedItem.meta}
+					{#key selectedItem.id}
+						<details
+							data-inspector-meta-details
+							class={variant === 'widget'
+								? 'widget-inspector-meta-details group sm:hidden'
+								: 'group mt-0.5 sm:hidden'}
+						>
+							<summary
+								class={variant === 'widget'
+									? 'widget-inspector-meta-summary'
+									: 'text-surface-300 hover:text-primary-500 inline-flex min-h-6 cursor-pointer list-none items-center gap-1 py-0.5 text-xs font-bold tracking-wider uppercase select-none'}
+							>
+								<span>More details</span>
+								<IconChevronDown
+									class="h-3.5 w-3.5 shrink-0 group-open:rotate-180 motion-safe:transition-transform"
+									aria-hidden="true"
+								/>
+							</summary>
+							<p
+								class={variant === 'widget'
+									? 'widget-inspector-meta'
+									: 'text-surface-300 m-0 mt-0.5 text-xs leading-snug'}
+							>
+								{selectedItem.meta}
+							</p>
+						</details>
+					{/key}
 					<p
 						class={variant === 'widget'
-							? 'widget-inspector-meta'
-							: 'text-surface-300 m-0 mt-1 text-sm'}
+							? 'widget-inspector-meta hidden sm:block'
+							: 'text-surface-300 m-0 mt-1 hidden text-sm sm:block'}
 					>
 						{selectedItem.meta}
 					</p>
 				{/if}
 			</div>
 
-			<div data-inspector-actions class="flex shrink-0 flex-wrap items-center gap-2 pt-1 sm:pt-0">
+			<div
+				data-inspector-actions
+				class="flex shrink-0 flex-nowrap items-center gap-2 pt-0.5 sm:pt-0"
+			>
 				<a
 					href={selectedItem.href}
 					target={selectedItem.external ? '_blank' : undefined}
 					rel={selectedItem.external ? 'noopener noreferrer' : undefined}
 					class={variant === 'widget'
-						? 'widget-inspector-cta'
-						: 'bg-primary-500 text-surface-950 hover:bg-surface-50 focus-visible:outline-surface-50 inline-flex min-h-9 items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
+						? 'widget-inspector-cta min-w-0 flex-1 sm:flex-initial'
+						: 'bg-primary-500 text-surface-950 hover:bg-surface-50 focus-visible:outline-surface-50 inline-flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-initial sm:gap-2 sm:px-4 sm:tracking-[0.14em] pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
 				>
-					<span>{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
+					<span class="truncate">{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
 					{#if selectedItem.external}
 						<IconArrowUpRight class="h-4 w-4 shrink-0" aria-hidden="true" />
 					{:else}
@@ -1355,12 +1410,12 @@
 				<button
 					type="button"
 					class={variant === 'widget'
-						? 'widget-inspector-clear'
-						: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
+						? 'widget-inspector-clear shrink-0'
+						: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
 					aria-label={`Clear selected ${itemNounSingular}: ${selectedItem.title}`}
 					onclick={() => clearSelection(surfaceMode)}
 				>
-					<IconX class="h-3.5 w-3.5" aria-hidden="true" />
+					<IconX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					<span>Clear</span>
 				</button>
 			</div>
@@ -1369,21 +1424,23 @@
 			data-inspector-keyboard-hint
 			class={variant === 'widget'
 				? 'widget-inspector-kbd-hint'
-				: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
+				: 'text-surface-300 border-surface-800 m-0 mt-2 border-t pt-2 text-xs pointer-coarse:hidden'}
 		>
 			{surfaceMode === 'modal'
 				? 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit the expanded map.'
 				: 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit map markers.'}
 		</p>
 	{:else}
-		<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="flex flex-wrap items-center justify-between gap-1 sm:gap-2">
 			<p
 				class={variant === 'widget'
 					? 'widget-inspector-idle'
-					: 'text-surface-300 m-0 flex items-center gap-2 text-sm font-medium'}
+					: 'text-surface-300 m-0 flex items-center gap-1.5 text-xs leading-snug font-medium sm:gap-2 sm:text-sm'}
 			>
 				<IconMapPin
-					class={variant === 'widget' ? 'h-4 w-4 shrink-0' : 'text-primary-500 h-4 w-4 shrink-0'}
+					class={variant === 'widget'
+						? 'h-4 w-4 shrink-0'
+						: 'text-primary-500 h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4'}
 					aria-hidden="true"
 				/>
 				<span>{validItems.length > 0 ? resolvedIdlePrompt : resolvedEmptyMessage}</span>
@@ -1391,7 +1448,7 @@
 			<span
 				class={variant === 'widget'
 					? 'widget-inspector-count'
-					: 'text-surface-300 text-xs font-bold tracking-[0.16em] uppercase tabular-nums'}
+					: 'text-surface-300 text-[11px] font-bold tracking-[0.16em] uppercase tabular-nums sm:text-xs'}
 			>
 				{validItems.length} mapped {validItems.length === 1 ? itemNounSingular : itemNounPlural}
 			</span>
@@ -1401,7 +1458,7 @@
 				data-inspector-keyboard-hint
 				class={variant === 'widget'
 					? 'widget-inspector-kbd-hint'
-					: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
+					: 'text-surface-300 border-surface-800 m-0 mt-2 border-t pt-2 text-xs pointer-coarse:hidden'}
 			>
 				{surfaceMode === 'modal'
 					? 'Keyboard: Press Enter on a pin to jump to actions; press Escape to return to the pin or exit the expanded map.'
@@ -1412,7 +1469,7 @@
 			<p
 				class={variant === 'widget'
 					? 'widget-inspector-hint'
-					: 'text-surface-300 border-surface-800 m-0 mt-2.5 border-t pt-2 text-xs'}
+					: `text-surface-300 border-surface-800 m-0 mt-1.5 border-t pt-1.5 text-xs sm:mt-2.5 sm:pt-2${surfaceMode === 'modal' && validItems.length > 0 ? ' max-sm:hidden' : ''}`}
 			>
 				{footerHint}
 			</p>
@@ -1441,7 +1498,7 @@
 				? selectedItem
 					? 'widget-map-inspector widget-map-inspector-anchored'
 					: 'widget-map-inspector'
-				: `bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6${selectedItem ? ' inline-inspector-anchored sticky bottom-0 z-[1050]' : ''}`}
+				: `bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-3.5 py-2.5 sm:px-6 sm:py-4${selectedItem ? ' inline-inspector-anchored sticky bottom-0 z-[1050]' : ''}`}
 		>
 			{@render selectionPanelContent('inline', inlineInspectorId)}
 		</div>
@@ -1449,7 +1506,7 @@
 </AccessibleMapShell>
 
 {#if expandable && expanded}
-	<div class="fixed inset-0 z-[1300] flex items-center justify-center p-2 sm:p-4">
+	<div class="fixed inset-0 z-[1300] flex items-center justify-center p-1 sm:p-4">
 		<div aria-hidden="true" class="fixed inset-0 bg-black/80" onclick={closeExpandedModal}></div>
 		<div
 			bind:this={dialogEl}
@@ -1457,25 +1514,25 @@
 			aria-modal="true"
 			aria-labelledby={modalTitleId}
 			tabindex="-1"
-			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[94dvh] max-h-[94dvh] w-[min(96vw,84rem)] flex-col overflow-hidden border-t-4 p-0"
+			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[98dvh] max-h-[98dvh] w-[min(98vw,84rem)] flex-col overflow-hidden border-t-4 p-0 sm:h-[94dvh] sm:max-h-[94dvh] sm:w-[min(96vw,84rem)]"
 		>
 			<div
-				class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 px-4 py-2 sm:gap-3 sm:px-5 sm:py-3.5"
+				class="bg-surface-900 border-surface-800 flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b-2 px-3 py-1.5 sm:gap-3 sm:px-5 sm:py-3.5"
 			>
 				<h2
 					id={modalTitleId}
-					class="text-surface-50! m-0 text-base leading-tight font-black uppercase italic sm:text-xl sm:leading-none"
+					class="text-surface-50! m-0 min-w-0 flex-1 truncate text-sm leading-tight font-black uppercase italic sm:text-xl sm:leading-none"
 				>
 					{expandedTitle}
 				</h2>
 				<button
 					bind:this={modalCloseBtn}
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition sm:gap-2 sm:px-4 sm:py-2 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeExpandedModal}
 				>
-					<IconMinimize2 class="h-4 w-4" aria-hidden="true" />
-					<span>Close Expanded Map</span>
+					<IconMinimize2 class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Close <span class="sr-only sm:not-sr-only">Expanded Map</span></span>
 				</button>
 			</div>
 
@@ -1502,7 +1559,7 @@
 					class={`relative z-10 shrink-0 ${
 						variant === 'widget'
 							? 'widget-map-inspector'
-							: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'
+							: `bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-3.5 ${selectedItem ? 'py-2.5' : 'py-2'} sm:px-6 sm:py-4`
 					}`}
 				>
 					{@render selectionPanelContent('modal', modalInspectorId)}
@@ -1572,6 +1629,30 @@
 		color: var(--widget-text-muted, #5a6a85);
 	}
 
+	.widget-inspector-meta-details {
+		margin: 0.15rem 0 0;
+	}
+
+	.widget-inspector-meta-summary {
+		display: inline-flex;
+		min-height: 24px;
+		align-items: center;
+		gap: 0.25rem;
+		padding: 0.1rem 0;
+		font-size: 0.72rem;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--widget-text-muted, #5a6a85);
+		cursor: pointer;
+		user-select: none;
+		list-style: none;
+	}
+
+	.widget-inspector-meta-summary::-webkit-details-marker {
+		display: none;
+	}
+
 	.widget-inspector-cta {
 		display: inline-flex;
 		min-height: 34px;
@@ -1620,6 +1701,10 @@
 		.widget-inspector-clear {
 			min-height: 44px;
 			min-width: 44px;
+		}
+
+		.widget-inspector-kbd-hint {
+			display: none;
 		}
 	}
 

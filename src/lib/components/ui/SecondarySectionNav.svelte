@@ -5,7 +5,10 @@
 	 *   href: string,
 	 *   icon?: import('svelte').Component<any>,
 	 *   tone?: string,
-	 *   match?: string
+	 *   match?: string,
+	 *   disabled?: boolean,
+	 *   disabledTitle?: string,
+	 *   title?: string
 	 * }} SecondaryNavItem
 	 */
 
@@ -21,7 +24,7 @@
 	let { title, ariaLabel, sections = [], pathname = '', hideOnMobile = false } = $props();
 
 	function isActive(item) {
-		if (!item?.href) return false;
+		if (!item?.href || item?.disabled) return false;
 		if (item.match === 'prefix') {
 			return pathname === item.href || pathname.startsWith(`${item.href}/`);
 		}
@@ -31,6 +34,9 @@
 	function itemClass(item) {
 		const base =
 			'inline-flex min-h-11 min-w-11 max-w-full shrink-0 items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline motion-safe:transition';
+		if (item?.disabled) {
+			return `${base} border-surface-500 text-surface-300 cursor-not-allowed border-2 border-dashed select-none`;
+		}
 		if (isActive(item)) {
 			return `${base} bg-primary-500 text-surface-950`;
 		}
@@ -46,7 +52,9 @@
 	const activeScrollKey = $derived(
 		`${pathname}::${(sections ?? [])
 			.flatMap((section) => section?.items ?? [])
-			.map((item) => `${item?.href ?? ''}:${isActive(item) ? '1' : '0'}`)
+			.map(
+				(item) => `${item?.href ?? ''}:${isActive(item) ? '1' : '0'}:${item?.disabled ? 'd' : 'e'}`
+			)
 			.join('|')}`
 	);
 
@@ -92,18 +100,32 @@
 </script>
 
 {#snippet navItems(items, labelClass)}
-	{#each items as item (item.href)}
-		<a
-			href={item.href}
-			class={itemClass(item)}
-			aria-current={isActive(item) ? 'page' : undefined}
-			title={item.label}
-		>
-			{#if item.icon}
-				<item.icon class="h-3.5 w-3.5 shrink-0" />
-			{/if}
-			<span class="block {labelClass}">{item.label}</span>
-		</a>
+	{#each items as item (item.href || item.label)}
+		{#if item.disabled}
+			<span
+				role="link"
+				aria-disabled="true"
+				class={itemClass(item)}
+				title={item.disabledTitle || item.title || item.label}
+			>
+				{#if item.icon}
+					<item.icon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				{/if}
+				<span class="block {labelClass}">{item.label}</span>
+			</span>
+		{:else}
+			<a
+				href={item.href}
+				class={itemClass(item)}
+				aria-current={isActive(item) ? 'page' : undefined}
+				title={item.title || item.label}
+			>
+				{#if item.icon}
+					<item.icon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				{/if}
+				<span class="block {labelClass}">{item.label}</span>
+			</a>
+		{/if}
 	{/each}
 {/snippet}
 
