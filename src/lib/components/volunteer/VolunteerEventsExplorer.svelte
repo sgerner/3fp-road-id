@@ -496,7 +496,7 @@
 	]);
 </script>
 
-<div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-hidden">
+<div class="volunteer-hub-page -m-4 flex w-full flex-col overflow-x-clip">
 	<!-- HERO -->
 	{#if showHero && !scopedClub}
 		<section

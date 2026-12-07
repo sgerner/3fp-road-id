@@ -10,6 +10,7 @@ import {
 	isCommercialRideTour,
 	isCorruptedLocationName,
 	isNonCyclingRideEvent,
+	isNonCyclingWorkout,
 	isUsRideTimezone,
 	projectLoadedRideRecord,
 	projectRideReadFields,
@@ -335,6 +336,59 @@ test('projectLoadedRideRecord treats occurrence coordinates as an atomic pair an
 
 	assert.equal(projected.occurrences[3].start_latitude, 33.4596);
 	assert.equal(projected.occurrences[3].start_longitude, -111.9487);
+});
+
+test('isCommercialRideTour catches bracketed multi-day tours and isNonCyclingWorkout excludes triathlon/swim/run workouts while preserving cycling rides', () => {
+	assert.equal(
+		isCommercialRideTour({
+			title: 'Thai Culture Curry [8 Days]',
+			summary: 'Scenic cultural ride through northern Thailand.'
+		}),
+		true
+	);
+	assert.equal(
+		isCommercialRideTour({
+			title: 'Blue Ridge Parkway (5 Days)',
+			summary: 'Guided multi-day ride.'
+		}),
+		true
+	);
+	assert.equal(
+		isCommercialRideTour({
+			title: 'Summer Night Ride [2 Hours]',
+			summary: 'Evening social loop.'
+		}),
+		false
+	);
+
+	assert.equal(
+		isNonCyclingWorkout({
+			title: 'TCSD Beginner Triathlon Workout',
+			summary: 'Weekly multisport brick and swim practice.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingWorkout({
+			title: 'Tuesday Morning Track Workout',
+			summary: 'Interval running session on the oval.'
+		}),
+		true
+	);
+	assert.equal(
+		isNonCyclingWorkout({
+			title: 'Weekly Tuesday evening training ride',
+			summary: '24-mile road pace line.'
+		}),
+		false
+	);
+	assert.equal(
+		isNonCyclingWorkout({
+			title: 'Phoenix Social Bike Ride',
+			summary: 'Casual no-drop evening ride.'
+		}),
+		false
+	);
 });
 
 test('isNonCyclingRideEvent blocks pure non-cycling sports and standalone trail workdays while preserving multi-sport cycling events', () => {

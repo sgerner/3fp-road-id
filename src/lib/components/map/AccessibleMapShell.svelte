@@ -80,6 +80,8 @@
 	let leafletRef = $state<LeafletModule | null>(null);
 	let isTouchDevice = $state(false);
 	let showGestureHint = $state(false);
+	let topObstructionPx = $state(0);
+	let bottomObstructionPx = $state(0);
 	let hintTimer: ReturnType<typeof setTimeout> | undefined;
 	let decorativeMarker: LeafletMarkerInstance | null = null;
 	let readyCleanup: void | (() => void);
@@ -106,11 +108,79 @@
 	}
 
 	function triggerGestureHint() {
+		syncShellObstructions();
 		clearTimeout(hintTimer);
 		showGestureHint = true;
 		hintTimer = setTimeout(() => {
 			showGestureHint = false;
 		}, 1800);
+	}
+
+	function syncShellObstructions() {
+		if (typeof window === 'undefined' || !shellEl || !mapEl) return;
+		const canvasRect = mapEl.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) {
+			if (topObstructionPx !== 0) topObstructionPx = 0;
+			if (bottomObstructionPx !== 0) bottomObstructionPx = 0;
+			return;
+		}
+
+		let nextTop = 0;
+		if (!shellEl.closest('[role="dialog"]')) {
+			const appHeader = document.querySelector('.app-header');
+			if (appHeader instanceof HTMLElement) {
+				const headerPos = window.getComputedStyle(appHeader).position;
+				if (headerPos === 'sticky' || headerPos === 'fixed') {
+					const headerBottom = Math.max(0, appHeader.getBoundingClientRect().bottom);
+					const rawTopOverlap = Math.max(0, Math.ceil(headerBottom - canvasRect.top));
+					if (rawTopOverlap > 0) {
+						let maxControlSpan = 0;
+						const leafletTopEl = mapEl.querySelector<HTMLElement>('.leaflet-top');
+						if (leafletTopEl) {
+							const ltTop = leafletTopEl.getBoundingClientRect().top;
+							for (const ctrl of leafletTopEl.querySelectorAll<HTMLElement>('.leaflet-control')) {
+								const ctrlRect = ctrl.getBoundingClientRect();
+								if (ctrlRect.height > 0) {
+									maxControlSpan = Math.max(maxControlSpan, Math.ceil(ctrlRect.bottom - ltTop));
+								}
+							}
+						}
+						const panToggleEl = shellEl.querySelector<HTMLElement>('.map-pan-toggle');
+						if (panToggleEl) {
+							const panRect = panToggleEl.getBoundingClientRect();
+							if (panRect.height > 0) {
+								maxControlSpan = Math.max(maxControlSpan, 10 + Math.ceil(panRect.height));
+							}
+						}
+						if (maxControlSpan <= 0) {
+							maxControlSpan = isTouchDevice ? 102 : 76;
+						}
+						const attrEl = mapEl.querySelector<HTMLElement>('.leaflet-control-attribution');
+						const attrRect = attrEl?.getBoundingClientRect();
+						const attrTopInCanvas =
+							attrRect && attrRect.height > 0
+								? Math.max(0, Math.floor(attrRect.top - canvasRect.top))
+								: Math.max(0, Math.floor(canvasRect.height - 24));
+						const maxTopObstruction = Math.max(0, attrTopInCanvas - maxControlSpan - 4);
+						nextTop = Math.min(rawTopOverlap, maxTopObstruction);
+					}
+				}
+			}
+		}
+
+		let nextBottom = 0;
+		const inspectorEl = shellEl.querySelector<HTMLElement>('[data-map-inspector]');
+		if (inspectorEl) {
+			const ir = inspectorEl.getBoundingClientRect();
+			if (ir.height > 0 && ir.top < canvasRect.bottom && ir.bottom > canvasRect.top) {
+				const rawBottomOverlap = Math.max(0, Math.ceil(canvasRect.bottom - ir.top));
+				const maxBottomObstruction = Math.max(0, Math.floor(canvasRect.height - nextTop - 64));
+				nextBottom = Math.min(rawBottomOverlap, maxBottomObstruction);
+			}
+		}
+
+		if (topObstructionPx !== nextTop) topObstructionPx = nextTop;
+		if (bottomObstructionPx !== nextBottom) bottomObstructionPx = nextBottom;
 	}
 
 	function isInteractiveControlTarget(target: EventTarget | null): boolean {
@@ -390,10 +460,13 @@
 					resizeObserver = new ResizeObserver(() => {
 						if (!cancelled) {
 							createdMap.invalidateSize();
+							syncShellObstructions();
 						}
 					});
 					resizeObserver.observe(mapEl);
 				}
+
+				syncShellObstructions();
 
 				const prevCleanup = readyCleanup;
 				readyCleanup = () => {
@@ -426,6 +499,59 @@
 
 	$effect(() => {
 		syncCooperativeState(mapInstance, cooperativeGestures, singleFingerPan, isTouchDevice);
+	});
+
+	$effect(() => {
+		void mapInstance;
+		void isTouchDevice;
+		void cooperativeGestures;
+		void singleFingerPan;
+		void showGestureHint;
+		syncShellObstructions();
+	});
+
+	onMount(() => {
+		if (!browser) return;
+		const handleViewportChange = () => {
+			syncShellObstructions();
+		};
+		window.addEventListener('scroll', handleViewportChange, { passive: true, capture: true });
+		window.addEventListener('resize', handleViewportChange, { passive: true });
+
+		let obstructionResizeObserver: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			obstructionResizeObserver = new ResizeObserver(handleViewportChange);
+			if (shellEl) obstructionResizeObserver.observe(shellEl);
+			if (mapEl) obstructionResizeObserver.observe(mapEl);
+			const appHeader = document.querySelector('.app-header');
+			if (appHeader instanceof HTMLElement) {
+				obstructionResizeObserver.observe(appHeader);
+			}
+			const inspectorEl = shellEl?.querySelector<HTMLElement>('[data-map-inspector]');
+			if (inspectorEl) {
+				obstructionResizeObserver.observe(inspectorEl);
+			}
+		}
+
+		let inspectorMutationObserver: MutationObserver | null = null;
+		const inspectorEl = shellEl?.querySelector<HTMLElement>('[data-map-inspector]');
+		if (typeof MutationObserver !== 'undefined' && inspectorEl) {
+			inspectorMutationObserver = new MutationObserver(handleViewportChange);
+			inspectorMutationObserver.observe(inspectorEl, {
+				attributes: true,
+				subtree: true,
+				attributeFilter: ['class', 'open']
+			});
+		}
+
+		syncShellObstructions();
+
+		return () => {
+			window.removeEventListener('scroll', handleViewportChange, true);
+			window.removeEventListener('resize', handleViewportChange);
+			obstructionResizeObserver?.disconnect();
+			inspectorMutationObserver?.disconnect();
+		};
 	});
 
 	$effect(() => {
@@ -463,12 +589,14 @@
 	aria-label={!trimmedLabelledBy && trimmedRegionLabel ? trimmedRegionLabel : undefined}
 	data-lat={staticMarker ? String(staticMarker.lat) : undefined}
 	data-lng={staticMarker ? String(staticMarker.lng) : undefined}
+	style:--map-top-obstruction={`${topObstructionPx}px`}
+	style:--map-bottom-obstruction={`${bottomObstructionPx}px`}
 	class={`accessible-map-shell relative isolate z-0 max-w-full min-w-0 ${shellClass}`}
 	onfocusin={triggerLazyMount}
 >
 	<a
 		href={`#${resolvedSkipTargetId}`}
-		class="skip-map-controls focus:bg-primary-500 focus:text-surface-950 focus:border-surface-950 sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[1100] focus:inline-flex focus:min-h-8 focus:items-center focus:border-2 focus:px-3 focus:py-1.5 focus:text-xs focus:font-black focus:tracking-wider focus:uppercase focus:no-underline focus:outline-none"
+		class="skip-map-controls focus:bg-primary-500 focus:text-surface-950 focus:border-surface-950 sr-only focus:not-sr-only focus:absolute focus:top-[calc(0.5rem+var(--map-top-obstruction,0px))] focus:left-2 focus:z-[1100] focus:inline-flex focus:min-h-8 focus:items-center focus:border-2 focus:px-3 focus:py-1.5 focus:text-xs focus:font-black focus:tracking-wider focus:uppercase focus:no-underline focus:outline-none"
 		onclick={handleSkipClick}
 	>
 		{skipLabel}
@@ -483,7 +611,9 @@
 			class={canvasClass}
 		></div>
 		{#if cooperativeGestures && isTouchDevice}
-			<div class="pointer-events-none absolute top-2.5 right-2.5 z-[1020] flex justify-end">
+			<div
+				class="pointer-events-none absolute top-[calc(0.625rem+var(--map-top-obstruction,0px))] right-2.5 z-[1020] flex justify-end"
+			>
 				<button
 					type="button"
 					class="map-pan-toggle pointer-events-auto"
@@ -504,6 +634,9 @@
 			<div
 				role="status"
 				aria-live="polite"
+				style:bottom={bottomObstructionPx > 0
+					? `${Math.max(36, bottomObstructionPx + 12)}px`
+					: undefined}
 				class="pointer-events-none absolute inset-x-3 bottom-9 z-[1020] flex justify-center"
 			>
 				<p class="map-gesture-hint m-0">Use two fingers to move the map, or activate Pan map</p>

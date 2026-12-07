@@ -1,5 +1,6 @@
 <script>
 	import { enhance } from '$app/forms';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import IconHandshake from '@lucide/svelte/icons/handshake';
@@ -57,25 +58,56 @@
 		if (s.has(id)) s.delete(id);
 		else s.add(id);
 		checkedIds = Array.from(s);
+		if (s.size > 0 && clientInterestError === 'Choose at least one opportunity.') {
+			clientInterestError = '';
+		}
 	}
 
-	function validateInterestForm({ formData }) {
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function continueToInterestForm(event) {
+		event.preventDefault();
+		const nameInput = typeof document !== 'undefined' ? document.getElementById('fullName') : null;
+		focusScrollTarget(nameInput ?? '#interest-form');
+	}
+
+	/**
+	 * @param {{ formData: FormData, formElement?: HTMLFormElement | null }} input
+	 */
+	function validateInterestForm({ formData, formElement }) {
+		const scope =
+			formElement ??
+			(typeof document !== 'undefined'
+				? document.getElementById('interest-submission-form')
+				: null);
 		const opportunityIds = formData
 			.getAll('opportunityIds')
 			.map((value) => String(value ?? '').trim())
 			.filter(Boolean);
 		if (!opportunityIds.length) {
 			clientInterestError = 'Choose at least one opportunity.';
+			const firstRoleCheckbox = /** @type {HTMLElement | null} */ (
+				scope?.querySelector('input[name="opportunityIds"]') ??
+					(typeof document !== 'undefined'
+						? document.querySelector('input[name="opportunityIds"]')
+						: null)
+			);
+			focusScrollTarget(firstRoleCheckbox ?? '#interest-form');
 			return false;
 		}
-		const fullName = String(formData.get('fullName') ?? '').trim();
-		if (!fullName) {
+		const submittedName = String(formData.get('fullName') ?? '').trim();
+		if (!submittedName) {
 			clientInterestError = 'Name is required.';
+			const nameInput = /** @type {HTMLElement | null} */ (scope?.querySelector('#fullName'));
+			focusScrollTarget(nameInput ?? '#fullName');
 			return false;
 		}
-		const email = String(formData.get('email') ?? '').trim();
-		if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+		const submittedEmail = String(formData.get('email') ?? '').trim();
+		if (!submittedEmail || !/^\S+@\S+\.\S+$/.test(submittedEmail)) {
 			clientInterestError = 'A valid email is required.';
+			const emailInput = /** @type {HTMLElement | null} */ (scope?.querySelector('#email'));
+			focusScrollTarget(emailInput ?? '#email');
 			return false;
 		}
 		return true;
@@ -353,10 +385,10 @@
 							{/if}
 						</div>
 
-						<div class="pt-2">
+						<div class="flex flex-wrap items-center gap-3 pt-2">
 							<label
 								for={`opportunity-${opportunity.id}`}
-								class={`inline-flex max-w-full cursor-pointer items-center gap-3 border-2 px-4 py-2.5 text-sm font-black wrap-anywhere uppercase transition pointer-coarse:min-h-11 ${
+								class={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-3 border-2 px-4 py-2.5 text-sm font-black wrap-anywhere uppercase transition ${
 									isChecked
 										? 'border-primary-500 bg-primary-500 text-surface-950'
 										: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'
@@ -374,6 +406,16 @@
 								/>
 								<span>{isChecked ? 'Selected' : 'Choose this role'}</span>
 							</label>
+							{#if isChecked}
+								<a
+									href="#interest-form"
+									onclick={continueToInterestForm}
+									class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center gap-2 border-b-[3px] px-1 py-2 text-sm font-black uppercase transition hover:no-underline"
+								>
+									Continue to form
+									<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
+								</a>
+							{/if}
 						</div>
 					</article>
 				{/each}
@@ -399,30 +441,34 @@
 	</section>
 
 	<!-- EXPRESS INTEREST FORM -->
-	<section id="interest-form" class="@container" aria-labelledby="interest-heading">
+	<section
+		id="interest-form"
+		class="@container scroll-mt-[calc(var(--app-header-height,5rem)+1rem)]"
+		aria-labelledby="interest-heading"
+	>
 		<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
 			<!-- Left: Magenta poster header -->
 			<div
-				class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col justify-between gap-10 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+				class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col justify-between gap-4 px-6 py-4 sm:px-10 sm:py-8 lg:px-14 @[52rem]:gap-10 @[52rem]:py-12 lg:@[52rem]:py-16"
 			>
-				<div class="flex min-w-0 flex-col gap-5">
+				<div class="flex min-w-0 flex-col gap-1.5 sm:gap-3 @[52rem]:gap-5">
 					<p class="m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
 						<IconHandshake class="h-4 w-4 shrink-0" />
 						Express Interest
 					</p>
 					<h2
 						id="interest-heading"
-						class="text-surface-950! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-6xl"
+						class="text-surface-950! m-0 min-w-0 text-2xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl @[52rem]:text-6xl"
 					>
 						Raise your hand
 					</h2>
 					{#if data.user?.id}
-						<p class="m-0 min-w-0 text-lg leading-snug font-medium wrap-anywhere">
-							Signed in as <strong>{data.user.email || 'you'}</strong>. We prefilled your details so
-							you can jump in quickly.
+						<p class="m-0 min-w-0 text-sm leading-snug font-medium wrap-anywhere @[52rem]:text-lg">
+							Signed in as <strong>{data.user.email || 'you'}</strong>. Select one or more
+							opportunities below — we prefilled your details so you can jump in quickly.
 						</p>
 					{:else}
-						<p class="m-0 text-lg leading-snug font-medium">
+						<p class="m-0 text-sm leading-snug font-medium @[52rem]:text-lg">
 							Select one or more opportunities and share your contact info. We'll follow up
 							directly.
 						</p>
@@ -430,7 +476,7 @@
 				</div>
 
 				<p
-					class="m-0 text-[clamp(5.5rem,14vw,10rem)] leading-[0.78] font-black tracking-[-0.06em] italic"
+					class="m-0 hidden text-[clamp(5.5rem,14vw,10rem)] leading-[0.78] font-black tracking-[-0.06em] italic @[52rem]:block"
 					aria-hidden="true"
 				>
 					3<span class="text-transparent [-webkit-text-stroke:3px_var(--color-surface-950)]"
@@ -441,7 +487,7 @@
 
 			<!-- Right: Form on asphalt -->
 			<div
-				class="bg-surface-950 text-surface-50 border-surface-800 @container min-w-0 border-t-2 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+				class="bg-surface-950 text-surface-50 border-surface-800 @container min-w-0 border-t-2 px-6 py-5 sm:px-10 sm:py-8 lg:px-14 @[52rem]:py-12 lg:@[52rem]:py-16"
 			>
 				{#if data.opportunities?.length}
 					<form
@@ -449,8 +495,40 @@
 						method="POST"
 						action="?/submitInterest"
 						use:enhance={enhanceInterestForm}
-						class="flex flex-col gap-6"
+						class="flex flex-col gap-4 @[52rem]:gap-6"
 					>
+						<!-- Role selection -->
+						<fieldset class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+							<legend class="text-surface-50 mb-1.5 text-xs font-bold tracking-[0.16em] uppercase">
+								Opportunities <span class="text-surface-300 normal-case">(choose at least one)</span
+								>
+							</legend>
+							<div class="flex flex-wrap gap-2">
+								{#each parsedOpportunities as opportunity (opportunity.id)}
+									{@const isChecked = checkedIds.includes(opportunity.id)}
+									<label
+										for={`form-opportunity-${opportunity.id}`}
+										class={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2.5 border-2 px-3 py-2 text-xs font-black wrap-anywhere uppercase transition sm:px-3.5 sm:py-2.5 sm:text-sm ${
+											isChecked
+												? 'border-primary-500 bg-primary-500 text-surface-950'
+												: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'
+										}`}
+									>
+										<input
+											id={`form-opportunity-${opportunity.id}`}
+											name="opportunityIds"
+											type="checkbox"
+											value={opportunity.id}
+											class="checkbox border-surface-400 bg-surface-950 checked:border-surface-950 shrink-0"
+											checked={isChecked}
+											onchange={() => toggleOpportunity(opportunity.id)}
+										/>
+										<span class="min-w-0">{opportunity.title}</span>
+									</label>
+								{/each}
+							</div>
+						</fieldset>
+
 						<!-- Contact fields -->
 						<div class="grid grid-cols-1 gap-4 @[28rem]:grid-cols-2">
 							<div class="flex flex-col gap-1.5">
@@ -528,6 +606,7 @@
 
 						{#if clientInterestError || form?.interestError}
 							<div
+								role="alert"
 								class="border-tertiary-500 bg-surface-900 text-surface-50 border-l-4 px-4 py-3 text-sm font-bold"
 								in:slide
 							>

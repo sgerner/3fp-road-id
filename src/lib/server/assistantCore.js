@@ -15,12 +15,22 @@ import {
 	isPlaceholderLearnArticle
 } from '#lib/server/learnRecommendations.js';
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
+import { formatRideCardLocation } from '#lib/rides/widgetConfig.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
+import { inferRideCountry } from '#lib/server/proximity.js';
 import {
 	compareIsoTimestamps,
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
+import {
+	isCommercialRideTour,
+	isNonCyclingWorkout,
+	isUsRideTimezone,
+	projectRideReadFields,
+	US_TIMEZONE_POSTGREST_OR
+} from '#lib/server/rideReadProjection.js';
+import { applyRideUrlState } from '#lib/url/directoryUrlState.js';
 
 const MAX_MESSAGE_COUNT = 24;
 const MAX_MESSAGE_LENGTH = 1000;
@@ -542,8 +552,25 @@ function resolveRouteTarget(routeKeyOrUrl, overrides = {}) {
 	const entry = canonicalKey ? ASSISTANT_ROUTES[canonicalKey] : null;
 	if (!entry || !isSafeInternalPath(entry.url)) return null;
 
+	let targetUrl = entry.url;
+	if (
+		canonicalKey === 'ride' &&
+		overrides.rideFilters &&
+		typeof overrides.rideFilters === 'object'
+	) {
+		const appliedUrl = applyRideUrlState(new URL('https://3fp.org/ride'), {
+			q: safeTrim(overrides.rideFilters.q),
+			state_region: safeTrim(overrides.rideFilters.state_region),
+			city: safeTrim(overrides.rideFilters.city)
+		});
+		const candidateUrl = `${appliedUrl.pathname}${appliedUrl.search}`;
+		if (isSafeInternalPath(candidateUrl)) {
+			targetUrl = candidateUrl;
+		}
+	}
+
 	return normalizeNavigationTarget({
-		url: entry.url,
+		url: targetUrl,
 		label: safeTrim(overrides.label) || entry.label,
 		reason: safeTrim(overrides.reason) || entry.reason
 	});
@@ -915,6 +942,11 @@ function normalizeRideRow(row, nowIso = null) {
 		title: row?.title ?? 'Ride',
 		summary: row?.summary ?? '',
 		description: row?.description ?? '',
+		timezone: row?.timezone ?? '',
+		starts_at: row?.starts_at ?? null,
+		ends_at: row?.ends_at ?? null,
+		start_latitude: row?.start_latitude ?? null,
+		start_longitude: row?.start_longitude ?? null,
 		start_location_name: row?.start_location_name ?? '',
 		start_location_address: row?.start_location_address ?? '',
 		next_occurrence_start: hasEmbeddedOccurrences
@@ -923,6 +955,8 @@ function normalizeRideRow(row, nowIso = null) {
 		next_occurrence_end: hasEmbeddedOccurrences
 			? (earliest?.ends_at ?? null)
 			: (row?.next_occurrence_end ?? null),
+		source_event_id: row?.source_event_id ?? null,
+		ride_details: row?.ride_details ?? null,
 		host_group_id: row?.host_group_id ?? null,
 		joinedGroup: joinedGroup ? normalizeGroupRow(joinedGroup) : null
 	};
@@ -1189,6 +1223,7 @@ async function searchHostedEventsSql(
 		table,
 		selectColumns,
 		eqFilters = [],
+		extraOrFilter = '',
 		startColumn,
 		filterStartColumn = startColumn,
 		startFloorIso,
@@ -1202,6 +1237,9 @@ async function searchHostedEventsSql(
 		queryLabel,
 		hostGroupsLabel,
 		normalizeRow,
+		filterEvent = null,
+		formatSubtitle = null,
+		buildSeriesKey = null,
 		urlPrefix,
 		recommendationType,
 		cityBoost,
@@ -1249,6 +1287,9 @@ async function searchHostedEventsSql(
 	}
 	if (typeof q.gte === 'function') {
 		q = q.gte(filterStartColumn, startFloorIso);
+	}
+	if (extraOrFilter && typeof q.or === 'function') {
+		q = q.or(extraOrFilter);
 	}
 
 	if (resolvedCity || resolvedState) {
@@ -1331,10 +1372,15 @@ async function searchHostedEventsSql(
 
 	const locationLabel = formatLocationLabel({ city: resolvedCity, state: resolvedState });
 	const scored = [];
+	/** @type {Map<string, number>} */
+	const seriesIndexByKey = new Map();
 	for (const event of events) {
 		const url = normalizeAssistantHref(`${urlPrefix}/${event.slug}`);
 		if (!url) continue;
 		const hostGroup = event.joinedGroup || groupMap.get(String(event.host_group_id)) || null;
+		if (typeof filterEvent === 'function' && !filterEvent(event, hostGroup)) {
+			continue;
+		}
 		const addressText = [event[locationNameColumn], event[locationAddressColumn]]
 			.filter(Boolean)
 			.join(', ');
@@ -1408,20 +1454,44 @@ async function searchHostedEventsSql(
 			stateDisplayLabel,
 			matchedTerms
 		});
+		const subtitle =
+			typeof formatSubtitle === 'function'
+				? formatSubtitle(event, hostGroup)
+				: combinedLocationText || null;
 
-		scored.push({
+		const candidate = {
 			score,
 			startAt: event[startColumn] || '',
 			recommendation: {
 				id: String(event.id),
 				type: recommendationType,
 				title: event.title,
-				subtitle: combinedLocationText || null,
+				subtitle,
 				summary: event.summary || event.description || null,
 				url,
 				reason
 			}
-		});
+		};
+
+		if (typeof buildSeriesKey === 'function') {
+			const seriesKey = buildSeriesKey(event, hostGroup, subtitle);
+			if (seriesKey && seriesIndexByKey.has(seriesKey)) {
+				const existingIdx = /** @type {number} */ (seriesIndexByKey.get(seriesKey));
+				const existing = scored[existingIdx];
+				const bestScore = Math.max(existing.score, candidate.score);
+				if (compareIsoTimestamps(candidate.startAt, existing.startAt) < 0) {
+					scored[existingIdx] = { ...candidate, score: bestScore };
+				} else {
+					existing.score = bestScore;
+				}
+				continue;
+			}
+			if (seriesKey) {
+				seriesIndexByKey.set(seriesKey, scored.length);
+			}
+		}
+
+		scored.push(candidate);
 	}
 
 	scored.sort((a, b) => b.score - a.score || compareIsoTimestamps(a.startAt, b.startAt));
@@ -1446,12 +1516,13 @@ async function searchRidesSql(
 		{
 			table: 'activity_events',
 			selectColumns:
-				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)',
+				'id,slug,title,summary,description,timezone,starts_at,ends_at,start_latitude,start_longitude,start_location_name,start_location_address,next_occurrence_start,next_occurrence_end,source_event_id,host_group_id,ride_details(external_organizer_name,external_event_url,pace_notes,is_no_drop),upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)',
 			eqFilters: [
 				['activity_type', 'ride'],
 				['status', 'published'],
 				['upcoming_occurrences.status', 'scheduled']
 			],
+			extraOrFilter: US_TIMEZONE_POSTGREST_OR,
 			startColumn: 'next_occurrence_start',
 			filterStartColumn: 'upcoming_occurrences.starts_at',
 			startFloorIso: nowIso,
@@ -1465,6 +1536,44 @@ async function searchRidesSql(
 			queryLabel: 'search_rides',
 			hostGroupsLabel: 'ride host groups',
 			normalizeRow: (row) => normalizeRideRow(row, nowIso),
+			filterEvent: (ride, hostGroup) => {
+				const tz = safeTrim(ride.timezone);
+				if (tz && !isUsRideTimezone(tz)) return false;
+				const candidate = hostGroup ? { ...ride, group: hostGroup } : ride;
+				const country = inferRideCountry(candidate);
+				if (country && country !== 'US') return false;
+				if (isCommercialRideTour(candidate)) return false;
+				if (isNonCyclingWorkout(candidate)) return false;
+				return true;
+			},
+			formatSubtitle: (ride, hostGroup) => {
+				const group = hostGroup || ride.joinedGroup || null;
+				const projected = projectRideReadFields({
+					...ride,
+					group
+				});
+				const formatted = formatRideCardLocation({
+					...ride,
+					startLocationName: projected.startLocationName,
+					start_location_name: projected.start_location_name,
+					group
+				});
+				return formatted && formatted !== 'Location coming soon' ? formatted : null;
+			},
+			buildSeriesKey: (ride, hostGroup, subtitle) => {
+				const normTitle = safeTrim(ride.title).toLowerCase().replace(/\s+/g, ' ').trim();
+				if (!normTitle) return '';
+				const rawDetails = Array.isArray(ride.ride_details)
+					? ride.ride_details[0]
+					: ride.ride_details;
+				const organizerKey = safeTrim(
+					hostGroup?.id || rawDetails?.external_organizer_name || ''
+				).toLowerCase();
+				const locKey = safeTrim(subtitle || ride.start_location_address || ride.start_location_name)
+					.toLowerCase()
+					.replace(/\s+/g, ' ');
+				return `${normTitle}::${organizerKey}::${locKey}`;
+			},
 			urlPrefix: '/ride',
 			recommendationType: 'ride',
 			cityBoost: 28,
@@ -1656,10 +1765,55 @@ async function searchGuidesSql(
 }
 
 const OPEN_PAGE_QUESTION_PATTERN =
-	/\b(this\s+(?:group|club|ride|event|shift|bracelet|wristband|code|page|guide|article|report)|claimed|unclaimed|who\s+hosts|when\s+does|where\s+does|what\s+is\s+this|tell\s+me\s+about\s+this|summarize\s+this)\b/i;
+	/\b(this\s+(?:group|club|ride|event|shift|bracelet|wristband|code|page|guide|article|report|series|listing)|claimed|unclaimed|who\s+hosts|when\s+does|where\s+does|what\s+is\s+this|tell\s+me\s+about\s+this|summarize\s+this)\b/i;
 
-function isOpenPageQuestion(value) {
-	return OPEN_PAGE_QUESTION_PATTERN.test(safeTrim(value));
+const OPEN_RIDE_INTENT_PATTERN =
+	/\b(rsvp|rsvps|register|registration|sign\s*up|signup|claim|claimed|unclaimed|meetup|meet|meets|meeting|start|starts|starting|schedule|when|where|pace|distance|miles|elevation|climbing|route|drop|no[- ]drop|waiver|host|hosts|hosted|organizer|organizers|bike\s+setup|what\s+bike|surface|surfaces|bring|expect)\b/i;
+
+const OPEN_RIDE_DIRECTORY_SEARCH_PATTERN =
+	/\b(?:find|search|show|list|browse|other|more|similar|nearby|another)\s+(?:[a-z0-9-]+\s+){0,3}(?:rides?|clubs?|groups?|events?|shifts?|guides?|articles?)\b|\b(?:rides?|clubs?|groups?)\s+(?:in|near|around)\b/i;
+
+/**
+ * @param {unknown} value
+ * @param {any} [pageContext]
+ * @param {any} [matchedPlan]
+ */
+function isOpenPageQuestion(value, pageContext = null, matchedPlan = null) {
+	const cleaned = safeTrim(value);
+	if (!cleaned) return false;
+	if (OPEN_PAGE_QUESTION_PATTERN.test(cleaned)) {
+		if (
+			pageContext?.kind === 'ride' &&
+			(OPEN_RIDE_DIRECTORY_SEARCH_PATTERN.test(cleaned) ||
+				Boolean(extractLocationFromSingleText(cleaned)))
+		) {
+			return false;
+		}
+		return true;
+	}
+	if (pageContext?.kind === 'ride') {
+		if (matchedPlan?.isDirectAction) return false;
+		if (OPEN_RIDE_DIRECTORY_SEARCH_PATTERN.test(cleaned)) return false;
+		if (extractLocationFromSingleText(cleaned)) return false;
+		if (OPEN_RIDE_INTENT_PATTERN.test(cleaned)) return true;
+	}
+	return false;
+}
+
+function resolveOpenPageNavigationTarget(pageContext) {
+	if (!pageContext) return null;
+	if (pageContext.kind === 'roadid') {
+		return resolveRouteTarget('roadid');
+	}
+	if (pageContext.actionTarget?.url) {
+		return normalizeNavigationTarget(pageContext.actionTarget);
+	}
+	if (!pageContext.url) return null;
+	return normalizeNavigationTarget({
+		url: pageContext.url,
+		label: pageContext.navLabel || `View ${pageContext.title || 'Page'}`,
+		reason: 'Currently open page.'
+	});
 }
 
 function classifyDeterministicPlan(messages = []) {
@@ -1831,14 +1985,19 @@ function buildDeterministicReply({
 	recommendations = [],
 	locationHint = '',
 	latestUserMessage = '',
-	pageContext = null
+	pageContext = null,
+	invokedSearchToolCount = 0
 } = {}) {
 	const routeUrl = navigationTarget?.url || '';
 	const lowerQuestion = safeTrim(latestUserMessage).toLowerCase();
 	const matchedDirectPlan = classifyDeterministicPlan([
 		{ role: 'user', content: latestUserMessage }
 	]);
-	const explicitOpenPageQuestion = isOpenPageQuestion(lowerQuestion);
+	const explicitOpenPageQuestion = isOpenPageQuestion(
+		latestUserMessage,
+		pageContext,
+		matchedDirectPlan
+	);
 	const hasExplicitDirectAction =
 		Boolean(matchedDirectPlan?.isDirectAction) &&
 		!(
@@ -1846,17 +2005,25 @@ function buildDeterministicReply({
 			matchedDirectPlan?.routeKey === 'roadid' &&
 			explicitOpenPageQuestion
 		);
+	const openPageActionUrl = safeTrim(pageContext?.actionTarget?.url);
 	const targetsOpenPageRoute =
 		Boolean(pageContext?.url) &&
 		(routeUrl === pageContext.url ||
+			(Boolean(openPageActionUrl) && routeUrl === openPageActionUrl) ||
 			(pageContext.kind === 'roadid' && routeUrl === '/roadid' && !hasExplicitDirectAction));
 	const hasOtherNavigationTarget = Boolean(routeUrl) && !targetsOpenPageRoute;
+	const isZeroSearchOpenRideTurn =
+		pageContext?.kind === 'ride' &&
+		invokedSearchToolCount === 0 &&
+		!hasOtherNavigationTarget &&
+		!hasExplicitDirectAction &&
+		(targetsOpenPageRoute || explicitOpenPageQuestion || !matchedDirectPlan);
 	const asksAboutCurrentPage =
 		Boolean(pageContext?.summary) &&
 		recommendations.length === 0 &&
 		!hasOtherNavigationTarget &&
 		!hasExplicitDirectAction &&
-		(targetsOpenPageRoute || explicitOpenPageQuestion);
+		(targetsOpenPageRoute || explicitOpenPageQuestion || isZeroSearchOpenRideTurn);
 
 	if (pageContext?.summary && asksAboutCurrentPage) {
 		const followUpByKind = {
@@ -1949,7 +2116,8 @@ function buildDeterministicReply({
 		};
 	}
 
-	if (routeUrl === '/ride' || routeUrl === '/groups' || routeUrl === '/volunteer') {
+	const isRideDirectoryRoute = routeUrl === '/ride' || routeUrl.startsWith('/ride?');
+	if (isRideDirectoryRoute || routeUrl === '/groups' || routeUrl === '/volunteer') {
 		const noun =
 			routeUrl === '/groups'
 				? 'cycling groups'
@@ -2064,7 +2232,7 @@ Tool-calling rules:
 1. Always call select_route when a destination page or creation form matches the user's goal (for example roadid, donate, volunteer, get_involved, learn, learn_new, ride, ride_new, groups, groups_new, merch).
 2. For direct page or creation requests (Road ID, donating, merch, getting involved, writing a guide, posting a ride/group/volunteer event), call select_route WITHOUT running unnecessary listing searches.
 3. For rides, groups, volunteer shifts, or safety guides across 3 Feet Please, call the matching search tool (search_rides, search_groups, search_volunteer_events, or search_guides) AND select_route.
-4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Road ID bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /ride/[slug], <current_page_context> reflects either the visitor's selected ride occurrence or the next scheduled ride—preserve that distinction and report its exact date and meetup. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
+4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Road ID bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /ride/[slug], <current_page_context> reflects either the visitor's selected ride occurrence or the next scheduled ride—preserve that distinction, report its exact date and meetup, and report the exact Participation / RSVP rule (on-page 3FP RSVP, external registration link on Meetup/BikeReg/Eventbrite, or unclaimed imported listing requiring organizer claim) without calling search_rides unless the user asks to search other rides. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
 5. Maintain multi-turn context! If an earlier turn asked for rides/groups/volunteering and the latest turn supplies a city/state (such as "Phoenix, AZ"), search that entity type using city="Phoenix", state="AZ".
 6. When the user says "near me" without naming a city, use active_location_hint (from saved_profile_location or request_geo_ip_location) if available; if none is available, ask for their city and state.
 ${currentPageBlock}
@@ -2205,6 +2373,11 @@ export async function runAssistantTurn({
 
 	/** @type {any} */
 	let selectedNavigationTarget = null;
+	/** @type {{ routeKey: string, reason: string } | null} */
+	let stagedRouteSelection = null;
+	let round1ToolCallCount = 0;
+	/** @type {{ q: string, city: string, state_region: string } | null} */
+	let activeRideFilters = null;
 	/** @type {any[]} */
 	const collectedRecommendations = [];
 	const invokedSearchTools = new Set();
@@ -2292,15 +2465,55 @@ export async function runAssistantTurn({
 		}
 	};
 
-	const executeTool = async (toolCall) => {
+	const buildRideFiltersFromInputs = ({ rawQuery = '', city = '', state = '' } = {}) => {
+		const parsedLoc = parseLocationInput({ city, state });
+		const resolvedCity = parsedLoc?.city || '';
+		const resolvedState =
+			parsedLoc?.stateCode || normalizeUsStateCode(parsedLoc?.state || state) || safeTrim(state);
+		const stateName = parsedLoc?.stateName || getUsStateName(resolvedState);
+		const specificTerms = tokenizeSpecificSearchTerms(rawQuery, {
+			city: resolvedCity,
+			state: resolvedState,
+			stateName
+		});
+		return {
+			q: specificTerms.join(' '),
+			city: resolvedCity,
+			state_region: resolvedState
+		};
+	};
+
+	const getEffectiveRideFilters = () => {
+		if (activeRideFilters) return activeRideFilters;
+		return buildRideFiltersFromInputs({
+			rawQuery: latestUserMessage,
+			city: turnLocation.activeLocation?.city || '',
+			state: turnLocation.activeLocation?.state || ''
+		});
+	};
+
+	const executeTool = async (toolCall, toolMeta = {}) => {
 		const name = safeTrim(toolCall?.name);
 		const args = normalizeObject(toolCall?.args);
+		if (toolMeta?.round === 1) {
+			round1ToolCallCount += 1;
+		}
 
 		if (name === 'select_route') {
-			const target = resolveRouteTarget(args.route_key, { reason: args.reason });
-			if (target) {
-				selectedNavigationTarget = target;
-				return { selected: target };
+			const previewTarget = resolveRouteTarget(args.route_key, {
+				reason: args.reason,
+				rideFilters: getEffectiveRideFilters()
+			});
+			if (previewTarget) {
+				if (toolMeta?.staged) {
+					stagedRouteSelection = {
+						routeKey: safeTrim(args.route_key),
+						reason: safeTrim(args.reason)
+					};
+				} else {
+					selectedNavigationTarget = previewTarget;
+				}
+				return { selected: previewTarget };
 			}
 			return { error: 'Unknown route_key.' };
 		}
@@ -2309,6 +2522,13 @@ export async function runAssistantTurn({
 			const { resultKey, run } = searchToolHandlers[name];
 			invokedSearchTools.add(name);
 			const loc = resolveSearchLocationArgs(args);
+			if (name === 'search_rides') {
+				activeRideFilters = buildRideFiltersFromInputs({
+					rawQuery: safeTrim(args.query) || latestUserMessage,
+					city: loc.city,
+					state: loc.state
+				});
+			}
 			const items = await run({
 				query: safeTrim(args.query),
 				city: loc.city,
@@ -2357,12 +2577,42 @@ export async function runAssistantTurn({
 		return { error: `Unknown tool "${name}".` };
 	};
 
+	const commitStagedRouteIfAppropriate = () => {
+		if (!stagedRouteSelection) return;
+		const rawKey = stagedRouteSelection.routeKey.toLowerCase();
+		const canonicalKey = Object.hasOwn(ASSISTANT_ROUTES, rawKey)
+			? rawKey
+			: ROUTE_KEY_ALIASES[rawKey] || null;
+		const matchedPlan = classifyDeterministicPlan(normalizedMessages);
+
+		// Preserve open-ride actionTarget when Round 1 ran zero search tools and selected 'ride'
+		if (
+			pageContext?.kind === 'ride' &&
+			invokedSearchTools.size === 0 &&
+			canonicalKey === 'ride' &&
+			isOpenPageQuestion(latestUserMessage, pageContext, matchedPlan)
+		) {
+			selectedNavigationTarget = resolveOpenPageNavigationTarget(pageContext);
+			return;
+		}
+
+		const target = resolveRouteTarget(stagedRouteSelection.routeKey, {
+			reason: stagedRouteSelection.reason,
+			rideFilters: getEffectiveRideFilters()
+		});
+		if (target) {
+			selectedNavigationTarget = target;
+		}
+	};
+
 	const ensureNavigationTargetFromSearch = ({ allowFallbackRoute = true } = {}) => {
 		if (selectedNavigationTarget) return;
 		if (invokedSearchTools.has('search_groups')) {
 			selectedNavigationTarget = resolveRouteTarget('groups');
 		} else if (invokedSearchTools.has('search_rides')) {
-			selectedNavigationTarget = resolveRouteTarget('ride');
+			selectedNavigationTarget = resolveRouteTarget('ride', {
+				rideFilters: getEffectiveRideFilters()
+			});
 		} else if (invokedSearchTools.has('search_volunteer_events')) {
 			selectedNavigationTarget = resolveRouteTarget('volunteer');
 		} else if (invokedSearchTools.has('search_guides')) {
@@ -2371,26 +2621,21 @@ export async function runAssistantTurn({
 			const matchedPlan = classifyDeterministicPlan(normalizedMessages);
 			const asksExplicitlyAboutOpenPage =
 				Boolean(pageContext?.url) &&
-				isOpenPageQuestion(latestUserMessage) &&
+				isOpenPageQuestion(latestUserMessage, pageContext, matchedPlan) &&
 				(!matchedPlan?.isDirectAction ||
 					(pageContext?.kind === 'roadid' && matchedPlan?.routeKey === 'roadid'));
 			if (pageContext?.url && (asksExplicitlyAboutOpenPage || !matchedPlan)) {
-				selectedNavigationTarget =
-					pageContext.kind === 'roadid'
-						? resolveRouteTarget('roadid')
-						: {
-								url: pageContext.url,
-								label: pageContext.navLabel || `View ${pageContext.title || 'Page'}`,
-								reason: 'Currently open page.'
-							};
+				selectedNavigationTarget = resolveOpenPageNavigationTarget(pageContext);
 				return;
 			}
 			const fallbackRouteKey = matchedPlan?.routeKey || 'get_involved';
-			selectedNavigationTarget = resolveRouteTarget(fallbackRouteKey);
+			selectedNavigationTarget = resolveRouteTarget(fallbackRouteKey, {
+				rideFilters: fallbackRouteKey === 'ride' ? getEffectiveRideFilters() : undefined
+			});
 		}
 	};
 
-	const executeFallbackToolsIfNeeded = async () => {
+	const executeFallbackToolsIfNeeded = async ({ afterTimeout = false } = {}) => {
 		// Preserve any search-derived target (e.g. Round 1 search_guides before a Round 2 timeout)
 		// BEFORE applying default plan routes.
 		ensureNavigationTargetFromSearch({ allowFallbackRoute: false });
@@ -2400,11 +2645,27 @@ export async function runAssistantTurn({
 			searchTools: [],
 			isDirectAction: false
 		};
+		const rawStagedKey = stagedRouteSelection?.routeKey?.toLowerCase() || '';
+		const canonicalStagedKey = rawStagedKey
+			? Object.hasOwn(ASSISTANT_ROUTES, rawStagedKey)
+				? rawStagedKey
+				: ROUTE_KEY_ALIASES[rawStagedKey] || null
+			: null;
+		const round1ChoseOpenRideWithoutSearch =
+			afterTimeout &&
+			pageContext?.kind === 'ride' &&
+			round1ToolCallCount > 0 &&
+			invokedSearchTools.size === 0 &&
+			(!canonicalStagedKey || canonicalStagedKey === 'ride') &&
+			!matchedPlan?.isDirectAction &&
+			!OPEN_RIDE_DIRECTORY_SEARCH_PATTERN.test(latestUserMessage) &&
+			!extractLocationFromSingleText(latestUserMessage);
 		const asksExplicitlyAboutOpenPage =
-			Boolean(pageContext?.url) &&
-			isOpenPageQuestion(latestUserMessage) &&
-			(!matchedPlan?.isDirectAction ||
-				(pageContext?.kind === 'roadid' && matchedPlan?.routeKey === 'roadid'));
+			round1ChoseOpenRideWithoutSearch ||
+			(Boolean(pageContext?.url) &&
+				isOpenPageQuestion(latestUserMessage, pageContext, matchedPlan) &&
+				(!matchedPlan?.isDirectAction ||
+					(pageContext?.kind === 'roadid' && matchedPlan?.routeKey === 'roadid')));
 		if (
 			invokedSearchTools.size === 0 &&
 			plan.searchTools.length > 0 &&
@@ -2415,6 +2676,13 @@ export async function runAssistantTurn({
 				/\b(near\s+me|nearby|around\s+me|around\s+here|in\s+my\s+area|my\s+city)\b/i.test(
 					latestUserMessage
 				);
+			if (asksNearMeWithoutLocation && plan.routeKey === 'ride') {
+				activeRideFilters = buildRideFiltersFromInputs({
+					rawQuery: latestUserMessage,
+					city: '',
+					state: ''
+				});
+			}
 			const toolsToRun = asksNearMeWithoutLocation
 				? plan.searchTools.filter((toolName) => toolName === 'search_guides')
 				: plan.searchTools;
@@ -2435,20 +2703,28 @@ export async function runAssistantTurn({
 		}
 		if (!selectedNavigationTarget) {
 			if (
+				afterTimeout &&
+				canonicalStagedKey &&
+				!(
+					pageContext?.kind === 'ride' &&
+					canonicalStagedKey === 'ride' &&
+					asksExplicitlyAboutOpenPage
+				)
+			) {
+				selectedNavigationTarget = resolveRouteTarget(canonicalStagedKey, {
+					reason: stagedRouteSelection?.reason,
+					rideFilters: canonicalStagedKey === 'ride' ? getEffectiveRideFilters() : undefined
+				});
+			} else if (
 				pageContext?.url &&
 				invokedSearchTools.size === 0 &&
 				(asksExplicitlyAboutOpenPage || !matchedPlan)
 			) {
-				selectedNavigationTarget =
-					pageContext.kind === 'roadid'
-						? resolveRouteTarget('roadid')
-						: {
-								url: pageContext.url,
-								label: pageContext.navLabel || `View ${pageContext.title || 'Page'}`,
-								reason: 'Currently open page.'
-							};
+				selectedNavigationTarget = resolveOpenPageNavigationTarget(pageContext);
 			} else if (plan.routeKey) {
-				selectedNavigationTarget = resolveRouteTarget(plan.routeKey);
+				selectedNavigationTarget = resolveRouteTarget(plan.routeKey, {
+					rideFilters: plan.routeKey === 'ride' ? getEffectiveRideFilters() : undefined
+				});
 			}
 		}
 	};
@@ -2477,6 +2753,7 @@ export async function runAssistantTurn({
 				prompt: `${prompt}\n\n${FINAL_JSON_INSTRUCTIONS}`,
 				tools: ASSISTANT_TOOLS,
 				executeTool,
+				commitStagedMutations: commitStagedRouteIfAppropriate,
 				maxToolRounds: 1,
 				maxCallsPerRound: 4,
 				reasoningEffort: 'low',
@@ -2493,6 +2770,8 @@ export async function runAssistantTurn({
 				aiResult = await withDeadline(runAi(true), turnTimeoutMs, 'Assistant AI turn timed out.');
 			} catch (error) {
 				if (isSchemaUnsupportedError(error)) {
+					stagedRouteSelection = null;
+					round1ToolCallCount = 0;
 					aiResult = await withDeadline(
 						runAi(false),
 						Math.max(1500, Math.floor(turnTimeoutMs * 0.6)),
@@ -2521,7 +2800,7 @@ export async function runAssistantTurn({
 				error?.message || error
 			);
 			ensureNavigationTargetFromSearch({ allowFallbackRoute: false });
-			await executeFallbackToolsIfNeeded();
+			await executeFallbackToolsIfNeeded({ afterTimeout: true });
 			ensureNavigationTargetFromSearch();
 		}
 	} else {
@@ -2542,7 +2821,8 @@ export async function runAssistantTurn({
 			recommendations: finalRecommendations,
 			locationHint: activeLocationHint,
 			latestUserMessage,
-			pageContext
+			pageContext,
+			invokedSearchToolCount: invokedSearchTools.size
 		});
 		replyText = deterministic.reply;
 		followUpQuestion = deterministic.follow_up_question;

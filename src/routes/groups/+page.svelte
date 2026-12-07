@@ -23,6 +23,7 @@
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconLoader2 from '@lucide/svelte/icons/loader-circle';
 	import IconX from '@lucide/svelte/icons/x';
+	import { onDestroy } from 'svelte';
 	import { fade, slide } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
@@ -100,6 +101,10 @@
 	let showAdvanced = $state(getInitialShowAdvanced());
 	const showMap = $derived(view === 'map');
 	let showMapLightbox = $state(false);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let stateRegionInputEl = $state(null);
 	/** @type {HTMLElement | undefined} */
 	let groupCardsEl = $state();
 	/** @type {HTMLElement | undefined} */
@@ -110,6 +115,10 @@
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let applyTimer;
 	let hasPendingApply = false;
+	/** @type {string | null} */
+	let activeGotoTarget = null;
+	let activeGotoToken = 0;
+	let gotoRequestSeq = 0;
 
 	function cancelPendingApply() {
 		clearTimeout(applyTimer);
@@ -117,12 +126,49 @@
 		hasPendingApply = false;
 	}
 
-	function syncStateFromServer() {
+	function clearActiveGoto() {
+		activeGotoTarget = null;
+		activeGotoToken = 0;
+	}
+
+	/**
+	 * @param {HTMLInputElement | null} inputEl
+	 */
+	function isInputFocused(inputEl) {
+		return Boolean(
+			inputEl && typeof document !== 'undefined' && document.activeElement === inputEl
+		);
+	}
+
+	/**
+	 * @param {string} currentValue
+	 * @param {string} nextValue
+	 * @param {HTMLInputElement | null} inputEl
+	 * @param {boolean} forceInputs
+	 */
+	function resolveSyncedInputValue(currentValue, nextValue, inputEl, forceInputs) {
+		if (forceInputs) return nextValue;
+		if (isInputFocused(inputEl)) return currentValue;
+		if (nextValue && currentValue.trim() === nextValue) return currentValue;
+		return nextValue;
+	}
+
+	/**
+	 * @param {{ forceInputs?: boolean }} [options]
+	 */
+	function syncStateFromServer({ forceInputs = false } = {}) {
 		const next = data.filters ?? {};
 		const parsed = parseGroupsUrlState(appPage.url.searchParams);
-		q = next.q ?? parsed.q ?? '';
+		const nextQ = next.q ?? parsed.q ?? '';
+		const nextStateRegion = next.state_region ?? parsed.state_region ?? '';
+		q = resolveSyncedInputValue(q, nextQ, searchInputEl, forceInputs);
 		country = next.country ?? parsed.country ?? '';
-		state_region = next.state_region ?? parsed.state_region ?? '';
+		state_region = resolveSyncedInputValue(
+			state_region,
+			nextStateRegion,
+			stateRegionInputEl,
+			forceInputs
+		);
 		sort = next.sort || 'name';
 		view = normalizeDirectoryView(next.view ?? parsed.view, 'list') === 'map' ? 'map' : 'list';
 		group_type_ids = (next.group_type_ids ?? parsed.group_type_ids ?? []).slice();
@@ -153,28 +199,38 @@
 			scrollNavigationToken += 1;
 			scrollToCardsAfterSearch = false;
 			cancelPendingApply();
+			clearActiveGoto();
 		}
 	});
 
 	afterNavigate((navigation) => {
-		if (navigation.type !== 'goto') {
-			scrollNavigationToken += 1;
-			scrollToCardsAfterSearch = false;
-			cancelPendingApply();
-			syncStateFromServer();
+		if (navigation.type === 'goto') {
+			if (activeGotoTarget !== null && navigation.to?.url) {
+				const committedTarget = `${navigation.to.url.pathname}${navigation.to.url.search}`;
+				if (committedTarget === activeGotoTarget) {
+					clearActiveGoto();
+				}
+			}
+			return;
 		}
+		scrollNavigationToken += 1;
+		scrollToCardsAfterSearch = false;
+		cancelPendingApply();
+		clearActiveGoto();
+		syncStateFromServer({ forceInputs: true });
 	});
 
 	$effect(() => {
 		// Track server filter payload and URL search params
 		void data.filters;
 		void appPage.url.search;
-		if (!hasPendingApply) {
+		if (!hasPendingApply && activeGotoTarget === null) {
 			syncStateFromServer();
 		}
-		return () => {
-			clearTimeout(applyTimer);
-		};
+	});
+
+	onDestroy(() => {
+		clearTimeout(applyTimer);
 	});
 
 	function scheduleApply() {
@@ -214,6 +270,7 @@
 	 * }} [options]
 	 */
 	function applyFilters(resetPage = true, options = {}) {
+		let gotoToken = 0;
 		try {
 			const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
 			cancelPendingApply();
@@ -221,18 +278,21 @@
 			scrollToCardsAfterSearch = false;
 			if (resetPage) page = 1;
 
+			const currentUrl = new URL(window.location.href);
+			const baseUrl =
+				activeGotoTarget !== null ? new URL(activeGotoTarget, currentUrl.origin) : currentUrl;
+
 			const nextView = viewOverride !== undefined ? viewOverride : view;
 			let nextSort = '';
 			if (sortOverride !== undefined) {
 				nextSort = sortOverride;
 			} else if ((country || '').trim() || (state_region || '').trim()) {
 				nextSort = '';
-			} else if (sort === 'name' && appPage.url.searchParams.get('sort') === 'name') {
+			} else if (sort === 'name' && baseUrl.searchParams.get('sort') === 'name') {
 				nextSort = 'name';
 			}
 
-			const currentUrl = new URL(window.location.href);
-			const nextUrl = applyGroupsUrlState(currentUrl, {
+			const nextUrl = applyGroupsUrlState(baseUrl, {
 				q,
 				country,
 				state_region,
@@ -246,18 +306,34 @@
 			});
 
 			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
+			const baselineTarget = activeGotoTarget ?? currentTarget;
 			const target = `${nextUrl.pathname}${nextUrl.search}`;
-			if (target === currentTarget) return false;
+			if (target === baselineTarget) return false;
+
+			gotoToken = ++gotoRequestSeq;
+			activeGotoToken = gotoToken;
+			activeGotoTarget = target;
+
 			void Promise.resolve(goto(target, { replace, reset: false })).then(
 				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
 					if (scrollToCards && token === scrollNavigationToken) {
 						scrollToCardsAfterSearch = true;
 					}
 				},
-				() => {}
+				() => {
+					if (gotoToken === activeGotoToken) {
+						clearActiveGoto();
+					}
+				}
 			);
 			return true;
 		} catch {
+			if (gotoToken && gotoToken === activeGotoToken) {
+				clearActiveGoto();
+			}
 			return false;
 		}
 	}
@@ -544,7 +620,7 @@
 	description="Discover clubs, teams, and advocacy organizations that match where and how you ride."
 />
 
-<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip">
 	{#if authRequired}
 		<section
 			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-5 sm:px-10 lg:px-14"
@@ -682,6 +758,7 @@
 						type="text"
 						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm pointer-coarse:min-h-11"
 						aria-label="Search groups"
+						bind:this={searchInputEl}
 						bind:value={q}
 						placeholder="Search by group name, city, or description…"
 						oninput={handleSearchInput}
@@ -753,6 +830,7 @@
 							type="text"
 							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-700 focus:border-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
+							bind:this={stateRegionInputEl}
 							bind:value={state_region}
 							oninput={scheduleApply}
 							placeholder="State/Region"

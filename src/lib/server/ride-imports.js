@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { uploadCanonicalMediaAsset } from './mediaAssets.js';
 import { inferRideCountry } from './proximity.js';
 import {
@@ -427,15 +428,19 @@ const GENERIC_LINK_LABELS = new Set([
 ]);
 
 function normalizeExternalEventUrl(value) {
-	const raw = safeTrim(value);
-	if (!raw || /\s/.test(raw)) return null;
+	return normalizeExternalRideUrl(value);
+}
+
+/**
+ * @param {string} url
+ * @returns {boolean}
+ */
+function isAggregatorListingUrl(url) {
 	try {
-		const parsed = new URL(raw);
-		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-		if (!parsed.hostname) return null;
-		return raw;
+		const host = new URL(url).hostname.toLowerCase();
+		return host === 'weeklyrides.com' || host.endsWith('.weeklyrides.com');
 	} catch {
-		return null;
+		return false;
 	}
 }
 
@@ -443,10 +448,10 @@ function extractExternalEventUrl(event) {
 	const explicit = normalizeExternalEventUrl(
 		event?.externalEventUrl ?? event?.external_event_url ?? null
 	);
-	if (explicit) return explicit;
+	if (explicit && isExternalRegistrationUrl(explicit)) return explicit;
 	for (const link of Array.isArray(event?.links) ? event.links : []) {
 		const candidate = normalizeExternalEventUrl(link?.url);
-		if (candidate) return candidate;
+		if (candidate && isExternalRegistrationUrl(candidate)) return candidate;
 	}
 	return null;
 }
@@ -456,19 +461,39 @@ function extractExternalEventUrl(event) {
  * @param {string | null} [primaryEventUrl]
  */
 function extractExternalGroupUrl(event, primaryEventUrl = null) {
-	const explicit = normalizeExternalEventUrl(
+	const primaryLower = safeTrim(primaryEventUrl).toLowerCase();
+
+	const explicitGroup = normalizeExternalEventUrl(
 		event?.externalGroupUrl ?? event?.external_group_url ?? null
 	);
-	if (explicit && explicit.toLowerCase() !== safeTrim(primaryEventUrl).toLowerCase()) {
-		return explicit;
+	if (explicitGroup && explicitGroup.toLowerCase() !== primaryLower) {
+		return explicitGroup;
 	}
+
+	const explicitEvent = normalizeExternalEventUrl(
+		event?.externalEventUrl ?? event?.external_event_url ?? null
+	);
+	if (
+		explicitEvent &&
+		!isExternalRegistrationUrl(explicitEvent) &&
+		explicitEvent.toLowerCase() !== primaryLower
+	) {
+		return explicitEvent;
+	}
+
+	/** @type {string | null} */
+	let fallbackAggregatorCandidate = null;
 	for (const link of Array.isArray(event?.links) ? event.links : []) {
 		const candidate = normalizeExternalEventUrl(link?.url);
-		if (candidate && candidate.toLowerCase() !== safeTrim(primaryEventUrl).toLowerCase()) {
+		if (!candidate || candidate.toLowerCase() === primaryLower) continue;
+		if (!isAggregatorListingUrl(candidate)) {
 			return candidate;
 		}
+		if (!fallbackAggregatorCandidate) {
+			fallbackAggregatorCandidate = candidate;
+		}
 	}
-	return null;
+	return fallbackAggregatorCandidate;
 }
 
 function extractExternalOrganizerName(event) {
@@ -808,7 +833,10 @@ function buildTraitText(source, { includeOrganizer = false } = {}) {
 			source.groupUrlname,
 			source.externalEventUrl,
 			source.external_event_url,
-			rideDetails?.external_event_url
+			rideDetails?.external_event_url,
+			source.externalGroupUrl,
+			source.external_group_url,
+			rideDetails?.external_group_url
 		);
 	}
 	return parts
@@ -1732,7 +1760,9 @@ function detectImportedRideSource(row) {
 	const details = Array.isArray(row?.ride_details)
 		? row.ride_details[0] || null
 		: row?.ride_details || null;
-	const externalUrl = safeTrim(details?.external_event_url).toLowerCase();
+	const externalUrl = safeTrim(
+		details?.external_event_url || details?.external_group_url
+	).toLowerCase();
 
 	if (
 		sourceId.startsWith('meetup:') ||
@@ -1818,7 +1848,7 @@ export async function reconcileImportedRideTaxonomy(
 		let query = supabase
 			.from('activity_events')
 			.select(
-				'id,slug,title,summary,description,status,host_user_id,host_group_id,source_event_id,ride_details(pace_notes,is_no_drop,bike_suitability,external_event_url,external_organizer_name),difficulty_links:activity_x_ride_difficulty_levels(difficulty_level_id),discipline_links:activity_x_riding_disciplines(riding_discipline_id)'
+				'id,slug,title,summary,description,status,host_user_id,host_group_id,source_event_id,ride_details(pace_notes,is_no_drop,bike_suitability,external_event_url,external_group_url,external_organizer_name),difficulty_links:activity_x_ride_difficulty_levels(difficulty_level_id),discipline_links:activity_x_riding_disciplines(riding_discipline_id)'
 			)
 			.eq('activity_type', 'ride')
 			.eq('status', 'published')

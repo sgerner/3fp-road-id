@@ -210,10 +210,12 @@ export function buildProfileServerSeed(sourceData, { resolveEmergencyIdentity })
 	const rawSmsPhone = String(d.smsPreferences?.phone ?? '');
 	const formattedSmsPhone = formatPhoneNumber(rawSmsPhone);
 	const smsPhoneOverridden = hasDistinctSmsPhone(accountPhone, formattedSmsPhone);
-	const smsRideReminders = d.smsPreferences?.ride_reminders === true;
-	const smsVolunteerReminders = d.smsPreferences?.volunteer_reminders === true;
-	const smsAdminMessages = d.smsPreferences?.admin_messages === true;
-	const smsBikeValetMessages = d.smsPreferences?.bike_valet_messages === true;
+	const smsStatus = d.smsPreferences?.status ?? 'paused';
+	const isSmsActive = smsStatus === 'active';
+	const smsRideReminders = isSmsActive && d.smsPreferences?.ride_reminders === true;
+	const smsVolunteerReminders = isSmsActive && d.smsPreferences?.volunteer_reminders === true;
+	const smsAdminMessages = isSmsActive && d.smsPreferences?.admin_messages === true;
+	const smsBikeValetMessages = isSmsActive && d.smsPreferences?.bike_valet_messages === true;
 	const linkedCodes =
 		Array.isArray(d.linkedCodes) && d.linkedCodes.length
 			? cloneLinkedCodes(d.linkedCodes)
@@ -225,12 +227,13 @@ export function buildProfileServerSeed(sourceData, { resolveEmergencyIdentity })
 		phone: accountPhone,
 		avatarUrl: profile?.avatar_url ?? '',
 		bio: profile?.bio ?? '',
-		hasSmsSubscription: d.hasSmsSubscription === true,
+		hasSmsSubscription:
+			typeof d.hasSmsSubscription === 'boolean' ? d.hasSmsSubscription : Boolean(rawSmsPhone),
 		smsPhone: rawSmsPhone,
-		smsStatus: d.smsPreferences?.status ?? 'paused',
+		smsStatus,
 		smsPhoneOverridden,
 		customSmsPhone: smsPhoneOverridden ? formattedSmsPhone : '',
-		smsConsent: d.smsPreferences?.status === 'active',
+		smsConsent: isSmsActive,
 		smsRideReminders,
 		smsVolunteerReminders,
 		smsAdminMessages,

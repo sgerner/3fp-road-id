@@ -396,6 +396,8 @@ async function hydrateSummaryRideCards(
 				: null;
 		const externalEventUrl =
 			/** @type {any} */ (normalized).externalEventUrl ?? details.external_event_url ?? null;
+		const externalGroupUrl =
+			/** @type {any} */ (normalized).externalGroupUrl ?? details.external_group_url ?? null;
 		const externalOrganizerName =
 			/** @type {any} */ (normalized).externalOrganizerName ??
 			details.external_organizer_name ??
@@ -441,6 +443,7 @@ async function hydrateSummaryRideCards(
 				})),
 			...(distanceMiles !== null ? { distanceMiles } : {}),
 			...(externalEventUrl ? { externalEventUrl } : {}),
+			...(externalGroupUrl ? { externalGroupUrl } : {}),
 			...(externalOrganizerName ? { externalOrganizerName } : {})
 		};
 	});

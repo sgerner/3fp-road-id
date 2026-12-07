@@ -427,6 +427,22 @@ before(async () => {
 			</script>
 			<EmailStudioPage {data} />
 		`,
+		'virtual:EmailCanvasStandaloneHarness.svelte': `
+			<script>
+				import GroupEmailCanvas from '/src/lib/components/groups/GroupEmailCanvas.svelte';
+				let mounted = $state(true);
+				if (typeof window !== 'undefined') {
+					window.__unmountStandaloneEmailCanvas = () => {
+						mounted = false;
+					};
+				}
+			</script>
+			{#if mounted}
+				<div class="card preset-outlined-surface-200-800 overflow-hidden">
+					<GroupEmailCanvas groupName="Southern Tier Bicycle Club" />
+				</div>
+			{/if}
+		`,
 		'virtual:MembershipStudioHarness.svelte': `
 			<script>
 				import MembershipStudioPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
@@ -576,11 +592,13 @@ before(async () => {
 					? () => import('virtual:ArtworkStudioHarness.svelte')
 					: shell === 'email'
 						? () => import('virtual:EmailStudioHarness.svelte')
-						: shell === 'membership'
-							? () => import('virtual:MembershipStudioHarness.svelte')
-							: shell === 'primitives'
-								? () => import('virtual:PrimitivesDynamicHarness.svelte')
-								: () => import('virtual:PresenceStudioHarness.svelte');
+						: shell === 'email-canvas-standalone'
+							? () => import('virtual:EmailCanvasStandaloneHarness.svelte')
+							: shell === 'membership'
+								? () => import('virtual:MembershipStudioHarness.svelte')
+								: shell === 'primitives'
+									? () => import('virtual:PrimitivesDynamicHarness.svelte')
+									: () => import('virtual:PresenceStudioHarness.svelte');
 
 			const { default: Component } = await loader();
 			mount(Component, {
@@ -683,12 +701,14 @@ before(async () => {
 
 			if (url.pathname.startsWith('/__test/studio')) {
 				const shell = url.searchParams.get('shell') || 'presence';
+				const theme = url.searchParams.get('theme') || '';
 				const id = url.searchParams.get('id') || '';
 				const fixtureData = fixtures.get(id) || {};
 				const serializedData = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
 				const serializedShell = JSON.stringify(shell);
+				const themeAttr = theme === '3fp' ? ' data-theme="3fp"' : '';
 				const rawHtml = `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en"${themeAttr} class="dark">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1198,14 +1218,19 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 	/**
 	 * @param {string} url
 	 * @param {(page: import('playwright').Page) => Promise<void>} fn
+	 * @param {import('playwright').BrowserContextOptions} [contextOptions]
 	 */
-	const withStudioPage = async (url, fn) => {
+	const withStudioPage = async (
+		url,
+		fn,
+		contextOptions = { viewport: { width: 1280, height: 900 } }
+	) => {
 		/** @type {unknown} */
 		let bootError = null;
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const browser = await launchChromiumOrSkip(t);
 			if (!browser) return;
-			const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+			const context = await browser.newContext(contextOptions);
 			await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 			const page = await context.newPage();
 			/** @type {string[]} */
@@ -1581,6 +1606,355 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				await page.screenshot({ path: '/tmp/newsletter-studio-tablist.png' });
 			}
 		}
+	);
+
+	// 4b. Newsletter Studio mobile controls, #email-content-library dialog, Send review focus, and 44px targets
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=email&theme=3fp&id=${emailFixtureId}`,
+		async (page) => {
+			for (const viewport of [
+				{ width: 320, height: 568 },
+				{ width: 375, height: 667 }
+			]) {
+				await page.setViewportSize(viewport);
+				await page.locator('#email-view-compose').click();
+
+				const composeMobileAudit = await page.evaluate(() => {
+					const docEl = document.documentElement;
+					const stickyBar = document.querySelector('#email-panel-compose .sticky');
+					if (!(stickyBar instanceof HTMLElement)) return null;
+					const summaryLead = stickyBar.querySelector('.manage-action-row > div:first-child');
+					const buttons = Array.from(stickyBar.querySelectorAll('button')).filter(
+						(el) => el instanceof HTMLElement && window.getComputedStyle(el).display !== 'none'
+					);
+					const rects = buttons.map((btn) => btn.getBoundingClientRect());
+					let maxOverlapPx = 0;
+					for (let i = 0; i < rects.length; i++) {
+						for (let j = i + 1; j < rects.length; j++) {
+							const overlapX = Math.max(
+								0,
+								Math.min(rects[i].right, rects[j].right) - Math.max(rects[i].left, rects[j].left)
+							);
+							const overlapY = Math.max(
+								0,
+								Math.min(rects[i].bottom, rects[j].bottom) - Math.max(rects[i].top, rects[j].top)
+							);
+							maxOverlapPx = Math.max(maxOverlapPx, overlapX * overlapY);
+						}
+					}
+					const fixedAddButtons = Array.from(document.querySelectorAll('button')).filter(
+						(btn) =>
+							(btn.textContent || '').includes('Add content') &&
+							window.getComputedStyle(btn).position === 'fixed'
+					);
+					const purposeCards = Array.from(
+						document.querySelectorAll('#email-panel-compose button.card')
+					).filter(
+						(btn) =>
+							btn instanceof HTMLElement &&
+							btn.getClientRects().length > 0 &&
+							!btn.closest('#email-content-library, [aria-hidden]')
+					);
+					const purposeSurfaces = purposeCards.map((btn) => {
+						const style = window.getComputedStyle(btn);
+						return {
+							bg: style.backgroundColor,
+							paddingLeft: parseFloat(style.paddingLeft),
+							paddingRight: parseFloat(style.paddingRight),
+							height: btn.getBoundingClientRect().height
+						};
+					});
+					return {
+						scrollWidth: docEl.scrollWidth,
+						clientWidth: docEl.clientWidth,
+						summaryDisplay:
+							summaryLead instanceof HTMLElement
+								? window.getComputedStyle(summaryLead).display
+								: '',
+						buttonLabels: buttons.map((btn) => (btn.textContent || '').trim()),
+						buttonHeights: rects.map((r) => r.height),
+						maxOverlapPx,
+						fixedAddCount: fixedAddButtons.length,
+						purposeSurfaces
+					};
+				});
+
+				assert.ok(composeMobileAudit, 'Expected sticky Compose action bar');
+				assert.equal(
+					composeMobileAudit.scrollWidth,
+					composeMobileAudit.clientWidth,
+					`Expected 0px horizontal overflow on manage/email at ${viewport.width}x${viewport.height}`
+				);
+				assert.equal(composeMobileAudit.summaryDisplay, 'none');
+				assert.deepEqual(composeMobileAudit.buttonLabels, ['Add content', 'Save', 'Review']);
+				assert.equal(composeMobileAudit.maxOverlapPx, 0);
+				assert.equal(composeMobileAudit.fixedAddCount, 0);
+				for (const h of composeMobileAudit.buttonHeights) {
+					assert.ok(h >= 44, `Expected sticky bar button height >= 44px, got ${h}px`);
+				}
+				assert.ok(composeMobileAudit.purposeSurfaces.length >= 4);
+				for (const surface of composeMobileAudit.purposeSurfaces) {
+					assert.notEqual(surface.bg, 'rgba(0, 0, 0, 0)');
+					assert.ok(surface.paddingLeft >= 10 && surface.paddingRight >= 10);
+					assert.ok(surface.height >= 44);
+				}
+			}
+
+			// Open #email-content-library from sticky Add content button at 375x667 and verify bottom anchor, opaque surfaces, and body scroll lock
+			const addContentButton = page
+				.locator('#email-panel-compose .sticky')
+				.getByRole('button', { name: 'Add content' });
+			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
+			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+
+			await addContentButton.click();
+			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
+
+			const dialogAudit = await page.evaluate(() => {
+				const dialog = document.getElementById('email-content-library');
+				if (!(dialog instanceof HTMLElement)) return null;
+				const rect = dialog.getBoundingClientRect();
+				const style = window.getComputedStyle(dialog);
+				const backdropStyle = window.getComputedStyle(dialog, '::backdrop');
+				const tileButtons = Array.from(dialog.querySelectorAll('button.card'));
+				const tileSurfaces = tileButtons.map((btn) => {
+					const btnStyle = window.getComputedStyle(btn);
+					return {
+						bg: btnStyle.backgroundColor,
+						paddingLeft: parseFloat(btnStyle.paddingLeft),
+						height: btn.getBoundingClientRect().height
+					};
+				});
+				const closeBtn = dialog.querySelector('button[aria-label="Close content library"]');
+				return {
+					top: rect.top,
+					bottomGap: window.innerHeight - rect.bottom,
+					bg: style.backgroundColor,
+					overscrollBehaviorY: style.overscrollBehaviorY,
+					borderTopWidth: style.borderTopWidth,
+					backdropFilter: backdropStyle.backdropFilter,
+					bodyOverflow: document.body.style.overflow,
+					activeAriaLabel: document.activeElement?.getAttribute('aria-label') || '',
+					closeHeight:
+						closeBtn instanceof HTMLElement ? closeBtn.getBoundingClientRect().height : 0,
+					tileSurfaces
+				};
+			});
+
+			assert.ok(dialogAudit, 'Expected open #email-content-library dialog');
+			assert.ok(
+				dialogAudit.top > 40,
+				`Expected bottom-anchored dialog top > 40px, got ${dialogAudit.top}px`
+			);
+			assert.ok(
+				Math.abs(dialogAudit.bottomGap - 12) <= 2,
+				`Expected dialog bottom anchored at 12px, got ${dialogAudit.bottomGap}px`
+			);
+			assert.notEqual(dialogAudit.bg, 'rgba(0, 0, 0, 0)');
+			assert.equal(dialogAudit.overscrollBehaviorY, 'contain');
+			assert.equal(dialogAudit.borderTopWidth, '4px');
+			assert.equal(dialogAudit.backdropFilter, 'none');
+			assert.equal(dialogAudit.bodyOverflow, 'hidden');
+			assert.equal(dialogAudit.activeAriaLabel, 'Close content library');
+			assert.ok(dialogAudit.closeHeight >= 44);
+			assert.ok(dialogAudit.tileSurfaces.length >= 6);
+			for (const tile of dialogAudit.tileSurfaces) {
+				assert.notEqual(tile.bg, 'rgba(0, 0, 0, 0)');
+				assert.ok(tile.paddingLeft >= 10);
+				assert.ok(tile.height >= 44);
+			}
+
+			if (saveScreenshots) {
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-mobile-dialog.png',
+					animations: 'disabled'
+				});
+			}
+
+			// Escape closes #email-content-library, unlocks body scroll, and returns focus to sticky Add content
+			await page.keyboard.press('Escape');
+			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+			await page.waitForFunction(
+				() =>
+					document.body.style.overflow === '' &&
+					(document.activeElement?.textContent || '').trim() === 'Add content',
+				null,
+				{ timeout: 5_000 }
+			);
+			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await page.evaluate(() => (document.activeElement?.textContent || '').trim()),
+				'Add content'
+			);
+
+			// Backdrop click also closes #email-content-library, unlocks body scroll, and returns focus
+			await addContentButton.click();
+			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
+			await page.evaluate(() => {
+				const dialog = document.getElementById('email-content-library');
+				dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			});
+			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+			await page.waitForFunction(
+				() =>
+					document.body.style.overflow === '' &&
+					(document.activeElement?.textContent || '').trim() === 'Add content',
+				null,
+				{ timeout: 5_000 }
+			);
+			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(
+				await page.evaluate(() => (document.activeElement?.textContent || '').trim()),
+				'Add content'
+			);
+
+			// Add Divider and Label (eyebrow) blocks and verify >= 44px height on all [data-email-block-id] buttons
+			for (const blockTileLabel of ['Divider', 'Label']) {
+				await addContentButton.click();
+				await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
+				await page
+					.locator('#email-content-library[open] button.card', { hasText: blockTileLabel })
+					.click();
+				await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
+				await page.waitForFunction(() => document.body.style.overflow === '', null, {
+					timeout: 5_000
+				});
+				assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+				await page.getByRole('button', { name: 'Done' }).click();
+			}
+
+			const canvasBlockHeights = await page.evaluate(() =>
+				Array.from(document.querySelectorAll('[data-email-block-id]')).map((el) => ({
+					text: (el.textContent || '').trim(),
+					height: el.getBoundingClientRect().height
+				}))
+			);
+			assert.ok(canvasBlockHeights.some((item) => /Edit Divider block/i.test(item.text)));
+			assert.ok(canvasBlockHeights.some((item) => /Worth knowing/i.test(item.text)));
+			for (const block of canvasBlockHeights) {
+				assert.ok(
+					block.height >= 44,
+					`Expected canvas block (${block.text}) height >= 44px, got ${block.height}px`
+				);
+			}
+
+			// Clicking sticky Review switches to review, compacts preview iframe to 240px, and focuses + scrolls #email-send-review-title
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			if (saveScreenshots) {
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-mobile-compose-sticky.png',
+					animations: 'disabled'
+				});
+			}
+			await page
+				.locator('#email-panel-compose .sticky')
+				.getByRole('button', { name: 'Review' })
+				.click();
+			await page.locator('iframe[title="Email preview"]').waitFor({ state: 'visible' });
+			await page.waitForFunction(() => {
+				const el = document.getElementById('email-send-review-title');
+				if (!(el instanceof HTMLElement)) return false;
+				const rect = el.getBoundingClientRect();
+				return rect.top >= 0 && rect.bottom <= window.innerHeight;
+			});
+			if (saveScreenshots) {
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-mobile-review.png',
+					animations: 'disabled'
+				});
+			}
+
+			const reviewMobileAudit = await page.evaluate(() => {
+				const iframe = document.querySelector('iframe[title="Email preview"]');
+				const reviewTitle = document.getElementById('email-send-review-title');
+				if (!(iframe instanceof HTMLElement) || !(reviewTitle instanceof HTMLElement)) return null;
+				const titleRect = reviewTitle.getBoundingClientRect();
+				return {
+					iframeHeight: iframe.getBoundingClientRect().height,
+					activeId: document.activeElement?.id || '',
+					titleTabIndex: reviewTitle.getAttribute('tabindex'),
+					titleVisibleInViewport: titleRect.top >= 0 && titleRect.bottom <= window.innerHeight
+				};
+			});
+			assert.deepEqual(reviewMobileAudit, {
+				iframeHeight: 240,
+				activeId: 'email-send-review-title',
+				titleTabIndex: '-1',
+				titleVisibleInViewport: true
+			});
+
+			// Clearing Subject line creates a blocking issue; invoking Send now surfaces alert and focuses #email-send-review-title
+			await page.locator('#email-view-compose').click();
+			await page.getByLabel(/Subject line/i).fill('');
+			await page.locator('header').getByRole('button', { name: 'Review', exact: true }).click();
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.id),
+				'email-send-review-title'
+			);
+			await page.getByRole('button', { name: 'Back to design' }).focus();
+			await page.evaluate(() => {
+				const sendBtn = Array.from(document.querySelectorAll('#email-panel-review button')).find(
+					(btn) => (btn.textContent || '').includes('Send now to')
+				);
+				if (sendBtn instanceof HTMLButtonElement) {
+					sendBtn.disabled = false;
+					sendBtn.click();
+				}
+			});
+			await page.locator('[role="alert"]').waitFor({ state: 'visible' });
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.id),
+				'email-send-review-title'
+			);
+
+			// RovingTabList keyboard navigation from #email-view-compose -> #email-view-review keeps focus on #email-view-review
+			await page.locator('#email-view-compose').click();
+			await page.locator('#email-view-compose').focus();
+			await page.keyboard.press('ArrowRight');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-review');
+
+			// Sender setup: Make default sender label has >= 44px touch height
+			await page.locator('#email-view-senders').click();
+			const senderDefaultLabelHeight = await page.evaluate(() => {
+				const label = Array.from(document.querySelectorAll('#email-panel-senders label')).find(
+					(el) => (el.textContent || '').includes('Make default sender')
+				);
+				return label instanceof HTMLElement ? label.getBoundingClientRect().height : 0;
+			});
+			assert.ok(
+				senderDefaultLabelHeight >= 44,
+				`Expected Make default sender label height >= 44px, got ${senderDefaultLabelHeight}px`
+			);
+			if (saveScreenshots) {
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-mobile-senders.png',
+					animations: 'disabled'
+				});
+			}
+		},
+		{ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true }
+	);
+
+	// 4c. Standalone GroupEmailCanvas renders in-flow toolbar Add content button < xl and cleans up overflow on unmount
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=email-canvas-standalone&theme=3fp`,
+		async (page) => {
+			const toolbarAddBtn = page.getByRole('button', { name: 'Add content' });
+			await toolbarAddBtn.waitFor({ state: 'visible' });
+			assert.notEqual(
+				await toolbarAddBtn.evaluate((el) => window.getComputedStyle(el).position),
+				'fixed'
+			);
+			await toolbarAddBtn.click();
+			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
+			assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden');
+
+			await page.evaluate(() => /** @type {any} */ (window).__unmountStandaloneEmailCanvas());
+			await page.locator('#email-content-library').waitFor({ state: 'detached' });
+			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+		},
+		{ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true }
 	);
 
 	// 5. Membership management (`membership/+page.svelte`)

@@ -115,7 +115,13 @@ export async function PUT(event, dependencies = {}) {
 	});
 
 	if (!result.ok) {
-		return json({ error: result.error }, { status: result.status });
+		return json(
+			{
+				error: result.error,
+				...(result.targetTab ? { targetTab: result.targetTab } : {})
+			},
+			{ status: result.status }
+		);
 	}
 
 	const smsAccessClient = smsServiceClient ?? supabase;

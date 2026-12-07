@@ -291,15 +291,15 @@
 	/>
 </svelte:head>
 
-<div class="text-surface-50 flex flex-col overflow-hidden pb-20 lg:pb-0">
+<div class="text-surface-50 flex min-w-0 flex-col pb-20 lg:pb-0">
 	<!-- ═══ HERO ══════════════════════════════════════════════════ -->
 	<section
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
+		class="bg-surface-950 text-surface-50 border-surface-800 grid grid-cols-[minmax(0,1fr)] border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
 		aria-labelledby="merch-hero-heading"
 	>
 		<!-- Left: copy -->
 		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			class="border-primary-500 flex min-w-0 flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
 		>
 			<div class="flex flex-col gap-3">
 				<p
@@ -369,7 +369,7 @@
 
 		<!-- Right: featured product showcase -->
 		<div
-			class="bg-surface-900 border-surface-800 relative flex min-h-[16rem] flex-col justify-between border-t-2 lg:border-t-0 lg:border-l-2"
+			class="bg-surface-900 border-surface-800 relative flex min-h-[16rem] min-w-0 flex-col justify-between border-t-2 lg:border-t-0 lg:border-l-2"
 		>
 			<div class="bg-tertiary-500 absolute inset-y-0 left-0 z-10 w-2" aria-hidden="true"></div>
 
@@ -492,7 +492,7 @@
 	<!-- ═══ CATALOG + SIDEBAR ════════════════════════════════════ -->
 	<section
 		id="merch-catalog"
-		class="bg-surface-950 grid lg:grid-cols-[minmax(0,1fr)_24rem]"
+		class="bg-surface-950 grid scroll-mt-[var(--app-header-height)] grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_24rem]"
 		aria-labelledby="catalog-heading"
 	>
 		<!-- Product grid column -->
@@ -555,17 +555,19 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="border-surface-800 grid border-t-[3px] border-l-[3px] sm:grid-cols-2">
+				<div
+					class="border-surface-800 grid grid-cols-[minmax(0,1fr)] border-t-[3px] border-l-[3px] md:grid-cols-2"
+				>
 					{#each data.products as product, productIndex (product.id)}
 						{@const activeVariant = selectedVariant(product)}
 						{@const optionSummary = summarizeOptions(activeVariant?.option_values)}
 						{@const images = productImages(product)}
 						<article
-							class="border-surface-800 bg-surface-950 group flex flex-col justify-between border-r-[3px] border-b-[3px]"
+							class="border-surface-800 bg-surface-950 group @container flex min-w-0 flex-col justify-between border-r-[3px] border-b-[3px]"
 						>
 							<!-- Top index & price bar -->
 							<div
-								class="border-surface-800 flex items-center justify-between gap-3 border-b-2 px-5 py-3"
+								class="border-surface-800 flex flex-wrap items-center justify-between gap-2 border-b-2 px-5 py-3"
 							>
 								<div class="flex items-center gap-2.5">
 									<span
@@ -634,9 +636,11 @@
 							</div>
 
 							<!-- Product details & controls -->
-							<div class="flex flex-1 flex-col justify-between gap-5 p-6">
-								<div class="flex flex-col gap-2">
-									<h3 class="text-surface-50! m-0 text-2xl leading-tight font-black uppercase">
+							<div class="flex flex-1 flex-col justify-between gap-5 p-5 sm:p-6 lg:p-4 xl:p-6">
+								<div class="flex min-w-0 flex-col gap-2">
+									<h3
+										class="text-surface-50! m-0 text-2xl leading-tight font-black break-words uppercase"
+									>
 										{product.name}
 									</h3>
 									{#if product.description}
@@ -689,22 +693,26 @@
 									{/if}
 
 									<!-- Qty + CTA -->
-									<div class="flex items-stretch gap-3 pt-1">
-										<div class="border-surface-50 bg-surface-950 flex items-center border-2">
+									<div class="flex flex-col gap-3 pt-1 @[23rem]:flex-row @[23rem]:items-stretch">
+										<div
+											class="border-surface-50 bg-surface-950 flex w-full items-center justify-between border-2 @[23rem]:w-auto"
+										>
 											<button
 												type="button"
-												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 w-10 cursor-pointer items-center justify-center transition pointer-coarse:w-11"
+												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 min-h-11 w-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 												onclick={() => decrementQty(product.id, product.name)}
 												aria-label="Decrease quantity"
 											>
 												<IconMinus class="h-3.5 w-3.5" />
 											</button>
-											<span class="w-9 text-center text-sm font-black tabular-nums">
+											<span
+												class="min-w-9 flex-1 px-1 text-center text-sm font-black tabular-nums @[23rem]:flex-none"
+											>
 												{selectedQuantity(product.id)}
 											</span>
 											<button
 												type="button"
-												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 w-10 cursor-pointer items-center justify-center transition pointer-coarse:w-11"
+												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 min-h-11 w-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 												onclick={() => incrementQty(product.id, product.name)}
 												aria-label="Increase quantity"
 											>
@@ -714,7 +722,7 @@
 
 										<button
 											type="button"
-											class="flex flex-1 cursor-pointer items-center justify-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition {addedProductId ===
+											class="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 px-4 py-3 text-sm font-black tracking-wide whitespace-nowrap uppercase transition @[23rem]:w-auto @[23rem]:flex-1 pointer-coarse:min-h-11 {addedProductId ===
 											product.id
 												? 'bg-secondary-500 text-surface-50'
 												: 'bg-primary-500 text-surface-950 hover:bg-tertiary-500'}"
@@ -722,7 +730,7 @@
 										>
 											{#if addedProductId === product.id}
 												<IconShieldCheck class="h-4 w-4 shrink-0" />
-												<span
+												<span class="whitespace-nowrap"
 													>{!printfulFulfillmentAvailable &&
 													activeVariant?.partner_provider === 'printful'
 														? 'Saved!'
@@ -730,7 +738,7 @@
 												>
 											{:else}
 												<IconPlus class="h-4 w-4 shrink-0" />
-												<span
+												<span class="whitespace-nowrap"
 													>{!printfulFulfillmentAvailable &&
 													activeVariant?.partner_provider === 'printful'
 														? 'Save to Cart'
@@ -749,7 +757,7 @@
 
 		<!-- ═══ SIDEBAR (desktop) ════════════════════════════════ -->
 		<section class="bg-surface-950 hidden lg:block" aria-label="Shopping cart and impact">
-			<div class="sticky top-16 flex flex-col">
+			<div class="sticky top-[var(--app-header-height)] flex flex-col">
 				<!-- Cart Block -->
 				<section
 					class="bg-surface-900 text-surface-50 border-surface-800 border-t-secondary-500 flex flex-col gap-5 border-t-4 border-b-2 p-7"
@@ -1163,12 +1171,13 @@
 <!-- ═══ LIGHTBOX ════════════════════════════════════════════════ -->
 {#if lightboxOpen}
 	<dialog
+		id="merch-lightbox-dialog"
 		bind:this={lightboxDialog}
 		aria-label={lightboxProductName}
 		onclose={closeLightbox}
 		onkeydown={onLightboxKeydown}
 		onclick={(event) => event.target === event.currentTarget && closeLightbox()}
-		class="backdrop:bg-surface-950/95 fixed inset-0 m-auto max-h-[94dvh] w-[calc(100%-2rem)] max-w-4xl bg-transparent p-0"
+		class="backdrop:bg-surface-950/95 fixed inset-0 m-auto max-h-[94dvh] w-[calc(100%-2rem)] max-w-4xl overscroll-contain bg-transparent p-0"
 	>
 		<div class="bg-surface-950 border-primary-500 grid gap-4 border-[3px] p-5">
 			<div class="border-surface-800 flex items-center justify-between gap-4 border-b-2 pb-3">
@@ -1249,7 +1258,8 @@
 {/if}
 
 <style>
-	:global(html:has(#mobile-cart-dialog[open])) {
+	:global(html:has(#mobile-cart-dialog[open])),
+	:global(html:has(#merch-lightbox-dialog[open])) {
 		overflow: hidden;
 	}
 

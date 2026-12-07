@@ -1,3 +1,4 @@
+import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { inferRideCountry } from './proximity.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
@@ -250,10 +251,12 @@ function buildDescription(event) {
 }
 
 export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false } = {}) {
-	const groupUrl = toMeetupGroupUrl(group?.urlname);
-	const eventUrl = normalizeMeetupUrl(event?.eventUrl);
+	const groupUrl = normalizeExternalRideUrl(toMeetupGroupUrl(group?.urlname)) || '';
+	const rawEventUrl = normalizeExternalRideUrl(normalizeMeetupUrl(event?.eventUrl)) || '';
+	const eventUrl = rawEventUrl && isExternalRegistrationUrl(rawEventUrl) ? rawEventUrl : '';
+	const resolvedGroupUrl = groupUrl || (!eventUrl ? rawEventUrl : '');
 	const sourceEventId = safeTrim(
-		eventUrl || `meetup:${safeTrim(group?.urlname)}:${safeTrim(event?.id)}`
+		rawEventUrl || `meetup:${safeTrim(group?.urlname)}:${safeTrim(event?.id)}`
 	);
 	const title = safeTrim(event?.title);
 	if (!sourceEventId || !title) return null;
@@ -313,7 +316,8 @@ export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false
 			description,
 			externalOrganizerName,
 			groupUrlname: safeTrim(group?.urlname),
-			externalEventUrl: eventUrl
+			externalEventUrl: eventUrl || rawEventUrl,
+			externalGroupUrl: resolvedGroupUrl
 		},
 		{ defaultToRoad: true }
 	);
@@ -325,7 +329,7 @@ export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false
 		location,
 		venueName: startLocationName,
 		externalEventUrl: eventUrl || null,
-		externalGroupUrl: groupUrl || null,
+		externalGroupUrl: resolvedGroupUrl || null,
 		externalOrganizerName,
 		startLocationName,
 		timezone,
@@ -337,7 +341,7 @@ export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false
 		endMinutes: endParts.minute,
 		links: [
 			eventUrl ? { url: eventUrl, text: externalOrganizerName || '' } : null,
-			groupUrl ? { url: groupUrl, text: externalOrganizerName || '' } : null
+			resolvedGroupUrl ? { url: resolvedGroupUrl, text: externalOrganizerName || '' } : null
 		].filter(Boolean),
 		categories: {
 			cat_L7VpwwziHgCs0DV1r7T6p: bikeCategoryOptionIds
