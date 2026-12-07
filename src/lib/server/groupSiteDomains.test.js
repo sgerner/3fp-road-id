@@ -9,7 +9,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import Stripe from 'stripe';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
-import { isCiEnvironment } from '../../../scripts/test-db.mjs';
+import {
+	isCiEnvironment,
+	resolveLocalSupabaseApiStatus,
+	resolveTestDatabaseUrl
+} from '../../../scripts/test-db.mjs';
 
 const authMockModuleUrl =
 	'data:text/javascript,' +
@@ -4332,8 +4336,7 @@ test('finalizeDomainOrderByPaymentIntentId preserves registrar_reconcile_require
 	assert.equal(supabase.tables.group_site_domains[0].status, 'active');
 });
 
-/** @type {string} */
-const accountingTestDatabaseUrl = /** @type {any} */ (process.env.ACCOUNTING_TEST_DATABASE_URL);
+const accountingTestDatabaseUrl = resolveTestDatabaseUrl();
 
 /**
  * @param {string} connection
@@ -4674,9 +4677,12 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 
 test(
 	'PostgreSQL 17 integration: interrupted purchase reconciliation, concurrent stale-claim CAS replay, attachment retry without orderId, and refund recovery',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_reconcile_test_${process.pid}`;
@@ -5436,9 +5442,12 @@ test('recoverOrRefundDomainOrder preserves retryable state on pending/partial re
 
 test(
 	'PostgreSQL 17 concurrency: shared durable admission, persisted Stripe idempotency keys, and prior-pointer CAS with loser cleanup across empty, replacement, and mixed checkout paths',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_concurrency_test_${process.pid}`;
@@ -6354,9 +6363,12 @@ test(
 
 test(
 	'PostgreSQL 17 + wire-level HTTP connected-account Stripe SDK & @vercel/sdk registrar reconciliation and refund sandbox',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_wire_sandbox_${process.pid}`;
@@ -6852,9 +6864,12 @@ test(
 
 test(
 	'PostgreSQL 17 pre-migration fail-closed concurrency: simultaneous first checkout requests fail closed (503) with zero rows or Stripe writes when RPC and unique index are absent',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_premig_skew_${process.pid}`;
@@ -7021,9 +7036,12 @@ test(
 
 test(
 	'PostgreSQL 17 quote-stability & webhook retry: aborted competing admissions never reprice issued intents in place, old client secret confirms at original quote, and exact amount mismatch rejects both undercharges and overcharges',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_quote_stability_${process.pid}`;
@@ -7436,9 +7454,12 @@ test(
 
 test(
 	'PostgreSQL 17 legacy duplicate rollout, fail-closed migration, cancelled-row webhook rejection with auto-refund, activity, and rollback',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_legacy_rollout_${process.pid}`;
@@ -8468,7 +8489,13 @@ test('rollout verification CLI: redacts credentials, refuses live keys or remote
 	assert.match(cliErrLines.join('\n'), /non-local PostgreSQL host/);
 	assert.doesNotMatch(cliErrLines.join('\n'), /pw123/);
 
-	if (!accountingTestDatabaseUrl) return;
+	if (!accountingTestDatabaseUrl) {
+		assert.ok(
+			!isCiEnvironment(),
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set in CI to run PostgreSQL domain rollout preflight tests.'
+		);
+		return;
+	}
 	const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 	assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 
@@ -8746,9 +8773,12 @@ test('rollout verification CLI: redacts credentials, refuses live keys or remote
 
 test(
 	'Full-stack application Connect recovery: real local Supabase PostgREST + SvelteKit routes + signed Connect webhook + real Stripe SDK & @vercel/sdk end-to-end crash reconciliation and refund',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	async () => {
-		if (!accountingTestDatabaseUrl) return;
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 
@@ -8757,94 +8787,103 @@ test(
 		let localServiceRoleKey = '';
 		/** @type {http.Server | null} */
 		let postgrestGateway = null;
-		if (process.env.FORCE_STANDALONE_PG_CONNECT_TEST !== '1') {
-			try {
-				const rawStatus = execFileSync(
-					'npx',
-					['supabase', '--workdir', '.cache/supabase-local', 'status', '-o', 'json'],
-					{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-				).trim();
-				const jsonStart = rawStatus.indexOf('{');
-				if (jsonStart >= 0) {
-					const parsedStatus = JSON.parse(rawStatus.slice(jsonStart));
-					const candidateApiUrl = String(parsedStatus.API_URL || '').trim();
-					const candidateServiceKey = String(parsedStatus.SERVICE_ROLE_KEY || '').trim();
-					if (candidateApiUrl && candidateServiceKey) {
-						let kongReachable = false;
-						try {
-							const probe = await fetch(`${candidateApiUrl}/rest/v1/`, {
-								headers: { apikey: candidateServiceKey }
-							});
-							kongReachable = probe.status > 0 && probe.status < 500;
-						} catch {
-							kongReachable = false;
-						}
-						if (kongReachable) {
-							localPostgrestUrl = candidateApiUrl;
-							localServiceRoleKey = candidateServiceKey;
-						} else {
-							// In unprivileged Docker sandboxes Kong may fail os.tmpname() while supabase_rest_* is healthy on :3000.
-							const restIp = execFileSync(
-								'docker',
-								[
-									'inspect',
-									'-f',
-									'{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
-									'supabase_rest_3fp-road-id'
-								],
-								{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-							).trim();
-							if (restIp) {
-								const restProbe = await fetch(`http://${restIp}:3000/`);
-								if (restProbe.ok) {
-									postgrestGateway = http.createServer(async (req, res) => {
-										try {
-											const reqChunks = [];
-											for await (const c of req) reqChunks.push(Buffer.from(c));
-											const bodyBuf = Buffer.concat(reqChunks);
-											const upstreamPath =
-												(req.url || '/').replace(/^\/rest\/v1(?=\/|\?|$)/, '') || '/';
-											/** @type {Record<string, string>} */
-											const fwdHeaders = {};
-											for (const [hk, hv] of Object.entries(req.headers)) {
-												if (hk === 'host' || hk === 'connection' || hk === 'content-length')
-													continue;
-												if (typeof hv === 'string') fwdHeaders[hk] = hv;
-											}
-											const upstreamResp = await fetch(`http://${restIp}:3000${upstreamPath}`, {
-												method: req.method || 'GET',
-												headers: fwdHeaders,
-												...(bodyBuf.length > 0 && req.method !== 'GET' && req.method !== 'HEAD'
-													? { body: bodyBuf }
-													: {})
-											});
-											/** @type {Record<string, string>} */
-											const respHeaders = {};
-											upstreamResp.headers.forEach((v, k) => {
-												if (k !== 'transfer-encoding' && k !== 'content-encoding')
-													respHeaders[k] = v;
-											});
-											const respBuf = Buffer.from(await upstreamResp.arrayBuffer());
-											res.writeHead(upstreamResp.status, respHeaders);
-											res.end(respBuf);
-										} catch (gwErr) {
-											res.writeHead(502, { 'Content-Type': 'application/json' });
-											res.end(JSON.stringify({ message: gwErr?.message || 'gateway error' }));
+		const ci = isCiEnvironment();
+		if (ci) {
+			assert.notEqual(
+				process.env.FORCE_STANDALONE_PG_CONNECT_TEST,
+				'1',
+				'FORCE_STANDALONE_PG_CONNECT_TEST is forbidden in CI; full-stack Connect recovery must run against local Supabase Kong/PostgREST.'
+			);
+			const apiStatus = resolveLocalSupabaseApiStatus(undefined, { requireAnonKey: false });
+			assert.ok(
+				apiStatus?.apiUrl && apiStatus?.serviceRoleKey,
+				'Local Supabase status must return API_URL and SERVICE_ROLE_KEY in CI.'
+			);
+			const probe = await fetch(`${apiStatus.apiUrl}/rest/v1/`, {
+				headers: { apikey: apiStatus.serviceRoleKey }
+			});
+			assert.ok(
+				probe.status > 0 && probe.status < 500,
+				`Local Supabase Kong /rest/v1/ probe failed in CI with HTTP ${probe.status}.`
+			);
+			localPostgrestUrl = apiStatus.apiUrl;
+			localServiceRoleKey = apiStatus.serviceRoleKey;
+		} else if (process.env.FORCE_STANDALONE_PG_CONNECT_TEST !== '1') {
+			const apiStatus = resolveLocalSupabaseApiStatus(null, { requireAnonKey: false });
+			if (apiStatus?.apiUrl && apiStatus?.serviceRoleKey) {
+				let kongReachable = false;
+				try {
+					const probe = await fetch(`${apiStatus.apiUrl}/rest/v1/`, {
+						headers: { apikey: apiStatus.serviceRoleKey }
+					});
+					kongReachable = probe.status > 0 && probe.status < 500;
+				} catch {
+					kongReachable = false;
+				}
+				if (kongReachable) {
+					localPostgrestUrl = apiStatus.apiUrl;
+					localServiceRoleKey = apiStatus.serviceRoleKey;
+				} else {
+					try {
+						// Local-only fallback for unprivileged Docker sandboxes where Kong fails os.tmpname() while supabase_rest_* is healthy on :3000.
+						const restIp = execFileSync(
+							'docker',
+							[
+								'inspect',
+								'-f',
+								'{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
+								'supabase_rest_3fp-road-id'
+							],
+							{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+						).trim();
+						if (restIp) {
+							const restProbe = await fetch(`http://${restIp}:3000/`);
+							if (restProbe.ok) {
+								postgrestGateway = http.createServer(async (req, res) => {
+									try {
+										const reqChunks = [];
+										for await (const c of req) reqChunks.push(Buffer.from(c));
+										const bodyBuf = Buffer.concat(reqChunks);
+										const upstreamPath =
+											(req.url || '/').replace(/^\/rest\/v1(?=\/|\?|$)/, '') || '/';
+										/** @type {Record<string, string>} */
+										const fwdHeaders = {};
+										for (const [hk, hv] of Object.entries(req.headers)) {
+											if (hk === 'host' || hk === 'connection' || hk === 'content-length') continue;
+											if (typeof hv === 'string') fwdHeaders[hk] = hv;
 										}
-									});
-									await new Promise((r) => postgrestGateway?.listen(0, '127.0.0.1', () => r(null)));
-									const gwPort = /** @type {import('node:net').AddressInfo} */ (
-										postgrestGateway.address()
-									).port;
-									localPostgrestUrl = `http://127.0.0.1:${gwPort}`;
-									localServiceRoleKey = candidateServiceKey;
-								}
+										const upstreamResp = await fetch(`http://${restIp}:3000${upstreamPath}`, {
+											method: req.method || 'GET',
+											headers: fwdHeaders,
+											...(bodyBuf.length > 0 && req.method !== 'GET' && req.method !== 'HEAD'
+												? { body: bodyBuf }
+												: {})
+										});
+										/** @type {Record<string, string>} */
+										const respHeaders = {};
+										upstreamResp.headers.forEach((v, k) => {
+											if (k !== 'transfer-encoding' && k !== 'content-encoding') respHeaders[k] = v;
+										});
+										const respBuf = Buffer.from(await upstreamResp.arrayBuffer());
+										res.writeHead(upstreamResp.status, respHeaders);
+										res.end(respBuf);
+									} catch (gwErr) {
+										res.writeHead(502, { 'Content-Type': 'application/json' });
+										res.end(JSON.stringify({ message: gwErr?.message || 'gateway error' }));
+									}
+								});
+								await new Promise((r) => postgrestGateway?.listen(0, '127.0.0.1', () => r(null)));
+								const gwPort = /** @type {import('node:net').AddressInfo} */ (
+									postgrestGateway.address()
+								).port;
+								localPostgrestUrl = `http://127.0.0.1:${gwPort}`;
+								localServiceRoleKey = apiStatus.serviceRoleKey;
 							}
 						}
+					} catch {
+						// Local-only fallback if only standalone Postgres is running without Kong/PostgREST.
 					}
 				}
-			} catch {
-				// Fallback if only standalone Postgres is running without Kong/PostgREST (e.g. GitHub Actions postgres:17 service).
 			}
 		}
 
@@ -9197,6 +9236,11 @@ test(
 				routeServiceSupabase = createServiceSupabaseClient();
 				assert.ok(routeServiceSupabase, 'created real @supabase/supabase-js service client');
 			} else {
+				if (ci) {
+					throw new Error(
+						'Refusing standalone PostgreSQL 4-table fallback in CI; local Supabase Kong/PostgREST is required.'
+					);
+				}
 				// Standalone Postgres fallback when Kong/PostgREST container is not started.
 				isolatedDbName = `domain_connect_app_${process.pid}`;
 				runPgSqlSync(
@@ -10348,8 +10392,12 @@ test('Stripe webhook syncs Billing Portal card updates onto group_site_domains w
 
 test(
 	'PostgreSQL 17 migration verification: private.cron_secrets seeds domain_status_poll & domain_renewals and pg_cron schedules both jobs with x-cron-secret',
-	{ skip: !accountingTestDatabaseUrl },
+	{ skip: !isCiEnvironment() && !accountingTestDatabaseUrl },
 	() => {
+		assert.ok(
+			accountingTestDatabaseUrl,
+			'SUPABASE_DB_URL or ACCOUNTING_TEST_DATABASE_URL must be set to run PostgreSQL domain tests.'
+		);
 		const secretsCsv = runPgSqlSync(
 			accountingTestDatabaseUrl,
 			`SELECT string_agg(name || ':' || length(secret)::text, ',' ORDER BY name) FROM private.cron_secrets WHERE name IN ('domain_status_poll', 'domain_renewals');`
