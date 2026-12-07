@@ -771,6 +771,54 @@ test('SecondarySectionNav renders active group links with 44px minimum target si
 	assert.equal(getTextContent(activeLinks[0]).trim(), 'Updates');
 });
 
+test('SecondarySectionNav renders disabled items with role="link", aria-disabled="true", and dashed border-surface-500 styling', async () => {
+	const SecondarySectionNav = await loadCompiledServerComponent(
+		'src/lib/components/ui/SecondarySectionNav.svelte'
+	);
+
+	const { body } = render(SecondarySectionNav, {
+		props: {
+			title: 'Merch Stand',
+			ariaLabel: 'Merch secondary navigation',
+			pathname: '/merch/checkout',
+			sections: [
+				{
+					label: '',
+					items: [
+						{ label: 'Store', href: '/merch', disabled: false },
+						{
+							label: 'Checkout',
+							href: '/merch/checkout',
+							disabled: true,
+							disabledTitle: 'Add an item to your cart to check out'
+						},
+						{ label: 'Order History', href: '/merch/orders', disabled: false }
+					]
+				}
+			]
+		}
+	});
+
+	const doc = parseDocument(body);
+	const links = findElements(doc, (el) => el.name === 'a');
+	assert.equal(links.length, 2);
+	assert.deepEqual(
+		links.map((link) => link.attribs.href),
+		['/merch', '/merch/orders']
+	);
+
+	const disabledItems = findElements(doc, (el) => el.name === 'span' && el.attribs.role === 'link');
+	assert.equal(disabledItems.length, 1);
+	assert.equal(disabledItems[0].attribs['aria-disabled'], 'true');
+	assert.equal(disabledItems[0].attribs['aria-current'], undefined);
+	assert.equal(disabledItems[0].attribs.title, 'Add an item to your cart to check out');
+	assert.match(disabledItems[0].attribs.class, /\bborder-surface-500\b/);
+	assert.match(disabledItems[0].attribs.class, /\bborder-dashed\b/);
+	assert.match(disabledItems[0].attribs.class, /\bmin-h-11\b/);
+	assert.match(disabledItems[0].attribs.class, /\bmin-w-11\b/);
+	assert.equal(getTextContent(disabledItems[0]).trim(), 'Checkout');
+});
+
 test('Group layout, profile sticky bar, and news archive templates enforce mobile navigation and touch target guardrails', () => {
 	const groupsLayoutSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/groups/+layout.svelte'),
