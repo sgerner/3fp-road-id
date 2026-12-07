@@ -278,7 +278,16 @@ test('week calendar renders lg:hidden day cards without slicing posts and hides 
 	assert.doesNotMatch(mobileMarkup, /day\.posts\.slice/);
 	assert.match(mobileMarkup, /handleCalendarSlotClick\(day\.date,\s*9\)/);
 	assert.match(mobileMarkup, /handleCalendarPostClick\(post\)/);
-	assert.match(weekMarkup, /<table class="table min-w-\[1100px\]">/);
+	assert.match(
+		weekMarkup,
+		/<ResponsiveTableScroll label="Weekly social post schedule">[\s\S]*?<table class="table min-w-\[1100px\]" aria-label="Weekly social post schedule">/
+	);
+	assert.match(weekMarkup, /<th scope="col" class="w-24">Time<\/th>/);
+	assert.match(weekMarkup, /<th scope="col">\s*\{new Intl\.DateTimeFormat/);
+	assert.match(
+		weekMarkup,
+		/<th scope="row" class="text-left text-xs font-semibold whitespace-nowrap">/
+	);
 });
 
 test('inline comment Reply opens textarea without automatic ai-reply requests and keeps Send Reply independent of AI', () => {
