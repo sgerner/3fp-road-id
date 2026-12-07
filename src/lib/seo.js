@@ -1,3 +1,5 @@
+import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
+
 export function cleanSeoText(value) {
 	if (value === null || value === undefined) return '';
 	return String(value)
@@ -261,7 +263,7 @@ export function toJsonLd(payload) {
 }
 
 export function resolveSeoImageUrl(image, origin) {
-	const value = String(image ?? '').trim();
+	const value = sanitizeStorageMediaUrl(image);
 	if (!value) return '';
 	try {
 		return new URL(value, origin).toString();

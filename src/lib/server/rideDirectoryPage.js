@@ -25,8 +25,10 @@ import {
 } from './rideDirectory.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
+	buildRideSeriesKey,
 	compareIsoTimestamps,
 	isCommercialRideTour,
+	isNonCyclingRideEvent,
 	isUsRideTimezone,
 	projectRideReadFields,
 	resolveEarliestFutureOccurrence
@@ -147,6 +149,104 @@ async function loadCanonicalDifficultyCatalog(supabase) {
 			options: CANONICAL_RIDE_DIFFICULTY_LEVELS.slice()
 		};
 	}
+}
+
+/**
+ * @param {any} row
+ * @param {{ nowIso: string; restrictToUsScope: boolean }} options
+ */
+function isPublishedCyclingFacetMatch(row, { nowIso, restrictToUsScope }) {
+	const rawOccurrences = row?.upcoming_occurrences ?? row?.activity_occurrences;
+	const earliest = resolveEarliestFutureOccurrence(rawOccurrences, nowIso);
+	if (!earliest) return false;
+
+	const timedCandidate = {
+		...row,
+		upcoming_occurrences: [earliest],
+		next_occurrence_start: earliest.starts_at,
+		next_occurrence_end: earliest.ends_at ?? row?.next_occurrence_end ?? null
+	};
+	if (isCommercialRideTour(timedCandidate) || isNonCyclingRideEvent(timedCandidate)) {
+		return false;
+	}
+	if (restrictToUsScope) {
+		if (!isUsRideTimezone(timedCandidate.timezone)) return false;
+		const rideCountry = inferRideCountry(timedCandidate);
+		if (rideCountry && rideCountry !== 'US') return false;
+	}
+	return true;
+}
+
+/**
+ * Omit canonical difficulty options that have zero published upcoming cycling matches
+ * unless the active URL explicitly selects that difficulty filter.
+ *
+ * @param {any} supabase
+ * @param {Array<Record<string, any>>} difficultyRows
+ * @param {string[]} canonicalOptions
+ * @param {{ selectedDifficulty?: string; nowIso: string; restrictToUsScope: boolean }} options
+ */
+async function resolvePopulatedDifficultyOptions(
+	supabase,
+	difficultyRows,
+	canonicalOptions,
+	{ selectedDifficulty = 'all', nowIso, restrictToUsScope }
+) {
+	if (!Array.isArray(difficultyRows) || !difficultyRows.length) {
+		return canonicalOptions;
+	}
+	const selectedNeedle =
+		selectedDifficulty && selectedDifficulty !== 'all'
+			? safeTrim(selectedDifficulty).toLowerCase()
+			: '';
+	const probeSelect = buildSelectColumns({ filterByDifficulty: true });
+
+	const checks = await Promise.all(
+		difficultyRows.map(async (level) => {
+			const name = safeTrim(level?.name);
+			if (!name) return null;
+			const slug = safeTrim(level?.slug).toLowerCase();
+			if (selectedNeedle && (name.toLowerCase() === selectedNeedle || slug === selectedNeedle)) {
+				return name;
+			}
+			if (level?.id === null || level?.id === undefined) {
+				return name;
+			}
+			try {
+				let probeQuery = supabase
+					.from('activity_events')
+					.select(probeSelect)
+					.eq('activity_type', 'ride')
+					.eq('status', 'published')
+					.eq('upcoming_occurrences.status', 'scheduled')
+					.gte('upcoming_occurrences.starts_at', nowIso)
+					.in('difficulty_filter.difficulty_level_id', [level.id]);
+				if (restrictToUsScope) {
+					probeQuery = probeQuery.or(US_TIMEZONE_POSTGREST_OR);
+				}
+				const { data, error } = await probeQuery
+					.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+					.limit(1, { referencedTable: 'upcoming_occurrences' })
+					.limit(25);
+				if (error) return name;
+				const hasMatch = (Array.isArray(data) ? data : []).some((row) =>
+					isPublishedCyclingFacetMatch(row, { nowIso, restrictToUsScope })
+				);
+				return hasMatch ? name : null;
+			} catch {
+				return name;
+			}
+		})
+	);
+
+	/** @type {string[]} */
+	const populated = [];
+	for (const name of checks) {
+		if (name && !populated.includes(name)) {
+			populated.push(name);
+		}
+	}
+	return populated;
 }
 
 /**
@@ -304,6 +404,9 @@ async function hydrateSummaryRideCards(
 			details.external_organizer_name ??
 			null;
 
+		const seriesOccurrenceCount = Number(activity.seriesOccurrenceCount) || 0;
+		const recurrenceEnabled = Boolean(normalized.recurrenceEnabled || seriesOccurrenceCount > 1);
+
 		return {
 			id: normalized.id,
 			title: normalized.title,
@@ -316,7 +419,8 @@ async function hydrateSummaryRideCards(
 			startLocationAddress: normalized.startLocationAddress ?? null,
 			nextOccurrenceStart: normalized.nextOccurrenceStart ?? null,
 			nextOccurrenceEnd: normalized.nextOccurrenceEnd ?? null,
-			recurrenceEnabled: Boolean(normalized.recurrenceEnabled),
+			recurrenceEnabled,
+			...(seriesOccurrenceCount > 1 ? { seriesOccurrenceCount } : {}),
 			isNoDrop: Boolean(normalized.isNoDrop),
 			group: normalizeRideGroupSummary(normalized.group),
 			imageUrls: customImages,
@@ -391,7 +495,20 @@ async function loadMonthCalendarEvents(
 	);
 
 	/** @type {Map<string, any>} */
-	const activityById = new Map(matchingActivities.map((row) => [row.id, row]));
+	const activityById = new Map();
+	for (const row of matchingActivities) {
+		const collapsedIds =
+			Array.isArray(row?.collapsedEventIds) && row.collapsedEventIds.length
+				? row.collapsedEventIds
+				: row?.id
+					? [row.id]
+					: [];
+		for (const eventId of collapsedIds) {
+			if (eventId && !activityById.has(eventId)) {
+				activityById.set(eventId, row);
+			}
+		}
+	}
 	const matchingIds = Array.from(activityById.keys());
 	const idBatches = chunkArray(matchingIds, safeBatchSize);
 
@@ -503,9 +620,19 @@ async function loadMonthCalendarEvents(
  * @param {string} nowIso
  */
 async function loadMapRidePoints(supabase, matchingActivities, nowIso) {
-	const mappedActivities = matchingActivities.filter((row) =>
-		isValidLatLng(row?.start_latitude, row?.start_longitude)
-	);
+	/** @type {any[]} */
+	const mappedActivities = [];
+	/** @type {Set<string>} */
+	const seenMapSeriesKeys = new Set();
+	for (const row of matchingActivities) {
+		if (!isValidLatLng(row?.start_latitude, row?.start_longitude)) continue;
+		const seriesKey = buildRideSeriesKey(row);
+		if (seriesKey) {
+			if (seenMapSeriesKeys.has(seriesKey)) continue;
+			seenMapSeriesKeys.add(seriesKey);
+		}
+		mappedActivities.push(row);
+	}
 	if (!mappedActivities.length) return [];
 
 	const emptyRecurringSet = new Set();
@@ -677,11 +804,24 @@ export async function queryRideDirectoryPage(
 	const difficultyCatalogPromise = loadCanonicalDifficultyCatalog(supabase);
 	const scope = resolveRideDirectoryScope({ url, visitorLocation });
 
-	const { levels: difficultyRows, options: difficultyOptions } = await difficultyCatalogPromise;
-	const parsedUrl = parseRideUrlState(url.searchParams, { difficultyOptions });
+	const { levels: difficultyRows, options: canonicalDifficultyOptions } =
+		await difficultyCatalogPromise;
+	const parsedUrl = parseRideUrlState(url.searchParams, {
+		difficultyOptions: canonicalDifficultyOptions
+	});
 	const hasLocationFilter = Boolean(parsedUrl.country || parsedUrl.state_region || parsedUrl.city);
 	const restrictToUsScope =
 		parsedUrl.scope !== 'global' && (!parsedUrl.country || parsedUrl.country === 'US');
+	const difficultyOptions = await resolvePopulatedDifficultyOptions(
+		supabase,
+		difficultyRows,
+		canonicalDifficultyOptions,
+		{
+			selectedDifficulty: parsedUrl.difficulty,
+			nowIso,
+			restrictToUsScope
+		}
+	);
 	const activeHostGroupPromise = parsedUrl.host_group_id
 		? loadActiveHostGroup(supabase, parsedUrl.host_group_id)
 		: Promise.resolve(null);
@@ -866,13 +1006,12 @@ export async function queryRideDirectoryPage(
 			upcoming_occurrences: [earliest]
 		};
 
-		if (
-			isCommercialRideTour({
-				...candidateRow,
-				next_occurrence_start: earliest.starts_at,
-				next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
-			})
-		) {
+		const timedCandidate = {
+			...candidateRow,
+			next_occurrence_start: earliest.starts_at,
+			next_occurrence_end: earliest.ends_at ?? row.next_occurrence_end ?? null
+		};
+		if (isCommercialRideTour(timedCandidate) || isNonCyclingRideEvent(timedCandidate)) {
 			return null;
 		}
 
@@ -905,6 +1044,83 @@ export async function queryRideDirectoryPage(
 			is_no_drop: projected.isNoDrop,
 			ride_details: projected.rideDetails ? [projected.rideDetails] : []
 		};
+	}
+
+	/**
+	 * Collapse duplicate single-occurrence series rows onto the earliest future occurrence
+	 * while retaining all collapsed event IDs and occurrence count.
+	 *
+	 * @param {any[]} targetList
+	 * @param {Map<string, { index: number; candidate: any }>} seriesByKey
+	 * @param {any} candidate
+	 * @param {Map<string, { distanceMiles: number | null; matchScore: number | null; rank: number }> | null} [nearbyMap]
+	 * @returns {boolean}
+	 */
+	function mergeSeriesCandidate(targetList, seriesByKey, candidate, nearbyMap = null) {
+		const seriesKey = buildRideSeriesKey(candidate);
+		const candidateOccurrences = Array.isArray(candidate.all_upcoming_occurrences)
+			? candidate.all_upcoming_occurrences
+			: (candidate.upcoming_occurrences ?? []);
+
+		if (!seriesKey || !seriesByKey.has(seriesKey)) {
+			const entry = {
+				...candidate,
+				collapsedEventIds: candidate.id ? [candidate.id] : [],
+				seriesOccurrenceCount: 1,
+				all_upcoming_occurrences: candidateOccurrences.slice()
+			};
+			const index = targetList.length;
+			targetList.push(entry);
+			if (seriesKey) {
+				seriesByKey.set(seriesKey, { index, candidate: entry });
+			}
+			return true;
+		}
+
+		const existingRef = /** @type {{ index: number; candidate: any }} */ (
+			seriesByKey.get(seriesKey)
+		);
+		const existing = existingRef.candidate;
+		const collapsedEventIds = Array.isArray(existing.collapsedEventIds)
+			? existing.collapsedEventIds.slice()
+			: existing.id
+				? [existing.id]
+				: [];
+		if (candidate.id && !collapsedEventIds.includes(candidate.id)) {
+			collapsedEventIds.push(candidate.id);
+		}
+
+		const mergedOccurrences = [
+			...(Array.isArray(existing.all_upcoming_occurrences)
+				? existing.all_upcoming_occurrences
+				: (existing.upcoming_occurrences ?? [])),
+			...candidateOccurrences
+		];
+
+		const existingStart = existing.upcoming_occurrences?.[0]?.starts_at ?? null;
+		const candidateStart = candidate.upcoming_occurrences?.[0]?.starts_at ?? null;
+		const isCandidateEarlier =
+			Boolean(candidateStart) &&
+			(!existingStart || compareIsoTimestamps(candidateStart, existingStart) < 0);
+
+		const base = isCandidateEarlier ? candidate : existing;
+		if (isCandidateEarlier && nearbyMap && existing.id && candidate.id) {
+			const existingNearby = nearbyMap.get(existing.id);
+			const candidateNearby = nearbyMap.get(candidate.id);
+			if (existingNearby && (!candidateNearby || existingNearby.rank < candidateNearby.rank)) {
+				nearbyMap.set(candidate.id, existingNearby);
+			}
+		}
+
+		const updated = {
+			...base,
+			collapsedEventIds,
+			seriesOccurrenceCount: collapsedEventIds.length,
+			all_upcoming_occurrences: mergedOccurrences
+		};
+		targetList[existingRef.index] = updated;
+		existingRef.candidate = updated;
+		return false;
 	}
 
 	/** @type {Map<string, { distanceMiles: number | null; matchScore: number | null; rank: number }>} */
@@ -954,6 +1170,8 @@ export async function queryRideDirectoryPage(
 
 				/** @type {any[]} */
 				const proximityMatched = [];
+				/** @type {Map<string, { index: number; candidate: any }>} */
+				const proximitySeriesByKey = new Map();
 				let proximityScannedCandidates = 0;
 				let proximityStoppedAtRetention = false;
 
@@ -986,7 +1204,13 @@ export async function queryRideDirectoryPage(
 						if (!row) continue;
 						const candidate = toMatchedCandidate(row);
 						if (!candidate) continue;
-						proximityMatched.push(candidate);
+						const added = mergeSeriesCandidate(
+							proximityMatched,
+							proximitySeriesByKey,
+							candidate,
+							nearbyById
+						);
+						if (!added) continue;
 						if (proximityMatched.length >= retentionCeiling) {
 							if (proximityScannedCandidates < orderedNearbyRows.length || proximityRpcHitCap) {
 								proximityStoppedAtRetention = true;
@@ -1053,6 +1277,8 @@ export async function queryRideDirectoryPage(
 		const scannedMatches = [];
 		/** @type {Set<string>} */
 		const seenIds = new Set();
+		/** @type {Map<string, { index: number; candidate: any }>} */
+		const scannedSeriesByKey = new Map();
 		let scannedRows = 0;
 		exactTotal = null;
 		droppedInScan = 0;
@@ -1093,7 +1319,11 @@ export async function queryRideDirectoryPage(
 					continue;
 				}
 				seenIds.add(row.id);
-				scannedMatches.push(candidate);
+				const added = mergeSeriesCandidate(scannedMatches, scannedSeriesByKey, candidate);
+				if (!added) {
+					droppedInScan += 1;
+					continue;
+				}
 				if (scannedMatches.length >= retentionCeiling) {
 					break;
 				}

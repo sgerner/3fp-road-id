@@ -458,8 +458,18 @@
 		if (annualDraft !== '' || newTier?.annual_amount_cents !== null) return true;
 		return false;
 	});
+	const hasPendingNewFieldDraft = $derived.by(() => {
+		if (String(newField?.label ?? '').trim() !== '') return true;
+		if (String(newField?.help_text ?? '').trim() !== '') return true;
+		if (String(newField?.options_text ?? '').trim() !== '') return true;
+		if (newField?.required === true) return true;
+		if (newField?.active === false) return true;
+		if (String(newField?.field_type || 'text') !== 'text') return true;
+		return false;
+	});
 	const isProgramDirty = $derived(
 		hasPendingNewTierDraft ||
+			hasPendingNewFieldDraft ||
 			serializeProgramSetupSnapshot({
 				programState: program,
 				tiersState: tiers,
@@ -922,6 +932,33 @@
 				return;
 			}
 			createTier();
+		}
+
+		if (hasPendingNewFieldDraft) {
+			const trimmedNewLabel = String(newField.label || '').trim();
+			if (!trimmedNewLabel) {
+				setMessage(
+					'',
+					'Enter a question label in Stage Custom Question or clear its fields before saving.'
+				);
+				return;
+			}
+			const newNeedsOptions =
+				newField.field_type === 'select' || newField.field_type === 'multiselect';
+			if (newNeedsOptions) {
+				const parsedNewOptions = String(newField.options_text ?? '')
+					.split(/\r?\n/)
+					.map((/** @type {string} */ s) => s.trim())
+					.filter(Boolean);
+				if (!parsedNewOptions.length) {
+					setMessage(
+						'',
+						`Enter at least one option for "${trimmedNewLabel || 'select question'}" before saving.`
+					);
+					return;
+				}
+			}
+			createField();
 		}
 
 		for (const tier of tiers) {
@@ -2308,7 +2345,11 @@
 		</section>
 
 		<!-- Custom Application Questions -->
-		<section class="card" aria-labelledby="custom-questions-heading">
+		<section
+			class="card"
+			data-testid="manage-custom-questions-section"
+			aria-labelledby="custom-questions-heading"
+		>
 			<div class="card-accent warning" aria-hidden="true"></div>
 			<div id="custom-questions-heading">
 				<ManageCardHeader
@@ -2321,232 +2362,262 @@
 					divider
 				>
 					{#snippet badges()}
-						<span class="badge">{formFields.filter((f) => f.active !== false).length} active</span>
+						{#if program.access_mode === 'public'}
+							<span class="badge">Private mode only</span>
+						{:else}
+							<span class="badge">{formFields.filter((f) => f.active !== false).length} active</span
+							>
+						{/if}
 					{/snippet}
 				</ManageCardHeader>
 			</div>
 			<div class="card-body">
-				<p class="card-description">
-					Custom fields asked when access mode is set to Private (review required). Edits,
-					reordering, additions, and removals save together with Program and Tiers.
-				</p>
-				{#if formFields.length === 0}
-					<p class="empty-text">No custom questions yet.</p>
-				{:else}
-					<div class="field-list">
-						{#each formFields as field, index (field.id)}
-							<div class="field-editor-card" data-testid="manage-question-row">
-								<div class="field-editor-grid">
-									<div class="setting-item">
-										<label class="setting-label" for={`question-label-${field.id}`}>
-											Question label
-										</label>
-										<input
-											id={`question-label-${field.id}`}
-											class="setting-input"
-											placeholder="Question label"
-											bind:value={field.label}
-										/>
-									</div>
-									<div class="setting-item">
-										<label class="setting-label" for={`question-type-${field.id}`}>
-											Field type
-										</label>
-										<select
-											id={`question-type-${field.id}`}
-											class="setting-select"
-											bind:value={field.field_type}
-										>
-											<option value="text">Text</option>
-											<option value="textarea">Textarea</option>
-											<option value="email">Email</option>
-											<option value="phone">Phone</option>
-											<option value="number">Number</option>
-											<option value="select">Select</option>
-											<option value="multiselect">Multiselect</option>
-											<option value="checkbox">Checkbox</option>
-											<option value="date">Date</option>
-										</select>
-									</div>
-									<div class="setting-item">
-										<label class="setting-label" for={`question-order-${field.id}`}>Order</label>
-										<input
-											id={`question-order-${field.id}`}
-											type="number"
-											step="1"
-											class="setting-input"
-											bind:value={field.sort_order}
-										/>
-									</div>
-									<div class="setting-item full-width">
-										<label class="setting-label" for={`question-help-${field.id}`}>
-											Help text (optional)
-										</label>
-										<input
-											id={`question-help-${field.id}`}
-											class="setting-input"
-											placeholder="Clarifying guidance shown below the prompt"
-											bind:value={field.help_text}
-										/>
-									</div>
-									{#if field.field_type === 'select' || field.field_type === 'multiselect'}
-										<div class="setting-item full-width">
-											<label class="setting-label" for={`question-options-${field.id}`}>
-												Options (one per line)
-											</label>
-											<textarea
-												id={`question-options-${field.id}`}
-												class="setting-input w-full"
-												rows="3"
-												placeholder="Option A&#10;Option B"
-												bind:value={field.options_text}></textarea>
-										</div>
-									{/if}
-								</div>
-
-								<ManageActionRow>
-									{#snippet lead()}
-										<div class="flex flex-wrap items-center gap-4">
-											{#if String(field.id).startsWith('draft-')}
-												<span class="badge warning">Draft</span>
-											{/if}
-											{#if field.active === false}
-												<span class="badge">Inactive (answers retained)</span>
-											{/if}
-											<label class="checkbox-label">
-												<input type="checkbox" bind:checked={field.required} />
-												<span>Required</span>
-											</label>
-											<label class="checkbox-label">
-												<input type="checkbox" bind:checked={field.active} />
-												<span>Active</span>
-											</label>
-										</div>
-									{/snippet}
-									<button
-										type="button"
-										class="btn btn-sm preset-outlined-surface-500"
-										aria-label={`Move question ${field.label || index + 1} up`}
-										disabled={index === 0 || busy}
-										onclick={() => moveField(index, -1)}
-									>
-										<IconArrowUp class="h-4 w-4" />
-									</button>
-									<button
-										type="button"
-										class="btn btn-sm preset-outlined-surface-500"
-										aria-label={`Move question ${field.label || index + 1} down`}
-										disabled={index === formFields.length - 1 || busy}
-										onclick={() => moveField(index, 1)}
-									>
-										<IconArrowDown class="h-4 w-4" />
-									</button>
-									<button
-										type="button"
-										class="btn-text danger"
-										aria-label={`Delete question ${field.label || index + 1}`}
-										disabled={busy}
-										onclick={() => deleteField(field.id)}
-									>
-										<IconTrash class="h-4 w-4" />
-									</button>
-								</ManageActionRow>
-							</div>
-						{/each}
-					</div>
-				{/if}
-
-				<div class="new-field-form">
-					<h3 class="form-subtitle">Stage Custom Question</h3>
-					<div class="field-editor-grid mb-3">
-						<div class="setting-item">
-							<label class="setting-label" for="new-question-label">
-								Question label<span class="sr-only">, application field</span>
-							</label>
-							<input
-								id="new-question-label"
-								class="setting-input"
-								placeholder="Question label"
-								bind:value={newField.label}
-							/>
-						</div>
-						<div class="setting-item">
-							<label class="setting-label" for="new-question-type">
-								Field type<span class="sr-only">, application field</span>
-							</label>
-							<select
-								id="new-question-type"
-								class="setting-select"
-								bind:value={newField.field_type}
-							>
-								<option value="text">Text</option>
-								<option value="textarea">Textarea</option>
-								<option value="email">Email</option>
-								<option value="phone">Phone</option>
-								<option value="number">Number</option>
-								<option value="select">Select</option>
-								<option value="multiselect">Multiselect</option>
-								<option value="checkbox">Checkbox</option>
-								<option value="date">Date</option>
-							</select>
-						</div>
-						<div class="setting-item">
-							<label class="setting-label" for="new-question-order">Order</label>
-							<input
-								id="new-question-order"
-								type="number"
-								step="1"
-								class="setting-input"
-								bind:value={newField.sort_order}
-							/>
-						</div>
-						<div class="setting-item full-width">
-							<label class="setting-label" for="new-question-help">Help text (optional)</label>
-							<input
-								id="new-question-help"
-								class="setting-input"
-								placeholder="Clarifying guidance shown below the prompt"
-								bind:value={newField.help_text}
-							/>
-						</div>
-						{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
-							<div class="setting-item full-width">
-								<label class="setting-label" for="new-question-options">
-									Options (one per line)<span class="sr-only">, application field</span>
-								</label>
-								<textarea
-									id="new-question-options"
-									class="setting-input w-full"
-									placeholder="Options (one per line)"
-									bind:value={newField.options_text}
-									rows="3"></textarea>
-							</div>
-						{/if}
-					</div>
-					<ManageActionRow>
-						{#snippet lead()}
-							<div class="flex flex-wrap items-center gap-4">
-								<label class="checkbox-label">
-									<input type="checkbox" bind:checked={newField.required} />
-									<span>Required</span>
-								</label>
-								<label class="checkbox-label">
-									<input type="checkbox" bind:checked={newField.active} />
-									<span>Active</span>
-								</label>
-							</div>
-						{/snippet}
+				{#if program.access_mode === 'public'}
+					<div
+						class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+						data-testid="manage-custom-questions-collapsed"
+					>
+						<p class="card-description m-0">
+							Custom questions are only asked when access mode is set to Private (review required).
+							{#if formFields.length > 0}
+								{formFields.length} saved question{formFields.length === 1 ? '' : 's'}
+								{formFields.length === 1 ? 'is' : 'are'} preserved and will reappear if you switch back
+								to Private.
+							{/if}
+						</p>
 						<button
 							type="button"
-							class="btn preset-outlined-primary-500"
-							disabled={busy || !String(newField.label || '').trim()}
-							onclick={createField}
+							class="btn btn-sm preset-outlined-surface-500 shrink-0 self-start sm:self-center"
+							onclick={() => {
+								program = { ...program, access_mode: 'private_request' };
+							}}
 						>
-							<IconPlus class="h-4 w-4" />
-							Add Question
+							Switch to Private
 						</button>
-					</ManageActionRow>
-				</div>
+					</div>
+				{:else}
+					<p class="card-description">
+						Custom fields asked when access mode is set to Private (review required). Edits,
+						reordering, additions, and removals save together with Program and Tiers.
+					</p>
+					{#if formFields.length === 0}
+						<p class="empty-text">No custom questions yet.</p>
+					{:else}
+						<div class="field-list">
+							{#each formFields as field, index (field.id)}
+								<div class="field-editor-card" data-testid="manage-question-row">
+									<div class="field-editor-grid">
+										<div class="setting-item">
+											<label class="setting-label" for={`question-label-${field.id}`}>
+												Question label
+											</label>
+											<input
+												id={`question-label-${field.id}`}
+												class="setting-input"
+												placeholder="Question label"
+												bind:value={field.label}
+											/>
+										</div>
+										<div class="setting-item">
+											<label class="setting-label" for={`question-type-${field.id}`}>
+												Field type
+											</label>
+											<select
+												id={`question-type-${field.id}`}
+												class="setting-select"
+												bind:value={field.field_type}
+											>
+												<option value="text">Text</option>
+												<option value="textarea">Textarea</option>
+												<option value="email">Email</option>
+												<option value="phone">Phone</option>
+												<option value="number">Number</option>
+												<option value="select">Select</option>
+												<option value="multiselect">Multiselect</option>
+												<option value="checkbox">Checkbox</option>
+												<option value="date">Date</option>
+											</select>
+										</div>
+										<div class="setting-item">
+											<label class="setting-label" for={`question-order-${field.id}`}>Order</label>
+											<input
+												id={`question-order-${field.id}`}
+												type="number"
+												step="1"
+												class="setting-input"
+												bind:value={field.sort_order}
+											/>
+										</div>
+										<div class="setting-item full-width">
+											<label class="setting-label" for={`question-help-${field.id}`}>
+												Help text (optional)
+											</label>
+											<input
+												id={`question-help-${field.id}`}
+												class="setting-input"
+												placeholder="Clarifying guidance shown below the prompt"
+												bind:value={field.help_text}
+											/>
+										</div>
+										{#if field.field_type === 'select' || field.field_type === 'multiselect'}
+											<div class="setting-item full-width">
+												<label class="setting-label" for={`question-options-${field.id}`}>
+													Options (one per line)
+												</label>
+												<textarea
+													id={`question-options-${field.id}`}
+													class="setting-input w-full"
+													rows="3"
+													placeholder="Option A&#10;Option B"
+													bind:value={field.options_text}></textarea>
+											</div>
+										{/if}
+									</div>
+
+									<ManageActionRow>
+										{#snippet lead()}
+											<div class="flex flex-wrap items-center gap-4">
+												{#if String(field.id).startsWith('draft-')}
+													<span class="badge warning">Draft</span>
+												{/if}
+												{#if field.active === false}
+													<span class="badge">Inactive (answers retained)</span>
+												{/if}
+												<label class="checkbox-label">
+													<input type="checkbox" bind:checked={field.required} />
+													<span>Required</span>
+												</label>
+												<label class="checkbox-label">
+													<input type="checkbox" bind:checked={field.active} />
+													<span>Active</span>
+												</label>
+											</div>
+										{/snippet}
+										<button
+											type="button"
+											class="btn btn-sm preset-outlined-surface-500"
+											aria-label={`Move question ${field.label || index + 1} up`}
+											disabled={index === 0 || busy}
+											onclick={() => moveField(index, -1)}
+										>
+											<IconArrowUp class="h-4 w-4" />
+										</button>
+										<button
+											type="button"
+											class="btn btn-sm preset-outlined-surface-500"
+											aria-label={`Move question ${field.label || index + 1} down`}
+											disabled={index === formFields.length - 1 || busy}
+											onclick={() => moveField(index, 1)}
+										>
+											<IconArrowDown class="h-4 w-4" />
+										</button>
+										<button
+											type="button"
+											class="btn-text danger"
+											aria-label={`Delete question ${field.label || index + 1}`}
+											disabled={busy}
+											onclick={() => deleteField(field.id)}
+										>
+											<IconTrash class="h-4 w-4" />
+										</button>
+									</ManageActionRow>
+								</div>
+							{/each}
+						</div>
+					{/if}
+
+					<div class="new-field-form">
+						<h3 class="form-subtitle">Stage Custom Question</h3>
+						<div class="field-editor-grid mb-3">
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-label">
+									Question label<span class="sr-only">, application field</span>
+								</label>
+								<input
+									id="new-question-label"
+									class="setting-input"
+									placeholder="Question label"
+									bind:value={newField.label}
+								/>
+							</div>
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-type">
+									Field type<span class="sr-only">, application field</span>
+								</label>
+								<select
+									id="new-question-type"
+									class="setting-select"
+									bind:value={newField.field_type}
+								>
+									<option value="text">Text</option>
+									<option value="textarea">Textarea</option>
+									<option value="email">Email</option>
+									<option value="phone">Phone</option>
+									<option value="number">Number</option>
+									<option value="select">Select</option>
+									<option value="multiselect">Multiselect</option>
+									<option value="checkbox">Checkbox</option>
+									<option value="date">Date</option>
+								</select>
+							</div>
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-order">Order</label>
+								<input
+									id="new-question-order"
+									type="number"
+									step="1"
+									class="setting-input"
+									bind:value={newField.sort_order}
+								/>
+							</div>
+							<div class="setting-item full-width">
+								<label class="setting-label" for="new-question-help">Help text (optional)</label>
+								<input
+									id="new-question-help"
+									class="setting-input"
+									placeholder="Clarifying guidance shown below the prompt"
+									bind:value={newField.help_text}
+								/>
+							</div>
+							{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
+								<div class="setting-item full-width">
+									<label class="setting-label" for="new-question-options">
+										Options (one per line)<span class="sr-only">, application field</span>
+									</label>
+									<textarea
+										id="new-question-options"
+										class="setting-input w-full"
+										placeholder="Options (one per line)"
+										bind:value={newField.options_text}
+										rows="3"></textarea>
+								</div>
+							{/if}
+						</div>
+						<ManageActionRow>
+							{#snippet lead()}
+								<div class="flex flex-wrap items-center gap-4">
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newField.required} />
+										<span>Required</span>
+									</label>
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newField.active} />
+										<span>Active</span>
+									</label>
+								</div>
+							{/snippet}
+							<button
+								type="button"
+								class="btn preset-outlined-primary-500"
+								disabled={busy || !String(newField.label || '').trim()}
+								onclick={createField}
+							>
+								<IconPlus class="h-4 w-4" />
+								Add Question
+							</button>
+						</ManageActionRow>
+					</div>
+				{/if}
 			</div>
 		</section>
 

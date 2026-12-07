@@ -6,6 +6,7 @@
 		cleanSeoText,
 		getRelativePathname,
 		normalizePathname,
+		resolveSeoImageUrl,
 		toJsonLd
 	} from '#lib/seo';
 	import { resolveMicrositeSeoDescription } from '#lib/groups/presenceStudio';
@@ -15,7 +16,8 @@
 	import IconSun from '@lucide/svelte/icons/sun';
 	import IconX from '@lucide/svelte/icons/x';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
-	import { optimizedImageUrl } from '#lib/media/optimized';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { fade, fly } from 'svelte/transition';
 	import { scrollReveal } from '#lib/microsites/scrollReveal';
 	import {
@@ -41,32 +43,46 @@
 	const group = $derived(site?.group ?? null);
 	/** @type {any} */
 	const isTbagSite = $derived(site?.siteConfig?.site_variant === 'tbag');
+	/** @type {string | null} */
+	const sanitizedCoverPhotoUrl = $derived(sanitizeStorageMediaUrl(group?.cover_photo_url));
+	/** @type {string | null} */
+	const sanitizedLogoUrl = $derived(sanitizeStorageMediaUrl(group?.logo_url));
+	/** @type {Record<string, boolean>} */
+	let failedLayoutImageUrls = $state({});
+	/** @param {string} url */
+	function markLayoutImageFailed(url) {
+		if (!url || failedLayoutImageUrls[url]) return;
+		failedLayoutImageUrls = { ...failedLayoutImageUrls, [url]: true };
+	}
 	/** @type {any} */
 	const heroImageHref = $derived(
-		optimizedImageUrl(group?.cover_photo_url, { width: 1600, quality: 58 })
+		optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 1600, quality: 58 })
 	);
 	/** @type {any} */
 	const heroImageSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(group.cover_photo_url, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 800, quality: 50 })} 800w, ${heroImageHref} 1600w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageMobileHref = $derived(
-		optimizedImageUrl(group?.cover_photo_url, { width: 640, quality: 50 })
+		optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 640, quality: 50 })
 	);
 	/** @type {any} */
 	const heroImageMobileSrcSet = $derived(
-		group?.cover_photo_url
-			? `${optimizedImageUrl(group.cover_photo_url, { width: 480, quality: 46 })} 480w, ${heroImageMobileHref} 640w`
+		sanitizedCoverPhotoUrl
+			? `${optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 480, quality: 46 })} 480w, ${heroImageMobileHref} 640w`
 			: ''
 	);
 	/** @type {any} */
 	const heroImageSmallHref = $derived(
-		optimizedImageUrl(group?.cover_photo_url, { width: 320, quality: 40 })
+		optimizedImageUrl(sanitizedCoverPhotoUrl, { width: 320, quality: 40 })
 	);
 	/** @type {any} */
-	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
+	const logoImageHref = $derived(optimizedImageUrl(sanitizedLogoUrl, { width: 128, quality: 58 }));
+	const showNavbarLogo = $derived(
+		Boolean(sanitizedLogoUrl && logoImageHref && !failedLayoutImageUrls[logoImageHref])
+	);
 	/** @type {any} */
 	const taxonomy = $derived(site?.taxonomy || { audiences: [], disciplines: [], skills: [] });
 	/** @type {boolean} */
@@ -153,7 +169,13 @@
 	});
 	/** @type {any} */
 	const seoOgImage = $derived(
-		group?.cover_photo_url || group?.logo_url || site?.photoBucket?.image_assets?.[0]?.href || ''
+		resolveSeoImageUrl(
+			sanitizedCoverPhotoUrl ||
+				sanitizedLogoUrl ||
+				sanitizeStorageMediaUrl(site?.photoBucket?.image_assets?.[0]?.href) ||
+				'',
+			page.url.origin
+		)
 	);
 
 	/** @type {any} */
@@ -422,7 +444,7 @@
 		<meta property="og:image" content={seoOgImage} />
 		<meta property="og:image:alt" content={`${seoTitle} cover image`} />
 	{/if}
-	{#if group?.cover_photo_url}
+	{#if sanitizedCoverPhotoUrl && heroImageHref}
 		<link
 			rel="preload"
 			as="image"
@@ -477,19 +499,21 @@
 				class="microsite-nav microsite-nav--floating mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 md:px-6"
 			>
 				<a href={homeHref} class="microsite-mark flex min-w-0 items-center gap-3">
-					{#if group?.logo_url}
+					{#if showNavbarLogo}
 						<img
 							src={logoImageHref}
 							alt={`${group.name} logo`}
 							class="ring-surface-50/10 h-10 w-10 flex-shrink-0 rounded-xl object-cover shadow ring-1"
 							decoding="async"
+							use:watchImageError={() => markLayoutImageFailed(logoImageHref)}
 						/>
 					{:else}
 						<div
+							aria-hidden="true"
 							class="microsite-mark__fallback flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl"
 						>
-							<span class="microsite-mark__initial text-sm font-black"
-								>{(group?.name || 'G').slice(0, 1)}</span
+							<span class="microsite-mark__initial text-sm font-black uppercase"
+								>{(group?.name || 'G').trim().slice(0, 1)}</span
 							>
 						</div>
 					{/if}

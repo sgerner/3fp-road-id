@@ -1,5 +1,6 @@
 import { eventLocation } from '#lib/calendar/links.js';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
+import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
 import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
@@ -1070,6 +1071,10 @@ async function loadRideRecord(
 	const normalizedRideDetails = projectedRecord.rideDetails
 		? {
 				...projectedRecord.rideDetails,
+				image_alt_by_url: normalizeRideImageAltByUrl(
+					projectedRecord.rideDetails.image_alt_by_url ?? projectedRecord.rideDetails.imageAltByUrl,
+					projectedRecord.rideDetails.image_urls
+				),
 				external_event_url: resolvedExternal.external_event_url,
 				...('external_group_url' in projectedRecord.rideDetails
 					? { external_group_url: normalizedExternalGroupUrl }

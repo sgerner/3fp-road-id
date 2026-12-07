@@ -6,6 +6,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import * as env from '$app/env/public';
 	import { geocodeAddress } from '#lib/groups/geocoding';
+	import { resolveTaxonomyCategoryIds } from '#lib/groups/taxonomyClassifier.js';
 
 	function getInitialValues() {
 		return form?.values ?? {};
@@ -305,40 +306,38 @@
 				} catch {}
 			}
 			const cats = payload.categories || {};
-			/** @type {any} */
-			const nameIn = (s) => (s || '').toString().trim().toLowerCase();
-			if (cats.group_types?.length) {
-				const map = new Map(data.group_types.map((x) => [nameIn(x.name), x.id]));
-				cats.group_types.forEach((n) => {
-					const id = map.get(nameIn(n));
-					if (id) {
-						const box = document.querySelector(`input[name="group_type_ids"][value="${id}"]`);
-						if (box instanceof HTMLInputElement) box.checked = true;
-					}
-				});
-			}
-			if (cats.audience_focuses?.length) {
-				const map = new Map(data.audience_focuses.map((x) => [nameIn(x.name), x.id]));
-				cats.audience_focuses.forEach((n) => {
-					const id = map.get(nameIn(n));
-					if (id) {
-						const box = document.querySelector(`input[name="audience_focus_ids"][value="${id}"]`);
-						if (box instanceof HTMLInputElement) box.checked = true;
-					}
-				});
-			}
-			if (cats.riding_disciplines?.length) {
-				const map = new Map(data.riding_disciplines.map((x) => [nameIn(x.name), x.id]));
-				cats.riding_disciplines.forEach((n) => {
-					const id = map.get(nameIn(n));
-					if (id) {
-						const box = document.querySelector(
-							`input[name="riding_discipline_ids"][value="${id}"]`
-						);
-						if (box instanceof HTMLInputElement) box.checked = true;
-					}
-				});
-			}
+			/**
+			 * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facetKey
+			 * @param {unknown[]} rawNames
+			 * @param {Array<{ id: number | string; name?: string | null }>} catalogRows
+			 * @param {string} inputName
+			 */
+			const applyCheckboxSelection = (facetKey, rawNames, catalogRows, inputName) => {
+				const matchedIds = resolveTaxonomyCategoryIds(facetKey, rawNames || [], catalogRows || []);
+				for (const id of matchedIds) {
+					const box = document.querySelector(`input[name="${inputName}"][value="${id}"]`);
+					if (box instanceof HTMLInputElement) box.checked = true;
+				}
+			};
+			applyCheckboxSelection('group_types', cats.group_types, data.group_types, 'group_type_ids');
+			applyCheckboxSelection(
+				'audience_focuses',
+				cats.audience_focuses,
+				data.audience_focuses,
+				'audience_focus_ids'
+			);
+			applyCheckboxSelection(
+				'riding_disciplines',
+				cats.riding_disciplines,
+				data.riding_disciplines,
+				'riding_discipline_ids'
+			);
+			applyCheckboxSelection(
+				'skill_levels',
+				cats.skill_levels,
+				data.skill_levels,
+				'skill_level_ids'
+			);
 		} catch (e) {
 			aiError = e.message || 'Failed to fetch suggestions.';
 		} finally {

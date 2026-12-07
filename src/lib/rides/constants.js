@@ -94,6 +94,7 @@ export const DEFAULT_RIDE_FORM = {
 	externalEventUrl: '',
 	externalOrganizerName: '',
 	imageUrls: [],
+	imageAltByUrl: {},
 	participantVisibility: 'public',
 	estimatedDistanceMiles: '',
 	estimatedDurationMinutes: '',

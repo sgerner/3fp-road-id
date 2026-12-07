@@ -2,12 +2,16 @@ import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/
 import { inferRideCountry } from './proximity.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
+	classifyRideBikeCategoryOptionIds,
 	fetchExistingRideEventsBySourceId,
-	importRideSeedData
+	importRideSeedData,
+	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
 import {
+	buildRideSeriesKey,
 	deriveVenueNameFromAddress,
 	isCommercialRideTour,
+	isNonCyclingRideEvent,
 	isUsOrTerritoryCountryCode,
 	isUsRideTimezone,
 	sanitizeCoordinatePair,
@@ -20,7 +24,25 @@ const MEETUP_ORIGIN = 'https://www.meetup.com';
 const MEETUP_GQL2_URL = `${MEETUP_ORIGIN}/gql2`;
 const MEETUP_TOPIC_URLKEY = 'road-cycling';
 const MEETUP_GROUPS_PAGE_SIZE = 50;
-const ROAD_BIKE_CATEGORY_OPTION_ID = 'opt_llcwDhK4lCNn0XY1BX5YW';
+const MEETUP_WEEKDAY_TO_ISO = new Map([
+	['MONDAY', 1],
+	['MON', 1],
+	['TUESDAY', 2],
+	['TUE', 2],
+	['TUES', 2],
+	['WEDNESDAY', 3],
+	['WED', 3],
+	['THURSDAY', 4],
+	['THU', 4],
+	['THUR', 4],
+	['THURS', 4],
+	['FRIDAY', 5],
+	['FRI', 5],
+	['SATURDAY', 6],
+	['SAT', 6],
+	['SUNDAY', 7],
+	['SUN', 7]
+]);
 
 const GET_TOPIC_GROUPS_QUERY = `
 query getAllTopicGroupsByUrlkey($first: Int!, $urlkey: String!, $after: String) {
@@ -248,7 +270,64 @@ function buildDescription(event) {
 	return safeTrim(event?.description);
 }
 
-export function mapGroupEventToSeedEvent(group, event) {
+function toMeetupIsoWeekday(value) {
+	if (typeof value === 'number' && Number.isInteger(value)) {
+		if (value === 0) return 7;
+		if (value >= 1 && value <= 7) return value;
+		return null;
+	}
+	const raw = safeTrim(value).toUpperCase();
+	if (!raw) return null;
+	if (/^\d+$/.test(raw)) {
+		const num = Number.parseInt(raw, 10);
+		if (num === 0) return 7;
+		if (num >= 1 && num <= 7) return num;
+		return null;
+	}
+	return MEETUP_WEEKDAY_TO_ISO.get(raw) ?? null;
+}
+
+function dateOnlyToIsoWeekday(dateOnly) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(safeTrim(dateOnly));
+	if (!match) return null;
+	const day = new Date(
+		Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+	).getUTCDay();
+	return day === 0 ? 7 : day;
+}
+
+function mapMeetupWeeklyRecurrence(event, startParts) {
+	const weekly = event?.series?.weeklyRecurrence;
+	if (!weekly || typeof weekly !== 'object') return null;
+
+	const rawDays = Array.isArray(weekly.weeklyDaysOfWeek) ? weekly.weeklyDaysOfWeek : [];
+	const mappedDays = Array.from(
+		new Set(rawDays.map(toMeetupIsoWeekday).filter((day) => day !== null))
+	);
+	const fallbackDay = dateOnlyToIsoWeekday(startParts?.dateOnly);
+	const days = mappedDays.length ? mappedDays : fallbackDay ? [fallbackDay] : [];
+	if (!days.length) return null;
+
+	const interval = clampPositiveInteger(weekly.weeklyInterval, 1);
+	return {
+		period: 'week',
+		value: interval,
+		week: {
+			days
+		}
+	};
+}
+
+function compareSeedEventStart(left, right) {
+	const leftDate = safeTrim(left?.startDate);
+	const rightDate = safeTrim(right?.startDate);
+	if (leftDate !== rightDate) return leftDate.localeCompare(rightDate);
+	const leftMins = (Number(left?.startHour) || 0) * 60 + (Number(left?.startMinutes) || 0);
+	const rightMins = (Number(right?.startHour) || 0) * 60 + (Number(right?.startMinutes) || 0);
+	return leftMins - rightMins;
+}
+
+export function mapGroupEventToSeedEvent(group, event, { allowNonCycling = false } = {}) {
 	const groupUrl = normalizeExternalRideUrl(toMeetupGroupUrl(group?.urlname)) || '';
 	const rawEventUrl = normalizeExternalRideUrl(normalizeMeetupUrl(event?.eventUrl)) || '';
 	const eventUrl = rawEventUrl && isExternalRegistrationUrl(rawEventUrl) ? rawEventUrl : '';
@@ -307,10 +386,24 @@ export function mapGroupEventToSeedEvent(group, event) {
 	});
 	if (inferredCountry !== 'US') return null;
 
+	const description = buildDescription(event);
+	const bikeCategoryOptionIds = classifyRideBikeCategoryOptionIds(
+		{
+			title,
+			description,
+			externalOrganizerName,
+			groupUrlname: safeTrim(group?.urlname),
+			externalEventUrl: eventUrl || rawEventUrl,
+			externalGroupUrl: resolvedGroupUrl
+		},
+		{ defaultToRoad: true }
+	);
+	const repeat = mapMeetupWeeklyRecurrence(event, startParts);
+
 	const seedEvent = {
 		id: sourceEventId,
 		title,
-		description: buildDescription(event),
+		description,
 		location,
 		venueName: startLocationName,
 		externalEventUrl: eventUrl || null,
@@ -324,12 +417,13 @@ export function mapGroupEventToSeedEvent(group, event) {
 		startMinutes: startParts.minute,
 		endHour: endParts.hour,
 		endMinutes: endParts.minute,
+		...(repeat ? { repeat } : {}),
 		links: [
 			eventUrl ? { url: eventUrl, text: externalOrganizerName || '' } : null,
 			resolvedGroupUrl ? { url: resolvedGroupUrl, text: externalOrganizerName || '' } : null
 		].filter(Boolean),
 		categories: {
-			cat_L7VpwwziHgCs0DV1r7T6p: [ROAD_BIKE_CATEGORY_OPTION_ID]
+			cat_L7VpwwziHgCs0DV1r7T6p: bikeCategoryOptionIds
 		},
 		image:
 			safeTrim(event?.displayPhoto?.highResUrl) || safeTrim(event?.displayPhoto?.baseUrl)
@@ -341,6 +435,16 @@ export function mapGroupEventToSeedEvent(group, event) {
 		startLatitude,
 		startLongitude
 	};
+
+	if (
+		!allowNonCycling &&
+		isNonCyclingRideEvent({
+			title,
+			description
+		})
+	) {
+		return null;
+	}
 
 	if (
 		isCommercialRideTour({
@@ -485,7 +589,7 @@ async function mapWithConcurrency(items, concurrency, worker) {
 
 /**
  * @param {any} supabase
- * @param {{ topicUrlkey?: string, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, existingOnly?: boolean, groupLimit?: number | null, groupFetchConcurrency?: number, eventsPerGroup?: number, maxEventPagesPerGroup?: number, horizonDays?: number, maintenance?: string | null, limit?: number | null, fetchHttp?: typeof fetchPublicHttp }} [options]
+ * @param {{ topicUrlkey?: string, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, reconcileTaxonomy?: boolean, existingOnly?: boolean, groupLimit?: number | null, groupFetchConcurrency?: number, eventsPerGroup?: number, maxEventPagesPerGroup?: number, horizonDays?: number, maintenance?: string | null, taxonomyCursorId?: string | null, taxonomyDbOnly?: boolean, taxonomyMaxBatches?: number | null, limit?: number | null, fetchHttp?: typeof fetchPublicHttp }} [options]
  */
 export async function importMeetupRoadCyclingTopic(
 	supabase,
@@ -500,6 +604,7 @@ export async function importMeetupRoadCyclingTopic(
 		skipGeocoding = false,
 		skipImageUpload = false,
 		reconcileMissingImages = false,
+		reconcileTaxonomy = false,
 		existingOnly = false,
 		groupLimit = null,
 		groupFetchConcurrency = 10,
@@ -507,11 +612,53 @@ export async function importMeetupRoadCyclingTopic(
 		maxEventPagesPerGroup = 3,
 		horizonDays = 365,
 		maintenance = null,
+		taxonomyCursorId = null,
+		taxonomyDbOnly = false,
+		taxonomyMaxBatches = 1,
 		limit = null,
 		fetchHttp = fetchPublicHttp
 	} = {}
 ) {
 	const normalizedTopicUrlkey = safeTrim(topicUrlkey) || MEETUP_TOPIC_URLKEY;
+	const isTaxonomyMaintenance = maintenance === 'taxonomy';
+	const effectiveReconcileTaxonomy = Boolean(reconcileTaxonomy || isTaxonomyMaintenance);
+
+	if (isTaxonomyMaintenance && taxonomyDbOnly) {
+		const dbTaxonomy = await reconcileImportedRideTaxonomy(supabase, {
+			source: 'meetup-road-cycling',
+			batchSize: limit || 100,
+			maxBatches: taxonomyMaxBatches || 1,
+			cursorId: taxonomyCursorId,
+			dryRun,
+			refreshMv: true
+		});
+		return {
+			topicUrlkey: normalizedTopicUrlkey,
+			groupCount: 0,
+			groupErrorCount: 0,
+			groupErrors: [],
+			feedEventCount: 0,
+			candidateEventCount: dbTaxonomy.scannedCount,
+			scannedCount: dbTaxonomy.scannedCount,
+			batchesProcessed: dbTaxonomy.batchesProcessed,
+			hasMore: dbTaxonomy.hasMore,
+			nextCursorId: dbTaxonomy.nextCursorId,
+			inserted: [],
+			skipped: 0,
+			skippedExisting: [],
+			skippedGeocoding: [],
+			skippedInvalid: [],
+			skippedEquivalent: [],
+			reconciledImages: [],
+			reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+			unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+			skippedClaimed: dbTaxonomy.skippedClaimed,
+			coordinatesUpdated: [],
+			mvRefreshed: dbTaxonomy.mvRefreshed,
+			maintenance
+		};
+	}
+
 	let groups = await fetchTopicGroups(normalizedTopicUrlkey, fetchHttp);
 	if (typeof groupLimit === 'number' && Number.isInteger(groupLimit) && groupLimit > 0) {
 		groups = groups.slice(0, groupLimit);
@@ -537,7 +684,11 @@ export async function importMeetupRoadCyclingTopic(
 				});
 				const activeGroup = payload.group || group;
 				const mappedEvents = (payload.events || [])
-					.map((event) => mapGroupEventToSeedEvent(activeGroup, event))
+					.map((event) =>
+						mapGroupEventToSeedEvent(activeGroup, event, {
+							allowNonCycling: effectiveReconcileTaxonomy
+						})
+					)
 					.filter(Boolean);
 				return {
 					group: activeGroup,
@@ -557,14 +708,38 @@ export async function importMeetupRoadCyclingTopic(
 	);
 
 	const sourceEventsById = new Map();
+	/** @type {Map<string, any>} */
+	const sourceEventsBySeriesKey = new Map();
+	/** @type {any[]} */
+	const sourceEvents = [];
 	for (const collection of groupEventCollections) {
 		for (const event of collection.events) {
 			const sourceEventId = safeTrim(event?.id);
 			if (!sourceEventId || sourceEventsById.has(sourceEventId)) continue;
 			sourceEventsById.set(sourceEventId, event);
+
+			const seriesKey = buildRideSeriesKey(event);
+			if (seriesKey && sourceEventsBySeriesKey.has(seriesKey)) {
+				const existingEntry = sourceEventsBySeriesKey.get(seriesKey);
+				const existingEvent = existingEntry.event;
+				const isEarlier = compareSeedEventStart(event, existingEvent) < 0;
+				const mergedRepeat = existingEvent.repeat ?? event.repeat ?? null;
+				const canonical = {
+					...(isEarlier ? event : existingEvent),
+					...(mergedRepeat ? { repeat: mergedRepeat } : {})
+				};
+				sourceEvents[existingEntry.index] = canonical;
+				existingEntry.event = canonical;
+				continue;
+			}
+
+			const index = sourceEvents.length;
+			sourceEvents.push(event);
+			if (seriesKey) {
+				sourceEventsBySeriesKey.set(seriesKey, { index, event });
+			}
 		}
 	}
-	const sourceEvents = Array.from(sourceEventsById.values());
 
 	if (!sourceEvents.length) {
 		return {
@@ -586,18 +761,20 @@ export async function importMeetupRoadCyclingTopic(
 
 	let candidateEvents = sourceEvents;
 	let preSkippedExisting = [];
-	if (maintenance === 'images' || maintenance === 'geocoding') {
+	if (maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy') {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
-			sourceEvents.map((event) => event.id)
+			sourceEvents.map((event) => event.id),
+			{ includeClaimFields: maintenance === 'taxonomy' }
 		);
 		candidateEvents = sourceEvents.filter((event) => {
 			const existing = existingBySourceId.get(event.id);
 			if (!existing) return false;
 			if (maintenance === 'images') return !existing.hasImage && Boolean(event.image?.url);
-			return !hasCoordinates(existing);
+			if (maintenance === 'geocoding') return !hasCoordinates(existing);
+			return !existing.host_user_id && !existing.host_group_id;
 		});
-	} else if (onlyNew && !reconcileMissingImages) {
+	} else if (onlyNew && !reconcileMissingImages && !effectiveReconcileTaxonomy) {
 		const existingBySourceId = await fetchExistingRideEventsBySourceId(
 			supabase,
 			sourceEvents.map((event) => event.id)
@@ -608,6 +785,17 @@ export async function importMeetupRoadCyclingTopic(
 		candidateEvents = sourceEvents.filter((event) => !existingBySourceId.has(event.id));
 	}
 
+	const dbTaxonomy = isTaxonomyMaintenance
+		? await reconcileImportedRideTaxonomy(supabase, {
+				source: 'meetup-road-cycling',
+				batchSize: limit || 100,
+				maxBatches: taxonomyMaxBatches || 1,
+				cursorId: taxonomyCursorId,
+				dryRun,
+				refreshMv: true
+			})
+		: null;
+
 	if (!candidateEvents.length) {
 		return {
 			topicUrlkey: normalizedTopicUrlkey,
@@ -615,7 +803,19 @@ export async function importMeetupRoadCyclingTopic(
 			groupErrorCount: groupErrors.length,
 			groupErrors: groupErrors.slice(0, 25),
 			feedEventCount: sourceEvents.length,
-			candidateEventCount: 0,
+			candidateEventCount: dbTaxonomy?.scannedCount ?? 0,
+			...(dbTaxonomy
+				? {
+						scannedCount: dbTaxonomy.scannedCount,
+						batchesProcessed: dbTaxonomy.batchesProcessed,
+						hasMore: dbTaxonomy.hasMore,
+						nextCursorId: dbTaxonomy.nextCursorId,
+						reconciledTaxonomy: dbTaxonomy.reconciledTaxonomy,
+						unpublishedNonCycling: dbTaxonomy.unpublishedNonCycling,
+						skippedClaimed: dbTaxonomy.skippedClaimed,
+						mvRefreshed: dbTaxonomy.mvRefreshed
+					}
+				: {}),
 			inserted: [],
 			skipped: 0,
 			skippedExisting: preSkippedExisting,
@@ -623,7 +823,7 @@ export async function importMeetupRoadCyclingTopic(
 			skippedInvalid: [],
 			skippedEquivalent: [],
 			reason:
-				maintenance === 'images' || maintenance === 'geocoding'
+				maintenance === 'images' || maintenance === 'geocoding' || maintenance === 'taxonomy'
 					? `No Meetup ${maintenance} maintenance work is pending.`
 					: 'No new Meetup events to import.',
 			maintenance
@@ -631,6 +831,7 @@ export async function importMeetupRoadCyclingTopic(
 	}
 
 	const effectiveSkipGeocoding = requireGeocoding ? false : skipGeocoding;
+	const skipGeocodeForMaintenance = maintenance === 'images' || maintenance === 'taxonomy';
 	const importResult = await importRideSeedData(
 		supabase,
 		{ events: candidateEvents },
@@ -640,11 +841,14 @@ export async function importMeetupRoadCyclingTopic(
 			dryRun,
 			slugPrefix,
 			limit,
-			requireGeocoding: maintenance === 'images' ? false : requireGeocoding,
-			skipGeocoding: maintenance === 'images' ? true : effectiveSkipGeocoding,
+			requireGeocoding: skipGeocodeForMaintenance ? false : requireGeocoding,
+			skipGeocoding: skipGeocodeForMaintenance ? true : effectiveSkipGeocoding,
 			skipImageUpload:
-				maintenance === 'images' ? false : maintenance === 'geocoding' || skipImageUpload,
+				maintenance === 'images'
+					? false
+					: maintenance === 'geocoding' || maintenance === 'taxonomy' || skipImageUpload,
 			reconcileMissingImages: maintenance === 'images' ? true : reconcileMissingImages,
+			reconcileTaxonomy: effectiveReconcileTaxonomy,
 			existingOnly: maintenance ? true : existingOnly,
 			updateExistingCoordinates: maintenance === 'geocoding',
 			fetchHttp
@@ -657,12 +861,30 @@ export async function importMeetupRoadCyclingTopic(
 
 	return {
 		...importResult,
+		...(dbTaxonomy
+			? {
+					scannedCount: dbTaxonomy.scannedCount,
+					batchesProcessed: dbTaxonomy.batchesProcessed,
+					hasMore: dbTaxonomy.hasMore,
+					nextCursorId: dbTaxonomy.nextCursorId,
+					reconciledTaxonomy: [
+						...(importResult.reconciledTaxonomy || []),
+						...dbTaxonomy.reconciledTaxonomy
+					],
+					unpublishedNonCycling: [
+						...(importResult.unpublishedNonCycling || []),
+						...dbTaxonomy.unpublishedNonCycling
+					],
+					skippedClaimed: [...(importResult.skippedClaimed || []), ...dbTaxonomy.skippedClaimed],
+					mvRefreshed: Boolean(importResult.mvRefreshed || dbTaxonomy.mvRefreshed)
+				}
+			: {}),
 		topicUrlkey: normalizedTopicUrlkey,
 		groupCount: groups.length,
 		groupErrorCount: groupErrors.length,
 		groupErrors: groupErrors.slice(0, 25),
 		feedEventCount: sourceEvents.length,
-		candidateEventCount: candidateEvents.length,
+		candidateEventCount: candidateEvents.length + (dbTaxonomy?.scannedCount ?? 0),
 		skippedExisting: [...preSkippedExisting, ...existingFromImport],
 		maintenance
 	};

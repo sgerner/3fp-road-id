@@ -37,6 +37,7 @@ import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { filterRidesForWidget } from '#lib/rides/widgetConfig';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 import { sniffRasterImageMimeType } from '#lib/server/storageImages';
+import { sanitizeGroupMediaFields, sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 
 const IMAGE_FETCH_TIMEOUT_MS = 8000;
 const MAX_PALETTE_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -493,7 +494,10 @@ function buildGroupStoryParagraphs(group, siteConfig) {
 }
 
 function getImageCandidateUrls(group) {
-	return [cleanText(group?.logo_url), cleanText(group?.cover_photo_url)].filter(Boolean);
+	return [
+		sanitizeStorageMediaUrl(cleanText(group?.logo_url)),
+		sanitizeStorageMediaUrl(cleanText(group?.cover_photo_url))
+	].filter(Boolean);
 }
 
 function rgbToHsl({ r, g, b }) {
@@ -1234,8 +1238,9 @@ async function loadGroupMicrositeUncached({
 	if (!normalizedSiteSlug) return null;
 
 	const db = supabaseClient ?? pickGroupSiteClient();
-	const group = await loadGroupByMicrositeSlug(normalizedSiteSlug, siteSlug, db);
-	if (!group) return null;
+	const rawGroup = await loadGroupByMicrositeSlug(normalizedSiteSlug, siteSlug, db);
+	if (!rawGroup) return null;
+	const group = sanitizeGroupMediaFields(rawGroup);
 
 	const micrositeSlug = normalizeMicrositeSlug(group.microsite_slug || group.slug);
 	if (!micrositeSlug) return null;

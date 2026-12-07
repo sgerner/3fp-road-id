@@ -215,7 +215,11 @@
 						>
 					</div>
 					{#if chapters.length > 1}
-						<div class="citing-chapters" aria-label={`All chapters citing ${source.id}`}>
+						<div
+							class="citing-chapters"
+							role="group"
+							aria-label={`All chapters citing ${source.id}`}
+						>
 							<span class="citing-label">Cited in {chapters.length} chapters:</span>
 							{#each chapters as chapter (chapter.id)}
 								<a

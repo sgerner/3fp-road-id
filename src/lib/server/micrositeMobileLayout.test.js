@@ -764,11 +764,8 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 		});
 		assert.doesNotMatch(fallbackRendered.body, /<picture\b/);
 		assert.match(fallbackRendered.body, expectedCoverFallbacks[heroStyle]);
-		if (heroStyle === 'immersive') {
-			assert.match(fallbackRendered.body, /from-primary-500 to-secondary-500/);
-		} else {
-			assert.match(fallbackRendered.body, /class="skeleton\b/);
-		}
+		assert.match(fallbackRendered.body, /bg-primary-500 text-primary-contrast-500/);
+		assert.match(fallbackRendered.body, />R<\/span>/);
 
 		// Advocacy hero variants suppress location badge and preserve kicker contract
 		const advocacyRendered = render(MicrositePage, {
@@ -789,6 +786,14 @@ test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallback
 			);
 		}
 	}
+
+	// Gradient cover and monogram logo fallback when cover_photo_url and logo_url are absent
+	const fallbackRendered = render(MicrositePage, {
+		props: { data: buildMicrositeFixture({ heroStyle: 'immersive', withMedia: false }) }
+	});
+	assert.match(fallbackRendered.body, /from-primary-500\/30/);
+	assert.match(fallbackRendered.body, /bg-primary-500 text-primary-contrast-500/);
+	assert.match(fallbackRendered.body, />R<\/span>/);
 
 	// Linked, unlinked, and unnamed sponsor_items SSR output
 	const sponsorsBase = buildMicrositeFixture({ heroStyle: 'immersive' });

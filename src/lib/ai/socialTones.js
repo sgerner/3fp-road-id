@@ -97,7 +97,3 @@ export const SOCIAL_TONE_OPTIONS = [
 		example: ''
 	}
 ];
-
-export function getSocialTonePreset(toneId) {
-	return SOCIAL_TONE_OPTIONS.find((option) => option.id === toneId) ?? null;
-}

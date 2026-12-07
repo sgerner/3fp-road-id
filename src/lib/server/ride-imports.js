@@ -7,6 +7,7 @@ import {
 	inferNoDropFlag,
 	isCommercialRideTour,
 	isCorruptedLocationName,
+	isNonCyclingRideEvent,
 	isUsRideTimezone,
 	sanitizeCoordinatePair
 } from './rideReadProjection.js';
@@ -18,26 +19,52 @@ const DEFAULT_TIMEZONE = 'America/Phoenix';
 const DEFAULT_UTC_OFFSET = '-07:00';
 const MAX_OCCURRENCE_MONTHS = 18;
 
+export const DIFFICULTY_LEVEL_IDS = Object.freeze({
+	BEGINNER: 1,
+	CASUAL: 2,
+	CHALLENGING: 3,
+	EXPERT: 4,
+	UNCATEGORIZED: 5
+});
+
+export const BIKE_OPTION_IDS = Object.freeze({
+	ROAD: 'opt_llcwDhK4lCNn0XY1BX5YW',
+	GRAVEL: 'opt_gykJ9KX9fukVjmHVaXqXu',
+	MOUNTAIN: 'opt_fZSPlKBeWn5sPfeyp1scr',
+	FIXIE: 'opt_7T2ItqNTzEnnPDW13BNiE',
+	BMX: 'opt_WOP1MjjIO6zTvUzsrx0gP',
+	EBIKE: 'opt_mVJ7QvxyVs1zlG0dPvdLS',
+	ALL_BIKES: 'opt_9QlEhHWlBP2oUsAr7EWC8'
+});
+
 const PACE_TO_DIFFICULTY = new Map([
-	['opt_LQaBOwx3oU60EENfXGG2r', 4],
-	['opt_BHEaWiOKJFY0QRiOOcHpm', 3],
-	['opt_7jX5VnWkrUR5ivhhsZpsd', 2],
-	['opt_yELFx9Bk1VZjsikBw6wvo', 5],
-	['opt_GARRmkhaoNc52CB0mLouX', 5],
-	['opt_h1cBzZetTVuxuwImhADnM', 5],
-	['opt_RliMgBKM49OBaIoQbDmff', 5],
-	['opt_5IeJ6Fev2yuVkME9yCm6h', 5],
-	['opt_Ohl326sr59HH5n9xUj24v', 5]
+	['opt_LQaBOwx3oU60EENfXGG2r', DIFFICULTY_LEVEL_IDS.EXPERT],
+	['opt_BHEaWiOKJFY0QRiOOcHpm', DIFFICULTY_LEVEL_IDS.CHALLENGING],
+	['opt_7jX5VnWkrUR5ivhhsZpsd', DIFFICULTY_LEVEL_IDS.CASUAL],
+	['opt_yELFx9Bk1VZjsikBw6wvo', DIFFICULTY_LEVEL_IDS.BEGINNER],
+	['opt_beginner', DIFFICULTY_LEVEL_IDS.BEGINNER],
+	['beginner', DIFFICULTY_LEVEL_IDS.BEGINNER],
+	['opt_casual', DIFFICULTY_LEVEL_IDS.CASUAL],
+	['casual', DIFFICULTY_LEVEL_IDS.CASUAL],
+	['opt_challenging', DIFFICULTY_LEVEL_IDS.CHALLENGING],
+	['challenging', DIFFICULTY_LEVEL_IDS.CHALLENGING],
+	['opt_expert', DIFFICULTY_LEVEL_IDS.EXPERT],
+	['expert', DIFFICULTY_LEVEL_IDS.EXPERT],
+	['opt_GARRmkhaoNc52CB0mLouX', DIFFICULTY_LEVEL_IDS.UNCATEGORIZED],
+	['opt_h1cBzZetTVuxuwImhADnM', DIFFICULTY_LEVEL_IDS.UNCATEGORIZED],
+	['opt_RliMgBKM49OBaIoQbDmff', DIFFICULTY_LEVEL_IDS.UNCATEGORIZED],
+	['opt_5IeJ6Fev2yuVkME9yCm6h', DIFFICULTY_LEVEL_IDS.UNCATEGORIZED],
+	['opt_Ohl326sr59HH5n9xUj24v', DIFFICULTY_LEVEL_IDS.UNCATEGORIZED]
 ]);
 
 const BIKE_CATEGORY_MAP = new Map([
-	['opt_llcwDhK4lCNn0XY1BX5YW', { label: 'Road', disciplineId: 1 }],
-	['opt_gykJ9KX9fukVjmHVaXqXu', { label: 'Gravel', disciplineId: 3 }],
-	['opt_fZSPlKBeWn5sPfeyp1scr', { label: 'Mountain', disciplineId: 2 }],
-	['opt_7T2ItqNTzEnnPDW13BNiE', { label: 'Fixie', disciplineId: null }],
-	['opt_WOP1MjjIO6zTvUzsrx0gP', { label: 'BMX', disciplineId: 4 }],
-	['opt_mVJ7QvxyVs1zlG0dPvdLS', { label: 'E-bike', disciplineId: 8 }],
-	['opt_9QlEhHWlBP2oUsAr7EWC8', { label: 'All Bikes Welcome', disciplineId: null }]
+	[BIKE_OPTION_IDS.ROAD, { label: 'Road', disciplineId: 1 }],
+	[BIKE_OPTION_IDS.GRAVEL, { label: 'Gravel', disciplineId: 3 }],
+	[BIKE_OPTION_IDS.MOUNTAIN, { label: 'Mountain', disciplineId: 2 }],
+	[BIKE_OPTION_IDS.FIXIE, { label: 'Fixie', disciplineId: null }],
+	[BIKE_OPTION_IDS.BMX, { label: 'BMX', disciplineId: 4 }],
+	[BIKE_OPTION_IDS.EBIKE, { label: 'E-bike', disciplineId: 8 }],
+	[BIKE_OPTION_IDS.ALL_BIKES, { label: 'All Bikes Welcome', disciplineId: null }]
 ]);
 
 const LEGACY_TITLE_PREFIX_RE =
@@ -718,27 +745,224 @@ function mapRecurrence(event, startsAt, startsOnDate) {
 	};
 }
 
-function deriveRideTraits(event) {
+const SYNTHETIC_SUMMARY_BOILERPLATE_RE = /^community\s+ride\s+hosted\s+by\s+[^\n.!?]+\.?$/gim;
+
+const MOUNTAIN_DISCIPLINE_RE =
+	/\b(?:mtb|e-?mtb|mountain\s+bik(?:e|es|ing|er|ers)|mtn\s+bik(?:e|es|ing|er|ers)|single[- ]?track|double[- ]?track|rock\s+gardens?|log\s+rollovers?|fat[- ]?bik(?:e|es|ing)|full[- ]suspension|hardtail|downhill\s+(?:mtb|bik(?:e|es|ing)|trails?)|enduro\s+(?:mtb|rides?|trails?)|xc\s+(?:mtb|trails?|rides?|races?)|cross[- ]country\s+mtb|knobby\s+tires?|dropper\s+posts?|technical\s+trails?|woods\s+rides?)\b/i;
+
+const PAVED_TRAIL_RIDE_RE =
+	/\b(?:paved|rail|multi[- ]use|canal|greenway|asphalt|concrete|riverwalk)\s+trails?\s+(?:ride|rides|riding)\b/i;
+
+const OFF_ROAD_TRAIL_RIDE_RE = /\btrails?\s+(?:ride|rides|riding)\b/i;
+
+const KNOWN_MTB_CLUB_RE = /\b(?:cycle\s+craft\s+nj|cycle-craft-nj-rides)\b/i;
+
+const GRAVEL_DISCIPLINE_RE =
+	/\b(?:gravel|mixed[- ]surface|adventure\s+bik(?:e|es|ing)|cyclocross|cyclo[- ]cross|cx\s+(?:ride|rides|race|races|practice|clinic|bike|bikes)|all[- ]road\s+bik(?:e|es|ing))\b/i;
+
+const BMX_DISCIPLINE_RE = /\b(?:bmx|pump\s+track|dirt\s+jumps?)\b/i;
+
+const EBIKE_DISCIPLINE_RE = /\b(?:e-?bikes?|e-?mtb|electric\s+bik(?:e|es|ing)|pedal[- ]assist)\b/i;
+
+const NEGATED_EBIKE_RE =
+	/\b(?:no\s+e-?bikes?|not\s+(?:for\s+|suitable\s+for\s+|open\s+to\s+)?e-?bikes?|e-?bikes?\s+(?:are\s+)?not\s+(?:allowed|permitted|welcome)|without\s+e-?bikes?|non[- ]e-?bikes?)\b/i;
+
+const ROAD_DISCIPLINE_RE =
+	/(?:^|[^-\w])(?:road\s+(?:bik(?:e|es|ing)|cycling|cyclists?|rides?|riding|peloton|paceline|group\s+rides?|loops?|spins?)|peloton|paceline|criterium|crit\s+(?:race|races|series|practice)|century\s+ride|metric\s+century|gran\s+fondo)\b/i;
+
+const BEGINNER_NEGATION_PATTERNS = [
+	/\b(?:not|never|hardly|isn['’]?t|aren['’]?t)\s+(?:a\s+|an\s+)?(?:good\s+|great\s+|ideal\s+)?(?:fit\s+|ride\s+|rides\s+|event\s+|group\s+|pace\s+|route\s+|trail\s+)?(?:for\s+|suitable\s+for\s+|recommended\s+for\s+|intended\s+for\s+|appropriate\s+for\s+|geared\s+(?:for|toward|towards)\s+|meant\s+for\s+|designed\s+for\s+|friendly\s+(?:for|to)\s+)?(?:total\s+|true\s+|complete\s+|absolute\s+|brand[- ]new\s+)?(?:beginners?(?:['’]s?)?|novices?|first[- ]timers?|new\s+riders?|new\s+cyclists?|inexperienced\s+(?:riders?|cyclists?))\b/i,
+	/\b(?:not|never|hardly|isn['’]?t|aren['’]?t)\s+(?:very\s+)?(?:beginner|novice)(?:['’]?s?)?[- ]?(?:friendly|level|pace|oriented|ride|rides|group)\b/i,
+	/\bno\s+(?:beginners?(?:['’]s?)?|novices?|first[- ]timers?|newbies?)(?:\s+(?:allowed|permitted|please))?\b/i,
+	/\bnon[- ]?(?:beginners?|novices?)\b/i,
+	/\b(?:beyond|above|past)\s+(?:a\s+)?(?:beginner|novice)\b/i,
+	/\b(?:beginners?|novices?|new\s+riders?|first[- ]timers?)\s+(?:are\s+|is\s+)?(?:not\s+(?:allowed|permitted|advised|recommended|encouraged|welcome)|should\s+not|shouldn['’]?t|discouraged|must\s+not)\b/i,
+	/\b(?:unsuitable|inappropriate)\s+for\s+(?:beginners?|novices?|new\s+riders?)\b/i,
+	/\bnot\s+for\s+(?:casual|easy)\s+(?:or|\/)\s+(?:beginners?|novices?)\b/i
+];
+
+const CASUAL_NEGATION_RE =
+	/\b(?:not|never|isn['’]?t|aren['’]?t)\s+(?:a\s+|an\s+|for\s+)?(?:casual|easy|slow|social|relaxed)\s+(?:ride|pace|roll|cruise|spin|riders?)\b|\bno\s+casual\s+(?:riders?|pace)\b/i;
+
+const CHALLENGING_NEGATION_RE =
+	/\b(?:not|never|isn['’]?t|aren['’]?t)\s+(?:a\s+|an\s+)?(?:challenging|strenuous|hard|difficult|hilly)\s+(?:ride|pace|route)\b/i;
+
+const EXPERT_NEGATION_RE =
+	/\b(?:not|never|isn['’]?t|aren['’]?t)\s+(?:a\s+|an\s+|for\s+)?(?:race|expert|advanced|pro|hammerfest|fast\s+drop)\b/i;
+
+const BEGINNER_POSITIVE_RE =
+	/\b(?:beginners?(?:['’]s?)?|beginner[- ]friendly|novices?|first[- ]time\s+(?:riders?|cyclists?|group\s+riders?)|new\s+(?:to\s+(?:cycling|riding|group\s+riding|road\s+cycling|mountain\s+biking|mtb|gravel)|riders?\s+welcome|cyclists?\s+welcome)|all\s+(?:skill\s+|riding\s+|experience\s+|fitness\s+)?levels?(?:\s+(?:are\s+)?welcome|\s+invited)?|riders?\s+of\s+all\s+(?:levels|abilities|ages)|all\s+paces?\s+welcome|intro(?:duction)?\s+to\s+(?:group\s+riding|cycling|road\s+cycling|mountain\s+biking|mtb|gravel\s+riding)|learn\s+to\s+(?:group\s+)?ride|d[- ]pace|(?:[6-9]|1[0-2])\s*(?:-|to)\s*(?:[8-9]|1[0-2])\s*mph)\b/i;
+
+const CASUAL_POSITIVE_RE =
+	/\b(?:casual|social\s+(?:pace|ride|rides|roll|spin|cruise)|party\s+pace|relaxed\s+pace|conversational\s+pace|easy[- ]?(?:going\s+)?(?:pace|ride|spin|roll|cruise)|cruiser\s+ride|coffee\s+(?:ride|spin|roll|cruise)|slow\s+roll|family[- ]friendly\s+(?:ride|bike)|c[- ]pace|c\s+group|1[1-4]\s*(?:-|to)\s*1[3-5]\s*mph)\b/i;
+
+const CHALLENGING_POSITIVE_RE =
+	/\b(?:challenging|intermediate|moderate(?:ly)?[- ]fast|spirited\s+(?:pace|rides?)|brisk\s+(?:pace|rides?|drop(?:\s+rides?)?)|tempo\s+(?:pace|pacelines?|rides?|groups?|spins?|rolls?|efforts?|workouts?)|b\+?\s*[- ]?pace|b\+?\s+group|strenuous|punchy\s+climbs?|sustained\s+climbs?|hilly\s+(?:route|rides?)|1[5-8]\s*(?:-|to)\s*1[7-9]\s*mph)\b/i;
+
+const EXPERT_POSITIVE_RE =
+	/\b(?:expert|advanced\s+(?:riders?|cyclists?|pace|only|mtb|terrain|trails?)|pro\s+pace|race[- ]pace|hammerfest|a\+?\s*[- ]?pace|a\+?\s+group|fast\s+drop\s+ride|(?:19|2\d)\s*(?:-|to)\s*2\d\s*mph|2\d\+\s*mph)\b/i;
+
+const DROP_RIDE_POSITIVE_RE = /\bdrop\s+ride\b/i;
+const NO_DROP_GUARD_RE = /\b(?:no[- ]drop|non[- ]drop|not\s+a\s+drop\s+ride)\b/i;
+
+function stripSyntheticRideSummary(value) {
+	const raw = safeTrim(value);
+	if (!raw) return '';
+	return raw.replace(SYNTHETIC_SUMMARY_BOILERPLATE_RE, '').trim();
+}
+
+function buildTraitText(source, { includeOrganizer = false } = {}) {
+	if (!source || typeof source !== 'object') return '';
+	const rideDetails = Array.isArray(source.ride_details)
+		? source.ride_details[0]
+		: (source.rideDetails ?? source.ride_details ?? null);
+	const parts = [
+		source.title,
+		stripSyntheticRideSummary(source.summary),
+		source.description,
+		source.category,
+		source.paceNotes ?? source.pace_notes ?? rideDetails?.pace_notes
+	];
+	if (includeOrganizer) {
+		parts.push(
+			source.externalOrganizerName,
+			source.external_organizer_name,
+			rideDetails?.external_organizer_name,
+			source.group?.name,
+			source.group_name,
+			source.groupUrlname,
+			source.externalEventUrl,
+			source.external_event_url,
+			rideDetails?.external_event_url,
+			source.externalGroupUrl,
+			source.external_group_url,
+			rideDetails?.external_group_url
+		);
+	}
+	return parts
+		.map((part) => safeTrim(part))
+		.filter(Boolean)
+		.join('\n');
+}
+
+export function hasNegatedBeginnerPhrase(input) {
+	const text = typeof input === 'string' ? input : buildTraitText(input);
+	if (!text) return false;
+	return BEGINNER_NEGATION_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export function classifyRideBikeCategoryOptionIds(source, { defaultToRoad = false } = {}) {
+	const combinedWithOrganizer = buildTraitText(source, { includeOrganizer: true });
+	const eventTextOnly = buildTraitText(source, { includeOrganizer: false });
+	const matched = [];
+
+	const hasOffRoadTrailRide =
+		OFF_ROAD_TRAIL_RIDE_RE.test(eventTextOnly) && !PAVED_TRAIL_RIDE_RE.test(eventTextOnly);
+	if (MOUNTAIN_DISCIPLINE_RE.test(combinedWithOrganizer) || hasOffRoadTrailRide) {
+		matched.push(BIKE_OPTION_IDS.MOUNTAIN);
+	}
+	if (GRAVEL_DISCIPLINE_RE.test(combinedWithOrganizer)) {
+		matched.push(BIKE_OPTION_IDS.GRAVEL);
+	}
+	if (BMX_DISCIPLINE_RE.test(combinedWithOrganizer)) {
+		matched.push(BIKE_OPTION_IDS.BMX);
+	}
+	if (
+		EBIKE_DISCIPLINE_RE.test(combinedWithOrganizer) &&
+		!NEGATED_EBIKE_RE.test(combinedWithOrganizer)
+	) {
+		matched.push(BIKE_OPTION_IDS.EBIKE);
+	}
+	if (ROAD_DISCIPLINE_RE.test(eventTextOnly)) {
+		matched.push(BIKE_OPTION_IDS.ROAD);
+	}
+
+	if (!matched.length && KNOWN_MTB_CLUB_RE.test(combinedWithOrganizer)) {
+		matched.push(BIKE_OPTION_IDS.MOUNTAIN);
+	}
+	if (!matched.length && defaultToRoad) {
+		matched.push(BIKE_OPTION_IDS.ROAD);
+	}
+
+	return uniq(matched);
+}
+
+export function inferRideDifficultyLevelIds(source) {
+	const text = typeof source === 'string' ? source : buildTraitText(source);
+	if (!text) return [];
+
+	const beginnerNegated = hasNegatedBeginnerPhrase(text);
+	const casualNegated = CASUAL_NEGATION_RE.test(text);
+	const challengingNegated = CHALLENGING_NEGATION_RE.test(text);
+	const expertNegated = EXPERT_NEGATION_RE.test(text);
+
+	/** @type {number[]} */
+	const matched = [];
+
+	if (!beginnerNegated && BEGINNER_POSITIVE_RE.test(text)) {
+		matched.push(DIFFICULTY_LEVEL_IDS.BEGINNER);
+	}
+	if (!casualNegated && CASUAL_POSITIVE_RE.test(text)) {
+		matched.push(DIFFICULTY_LEVEL_IDS.CASUAL);
+	}
+	if (!challengingNegated && CHALLENGING_POSITIVE_RE.test(text)) {
+		matched.push(DIFFICULTY_LEVEL_IDS.CHALLENGING);
+	}
+	const hasExplicitDropRide = DROP_RIDE_POSITIVE_RE.test(text) && !NO_DROP_GUARD_RE.test(text);
+	if (!expertNegated && (EXPERT_POSITIVE_RE.test(text) || hasExplicitDropRide)) {
+		matched.push(DIFFICULTY_LEVEL_IDS.EXPERT);
+	}
+
+	return uniq(matched);
+}
+
+export function deriveRideTraits(event) {
 	const categories = event.categories || {};
 	const paceIds = categories.cat_FN10uUkTKJ2ClRba8zvlz || [];
-	const bikeIds = categories.cat_L7VpwwziHgCs0DV1r7T6p || [];
-	const difficultyLevelIds = uniq(paceIds.map((id) => PACE_TO_DIFFICULTY.get(id)).filter(Boolean));
-	const mappedBikes = bikeIds.map((id) => BIKE_CATEGORY_MAP.get(id)).filter(Boolean);
+	const rawBikeIds = categories.cat_L7VpwwziHgCs0DV1r7T6p || [];
+	const hasSpecificBikeOption = rawBikeIds.some(
+		(id) => id && id !== BIKE_OPTION_IDS.ALL_BIKES && BIKE_CATEGORY_MAP.has(id)
+	);
+	const inferredBikeIds = hasSpecificBikeOption
+		? []
+		: classifyRideBikeCategoryOptionIds(event, { defaultToRoad: false });
+	const bikeIds = uniq([...rawBikeIds, ...inferredBikeIds]);
+
+	const beginnerNegated = hasNegatedBeginnerPhrase(event);
+	const categoryDifficultyIds = uniq(
+		paceIds
+			.map((id) => PACE_TO_DIFFICULTY.get(id) ?? PACE_TO_DIFFICULTY.get(safeTrim(id).toLowerCase()))
+			.filter(Boolean)
+	).filter((id) => !(beginnerNegated && id === DIFFICULTY_LEVEL_IDS.BEGINNER));
+	const specificCategoryDifficultyIds = categoryDifficultyIds.filter(
+		(id) => id !== DIFFICULTY_LEVEL_IDS.UNCATEGORIZED
+	);
+	const textDifficultyIds = inferRideDifficultyLevelIds(event);
+	const specificDifficultyIds = uniq([...specificCategoryDifficultyIds, ...textDifficultyIds]);
+
+	const mappedBikes = bikeIds
+		.map((id) => BIKE_CATEGORY_MAP.get(id))
+		.filter((entry) => entry !== undefined);
 	const bikeSuitability = uniq(mappedBikes.map((entry) => entry.label));
-	const ridingDisciplineIds = uniq(mappedBikes.map((entry) => entry.disciplineId).filter(Boolean));
+	const ridingDisciplineIds = uniq(
+		mappedBikes.map((entry) => entry.disciplineId).filter((id) => typeof id === 'number')
+	);
+	const paceNotes = safeTrim(event?.paceNotes ?? event?.pace_notes) || null;
 	const isNoDrop =
 		inferNoDropFlag({
 			title: event.title,
-			description: event.description
+			description: [event.description, paceNotes].filter(Boolean).join('\n')
 		}) ||
 		paceIds.includes('opt_7jX5VnWkrUR5ivhhsZpsd') ||
-		paceIds.includes('opt_yELFx9Bk1VZjsikBw6wvo');
+		(!beginnerNegated && paceIds.includes('opt_yELFx9Bk1VZjsikBw6wvo'));
 	return {
-		difficultyLevelIds: difficultyLevelIds.length ? difficultyLevelIds : [5],
+		difficultyLevelIds: specificDifficultyIds.length
+			? specificDifficultyIds
+			: [DIFFICULTY_LEVEL_IDS.UNCATEGORIZED],
 		ridingDisciplineIds,
 		bikeSuitability,
 		isNoDrop,
-		paceNotes: safeTrim(event?.paceNotes ?? event?.pace_notes) || null
+		paceNotes
 	};
 }
 
@@ -865,6 +1089,21 @@ async function mapEvent(event, { slugPrefix, status, requireGeocoding, skipGeoco
 			sourceEventId: event.id,
 			title,
 			detail: `Non-US location: ${inferredCountry}`
+		};
+	}
+	if (
+		isNonCyclingRideEvent({
+			title,
+			summary: event.summary,
+			description: event.description,
+			paceNotes: traits.paceNotes
+		})
+	) {
+		return {
+			skippedReason: 'filtered_non_cycling',
+			sourceEventId: event.id,
+			title,
+			detail: 'Non-cycling event excluded'
 		};
 	}
 	if (
@@ -1029,13 +1268,32 @@ async function insertRide(supabase, mapped, createdByUserId) {
 	return { activityId: activity.id, slug, occurrenceCount: occurrences.length };
 }
 
+function isClaimedRideRow(row) {
+	return Boolean(row?.host_user_id || row?.host_group_id);
+}
+
+export async function refreshRideDirectoryMaterializedView(supabase) {
+	if (!supabase || typeof supabase.rpc !== 'function') {
+		return { refreshed: false, skipped: true };
+	}
+	try {
+		const { error } = await supabase.rpc('refresh_ride_directory_upcoming_mv');
+		if (error) {
+			return { refreshed: false, error: error.message || String(error) };
+		}
+		return { refreshed: true };
+	} catch (error) {
+		return { refreshed: false, error: error?.message || String(error) };
+	}
+}
+
 async function findExistingBySourceEventId(supabase, sourceEventId) {
 	const sourceEventIds = getSourceEventIdAliases(sourceEventId);
 	if (!sourceEventIds.length) return null;
 	const query = supabase
 		.from('activity_events')
 		.select(
-			'id,slug,title,source_event_id,start_latitude,start_longitude,ride_details(image_urls)'
+			'id,slug,title,status,host_user_id,host_group_id,source_event_id,start_latitude,start_longitude,ride_details(image_urls,bike_suitability,is_no_drop)'
 		);
 	const { data, error } = await (
 		sourceEventIds.length === 1
@@ -1083,7 +1341,7 @@ function hasRideImage(row) {
 export async function fetchExistingRideEventsBySourceId(
 	supabase,
 	sourceEventIds,
-	{ includeWeeklyRidesAliases = false } = {}
+	{ includeWeeklyRidesAliases = false, includeClaimFields = false } = {}
 ) {
 	const sourceIds = uniq(sourceEventIds.map((id) => safeTrim(id)).filter(Boolean));
 	if (!sourceIds.length) return new Map();
@@ -1097,13 +1355,14 @@ export async function fetchExistingRideEventsBySourceId(
 	const querySourceIds = uniq([...aliasesBySourceId.values()].flat());
 	const existingBySourceId = new Map();
 	const chunkSize = 40;
+	const selectColumns = includeClaimFields
+		? 'id,slug,title,status,host_user_id,host_group_id,source_event_id,start_latitude,start_longitude,ride_details(image_urls)'
+		: 'id,slug,title,source_event_id,start_latitude,start_longitude,ride_details(image_urls)';
 	for (let index = 0; index < querySourceIds.length; index += chunkSize) {
 		const chunk = querySourceIds.slice(index, index + chunkSize);
 		const { data, error } = await supabase
 			.from('activity_events')
-			.select(
-				'id,slug,title,source_event_id,start_latitude,start_longitude,ride_details(image_urls)'
-			)
+			.select(selectColumns)
 			.in('source_event_id', chunk);
 		if (error) throw error;
 		for (const row of data || []) {
@@ -1113,6 +1372,13 @@ export async function fetchExistingRideEventsBySourceId(
 				activityId: row.id,
 				slug: row.slug,
 				title: row.title,
+				...(includeClaimFields
+					? {
+							status: row.status,
+							host_user_id: row.host_user_id ?? null,
+							host_group_id: row.host_group_id ?? null
+						}
+					: {}),
 				start_latitude: row.start_latitude,
 				start_longitude: row.start_longitude,
 				hasImage: hasRideImage(row)
@@ -1315,10 +1581,457 @@ function sanitizeJsonText(rawText) {
 	return output;
 }
 
+function sortedUniqueNumbers(values) {
+	return uniq(
+		(Array.isArray(values) ? values : [])
+			.map((val) => Number(val))
+			.filter((num) => Number.isInteger(num) && num > 0)
+	).sort((a, b) => a - b);
+}
+
+function sameNumberSet(left, right) {
+	const a = sortedUniqueNumbers(left);
+	const b = sortedUniqueNumbers(right);
+	if (a.length !== b.length) return false;
+	return a.every((value, idx) => value === b[idx]);
+}
+
+function sameStringList(left, right) {
+	const a = uniq((Array.isArray(left) ? left : []).map((v) => safeTrim(v)).filter(Boolean)).sort();
+	const b = uniq(
+		(Array.isArray(right) ? right : []).map((v) => safeTrim(v)).filter(Boolean)
+	).sort();
+	if (a.length !== b.length) return false;
+	return a.every((value, idx) => value === b[idx]);
+}
+
+/**
+ * @param {any} supabase
+ * @param {string} activityId
+ * @param {{
+ *   desiredDifficultyIds: number[],
+ *   currentDifficultyIds?: number[] | null,
+ *   desiredDisciplineIds: number[],
+ *   currentDisciplineIds?: number[] | null,
+ *   desiredBikeSuitability?: string[] | null,
+ *   desiredIsNoDrop?: boolean | null,
+ *   existingRideDetails?: Record<string, any> | Record<string, any>[] | null
+ * }} options
+ */
+async function syncRideTaxonomyLinks(
+	supabase,
+	activityId,
+	{
+		desiredDifficultyIds,
+		currentDifficultyIds = null,
+		desiredDisciplineIds,
+		currentDisciplineIds = null,
+		desiredBikeSuitability = null,
+		desiredIsNoDrop = null,
+		existingRideDetails = null
+	}
+) {
+	let existingDiffIds = currentDifficultyIds;
+	if (!Array.isArray(existingDiffIds)) {
+		const { data, error } = await supabase
+			.from('activity_x_ride_difficulty_levels')
+			.select('difficulty_level_id')
+			.eq('activity_event_id', activityId);
+		if (error) throw error;
+		existingDiffIds = (data || []).map((row) => row.difficulty_level_id);
+	}
+
+	let existingDiscIds = currentDisciplineIds;
+	if (!Array.isArray(existingDiscIds)) {
+		const { data, error } = await supabase
+			.from('activity_x_riding_disciplines')
+			.select('riding_discipline_id')
+			.eq('activity_event_id', activityId);
+		if (error) throw error;
+		existingDiscIds = (data || []).map((row) => row.riding_discipline_id);
+	}
+
+	const nextDiffIds = sortedUniqueNumbers(desiredDifficultyIds);
+	const nextDiscIds = sortedUniqueNumbers(desiredDisciplineIds);
+	const diffChanged = !sameNumberSet(existingDiffIds, nextDiffIds);
+	const discChanged = !sameNumberSet(existingDiscIds, nextDiscIds);
+
+	if (diffChanged) {
+		const { error: deleteError } = await supabase
+			.from('activity_x_ride_difficulty_levels')
+			.delete()
+			.eq('activity_event_id', activityId);
+		if (deleteError) throw deleteError;
+		if (nextDiffIds.length) {
+			const { error: insertError } = await supabase
+				.from('activity_x_ride_difficulty_levels')
+				.insert(
+					nextDiffIds.map((difficultyLevelId) => ({
+						activity_event_id: activityId,
+						difficulty_level_id: difficultyLevelId
+					}))
+				);
+			if (insertError) throw insertError;
+		}
+	}
+
+	if (discChanged) {
+		const { error: deleteError } = await supabase
+			.from('activity_x_riding_disciplines')
+			.delete()
+			.eq('activity_event_id', activityId);
+		if (deleteError) throw deleteError;
+		if (nextDiscIds.length) {
+			const { error: insertError } = await supabase.from('activity_x_riding_disciplines').insert(
+				nextDiscIds.map((ridingDisciplineId) => ({
+					activity_event_id: activityId,
+					riding_discipline_id: ridingDisciplineId
+				}))
+			);
+			if (insertError) throw insertError;
+		}
+	}
+
+	const details = Array.isArray(existingRideDetails)
+		? existingRideDetails[0] || null
+		: existingRideDetails || null;
+	const rideDetailsPatch = {};
+	if (
+		Array.isArray(desiredBikeSuitability) &&
+		(!details || !sameStringList(details.bike_suitability, desiredBikeSuitability))
+	) {
+		rideDetailsPatch.bike_suitability = desiredBikeSuitability;
+	}
+	if (
+		typeof desiredIsNoDrop === 'boolean' &&
+		details &&
+		Boolean(details.is_no_drop) !== desiredIsNoDrop
+	) {
+		rideDetailsPatch.is_no_drop = desiredIsNoDrop;
+	}
+	const detailsChanged = Object.keys(rideDetailsPatch).length > 0;
+	if (detailsChanged) {
+		const { error: detailsError } = await supabase.from('ride_details').upsert(
+			{
+				activity_event_id: activityId,
+				...rideDetailsPatch,
+				updated_at: new Date().toISOString()
+			},
+			{ onConflict: 'activity_event_id' }
+		);
+		if (detailsError) throw detailsError;
+	}
+
+	return {
+		changed: diffChanged || discChanged || detailsChanged,
+		diffChanged,
+		discChanged,
+		detailsChanged,
+		difficultyLevelIds: nextDiffIds,
+		ridingDisciplineIds: nextDiscIds
+	};
+}
+
+async function archiveUnclaimedNonCyclingRow(supabase, existingRow) {
+	if (!existingRow?.id || isClaimedRideRow(existingRow)) {
+		return { archived: false, claimed: isClaimedRideRow(existingRow) };
+	}
+	if (existingRow.status && existingRow.status !== 'published') {
+		return { archived: false, claimed: false };
+	}
+	const nowIso = new Date().toISOString();
+	const { error } = await supabase
+		.from('activity_events')
+		.update({
+			status: 'archived',
+			published_at: null,
+			updated_at: nowIso
+		})
+		.eq('id', existingRow.id)
+		.is('host_user_id', null)
+		.is('host_group_id', null);
+	if (error) throw error;
+	return { archived: true, claimed: false };
+}
+
+function detectImportedRideSource(row) {
+	const sourceId = safeTrim(row?.source_event_id).toLowerCase();
+	const slug = safeTrim(row?.slug).toLowerCase();
+	const details = Array.isArray(row?.ride_details)
+		? row.ride_details[0] || null
+		: row?.ride_details || null;
+	const externalUrl = safeTrim(
+		details?.external_event_url || details?.external_group_url
+	).toLowerCase();
+
+	if (
+		sourceId.startsWith('meetup:') ||
+		sourceId.includes('meetup.com') ||
+		slug.startsWith('meetup-') ||
+		externalUrl.includes('meetup.com')
+	) {
+		return 'meetup-road-cycling';
+	}
+	if (
+		sourceId.includes('weeklyrides.com') ||
+		slug.startsWith('weeklyrides-') ||
+		externalUrl.includes('weeklyrides.com')
+	) {
+		return 'weeklyrides';
+	}
+	if (sourceId || externalUrl) {
+		return 'btwphx';
+	}
+	return '';
+}
+
+function matchesReconcileSourceFilter(rowSource, requestedSource) {
+	const normalized = safeTrim(requestedSource).toLowerCase();
+	if (!normalized || normalized === 'all') return Boolean(rowSource);
+	if (normalized === 'meetup' || normalized === 'meetup-road-cycling') {
+		return rowSource === 'meetup-road-cycling';
+	}
+	return rowSource === normalized;
+}
+
+/**
+ * Reconciles published imported rides directly in bounded keyset-paginated batches
+ * without requiring new database columns or touching claimed rides.
+ *
+ * @param {any} supabase
+ * @param {{
+ *   source?: string;
+ *   batchSize?: number;
+ *   maxBatches?: number;
+ *   cursorId?: string | null;
+ *   dryRun?: boolean;
+ *   refreshMv?: boolean;
+ * }} [options]
+ */
+export async function reconcileImportedRideTaxonomy(
+	supabase,
+	{
+		source = 'all',
+		batchSize = 100,
+		maxBatches = 20,
+		cursorId = null,
+		dryRun = false,
+		refreshMv = true
+	} = {}
+) {
+	if (!supabase || typeof supabase.from !== 'function') {
+		return {
+			batches: 0,
+			batchesProcessed: 0,
+			scannedCount: 0,
+			hasMore: false,
+			unpublishedNonCycling: [],
+			reconciledTaxonomy: [],
+			skippedClaimed: [],
+			nextCursorId: cursorId,
+			mvRefreshed: false
+		};
+	}
+
+	const effectiveBatchSize = Math.max(1, Math.min(500, Number(batchSize) || 100));
+	const effectiveMaxBatches = Math.max(1, Math.min(100, Number(maxBatches) || 20));
+
+	let batchesProcessed = 0;
+	let scannedCount = 0;
+	let hasMore = false;
+	let currentCursor = safeTrim(cursorId) || null;
+	const unpublishedNonCycling = [];
+	const reconciledTaxonomy = [];
+	const skippedClaimed = [];
+
+	for (let batchIndex = 0; batchIndex < effectiveMaxBatches; batchIndex += 1) {
+		let query = supabase
+			.from('activity_events')
+			.select(
+				'id,slug,title,summary,description,status,host_user_id,host_group_id,source_event_id,ride_details(pace_notes,is_no_drop,bike_suitability,external_event_url,external_group_url,external_organizer_name),difficulty_links:activity_x_ride_difficulty_levels(difficulty_level_id),discipline_links:activity_x_riding_disciplines(riding_discipline_id)'
+			)
+			.eq('activity_type', 'ride')
+			.eq('status', 'published')
+			.is('host_user_id', null)
+			.is('host_group_id', null);
+
+		if (currentCursor && typeof query.gt === 'function') {
+			query = query.gt('id', currentCursor);
+		}
+		if (typeof query.order === 'function') {
+			query = query.order('id', { ascending: true });
+		}
+		if (typeof query.limit === 'function') {
+			query = query.limit(effectiveBatchSize);
+		}
+
+		const { data, error } = await query;
+		if (error) throw error;
+		const rows = Array.isArray(data) ? data : [];
+		if (!rows.length) {
+			hasMore = false;
+			break;
+		}
+
+		batchesProcessed += 1;
+		scannedCount += rows.length;
+		const lastRow = rows[rows.length - 1];
+		const nextCursor = safeTrim(lastRow?.id) || null;
+		const cursorAdvanced = Boolean(nextCursor && nextCursor !== currentCursor);
+		currentCursor = nextCursor;
+
+		for (const row of rows) {
+			if (isClaimedRideRow(row)) {
+				skippedClaimed.push({
+					activityId: row.id,
+					slug: row.slug,
+					title: row.title
+				});
+				continue;
+			}
+
+			const rowSource = detectImportedRideSource(row);
+			if (!matchesReconcileSourceFilter(rowSource, source)) {
+				continue;
+			}
+
+			const details = Array.isArray(row.ride_details)
+				? row.ride_details[0] || null
+				: row.ride_details || null;
+
+			if (isNonCyclingRideEvent(row)) {
+				if (!dryRun) {
+					const archivedRes = await archiveUnclaimedNonCyclingRow(supabase, row);
+					if (!archivedRes.archived) continue;
+				}
+				unpublishedNonCycling.push({
+					activityId: row.id,
+					sourceEventId: row.source_event_id ?? null,
+					slug: row.slug,
+					title: row.title
+				});
+				continue;
+			}
+
+			const currentDifficultyIds = sortedUniqueNumbers(
+				(row.difficulty_links || []).map((link) => link?.difficulty_level_id)
+			);
+			const currentDisciplineIds = sortedUniqueNumbers(
+				(row.discipline_links || []).map((link) => link?.riding_discipline_id)
+			);
+
+			const isMeetupRow = rowSource === 'meetup-road-cycling';
+			const optionIds = classifyRideBikeCategoryOptionIds(row, {
+				defaultToRoad: isMeetupRow
+			});
+			const mappedBikes = optionIds
+				.map((id) => BIKE_CATEGORY_MAP.get(id))
+				.filter((entry) => entry !== undefined);
+			const classifiedDisciplineIds = sortedUniqueNumbers(
+				mappedBikes.map((entry) => entry.disciplineId).filter((id) => typeof id === 'number')
+			);
+			const classifiedBikeSuitability = uniq(mappedBikes.map((entry) => entry.label));
+
+			const desiredDisciplineIds =
+				isMeetupRow || !currentDisciplineIds.length
+					? classifiedDisciplineIds
+					: currentDisciplineIds;
+			const desiredBikeSuitability =
+				isMeetupRow || !(details?.bike_suitability?.length > 0)
+					? classifiedBikeSuitability
+					: details.bike_suitability;
+
+			const beginnerNegated = hasNegatedBeginnerPhrase(row);
+			const textDifficultyIds = inferRideDifficultyLevelIds(row);
+			const preservedSpecificDiffIds = currentDifficultyIds.filter(
+				(id) =>
+					id !== DIFFICULTY_LEVEL_IDS.UNCATEGORIZED &&
+					!(beginnerNegated && id === DIFFICULTY_LEVEL_IDS.BEGINNER)
+			);
+
+			let desiredDifficultyIds;
+			if (isMeetupRow || !preservedSpecificDiffIds.length) {
+				desiredDifficultyIds = textDifficultyIds.length
+					? textDifficultyIds
+					: preservedSpecificDiffIds.length
+						? preservedSpecificDiffIds
+						: [DIFFICULTY_LEVEL_IDS.UNCATEGORIZED];
+			} else {
+				desiredDifficultyIds = sortedUniqueNumbers([
+					...preservedSpecificDiffIds,
+					...textDifficultyIds
+				]);
+			}
+
+			const inferredNoDrop = inferNoDropFlag({
+				title: row.title,
+				description: [row.description, details?.pace_notes].filter(Boolean).join('\n')
+			});
+			const desiredIsNoDrop = Boolean(details?.is_no_drop) || inferredNoDrop;
+
+			const needsDiffChange = !sameNumberSet(currentDifficultyIds, desiredDifficultyIds);
+			const needsDiscChange = !sameNumberSet(currentDisciplineIds, desiredDisciplineIds);
+			const needsDetailsChange =
+				Boolean(details) &&
+				(!sameStringList(details.bike_suitability, desiredBikeSuitability) ||
+					Boolean(details.is_no_drop) !== desiredIsNoDrop);
+
+			if (!needsDiffChange && !needsDiscChange && !needsDetailsChange) {
+				continue;
+			}
+
+			if (!dryRun) {
+				await syncRideTaxonomyLinks(supabase, row.id, {
+					desiredDifficultyIds,
+					currentDifficultyIds,
+					desiredDisciplineIds,
+					currentDisciplineIds,
+					desiredBikeSuitability,
+					desiredIsNoDrop,
+					existingRideDetails: details
+				});
+			}
+
+			reconciledTaxonomy.push({
+				activityId: row.id,
+				sourceEventId: row.source_event_id ?? null,
+				slug: row.slug,
+				title: row.title,
+				difficultyLevelIds: desiredDifficultyIds,
+				ridingDisciplineIds: desiredDisciplineIds
+			});
+		}
+
+		if (rows.length < effectiveBatchSize || !cursorAdvanced) {
+			hasMore = false;
+			break;
+		}
+		hasMore = batchIndex + 1 >= effectiveMaxBatches;
+	}
+
+	let mvRefreshed = false;
+	if (!dryRun && refreshMv && (unpublishedNonCycling.length > 0 || reconciledTaxonomy.length > 0)) {
+		const mvRes = await refreshRideDirectoryMaterializedView(supabase);
+		mvRefreshed = Boolean(mvRes.refreshed);
+	}
+
+	return {
+		batches: batchesProcessed,
+		batchesProcessed,
+		scannedCount,
+		hasMore,
+		unpublishedNonCycling,
+		reconciledTaxonomy,
+		skippedClaimed,
+		nextCursorId: currentCursor,
+		mvRefreshed
+	};
+}
+
 /**
  * @param {any} supabase
  * @param {any} source
- * @param {{ createdByUserId?: string, eventId?: string | null, limit?: number | null, publish?: boolean, slugPrefix?: string, dryRun?: boolean, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, fetchHttp?: any, existingOnly?: boolean, updateExistingCoordinates?: boolean }} [options]
+ * @param {{ createdByUserId?: string, eventId?: string | null, limit?: number | null, publish?: boolean, slugPrefix?: string, dryRun?: boolean, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, reconcileTaxonomy?: boolean, refreshMaterializedView?: boolean, fetchHttp?: any, existingOnly?: boolean, updateExistingCoordinates?: boolean }} [options]
  */
 export async function importRideSeedData(
 	supabase,
@@ -1334,6 +2047,8 @@ export async function importRideSeedData(
 		skipGeocoding = false,
 		skipImageUpload = false,
 		reconcileMissingImages = false,
+		reconcileTaxonomy = false,
+		refreshMaterializedView = true,
 		fetchHttp = fetchPublicHttp,
 		existingOnly = false,
 		updateExistingCoordinates = false
@@ -1363,15 +2078,56 @@ export async function importRideSeedData(
 		}));
 	const skippedInvalid = mappedResults
 		.filter((item) =>
-			['invalid_datetime', 'filtered_non_us', 'filtered_tour'].includes(item?.mapped?.skippedReason)
+			['invalid_datetime', 'filtered_non_us', 'filtered_tour', 'filtered_non_cycling'].includes(
+				item?.mapped?.skippedReason
+			)
 		)
 		.map((item) => ({
 			sourceEventId: item.mapped.sourceEventId,
 			title: item.mapped.title,
-			detail: item.mapped.detail
+			detail: item.mapped.detail,
+			skippedReason: item.mapped.skippedReason
 		}));
+	const nonCyclingExcluded = mappedResults.filter(
+		(item) => item?.mapped?.skippedReason === 'filtered_non_cycling'
+	);
 	const mapped = mappedResults.filter((item) => item.mapped && !item.mapped.skippedReason);
+	const unpublishedNonCycling = [];
+	const reconciledTaxonomy = [];
+	const skippedClaimed = [];
+
+	if (!dryRun && reconcileTaxonomy && nonCyclingExcluded.length) {
+		for (const item of nonCyclingExcluded) {
+			const sourceId = item?.mapped?.sourceEventId ?? item?.event?.id;
+			const existing = await findExistingBySourceEventId(supabase, sourceId);
+			if (!existing) continue;
+			if (isClaimedRideRow(existing)) {
+				skippedClaimed.push({
+					sourceEventId: sourceId,
+					activityId: existing.id,
+					slug: existing.slug,
+					title: existing.title
+				});
+				continue;
+			}
+			const archivedRes = await archiveUnclaimedNonCyclingRow(supabase, existing);
+			if (archivedRes.archived) {
+				unpublishedNonCycling.push({
+					sourceEventId: sourceId,
+					activityId: existing.id,
+					slug: existing.slug,
+					title: existing.title
+				});
+			}
+		}
+	}
+
 	if (!mapped.length) {
+		let mvRefreshed = false;
+		if (!dryRun && refreshMaterializedView && unpublishedNonCycling.length > 0) {
+			const mvRes = await refreshRideDirectoryMaterializedView(supabase);
+			mvRefreshed = Boolean(mvRes.refreshed);
+		}
 		return {
 			inserted: [],
 			skipped: events.length,
@@ -1381,8 +2137,12 @@ export async function importRideSeedData(
 			skippedEquivalent: [],
 			skippedNotExisting: [],
 			reconciledImages: [],
+			reconciledTaxonomy,
+			unpublishedNonCycling,
+			skippedClaimed,
 			coordinatesUpdated: [],
 			imageFailures: [],
+			mvRefreshed,
 			reason: 'No valid events remained after mapping.'
 		};
 	}
@@ -1395,8 +2155,12 @@ export async function importRideSeedData(
 			skippedEquivalent: [],
 			skippedNotExisting: [],
 			reconciledImages: [],
+			reconciledTaxonomy: [],
+			unpublishedNonCycling: [],
+			skippedClaimed: [],
 			coordinatesUpdated: [],
-			imageFailures: []
+			imageFailures: [],
+			mvRefreshed: false
 		};
 	}
 	const results = [];
@@ -1461,6 +2225,34 @@ export async function importRideSeedData(
 					});
 				}
 			}
+			if (reconcileTaxonomy) {
+				if (isClaimedRideRow(existing)) {
+					skippedClaimed.push({
+						sourceEventId: record.sourceEventId,
+						activityId: existing.id,
+						slug: existing.slug,
+						title: existing.title
+					});
+				} else {
+					const syncRes = await syncRideTaxonomyLinks(supabase, existing.id, {
+						desiredDifficultyIds: record.difficultyLevelIds,
+						desiredDisciplineIds: record.ridingDisciplineIds,
+						desiredBikeSuitability: record.ride.bike_suitability,
+						desiredIsNoDrop: record.ride.is_no_drop,
+						existingRideDetails: existing.ride_details
+					});
+					if (syncRes.changed) {
+						reconciledTaxonomy.push({
+							sourceEventId: record.sourceEventId,
+							activityId: existing.id,
+							slug: existing.slug,
+							title: existing.title,
+							difficultyLevelIds: syncRes.difficultyLevelIds,
+							ridingDisciplineIds: syncRes.ridingDisciplineIds
+						});
+					}
+				}
+			}
 			skippedExisting.push({
 				sourceEventId: record.sourceEventId,
 				activityId: existing.id,
@@ -1519,6 +2311,15 @@ export async function importRideSeedData(
 			});
 		}
 	}
+	let mvRefreshed = false;
+	if (
+		!dryRun &&
+		refreshMaterializedView &&
+		(results.length > 0 || unpublishedNonCycling.length > 0 || reconciledTaxonomy.length > 0)
+	) {
+		const mvRes = await refreshRideDirectoryMaterializedView(supabase);
+		mvRefreshed = Boolean(mvRes.refreshed);
+	}
 	return {
 		inserted: results,
 		skipped: events.length - mapped.length,
@@ -1528,7 +2329,11 @@ export async function importRideSeedData(
 		skippedEquivalent,
 		skippedNotExisting,
 		reconciledImages,
+		reconciledTaxonomy,
+		unpublishedNonCycling,
+		skippedClaimed,
 		coordinatesUpdated,
-		imageFailures
+		imageFailures,
+		mvRefreshed
 	};
 }

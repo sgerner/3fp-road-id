@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { importBtwPhxCalendar } from '../src/lib/server/btwphx-imports.js';
 import { importMeetupRoadCyclingTopic } from '../src/lib/server/meetup-topic-imports.js';
+import { refreshRideDirectoryMaterializedView } from '../src/lib/server/ride-imports.js';
 import { importWeeklyRidesFeed } from '../src/lib/server/weeklyrides-imports.js';
 
 const DEFAULT_BATCH_SIZE = 10;
@@ -31,13 +32,15 @@ function loadEnvFile(envPath) {
 function parseArgs(argv) {
 	const options = {
 		batchSize: DEFAULT_BATCH_SIZE,
-		source: 'all'
+		source: 'all',
+		maintenance: 'all',
+		onlyMaintenance: false
 	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
 		const next = argv[index + 1];
 		if (arg === '--batch-size' && next) {
-			options.batchSize = Math.min(50, Math.max(1, Number.parseInt(next, 10) || 0));
+			options.batchSize = Math.min(100, Math.max(1, Number.parseInt(next, 10) || 0));
 			index += 1;
 			continue;
 		}
@@ -46,13 +49,32 @@ function parseArgs(argv) {
 			index += 1;
 			continue;
 		}
+		if (arg === '--maintenance' && next) {
+			const task = next.toLowerCase();
+			if (!['all', 'taxonomy', 'images', 'geocoding'].includes(task)) {
+				throw new Error(`Unknown maintenance task: ${next}`);
+			}
+			options.maintenance = task;
+			index += 1;
+			continue;
+		}
+		if (arg === '--only-maintenance' || arg === '--reconcile-taxonomy') {
+			options.onlyMaintenance = true;
+			if (arg === '--reconcile-taxonomy') {
+				options.maintenance = 'taxonomy';
+			}
+			continue;
+		}
 		if (arg === '--help') {
 			console.log(`Usage: node scripts/backfill-ride-sources.mjs [options]
 
 Options:
-  --source <name>       all, btwphx, weeklyrides, or meetup-road-cycling
-  --batch-size <n>      Records per write batch (default: ${DEFAULT_BATCH_SIZE})
-  --help                Show this message`);
+  --source <name>         all, btwphx, weeklyrides, or meetup-road-cycling
+  --batch-size <n>        Records per write batch (default: ${DEFAULT_BATCH_SIZE})
+  --maintenance <task>    all, taxonomy, images, or geocoding (default: all)
+  --only-maintenance      Skip new feed inserts and run maintenance tasks only
+  --reconcile-taxonomy    Shortcut for --only-maintenance --maintenance taxonomy
+  --help                  Show this message`);
 			process.exit(0);
 		}
 		throw new Error(`Unknown argument: ${arg}`);
@@ -129,7 +151,11 @@ async function runMaintenanceBatches(supabase, config, task, batchSize) {
 	let reconciledImages = 0;
 	let coordinatesUpdated = 0;
 	let skippedGeocoding = 0;
+	let reconciledTaxonomy = 0;
+	let unpublishedNonCycling = 0;
+	let skippedClaimed = 0;
 	let batches = 0;
+	let taxonomyCursorId = null;
 
 	for (; batches < MAX_BATCHES; batches += 1) {
 		const result = await config.importer(supabase, {
@@ -140,14 +166,47 @@ async function runMaintenanceBatches(supabase, config, task, batchSize) {
 			limit: batchSize,
 			requireGeocoding: task === 'geocoding',
 			skipGeocoding: task !== 'geocoding',
-			skipImageUpload: task !== 'images'
+			skipImageUpload: task !== 'images',
+			...(task === 'taxonomy'
+				? {
+						taxonomyCursorId,
+						taxonomyDbOnly: batches > 0
+					}
+				: {})
 		});
 		const batchImages = count(result, 'reconciledImages');
 		const batchCoordinates = count(result, 'coordinatesUpdated');
 		const batchGeocoding = count(result, 'skippedGeocoding');
+		const batchTaxonomy = count(result, 'reconciledTaxonomy');
+		const batchUnpublished = count(result, 'unpublishedNonCycling');
+		const batchClaimed = count(result, 'skippedClaimed');
 		reconciledImages += batchImages;
 		coordinatesUpdated += batchCoordinates;
 		skippedGeocoding += batchGeocoding;
+		reconciledTaxonomy += batchTaxonomy;
+		unpublishedNonCycling += batchUnpublished;
+		skippedClaimed += batchClaimed;
+
+		if (task === 'taxonomy') {
+			console.log(
+				`${config.label} taxonomy batch ${batches + 1}: scanned=${result.scannedCount ?? 0}, updated=${batchTaxonomy}, unpublished=${batchUnpublished}, claimedSkipped=${batchClaimed}`
+			);
+			const nextCursor = result.nextCursorId || null;
+			const scanned = Number(result.scannedCount || 0);
+			if (
+				result.hasMore === false ||
+				!scanned ||
+				scanned < batchSize ||
+				!nextCursor ||
+				nextCursor === taxonomyCursorId
+			) {
+				batches += 1;
+				break;
+			}
+			taxonomyCursorId = nextCursor;
+			continue;
+		}
+
 		console.log(
 			`${config.label} ${task} batch ${batches + 1}: candidates=${result.candidateEventCount ?? 0}, images=${batchImages}, coordinates=${batchCoordinates}, geocodeSkipped=${batchGeocoding}`
 		);
@@ -157,6 +216,15 @@ async function runMaintenanceBatches(supabase, config, task, batchSize) {
 			console.warn(`${config.label} ${task} stopped because the batch made no progress.`);
 			break;
 		}
+	}
+
+	if (task === 'taxonomy') {
+		return {
+			batches,
+			reconciledTaxonomy,
+			unpublishedNonCycling,
+			skippedClaimed
+		};
 	}
 
 	return { batches, reconciledImages, coordinatesUpdated, skippedGeocoding };
@@ -186,13 +254,51 @@ async function main() {
 	const summary = {};
 	for (const sourceName of sourceNames) {
 		const config = configs[sourceName];
-		const imported = await runImportBatches(supabase, config, options.batchSize);
-		const images = await runMaintenanceBatches(supabase, config, 'images', options.batchSize);
-		const geocoding = await runMaintenanceBatches(supabase, config, 'geocoding', options.batchSize);
-		summary[sourceName] = { imported, images, geocoding };
+		const sourceSummary = {};
+		if (!options.onlyMaintenance) {
+			sourceSummary.imported = await runImportBatches(supabase, config, options.batchSize);
+		}
+		if (options.maintenance === 'all' || options.maintenance === 'taxonomy') {
+			sourceSummary.taxonomy = await runMaintenanceBatches(
+				supabase,
+				config,
+				'taxonomy',
+				options.batchSize
+			);
+		}
+		if (options.maintenance === 'all' || options.maintenance === 'images') {
+			sourceSummary.images = await runMaintenanceBatches(
+				supabase,
+				config,
+				'images',
+				options.batchSize
+			);
+		}
+		if (options.maintenance === 'all' || options.maintenance === 'geocoding') {
+			sourceSummary.geocoding = await runMaintenanceBatches(
+				supabase,
+				config,
+				'geocoding',
+				options.batchSize
+			);
+		}
+		summary[sourceName] = sourceSummary;
 	}
 
-	console.log(JSON.stringify({ batchSize: options.batchSize, summary }, null, 2));
+	const mvRefresh = await refreshRideDirectoryMaterializedView(supabase);
+	console.log(
+		JSON.stringify(
+			{
+				batchSize: options.batchSize,
+				maintenance: options.maintenance,
+				onlyMaintenance: options.onlyMaintenance,
+				mvRefreshed: Boolean(mvRefresh.refreshed),
+				summary
+			},
+			null,
+			2
+		)
+	);
 }
 
 main().catch((error) => {

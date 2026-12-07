@@ -394,18 +394,54 @@ function runSqlSuite(
 	console.log(`✔ ${relativeFilePath}`);
 }
 
+const LOCAL_DATABASE_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * Resolves the local PostgreSQL test database URL from environment variables,
+ * preferring `SUPABASE_DB_URL` over `ACCOUNTING_TEST_DATABASE_URL`.
+ * Returns `''` when neither variable is configured, and throws an Error when a
+ * configured URL is malformed, non-PostgreSQL, or points to a non-local host.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function resolveTestDatabaseUrl(env = process.env) {
+	const raw =
+		(typeof env?.SUPABASE_DB_URL === 'string' ? env.SUPABASE_DB_URL.trim() : '') ||
+		(typeof env?.ACCOUNTING_TEST_DATABASE_URL === 'string'
+			? env.ACCOUNTING_TEST_DATABASE_URL.trim()
+			: '');
+	if (!raw) return '';
+
+	/** @type {URL} */
+	let parsedUrl;
+	try {
+		parsedUrl = new URL(raw);
+	} catch {
+		throw new Error(`Invalid test database URL: ${raw}`);
+	}
+
+	if (parsedUrl.protocol !== 'postgres:' && parsedUrl.protocol !== 'postgresql:') {
+		throw new Error(
+			`Refusing to run SQL test suites against non-PostgreSQL protocol: ${parsedUrl.protocol}`
+		);
+	}
+
+	if (!LOCAL_DATABASE_HOSTS.has(parsedUrl.hostname)) {
+		throw new Error(
+			`Refusing to run SQL test suites against non-local host: ${parsedUrl.hostname}`
+		);
+	}
+
+	return raw;
+}
+
 /**
  * @param {string[]} [argv]
  * @param {NodeJS.ProcessEnv} [env]
  */
 export function runCli(argv = process.argv.slice(2), env = process.env) {
-	const dbUrl = env.SUPABASE_DB_URL || env.ACCOUNTING_TEST_DATABASE_URL || DEFAULT_DB_URL;
-	const parsedUrl = new URL(dbUrl);
-	if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsedUrl.hostname)) {
-		throw new Error(
-			`Refusing to run SQL test suites against non-local host: ${parsedUrl.hostname}`
-		);
-	}
+	const dbUrl = resolveTestDatabaseUrl(env) || DEFAULT_DB_URL;
 
 	const startOnly = argv.includes('--start-only');
 	const stopOnly = argv.includes('--stop');
