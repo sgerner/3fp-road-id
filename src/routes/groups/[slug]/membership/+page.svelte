@@ -45,6 +45,12 @@
 		stripMembershipHandoffTokenFromPath,
 		submitMembershipMagicLinkHandoff
 	} from '#lib/groups/membershipHandoff';
+	import {
+		deriveMembershipFlowModel,
+		isFreeFixedMembershipTier,
+		normalizeExternalHandoffContent,
+		resolveEffectiveMembershipPolicyMarkdown
+	} from '#lib/groups/membershipFlowModel';
 	import { renderMarkdown } from '#lib/markdown';
 	import { isSafeInternalPath, registerLoginReturnPathBuilder } from '#lib/security/navigation';
 
@@ -132,30 +138,23 @@
 	const program = $derived(data?.program_data?.program || null);
 	const stripeConnection = $derived(data?.program_data?.stripe_connection || null);
 	const tiers = $derived(Array.isArray(data?.program_data?.tiers) ? data.program_data.tiers : []);
-	const hasJoinableProgram = $derived(
-		Boolean(isClaimed && program && program.enabled !== false && tiers.length > 0)
+	const flowModel = $derived(
+		deriveMembershipFlowModel({
+			program,
+			tiers,
+			isClaimed
+		})
 	);
-
-	/**
-	 * @param {any} value
-	 */
-	function safeHttpUrl(value) {
-		const trimmed = String(value || '').trim();
-		if (!trimmed) return '';
-		const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-		try {
-			const parsed = new URL(candidate);
-			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-			return parsed.toString();
-		} catch {
-			return '';
-		}
-	}
-
-	const externalWebsiteUrl = $derived(safeHttpUrl(group?.website_url));
-	const joinInstructions = $derived(
-		String(group?.how_to_join_instructions || group?.membership_info || '').trim()
+	const hasJoinableProgram = $derived(flowModel.hasJoinableProgram);
+	const handoffContent = $derived(
+		normalizeExternalHandoffContent({
+			joinInstructions: group?.how_to_join_instructions || group?.membership_info || '',
+			externalWebsiteUrl: group?.website_url,
+			isClaimed
+		})
 	);
+	const externalWebsiteUrl = $derived(handoffContent.externalWebsiteUrl);
+	const joinInstructions = $derived(handoffContent.uniqueInstructions);
 	const groupProfileHref = $derived(
 		group?.slug ? `/groups/${encodeURIComponent(group.slug)}` : '/groups'
 	);
@@ -180,7 +179,7 @@
 	const currentUserId = $derived(data?.current_user_id || null);
 	const hasStripeSubscription = $derived(Boolean(data?.has_stripe_subscription));
 	const policyHtml = $derived.by(() => {
-		const markdown = String(program?.policy_markdown || '').trim();
+		const markdown = resolveEffectiveMembershipPolicyMarkdown(program, tiers);
 		return markdown ? renderMarkdown(markdown) : '';
 	});
 
@@ -384,6 +383,7 @@
 		return submittedApplication;
 	});
 	const isPrivate = $derived(accessMode === 'private_request');
+	const requiresFullName = $derived(Boolean(isPrivate || requiresPayment));
 	const openPrivateApplication = $derived(
 		!currentMembership &&
 			isPrivate &&
@@ -709,7 +709,9 @@
 			};
 			selectedTierId = targetTier.id;
 			memberProfile = resolvedProfile;
-			const autoJoinValidationError = validateProfilePayload(resolvedProfile);
+			const autoJoinValidationError = validateProfilePayload(resolvedProfile, {
+				requireFullName: false
+			});
 			if (!autoJoinValidationError) {
 				void joinNow({ tierIdOverride: targetTier.id, profileOverride: resolvedProfile });
 			} else {
@@ -819,10 +821,7 @@
 		return registerLoginReturnPathBuilder(
 			pathname,
 			(loginContext) => {
-				const contactForHeader = buildCurrentHandoffContact(loginContext?.email || '');
-				const allowHeaderAutoJoin =
-					Boolean(contactForHeader?.full_name) &&
-					canAutoJoinFreeMembershipTier(program, selectedTier);
+				const allowHeaderAutoJoin = canAutoJoinFreeMembershipTier(program, selectedTier);
 				return buildCurrentHandoffReturnPath({
 					stashContact: false,
 					fallbackEmail: loginContext?.email || '',
@@ -955,7 +954,9 @@
 		const targetAllowsCustom = Boolean(targetTier?.allow_custom_amount === true);
 		const targetMinCents = Number(targetTier?.min_amount_cents || 0);
 		const profilePayload = options?.profileOverride || buildProfilePayload();
-		const profileError = validateProfilePayload(profilePayload);
+		const profileError = validateProfilePayload(profilePayload, {
+			requireFullName: isPrivate || requiresPayment
+		});
 		if (profileError) {
 			setFeedback('', profileError);
 			return;
@@ -1023,10 +1024,7 @@
 			tier_id: payload.tier_id || '',
 			billing_interval: payload.billing_interval || '',
 			application_id: payload.application_id || '',
-			custom_amount_cents: payload.custom_amount_cents || 0,
-			full_name: payload.profile?.full_name || '',
-			email: payload.profile?.email || '',
-			phone: payload.profile?.phone || ''
+			custom_amount_cents: payload.custom_amount_cents || 0
 		});
 	}
 
@@ -1050,7 +1048,7 @@
 		if (customAmountInvalidForPaid) return false;
 
 		const profilePayload = buildProfilePayload();
-		const profileError = validateProfilePayload(profilePayload);
+		const profileError = validateProfilePayload(profilePayload, { requireFullName: true });
 		if (profileError) {
 			if (!quiet) setFeedback('', profileError);
 			return false;
@@ -1138,7 +1136,8 @@
 			method: 'POST',
 			body: JSON.stringify({
 				payment_intent_id: paymentIntentIdToFinalize,
-				subscription_id: paymentSubscriptionId || null
+				subscription_id: paymentSubscriptionId || null,
+				profile: buildProfilePayload()
 			})
 		});
 		if (result?.completed) {
@@ -1179,7 +1178,7 @@
 			return;
 		}
 		const profilePayload = buildProfilePayload();
-		const profileError = validateProfilePayload(profilePayload);
+		const profileError = validateProfilePayload(profilePayload, { requireFullName: true });
 		if (profileError) {
 			setFeedback('', profileError);
 			return;
@@ -1250,9 +1249,14 @@
 			return;
 		}
 		const profilePayload = buildProfilePayload();
-		const profileError = validateProfilePayload(profilePayload);
+		const profileError = validateProfilePayload(profilePayload, { requireFullName: true });
 		if (profileError) {
 			setFeedback('', profileError);
+			return;
+		}
+		const customFieldError = validateRequiredApplicationFields();
+		if (customFieldError) {
+			setFeedback('', customFieldError);
 			return;
 		}
 		try {
@@ -1309,10 +1313,41 @@
 		};
 	}
 
-	function validateProfilePayload(profilePayload) {
-		if (!profilePayload.full_name) return 'Name is required.';
+	function validateProfilePayload(profilePayload, { requireFullName = requiresFullName } = {}) {
+		if (requireFullName && !profilePayload.full_name) return 'Name is required.';
 		if (!profilePayload.email) return 'Email is required.';
 		if (!/^\S+@\S+\.\S+$/.test(profilePayload.email)) return 'Enter a valid email address.';
+		return '';
+	}
+
+	function validateRequiredApplicationFields() {
+		for (const field of formFields) {
+			if (field?.active === false || field?.required !== true) continue;
+			const rawValue = answers[field.id];
+			const label = String(field.label || 'This field').trim();
+			if (field.field_type === 'checkbox') {
+				if (rawValue !== true) return `${label} is required.`;
+				continue;
+			}
+			if (field.field_type === 'multiselect') {
+				if (!Array.isArray(rawValue) || rawValue.length === 0) return `${label} is required.`;
+				continue;
+			}
+			if (field.field_type === 'number') {
+				if (
+					rawValue === null ||
+					rawValue === undefined ||
+					String(rawValue).trim() === '' ||
+					!Number.isFinite(Number(rawValue))
+				) {
+					return `${label} is required.`;
+				}
+				continue;
+			}
+			if (!String(rawValue ?? '').trim()) {
+				return `${label} is required.`;
+			}
+		}
 		return '';
 	}
 
@@ -1374,7 +1409,9 @@
 						return false;
 					}
 					profilePayload = buildProfilePayload();
-					const profileError = validateProfilePayload(profilePayload);
+					const profileError = validateProfilePayload(profilePayload, {
+						requireFullName: isPrivate || requiresPayment
+					});
 					if (profileError) {
 						setFeedback('', profileError);
 						return false;
@@ -1575,8 +1612,14 @@
 
 	async function cancelCurrentMembership() {
 		if (!currentMembership?.id) return;
+		const isFreeCurrentMembership =
+			!hasStripeSubscription &&
+			Number(currentMembership.contribution_amount_cents || 0) <= 0 &&
+			(!currentMembershipTier || isFreeFixedMembershipTier(currentMembershipTier));
 		const confirmed = window.confirm(
-			'Cancel this membership? Paid memberships remain active until the end of the current billing cycle.'
+			isFreeCurrentMembership
+				? 'Cancel this free membership? Your membership will end immediately.'
+				: 'Cancel this membership? Paid memberships remain active until the end of the current billing cycle.'
 		);
 		if (!confirmed) return;
 		try {
@@ -1588,7 +1631,11 @@
 					membership_id: currentMembership.id
 				})
 			});
-			setFeedback('Your membership cancellation has been scheduled.');
+			setFeedback(
+				isFreeCurrentMembership
+					? 'Your membership has been cancelled.'
+					: 'Your membership cancellation has been scheduled.'
+			);
 			setTimeout(() => window.location.reload(), 700);
 		} catch (cancelError) {
 			setFeedback('', cancelError?.message || 'Unable to cancel membership right now.');
@@ -1754,14 +1801,12 @@
 			preparedPaymentSignature = '';
 			return;
 		}
-		const profileError = validateProfilePayload(buildProfilePayload());
-		if (profileError) {
-			teardownPaymentElement();
-			preparedPaymentSignature = '';
-			return;
-		}
 		const targetSignature = buildPaymentSignature();
 		if (paymentFormReady && preparedPaymentSignature === targetSignature) {
+			return;
+		}
+		const profileError = validateProfilePayload(buildProfilePayload(), { requireFullName: true });
+		if (profileError) {
 			return;
 		}
 		const timeoutId = setTimeout(() => {
@@ -2149,7 +2194,7 @@
 			{/if}
 
 			<!-- Tier Selection for Change -->
-			{#if hasJoinableProgram && tiers.length > 0}
+			{#if flowModel.shouldShowChangeTier}
 				<div class="change-tiers-section">
 					<h3 class="h3">Change Tier</h3>
 					<p class="change-tiers-subtitle">
@@ -2210,7 +2255,8 @@
 							<h3>Your Contact Details</h3>
 						</div>
 						<p class="form-hint">
-							Name and email come from your profile. Changes here update your profile.
+							Saved for this group's membership. Blank global profile fields may be filled in,
+							without overwriting existing global profile details.
 						</p>
 
 						<div class="form-fields">
@@ -2355,103 +2401,92 @@
 		{/if}
 	{:else if !hasJoinableProgram}
 		<!-- Handoff Panel for Unclaimed or Tierless Clubs -->
-		<section
+		<div
 			class="membership-handoff-panel"
+			class:has-claim-sidebar={!isClaimed}
 			data-testid="membership-handoff-panel"
-			aria-labelledby="membership-handoff-heading"
 			in:fade={{ duration: 300 }}
 		>
-			<div class="handoff-main">
-				<p class="handoff-eyebrow">
-					{externalWebsiteUrl || joinInstructions ? 'External club membership' : 'Club membership'}
-				</p>
-				<h2 class="handoff-heading text-surface-50!" id="membership-handoff-heading">
-					How to join {group?.name || 'this group'}
-				</h2>
+			<section class="handoff-primary-card" aria-labelledby="membership-handoff-heading">
+				<div class="handoff-main">
+					<p class="handoff-eyebrow">
+						{handoffContent.hasExternalDestination ? 'External club membership' : 'Club membership'}
+					</p>
+					<h2 class="handoff-heading text-surface-50!" id="membership-handoff-heading">
+						How to join {group?.name || 'this group'}
+					</h2>
 
-				{#if joinInstructions}
-					<AutoLinkText
-						text={joinInstructions}
-						className="handoff-instructions"
-						linkClass="handoff-inline-link"
-					/>
-				{/if}
+					{#if joinInstructions}
+						<AutoLinkText
+							text={joinInstructions}
+							className="handoff-instructions"
+							linkClass="handoff-inline-link"
+						/>
+					{/if}
 
-				<p class="handoff-copy">
-					{#if !isClaimed}
-						Online memberships aren't managed on 3 Feet Please because this club profile hasn't been
-						claimed yet.
-						{#if externalWebsiteUrl}
-							Visit
+					<p class="handoff-copy">
+						{handoffContent.summaryCopy}
+					</p>
+
+					{#if externalWebsiteUrl && handoffContent.displayHost}
+						<div class="handoff-destination-row" data-testid="handoff-official-website-row">
+							<span class="handoff-destination-label">Official Website</span>
 							<a
 								href={externalWebsiteUrl}
 								target="_blank"
 								rel="noopener noreferrer"
-								class="handoff-inline-link">{externalWebsiteUrl}</a
+								class="handoff-destination-link"
 							>
-							for membership and participation details.
-						{:else if !joinInstructions}
-							View the group profile for verified club details.
-						{/if}
-					{:else}
-						Online membership tiers haven't been published on 3 Feet Please yet.
+								{handoffContent.displayHost}
+							</a>
+						</div>
+					{/if}
+
+					<div class="handoff-actions">
 						{#if externalWebsiteUrl}
-							Visit
 							<a
 								href={externalWebsiteUrl}
 								target="_blank"
 								rel="noopener noreferrer"
-								class="handoff-inline-link">{externalWebsiteUrl}</a
+								class="btn preset-filled-primary-500 handoff-primary-cta"
 							>
-							for membership and participation details.
+								<span>Visit Official Website</span>
+								<span aria-hidden="true">→</span>
+							</a>
+							<a
+								href={groupProfileHref}
+								class="btn preset-outlined-surface-500 handoff-secondary-cta"
+							>
+								View Group Profile
+							</a>
+						{:else}
+							<a href={groupProfileHref} class="btn preset-filled-primary-500 handoff-primary-cta">
+								<span>View Group Profile</span>
+								<IconArrowRight class="h-4 w-4" />
+							</a>
 						{/if}
-					{/if}
-				</p>
-
-				<div class="handoff-actions">
-					{#if externalWebsiteUrl}
-						<a
-							href={externalWebsiteUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="btn preset-filled-primary-500 handoff-primary-cta"
-						>
-							<span>Visit Official Website</span>
-							<span aria-hidden="true">→</span>
-						</a>
-						<a
-							href={groupProfileHref}
-							class="btn preset-outlined-surface-500 handoff-secondary-cta"
-						>
-							View Group Profile
-						</a>
-					{:else}
-						<a href={groupProfileHref} class="btn preset-filled-primary-500 handoff-primary-cta">
-							<span>View Group Profile</span>
-							<IconArrowRight class="h-4 w-4" />
-						</a>
-					{/if}
+					</div>
 				</div>
-			</div>
+			</section>
 
 			{#if !isClaimed}
-				<div class="handoff-claim-bar">
-					<div class="handoff-claim-info">
+				<aside class="handoff-claim-sidebar" aria-labelledby="handoff-claim-heading">
+					<div class="handoff-claim-header">
 						<IconFlag class="handoff-claim-icon h-4 w-4 shrink-0" aria-hidden="true" />
-						<div>
-							<p class="handoff-claim-title">Represent {group?.name || 'this group'}?</p>
-							<p class="handoff-claim-subtitle">
-								Claim this group to publish membership tiers and receive member signups on 3 Feet
-								Please.
-							</p>
-						</div>
+						<h3 class="handoff-claim-title text-surface-50!" id="handoff-claim-heading">
+							Represent {group?.name || 'this group'}?
+						</h3>
 					</div>
+					<p class="handoff-claim-subtitle">
+						Claim this group to publish membership tiers and receive member signups on 3 Feet
+						Please.
+					</p>
 					<a href={claimGroupHref} class="btn preset-outlined-surface-500 handoff-claim-cta">
 						Claim Group
 					</a>
-				</div>
+				</aside>
 			{/if}
-		</section>
+		</div>
 
 		{#if myMemberships.length > 0}
 			<section class="history-section" in:fade={{ duration: 400, delay: 200 }}>
@@ -2530,54 +2565,56 @@
 		{/if}
 	{:else}
 		<!-- Join Flow -->
-		<div class="membership-layout">
-			<!-- Left: Tier Selection -->
-			<div class="membership-column">
-				<section class="tier-selection-card" in:fade={{ duration: 400, delay: 100 }}>
-					<div class="card-accent-bar"></div>
+		<div class="membership-layout" class:single-column={!flowModel.shouldShowTierSelection}>
+			{#if flowModel.shouldShowTierSelection}
+				<!-- Left: Tier Selection -->
+				<div class="membership-column">
+					<section class="tier-selection-card" in:fade={{ duration: 400, delay: 100 }}>
+						<div class="card-accent-bar"></div>
 
-					<div class="section-header">
-						<div class="section-icon-ring">
-							<IconSparkles class="h-5 w-5 text-white" />
+						<div class="section-header">
+							<div class="section-icon-ring">
+								<IconSparkles class="h-5 w-5 text-white" />
+							</div>
+							<div class="section-header-text">
+								<h2 class="section-title">
+									{isApplicationTierLocked ? 'Your Membership Tier' : 'Choose Your Tier'}
+								</h2>
+								<p class="section-subtitle">
+									{#if hasPendingPrivateApplication}
+										Locked to your submitted application while under review
+									{:else if isApplicationTierLocked}
+										Locked to your approved application terms
+									{:else}
+										Select the membership level that's right for you
+									{/if}
+								</p>
+							</div>
 						</div>
-						<div class="section-header-text">
-							<h2 class="section-title">
-								{isApplicationTierLocked ? 'Your Membership Tier' : 'Choose Your Tier'}
-							</h2>
-							<p class="section-subtitle">
-								{#if hasPendingPrivateApplication}
-									Locked to your submitted application while under review
-								{:else if isApplicationTierLocked}
-									Locked to your approved application terms
-								{:else}
-									Select the membership level that's right for you
-								{/if}
-							</p>
-						</div>
-					</div>
 
-					{#if tiers.length === 0}
-						<div class="empty-mini">
-							<IconInfo class="mb-2 h-8 w-8 opacity-50" />
-							<p>No tiers have been published yet.</p>
-						</div>
-					{:else}
-						<!-- Billing Toggle -->
-						{#if tiers.some((/** @type {any} */ t) => !isFreeOrOneTimeMembershipTier(t) && (Number(t.annual_amount_cents || 0) > 0 || t.allow_custom_amount === true))}
-							{@render billingIntervalToggle(
-								switchBillingInterval,
-								false,
-								isApplicationIntervalLocked ? selectedBillingInterval : ''
-							)}
+						{#if tiers.length === 0}
+							<div class="empty-mini">
+								<IconInfo class="mb-2 h-8 w-8 opacity-50" />
+								<p>No tiers have been published yet.</p>
+							</div>
+						{:else}
+							<!-- Billing Toggle -->
+							{#if tiers.some((/** @type {any} */ t) => !isFreeOrOneTimeMembershipTier(t) && (Number(t.annual_amount_cents || 0) > 0 || t.allow_custom_amount === true))}
+								{@render billingIntervalToggle(
+									switchBillingInterval,
+									false,
+									isApplicationIntervalLocked ? selectedBillingInterval : ''
+								)}
+							{/if}
+
+							<!-- Tiers Grid -->
+							{@render membershipTiersGrid('join', null, false, true, true)}
 						{/if}
+					</section>
 
-						<!-- Tiers Grid -->
-						{@render membershipTiersGrid('join', null, false, true, true)}
-					{/if}
-				</section>
-
-				{@render membershipPolicySection()}
-			</div>
+					{@render membershipPolicySection()}
+				</div>
+			{/if}
 
 			<!-- Right: Unified Checkout / Application / Guest Handoff Card -->
 			<div class="membership-column">
@@ -2613,19 +2650,25 @@
 										Application Under Review
 									{:else if currentUserId && isPrivate && !canCompletePrivatePayment}
 										Membership Application
+									{:else if flowModel.isSingleFreePublicFlow}
+										Follow {group?.name || 'this group'}
 									{:else}
 										Complete Your Membership
 									{/if}
 								</h2>
 								<p class="section-subtitle">
 									{#if !currentUserId}
-										Enter your contact details and we'll email a magic link to finish joining.
+										{flowModel.isSingleFreePublicFlow
+											? "Enter your email and we'll send a magic link to follow for free."
+											: "Enter your contact details and we'll email a magic link to finish joining."}
 									{:else if hasPendingPrivateApplication}
 										Your membership request has been submitted to group organizers for review
 									{:else if isPrivate && !canCompletePrivatePayment}
 										Review your details and submit your request to join this group
 									{:else if requiresPayment}
 										Review your prefilled details and complete secure payment below
+									{:else if flowModel.isSingleFreePublicFlow}
+										{selectedTier?.description || 'Follow this group for free updates and rides.'}
 									{:else}
 										Review your details to join this group for free
 									{/if}
@@ -2635,41 +2678,43 @@
 
 						<div class="join-content">
 							<!-- Selection Summary -->
-							<div class="summary-box" data-testid="membership-selection-summary">
-								<div class="summary-row">
-									<span class="summary-label">Selected Tier</span>
-									<span class="summary-value">{selectedTier?.name || '—'}</span>
-								</div>
-								{#if !selectedTierIsFreeOrOneTime}
+							{#if flowModel.shouldShowSelectionSummary}
+								<div class="summary-box" data-testid="membership-selection-summary">
 									<div class="summary-row">
-										<span class="summary-label">Billing Interval</span>
-										<span class="summary-value">
-											{selectedBillingInterval === 'year' ? 'Annual' : 'Monthly'}
+										<span class="summary-label">Selected Tier</span>
+										<span class="summary-value">{selectedTier?.name || '—'}</span>
+									</div>
+									{#if !selectedTierIsFreeOrOneTime}
+										<div class="summary-row">
+											<span class="summary-label">Billing Interval</span>
+											<span class="summary-value">
+												{selectedBillingInterval === 'year' ? 'Annual' : 'Monthly'}
+											</span>
+										</div>
+									{:else if selectedTier?.billing_type === 'one_time' && currentPrice > 0}
+										<div class="summary-row">
+											<span class="summary-label">Billing Interval</span>
+											<span class="summary-value">One-time</span>
+										</div>
+									{/if}
+									<div class="summary-row">
+										<span class="summary-label">Amount</span>
+										<span class="summary-value price">
+											{#if selectedTierIsFreeOrOneTime}
+												{selectedTier?.billing_type === 'one_time' && currentPrice > 0
+													? `${formatMembershipPrice(currentPrice)} one-time`
+													: formatMembershipPrice(currentPrice)}
+											{:else if selectedTierAllowsCustom && currentPrice <= 0}
+												Choose amount
+											{:else}
+												{formatMembershipPrice(currentPrice)}/{selectedBillingInterval === 'year'
+													? 'year'
+													: 'month'}
+											{/if}
 										</span>
 									</div>
-								{:else if selectedTier?.billing_type === 'one_time' && currentPrice > 0}
-									<div class="summary-row">
-										<span class="summary-label">Billing Interval</span>
-										<span class="summary-value">One-time</span>
-									</div>
-								{/if}
-								<div class="summary-row">
-									<span class="summary-label">Amount</span>
-									<span class="summary-value price">
-										{#if selectedTierIsFreeOrOneTime}
-											{selectedTier?.billing_type === 'one_time' && currentPrice > 0
-												? `${formatMembershipPrice(currentPrice)} one-time`
-												: formatMembershipPrice(currentPrice)}
-										{:else if selectedTierAllowsCustom && currentPrice <= 0}
-											Choose amount
-										{:else}
-											{formatMembershipPrice(currentPrice)}/{selectedBillingInterval === 'year'
-												? 'year'
-												: 'month'}
-										{/if}
-									</span>
 								</div>
-							</div>
+							{/if}
 
 							{#if selectedTierBlockedByStripe && !hasPendingPrivateApplication}
 								<div class="notice warning">
@@ -2767,12 +2812,15 @@
 
 									<div class="form-fields">
 										<div class="form-field">
-											<label for="membership-contact-name">Full Name *</label>
+											<label for="membership-contact-name">
+												{requiresFullName ? 'Full Name *' : 'Full Name (Optional)'}
+											</label>
 											<input
 												id="membership-contact-name"
 												name="full_name"
 												type="text"
 												autocomplete="name"
+												aria-required={requiresFullName ? 'true' : undefined}
 												placeholder="Your full name"
 												bind:value={memberProfile.full_name}
 											/>
@@ -2784,6 +2832,7 @@
 												name="email"
 												type="email"
 												autocomplete="email"
+												aria-required="true"
 												placeholder="you@example.com"
 												bind:value={memberProfile.email}
 											/>
@@ -2872,7 +2921,10 @@
 												{#each formFields as field (field.id)}
 													<div class="custom-field">
 														<div class="field-label" id={`custom-field-label-${field.id}`}>
-															{field.label}
+															{field.label}{#if field.required === true}<span
+																	class="field-required"
+																	aria-hidden="true">*</span
+																>{/if}
 														</div>
 														{#if field.help_text}
 															<p class="field-help" id={`custom-field-help-${field.id}`}>
@@ -2886,6 +2938,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="Enter your answer..."
 																value={answers[field.id] || ''}
 																oninput={(e) =>
@@ -2898,6 +2951,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																value={answers[field.id] || ''}
 																onchange={(e) =>
 																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
@@ -2943,6 +2997,7 @@
 																	aria-describedby={field.help_text
 																		? `custom-field-help-${field.id}`
 																		: undefined}
+																	aria-required={field.required === true ? 'true' : undefined}
 																	checked={answers[field.id] === true}
 																	onchange={(e) =>
 																		(answers = { ...answers, [field.id]: e.currentTarget.checked })}
@@ -2958,6 +3013,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="0"
 																value={answers[field.id] || ''}
 																oninput={(e) =>
@@ -2971,6 +3027,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																value={answers[field.id] || ''}
 																onchange={(e) =>
 																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
@@ -2983,6 +3040,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="email@example.com"
 																value={answers[field.id] || ''}
 																oninput={(e) =>
@@ -2998,6 +3056,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="(555) 123-4567"
 																value={answers[field.id] || ''}
 																oninput={(e) =>
@@ -3011,6 +3070,7 @@
 																aria-describedby={field.help_text
 																	? `custom-field-help-${field.id}`
 																	: undefined}
+																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="Enter your answer..."
 																value={answers[field.id] || ''}
 																oninput={(e) =>
@@ -3109,6 +3169,10 @@
 							</div>
 						</div>
 					</section>
+				{/if}
+
+				{#if !flowModel.shouldShowTierSelection}
+					{@render membershipPolicySection()}
 				{/if}
 			</div>
 		</div>
@@ -3432,6 +3496,13 @@
 		.membership-layout {
 			grid-template-columns: minmax(0, 1fr) 28rem;
 		}
+	}
+
+	.membership-layout.single-column {
+		grid-template-columns: minmax(0, 1fr);
+		max-width: 44rem;
+		width: 100%;
+		margin: 0 auto;
 	}
 
 	.membership-column {
@@ -4429,11 +4500,25 @@
 	/* ── Handoff Panel (Unclaimed / Tierless) ── */
 	.membership-handoff-panel {
 		width: 100%;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1.5rem;
+		align-items: start;
+		animation: card-in 300ms ease both;
+	}
+
+	@media (min-width: 1024px) {
+		.membership-handoff-panel.has-claim-sidebar {
+			grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);
+		}
+	}
+
+	.handoff-primary-card {
 		border-radius: 0;
 		background: var(--color-surface-900);
 		border: 1px solid var(--color-surface-800);
 		border-top: 4px solid var(--color-primary-500);
-		animation: card-in 300ms ease both;
+		min-width: 0;
 	}
 
 	.handoff-main {
@@ -4456,7 +4541,7 @@
 	}
 
 	.handoff-heading {
-		font-size: clamp(1.5rem, 3vw, 1.875rem);
+		font-size: clamp(1.375rem, 3vw, 1.75rem);
 		font-weight: 900;
 		font-style: italic;
 		text-transform: uppercase;
@@ -4481,6 +4566,47 @@
 		color: var(--color-surface-200);
 		max-width: 48rem;
 		margin-bottom: 1.5rem;
+	}
+
+	.handoff-destination-row {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		padding: 0.75rem 1rem;
+		margin-bottom: 1.5rem;
+		border: 1px solid var(--color-surface-700);
+		background: var(--color-surface-950);
+		border-radius: 0;
+	}
+
+	@media (min-width: 640px) {
+		.handoff-destination-row {
+			flex-direction: row;
+			align-items: center;
+			justify-content: space-between;
+			gap: 1rem;
+		}
+	}
+
+	.handoff-destination-label {
+		font-size: 0.7rem;
+		font-weight: 800;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--color-surface-300);
+	}
+
+	.handoff-destination-link {
+		font-size: 0.875rem;
+		font-weight: 700;
+		color: var(--color-primary-500);
+		text-decoration: none;
+		word-break: break-word;
+	}
+
+	.handoff-destination-link:hover {
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	:global(.handoff-inline-link) {
@@ -4523,35 +4649,23 @@
 		padding: 0.75rem 1.25rem;
 	}
 
-	.handoff-claim-bar {
+	.handoff-claim-sidebar {
 		display: flex;
 		flex-direction: column;
-		gap: 1rem;
-		padding: 1rem 1.5rem;
-		border-top: 1px solid var(--color-surface-800);
-		background: var(--color-surface-950);
-	}
-
-	@media (min-width: 640px) {
-		.handoff-claim-bar {
-			flex-direction: row;
-			align-items: center;
-			justify-content: space-between;
-			padding: 1rem 2rem;
-		}
-	}
-
-	.handoff-claim-info {
-		display: flex;
-		align-items: flex-start;
-		gap: 0.75rem;
+		gap: 0.875rem;
+		padding: 1.5rem;
+		border-radius: 0;
+		background: var(--color-surface-900);
+		border: 1px solid var(--color-surface-800);
+		border-top: 4px solid var(--color-secondary-500);
 		min-width: 0;
 	}
 
-	@media (min-width: 640px) {
-		.handoff-claim-info {
-			align-items: center;
-		}
+	.handoff-claim-header {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.625rem;
+		min-width: 0;
 	}
 
 	:global(.handoff-claim-icon) {
@@ -4559,37 +4673,34 @@
 		margin-top: 0.125rem;
 	}
 
-	@media (min-width: 640px) {
-		:global(.handoff-claim-icon) {
-			margin-top: 0;
-		}
-	}
-
 	.handoff-claim-title {
-		font-size: 0.75rem;
+		font-size: 0.875rem;
 		font-weight: 800;
-		letter-spacing: 0.08em;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		color: var(--color-surface-50);
+		line-height: 1.35;
+		margin: 0;
 		overflow-wrap: anywhere;
 	}
 
 	.handoff-claim-subtitle {
-		font-size: 0.75rem;
-		color: var(--color-surface-300);
-		margin-top: 0.125rem;
+		font-size: 0.875rem;
+		line-height: 1.6;
+		color: var(--color-surface-200);
+		margin: 0;
 	}
 
 	.handoff-claim-cta {
-		padding: 0.5rem 1rem;
+		padding: 0.625rem 1.25rem;
 		align-self: flex-start;
 		flex-shrink: 0;
+		margin-top: 0.25rem;
 	}
 
-	@media (min-width: 640px) {
-		.handoff-claim-cta {
-			align-self: center;
-		}
+	.field-required {
+		color: var(--color-primary-500);
+		margin-left: 0.2rem;
+		font-weight: 800;
 	}
 
 	.empty-mini {

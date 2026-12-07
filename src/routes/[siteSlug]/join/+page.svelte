@@ -10,6 +10,10 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
+	import {
+		deriveMembershipFlowModel,
+		resolveEffectiveMembershipPolicyMarkdown
+	} from '#lib/groups/membershipFlowModel';
 	import { renderMarkdown } from '#lib/markdown';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
 
@@ -26,9 +30,17 @@
 	const tiers = $derived(
 		capabilities.hasMembership && Array.isArray(site.membershipTiers) ? site.membershipTiers : []
 	);
+	const membershipFlow = $derived(
+		deriveMembershipFlowModel({
+			program: site?.membershipProgram || null,
+			tiers,
+			isClaimed: Boolean(capabilities.isClaimed)
+		})
+	);
 	const isPrivateMembership = $derived(site?.membershipProgram?.access_mode === 'private_request');
+	const isSingleFreeFollow = $derived(membershipFlow.canAutoFollowSingleFreeTier);
 	const policyHtml = $derived.by(() => {
-		const markdown = String(site?.membershipProgram?.policy_markdown || '').trim();
+		const markdown = resolveEffectiveMembershipPolicyMarkdown(site?.membershipProgram, tiers);
 		return markdown ? renderMarkdown(markdown) : '';
 	});
 
@@ -354,11 +366,13 @@
 					<IconUsers class="h-5 w-5" />
 				</div>
 				<div>
-					<p class="join-kicker">Membership</p>
+					<p class="join-kicker">{isSingleFreeFollow ? 'Follow' : 'Membership'}</p>
 					<h2 class="join-heading" id="join-membership-heading">
 						{isPrivateMembership
 							? `Apply to join ${config.site_title}`
-							: `Join ${config.site_title}`}
+							: isSingleFreeFollow
+								? `Follow ${config.site_title}`
+								: `Join ${config.site_title}`}
 					</h2>
 				</div>
 			</div>
@@ -376,79 +390,94 @@
 				</div>
 			{/if}
 
-			{#if tiers.some((t) => t.billing_type !== 'one_time' && (t.monthly_amount_cents > 0 || t.amount_cents > 0) && t.annual_amount_cents > 0)}
-				<div class="join-billing-bar" role="group" aria-label="Billing interval">
-					<button
-						type="button"
-						class="join-toggle-btn {selectedInterval === 'month' ? 'is-selected' : ''}"
-						aria-pressed={selectedInterval === 'month'}
-						onclick={() => (selectedInterval = 'month')}
-					>
-						Monthly
-					</button>
-					<button
-						type="button"
-						class="join-toggle-btn {selectedInterval === 'year' ? 'is-selected' : ''}"
-						aria-pressed={selectedInterval === 'year'}
-						onclick={() => (selectedInterval = 'year')}
-					>
-						Yearly
-						{#if tiers.some((t) => getSavings(t))}
-							<span class="join-savings-tag">Save</span>
-						{/if}
-					</button>
-				</div>
-			{/if}
-
-			<div class="join-tier-grid">
-				{#each tiers as tier}
-					{@const isSelected = selectedTierId === tier.id}
-					<button
-						type="button"
-						class="join-tier-card {isSelected ? 'is-selected' : ''}"
-						aria-pressed={isSelected}
-						onclick={() => (selectedTierId = tier.id)}
-					>
-						<div class="join-tier-top">
-							<span class="join-tier-name">{tier.name || 'Membership'}</span>
-							<span class="join-tier-price">{getTierPrice(tier)}</span>
-						</div>
-						{#if tier.description}
-							<p class="join-tier-desc">{tier.description}</p>
-						{/if}
-						{#if selectedInterval === 'year'}
-							{@const savings = getSavings(tier)}
-							{#if savings}
-								<p class="join-tier-savings">{savings}</p>
-							{/if}
-						{/if}
-					</button>
-				{/each}
-			</div>
-
-			{#if selectedTierId}
-				{@const selectedTier = tiers.find((t) => t.id === selectedTierId)}
-				{@const isOneTimeTier = selectedTier?.billing_type === 'one_time'}
-				{@const hasAnnual =
-					!isOneTimeTier &&
-					(selectedTier?.annual_amount_cents > 0 || selectedTier?.allow_custom_amount)}
-				{@const hasMonthly =
-					!isOneTimeTier &&
-					(selectedTier?.monthly_amount_cents > 0 ||
-						selectedTier?.amount_cents > 0 ||
-						selectedTier?.allow_custom_amount)}
-
+			{#if isSingleFreeFollow}
+				{@const freeTier = membershipFlow.singleTier}
+				{#if freeTier?.description}
+					<p class="join-copy">{freeTier.description}</p>
+				{/if}
 				<form method="GET" action={`/groups/${group.slug}/membership`} class="join-action-form">
-					<input type="hidden" name="tier" value={selectedTierId} />
-					{#if hasAnnual && hasMonthly}
-						<input type="hidden" name="interval" value={selectedInterval} />
-					{/if}
+					<input type="hidden" name="auto_follow" value="1" />
 					<button type="submit" class="join-primary-btn">
-						<span>{isPrivateMembership ? 'Request membership' : 'Continue to membership'}</span>
+						<span>{capabilities.membershipCtaLabel || 'Follow'}</span>
 						<IconArrowRight class="h-4 w-4 shrink-0" />
 					</button>
-					<p class="join-footnote">Completes securely on 3 Feet Please.</p>
+					<p class="join-footnote">Free to follow · Completes on 3 Feet Please.</p>
 				</form>
+			{:else}
+				{#if tiers.some((t) => t.billing_type !== 'one_time' && (t.monthly_amount_cents > 0 || t.amount_cents > 0) && t.annual_amount_cents > 0)}
+					<div class="join-billing-bar" role="group" aria-label="Billing interval">
+						<button
+							type="button"
+							class="join-toggle-btn {selectedInterval === 'month' ? 'is-selected' : ''}"
+							aria-pressed={selectedInterval === 'month'}
+							onclick={() => (selectedInterval = 'month')}
+						>
+							Monthly
+						</button>
+						<button
+							type="button"
+							class="join-toggle-btn {selectedInterval === 'year' ? 'is-selected' : ''}"
+							aria-pressed={selectedInterval === 'year'}
+							onclick={() => (selectedInterval = 'year')}
+						>
+							Yearly
+							{#if tiers.some((t) => getSavings(t))}
+								<span class="join-savings-tag">Save</span>
+							{/if}
+						</button>
+					</div>
+				{/if}
+
+				<div class="join-tier-grid">
+					{#each tiers as tier}
+						{@const isSelected = selectedTierId === tier.id}
+						<button
+							type="button"
+							class="join-tier-card {isSelected ? 'is-selected' : ''}"
+							aria-pressed={isSelected}
+							onclick={() => (selectedTierId = tier.id)}
+						>
+							<div class="join-tier-top">
+								<span class="join-tier-name">{tier.name || 'Membership'}</span>
+								<span class="join-tier-price">{getTierPrice(tier)}</span>
+							</div>
+							{#if tier.description}
+								<p class="join-tier-desc">{tier.description}</p>
+							{/if}
+							{#if selectedInterval === 'year'}
+								{@const savings = getSavings(tier)}
+								{#if savings}
+									<p class="join-tier-savings">{savings}</p>
+								{/if}
+							{/if}
+						</button>
+					{/each}
+				</div>
+
+				{#if selectedTierId}
+					{@const selectedTier = tiers.find((t) => t.id === selectedTierId)}
+					{@const isOneTimeTier = selectedTier?.billing_type === 'one_time'}
+					{@const hasAnnual =
+						!isOneTimeTier &&
+						(selectedTier?.annual_amount_cents > 0 || selectedTier?.allow_custom_amount)}
+					{@const hasMonthly =
+						!isOneTimeTier &&
+						(selectedTier?.monthly_amount_cents > 0 ||
+							selectedTier?.amount_cents > 0 ||
+							selectedTier?.allow_custom_amount)}
+
+					<form method="GET" action={`/groups/${group.slug}/membership`} class="join-action-form">
+						<input type="hidden" name="tier" value={selectedTierId} />
+						{#if hasAnnual && hasMonthly}
+							<input type="hidden" name="interval" value={selectedInterval} />
+						{/if}
+						<button type="submit" class="join-primary-btn">
+							<span>{isPrivateMembership ? 'Request membership' : 'Continue to membership'}</span>
+							<IconArrowRight class="h-4 w-4 shrink-0" />
+						</button>
+						<p class="join-footnote">Completes securely on 3 Feet Please.</p>
+					</form>
+				{/if}
 			{/if}
 		</section>
 	{/if}
