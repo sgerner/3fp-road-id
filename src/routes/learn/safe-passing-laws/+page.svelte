@@ -230,7 +230,7 @@
 	}
 
 	/**
-	 * @param {'all' | 'rule' | 'no-specific-law'} nextFilter
+	 * @param {'all' | 'rule' | 'higher-standard' | 'no-specific-law'} nextFilter
 	 */
 	function selectFilter(nextFilter) {
 		lawFilter = nextFilter;
@@ -477,7 +477,7 @@
 							type="search"
 							value={lawQuery}
 							oninput={handleQueryInput}
-							placeholder="Try UT, NY, DC, Virginia, 4 feet, or 41-6a-706.5"
+							placeholder="Try UT, NY, DC, Virginia, 4ft+, or 41-6a-706.5"
 							autocomplete="off"
 							spellcheck="false"
 							class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full scroll-mt-[calc(var(--app-header-height,5rem)+5rem)] border-0 bg-transparent px-3 py-2.5 text-sm font-semibold focus:ring-0 focus:outline-none sm:text-base"
@@ -527,6 +527,18 @@
 						>
 							<span>Passing rule</span>
 							<span class="tabular-nums">({lawCounts.rule})</span>
+						</button>
+						<button
+							type="button"
+							aria-pressed={lawFilter === 'higher-standard'}
+							onclick={() => selectFilter('higher-standard')}
+							class="inline-flex min-h-11 items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition {lawFilter ===
+							'higher-standard'
+								? 'border-primary-500 bg-surface-950 text-primary-500'
+								: 'border-surface-500 bg-surface-950 text-surface-200 hover:border-surface-300 hover:text-surface-50'}"
+						>
+							<span>4ft+</span>
+							<span class="tabular-nums">({lawCounts.fourFootPlus})</span>
 						</button>
 						<button
 							type="button"

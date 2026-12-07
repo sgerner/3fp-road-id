@@ -528,7 +528,7 @@
 		syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
 	}
 	/**
-	 * @param {'all' | 'rule' | 'no-specific-law'} nextFilter
+	 * @param {'all' | 'rule' | 'higher-standard' | 'no-specific-law'} nextFilter
 	 */
 	function setMicrositeLawFilter(nextFilter) {
 		lawsFilter = nextFilter;
@@ -617,6 +617,7 @@
 	const lawCounts = $derived.by(() => ({
 		all: THREE_FEET_LAWS.length,
 		rule: THREE_FEET_LAWS.filter((law) => law.status !== 'no-specific-law').length,
+		'higher-standard': THREE_FEET_LAWS.filter((law) => law.status === 'higher-standard').length,
 		'no-specific-law': THREE_FEET_LAWS.filter((law) => law.status === 'no-specific-law').length
 	}));
 	/**
@@ -1184,6 +1185,14 @@ HERO — cinematic cover with integrated CTAs
 								onclick={() => setMicrositeLawFilter('rule')}
 							>
 								Passing rule <span>{lawCounts.rule}</span>
+							</button>
+							<button
+								type="button"
+								aria-pressed={lawsFilter === 'higher-standard'}
+								class:active={lawsFilter === 'higher-standard'}
+								onclick={() => setMicrositeLawFilter('higher-standard')}
+							>
+								4ft+ <span>{lawCounts['higher-standard']}</span>
 							</button>
 							<button
 								type="button"

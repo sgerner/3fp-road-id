@@ -17,6 +17,7 @@ import { US_STATE_OPTIONS } from '../geo/usStates.js';
 import {
 	applyLawDirectoryUrlState,
 	filterAndRankThreeFeetLaws,
+	normalizeLawDirectoryFilter,
 	parseLawDirectoryUrlState,
 	resolveLawJurisdiction,
 	THREE_FEET_LAWS,
@@ -1004,5 +1005,97 @@ test('filterAndRankThreeFeetLaws matches all 51 postal codes cleanly and ranks s
 	assert.equal(
 		syncedKeyword.toString(),
 		'https://3fp.org/learn/safe-passing-laws?filter=rule&q=4+feet'
+	);
+
+	// State-law and code-law queries resolve all 51 US jurisdictions cleanly
+	for (const { code, name } of fiftyOneJurisdictions) {
+		const stateLawMatches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: `${name} law` });
+		assert.ok(stateLawMatches.length >= 1, `matches "${name} law"`);
+		assert.equal(stateLawMatches[0].stateCode, code, `ranks ${code} first for "${name} law"`);
+
+		const codeLawMatches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: `${code} law` });
+		assert.equal(codeLawMatches.length, 1, `isolates ${code} for "${code} law"`);
+		assert.equal(codeLawMatches[0].stateCode, code);
+	}
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: 'Utah law' }).map((law) => law.stateCode),
+		['UT']
+	);
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: 'D.C. law' }).map((law) => law.stateCode),
+		['DC']
+	);
+
+	// Structured passing buffers avoid enactment-year/statute false positives and speed increments
+	for (const fourFootQuery of ['4 feet', '4 foot', '4-foot', '4ft', 'four feet', 'four-foot']) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: fourFootQuery });
+		assert.deepEqual(
+			matches.map((law) => law.stateCode),
+			['MA', 'NJ', 'PA', 'VT', 'NC'],
+			`structured 4-foot clearance matches for "${fourFootQuery}"`
+		);
+	}
+	for (const thresholdQuery of ['4ft+', '4+ feet', '4-foot+']) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: thresholdQuery });
+		assert.deepEqual(
+			matches.map((law) => law.stateCode),
+			['MA', 'NJ', 'PA', 'SD', 'VT'],
+			`4ft+ threshold matches for "${thresholdQuery}"`
+		);
+	}
+	assert.equal(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '3-foot' }).length,
+		35,
+		'3-foot matches all 35 jurisdictions with a 3-foot statutory tier'
+	);
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '1 foot' }),
+		[],
+		'ignores +1 foot per 10 mph speed increment in New Hampshire'
+	);
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '2 feet' }).map((law) => law.stateCode),
+		['NC'],
+		'matches North Carolina 2-foot rule without Alabama shoulder distance false positive'
+	);
+
+	// e-bike / ebike normalization
+	for (const ebikeQuery of ['e-bike', 'ebike', 'e-bikes']) {
+		assert.deepEqual(
+			filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: ebikeQuery }).map(
+				(law) => law.stateCode
+			),
+			['CT', 'FL', 'IN', 'NV', 'NJ', 'OH', 'UT', 'VA', 'WY']
+		);
+	}
+
+	// City, ST / City, State lookup and omission of unverified 5-digit ZIP lookup
+	assert.equal(resolveLawJurisdiction('Tempe, AZ')?.stateCode, 'AZ');
+	assert.equal(resolveLawJurisdiction('Tempe, Arizona')?.stateCode, 'AZ');
+	assert.equal(resolveLawJurisdiction('Washington, D.C.')?.stateCode, 'DC');
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: 'Tempe, AZ' }).map((law) => law.stateCode),
+		['AZ']
+	);
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: '21760' }).map((law) => law.stateCode),
+		['CA'],
+		'matches California Vehicle Code § 21760 without guessing a state from a 3-digit ZIP prefix'
+	);
+	for (const zipQuery of ['06390', '42223', '85281', '00601', '96799']) {
+		assert.equal(resolveLawJurisdiction(zipQuery), null, `omits ZIP lookup for ${zipQuery}`);
+		assert.deepEqual(
+			filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: zipQuery }),
+			[],
+			`does not guess a jurisdiction for 5-digit ZIP ${zipQuery}`
+		);
+	}
+
+	// Higher-standard / 4ft+ directory filter normalization
+	assert.equal(normalizeLawDirectoryFilter('higher-standard'), 'higher-standard');
+	assert.equal(normalizeLawDirectoryFilter('4ft+'), 'higher-standard');
+	assert.deepEqual(
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { filter: '4ft+' }).map((law) => law.stateCode),
+		['MA', 'NJ', 'PA', 'SD', 'VT']
 	);
 });
