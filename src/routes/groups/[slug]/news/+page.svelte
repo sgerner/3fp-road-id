@@ -5,6 +5,10 @@
 	import { page } from '$app/state';
 	import GroupNewsArchiveView from '#lib/components/groups/GroupNewsArchiveView.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
+	import { resolveGroupCoverAlt } from '#lib/groups/socialLinks.js';
+	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized.js';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { isTbagLegacyUrl } from '#lib/microsites/tempeBicycleActionGroup';
 	import {
 		buildAbsoluteUrl,
@@ -15,6 +19,31 @@
 	} from '#lib/seo';
 
 	const { data } = $props();
+
+	let failedImageUrls = $state(/** @type {Record<string, boolean>} */ ({}));
+
+	/** @param {string} url */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	const groupName = $derived(cleanSeoText(data.group?.name) || 'Cycling Group');
+	const coverAlt = $derived(resolveGroupCoverAlt(data.group, groupName));
+	const distinctCoverSource = $derived(
+		resolveDistinctGroupCoverUrl({
+			cover_photo_url: sanitizeStorageMediaUrl(data.group?.cover_photo_url),
+			logo_url: sanitizeStorageMediaUrl(data.group?.logo_url)
+		})
+	);
+	const rawCoverImage = $derived(
+		distinctCoverSource
+			? optimizedImageUrl(distinctCoverSource, { width: 1200, height: 736, quality: 68 })
+			: ''
+	);
+	const coverImage = $derived(
+		rawCoverImage && !failedImageUrls[rawCoverImage] ? rawCoverImage : ''
+	);
 
 	const openSlug = $derived(data.initialOpenSlug || '');
 	const posts = $derived(data.posts || []);
@@ -58,7 +87,9 @@
 	});
 	const seoImage = $derived(
 		resolveSeoImageUrl(
-			openPost?.cover_image_url || data.group.cover_photo_url || data.group.logo_url,
+			sanitizeStorageMediaUrl(openPost?.cover_image_url) ||
+				sanitizeStorageMediaUrl(data.group.cover_photo_url) ||
+				sanitizeStorageMediaUrl(data.group.logo_url),
 			page.url.origin
 		)
 	);
@@ -154,14 +185,15 @@
 			</p>
 		</div>
 
-		{#if data.group.cover_photo_url}
+		{#if coverImage}
 			<div class="news-hero-cover overflow-hidden">
 				<div class="bg-tertiary-500 w-2 shrink-0" aria-hidden="true"></div>
 				<img
-					src={data.group.cover_photo_url}
-					alt={`${data.group.name} cover`}
+					src={coverImage}
+					alt={coverAlt}
 					class="h-48 w-full object-cover @[48rem]:h-full"
 					loading="lazy"
+					use:watchImageError={() => markImageFailed(coverImage)}
 				/>
 			</div>
 		{/if}

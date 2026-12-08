@@ -143,10 +143,8 @@ function buildNewGroupReloadFixture() {
 				state_region: 'AZ',
 				country: 'US',
 				tagline: 'Sunrise road loops up Usery Pass.',
-				ai_instagram: '@mesamorningvelo',
-				ai_facebook: 'mesamorningvelo',
-				ai_website: 'mesamorningvelo.org',
-				suggested_website_url: 'https://www.mesamorningvelo.org/rides',
+				website_url: 'https://mesamorningvelo.org',
+				public_contact_email: 'rides@mesamorningvelo.org',
 				cover_photo_url: SVG_BANNER_DATA_URL,
 				cover_photo_alt: 'Sunrise peloton climbing Usery Pass in East Mesa',
 				social_links: JSON.stringify({
@@ -476,7 +474,7 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
 
-		// 1. /groups/new 409 reload hydration must NOT clobber server-restored social_links or suggested_website_url
+		// 1. /groups/new 409 reload hydration restores visible Website + Social Links with zero hidden fallback fields
 		const newGroupReload = buildNewGroupReloadFixture();
 		const newGroupId = sharedHarness.registerFixture({
 			screen: 'new-group',
@@ -486,40 +484,93 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${newGroupId}`);
 		await page.waitForTimeout(150);
 
-		const initialHiddenState = await page.evaluate(() => {
+		const initialFormState = await page.evaluate(() => {
 			const readVal = (name) =>
 				/** @type {HTMLInputElement | null} */ (document.querySelector(`input[name="${name}"]`))
-					?.value ?? '';
+					?.value ?? null;
 			return {
-				aiInstagram: readVal('ai_instagram'),
-				aiFacebook: readVal('ai_facebook'),
-				aiWebsite: readVal('ai_website'),
+				websiteUrl: readVal('website_url'),
 				suggestedWebsite: readVal('suggested_website_url'),
+				membershipInfo: readVal('membership_info'),
+				meetingAddress: readVal('specific_meeting_point_address'),
+				serviceArea: readVal('service_area_description'),
+				activityFrequency: readVal('activity_frequency'),
+				typicalTime: readVal('typical_activity_day_time'),
+				logoUrl: readVal('logo_url'),
 				coverAlt: readVal('cover_photo_alt'),
 				socialLinks: JSON.parse(readVal('social_links') || '{}')
 			};
 		});
 
-		assert.equal(initialHiddenState.aiInstagram, '@mesamorningvelo');
-		assert.equal(initialHiddenState.aiFacebook, 'mesamorningvelo');
-		assert.equal(initialHiddenState.aiWebsite, 'mesamorningvelo.org');
-		// Crucial check: sync $effect did NOT overwrite suggested_website_url ("https://www.mesamorningvelo.org/rides") with "https://mesamorningvelo.org"
-		assert.equal(initialHiddenState.suggestedWebsite, 'https://www.mesamorningvelo.org/rides');
-		assert.equal(initialHiddenState.socialLinks.discord, 'https://discord.gg/mesavelo');
-		assert.equal(initialHiddenState.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
-		assert.equal(initialHiddenState.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
+		assert.equal(initialFormState.websiteUrl, 'https://mesamorningvelo.org');
+		assert.equal(initialFormState.suggestedWebsite, null);
+		assert.equal(initialFormState.membershipInfo, null);
+		assert.equal(initialFormState.meetingAddress, null);
+		assert.equal(initialFormState.serviceArea, null);
+		assert.equal(initialFormState.activityFrequency, null);
+		assert.equal(initialFormState.typicalTime, null);
+		assert.equal(initialFormState.logoUrl, null);
+		assert.equal(
+			initialFormState.socialLinks.instagram,
+			'https://www.instagram.com/mesamorningvelo'
+		);
+		assert.equal(initialFormState.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
+		assert.equal(initialFormState.socialLinks.discord, 'https://discord.gg/mesavelo');
+		assert.equal(initialFormState.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(initialFormState.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
 
-		// Editing an AI input triggers sync while preserving non-AI social keys (discord, strava)
-		await page.fill('input[name="ai_instagram"]', 'mesamorningclub');
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.locator('#ai-autofill-heading').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
+			await page.locator('#social-links-heading').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/groups-new-contact-links.png', fullPage: false });
+		}
+
+		// Typing in stateless AI Autofill lookup inputs must NOT mutate submitted website_url, social_links, or cover_photo_alt
+		await page.fill('#aiInstagram', '@completelydifferent');
+		await page.fill('#aiFacebook', 'differentfb');
+		await page.fill('#aiWebsite', 'https://different-lookup.example.org');
+		const afterLookupEdit = await page.evaluate(() => ({
+			websiteUrl: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="website_url"]')
+			).value,
+			coverAlt: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="cover_photo_alt"]')
+			).value,
+			socialLinks: JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('input[name="social_links"]'))
+					.value || '{}'
+			)
+		}));
+		assert.equal(afterLookupEdit.websiteUrl, 'https://mesamorningvelo.org');
+		assert.equal(afterLookupEdit.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
+		assert.equal(
+			afterLookupEdit.socialLinks.instagram,
+			'https://www.instagram.com/mesamorningvelo'
+		);
+		assert.equal(afterLookupEdit.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
+		assert.equal(afterLookupEdit.socialLinks.discord, 'https://discord.gg/mesavelo');
+		assert.equal(afterLookupEdit.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+
+		// Clearing Website via the Clear button empties input[name="website_url"]
+		await page.getByRole('button', { name: 'Clear', exact: true }).click();
+		assert.equal(await page.inputValue('input[name="website_url"]'), '');
+
+		// Editing and removing visible Social Link rows updates serialized input[name="social_links"]
+		await page
+			.getByRole('textbox', { name: 'Instagram link' })
+			.fill('https://instagram.com/mesamorningclub');
+		await page.getByRole('button', { name: 'Remove Discord link' }).click();
 		const updatedSocials = await page.evaluate(() =>
 			JSON.parse(
 				/** @type {HTMLInputElement} */ (document.querySelector('input[name="social_links"]'))
 					.value || '{}'
 			)
 		);
-		assert.equal(updatedSocials.instagram, 'https://www.instagram.com/mesamorningclub');
-		assert.equal(updatedSocials.discord, 'https://discord.gg/mesavelo');
+		assert.equal(updatedSocials.instagram, 'https://instagram.com/mesamorningclub');
+		assert.equal(updatedSocials.facebook, 'https://www.facebook.com/mesamorningvelo');
 		assert.equal(updatedSocials.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal('discord' in updatedSocials, false);
 
 		// Editing CoverMediaField alt text updates hidden input[name="cover_photo_alt"]
 		const altInput = page.getByLabel('Cover image alt text');
@@ -527,12 +578,21 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		const syncedAlt = await page.inputValue('input[name="cover_photo_alt"]');
 		assert.equal(syncedAlt, 'Peloton cresting Usery Pass at dawn');
 
-		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await altInput.scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/groups-new-cover-alt.png', fullPage: false });
-			await page.locator('#ai-autofill-heading').scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
-		}
+		// 1b. Signed-out /groups/new renders only sign-in prompt and zero <form> elements
+		const signedOutNewGroupId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: {
+				groupsNavUser: null,
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: []
+			},
+			form: null
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${signedOutNewGroupId}`);
+		assert.equal(await page.locator('form').count(), 0);
+		await page.getByText('Sign in to add a cycling group').waitFor({ state: 'visible' });
 
 		// 2. Presence Studio + Manage Layout when is_published === false
 		const presenceId = sharedHarness.registerFixture({

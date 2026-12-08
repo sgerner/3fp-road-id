@@ -1996,6 +1996,9 @@
 
 	let activeSection = $state('volunteers');
 	let checkInMode = $state(initialCheckInRequested);
+	/** @type {HTMLDivElement | null} */
+	let manageHeaderEl = $state(null);
+	let manageHeaderHeight = $state(0);
 
 	/**
 	 * @param {string} id
@@ -2026,6 +2029,43 @@
 			activeSection = sections[0].id;
 		}
 	});
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const headerEl = manageHeaderEl;
+		if (!headerEl) {
+			manageHeaderHeight = 0;
+			return;
+		}
+
+		const desktopQuery = window.matchMedia('(min-width: 1024px)');
+		const syncHeaderHeight = () => {
+			if (!desktopQuery.matches) {
+				manageHeaderHeight = 0;
+				return;
+			}
+			const rectHeight = headerEl.getBoundingClientRect().height;
+			const measured = Math.ceil(rectHeight > 0 ? rectHeight : headerEl.offsetHeight);
+			manageHeaderHeight = Number.isFinite(measured) && measured > 0 ? measured : 0;
+		};
+
+		syncHeaderHeight();
+
+		/** @type {ResizeObserver | null} */
+		let resizeObserver = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			resizeObserver = new ResizeObserver(syncHeaderHeight);
+			resizeObserver.observe(headerEl);
+		}
+		desktopQuery.addEventListener('change', syncHeaderHeight);
+		window.addEventListener('resize', syncHeaderHeight);
+
+		return () => {
+			resizeObserver?.disconnect();
+			desktopQuery.removeEventListener('change', syncHeaderHeight);
+			window.removeEventListener('resize', syncHeaderHeight);
+		};
+	});
 </script>
 
 <svelte:head>
@@ -2033,168 +2073,176 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<!-- ── Sticky management header ─────────────────────────────────────────── -->
 <div
-	class="no-print bg-surface-100-900 border-primary-500 z-30 border-b-4 px-3 pt-4 pb-0 sm:px-4 lg:sticky lg:top-[var(--app-header-height,0px)]"
+	class="volunteer-manage-page"
+	data-manage-page-shell
+	style:--manage-header-height={`${manageHeaderHeight}px`}
 >
-	<!-- Event summary row -->
-	<div class="mx-auto max-w-6xl">
-		<EventSummary
-			title={event?.title || 'Volunteer Event Management'}
-			status={eventStatusLabel}
-			schedule={eventWindowLabel}
-			location={eventLocationLabel}
-			description={eventDescription}
-			counts={volunteerCounts}
-		/>
+	<!-- ── Sticky management header ─────────────────────────────────────────── -->
+	<div
+		bind:this={manageHeaderEl}
+		data-manage-sticky-header
+		class="no-print bg-surface-100-900 border-primary-500 z-30 border-b-4 px-3 pt-4 pb-0 sm:px-4 lg:sticky lg:top-[var(--app-header-height,0px)]"
+	>
+		<!-- Event summary row -->
+		<div class="mx-auto max-w-6xl">
+			<EventSummary
+				title={event?.title || 'Volunteer Event Management'}
+				status={eventStatusLabel}
+				schedule={eventWindowLabel}
+				location={eventLocationLabel}
+				description={eventDescription}
+				counts={volunteerCounts}
+			/>
 
-		<!-- Tab navigation -->
-		<nav class="mt-3 -mb-px flex flex-wrap gap-1 sm:gap-2" aria-label="Management sections">
-			{#each sections as section (section.id)}
-				{@const active = isSectionActive(section.id)}
-				{@const Icon = section.icon}
-				<button
-					type="button"
-					class="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-none! border-b-2 px-2 py-2.5 text-[11px] font-black tracking-tight uppercase transition-colors sm:gap-1.5 sm:px-3.5 sm:text-sm sm:tracking-wide
+			<!-- Tab navigation -->
+			<nav class="mt-3 -mb-px flex flex-wrap gap-1 sm:gap-2" aria-label="Management sections">
+				{#each sections as section (section.id)}
+					{@const active = isSectionActive(section.id)}
+					{@const Icon = section.icon}
+					<button
+						type="button"
+						class="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-none! border-b-2 px-2 py-2.5 text-[11px] font-black tracking-tight uppercase transition-colors sm:gap-1.5 sm:px-3.5 sm:text-sm sm:tracking-wide
 						{active
-						? 'border-primary-500 bg-primary-500 text-surface-950'
-						: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'}"
-					aria-current={active ? 'page' : undefined}
-					aria-pressed={active}
-					onclick={() => setActiveSection(section.id)}
-				>
-					<Icon class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
-					<span>{section.label}</span>
-				</button>
-			{/each}
-		</nav>
-		<div
-			aria-hidden="true"
-			class="h-1.5 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_56px,transparent_56px_96px)]"
-		></div>
+							? 'border-primary-500 bg-primary-500 text-surface-950'
+							: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'}"
+						aria-current={active ? 'page' : undefined}
+						aria-pressed={active}
+						onclick={() => setActiveSection(section.id)}
+					>
+						<Icon class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+						<span>{section.label}</span>
+					</button>
+				{/each}
+			</nav>
+			<div
+				aria-hidden="true"
+				class="h-1.5 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_56px,transparent_56px_96px)]"
+			></div>
+		</div>
 	</div>
-</div>
 
-<!-- ── Section content ──────────────────────────────────────────────────── -->
-<div class="mx-auto max-w-6xl px-3 py-6">
-	{#if activeSection === 'volunteers'}
-		<section id="section-volunteers" transition:slide>
-			<SignupManagement
-				volunteers={filteredVolunteers}
-				allVolunteers={volunteers}
-				{customQuestions}
-				{event}
-				{statusFilters}
-				activityFilters={activityFilterOptions}
-				shiftFilters={shiftFilterOptions}
-				shifts={shiftOptions}
-				profiles={profileRecords}
-				eventId={event?.id ? String(event.id) : undefined}
-				{selectedStatus}
-				selectedActivity={selectedActivityId}
-				selectedShift={selectedShiftId}
-				{searchTerm}
-				bind:checkInMode
-				bind:sendStatusNotifications
-				{statusEmailFailures}
-				onStatusChange={(value) => (selectedStatus = value)}
-				onActivityChange={handleActivityChange}
-				onShiftChange={(value) => (selectedShiftId = value)}
-				onSearch={(value) => (searchTerm = value)}
-				onRetryStatusEmail={retryStatusEmail}
-				onDismissStatusEmail={dismissStatusEmailFailure}
-				onApprove={approveAssignment}
-				onDecline={declineAssignment}
-				onWaitlist={waitlistAssignment}
-				onMoveShift={moveVolunteerToShift}
-				onPresent={setAssignmentPresent}
-				onBulkPresent={setAssignmentsPresent}
-				onAddVolunteer={addVolunteerToShift}
-			/>
-		</section>
-	{/if}
-
-	{#if activeSection === 'communications'}
-		<section id="section-communications" class="space-y-8" transition:slide>
-			<div class="bg-surface-100-900 border-primary-500 border-t-4 p-6">
-				<SmsInlineSection
-					categories={VOLUNTEER_MANAGE_SMS_CATEGORIES}
-					preferences={manageSmsPreferences}
-					consentText={manageSmsConsentText}
-					loading={manageSmsLoading}
-					saving={manageSmsSaving}
-					tone="surface"
-					eyebrow="Organizer SMS alerts"
-					heading="Volunteer admin text messages"
-					selected={manageSmsSelected}
-					phone={manageSmsPhone}
-					consentChecked={manageSmsConsent}
-					showPhoneInput={true}
-					phoneError={manageSmsPhoneError}
-					consentError={manageSmsConsentError}
-					errorMessage={manageSmsError}
-					successMessage={manageSmsSuccess}
-					standalone={true}
-					submitLabel="Enable admin texts"
-					savingLabel="Enabling…"
-					onToggleCategory={(key, checked) => {
-						manageSmsSelected = { ...manageSmsSelected, [key]: checked };
-						manageSmsPhoneError = '';
-						manageSmsConsentError = '';
-						manageSmsError = '';
-					}}
-					onPhoneChange={(value) => {
-						manageSmsPhone = value;
-						manageSmsPhoneDirty = true;
-						manageSmsPhoneError = '';
-						manageSmsError = '';
-					}}
-					onConsentChange={(checked) => {
-						manageSmsConsent = checked;
-						manageSmsConsentError = '';
-						manageSmsError = '';
-					}}
-					onSubmit={saveManageSmsPreferences}
+	<!-- ── Section content ──────────────────────────────────────────────────── -->
+	<div class="mx-auto max-w-6xl px-3 py-6">
+		{#if activeSection === 'volunteers'}
+			<section id="section-volunteers" transition:slide>
+				<SignupManagement
+					volunteers={filteredVolunteers}
+					allVolunteers={volunteers}
+					{customQuestions}
+					{event}
+					{statusFilters}
+					activityFilters={activityFilterOptions}
+					shiftFilters={shiftFilterOptions}
+					shifts={shiftOptions}
+					profiles={profileRecords}
+					eventId={event?.id ? String(event.id) : undefined}
+					{selectedStatus}
+					selectedActivity={selectedActivityId}
+					selectedShift={selectedShiftId}
+					{searchTerm}
+					bind:checkInMode
+					bind:sendStatusNotifications
+					{statusEmailFailures}
+					onStatusChange={(value) => (selectedStatus = value)}
+					onActivityChange={handleActivityChange}
+					onShiftChange={(value) => (selectedShiftId = value)}
+					onSearch={(value) => (searchTerm = value)}
+					onRetryStatusEmail={retryStatusEmail}
+					onDismissStatusEmail={dismissStatusEmailFailure}
+					onApprove={approveAssignment}
+					onDecline={declineAssignment}
+					onWaitlist={waitlistAssignment}
+					onMoveShift={moveVolunteerToShift}
+					onPresent={setAssignmentPresent}
+					onBulkPresent={setAssignmentsPresent}
+					onAddVolunteer={addVolunteerToShift}
 				/>
-			</div>
-			<CommunicationsStep
-				showCustomQuestionsSection={false}
-				showScheduledEmailsSection={true}
-				showSectionHeaders={true}
-				showHostNotifications={true}
-				showSentHistory={true}
-				showImmediateEmailOption={true}
-				showAiComposer={true}
-				{customQuestions}
-				{eventEmails}
-				eventDetails={communicationsEventDetails}
-				opportunities={opportunityGroups}
-				{volunteerCounts}
-				{hostNotificationSettings}
-				onHostNotificationChange={handleHostNotificationSettingsChange}
-				{hostNotificationSaving}
-				hostNotificationDisabled={hostNotificationSaving}
-				onAddEmail={addEmailTemplate}
-				onRemoveEmail={removeEmailTemplate}
-				onUpdateEmail={updateEmailTemplate}
-				onComposeEmail={composeEmailWithAi}
-				onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
-				onSendImmediateEmail={sendImmediateVolunteerEmail}
-				emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
-				fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}
-			/>
-		</section>
-	{/if}
+			</section>
+		{/if}
 
-	{#if activeSection === 'hosts'}
-		<section id="section-hosts" class="space-y-6" transition:slide>
-			<EventHostManagement
-				{event}
-				{groupOwners}
-				bind:hosts={eventHosts}
-				{primaryHost}
-				{currentUser}
-			/>
-		</section>
-	{/if}
+		{#if activeSection === 'communications'}
+			<section id="section-communications" class="space-y-8" transition:slide>
+				<div class="bg-surface-100-900 border-primary-500 border-t-4 p-6">
+					<SmsInlineSection
+						categories={VOLUNTEER_MANAGE_SMS_CATEGORIES}
+						preferences={manageSmsPreferences}
+						consentText={manageSmsConsentText}
+						loading={manageSmsLoading}
+						saving={manageSmsSaving}
+						tone="surface"
+						eyebrow="Organizer SMS alerts"
+						heading="Volunteer admin text messages"
+						selected={manageSmsSelected}
+						phone={manageSmsPhone}
+						consentChecked={manageSmsConsent}
+						showPhoneInput={true}
+						phoneError={manageSmsPhoneError}
+						consentError={manageSmsConsentError}
+						errorMessage={manageSmsError}
+						successMessage={manageSmsSuccess}
+						standalone={true}
+						submitLabel="Enable admin texts"
+						savingLabel="Enabling…"
+						onToggleCategory={(key, checked) => {
+							manageSmsSelected = { ...manageSmsSelected, [key]: checked };
+							manageSmsPhoneError = '';
+							manageSmsConsentError = '';
+							manageSmsError = '';
+						}}
+						onPhoneChange={(value) => {
+							manageSmsPhone = value;
+							manageSmsPhoneDirty = true;
+							manageSmsPhoneError = '';
+							manageSmsError = '';
+						}}
+						onConsentChange={(checked) => {
+							manageSmsConsent = checked;
+							manageSmsConsentError = '';
+							manageSmsError = '';
+						}}
+						onSubmit={saveManageSmsPreferences}
+					/>
+				</div>
+				<CommunicationsStep
+					showCustomQuestionsSection={false}
+					showScheduledEmailsSection={true}
+					showSectionHeaders={true}
+					showHostNotifications={true}
+					showSentHistory={true}
+					showImmediateEmailOption={true}
+					showAiComposer={true}
+					{customQuestions}
+					{eventEmails}
+					eventDetails={communicationsEventDetails}
+					opportunities={opportunityGroups}
+					{volunteerCounts}
+					{hostNotificationSettings}
+					onHostNotificationChange={handleHostNotificationSettingsChange}
+					{hostNotificationSaving}
+					hostNotificationDisabled={hostNotificationSaving}
+					onAddEmail={addEmailTemplate}
+					onRemoveEmail={removeEmailTemplate}
+					onUpdateEmail={updateEmailTemplate}
+					onComposeEmail={composeEmailWithAi}
+					onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
+					onSendImmediateEmail={sendImmediateVolunteerEmail}
+					emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
+					fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}
+				/>
+			</section>
+		{/if}
+
+		{#if activeSection === 'hosts'}
+			<section id="section-hosts" class="space-y-6" transition:slide>
+				<EventHostManagement
+					{event}
+					{groupOwners}
+					bind:hosts={eventHosts}
+					{primaryHost}
+					{currentUser}
+				/>
+			</section>
+		{/if}
+	</div>
 </div>

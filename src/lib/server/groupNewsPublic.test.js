@@ -340,3 +340,150 @@ test('getPublicGroupNewsPostBySlug enforces published group, non-private publish
 	assert.equal('secret_flag' in post, false);
 	assert.equal(post.preview_text, 'Protected lanes open next week.');
 });
+
+test('groupNewsPublic loaders strip retired *.supabase.co media URLs while preserving valid supabase.3fp.org and third-party URLs', async () => {
+	const retiredCover = 'https://oldproj.supabase.co/storage/v1/object/public/group-media/cover.jpg';
+	const retiredLogo = 'https://oldproj.supabase.co/storage/v1/object/public/group-media/logo.png';
+	const valid3fpUrl = 'https://supabase.3fp.org/storage/v1/object/public/group-media/hero.jpg';
+	const thirdPartyUrl = 'https://cdn.example.org/images/ride-banner.jpg';
+
+	const retiredGroupClient = createSupabaseStub({
+		groups: () => ({
+			data: {
+				id: 'group_retired',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				tagline: 'Better biking',
+				description: 'Advocacy',
+				logo_url: retiredLogo,
+				cover_photo_url: retiredCover,
+				is_published: true
+			},
+			error: null
+		})
+	});
+	const sanitizedRetiredGroup = await getPublicGroupBySlug(
+		retiredGroupClient,
+		'tempe-bicycle-action-group'
+	);
+	assert.ok(sanitizedRetiredGroup);
+	assert.equal(sanitizedRetiredGroup.cover_photo_url, null);
+	assert.equal(sanitizedRetiredGroup.logo_url, null);
+
+	const validGroupClient = createSupabaseStub({
+		groups: () => ({
+			data: {
+				id: 'group_valid',
+				slug: 'phoenix-riders',
+				name: 'Phoenix Riders',
+				logo_url: thirdPartyUrl,
+				cover_photo_url: valid3fpUrl,
+				is_published: true
+			},
+			error: null
+		})
+	});
+	const sanitizedValidGroup = await getPublicGroupBySlug(validGroupClient, 'phoenix-riders');
+	assert.ok(sanitizedValidGroup);
+	assert.equal(sanitizedValidGroup.cover_photo_url, valid3fpUrl);
+	assert.equal(sanitizedValidGroup.logo_url, thirdPartyUrl);
+
+	const summariesClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: [
+				{
+					id: 'post_retired',
+					group_id: 'group_tbag',
+					title: 'Retired Cover Post',
+					slug: 'retired-cover-post',
+					summary: 'Summary text',
+					published_at: '2026-09-12T18:00:00Z',
+					created_at: '2026-09-12T17:00:00Z',
+					updated_at: '2026-09-12T18:00:00Z',
+					cover_image_url: retiredCover,
+					is_private: false
+				},
+				{
+					id: 'post_3fp',
+					group_id: 'group_tbag',
+					title: 'Valid 3FP Cover Post',
+					slug: 'valid-3fp-cover-post',
+					summary: 'Summary text',
+					published_at: '2026-09-11T18:00:00Z',
+					created_at: '2026-09-11T17:00:00Z',
+					updated_at: '2026-09-11T18:00:00Z',
+					cover_image_url: valid3fpUrl,
+					is_private: false
+				},
+				{
+					id: 'post_third_party',
+					group_id: 'group_tbag',
+					title: 'Third Party Cover Post',
+					slug: 'third-party-cover-post',
+					summary: 'Summary text',
+					published_at: '2026-09-10T18:00:00Z',
+					created_at: '2026-09-10T17:00:00Z',
+					updated_at: '2026-09-10T18:00:00Z',
+					cover_image_url: thirdPartyUrl,
+					is_private: false
+				}
+			],
+			count: 3,
+			error: null
+		})
+	});
+	const archive = await listPublicGroupNewsSummaries(summariesClient, 'group_tbag');
+	assert.equal(archive.posts.length, 3);
+	assert.equal(archive.posts[0].cover_image_url, null);
+	assert.equal(archive.posts[1].cover_image_url, valid3fpUrl);
+	assert.equal(archive.posts[2].cover_image_url, thirdPartyUrl);
+
+	const retiredPostClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_retired',
+				group_id: 'group_tbag',
+				title: 'Retired Cover Post',
+				slug: 'retired-cover-post',
+				body_markdown: 'Body text',
+				published_at: '2026-09-12T18:00:00Z',
+				cover_image_url: retiredCover,
+				is_private: false
+			},
+			error: null
+		})
+	});
+	const retiredPost = await getPublicGroupNewsPostBySlug(
+		retiredPostClient,
+		'group_tbag',
+		'retired-cover-post'
+	);
+	assert.ok(retiredPost);
+	assert.equal(retiredPost.cover_image_url, null);
+
+	const validPostClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_valid',
+				group_id: 'group_tbag',
+				title: 'Valid Cover Post',
+				slug: 'valid-cover-post',
+				body_markdown: 'Body text',
+				published_at: '2026-09-12T18:00:00Z',
+				cover_image_url: valid3fpUrl,
+				is_private: false
+			},
+			error: null
+		})
+	});
+	const validPost = await getPublicGroupNewsPostBySlug(
+		validPostClient,
+		'group_tbag',
+		'valid-cover-post'
+	);
+	assert.ok(validPost);
+	assert.equal(validPost.cover_image_url, valid3fpUrl);
+});

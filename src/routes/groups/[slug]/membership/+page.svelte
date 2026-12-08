@@ -277,6 +277,7 @@
 				: ''
 	);
 	let preparingPayment = $state(false);
+	let paymentPrepareError = $state('');
 	let paymentFormReady = $state(false);
 	let paymentFormComplete = $state(false);
 	let paymentIntentId = $state('');
@@ -915,6 +916,7 @@
 		forceUpgradeCheckout = false;
 		teardownPaymentElement();
 		preparedPaymentSignature = '';
+		paymentPrepareError = '';
 		const target =
 			activatedMembership ||
 			(data?.my_memberships || []).find((entry) =>
@@ -931,6 +933,7 @@
 
 	function resetRedirectCheckoutBlock() {
 		redirectSuppressAutoPrepare = false;
+		paymentPrepareError = '';
 		if (redirectState === 'failed') {
 			redirectState = '';
 		}
@@ -1078,6 +1081,7 @@
 		if (paymentFormReady && preparedPaymentSignature === nextSignature) return true;
 
 		preparingPayment = true;
+		paymentPrepareError = '';
 		if (!quiet) setFeedback();
 		try {
 			teardownPaymentElement();
@@ -1144,7 +1148,9 @@
 			return true;
 		} catch (paymentError) {
 			teardownPaymentElement();
-			if (!quiet) setFeedback('', paymentError?.message || 'Unable to prepare payment form.');
+			const errorMessage = paymentError?.message || 'Unable to prepare payment form.';
+			paymentPrepareError = errorMessage;
+			if (!quiet) setFeedback('', errorMessage);
 			return false;
 		} finally {
 			preparingPayment = false;
@@ -1218,10 +1224,6 @@
 			setFeedback('', 'Payments are temporarily unavailable. This group needs to connect Stripe.');
 			return;
 		}
-		if (!paymentFormComplete) {
-			setFeedback('', 'Complete the card details before continuing.');
-			return;
-		}
 
 		try {
 			busy = true;
@@ -1229,6 +1231,11 @@
 			if (!paymentFormReady || preparedPaymentSignature !== buildPaymentSignature()) {
 				const prepared = await prepareInlinePaymentElement({ quiet: false });
 				if (!prepared) return;
+				if (!paymentFormComplete) return;
+			}
+			if (!paymentFormComplete) {
+				setFeedback('', 'Complete the card details before continuing.');
+				return;
 			}
 			if (!stripe || !elements) {
 				throw new Error('Stripe payment form is not ready yet.');
@@ -1850,22 +1857,26 @@
 		if (hasRedirectParams || redirectState === 'processing' || redirectSuppressAutoPrepare) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		if (!shouldShowInlinePayment || !paymentElementHost) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		if (selectedTierBlockedByStripe || customAmountInvalidForPaid) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		const targetSignature = buildPaymentSignature();
 		if (paymentFormReady && preparedPaymentSignature === targetSignature) {
 			return;
 		}
+		paymentPrepareError = '';
 		const profileError = validateProfilePayload(buildProfilePayload(), { requireFullName: true });
 		if (profileError) {
 			return;
@@ -1946,7 +1957,22 @@
 						Try Another Payment Method
 					</button>
 				</div>
-			{:else if !preparingPayment && !paymentFormReady}
+			{:else if paymentPrepareError && !preparingPayment && !paymentFormReady}
+				<div class="stripe-error" role="alert">
+					<div class="stripe-error-message">
+						<IconAlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{paymentPrepareError}</span>
+					</div>
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500 whitespace-normal"
+						disabled={preparingPayment}
+						onclick={() => prepareInlinePaymentElement({ quiet: false })}
+					>
+						Retry Payment Setup
+					</button>
+				</div>
+			{:else if !redirectSuppressAutoPrepare && !preparingPayment && !paymentFormReady}
 				<p class="stripe-loading">Payment form will appear once details are complete.</p>
 			{/if}
 		</div>
@@ -2931,7 +2957,7 @@
 										<button
 											type="submit"
 											data-testid="guest-magic-link-submit"
-											class="btn preset-filled-primary-500 w-full px-4 py-4 text-center whitespace-normal sm:px-7"
+											class="btn preset-filled-primary-500 w-full px-3 py-4 text-center text-xs whitespace-normal sm:px-7 sm:text-base"
 											disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 										>
 											{#if guestMagicLinkBusy}
@@ -3142,7 +3168,7 @@
 		max-width: 72rem;
 		min-width: 0;
 		margin: 0 auto;
-		padding: 1rem;
+		padding: 0.5rem 0 1.5rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
@@ -3346,8 +3372,14 @@
 		display: flex;
 		align-items: center;
 		gap: 1rem;
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		border-bottom: 1px solid color-mix(in oklab, var(--color-surface-500) 12%, transparent);
+	}
+
+	@media (min-width: 640px) {
+		.section-header {
+			padding: 1.25rem;
+		}
 	}
 
 	.section-header.compact {
@@ -3738,10 +3770,16 @@
 
 	/* ── Join Card ── */
 	.join-content {
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;
+	}
+
+	@media (min-width: 640px) {
+		.join-content {
+			padding: 1.25rem;
+		}
 	}
 
 	.summary-box {
@@ -4287,6 +4325,28 @@
 		padding: 0.75rem;
 	}
 
+	.stripe-error {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.875rem 1rem;
+		border-radius: 0.75rem;
+		background: color-mix(in oklab, var(--color-error-500) 10%, var(--color-surface-900));
+		border: 1px solid color-mix(in oklab, var(--color-error-500) 30%, transparent);
+		color: var(--color-error-400);
+		font-size: 0.875rem;
+		text-align: center;
+	}
+
+	.stripe-error-message {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		font-weight: 500;
+	}
+
 	.active-actions {
 		display: flex;
 		flex-wrap: wrap;
@@ -4413,7 +4473,7 @@
 	}
 
 	.handoff-main {
-		padding: 1.5rem;
+		padding: 1.5rem 0.75rem;
 	}
 
 	@media (min-width: 640px) {
@@ -4462,8 +4522,8 @@
 	.handoff-destination-row {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
-		padding: 0.75rem 1rem;
+		gap: 0.125rem;
+		padding: 0.5rem 1rem;
 		margin-bottom: 1.5rem;
 		border: 1px solid var(--color-surface-700);
 		background: var(--color-surface-950);
@@ -4488,6 +4548,11 @@
 	}
 
 	.handoff-destination-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		max-width: 100%;
+		padding: 0.5rem 0;
 		font-size: 0.875rem;
 		font-weight: 700;
 		color: var(--color-primary-500);
