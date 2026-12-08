@@ -14,7 +14,9 @@ export const VALID_TEST_TIERS = Object.freeze(['unit', 'browser', 'database', 'w
 export const DATABASE_REQUIRED_TIERS = new Set(['database', 'webhook']);
 
 const DEFAULT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TEST_SUITE_ROOT = 'src';
+export const TEST_SUITE_ROOT = 'src';
+export const TEST_SUITE_EXTENSION = '.test.js';
+export const TEST_SUITE_GLOB = `${TEST_SUITE_ROOT}/**/*${TEST_SUITE_EXTENSION}`;
 
 const PLAYWRIGHT_IMPORT_PATTERN =
 	/^\s*import\s+(?:[^;\r\n]*?\s+from\s+)?['"]playwright['"]|\bimport\(\s*['"]playwright['"]\s*\)/m;
@@ -56,7 +58,8 @@ export function classifyTestSuiteSource(source, relativePath) {
 }
 
 /**
- * Discovers all `.test.js` files recursively under `src/`.
+ * Discovers all `.test.js` files recursively under `src/`, skipping hidden files and
+ * directories so discovery matches `TEST_SUITE_GLOB`.
  *
  * @param {string} [rootDir]
  * @returns {string[]}
@@ -72,14 +75,14 @@ export function discoverTestSuiteFiles(rootDir = DEFAULT_ROOT_DIR) {
 	const walk = (absoluteDir, relativeDir) => {
 		const entries = fs.readdirSync(absoluteDir, { withFileTypes: true });
 		for (const entry of entries) {
+			if (entry.name.startsWith('.')) {
+				continue;
+			}
 			if (entry.isDirectory()) {
-				if (entry.name.startsWith('.')) {
-					continue;
-				}
 				walk(path.join(absoluteDir, entry.name), path.posix.join(relativeDir, entry.name));
 				continue;
 			}
-			if (entry.isFile() && entry.name.endsWith('.test.js')) {
+			if (entry.isFile() && entry.name.endsWith(TEST_SUITE_EXTENSION)) {
 				discovered.push(path.posix.join(relativeDir, entry.name));
 			}
 		}
