@@ -1,6 +1,6 @@
 import { safeHttpUrl, safeNavigationUrl } from '../security/urls.js';
 import { hasGroupSiteBlock } from './blocks.js';
-import { RESERVED_MICROSITE_SLUGS } from './host.js';
+import { isHostMountedMicrosite, RESERVED_MICROSITE_SLUGS } from './host.js';
 import { isTbagLegacyUrl, mapTbagLegacyUrl } from './tempeBicycleActionGroup.js';
 import {
 	isThreeFeetPleaseGroup,
@@ -152,6 +152,22 @@ function normalizeContactLinksList(
 	return normalized;
 }
 
+export function resolveCanonicalPlatformHref(
+	href = '',
+	{ isHostMounted = false, site = null } = {}
+) {
+	const raw = cleanText(href);
+	if (!raw) return '';
+	if (
+		isHostMountedMicrosite({ isHostMounted, site }) &&
+		raw.startsWith('/') &&
+		!raw.startsWith('//')
+	) {
+		return `${DEFAULT_ORIGIN}${raw}`;
+	}
+	return raw;
+}
+
 /**
  * @param {Record<string, any> | null} [site]
  */
@@ -162,8 +178,14 @@ export function deriveMicrositeCapabilities(site = {}) {
 	const group = s.group && typeof s.group === 'object' ? s.group : {};
 	/** @type {Record<string, any>} */
 	const siteConfig = s.siteConfig && typeof s.siteConfig === 'object' ? s.siteConfig : {};
-	const isTbagSite = cleanText(siteConfig.site_variant).toLowerCase() === 'tbag';
+	const normalizedGroupSlug = cleanText(group.slug).toLowerCase();
+	const isTbagSite =
+		cleanText(siteConfig.site_variant).toLowerCase() === 'tbag' ||
+		normalizedGroupSlug === 'tempe-bicycle-action-group' ||
+		normalizedGroupSlug === 'tbag';
 	const isThreeFeetPleaseSite = isThreeFeetPleaseGroup(group);
+	const isFlagshipSite = Boolean(isTbagSite || isThreeFeetPleaseSite);
+	const isHostMounted = isHostMountedMicrosite({ site: s });
 
 	const ownerCount = Number(s?.trust?.ownerCount || 0);
 	const isClaimed = Boolean(s?.trust?.isClaimed === true || ownerCount > 0);
@@ -196,14 +218,23 @@ export function deriveMicrositeCapabilities(site = {}) {
 	});
 	const groupSlug = cleanText(group.slug);
 	const isGroupPublished = group.is_published !== false;
-	const groupProfileHref = groupSlug
+	const rawGroupProfileHref = groupSlug
 		? isGroupPublished
 			? `/groups/${encodeURIComponent(groupSlug)}`
 			: ''
 		: '/groups';
+	const groupProfileHref = resolveCanonicalPlatformHref(rawGroupProfileHref, { isHostMounted });
+	const rawClaimGroupHref =
+		!isClaimed && !isFlagshipSite && groupSlug && isGroupPublished
+			? `/groups/${encodeURIComponent(groupSlug)}?claim=1#claim-heading`
+			: '';
+	const claimGroupHref = resolveCanonicalPlatformHref(rawClaimGroupHref, { isHostMounted });
 	const hasContactLinks = contactLinks.length > 0;
 	const hasContact = Boolean(
 		hasContactLinks || externalWebsiteUrl || (groupSlug && isGroupPublished)
+	);
+	const canAccessJoinPage = Boolean(
+		siteConfig?.sections?.join !== false && (hasFollowOptions || hasContact)
 	);
 
 	const pages = Array.isArray(siteConfig.site_pages) ? siteConfig.site_pages : [];
@@ -242,9 +273,11 @@ export function deriveMicrositeCapabilities(site = {}) {
 		hasEmailFollow,
 		hasFollowOptions,
 		canShowFollowNav,
+		canAccessJoinPage,
 		externalWebsiteUrl,
 		contactLinks,
 		groupProfileHref,
+		claimGroupHref,
 		volunteerGroupHref,
 		hasContactLinks,
 		hasContact,

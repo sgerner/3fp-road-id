@@ -6,6 +6,7 @@
 	import IconHeartHandshake from '@lucide/svelte/icons/heart-handshake';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
+	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
@@ -634,6 +635,21 @@
 					<IconArrowRight class="h-4 w-4 shrink-0" />
 				</a>
 			{/if}
+
+			{#if !capabilities.isClaimed && capabilities.claimGroupHref && !isFlagshipGroup && !isTbagSite}
+				<a href={capabilities.claimGroupHref} class="join-link-row join-link-row-claim">
+					<span class="join-link-icon join-link-icon-claim" aria-hidden="true">
+						<IconShieldCheck class="h-4 w-4" />
+					</span>
+					<span class="join-link-body">
+						<span class="join-link-title">Claim this group</span>
+						<span class="join-link-meta">
+							Verify ownership to post rides, manage members, and customize {group.name} on 3fp.org
+						</span>
+					</span>
+					<IconArrowRight class="h-4 w-4 shrink-0" />
+				</a>
+			{/if}
 		</div>
 	</section>
 </div>
@@ -1196,6 +1212,12 @@
 		background: var(--join-surface-alt);
 		color: var(--join-ink);
 		flex-shrink: 0;
+	}
+
+	.join-link-icon-claim {
+		border-color: var(--join-cta-bg);
+		background: var(--join-cta-bg);
+		color: var(--join-cta-fg);
 	}
 
 	.join-link-body {

@@ -3,8 +3,11 @@ import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
 
 export const load = async ({ parent }) => {
 	const { site } = await parent();
-	const capabilities = site?.capabilities || deriveMicrositeCapabilities(site);
-	if (site?.siteConfig?.sections?.join === false || !capabilities.hasFollowOptions) {
+	const capabilities =
+		site?.capabilities && typeof site.capabilities.canAccessJoinPage === 'boolean'
+			? site.capabilities
+			: deriveMicrositeCapabilities(site);
+	if (!capabilities.canAccessJoinPage) {
 		throw redirect(307, site?.basePath || '/');
 	}
 	return {

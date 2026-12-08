@@ -676,3 +676,125 @@ test('resolveMicrositeActionHref guards default and explicit /volunteer/groups/[
 		'/biketempe/join'
 	);
 });
+
+test('deriveMicrositeCapabilities derives claimGroupHref and canAccessJoinPage with flagship, unpublished, and custom-domain guards', () => {
+	const unclaimedPublished = deriveMicrositeCapabilities({
+		group: {
+			slug: 'reston-bike-club-reston-va',
+			name: 'Reston Bike Club',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	assert.equal(unclaimedPublished.canShowFollowNav, false);
+	assert.equal(unclaimedPublished.canAccessJoinPage, true);
+	assert.equal(unclaimedPublished.groupProfileHref, '/groups/reston-bike-club-reston-va');
+	assert.equal(
+		unclaimedPublished.claimGroupHref,
+		'/groups/reston-bike-club-reston-va?claim=1#claim-heading'
+	);
+
+	// Custom domain (host-mounted) resolves /groups/* links against canonical https://3fp.org
+	const hostMountedUnclaimed = deriveMicrositeCapabilities({
+		group: {
+			slug: 'reston-bike-club-reston-va',
+			name: 'Reston Bike Club',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 },
+		isHostMounted: true
+	});
+	assert.equal(
+		hostMountedUnclaimed.groupProfileHref,
+		'https://3fp.org/groups/reston-bike-club-reston-va'
+	);
+	assert.equal(
+		hostMountedUnclaimed.claimGroupHref,
+		'https://3fp.org/groups/reston-bike-club-reston-va?claim=1#claim-heading'
+	);
+
+	// Claimed club omits claimGroupHref
+	const claimedPublished = deriveMicrositeCapabilities({
+		group: {
+			slug: 'mesa-velo',
+			name: 'Mesa Velo',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: true, ownerCount: 1 }
+	});
+	assert.equal(claimedPublished.claimGroupHref, '');
+	assert.equal(claimedPublished.canAccessJoinPage, true);
+
+	// Unpublished club with no contact links omits claimGroupHref and blocks /join
+	const unpublishedNoContact = deriveMicrositeCapabilities({
+		group: {
+			slug: 'draft-club',
+			name: 'Draft Club',
+			is_published: false
+		},
+		siteConfig: {
+			sections: { join: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	assert.equal(unpublishedNoContact.claimGroupHref, '');
+	assert.equal(unpublishedNoContact.canAccessJoinPage, false);
+
+	// sections.join === false blocks /join even when contact/profile exists
+	const joinDisabled = deriveMicrositeCapabilities({
+		group: {
+			slug: 'reston-bike-club-reston-va',
+			name: 'Reston Bike Club',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: false },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	assert.equal(joinDisabled.canAccessJoinPage, false);
+
+	// Flagship sites (3-feet-please and tbag) never expose claimGroupHref
+	const flagshipThreeFeet = deriveMicrositeCapabilities({
+		group: {
+			slug: '3-feet-please',
+			name: '3 Feet Please',
+			is_published: true
+		},
+		siteConfig: {
+			sections: { join: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	assert.equal(flagshipThreeFeet.claimGroupHref, '');
+
+	const flagshipTbag = deriveMicrositeCapabilities({
+		group: {
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			is_published: true
+		},
+		siteConfig: {
+			site_variant: 'tbag',
+			sections: { join: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	assert.equal(flagshipTbag.claimGroupHref, '');
+});

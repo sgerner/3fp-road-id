@@ -380,13 +380,36 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 	const clubFooters = findElements(clubDoc, (el) => el.name === 'footer');
 	assert.equal(clubFooters.length, 1);
 	assert.equal(
-		findElements(clubDoc, (el) => Boolean(el.attribs?.class?.includes('footer-community-bridge')))
+		findElements(clubDoc, (el) => Boolean(el.attribs?.class?.includes('footer-claim-bridge')))
 			.length,
-		0
+		1
 	);
 	assert.match(
 		getAccessibleText(clubFooters[0]),
-		/Desert Gravel Collective is part of the 3fp\.org community\.\s*Explore the community/
+		/Desert Gravel Collective is part of the 3fp\.org community\.\s*View directory profile\s*Claim this group/
+	);
+
+	const claimedClubRendered = render(MicrositeFooter, {
+		props: {
+			site: {
+				group: { name: 'Desert Gravel Collective', slug: 'desert-gravel' },
+				siteConfig: { site_title: 'Desert Gravel Collective', footer_blurb: '' },
+				trust: { isClaimed: true, ownerCount: 1 }
+			}
+		}
+	});
+	const claimedClubDoc = parseDocument(claimedClubRendered.body);
+	const claimedClubFooters = findElements(claimedClubDoc, (el) => el.name === 'footer');
+	assert.equal(claimedClubFooters.length, 1);
+	assert.equal(
+		findElements(claimedClubDoc, (el) =>
+			Boolean(el.attribs?.class?.includes('footer-community-bridge'))
+		).length,
+		0
+	);
+	assert.match(
+		getAccessibleText(claimedClubFooters[0]),
+		/Desert Gravel Collective is part of the 3fp\.org community\.\s*View directory profile/
 	);
 
 	const micrositeLayoutMarkup = stripNonMarkupBlocks(
