@@ -1184,11 +1184,13 @@
 			<div
 				class="border-surface-50 divide-surface-800 grid grid-cols-1 divide-y border-t-2 md:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0"
 			>
-				<div class="flex flex-col gap-4 py-6 lg:pr-6">
-					<div class="text-primary-500 text-xs font-black tracking-[0.22em] uppercase">
+				<fieldset class="m-0 min-w-0 border-0 p-0">
+					<legend
+						class="text-primary-500 px-0 pt-6 pb-4 text-xs font-black tracking-[0.22em] uppercase lg:pr-6"
+					>
 						Group Types
-					</div>
-					<div class="flex flex-col gap-2.5">
+					</legend>
+					<div class="flex flex-col gap-2.5 pb-6 lg:pr-6">
 						{#each data.group_types as gt (gt.id)}
 							<label
 								class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
@@ -1204,13 +1206,15 @@
 							</label>
 						{/each}
 					</div>
-				</div>
+				</fieldset>
 
-				<div class="flex flex-col gap-4 py-6 lg:px-6">
-					<div class="text-primary-500 text-xs font-black tracking-[0.22em] uppercase">
+				<fieldset class="m-0 min-w-0 border-0 p-0">
+					<legend
+						class="text-primary-500 px-0 pt-6 pb-4 text-xs font-black tracking-[0.22em] uppercase lg:px-6"
+					>
 						Audience Focus
-					</div>
-					<div class="flex flex-col gap-2.5">
+					</legend>
+					<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
 						{#each data.audience_focuses as af (af.id)}
 							<label
 								class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
@@ -1226,13 +1230,15 @@
 							</label>
 						{/each}
 					</div>
-				</div>
+				</fieldset>
 
-				<div class="flex flex-col gap-4 py-6 lg:px-6">
-					<div class="text-primary-500 text-xs font-black tracking-[0.22em] uppercase">
+				<fieldset class="m-0 min-w-0 border-0 p-0">
+					<legend
+						class="text-primary-500 px-0 pt-6 pb-4 text-xs font-black tracking-[0.22em] uppercase lg:px-6"
+					>
 						Riding Disciplines
-					</div>
-					<div class="flex flex-col gap-2.5">
+					</legend>
+					<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
 						{#each data.riding_disciplines as rd (rd.id)}
 							<label
 								class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
@@ -1248,13 +1254,15 @@
 							</label>
 						{/each}
 					</div>
-				</div>
+				</fieldset>
 
-				<div class="flex flex-col gap-4 py-6 lg:pl-6">
-					<div class="text-primary-500 text-xs font-black tracking-[0.22em] uppercase">
+				<fieldset class="m-0 min-w-0 border-0 p-0">
+					<legend
+						class="text-primary-500 px-0 pt-6 pb-4 text-xs font-black tracking-[0.22em] uppercase lg:pl-6"
+					>
 						Skill Levels
-					</div>
-					<div class="flex flex-col gap-2.5">
+					</legend>
+					<div class="flex flex-col gap-2.5 pb-6 lg:pl-6">
 						{#each data.skill_levels as sl (sl.id)}
 							<label
 								class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
@@ -1270,7 +1278,7 @@
 							</label>
 						{/each}
 					</div>
-				</div>
+				</fieldset>
 			</div>
 		</section>
 

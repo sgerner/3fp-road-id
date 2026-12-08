@@ -5,6 +5,7 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { buildSafetyReportPrompts, normalizeReportTopicLabel } from '#lib/ai/assistantHelpers.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
 	import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
@@ -81,6 +82,17 @@
 	let searchOpen = $state(false);
 	let currentChapterTopic = $state('');
 	let originChapterId = $state('');
+	const activeChapterId = $derived(
+		report.sections.find(
+			(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
+		)?.id || ''
+	);
+	const chapterSelectOptions = $derived(
+		report.sections.map((section) => ({
+			value: section.id,
+			label: section.title
+		}))
+	);
 	let selectedPathway = $state('passing');
 	let galleryType = $state('All');
 	let galleryTopic = $state('All');
@@ -458,6 +470,10 @@
 			const targetChapterId = resolveChapterSectionId(resolved.targetId);
 			if (targetChapterId) {
 				originChapterId = targetChapterId;
+				const targetSection = report.sections.find((section) => section.id === targetChapterId);
+				if (targetSection) {
+					currentChapterTopic = targetSection.title.replace(/^\d+\.\s*/, '');
+				}
 			}
 		}
 
@@ -935,20 +951,20 @@
 			</div>
 
 			<div class="reading-toolbar" role="region" aria-label="Chapter controls">
-				<label class="chapter-jump">
-					Chapter<span class="sr-only">, jump to a report chapter</span>
-					<select
-						value={report.sections.find(
-							(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
-						)?.id || ''}
-						onchange={(event) => navigateTo(event.currentTarget.value)}
-					>
-						<option value="" disabled>Choose a chapter</option>
-						{#each report.sections as section (section.id)}
-							<option value={section.id}>{section.title}</option>
-						{/each}
-					</select>
-				</label>
+				<ActionSelectForm
+					id="safety-report-chapter-jump"
+					class="chapter-jump"
+					labelClass="chapter-jump-label"
+					selectClass="chapter-jump-select"
+					buttonClass="chapter-jump-submit"
+					label="Chapter"
+					srLabelSuffix=", jump to a report chapter"
+					placeholder="Choose a chapter"
+					submitLabel="Go"
+					options={chapterSelectOptions}
+					value={activeChapterId}
+					onSubmit={(chapterId) => navigateTo(chapterId)}
+				/>
 				<button type="button" onclick={() => openChapters(true)}>Open all chapters +</button>
 				<button type="button" onclick={() => openChapters(false)}>Close all −</button>
 				<a href={report.meta.fullPdfUrl} target="_blank" rel="noopener noreferrer"
@@ -1151,8 +1167,7 @@
 	}
 
 	.report-page button,
-	.report-page input,
-	.report-page select {
+	.report-page input {
 		font: inherit;
 	}
 
@@ -1169,7 +1184,6 @@
 	.report-page button:focus-visible,
 	.report-page summary:focus-visible,
 	.report-page input:focus-visible,
-	.report-page select:focus-visible,
 	.report-page :global([tabindex='-1']:focus-visible) {
 		outline: 3px solid var(--pink);
 		outline-offset: 3px;
@@ -1863,25 +1877,58 @@
 		margin-bottom: 0.5rem;
 	}
 
-	.chapter-jump {
-		display: flex;
-		gap: 0.6rem;
-		align-items: center;
-		font-size: 0.8rem;
-		font-weight: 700;
-		max-width: 100%;
-	}
+	.reading-toolbar :global {
+		.chapter-jump {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.6rem;
+			align-items: center;
+			font-size: 0.8rem;
+			font-weight: 700;
+			max-width: 100%;
+		}
 
-	.chapter-jump select {
-		box-sizing: border-box;
-		min-height: 44px;
-		color: var(--ink);
-		background: var(--report-paper);
-		border: 1px solid var(--report-border);
-		border-radius: 0;
-		padding: 0.55rem 2rem 0.55rem 0.7rem;
-		max-width: 24rem;
-		font-size: 1rem;
+		.chapter-jump select {
+			box-sizing: border-box;
+			min-height: 44px;
+			color: var(--ink);
+			background: var(--report-paper);
+			border: 1px solid var(--report-border);
+			border-radius: 0;
+			padding: 0.55rem 2rem 0.55rem 0.7rem;
+			max-width: 24rem;
+			font-family: inherit;
+			font-size: 1rem;
+		}
+
+		.chapter-jump select:focus-visible,
+		.chapter-jump button:focus-visible {
+			outline: 3px solid var(--purple);
+			outline-offset: 2px;
+		}
+
+		.chapter-jump button {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-height: 44px;
+			box-sizing: border-box;
+			background: var(--ink);
+			color: var(--report-paper);
+			border: 1px solid var(--ink);
+			border-radius: 0;
+			padding: 0.5rem 1rem;
+			font-size: 0.82rem;
+			font-weight: 800;
+			letter-spacing: 0.06em;
+			text-transform: uppercase;
+			cursor: pointer;
+		}
+
+		.chapter-jump button:hover {
+			background: var(--purple);
+			border-color: var(--purple);
+		}
 	}
 
 	.reading-toolbar button {
@@ -2226,13 +2273,15 @@
 			margin-top: 1rem;
 		}
 
-		.chapter-jump {
-			width: 100%;
-		}
+		.reading-toolbar :global {
+			.chapter-jump {
+				width: 100%;
+			}
 
-		.chapter-jump select {
-			min-width: 0;
-			flex: 1;
+			.chapter-jump select {
+				min-width: 0;
+				flex: 1;
+			}
 		}
 
 		.reading-toolbar a {
