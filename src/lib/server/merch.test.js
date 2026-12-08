@@ -3538,7 +3538,10 @@ test('/merch/manage server actions and Svelte template enforce ActionData, use:e
 	assert.match(pageSource, /\blet\s+createProductOpen\s*=\s*\$state\b/);
 	assert.match(pageSource, /aria-expanded=\{createProductOpen\}/);
 	assert.match(pageSource, /hidden=\{!createProductOpen\}/);
-	assert.match(pageSource, /grid\s+grid-cols-2\s+items-end\s+gap-3[\s\S]*?lg:grid-cols-/);
+	assert.match(
+		pageSource,
+		/grid\s+grid-cols-1\s+items-end\s+gap-3[\s\S]*?sm:grid-cols-2[\s\S]*?lg:grid-cols-/
+	);
 	assert.match(
 		pageSource,
 		/<div\s+class="min-w-0\s+flex-1">[\s\S]*?Product Editor[\s\S]*?break-words/
@@ -4242,7 +4245,7 @@ test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete bu
 					'Expected Delete button accessible name to include product name via .sr-only suffix'
 				);
 
-				// 2. Expand 01 Create Product and verify compact 2-column variant pairing without overflow
+				// 2. Expand 01 Create Product and verify single-column variant stacking on narrow phones without overflow
 				await page.click('button[aria-controls="create-product-form"]');
 				const expandedCreate = await page.evaluate(() => {
 					const vw = window.innerWidth;
@@ -4269,18 +4272,24 @@ test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete bu
 						docScrollWidth: document.documentElement.scrollWidth,
 						expanded: createToggle?.getAttribute('aria-expanded'),
 						hidden: Boolean(createForm?.hidden),
-						sizeColorPaired: Boolean(
+						sizeColorStacked: Boolean(
 							sizeRect &&
 							colorRect &&
-							Math.abs(sizeRect.top - colorRect.top) < 2 &&
-							sizeRect.right <= colorRect.left + 0.5 &&
+							sizeRect.bottom <= colorRect.top + 0.5 &&
+							sizeRect.left >= -0.5 &&
+							sizeRect.right <= vw + 0.5 &&
+							colorRect.left >= -0.5 &&
 							colorRect.right <= vw + 0.5
 						),
-						skuPricePaired: Boolean(
+						skuPriceStacked: Boolean(
+							colorRect &&
 							skuRect &&
 							priceRect &&
-							Math.abs(skuRect.top - priceRect.top) < 2 &&
-							skuRect.right <= priceRect.left + 0.5 &&
+							colorRect.bottom <= skuRect.top + 0.5 &&
+							skuRect.bottom <= priceRect.top + 0.5 &&
+							skuRect.left >= -0.5 &&
+							skuRect.right <= vw + 0.5 &&
+							priceRect.left >= -0.5 &&
 							priceRect.right <= vw + 0.5
 						)
 					};
@@ -4289,14 +4298,14 @@ test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete bu
 				assert.equal(expandedCreate.hidden, false);
 				assert.ok(expandedCreate.docScrollWidth <= expandedCreate.vw);
 				assert.equal(
-					expandedCreate.sizeColorPaired,
+					expandedCreate.sizeColorStacked,
 					true,
-					'Expected Size and Color paired in 2-col row'
+					'Expected Size and Color stacked cleanly in 1-col mobile layout'
 				);
 				assert.equal(
-					expandedCreate.skuPricePaired,
+					expandedCreate.skuPriceStacked,
 					true,
-					'Expected SKU and Price paired in 2-col row'
+					'Expected SKU and Price stacked cleanly in 1-col mobile layout'
 				);
 
 				// 3. Open Product Editor dialog on long-titled product and verify Close button & IconX stay uncrushed
