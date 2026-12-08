@@ -44,6 +44,8 @@ export async function GET({ params, url }) {
 	const occurrenceId = safeTrim(url.searchParams.get('occurrenceId'));
 	const occurrence = selectOccurrence(ride, occurrenceId);
 	if (!occurrence) throw error(410, 'No upcoming occurrence is scheduled for this ride.');
+	const eventId = occurrence?.activity_event_id || ride.activity.id;
+	const eventSlug = occurrence?.source_slug || ride.activity.slug;
 	const title = formatOccurrenceTitle(ride.activity, occurrence);
 	const start = occurrence.starts_at;
 	const end = occurrence.ends_at || start;
@@ -55,7 +57,7 @@ export async function GET({ params, url }) {
 		occurrence?.end_location_name || ride.rideDetails?.end_location_name,
 		occurrence?.end_location_address || ride.rideDetails?.end_location_address
 	);
-	const rideUrl = `${getConfiguredPublicOrigin()}/ride/${encodeURIComponent(ride.activity.slug)}`;
+	const rideUrl = `${getConfiguredPublicOrigin()}/ride/${encodeURIComponent(ride.activity.slug)}?occurrenceId=${encodeURIComponent(occurrence.id)}`;
 	const description = [
 		safeTrim(ride.activity?.summary),
 		finishLocation ? `Finish: ${finishLocation}` : '',
@@ -65,7 +67,7 @@ export async function GET({ params, url }) {
 		.join('\n\n');
 
 	const ics = buildIcsContent({
-		uid: `ride-${ride.activity.id}-${occurrence?.id || 'default'}@3fp`,
+		uid: `ride-${eventId}-${occurrence?.id || 'default'}@3fp`,
 		title,
 		start,
 		end,
@@ -79,7 +81,7 @@ export async function GET({ params, url }) {
 		status: 200,
 		headers: {
 			'Content-Type': 'text/calendar; charset=utf-8',
-			'Content-Disposition': `attachment; filename="${makeFilename(ride.activity.slug, occurrence?.id)}"`,
+			'Content-Disposition': `attachment; filename="${makeFilename(eventSlug, occurrence?.id)}"`,
 			'Cache-Control': 'public, max-age=300'
 		}
 	});

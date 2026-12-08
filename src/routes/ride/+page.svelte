@@ -594,6 +594,15 @@
 	}
 
 	/**
+	 * @param {any} ride
+	 */
+	function rideCalendarHref(ride) {
+		const base = `/ride/${ride.slug}`;
+		const occurrenceId = ride?.occurrenceId != null ? String(ride.occurrenceId).trim() : '';
+		return occurrenceId ? `${base}?occurrenceId=${encodeURIComponent(occurrenceId)}` : base;
+	}
+
+	/**
 	 * @param {number} value
 	 */
 	function formatStatNumber(value) {
@@ -1589,7 +1598,7 @@
 										{@const mobileTzBadge = rideTimezoneBadge(ride)}
 										<a
 											class="group bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 flex-wrap items-center gap-1.5 px-3 py-2 text-xs font-bold transition hover:no-underline"
-											href={`/ride/${ride.slug}`}
+											href={rideCalendarHref(ride)}
 										>
 											<span
 												class="text-primary-500 group-hover:text-surface-950 shrink-0 font-black tabular-nums"
@@ -1651,7 +1660,7 @@
 														{@const chipTzBadge = rideTimezoneBadge(ride)}
 														<a
 															class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
-															href={`/ride/${ride.slug}`}
+															href={rideCalendarHref(ride)}
 														>
 															<span class="shrink-0 font-black tabular-nums">
 																{formatRideTime(ride)}
@@ -1674,7 +1683,7 @@
 													itemLabel="rides"
 													hiddenCount={day.items.length - 3}
 													items={day.items.map((ride) => ({
-														href: `/ride/${ride.slug}`,
+														href: rideCalendarHref(ride),
 														title: ride.title,
 														time: formatRideTime(ride),
 														timezoneBadge: rideTimezoneBadge(ride)

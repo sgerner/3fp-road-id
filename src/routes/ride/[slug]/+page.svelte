@@ -5,6 +5,7 @@
 	import { DEFAULT_RIDE_IMAGE_URL, getRideImages } from '#lib/rides/media';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
@@ -92,8 +93,11 @@
 	let localRsvpByOccurrence = $state({});
 	let hasSubmittedGoingRsvp = $state(false);
 	let lastRideId = $state(null);
+	/** @type {string | null} */
+	let lastInitialOccurrenceId = $state(null);
 	let claimLoading = $state(false);
 	let claimError = $state('');
+	/** @type {string | number | null} */
 	let selectedOccurrenceId = $state(null);
 	let visibleOccurrenceCount = $state(5);
 	let nowMs = $state(Date.now());
@@ -106,6 +110,7 @@
 	const OCCURRENCE_BATCH_SIZE = 10;
 
 	const canManage = $derived(Boolean(data?.canManage));
+	const initialOccurrenceId = $derived(safeTrimText(data?.initialOccurrenceId) || null);
 	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
 	const sponsorshipPreviewRequest = $derived(data?.sponsorshipPreviewRequest ?? null);
 	const currentUser = $derived(data?.currentUser ?? null);
@@ -155,12 +160,25 @@
 		return 2 * 6371 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 	}
 
+	const effectiveSelectedOccurrenceId = $derived(selectedOccurrenceId ?? initialOccurrenceId);
 	const selectedOccurrence = $derived(
 		upcomingOccurrences.find(
-			(occurrence) => String(occurrence.id) === String(selectedOccurrenceId)
+			(occurrence) => String(occurrence.id) === String(effectiveSelectedOccurrenceId)
 		) ??
 			upcomingOccurrences[0] ??
 			null
+	);
+	const selectedOccurrenceIndex = $derived(
+		selectedOccurrence
+			? upcomingOccurrences.findIndex(
+					(occurrence) => String(occurrence.id) === String(selectedOccurrence.id)
+				)
+			: -1
+	);
+	const effectiveVisibleOccurrenceCount = $derived(
+		selectedOccurrenceIndex >= visibleOccurrenceCount
+			? selectedOccurrenceIndex + 1
+			: visibleOccurrenceCount
 	);
 	const selectedTitle = $derived(
 		safeTrimText(selectedOccurrence?.title_override) || safeTrimText(activity?.title) || 'Ride'
@@ -221,7 +239,9 @@
 	const participantListVisible = $derived(
 		canManage || rideDetails?.participant_visibility !== 'private'
 	);
-	const visibleOccurrences = $derived(upcomingOccurrences.slice(0, visibleOccurrenceCount));
+	const visibleOccurrences = $derived(
+		upcomingOccurrences.slice(0, effectiveVisibleOccurrenceCount)
+	);
 	const canClaim = $derived(
 		!isSponsorshipPreview &&
 			Boolean(currentUser?.id) &&
@@ -230,7 +250,11 @@
 	);
 	const isUnclaimed = $derived(!activity?.host_user_id && !activity?.host_group_id);
 	const externalEventUrl = $derived(
-		normalizeExternalRideUrl(rideDetails?.external_event_url ?? ride?.external_event_url) ?? ''
+		normalizeExternalRideUrl(
+			selectedOccurrence?.external_event_url ??
+				rideDetails?.external_event_url ??
+				ride?.external_event_url
+		) ?? ''
 	);
 	const externalGroupUrl = $derived(
 		normalizeExternalRideUrl(
@@ -518,23 +542,42 @@
 
 	$effect(() => {
 		const nextRideId = activity?.id ?? null;
+		const nextInitialOccurrenceId = initialOccurrenceId;
 		if (nextRideId !== lastRideId) {
 			lastRideId = nextRideId;
+			lastInitialOccurrenceId = nextInitialOccurrenceId;
 			localRsvpByOccurrence = {};
 			hasSubmittedGoingRsvp = false;
+			selectedOccurrenceId = nextInitialOccurrenceId;
 			visibleOccurrenceCount = 5;
+			return;
+		}
+		if (nextInitialOccurrenceId !== lastInitialOccurrenceId) {
+			lastInitialOccurrenceId = nextInitialOccurrenceId;
+			if (nextInitialOccurrenceId) {
+				selectedOccurrenceId = nextInitialOccurrenceId;
+			}
 		}
 	});
 
 	$effect(() => {
+		const currentId = selectedOccurrenceId ?? initialOccurrenceId;
 		if (
-			upcomingOccurrences.some(
-				(occurrence) => String(occurrence.id) === String(selectedOccurrenceId)
-			)
+			currentId &&
+			upcomingOccurrences.some((occurrence) => String(occurrence.id) === String(currentId))
 		) {
+			if (selectedOccurrenceId !== currentId) {
+				selectedOccurrenceId = currentId;
+			}
 			return;
 		}
 		selectedOccurrenceId = upcomingOccurrences[0]?.id ?? null;
+	});
+
+	$effect(() => {
+		if (selectedOccurrenceIndex >= visibleOccurrenceCount) {
+			visibleOccurrenceCount = selectedOccurrenceIndex + 1;
+		}
 	});
 
 	$effect(() => {
@@ -625,6 +668,20 @@
 		);
 	}
 
+	function selectOccurrence(occurrenceId) {
+		selectedOccurrenceId = occurrenceId;
+		if (typeof window === 'undefined' || !occurrenceId) return;
+		const nextUrl = new URL(window.location.href);
+		if (nextUrl.searchParams.get('occurrenceId') === String(occurrenceId)) return;
+		nextUrl.searchParams.set('occurrenceId', String(occurrenceId));
+		const relativeUrl = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+		try {
+			replaceState(relativeUrl, { ...page.state });
+		} catch {
+			window.history?.replaceState?.(window.history.state, '', relativeUrl);
+		}
+	}
+
 	function selectedOccurrenceCalendarLinks() {
 		if (
 			isSponsorshipPreview ||
@@ -635,10 +692,14 @@
 		}
 		const origin = page?.url?.origin || '';
 		const slug = activity?.slug || '';
-		const rideUrl = origin && slug ? `${origin}/ride/${encodeURIComponent(slug)}` : '';
+		const calendarSlug = selectedOccurrence?.source_slug || slug;
+		const rideUrl =
+			origin && slug
+				? `${origin}/ride/${encodeURIComponent(slug)}${selectedOccurrence?.id ? `?occurrenceId=${encodeURIComponent(selectedOccurrence.id)}` : ''}`
+				: '';
 		const icsUrl =
-			origin && slug && selectedOccurrence?.id
-				? `${origin}/api/calendar/rides/${encodeURIComponent(slug)}?occurrenceId=${encodeURIComponent(selectedOccurrence.id)}`
+			origin && calendarSlug && selectedOccurrence?.id
+				? `${origin}/api/calendar/rides/${encodeURIComponent(calendarSlug)}?occurrenceId=${encodeURIComponent(selectedOccurrence.id)}`
 				: '';
 		const finishLocation = eventLocation(selectedEndLocationName, selectedEndLocationAddress);
 		const calendarDescription = [
@@ -668,10 +729,11 @@
 	async function submitRsvp(status) {
 		if (!selectedOccurrence?.id) return;
 		const targetOccurrenceId = String(selectedOccurrence.id);
+		const targetRideId = selectedOccurrence.activity_event_id || activity.id;
 		rsvpLoadingId = selectedOccurrence.id;
 		rsvpError = '';
 		try {
-			const response = await fetch(`/api/rides/${activity.id}/rsvp`, {
+			const response = await fetch(`/api/rides/${targetRideId}/rsvp`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
@@ -1472,7 +1534,7 @@
 											: 'text-surface-50 hover:bg-surface-900'
 									}`}
 									aria-pressed={isSelected}
-									onclick={() => (selectedOccurrenceId = occurrence.id)}
+									onclick={() => selectOccurrence(occurrence.id)}
 								>
 									{@render occurrenceRowContent(occurrence, i, isSelected)}
 								</button>
@@ -1494,7 +1556,7 @@
 								onclick={() =>
 									(visibleOccurrenceCount = Math.min(
 										upcomingOccurrences.length,
-										visibleOccurrenceCount + OCCURRENCE_BATCH_SIZE
+										effectiveVisibleOccurrenceCount + OCCURRENCE_BATCH_SIZE
 									))}
 							>
 								Show more dates

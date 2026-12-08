@@ -2,7 +2,11 @@ import { eventLocation } from '#lib/calendar/links.js';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
-import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
+import {
+	buildRideSeriesKey,
+	projectLoadedRideRecord,
+	sanitizeCoordinatePair
+} from '#lib/server/rideReadProjection.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
 import {
 	createRequestSupabaseClient,
@@ -913,6 +917,21 @@ function buildRsvpSummary(rsvp) {
 	};
 }
 
+function projectPublicParticipantRow(rsvp) {
+	return {
+		id: rsvp.id,
+		activity_occurrence_id: rsvp.activity_occurrence_id,
+		status: 'going',
+		participant_name:
+			rsvp.participant_name?.trim() &&
+			!rsvp.participant_name.includes('@') &&
+			rsvp.participant_name.trim() !== rsvp.participant_phone?.trim()
+				? rsvp.participant_name
+				: 'Rider',
+		created_at: rsvp.created_at
+	};
+}
+
 async function loadRideRsvps(supabase, activityId, { privateRsvps, rsvpViewerId }) {
 	const query = () =>
 		supabase
@@ -931,24 +950,198 @@ async function loadRideRsvps(supabase, activityId, { privateRsvps, rsvpViewerId 
 	if (published.error) return published;
 
 	const rows = new Map(
-		asArray(published.data).map((rsvp) => [
-			rsvp.id,
-			{
-				id: rsvp.id,
-				activity_occurrence_id: rsvp.activity_occurrence_id,
-				status: 'going',
-				participant_name:
-					rsvp.participant_name?.trim() &&
-					!rsvp.participant_name.includes('@') &&
-					rsvp.participant_name.trim() !== rsvp.participant_phone?.trim()
-						? rsvp.participant_name
-						: 'Rider',
-				created_at: rsvp.created_at
-			}
-		])
+		asArray(published.data).map((rsvp) => [rsvp.id, projectPublicParticipantRow(rsvp)])
 	);
 	for (const rsvp of asArray(own.data)) rows.set(rsvp.id, rsvp);
 	return { data: [...rows.values()], error: null };
+}
+
+async function loadSiblingSeriesRsvps(supabase, siblingEntries, { privateRsvps, rsvpViewerId }) {
+	if (!siblingEntries.length) return { data: [], error: null };
+	const siblingIds = siblingEntries.map((entry) => entry.event.id);
+
+	if (privateRsvps) {
+		return supabase
+			.from('activity_rsvps')
+			.select('*')
+			.in('activity_event_id', siblingIds)
+			.order('created_at', { ascending: true });
+	}
+	if (rsvpViewerId === undefined) return { data: [], error: null };
+
+	const localRsvpSiblingIds = siblingEntries
+		.filter((entry) => !entry.external_event_url)
+		.map((entry) => entry.event.id);
+	if (!localRsvpSiblingIds.length) return { data: [], error: null };
+
+	const [publishedResults, ownResult] = await Promise.all([
+		Promise.all(
+			localRsvpSiblingIds.map((siblingId) =>
+				supabase.rpc('list_public_ride_participants', {
+					target_activity_event_id: siblingId
+				})
+			)
+		),
+		rsvpViewerId
+			? supabase
+					.from('activity_rsvps')
+					.select('*')
+					.in('activity_event_id', localRsvpSiblingIds)
+					.eq('user_id', rsvpViewerId)
+					.order('created_at', { ascending: true })
+			: Promise.resolve({ data: [], error: null })
+	]);
+	if (ownResult?.error) return ownResult;
+
+	const rows = new Map();
+	for (const published of publishedResults) {
+		if (published?.error) return published;
+		for (const rsvp of asArray(published?.data)) {
+			rows.set(rsvp.id, projectPublicParticipantRow(rsvp));
+		}
+	}
+	for (const rsvp of asArray(ownResult?.data)) rows.set(rsvp.id, rsvp);
+	return { data: [...rows.values()], error: null };
+}
+
+const SIBLING_EVENT_SELECT = `
+	id,
+	slug,
+	title,
+	description,
+	source_event_id,
+	host_user_id,
+	host_group_id,
+	group:groups(id,slug,name,city,state_region,country),
+	status,
+	timezone,
+	start_location_name,
+	start_location_address,
+	start_latitude,
+	start_longitude,
+	next_occurrence_start
+`;
+
+async function loadCollapsedSeriesSiblings(
+	supabase,
+	{ activity, rideDetails, resolvedExternal, privateRsvps, rsvpViewerId }
+) {
+	const primaryTitle = safeTrim(activity?.title);
+	if (!primaryTitle) return { occurrences: [], rsvps: [] };
+
+	const primarySeriesKey = buildRideSeriesKey({
+		...activity,
+		rideDetails,
+		external_organizer_name: resolvedExternal.external_organizer_name
+	});
+	if (!primarySeriesKey) return { occurrences: [], rsvps: [] };
+
+	const nowMs = Date.now();
+	const nowIso = new Date(nowMs).toISOString();
+
+	let candidateQuery = supabase
+		.from('activity_events')
+		.select(SIBLING_EVENT_SELECT)
+		.eq('activity_type', 'ride')
+		.eq('status', 'published')
+		.eq('title', activity.title);
+	if (typeof candidateQuery.neq === 'function') {
+		candidateQuery = candidateQuery.neq('id', activity.id);
+	}
+	if (typeof candidateQuery.gte === 'function') {
+		candidateQuery = candidateQuery.gte('next_occurrence_start', nowIso);
+	}
+	candidateQuery = candidateQuery.order('next_occurrence_start', { ascending: true });
+
+	const { data: candidateEvents, error: candidateError } = await candidateQuery;
+	if (candidateError) throw candidateError;
+
+	const otherCandidates = asArray(candidateEvents).filter(
+		(candidate) => candidate?.id && String(candidate.id) !== String(activity.id)
+	);
+	if (!otherCandidates.length) return { occurrences: [], rsvps: [] };
+
+	const candidateIds = otherCandidates.map((candidate) => candidate.id);
+	const { data: candidateDetailsRows, error: candidateDetailsError } = await supabase
+		.from('ride_details')
+		.select(
+			'activity_event_id,external_event_url,external_group_url,external_organizer_name,end_location_name,end_location_address'
+		)
+		.in('activity_event_id', candidateIds);
+	if (candidateDetailsError) throw candidateDetailsError;
+
+	const detailsByEventId = new Map(
+		asArray(candidateDetailsRows).map((row) => [String(row.activity_event_id), row])
+	);
+
+	const matchedSiblings = [];
+	for (const candidate of otherCandidates) {
+		const candidateDetails = detailsByEventId.get(String(candidate.id)) ?? null;
+		const candidateExternal = resolveExternalRideMetadata(candidate, candidateDetails);
+		const candidateKey = buildRideSeriesKey({
+			...candidate,
+			rideDetails: candidateDetails,
+			external_organizer_name: candidateExternal.external_organizer_name
+		});
+		if (candidateKey !== primarySeriesKey) continue;
+		matchedSiblings.push({
+			event: candidate,
+			rideDetails: candidateDetails,
+			external_event_url: candidateExternal.external_event_url ?? null
+		});
+	}
+	if (!matchedSiblings.length) return { occurrences: [], rsvps: [] };
+
+	const matchedById = new Map(matchedSiblings.map((entry) => [String(entry.event.id), entry]));
+	const matchedIds = matchedSiblings.map((entry) => entry.event.id);
+
+	let occQuery = supabase
+		.from('activity_occurrences')
+		.select('*')
+		.in('activity_event_id', matchedIds)
+		.eq('status', 'scheduled');
+	if (typeof occQuery.gte === 'function') {
+		occQuery = occQuery.gte('starts_at', nowIso);
+	}
+	occQuery = occQuery.order('starts_at', { ascending: true });
+
+	const [{ data: siblingOccRows, error: siblingOccError }, siblingRsvpsResult] = await Promise.all([
+		occQuery,
+		loadSiblingSeriesRsvps(supabase, matchedSiblings, { privateRsvps, rsvpViewerId })
+	]);
+	if (siblingOccError) throw siblingOccError;
+	if (siblingRsvpsResult?.error) throw siblingRsvpsResult.error;
+
+	const taggedOccurrences = asArray(siblingOccRows)
+		.filter((occ) => {
+			const startsAtMs = Date.parse(occ?.starts_at ?? '');
+			return occ?.status === 'scheduled' && Number.isFinite(startsAtMs) && startsAtMs > nowMs;
+		})
+		.map((occ) => {
+			const sibling = matchedById.get(String(occ.activity_event_id));
+			const siblingEvent = sibling?.event ?? null;
+			const siblingDetails = sibling?.rideDetails ?? null;
+			return {
+				...occ,
+				activity_event_id: occ.activity_event_id ?? siblingEvent?.id ?? activity.id,
+				source_slug: siblingEvent?.slug ?? activity.slug,
+				external_event_url: sibling?.external_event_url ?? null,
+				timezone: occ.timezone || siblingEvent?.timezone || activity.timezone || null,
+				start_location_name: occ.start_location_name || siblingEvent?.start_location_name || null,
+				start_location_address:
+					occ.start_location_address || siblingEvent?.start_location_address || null,
+				start_latitude: occ.start_latitude ?? siblingEvent?.start_latitude ?? null,
+				start_longitude: occ.start_longitude ?? siblingEvent?.start_longitude ?? null,
+				end_location_name: occ.end_location_name || siblingDetails?.end_location_name || null,
+				end_location_address:
+					occ.end_location_address || siblingDetails?.end_location_address || null
+			};
+		});
+
+	return {
+		occurrences: taggedOccurrences,
+		rsvps: asArray(siblingRsvpsResult?.data)
+	};
 }
 
 async function loadRideRecord(
@@ -958,6 +1151,7 @@ async function loadRideRecord(
 		includeTemplates = false,
 		includePrivateProfiles = false,
 		includePrivateRsvps = false,
+		includeSeriesSiblings = true,
 		rsvpViewerId = undefined,
 		serviceSupabase = undefined
 	} = {}
@@ -1043,8 +1237,49 @@ async function loadRideRecord(
 	if (rsvpsError) throw rsvpsError;
 	if (templatesResult?.error) throw templatesResult.error;
 
-	const occurrenceRows = asArray(occurrences);
-	const rsvpRows = asArray(rsvps);
+	const primaryExternal = resolveExternalRideMetadata(activity, rideDetails);
+	const primaryOccurrenceRows = asArray(occurrences).map((occurrence) => ({
+		...occurrence,
+		activity_event_id: occurrence.activity_event_id ?? activity.id,
+		source_slug: activity.slug,
+		external_event_url: primaryExternal.external_event_url ?? null
+	}));
+
+	const shouldAggregateSiblings =
+		includeSeriesSiblings &&
+		!includeTemplates &&
+		activity.status === 'published' &&
+		!recurrenceRule;
+
+	const siblingData = shouldAggregateSiblings
+		? await loadCollapsedSeriesSiblings(supabase, {
+				activity,
+				rideDetails,
+				resolvedExternal: primaryExternal,
+				privateRsvps: includePrivateRsvps || canManageRsvps,
+				rsvpViewerId
+			})
+		: { occurrences: [], rsvps: [] };
+
+	const seenOccurrenceIds = new Set(primaryOccurrenceRows.map((occ) => String(occ.id)));
+	const mergedOccurrenceRows = [
+		...primaryOccurrenceRows,
+		...siblingData.occurrences.filter((occ) => {
+			const idKey = String(occ.id);
+			if (seenOccurrenceIds.has(idKey)) return false;
+			seenOccurrenceIds.add(idKey);
+			return true;
+		})
+	].sort((left, right) => {
+		const leftMs = Date.parse(left?.starts_at ?? '');
+		const rightMs = Date.parse(right?.starts_at ?? '');
+		if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+			return leftMs - rightMs;
+		}
+		return safeTrim(left?.id).localeCompare(safeTrim(right?.id));
+	});
+
+	const rsvpRows = [...asArray(rsvps), ...asArray(siblingData.rsvps)];
 	const rsvpsByOccurrenceId = new Map();
 	for (const rsvp of rsvpRows) {
 		const key = safeTrim(rsvp.activity_occurrence_id);
@@ -1056,7 +1291,7 @@ async function loadRideRecord(
 	const projectedRecord = projectLoadedRideRecord({
 		activity,
 		rideDetails,
-		occurrenceRows,
+		occurrenceRows: mergedOccurrenceRows,
 		rsvpsByOccurrenceId,
 		formatOccurrenceTitle,
 		includeTemplates
@@ -1118,7 +1353,7 @@ export async function loadRideBySlug(supabase, slug, options = {}) {
 }
 
 export async function loadRideById(supabase, id, options = {}) {
-	return loadRideRecord(supabase, { id }, options);
+	return loadRideRecord(supabase, { id }, { includeSeriesSiblings: false, ...options });
 }
 
 /**
