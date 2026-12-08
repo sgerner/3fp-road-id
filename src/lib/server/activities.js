@@ -1,4 +1,5 @@
 import { eventLocation } from '#lib/calendar/links.js';
+import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
 import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
