@@ -114,7 +114,7 @@
 						class="gallery-item"
 						data-scroll-reveal="stagger"
 						style="--stagger: {i}"
-						aria-label={image.title || `View photo ${i + 1}`}
+						aria-label={image.title ? `View photo: ${image.title}` : `View photo ${i + 1}`}
 					>
 						{#if !itemSrc || failedImageUrls[itemSrc]}
 							<div class="gallery-fallback">
@@ -300,6 +300,13 @@
 		overflow: hidden;
 		cursor: pointer;
 		border: 1px solid color-mix(in oklab, var(--color-surface-500) 16%, transparent);
+		transition: border-color 0.2s ease;
+	}
+
+	.gallery-item:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+		border-color: var(--color-primary-500);
 	}
 
 	.gallery-item img {
@@ -309,7 +316,8 @@
 		transition: transform 0.35s ease;
 	}
 
-	.gallery-item:hover img {
+	.gallery-item:hover img,
+	.gallery-item:focus-visible img {
 		transform: scale(1.04);
 	}
 
@@ -325,27 +333,40 @@
 
 	.gallery-overlay {
 		position: absolute;
-		inset: 0;
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.55), transparent 60%);
+		inset-inline: 0;
+		bottom: 0;
+		z-index: 1;
 		display: flex;
 		align-items: flex-end;
 		justify-content: center;
-		padding: 0.9rem;
-		opacity: 0;
-		transition: opacity 0.2s ease;
-	}
-
-	.gallery-item:hover .gallery-overlay {
-		opacity: 1;
+		padding: 0.5rem;
+		pointer-events: none;
 	}
 
 	.gallery-view {
-		font-size: 0.8rem;
+		font-size: 0.75rem;
 		font-weight: 600;
-		color: white;
-		background: rgba(255, 255, 255, 0.2);
-		backdrop-filter: blur(4px);
-		padding: 0.42rem 0.95rem;
+		line-height: 1.2;
+		color: #ffffff;
+		background: rgba(15, 23, 42, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.28);
+		backdrop-filter: blur(6px);
+		-webkit-backdrop-filter: blur(6px);
+		padding: 0.3rem 0.7rem;
 		border-radius: 9999px;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+		white-space: nowrap;
+		max-width: calc(100% - 0.5rem);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transition:
+			background-color 0.2s ease,
+			border-color 0.2s ease;
+	}
+
+	.gallery-item:hover .gallery-view,
+	.gallery-item:focus-visible .gallery-view {
+		background: rgba(15, 23, 42, 0.94);
+		border-color: rgba(255, 255, 255, 0.85);
 	}
 </style>
