@@ -300,7 +300,7 @@ const { buildContactLinks, extractSocialLinks, selectPrimaryCta } =
 	await import('#lib/groups/contactLinks.js');
 const { invalidateMicrositePageCache, loadGroupMicrosite } = await import('./groupSites.js');
 const { loadOwnedGroups } = await import('./sectionNavigation.js');
-const { actions: newGroupActions } = /** @type {any} */ (
+const { actions: newGroupActions, load: loadNewGroupPage } = /** @type {any} */ (
 	await import('../../routes/groups/new/+page.server.js')
 );
 const { actions: presenceActions } = /** @type {any} */ (
@@ -592,7 +592,7 @@ test('sanitizeGroupCoverAlt, resolveGroupCoverAlt, and reserved social link guar
 	);
 });
 
-test('/groups/new action persists sanitized cover_photo_alt in social_links, strips reserved keys in duplicate detection, and preserves AI + social + cover_photo_alt values on 400 and 409 reloads', async () => {
+test('/groups/new action persists only visible fields + coordinates, saves null website_url when blank, skips hidden fields & logo mirroring, and preserves visible + social + cover_photo_alt values on 400 and 409 reloads', async () => {
 	const existingGroup = {
 		id: 'existing-group-1',
 		slug: 'mesa-morning-velo',
@@ -613,6 +613,8 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 
 	/** @type {any} */
 	let createdRpcPayload = null;
+	/** @type {string[]} */
+	const mirroredPaths = [];
 	const db = createMockSupabase(
 		{ groups: [existingGroup] },
 		{
@@ -636,14 +638,22 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 	};
 	mockRuntime.requestSupabase = db;
 	mockRuntime.serviceSupabase = db;
-	mockRuntime.mirrorRemoteImage = async (_client, _remoteUrl, destBasePath) =>
-		`https://ci-placeholder.supabase.co/storage/v1/object/public/storage/${destBasePath}.webp`;
+	mockRuntime.mirrorRemoteImage = async (_client, _remoteUrl, destBasePath) => {
+		mirroredPaths.push(destBasePath);
+		return `https://ci-placeholder.supabase.co/storage/v1/object/public/storage/${destBasePath}.webp`;
+	};
 
 	const baseFields = {
-		ai_instagram: '@mesamorningvelo',
-		ai_facebook: 'https://facebook.com/mesamorningvelo',
-		ai_website: 'https://mesamorningvelo.example.org',
-		suggested_website_url: 'https://mesamorningvelo.example.org',
+		website_url: '',
+		suggested_website_url: 'https://should-never-be-used.example.org',
+		membership_info: 'Hidden AI dues info',
+		specific_meeting_point_address: '123 Hidden Trailhead Rd',
+		service_area_description: 'Hidden service area',
+		activity_frequency: 'Weekly',
+		typical_activity_day_time: 'Saturdays 6am',
+		logo_url: 'https://images.example.org/hidden-logo.png',
+		latitude: '33.415184',
+		longitude: '-111.831472',
 		social_links: JSON.stringify({
 			instagram: 'https://www.instagram.com/mesamorningvelo',
 			facebook: 'https://facebook.com/mesamorningvelo',
@@ -658,31 +668,27 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 		country: 'US'
 	};
 
-	// 1. 400 validation failure (missing required state_region & name) preserves AI inputs, social_links, suggested_website_url, and sanitized cover_photo_alt
+	// 1. 400 validation failure (missing required state_region & name) preserves visible fields, social_links, and sanitized cover_photo_alt
 	const invalidResult = await newGroupActions.default({
 		request: buildFormRequest('https://3fp.org/groups/new', baseFields),
 		cookies: {},
 		getClientAddress: () => '203.0.113.10'
 	});
 	assert.equal(invalidResult.status, 400);
-	assert.equal(invalidResult.data.values.ai_instagram, '@mesamorningvelo');
-	assert.equal(invalidResult.data.values.ai_facebook, 'https://facebook.com/mesamorningvelo');
-	assert.equal(invalidResult.data.values.ai_website, 'https://mesamorningvelo.example.org');
-	assert.equal(
-		invalidResult.data.values.suggested_website_url,
-		'https://mesamorningvelo.example.org'
-	);
+	assert.equal(invalidResult.data.values.website_url, '');
 	assert.ok(
 		invalidResult.data.values.cover_photo_alt.length > 0 &&
 			invalidResult.data.values.cover_photo_alt.length <= 150
 	);
 	const restoredSocials400 = JSON.parse(invalidResult.data.values.social_links);
+	assert.equal(restoredSocials400.instagram, 'https://www.instagram.com/mesamorningvelo');
+	assert.equal(restoredSocials400.facebook, 'https://facebook.com/mesamorningvelo');
 	assert.equal(restoredSocials400.discord, 'https://discord.gg/mesavelo');
 	assert.equal(restoredSocials400.strava, 'https://www.strava.com/clubs/mesavelo');
 	assert.equal(restoredSocials400.cover_photo_alt, invalidResult.data.values.cover_photo_alt);
 	assert.equal('instagram_posts' in restoredSocials400, false);
 
-	// 2. 409 duplicate warning preserves all fields cleanly
+	// 2. 409 duplicate warning preserves all visible fields and social links cleanly
 	const duplicateResult = await newGroupActions.default({
 		request: buildFormRequest('https://3fp.org/groups/new', {
 			...baseFields,
@@ -694,9 +700,6 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 	});
 	assert.equal(duplicateResult.status, 409);
 	assert.equal(duplicateResult.data.needs_duplicate_override, true);
-	assert.equal(duplicateResult.data.values.ai_instagram, '@mesamorningvelo');
-	assert.equal(duplicateResult.data.values.ai_facebook, 'https://facebook.com/mesamorningvelo');
-	assert.equal(duplicateResult.data.values.ai_website, 'https://mesamorningvelo.example.org');
 	assert.equal(
 		duplicateResult.data.values.cover_photo_alt,
 		invalidResult.data.values.cover_photo_alt
@@ -705,7 +708,8 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 	assert.equal(restoredSocials409.discord, 'https://discord.gg/mesavelo');
 	assert.equal(restoredSocials409.cover_photo_alt, invalidResult.data.values.cover_photo_alt);
 
-	// 3. Submitting with allow_duplicate_override=1 creates group via create_group_with_owner with sanitized cover_photo_alt in social_links JSONB
+	// 3. Submitting with allow_duplicate_override=1 persists null website_url (no suggested_website_url fallback),
+	//    drops all hidden AI profile fields, skips logo_url mirroring, and preserves coordinates + sanitized cover_photo_alt
 	await assert.rejects(
 		async () => {
 			await newGroupActions.default({
@@ -726,6 +730,16 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 		}
 	);
 	assert.ok(createdRpcPayload);
+	assert.equal(createdRpcPayload.website_url, null);
+	assert.equal(createdRpcPayload.latitude, 33.415184);
+	assert.equal(createdRpcPayload.longitude, -111.831472);
+	assert.equal('membership_info' in createdRpcPayload, false);
+	assert.equal('specific_meeting_point_address' in createdRpcPayload, false);
+	assert.equal('service_area_description' in createdRpcPayload, false);
+	assert.equal('activity_frequency' in createdRpcPayload, false);
+	assert.equal('typical_activity_day_time' in createdRpcPayload, false);
+	assert.equal('logo_url' in createdRpcPayload, false);
+	assert.deepEqual(mirroredPaths, ['groups/created-group-99/cover']);
 	assert.equal(
 		createdRpcPayload.social_links.cover_photo_alt,
 		invalidResult.data.values.cover_photo_alt
@@ -733,6 +747,50 @@ test('/groups/new action persists sanitized cover_photo_alt in social_links, str
 	assert.ok(createdRpcPayload.social_links.cover_photo_alt.length <= 150);
 	assert.equal(createdRpcPayload.social_links.discord, 'https://discord.gg/mesavelo');
 	assert.equal('instagram_posts' in createdRpcPayload.social_links, false);
+});
+
+test('/groups/new load skips Supabase taxonomy queries when signed out and queries taxonomies when signed in', async () => {
+	/** @type {string[]} */
+	const queriedTables = [];
+	mockRuntime.publicSupabase = {
+		from(/** @type {string} */ table) {
+			queriedTables.push(table);
+			const chain = {
+				select() {
+					return chain;
+				},
+				neq() {
+					return chain;
+				},
+				order() {
+					return Promise.resolve({ data: [{ id: 1, name: `${table}-item` }], error: null });
+				}
+			};
+			return chain;
+		}
+	};
+
+	mockRuntime.session = { accessToken: null, user: null, verified: false };
+	const signedOutData = await loadNewGroupPage({ cookies: {} });
+	assert.deepEqual(signedOutData, {
+		group_types: [],
+		audience_focuses: [],
+		riding_disciplines: [],
+		skill_levels: []
+	});
+	assert.equal(queriedTables.length, 0, 'signed-out load must run zero taxonomy queries');
+
+	mockRuntime.session = {
+		accessToken: 'token-signed-in',
+		user: { id: 'user-owner-1' },
+		verified: true
+	};
+	const signedInData = await loadNewGroupPage({ cookies: {} });
+	assert.equal(queriedTables.length, 4);
+	assert.equal(signedInData.group_types.length, 1);
+	assert.equal(signedInData.audience_focuses.length, 1);
+	assert.equal(signedInData.riding_disciplines.length, 1);
+	assert.equal(signedInData.skill_levels.length, 1);
 });
 
 test('publishGroupPresence saves sanitized cover_photo_alt in groups.social_links and clears cover_photo_alt when clear_cover=1 or no cover exists', async () => {
@@ -1023,8 +1081,28 @@ test('SSR renders custom cover_photo_alt and "{groupName} cover" fallback on /gr
 	}
 });
 
-test('/groups/new SSR places Optional: AI Autofill inside <form method="POST"> before Possible Duplicates and 01 Identity, keeps 02 Cover Photo after 01 Identity, and restores AI + social + cover_photo_alt values on reload', () => {
+test('/groups/new SSR omits hidden AI profile inputs, renders unified Contact & Links on reload, and does not mount <form> when signed out', () => {
 	mockPageState.url = new URL('https://3fp.org/groups/new');
+
+	const signedOutRendered = render(NewGroupPage, {
+		props: {
+			data: {
+				groupsNavUser: null,
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: []
+			},
+			form: null
+		}
+	});
+	assert.match(signedOutRendered.body, /Sign in to add a cycling group/);
+	assert.match(signedOutRendered.body, /Browse groups/);
+	assert.equal(
+		signedOutRendered.body.includes('<form'),
+		false,
+		'signed-out /groups/new must not mount <form> in the DOM'
+	);
 
 	const rendered = render(NewGroupPage, {
 		props: {
@@ -1056,14 +1134,12 @@ test('/groups/new SSR places Optional: AI Autofill inside <form method="POST"> b
 					city: 'Mesa',
 					state_region: 'AZ',
 					country: 'US',
-					ai_instagram: '@mesamorningvelo',
-					ai_facebook: 'https://facebook.com/mesamorningvelo',
-					ai_website: 'https://mesamorningvelo.example.org',
-					suggested_website_url: 'https://mesamorningvelo.example.org',
+					website_url: 'https://mesamorningvelo.example.org',
 					cover_photo_url: 'https://cdn.example.org/mesa-cover.webp',
 					cover_photo_alt: 'Morning riders lined up on Main Street in Mesa',
 					social_links: JSON.stringify({
 						instagram: 'https://www.instagram.com/mesamorningvelo',
+						facebook: 'https://facebook.com/mesamorningvelo',
 						discord: 'https://discord.gg/mesavelo',
 						cover_photo_alt: 'Morning riders lined up on Main Street in Mesa'
 					})
@@ -1091,18 +1167,46 @@ test('/groups/new SSR places Optional: AI Autofill inside <form method="POST"> b
 	);
 	assert.ok(identityIdx < coverPhotoIdx, '02 Cover Photo must remain after 01 Identity');
 
-	assert.match(html, /name="ai_instagram"[^>]*value="@mesamorningvelo"/);
-	assert.match(html, /name="ai_facebook"[^>]*value="https:\/\/facebook\.com\/mesamorningvelo"/);
-	assert.match(html, /name="ai_website"[^>]*value="https:\/\/mesamorningvelo\.example\.org"/);
-	assert.match(
-		html,
-		/name="suggested_website_url"[^>]*value="https:\/\/mesamorningvelo\.example\.org"/
-	);
+	for (const removedName of [
+		'suggested_website_url',
+		'membership_info',
+		'specific_meeting_point_address',
+		'service_area_description',
+		'activity_frequency',
+		'typical_activity_day_time',
+		'logo_url',
+		'ai_instagram',
+		'ai_facebook',
+		'ai_website'
+	]) {
+		assert.equal(
+			html.includes(`name="${removedName}"`),
+			false,
+			`expected removed input name="${removedName}" to be absent from /groups/new`
+		);
+	}
+
+	assert.match(html, /name="website_url"[^>]*value="https:\/\/mesamorningvelo\.example\.org"/);
 	assert.match(
 		html,
 		/name="cover_photo_alt"[^>]*value="Morning riders lined up on Main Street in Mesa"/
 	);
 	assert.match(html, /name="social_links"[^>]*discord\.gg\/mesavelo/);
+	assert.match(html, /data-social-row="instagram"/);
+	assert.match(html, /data-social-row="facebook"/);
+	assert.match(html, /data-social-row="discord"/);
+});
+
+test('/api/ai/enrich-group supports optional scope="create" while keeping full schema default', () => {
+	const enrichSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/api/ai/enrich-group/+server.js'),
+		'utf8'
+	);
+	assert.match(enrichSource, /function normalizeEnrichScope/);
+	assert.match(enrichSource, /CREATE_EXCLUDED_FIELDS/);
+	assert.match(enrichSource, /CREATE_RESPONSE_SCHEMA/);
+	assert.match(enrichSource, /CREATE_NARRATIVE_RESPONSE_SCHEMA/);
+	assert.match(enrichSource, /scope !== 'create' && fields\.logo_url/);
 });
 
 test('unpublished non-flagship microsite throws HTTP 404 while unpublished flagship /3feetplease returns HTTP 200', async () => {
