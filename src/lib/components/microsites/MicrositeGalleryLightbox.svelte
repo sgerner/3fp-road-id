@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconImage from '@lucide/svelte/icons/image';
@@ -13,6 +13,23 @@
 	let imageIndex = $state(0);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
+	/** @type {(() => void) | null} */
+	let restoreDocumentOverflow = null;
+
+	function lockDocumentScroll() {
+		if (restoreDocumentOverflow || typeof document === 'undefined') return;
+		const root = document.documentElement;
+		const previousOverflow = root.style.overflow;
+		root.style.overflow = 'hidden';
+		restoreDocumentOverflow = () => {
+			root.style.overflow = previousOverflow;
+			restoreDocumentOverflow = null;
+		};
+	}
+
+	function unlockDocumentScroll() {
+		restoreDocumentOverflow?.();
+	}
 
 	function markImageFailed(url) {
 		if (!url || failedImageUrls[url]) return;
@@ -32,12 +49,27 @@
 
 	onMount(() => {
 		imageIndex = Math.max(0, Math.min(startIndex, images.length - 1));
+		lockDocumentScroll();
 		dialog?.showModal();
 		closeButton?.focus();
 	});
 
+	onDestroy(() => {
+		unlockDocumentScroll();
+	});
+
 	function closeLightbox() {
 		if (dialog?.open) dialog.close();
+		unlockDocumentScroll();
+	}
+
+	function handleDialogCancel() {
+		unlockDocumentScroll();
+	}
+
+	function handleDialogClose() {
+		unlockDocumentScroll();
+		onClose();
 	}
 
 	function previousImage() {
@@ -66,7 +98,8 @@
 	bind:this={dialog}
 	class="lightbox-dialog"
 	aria-label={images[imageIndex]?.title || 'Photo viewer'}
-	onclose={onClose}
+	oncancel={handleDialogCancel}
+	onclose={handleDialogClose}
 	onkeydown={handleKeydown}
 	onclick={(event) => {
 		if (event.target === dialog) closeLightbox();
@@ -145,6 +178,10 @@
 </dialog>
 
 <style>
+	:global(html:has(.lightbox-dialog[open])) {
+		overflow: hidden;
+	}
+
 	.lightbox-dialog {
 		position: fixed;
 		inset: 0;
@@ -158,6 +195,7 @@
 		margin: auto;
 		padding: 0.35rem;
 		overflow: hidden;
+		overscroll-behavior: contain;
 		border: 0;
 		background: transparent;
 		color: inherit;
