@@ -1025,6 +1025,44 @@
 	const receiptFileAccept =
 		'image/jpeg,image/png,image/webp,application/pdf,text/plain,text/csv,.txt,.csv';
 
+	const reportVisibilityOptions = [
+		{
+			key: 'activity',
+			name: 'showActivity',
+			shortLabel: 'Activity',
+			fullLabel: 'Activity report',
+			defaultChecked: true
+		},
+		{
+			key: 'position',
+			name: 'showPosition',
+			shortLabel: 'Position',
+			fullLabel: 'Position report',
+			defaultChecked: true
+		},
+		{
+			key: 'budgets',
+			name: 'showBudgets',
+			shortLabel: 'Budgets',
+			fullLabel: 'Budgets',
+			defaultChecked: false
+		},
+		{
+			key: 'cash',
+			name: 'showCash',
+			shortLabel: 'Cash totals',
+			fullLabel: 'Cash totals',
+			defaultChecked: true
+		},
+		{
+			key: 'notes',
+			name: 'showNotes',
+			shortLabel: 'Notes',
+			fullLabel: 'Notes',
+			defaultChecked: true
+		}
+	];
+
 	function receiptViewHref(receiptId) {
 		return `/api/groups/${encodeURIComponent(groupSlug)}/accounting/receipts/${encodeURIComponent(receiptId)}`;
 	}
@@ -1461,6 +1499,104 @@
 			?.name ?? 'Group'}</title
 	>
 </svelte:head>
+
+{#snippet entryDateField()}
+	<label class="label">
+		<span class="text-surface-700-300 text-xs font-semibold">Date</span>
+		<input class="input preset-tonal-surface" type="date" name="entryDate" value={today} required />
+	</label>
+{/snippet}
+
+{#snippet currencyAmountField(label = 'Amount', min = '0.01')}
+	<label class="label">
+		<span class="text-surface-700-300 text-xs font-semibold">{label}</span>
+		<div class="relative">
+			<span class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
+				>{currencySymbol()}</span
+			>
+			<input
+				class="input preset-tonal-surface pl-7"
+				type="number"
+				step="0.01"
+				{min}
+				name="amount"
+				placeholder="0.00"
+				required
+			/>
+		</div>
+	</label>
+{/snippet}
+
+{#snippet accountSelectField(label, name, options, required = false, selectedIndex = -1)}
+	<label class="label">
+		<span class="text-surface-700-300 text-xs font-semibold">{label}</span>
+		<select class="select preset-tonal-surface" {name} {required}>
+			{#each options as account, index}
+				<option value={account.id} selected={selectedIndex === index}>{account.name}</option>
+			{/each}
+		</select>
+	</label>
+{/snippet}
+
+{#snippet visibilityCheckboxes(containerClass, labelVariant = 'short')}
+	<div class={containerClass}>
+		{#each reportVisibilityOptions as option (option.name)}
+			<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
+				<input
+					class="checkbox"
+					type="checkbox"
+					name={option.name}
+					checked={option.defaultChecked
+						? visibility[option.key] !== false
+						: visibility[option.key] === true}
+				/>
+				<span>{labelVariant === 'full' ? option.fullLabel : option.shortLabel}</span>
+			</label>
+		{/each}
+	</div>
+{/snippet}
+
+{#snippet receiptLinks(items, linkClass = '')}
+	{#each items as receipt (receipt.id)}
+		<a
+			class={`text-primary-600-300 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline ${linkClass}`.trim()}
+			href={receiptViewHref(receipt.id)}
+			target="_blank"
+			rel="noreferrer"
+			title={`View ${receipt.file_name}`}
+		>
+			<IconReceipt class="h-3.5 w-3.5 shrink-0" />
+			<span class="truncate">{receipt.file_name}</span>
+		</a>
+	{/each}
+{/snippet}
+
+{#snippet inlineReceiptUploader(containerClass, uploading, disabled, description)}
+	<div class={containerClass}>
+		<label class="label min-w-0 flex-1">
+			<span class="text-surface-700-300 text-xs font-semibold"
+				>Receipt · PDF, JPG, PNG, WebP, text, or CSV · up to 10 MB</span
+			>
+			<input
+				class="input preset-tonal-surface text-xs"
+				type="file"
+				name="receipt"
+				accept={receiptFileAccept}
+				required
+			/>
+		</label>
+		<button
+			class="btn btn-sm preset-filled-primary-500 font-semibold"
+			name="attachReceipt"
+			type="submit"
+			formaction="?/attachReceipt"
+			formenctype="multipart/form-data"
+			{disabled}
+		>
+			{uploading ? 'Attaching…' : 'Attach'}<span class="sr-only">, receipt for {description}</span>
+		</button>
+	</div>
+{/snippet}
 
 <div class="space-y-6 pb-8">
 	{#if form?.accounting_error || data.accounting_error}
@@ -1914,44 +2050,14 @@
 				<input type="hidden" name="flow" value={moneyFlow} />
 
 				<div class="grid gap-4 sm:grid-cols-2">
-					<label class="label">
-						<span class="text-surface-700-300 text-xs font-semibold">Date</span>
-						<input
-							class="input preset-tonal-surface"
-							type="date"
-							name="entryDate"
-							value={today}
-							required
-						/>
-					</label>
-					<label class="label">
-						<span class="text-surface-700-300 text-xs font-semibold">Amount</span>
-						<div class="relative">
-							<span
-								class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
-								>{currencySymbol()}</span
-							>
-							<input
-								class="input preset-tonal-surface pl-7"
-								type="number"
-								step="0.01"
-								min="0.01"
-								name="amount"
-								placeholder="0.00"
-								required
-							/>
-						</div>
-					</label>
-					<label class="label">
-						<span class="text-surface-700-300 text-xs font-semibold"
-							>{moneyFlow === 'income' ? 'Where did it land?' : 'Which account paid?'}</span
-						>
-						<select class="select preset-tonal-surface" name="cashAccountId" required>
-							{#each cashAccounts as account}
-								<option value={account.id}>{account.name}</option>
-							{/each}
-						</select>
-					</label>
+					{@render entryDateField()}
+					{@render currencyAmountField()}
+					{@render accountSelectField(
+						moneyFlow === 'income' ? 'Where did it land?' : 'Which account paid?',
+						'cashAccountId',
+						cashAccounts,
+						true
+					)}
 					<label class="label">
 						<span class="text-surface-700-300 text-xs font-semibold">Category</span>
 						<select class="select preset-tonal-surface" name="categoryAccountId" required>
@@ -1983,7 +2089,7 @@
 							class="input preset-tonal-surface file:bg-surface-500/10 file:text-surface-700 hover:file:bg-surface-500/20 file:mr-4 file:rounded-md file:border-0 file:px-3 file:py-1 file:text-xs file:font-semibold"
 							type="file"
 							name="receipt"
-							accept="image/*,.pdf,.txt,.csv"
+							accept={receiptFileAccept}
 						/>
 					</label>
 				</div>
@@ -2019,40 +2125,9 @@
 					/>
 					<div class="space-y-4">
 						<input type="hidden" name="entryDate" value={today} />
-						<label class="label">
-							<span class="text-surface-700-300 text-xs font-semibold">From</span>
-							<select class="select preset-tonal-surface" name="fromAccountId">
-								{#each cashAccounts as account}
-									<option value={account.id}>{account.name}</option>
-								{/each}
-							</select>
-						</label>
-						<label class="label">
-							<span class="text-surface-700-300 text-xs font-semibold">To</span>
-							<select class="select preset-tonal-surface" name="toAccountId">
-								{#each cashAccounts as account, index}
-									<option value={account.id} selected={index === 1}>{account.name}</option>
-								{/each}
-							</select>
-						</label>
-						<label class="label">
-							<span class="text-surface-700-300 text-xs font-semibold">Amount</span>
-							<div class="relative">
-								<span
-									class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
-									>{currencySymbol()}</span
-								>
-								<input
-									class="input preset-tonal-surface pl-7"
-									type="number"
-									step="0.01"
-									min="0.01"
-									name="amount"
-									placeholder="0.00"
-									required
-								/>
-							</div>
-						</label>
+						{@render accountSelectField('From', 'fromAccountId', cashAccounts)}
+						{@render accountSelectField('To', 'toAccountId', cashAccounts, false, 1)}
+						{@render currencyAmountField()}
 						<input type="hidden" name="description" value="Transfer" />
 						<button
 							class="btn preset-outlined-primary-500 flex w-full items-center justify-center gap-2 font-bold"
@@ -2085,32 +2160,12 @@
 					/>
 					<div class="space-y-4">
 						<input type="hidden" name="entryDate" value={today} />
-						<label class="label">
-							<span class="text-surface-700-300 text-xs font-semibold">Account</span>
-							<select class="select preset-tonal-surface" name="accountId">
-								{#each cashAccounts.filter((account) => account.kind === 'asset') as account}
-									<option value={account.id}>{account.name}</option>
-								{/each}
-							</select>
-						</label>
-						<label class="label">
-							<span class="text-surface-700-300 text-xs font-semibold">Amount</span>
-							<div class="relative">
-								<span
-									class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
-									>{currencySymbol()}</span
-								>
-								<input
-									class="input preset-tonal-surface pl-7"
-									type="number"
-									step="0.01"
-									min="0.01"
-									name="amount"
-									placeholder="0.00"
-									required
-								/>
-							</div>
-						</label>
+						{@render accountSelectField(
+							'Account',
+							'accountId',
+							cashAccounts.filter((account) => account.kind === 'asset')
+						)}
+						{@render currencyAmountField()}
 						<button class="btn preset-outlined-surface-500 w-full font-semibold" type="submit">
 							Save Starting Balance
 						</button>
@@ -2374,24 +2429,7 @@
 							{/each}
 						</select>
 					</label>
-					<label class="label">
-						<span class="text-surface-700-300 text-xs font-semibold">Fiscal-year limit</span>
-						<div class="relative">
-							<span
-								class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
-								>{currencySymbol()}</span
-							>
-							<input
-								class="input preset-tonal-surface pl-7"
-								type="number"
-								step="0.01"
-								min="0"
-								name="amount"
-								placeholder="0.00"
-								required
-							/>
-						</div>
-					</label>
+					{@render currencyAmountField('Fiscal-year limit', '0')}
 					<label class="label">
 						<span class="text-surface-700-300 text-xs font-semibold">Notes</span>
 						<textarea
@@ -2848,55 +2886,10 @@
 					<span class="text-surface-700-300 text-xs font-semibold"
 						>Snapshot Visibility Settings</span
 					>
-					<div
-						class="bg-surface-500/5 border-surface-500/5 flex flex-wrap gap-x-6 gap-y-2 rounded-xl border p-4"
-					>
-						<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-							<input
-								class="checkbox"
-								type="checkbox"
-								name="showActivity"
-								checked={visibility.activity !== false}
-							/>
-							<span>Activity</span>
-						</label>
-						<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-							<input
-								class="checkbox"
-								type="checkbox"
-								name="showPosition"
-								checked={visibility.position !== false}
-							/>
-							<span>Position</span>
-						</label>
-						<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-							<input
-								class="checkbox"
-								type="checkbox"
-								name="showBudgets"
-								checked={visibility.budgets === true}
-							/>
-							<span>Budgets</span>
-						</label>
-						<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-							<input
-								class="checkbox"
-								type="checkbox"
-								name="showCash"
-								checked={visibility.cash !== false}
-							/>
-							<span>Cash totals</span>
-						</label>
-						<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-							<input
-								class="checkbox"
-								type="checkbox"
-								name="showNotes"
-								checked={visibility.notes !== false}
-							/>
-							<span>Notes</span>
-						</label>
-					</div>
+					{@render visibilityCheckboxes(
+						'bg-surface-500/5 border-surface-500/5 flex flex-wrap gap-x-6 gap-y-2 rounded-xl border p-4',
+						'short'
+					)}
 				</div>
 				<label class="label">
 					<span class="text-surface-700-300 text-xs font-semibold">Notes</span>
@@ -3353,18 +3346,7 @@
 											</div>
 											{#if (entry.receipts ?? []).length > 0}
 												<div class="flex flex-wrap gap-x-3 gap-y-1">
-													{#each entry.receipts as receipt (receipt.id)}
-														<a
-															class="text-primary-600-300 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline"
-															href={receiptViewHref(receipt.id)}
-															target="_blank"
-															rel="noreferrer"
-															title={`View ${receipt.file_name}`}
-														>
-															<IconReceipt class="h-3.5 w-3.5 shrink-0" />
-															<span class="truncate">{receipt.file_name}</span>
-														</a>
-													{/each}
+													{@render receiptLinks(entry.receipts)}
 												</div>
 											{/if}
 											{#if entry.status === 'posted'}
@@ -3383,35 +3365,12 @@
 												</div>
 											{/if}
 											{#if receiptUploadEntryId === entry.id}
-												<div
-													class="bg-surface-500/5 border-surface-500/10 flex flex-wrap items-end gap-2 rounded-lg border p-2"
-												>
-													<label class="label min-w-0 flex-1">
-														<span class="text-surface-700-300 text-xs font-semibold"
-															>Receipt · PDF, JPG, PNG, WebP, text, or CSV · up to 10 MB</span
-														>
-														<input
-															class="input preset-tonal-surface text-xs"
-															type="file"
-															name="receipt"
-															accept={receiptFileAccept}
-															required
-														/>
-													</label>
-													<button
-														class="btn btn-sm preset-filled-primary-500 font-semibold"
-														name="attachReceipt"
-														type="submit"
-														formaction="?/attachReceipt"
-														formenctype="multipart/form-data"
-														disabled={isReceiptUploading('entry', entry.id) ||
-															isSavingTransaction(entry.id)}
-													>
-														{isReceiptUploading('entry', entry.id) ? 'Attaching…' : 'Attach'}<span
-															class="sr-only">, receipt for {entry.description}</span
-														>
-													</button>
-												</div>
+												{@render inlineReceiptUploader(
+													'bg-surface-500/5 border-surface-500/10 flex flex-wrap items-end gap-2 rounded-lg border p-2',
+													isReceiptUploading('entry', entry.id),
+													isReceiptUploading('entry', entry.id) || isSavingTransaction(entry.id),
+													entry.description
+												)}
 											{/if}
 										</div>
 									</div>
@@ -4249,18 +4208,7 @@
 										{/if}
 
 										<div class="mb-2 flex flex-wrap items-center gap-2">
-											{#each itemReceipts as receipt (receipt.id)}
-												<a
-													class="text-primary-600-300 inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold underline-offset-2 hover:underline"
-													href={receiptViewHref(receipt.id)}
-													target="_blank"
-													rel="noreferrer"
-													title={`View ${receipt.file_name}`}
-												>
-													<IconReceipt class="h-3.5 w-3.5 shrink-0" />
-													<span class="truncate">{receipt.file_name}</span>
-												</a>
-											{/each}
+											{@render receiptLinks(itemReceipts, 'rounded-md px-1.5 py-1')}
 											<button
 												class="btn btn-sm preset-outlined-surface-500 px-2 py-1 text-xs font-semibold"
 												type="button"
@@ -4275,35 +4223,12 @@
 										</div>
 
 										{#if receiptUploadFeedItemId === item.id}
-											<div
-												class="bg-surface-500/5 border-surface-500/10 mb-3 flex flex-wrap items-end gap-2 rounded-lg border p-3"
-											>
-												<label class="label min-w-0 flex-1">
-													<span class="text-surface-700-300 text-xs font-semibold"
-														>Receipt · PDF, JPG, PNG, WebP, text, or CSV · up to 10 MB</span
-													>
-													<input
-														class="input preset-tonal-surface text-xs"
-														type="file"
-														name="receipt"
-														accept={receiptFileAccept}
-														required
-													/>
-												</label>
-												<button
-													class="btn btn-sm preset-filled-primary-500 font-semibold"
-													name="attachReceipt"
-													type="submit"
-													formaction="?/attachReceipt"
-													formenctype="multipart/form-data"
-													disabled={isReceiptUploading('feed', item.id) ||
-														isPostingFeedItem(item.id)}
-												>
-													{isReceiptUploading('feed', item.id) ? 'Attaching…' : 'Attach'}<span
-														class="sr-only">, receipt for {item.description}</span
-													>
-												</button>
-											</div>
+											{@render inlineReceiptUploader(
+												'bg-surface-500/5 border-surface-500/10 mb-3 flex flex-wrap items-end gap-2 rounded-lg border p-3',
+												isReceiptUploading('feed', item.id),
+												isReceiptUploading('feed', item.id) || isPostingFeedItem(item.id),
+												item.description
+											)}
 										{/if}
 
 										{#if !group.accountId}
@@ -4414,16 +4339,7 @@
 				<input type="hidden" name="linesJson" value={journalJson} />
 
 				<div class="grid gap-4 sm:grid-cols-2">
-					<label class="label">
-						<span class="text-surface-700-300 text-xs font-semibold">Date</span>
-						<input
-							class="input preset-tonal-surface"
-							type="date"
-							name="entryDate"
-							value={today}
-							required
-						/>
-					</label>
+					{@render entryDateField()}
 					<label class="label">
 						<span class="text-surface-700-300 text-xs font-semibold">Description</span>
 						<input
@@ -4614,55 +4530,10 @@
 						<span class="text-surface-700-300 text-xs font-semibold"
 							>Visible Reports by Default</span
 						>
-						<div
-							class="bg-surface-500/5 border-surface-500/5 grid grid-cols-1 gap-x-4 gap-y-2 rounded-xl border p-4 sm:grid-cols-2"
-						>
-							<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-								<input
-									class="checkbox"
-									type="checkbox"
-									name="showActivity"
-									checked={visibility.activity !== false}
-								/>
-								<span>Activity report</span>
-							</label>
-							<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-								<input
-									class="checkbox"
-									type="checkbox"
-									name="showPosition"
-									checked={visibility.position !== false}
-								/>
-								<span>Position report</span>
-							</label>
-							<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-								<input
-									class="checkbox"
-									type="checkbox"
-									name="showBudgets"
-									checked={visibility.budgets === true}
-								/>
-								<span>Budgets</span>
-							</label>
-							<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-								<input
-									class="checkbox"
-									type="checkbox"
-									name="showCash"
-									checked={visibility.cash !== false}
-								/>
-								<span>Cash totals</span>
-							</label>
-							<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-								<input
-									class="checkbox"
-									type="checkbox"
-									name="showNotes"
-									checked={visibility.notes !== false}
-								/>
-								<span>Notes</span>
-							</label>
-						</div>
+						{@render visibilityCheckboxes(
+							'bg-surface-500/5 border-surface-500/5 grid grid-cols-1 gap-x-4 gap-y-2 rounded-xl border p-4 sm:grid-cols-2',
+							'full'
+						)}
 					</div>
 
 					<button
