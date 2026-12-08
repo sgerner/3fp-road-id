@@ -11,7 +11,6 @@
 	/** @type {HTMLButtonElement | null} */
 	let triggerBtnEl = $state(null);
 
-	const buttonBadge = $derived(assistantContext.activeModeMeta?.buttonBadge || 'AI');
 	const triggerSuffix = $derived(getAssistantTriggerSuffix(assistantContext.activeModeMeta));
 
 	async function ensureAssistantLoaded() {
@@ -55,9 +54,7 @@
 				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
 				aria-hidden="true"
 			/>
-			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs"
-				>{buttonBadge}</span
-			>
+			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs">AI</span>
 			<span class="sr-only">{triggerSuffix}</span>
 		</button>
 	</div>

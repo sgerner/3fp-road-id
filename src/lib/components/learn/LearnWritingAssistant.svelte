@@ -11,6 +11,7 @@
 	let {
 		articleId = null,
 		canAsk = false,
+		hasBodyText = null,
 		getContext,
 		getEditor,
 		getSummary = null,
@@ -269,6 +270,7 @@
 			mode: 'learn-write',
 			articleId,
 			canAskSavedArticle: Boolean(canAsk),
+			...(typeof hasBodyText === 'boolean' ? { hasBodyText } : {}),
 			getContext: buildAssistantEditorContext,
 			applyDraft,
 			undoDraft,

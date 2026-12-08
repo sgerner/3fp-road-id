@@ -600,7 +600,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				...(categorySlug ? { categorySlug } : {}),
 				...(categoryName ? { categoryName } : {}),
 				tabLabel: 'Library guide',
-				buttonBadge: 'Guide',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (Library guide)',
 				subtitle: categoryName
 					? `Grounded in Learn · ${categoryName}`
@@ -628,7 +628,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'learn-article',
 				tabLabel: 'This article',
-				buttonBadge: 'Article',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (This article)',
 				subtitle: articleTitle
 					? `Grounded in “${articleTitle}”`
@@ -650,7 +650,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'safety-report',
 				tabLabel: 'Safety report',
-				buttonBadge: 'Report',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (Safety report)',
 				subtitle: topicLabel
 					? `Research review · ${topicLabel}`
@@ -666,7 +666,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'learn-write',
 				tabLabel: 'Article studio',
-				buttonBadge: 'Write',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (Article studio)',
 				subtitle: options.canAskSavedArticle
 					? 'Drafting & takeaway previews · Saved article Q&A available'
@@ -686,7 +686,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'ride-write',
 				tabLabel: 'Ride Muse',
-				buttonBadge: 'Ride AI',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (Ride Muse)',
 				subtitle: 'Co-plan route details, schedule & copy · Preview before applying',
 				placeholder:
@@ -705,7 +705,8 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'volunteer-write',
 				tabLabel: 'Volunteer Muse',
-				buttonBadge: 'Event AI',
+				buttonBadge: 'AI',
+				triggerSuffix: ', open 3FP assistant (Volunteer Muse)',
 				subtitle: 'Co-plan roles, shifts, questions & emails · Preview before applying',
 				placeholder:
 					'We need 20 volunteers for a Saturday morning bike repair clinic with greeting and mechanic shifts…',
@@ -723,7 +724,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 			return {
 				mode: 'group-site-write',
 				tabLabel: 'Website studio',
-				buttonBadge: 'Site AI',
+				buttonBadge: 'AI',
 				triggerSuffix: ', open 3FP assistant (Website studio)',
 				subtitle: 'Update microsite copy, palette & sections · Preview before applying',
 				placeholder: 'Example: Make the homepage warmer and put our weekly rides first…',
@@ -744,7 +745,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 					mode: 'discover',
 					isOpenRide: true,
 					tabLabel: 'Ride guide',
-					buttonBadge: 'Guide',
+					buttonBadge: 'AI',
 					triggerSuffix: ', open 3FP assistant (Ride guide)',
 					subtitle: discovery.subtitle,
 					placeholder: discovery.placeholder,
