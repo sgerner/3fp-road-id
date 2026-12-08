@@ -27,11 +27,33 @@
 
 	const { data, form } = $props();
 	const assistantContext = getAssistantContext();
+	const isProtectedCatalogArticle = $derived(
+		Boolean(/** @type {Record<string, any>} */ (data)?.isProtectedCatalogArticle)
+	);
 	let showVersionHistory = $state(false);
 	let tocExpanded = $state(false);
 	let tocAnnouncement = $state('');
 	let failedCoverUrl = $state('');
 	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function openDiscussionSignIn(event) {
+		event.stopPropagation();
+		if (typeof window === 'undefined') return;
+		const message = isProtectedCatalogArticle
+			? 'Sign in with a registered account to comment on this article.'
+			: 'Sign in with a registered account to comment or edit the article.';
+		window.dispatchEvent(
+			new CustomEvent('open-login', {
+				detail: {
+					returnTo: `/learn/${data.article.slug}#discussion`,
+					message
+				}
+			})
+		);
+	}
 
 	$effect(() => {
 		if (data?.viewingRevision) return;
@@ -799,7 +821,7 @@
 		class="bg-surface-950 border-surface-800 border-t-2 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 	>
 		<div class="mx-auto flex max-w-5xl flex-col gap-8">
-			<details class="border-surface-50 bg-surface-950 border-2">
+			<details id="discussion" class="border-surface-50 bg-surface-950 border-2">
 				<summary
 					class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none flex-wrap items-center justify-between gap-4 px-4 py-5 text-lg font-black uppercase transition sm:px-6 [&::-webkit-details-marker]:hidden"
 				>
@@ -839,8 +861,23 @@
 							</button>
 						</form>
 					{:else}
-						<div class="border-surface-800 text-surface-300 border-2 p-5 text-sm font-medium">
-							Sign in with a registered account to comment or edit the article.
+						<div
+							class="border-surface-800 bg-surface-900/50 text-surface-300 flex flex-col justify-between gap-4 border-2 p-5 text-sm font-medium sm:flex-row sm:items-center"
+						>
+							<p class="m-0">
+								{#if isProtectedCatalogArticle}
+									Sign in with a registered account to comment on this article.
+								{:else}
+									Sign in with a registered account to comment or edit the article.
+								{/if}
+							</p>
+							<button
+								type="button"
+								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 shrink-0 items-center justify-center self-start px-6 py-3 text-xs font-black tracking-[0.18em] uppercase transition sm:self-auto pointer-coarse:min-h-11"
+								onclick={openDiscussionSignIn}
+							>
+								Sign in
+							</button>
 						</div>
 					{/if}
 
