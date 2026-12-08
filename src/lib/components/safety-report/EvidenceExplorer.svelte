@@ -10,12 +10,39 @@
 	} = $props();
 
 	let motionDuration = $state(140);
+	/** @type {HTMLDivElement | undefined} */
+	let chartScrollEl;
+	let chartOverflows = $state(false);
+	let chartAtEnd = $state(false);
+
+	function updateChartOverflow() {
+		if (!chartScrollEl) {
+			chartOverflows = false;
+			chartAtEnd = false;
+			return;
+		}
+		const overflows = chartScrollEl.scrollWidth > chartScrollEl.clientWidth + 1;
+		chartOverflows = overflows;
+		chartAtEnd =
+			!overflows ||
+			chartScrollEl.scrollLeft + chartScrollEl.clientWidth >= chartScrollEl.scrollWidth - 2;
+	}
+
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 		const update = () => (motionDuration = preference.matches ? 0 : 140);
 		update();
 		preference.addEventListener('change', update);
-		return () => preference.removeEventListener('change', update);
+		updateChartOverflow();
+		const observer =
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateChartOverflow) : null;
+		if (observer && chartScrollEl) observer.observe(chartScrollEl);
+		window.addEventListener('resize', updateChartOverflow);
+		return () => {
+			preference.removeEventListener('change', update);
+			observer?.disconnect();
+			window.removeEventListener('resize', updateChartOverflow);
+		};
 	});
 
 	let selected = $state(0);
@@ -258,63 +285,80 @@
 		<select id="interval-outcome" bind:value={selected}>
 			{#each outcomes as item, index (item.label)}<option value={index}>{item.label}</option>{/each}
 		</select>
-		<svg viewBox="0 0 600 150" role="img" aria-labelledby="interval-title interval-desc">
-			<title id="interval-title">{current.label}: rate ratio {current.estimate.toFixed(2)}</title>
-			<desc id="interval-desc"
-				>The 95 percent confidence interval runs from {current.low.toFixed(2)} to {current.high.toFixed(
-					2
-				)}. The reference value for equal rates is 1.</desc
-			>
-			<line x1="48" y1="95" x2="552" y2="95" stroke="currentColor" stroke-width="2" />
-			{#key selected}<g transition:fade={{ duration: motionDuration }}>
-					<line
-						x1={axis(1)}
-						y1="15"
-						x2={axis(1)}
-						y2="103"
-						class="chart-reference"
-						stroke-width="2"
-						stroke-dasharray="5 5"
-					/>
-					<text x={axis(1)} y="13" text-anchor="middle" class="chart-label">Equal rates</text>
-					<line
-						x1={axis(current.low)}
-						y1="60"
-						x2={axis(current.high)}
-						y2="60"
-						class="chart-interval"
-						stroke-width="6"
-					/>
-					<line
-						x1={axis(current.low)}
-						y1="49"
-						x2={axis(current.low)}
-						y2="71"
-						class="chart-interval"
-						stroke-width="3"
-					/>
-					<line
-						x1={axis(current.high)}
-						y1="49"
-						x2={axis(current.high)}
-						y2="71"
-						class="chart-interval"
-						stroke-width="3"
-					/>
-					<circle cx={axis(current.estimate)} cy="60" r="8" class="chart-point" />
-					{#each [0.1, 0.3, 1, 3] as tick (tick)}<line
-							x1={axis(tick)}
-							y1="95"
-							x2={axis(tick)}
-							y2="102"
-							stroke="currentColor"
-						/><text x={axis(tick)} y="122" text-anchor="middle" class="chart-label">{tick}</text
-						>{/each}
-					<text x="300" y="145" text-anchor="middle" class="chart-label"
-						>Rate ratio (log scale)</text
-					>
-				</g>{/key}
-		</svg>
+		<div class="chart-stage">
+			{#if chartOverflows}
+				<div class="chart-cue-row">
+					<span class="swipe-cue" aria-hidden="true">Swipe diagram →</span>
+				</div>
+			{/if}
+			<div class="chart-scroll-wrap">
+				<div class="chart-scroll" bind:this={chartScrollEl} onscroll={updateChartOverflow}>
+					<svg viewBox="0 0 600 150" role="img" aria-labelledby="interval-title interval-desc">
+						<title id="interval-title"
+							>{current.label}: rate ratio {current.estimate.toFixed(2)}</title
+						>
+						<desc id="interval-desc"
+							>The 95 percent confidence interval runs from {current.low.toFixed(2)} to {current.high.toFixed(
+								2
+							)}. The reference value for equal rates is 1.</desc
+						>
+						<line x1="48" y1="95" x2="552" y2="95" stroke="currentColor" stroke-width="2" />
+						{#key selected}<g transition:fade={{ duration: motionDuration }}>
+								<line
+									x1={axis(1)}
+									y1="15"
+									x2={axis(1)}
+									y2="103"
+									class="chart-reference"
+									stroke-width="2"
+									stroke-dasharray="5 5"
+								/>
+								<text x={axis(1)} y="13" text-anchor="middle" class="chart-label">Equal rates</text>
+								<line
+									x1={axis(current.low)}
+									y1="60"
+									x2={axis(current.high)}
+									y2="60"
+									class="chart-interval"
+									stroke-width="6"
+								/>
+								<line
+									x1={axis(current.low)}
+									y1="49"
+									x2={axis(current.low)}
+									y2="71"
+									class="chart-interval"
+									stroke-width="3"
+								/>
+								<line
+									x1={axis(current.high)}
+									y1="49"
+									x2={axis(current.high)}
+									y2="71"
+									class="chart-interval"
+									stroke-width="3"
+								/>
+								<circle cx={axis(current.estimate)} cy="60" r="8" class="chart-point" />
+								{#each [0.1, 0.3, 1, 3] as tick (tick)}<line
+										x1={axis(tick)}
+										y1="95"
+										x2={axis(tick)}
+										y2="102"
+										stroke="currentColor"
+									/><text x={axis(tick)} y="122" text-anchor="middle" class="chart-label"
+										>{tick}</text
+									>{/each}
+								<text x="300" y="145" text-anchor="middle" class="chart-label"
+									>Rate ratio (log scale)</text
+								>
+							</g>{/key}
+					</svg>
+				</div>
+				{#if chartOverflows && !chartAtEnd}
+					<div class="chart-fade" aria-hidden="true"></div>
+				{/if}
+			</div>
+		</div>
 		<p class="result">
 			<strong>Estimate: {current.estimate.toFixed(2)}.</strong> 95% confidence interval: {current.low.toFixed(
 				2
@@ -641,6 +685,8 @@
 		);
 		border-top: 4px solid var(--ee-pink);
 		scroll-margin-top: var(--report-scroll-margin, 140px);
+		min-width: 0;
+		overflow-x: clip;
 	}
 	.interval label {
 		display: block;
@@ -649,12 +695,56 @@
 	.interval select {
 		max-width: 30rem;
 	}
+	.chart-stage {
+		margin: 1rem auto;
+		max-width: 42rem;
+	}
+	.chart-cue-row {
+		display: flex;
+		justify-content: flex-end;
+		margin-bottom: 0.35rem;
+	}
+	.swipe-cue {
+		font-size: 0.76rem;
+		font-weight: 700;
+		color: var(--ee-purple);
+		white-space: nowrap;
+	}
+	.chart-scroll-wrap {
+		position: relative;
+		max-width: 100%;
+	}
+	.chart-scroll {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		max-width: 100%;
+		padding: 0.25rem 0;
+	}
 	.interval svg {
 		display: block;
 		width: 100%;
+		min-width: 460px;
 		max-width: 42rem;
-		margin: 1rem auto;
+		height: auto;
+		margin: 0 auto;
 		overflow: visible;
+	}
+	.chart-fade {
+		pointer-events: none;
+		position: absolute;
+		inset: 0 0 0 auto;
+		width: 2.5rem;
+		background: linear-gradient(
+			to left,
+			var(
+				--report-soft,
+				light-dark(
+					color-mix(in srgb, var(--color-secondary-50) 24%, var(--color-surface-50)),
+					var(--color-surface-900)
+				)
+			),
+			transparent
+		);
 	}
 	.chart-reference {
 		stroke: var(--ee-purple);
@@ -667,7 +757,7 @@
 	}
 	.chart-label {
 		fill: var(--ee-ink);
-		font: 14px sans-serif;
+		font: 16px sans-serif;
 	}
 	.result {
 		font-size: 1.1rem;
