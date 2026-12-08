@@ -447,7 +447,10 @@ test('run-test-tier.mjs deterministically shards suites without overlap and reje
 	assert.deepEqual(parsedSpaceShard.forwardedNodeTestArgs, ['--test-concurrency=1']);
 
 	const allBrowserSuites = partitionTestSuites(ROOT_DIR).browser;
-	assert.ok(allBrowserSuites.length >= 4, 'Expected at least four browser suites to shard');
+	assert.ok(
+		allBrowserSuites.length >= 4,
+		'Expected at least 4 browser suites for 4-way CI sharding'
+	);
 
 	const scriptPath = path.join(ROOT_DIR, 'scripts/run-test-tier.mjs');
 	/** @type {string[][]} */
@@ -499,6 +502,8 @@ test('run-test-tier.mjs deterministically shards suites without overlap and reje
 	assert.equal(repeatedShard2.status, 0, repeatedShard2.stderr);
 	assert.deepEqual(repeatedShard2.stdout.trim().split('\n').filter(Boolean), cliShards[1]);
 
+	const webhookTooMany = partitionTestSuites(ROOT_DIR).webhook.length + 1;
+	const browserTooMany = allBrowserSuites.length + 1;
 	const invalidCases = [
 		{ args: ['browser', '--shard=0/4', '--list'], pattern: /Invalid --shard/ },
 		{ args: ['browser', '--shard=-1/4', '--list'], pattern: /Invalid --shard/ },
@@ -511,14 +516,16 @@ test('run-test-tier.mjs deterministically shards suites without overlap and reje
 			args: ['browser', '--shard=1/4', '--shard=2/4', '--list'],
 			pattern: /Duplicate --shard argument/
 		},
-		{ args: ['webhook', '--shard=3/3', '--list'], pattern: /exceeds available suite count/ },
-		{ args: ['webhook', '--shard=1/3', '--list'], pattern: /exceeds available suite count/ },
 		{
-			args: [
-				'browser',
-				`--shard=${allBrowserSuites.length + 1}/${allBrowserSuites.length + 1}`,
-				'--list'
-			],
+			args: ['webhook', `--shard=${webhookTooMany}/${webhookTooMany}`, '--list'],
+			pattern: /exceeds available suite count/
+		},
+		{
+			args: ['webhook', `--shard=1/${webhookTooMany}`, '--list'],
+			pattern: /exceeds available suite count/
+		},
+		{
+			args: ['browser', `--shard=${browserTooMany}/${browserTooMany}`, '--list'],
 			pattern: /exceeds available suite count/
 		}
 	];
