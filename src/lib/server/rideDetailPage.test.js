@@ -78,6 +78,7 @@ before(async () => {
 			export const goto = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
+			export const replaceState = () => {};
 		`
 	};
 
@@ -1241,6 +1242,9 @@ test('client recurring ride expands Show more dates past 5 occurrences, RSVPs to
 			export const invalidate = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
+			export const replaceState = (url, state) => {
+				window.history.replaceState(state ?? {}, '', url);
+			};
 		`,
 		'virtual:RidePageHost.svelte': `
 			<script>
@@ -1628,4 +1632,338 @@ test('ride manage route redirects with auth=required&returnTo and auth=forbidden
 	assert.match(detailPageSource, /You don't have permission to edit this ride\./);
 	assert.match(detailPageSource, /bg-primary-500 text-surface-950/);
 	assert.match(detailPageSource, /bg-tertiary-500 text-surface-950/);
+});
+
+test('ride calendar links append ?occurrenceId= across mobile rows, desktop chips, and CalendarDayOverflow', () => {
+	const rideIndexSource = readFileSync(resolve(ROOT_DIR, 'src/routes/ride/+page.svelte'), 'utf8');
+	assert.match(rideIndexSource, /function rideCalendarHref\(ride\)/);
+	assert.match(
+		rideIndexSource,
+		/return occurrenceId \? `\$\{base\}\?occurrenceId=\$\{encodeURIComponent\(occurrenceId\)\}` : base;/
+	);
+	const hrefMatches = rideIndexSource.match(/(?:href=\{|href:\s*)rideCalendarHref\(ride\)/g) ?? [];
+	assert.equal(
+		hrefMatches.length,
+		3,
+		'Expected mobile rows, desktop chips, and CalendarDayOverflow to use rideCalendarHref(ride)'
+	);
+
+	// Verify +page.server.js extracts occurrenceId into initialOccurrenceId and isolates sponsorship previews
+	const detailServerSource = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/ride/[slug]/+page.server.js'),
+		'utf8'
+	);
+	assert.match(detailServerSource, /url\?\.searchParams\?\.get\('occurrenceId'\)/);
+	assert.match(detailServerSource, /initialOccurrenceId/);
+	assert.match(detailServerSource, /includeSeriesSiblings:\s*false/);
+
+	// Verify calendar ICS endpoint uses occurrence activity_event_id and source_slug
+	const icsServerSource = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/api/calendar/rides/[slug]/+server.js'),
+		'utf8'
+	);
+	assert.match(
+		icsServerSource,
+		/const eventId = occurrence\?\.activity_event_id \|\| ride\.activity\.id;/
+	);
+	assert.match(
+		icsServerSource,
+		/const eventSlug = occurrence\?\.source_slug \|\| ride\.activity\.slug;/
+	);
+	assert.match(
+		icsServerSource,
+		/uid:\s*`ride-\$\{eventId\}-\$\{occurrence\?\.id \|\| 'default'\}@3fp`/
+	);
+});
+
+test('SSR pre-selects deep-linked initialOccurrenceId beyond index 5, updates per-date external link and sibling .ics URL, and falls back for unknown occurrenceId', async () => {
+	assert.ok(vite, 'Vite server should be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RideDetailPage } = await vite.ssrLoadModule(
+		'/src/routes/ride/[slug]/+page.svelte'
+	);
+
+	const occurrences = Array.from({ length: 8 }, (_, index) => {
+		const start = new Date(Date.now() + (index + 1) * 7 * 86_400_000).toISOString();
+		const end = new Date(Date.now() + (index + 1) * 7 * 86_400_000 + 7_200_000).toISOString();
+		return {
+			id: `occ-series-${index + 1}`,
+			activity_event_id: `event-series-${index + 1}`,
+			source_slug: `meetup-rmcc-${index + 1}`,
+			external_event_url: `https://www.meetup.com/rmcc/events/${1000 + index + 1}/`,
+			status: 'scheduled',
+			starts_at: start,
+			ends_at: end,
+			timezone: 'America/Denver',
+			start_location_name: 'Golden City Hall',
+			start_location_address: '911 10th St, Golden, CO',
+			rsvps: []
+		};
+	});
+
+	const deepLinkedData = {
+		...buildRidePageData({
+			slug: 'meetup-rmcc-1',
+			rideDetails: {
+				external_event_url: 'https://www.meetup.com/rmcc/events/1001/',
+				external_organizer_name: 'RMCC'
+			},
+			occurrences
+		}),
+		initialOccurrenceId: 'occ-series-7'
+	};
+
+	const rendered = render(RideDetailPage, { props: { data: deepLinkedData } });
+	const doc = parseDocument(rendered.body);
+
+	// Auto-expanded past default batch of 5 so the 7th date is rendered and selected
+	const occurrenceButtons = findElements(
+		doc,
+		(el) => el.name === 'button' && 'aria-pressed' in (el.attribs || {})
+	);
+	assert.equal(occurrenceButtons.length, 7);
+	assert.equal(occurrenceButtons[6].attribs['aria-pressed'], 'true');
+	assert.equal(occurrenceButtons[0].attribs['aria-pressed'], 'false');
+
+	// External CTA link reflects the 7th sibling's Meetup URL
+	const meetupLinks = findElements(
+		doc,
+		(el) =>
+			el.name === 'a' &&
+			(el.attribs?.href || '').includes('https://www.meetup.com/rmcc/events/1007/')
+	);
+	assert.ok(meetupLinks.length > 0, 'Expected per-date Meetup URL for selected sibling occurrence');
+
+	// .ics link targets the 7th sibling's source_slug and occurrenceId
+	const icsLinks = findElements(
+		doc,
+		(el) =>
+			el.name === 'a' &&
+			(el.attribs?.href || '').includes(
+				'/api/calendar/rides/meetup-rmcc-7?occurrenceId=occ-series-7'
+			)
+	);
+	assert.ok(icsLinks.length > 0, 'Expected sibling .ics URL with source_slug and occurrenceId');
+
+	// Unknown/expired initialOccurrenceId falls back gracefully to the 1st occurrence (batch of 5)
+	const fallbackData = {
+		...deepLinkedData,
+		initialOccurrenceId: 'occ-expired-999'
+	};
+	const renderedFallback = render(RideDetailPage, { props: { data: fallbackData } });
+	const fallbackDoc = parseDocument(renderedFallback.body);
+	const fallbackButtons = findElements(
+		fallbackDoc,
+		(el) => el.name === 'button' && 'aria-pressed' in (el.attribs || {})
+	);
+	assert.equal(fallbackButtons.length, 5);
+	assert.equal(fallbackButtons[0].attribs['aria-pressed'], 'true');
+});
+
+test('client ride detail preserves deep-linked occurrenceId, updates URL via replaceState on selection, and routes sibling RSVP to owning activity_event_id', async (t) => {
+	const browser = await launchTestChromium();
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-detail-series-'));
+	/** @type {Record<string, string>} */
+	const clientVirtuals = {
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/ride/series-ride-1?occurrenceId=occ-s-7'),
+				params: { slug: 'series-ride-1' },
+				data: {},
+				state: {}
+			};
+		`,
+		'$app/env': `export const browser = true; export const dev = false;`,
+		'$app/env/public': `
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+			export const PUBLIC_SUPABASE_URL = 'http://127.0.0.1:9';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/environment': `export const browser = true; export const dev = false; export const building = false; export const version = 'test';`,
+		'$app/navigation': `
+			export const goto = async () => {};
+			export const invalidate = async () => {};
+			export const invalidateAll = async () => {};
+			export const refreshAll = async () => {};
+			export const replaceState = (url, state) => {
+				window.history.replaceState(state ?? {}, '', url);
+			};
+		`,
+		'virtual:RidePageHost.svelte': `
+			<script>
+				import RidePage from '/src/routes/ride/[slug]/+page.svelte';
+				import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
+				let { data } = $props();
+				const assistantContext = setAssistantContext();
+				assistantContext.setPathname('/ride/series-ride-1');
+			</script>
+			<RidePage {data} />
+		`,
+		'virtual:ride-detail-entry': `
+			import { mount } from 'svelte';
+			import Host from 'virtual:RidePageHost.svelte';
+			mount(Host, {
+				target: document.getElementById('app'),
+				props: { data: window.__RIDE_PAGE_DATA }
+			});
+			window.__RIDE_MOUNTED = true;
+		`
+	};
+
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: { alias: { '#lib': resolve(ROOT_DIR, 'src/lib') } },
+			plugins: [
+				{
+					name: 'ride-detail-series-virtuals',
+					resolveId(id) {
+						return id in clientVirtuals ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in clientVirtuals
+							? clientVirtuals[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-detail-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-detail-series.js',
+						assetFileNames: 'ride-detail-series.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk && jsChunk.type === 'chunk', 'Expected bundled client JS chunk');
+
+		const occurrences = Array.from({ length: 8 }, (_, index) => {
+			const start = new Date(Date.now() + (index + 1) * 7 * 86_400_000).toISOString();
+			const end = new Date(Date.now() + (index + 1) * 7 * 86_400_000 + 7_200_000).toISOString();
+			return {
+				id: `occ-s-${index + 1}`,
+				activity_event_id: `event-s-${index + 1}`,
+				source_slug: `series-ride-${index + 1}`,
+				status: 'scheduled',
+				starts_at: start,
+				ends_at: end,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				rsvps: []
+			};
+		});
+
+		const pageData = {
+			...buildRidePageData({
+				slug: 'series-ride-1',
+				hostUserId: 'host-1',
+				currentUser: { id: 'rider-1', email: 'rider@example.com' },
+				occurrences
+			}),
+			initialOccurrenceId: 'occ-s-7'
+		};
+
+		/** @type {Array<{ url: string; body: any }>} */
+		const rsvpRequests = [];
+		server = createHttpServer((req, res) => {
+			if (req.url === '/ride-detail-series.js') {
+				res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (req.method === 'POST' && req.url?.startsWith('/api/rides/')) {
+				let body = '';
+				req.on('data', (chunk) => (body += chunk));
+				req.on('end', () => {
+					const parsed = JSON.parse(body || '{}');
+					rsvpRequests.push({ url: req.url || '', body: parsed });
+					res.writeHead(200, { 'Content-Type': 'application/json' });
+					res.end(
+						JSON.stringify({
+							data: {
+								id: 'rsvp-sibling-1',
+								user_id: 'rider-1',
+								status: parsed.status || 'going',
+								participant_name: 'Rider'
+							}
+						})
+					);
+				});
+				return;
+			}
+			res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+			res.end(`<!doctype html><html><body><div id="app"></div>
+				<script>window.__RIDE_PAGE_DATA = ${JSON.stringify(pageData)};</script>
+				<script type="module" src="/ride-detail-series.js"></script>
+			</body></html>`);
+		});
+		await new Promise((resolveListen) =>
+			server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		assert.ok(address && typeof address === 'object');
+		const baseUrl = `http://127.0.0.1:${address.port}`;
+
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		await page.goto(`${baseUrl}/ride/series-ride-1?occurrenceId=occ-s-7`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => /** @type {any} */ (window).__RIDE_MOUNTED === true);
+
+		// Deep-linked 7th occurrence is auto-expanded and selected
+		const buttons = page.locator('button[aria-pressed]');
+		assert.equal(await buttons.count(), 7);
+		assert.equal(await buttons.nth(6).getAttribute('aria-pressed'), 'true');
+
+		// Clicking the 3rd occurrence updates URL via replaceState
+		await buttons.nth(2).click();
+		assert.equal(await buttons.nth(2).getAttribute('aria-pressed'), 'true');
+		const updatedSearch = await page.evaluate(() => window.location.search);
+		assert.equal(updatedSearch, '?occurrenceId=occ-s-3');
+
+		// Submitting RSVP targets the 3rd sibling's owning activity_event_id
+		const desktopActions = page.locator('[data-testid="desktop-occurrence-actions"]');
+		await desktopActions.getByRole('button', { name: 'RSVP' }).click();
+		await page.waitForFunction(() => document.body.innerText.includes("You're in"));
+		assert.equal(rsvpRequests.length, 1);
+		assert.equal(rsvpRequests[0].url, '/api/rides/event-s-3/rsvp');
+		assert.deepEqual(rsvpRequests[0].body, { occurrenceId: 'occ-s-3', status: 'going' });
+
+		await context.close();
+	} finally {
+		if (server) {
+			await new Promise((resolveClose) => server?.close(resolveClose));
+		}
+		await browser.close();
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
 });

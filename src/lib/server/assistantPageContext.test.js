@@ -1303,6 +1303,7 @@ const RIDE_TEST_VIRTUAL_MODULES = {
 		export const refreshAll = async () => {};
 		export const afterNavigate = () => {};
 		export const beforeNavigate = () => {};
+		export const replaceState = (url) => window.history.replaceState(window.history.state, '', url);
 	`,
 	'virtual:RideDetailAssistantHost.svelte': `
 		<script>
