@@ -9,9 +9,7 @@ import {
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient.js';
 import {
-	extractLegacyExternalRideMetadata,
 	isValidExternalEventUrlInput,
-	normalizeEmailTemplate,
 	normalizeExternalEventUrl,
 	normalizeRidePayload,
 	resolveExternalRideMetadata,
@@ -20,17 +18,13 @@ import {
 	toNumber,
 	toZonedIso
 } from '#lib/server/ridePayload.js';
-import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones.js';
+import { normalizeTimezone } from '#lib/server/timezones.js';
 
 export {
-	buildOccurrenceSchedule,
-	extractLegacyExternalRideMetadata,
 	isValidExternalEventUrlInput,
-	normalizeEmailTemplate,
 	normalizeExternalEventUrl,
 	normalizeRidePayload,
 	resolveExternalRideMetadata,
-	resolveTimezoneFromCoordinates,
 	toZonedIso
 };
 
@@ -1177,7 +1171,7 @@ export function renderRideEmailTemplate(templateText, context) {
 	return output.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-export function formatRideDateTimeRange(startsAt, endsAt, timezone = 'UTC') {
+function formatRideDateTimeRange(startsAt, endsAt, timezone = 'UTC') {
 	const start = new Date(startsAt);
 	const end = new Date(endsAt);
 	if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {

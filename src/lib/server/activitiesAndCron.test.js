@@ -65,13 +65,13 @@ registerHooks({
 
 const { DEFAULT_RIDE_EMAIL_TEMPLATES } = await import('#lib/rides/constants');
 const {
-	buildOccurrenceSchedule,
 	buildOccurrenceView,
 	loadRideById,
 	loadRideBySlug,
 	maintainRecurringRideOccurrences,
 	syncActivityOccurrences
 } = await import('./activities.js');
+const { buildOccurrenceSchedule } = await import('./rideRecurrence.js');
 const { buildOccurrenceSchedule: buildImportedOccurrenceSchedule } =
 	await import('./ride-imports.js');
 const { buildMicrositeRideWidgetRides, loadAllPublishedRides } = await import('./groupSites.js');
