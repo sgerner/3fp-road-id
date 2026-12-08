@@ -996,6 +996,25 @@ async function auditRouteContrast(page, routePath, colorMode, options = {}) {
 		);
 		await new Promise((resolveFrame) => requestAnimationFrame(() => resolveFrame(undefined)));
 	});
+	// Full-page screenshots do not always paint below-the-fold content until it has been scrolled
+	// into view. Walk the viewport through the page before collecting text and pixels so the audit
+	// sees the rendered content and backgrounds rather than the shell color behind unpainted areas.
+	await page.evaluate(async () => {
+		const root = document.documentElement;
+		const previousScrollBehavior = root.style.scrollBehavior;
+		root.style.scrollBehavior = 'auto';
+		const viewportHeight = window.innerHeight;
+		const documentHeight = root.scrollHeight;
+		if (documentHeight > viewportHeight) {
+			for (let top = 0; top < documentHeight; top += viewportHeight) {
+				window.scrollTo(0, top);
+				await new Promise((resolveFrame) => requestAnimationFrame(() => resolveFrame(undefined)));
+			}
+		}
+		root.style.scrollBehavior = previousScrollBehavior;
+		window.scrollTo(0, 0);
+		await new Promise((resolveFrame) => requestAnimationFrame(() => resolveFrame(undefined)));
+	});
 
 	if (options.screenshotPath) {
 		if (options.screenshotScrollSelector) {
