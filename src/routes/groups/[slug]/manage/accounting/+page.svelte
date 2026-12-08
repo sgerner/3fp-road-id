@@ -2844,9 +2844,9 @@
 						/>
 					</label>
 				</div>
-				<div class="space-y-2">
-					<span class="text-surface-700-300 text-xs font-semibold"
-						>Snapshot Visibility Settings</span
+				<fieldset class="m-0 min-w-0 border-0 p-0">
+					<legend class="text-surface-700-300 mb-2 p-0 text-xs font-semibold"
+						>Snapshot Visibility Settings</legend
 					>
 					<div
 						class="bg-surface-500/5 border-surface-500/5 flex flex-wrap gap-x-6 gap-y-2 rounded-xl border p-4"
@@ -2897,7 +2897,7 @@
 							<span>Notes</span>
 						</label>
 					</div>
-				</div>
+				</fieldset>
 				<label class="label">
 					<span class="text-surface-700-300 text-xs font-semibold">Notes</span>
 					<textarea
@@ -4610,9 +4610,9 @@
 						</select>
 					</label>
 
-					<div class="mt-2 space-y-2">
-						<span class="text-surface-700-300 text-xs font-semibold"
-							>Visible Reports by Default</span
+					<fieldset class="m-0 mt-2 min-w-0 border-0 p-0">
+						<legend class="text-surface-700-300 mb-2 p-0 text-xs font-semibold"
+							>Visible Reports by Default</legend
 						>
 						<div
 							class="bg-surface-500/5 border-surface-500/5 grid grid-cols-1 gap-x-4 gap-y-2 rounded-xl border p-4 sm:grid-cols-2"
@@ -4663,7 +4663,7 @@
 								<span>Notes</span>
 							</label>
 						</div>
-					</div>
+					</fieldset>
 
 					<button
 						class="btn preset-filled-primary-500 mt-2 w-full font-bold sm:w-auto"
