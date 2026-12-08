@@ -289,7 +289,7 @@ begin
 	from public.group_membership_emails e
 	where e.group_id = p_group_id
 		and e.status in ('scheduled', 'sending')
-		and coalesce(e.audience_filters ->> 'sender_domain_id', '') = p_domain_id::text
+		and lower(btrim(coalesce(e.audience_filters ->> 'sender_domain_id', ''))) = lower(p_domain_id::text)
 	limit 1;
 
 	if found then
@@ -414,3 +414,91 @@ grant execute on function public.delete_group_email_sending_domain(
 	uuid,
 	timestamptz
 ) to service_role;
+
+create or replace function public.guard_group_membership_email_active_sender()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+	v_source text := lower(nullif(btrim(coalesce(new.audience_filters ->> 'source', '')), ''));
+	v_sender_domain_id_text text := nullif(
+		btrim(coalesce(new.audience_filters ->> 'sender_domain_id', '')),
+		''
+	);
+	v_old_sender_domain_id_text text := null;
+	v_sender_domain_id uuid;
+	v_sender public.group_email_sending_domains;
+begin
+	-- Only active membership email campaigns ('scheduled' or 'sending') require a valid sender.
+	-- Group update emails (audience_filters->>'source' = 'group_update') use a separate delivery path.
+	if new.status not in ('scheduled', 'sending') or v_source = 'group_update' then
+		return new;
+	end if;
+
+	-- Skip locking and re-checking when an already-active campaign updates non-sender metadata
+	-- (for example, lease renewals updating updated_at while status remains 'sending').
+	if tg_op = 'UPDATE' then
+		v_old_sender_domain_id_text := nullif(
+			btrim(coalesce(old.audience_filters ->> 'sender_domain_id', '')),
+			''
+		);
+		if old.status = new.status
+			and old.group_id = new.group_id
+			and old.status in ('scheduled', 'sending')
+			and lower(coalesce(v_old_sender_domain_id_text, '')) is not distinct from lower(coalesce(v_sender_domain_id_text, '')) then
+			return new;
+		end if;
+	end if;
+
+	-- Coordinate with delete_group_email_sending_domain and other sender mutations using the same
+	-- per-group advisory lock so an active campaign always retains a valid verified sender.
+	perform pg_advisory_xact_lock(
+		hashtextextended('group_email_sending_domains:' || new.group_id::text, 0)
+	);
+
+	if v_sender_domain_id_text is null then
+		raise exception 'Choose a verified sender before scheduling or sending.'
+			using errcode = '22023';
+	end if;
+
+	begin
+		v_sender_domain_id := v_sender_domain_id_text::uuid;
+	exception
+		when invalid_text_representation then
+			raise exception 'Selected sender domain does not belong to this group.'
+				using errcode = '22023';
+	end;
+
+	select *
+	into v_sender
+	from public.group_email_sending_domains d
+	where d.id = v_sender_domain_id
+		and d.group_id = new.group_id
+	for share;
+
+	if not found then
+		raise exception 'Selected sender domain does not belong to this group.'
+			using errcode = '23503';
+	end if;
+
+	if v_sender.ses_verified_for_sending is distinct from true then
+		raise exception 'Selected sender domain is not verified yet.'
+			using errcode = '22023';
+	end if;
+
+	return new;
+end;
+$$;
+
+revoke all on function public.guard_group_membership_email_active_sender()
+	from public, anon, authenticated;
+
+drop trigger if exists trg_guard_group_membership_email_active_sender
+	on public.group_membership_emails;
+
+create trigger trg_guard_group_membership_email_active_sender
+	before insert or update on public.group_membership_emails
+	for each row
+	execute function public.guard_group_membership_email_active_sender();

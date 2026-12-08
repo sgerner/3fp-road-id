@@ -131,7 +131,9 @@ test(
 					body_template text not null,
 					status text not null default 'draft' check (
 						status in ('draft', 'scheduled', 'sending', 'sent', 'cancelled', 'failed')
-					)
+					),
+					scheduled_at timestamptz,
+					updated_at timestamptz not null default timezone('utc', now())
 				);
 
 				create table public.group_email_sending_domains (
@@ -519,6 +521,232 @@ test(
 				),
 				[`${dom2}:true`, `${dom3}:false`].join('\n')
 			);
+
+			// 9. Concurrent scheduling vs deleting the same domain coordinate on the shared advisory lock
+			const domSchedA = '20000000-0000-4000-8000-000000000211';
+			const domSchedB = '20000000-0000-4000-8000-000000000212';
+			const campSchedA = '30000000-0000-4000-8000-000000000311';
+			const campSchedB = '30000000-0000-4000-8000-000000000312';
+			runSync(
+				testDbUrl,
+				`insert into public.group_email_sending_domains (
+					id, group_id, domain, verification_token, mail_from_subdomain, from_name, from_local_part,
+					is_default, status, ses_verified_for_sending, updated_at
+				) values
+					('${domSchedA}', '${group1}', 'sched-a.alpha.example', 'tok_scha_11111111111111111111111', 'mail.sched-a.alpha.example', 'Sched A', 'hello', false, 'verified', true, '2026-12-06T00:00:00Z'),
+					('${domSchedB}', '${group1}', 'sched-b.alpha.example', 'tok_schb_22222222222222222222222', 'mail.sched-b.alpha.example', 'Sched B', 'hello', false, 'verified', true, '2026-12-06T00:00:00Z');
+
+				insert into public.group_membership_emails (
+					id, group_id, campaign_name, audience_filters, subject_template, body_template, status
+				) values
+					('${campSchedA}', '${group1}', 'Race Schedule A', jsonb_build_object('sender_domain_id', '${domSchedA}'), 'Subj A', '<p>Body A</p>', 'draft'),
+					('${campSchedB}', '${group1}', 'Race Schedule B', jsonb_build_object('sender_domain_id', '${domSchedB}'), 'Subj B', '<p>Body B</p>', 'draft');`
+			);
+
+			// 9a. Schedule acquires lock first -> delete waits, sees committed scheduled campaign, returns in_use
+			const [schedFirstRes, deleteSecondRes] = await Promise.all([
+				runConcurrentSql(
+					testDbUrl,
+					`begin;
+					 set local role service_role;
+					 update public.group_membership_emails
+					 set status = 'scheduled',
+					     scheduled_at = timezone('utc', now()) + interval '1 hour',
+					     updated_at = timezone('utc', now())
+					 where id = '${campSchedA}'
+					   and group_id = '${group1}'
+					   and status = 'draft'
+					 returning status;
+					 select pg_sleep(0.25);
+					 commit;`
+				),
+				runConcurrentSql(
+					testDbUrl,
+					`select pg_sleep(0.05);
+					 begin;
+					 set local role service_role;
+					 select public.delete_group_email_sending_domain('${group1}', '${domSchedA}') ->> 'status';
+					 commit;`
+				)
+			]);
+			assert.equal(schedFirstRes.split('\n').filter(Boolean)[0], 'scheduled');
+			assert.equal(deleteSecondRes.split('\n').filter(Boolean)[0], 'in_use');
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select status from public.group_membership_emails where id = '${campSchedA}';`
+				),
+				'scheduled'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select count(*) from public.group_email_sending_domains where id = '${domSchedA}';`
+				),
+				'1',
+				'domain referenced by concurrently scheduled campaign must remain intact'
+			);
+
+			// 9b. Delete acquires lock first -> schedule waits, sees deleted domain, fails and keeps campaign in draft
+			const [deleteFirstRes, schedSecondOutcome] = await Promise.allSettled([
+				runConcurrentSql(
+					testDbUrl,
+					`begin;
+					 set local role service_role;
+					 select public.delete_group_email_sending_domain('${group1}', '${domSchedB}') ->> 'status';
+					 select pg_sleep(0.25);
+					 commit;`
+				),
+				runConcurrentSql(
+					testDbUrl,
+					`select pg_sleep(0.05);
+					 begin;
+					 set local role service_role;
+					 update public.group_membership_emails
+					 set status = 'scheduled',
+					     scheduled_at = timezone('utc', now()) + interval '1 hour',
+					     updated_at = timezone('utc', now())
+					 where id = '${campSchedB}'
+					   and group_id = '${group1}'
+					   and status = 'draft'
+					 returning status;
+					 commit;`
+				)
+			]);
+			assert.equal(deleteFirstRes.status, 'fulfilled');
+			assert.equal(deleteFirstRes.value.split('\n').filter(Boolean)[0], 'deleted');
+			assert.equal(
+				schedSecondOutcome.status,
+				'rejected',
+				'scheduling must fail when the domain was deleted concurrently'
+			);
+			assert.match(schedSecondOutcome.reason.message, /Selected sender domain/);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select status from public.group_membership_emails where id = '${campSchedB}';`
+				),
+				'draft',
+				'campaign whose sender was deleted concurrently must remain draft'
+			);
+
+			// 10. Concurrent transition to sending vs deleting the same domain coordinate on the shared advisory lock
+			const domSendA = '20000000-0000-4000-8000-000000000221';
+			const domSendB = '20000000-0000-4000-8000-000000000222';
+			const campSendA = '30000000-0000-4000-8000-000000000321';
+			const campSendB = '30000000-0000-4000-8000-000000000322';
+			runSync(
+				testDbUrl,
+				`insert into public.group_email_sending_domains (
+					id, group_id, domain, verification_token, mail_from_subdomain, from_name, from_local_part,
+					is_default, status, ses_verified_for_sending, updated_at
+				) values
+					('${domSendA}', '${group1}', 'send-a.alpha.example', 'tok_snda_11111111111111111111111', 'mail.send-a.alpha.example', 'Send A', 'hello', false, 'verified', true, '2026-12-06T00:00:00Z'),
+					('${domSendB}', '${group1}', 'send-b.alpha.example', 'tok_sndb_22222222222222222222222', 'mail.send-b.alpha.example', 'Send B', 'hello', false, 'verified', true, '2026-12-06T00:00:00Z');
+
+				insert into public.group_membership_emails (
+					id, group_id, campaign_name, audience_filters, subject_template, body_template, status
+				) values
+					('${campSendA}', '${group1}', 'Race Send A', jsonb_build_object('sender_domain_id', '${domSendA}'), 'Subj A', '<p>Body A</p>', 'draft'),
+					('${campSendB}', '${group1}', 'Race Send B', jsonb_build_object('sender_domain_id', '${domSendB}'), 'Subj B', '<p>Body B</p>', 'draft');`
+			);
+
+			// 10a. Transition to sending acquires lock first -> delete waits and returns in_use
+			const [sendFirstRes, deleteAfterSendRes] = await Promise.all([
+				runConcurrentSql(
+					testDbUrl,
+					`begin;
+					 set local role service_role;
+					 update public.group_membership_emails
+					 set status = 'sending',
+					     updated_at = timezone('utc', now())
+					 where id = '${campSendA}'
+					   and group_id = '${group1}'
+					   and status = 'draft'
+					 returning status;
+					 select pg_sleep(0.25);
+					 commit;`
+				),
+				runConcurrentSql(
+					testDbUrl,
+					`select pg_sleep(0.05);
+					 begin;
+					 set local role service_role;
+					 select public.delete_group_email_sending_domain('${group1}', '${domSendA}') ->> 'status';
+					 commit;`
+				)
+			]);
+			assert.equal(sendFirstRes.split('\n').filter(Boolean)[0], 'sending');
+			assert.equal(deleteAfterSendRes.split('\n').filter(Boolean)[0], 'in_use');
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select count(*) from public.group_email_sending_domains where id = '${domSendA}';`
+				),
+				'1'
+			);
+
+			// 10b. Delete acquires lock first -> transition to sending waits, fails, and keeps campaign in draft
+			const [deleteBeforeSendRes, sendSecondOutcome] = await Promise.allSettled([
+				runConcurrentSql(
+					testDbUrl,
+					`begin;
+					 set local role service_role;
+					 select public.delete_group_email_sending_domain('${group1}', '${domSendB}') ->> 'status';
+					 select pg_sleep(0.25);
+					 commit;`
+				),
+				runConcurrentSql(
+					testDbUrl,
+					`select pg_sleep(0.05);
+					 begin;
+					 set local role service_role;
+					 update public.group_membership_emails
+					 set status = 'sending',
+					     updated_at = timezone('utc', now())
+					 where id = '${campSendB}'
+					   and group_id = '${group1}'
+					   and status = 'draft'
+					 returning status;
+					 commit;`
+				)
+			]);
+			assert.equal(deleteBeforeSendRes.status, 'fulfilled');
+			assert.equal(deleteBeforeSendRes.value.split('\n').filter(Boolean)[0], 'deleted');
+			assert.equal(
+				sendSecondOutcome.status,
+				'rejected',
+				'transition to sending must fail when the domain was deleted concurrently'
+			);
+			assert.match(sendSecondOutcome.reason.message, /Selected sender domain/);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select status from public.group_membership_emails where id = '${campSendB}';`
+				),
+				'draft'
+			);
+
+			// 11. Invariant: every active ('scheduled' or 'sending') campaign retains a valid verified sender
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select count(*)
+					 from public.group_membership_emails e
+					 where e.group_id = '${group1}'
+					   and e.status in ('scheduled', 'sending')
+					   and coalesce(e.audience_filters ->> 'source', '') <> 'group_update'
+					   and not exists (
+					     select 1
+					     from public.group_email_sending_domains d
+					     where d.group_id = e.group_id
+					       and d.id::text = lower(btrim(coalesce(e.audience_filters ->> 'sender_domain_id', '')))
+					       and d.ses_verified_for_sending = true
+					   );`
+				),
+				'0',
+				'every active campaign must retain a valid verified sender'
+			);
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force);`);
 		}
@@ -638,6 +866,91 @@ test('updateGroupEmailSendingDomain and deleteGroupEmailSendingDomain execute en
 		}
 		assert.equal(deleteRes.data.deleted, true);
 		assert.equal(deleteRes.data.promoted_default_id, otherSender.id);
+
+		// Concurrent schedule vs delete on the remaining verified sender always preserves the active-sender invariant
+		const { data: subscriber, error: subError } = await serviceSupabase
+			.from('group_email_subscribers')
+			.insert({
+				group_id: group.id,
+				email: `rider-${suffix}@example.org`,
+				status: 'subscribed'
+			})
+			.select('id')
+			.single();
+		assert.equal(subError, null);
+		assert.ok(subscriber?.id);
+
+		const { data: raceCampaign, error: campError } = await serviceSupabase
+			.from('group_membership_emails')
+			.insert({
+				group_id: group.id,
+				campaign_name: 'Concurrent Schedule vs Delete',
+				subject_template: 'Ride Notice',
+				body_template: '<p>See you Saturday</p>',
+				status: 'draft',
+				audience_filters: {
+					subscribers: true,
+					sender_domain_id: otherSender.id
+				}
+			})
+			.select('id')
+			.single();
+		assert.equal(campError, null);
+		assert.ok(raceCampaign?.id);
+
+		const futureIso = new Date(Date.now() + 600_000).toISOString();
+		const [schedRaceRes, deleteRaceRes] = await Promise.all([
+			serviceSupabase
+				.from('group_membership_emails')
+				.update({
+					status: 'scheduled',
+					scheduled_at: futureIso,
+					updated_at: new Date().toISOString()
+				})
+				.eq('id', raceCampaign.id)
+				.eq('group_id', group.id)
+				.eq('status', 'draft')
+				.select('*')
+				.maybeSingle(),
+			domainsMod.deleteGroupEmailSendingDomain({
+				groupSlug: slug,
+				domainId: otherSender.id,
+				deps: { requireManager }
+			})
+		]);
+
+		const schedSucceeded = !schedRaceRes.error && Boolean(schedRaceRes.data?.id);
+		assert.notEqual(
+			schedSucceeded && deleteRaceRes.ok,
+			true,
+			'concurrent schedule and delete on the same sender must never both succeed'
+		);
+
+		const [{ data: finalCamp }, { data: finalDomain }] = await Promise.all([
+			serviceSupabase
+				.from('group_membership_emails')
+				.select('status')
+				.eq('id', raceCampaign.id)
+				.single(),
+			serviceSupabase
+				.from('group_email_sending_domains')
+				.select('id,ses_verified_for_sending')
+				.eq('id', otherSender.id)
+				.maybeSingle()
+		]);
+
+		if (schedSucceeded) {
+			assert.equal(deleteRaceRes.ok, false);
+			assert.equal(deleteRaceRes.status, 409);
+			assert.equal(finalCamp?.status, 'scheduled');
+			assert.equal(finalDomain?.id, otherSender.id);
+			assert.equal(finalDomain?.ses_verified_for_sending, true);
+		} else {
+			assert.ok(schedRaceRes.error, 'schedule must fail with DB error when sender was deleted');
+			assert.equal(deleteRaceRes.ok, true);
+			assert.equal(finalCamp?.status, 'draft');
+			assert.equal(finalDomain, null);
+		}
 	} finally {
 		await serviceSupabase.from('groups').delete().eq('id', group.id);
 	}

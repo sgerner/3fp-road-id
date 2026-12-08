@@ -219,4 +219,77 @@ begin
 	end if;
 end $$;
 
+-- 4. Verify active-sender guard trigger rejects missing, deleted, or unverified senders on schedule/sending,
+--    and allows lease renewals and group_update rows without sender_domain_id
+do $$
+begin
+	-- Deleted sender (9901 was just deleted above) cannot be scheduled
+	begin
+		update public.group_membership_emails
+		set status = 'scheduled'
+		where id = '00000000-0000-4000-8000-000000009951';
+		raise exception 'Expected scheduling with deleted sender to fail';
+	exception
+		when foreign_key_violation then
+			null;
+	end;
+
+	-- Unverified sender (9903) cannot transition to sending
+	begin
+		update public.group_membership_emails
+		set audience_filters = jsonb_build_object('sender_domain_id', '00000000-0000-4000-8000-000000009903'),
+			status = 'sending'
+		where id = '00000000-0000-4000-8000-000000009951';
+		raise exception 'Expected transition to sending with unverified sender to fail';
+	exception
+		when invalid_parameter_value then
+			null;
+	end;
+
+	-- Missing sender_domain_id cannot be scheduled
+	begin
+		update public.group_membership_emails
+		set audience_filters = '{}'::jsonb,
+			status = 'scheduled'
+		where id = '00000000-0000-4000-8000-000000009951';
+		raise exception 'Expected scheduling without sender_domain_id to fail';
+	exception
+		when invalid_parameter_value then
+			null;
+	end;
+
+	-- Valid verified sender (9902) succeeds for schedule, transition to sending, and lease renewal
+	update public.group_membership_emails
+	set audience_filters = jsonb_build_object('sender_domain_id', '00000000-0000-4000-8000-000000009902'),
+		status = 'scheduled'
+	where id = '00000000-0000-4000-8000-000000009951';
+
+	update public.group_membership_emails
+	set status = 'sending'
+	where id = '00000000-0000-4000-8000-000000009951';
+
+	update public.group_membership_emails
+	set updated_at = timezone('utc', now())
+	where id = '00000000-0000-4000-8000-000000009951';
+
+	-- Group update emails without sender_domain_id remain permitted
+	insert into public.group_membership_emails (
+		id,
+		group_id,
+		campaign_name,
+		audience_filters,
+		subject_template,
+		body_template,
+		status
+	) values (
+		'00000000-0000-4000-8000-000000009952',
+		'00000000-0000-4000-8000-000000009801',
+		'Group Update Dispatch',
+		jsonb_build_object('source', 'group_update'),
+		'Update',
+		'Body',
+		'sending'
+	);
+end $$;
+
 rollback;
