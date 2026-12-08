@@ -54,9 +54,10 @@ function removeScriptNode(script) {
 
 /**
  * @param {number} [timeoutMs]
+ * @param {() => void} [onSettle]
  * @returns {{ promise: Promise<any>, extendDeadline: (nextDeadline: number) => void, timeoutNow: () => void }}
  */
-function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
+function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS, onSettle) {
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let timeoutId;
 	let settled = false;
@@ -80,6 +81,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 	const promise = new Promise((resolve, reject) => {
 		if (typeof document === 'undefined') {
 			settled = true;
+			onSettle?.();
 			resolve(null);
 			return;
 		}
@@ -89,6 +91,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 		if (existing) {
 			if (window.turnstile) {
 				settled = true;
+				onSettle?.();
 				resolve(window.turnstile);
 				return;
 			}
@@ -108,10 +111,12 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 					settled = true;
 					cleanup();
 					if (window.turnstile) {
+						onSettle?.();
 						resolve(window.turnstile);
 						return;
 					}
 					removeScriptNode(existing);
+					onSettle?.();
 					reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
 				};
 				const onError = (/** @type {any} */ event) => {
@@ -119,6 +124,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 					settled = true;
 					cleanup();
 					removeScriptNode(existing);
+					onSettle?.();
 					reject(event);
 				};
 				handleTimeout = () => {
@@ -126,6 +132,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 					settled = true;
 					cleanup();
 					removeScriptNode(existing);
+					onSettle?.();
 					reject(new Error('Cloudflare Turnstile script load timed out'));
 				};
 				existing.addEventListener('load', onLoad, { once: true });
@@ -154,10 +161,12 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 			settled = true;
 			cleanup();
 			if (window.turnstile) {
+				onSettle?.();
 				resolve(window.turnstile);
 				return;
 			}
 			removeScriptNode(script);
+			onSettle?.();
 			reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
 		};
 		script.onerror = (event) => {
@@ -165,6 +174,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 			settled = true;
 			cleanup();
 			removeScriptNode(script);
+			onSettle?.();
 			reject(event);
 		};
 		handleTimeout = () => {
@@ -172,6 +182,7 @@ function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
 			settled = true;
 			cleanup();
 			removeScriptNode(script);
+			onSettle?.();
 			reject(new Error('Cloudflare Turnstile script load timed out'));
 		};
 		document.head.appendChild(script);
@@ -203,8 +214,21 @@ export async function loadTurnstile({ timeoutMs = TURNSTILE_TIMEOUT_MS } = {}) {
 		}
 		return activeLoad.promise;
 	}
-	const { promise: scriptPromise, extendDeadline, timeoutNow } = appendScript(effectiveTimeoutMs);
-	const currentLoad = {
+	let loadSettled = false;
+	/** @type {{ promise: Promise<any>, deadline: number, extendDeadline: (nextDeadline: number) => void, timeoutNow: () => void } | undefined} */
+	let currentLoad;
+	const markSettled = () => {
+		loadSettled = true;
+		if (currentLoad && activeLoad === currentLoad) {
+			activeLoad = undefined;
+		}
+	};
+	const {
+		promise: scriptPromise,
+		extendDeadline,
+		timeoutNow
+	} = appendScript(effectiveTimeoutMs, markSettled);
+	currentLoad = {
 		deadline: requestedDeadline,
 		extendDeadline,
 		timeoutNow,
@@ -216,12 +240,10 @@ export async function loadTurnstile({ timeoutMs = TURNSTILE_TIMEOUT_MS } = {}) {
 			console.error('Failed to load Cloudflare Turnstile:', error);
 			return null;
 		})
-		.finally(() => {
-			if (activeLoad === currentLoad) {
-				activeLoad = undefined;
-			}
-		});
-	activeLoad = currentLoad;
+		.finally(markSettled);
+	if (!loadSettled) {
+		activeLoad = currentLoad;
+	}
 	return currentLoad.promise;
 }
 
@@ -280,7 +302,7 @@ export async function requestTurnstileToken(
 			}
 
 			if (!settled) {
-				timeout = setTimeout(() => finish(null), Math.max(0, deadline - Date.now()));
+				timeout = setTimeout(() => finish(null), effectiveTimeoutMs);
 			}
 
 			Promise.resolve(loadResult)
