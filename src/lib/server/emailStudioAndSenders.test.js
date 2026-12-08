@@ -165,6 +165,88 @@ function createMockSupabase(initialTables) {
 		tables,
 		from(tableName) {
 			return makeQuery(tableName);
+		},
+		async rpc(fnName, params = {}) {
+			const domains =
+				tables.group_email_sending_domains || (tables.group_email_sending_domains = []);
+			const campaigns = tables.group_membership_emails || (tables.group_membership_emails = []);
+
+			if (fnName === 'update_group_email_sending_domain') {
+				const existing = domains.find(
+					(row) => row.id === params.p_domain_id && row.group_id === params.p_group_id
+				);
+				if (!existing) return { data: { status: 'not_found' }, error: null };
+				const nextIsDefault = params.p_set_is_default
+					? Boolean(params.p_is_default ?? existing.is_default)
+					: existing.is_default === true;
+				if (nextIsDefault) {
+					for (const row of domains) {
+						if (row.group_id === params.p_group_id && row.id !== existing.id && row.is_default) {
+							row.is_default = false;
+							row.updated_at = params.p_updated_at || row.updated_at;
+						}
+					}
+				}
+				if (params.p_set_from_name) existing.from_name = params.p_from_name;
+				if (params.p_set_from_local_part) existing.from_local_part = params.p_from_local_part;
+				if (params.p_set_reply_to_email) existing.reply_to_email = params.p_reply_to_email;
+				existing.is_default = nextIsDefault;
+				existing.updated_at = params.p_updated_at || existing.updated_at;
+				return {
+					data: { status: 'updated', domain: structuredClone(existing) },
+					error: null
+				};
+			}
+
+			if (fnName === 'delete_group_email_sending_domain') {
+				const existingIdx = domains.findIndex(
+					(row) => row.id === params.p_domain_id && row.group_id === params.p_group_id
+				);
+				if (existingIdx < 0) return { data: { status: 'not_found' }, error: null };
+				const existing = domains[existingIdx];
+				const blocking = campaigns.find(
+					(row) =>
+						row.group_id === params.p_group_id &&
+						(row.status === 'scheduled' || row.status === 'sending') &&
+						String(row?.audience_filters?.sender_domain_id || '') === String(existing.id)
+				);
+				if (blocking) {
+					return {
+						data: { status: 'in_use', blocking_campaign_id: blocking.id },
+						error: null
+					};
+				}
+				domains.splice(existingIdx, 1);
+				let promotedDefaultId = null;
+				if (existing.is_default === true) {
+					const remaining = domains
+						.filter((row) => row.group_id === params.p_group_id)
+						.sort((left, right) => {
+							const leftVerified = left.ses_verified_for_sending ? 1 : 0;
+							const rightVerified = right.ses_verified_for_sending ? 1 : 0;
+							if (leftVerified !== rightVerified) return rightVerified - leftVerified;
+							if (left.updated_at !== right.updated_at) {
+								return right.updated_at > left.updated_at ? 1 : -1;
+							}
+							return String(left.id).localeCompare(String(right.id));
+						});
+					if (remaining[0]) {
+						remaining[0].is_default = true;
+						remaining[0].updated_at = params.p_updated_at || remaining[0].updated_at;
+						promotedDefaultId = remaining[0].id;
+					}
+				}
+				return {
+					data: {
+						status: 'deleted',
+						id: existing.id,
+						promoted_default_id: promotedDefaultId
+					},
+					error: null
+				};
+			}
+
+			throw new Error(`Unexpected RPC: ${fnName}`);
 		}
 	};
 }
@@ -493,9 +575,39 @@ test('sender domain PATCH updates from_name/reply_to_email/is_default and DELETE
 	});
 	assert.equal(deleted.ok, true);
 	assert.equal(deleted.data.deleted, true);
+	assert.equal(deleted.data.promoted_default_id, 'dom_1');
 	assert.equal(mockSupabase.tables.group_email_sending_domains.length, 1);
 	assert.equal(mockSupabase.tables.group_email_sending_domains[0].id, 'dom_1');
 	assert.equal(mockSupabase.tables.group_email_sending_domains[0].is_default, true);
+
+	// RPC errors surface directly instead of being ignored
+	const failingRpcSupabase = {
+		rpc: async () => ({ data: null, error: { message: 'simulated atomic rollback failure' } })
+	};
+	const failingRequireManager = async () => ({
+		ok: true,
+		group: { id: 'grp_1', slug: 'bike-club', name: 'Bike Club' },
+		userId: 'user_1',
+		serviceSupabase: failingRpcSupabase
+	});
+	const failedUpdate = await domainsMod.updateGroupEmailSendingDomain({
+		groupSlug: 'bike-club',
+		domainId: 'dom_1',
+		payload: { is_default: true },
+		deps: { requireManager: failingRequireManager }
+	});
+	assert.equal(failedUpdate.ok, false);
+	assert.equal(failedUpdate.status, 500);
+	assert.match(failedUpdate.error, /simulated atomic rollback failure/);
+
+	const failedDelete = await domainsMod.deleteGroupEmailSendingDomain({
+		groupSlug: 'bike-club',
+		domainId: 'dom_1',
+		deps: { requireManager: failingRequireManager }
+	});
+	assert.equal(failedDelete.ok, false);
+	assert.equal(failedDelete.status, 500);
+	assert.match(failedDelete.error, /simulated atomic rollback failure/);
 });
 
 test('manage/email SSR renders Not saved badge, single header actions, and expanded DNS details for unverified senders', async () => {
