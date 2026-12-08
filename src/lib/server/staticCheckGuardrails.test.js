@@ -18,7 +18,8 @@ import ts from 'typescript';
 import {
 	parsePrePushUpdates,
 	partitionStagedFiles,
-	runPrePush
+	runPrePush,
+	stripHookGitEnv
 } from '../../../scripts/run-git-hook.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
@@ -44,7 +45,7 @@ const SVELTE_CHECK_BIN = './node_modules/svelte-check/bin/svelte-check';
 const ESLINT_BIN = './node_modules/eslint/bin/eslint.js';
 const EXPECTED_LINT_JS_SCRIPT =
 	"eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .";
-const EXPECTED_TEST_SCRIPT = 'node --test src/lib/server/*.test.js src/lib/security/*.test.js';
+const EXPECTED_TEST_SCRIPT = "node --test 'src/**/*.test.js'";
 const REQUIRED_PRETTIERIGNORE_BASE_PATTERNS = [
 	'package-lock.json',
 	'pnpm-lock.yaml',
@@ -673,8 +674,7 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			name: 'adding heap flags to npm test workers',
 			mutate: (f) => {
 				if (f.packageJson.scripts) {
-					f.packageJson.scripts.test =
-						'node --max-old-space-size=4096 --test src/lib/server/*.test.js src/lib/security/*.test.js';
+					f.packageJson.scripts.test = "node --max-old-space-size=4096 --test 'src/**/*.test.js'";
 				}
 			},
 			expectedPattern: /scripts\["test"\] must not override V8 heap limits/
@@ -1007,4 +1007,21 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 		['run', 'check'],
 		['run', 'check:migrations']
 	]);
+});
+
+test('git hook child commands do not inherit hook-exported repository env vars', () => {
+	const stripped = stripHookGitEnv({
+		PATH: '/usr/bin',
+		GIT_DIR: '/repo/.git',
+		GIT_WORK_TREE: '/repo',
+		GIT_INDEX_FILE: '/repo/.git/index',
+		GIT_PREFIX: '',
+		GIT_OBJECT_DIRECTORY: '/repo/.git/objects',
+		GIT_ALTERNATE_OBJECT_DIRECTORIES: '/other',
+		GIT_COMMON_DIR: '/repo/.git',
+		GIT_QUARANTINE_PATH: '/repo/.git/objects/incoming',
+		GIT_PUSH_OPTION_COUNT: '1',
+		GIT_PUSH_OPTION_0: 'x'
+	});
+	assert.deepEqual(stripped, { PATH: '/usr/bin' });
 });

@@ -1,8 +1,10 @@
 export const DEFAULT_STATUS_DEBOUNCE_MS = 300;
+/** @internal */
 export const DEFAULT_REANNOUNCE_GAP_MS = 50;
 
 /**
  * Normalizes a status announcement string.
+ * @internal
  * @param {unknown} value
  * @returns {string}
  */

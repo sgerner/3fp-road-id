@@ -1856,3 +1856,177 @@ export function createStatusEmailCoordinator({
 		dismissFailure
 	};
 }
+
+/** @typedef {'name' | 'phone' | 'emergencyContactName' | 'emergencyContactPhone'} AddVolunteerContactField */
+/** @typedef {'empty' | 'manual' | 'profile'} AddVolunteerContactFieldSource */
+/** @typedef {Record<AddVolunteerContactField, AddVolunteerContactFieldSource>} AddVolunteerContactSources */
+
+/**
+ * @typedef {object} AddVolunteerFormState
+ * @property {string} email
+ * @property {string} name
+ * @property {string} phone
+ * @property {string} emergencyContactName
+ * @property {string} emergencyContactPhone
+ * @property {string} shiftActivityId
+ * @property {string} shiftId
+ * @property {string} status
+ */
+
+/**
+ * @typedef {object} AddVolunteerProfileSnapshot
+ * @property {string} email
+ * @property {string} [name]
+ * @property {string} [phone]
+ * @property {string} [emergencyContactName]
+ * @property {string} [emergencyContactPhone]
+ */
+
+/** @type {readonly AddVolunteerContactField[]} */
+export const ADD_VOLUNTEER_CONTACT_FIELDS = Object.freeze([
+	'name',
+	'phone',
+	'emergencyContactName',
+	'emergencyContactPhone'
+]);
+
+/**
+ * Creates a fresh provenance map for manual volunteer contact fields.
+ *
+ * @returns {AddVolunteerContactSources}
+ */
+export function createAddVolunteerContactSources() {
+	return {
+		name: 'empty',
+		phone: 'empty',
+		emergencyContactName: 'empty',
+		emergencyContactPhone: 'empty'
+	};
+}
+
+/**
+ * Updates a contact field in the manual volunteer form and records manual provenance.
+ *
+ * @template {AddVolunteerFormState} TForm
+ * @param {TForm} form
+ * @param {AddVolunteerContactSources} sources
+ * @param {AddVolunteerContactField} field
+ * @param {string} value
+ * @returns {{ form: TForm, sources: AddVolunteerContactSources }}
+ */
+export function updateAddVolunteerContactField(form, sources, field, value) {
+	const nextValue = String(value ?? '');
+	return {
+		form: { ...form, [field]: nextValue },
+		sources: {
+			...sources,
+			[field]: nextValue.trim() ? 'manual' : 'empty'
+		}
+	};
+}
+
+/**
+ * Applies an email input change without wiping manually entered contact fields.
+ * Clears only untouched profile-populated fields when changing away from the selected profile.
+ *
+ * @template {AddVolunteerFormState} TForm
+ * @template {AddVolunteerProfileSnapshot} TProfile
+ * @param {TForm} form
+ * @param {AddVolunteerContactSources} sources
+ * @param {TProfile | null} selectedProfile
+ * @param {string} rawEmail
+ * @returns {{
+ *   email: string,
+ *   matchedSelectedProfile: boolean,
+ *   selectedProfile: TProfile | null,
+ *   form: TForm,
+ *   sources: AddVolunteerContactSources
+ * }}
+ */
+export function applyEmailInputToAddVolunteerForm(form, sources, selectedProfile, rawEmail) {
+	const email = String(rawEmail ?? '').trim();
+	const nextForm = { ...form, email };
+
+	if (selectedProfile && selectedProfile.email.trim().toLowerCase() === email.toLowerCase()) {
+		return {
+			email,
+			matchedSelectedProfile: true,
+			selectedProfile,
+			form: nextForm,
+			sources: { ...sources }
+		};
+	}
+
+	const nextSources = { ...sources };
+	for (const field of ADD_VOLUNTEER_CONTACT_FIELDS) {
+		if (nextSources[field] === 'profile') {
+			nextForm[field] = '';
+			nextSources[field] = 'empty';
+		}
+	}
+
+	return {
+		email,
+		matchedSelectedProfile: false,
+		selectedProfile: null,
+		form: nextForm,
+		sources: nextSources
+	};
+}
+
+/**
+ * Populates the manual volunteer form from a looked-up or selected profile.
+ * By default, preserves manually entered non-empty fields and fills only blank or
+ * profile-sourced fields; pass `{ overwriteManual: true }` to overwrite manual values.
+ *
+ * @template {AddVolunteerFormState} TForm
+ * @param {TForm} form
+ * @param {AddVolunteerContactSources} sources
+ * @param {AddVolunteerProfileSnapshot} profile
+ * @param {{ overwriteManual?: boolean }} [options]
+ * @returns {{ form: TForm, sources: AddVolunteerContactSources }}
+ */
+export function applyProfileToAddVolunteerForm(
+	form,
+	sources,
+	profile,
+	{ overwriteManual = false } = {}
+) {
+	const nextForm = { ...form, email: profile.email };
+	const nextSources = { ...sources };
+
+	for (const field of ADD_VOLUNTEER_CONTACT_FIELDS) {
+		const profileValue = String(profile[field] ?? '');
+		const hasManualValue =
+			nextSources[field] === 'manual' && String(form[field] ?? '').trim().length > 0;
+
+		if (overwriteManual || !hasManualValue) {
+			nextForm[field] = profileValue;
+			nextSources[field] = profileValue.trim() ? 'profile' : 'empty';
+		}
+	}
+
+	return { form: nextForm, sources: nextSources };
+}
+
+/**
+ * Returns true when a selected profile has non-empty contact details that differ from
+ * manually edited fields currently kept in the form.
+ *
+ * @param {AddVolunteerFormState} form
+ * @param {AddVolunteerContactSources} sources
+ * @param {AddVolunteerProfileSnapshot | null} profile
+ * @returns {boolean}
+ */
+export function hasManualProfileFieldConflicts(form, sources, profile) {
+	if (!profile) return false;
+	for (const field of ADD_VOLUNTEER_CONTACT_FIELDS) {
+		if (sources[field] !== 'manual') continue;
+		const profileValue = String(profile[field] ?? '').trim();
+		const currentValue = String(form[field] ?? '').trim();
+		if (profileValue && profileValue !== currentValue) {
+			return true;
+		}
+	}
+	return false;
+}
