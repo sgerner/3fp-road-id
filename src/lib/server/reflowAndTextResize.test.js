@@ -2423,10 +2423,13 @@ test('mounted Turnstile slots select compact (<300px) vs flexible (>=300px) with
 				expectedMembershipSize,
 				`Expected ${expectedMembershipSize} on membership at ${vp.width}x${vp.height} (slotWidth=${membershipSlot.slotWidth})`
 			);
-			if (vp.width <= 375) {
+			if (vp.width === 320) {
 				assert.equal(membershipSlot.slotSize, 'compact');
 				assert.equal(membershipSlot.iframeWidth, 150);
 				assert.equal(membershipSlot.iframeHeight, 140);
+			} else {
+				assert.equal(membershipSlot.slotSize, 'flexible');
+				assert.equal(membershipSlot.iframeHeight, 65);
 			}
 			const joinCardOverflow = await page.evaluate(() => {
 				const card = document.querySelector('.join-card');

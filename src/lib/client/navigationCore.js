@@ -64,6 +64,7 @@ export function isNonShallowNavigation(navigation) {
 }
 
 /**
+ * @internal
  * @param {{
  *   from?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
  *   to?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null
