@@ -928,11 +928,14 @@
 						{#if data?.proximityActive}
 							Near {data.proximityLabel || 'you'}
 						{:else if data?.proximityFallback}
-							No local rides{data?.proximityLabel ? ` near ${data.proximityLabel}` : ''} — showing nationwide
+							No local rides{data?.proximityLabel ? ` near ${data.proximityLabel}` : ''} — showing {country ===
+							'US'
+								? 'nationwide'
+								: 'all rides'}
 						{:else if sort === 'name'}
 							Sorted alphabetically (A–Z)
 						{:else}
-							Nationwide · Soonest first
+							{country === 'US' ? 'Nationwide' : 'All rides'} · Soonest first
 						{/if}
 					</span>
 
@@ -958,7 +961,11 @@
 								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
 							onclick={() => setScopeMode('date')}
 						>
-							{data?.visitorHasLocalScope ? 'Nationwide' : 'Soonest'}
+							{data?.visitorHasLocalScope
+								? country === 'US'
+									? 'Nationwide'
+									: 'All rides'
+								: 'Soonest'}
 						</button>
 						<button
 							type="button"
@@ -1507,7 +1514,7 @@
 									class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 min-h-11 cursor-pointer px-6 py-3 text-sm font-black uppercase transition"
 									onclick={() => setScopeMode('date')}
 								>
-									Browse nationwide
+									Browse all rides
 								</button>
 							{/if}
 						</div>
