@@ -469,5 +469,100 @@ describe('Learn category empty states and article Discussion sign-in', () => {
 		)[0];
 		assert.ok(commentForm, 'renders ?/comment form when signed in');
 		assert.doesNotMatch(normalizedText(discussionDetails), /Sign in with a registered account/i);
+		assert.equal(
+			Object.hasOwn(discussionDetails.attribs, 'open'),
+			false,
+			'Discussion stays closed by default without form feedback or #discussion hash'
+		);
+	});
+
+	test('Discussion panel opens on SSR form feedback, rotates chevron, attaches use:enhance, and labels revision links accurately', async () => {
+		const ArticlePage = (await ssrLoad('/src/routes/learn/[slug]/+page.svelte')).default;
+		const signedInData = buildArticleData({
+			currentUser: { id: 'user-1', email: 'rider@3fp.org' },
+			canEdit: true
+		});
+
+		setTestUrl('https://3fp.org/learn/ride-leadership');
+		const errorHtml = render(ArticlePage, {
+			props: {
+				data: signedInData,
+				form: { commentError: 'Comment text is required.' }
+			}
+		}).body;
+		const errorDoc = parseDocument(errorHtml);
+		const errorDetails = findElements(
+			errorDoc,
+			(el) => el.name === 'details' && el.attribs?.id === 'discussion'
+		)[0];
+		assert.ok(errorDetails, 'renders <details id="discussion"> on commentError');
+		assert.equal(
+			Object.hasOwn(errorDetails.attribs, 'open'),
+			true,
+			'opens <details id="discussion"> on commentError'
+		);
+		assert.match(errorDetails.attribs?.class ?? '', /\bgroup\b/);
+		assert.match(normalizedText(errorDetails), /Comment text is required\./);
+
+		const summaryEl = findElements(errorDetails, (el) => el.name === 'summary')[0];
+		assert.ok(summaryEl, 'renders Discussion <summary>');
+		const summarySvgs = findElements(summaryEl, (el) => el.name === 'svg');
+		const chevronSvg = summarySvgs[summarySvgs.length - 1];
+		assert.ok(chevronSvg, 'renders chevron SVG inside Discussion summary');
+		assert.match(chevronSvg.attribs?.class ?? '', /transition-transform/);
+		assert.match(chevronSvg.attribs?.class ?? '', /duration-200/);
+		assert.match(chevronSvg.attribs?.class ?? '', /group-open:rotate-180/);
+
+		const successHtml = render(ArticlePage, {
+			props: {
+				data: signedInData,
+				form: { commentSuccess: true }
+			}
+		}).body;
+		const successDoc = parseDocument(successHtml);
+		const successDetails = findElements(
+			successDoc,
+			(el) => el.name === 'details' && el.attribs?.id === 'discussion'
+		)[0];
+		assert.ok(successDetails, 'renders <details id="discussion"> on commentSuccess');
+		assert.equal(
+			Object.hasOwn(successDetails.attribs, 'open'),
+			true,
+			'opens <details id="discussion"> on commentSuccess'
+		);
+		assert.match(normalizedText(successDetails), /Comment added\./);
+
+		setTestUrl('https://3fp.org/learn/ride-leadership#discussion');
+		const hashHtml = render(ArticlePage, {
+			props: {
+				data: signedInData
+			}
+		}).body;
+		const hashDoc = parseDocument(hashHtml);
+		const hashDetails = findElements(
+			hashDoc,
+			(el) => el.name === 'details' && el.attribs?.id === 'discussion'
+		)[0];
+		assert.ok(hashDetails, 'renders <details id="discussion"> on #discussion hash');
+		assert.equal(
+			Object.hasOwn(hashDetails.attribs, 'open'),
+			true,
+			'opens <details id="discussion"> when URL hash is #discussion'
+		);
+
+		const articleSource = readFileSync(
+			resolve(PROJECT_ROOT, 'src/routes/learn/[slug]/+page.svelte'),
+			'utf8'
+		);
+		assert.match(articleSource, /import\s*\{\s*enhance\s*\}\s*from\s*'\$app\/forms'/);
+		assert.match(articleSource, /bind:open=\{discussionOpen\}/);
+		assert.match(articleSource, /action="\?\/comment"[\s\S]*?use:enhance=/);
+		assert.match(articleSource, /decodedId\s*===\s*'discussion'/);
+		assert.match(articleSource, /Preview this revision/);
+		assert.doesNotMatch(articleSource, /Restore from edit screen/);
+		assert.match(
+			articleSource,
+			/href=\{`\/learn\/\$\{data\.article\.slug\}\/edit\?fromRevision=\$\{revision\.id\}`\}[\s\S]*?Open this revision in editor/
+		);
 	});
 });
