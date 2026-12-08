@@ -139,6 +139,29 @@
 	);
 
 	const hasSearchFilter = $derived(Boolean(searchQuery.trim()));
+	const effectiveSearchQuery = $derived((activeQuery || searchQuery).trim());
+	const fullLibrarySearchHref = $derived(
+		effectiveSearchQuery ? `/learn?q=${encodeURIComponent(effectiveSearchQuery)}` : '/learn'
+	);
+	const createCategoryArticleHref = $derived(
+		`/learn/new?category=${encodeURIComponent(data.category.slug)}`
+	);
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function openCreateGuideSignIn(event) {
+		event.stopPropagation();
+		if (typeof window === 'undefined') return;
+		window.dispatchEvent(
+			new CustomEvent('open-login', {
+				detail: {
+					returnTo: createCategoryArticleHref,
+					message: `Sign in to create a guide in ${data.category.name}.`
+				}
+			})
+		);
+	}
 	const reorderableArticles = $derived(
 		articles.filter((a) => !isStaticLearnCatalogFallbackId(a.id))
 	);
@@ -1186,9 +1209,13 @@
 				</span>
 				<h3 class="text-surface-50! m-0 text-2xl font-black uppercase italic sm:text-3xl">
 					{#if hasSearchFilter && activeSubcategory !== 'all'}
-						No matches in {activeSubcategoryLabel}{activeQuery ? ` for “${activeQuery}”` : ''}
+						No matches in {activeSubcategoryLabel}{effectiveSearchQuery
+							? ` for “${effectiveSearchQuery}”`
+							: ''}
 					{:else if hasSearchFilter}
-						No matches in {data.category.name}{activeQuery ? ` for “${activeQuery}”` : ''}
+						No matches in {data.category.name}{effectiveSearchQuery
+							? ` for “${effectiveSearchQuery}”`
+							: ''}
 					{:else if activeSubcategory !== 'all'}
 						No guides in {activeSubcategoryLabel}
 					{:else}
@@ -1206,49 +1233,95 @@
 					{:else if hasSearchFilter && activeSubcategory !== 'all'}
 						No matching guides were found in {activeSubcategoryLabel} or across {data.category
 							.name}. Try clearing the subcategory filter or searching with broader terms.
+					{:else if hasSearchFilter}
+						No guides in {data.category.name} match{effectiveSearchQuery
+							? ` “${effectiveSearchQuery}”`
+							: ' your search'}. {#if totalArticles > 0}Clear your search to browse {totalArticles ===
+							1
+								? `the ${data.category.name} guide`
+								: `all ${totalArticles} ${data.category.name} guides`}, or search all Learn guides.{:else}Clear
+							your search or search all Learn guides.{/if}
 					{:else if !hasSearchFilter && activeSubcategory !== 'all'}
 						No guides are assigned to {activeSubcategoryLabel} yet. Clear the subcategory filter to browse
 						all guides in {data.category.name}.
+					{:else if data.canEdit}
+						No guides have been published in {data.category.name} yet. Create the first guide for this
+						category or browse all Learn guides.
 					{:else}
-						Try clearing your search, or use Create article in the navigation bar above to publish
-						the first guide for this category.
+						No guides have been published in {data.category.name} yet. Browse all Learn guides or sign
+						in to create the first guide for this category.
 					{/if}
 				</p>
-				{#if hasSearchFilter || activeSubcategory !== 'all'}
-					<div class="flex flex-wrap items-center gap-3 pt-2">
-						{#if hasSearchFilter && activeSubcategory !== 'all' && totalCategoryMatches > 0}
+				<div class="flex flex-wrap items-center gap-3 pt-2">
+					{#if hasSearchFilter && activeSubcategory !== 'all' && totalCategoryMatches > 0}
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+							onclick={() => selectSubcategory('all')}
+						>
+							<span>
+								Show {totalCategoryMatches}
+								{totalCategoryMatches === 1 ? 'match' : 'matches'} across all {data.category.name}
+							</span>
+							<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+						</button>
+					{/if}
+					{#if hasSearchFilter}
+						<a
+							href={fullLibrarySearchHref}
+							class={activeSubcategory !== 'all' && totalCategoryMatches > 0
+								? 'border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11'
+								: 'bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11'}
+						>
+							<span>Search all Learn guides</span>
+							<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+						</a>
+					{/if}
+					{#if activeSubcategory !== 'all'}
+						<button
+							type="button"
+							class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+							onclick={() => selectSubcategory('all')}
+						>
+							Clear subcategory filter
+						</button>
+					{/if}
+					{#if hasSearchFilter}
+						<button
+							type="button"
+							class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+							onclick={clearCategorySearch}
+						>
+							Clear search
+						</button>
+					{/if}
+					{#if !hasSearchFilter && activeSubcategory === 'all'}
+						{#if data.canEdit}
+							<a
+								href={createCategoryArticleHref}
+								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+							>
+								<IconPlus class="h-4 w-4 shrink-0" aria-hidden="true" />
+								<span>Create article</span>
+							</a>
+						{:else}
 							<button
 								type="button"
 								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
-								onclick={() => selectSubcategory('all')}
+								onclick={openCreateGuideSignIn}
 							>
-								<span>
-									Show {totalCategoryMatches}
-									{totalCategoryMatches === 1 ? 'match' : 'matches'} across all {data.category.name}
-								</span>
+								<span>Sign in to create a guide</span>
 								<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
 							</button>
 						{/if}
-						{#if activeSubcategory !== 'all'}
-							<button
-								type="button"
-								class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
-								onclick={() => selectSubcategory('all')}
-							>
-								Clear subcategory filter
-							</button>
-						{/if}
-						{#if hasSearchFilter}
-							<button
-								type="button"
-								class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
-								onclick={clearCategorySearch}
-							>
-								Clear search
-							</button>
-						{/if}
-					</div>
-				{/if}
+						<a
+							href="/learn"
+							class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
+						>
+							<span>Browse all Learn guides</span>
+						</a>
+					{/if}
+				</div>
 			</div>
 		{/if}
 	</div>
