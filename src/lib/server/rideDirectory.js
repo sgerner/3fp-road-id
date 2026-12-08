@@ -15,7 +15,7 @@ export { compareIsoTimestamps, resolveEarliestFutureOccurrence };
 
 export const RIDES_CHUNK_SIZE = 500;
 export const RIDES_SAFETY_CEILING = 2000;
-export const RIDES_MAX_SCAN_MULTIPLIER = 2;
+const RIDES_MAX_SCAN_MULTIPLIER = 2;
 export const RECURRENCE_LOOKUP_BATCH_SIZE = 150;
 const MAX_RELATED_SEARCH_IDS = RIDES_SAFETY_CEILING;
 
@@ -41,7 +41,7 @@ export function chunkArray(items, chunkSize) {
 	return chunks;
 }
 
-export function sanitizeIlikeTerm(rawSearch) {
+function sanitizeIlikeTerm(rawSearch) {
 	return safeTrim(rawSearch)
 		.replace(/\p{Cc}/gu, ' ')
 		.replace(/\s+/g, ' ')
@@ -56,7 +56,7 @@ export function buildPostgrestQuotedIlikePattern(rawSearch) {
 	return `"%${escaped}%"`;
 }
 
-export function parseRideListParams(searchParamsInput) {
+function parseRideListParams(searchParamsInput) {
 	const sp =
 		searchParamsInput instanceof URLSearchParams
 			? searchParamsInput
@@ -853,13 +853,4 @@ export async function queryPublishedUpcomingRides(
 }
 
 export { buildSelectColumns, resolveDifficultyLevelIds, resolveSearchRelatedFilters };
-export {
-	CALENDAR_OCCURRENCES_PAGE_SIZE,
-	CANONICAL_RIDE_DIFFICULTY_LEVELS,
-	RIDE_DIRECTORY_PAGE_SIZE,
-	containsRideWholeWord,
-	extractRideCityText,
-	extractRideRegionText,
-	matchesRideLocationFilters,
-	queryRideDirectoryPage
-} from './rideDirectoryPage.js';
+export { queryRideDirectoryPage } from './rideDirectoryPage.js';

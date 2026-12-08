@@ -719,7 +719,7 @@ function collapseConsecutiveDuplicates(parts) {
 	return result;
 }
 
-export function parseAddressParts(address) {
+function parseAddressParts(address) {
 	const rawParts = safeTrim(address)
 		.split(',')
 		.map((part) => safeTrim(part))
@@ -941,7 +941,7 @@ const RESERVED_SOCIAL_LINK_KEYS = new Set(['cover_photo_alt', 'instagram_posts']
  * @param {unknown} rawUrl
  * @returns {string}
  */
-export function normalizeOrganizationAttributionUrl(rawUrl) {
+function normalizeOrganizationAttributionUrl(rawUrl) {
 	const raw = safeTrim(rawUrl);
 	if (!raw || !/^https?:\/\//i.test(raw)) return '';
 	try {
@@ -1047,7 +1047,7 @@ function extractRideExternalOrganizerName(ride) {
  *   byName: Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>
  * } | null}
  */
-export function buildOrganizationAttributionIndex(organizations) {
+function buildOrganizationAttributionIndex(organizations) {
 	if (!Array.isArray(organizations) || organizations.length === 0) return null;
 
 	/** @type {Map<string, Array<{ slug: string, name: string, city: string, state: string, stateCode: string, urls: Set<string> }>>} */
@@ -1129,7 +1129,7 @@ function pickDisambiguatedOrganization(candidates, rideGroupUrl, rideStateCode) 
  * } | null} [attributionIndex=null]
  * @returns {{ slug: string, name: string, city: string, state: string } | null}
  */
-export function resolveRideOrganization(ride, attributionIndex = null) {
+function resolveRideOrganization(ride, attributionIndex = null) {
 	const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
 	const directSlug = safeTrim(rawGroup?.slug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase();
 	if (directSlug) {

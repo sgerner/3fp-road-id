@@ -7,12 +7,8 @@ import {
 	hasCustomRideImage
 } from '../rides/media.js';
 import { inferRideCountry } from './proximity.js';
-import {
-	containsRideWholeWord,
-	matchesRideLocationFilters,
-	queryPublishedUpcomingRides,
-	queryRideDirectoryPage
-} from './rideDirectory.js';
+import { queryPublishedUpcomingRides, queryRideDirectoryPage } from './rideDirectory.js';
+import { containsRideWholeWord, matchesRideLocationFilters } from './rideDirectoryPage.js';
 import { loadRideWidgetFrameData } from './rideWidgetServer.js';
 
 /**
