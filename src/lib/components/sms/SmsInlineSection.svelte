@@ -237,8 +237,7 @@
 					oninput={(event) => onPhoneChange(event.currentTarget.value)}
 				/>
 				<span class="text-xs leading-snug opacity-85">
-					Separate from your emergency profile phone. US numbers are saved in E.164 format for
-					delivery.
+					Separate from your emergency profile phone. Enter any 10-digit US mobile number.
 				</span>
 				{#if phoneError}
 					<p id={phoneErrorId} class={`${alertClass} m-0`} role="alert">{phoneError}</p>

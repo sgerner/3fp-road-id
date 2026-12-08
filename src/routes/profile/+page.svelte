@@ -2121,8 +2121,7 @@
 								/>
 							</label>
 							<span class="text-xs opacity-85">
-								Separate from your emergency profile phone. US numbers are saved in E.164 format for
-								delivery.{#if hasPrimaryPhone}
+								Separate from your emergency profile phone. Enter any 10-digit US mobile number.{#if hasPrimaryPhone}
 									Turn off the switch above anytime to inherit your primary phone from Section 01.{/if}
 							</span>
 						</div>

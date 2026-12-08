@@ -1216,12 +1216,20 @@ test('SmsPreferencesSheet matches /profile phone separation copy and omits phone
 		resolve('src/lib/components/sms/SmsPreferencesSheet.svelte'),
 		'utf8'
 	);
+	const inlineSource = readFileSync(
+		resolve('src/lib/components/sms/SmsInlineSection.svelte'),
+		'utf8'
+	);
 	const profileSource = readFileSync(resolve('src/routes/profile/+page.svelte'), 'utf8');
 
 	const expectedCopy =
-		'Separate from your emergency profile phone. US numbers are saved in E.164 format for';
+		'Separate from your emergency profile phone. Enter any 10-digit US mobile number.';
 	assert.equal(profileSource.includes(expectedCopy), true);
 	assert.equal(sheetSource.includes(expectedCopy), true);
+	assert.equal(inlineSource.includes(expectedCopy), true);
+	assert.equal(profileSource.includes('E.164'), false);
+	assert.equal(sheetSource.includes('E.164'), false);
+	assert.equal(inlineSource.includes('E.164'), false);
 	assert.equal(sheetSource.includes('Saved to your'), false);
 	assert.match(sheetSource, /preserve_profile_phone:\s*true/);
 });

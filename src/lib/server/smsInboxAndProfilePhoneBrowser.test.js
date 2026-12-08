@@ -1059,10 +1059,26 @@ test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/swi
 				document.documentElement.style.overflow = 'clip';
 				window.scrollTo(0, 180);
 			});
+
+			// Banner presents a single action without duplicating /profile#sms or full START instructions
+			const bannerMetrics = await page.evaluate(() => {
+				const section = document.querySelector('#app section');
+				return {
+					profileLinks: section?.querySelectorAll('a[href="/profile#sms"]').length ?? 0,
+					mentionsStart: /Reply START/i.test(section?.textContent || '')
+				};
+			});
+			assert.equal(bannerMetrics.profileLinks, 0);
+			assert.equal(bannerMetrics.mentionsStart, false);
+
 			await page.locator('button[aria-haspopup="dialog"]').click();
 
-			const sheetMetrics = await page.evaluate(() => {
+			// Collapsed state (both switches off): enrollment fields hidden, submit hint wired via aria-describedby, >=44px touch targets
+			const collapsedMetrics = await page.evaluate(() => {
 				const dialog = document.querySelector('dialog[open]');
+				const submitBtn = dialog?.querySelector('button[type="submit"]');
+				const hintId = submitBtn?.getAttribute('aria-describedby') || '';
+				const hintEl = hintId ? document.getElementById(hintId) : null;
 				const controls = Array.from(
 					document.querySelectorAll(
 						'#app a, #app input[role="switch"], #app input[type="checkbox"]'
@@ -1083,21 +1099,86 @@ test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/swi
 					dialogOpen: Boolean(dialog),
 					htmlOverflow: document.documentElement.style.overflow,
 					scrollYBeforeWheel: window.scrollY,
+					hasPhoneInput: Boolean(dialog?.querySelector('input[type="tel"]')),
+					hasConsentBox: Boolean(dialog?.querySelector('input.sms-consent-box')),
+					hasProfileFooterLink: Boolean(dialog?.querySelector('a[href="/profile#sms"]')),
+					submitDisabled: Boolean(submitBtn?.hasAttribute('disabled')),
+					hintText: hintEl?.textContent?.trim() || '',
 					controls,
 					hasRounded
 				};
 			});
 
-			assert.equal(sheetMetrics.dialogOpen, true);
-			assert.equal(sheetMetrics.htmlOverflow, 'hidden');
-			assert.equal(sheetMetrics.hasRounded, false);
-			assert.ok(sheetMetrics.controls.length >= 6);
-			for (const ctrl of sheetMetrics.controls) {
+			assert.equal(collapsedMetrics.dialogOpen, true);
+			assert.equal(collapsedMetrics.htmlOverflow, 'hidden');
+			assert.equal(collapsedMetrics.hasRounded, false);
+			assert.equal(collapsedMetrics.hasPhoneInput, false);
+			assert.equal(collapsedMetrics.hasConsentBox, false);
+			assert.equal(collapsedMetrics.hasProfileFooterLink, true);
+			assert.equal(collapsedMetrics.submitDisabled, true);
+			assert.match(collapsedMetrics.hintText, /Turn on at least one alert/i);
+			assert.ok(collapsedMetrics.controls.length >= 3);
+			for (const ctrl of collapsedMetrics.controls) {
 				assert.ok(
 					ctrl.height >= 44,
-					`Expected >=44px control in SmsPreferencesSheet at ${viewport.width}x${viewport.height}: ${JSON.stringify(ctrl)}`
+					`Expected >=44px collapsed control in SmsPreferencesSheet at ${viewport.width}x${viewport.height}: ${JSON.stringify(ctrl)}`
 				);
 			}
+
+			// Expanded enrollment state (turn on Ride reminders): enrollment fields render, hint updates, >=44px touch targets
+			await page.locator('dialog input[role="switch"]').first().click();
+
+			const expandedMetrics = await page.evaluate(() => {
+				const dialog = document.querySelector('dialog[open]');
+				const submitBtn = dialog?.querySelector('button[type="submit"]');
+				const hintId = submitBtn?.getAttribute('aria-describedby') || '';
+				const hintEl = hintId ? document.getElementById(hintId) : null;
+				const controls = Array.from(
+					document.querySelectorAll(
+						'#app a, #app input[role="switch"], #app input[type="checkbox"]'
+					)
+				).map((el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						tag: el.tagName,
+						label: (el.textContent || el.className || '').trim().slice(0, 32),
+						width: r.width,
+						height: r.height
+					};
+				});
+				const hasRounded = Array.from(document.querySelectorAll('#app *')).some(
+					(el) => parseFloat(getComputedStyle(el).borderTopLeftRadius || '0') > 0
+				);
+				return {
+					hasPhoneInput: Boolean(dialog?.querySelector('input[type="tel"]')),
+					hasConsentBox: Boolean(dialog?.querySelector('input.sms-consent-box')),
+					submitDisabled: Boolean(submitBtn?.hasAttribute('disabled')),
+					hintText: hintEl?.textContent?.trim() || '',
+					controls,
+					hasRounded
+				};
+			});
+
+			assert.equal(expandedMetrics.hasPhoneInput, true);
+			assert.equal(expandedMetrics.hasConsentBox, true);
+			assert.equal(expandedMetrics.submitDisabled, true);
+			assert.match(expandedMetrics.hintText, /consent/i);
+			assert.equal(expandedMetrics.hasRounded, false);
+			assert.ok(expandedMetrics.controls.length >= 6);
+			for (const ctrl of expandedMetrics.controls) {
+				assert.ok(
+					ctrl.height >= 44,
+					`Expected >=44px expanded control in SmsPreferencesSheet at ${viewport.width}x${viewport.height}: ${JSON.stringify(ctrl)}`
+				);
+			}
+
+			// Preserves phone and consent state when toggling switch off and back on in the same dialog session
+			await page.locator('dialog input[type="tel"]').fill('(480) 555-0144');
+			await page.locator('dialog input.sms-consent-box').check();
+			await page.locator('dialog input[role="switch"]').first().click();
+			await page.locator('dialog input[role="switch"]').first().click();
+			assert.equal(await page.locator('dialog input[type="tel"]').inputValue(), '(480) 555-0144');
+			assert.equal(await page.locator('dialog input.sms-consent-box').isChecked(), true);
 
 			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && viewport.width === 375) {
 				await page.screenshot({ path: '/tmp/sms-preferences-sheet-mobile-375x667.png' });
@@ -1109,7 +1190,7 @@ test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/swi
 			await page.mouse.wheel(0, -500);
 			await page.waitForTimeout(80);
 			const scrollYAfterWheel = await page.evaluate(() => window.scrollY);
-			assert.equal(scrollYAfterWheel - sheetMetrics.scrollYBeforeWheel, 0);
+			assert.equal(scrollYAfterWheel - collapsedMetrics.scrollYBeforeWheel, 0);
 
 			// 1. Close button restores prior document.documentElement.style.overflow ('clip')
 			await page.getByRole('button', { name: 'Close SMS preferences' }).click();
@@ -1135,8 +1216,27 @@ test('coarse-pointer SmsPreferencesSheet and SmsInlineSection size all links/swi
 			await page.waitForSelector('dialog[open]', { state: 'hidden' });
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
 
-			// 5. Unmounting while open restores overflow
+			// 5. Opt-out state hides enrollment fields, explains phone preservation, and keeps Turn off ride SMS enabled
 			await page.locator('button[aria-haspopup="dialog"]').click();
+			await page.locator('dialog input[role="switch"]').first().click();
+			const optOutMetrics = await page.evaluate(() => {
+				const dialog = document.querySelector('dialog[open]');
+				const submitBtn = dialog?.querySelector('button[type="submit"]');
+				return {
+					hasPhoneInput: Boolean(dialog?.querySelector('input[type="tel"]')),
+					hasConsentBox: Boolean(dialog?.querySelector('input.sms-consent-box')),
+					submitDisabled: Boolean(submitBtn?.hasAttribute('disabled')),
+					submitLabel: submitBtn?.textContent?.trim() || '',
+					bodyText: dialog?.textContent || ''
+				};
+			});
+			assert.equal(optOutMetrics.hasPhoneInput, false);
+			assert.equal(optOutMetrics.hasConsentBox, false);
+			assert.equal(optOutMetrics.submitDisabled, false);
+			assert.equal(optOutMetrics.submitLabel, 'Turn off ride SMS');
+			assert.match(optOutMetrics.bodyText, /without changing your saved phone number/i);
+
+			// 6. Unmounting while open restores overflow
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 			await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_SMS_SHEET());
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
