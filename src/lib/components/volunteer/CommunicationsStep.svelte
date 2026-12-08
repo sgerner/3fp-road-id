@@ -115,6 +115,12 @@
 		}
 	}
 
+	/** @type {Record<string, string>} */
+	let timingHoursDrafts = {};
+	/** @type {Record<string, 'before' | 'after'>} */
+	let timingDirectionDrafts = {};
+
+	/** @param {any} minutes @returns {{ hours: number, direction: 'before' | 'after' }} */
 	function getEmailTiming(minutes) {
 		const value = Number(minutes);
 		if (!Number.isFinite(value) || value === 0) {
@@ -130,8 +136,78 @@
 		const parsedHours = Number(hours);
 		const numericHours = Number.isFinite(parsedHours) && parsedHours >= 0 ? parsedHours : 0;
 		const safeDirection = direction === 'after' ? 'after' : 'before';
-		const minutes = numericHours * 60 * (safeDirection === 'before' ? 1 : -1);
+		const rawMinutes = numericHours * 60 * (safeDirection === 'before' ? 1 : -1);
+		const minutes = rawMinutes === 0 ? 0 : rawMinutes;
 		onUpdateEmail(id, { sendOffsetMinutes: minutes });
+	}
+
+	/** @param {any} id @param {string} rawValue @param {'before' | 'after'} direction */
+	function handleTimingHoursInput(id, rawValue, direction) {
+		const key = String(id);
+		timingHoursDrafts = { ...timingHoursDrafts, [key]: rawValue };
+		const trimmed = rawValue.trim();
+		if (!trimmed) return;
+		const parsedHours = Number(trimmed);
+		if (!Number.isFinite(parsedHours) || parsedHours < 0) return;
+		if (parsedHours === 0) {
+			timingDirectionDrafts = { ...timingDirectionDrafts, [key]: direction };
+		} else if (key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		handleTimingChange(id, { hours: parsedHours, direction });
+	}
+
+	/** @param {any} id @param {number} fallbackHours @param {HTMLInputElement} [inputEl] */
+	function handleTimingHoursBlur(id, fallbackHours, inputEl) {
+		const key = String(id);
+		if (key in timingHoursDrafts) {
+			const nextDrafts = { ...timingHoursDrafts };
+			delete nextDrafts[key];
+			timingHoursDrafts = nextDrafts;
+		}
+		if (fallbackHours > 0 && key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		if (inputEl && inputEl.value !== String(fallbackHours)) {
+			inputEl.value = String(fallbackHours);
+		}
+	}
+
+	/** @param {any} id @param {string} rawDirection @param {number} currentHours */
+	function handleTimingDirectionChange(id, rawDirection, currentHours) {
+		const key = String(id);
+		/** @type {'before' | 'after'} */
+		const safeDirection = rawDirection === 'after' ? 'after' : 'before';
+		const draftValue = timingHoursDrafts[key];
+		if (draftValue !== undefined) {
+			const trimmed = draftValue.trim();
+			const parsedDraft = trimmed ? Number(trimmed) : Number.NaN;
+			if (!trimmed || !Number.isFinite(parsedDraft) || parsedDraft < 0) {
+				timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+				return;
+			}
+			if (parsedDraft === 0) {
+				timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+			} else if (key in timingDirectionDrafts) {
+				const nextDirections = { ...timingDirectionDrafts };
+				delete nextDirections[key];
+				timingDirectionDrafts = nextDirections;
+			}
+			handleTimingChange(id, { hours: parsedDraft, direction: safeDirection });
+			return;
+		}
+		if (currentHours === 0) {
+			timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+		} else if (key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		handleTimingChange(id, { hours: currentHours, direction: safeDirection });
 	}
 
 	/** @param {Record<string, any>} email @param {string} val */
@@ -1210,10 +1286,17 @@
 			{/if}
 
 			{#each scheduledEmails as email (email.id)}
+				{@const emailKey = String(email.id)}
 				{@const subjectPreview = buildSubjectPreview(email)}
 				{@const bodyPreview = buildBodyPreview(email)}
 				{@const timing = getEmailTiming(email.sendOffsetMinutes)}
 				{@const timingMode = getTimingModeFromMinutes(email.sendOffsetMinutes)}
+				{@const timingHoursValue =
+					timingHoursDrafts[emailKey] !== undefined ? timingHoursDrafts[emailKey] : timing.hours}
+				{@const timingDirectionValue =
+					timing.hours === 0 || timingHoursDrafts[emailKey] !== undefined
+						? (timingDirectionDrafts[emailKey] ?? timing.direction)
+						: timing.direction}
 				{@const feedback = sendNowFeedback[email.id] ?? {
 					sending: false,
 					error: '',
@@ -1227,7 +1310,11 @@
 							<h3 class="text-lg font-bold">
 								{formatEmailType(email.emailType)}
 								<span class="text-tertiary-500 block text-sm italic sm:ml-4 sm:inline">
-									Scheduled {timing.hours} hrs {timing.direction}
+									{#if timingMode === 'now'}
+										Not scheduled
+									{:else}
+										Scheduled {timing.hours} hrs {timing.direction}
+									{/if}
 								</span>
 							</h3>
 						</div>
@@ -1277,36 +1364,31 @@
 								for={`email-timing-hours-${email.id}`}>Send timing</label
 							>
 							<div class="flex min-w-0 flex-col gap-2">
+								<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
+									<input
+										id={`email-timing-hours-${email.id}`}
+										type="number"
+										min="0"
+										step="1"
+										class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
+										value={timingHoursValue}
+										on:input={(e) =>
+											handleTimingHoursInput(email.id, e.currentTarget.value, timingDirectionValue)}
+										on:blur={(e) => handleTimingHoursBlur(email.id, timing.hours, e.currentTarget)}
+									/>
+									<select
+										id={`email-timing-direction-${email.id}`}
+										aria-label="Send timing direction"
+										class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
+										value={timingDirectionValue}
+										on:change={(e) =>
+											handleTimingDirectionChange(email.id, e.currentTarget.value, timing.hours)}
+									>
+										<option value="before">hours before</option>
+										<option value="after">hours after</option>
+									</select>
+								</div>
 								{#if timingMode !== 'now'}
-									<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
-										<input
-											id={`email-timing-hours-${email.id}`}
-											type="number"
-											min="0"
-											step="1"
-											class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
-											value={timing.hours}
-											on:input={(e) =>
-												handleTimingChange(email.id, {
-													hours: e.currentTarget.value,
-													direction: timing.direction
-												})}
-										/>
-										<select
-											id={`email-timing-direction-${email.id}`}
-											aria-label="Send timing direction"
-											class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
-											value={timing.direction}
-											on:change={(e) =>
-												handleTimingChange(email.id, {
-													hours: timing.hours,
-													direction: e.currentTarget.value
-												})}
-										>
-											<option value="before">hours before</option>
-											<option value="after">hours after</option>
-										</select>
-									</div>
 									<p class="text-surface-500 text-xs">
 										This email sends automatically relative to the event start.
 									</p>
