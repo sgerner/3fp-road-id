@@ -1,5 +1,5 @@
 export const DEFAULT_SCROLL_RIGHT_CUE = 'Scroll horizontally for more columns →';
-export const DEFAULT_SCROLL_LEFT_CUE = '← Scroll horizontally to view all columns';
+const DEFAULT_SCROLL_LEFT_CUE = '← Scroll horizontally to view all columns';
 
 /**
  * @typedef {{
@@ -16,7 +16,7 @@ export const DEFAULT_SCROLL_LEFT_CUE = '← Scroll horizontally to view all colu
  * @param {{ scrollRightCue?: string, scrollLeftCue?: string }} [options]
  * @returns {TableOverflowState}
  */
-export function computeTableOverflowState(
+function computeTableOverflowState(
 	scrollBox,
 	{ scrollRightCue = DEFAULT_SCROLL_RIGHT_CUE, scrollLeftCue = DEFAULT_SCROLL_LEFT_CUE } = {}
 ) {
@@ -52,7 +52,7 @@ export function computeTableOverflowState(
  * }} params
  * @returns {TableOverflowState}
  */
-export function syncTableOverflowDom({
+function syncTableOverflowDom({
 	wrap = null,
 	scrollBox,
 	cue = null,

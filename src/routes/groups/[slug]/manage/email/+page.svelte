@@ -1067,41 +1067,43 @@
 
 			{#if openSetupPanel === 'audience'}
 				<div id="email-setup-panel-audience" class="preset-divider-top grid gap-2 pt-3">
-					<p class="text-sm font-semibold">Send to</p>
-					<ManageActionRow>
-						{#each audienceOptions as option, optionIndex}
+					<fieldset class="m-0 min-w-0 border-0 p-0" aria-describedby="email-audience-summary">
+						<legend class="p-0 text-sm font-semibold">Send to</legend>
+						<ManageActionRow class="mt-2">
+							{#each audienceOptions as option, optionIndex}
+								<label
+									class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
+										? 'preset-filled-primary-500'
+										: 'preset-tonal-surface'}"
+								>
+									<input
+										id={optionIndex === 0 ? 'email-audience-first-option' : undefined}
+										class="sr-only"
+										type="checkbox"
+										checked={draft.audienceStatuses.includes(option.id)}
+										onchange={(event) => toggleAudience(option.id, event.currentTarget.checked)}
+									/>
+									{option.label} · {data.audienceSummary?.[option.id] || 0}
+								</label>
+							{/each}
 							<label
-								class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
+								class="btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
 									? 'preset-filled-primary-500'
 									: 'preset-tonal-surface'}"
 							>
 								<input
-									id={optionIndex === 0 ? 'email-audience-first-option' : undefined}
 									class="sr-only"
 									type="checkbox"
-									checked={draft.audienceStatuses.includes(option.id)}
-									onchange={(event) => toggleAudience(option.id, event.currentTarget.checked)}
+									bind:checked={draft.includeNewsletterSubscribers}
 								/>
-								{option.label} · {data.audienceSummary?.[option.id] || 0}
+								Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
 							</label>
-						{/each}
-						<label
-							class="btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
-								? 'preset-filled-primary-500'
-								: 'preset-tonal-surface'}"
-						>
-							<input
-								class="sr-only"
-								type="checkbox"
-								bind:checked={draft.includeNewsletterSubscribers}
-							/>
-							Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
-						</label>
-					</ManageActionRow>
-					<p class="m-0 text-xs opacity-60">
-						{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people on
-						more than one list receive one email
-					</p>
+						</ManageActionRow>
+						<p id="email-audience-summary" class="mt-2 mb-0 text-xs opacity-60">
+							{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people
+							on more than one list receive one email
+						</p>
+					</fieldset>
 				</div>
 			{/if}
 
