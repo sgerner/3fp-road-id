@@ -764,6 +764,9 @@ export async function runFarinChecks(options = {}) {
 	const buildCreatedArgIndex = runtimeStage.lines.findIndex(
 		(line) => line === 'ARG BUILD_CREATED=unknown'
 	);
+	const manifestShaArgIndex = runtimeStage.lines.findIndex(
+		(line) => line === 'ARG MANIFEST_SHA256=unknown'
+	);
 	assert.ok(
 		gitCommitArgIndex > lastCopyFromBuildIndex,
 		'ops/farin/Dockerfile runtime stage must declare ARG GIT_COMMIT=unknown after COPY --from=build.'
@@ -771,6 +774,10 @@ export async function runFarinChecks(options = {}) {
 	assert.ok(
 		buildCreatedArgIndex > lastCopyFromBuildIndex,
 		'ops/farin/Dockerfile runtime stage must declare ARG BUILD_CREATED=unknown after COPY --from=build.'
+	);
+	assert.ok(
+		manifestShaArgIndex > lastCopyFromBuildIndex,
+		'ops/farin/Dockerfile runtime stage must declare ARG MANIFEST_SHA256=unknown after COPY --from=build.'
 	);
 
 	/** @type {Map<string, { value: string; index: number }>} */
@@ -791,7 +798,8 @@ export async function runFarinChecks(options = {}) {
 		'org.opencontainers.image.revision': '${GIT_COMMIT}',
 		'org.opencontainers.image.created': '${BUILD_CREATED}',
 		'org.opencontainers.image.base.name': canonicalBaseName,
-		'org.opencontainers.image.base.digest': runtimeStage.digest
+		'org.opencontainers.image.base.digest': runtimeStage.digest,
+		'org.3fp.release.manifest_sha256': '${MANIFEST_SHA256}'
 	};
 	for (const [labelKey, expectedValue] of Object.entries(expectedOciLabels)) {
 		const found = runtimeLabels.get(labelKey);
@@ -822,6 +830,11 @@ export async function runFarinChecks(options = {}) {
 		composeManifest,
 		/^\s+args:\s*\n(?:.*\n)*?\s+BUILD_CREATED:\s*\$\{BUILD_CREATED:-unknown\}/m,
 		'ops/farin/compose.yaml must pass BUILD_CREATED: ${BUILD_CREATED:-unknown} under build.args.'
+	);
+	assert.match(
+		composeManifest,
+		/^\s+args:\s*\n(?:.*\n)*?\s+MANIFEST_SHA256:\s*\$\{MANIFEST_SHA256:-unknown\}/m,
+		'ops/farin/compose.yaml must pass MANIFEST_SHA256: ${MANIFEST_SHA256:-unknown} under build.args.'
 	);
 	assert.match(
 		composeManifest,

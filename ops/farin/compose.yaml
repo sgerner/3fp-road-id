@@ -7,6 +7,7 @@ services:
         PUBLIC_ENV_SHA256: ${PUBLIC_ENV_SHA256:-unknown}
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
         BUILD_CREATED: ${BUILD_CREATED:-unknown}
+        MANIFEST_SHA256: ${MANIFEST_SHA256:-unknown}
       secrets:
         - production_env
     image: 3fp-road-id:farin

@@ -15,6 +15,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+	buildFarinReleaseManifest,
+	FARIN_RELEASE_MANIFEST_FILES,
+	FARIN_RELEASE_MANIFEST_REPOSITORY,
+	FARIN_RELEASE_MANIFEST_SCHEMA
+} from '../../../scripts/build-farin-release-manifest.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -22,6 +28,7 @@ const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
 const deployScriptPath = join(repoRoot, 'ops/farin/deploy-release.sh');
 const installScriptPath = join(repoRoot, 'ops/farin/install-deployer.sh');
 const sampleSha = '1077a4a82ee81bc43574ad383e635938f2066e75';
+const sampleManifestSha = 'a'.repeat(64);
 
 /**
  * @param {string} source
@@ -73,8 +80,9 @@ function git(cwd, args, env) {
  *   etcDir: string;
  *   dockerLogFile: string;
  *   gitEnv: Record<string, string | undefined>;
- *   runDeploy: (ref: string, sha: string, extraEnv?: Record<string, string>) => import('node:child_process').SpawnSyncReturns<string>;
- *   runDeployAsync: (ref: string, sha: string, extraEnv?: Record<string, string>) => Promise<{ status: number | null; stdout: string; stderr: string }>;
+ *   runDeploy: (ref: string, sha: string, extraEnv?: Record<string, string>, manifestShaOverride?: string) => import('node:child_process').SpawnSyncReturns<string>;
+ *   runDeployAsync: (ref: string, sha: string, extraEnv?: Record<string, string>, manifestShaOverride?: string) => Promise<{ status: number | null; stdout: string; stderr: string }>;
+ *   manifestShaForCommit: (sha: string) => string;
  * }) => T} fn
  * @returns {T}
  */
@@ -235,6 +243,35 @@ exit 0
 		);
 
 		writeFileSync(
+			join(binDir, 'gh'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "\${1:-}" != 'attestation' || "\${2:-}" != 'verify' ]]; then
+	printf 'unexpected gh command: %s\\n' "$*" >&2
+	exit 1
+fi
+manifest_path="\${3:-}"
+if [[ -z "$manifest_path" || ! -f "$manifest_path" ]]; then
+	printf 'missing manifest file\\n' >&2
+	exit 1
+fi
+if [[ "\${4:-}" != '--bundle' || "$(cat -- "\${5:-}")" != '{}' ||
+	"$*" != *'--repo sgerner/3fp-road-id'* || "$*" != *'--signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml'* ||
+	"$*" != *'--source-ref refs/heads/main --source-digest '* ]]; then
+	printf 'unexpected gh attestation verify flags: %s\\n' "$*" >&2
+	exit 1
+fi
+if [[ "\${FARIN_TEST_GH_ATTEST_FAIL:-0}" == '1' ]]; then
+	printf 'gh: no attestations found\\n' >&2
+	exit 1
+fi
+printf 'Verification succeeded!\\n'
+exit 0
+`,
+			{ mode: 0o755 }
+		);
+
+		writeFileSync(
 			join(binDir, 'install'),
 			`#!/usr/bin/env bash
 set -Eeuo pipefail
@@ -309,6 +346,7 @@ exec /usr/bin/install "\${args[@]}"
 		git(authorDir, ['init', '--initial-branch=main'], gitEnv);
 		git(authorDir, ['remote', 'add', 'origin', originDir], gitEnv);
 		mkdirSync(join(authorDir, 'ops/farin'), { recursive: true });
+		cpSync(join(repoRoot, 'ops/farin/Dockerfile'), join(authorDir, 'ops/farin/Dockerfile'));
 		writeFileSync(
 			join(authorDir, 'ops/farin/compose.yaml'),
 			'services:\n  web:\n    image: 3fp-road-id:farin\n'
@@ -316,6 +354,10 @@ exec /usr/bin/install "\${args[@]}"
 		writeFileSync(join(authorDir, 'ops/farin/deploy-release.sh'), harnessScript, {
 			mode: 0o644
 		});
+		writeFileSync(
+			join(authorDir, 'package-lock.json'),
+			'{"name":"3fp-road-id","lockfileVersion":3}\n'
+		);
 		writeFileSync(
 			join(authorDir, 'ops/farin/verify-host-headers.sh'),
 			`#!/usr/bin/env bash
@@ -356,25 +398,41 @@ printf '[PASS] mock verify-farin-ingress %s\\n' "$*"
 		git(authorDir, ['push', 'origin', 'HEAD:refs/heads/main'], gitEnv);
 
 		/**
-		 * @param {string} ref
 		 * @param {string} sha
-		 * @param {Record<string, string>} [extraEnv]
 		 */
-		const runDeploy = (ref, sha, extraEnv = {}) =>
-			spawnSync('bash', [harnessScriptPath], {
-				input: `${ref}\n${sha}\n`,
-				env: { ...gitEnv, ...extraEnv },
-				encoding: 'utf8'
-			});
+		const manifestShaForCommit = (sha) => {
+			try {
+				return buildFarinReleaseManifest({ repoDir: authorDir, commit: sha }).sha256;
+			} catch {
+				return sampleManifestSha;
+			}
+		};
 
 		/**
 		 * @param {string} ref
 		 * @param {string} sha
 		 * @param {Record<string, string>} [extraEnv]
+		 * @param {string} [manifestShaOverride]
+		 */
+		const runDeploy = (ref, sha, extraEnv = {}, manifestShaOverride) => {
+			const manifestSha = manifestShaOverride ?? manifestShaForCommit(sha);
+			return spawnSync('bash', [harnessScriptPath], {
+				input: `${ref}\n${sha}\n${manifestSha}\n{}\n`,
+				env: { ...gitEnv, ...extraEnv },
+				encoding: 'utf8'
+			});
+		};
+
+		/**
+		 * @param {string} ref
+		 * @param {string} sha
+		 * @param {Record<string, string>} [extraEnv]
+		 * @param {string} [manifestShaOverride]
 		 * @returns {Promise<{ status: number | null; stdout: string; stderr: string }>}
 		 */
-		const runDeployAsync = (ref, sha, extraEnv = {}) =>
+		const runDeployAsync = (ref, sha, extraEnv = {}, manifestShaOverride) =>
 			new Promise((resolve, reject) => {
+				const manifestSha = manifestShaOverride ?? manifestShaForCommit(sha);
 				const child = spawn('bash', [harnessScriptPath], {
 					env: { ...gitEnv, ...extraEnv },
 					stdio: ['pipe', 'pipe', 'pipe']
@@ -388,7 +446,7 @@ printf '[PASS] mock verify-farin-ingress %s\\n' "$*"
 					stderr += chunk.toString();
 				});
 				child.once('error', reject);
-				child.stdin.end(`${ref}\n${sha}\n`);
+				child.stdin.end(`${ref}\n${sha}\n${manifestSha}\n{}\n`);
 				child.once('close', (status) => {
 					resolve({ status, stdout, stderr });
 				});
@@ -404,7 +462,8 @@ printf '[PASS] mock verify-farin-ingress %s\\n' "$*"
 			dockerLogFile,
 			gitEnv,
 			runDeploy,
-			runDeployAsync
+			runDeployAsync,
+			manifestShaForCommit
 		});
 		if (outcome && typeof (/** @type {any} */ (outcome).then) === 'function') {
 			asyncPending = true;
@@ -480,7 +539,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		`Expected all .github/workflows/ci.yml actions to be pinned and all actions/checkout steps to set persist-credentials: false:\n${workflowActionViolations.join('\n')}`
 	);
 
-	for (const jobName of ['verify', 'build', 'tests', 'deploy-farin']) {
+	for (const jobName of ['verify', 'build', 'tests', 'attest-release', 'deploy-farin']) {
 		const section = jobSections.get(jobName);
 		assert.ok(section, `Expected ${jobName} job section in .github/workflows/ci.yml`);
 		assert.match(
@@ -595,6 +654,28 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.doesNotMatch(preDeployYaml, /^\s*environment\s*:/m);
 	assert.doesNotMatch(preDeployYaml, /\bFARIN_DEPLOY_KEY\b/);
 
+	const attestSection = jobSections.get('attest-release');
+	assert.ok(attestSection, 'Expected attest-release job in .github/workflows/ci.yml');
+	assert.match(
+		attestSection,
+		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
+	);
+	assert.match(attestSection, /^\s+needs: \[verify, build, tests\]\s*$/m);
+	assert.match(
+		attestSection,
+		/^ {4}permissions:\n {6}contents: read\n {6}id-token: write\n {6}attestations: write\s*$/m
+	);
+	assert.match(
+		attestSection,
+		/^ {4}outputs:\n {6}manifest_sha256: \$\{\{ steps\.manifest\.outputs\.manifest_sha256 \}\}\n {6}manifest_bundle: \$\{\{ steps\.bundle\.outputs\.manifest_bundle \}\}\s*$/m
+	);
+	assert.match(
+		attestSection,
+		/node scripts\/build-farin-release-manifest\.mjs --commit "\$DEPLOY_SHA" --output "\$manifest_file" --print-sha256/
+	);
+	assert.match(attestSection, /uses: actions\/attest-build-provenance@[0-9a-f]{40}\b/);
+	assert.doesNotMatch(attestSection, /\bsecrets\./);
+
 	const deploySection = jobSections.get('deploy-farin');
 	assert.ok(deploySection, 'Expected parsed deploy-farin job body in .github/workflows/ci.yml');
 
@@ -602,7 +683,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		deploySection,
 		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
 	);
-	assert.match(deploySection, /^\s+needs: \[verify, build, tests\]\s*$/m);
+	assert.match(deploySection, /^\s+needs: \[verify, build, tests, attest-release\]\s*$/m);
 	assert.match(deploySection, /^\s+timeout-minutes: 35\s*$/m);
 	assert.match(
 		deploySection,
@@ -618,11 +699,15 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.doesNotMatch(deploySection, /\bref:/);
 	assert.doesNotMatch(deploySection, /rev-parse/);
-	assert.doesNotMatch(deploySection, /\brelease\b/);
+	assert.doesNotMatch(deploySection, /github\.event\.release/);
 	assert.match(deploySection, /^\s+FARIN_DEPLOY_KEY: \$\{\{ secrets\.FARIN_DEPLOY_KEY \}\}\s*$/m);
 	assert.match(deploySection, /^\s+id: deploy\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_REF: \$\{\{ github\.ref \}\}\s*$/m);
 	assert.match(deploySection, /^\s+DEPLOY_SHA: \$\{\{ github\.sha \}\}\s*$/m);
+	assert.match(
+		deploySection,
+		/^\s+MANIFEST_SHA256: \$\{\{ needs\.attest-release\.outputs\.manifest_sha256 \}\}\s*$/m
+	);
 	assert.match(deploySection, /^\s+-o ServerAliveInterval=30 \\\s*$/m);
 	assert.match(deploySection, /^\s+-o ServerAliveCountMax=65 \\\s*$/m);
 
@@ -669,7 +754,7 @@ test('Farin deployment shell scripts pass bash syntax checks and reject non-main
 	];
 	for (const ref of rejectedRefs) {
 		const result = spawnSync('bash', [deployScriptPath], {
-			input: `${ref}\n${sampleSha}\n`,
+			input: `${ref}\n${sampleSha}\n${sampleManifestSha}\n`,
 			encoding: 'utf8'
 		});
 		assert.equal(result.status, 2, `Expected exit 2 for ref "${ref}", got ${result.status}`);
@@ -685,12 +770,62 @@ test('Farin deployment shell scripts pass bash syntax checks and reject non-main
 	];
 	for (const commit of rejectedCommits) {
 		const result = spawnSync('bash', [deployScriptPath], {
-			input: `refs/heads/main\n${commit}\n`,
+			input: `refs/heads/main\n${commit}\n${sampleManifestSha}\n`,
 			encoding: 'utf8'
 		});
 		assert.equal(result.status, 2, `Expected exit 2 for commit "${commit}", got ${result.status}`);
 		assert.equal(result.stderr, 'Rejected deployment commit.\n');
 	}
+
+	const rejectedManifestDigests = [
+		'',
+		'abc123',
+		'A'.repeat(64),
+		'z'.repeat(64),
+		`${sampleManifestSha} extra`
+	];
+	for (const digest of rejectedManifestDigests) {
+		const result = spawnSync('bash', [deployScriptPath], {
+			input: `refs/heads/main\n${sampleSha}\n${digest}\n`,
+			encoding: 'utf8'
+		});
+		assert.equal(
+			result.status,
+			2,
+			`Expected exit 2 for manifest digest "${digest}", got ${result.status}`
+		);
+		assert.equal(result.stderr, 'Rejected deployment manifest digest.\n');
+	}
+});
+
+test('build-farin-release-manifest.mjs produces deterministic canonical JSON and deploy-release.sh rejects digest mismatches and failed attestations before checkout', () => {
+	const repoManifest = buildFarinReleaseManifest({ repoDir: repoRoot, commit: 'HEAD' });
+	assert.equal(repoManifest.manifest.schema, FARIN_RELEASE_MANIFEST_SCHEMA);
+	assert.equal(repoManifest.manifest.repository, FARIN_RELEASE_MANIFEST_REPOSITORY);
+	assert.match(repoManifest.manifest.commit, /^[a-f0-9]{40}$/);
+	assert.match(repoManifest.manifest.tree, /^[a-f0-9]{40}$/);
+	assert.match(repoManifest.sha256, /^[a-f0-9]{64}$/);
+	assert.deepEqual(Object.keys(repoManifest.manifest.files), [...FARIN_RELEASE_MANIFEST_FILES]);
+
+	withFarinDeployHarness(({ authorDir, checkoutDir, stateFile, gitEnv, runDeploy }) => {
+		const c1 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+
+		// Mismatched manifest digest aborts with exit 1 before checking out files.
+		const badDigestResult = runDeploy('refs/heads/main', c1, {}, '0'.repeat(64));
+		assert.equal(badDigestResult.status, 1);
+		assert.match(badDigestResult.stderr, /Release manifest digest mismatch/);
+		assert.equal(existsSync(stateFile), false);
+		assert.equal(existsSync(join(checkoutDir, 'ops/farin/deploy-release.sh')), false);
+
+		// Failed gh attestation verify aborts with exit 1 before checking out files.
+		const failedAttestResult = runDeploy('refs/heads/main', c1, {
+			FARIN_TEST_GH_ATTEST_FAIL: '1'
+		});
+		assert.equal(failedAttestResult.status, 1);
+		assert.match(failedAttestResult.stderr, /Release manifest attestation verification failed/);
+		assert.equal(existsSync(stateFile), false);
+		assert.equal(existsSync(join(checkoutDir, 'ops/farin/deploy-release.sh')), false);
+	});
 });
 
 test('deploy-release.sh deploys fast-forward main and revert commits while rejecting tags, stale SHAs, and rewinds', () => {
@@ -990,7 +1125,7 @@ test('ops/farin/deploy-release.sh executes scripts/publish-3fp-site.mjs against 
 test('deploy-farin workflow shell steps gate external checks on Deployed refs/heads/main at and propagate SSH failures', () => {
 	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
 	const deployStepMatch = ciYaml.match(
-		/- name: Deploy the checked commit\n {8}id: deploy\n {8}env:\n {10}DEPLOY_REF: \$\{\{ github\.ref \}\}\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+		/- name: Deploy the checked commit\n {8}id: deploy\n {8}env:\n {10}DEPLOY_REF: \$\{\{ github\.ref \}\}\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {10}MANIFEST_SHA256: \$\{\{ needs\.attest-release\.outputs\.manifest_sha256 \}\}\n {10}MANIFEST_BUNDLE: \$\{\{ needs\.attest-release\.outputs\.manifest_bundle \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
 	);
 	assert.ok(deployStepMatch, 'Expected Deploy the checked commit step in .github/workflows/ci.yml');
 	const deployStepScript = deployStepMatch[1]
@@ -1073,6 +1208,8 @@ fi
 				GITHUB_OUTPUT: githubOutput,
 				DEPLOY_REF: 'refs/heads/main',
 				DEPLOY_SHA: sampleSha,
+				MANIFEST_SHA256: sampleManifestSha,
+				MANIFEST_BUNDLE: '{}',
 				MOCK_SSH_STDOUT: sshStdout,
 				MOCK_SSH_EXIT: String(sshExit),
 				FARIN_EXTERNAL_CALLS_LOG: externalCallsLog,

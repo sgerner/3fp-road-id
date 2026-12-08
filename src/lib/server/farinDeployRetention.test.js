@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildFarinReleaseManifest } from '../../../scripts/build-farin-release-manifest.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const dockerfilePath = path.join(repoRoot, 'ops/farin/Dockerfile');
@@ -74,8 +75,16 @@ function createDeployHarness() {
 
 	fs.mkdirSync(path.join(workTree, 'ops/farin'), { recursive: true });
 	fs.copyFileSync(
+		path.join(repoRoot, 'ops/farin/Dockerfile'),
+		path.join(workTree, 'ops/farin/Dockerfile')
+	);
+	fs.copyFileSync(
 		path.join(repoRoot, 'ops/farin/compose.yaml'),
 		path.join(workTree, 'ops/farin/compose.yaml')
+	);
+	fs.writeFileSync(
+		path.join(workTree, 'package-lock.json'),
+		'{"name":"3fp-road-id","lockfileVersion":3}\n'
 	);
 
 	const originalScript = fs.readFileSync(deployScriptPath, 'utf8');
@@ -185,6 +194,28 @@ if (tool === 'curl') {
 	state.events.push('curl:' + args[args.length - 1]);
 	save();
 	process.exit(state.nextCurlHealthy === false ? 22 : 0);
+}
+
+if (tool === 'gh') {
+	if (
+		args[0] !== 'attestation' ||
+		args[1] !== 'verify' ||
+		!args[2] ||
+		!fs.existsSync(args[2]) ||
+		!args.includes('--bundle') ||
+	!fs.existsSync(args[args.indexOf('--bundle') + 1]) ||
+	fs.readFileSync(args[args.indexOf('--bundle') + 1], 'utf8').trim() !== '{}' ||
+	!args.includes('--repo') ||
+	args[args.indexOf('--repo') + 1] !== 'sgerner/3fp-road-id' ||
+	!args.includes('--source-ref') ||
+	args[args.indexOf('--source-ref') + 1] !== 'refs/heads/main' ||
+	!args.includes('--source-digest') ||
+		!args.includes('--signer-workflow') ||
+		!args.includes('sgerner/3fp-road-id/.github/workflows/ci.yml')
+	) {
+		process.exit(1);
+	}
+	process.exit(0);
 }
 
 if (tool !== 'docker') {
@@ -364,7 +395,7 @@ process.exit(2);
 `
 	);
 
-	for (const tool of ['docker', 'curl', 'install']) {
+	for (const tool of ['docker', 'curl', 'install', 'gh']) {
 		const wrapperPath = path.join(binDir, tool);
 		fs.writeFileSync(
 			wrapperPath,
@@ -372,6 +403,12 @@ process.exit(2);
 			{ mode: 0o755 }
 		);
 	}
+
+	/**
+	 * @param {string} commitSha
+	 */
+	const manifestShaForCommit = (commitSha) =>
+		buildFarinReleaseManifest({ repoDir: workTree, commit: commitSha }).sha256;
 
 	/**
 	 * @param {MockDockerState} state
@@ -390,9 +427,10 @@ process.exit(2);
 	 * @param {string} commitSha
 	 * @param {Record<string, string>} [extraEnv]
 	 */
-	const runDeploy = (deployRef, commitSha, extraEnv = {}) =>
-		spawnSync('bash', [sandboxedScriptPath], {
-			input: `${deployRef}\n${commitSha}\n`,
+	const runDeploy = (deployRef, commitSha, extraEnv = {}) => {
+		const manifestSha = manifestShaForCommit(commitSha);
+		return spawnSync('bash', [sandboxedScriptPath], {
+			input: `${deployRef}\n${commitSha}\n${manifestSha}\n{}\n`,
 			encoding: 'utf8',
 			env: {
 				...process.env,
@@ -402,6 +440,7 @@ process.exit(2);
 				...extraEnv
 			}
 		});
+	};
 
 	const readLastSuccessfulCommit = () => {
 		const file = path.join(stateDir, 'last-successful-commit');
@@ -418,6 +457,7 @@ process.exit(2);
 		binDir,
 		mockStatePath,
 		addCommit,
+		manifestShaForCommit,
 		writeState,
 		readState,
 		runDeploy,
@@ -857,7 +897,9 @@ test('deploy-release.sh interruption-safe post-checkout rollback restores farin 
 		child.stderr.on('data', (chunk) => {
 			stderr += chunk;
 		});
-		child.stdin.end(`refs/heads/main\n${commit3Interrupted}\n`);
+		child.stdin.end(
+			`refs/heads/main\n${commit3Interrupted}\n${harness.manifestShaForCommit(commit3Interrupted)}\n{}\n`
+		);
 
 		const deadline = Date.now() + 5000;
 		while (!fs.existsSync(pollMarker)) {
