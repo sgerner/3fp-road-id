@@ -2036,3 +2036,238 @@ test('scoped ride modules report zero TS6133 unused-local diagnostics', () => {
 
 	assert.deepEqual(unusedLocalDiagnostics, []);
 });
+
+test('finalizeRideMutation ignores cutoffStart for single-occurrence reschedules and recurrence removals while keeping cutoffStart for recurring rides', async () => {
+	/** @returns {{ db: any, ops: string[] }} */
+	function createMockWriteDb() {
+		/** @type {string[]} */
+		const ops = [];
+		const db = {
+			from(/** @type {string} */ table) {
+				return {
+					delete() {
+						return {
+							eq(/** @type {string} */ col, /** @type {any} */ val) {
+								ops.push(`${table}.delete:${col}=${val}`);
+								return Promise.resolve({ error: null });
+							}
+						};
+					},
+					insert() {
+						ops.push(`${table}.insert`);
+						return Promise.resolve({ error: null });
+					},
+					upsert() {
+						ops.push(`${table}.upsert`);
+						return Promise.resolve({ error: null });
+					}
+				};
+			}
+		};
+		return { db, ops };
+	}
+
+	const basePrepared = {
+		sponsorshipGroupId: null,
+		sponsorshipMessage: '',
+		cancelPendingSponsorship: false
+	};
+
+	// 1. Single-occurrence ride moved earlier still syncs with cutoffStart: null
+	{
+		const { db, ops } = createMockWriteDb();
+		/** @type {Array<{ schedule: any[], options: any }>} */
+		const syncCalls = [];
+		const response = await finalizeRideMutation(
+			{
+				mode: 'update',
+				order: 'update',
+				writeClient: db,
+				supabase: db,
+				serviceSupabase: null,
+				user: { id: 'organizer-1' },
+				activityEventId: 'ride-single-1',
+				slug: 'single-ride',
+				nowIso: '2026-12-01T00:00:00.000Z',
+				prepared: {
+					...basePrepared,
+					payload: {
+						activity: {
+							timezone: 'America/Phoenix',
+							host_group_id: null
+						},
+						recurrence: { enabled: false },
+						exclusions: [],
+						difficultyLevelIds: [],
+						ridingDisciplineIds: [],
+						emailTemplates: []
+					}
+				},
+				scheduleActivity: {
+					id: 'ride-single-1',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-12-10T15:00:00.000Z',
+					ends_at: '2026-12-10T17:00:00.000Z'
+				},
+				cutoffStart: '2026-12-12T15:00:00.000Z',
+				status: 200
+			},
+			{
+				async upsertActivityRelations() {},
+				async syncActivityOccurrences(_db, _id, schedule, options) {
+					syncCalls.push({ schedule, options });
+				},
+				async refreshActivityNextOccurrence() {},
+				async loadRideBySlug() {
+					return /** @type {any} */ ({ activity: { id: 'ride-single-1', slug: 'single-ride' } });
+				}
+			}
+		);
+
+		assert.equal(response.status, 200);
+		assert.deepEqual(ops, [
+			'activity_recurrence_exclusions.delete:activity_event_id=ride-single-1',
+			'activity_recurrence_rules.delete:activity_event_id=ride-single-1'
+		]);
+		assert.equal(syncCalls.length, 1);
+		assert.equal(syncCalls[0].options?.cutoffStart, null);
+		assert.equal(syncCalls[0].options?.timezone, 'America/Phoenix');
+		assert.equal(syncCalls[0].schedule.length, 1);
+		assert.equal(syncCalls[0].schedule[0]?.starts_at, '2026-12-10T15:00:00.000Z');
+	}
+
+	// 2. Converting a recurring ride to a single ride while moving its start earlier clears recurrence and ignores cutoffStart
+	{
+		const { db, ops } = createMockWriteDb();
+		/** @type {Array<{ schedule: any[], options: any }>} */
+		const syncCalls = [];
+		const response = await finalizeRideMutation(
+			{
+				mode: 'update',
+				order: 'update',
+				writeClient: db,
+				supabase: db,
+				serviceSupabase: null,
+				user: { id: 'organizer-1' },
+				activityEventId: 'ride-unrecur-1',
+				slug: 'former-weekly-ride',
+				nowIso: '2026-12-01T00:00:00.000Z',
+				prepared: {
+					...basePrepared,
+					payload: {
+						activity: {
+							timezone: 'America/Phoenix',
+							host_group_id: null
+						},
+						recurrence: {
+							enabled: false,
+							frequency: 'weekly',
+							interval_count: 1,
+							by_weekdays: [6],
+							by_set_positions: null,
+							until_on: '2026-12-26'
+						},
+						exclusions: [],
+						difficultyLevelIds: [],
+						ridingDisciplineIds: [],
+						emailTemplates: []
+					}
+				},
+				scheduleActivity: {
+					id: 'ride-unrecur-1',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-12-08T14:00:00.000Z',
+					ends_at: '2026-12-08T16:00:00.000Z'
+				},
+				cutoffStart: '2026-12-12T15:00:00.000Z',
+				status: 200
+			},
+			{
+				async upsertActivityRelations() {},
+				async syncActivityOccurrences(_db, _id, schedule, options) {
+					syncCalls.push({ schedule, options });
+				},
+				async refreshActivityNextOccurrence() {},
+				async loadRideBySlug() {
+					return /** @type {any} */ ({
+						activity: { id: 'ride-unrecur-1', slug: 'former-weekly-ride' }
+					});
+				}
+			}
+		);
+
+		assert.equal(response.status, 200);
+		assert.deepEqual(ops, [
+			'activity_recurrence_exclusions.delete:activity_event_id=ride-unrecur-1',
+			'activity_recurrence_rules.delete:activity_event_id=ride-unrecur-1'
+		]);
+		assert.equal(syncCalls.length, 1);
+		assert.equal(syncCalls[0].options?.cutoffStart, null);
+		assert.equal(syncCalls[0].schedule.length, 1);
+		assert.equal(syncCalls[0].schedule[0]?.starts_at, '2026-12-08T14:00:00.000Z');
+	}
+
+	// 3. Recurring ride updates continue forwarding resolvedCutoffStart
+	{
+		const { db } = createMockWriteDb();
+		/** @type {Array<{ schedule: any[], options: any }>} */
+		const syncCalls = [];
+		const response = await finalizeRideMutation(
+			{
+				mode: 'update',
+				order: 'update',
+				writeClient: db,
+				supabase: db,
+				serviceSupabase: null,
+				user: { id: 'organizer-1' },
+				activityEventId: 'ride-recur-1',
+				slug: 'weekly-ride',
+				nowIso: '2026-12-01T00:00:00.000Z',
+				prepared: {
+					...basePrepared,
+					payload: {
+						activity: {
+							timezone: 'America/Phoenix',
+							host_group_id: null
+						},
+						recurrence: {
+							enabled: true,
+							frequency: 'weekly',
+							interval_count: 1,
+							by_weekdays: [6],
+							by_set_positions: null,
+							until_on: '2026-12-26'
+						},
+						exclusions: [],
+						difficultyLevelIds: [],
+						ridingDisciplineIds: [],
+						emailTemplates: []
+					}
+				},
+				scheduleActivity: {
+					id: 'ride-recur-1',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-12-12T13:30:00.000Z',
+					ends_at: '2026-12-12T15:30:00.000Z'
+				},
+				cutoffStart: '2026-12-12T08:00',
+				status: 200
+			},
+			{
+				async upsertActivityRelations() {},
+				async syncActivityOccurrences(_db, _id, schedule, options) {
+					syncCalls.push({ schedule, options });
+				},
+				async refreshActivityNextOccurrence() {},
+				async loadRideBySlug() {
+					return /** @type {any} */ ({ activity: { id: 'ride-recur-1', slug: 'weekly-ride' } });
+				}
+			}
+		);
+
+		assert.equal(response.status, 200);
+		assert.equal(syncCalls.length, 1);
+		assert.equal(syncCalls[0].options?.cutoffStart, '2026-12-12T15:00:00.000Z');
+		assert.equal(syncCalls[0].options?.timezone, 'America/Phoenix');
+	}
+});

@@ -53,6 +53,7 @@ export function canonicalizeTimezone(timezone) {
 /**
  * Validate an event IANA timezone, returning `fallback` for missing or malformed legacy values
  * so `Intl.DateTimeFormat` never throws `RangeError`.
+ * @internal
  * @template {string | null | undefined} TFallback
  * @param {unknown} timezone
  * @param {TFallback} [fallback=null]
@@ -106,6 +107,7 @@ export function getCachedDateTimeFormat(timezone, options = {}, locale = 'en-US'
 
 /**
  * Return the current number of cached `Intl.DateTimeFormat` instances.
+ * @internal
  */
 export function getFormatterCacheSize() {
 	return formatterCache.size;
@@ -125,6 +127,7 @@ export function parseCalendarDate(value) {
 /**
  * Format a `Date` using its civil local `YYYY-MM-DD` components (never slicing UTC `toISOString()`),
  * returning `''` for nullish, non-Date, or invalid `Date` inputs.
+ * @internal
  * @param {Date | null | undefined} date
  * @returns {string}
  */
@@ -186,6 +189,7 @@ export function toEventDateKey(value, timezone) {
 
 /**
  * Group events by their venue IANA timezone civil `YYYY-MM-DD` date key (with viewer-local fallback).
+ * @internal
  * @template T
  * @param {T[]} items
  * @param {(item: T) => unknown} getStart
@@ -224,6 +228,7 @@ export function startOfMonthFromDateKey(dateKey, fallbackDate = new Date()) {
 
 /**
  * Add calendar days to a civil `YYYY-MM-DD` key without UTC rollover.
+ * @internal
  * @param {string} dateKey
  * @param {number} offsetDays
  * @returns {string}

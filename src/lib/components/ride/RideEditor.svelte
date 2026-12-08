@@ -624,7 +624,7 @@
 					cancelPendingSponsorship
 				}
 			);
-			if (isUpdatingExisting && applyFromOccurrenceStart) {
+			if (isUpdatingExisting && form.recurrenceEnabled && applyFromOccurrenceStart) {
 				payload.cutoffStart = applyFromOccurrenceStart;
 			}
 
@@ -1480,7 +1480,9 @@
 			null;
 		selectedManageOccurrenceId = nextOccurrence?.id ?? null;
 		applyFromOccurrenceId =
-			manageMode && nextOccurrence?.status === 'scheduled' ? String(nextOccurrence.id) : '';
+			manageMode && nextForm.recurrenceEnabled && nextOccurrence?.status === 'scheduled'
+				? String(nextOccurrence.id)
+				: '';
 		localHostGroups = Array.isArray(hostGroups) ? [...hostGroups] : [];
 		activeSponsorshipRequest = initialSponsorshipRequest ?? null;
 		initializedFromProps = true;

@@ -1011,6 +1011,7 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 
 		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
 		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.click('button[aria-controls="groups-filter-accordion"]');
 
 		// 1. Mobile 375x667 filter inputs render at >= 16px without horizontal overflow across themes
 		const mobileTypography = await page.evaluate(() => {
@@ -1683,6 +1684,7 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.click('[aria-label="View mode"] button:has-text("List")');
 		await page.waitForFunction(() => window.location.search === '');
+		await page.click('button[aria-controls="ride-filter-accordion"]');
 		const mobileInputs = await page.evaluate(() => {
 			const selectors = [
 				'input[aria-label="Search rides"]',
@@ -1837,6 +1839,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		assert.equal(await page.locator('#ride-list article').count(), 24);
 
 		// 1b. Paused multi-word typing on State or region ('new ' -> pause -> 'jersey') + Country select reset
+		await page.click('button[aria-controls="ride-filter-accordion"]');
 		await page.focus('input[aria-label="State or region"]');
 		await page.keyboard.type('new ');
 		await page.waitForFunction(() => window.location.search === '?state_region=new');
@@ -1874,6 +1877,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 
 		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
 		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.click('button[aria-controls="ride-filter-accordion"]');
 
 		// 1d. In-flight __NAV_GATE races across all three /ride inputs (duplicate goto skip + pending timer survival)
 		const rideRaceCases = [
@@ -1977,6 +1981,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		// 1f. Browser Back (popstate) resets all /ride inputs even while an input retains focus
 		await page.click('nav[aria-label="Ride pages"] button:has-text("Next")');
 		await page.waitForFunction(() => window.location.search === '?page=2');
+		await page.click('button[aria-controls="ride-filter-accordion"]');
 		await page.focus('input[aria-label="State or region"]');
 		await page.keyboard.type('new ');
 		await page.waitForFunction(() => window.location.search === '?state_region=new');
@@ -2040,6 +2045,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		assert.equal(await page.inputValue('input[aria-label="Search groups"]'), '');
 
 		// 2b. Paused multi-word typing on State or region ('new ' -> pause -> 'york') + Country select reset
+		await page.click('button[aria-controls="groups-filter-accordion"]');
 		await page.focus('input[aria-label="State or region"]');
 		await page.keyboard.type('new ');
 		await page.waitForFunction(() => window.location.search === '?state_region=new');
@@ -2103,6 +2109,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		await page.waitForFunction(() => window.location.search === '?sort=name');
 		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
 		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.click('button[aria-controls="groups-filter-accordion"]');
 
 		// 2c. In-flight __NAV_GATE races across both /groups inputs
 		const groupsRaceCases = [
@@ -2198,6 +2205,7 @@ test('/ride and /groups preserve spaces and in-flight keystrokes across all five
 		// 2e. Browser Back (popstate) resets /groups inputs even while focused
 		await page.click('nav[aria-label="Group pages"] button:has-text("Next")');
 		await page.waitForFunction(() => window.location.search === '?page=2');
+		await page.click('button[aria-controls="groups-filter-accordion"]');
 		await page.focus('input[aria-label="State or region"]');
 		await page.keyboard.type('new ');
 		await page.waitForFunction(() => window.location.search === '?state_region=new');
@@ -2358,4 +2366,295 @@ test('createDirectoryUrlSyncController chains active goto targets, deduplicates 
 	assert.equal(afterNonGoto, 1);
 
 	controller.destroy();
+});
+
+test('/ride and /groups compact mobile hero and inline filter accordion surface first card within 1.0 viewport height and auto-scroll on mobile facet toggles while preserving desktop layout', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+
+	const harness = await getGroupsHarness();
+
+	for (const vp of [
+		{ width: 375, height: 667 },
+		{ width: 360, height: 800 }
+	]) {
+		const context = await browser.newContext({
+			viewport: vp,
+			isMobile: true,
+			hasTouch: true
+		});
+		try {
+			const page = await context.newPage();
+
+			// /ride collapsed mobile fold check
+			await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			const rideFold = await page.evaluate(() => {
+				const toggle = /** @type {HTMLButtonElement} */ (
+					document.querySelector('button[aria-controls="ride-filter-accordion"]')
+				);
+				const accordion = /** @type {HTMLElement} */ (
+					document.getElementById('ride-filter-accordion')
+				);
+				const firstCard = /** @type {HTMLElement} */ (document.querySelector('#ride-list article'));
+				const nextUpLink = document.querySelector('a[href="/ride/sonoran-dawn-ride"]');
+				const nextUpContainer = nextUpLink?.parentElement;
+				return {
+					ariaExpanded: toggle?.getAttribute('aria-expanded'),
+					toggleHeight: Math.round(toggle?.getBoundingClientRect().height || 0),
+					accordionVisible: Boolean(accordion && getComputedStyle(accordion).display !== 'none'),
+					firstCardTop: Math.round(firstCard?.getBoundingClientRect().top || 9999),
+					nextUpHidden: Boolean(
+						!nextUpContainer || getComputedStyle(nextUpContainer).display === 'none'
+					),
+					scrollWidth: document.documentElement.scrollWidth
+				};
+			});
+			assert.equal(rideFold.ariaExpanded, 'false');
+			assert.ok(
+				rideFold.toggleHeight >= 44,
+				`expected >=44px Filters button on /ride ${vp.width}x${vp.height}`
+			);
+			assert.equal(rideFold.accordionVisible, false);
+			assert.equal(rideFold.nextUpHidden, true);
+			assert.ok(
+				rideFold.firstCardTop < vp.height,
+				`expected /ride first card above fold (<${vp.height}px) on ${vp.width}x${vp.height}, got ${rideFold.firstCardTop}px`
+			);
+			assert.ok(
+				rideFold.scrollWidth <= vp.width,
+				`expected zero horizontal overflow on /ride ${vp.width}x${vp.height}, got ${rideFold.scrollWidth}`
+			);
+
+			// /groups collapsed mobile fold check
+			await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			const groupsFold = await page.evaluate(() => {
+				const toggle = /** @type {HTMLButtonElement} */ (
+					document.querySelector('button[aria-controls="groups-filter-accordion"]')
+				);
+				const accordion = /** @type {HTMLElement} */ (
+					document.getElementById('groups-filter-accordion')
+				);
+				const firstCard = /** @type {HTMLElement} */ (
+					document.querySelector('#group-list a[href^="/groups/"]')
+				);
+				return {
+					ariaExpanded: toggle?.getAttribute('aria-expanded'),
+					toggleHeight: Math.round(toggle?.getBoundingClientRect().height || 0),
+					accordionVisible: Boolean(accordion && getComputedStyle(accordion).display !== 'none'),
+					firstCardTop: Math.round(firstCard?.getBoundingClientRect().top || 9999),
+					scrollWidth: document.documentElement.scrollWidth
+				};
+			});
+			assert.equal(groupsFold.ariaExpanded, 'false');
+			assert.ok(
+				groupsFold.toggleHeight >= 44,
+				`expected >=44px Filters button on /groups ${vp.width}x${vp.height}`
+			);
+			assert.equal(groupsFold.accordionVisible, false);
+			assert.ok(
+				groupsFold.firstCardTop < vp.height,
+				`expected /groups first card above fold (<${vp.height}px) on ${vp.width}x${vp.height}, got ${groupsFold.firstCardTop}px`
+			);
+			assert.ok(
+				groupsFold.scrollWidth <= vp.width,
+				`expected zero horizontal overflow on /groups ${vp.width}x${vp.height}, got ${groupsFold.scrollWidth}`
+			);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// Mobile facet auto-scroll + LiveStatusRegion + badge checks at 320x568 and 375x667
+	for (const vp of [
+		{ width: 320, height: 568 },
+		{ width: 375, height: 667 }
+	]) {
+		const context = await browser.newContext({
+			viewport: vp,
+			isMobile: true,
+			hasTouch: true
+		});
+		try {
+			const page = await context.newPage();
+
+			// /ride: expand Filters -> tap Casual -> scrolls to #ride-list + updates badge + LiveStatusRegion
+			await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await page.evaluate(() => {
+				const orig = Element.prototype.scrollIntoView;
+				/** @type {any} */ (window).__SCROLL_CALLS = [];
+				Element.prototype.scrollIntoView = function (arg) {
+					const opts = typeof arg === 'object' && arg ? arg : {};
+					/** @type {any} */ (window).__SCROLL_CALLS.push({
+						behavior: opts.behavior,
+						block: opts.block
+					});
+					orig.call(this, { behavior: 'instant', block: opts.block || 'start' });
+				};
+			});
+			await page.click('button[aria-controls="ride-filter-accordion"]');
+			assert.equal(
+				await page.getAttribute('button[aria-controls="ride-filter-accordion"]', 'aria-expanded'),
+				'true'
+			);
+			await page.click('#ride-filter-accordion button:has-text("Casual")');
+			await page.waitForFunction(() => window.location.search.includes('difficulty=Casual'));
+			await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length >= 1);
+			await page.waitForFunction(() =>
+				(document.querySelector('[role="status"]')?.textContent || '').includes('matching ride')
+			);
+			const rideScrollAudit = await page.evaluate(() => {
+				const calls = /** @type {any[]} */ (/** @type {any} */ (window).__SCROLL_CALLS);
+				const toggleText =
+					document.querySelector('button[aria-controls="ride-filter-accordion"]')?.textContent ||
+					'';
+				const rideListTop = Math.round(
+					document.getElementById('ride-list')?.getBoundingClientRect().top || 9999
+				);
+				return {
+					lastScroll: calls[calls.length - 1],
+					toggleText: toggleText.replace(/\s+/g, ' ').trim(),
+					rideListTop,
+					scrollWidth: document.documentElement.scrollWidth
+				};
+			});
+			assert.deepEqual(rideScrollAudit.lastScroll, { behavior: 'smooth', block: 'start' });
+			assert.match(rideScrollAudit.toggleText, /Filters\s+1/);
+			assert.ok(
+				Math.abs(rideScrollAudit.rideListTop - 64) <= 4,
+				`expected #ride-list top near 64px header on ${vp.width}x${vp.height}, got ${rideScrollAudit.rideListTop}px`
+			);
+			assert.ok(rideScrollAudit.scrollWidth <= vp.width);
+
+			// /groups: expand Filters -> tap Advocacy Organization -> scrolls to groupCardsEl + updates badge + LiveStatusRegion
+			await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await page.evaluate(() => {
+				const orig = Element.prototype.scrollIntoView;
+				/** @type {any} */ (window).__SCROLL_CALLS = [];
+				Element.prototype.scrollIntoView = function (arg) {
+					const opts = typeof arg === 'object' && arg ? arg : {};
+					/** @type {any} */ (window).__SCROLL_CALLS.push({
+						behavior: opts.behavior,
+						block: opts.block
+					});
+					orig.call(this, { behavior: 'instant', block: opts.block || 'start' });
+				};
+			});
+			await page.click('button[aria-controls="groups-filter-accordion"]');
+			assert.equal(
+				await page.getAttribute('button[aria-controls="groups-filter-accordion"]', 'aria-expanded'),
+				'true'
+			);
+			await page.click('#groups-filter-accordion button:has-text("Advocacy Organization")');
+			await page.waitForFunction(() => window.location.search.includes('group_type_ids=2'));
+			await page.waitForFunction(() => /** @type {any} */ (window).__SCROLL_CALLS.length >= 1);
+			await page.waitForFunction(() =>
+				(document.querySelector('[role="status"]')?.textContent || '').includes('group')
+			);
+			const groupsScrollAudit = await page.evaluate(() => {
+				const calls = /** @type {any[]} */ (/** @type {any} */ (window).__SCROLL_CALLS);
+				const toggleText =
+					document.querySelector('button[aria-controls="groups-filter-accordion"]')?.textContent ||
+					'';
+				const cardsWrapper = /** @type {HTMLElement} */ (
+					document.querySelector('#group-list .scroll-mt-\\[var\\(--app-header-height\\)\\]')
+				);
+				return {
+					lastScroll: calls[calls.length - 1],
+					toggleText: toggleText.replace(/\s+/g, ' ').trim(),
+					cardsTop: Math.round(cardsWrapper?.getBoundingClientRect().top || 9999),
+					scrollWidth: document.documentElement.scrollWidth
+				};
+			});
+			assert.deepEqual(groupsScrollAudit.lastScroll, { behavior: 'smooth', block: 'start' });
+			assert.match(groupsScrollAudit.toggleText, /Filters\s+1/);
+			assert.ok(
+				Math.abs(groupsScrollAudit.cardsTop - 64) <= 4,
+				`expected groupCardsEl top near 64px header on ${vp.width}x${vp.height}, got ${groupsScrollAudit.cardsTop}px`
+			);
+			assert.ok(groupsScrollAudit.scrollWidth <= vp.width);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// Desktop 1280x800: Filters toggle hidden, secondary controls open by default, facet chip does NOT auto-scroll
+	const desktopContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	try {
+		const page = await desktopContext.newPage();
+		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			const orig = Element.prototype.scrollIntoView;
+			/** @type {any} */ (window).__SCROLL_CALLS = [];
+			Element.prototype.scrollIntoView = function (arg) {
+				const opts = typeof arg === 'object' && arg ? arg : {};
+				/** @type {any} */ (window).__SCROLL_CALLS.push({
+					behavior: opts.behavior,
+					block: opts.block
+				});
+				orig.call(this, { behavior: 'instant', block: opts.block || 'start' });
+			};
+		});
+		const desktopRide = await page.evaluate(() => {
+			const toggle = document.querySelector('button[aria-controls="ride-filter-accordion"]');
+			const country = document.querySelector('select[aria-label="Country"]');
+			return {
+				toggleVisible: Boolean(
+					toggle?.parentElement && getComputedStyle(toggle.parentElement).display !== 'none'
+				),
+				countryVisible: Boolean(country && country.getBoundingClientRect().height >= 40)
+			};
+		});
+		assert.equal(desktopRide.toggleVisible, false);
+		assert.equal(desktopRide.countryVisible, true);
+		await page.click('#ride-filter-accordion button:has-text("Casual")');
+		await page.waitForFunction(() => window.location.search.includes('difficulty=Casual'));
+		await page.waitForTimeout(50);
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__SCROLL_CALLS.length),
+			0,
+			'expected desktop /ride difficulty click not to auto-scroll'
+		);
+
+		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			const orig = Element.prototype.scrollIntoView;
+			/** @type {any} */ (window).__SCROLL_CALLS = [];
+			Element.prototype.scrollIntoView = function (arg) {
+				const opts = typeof arg === 'object' && arg ? arg : {};
+				/** @type {any} */ (window).__SCROLL_CALLS.push({
+					behavior: opts.behavior,
+					block: opts.block
+				});
+				orig.call(this, { behavior: 'instant', block: opts.block || 'start' });
+			};
+		});
+		const desktopGroups = await page.evaluate(() => {
+			const toggle = document.querySelector('button[aria-controls="groups-filter-accordion"]');
+			const country = document.querySelector('select[aria-label="Country"]');
+			return {
+				toggleVisible: Boolean(
+					toggle?.parentElement && getComputedStyle(toggle.parentElement).display !== 'none'
+				),
+				countryVisible: Boolean(country && country.getBoundingClientRect().height >= 36)
+			};
+		});
+		assert.equal(desktopGroups.toggleVisible, false);
+		assert.equal(desktopGroups.countryVisible, true);
+		await page.click('#groups-filter-accordion button:has-text("Advocacy Organization")');
+		await page.waitForFunction(() => window.location.search.includes('group_type_ids=2'));
+		await page.waitForTimeout(50);
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__SCROLL_CALLS.length),
+			0,
+			'expected desktop /groups facet click not to auto-scroll'
+		);
+	} finally {
+		await desktopContext.close();
+	}
 });

@@ -213,3 +213,117 @@ test('48-hour shift reminder confirm and cancel endpoints preserve HTTP 303 revi
 		}
 	);
 });
+
+test('PositionAssignmentBar, Toggle, all four Toggle call sites, and VolunteerEventForm action bar enforce mobile touch floors, tappable labels, and wrapping actions', async () => {
+	const positionBarSource = readRepoFile('src/lib/components/ui/PositionAssignmentBar.svelte');
+	const toggleSource = readRepoFile('src/lib/components/ui/Toggle.svelte');
+	const signupQuestionsSource = readRepoFile(
+		'src/lib/components/volunteer/SignupQuestionsSection.svelte'
+	);
+	const communicationsSource = readRepoFile(
+		'src/lib/components/volunteer/CommunicationsStep.svelte'
+	);
+	const hostNotificationsSource = readRepoFile(
+		'src/lib/components/volunteer/HostNotificationSettings.svelte'
+	);
+	const signatureSource = readRepoFile('src/routes/admin/signature/+page.svelte');
+	const volunteerFormSource = readRepoFile(
+		'src/lib/components/volunteer/VolunteerEventForm.svelte'
+	);
+
+	// 1. PositionAssignmentBar removes fixed h-9 lock and enforces coarse-pointer 44px floors
+	assert.equal(
+		/(?<!-)\bh-9\b/.test(positionBarSource),
+		false,
+		'Expected PositionAssignmentBar to remove fixed h-9 height lock'
+	);
+	assert.equal(
+		(positionBarSource.match(/\bpointer-coarse:min-h-11\b/g) || []).length,
+		4,
+		'Expected Position, Section, Move up, and Move down controls to have pointer-coarse:min-h-11'
+	);
+	assert.equal(
+		(positionBarSource.match(/\bpointer-coarse:min-w-11\b/g) || []).length,
+		2,
+		'Expected Move up and Move down buttons to have pointer-coarse:min-w-11'
+	);
+	assert.equal(
+		(positionBarSource.match(/\bmin-h-9\b/g) || []).length,
+		4,
+		'Expected PositionAssignmentBar controls to preserve min-h-9 (36px) on fine pointers'
+	);
+
+	// 2. Toggle enforces coarse-pointer 44px touch target and relative 44x24px track
+	assert.match(toggleSource, /pointer-coarse:min-h-11/);
+	assert.match(toggleSource, /pointer-coarse:min-w-11/);
+	assert.match(toggleSource, /\brelative\b[\s\S]*?\bh-6 w-11\b/);
+
+	const ToggleComponent = await loadCompiledServerComponent('src/lib/components/ui/Toggle.svelte');
+	const { body: toggleHtml } = render(ToggleComponent, {
+		props: {
+			name: 'sample-toggle',
+			label: 'Require attendance confirmation',
+			checked: true
+		}
+	});
+	const toggleDoc = parseDocument(toggleHtml);
+	const labels = findElements(toggleDoc, (el) => el.name === 'label');
+	assert.equal(labels.length, 1);
+	assert.match(labels[0].attribs.class || '', /\bpointer-coarse:min-h-11\b/);
+	assert.match(labels[0].attribs.class || '', /\bpointer-coarse:min-w-11\b/);
+	const switchInputs = findElements(labels[0], (el) => el.name === 'input');
+	assert.equal(switchInputs.length, 1);
+	assert.equal(switchInputs[0].attribs.role, 'switch');
+	assert.equal(switchInputs[0].attribs['aria-label'], undefined);
+	assert.ok(toggleHtml.includes('Require attendance confirmation'));
+
+	// 3. All four Toggle call sites nest their visible label inside <Toggle>...</Toggle>
+	assert.match(
+		signupQuestionsSource,
+		/<Toggle[\s\S]*?name=\{`question-required-\$\{question\.id\}`\}[\s\S]*?>[\s\S]*?question-required-label-\$\{question\.id\}[\s\S]*?Required[\s\S]*?<\/Toggle>/
+	);
+	assert.match(
+		communicationsSource,
+		/<Toggle[\s\S]*?name=\{`email-confirm-toggle-\$\{email\.id\}`\}[\s\S]*?>[\s\S]*?email-confirm-label-\$\{email\.id\}[\s\S]*?Require attendance confirmation[\s\S]*?<\/Toggle>/
+	);
+	assert.match(
+		hostNotificationsSource,
+		/<Toggle[\s\S]*?name="host-register"[\s\S]*?>[\s\S]*?host-notify-register-label[\s\S]*?New sign-up[\s\S]*?<\/Toggle>/
+	);
+	assert.match(
+		hostNotificationsSource,
+		/<Toggle[\s\S]*?name="host-cancel"[\s\S]*?>[\s\S]*?host-notify-cancel-label[\s\S]*?Cancellation[\s\S]*?<\/Toggle>/
+	);
+	assert.match(
+		signatureSource,
+		/<Toggle[\s\S]*?ariaLabelledby="signature-show-phone-label"[\s\S]*?>[\s\S]*?signature-show-phone-label[\s\S]*?Phone[\s\S]*?<\/Toggle>/
+	);
+	assert.match(
+		signatureSource,
+		/<Toggle[\s\S]*?ariaLabelledby="signature-show-address-label"[\s\S]*?>[\s\S]*?signature-show-address-label[\s\S]*?Address[\s\S]*?<\/Toggle>/
+	);
+
+	// 4. VolunteerEventForm sticky action bar enables flex-wrap below sm: and wraps button text
+	const actionBarMarkup = volunteerFormSource.slice(
+		volunteerFormSource.indexOf('id="volunteer-form-action-bar"')
+	);
+	assert.match(
+		actionBarMarkup,
+		/class="flex w-full min-w-0 flex-wrap items-stretch gap-1\.5 sm:w-auto/
+	);
+	assert.equal(
+		/\bwhitespace-nowrap\b/.test(actionBarMarkup),
+		false,
+		'Expected #volunteer-form-action-bar to remove whitespace-nowrap on paired buttons'
+	);
+	assert.equal(
+		(actionBarMarkup.match(/\bwhitespace-normal\b/g) || []).length,
+		6,
+		'Expected all six lifecycle buttons in #volunteer-form-action-bar to use whitespace-normal'
+	);
+	assert.equal(
+		(actionBarMarkup.match(/\btext-center\b/g) || []).length,
+		6,
+		'Expected all six lifecycle buttons in #volunteer-form-action-bar to use text-center'
+	);
+});
