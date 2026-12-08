@@ -508,6 +508,21 @@ test('Presence Studio mobile layout CSS and markup contracts hold across modifie
 		presencePageSource,
 		/data-testid="presence-publish-bar"[\s\S]{0,220}sticky bottom-3/
 	);
+	assert.equal(presencePageSource.includes('order-first'), false);
+	assert.equal(presencePageSource.includes('2xl:order-last'), false);
+	assert.match(
+		presencePageSource,
+		/<LandmarkAside[\s\S]{0,240}id="presence-live-preview"[\s\S]{0,240}tabindex=\{-1\}/
+	);
+	assert.match(
+		presencePageSource,
+		/<a[\s\S]{0,160}href="#presence-live-preview"[\s\S]{0,160}2xl:hidden/
+	);
+	assert.ok(
+		presencePageSource.indexOf('<TabPanelShell') <
+			presencePageSource.indexOf('id="presence-live-preview"'),
+		'Expected <TabPanelShell> to precede <LandmarkAside id="presence-live-preview"> in DOM order'
+	);
 });
 
 test('SSR renders Presence Studio views, partner filename truncation markup, and domain purchase panel', async () => {
@@ -951,6 +966,170 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await target.scrollIntoViewIfNeeded();
 			await target.click({ trial: true });
 		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright 1600x900 (2xl) and 390x844 (mobile) verify Tab enters active TabPanelShell before LandmarkAside when Live Preview is enabled', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		await context.route(
+			/\/(?:southerntierbike|groups\/southern-tier-bicycle-club)(?:\?.*)?$/,
+			(route) =>
+				route.fulfill({
+					status: 200,
+					contentType: 'text/html; charset=utf-8',
+					body: '<!doctype html><html lang="en"><body><main>Preview Stub</main></body></html>'
+				})
+		);
+
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		const fixtureId = sharedHarness.registerFixture(
+			buildPresenceStudioFixture({ initialView: 'profile' })
+		);
+		await page.goto(`${sharedHarness.origin}/__test/presence?id=${fixtureId}`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+			timeout: 15_000
+		});
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+
+		// Enable Show Live Preview
+		const previewToggle = page.getByRole('button', { name: /Show Live Preview/i });
+		await previewToggle.click();
+		await page.locator('#presence-live-preview').waitFor({ state: 'visible' });
+
+		const viewports = [
+			{
+				label: '2xl (1600x900)',
+				width: 1600,
+				height: 900,
+				expectSideBySide: true,
+				expectJumpLinkVisible: false
+			},
+			{
+				label: 'mobile (390x844)',
+				width: 390,
+				height: 844,
+				expectSideBySide: false,
+				expectJumpLinkVisible: true
+			}
+		];
+
+		for (const vp of viewports) {
+			await page.setViewportSize({ width: vp.width, height: vp.height });
+
+			const layout = await page.evaluate(() => {
+				const panel = document.getElementById('presence-panel-profile');
+				const bar = document.querySelector('[data-testid="presence-publish-bar"]');
+				const aside = document.getElementById('presence-live-preview');
+				const jumpLink = document.querySelector('a[href="#presence-live-preview"]');
+				if (!panel || !bar || !aside || !jumpLink) {
+					throw new Error('Missing panel, publish bar, preview aside, or jump link');
+				}
+				const panelRect = panel.getBoundingClientRect();
+				const barRect = bar.getBoundingClientRect();
+				const asideRect = aside.getBoundingClientRect();
+				const jumpStyle = getComputedStyle(jumpLink);
+				return {
+					asideTag: aside.tagName,
+					asideTabindex: aside.getAttribute('tabindex'),
+					asideFollowsPanelInDom: Boolean(
+						panel.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING
+					),
+					asideOrder: getComputedStyle(aside).order,
+					asideRightOfPanel: asideRect.left >= panelRect.right - 1,
+					asideBelowBar: asideRect.top >= barRect.bottom - 1,
+					jumpDisplay: jumpStyle.display,
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth
+				};
+			});
+
+			assert.equal(layout.asideTag, 'ASIDE', `Expected <aside> in ${vp.label}`);
+			assert.equal(layout.asideTabindex, '-1', `Expected tabindex="-1" on aside in ${vp.label}`);
+			assert.equal(
+				layout.asideFollowsPanelInDom,
+				true,
+				`Expected LandmarkAside to follow TabPanelShell in DOM in ${vp.label}`
+			);
+			assert.equal(layout.asideOrder, '0', `Expected no CSS order override in ${vp.label}`);
+			assert.ok(
+				layout.docScrollWidth <= layout.viewportWidth,
+				`Expected no horizontal overflow in ${vp.label}, got ${layout.docScrollWidth} > ${layout.viewportWidth}`
+			);
+
+			if (vp.expectSideBySide) {
+				assert.equal(
+					layout.asideRightOfPanel,
+					true,
+					`Expected preview aside in right column at ${vp.label}`
+				);
+			} else {
+				assert.equal(
+					layout.asideBelowBar,
+					true,
+					`Expected preview aside stacked below publish bar at ${vp.label}`
+				);
+			}
+
+			if (vp.expectJumpLinkVisible) {
+				assert.notEqual(layout.jumpDisplay, 'none', `Expected jump link visible at ${vp.label}`);
+			} else {
+				assert.equal(layout.jumpDisplay, 'none', `Expected jump link hidden at ${vp.label}`);
+			}
+
+			// Verify keyboard Tab moves from active RovingTab directly into active TabPanelShell before LandmarkAside
+			await page.locator('#presence-view-profile').focus();
+			await page.keyboard.press('Tab');
+
+			const focusResult = await page.evaluate(() => {
+				const active = document.activeElement;
+				const panel = document.getElementById('presence-panel-profile');
+				const aside = document.getElementById('presence-live-preview');
+				return {
+					activeTag: active?.tagName || null,
+					activeId: active?.id || null,
+					inActivePanel: Boolean(active && panel?.contains(active)),
+					inPreviewAside: Boolean(active && aside?.contains(active))
+				};
+			});
+
+			assert.equal(
+				focusResult.inActivePanel,
+				true,
+				`Expected Tab from RovingTabList to enter active TabPanelShell at ${vp.label}, landed on ${JSON.stringify(focusResult)}`
+			);
+			assert.equal(
+				focusResult.inPreviewAside,
+				false,
+				`Expected Tab from RovingTabList not to enter LandmarkAside first at ${vp.label}`
+			);
+		}
+
+		// At mobile (390x844), activating the jump link focuses #presence-live-preview
+		await page.locator('a[href="#presence-live-preview"]').click();
+		const jumpedTargetId = await page.evaluate(() => document.activeElement?.id || null);
+		assert.equal(
+			jumpedTargetId,
+			'presence-live-preview',
+			'Expected mobile jump link to move focus to #presence-live-preview'
+		);
+
+		// Switching to builder view hides both the preview aside and the jump link
+		await page.locator('#presence-view-builder').click();
+		assert.equal(await page.locator('#presence-live-preview').count(), 0);
+		assert.equal(await page.locator('a[href="#presence-live-preview"]').count(), 0);
 	} finally {
 		await browser.close();
 	}

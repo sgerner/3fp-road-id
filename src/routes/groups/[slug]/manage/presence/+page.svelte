@@ -2258,6 +2258,14 @@
 						{showPreview ? 'Hide Live Preview' : 'Show Live Preview'}
 					{/if}
 				</button>
+				{#if canShowLivePreview}
+					<a
+						href="#presence-live-preview"
+						class="btn btn-sm border-primary-500/60 bg-surface-950 text-primary-300 hover:bg-surface-800 border 2xl:hidden"
+					>
+						Jump to live preview
+					</a>
+				{/if}
 			{/snippet}
 		</ManageCardHeader>
 	</header>
@@ -2395,25 +2403,6 @@
 			? '2xl:grid-cols-[minmax(0,1fr)_minmax(34rem,0.9fr)]'
 			: ''}"
 	>
-		{#if canShowLivePreview}
-			<LandmarkAside
-				ariaLabel="Published presence preview"
-				class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last"
-			>
-				<GroupSitePreview
-					bind:mode={previewMode}
-					directorySrc={directoryPreviewSrc}
-					directoryLiveUrl={data.directoryUrl}
-					websiteSrc={websitePreviewSrc}
-					websiteLiveUrl={data.liveUrl}
-					title={liveGroupDraft.name || data.group.name}
-					{dirty}
-					isPublished={isGroupPublished}
-					isFlagship={isFlagshipGroup}
-				/>
-			</LandmarkAside>
-		{/if}
-
 		<div class="grid min-w-0 gap-5">
 			<TabPanelShell
 				panelId="presence-panel-profile"
@@ -4234,6 +4223,27 @@
 				</ManageActionRow>
 			</div>
 		</div>
+
+		{#if canShowLivePreview}
+			<LandmarkAside
+				id="presence-live-preview"
+				tabindex={-1}
+				ariaLabel="Published presence preview"
+				class="min-w-0 scroll-mt-24 2xl:sticky 2xl:top-24"
+			>
+				<GroupSitePreview
+					bind:mode={previewMode}
+					directorySrc={directoryPreviewSrc}
+					directoryLiveUrl={data.directoryUrl}
+					websiteSrc={websitePreviewSrc}
+					websiteLiveUrl={data.liveUrl}
+					title={liveGroupDraft.name || data.group.name}
+					{dirty}
+					isPublished={isGroupPublished}
+					isFlagship={isFlagshipGroup}
+				/>
+			</LandmarkAside>
+		{/if}
 	</div>
 </div>
 
