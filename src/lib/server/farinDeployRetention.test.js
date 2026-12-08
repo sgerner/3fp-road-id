@@ -209,9 +209,9 @@ if (args[0] === 'inspect') {
 		const rev = state.images[container.image]?.labels?.['org.opencontainers.image.revision'] || '';
 		process.stdout.write(rev + '\\n');
 	} else if (fmt.includes('supabase_default')) {
-		process.stdout.write('172.18.0.10\\n');
+		process.stdout.write((target === 'farin-web-candidate' ? '172.18.0.20' : '172.18.0.10') + '\\n');
 	} else if (fmt.includes('.State.Health')) {
-		if (process.env.MOCK_HEALTH_POLL_MARKER) {
+		if (target === '3fp-web' && process.env.MOCK_HEALTH_POLL_MARKER) {
 			fs.writeFileSync(process.env.MOCK_HEALTH_POLL_MARKER, '1');
 		}
 		process.stdout.write(container.health + '\\n');
@@ -306,8 +306,15 @@ if (args[0] === 'builder' && args[1] === 'prune') {
 	process.exit(state.failBuilderPrune ? 1 : 0);
 }
 
+if (args[0] === 'rm' && args[1] === '-f' && args[2]) {
+	delete state.containers[args[2]];
+	save();
+	process.exit(0);
+}
+
 if (args[0] === 'compose') {
-	if (args.includes('build') && args.includes('web')) {
+	if (args.includes('build') && (args.includes('web') || args.includes('web-candidate'))) {
+		const isCandidate = args.includes('web-candidate');
 		if (state.nextBuildDanglingId) {
 			state.images[state.nextBuildDanglingId] = {
 				labels: state.nextBuildLabels || { 'org.3fp.service': 'web' }
@@ -325,11 +332,33 @@ if (args[0] === 'compose') {
 					: {})
 			}
 		};
-		state.tags['3fp-road-id:farin'] = state.nextBuildImageId;
+		state.tags[isCandidate ? '3fp-road-id:candidate' : '3fp-road-id:farin'] = state.nextBuildImageId;
 		save();
 		if (state.failAfterTagInBuild) {
 			process.exit(1);
 		}
+		process.exit(0);
+	}
+	if (args.includes('ps') && args.includes('web-candidate')) {
+		if (state.containers['farin-web-candidate']) {
+			process.stdout.write('farin-web-candidate\\n');
+		}
+		save();
+		process.exit(0);
+	}
+	if (args.includes('rm') && args.includes('web-candidate')) {
+		delete state.containers['farin-web-candidate'];
+		save();
+		process.exit(0);
+	}
+	if (args.includes('up') && args.includes('web-candidate')) {
+		const candidateImage = state.tags['3fp-road-id:candidate'];
+		state.containers['farin-web-candidate'] = {
+			image: candidateImage,
+			health: state.nextCandidateHealth || 'healthy',
+			execHealthy: true
+		};
+		save();
 		process.exit(0);
 	}
 	if (args.includes('up') && args.includes('web')) {
@@ -575,11 +604,21 @@ test('deploy-release.sh pins 3fp-road-id:rollback, retires prior rollback images
 				cmd[3] === '3fp-road-id:rollback'
 		);
 		const buildIdx = afterFirst.commands.findIndex(
-			(cmd) => cmd[0] === 'compose' && cmd.includes('build') && cmd.includes('web')
+			(cmd) => cmd[0] === 'compose' && cmd.includes('build') && cmd.includes('web-candidate')
 		);
 		assert.ok(
 			tagRollbackIdx >= 0 && tagRollbackIdx < buildIdx,
 			'Rollback tag must be pinned before build'
+		);
+		assert.equal(
+			afterFirst.tags['3fp-road-id:candidate'],
+			undefined,
+			'Candidate tag must be cleaned up after promoting to 3fp-road-id:farin'
+		);
+		assert.equal(
+			afterFirst.containers['farin-web-candidate'],
+			undefined,
+			'Candidate container must be stopped and removed before cutover'
 		);
 		assert.ok(
 			afterFirst.events.includes(

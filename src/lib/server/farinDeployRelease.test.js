@@ -304,9 +304,16 @@ process.exit(0);
 					image: '',
 					health: ''
 				},
+		candidateContainer: {
+			exists: false,
+			id: '',
+			image: '',
+			health: ''
+		},
 		builtImageId,
 		upCount: 0,
 		inspectHealthCount: 0,
+		candidateInspectHealthCount: 0,
 		execHealthCount: 0,
 		targetExecHealthCount: 0,
 		curlCount: 0,
@@ -321,7 +328,10 @@ process.exit(0);
 			/** @type {Record<string, string> | null} */
 			imageByCommit: null,
 			containerIp: '172.18.0.10',
+			candidateIp: '172.18.0.20',
 			failFirstUp: false,
+			failCandidateUp: false,
+			candidateHealthSequence: ['healthy'],
 			targetHealthSequence: ['healthy'],
 			rollbackHealthSequence: ['healthy'],
 			failTargetExecHealth: false,
@@ -401,8 +411,26 @@ state.calls.push({
 if (args[0] === 'inspect') {
 	const formatIndex = args.indexOf('--format');
 	const format = formatIndex >= 0 ? args[formatIndex + 1] : '';
+	const target = args.at(-1) || '';
+	if (state.candidateContainer?.exists && target === state.candidateContainer.id) {
+		if (format.includes('supabase_default')) {
+			saveState(state);
+			const ip = state.dockerBehavior?.candidateIp ?? '172.18.0.20';
+			fs.writeSync(1, ip + '\\n');
+			process.exit(0);
+		}
+		state.candidateInspectHealthCount = (state.candidateInspectHealthCount || 0) + 1;
+		const seq = state.dockerBehavior.candidateHealthSequence || ['healthy'];
+		const idx = Math.min(state.candidateInspectHealthCount - 1, seq.length - 1);
+		const status = seq[Math.max(0, idx)] || state.candidateContainer.health || 'healthy';
+		state.candidateContainer.health = status;
+		saveState(state);
+		writeMarker('candidate-inspect-health:' + state.candidateInspectHealthCount + ':' + status);
+		fs.writeSync(1, status + '\\n');
+		process.exit(0);
+	}
 	saveState(state);
-	if (!state.container.exists) {
+	if (target !== '3fp-web' || !state.container.exists) {
 		process.exit(1);
 	}
 	if (format === '{{.Image}}') {
@@ -467,7 +495,9 @@ if (args[0] === 'image' && args[1] === 'rm') {
 		saveState(state);
 		process.exit(0);
 	}
-	const inUse = state.container.exists && state.container.image === target;
+	const inUse =
+		(state.container.exists && state.container.image === target) ||
+		(state.candidateContainer?.exists && state.candidateContainer.image === target);
 	const matchingTags = Object.entries(state.tags).filter(([, id]) => id === target);
 	if (!state.availableImages.includes(target) || inUse || matchingTags.length > 1) {
 		saveState(state);
@@ -486,6 +516,9 @@ if (args[0] === 'image' && args[1] === 'prune') {
 	if (state.container.exists && state.container.image) {
 		pinned.add(state.container.image);
 	}
+	if (state.candidateContainer?.exists && state.candidateContainer.image) {
+		pinned.add(state.candidateContainer.image);
+	}
 	state.availableImages = state.availableImages.filter((id) => pinned.has(id));
 	saveState(state);
 	process.exit(0);
@@ -501,6 +534,12 @@ if (
 
 if (args[0] === 'rm' && args[1] === '-f' && args[2] === '3fp-web') {
 	state.container = { exists: false, image: '', health: '' };
+	saveState(state);
+	process.exit(0);
+}
+
+if (args[0] === 'rm' && args[1] === '-f' && state.candidateContainer?.exists && args[2] === state.candidateContainer.id) {
+	state.candidateContainer = { exists: false, id: '', image: '', health: '' };
 	saveState(state);
 	process.exit(0);
 }
@@ -526,11 +565,12 @@ if (args[0] === 'compose') {
 		? fs.readFileSync(composeFilePath, 'utf8')
 		: '';
 	const subcommandIndex = args.findIndex((arg, index) =>
-		index > 0 && (arg === 'build' || arg === 'up')
+		index > 0 && (arg === 'build' || arg === 'up' || arg === 'ps' || arg === 'rm')
 	);
 	const subcommand = subcommandIndex >= 0 ? args[subcommandIndex] : '';
 
 	if (subcommand === 'build') {
+		const isCandidateBuild = args.includes('web-candidate');
 		saveState(state);
 		writeMarker('build-started');
 		if (process.env.GIT_COMMIT) {
@@ -554,7 +594,7 @@ if (args[0] === 'compose') {
 		if (refreshed.dockerBehavior.resetUpCountOnBuild) {
 			refreshed.upCount = 0;
 		}
-		refreshed.tags['3fp-road-id:farin'] = refreshed.builtImageId;
+		refreshed.tags[isCandidateBuild ? '3fp-road-id:candidate' : '3fp-road-id:farin'] = refreshed.builtImageId;
 		if (process.env.GIT_COMMIT) {
 			refreshed.imageRevisions = refreshed.imageRevisions || {};
 			refreshed.imageRevisions[refreshed.builtImageId] = process.env.GIT_COMMIT;
@@ -563,11 +603,48 @@ if (args[0] === 'compose') {
 			refreshed.availableImages.push(refreshed.builtImageId);
 		}
 		saveState(refreshed);
-		fs.writeSync(1, 'Built 3fp-road-id:farin\\n');
+		fs.writeSync(1, isCandidateBuild ? 'Built 3fp-road-id:candidate\\n' : 'Built 3fp-road-id:farin\\n');
+		process.exit(0);
+	}
+
+	if (subcommand === 'ps') {
+		saveState(state);
+		if (state.candidateContainer?.exists) {
+			fs.writeSync(1, state.candidateContainer.id + '\\n');
+		}
+		process.exit(0);
+	}
+
+	if (subcommand === 'rm') {
+		state.candidateContainer = { exists: false, id: '', image: '', health: '' };
+		saveState(state);
 		process.exit(0);
 	}
 
 	if (subcommand === 'up') {
+		if (args.at(-1) === 'web-candidate') {
+			if (state.dockerBehavior.failCandidateUp) {
+				saveState(state);
+				fs.writeSync(2, 'candidate compose up failed\\n');
+				process.exit(1);
+			}
+			const candidateImage = state.tags['3fp-road-id:candidate'];
+			if (!candidateImage) {
+				saveState(state);
+				fs.writeSync(2, 'missing 3fp-road-id:candidate tag\\n');
+				process.exit(1);
+			}
+			state.candidateInspectHealthCount = 0;
+			state.candidateContainer = {
+				exists: true,
+				id: 'farin-candidate-001',
+				image: candidateImage,
+				health: 'starting'
+			};
+			saveState(state);
+			writeMarker('candidate-up-completed');
+			process.exit(0);
+		}
 		state.upCount += 1;
 		state.inspectHealthCount = 0;
 		// Write to both stdout and stderr so unredirected broken pipes fail with EPIPE like real docker compose.
@@ -1089,12 +1166,41 @@ test('successful fast-forward deploy pins 3fp-road-id:rollback before build and 
 			(call) =>
 				call.bin === 'docker' &&
 				call.args[0] === 'compose' &&
+				call.args.includes('--profile') &&
+				call.args.includes('candidate') &&
 				call.args.includes('build') &&
-				call.args.at(-1) === 'web'
+				call.args.at(-1) === 'web-candidate'
 		);
-		assert.ok(buildCall, 'Expected docker compose build web call');
+		assert.ok(buildCall, 'Expected docker compose --profile candidate build web-candidate call');
 		assert.equal(buildCall.env?.GIT_COMMIT, targetCommit);
 		assert.match(buildCall.env?.BUILD_CREATED ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+		const candidateRmIdx = state.calls.findIndex(
+			(call) =>
+				call.bin === 'docker' &&
+				call.args[0] === 'compose' &&
+				call.args.includes('rm') &&
+				call.args.includes('web-candidate')
+		);
+		const tagFarinIdx = state.calls.findIndex(
+			(call) =>
+				call.bin === 'docker' &&
+				call.args[0] === 'image' &&
+				call.args[1] === 'tag' &&
+				call.args[2] === '3fp-road-id:candidate' &&
+				call.args[3] === '3fp-road-id:farin'
+		);
+		const webUpIdx = state.calls.findIndex(
+			(call) =>
+				call.bin === 'docker' &&
+				call.args[0] === 'compose' &&
+				call.args.includes('up') &&
+				call.args.at(-1) === 'web'
+		);
+		assert.ok(candidateRmIdx >= 0, 'Expected web-candidate teardown before cutover');
+		assert.ok(tagFarinIdx > candidateRmIdx, 'Expected :candidate -> :farin retag after teardown');
+		assert.ok(webUpIdx > tagFarinIdx, 'Expected 3fp-web cutover after :farin retag');
+		assert.equal(state.candidateContainer.exists, false);
+		assert.equal('3fp-road-id:candidate' in state.tags, false);
 	} finally {
 		harness.cleanup();
 	}
@@ -2745,11 +2851,12 @@ test('deploy-release.sh migrates legacy TURNSTILE_* keys to production.env with 
 	}
 });
 
-test('Stage 1 container header/ingress regression rolls back before microsite sync and state promotion', async () => {
-	for (const failureMode of ['headers', 'ingress', 'missing-ip']) {
+test('Stage 1 candidate health or header/ingress regression aborts before cutover, cleans up web-candidate, and leaves 3fp-web untouched', async () => {
+	for (const failureMode of ['unhealthy', 'headers', 'ingress', 'missing-ip']) {
 		const harness = createDeployHarness({
 			dockerBehavior: {
-				containerIp: failureMode === 'missing-ip' ? '' : '172.18.0.42'
+				candidateIp: failureMode === 'missing-ip' ? '' : '172.18.0.42',
+				candidateHealthSequence: failureMode === 'unhealthy' ? ['unhealthy'] : ['healthy']
 			},
 			verifyBehavior: {
 				failStage1Headers: failureMode === 'headers',
@@ -2770,20 +2877,47 @@ test('Stage 1 container header/ingress regression rolls back before microsite sy
 			const result = await harness.runDeploy({ sha: v2Commit });
 
 			assert.equal(result.code, 1, `Expected Stage 1 ${failureMode} failure to exit 1`);
-			assert.match(
-				result.stderr,
-				/Container route and ingress verification failed; restoring the previous image\./
-			);
+			if (failureMode === 'unhealthy') {
+				assert.match(
+					result.stderr,
+					/Candidate container health check failed; aborting before cutover\./
+				);
+			} else {
+				assert.match(
+					result.stderr,
+					/Candidate route and ingress verification failed; aborting before cutover\./
+				);
+			}
 			assert.equal(harness.readStoredCommit(), harness.initialCommit);
 			assert.equal(harness.readCheckoutHead(), harness.initialCommit);
 
 			const state = harness.readMockState();
+			assert.equal(
+				state.upCount,
+				0,
+				'3fp-web must not be recreated when candidate pre-verification fails'
+			);
+			assert.equal(
+				state.candidateContainer.exists,
+				false,
+				'web-candidate must be removed on abort'
+			);
+			assert.equal(
+				'3fp-road-id:candidate' in state.tags,
+				false,
+				'candidate image tag must be removed on abort'
+			);
+			assert.equal(
+				state.availableImages.includes(harness.builtImageId),
+				false,
+				'unverified candidate image must be deleted on abort'
+			);
 			assert.equal(state.syncRunCount, 0, 'Microsite sync must not run when Stage 1 fails');
 			assert.equal(state.container.image, harness.initialImageId);
 			assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
 			assert.equal(state.stage2HeadersCount, 0, 'Stage 2 must not run when Stage 1 fails');
 			assert.equal(state.stage2IngressCount, 0, 'Stage 2 must not run when Stage 1 fails');
-			if (failureMode !== 'missing-ip') {
+			if (failureMode !== 'missing-ip' && failureMode !== 'unhealthy') {
 				const stage1HeaderCall = state.calls.find(
 					(call) => call.bin === 'verify-host-headers' && call.args.includes('--connect-url')
 				);
@@ -2798,7 +2932,7 @@ test('Stage 1 container header/ingress regression rolls back before microsite sy
 				);
 				assert.ok(stage1IngressCall, 'Expected Stage 1 verify-farin-ingress call');
 				assert.ok(stage1IngressCall.args.includes('--check-container'));
-				assert.ok(stage1IngressCall.args.includes('3fp-web'));
+				assert.ok(stage1IngressCall.args.includes('farin-candidate-001'));
 				assert.ok(stage1IngressCall.args.includes('--skip-header-matrix'));
 				assert.ok(!stage1IngressCall.args.includes('--verify-rate-limit'));
 			}
@@ -2867,7 +3001,7 @@ test('Stage 2 public failure leaves 3fp-web running without advancing state and 
 	}
 });
 
-test('Retry after Stage 2 failure that regresses in Stage 1 rolls back to committed 3fp-road-id:rollback image', async () => {
+test('Retry after Stage 2 failure aborts Stage 1 regressions on web-candidate without touching 3fp-web and rolls back post-cutover failures to committed 3fp-road-id:rollback', async () => {
 	const harness = createDeployHarness({
 		verifyBehavior: {
 			failStage2Headers: true
@@ -2881,7 +3015,7 @@ test('Retry after Stage 2 failure that regresses in Stage 1 rolls back to commit
 		assert.equal(harness.readMockState().container.image, harness.builtImageId);
 		assert.equal(harness.readMockState().tags['3fp-road-id:rollback'], harness.initialImageId);
 
-		// A follow-up commit v3 regresses in Stage 1: rollback must restore initialImageId (committed), not v2's unpromoted build.
+		// A follow-up commit v3 regresses in Stage 1: aborts on web-candidate without touching 3fp-web and keeps initialImageId on :rollback.
 		const v3Commit = harness.pushOriginCommit({ version: 'v3-stage1-regression' });
 		const v3ImageId = 'sha256:4444444444444444444444444444444444444444444444444444444444444444';
 		harness.updateMockState((state) => {
@@ -2892,6 +3026,21 @@ test('Retry after Stage 2 failure that regresses in Stage 1 rolls back to commit
 
 		const v3Attempt = await harness.runDeploy({ sha: v3Commit });
 		assert.equal(v3Attempt.code, 1);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		const afterCandidateAbort = harness.readMockState();
+		assert.equal(afterCandidateAbort.container.image, harness.builtImageId);
+		assert.equal(afterCandidateAbort.tags['3fp-road-id:rollback'], harness.initialImageId);
+		assert.equal(afterCandidateAbort.candidateContainer.exists, false);
+
+		// If v3 passes Stage 1 but fails post-cutover health check, rollback must restore committed initialImageId (not v2's unpromoted build).
+		harness.updateMockState((state) => {
+			state.builtImageId = v3ImageId;
+			state.verifyBehavior.failStage1Headers = false;
+			state.dockerBehavior.failTargetExecHealth = true;
+		});
+		const v3CutoverFail = await harness.runDeploy({ sha: v3Commit });
+		assert.equal(v3CutoverFail.code, 1);
 		assert.equal(harness.readStoredCommit(), harness.initialCommit);
 		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
 		const afterRollback = harness.readMockState();

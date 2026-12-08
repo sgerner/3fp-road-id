@@ -4,6 +4,8 @@
 		dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN}
 	}
 	reverse_proxy 3fp-web:3000 {
+		lb_try_duration 15s
+		lb_try_interval 250ms
 		header_up X-Real-IP {client_ip}
 	}
 }
