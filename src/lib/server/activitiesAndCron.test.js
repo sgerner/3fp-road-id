@@ -432,7 +432,7 @@ test('buildOccurrenceSchedule anchors open-ended horizons to max(now, starts_at)
 	const now = new Date('2026-11-28T12:00:00.000Z');
 
 	const activitySchedule = buildOccurrenceSchedule(activity, rule, [], { now });
-	const importSchedule = buildImportedOccurrenceSchedule(activity, rule, { now });
+	const importSchedule = buildImportedOccurrenceSchedule(activity, rule, [], { now });
 
 	const lastActivityStart = activitySchedule.at(-1)?.starts_at ?? '';
 	const lastImportStart = importSchedule.at(-1)?.starts_at ?? '';
@@ -452,6 +452,81 @@ test('buildOccurrenceSchedule anchors open-ended horizons to max(now, starts_at)
 	const futureRule = { ...rule, starts_on: '2027-06-01' };
 	const futureSchedule = buildOccurrenceSchedule(futureActivity, futureRule, [], { now });
 	assert.ok((futureSchedule.at(-1)?.starts_at ?? '') >= '2028-11-25T00:00:00.000Z');
+});
+
+test('activities and ride-imports share buildOccurrenceSchedule across DST transitions, evening rollovers, and exclusions', () => {
+	assert.equal(buildImportedOccurrenceSchedule, buildOccurrenceSchedule);
+
+	// DST spring-forward: weekly 8:00 AM America/Los_Angeles (16:00Z -> 15:00Z)
+	const springActivity = {
+		starts_at: '2026-03-01T16:00:00.000Z',
+		ends_at: '2026-03-01T18:00:00.000Z',
+		timezone: 'America/Los_Angeles'
+	};
+	const springRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [7],
+		by_set_positions: [],
+		starts_on: '2026-03-01',
+		until_on: '2026-03-15'
+	};
+	const springActivitySchedule = buildOccurrenceSchedule(springActivity, springRule, []);
+	const springImportSchedule = buildImportedOccurrenceSchedule(springActivity, springRule, []);
+	assert.deepEqual(springImportSchedule, springActivitySchedule);
+	assert.deepEqual(
+		springImportSchedule.map((item) => item.starts_at),
+		['2026-03-01T16:00:00.000Z', '2026-03-08T15:00:00.000Z', '2026-03-15T15:00:00.000Z']
+	);
+
+	// DST fall-back: weekly 8:00 AM America/Los_Angeles (15:00Z -> 16:00Z)
+	const fallActivity = {
+		starts_at: '2026-10-25T15:00:00.000Z',
+		ends_at: '2026-10-25T17:00:00.000Z',
+		timezone: 'America/Los_Angeles'
+	};
+	const fallRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [7],
+		by_set_positions: [],
+		starts_on: '2026-10-25',
+		until_on: '2026-11-08'
+	};
+	const fallActivitySchedule = buildOccurrenceSchedule(fallActivity, fallRule, []);
+	const fallImportSchedule = buildImportedOccurrenceSchedule(fallActivity, fallRule, []);
+	assert.deepEqual(fallImportSchedule, fallActivitySchedule);
+	assert.deepEqual(
+		fallImportSchedule.map((item) => item.starts_at),
+		['2026-10-25T15:00:00.000Z', '2026-11-01T16:00:00.000Z', '2026-11-08T16:00:00.000Z']
+	);
+
+	// Evening UTC-midnight rollover + exclusion date: Tuesday 6:00 PM America/Phoenix (Wed 01:00Z)
+	const eveningActivity = {
+		starts_at: '2026-11-04T01:00:00.000Z',
+		ends_at: '2026-11-04T03:00:00.000Z',
+		timezone: 'America/Phoenix'
+	};
+	const eveningRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [2],
+		by_set_positions: [],
+		starts_on: '2026-11-03',
+		until_on: '2026-11-17'
+	};
+	const exclusions = [{ starts_on: '2026-11-10', ends_on: '2026-11-10' }];
+	const eveningActivitySchedule = buildOccurrenceSchedule(eveningActivity, eveningRule, exclusions);
+	const eveningImportSchedule = buildImportedOccurrenceSchedule(
+		eveningActivity,
+		eveningRule,
+		exclusions
+	);
+	assert.deepEqual(eveningImportSchedule, eveningActivitySchedule);
+	assert.deepEqual(
+		eveningImportSchedule.map((item) => item.starts_at),
+		['2026-11-04T01:00:00.000Z', '2026-11-18T01:00:00.000Z']
+	);
 });
 
 test('syncActivityOccurrences with cutoffStart ignores past schedule entries and keeps historical occurrences intact', async () => {
