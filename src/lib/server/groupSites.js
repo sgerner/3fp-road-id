@@ -22,7 +22,11 @@ import {
 } from '#lib/microsites/capabilities';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import { buildMicrositeThemeStyle, normalizePalette } from '#lib/microsites/theme';
-import { THREE_FEET_PLEASE_COLORS } from '#lib/microsites/threeFeetPlease';
+import {
+	THREE_FEET_PLEASE_COLORS,
+	isThreeFeetPleaseGroup,
+	isThreeFeetPleaseLegacyUrl
+} from '#lib/microsites/threeFeetPlease';
 import { mapTbagLegacyUrl, TBAG_COLORS } from '#lib/microsites/tempeBicycleActionGroup';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
@@ -481,18 +485,12 @@ function buildGroupStoryParagraphs(group, siteConfig) {
 	if (siteConfig?.site_variant === 'tbag') {
 		return splitTextIntoParagraphs(primary).slice(0, 3);
 	}
-	const details = [
-		cleanText(group?.service_area_description),
-		cleanText(group?.activity_frequency),
-		cleanText(group?.typical_activity_day_time),
-		cleanText(group?.membership_info),
-		cleanText(group?.how_to_join_instructions)
-	].filter(Boolean);
-
-	return [
-		...splitTextIntoParagraphs(primary),
-		...details.map((value) => value.replace(/\s+/g, ' ').trim())
-	].slice(0, 5);
+	const introParagraphs = splitTextIntoParagraphs(primary);
+	if (introParagraphs.length) {
+		return introParagraphs.slice(0, 3);
+	}
+	const fallbackServiceArea = cleanText(group?.service_area_description);
+	return fallbackServiceArea ? [fallbackServiceArea.replace(/\s+/g, ' ').trim()] : [];
 }
 
 function getImageCandidateUrls(group) {
@@ -1129,10 +1127,21 @@ function buildActionButtons(group, primaryCta, { basePath = '', capabilities }) 
 	return actions.slice(0, 3);
 }
 
-function internalizeTbagAssetBuckets(assetBuckets = [], basePath = '') {
+/**
+ * @param {any[]} [assetBuckets]
+ * @param {string} [basePath]
+ * @param {{ capabilities?: any; site?: Record<string, any> | null }} [options]
+ */
+function internalizeTbagAssetBuckets(
+	assetBuckets = [],
+	basePath = '',
+	{ capabilities = null, site = null } = {}
+) {
 	return scopeGroupAssetBuckets(assetBuckets, {
 		basePath,
-		internalizeTbag: true
+		internalizeTbag: true,
+		capabilities,
+		site
 	});
 }
 
@@ -1357,10 +1366,6 @@ async function loadGroupMicrositeUncached({
 			? loadInstagramPostsForGroup({ serviceSupabase: db, group }).catch(() => EMPTY_INSTAGRAM_FEED)
 			: Promise.resolve(EMPTY_INSTAGRAM_FEED)
 	]);
-	const assetBuckets = isTbagSite
-		? internalizeTbagAssetBuckets(rawAssetBuckets, basePath)
-		: scopeGroupAssetBuckets(rawAssetBuckets, { basePath });
-
 	const widgetRides = buildMicrositeRideWidgetRides({
 		allRides,
 		group,
@@ -1369,9 +1374,11 @@ async function loadGroupMicrositeUncached({
 			currentBlockTypes.has('ride_calendar') || allBlockTypes.has('ride_calendar')
 	});
 
-	const photoBucket = assetBuckets.find((bucket) => bucket.slug === 'photos') || null;
+	const isThreeFeetPleaseSite = isThreeFeetPleaseGroup(group);
 	const rawContactLinks = buildContactLinks(group).filter(
-		(link) => !(isTbagSite && link?.key === 'website')
+		(link) =>
+			!(isTbagSite && link?.key === 'website') &&
+			!(isThreeFeetPleaseSite && link?.key === 'website' && isThreeFeetPleaseLegacyUrl(link?.href))
 	);
 	const rawPrimaryCta = selectPrimaryCta(group, rawContactLinks);
 	const contactLinks = rawContactLinks.map(serializeContactLink).filter(Boolean);
@@ -1394,6 +1401,18 @@ async function loadGroupMicrositeUncached({
 		membershipTiers: membership.tiers,
 		donationEnabled
 	});
+	const assetScopeSite = { group, siteConfig, contactLinks, basePath, capabilities };
+	const assetBuckets = isTbagSite
+		? internalizeTbagAssetBuckets(rawAssetBuckets, basePath, {
+				capabilities,
+				site: assetScopeSite
+			})
+		: scopeGroupAssetBuckets(rawAssetBuckets, {
+				basePath,
+				capabilities,
+				site: assetScopeSite
+			});
+	const photoBucket = assetBuckets.find((bucket) => bucket.slug === 'photos') || null;
 	const mappedPrimaryCta =
 		isTbagSite && serializedPrimaryCta
 			? { ...serializedPrimaryCta, href: mapTbagLegacyUrl(serializedPrimaryCta.href) }

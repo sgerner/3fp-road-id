@@ -20,7 +20,10 @@
 	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { fade, fly } from 'svelte/transition';
 	import { scrollReveal } from '#lib/microsites/scrollReveal';
-	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
+	import {
+		deriveMicrositeCapabilities,
+		hasUsableMicrositeResources
+	} from '#lib/microsites/capabilities';
 	import {
 		isHostMountedMicrosite,
 		resolveMicrositeBasePath,
@@ -283,7 +286,7 @@
 		if (site?.siteConfig?.sections?.gallery && site?.photoBucket?.asset_count) {
 			available.set('special:gallery', { label: 'Gallery', href: galleryHref });
 		}
-		if (site?.assetBuckets?.some((b) => b.asset_count > 0 && b.slug !== 'photos')) {
+		if (hasUsableMicrositeResources(site?.assetBuckets)) {
 			available.set('special:resources', { label: 'Resources', href: assetsHref });
 		}
 		if (capabilities.canShowContactNav) {
@@ -322,6 +325,10 @@
 			return false;
 		}
 	}
+
+	const hasDesktopNav = $derived(
+		moreNavItems.length > 0 || primaryNavItems.some((item) => !isHomeSelfNavItem(item))
+	);
 
 	const hasMobileMenu = $derived(
 		group?.slug === '3-feet-please' || mobileNavItems.some((item) => !isHomeSelfNavItem(item))
@@ -515,32 +522,37 @@
 					</p>
 				</a>
 
-				<nav aria-label="Primary" class="hidden min-w-0 items-center gap-1 lg:flex">
-					{#each primaryNavItems as item}
-						<a href={item.href} class="microsite-nav-link {isActive(item.href) ? 'is-active' : ''}">
-							{item.label}
-						</a>
-					{/each}
-					{#if moreNavItems.length}
-						<details class="microsite-more-menu relative">
-							<summary class="microsite-nav-link flex cursor-pointer items-center gap-1">
-								More <IconChevronDown class="h-3.5 w-3.5" />
-							</summary>
-							<div class="microsite-more-popover">
-								{#each moreNavItems as item}
-									<a
-										href={item.href}
-										class="microsite-mobile-link {isActive(item.href) ? 'is-active' : ''}"
-										onclick={(event) =>
-											event.currentTarget.closest('details')?.removeAttribute('open')}
-									>
-										{item.label}
-									</a>
-								{/each}
-							</div>
-						</details>
-					{/if}
-				</nav>
+				{#if hasDesktopNav}
+					<nav aria-label="Primary" class="hidden min-w-0 items-center gap-1 lg:flex">
+						{#each primaryNavItems as item}
+							<a
+								href={item.href}
+								class="microsite-nav-link {isActive(item.href) ? 'is-active' : ''}"
+							>
+								{item.label}
+							</a>
+						{/each}
+						{#if moreNavItems.length}
+							<details class="microsite-more-menu relative">
+								<summary class="microsite-nav-link flex cursor-pointer items-center gap-1">
+									More <IconChevronDown class="h-3.5 w-3.5" />
+								</summary>
+								<div class="microsite-more-popover">
+									{#each moreNavItems as item}
+										<a
+											href={item.href}
+											class="microsite-mobile-link {isActive(item.href) ? 'is-active' : ''}"
+											onclick={(event) =>
+												event.currentTarget.closest('details')?.removeAttribute('open')}
+										>
+											{item.label}
+										</a>
+									{/each}
+								</div>
+							</details>
+						{/if}
+					</nav>
+				{/if}
 
 				<div class="flex shrink-0 items-center gap-2">
 					{#if group?.slug === '3-feet-please'}

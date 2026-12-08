@@ -19,7 +19,7 @@
 		"test:stripe-webhook": "node scripts/with-webhook-test-server.mjs",
 		"test:server-sanitizer": "node --no-experimental-require-module scripts/check-server-sanitizer.mjs",
 		"test:node-server": "node scripts/with-staged-node-runtime.mjs",
-		"prepare": "svelte-kit sync",
+		"prepare": "svelte-kit sync && node -e \"const fs = require('node:fs'); const cp = require('node:child_process'); if (fs.existsSync('.git') && fs.existsSync('scripts/setup-git-hooks.mjs')) cp.execFileSync(process.execPath, ['scripts/setup-git-hooks.mjs'], { stdio: 'inherit' });\"",
 		"publish:3fp-site": "node scripts/publish-3fp-site.mjs",
 		"seed:rides": "node scripts/seed-rides.mjs",
 		"import:weeklyrides": "node scripts/import-weeklyrides.mjs",

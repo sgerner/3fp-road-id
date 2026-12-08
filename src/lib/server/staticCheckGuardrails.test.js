@@ -1,20 +1,41 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import prettier from 'prettier';
 import ts from 'typescript';
+import {
+	parsePrePushUpdates,
+	partitionStagedFiles,
+	runPrePush
+} from '../../../scripts/run-git-hook.mjs';
+import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const packageJsonPath = join(repoRoot, 'package.json');
 const packageLockPath = join(repoRoot, 'package-lock.json');
 const npmrcPath = join(repoRoot, '.npmrc');
 const prettierignorePath = join(repoRoot, '.prettierignore');
+const dockerignorePath = join(repoRoot, '.dockerignore');
 const tsconfigPath = join(repoRoot, 'tsconfig.json');
 const eslintConfigPath = join(repoRoot, 'eslint.config.js');
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
 const agentsDocPath = join(repoRoot, 'AGENTS.md');
+const preCommitHookPath = join(repoRoot, '.githooks/pre-commit');
+const prePushHookPath = join(repoRoot, '.githooks/pre-push');
+const setupGitHooksPath = join(repoRoot, 'scripts/setup-git-hooks.mjs');
+const runGitHookPath = join(repoRoot, 'scripts/run-git-hook.mjs');
 
 const EXPECTED_HEAP_MB = 4096;
 const EXPECTED_COMBINED_CI_HEAP_MB = 8192;
@@ -95,11 +116,17 @@ const EXPECTED_VERIFY_RESTORE_KEYS = [
  *   packageLock: PackageLockManifest;
  *   npmrcSource: string;
  *   prettierignoreSource: string;
+ *   dockerignoreSource: string;
  *   tsconfigSource: string;
  *   eslintConfigSource: string;
  *   ciWorkflowSource: string;
  *   agentsDocSource: string;
+ *   preCommitHookSource: string;
+ *   prePushHookSource: string;
+ *   setupGitHooksSource: string;
+ *   runGitHookSource: string;
  *   fileExists?: (relativePath: string) => boolean;
+ *   fileExecutable?: (relativePath: string) => boolean;
  * }} GuardrailFixture
  */
 
@@ -117,11 +144,20 @@ function loadBaselineFixture() {
 		packageLock,
 		npmrcSource: readFileSync(npmrcPath, 'utf8'),
 		prettierignoreSource: readFileSync(prettierignorePath, 'utf8'),
+		dockerignoreSource: readFileSync(dockerignorePath, 'utf8'),
 		tsconfigSource: readFileSync(tsconfigPath, 'utf8'),
 		eslintConfigSource: readFileSync(eslintConfigPath, 'utf8'),
 		ciWorkflowSource: readFileSync(ciWorkflowPath, 'utf8'),
 		agentsDocSource: readFileSync(agentsDocPath, 'utf8'),
-		fileExists: (relativePath) => existsSync(join(repoRoot, relativePath))
+		preCommitHookSource: readFileSync(preCommitHookPath, 'utf8'),
+		prePushHookSource: readFileSync(prePushHookPath, 'utf8'),
+		setupGitHooksSource: readFileSync(setupGitHooksPath, 'utf8'),
+		runGitHookSource: readFileSync(runGitHookPath, 'utf8'),
+		fileExists: (relativePath) => existsSync(join(repoRoot, relativePath)),
+		fileExecutable: (relativePath) => {
+			const fullPath = join(repoRoot, relativePath);
+			return existsSync(fullPath) && (statSync(fullPath).mode & 0o111) !== 0;
+		}
 	};
 }
 
@@ -136,11 +172,17 @@ function cloneFixture(base) {
 		packageLock: base.packageLock,
 		npmrcSource: base.npmrcSource,
 		prettierignoreSource: base.prettierignoreSource,
+		dockerignoreSource: base.dockerignoreSource,
 		tsconfigSource: base.tsconfigSource,
 		eslintConfigSource: base.eslintConfigSource,
 		ciWorkflowSource: base.ciWorkflowSource,
 		agentsDocSource: base.agentsDocSource,
-		fileExists: base.fileExists
+		preCommitHookSource: base.preCommitHookSource,
+		prePushHookSource: base.prePushHookSource,
+		setupGitHooksSource: base.setupGitHooksSource,
+		runGitHookSource: base.runGitHookSource,
+		fileExists: base.fileExists,
+		fileExecutable: base.fileExecutable
 	};
 }
 
@@ -167,12 +209,18 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		packageLock,
 		npmrcSource,
 		prettierignoreSource,
+		dockerignoreSource,
 		tsconfigSource,
 		eslintConfigSource,
 		ciWorkflowSource,
-		agentsDocSource
+		agentsDocSource,
+		preCommitHookSource,
+		prePushHookSource,
+		setupGitHooksSource,
+		runGitHookSource
 	} = fixture;
 	const checkFileExists = fixture.fileExists ?? (() => true);
+	const checkFileExecutable = fixture.fileExecutable ?? (() => true);
 
 	if (packageJson.engines?.node !== '24.x') {
 		violations.push(
@@ -418,6 +466,84 @@ function collectStaticCheckGuardrailViolations(fixture) {
 			'Expected AGENTS.md:L16 to document 4,096 MiB (--max-old-space-size=4096) V8 heap limits for check, check:ci, check:watch, and lint:svelte on Node 24'
 		);
 	}
+	if (!checksBullet.includes('.githooks') || !checksBullet.includes('core.hooksPath')) {
+		violations.push(
+			'Expected AGENTS.md:L16 to document tracked .githooks and local core.hooksPath configuration'
+		);
+	}
+
+	const prepareScript = scripts.prepare ?? '';
+	if (
+		!prepareScript.startsWith('svelte-kit sync && ') ||
+		!prepareScript.includes('.git') ||
+		!prepareScript.includes('scripts/setup-git-hooks.mjs')
+	) {
+		violations.push(
+			'Expected scripts["prepare"] to run "svelte-kit sync" and guard scripts/setup-git-hooks.mjs on .git existence'
+		);
+	}
+
+	for (const requiredHookFile of [
+		'.githooks/pre-commit',
+		'.githooks/pre-push',
+		'scripts/setup-git-hooks.mjs',
+		'scripts/run-git-hook.mjs'
+	]) {
+		if (!checkFileExists(requiredHookFile)) {
+			violations.push(`Missing Git hook asset on disk: ${requiredHookFile}`);
+		}
+	}
+	for (const executableHookFile of ['.githooks/pre-commit', '.githooks/pre-push']) {
+		if (!checkFileExecutable(executableHookFile)) {
+			violations.push(`Expected Git hook script to be executable: ${executableHookFile}`);
+		}
+	}
+	if (
+		!preCommitHookSource.includes('scripts/run-git-hook.mjs') ||
+		!preCommitHookSource.includes('pre-commit')
+	) {
+		violations.push(
+			'Expected .githooks/pre-commit to delegate to scripts/run-git-hook.mjs pre-commit'
+		);
+	}
+	if (
+		!prePushHookSource.includes('scripts/run-git-hook.mjs') ||
+		!prePushHookSource.includes('pre-push')
+	) {
+		violations.push('Expected .githooks/pre-push to delegate to scripts/run-git-hook.mjs pre-push');
+	}
+
+	const dockerignoreLines = dockerignoreSource
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0 && !line.startsWith('#'));
+	if (!dockerignoreLines.includes('.githooks')) {
+		violations.push('Expected .dockerignore to exclude .githooks');
+	}
+
+	if (
+		!setupGitHooksSource.includes('core.hooksPath') ||
+		!setupGitHooksSource.includes('.githooks') ||
+		!setupGitHooksSource.includes('.git')
+	) {
+		violations.push(
+			'Expected scripts/setup-git-hooks.mjs to configure local core.hooksPath to .githooks when .git exists'
+		);
+	}
+	if (
+		!runGitHookSource.includes('--ignore-unknown') ||
+		!runGitHookSource.includes('--max-warnings=0') ||
+		!runGitHookSource.includes(ESLINT_BIN) ||
+		!runGitHookSource.includes('--max-old-space-size=') ||
+		!runGitHookSource.includes('scripts/check-supabase-migrations.mjs') ||
+		!runGitHookSource.includes('scripts/check-farin.mjs') ||
+		!runGitHookSource.includes('check:migrations') ||
+		!runGitHookSource.includes('test:farin')
+	) {
+		violations.push(
+			'Expected scripts/run-git-hook.mjs to enforce Prettier --ignore-unknown, strict ESLint with 4,096 MiB Svelte heap, migration/Farin pre-commit checks, and pre-push checks'
+		);
+	}
 
 	return violations;
 }
@@ -636,6 +762,45 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 				);
 			},
 			expectedPattern: /Expected CI verify restore-keys to equal/
+		},
+		{
+			name: 'removing .git guard for setup-git-hooks.mjs from prepare script',
+			mutate: (f) => {
+				if (f.packageJson.scripts) {
+					f.packageJson.scripts.prepare = 'svelte-kit sync';
+				}
+			},
+			expectedPattern: /scripts\["prepare"\].*setup-git-hooks\.mjs/
+		},
+		{
+			name: 'removing .githooks from .dockerignore',
+			mutate: (f) => {
+				f.dockerignoreSource = f.dockerignoreSource.replace(/^\.githooks\r?\n/m, '');
+			},
+			expectedPattern: /Expected \.dockerignore to exclude \.githooks/
+		},
+		{
+			name: 'making .githooks/pre-commit non-executable',
+			mutate: (f) => {
+				f.fileExecutable = (relativePath) => relativePath !== '.githooks/pre-commit';
+			},
+			expectedPattern: /Expected Git hook script to be executable: \.githooks\/pre-commit/
+		},
+		{
+			name: 'weakening strict flags in scripts/run-git-hook.mjs',
+			mutate: (f) => {
+				f.runGitHookSource = f.runGitHookSource.replaceAll('--max-warnings=0', '');
+			},
+			expectedPattern: /Expected scripts\/run-git-hook\.mjs to enforce Prettier --ignore-unknown/
+		},
+		{
+			name: 'removing .githooks documentation from AGENTS.md:L16',
+			mutate: (f) => {
+				f.agentsDocSource = f.agentsDocSource
+					.replaceAll('.githooks', '')
+					.replaceAll('core.hooksPath', '');
+			},
+			expectedPattern: /Expected AGENTS\.md:L16 to document tracked \.githooks/
 		}
 	];
 
@@ -694,4 +859,128 @@ test('.prettierignore excludes binary assets and SQL while keeping supported sou
 		assert.equal(info.ignored, false, `Expected Prettier not to ignore ${supportedSample}`);
 		assert.notEqual(info.inferredParser, null, `Expected Prettier parser for ${supportedSample}`);
 	}
+});
+
+test('setupGitHooks configures local core.hooksPath in clones and worktrees, preserves custom overrides, and skips cleanly without .git', () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-githooks-setup-'));
+	try {
+		// Isolated directory without .git (matches Docker build context)
+		const noGitDir = join(tempRoot, 'no-git');
+		mkdirSync(noGitDir, { recursive: true });
+		const noGitResult = setupGitHooks({ cwd: noGitDir });
+		assert.equal(noGitResult.status, 'skipped-no-git');
+
+		// Standard Git clone
+		const repoDir = join(tempRoot, 'repo');
+		mkdirSync(join(repoDir, '.githooks'), { recursive: true });
+		const init = spawnSync('git', ['init', '-b', 'main'], { cwd: repoDir, encoding: 'utf8' });
+		assert.equal(init.status, 0, init.stderr);
+
+		const configured = setupGitHooks({ cwd: repoDir });
+		assert.equal(configured.status, 'configured');
+		assert.equal(configured.hooksPath, '.githooks');
+		const configuredValue = spawnSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
+			cwd: repoDir,
+			encoding: 'utf8'
+		});
+		assert.equal(configuredValue.status, 0);
+		assert.equal(configuredValue.stdout.trim(), '.githooks');
+
+		// Idempotent re-run
+		const already = setupGitHooks({ cwd: repoDir });
+		assert.equal(already.status, 'already-configured');
+
+		// Preserves custom override
+		spawnSync('git', ['config', '--local', 'core.hooksPath', '.custom-hooks'], { cwd: repoDir });
+		const preserved = setupGitHooks({ cwd: repoDir });
+		assert.equal(preserved.status, 'skipped-custom-override');
+		assert.equal(preserved.hooksPath, '.custom-hooks');
+
+		// Git worktree (.git is a file, not a directory)
+		spawnSync('git', ['config', '--local', '--unset', 'core.hooksPath'], { cwd: repoDir });
+		spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+		spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+		writeFileSync(join(repoDir, 'README.md'), '# temp\n');
+		spawnSync('git', ['add', 'README.md'], { cwd: repoDir });
+		spawnSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+		const worktreeDir = join(tempRoot, 'worktree');
+		const wt = spawnSync('git', ['worktree', 'add', '-b', 'wt-branch', worktreeDir], {
+			cwd: repoDir,
+			encoding: 'utf8'
+		});
+		assert.equal(wt.status, 0, wt.stderr);
+		mkdirSync(join(worktreeDir, '.githooks'), { recursive: true });
+		const wtResult = setupGitHooks({ cwd: worktreeDir });
+		assert.equal(wtResult.status, 'configured');
+		const wtValue = spawnSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
+			cwd: worktreeDir,
+			encoding: 'utf8'
+		});
+		assert.equal(wtValue.status, 0);
+		assert.equal(wtValue.stdout.trim(), '.githooks');
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+test('Git hook runner partitions staged files accurately and skips pre-push checks on branch deletion', () => {
+	const plan = partitionStagedFiles(
+		[
+			'src/routes/+page.svelte',
+			'src/lib/state.svelte.ts',
+			'src/lib/util.js',
+			'supabase/migrations/20261207120000_example.sql',
+			'ops/farin/compose.yaml',
+			'README.md'
+		],
+		[
+			'src/routes/+page.svelte',
+			'src/lib/state.svelte.ts',
+			'src/lib/util.js',
+			'ops/farin/compose.yaml',
+			'README.md'
+		]
+	);
+	assert.deepEqual(plan.eslintSvelteFiles, ['src/routes/+page.svelte', 'src/lib/state.svelte.ts']);
+	assert.deepEqual(plan.eslintScriptFiles, ['src/lib/util.js']);
+	assert.equal(plan.runMigrationsCheck, true);
+	assert.equal(plan.runFarinCheck, true);
+
+	const deleteStdin =
+		'(delete) 0000000000000000000000000000000000000000 refs/heads/old-branch 1111111111111111111111111111111111111111\n';
+	const parsedDeletes = parsePrePushUpdates(deleteStdin);
+	assert.equal(parsedDeletes.length, 1);
+	assert.equal(parsedDeletes[0].isDelete, true);
+
+	/** @type {string[][]} */
+	const invokedArgs = [];
+	const deleteExit = runPrePush({
+		cwd: repoRoot,
+		stdinText: deleteStdin,
+		runCommand: (spec) => {
+			invokedArgs.push(spec.args);
+			return 0;
+		}
+	});
+	assert.equal(deleteExit, 0);
+	assert.deepEqual(invokedArgs, []);
+
+	/** @type {string[][]} */
+	const pushInvokedArgs = [];
+	const pushStdin =
+		'refs/heads/feature 2222222222222222222222222222222222222222 refs/heads/feature 0000000000000000000000000000000000000000\n';
+	const pushExit = runPrePush({
+		cwd: repoRoot,
+		stdinText: pushStdin,
+		runCommand: (spec) => {
+			pushInvokedArgs.push(spec.args);
+			return 0;
+		}
+	});
+	assert.equal(pushExit, 0);
+	assert.deepEqual(pushInvokedArgs.slice(0, 2), [
+		['run', 'check'],
+		['run', 'check:migrations']
+	]);
 });

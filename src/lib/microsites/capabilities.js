@@ -2,6 +2,11 @@ import { safeHttpUrl, safeNavigationUrl } from '../security/urls.js';
 import { hasGroupSiteBlock } from './blocks.js';
 import { RESERVED_MICROSITE_SLUGS } from './host.js';
 import { isTbagLegacyUrl, mapTbagLegacyUrl } from './tempeBicycleActionGroup.js';
+import {
+	isThreeFeetPleaseGroup,
+	isThreeFeetPleaseLegacyUrl,
+	mapThreeFeetPleaseLegacyUrl
+} from './threeFeetPlease.js';
 
 const SOCIAL_LINK_KEYS = Object.freeze([
 	'instagram',
@@ -52,17 +57,24 @@ export function siteHasBlockType(siteConfig = {}, blockType = '') {
 
 /**
  * @param {Record<string, any> | null} [group]
- * @param {{ isTbagSite?: boolean }} [options]
+ * @param {{ isTbagSite?: boolean; isThreeFeetPleaseSite?: boolean }} [options]
  * @returns {MicrositeContactLink[]}
  */
-function extractFallbackContactLinks(group = {}, { isTbagSite = false } = {}) {
+function extractFallbackContactLinks(
+	group = {},
+	{ isTbagSite = false, isThreeFeetPleaseSite = false } = {}
+) {
 	/** @type {Record<string, any>} */
 	const g = group && typeof group === 'object' ? group : {};
 	/** @type {MicrositeContactLink[]} */
 	const links = [];
 
 	const websiteHref = safeHttpUrl(g.website_url);
-	if (websiteHref && !(isTbagSite && isTbagLegacyUrl(websiteHref))) {
+	if (
+		websiteHref &&
+		!(isTbagSite && isTbagLegacyUrl(websiteHref)) &&
+		!(isThreeFeetPleaseSite && isThreeFeetPleaseLegacyUrl(websiteHref))
+	) {
 		links.push({ key: 'website', href: websiteHref, label: 'Website' });
 	}
 
@@ -104,14 +116,18 @@ function extractFallbackContactLinks(group = {}, { isTbagSite = false } = {}) {
 /**
  * @param {any} rawLinks
  * @param {Record<string, any> | null} [group]
- * @param {{ isTbagSite?: boolean }} [options]
+ * @param {{ isTbagSite?: boolean; isThreeFeetPleaseSite?: boolean }} [options]
  * @returns {MicrositeContactLink[]}
  */
-function normalizeContactLinksList(rawLinks, group, { isTbagSite = false } = {}) {
+function normalizeContactLinksList(
+	rawLinks,
+	group,
+	{ isTbagSite = false, isThreeFeetPleaseSite = false } = {}
+) {
 	const source =
 		Array.isArray(rawLinks) && rawLinks.length
 			? rawLinks
-			: extractFallbackContactLinks(group, { isTbagSite });
+			: extractFallbackContactLinks(group, { isTbagSite, isThreeFeetPleaseSite });
 	const seen = new Set();
 	/** @type {MicrositeContactLink[]} */
 	const normalized = [];
@@ -121,6 +137,7 @@ function normalizeContactLinksList(rawLinks, group, { isTbagSite = false } = {})
 		const href = safeNavigationUrl(entry?.href);
 		if (!key || !href) continue;
 		if (isTbagSite && key === 'website' && isTbagLegacyUrl(href)) continue;
+		if (isThreeFeetPleaseSite && key === 'website' && isThreeFeetPleaseLegacyUrl(href)) continue;
 		const dedupeKey = `${key}|${href.toLowerCase()}`;
 		if (seen.has(dedupeKey)) continue;
 		seen.add(dedupeKey);
@@ -146,6 +163,7 @@ export function deriveMicrositeCapabilities(site = {}) {
 	/** @type {Record<string, any>} */
 	const siteConfig = s.siteConfig && typeof s.siteConfig === 'object' ? s.siteConfig : {};
 	const isTbagSite = cleanText(siteConfig.site_variant).toLowerCase() === 'tbag';
+	const isThreeFeetPleaseSite = isThreeFeetPleaseGroup(group);
 
 	const ownerCount = Number(s?.trust?.ownerCount || 0);
 	const isClaimed = Boolean(s?.trust?.isClaimed === true || ownerCount > 0);
@@ -167,8 +185,15 @@ export function deriveMicrositeCapabilities(site = {}) {
 
 	const rawWebsiteHref = safeHttpUrl(group.website_url);
 	const externalWebsiteUrl =
-		rawWebsiteHref && !(isTbagSite && isTbagLegacyUrl(rawWebsiteHref)) ? rawWebsiteHref : '';
-	const contactLinks = normalizeContactLinksList(s.contactLinks, group, { isTbagSite });
+		rawWebsiteHref &&
+		!(isTbagSite && isTbagLegacyUrl(rawWebsiteHref)) &&
+		!(isThreeFeetPleaseSite && isThreeFeetPleaseLegacyUrl(rawWebsiteHref))
+			? rawWebsiteHref
+			: '';
+	const contactLinks = normalizeContactLinksList(s.contactLinks, group, {
+		isTbagSite,
+		isThreeFeetPleaseSite
+	});
 	const groupSlug = cleanText(group.slug);
 	const isGroupPublished = group.is_published !== false;
 	const groupProfileHref = groupSlug
@@ -287,13 +312,42 @@ export function scopeMicrositeHref(href, basePath = '') {
 
 /**
  * @param {any[]} [assetBuckets]
- * @param {{ basePath?: string; internalizeTbag?: boolean }} [options]
+ */
+export function hasUsableMicrositeResources(assetBuckets = []) {
+	return (Array.isArray(assetBuckets) ? assetBuckets : []).some((bucket) => {
+		if (!bucket || bucket.slug === 'photos') return false;
+		if (typeof bucket.usable_asset_count === 'number') {
+			return bucket.usable_asset_count > 0;
+		}
+		if (Array.isArray(bucket.assets)) {
+			return bucket.assets.some((asset) => Boolean(asset && !asset.isUnavailable && asset.href));
+		}
+		return Number(bucket.asset_count || 0) > 0;
+	});
+}
+
+/**
+ * @param {any[]} [assetBuckets]
+ * @param {{
+ *   basePath?: string;
+ *   internalizeTbag?: boolean;
+ *   capabilities?: ReturnType<typeof deriveMicrositeCapabilities> | null;
+ *   site?: Record<string, any> | null;
+ *   excludeUnavailable?: boolean;
+ * }} [options]
  */
 export function scopeGroupAssetBuckets(
 	assetBuckets = [],
-	{ basePath = '', internalizeTbag = false } = {}
+	{
+		basePath = '',
+		internalizeTbag = false,
+		capabilities = null,
+		site = null,
+		excludeUnavailable = true
+	} = {}
 ) {
 	const cleanBase = normalizeMicrositeBasePath(basePath);
+	const caps = capabilities || site?.capabilities || null;
 	const mapAsset = (asset) => {
 		if (!asset?.isLink) return asset;
 		const sourceHref = cleanText(asset?.metadata?.source_url);
@@ -306,6 +360,23 @@ export function scopeGroupAssetBuckets(
 				nextHref = mapTbagLegacyUrl(sourceHref);
 			}
 		}
+		if (caps && !caps.hasDonation && nextHref) {
+			const [pathAndQuery, rawHash = ''] = nextHref.split('#', 2);
+			const [rawPath] = pathAndQuery.split('?', 1);
+			const lowerHash = rawHash ? `#${rawHash.toLowerCase()}` : '';
+			const relativePath = rawPath ? getRelativeMicrositePath(rawPath, cleanBase) : '';
+			if (
+				nextHref.toLowerCase() === '#donate' ||
+				(relativePath === '/join' && lowerHash === '#donate')
+			) {
+				nextHref = resolveMicrositeContactHref({
+					site: site || { basePath: cleanBase, capabilities: caps },
+					capabilities: caps,
+					currentPathname: buildMicrositeChildHref(cleanBase, '/assets'),
+					basePath: cleanBase
+				});
+			}
+		}
 		const scopedHref = scopeMicrositeHref(nextHref, cleanBase);
 		if (!scopedHref || (scopedHref === asset.href && scopedHref === asset.external_url)) {
 			return asset;
@@ -316,16 +387,31 @@ export function scopeGroupAssetBuckets(
 			external_url: scopedHref
 		};
 	};
-	const mapAssets = (assets = []) => (Array.isArray(assets) ? assets.map(mapAsset) : assets);
+	const mapAssets = (assets = []) =>
+		Array.isArray(assets)
+			? assets
+					.map(mapAsset)
+					.filter((asset) =>
+						excludeUnavailable ? Boolean(asset && !asset.isUnavailable && asset.href) : true
+					)
+			: assets;
 
-	return (Array.isArray(assetBuckets) ? assetBuckets : []).map((bucket) => ({
-		...bucket,
-		assets: mapAssets(bucket.assets),
-		image_assets: mapAssets(bucket.image_assets),
-		file_assets: mapAssets(bucket.file_assets),
-		document_assets: mapAssets(bucket.document_assets),
-		link_assets: mapAssets(bucket.link_assets)
-	}));
+	return (Array.isArray(assetBuckets) ? assetBuckets : []).map((bucket) => {
+		const nextAssets = mapAssets(bucket.assets);
+		const nextUsableCount = Array.isArray(nextAssets)
+			? nextAssets.filter((asset) => Boolean(asset && !asset.isUnavailable && asset.href)).length
+			: Number(bucket?.usable_asset_count ?? bucket?.asset_count ?? 0);
+		return {
+			...bucket,
+			assets: nextAssets,
+			asset_count: Array.isArray(nextAssets) ? nextAssets.length : bucket.asset_count,
+			usable_asset_count: nextUsableCount,
+			image_assets: mapAssets(bucket.image_assets),
+			file_assets: mapAssets(bucket.file_assets),
+			document_assets: mapAssets(bucket.document_assets),
+			link_assets: mapAssets(bucket.link_assets)
+		};
+	});
 }
 
 /**
@@ -562,12 +648,17 @@ export function resolveMicrositeActionHref(
 	/** @type {Record<string, any>} */
 	const group = site?.group && typeof site.group === 'object' ? site.group : {};
 	const isTbagSite = cleanText(siteConfig.site_variant).toLowerCase() === 'tbag';
+	const isThreeFeetPleaseSite = isThreeFeetPleaseGroup(group);
 	const resolvedBase = cleanText(basePath || site?.basePath);
 	const groupSlug = cleanText(group?.slug);
 	const isGroupPublished = group?.is_published !== false;
 
 	const configured = cleanText(block?.button_url || block?.href);
-	let internalized = isTbagSite ? mapTbagLegacyUrl(configured) : configured;
+	let internalized = isTbagSite
+		? mapTbagLegacyUrl(configured)
+		: isThreeFeetPleaseSite
+			? mapThreeFeetPleaseLegacyUrl(configured)
+			: configured;
 
 	if (!internalized) {
 		if (block?.type === 'volunteer') {

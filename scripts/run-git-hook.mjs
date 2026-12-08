@@ -1,0 +1,502 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const PRETTIER_BIN = './node_modules/prettier/bin/prettier.cjs';
+export const ESLINT_BIN = './node_modules/eslint/bin/eslint.js';
+export const SVELTE_HEAP_LIMIT_MB = 4096;
+
+const ZERO_COMMIT_SHA_PATTERN = /^0{40,64}$/;
+const SVELTE_FILE_PATTERN = /\.svelte(?:\.[cm]?[jt]s)?$/;
+const SCRIPT_FILE_PATTERN = /\.[cm]?[jt]s$/;
+const FILE_BATCH_SIZE = 200;
+
+/**
+ * @typedef {{
+ *   localRef: string;
+ *   localSha: string;
+ *   remoteRef: string;
+ *   remoteSha: string;
+ *   isDelete: boolean;
+ * }} PrePushUpdate
+ */
+
+/**
+ * @typedef {{
+ *   prettierFiles: string[];
+ *   eslintScriptFiles: string[];
+ *   eslintSvelteFiles: string[];
+ *   runMigrationsCheck: boolean;
+ *   runFarinCheck: boolean;
+ * }} PreCommitPlan
+ */
+
+/**
+ * @typedef {{
+ *   command: string;
+ *   args: string[];
+ *   cwd: string;
+ *   env: NodeJS.ProcessEnv;
+ * }} CommandSpec
+ */
+
+/**
+ * @typedef {(spec: CommandSpec) => number} CommandRunner
+ */
+
+/**
+ * @typedef {{
+ *   cwd?: string;
+ *   env?: NodeJS.ProcessEnv;
+ *   runCommand?: CommandRunner;
+ * }} HookExecutionOptions
+ */
+
+/**
+ * Splits a list of items into fixed-size chunks to stay within OS argv limits.
+ *
+ * @template T
+ * @param {T[]} items
+ * @param {number} [size]
+ * @returns {T[][]}
+ */
+function chunkItems(items, size = FILE_BATCH_SIZE) {
+	/** @type {T[][]} */
+	const chunks = [];
+	for (let i = 0; i < items.length; i += size) {
+		chunks.push(items.slice(i, i + size));
+	}
+	return chunks;
+}
+
+/**
+ * Returns the platform-appropriate npm executable name.
+ *
+ * @returns {string}
+ */
+function getNpmCommand() {
+	return process.platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+/**
+ * @param {CommandSpec} spec
+ * @returns {number}
+ */
+function defaultRunCommand(spec) {
+	const result = spawnSync(spec.command, spec.args, {
+		cwd: spec.cwd,
+		env: spec.env,
+		stdio: 'inherit'
+	});
+	if (result.error) {
+		console.error(`Failed to run ${spec.command}: ${result.error.message}`);
+		return 1;
+	}
+	return result.status ?? 1;
+}
+
+/**
+ * Runs a git command and captures NUL-delimited output lines.
+ *
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ ok: true; items: string[] } | { ok: false; stderr: string }}
+ */
+function gitNullList(cwd, args, env) {
+	const result = spawnSync('git', args, {
+		cwd,
+		env,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	if (result.error) {
+		return { ok: false, stderr: result.error.message };
+	}
+	if (result.status !== 0) {
+		return { ok: false, stderr: (result.stderr ?? '').trim() };
+	}
+	const items = (result.stdout ?? '')
+		.split('\0')
+		.map((entry) => entry.trim())
+		.filter((entry) => entry.length > 0);
+	return { ok: true, items };
+}
+
+/**
+ * Checks whether a path is related to Farin deployment or Docker context rules.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+export function isFarinRelevantPath(filePath) {
+	const normalized = filePath.replaceAll('\\', '/');
+	return normalized === '.dockerignore' || normalized.startsWith('ops/farin/');
+}
+
+/**
+ * Checks whether a path is inside `supabase/migrations/`.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+export function isMigrationPath(filePath) {
+	return filePath.replaceAll('\\', '/').startsWith('supabase/migrations/');
+}
+
+/**
+ * Partitions staged file paths into Prettier, ESLint (JS/TS vs Svelte), migration, and Farin check sets.
+ *
+ * @param {string[]} allStagedFiles
+ * @param {string[]} existingStagedFiles
+ * @returns {PreCommitPlan}
+ */
+export function partitionStagedFiles(allStagedFiles, existingStagedFiles) {
+	/** @type {string[]} */
+	const prettierFiles = [];
+	/** @type {string[]} */
+	const eslintScriptFiles = [];
+	/** @type {string[]} */
+	const eslintSvelteFiles = [];
+
+	for (const file of existingStagedFiles) {
+		const normalized = file.replaceAll('\\', '/');
+		prettierFiles.push(normalized);
+		if (SVELTE_FILE_PATTERN.test(normalized)) {
+			eslintSvelteFiles.push(normalized);
+		} else if (SCRIPT_FILE_PATTERN.test(normalized)) {
+			eslintScriptFiles.push(normalized);
+		}
+	}
+
+	return {
+		prettierFiles,
+		eslintScriptFiles,
+		eslintSvelteFiles,
+		runMigrationsCheck: allStagedFiles.some(isMigrationPath),
+		runFarinCheck: allStagedFiles.some(isFarinRelevantPath)
+	};
+}
+
+/**
+ * Parses `pre-push` stdin lines (`<local-ref> <local-sha> <remote-ref> <remote-sha>`).
+ *
+ * @param {string} stdinText
+ * @returns {PrePushUpdate[]}
+ */
+export function parsePrePushUpdates(stdinText) {
+	/** @type {PrePushUpdate[]} */
+	const updates = [];
+	for (const rawLine of stdinText.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		const parts = line.split(/\s+/);
+		if (parts.length < 4) continue;
+		const [localRef, localSha, remoteRef, remoteSha] = parts;
+		const isDelete = localRef === '(delete)' || ZERO_COMMIT_SHA_PATTERN.test(localSha);
+		updates.push({
+			localRef,
+			localSha,
+			remoteRef,
+			remoteSha,
+			isDelete
+		});
+	}
+	return updates;
+}
+
+/**
+ * Resolves the repository root from `git rev-parse --show-toplevel`, falling back to `cwd`.
+ *
+ * @param {string} cwd
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
+function resolveRepoRoot(cwd, env) {
+	const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+		cwd,
+		env,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	if (!result.error && result.status === 0) {
+		const topLevel = (result.stdout ?? '').trim();
+		if (topLevel) {
+			return path.resolve(topLevel);
+		}
+	}
+	return path.resolve(cwd);
+}
+
+/**
+ * Resolves whether a commit object exists in the local Git database.
+ *
+ * @param {string} repoRoot
+ * @param {string} ref
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {boolean}
+ */
+function hasCommit(repoRoot, ref, env) {
+	if (!ref || ZERO_COMMIT_SHA_PATTERN.test(ref)) return false;
+	const result = spawnSync('git', ['cat-file', '-e', `${ref}^{commit}`], {
+		cwd: repoRoot,
+		env,
+		stdio: ['ignore', 'ignore', 'ignore']
+	});
+	return !result.error && result.status === 0;
+}
+
+/**
+ * Collects changed file paths across all non-delete `pre-push` ref updates.
+ *
+ * @param {string} repoRoot
+ * @param {PrePushUpdate[]} updates
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string[]}
+ */
+function collectPushedChangedFiles(repoRoot, updates, env) {
+	/** @type {Set<string>} */
+	const changedFiles = new Set();
+
+	for (const update of updates) {
+		if (update.isDelete) continue;
+
+		if (hasCommit(repoRoot, update.remoteSha, env)) {
+			const diff = gitNullList(
+				repoRoot,
+				['diff', '--name-only', '-z', `${update.remoteSha}..${update.localSha}`],
+				env
+			);
+			if (diff.ok) {
+				for (const file of diff.items) changedFiles.add(file);
+				continue;
+			}
+		}
+
+		let compared = false;
+		for (const baseCandidate of ['origin/main', 'main']) {
+			if (!hasCommit(repoRoot, baseCandidate, env)) continue;
+			const mergeBase = spawnSync('git', ['merge-base', update.localSha, baseCandidate], {
+				cwd: repoRoot,
+				env,
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe']
+			});
+			if (!mergeBase.error && mergeBase.status === 0) {
+				const baseSha = (mergeBase.stdout ?? '').trim();
+				if (baseSha) {
+					const diff = gitNullList(
+						repoRoot,
+						['diff', '--name-only', '-z', `${baseSha}..${update.localSha}`],
+						env
+					);
+					if (diff.ok) {
+						for (const file of diff.items) changedFiles.add(file);
+						compared = true;
+						break;
+					}
+				}
+			}
+		}
+
+		if (!compared) {
+			const diffTree = gitNullList(
+				repoRoot,
+				['diff-tree', '--no-commit-id', '--name-only', '-r', '--root', '-z', update.localSha],
+				env
+			);
+			if (diffTree.ok) {
+				for (const file of diffTree.items) changedFiles.add(file);
+			}
+		}
+	}
+
+	return [...changedFiles];
+}
+
+/**
+ * Executes the `pre-commit` hook checks on staged files.
+ *
+ * @param {HookExecutionOptions} [options]
+ * @returns {number}
+ */
+export function runPreCommit(options = {}) {
+	const env = options.env ?? process.env;
+	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
+	const runCommand = options.runCommand ?? defaultRunCommand;
+
+	const allStagedResult = gitNullList(repoRoot, ['diff', '--cached', '--name-only', '-z'], env);
+	if (!allStagedResult.ok) {
+		console.error(`pre-commit: failed to list staged files: ${allStagedResult.stderr}`);
+		return 1;
+	}
+	if (allStagedResult.items.length === 0) {
+		return 0;
+	}
+
+	const existingStagedResult = gitNullList(
+		repoRoot,
+		['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
+		env
+	);
+	if (!existingStagedResult.ok) {
+		console.error(
+			`pre-commit: failed to list modified staged files: ${existingStagedResult.stderr}`
+		);
+		return 1;
+	}
+
+	const existingStagedFiles = existingStagedResult.items.filter((file) =>
+		fs.existsSync(path.join(repoRoot, file))
+	);
+	const plan = partitionStagedFiles(allStagedResult.items, existingStagedFiles);
+
+	for (const batch of chunkItems(plan.prettierFiles)) {
+		const status = runCommand({
+			command: process.execPath,
+			args: [PRETTIER_BIN, '--check', '--ignore-unknown', ...batch],
+			cwd: repoRoot,
+			env
+		});
+		if (status !== 0) return status;
+	}
+
+	for (const batch of chunkItems(plan.eslintScriptFiles)) {
+		const status = runCommand({
+			command: process.execPath,
+			args: [ESLINT_BIN, '--max-warnings=0', '--no-warn-ignored', ...batch],
+			cwd: repoRoot,
+			env
+		});
+		if (status !== 0) return status;
+	}
+
+	for (const batch of chunkItems(plan.eslintSvelteFiles)) {
+		const status = runCommand({
+			command: process.execPath,
+			args: [
+				`--max-old-space-size=${SVELTE_HEAP_LIMIT_MB}`,
+				ESLINT_BIN,
+				'--max-warnings=0',
+				'--no-warn-ignored',
+				...batch
+			],
+			cwd: repoRoot,
+			env
+		});
+		if (status !== 0) return status;
+	}
+
+	if (plan.runMigrationsCheck) {
+		const status = runCommand({
+			command: process.execPath,
+			args: ['scripts/check-supabase-migrations.mjs'],
+			cwd: repoRoot,
+			env
+		});
+		if (status !== 0) return status;
+	}
+
+	if (plan.runFarinCheck) {
+		const status = runCommand({
+			command: process.execPath,
+			args: ['scripts/check-farin.mjs'],
+			cwd: repoRoot,
+			env
+		});
+		if (status !== 0) return status;
+	}
+
+	return 0;
+}
+
+/**
+ * Executes the `pre-push` hook checks for non-delete branch updates.
+ *
+ * @param {HookExecutionOptions & { stdinText?: string }} [options]
+ * @returns {number}
+ */
+export function runPrePush(options = {}) {
+	const env = options.env ?? process.env;
+	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
+	const runCommand = options.runCommand ?? defaultRunCommand;
+	const stdinText = options.stdinText ?? '';
+
+	const updates = parsePrePushUpdates(stdinText);
+	if (updates.length > 0 && updates.every((update) => update.isDelete)) {
+		return 0;
+	}
+
+	const npmCommand = getNpmCommand();
+
+	const checkStatus = runCommand({
+		command: npmCommand,
+		args: ['run', 'check'],
+		cwd: repoRoot,
+		env
+	});
+	if (checkStatus !== 0) return checkStatus;
+
+	const migrationsStatus = runCommand({
+		command: npmCommand,
+		args: ['run', 'check:migrations'],
+		cwd: repoRoot,
+		env
+	});
+	if (migrationsStatus !== 0) return migrationsStatus;
+
+	const nonDeleteUpdates = updates.filter((update) => !update.isDelete);
+	const pushedFiles =
+		nonDeleteUpdates.length > 0 ? collectPushedChangedFiles(repoRoot, nonDeleteUpdates, env) : [];
+	if (pushedFiles.some(isFarinRelevantPath)) {
+		const farinStatus = runCommand({
+			command: npmCommand,
+			args: ['run', 'test:farin'],
+			cwd: repoRoot,
+			env
+		});
+		if (farinStatus !== 0) return farinStatus;
+	}
+
+	return 0;
+}
+
+/**
+ * Reads all data from stdin when it is not attached to an interactive TTY.
+ *
+ * @returns {string}
+ */
+function readStdinIfPiped() {
+	if (process.stdin.isTTY) {
+		return '';
+	}
+	try {
+		return fs.readFileSync(0, 'utf8');
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * @param {string[]} argv
+ * @param {HookExecutionOptions & { stdinText?: string }} [options]
+ * @returns {number}
+ */
+export function runCli(argv, options = {}) {
+	const hookName = argv[0];
+	if (hookName === 'pre-commit') {
+		return runPreCommit(options);
+	}
+	if (hookName === 'pre-push') {
+		const stdinText = options.stdinText ?? readStdinIfPiped();
+		return runPrePush({ ...options, stdinText });
+	}
+	console.error(`Unknown Git hook "${hookName ?? ''}". Expected "pre-commit" or "pre-push".`);
+	return 1;
+}
+
+const entryPath = process.argv[1];
+if (entryPath && import.meta.url === pathToFileURL(path.resolve(entryPath)).href) {
+	process.exitCode = runCli(process.argv.slice(2));
+}

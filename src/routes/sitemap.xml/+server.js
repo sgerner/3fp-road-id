@@ -4,6 +4,10 @@ import {
 	buildGroupPath,
 	buildVolunteerGroupPath
 } from '#lib/server/groupRouting';
+import {
+	deriveMicrositeCapabilities,
+	hasUsableMicrositeResources
+} from '#lib/microsites/capabilities';
 import { extractMicrositeSlugFromHostname, normalizeMicrositeSlug } from '#lib/microsites/host';
 import { lookupCustomDomainMicrositeSlug } from '#lib/server/micrositeRouting';
 import {
@@ -234,14 +238,16 @@ function buildMicrositeEntries(site, origin) {
 		});
 	}
 
-	if (site?.siteConfig?.sections?.join) {
+	const capabilities = site?.capabilities || deriveMicrositeCapabilities(site);
+
+	if (site?.siteConfig?.sections?.join && capabilities.hasFollowOptions) {
 		entries.push({
 			loc: toAbsoluteUrl(origin, joinPathname(homePath, 'join')),
 			lastmod: homeLastmod
 		});
 	}
 
-	if ((site?.assetBuckets || []).some((bucket) => (bucket?.asset_count || 0) > 0)) {
+	if (hasUsableMicrositeResources(site?.assetBuckets)) {
 		entries.push({
 			loc: toAbsoluteUrl(origin, joinPathname(homePath, 'assets')),
 			lastmod: homeLastmod
