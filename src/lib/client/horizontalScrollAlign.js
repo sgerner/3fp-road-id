@@ -5,6 +5,7 @@
  * `prefers-reduced-motion` behavior directly.
  */
 
+/** @internal */
 export const ACTIVE_HORIZONTAL_SCROLL_SELECTOR =
 	'[aria-current="page"], [aria-selected="true"], [data-scroll-active="true"]';
 
@@ -108,6 +109,7 @@ export function computeHorizontalCenterScrollLeft({
 /**
  * Finds the active child/descendant element inside a horizontal scroll container.
  *
+ * @internal
  * @param {HTMLElement | Element | any} container
  * @param {string} [selector]
  * @returns {HTMLElement | null}

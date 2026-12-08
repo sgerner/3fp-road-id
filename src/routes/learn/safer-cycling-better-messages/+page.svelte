@@ -5,6 +5,7 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { buildSafetyReportPrompts, normalizeReportTopicLabel } from '#lib/ai/assistantHelpers.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
 	import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
@@ -15,16 +16,24 @@
 	/** @type {any} */
 	const report = $derived(data.report);
 	const modeTabs = [
-		{ id: 'read', label: 'Read Report', tabId: 'tab-read', panelId: 'panel-read' },
+		{
+			id: 'read',
+			label: 'Read Report',
+			shortLabel: 'Report',
+			tabId: 'tab-read',
+			panelId: 'panel-read'
+		},
 		{
 			id: 'campaign',
 			label: 'Campaign Kit and Templates',
+			shortLabel: 'Kit',
 			tabId: 'tab-campaign',
 			panelId: 'panel-campaign'
 		},
 		{
 			id: 'evidence',
 			label: 'Evidence Table',
+			shortLabel: 'Evidence',
 			tabId: 'tab-evidence',
 			panelId: 'panel-evidence'
 		}
@@ -81,6 +90,17 @@
 	let searchOpen = $state(false);
 	let currentChapterTopic = $state('');
 	let originChapterId = $state('');
+	const activeChapterId = $derived(
+		report.sections.find(
+			(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
+		)?.id || ''
+	);
+	const chapterSelectOptions = $derived(
+		report.sections.map((section) => ({
+			value: section.id,
+			label: section.title
+		}))
+	);
 	let selectedPathway = $state('passing');
 	let galleryType = $state('All');
 	let galleryTopic = $state('All');
@@ -201,7 +221,12 @@
 	function chapterHtml(section) {
 		return rawSectionHtml(section)
 			.replace(new RegExp(`<h2 id="${section.id}">[\\s\\S]*?<\\/h2>`), '')
-			.replaceAll('<img ', '<img loading="lazy" decoding="async" ');
+			.replaceAll('<img ', '<img loading="lazy" decoding="async" ')
+			.replace(
+				/<table\b[\s\S]*?<\/table>/g,
+				(tableMarkup) =>
+					`<div class="chapter-table-wrap"><div class="chapter-table-cue" aria-hidden="true">Swipe table →</div><div class="chapter-table-stage"><div class="chapter-table-scroll">${tableMarkup}</div><div class="chapter-table-fade" aria-hidden="true"></div></div></div>`
+			);
 	}
 
 	function chapterParts(section) {
@@ -458,6 +483,10 @@
 			const targetChapterId = resolveChapterSectionId(resolved.targetId);
 			if (targetChapterId) {
 				originChapterId = targetChapterId;
+				const targetSection = report.sections.find((section) => section.id === targetChapterId);
+				if (targetSection) {
+					currentChapterTopic = targetSection.title.replace(/^\d+\.\s*/, '');
+				}
 			}
 		}
 
@@ -643,12 +672,60 @@
 		window.addEventListener('resize', queueActiveChapter);
 		queueActiveChapter();
 
+		/** @param {HTMLElement} wrap */
+		const syncChapterTableWrap = (wrap) => {
+			const scrollEl = wrap.querySelector('.chapter-table-scroll');
+			if (!(scrollEl instanceof HTMLElement)) return;
+			const overflows = scrollEl.scrollWidth > scrollEl.clientWidth + 1;
+			wrap.classList.toggle('is-overflowing', overflows);
+			const atEnd =
+				!overflows || scrollEl.scrollLeft + scrollEl.clientWidth >= scrollEl.scrollWidth - 2;
+			wrap.classList.toggle('is-scrolled-end', atEnd);
+		};
+		const tableWraps = [...document.querySelectorAll('.report-reading .chapter-table-wrap')].filter(
+			(el) => el instanceof HTMLElement
+		);
+		const syncAllChapterTables = () => {
+			for (const wrap of tableWraps) syncChapterTableWrap(wrap);
+		};
+		/** @type {Array<() => void>} */
+		const tableCleanups = [];
+		const tableObserver =
+			typeof ResizeObserver !== 'undefined'
+				? new ResizeObserver((entries) => {
+						for (const entry of entries) {
+							const wrap = entry.target.closest('.chapter-table-wrap');
+							if (wrap instanceof HTMLElement) syncChapterTableWrap(wrap);
+						}
+					})
+				: null;
+		for (const wrap of tableWraps) {
+			const scrollEl = wrap.querySelector('.chapter-table-scroll');
+			if (!(scrollEl instanceof HTMLElement)) continue;
+			const onScroll = () => syncChapterTableWrap(wrap);
+			scrollEl.addEventListener('scroll', onScroll, { passive: true });
+			tableCleanups.push(() => scrollEl.removeEventListener('scroll', onScroll));
+			tableObserver?.observe(scrollEl);
+		}
+		const chapterDetails = [...document.querySelectorAll('.report-reading > details')].filter(
+			(el) => el instanceof HTMLDetailsElement
+		);
+		for (const details of chapterDetails) {
+			details.addEventListener('toggle', syncAllChapterTables);
+			tableCleanups.push(() => details.removeEventListener('toggle', syncAllChapterTables));
+		}
+		window.addEventListener('resize', syncAllChapterTables);
+		syncAllChapterTables();
+
 		return () => {
 			printMedia.removeEventListener('change', handlePrintMedia);
 			window.removeEventListener('beforeprint', enterPrint);
 			window.removeEventListener('afterprint', exitPrint);
 			window.removeEventListener('scroll', queueActiveChapter);
 			window.removeEventListener('resize', queueActiveChapter);
+			window.removeEventListener('resize', syncAllChapterTables);
+			tableObserver?.disconnect();
+			for (const cleanup of tableCleanups) cleanup();
 			cancelAnimationFrame(frame);
 		};
 	});
@@ -813,7 +890,8 @@
 				onkeydown={(event) => handleTabKeydown(event, index)}
 			>
 				<span class="mode-index" aria-hidden="true">0{index + 1}</span>
-				<span>{tab.label}</span>
+				<span class="mode-label-full">{tab.label}</span>
+				<span class="mode-label-short">{tab.shortLabel}</span>
 			</button>
 		{/each}
 	</div>
@@ -935,20 +1013,20 @@
 			</div>
 
 			<div class="reading-toolbar" role="region" aria-label="Chapter controls">
-				<label class="chapter-jump">
-					Chapter<span class="sr-only">, jump to a report chapter</span>
-					<select
-						value={report.sections.find(
-							(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
-						)?.id || ''}
-						onchange={(event) => navigateTo(event.currentTarget.value)}
-					>
-						<option value="" disabled>Choose a chapter</option>
-						{#each report.sections as section (section.id)}
-							<option value={section.id}>{section.title}</option>
-						{/each}
-					</select>
-				</label>
+				<ActionSelectForm
+					id="safety-report-chapter-jump"
+					class="chapter-jump"
+					labelClass="chapter-jump-label"
+					selectClass="chapter-jump-select"
+					buttonClass="chapter-jump-submit"
+					label="Chapter"
+					srLabelSuffix=", jump to a report chapter"
+					placeholder="Choose a chapter"
+					submitLabel="Go"
+					options={chapterSelectOptions}
+					value={activeChapterId}
+					onSubmit={(chapterId) => navigateTo(chapterId)}
+				/>
 				<button type="button" onclick={() => openChapters(true)}>Open all chapters +</button>
 				<button type="button" onclick={() => openChapters(false)}>Close all −</button>
 				<a href={report.meta.fullPdfUrl} target="_blank" rel="noopener noreferrer"
@@ -1151,8 +1229,7 @@
 	}
 
 	.report-page button,
-	.report-page input,
-	.report-page select {
+	.report-page input {
 		font: inherit;
 	}
 
@@ -1169,7 +1246,6 @@
 	.report-page button:focus-visible,
 	.report-page summary:focus-visible,
 	.report-page input:focus-visible,
-	.report-page select:focus-visible,
 	.report-page :global([tabindex='-1']:focus-visible) {
 		outline: 3px solid var(--pink);
 		outline-offset: 3px;
@@ -1577,6 +1653,10 @@
 		color: var(--pink);
 	}
 
+	.mode-label-short {
+		display: none;
+	}
+
 	.mode-panel {
 		scroll-margin-top: var(--report-sticky-offset, 132px);
 	}
@@ -1863,25 +1943,58 @@
 		margin-bottom: 0.5rem;
 	}
 
-	.chapter-jump {
-		display: flex;
-		gap: 0.6rem;
-		align-items: center;
-		font-size: 0.8rem;
-		font-weight: 700;
-		max-width: 100%;
-	}
+	.reading-toolbar :global {
+		.chapter-jump {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.6rem;
+			align-items: center;
+			font-size: 0.8rem;
+			font-weight: 700;
+			max-width: 100%;
+		}
 
-	.chapter-jump select {
-		box-sizing: border-box;
-		min-height: 44px;
-		color: var(--ink);
-		background: var(--report-paper);
-		border: 1px solid var(--report-border);
-		border-radius: 0;
-		padding: 0.55rem 2rem 0.55rem 0.7rem;
-		max-width: 24rem;
-		font-size: 1rem;
+		.chapter-jump select {
+			box-sizing: border-box;
+			min-height: 44px;
+			color: var(--ink);
+			background: var(--report-paper);
+			border: 1px solid var(--report-border);
+			border-radius: 0;
+			padding: 0.55rem 2rem 0.55rem 0.7rem;
+			max-width: 24rem;
+			font-family: inherit;
+			font-size: 1rem;
+		}
+
+		.chapter-jump select:focus-visible,
+		.chapter-jump button:focus-visible {
+			outline: 3px solid var(--purple);
+			outline-offset: 2px;
+		}
+
+		.chapter-jump button {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-height: 44px;
+			box-sizing: border-box;
+			background: var(--ink);
+			color: var(--report-paper);
+			border: 1px solid var(--ink);
+			border-radius: 0;
+			padding: 0.5rem 1rem;
+			font-size: 0.82rem;
+			font-weight: 800;
+			letter-spacing: 0.06em;
+			text-transform: uppercase;
+			cursor: pointer;
+		}
+
+		.chapter-jump button:hover {
+			background: var(--purple);
+			border-color: var(--purple);
+		}
 	}
 
 	.reading-toolbar button {
@@ -2025,6 +2138,16 @@
 		overflow-wrap: anywhere;
 	}
 
+	.chapter-copy :global(table a) {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-width: 24px;
+		min-height: 24px;
+		padding: 0.2rem 0.25rem;
+		line-height: 1.3;
+	}
+
 	.chapter-copy :global(ul),
 	.chapter-copy :global(ol) {
 		padding-left: 1.4rem;
@@ -2067,14 +2190,56 @@
 		color: var(--muted);
 	}
 
+	.chapter-copy :global(.chapter-table-wrap) {
+		margin: 1.5rem 0;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-cue) {
+		display: none;
+		justify-content: flex-end;
+		margin-bottom: 0.35rem;
+		font-size: 0.74rem;
+		font-weight: 700;
+		color: var(--purple);
+		white-space: nowrap;
+	}
+
+	.chapter-copy :global(.chapter-table-wrap.is-overflowing .chapter-table-cue) {
+		display: flex;
+	}
+
+	.chapter-copy :global(.chapter-table-stage) {
+		position: relative;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-scroll) {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-fade) {
+		display: none;
+		pointer-events: none;
+		position: absolute;
+		inset: 0 0 0 auto;
+		width: 2rem;
+		background: linear-gradient(to left, var(--report-paper), transparent);
+	}
+
+	.chapter-copy
+		:global(.chapter-table-wrap.is-overflowing:not(.is-scrolled-end) .chapter-table-fade) {
+		display: block;
+	}
+
 	.chapter-copy :global(table) {
 		border-collapse: collapse;
 		font-size: 0.8rem;
 		line-height: 1.5;
 		width: 100%;
-		display: block;
-		overflow: auto;
-		margin: 1.5rem 0;
+		margin: 0;
 	}
 
 	.chapter-copy :global(td),
@@ -2197,14 +2362,25 @@
 			font-size: 0.76rem;
 		}
 
+		.mode-index,
+		.mode-label-full {
+			display: none;
+		}
+
+		.mode-label-short {
+			display: inline;
+		}
+
 		.mode-tab {
-			flex-direction: column;
-			gap: 0.2rem;
-			padding: 0.55rem 0.35rem;
-			font-size: 0.75rem;
-			line-height: 1.2;
-			white-space: normal;
-			overflow-wrap: break-word;
+			flex-direction: row;
+			gap: 0;
+			height: 44px;
+			min-height: 44px;
+			padding: 0 0.5rem;
+			font-size: 0.78rem;
+			line-height: 1;
+			white-space: nowrap;
+			border-bottom-width: 3px;
 		}
 
 		.quick-takeaways,
@@ -2226,13 +2402,15 @@
 			margin-top: 1rem;
 		}
 
-		.chapter-jump {
-			width: 100%;
-		}
+		.reading-toolbar :global {
+			.chapter-jump {
+				width: 100%;
+			}
 
-		.chapter-jump select {
-			min-width: 0;
-			flex: 1;
+			.chapter-jump select {
+				min-width: 0;
+				flex: 1;
+			}
 		}
 
 		.reading-toolbar a {
@@ -2290,6 +2468,14 @@
 
 		.report-footer > a {
 			margin-left: 0;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.chapter-copy :global(td),
+		.chapter-copy :global(th) {
+			min-width: 84px;
+			padding: 0.6rem;
 		}
 	}
 
@@ -2380,6 +2566,15 @@
 
 		.chapter-copy :global(figure) {
 			break-inside: avoid;
+		}
+
+		.chapter-copy :global(.chapter-table-cue),
+		.chapter-copy :global(.chapter-table-fade) {
+			display: none !important;
+		}
+
+		.chapter-copy :global(.chapter-table-scroll) {
+			overflow: visible !important;
 		}
 	}
 </style>

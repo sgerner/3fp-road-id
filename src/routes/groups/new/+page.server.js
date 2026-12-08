@@ -308,7 +308,17 @@ async function findPotentialDuplicateGroups(
 	return scored;
 }
 
-export const load = async () => {
+export const load = async ({ cookies }) => {
+	const { verified, user } = await resolveVerifiedSession(cookies);
+	if (!verified || !user?.id) {
+		return {
+			group_types: [],
+			audience_focuses: [],
+			riding_disciplines: [],
+			skill_levels: []
+		};
+	}
+
 	const [gt, af, rd, sl] = await Promise.all([
 		supabase.from('group_types').select('id, name').neq('name', 'Bike Shop').order('name'),
 		supabase.from('audience_focuses').select('id, name').order('name'),
@@ -372,19 +382,13 @@ export const actions = {
 		const country = _country ? _country.toUpperCase() : null;
 		const tagline = form.get('tagline')?.toString().trim() || null;
 		const description = form.get('description')?.toString().trim() || null;
-		const visible_website_url = form.get('website_url')?.toString().trim() || '';
-		const suggested_website_url = form.get('suggested_website_url')?.toString().trim() || '';
-		const website_url = visible_website_url || suggested_website_url || null;
+		const website_url = form.get('website_url')?.toString().trim() || null;
 		const public_contact_email = form.get('public_contact_email')?.toString().trim() || null;
 		const public_phone_number = form.get('public_phone_number')?.toString().trim() || null;
 		const preferred_contact_method_instructions =
 			form.get('preferred_contact_method_instructions')?.toString().trim() || null;
 		const how_to_join_instructions =
 			form.get('how_to_join_instructions')?.toString().trim() || null;
-		// Extra, potentially AI-suggested fields
-		const membership_info = form.get('membership_info')?.toString().trim() || null;
-		const specific_meeting_point_address =
-			form.get('specific_meeting_point_address')?.toString().trim() || null;
 		/** @type {any} */
 		const latitude = (() => {
 			const v = form.get('latitude');
@@ -399,13 +403,6 @@ export const actions = {
 			const n = Number(v);
 			return Number.isFinite(n) ? n : null;
 		})();
-		const service_area_description =
-			form.get('service_area_description')?.toString().trim() || null;
-		// Deprecated: skill_levels_description now replaced by discrete selections
-		const activity_frequency = form.get('activity_frequency')?.toString().trim() || null;
-		const typical_activity_day_time =
-			form.get('typical_activity_day_time')?.toString().trim() || null;
-		const incoming_logo_url = form.get('logo_url')?.toString().trim() || '';
 		const incoming_cover_url = form.get('cover_photo_url')?.toString().trim() || '';
 		const raw_cover_alt = form.get('cover_photo_alt')?.toString() ?? '';
 		const sanitized_cover_alt = incoming_cover_url
@@ -432,11 +429,7 @@ export const actions = {
 			});
 			return Object.keys(withCoverAlt).length ? withCoverAlt : null;
 		})();
-		values.ai_instagram = form.get('ai_instagram')?.toString() ?? '';
-		values.ai_facebook = form.get('ai_facebook')?.toString() ?? '';
-		values.ai_website = form.get('ai_website')?.toString() ?? '';
 		values.cover_photo_alt = sanitized_cover_alt;
-		values.suggested_website_url = suggested_website_url;
 		values.social_links = social_links ? JSON.stringify(social_links) : '';
 		const allow_duplicate_override = form.get('allow_duplicate_override')?.toString() === '1';
 
@@ -481,13 +474,8 @@ export const actions = {
 			public_phone_number,
 			preferred_contact_method_instructions,
 			how_to_join_instructions,
-			membership_info,
-			specific_meeting_point_address,
 			latitude,
 			longitude,
-			service_area_description,
-			activity_frequency,
-			typical_activity_day_time,
 			social_links
 		};
 
@@ -518,16 +506,9 @@ export const actions = {
 
 		const group_id = groupRes.id;
 
-		// Mirror remote images to storage after group creation and update the record
+		// Mirror remote cover image to storage after group creation and update the record
 		/** @type {any} */
 		const updates = {};
-		if (incoming_logo_url && /^https?:\/\//i.test(incoming_logo_url)) {
-			const publicUrl = await mirrorRemoteImageToStorage(
-				incoming_logo_url,
-				`groups/${group_id}/logo`
-			);
-			if (publicUrl) updates.logo_url = publicUrl;
-		}
 		if (incoming_cover_url && /^https?:\/\//i.test(incoming_cover_url)) {
 			const publicUrl = await mirrorRemoteImageToStorage(
 				incoming_cover_url,
