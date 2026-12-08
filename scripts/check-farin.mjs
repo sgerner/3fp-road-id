@@ -3,8 +3,22 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, posix, resolve } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const PINNED_IMAGE_DIGEST_PATTERN = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
+const PINNED_DOCKER_ACTION_PATTERN = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/;
+const PINNED_EXTERNAL_ACTION_PATTERN =
+	/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$/;
+const IGNORED_SHELL_SCAN_DIRS = new Set([
+	'.git',
+	'node_modules',
+	'.svelte-kit',
+	'.cache',
+	'build',
+	'.vercel'
+]);
+const NON_BASH_WORKFLOW_SHELLS = new Set(['pwsh', 'powershell', 'cmd', 'python', 'python3']);
 
 const requiredShellScripts = [
 	'ops/farin/deploy-release.sh',
@@ -48,6 +62,572 @@ export function collectShellScripts(dirPath, prefix = 'ops/farin') {
 		}
 	}
 	return scripts.sort();
+}
+
+/**
+ * @param {string} dirPath
+ * @param {string} [prefix]
+ * @returns {string[]}
+ */
+function collectFilesystemShellScripts(dirPath, prefix = '') {
+	/** @type {string[]} */
+	const scripts = [];
+	for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+		if (entry.isDirectory() && IGNORED_SHELL_SCAN_DIRS.has(entry.name)) {
+			continue;
+		}
+		const relPath = prefix ? posix.join(prefix, entry.name) : entry.name;
+		const fullPath = join(dirPath, entry.name);
+		if (entry.isDirectory()) {
+			scripts.push(...collectFilesystemShellScripts(fullPath, relPath));
+		} else if (entry.isFile() && entry.name.endsWith('.sh')) {
+			scripts.push(relPath);
+		}
+	}
+	return scripts.sort();
+}
+
+/**
+ * Discovers all tracked `.sh` scripts across the repository when `.git` and `git`
+ * are available, falling back to filesystem scanning for isolated test fixtures.
+ * @param {string} repoRoot
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+export function collectRepoShellScripts(repoRoot, env = process.env) {
+	if (existsSync(join(repoRoot, '.git'))) {
+		const probe = spawnSync('git', ['ls-files', '-z', '--', '*.sh'], {
+			cwd: repoRoot,
+			env,
+			encoding: 'utf8'
+		});
+		if (!probe.error && probe.status === 0) {
+			return probe.stdout
+				.split('\0')
+				.filter((relPath) => relPath.length > 0 && existsSync(join(repoRoot, relPath)))
+				.sort();
+		}
+	}
+	return collectFilesystemShellScripts(repoRoot);
+}
+
+/**
+ * Replaces GitHub Actions `${{ ... }}` expressions with quote-aware Bash variable
+ * placeholders so `bash -n` and `shellcheck -s bash` validate workflow scripts
+ * without false-positive SC2050/SC2016 warnings, while rejecting unclosed `${{`.
+ * @param {string} script
+ * @param {string} [label]
+ * @returns {string}
+ */
+export function replaceGitHubExpressions(script, label = 'workflow run script') {
+	let inSingleQuote = false;
+	let inDoubleQuote = false;
+	let inComment = false;
+	let escaped = false;
+	let exprCounter = 0;
+	/** @type {string[]} */
+	const declaredVars = [];
+	let out = '';
+
+	for (let i = 0; i < script.length; i += 1) {
+		if (script.startsWith('${{', i)) {
+			let j = i + 3;
+			let inExprSingle = false;
+			let closeIdx = -1;
+			while (j < script.length) {
+				if (inExprSingle) {
+					if (script[j] === "'") {
+						if (script[j + 1] === "'") {
+							j += 2;
+							continue;
+						}
+						inExprSingle = false;
+					}
+					j += 1;
+					continue;
+				}
+				if (script[j] === "'") {
+					inExprSingle = true;
+					j += 1;
+					continue;
+				}
+				if (script[j] === '}' && script[j + 1] === '}') {
+					closeIdx = j;
+					break;
+				}
+				j += 1;
+			}
+			if (closeIdx === -1) {
+				throw new Error(`Unclosed GitHub Actions expression "\${{" in ${label}.`);
+			}
+			exprCounter += 1;
+			const varName = `__GHA_EXPR_${exprCounter}__`;
+			if (inComment || inSingleQuote) {
+				out += varName;
+			} else if (inDoubleQuote) {
+				declaredVars.push(varName);
+				out += `\${${varName}}`;
+			} else {
+				declaredVars.push(varName);
+				out += `"\${${varName}}"`;
+			}
+			i = closeIdx + 1;
+			continue;
+		}
+
+		const ch = script[i];
+		if (inComment) {
+			out += ch;
+			if (ch === '\n') {
+				inComment = false;
+			}
+			continue;
+		}
+		if (inSingleQuote) {
+			out += ch;
+			if (ch === "'") {
+				inSingleQuote = false;
+			}
+			continue;
+		}
+		if (inDoubleQuote) {
+			out += ch;
+			if (escaped) {
+				escaped = false;
+			} else if (ch === '\\') {
+				escaped = true;
+			} else if (ch === '"') {
+				inDoubleQuote = false;
+			}
+			continue;
+		}
+
+		if (escaped) {
+			out += ch;
+			escaped = false;
+			continue;
+		}
+		if (ch === '\\') {
+			out += ch;
+			escaped = true;
+			continue;
+		}
+		if (ch === "'") {
+			inSingleQuote = true;
+			out += ch;
+			continue;
+		}
+		if (ch === '"') {
+			inDoubleQuote = true;
+			out += ch;
+			continue;
+		}
+		if (ch === '#') {
+			const prev = i === 0 ? '\n' : script[i - 1];
+			if (
+				prev === '\n' ||
+				prev === '\r' ||
+				prev === ' ' ||
+				prev === '\t' ||
+				prev === ';' ||
+				prev === '|' ||
+				prev === '&' ||
+				prev === '(' ||
+				prev === ')'
+			) {
+				inComment = true;
+			}
+			out += ch;
+			continue;
+		}
+		out += ch;
+	}
+
+	if (declaredVars.length === 0) {
+		return out;
+	}
+	const preamble = declaredVars.map((name) => `: "\${${name}:=}"`).join('\n');
+	return `${preamble}\n${out}`;
+}
+
+/**
+ * Strips matching YAML quotes and trailing inline `#` comments from a scalar value.
+ * @param {string} raw
+ * @returns {string}
+ */
+function stripYamlScalar(raw) {
+	const trimmed = raw.trim();
+	if (trimmed.startsWith("'")) {
+		let value = '';
+		for (let i = 1; i < trimmed.length; i += 1) {
+			if (trimmed[i] === "'") {
+				if (trimmed[i + 1] === "'") {
+					value += "'";
+					i += 1;
+					continue;
+				}
+				return value;
+			}
+			value += trimmed[i];
+		}
+		return value;
+	}
+	if (trimmed.startsWith('"')) {
+		let value = '';
+		let escaped = false;
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i];
+			if (escaped) {
+				value += ch;
+				escaped = false;
+				continue;
+			}
+			if (ch === '\\') {
+				escaped = true;
+				continue;
+			}
+			if (ch === '"') {
+				return value;
+			}
+			value += ch;
+		}
+		return value;
+	}
+	return trimmed.replace(/\s+#.*$/, '').trim();
+}
+
+/**
+ * Extracts all single-line and multiline block `run:` scripts from a GitHub Actions workflow.
+ * @param {string} workflowSource
+ * @param {string} [workflowPath]
+ * @returns {Array<{ workflowPath: string; line: number; stepName: string; shell: string; script: string }>}
+ */
+export function extractWorkflowRunBlocks(
+	workflowSource,
+	workflowPath = '.github/workflows/ci.yml'
+) {
+	const lines = workflowSource.split(/\r?\n/);
+	/** @type {Array<{ workflowPath: string; line: number; stepName: string; shell: string; script: string }>} */
+	const blocks = [];
+
+	/** @type {{ parentIndent: number; blockIndent: number | null; isRun: boolean; folded: boolean; startLine: number; stepName: string; shell: string; contentLines: string[] } | null} */
+	let activeBlock = null;
+	let currentStepIndent = -1;
+	let currentStepName = '';
+	let currentStepShell = '';
+	/** @type {{ workflowPath: string; line: number; stepName: string; shell: string; script: string } | null} */
+	let currentStepBlock = null;
+
+	const finalizeBlock = () => {
+		if (!activeBlock) return;
+		if (activeBlock.isRun) {
+			const dedented = activeBlock.contentLines.map((line) =>
+				activeBlock && activeBlock.blockIndent !== null && line.length >= activeBlock.blockIndent
+					? line.slice(activeBlock.blockIndent)
+					: line.trim() === ''
+						? ''
+						: line
+			);
+			const script = activeBlock.folded ? dedented.join('\n') : dedented.join('\n');
+			const entry = {
+				workflowPath,
+				line: activeBlock.startLine,
+				stepName: activeBlock.stepName,
+				shell: activeBlock.shell,
+				script: `${script}\n`
+			};
+			blocks.push(entry);
+			currentStepBlock = entry;
+		}
+		activeBlock = null;
+	};
+
+	for (let i = 0; i < lines.length; i += 1) {
+		const rawLine = lines[i];
+		const trimmed = rawLine.trim();
+		const indent = rawLine.length - rawLine.trimStart().length;
+
+		if (activeBlock) {
+			if (trimmed === '') {
+				activeBlock.contentLines.push('');
+				continue;
+			}
+			if (activeBlock.blockIndent === null) {
+				if (indent > activeBlock.parentIndent) {
+					activeBlock.blockIndent = indent;
+					activeBlock.contentLines.push(rawLine);
+					continue;
+				}
+				finalizeBlock();
+			} else if (indent >= activeBlock.blockIndent) {
+				activeBlock.contentLines.push(rawLine);
+				continue;
+			} else {
+				finalizeBlock();
+			}
+		}
+
+		if (trimmed === '' || trimmed.startsWith('#')) {
+			continue;
+		}
+
+		const listItemMatch = rawLine.match(/^(\s*)-\s+(.*)$/);
+		if (listItemMatch) {
+			const dashIndent = listItemMatch[1].length;
+			if (currentStepIndent === -1 || dashIndent <= currentStepIndent) {
+				currentStepIndent = dashIndent;
+				currentStepName = '';
+				currentStepShell = '';
+				currentStepBlock = null;
+			}
+		} else if (currentStepIndent !== -1 && indent <= currentStepIndent) {
+			currentStepIndent = -1;
+			currentStepName = '';
+			currentStepShell = '';
+			currentStepBlock = null;
+		}
+
+		const kvMatch = rawLine.match(/^(\s*)(?:-\s+)?([A-Za-z0-9_-]+):(.*)$/);
+		if (!kvMatch) continue;
+		const lineIndent = kvMatch[1].length;
+		const key = kvMatch[2];
+		const rest = kvMatch[3].trim();
+
+		const blockHeaderMatch = rest.match(/^([|>])(?:[+-]?\d*|\d*[+-]?)(?:\s+#.*)?$/);
+		if (blockHeaderMatch) {
+			activeBlock = {
+				parentIndent: lineIndent,
+				blockIndent: null,
+				isRun: key === 'run',
+				folded: blockHeaderMatch[1] === '>',
+				startLine: i + 1,
+				stepName: currentStepName,
+				shell: currentStepShell,
+				contentLines: []
+			};
+			continue;
+		}
+
+		if (key === 'name') {
+			currentStepName = stripYamlScalar(rest);
+			if (currentStepBlock) {
+				currentStepBlock.stepName = currentStepName;
+			}
+		} else if (key === 'shell') {
+			currentStepShell = stripYamlScalar(rest);
+			if (currentStepBlock) {
+				currentStepBlock.shell = currentStepShell;
+			}
+		} else if (key === 'run' && rest.length > 0) {
+			const script = rest.startsWith("'") || rest.startsWith('"') ? stripYamlScalar(rest) : rest;
+			const entry = {
+				workflowPath,
+				line: i + 1,
+				stepName: currentStepName,
+				shell: currentStepShell,
+				script: `${script}\n`
+			};
+			blocks.push(entry);
+			currentStepBlock = entry;
+		}
+	}
+
+	finalizeBlock();
+
+	return blocks.filter((block) => {
+		const normalizedShell = block.shell.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+		return !NON_BASH_WORKFLOW_SHELLS.has(normalizedShell);
+	});
+}
+
+/**
+ * Validates every `uses:` directive and every `actions/checkout` step in a workflow YAML file.
+ * @param {string} workflowSource
+ * @param {string} [workflowPath]
+ * @returns {string[]}
+ */
+export function collectWorkflowActionViolations(
+	workflowSource,
+	workflowPath = '.github/workflows/ci.yml'
+) {
+	const lines = workflowSource.split(/\r?\n/);
+	/** @type {string[]} */
+	const violations = [];
+
+	/** @type {{ parentIndent: number; blockIndent: number | null } | null} */
+	let activeBlock = null;
+	/** @type {{ stepIndent: number; usesLine: number; usesValue: string; inWith: boolean; withIndent: number; hasPersistCredentialsFalse: boolean } | null} */
+	let activeCheckoutStep = null;
+
+	const finalizeCheckoutStep = () => {
+		if (!activeCheckoutStep) return;
+		if (!activeCheckoutStep.hasPersistCredentialsFalse) {
+			violations.push(
+				`${workflowPath}:${activeCheckoutStep.usesLine}: actions/checkout step must set "persist-credentials: false" under with:.`
+			);
+		}
+		activeCheckoutStep = null;
+	};
+
+	for (let i = 0; i < lines.length; i += 1) {
+		const rawLine = lines[i];
+		const trimmed = rawLine.trim();
+		const indent = rawLine.length - rawLine.trimStart().length;
+
+		if (activeBlock) {
+			if (trimmed === '') {
+				continue;
+			}
+			if (activeBlock.blockIndent === null) {
+				if (indent > activeBlock.parentIndent) {
+					activeBlock.blockIndent = indent;
+					continue;
+				}
+				activeBlock = null;
+			} else if (indent >= activeBlock.blockIndent) {
+				continue;
+			} else {
+				activeBlock = null;
+			}
+		}
+
+		if (trimmed === '' || trimmed.startsWith('#')) {
+			continue;
+		}
+
+		if (activeCheckoutStep) {
+			const isNewListItemAtOrAbove =
+				/^\s*-\s+/.test(rawLine) && indent <= activeCheckoutStep.stepIndent;
+			if (isNewListItemAtOrAbove || indent <= activeCheckoutStep.stepIndent) {
+				finalizeCheckoutStep();
+			} else if (activeCheckoutStep.inWith && indent <= activeCheckoutStep.withIndent) {
+				activeCheckoutStep.inWith = false;
+			}
+		}
+
+		const kvMatch = rawLine.match(/^(\s*)(-\s+)?([A-Za-z0-9_-]+):(.*)$/);
+		if (!kvMatch) continue;
+		const lineIndent = kvMatch[1].length;
+		const hasDash = Boolean(kvMatch[2]);
+		const key = kvMatch[3];
+		const rest = kvMatch[4].trim();
+
+		if (/^([|>])(?:[+-]?\d*|\d*[+-]?)(?:\s+#.*)?$/.test(rest)) {
+			activeBlock = { parentIndent: lineIndent, blockIndent: null };
+			continue;
+		}
+
+		if (key === 'uses' && rest.length > 0) {
+			const usesValue = stripYamlScalar(rest);
+			const location = `${workflowPath}:${i + 1}`;
+			if (usesValue.startsWith('./')) {
+				// Local action path; commit SHA is not applicable.
+			} else if (usesValue.startsWith('docker://')) {
+				if (!PINNED_DOCKER_ACTION_PATTERN.test(usesValue)) {
+					violations.push(
+						`${location}: docker:// action "${usesValue}" must pin an @sha256:<64-hex> digest.`
+					);
+				}
+			} else if (!PINNED_EXTERNAL_ACTION_PATTERN.test(usesValue)) {
+				violations.push(
+					`${location}: external action "${usesValue}" must pin a 40-character hexadecimal commit SHA.`
+				);
+			}
+
+			if (/^actions\/checkout(?:\/[^@]+)?(?:@|$)/i.test(usesValue)) {
+				finalizeCheckoutStep();
+				const stepIndent = hasDash ? lineIndent : Math.max(0, lineIndent - 2);
+				activeCheckoutStep = {
+					stepIndent,
+					usesLine: i + 1,
+					usesValue,
+					inWith: false,
+					withIndent: -1,
+					hasPersistCredentialsFalse: false
+				};
+			}
+			continue;
+		}
+
+		if (activeCheckoutStep) {
+			if (key === 'with' && rest === '') {
+				activeCheckoutStep.inWith = true;
+				activeCheckoutStep.withIndent = lineIndent;
+			} else if (
+				activeCheckoutStep.inWith &&
+				indent > activeCheckoutStep.withIndent &&
+				key === 'persist-credentials'
+			) {
+				if (stripYamlScalar(rest).toLowerCase() === 'false') {
+					activeCheckoutStep.hasPersistCredentialsFalse = true;
+				}
+			}
+		}
+	}
+
+	finalizeCheckoutStep();
+	return violations;
+}
+
+/**
+ * @param {string} workflowSource
+ * @param {string} [workflowPath]
+ */
+export function validateWorkflowActions(workflowSource, workflowPath = '.github/workflows/ci.yml') {
+	const violations = collectWorkflowActionViolations(workflowSource, workflowPath);
+	assert.deepEqual(violations, [], violations.join('\n'));
+}
+
+/**
+ * Validates that a Dockerfile pins `# syntax=` and every `FROM` instruction to `@sha256:<64-hex>`.
+ * @param {string} dockerfilePath
+ * @param {string} label
+ * @param {{ syntaxPattern?: RegExp; syntaxErrorMessage?: string }} [options]
+ * @returns {{ fromCount: number; stages: Map<string, { image: string; digest: string; lines: string[] }> }}
+ */
+function validatePinnedDockerfile(dockerfilePath, label, options = {}) {
+	const dockerfile = readFileSync(dockerfilePath, 'utf8');
+	const rawDockerfileLines = dockerfile.split(/\r?\n/);
+	const syntaxPattern = options.syntaxPattern ?? /^#\s*syntax=[^\s@]+@sha256:[0-9a-f]{64}$/;
+	const syntaxErrorMessage =
+		options.syntaxErrorMessage ?? `${label} must pin # syntax=<ref>@sha256:<64-hex> on line 1.`;
+	assert.match(rawDockerfileLines[0]?.trim() ?? '', syntaxPattern, syntaxErrorMessage);
+
+	const normalizedDockerfileLines = dockerfile
+		.split(/\r?\n/)
+		.filter((line) => !line.trim().startsWith('#'))
+		.join('\n')
+		.replace(/\\\r?\n\s*/g, ' ')
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+
+	/** @type {Map<string, { image: string; digest: string; lines: string[] }>} */
+	const stages = new Map();
+	let activeStage = '';
+	let fromCount = 0;
+	for (const line of normalizedDockerfileLines) {
+		if (/^FROM\b/i.test(line)) {
+			fromCount += 1;
+			const pinnedFromMatch = line.match(
+				/^FROM\s+([^\s@]+)@(sha256:[0-9a-f]{64})(?:\s+AS\s+(\S+))?$/i
+			);
+			assert.ok(
+				pinnedFromMatch,
+				`Every FROM instruction in ${label} must pin an @sha256:<64-hex> digest: "${line}".`
+			);
+			const [, image, digest, stageName = `stage_${fromCount}`] = pinnedFromMatch;
+			activeStage = stageName;
+			stages.set(activeStage, { image, digest, lines: [] });
+			continue;
+		}
+		if (activeStage) {
+			stages.get(activeStage)?.lines.push(line);
+		}
+	}
+
+	assert.ok(fromCount >= 1, `${label} must declare at least one FROM stage.`);
+	return { fromCount, stages };
 }
 
 /**
@@ -128,46 +708,15 @@ export async function runFarinChecks(options = {}) {
 		'Missing ops/farin/supabase-auth/docker-compose.override.yml.'
 	);
 
-	const dockerfile = readFileSync(dockerfilePath, 'utf8');
-	const rawDockerfileLines = dockerfile.split(/\r?\n/);
-	assert.match(
-		rawDockerfileLines[0]?.trim() ?? '',
-		/^#\s*syntax=docker\/dockerfile:1\.7@sha256:[0-9a-f]{64}$/,
-		'ops/farin/Dockerfile must pin # syntax=docker/dockerfile:1.7@sha256:<64-hex> on line 1.'
+	const { fromCount, stages: dockerfileStages } = validatePinnedDockerfile(
+		dockerfilePath,
+		'ops/farin/Dockerfile',
+		{
+			syntaxPattern: /^#\s*syntax=docker\/dockerfile:1\.7@sha256:[0-9a-f]{64}$/,
+			syntaxErrorMessage:
+				'ops/farin/Dockerfile must pin # syntax=docker/dockerfile:1.7@sha256:<64-hex> on line 1.'
+		}
 	);
-
-	const normalizedDockerfileLines = dockerfile
-		.split(/\r?\n/)
-		.filter((line) => !line.trim().startsWith('#'))
-		.join('\n')
-		.replace(/\\\r?\n\s*/g, ' ')
-		.split(/\r?\n/)
-		.map((line) => line.trim())
-		.filter(Boolean);
-
-	/** @type {Map<string, { image: string; digest: string; lines: string[] }>} */
-	const dockerfileStages = new Map();
-	let activeStage = '';
-	let fromCount = 0;
-	for (const line of normalizedDockerfileLines) {
-		if (/^FROM\b/i.test(line)) {
-			fromCount += 1;
-			const pinnedFromMatch = line.match(
-				/^FROM\s+([^\s@]+)@(sha256:[0-9a-f]{64})(?:\s+AS\s+(\S+))?$/i
-			);
-			assert.ok(
-				pinnedFromMatch,
-				`Every FROM instruction in ops/farin/Dockerfile must pin an @sha256:<64-hex> digest: "${line}".`
-			);
-			const [, image, digest, stageName = `stage_${fromCount}`] = pinnedFromMatch;
-			activeStage = stageName;
-			dockerfileStages.set(activeStage, { image, digest, lines: [] });
-			continue;
-		}
-		if (activeStage) {
-			dockerfileStages.get(activeStage)?.lines.push(line);
-		}
-	}
 
 	assert.ok(fromCount >= 2, 'ops/farin/Dockerfile must declare build and runtime FROM stages.');
 	const buildStage = dockerfileStages.get('build');
@@ -319,10 +868,12 @@ export async function runFarinChecks(options = {}) {
 	}
 	assert.equal(braceDepth, 0, 'Unbalanced braces in ops/farin/Caddyfile.fragment.');
 
-	const shellScripts = collectShellScripts(farinDir);
+	const farinShellScripts = collectShellScripts(farinDir);
 	for (const requiredScript of requiredShellScripts) {
-		assert.ok(shellScripts.includes(requiredScript), `Missing ${requiredScript}.`);
+		assert.ok(farinShellScripts.includes(requiredScript), `Missing ${requiredScript}.`);
 	}
+	const repoShellScripts = collectRepoShellScripts(repoRoot, env);
+	const shellScripts = [...new Set([...farinShellScripts, ...repoShellScripts])].sort();
 
 	const bashBin = resolveBashBinary(env);
 	execFileSync(bashBin, ['-n', ...shellScripts], {
@@ -337,6 +888,52 @@ export async function runFarinChecks(options = {}) {
 		env,
 		stdio
 	});
+
+	const workflowsDir = join(repoRoot, '.github/workflows');
+	if (existsSync(workflowsDir)) {
+		const workflowFiles = readdirSync(workflowsDir, { withFileTypes: true })
+			.filter((entry) => entry.isFile() && /\.ya?ml$/i.test(entry.name))
+			.map((entry) => entry.name)
+			.sort();
+
+		for (const workflowFile of workflowFiles) {
+			const workflowRelPath = posix.join('.github/workflows', workflowFile);
+			const workflowSource = readFileSync(join(workflowsDir, workflowFile), 'utf8');
+			validateWorkflowActions(workflowSource, workflowRelPath);
+
+			const runBlocks = extractWorkflowRunBlocks(workflowSource, workflowRelPath);
+			for (const block of runBlocks) {
+				const stepLabel = block.stepName
+					? `${workflowRelPath}:${block.line} (${block.stepName})`
+					: `${workflowRelPath}:${block.line}`;
+				const preparedScript = replaceGitHubExpressions(block.script, stepLabel);
+
+				const syntaxCheck = spawnSync(bashBin, ['-n'], {
+					cwd: repoRoot,
+					env,
+					input: preparedScript,
+					encoding: 'utf8'
+				});
+				if (syntaxCheck.error || syntaxCheck.status !== 0) {
+					const detail =
+						syntaxCheck.stderr || syntaxCheck.stdout || syntaxCheck.error?.message || '';
+					assert.fail(`bash -n failed for ${stepLabel}:\n${detail}`);
+				}
+
+				const shellcheckRun = spawnSync('shellcheck', ['-s', 'bash', '-'], {
+					cwd: repoRoot,
+					env,
+					input: preparedScript,
+					encoding: 'utf8'
+				});
+				if (shellcheckRun.error || shellcheckRun.status !== 0) {
+					const detail =
+						shellcheckRun.stdout || shellcheckRun.stderr || shellcheckRun.error?.message || '';
+					assert.fail(`shellcheck -s bash failed for ${stepLabel}:\n${detail}`);
+				}
+			}
+		}
+	}
 
 	const tempDir = await mkdtemp(join(tmpdir(), '3fp-farin-check-'));
 	try {
@@ -507,6 +1104,58 @@ export async function runFarinChecks(options = {}) {
 			'service_healthy',
 			'services.auth must depend on auth-email-templates with condition: service_healthy.'
 		);
+
+		for (const [serviceName, serviceConfig] of Object.entries(resolvedAuthConfig?.services ?? {})) {
+			if (
+				serviceName === 'auth' &&
+				serviceConfig?.image === 'supabase/gotrue:v2.180.0' &&
+				!serviceConfig?.build
+			) {
+				continue;
+			}
+			const serviceImage = typeof serviceConfig?.image === 'string' ? serviceConfig.image : '';
+			const hasPinnedImage = PINNED_IMAGE_DIGEST_PATTERN.test(serviceImage);
+			if (hasPinnedImage) {
+				continue;
+			}
+			if (serviceConfig?.build) {
+				const buildContext =
+					typeof serviceConfig.build === 'string'
+						? serviceConfig.build
+						: String(serviceConfig.build.context ?? '');
+				const dockerfileRel =
+					typeof serviceConfig.build === 'string'
+						? 'Dockerfile'
+						: String(serviceConfig.build.dockerfile ?? 'Dockerfile');
+				const buildDockerfilePath = resolve(buildContext, dockerfileRel);
+				assert.ok(
+					existsSync(buildDockerfilePath),
+					`Service "${serviceName}" in ops/farin/supabase-auth/docker-compose.override.yml references missing build Dockerfile: ${buildDockerfilePath}.`
+				);
+				const relToRepo = relative(repoRoot, buildDockerfilePath);
+				const isInsideRepo =
+					relToRepo !== '' && !relToRepo.startsWith('..') && !isAbsolute(relToRepo);
+				if (isInsideRepo && existsSync(join(repoRoot, '.git'))) {
+					const trackedProbe = spawnSync(
+						'git',
+						['ls-files', '--error-unmatch', '--', relToRepo.split('\\').join('/')],
+						{ cwd: repoRoot, env, encoding: 'utf8' }
+					);
+					if (!trackedProbe.error) {
+						assert.equal(
+							trackedProbe.status,
+							0,
+							`Service "${serviceName}" build Dockerfile must be tracked in git: ${relToRepo}.`
+						);
+					}
+				}
+				validatePinnedDockerfile(buildDockerfilePath, `service "${serviceName}" build Dockerfile`);
+				continue;
+			}
+			assert.fail(
+				`Service "${serviceName}" in ops/farin/supabase-auth/docker-compose.override.yml must pin an @sha256:<64-hex> image digest or declare a tracked build: Dockerfile with pinned @sha256 FROM stages (got image: ${JSON.stringify(serviceImage || null)}).`
+			);
+		}
 
 		const commandTokens = Array.isArray(templateService.command)
 			? templateService.command.map(String)

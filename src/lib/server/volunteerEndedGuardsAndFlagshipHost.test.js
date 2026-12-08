@@ -177,6 +177,8 @@ registerHooks({
 });
 
 const { _loadVolunteerEvent } = await import('../../routes/volunteer/[slug]/+page.server.js');
+const { load: loadVolunteerGroupsDirectory } =
+	await import('../../routes/volunteer/groups/+page.server.js');
 const { default: VolunteerEventDetailPage } =
 	await import('../../routes/volunteer/[slug]/+page.svelte');
 const { default: VolunteerHubPage } = await import('../../routes/volunteer/+page.svelte');
@@ -580,4 +582,310 @@ test('Empty /volunteer/groups omits active-groups promise from hero paragraph', 
 
 	assert.doesNotMatch(rendered.body, /Each group below is hosting volunteer events/i);
 	assert.match(rendered.body, /No upcoming volunteer events yet/);
+});
+
+test('/volunteer/groups loader aliases host_group join, resolves flagship 3 Feet Please when host_group is null, omits unpublished non-flagship groups, and keeps published groups', async () => {
+	const futureStart1 = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd1 = new Date(Date.now() + 26 * 60 * 60 * 1000).toISOString();
+	const futureStart2 = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+	const futureEnd2 = new Date(Date.now() + 50 * 60 * 60 * 1000).toISOString();
+	const hiddenThirdPartyId = '11111111-1111-4111-8111-111111111111';
+	const publishedGroupId = '22222222-2222-4222-8222-222222222222';
+
+	/** @type {string[]} */
+	const requestedUrls = [];
+
+	/** @param {string} input */
+	const mockFetch = async (input) => {
+		requestedUrls.push(input);
+		if (input.startsWith('/api/v1/volunteer-events?')) {
+			return new Response(
+				JSON.stringify({
+					data: [
+						{
+							id: 'ev-flagship',
+							slug: 'kids-learn-to-ride',
+							title: 'Kids Learn to Ride',
+							summary: 'Help kids practice safe riding skills.',
+							event_start: futureStart1,
+							event_end: futureEnd1,
+							timezone: 'America/Phoenix',
+							location_name: 'Tempe Beach Park',
+							location_address: '80 W Rio Salado Pkwy',
+							host_group_id: MAIN_ORG_GROUP_ID,
+							host_group: null,
+							host_user_id: null
+						},
+						{
+							id: 'ev-hidden-third-party',
+							slug: 'secret-club-shift',
+							title: 'Secret Club Shift',
+							summary: 'Unpublished third-party group shift.',
+							event_start: futureStart1,
+							event_end: futureEnd1,
+							timezone: 'America/Phoenix',
+							location_name: 'Private Lot',
+							location_address: '123 Hidden St',
+							host_group_id: hiddenThirdPartyId,
+							host_group: null,
+							host_user_id: null
+						},
+						{
+							id: 'ev-published-third-party',
+							slug: 'tempe-bike-rodeo',
+							title: 'Tempe Bike Rodeo',
+							summary: 'Community rodeo hosted by a published group.',
+							event_start: futureStart2,
+							event_end: futureEnd2,
+							timezone: 'America/Phoenix',
+							location_name: 'Kiwanis Park',
+							location_address: '6111 S All America Way',
+							host_group_id: publishedGroupId,
+							host_group: {
+								id: publishedGroupId,
+								slug: 'tempe-bike-action',
+								name: 'Tempe Bike Action',
+								is_published: true,
+								tagline: 'Safer streets in Tempe',
+								city: 'Tempe',
+								state_region: 'AZ',
+								country: 'US',
+								logo_url: null,
+								cover_photo_url: null
+							},
+							host_user_id: null
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		return new Response(JSON.stringify({ data: [] }), {
+			status: 200,
+			headers: { 'content-type': 'application/json' }
+		});
+	};
+
+	const result = await loadVolunteerGroupsDirectory(
+		/** @type {any} */ ({
+			fetch: mockFetch,
+			cookies: { get: () => null }
+		})
+	);
+
+	const eventsUrl = requestedUrls.find((u) => u.startsWith('/api/v1/volunteer-events?'));
+	assert.ok(eventsUrl, 'expected volunteer-events request');
+	const selectParam = new URL(eventsUrl, 'https://3fp.org').searchParams.get('select') ?? '';
+	assert.match(selectParam, /host_group:host_group_id\(/);
+
+	assert.equal(result.groups.length, 2);
+	assert.equal(
+		result.groups.some((g) => g.id === hiddenThirdPartyId),
+		false
+	);
+
+	const flagshipGroup = result.groups.find((g) => g.id === MAIN_ORG_GROUP_ID);
+	assert.ok(flagshipGroup, 'expected flagship 3 Feet Please group');
+	assert.equal(flagshipGroup.name, MAIN_ORG_NAME);
+	assert.equal(flagshipGroup.slug, MAIN_ORG_GROUP_SLUG);
+	assert.equal(flagshipGroup.is_published, false);
+	assert.deepEqual(
+		flagshipGroup.events.map((e) => e.slug),
+		['kids-learn-to-ride']
+	);
+
+	const publishedGroup = result.groups.find((g) => g.id === publishedGroupId);
+	assert.ok(publishedGroup, 'expected published third-party group');
+	assert.equal(publishedGroup.slug, 'tempe-bike-action');
+	assert.equal(publishedGroup.is_published, true);
+});
+
+test('/volunteer hub renders flagship host link to /3feetplease, includes 3 Feet Please in host filter, links published hosts, and renders unpublished third-party hosts as plain text', () => {
+	const futureStart = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + 76 * 60 * 60 * 1000).toISOString();
+	mockPageState.url = new URL('https://3fp.org/volunteer');
+
+	const rendered = render(VolunteerHubPage, {
+		props: {
+			data: {
+				events: [
+					{
+						id: 'ev-flagship',
+						slug: 'kids-learn-to-ride',
+						title: 'Kids Learn to Ride',
+						summary: 'Help kids learn safe riding.',
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Tempe Beach Park',
+						host_group_id: MAIN_ORG_GROUP_ID
+					},
+					{
+						id: 'ev-published',
+						slug: 'tempe-rodeo',
+						title: 'Tempe Bike Rodeo',
+						summary: 'Local skills clinic.',
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Kiwanis Park',
+						host_group_id: 'grp-published'
+					},
+					{
+						id: 'ev-unpublished',
+						slug: 'secret-shift',
+						title: 'Secret Shift',
+						summary: 'Draft org shift.',
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Warehouse',
+						host_group_id: 'grp-unpublished'
+					}
+				],
+				hostGroups: [
+					resolveFlagshipPublicHostGroup(MAIN_ORG_GROUP_ID),
+					{
+						id: 'grp-published',
+						slug: 'tempe-bike-action',
+						name: 'Tempe Bike Action',
+						is_published: true
+					},
+					{
+						id: 'grp-unpublished',
+						slug: 'secret-club',
+						name: 'Secret Club',
+						is_published: false
+					}
+				],
+				eventTypes: [],
+				volunteer_opportunities: []
+			}
+		}
+	});
+
+	const anchors = parseAnchors(rendered.body);
+	assert.ok(
+		anchors.some((a) => a.href === THREE_FEET_PLEASE_PUBLIC_HOST_HREF && a.text === MAIN_ORG_NAME),
+		'expected flagship host link to /3feetplease'
+	);
+	assert.ok(
+		anchors.some(
+			(a) => a.href === '/volunteer/groups/tempe-bike-action' && a.text === 'Tempe Bike Action'
+		),
+		'expected published third-party host link to /volunteer/groups/tempe-bike-action'
+	);
+	assert.match(
+		rendered.body,
+		/<option[^>]*value="8c1526c9-8409-4c99-afac-166f25b7f898"[^>]*>3 Feet Please<\/option>/
+	);
+	assert.match(rendered.body, /<span>Secret Club<\/span>/);
+	assert.doesNotMatch(rendered.body, /\/volunteer\/groups\/3-feet-please/);
+	assert.doesNotMatch(rendered.body, /\/groups\/3-feet-please/);
+	assert.doesNotMatch(rendered.body, /\/volunteer\/groups\/secret-club/);
+	assert.doesNotMatch(rendered.body, /\/groups\/secret-club/);
+});
+
+test('/volunteer/groups page routes flagship heading/profile to /3feetplease and All events to /volunteer?hostGroupId=..., keeps published links, and suppresses unpublished third-party links', () => {
+	const futureStart = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + 76 * 60 * 60 * 1000).toISOString();
+	mockPageState.url = new URL('https://3fp.org/volunteer/groups');
+
+	const rendered = render(VolunteerGroupsDirectoryPage, {
+		props: {
+			data: /** @type {any} */ ({
+				groups: [
+					{
+						...resolveFlagshipPublicHostGroup(MAIN_ORG_GROUP_ID),
+						total_event_count: 4,
+						events: [
+							{
+								id: 'ev-flagship-1',
+								slug: 'kids-learn-to-ride',
+								title: 'Kids Learn to Ride',
+								event_start: futureStart,
+								event_end: futureEnd,
+								timezone: 'America/Phoenix',
+								can_manage: false
+							}
+						]
+					},
+					{
+						id: 'grp-published',
+						slug: 'tempe-bike-action',
+						name: 'Tempe Bike Action',
+						is_published: true,
+						total_event_count: 4,
+						events: [
+							{
+								id: 'ev-pub-1',
+								slug: 'tempe-rodeo',
+								title: 'Tempe Bike Rodeo',
+								event_start: futureStart,
+								event_end: futureEnd,
+								timezone: 'America/Phoenix',
+								can_manage: false
+							}
+						]
+					},
+					{
+						id: 'grp-unpublished',
+						slug: 'secret-club',
+						name: 'Secret Club',
+						is_published: false,
+						total_event_count: 4,
+						events: [
+							{
+								id: 'ev-unpub-1',
+								slug: 'secret-shift',
+								title: 'Secret Shift',
+								event_start: futureStart,
+								event_end: futureEnd,
+								timezone: 'America/Phoenix',
+								can_manage: false
+							}
+						]
+					}
+				]
+			})
+		}
+	});
+
+	const anchors = parseAnchors(rendered.body);
+	assert.ok(
+		anchors.some((a) => a.href === THREE_FEET_PLEASE_PUBLIC_HOST_HREF && a.text === MAIN_ORG_NAME),
+		'expected flagship heading link to /3feetplease'
+	);
+	assert.ok(
+		anchors.some(
+			(a) => a.href === THREE_FEET_PLEASE_PUBLIC_HOST_HREF && a.text === 'Group profile'
+		),
+		'expected flagship Group profile link to /3feetplease'
+	);
+	assert.ok(
+		anchors.some(
+			(a) => a.href === `/volunteer?hostGroupId=${MAIN_ORG_GROUP_ID}` && a.text === 'All events'
+		),
+		'expected flagship All events link to /volunteer?hostGroupId=<MAIN_ORG_GROUP_ID>'
+	);
+
+	// Published third-party group preserves /volunteer/groups/[slug] and /groups/[slug]
+	assert.ok(
+		anchors.some(
+			(a) => a.href === '/volunteer/groups/tempe-bike-action' && a.text === 'Tempe Bike Action'
+		)
+	);
+	assert.ok(
+		anchors.some((a) => a.href === '/volunteer/groups/tempe-bike-action' && a.text === 'All events')
+	);
+	assert.ok(
+		anchors.some((a) => a.href === '/groups/tempe-bike-action' && a.text === 'Group profile')
+	);
+
+	// Zero broken links for flagship or unpublished third-party group
+	assert.doesNotMatch(rendered.body, /\/volunteer\/groups\/3-feet-please/);
+	assert.doesNotMatch(rendered.body, /\/groups\/3-feet-please/);
+	assert.doesNotMatch(rendered.body, /\/volunteer\/groups\/secret-club/);
+	assert.doesNotMatch(rendered.body, /\/groups\/secret-club/);
+	assert.match(rendered.body, /Secret Club/);
 });

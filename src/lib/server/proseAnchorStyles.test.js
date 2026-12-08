@@ -345,8 +345,9 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 
 		/**
 		 * @param {string} selector
+		 * @param {{ interactive?: boolean }} [options]
 		 */
-		async function readLinkMetrics(selector) {
+		async function readLinkMetrics(selector, { interactive = true } = {}) {
 			const locator = page.locator(selector).first();
 			const rest = await locator.evaluate((el) => {
 				const style = getComputedStyle(el);
@@ -358,9 +359,15 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 					overflowWrap: style.overflowWrap,
 					afterContent: afterStyle.content,
 					color: style.color,
-					parentColor: el.parentElement ? getComputedStyle(el.parentElement).color : ''
+					parentColor: el.parentElement ? getComputedStyle(el.parentElement).color : '',
+					pointerEvents: style.pointerEvents,
+					tabIndex: el instanceof HTMLElement ? el.tabIndex : null
 				};
 			});
+
+			if (!interactive) {
+				return { rest, hover: rest, focus: rest };
+			}
 
 			await locator.hover();
 			const hover = await locator.evaluate((el) => {
@@ -410,7 +417,11 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 
 		// 2. VolunteerQuestionFields and CommunicationsStep links in light and dark themes
 		for (const theme of ['light', 'dark']) {
+			await page.mouse.move(0, 0);
 			await page.evaluate((mode) => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
 				document.documentElement.classList.toggle('dark', mode === 'dark');
 			}, theme);
 
@@ -422,7 +433,8 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 			assert.match(qLink.rest.afterContent, /\u2197/);
 
 			const historyLink = await readLinkMetrics(
-				'#communications-fixture [data-prose-links] a[href*="hawes-ride"]'
+				'#communications-fixture [data-prose-links] a[href*="hawes-ride"]',
+				{ interactive: false }
 			);
 			assert.equal(
 				historyLink.rest.line,
@@ -430,12 +442,13 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 				`Sent history link should underline in ${theme}`
 			);
 			assert.equal(historyLink.rest.thickness, '2px');
-			assert.equal(historyLink.hover.line, 'underline');
-			assert.equal(historyLink.hover.thickness, '3px');
+			assert.equal(historyLink.rest.pointerEvents, 'none');
+			assert.equal(historyLink.rest.tabIndex, -1);
 			assert.match(historyLink.rest.afterContent, /\u2197/);
 
 			const previewLink = await readLinkMetrics(
-				'#communications-fixture [data-prose-links] a[href*="checklist"]'
+				'#communications-fixture [data-prose-links] a[href*="checklist"]',
+				{ interactive: false }
 			);
 			assert.equal(
 				previewLink.rest.line,
@@ -443,8 +456,8 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 				`Body preview link should underline in ${theme}`
 			);
 			assert.equal(previewLink.rest.thickness, '2px');
-			assert.equal(previewLink.hover.line, 'underline');
-			assert.equal(previewLink.hover.thickness, '3px');
+			assert.equal(previewLink.rest.pointerEvents, 'none');
+			assert.equal(previewLink.rest.tabIndex, -1);
 			assert.match(previewLink.rest.afterContent, /\u2197/);
 
 			const screenshotDir = process.env.PROSE_ANCHOR_SCREENSHOT_DIR;

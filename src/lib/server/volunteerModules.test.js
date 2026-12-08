@@ -449,6 +449,34 @@ test('CommunicationsStep.svelte server render preserves immediate and scheduled 
 			scheduledFirstSlice.indexOf('id="email-preview-rem-1"')
 	);
 
+	// Verify email preview containment and non-interactive link attributes
+	const remPreviewEl = byId(zeroDoc, 'email-preview-rem-1');
+	assert.ok(remPreviewEl, 'expected #email-preview-rem-1 element');
+	assert.match(remPreviewEl.attribs.class ?? '', /\bkeep-radius\b/);
+	assert.match(remPreviewEl.attribs.class ?? '', /\boverflow-x-auto\b/);
+	assert.match(remPreviewEl.attribs.class ?? '', /\bmax-w-full\b/);
+	assert.match(remPreviewEl.attribs.class ?? '', /\bmin-w-0\b/);
+	const remPreviewInertWrappers = findDomElements(
+		remPreviewEl,
+		(el) => el.name === 'div' && /\bpointer-events-none\b/.test(el.attribs?.class ?? '')
+	);
+	assert.ok(
+		remPreviewInertWrappers.length >= 1,
+		'expected inner pointer-events-none wrapper inside #email-preview-rem-1'
+	);
+	const remPreviewLinks = findDomElements(remPreviewEl, (el) => el.name === 'a');
+	assert.ok(
+		remPreviewLinks.length >= 2,
+		'expected Confirm and Cancel preview links inside #email-preview-rem-1'
+	);
+	for (const link of remPreviewLinks) {
+		assert.equal(
+			link.attribs?.tabindex,
+			'-1',
+			'expected preview links to suppress Tab focus with tabindex="-1"'
+		);
+	}
+
 	// Verify disabled states and hints when approved=0, checkedIn=0
 	const zeroSendNowButtons = findButtonsByText(zeroDoc, 'Send email now');
 	assert.equal(zeroSendNowButtons.length, 2, 'immediate + now-timing scheduled Send email now');

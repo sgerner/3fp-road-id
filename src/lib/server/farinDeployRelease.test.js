@@ -2238,8 +2238,220 @@ test('check-farin.mjs validates Supabase Auth template generation, Compose schem
 				}),
 			/healthcheck port must match --listen :8080/
 		);
+
+		// 5. Mutable image tag without @sha256 digest fails provenance check.
+		const mutableImageOverride = path.join(tempFixture, 'mutable-image.override.yml');
+		fs.writeFileSync(
+			mutableImageOverride,
+			validOverride.replace(/image:\s+caddy:[^\n]+/, 'image: farin-caddy-cloudflare:2.11.4')
+		);
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					supabaseAuthOverridePath: mutableImageOverride,
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/must pin an @sha256:<64-hex> image digest or declare a tracked build: Dockerfile/
+		);
+
+		// 6. build: Dockerfile with pinned # syntax= and FROM @sha256 passes; unpinned FROM fails.
+		const pinnedBuildDir = path.join(tempFixture, 'pinned-build');
+		fs.mkdirSync(pinnedBuildDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(pinnedBuildDir, 'Dockerfile'),
+			[
+				'# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e',
+				'FROM caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b',
+				''
+			].join('\n')
+		);
+		const pinnedBuildOverride = path.join(tempFixture, 'pinned-build.override.yml');
+		fs.writeFileSync(
+			pinnedBuildOverride,
+			validOverride.replace(
+				/image:\s+caddy:[^\n]+/,
+				`build:\n      context: ${JSON.stringify(pinnedBuildDir)}\n      dockerfile: Dockerfile`
+			)
+		);
+		await runFarinChecks({
+			supabaseAuthOverridePath: pinnedBuildOverride,
+			quiet: true,
+			skipDockerBuildx: true
+		});
+
+		fs.writeFileSync(
+			path.join(pinnedBuildDir, 'Dockerfile'),
+			[
+				'# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e',
+				'FROM caddy:2.11.4-alpine',
+				''
+			].join('\n')
+		);
+		await assert.rejects(
+			() =>
+				runFarinChecks({
+					supabaseAuthOverridePath: pinnedBuildOverride,
+					quiet: true,
+					skipDockerBuildx: true
+				}),
+			/Every FROM instruction in service "auth-email-templates" build Dockerfile must pin an @sha256:<64-hex> digest/
+		);
 	} finally {
 		fs.rmSync(tempFixture, { recursive: true, force: true });
+	}
+});
+
+test('check-farin.mjs lints non-Farin .sh scripts across the repository and workflow Bash/action guards', async () => {
+	const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-ci-guardrails-'));
+	try {
+		const fixtureFarinDir = path.join(fixtureRoot, 'ops/farin');
+		fs.cpSync(path.join(REPO_ROOT, 'ops/farin'), fixtureFarinDir, { recursive: true });
+
+		const runFixtureChecks = () =>
+			runFarinChecks({
+				repoRoot: fixtureRoot,
+				farinDir: fixtureFarinDir,
+				renderScriptPath: path.join(REPO_ROOT, 'ops/farin/supabase-auth/render.mjs'),
+				quiet: true,
+				skipDockerBuildx: true
+			});
+
+		// 1. Non-Farin .sh script failing bash -n and shellcheck must fail (filesystem fallback without .git).
+		const extraScriptsDir = path.join(fixtureRoot, 'scripts');
+		fs.mkdirSync(extraScriptsDir, { recursive: true });
+		const extraScriptPath = path.join(extraScriptsDir, 'helper.sh');
+		fs.writeFileSync(extraScriptPath, '#!/usr/bin/env bash\nif [[ ; then\n', { mode: 0o755 });
+		await assert.rejects(runFixtureChecks);
+
+		fs.writeFileSync(extraScriptPath, '#!/usr/bin/env bash\nunused_var=1\necho $unquoted_var\n', {
+			mode: 0o755
+		});
+		await assert.rejects(runFixtureChecks);
+
+		fs.writeFileSync(
+			extraScriptPath,
+			'#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "ok"\n',
+			{ mode: 0o755 }
+		);
+
+		// 2. Valid workflow with quote-aware ${{ ... }} expressions, apostrophes in comments,
+		//    pinned external/docker actions, local ./ action, and persist-credentials: false passes.
+		const workflowsDir = path.join(fixtureRoot, '.github/workflows');
+		fs.mkdirSync(workflowsDir, { recursive: true });
+		const workflowPath = path.join(workflowsDir, 'sample.yml');
+		const validWorkflow = [
+			'name: Sample',
+			'on:',
+			'  pull_request:',
+			'jobs:',
+			'  check:',
+			'    runs-on: ubuntu-latest',
+			'    steps:',
+			'      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0',
+			'        with:',
+			'          persist-credentials: false',
+			'      - uses: ./.github/actions/local-helper',
+			'      - uses: docker://alpine:3.20@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b',
+			'      - name: Quote-aware expressions',
+			'        run: |',
+			"          # Don't let apostrophes in comments break quote tracking",
+			'          if [ "${{ github.ref }}" = "refs/heads/main" ]; then',
+			"            printf '%s\\n' '${{ github.sha }}'",
+			'          fi',
+			'      - run: printf "%s\\n" ${{ github.actor }}',
+			''
+		].join('\n');
+		fs.writeFileSync(workflowPath, validWorkflow);
+		await runFixtureChecks();
+
+		// 3. Broken Bash syntax in workflow run: fails bash -n.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace(
+				'      - run: printf "%s\\n" ${{ github.actor }}',
+				'      - run: if [[ ; then'
+			)
+		);
+		await assert.rejects(runFixtureChecks, /bash -n failed for \.github\/workflows\/sample\.yml/);
+
+		// 4. ShellCheck violation in workflow run: fails shellcheck -s bash.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace(
+				'      - run: printf "%s\\n" ${{ github.actor }}',
+				'      - name: Bad shellcheck\n        run: |\n          unused_var=1\n          echo $unquoted_var'
+			)
+		);
+		await assert.rejects(
+			runFixtureChecks,
+			/shellcheck -s bash failed for \.github\/workflows\/sample\.yml/
+		);
+
+		// 5. Unclosed ${{ expression in workflow run: is rejected.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace(
+				'      - run: printf "%s\\n" ${{ github.actor }}',
+				'      - run: echo "${{ github.actor"'
+			)
+		);
+		await assert.rejects(runFixtureChecks, /Unclosed GitHub Actions expression/);
+
+		// 6. Unpinned external action is rejected.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace(
+				'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+				'actions/checkout@v6'
+			)
+		);
+		await assert.rejects(
+			runFixtureChecks,
+			/external action "actions\/checkout@v6" must pin a 40-character hexadecimal commit SHA/
+		);
+
+		// 7. Unpinned docker:// action is rejected.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace(
+				'docker://alpine:3.20@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b',
+				'docker://alpine:3.20'
+			)
+		);
+		await assert.rejects(
+			runFixtureChecks,
+			/docker:\/\/ action "docker:\/\/alpine:3\.20" must pin an @sha256:<64-hex> digest/
+		);
+
+		// 8. actions/checkout missing persist-credentials: false is rejected.
+		fs.writeFileSync(
+			workflowPath,
+			validWorkflow.replace('        with:\n          persist-credentials: false\n', '')
+		);
+		await assert.rejects(
+			runFixtureChecks,
+			/actions\/checkout step must set "persist-credentials: false" under with:/
+		);
+
+		// 9. Tracked non-Farin .sh script in a git repo is discovered via git ls-files.
+		fs.writeFileSync(workflowPath, validWorkflow);
+		execFileSync('git', ['init', '-b', 'main'], { cwd: fixtureRoot, stdio: 'pipe' });
+		execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+			cwd: fixtureRoot,
+			stdio: 'pipe'
+		});
+		execFileSync('git', ['config', 'user.name', 'Test User'], {
+			cwd: fixtureRoot,
+			stdio: 'pipe'
+		});
+		fs.writeFileSync(extraScriptPath, '#!/usr/bin/env bash\necho $unquoted_tracked\n', {
+			mode: 0o755
+		});
+		execFileSync('git', ['add', '.'], { cwd: fixtureRoot, stdio: 'pipe' });
+		await assert.rejects(runFixtureChecks);
+	} finally {
+		fs.rmSync(fixtureRoot, { recursive: true, force: true });
 	}
 });
 
