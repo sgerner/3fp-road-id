@@ -909,9 +909,11 @@ test('combined Learn/[slug], SafetyReport, and GlobalAssistant routes preserve r
 			articleTitle: articleRow.title
 		});
 		const reportMeta = getContextualModeDefaults('safety-report', { topic: 'Passing Laws' });
-		assert.equal(articleMeta.buttonBadge, 'Article');
+		assert.equal(articleMeta.buttonBadge, 'AI');
+		assert.equal(articleMeta.tabLabel, 'This article');
 		assert.equal(getAssistantTriggerSuffix(articleMeta), ', open 3FP assistant (This article)');
-		assert.equal(reportMeta.buttonBadge, 'Report');
+		assert.equal(reportMeta.buttonBadge, 'AI');
+		assert.equal(reportMeta.tabLabel, 'Safety report');
 		assert.equal(getAssistantTriggerSuffix(reportMeta), ', open 3FP assistant (Safety report)');
 
 		setCombinedRouteState('https://3fp.org/learn/safer-cycling-better-messages', {
