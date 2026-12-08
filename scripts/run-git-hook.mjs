@@ -467,6 +467,7 @@ export function runPreCommit(options = {}) {
  */
 export function runPrePush(options = {}) {
 	const env = options.env ?? process.env;
+	const childEnv = stripHookGitEnv(env);
 	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
 	const runCommand = options.runCommand ?? defaultRunCommand;
 	const stdinText = options.stdinText ?? '';
@@ -482,7 +483,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (checkStatus !== 0) return checkStatus;
 
@@ -490,7 +491,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check:migrations'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (migrationsStatus !== 0) return migrationsStatus;
 
@@ -502,7 +503,7 @@ export function runPrePush(options = {}) {
 			command: npmCommand,
 			args: ['run', 'check:farin'],
 			cwd: repoRoot,
-			env
+			env: childEnv
 		});
 		if (farinCheckStatus !== 0) return farinCheckStatus;
 	}
@@ -511,7 +512,7 @@ export function runPrePush(options = {}) {
 			command: npmCommand,
 			args: ['run', 'test:farin'],
 			cwd: repoRoot,
-			env
+			env: childEnv
 		});
 		if (farinStatus !== 0) return farinStatus;
 	}

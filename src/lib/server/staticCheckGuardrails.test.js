@@ -1142,6 +1142,61 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 				`Expected pre-push for ${deployCase.path} to run both check:farin and test:farin`
 			);
 		}
+
+		// Verify check:farin (and all other pre-push commands) receive childEnv with hook Git env
+		// vars stripped and caller/pre-push env overrides preserved.
+		runGit(['checkout', '-B', 'test-env-branch', baseSha]);
+		mkdirSync(join(tempRoot, '.github/workflows'), { recursive: true });
+		writeFileSync(join(tempRoot, '.github/workflows/env-check.yml'), 'name: Env Check\n');
+		runGit(['add', '.github/workflows/env-check.yml']);
+		runGit(['commit', '-m', 'edit workflow for env check']);
+		const envHeadSha = runGit(['rev-parse', 'HEAD']);
+		const fixtureGitDir = runGit(['rev-parse', '--absolute-git-dir']);
+		const hookEnv = {
+			...process.env,
+			GIT_DIR: fixtureGitDir,
+			GIT_WORK_TREE: tempRoot,
+			GIT_INDEX_FILE: join(fixtureGitDir, 'index'),
+			GIT_PREFIX: '',
+			GIT_PUSH_OPTION_COUNT: '1',
+			GIT_PUSH_OPTION_0: 'ci.skip',
+			PRE_PUSH_ENV_OVERRIDE: 'farin-check-override'
+		};
+		const expectedChildEnv = stripHookGitEnv(hookEnv);
+		/** @type {Array<{ args: string[]; env: NodeJS.ProcessEnv }>} */
+		const recordedSpecs = [];
+		const envExitCode = runPrePush({
+			cwd: tempRoot,
+			env: hookEnv,
+			stdinText: `refs/heads/test-env-branch ${envHeadSha} refs/heads/test-env-branch ${baseSha}\n`,
+			runCommand: (spec) => {
+				recordedSpecs.push({ args: spec.args, env: spec.env });
+				return 0;
+			}
+		});
+		assert.equal(envExitCode, 0);
+		assert.deepEqual(
+			recordedSpecs.map((spec) => spec.args),
+			[
+				['run', 'check'],
+				['run', 'check:migrations'],
+				['run', 'check:farin']
+			]
+		);
+		const farinCheckSpec = recordedSpecs.find(
+			(spec) => spec.args[0] === 'run' && spec.args[1] === 'check:farin'
+		);
+		assert.ok(farinCheckSpec, 'expected check:farin to be invoked');
+		assert.equal(farinCheckSpec.env.PRE_PUSH_ENV_OVERRIDE, 'farin-check-override');
+		assert.equal(farinCheckSpec.env.GIT_DIR, undefined);
+		assert.equal(farinCheckSpec.env.GIT_WORK_TREE, undefined);
+		assert.equal(farinCheckSpec.env.GIT_INDEX_FILE, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PREFIX, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PUSH_OPTION_COUNT, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PUSH_OPTION_0, undefined);
+		for (const spec of recordedSpecs) {
+			assert.deepEqual(spec.env, expectedChildEnv);
+		}
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
