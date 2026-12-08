@@ -1,3 +1,4 @@
+import { resolveFlagshipPublicHostGroup } from '#lib/microsites/threeFeetPlease.js';
 import { callApi, fetchList } from '#lib/server/internalApi';
 import { resolveVerifiedSession } from '#lib/server/session';
 
@@ -34,7 +35,7 @@ export const load = async ({ fetch, cookies }) => {
 				'location_name',
 				'location_address',
 				'host_group_id',
-				'host_group_id(id,slug,name,tagline,city,state_region,country,logo_url,cover_photo_url)',
+				'host_group:host_group_id(id,slug,name,is_published,tagline,city,state_region,country,logo_url,cover_photo_url)',
 				'host_user_id'
 			].join(','),
 			status: 'eq.published',
@@ -57,20 +58,31 @@ export const load = async ({ fetch, cookies }) => {
 
 	for (const row of upcomingEventRows) {
 		if (!row || typeof row !== 'object') continue;
-		const hostGroup = row.host_group_id;
-		const groupId = hostGroup?.id ?? row.host_group_id;
-		if (!groupId) continue;
+		const rawHostGroupId =
+			typeof row.host_group_id === 'string' || typeof row.host_group_id === 'number'
+				? row.host_group_id
+				: (row.host_group_id?.id ?? row.host_group?.id ?? null);
+		const embeddedHostGroup =
+			row.host_group && typeof row.host_group === 'object'
+				? row.host_group
+				: row.host_group_id && typeof row.host_group_id === 'object'
+					? row.host_group_id
+					: null;
+		const hostGroup = embeddedHostGroup ?? resolveFlagshipPublicHostGroup(rawHostGroupId);
+		const groupId = hostGroup?.id ?? null;
+		if (!hostGroup || !groupId) continue;
 
 		const normalizedGroup = groupsById.get(groupId) ?? {
-			id: hostGroup?.id ?? groupId,
-			slug: hostGroup?.slug ?? null,
-			name: hostGroup?.name ?? null,
-			tagline: hostGroup?.tagline ?? null,
-			city: hostGroup?.city ?? null,
-			state_region: hostGroup?.state_region ?? null,
-			country: hostGroup?.country ?? null,
-			logo_url: hostGroup?.logo_url ?? null,
-			cover_photo_url: hostGroup?.cover_photo_url ?? null,
+			id: groupId,
+			slug: hostGroup.slug ?? null,
+			name: hostGroup.name ?? null,
+			is_published: hostGroup.is_published ?? true,
+			tagline: hostGroup.tagline ?? null,
+			city: hostGroup.city ?? null,
+			state_region: hostGroup.state_region ?? null,
+			country: hostGroup.country ?? null,
+			logo_url: hostGroup.logo_url ?? null,
+			cover_photo_url: hostGroup.cover_photo_url ?? null,
 			events: []
 		};
 
