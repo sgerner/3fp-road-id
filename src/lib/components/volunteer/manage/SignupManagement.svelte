@@ -370,6 +370,39 @@
 		return map;
 	});
 
+	function compareText(a: unknown, b: unknown): number {
+		const textA = typeof a === 'string' ? a.trim() : String(a ?? '').trim();
+		const textB = typeof b === 'string' ? b.trim() : String(b ?? '').trim();
+		return textA.localeCompare(textB, undefined, { numeric: true, sensitivity: 'base' });
+	}
+
+	function getShiftStartTimestamp(shift: Partial<ShiftOptionRecord> | null | undefined): number {
+		if (!shift?.startsAt) return 0;
+		const ms = new Date(shift.startsAt).getTime();
+		return Number.isNaN(ms) ? 0 : ms;
+	}
+
+	function compareShifts(
+		a: Partial<ShiftOptionRecord> | null | undefined,
+		b: Partial<ShiftOptionRecord> | null | undefined,
+		shiftIdA?: string | null,
+		shiftIdB?: string | null
+	): number {
+		const timeDiff = getShiftStartTimestamp(a) - getShiftStartTimestamp(b);
+		if (timeDiff !== 0) return timeDiff;
+
+		const activityDiff = compareText(a?.opportunityTitle ?? '', b?.opportunityTitle ?? '');
+		if (activityDiff !== 0) return activityDiff;
+
+		const labelDiff = compareText(
+			a?.optionLabel ?? a?.windowLabel ?? '',
+			b?.optionLabel ?? b?.windowLabel ?? ''
+		);
+		if (labelDiff !== 0) return labelDiff;
+
+		return compareText(shiftIdA ?? a?.id ?? '', shiftIdB ?? b?.id ?? '');
+	}
+
 	function fillPercent(value = 0, capacity: number | null | undefined = null): number | null {
 		if (!capacity || capacity <= 0) return null;
 		return Math.min(100, Math.round((value / capacity) * 100));
@@ -420,11 +453,9 @@
 			}
 		}
 
-		return Array.from(map.values()).sort((a, b) => {
-			const timeA = a.shift?.startsAt ? new Date(a.shift.startsAt).getTime() : 0;
-			const timeB = b.shift?.startsAt ? new Date(b.shift.startsAt).getTime() : 0;
-			return timeA - timeB;
-		});
+		return Array.from(map.values()).sort((a, b) =>
+			compareShifts(a.shift, b.shift, a.shift?.id, b.shift?.id)
+		);
 	});
 
 	function formatPhoneNumber(value: string | null | undefined): string {
@@ -553,11 +584,7 @@
 		}
 
 		for (const [, list] of map) {
-			list.sort((a, b) => {
-				const timeA = a?.startsAt ? new Date(a.startsAt).getTime() : 0;
-				const timeB = b?.startsAt ? new Date(b.startsAt).getTime() : 0;
-				return timeA - timeB;
-			});
+			list.sort((a, b) => compareShifts(a, b, a?.id, b?.id));
 		}
 
 		return map;
@@ -1013,12 +1040,12 @@
 		}
 
 		flattened.sort((a, b) => {
-			const startTimeA = a.shiftDetails.startsAt ? new Date(a.shiftDetails.startsAt).getTime() : 0;
-			const startTimeB = b.shiftDetails.startsAt ? new Date(b.shiftDetails.startsAt).getTime() : 0;
-			if (startTimeA !== startTimeB) return startTimeA - startTimeB;
+			const shiftDiff = compareShifts(a.shiftDetails, b.shiftDetails, a.shiftId, b.shiftId);
+			if (shiftDiff !== 0) return shiftDiff;
 			const createdAtA = a.signup?.timestamp ?? 0;
 			const createdAtB = b.signup?.timestamp ?? 0;
-			return createdAtA - createdAtB;
+			if (createdAtA !== createdAtB) return createdAtA - createdAtB;
+			return compareText(a.assignment?.id ?? a.key, b.assignment?.id ?? b.key);
 		});
 
 		return flattened;
@@ -1054,8 +1081,7 @@
 	};
 
 	const groupedShiftBlocks = $derived.by<ShiftGroupBlock[]>(() => {
-		const groups: ShiftGroupBlock[] = [];
-		let currentGroup: ShiftGroupBlock | null = null;
+		const groupsByKey = new SvelteMap<string, ShiftGroupBlock>();
 
 		const ensureLabel = (value: unknown, fallback: string) => {
 			if (typeof value === 'string' && value.trim().length > 0) return value.trim();
@@ -1070,11 +1096,12 @@
 			);
 			const groupKey = item.shiftId ? `shift:${item.shiftId}` : `${activityLabel}__${timeLabel}`;
 
-			if (!currentGroup || currentGroup.key !== groupKey) {
+			let group = groupsByKey.get(groupKey);
+			if (!group) {
 				const totals = item.shiftId ? shiftTotalsMap.get(item.shiftId) : undefined;
 				const capacity = item.shiftDetails?.capacity ?? null;
 				const approvedCount = totals?.approved ?? 0;
-				currentGroup = {
+				group = {
 					key: groupKey,
 					shiftId: item.shiftId,
 					activityLabel,
@@ -1089,13 +1116,13 @@
 					rosterCount: totals?.rosterTotal ?? 0,
 					items: []
 				};
-				groups.push(currentGroup);
+				groupsByKey.set(groupKey, group);
 			}
 
-			currentGroup.items.push(item);
+			group.items.push(item);
 		}
 
-		return groups;
+		return Array.from(groupsByKey.values());
 	});
 
 	function buildGroupHeaderBadges(group: ShiftGroupBlock): ShiftHeaderBadge[] {
@@ -1355,8 +1382,51 @@
 			searchPlaceholder="Search name, email, phone…"
 			{onSearch}
 			sticky={checkInMode}
+			hasActiveFilters={selectedActivity !== 'all' || selectedShift !== 'all'}
 			class="no-print"
 		>
+			{#snippet compactSummary()}
+				{#if checkInMode}
+					<span
+						class="bg-success-500 text-surface-950 inline-flex min-h-11 shrink-0 items-center px-2 text-xs font-black tracking-wide uppercase tabular-nums"
+						title={`${visibleCheckInStats.checkedIn} of ${visibleCheckInStats.total} checked in`}
+					>
+						<span>{visibleCheckInStats.checkedIn}/{visibleCheckInStats.total}</span>
+						<span class="sr-only"> checked in</span>
+					</span>
+				{/if}
+			{/snippet}
+			{#snippet drawerActions(closeDrawer)}
+				{#if checkInMode}
+					<div class="flex flex-col gap-2">
+						<div
+							class="flex flex-wrap items-center gap-2 text-xs font-black tracking-wide uppercase"
+						>
+							<span class="bg-success-500 text-surface-950 px-2.5 py-1 tabular-nums">
+								{visibleCheckInStats.checkedIn} / {visibleCheckInStats.total} Checked In
+							</span>
+							{#if visibleCheckInStats.noShow > 0}
+								<span class="bg-error-500 text-surface-950 px-2.5 py-1 tabular-nums">
+									{visibleCheckInStats.noShow} No Show
+								</span>
+							{/if}
+						</div>
+						<ManageActionButton
+							label="Show All"
+							ariaLabel="Show all roster shifts and clear search"
+							tone="surface"
+							variant="outlined"
+							fullWidth={true}
+							onclick={() => {
+								onActivityChange('all');
+								onShiftChange('all');
+								onSearch('');
+								closeDrawer();
+							}}
+						/>
+					</div>
+				{/if}
+			{/snippet}
 			{#snippet actions()}
 				{#if !checkInMode}
 					<ManageActionButton
