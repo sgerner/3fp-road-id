@@ -2150,7 +2150,7 @@
 									/>
 								</label>
 								<span class="text-xs opacity-85">
-									Separate from your Emergency ID tab phone. US numbers are saved in E.164 format
+									Separate from your emergency profile phone. US numbers are saved in E.164 format
 									for delivery.{#if hasPrimaryPhone}
 										Turn off the switch above anytime to inherit your primary phone from the Profile
 										tab.{/if}

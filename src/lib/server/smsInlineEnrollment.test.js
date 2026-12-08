@@ -1218,10 +1218,11 @@ test('SmsPreferencesSheet matches /profile phone separation copy and omits phone
 	);
 	const profileSource = readFileSync(resolve('src/routes/profile/+page.svelte'), 'utf8');
 
+	const normalizeWhitespace = (value) => value.replace(/\s+/g, ' ');
 	const expectedCopy =
-		'Separate from your emergency profile phone. US numbers are saved in E.164 format for';
-	assert.equal(profileSource.includes(expectedCopy), true);
-	assert.equal(sheetSource.includes(expectedCopy), true);
+		'Separate from your emergency profile phone. US numbers are saved in E.164 format for delivery.';
+	assert.equal(normalizeWhitespace(profileSource).includes(expectedCopy), true);
+	assert.equal(normalizeWhitespace(sheetSource).includes(expectedCopy), true);
 	assert.equal(sheetSource.includes('Saved to your'), false);
 	assert.match(sheetSource, /preserve_profile_phone:\s*true/);
 });
