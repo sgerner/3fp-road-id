@@ -190,8 +190,50 @@ function buildCleanTierEnv(overrides = {}) {
 	return { ...nextEnv, ...overrides };
 }
 
-test('partitionTestSuites partitions every server and security test file once into unit, browser, database, and webhook', () => {
+/**
+ * Recursively collects all `*.test.*` and `*.spec.*` files under `src/`, skipping hidden
+ * directories, normalized to POSIX separators and sorted deterministically.
+ *
+ * @param {string} rootDir
+ * @returns {string[]}
+ */
+function collectAllSrcTestAndSpecFiles(rootDir) {
+	/** @type {string[]} */
+	const files = [];
+
+	/**
+	 * @param {string} absoluteDir
+	 * @param {string} relativeDir
+	 */
+	const walk = (absoluteDir, relativeDir) => {
+		const entries = fs.readdirSync(absoluteDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (entry.isDirectory()) {
+				if (entry.name.startsWith('.')) {
+					continue;
+				}
+				walk(path.join(absoluteDir, entry.name), path.posix.join(relativeDir, entry.name));
+				continue;
+			}
+			if (entry.isFile() && /\.(?:test|spec)\.[^/]+$/.test(entry.name)) {
+				files.push(path.posix.join(relativeDir, entry.name));
+			}
+		}
+	};
+
+	walk(path.join(rootDir, 'src'), 'src');
+	return files.sort();
+}
+
+test('partitionTestSuites partitions every src test file once into unit, browser, database, and webhook', () => {
 	const discovered = discoverTestSuiteFiles(ROOT_DIR);
+	const allSrcTestAndSpecFiles = collectAllSrcTestAndSpecFiles(ROOT_DIR);
+	assert.deepEqual(
+		discovered,
+		allSrcTestAndSpecFiles,
+		'Expected discoverTestSuiteFiles to match every *.test.* and *.spec.* file under src/'
+	);
+
 	const partitions = partitionTestSuites(ROOT_DIR);
 
 	assert.deepEqual(VALID_TEST_TIERS, ['unit', 'browser', 'database', 'webhook']);
@@ -237,6 +279,46 @@ test('partitionTestSuites partitions every server and security test file once in
 		partitions.unit.includes('src/lib/server/testTierSequencing.test.js'),
 		'Expected testTierSequencing.test.js in unit phase'
 	);
+	assert.ok(
+		partitions.unit.includes('src/lib/groups/membershipFlowModel.test.js'),
+		'Expected membershipFlowModel.test.js in unit phase'
+	);
+});
+
+test('discoverTestSuiteFiles recursively discovers nested *.test.js suites in deterministic POSIX order while skipping hidden directories', (t) => {
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-test-suites-'));
+	t.after(() => {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	const filesToCreate = [
+		'src/zRoot.test.js',
+		'src/lib/groups/membershipFlowModel.test.js',
+		'src/lib/server/alpha.test.js',
+		'src/routes/events/nested/beta.test.js',
+		'src/lib/groups/helper.js',
+		'src/lib/groups/ignored.spec.js',
+		'src/.hidden/shouldSkip.test.js',
+		'src/lib/.cache/alsoSkip.test.js',
+		'outside/notInSrc.test.js'
+	];
+
+	for (const relativeFile of filesToCreate) {
+		const absoluteFile = path.join(tempDir, relativeFile);
+		fs.mkdirSync(path.dirname(absoluteFile), { recursive: true });
+		fs.writeFileSync(
+			absoluteFile,
+			"import test from 'node:test';\ntest('ok', () => {});\n",
+			'utf8'
+		);
+	}
+
+	assert.deepEqual(discoverTestSuiteFiles(tempDir), [
+		'src/lib/groups/membershipFlowModel.test.js',
+		'src/lib/server/alpha.test.js',
+		'src/routes/events/nested/beta.test.js',
+		'src/zRoot.test.js'
+	]);
 });
 
 test('classifyTestSuiteSource rejects mixed Playwright and database or webhook suites', () => {
@@ -475,7 +557,7 @@ test('run-test-tier.mjs bridges SUPABASE_DB_URL to ACCOUNTING_TEST_DATABASE_URL 
 
 test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce isolated test phase sequencing', () => {
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-	assert.equal(pkg.scripts.test, 'node --test src/lib/server/*.test.js src/lib/security/*.test.js');
+	assert.equal(pkg.scripts.test, "node --test 'src/**/*.test.js'");
 	assert.match(
 		pkg.scripts['test:unit'],
 		/^node scripts\/run-test-tier\.mjs unit --test-concurrency=\d+$/
