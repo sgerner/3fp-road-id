@@ -30,6 +30,7 @@
 	import { slide } from 'svelte/transition';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
+	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import { buildAccountingBucketOptions } from '#lib/ui/formControlHelpers';
@@ -1435,18 +1436,28 @@
 		};
 	});
 	const selectedYear = $derived(data.year || new Date().getFullYear());
+	let pendingBudgetYear = $derived(String(selectedYear));
 	const yearStart = $derived(data.fiscal_year_from || `${selectedYear}-01-01`);
 	const yearEnd = $derived(data.fiscal_year_to || `${selectedYear}-12-31`);
 	const fiscalYearOptions = $derived(
 		Array.from({ length: 7 }, (_, index) => Number(selectedYear) - 5 + index)
+	);
+	const fiscalYearSelectOptions = $derived(
+		fiscalYearOptions.map((fiscalYear) => ({
+			value: String(fiscalYear),
+			label: `FY ${fiscalYear}`
+		}))
 	);
 	const fiscalMonths = Array.from({ length: 12 }, (_, index) => ({
 		value: index + 1,
 		label: new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date(2020, index, 1))
 	}));
 
-	function changeBudgetYear(event) {
-		const nextYear = Number(event.currentTarget.value);
+	/**
+	 * @param {string | number} rawYear
+	 */
+	function changeBudgetYear(rawYear) {
+		const nextYear = Number(rawYear);
 		if (!Number.isInteger(nextYear) || nextYear < 2000 || nextYear > 2200) return;
 		const url = new URL(page.url.href);
 		url.searchParams.set('tab', 'budgets');
@@ -2416,18 +2427,20 @@
 					divider={true}
 				>
 					{#snippet actions()}
-						<label class="flex flex-wrap items-center gap-2 text-xs font-semibold">
-							<span>Fiscal year<span class="sr-only">, budget</span></span>
-							<select
-								class="select preset-tonal-surface h-9 text-sm"
-								value={selectedYear}
-								onchange={changeBudgetYear}
-							>
-								{#each fiscalYearOptions as fiscalYear}
-									<option value={fiscalYear}>FY {fiscalYear}</option>
-								{/each}
-							</select>
-						</label>
+						<ActionSelectForm
+							id="accounting-budget-fiscal-year"
+							name="year"
+							label="Fiscal year"
+							srLabelSuffix=", budget"
+							submitLabel="Apply"
+							options={fiscalYearSelectOptions}
+							bind:value={pendingBudgetYear}
+							onSubmit={(nextYear) => changeBudgetYear(nextYear)}
+							class="flex flex-wrap items-center gap-2"
+							labelClass="text-xs font-semibold whitespace-nowrap"
+							selectClass="select preset-tonal-surface h-9 w-auto text-sm"
+							buttonClass="btn btn-sm preset-filled-primary-500 h-9 px-3 font-semibold"
+						/>
 					{/snippet}
 				</ManageCardHeader>
 
