@@ -1103,3 +1103,560 @@ test('confirmShiftActionCore and cancelShiftActionCore enforce session, ownershi
 	assert.equal(mock.state.volunteer_signup_shifts[0].confirmed_at, null);
 	assert.deepEqual(notifications, [{ id: 'assign-1', type: 'cancel' }]);
 });
+
+test('shift action core handlers preserve not_found payload parity for assignmentId', async () => {
+	const now = new Date('2026-12-01T12:00:00.000Z');
+	const verifiedSession = async () => ({
+		user: { id: 'user-owner', email: 'owner@example.com' },
+		verified: true
+	});
+	const load404 = async () => {
+		const err = new Error('Assignment missing in API.');
+		/** @type {any} */ (err).status = 404;
+		throw err;
+	};
+	const emptyMock = createMockServiceSupabase({});
+	const baseEvent = { cookies: {}, fetch: async () => new Response() };
+
+	// Case 1: 404 thrown by loadAssignmentContextFn without serviceSupabase
+	const confirm404 = await confirmShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(confirm404.success, false);
+	assert.equal(confirm404.reason, 'not_found');
+	assert.equal(confirm404.message, 'Assignment missing in API.');
+	assert.equal(confirm404.assignmentId, 'assign-missing');
+
+	const cancel404 = await cancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(cancel404.success, false);
+	assert.equal(cancel404.reason, 'not_found');
+	assert.equal(cancel404.message, 'Assignment missing in API.');
+	assert.equal(cancel404.assignmentId, 'assign-missing');
+
+	const uncancel404 = await uncancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(uncancel404.success, false);
+	assert.equal(uncancel404.reason, 'not_found');
+	assert.equal(uncancel404.message, 'Assignment missing in API.');
+	assert.equal(uncancel404.assignmentId, null);
+
+	const reschedule404 = await rescheduleShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		newShiftId: 'shift-2',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(reschedule404.success, false);
+	assert.equal(reschedule404.reason, 'not_found');
+	assert.equal(reschedule404.message, 'Assignment missing in API.');
+	assert.equal(reschedule404.assignmentId, null);
+
+	// Case 2: Null context after serviceSupabase fallback finds no row
+	const confirmNull = await confirmShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => emptyMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(confirmNull.success, false);
+	assert.equal(confirmNull.reason, 'not_found');
+	assert.equal(confirmNull.message, 'Shift signup not found.');
+	assert.equal(confirmNull.assignmentId, 'assign-missing');
+
+	const cancelNull = await cancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => emptyMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(cancelNull.success, false);
+	assert.equal(cancelNull.reason, 'not_found');
+	assert.equal(cancelNull.message, 'Shift signup not found.');
+	assert.equal(cancelNull.assignmentId, 'assign-missing');
+
+	const uncancelNull = await uncancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => emptyMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(uncancelNull.success, false);
+	assert.equal(uncancelNull.reason, 'not_found');
+	assert.equal(uncancelNull.message, 'Shift signup not found.');
+	assert.equal(uncancelNull.assignmentId, null);
+
+	const rescheduleNull = await rescheduleShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-missing',
+		newShiftId: 'shift-2',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => emptyMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(rescheduleNull.success, false);
+	assert.equal(rescheduleNull.reason, 'not_found');
+	assert.equal(rescheduleNull.message, 'Shift signup not found.');
+	assert.equal(rescheduleNull.assignmentId, null);
+});
+
+test('confirmShiftActionCore, cancelShiftActionCore, and uncancelShiftActionCore return update_failed on DB errors and fall back to callApiFn without serviceSupabase', async () => {
+	const now = new Date('2026-12-01T12:00:00.000Z');
+	const shiftStart = '2026-12-02T12:00:00.000Z';
+	const shiftEnd = '2026-12-02T15:00:00.000Z';
+	const verifiedSession = async () => ({
+		user: { id: 'user-owner', email: 'owner@example.com' },
+		verified: true
+	});
+	const baseEvent = { cookies: {}, fetch: async () => new Response() };
+
+	// 1. update_failed handling via serviceSupabase
+	const failingMock = createMockServiceSupabase({
+		failHook(table, op) {
+			if (table === 'volunteer_signup_shifts' && op === 'update') {
+				return new Error('Simulated update failure');
+			}
+			return null;
+		},
+		volunteer_events: [{ id: 'evt-1', slug: 'winter-ride', title: 'Winter Ride' }],
+		volunteer_opportunities: [
+			{ id: 'opp-1', event_id: 'evt-1', title: 'Course Marshal', requires_approval: false }
+		],
+		volunteer_opportunity_shifts: [
+			{
+				id: 'shift-1',
+				opportunity_id: 'opp-1',
+				starts_at: shiftStart,
+				ends_at: shiftEnd,
+				capacity: 5
+			}
+		],
+		volunteer_signups: [
+			{
+				id: 'signup-1',
+				event_id: 'evt-1',
+				opportunity_id: 'opp-1',
+				volunteer_user_id: 'user-owner',
+				volunteer_email: 'owner@example.com'
+			}
+		],
+		volunteer_signup_shifts: [
+			{
+				id: 'assign-approved',
+				signup_id: 'signup-1',
+				shift_id: 'shift-1',
+				status: 'approved',
+				confirmed_at: null,
+				cancelled_at: null
+			},
+			{
+				id: 'assign-cancelled',
+				signup_id: 'signup-1',
+				shift_id: 'shift-1',
+				status: 'cancelled',
+				confirmed_at: null,
+				cancelled_at: '2026-11-30T10:00:00.000Z'
+			}
+		]
+	});
+
+	const load404 = async () => {
+		const err = new Error('Not found');
+		/** @type {any} */ (err).status = 404;
+		throw err;
+	};
+	const failedNotifications = [];
+
+	const confirmFailed = await confirmShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-approved',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => failingMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(confirmFailed.success, false);
+	assert.equal(confirmFailed.reason, 'update_failed');
+	assert.equal(confirmFailed.message, 'Unable to confirm this shift.');
+	assert.equal(confirmFailed.assignmentId, 'assign-approved');
+
+	const cancelFailed = await cancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-approved',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => failingMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => failedNotifications.push({ id, type }),
+		now
+	});
+	assert.equal(cancelFailed.success, false);
+	assert.equal(cancelFailed.reason, 'update_failed');
+	assert.equal(cancelFailed.message, 'Unable to cancel this shift.');
+	assert.equal(cancelFailed.assignmentId, 'assign-approved');
+
+	const uncancelFailed = await uncancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-cancelled',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => failingMock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => failedNotifications.push({ id, type }),
+		now
+	});
+	assert.equal(uncancelFailed.success, false);
+	assert.equal(uncancelFailed.reason, 'update_failed');
+	assert.equal(uncancelFailed.message, 'Unable to re-activate this shift.');
+	assert.equal(uncancelFailed.assignmentId, 'assign-cancelled');
+	assert.equal(failedNotifications.length, 0);
+
+	// 2. callApiFn fallback when serviceSupabase is unavailable
+	/** @type {Array<{ resource: string, options: any }>} */
+	const apiCalls = [];
+	const recordCallApi = async (_fetchImpl, resource, options) => {
+		apiCalls.push({ resource, options });
+		return null;
+	};
+	const apiNotifications = [];
+
+	const approvedContext = {
+		assignment: {
+			id: 'assign-api-1',
+			signup_id: 'signup-1',
+			shift_id: 'shift-1',
+			status: 'approved',
+			confirmed_at: null,
+			cancelled_at: null
+		},
+		signup: {
+			id: 'signup-1',
+			event_id: 'evt-1',
+			opportunity_id: 'opp-1',
+			volunteer_user_id: 'user-owner',
+			volunteer_email: 'owner@example.com'
+		},
+		shift: {
+			id: 'shift-1',
+			opportunity_id: 'opp-1',
+			starts_at: shiftStart,
+			ends_at: shiftEnd,
+			capacity: 5
+		},
+		opportunity: {
+			id: 'opp-1',
+			event_id: 'evt-1',
+			title: 'Course Marshal',
+			requires_approval: false
+		},
+		event: { id: 'evt-1', slug: 'winter-ride', title: 'Winter Ride' }
+	};
+
+	const confirmApi = await confirmShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-api-1',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: async () => approvedContext,
+		callApiFn: recordCallApi,
+		fetchSingleFn: async () => null,
+		now
+	});
+	assert.equal(confirmApi.success, true);
+
+	const cancelApi = await cancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-api-1',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: async () => approvedContext,
+		callApiFn: recordCallApi,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => apiNotifications.push({ id, type }),
+		now
+	});
+	assert.equal(cancelApi.success, true);
+
+	const uncancelApi = await uncancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-api-2',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => null,
+		loadAssignmentContextFn: async () => ({
+			...approvedContext,
+			assignment: {
+				...approvedContext.assignment,
+				id: 'assign-api-2',
+				status: 'cancelled',
+				cancelled_at: '2026-11-30T10:00:00.000Z'
+			}
+		}),
+		callApiFn: recordCallApi,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => apiNotifications.push({ id, type }),
+		now
+	});
+	assert.equal(uncancelApi.success, true);
+
+	assert.deepEqual(apiCalls, [
+		{
+			resource: 'volunteer-signup-shifts',
+			options: {
+				id: 'assign-api-1',
+				method: 'PUT',
+				body: { confirmed_at: now.toISOString(), cancelled_at: null }
+			}
+		},
+		{
+			resource: 'volunteer-signup-shifts',
+			options: {
+				id: 'assign-api-1',
+				method: 'PUT',
+				body: { cancelled_at: now.toISOString(), status: 'cancelled', confirmed_at: null }
+			}
+		},
+		{
+			resource: 'volunteer-signup-shifts',
+			options: {
+				id: 'assign-api-2',
+				method: 'PUT',
+				body: { cancelled_at: null, status: 'approved', confirmed_at: null }
+			}
+		}
+	]);
+	assert.deepEqual(apiNotifications, [
+		{ id: 'assign-api-1', type: 'cancel' },
+		{ id: 'assign-api-2', type: 'register' }
+	]);
+});
+
+test('uncancelShiftActionCore and rescheduleShiftActionCore map HTTP 409 capacity errors to full and rethrow non-409 errors', async () => {
+	const now = new Date('2026-12-01T12:00:00.000Z');
+	const futureStartA = '2026-12-20T14:00:00.000Z';
+	const futureEndA = '2026-12-20T16:00:00.000Z';
+	const futureStartB = '2026-12-20T16:30:00.000Z';
+	const futureEndB = '2026-12-20T19:00:00.000Z';
+	const verifiedSession = async () => ({
+		user: { id: 'user-owner', email: 'owner@example.com' },
+		verified: true
+	});
+	const baseEvent = { cookies: {}, fetch: async () => new Response() };
+	const load404 = async () => {
+		const err = new Error('Not found');
+		/** @type {any} */ (err).status = 404;
+		throw err;
+	};
+
+	const mock = createMockServiceSupabase({
+		volunteer_events: [{ id: 'evt-1', slug: 'holiday-ride', title: 'Holiday Ride' }],
+		volunteer_opportunities: [
+			{ id: 'opp-1', event_id: 'evt-1', title: 'Course Marshal', requires_approval: false }
+		],
+		volunteer_opportunity_shifts: [
+			{
+				id: 'shift-full',
+				opportunity_id: 'opp-1',
+				starts_at: futureStartA,
+				ends_at: futureEndA,
+				capacity: 1
+			},
+			{
+				id: 'shift-open',
+				opportunity_id: 'opp-1',
+				starts_at: futureStartB,
+				ends_at: futureEndB,
+				capacity: 5
+			}
+		],
+		volunteer_signups: [
+			{
+				id: 'signup-owner',
+				event_id: 'evt-1',
+				opportunity_id: 'opp-1',
+				volunteer_user_id: 'user-owner',
+				volunteer_email: 'owner@example.com'
+			},
+			{
+				id: 'signup-other',
+				event_id: 'evt-1',
+				opportunity_id: 'opp-1',
+				volunteer_user_id: 'user-other',
+				volunteer_email: 'other@example.com'
+			}
+		],
+		volunteer_signup_shifts: [
+			{
+				id: 'assign-other-active',
+				signup_id: 'signup-other',
+				shift_id: 'shift-full',
+				status: 'approved',
+				confirmed_at: null,
+				cancelled_at: null
+			},
+			{
+				id: 'assign-owner-cancelled',
+				signup_id: 'signup-owner',
+				shift_id: 'shift-full',
+				status: 'cancelled',
+				confirmed_at: null,
+				cancelled_at: '2026-11-30T10:00:00.000Z'
+			},
+			{
+				id: 'assign-owner-active',
+				signup_id: 'signup-owner',
+				shift_id: 'shift-open',
+				status: 'approved',
+				confirmed_at: null,
+				cancelled_at: null
+			}
+		]
+	});
+
+	const notifications = [];
+
+	// 1. uncancelShiftActionCore -> HTTP 409 mapped to full
+	const uncancelFull = await uncancelShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-owner-cancelled',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => notifications.push({ id, type }),
+		now
+	});
+	assert.equal(uncancelFull.success, false);
+	assert.equal(uncancelFull.reason, 'full');
+	assert.equal(uncancelFull.message, 'This shift is already full.');
+	assert.equal(uncancelFull.assignmentId, 'assign-owner-cancelled');
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === 'assign-owner-cancelled')?.status,
+		'cancelled'
+	);
+
+	// 2. rescheduleShiftActionCore -> HTTP 409 mapped to full
+	const rescheduleFull = await rescheduleShiftActionCore({
+		event: baseEvent,
+		assignmentId: 'assign-owner-active',
+		newShiftId: 'shift-full',
+		resolveSessionFn: verifiedSession,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async (_f, id, type) => notifications.push({ id, type }),
+		now
+	});
+	assert.equal(rescheduleFull.success, false);
+	assert.equal(rescheduleFull.reason, 'full');
+	assert.equal(rescheduleFull.message, 'This shift is already full.');
+	assert.equal(rescheduleFull.assignmentId, 'assign-owner-active');
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === 'assign-owner-active')?.status,
+		'approved'
+	);
+	assert.equal(notifications.length, 0);
+
+	// 3. Non-409 capacity error (e.g., 400 missing shift id) is rethrown
+	await assert.rejects(
+		() =>
+			uncancelShiftActionCore({
+				event: baseEvent,
+				assignmentId: 'assign-owner-cancelled',
+				resolveSessionFn: verifiedSession,
+				getServiceSupabaseFn: () => null,
+				loadAssignmentContextFn: async () => ({
+					assignment: {
+						id: 'assign-owner-cancelled',
+						signup_id: 'signup-owner',
+						shift_id: 'shift-full',
+						status: 'cancelled',
+						cancelled_at: '2026-11-30T10:00:00.000Z'
+					},
+					signup: {
+						id: 'signup-owner',
+						event_id: 'evt-1',
+						opportunity_id: 'opp-1',
+						volunteer_user_id: 'user-owner',
+						volunteer_email: 'owner@example.com'
+					},
+					shift: {
+						id: null,
+						starts_at: futureStartA,
+						ends_at: futureEndA,
+						capacity: 1
+					},
+					opportunity: { id: 'opp-1', event_id: 'evt-1', requires_approval: false },
+					event: { id: 'evt-1', slug: 'holiday-ride', title: 'Holiday Ride' }
+				}),
+				callApiFn: async () => null,
+				fetchListFn: async () => [],
+				fetchSingleFn: async () => null,
+				sendHostNotificationFn: async () => null,
+				now
+			}),
+		(err) => /** @type {any} */ (err)?.status === 400
+	);
+});
