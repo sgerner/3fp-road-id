@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import test from 'node:test';
 
 import { buildImmediateBroadcastRecordPayload } from '../volunteer/attendance-workflows.js';
@@ -365,5 +365,430 @@ select 'ok';
 
 		const output = run(verificationSql).trim();
 		assert.match(output, /ok$/);
+	}
+);
+
+test(
+	'PostgreSQL protect_volunteer_signup_shift_transitions enforces event approval, shift capacity, waitlist assignment, and host overrides',
+	{ skip: !databaseUrl },
+	() => {
+		assert.ok(databaseUrl);
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+
+		const run = (sql) =>
+			execFileSync('psql', [databaseUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			});
+
+		const verificationSql = `
+begin;
+
+insert into auth.users (id, email)
+values
+	('00000000-0000-4000-8000-00000000a001', 'host-rules@example.com'),
+	('00000000-0000-4000-8000-00000000a002', 'vol-one@example.com'),
+	('00000000-0000-4000-8000-00000000a003', 'vol-two@example.com'),
+	('00000000-0000-4000-8000-00000000a004', 'vol-three@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (user_id, email, full_name)
+values
+	('00000000-0000-4000-8000-00000000a001', 'host-rules@example.com', 'Host Rules'),
+	('00000000-0000-4000-8000-00000000a002', 'vol-one@example.com', 'Vol One'),
+	('00000000-0000-4000-8000-00000000a003', 'vol-two@example.com', 'Vol Two'),
+	('00000000-0000-4000-8000-00000000a004', 'vol-three@example.com', 'Vol Three')
+on conflict (user_id) do nothing;
+
+set local role service_role;
+
+-- Event 1: event-level approval ON, waitlist ON
+insert into public.volunteer_events (
+	id, slug, title, status, host_user_id, created_by_user_id,
+	event_start, event_end, timezone, require_signup_approval, waitlist_enabled
+) values (
+	'00000000-0000-4000-8000-00000000a101',
+	'volunteer-rules-approval-waitlist',
+	'Volunteer Rules Approval + Waitlist',
+	'published',
+	'00000000-0000-4000-8000-00000000a001',
+	'00000000-0000-4000-8000-00000000a001',
+	now() + interval '5 days',
+	now() + interval '5 days 6 hours',
+	'UTC',
+	true,
+	true
+);
+
+-- Event 2: approval OFF, waitlist OFF
+insert into public.volunteer_events (
+	id, slug, title, status, host_user_id, created_by_user_id,
+	event_start, event_end, timezone, require_signup_approval, waitlist_enabled
+) values (
+	'00000000-0000-4000-8000-00000000a102',
+	'volunteer-rules-no-waitlist',
+	'Volunteer Rules No Waitlist',
+	'published',
+	'00000000-0000-4000-8000-00000000a001',
+	'00000000-0000-4000-8000-00000000a001',
+	now() + interval '6 days',
+	now() + interval '6 days 6 hours',
+	'UTC',
+	false,
+	false
+);
+
+-- Opportunities with role-level requires_approval = false
+insert into public.volunteer_opportunities (id, event_id, title, opportunity_type, requires_approval)
+values
+	('00000000-0000-4000-8000-00000000a201', '00000000-0000-4000-8000-00000000a101', 'Approval Role', 'marshal', false),
+	('00000000-0000-4000-8000-00000000a202', '00000000-0000-4000-8000-00000000a102', 'No Waitlist Role', 'marshal', false);
+
+-- Shifts:
+-- a301: capacity 1 on Event 1 (approval ON, waitlist ON)
+-- a302: capacity 1 on Event 2 (approval OFF, waitlist OFF)
+-- a303: unlimited capacity (0) on Event 2
+insert into public.volunteer_opportunity_shifts (id, opportunity_id, starts_at, ends_at, timezone, capacity)
+values
+	('00000000-0000-4000-8000-00000000a301', '00000000-0000-4000-8000-00000000a201', now() + interval '5 days', now() + interval '5 days 2 hours', 'UTC', 1),
+	('00000000-0000-4000-8000-00000000a302', '00000000-0000-4000-8000-00000000a202', now() + interval '6 days', now() + interval '6 days 2 hours', 'UTC', 1),
+	('00000000-0000-4000-8000-00000000a303', '00000000-0000-4000-8000-00000000a202', now() + interval '6 days 3 hours', now() + interval '6 days 5 hours', 'UTC', 0);
+
+-- Signups for Vol One, Vol Two, Vol Three on both events
+insert into public.volunteer_signups (id, event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email, signed_waiver)
+values
+	('00000000-0000-4000-8000-00000000a501', '00000000-0000-4000-8000-00000000a101', '00000000-0000-4000-8000-00000000a201', '00000000-0000-4000-8000-00000000a002', 'Vol One', 'vol-one@example.com', true),
+	('00000000-0000-4000-8000-00000000a502', '00000000-0000-4000-8000-00000000a101', '00000000-0000-4000-8000-00000000a201', '00000000-0000-4000-8000-00000000a003', 'Vol Two', 'vol-two@example.com', true),
+	('00000000-0000-4000-8000-00000000a503', '00000000-0000-4000-8000-00000000a102', '00000000-0000-4000-8000-00000000a202', '00000000-0000-4000-8000-00000000a002', 'Vol One', 'vol-one@example.com', true),
+	('00000000-0000-4000-8000-00000000a504', '00000000-0000-4000-8000-00000000a102', '00000000-0000-4000-8000-00000000a202', '00000000-0000-4000-8000-00000000a003', 'Vol Two', 'vol-two@example.com', true),
+	('00000000-0000-4000-8000-00000000a505', '00000000-0000-4000-8000-00000000a102', '00000000-0000-4000-8000-00000000a202', '00000000-0000-4000-8000-00000000a004', 'Vol Three', 'vol-three@example.com', true);
+
+-- 1. Event-level approval enforcement (opportunity.requires_approval is false, event.require_signup_approval is true)
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a002', true);
+
+do $$
+begin
+	begin
+		insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+		values (
+			'00000000-0000-4000-8000-00000000a601',
+			'00000000-0000-4000-8000-00000000a501',
+			'00000000-0000-4000-8000-00000000a301',
+			'approved'
+		);
+		raise exception 'Expected event-level require_signup_approval to reject approved insert';
+	exception
+		when insufficient_privilege then
+			null;
+	end;
+end $$;
+
+-- Pending insert succeeds when event requires approval
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+values (
+	'00000000-0000-4000-8000-00000000a601',
+	'00000000-0000-4000-8000-00000000a501',
+	'00000000-0000-4000-8000-00000000a301',
+	'pending'
+);
+
+-- Host approves Vol One, filling shift a301 (capacity 1)
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a001', true);
+update public.volunteer_signup_shifts
+set status = 'approved'
+where id = '00000000-0000-4000-8000-00000000a601';
+
+-- 2. Full shift with waitlist_enabled = true enforces waitlisted even when approval is also required
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a003', true);
+do $$
+declare
+	saved_status text;
+begin
+	insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+	values (
+		'00000000-0000-4000-8000-00000000a602',
+		'00000000-0000-4000-8000-00000000a502',
+		'00000000-0000-4000-8000-00000000a301',
+		'pending'
+	)
+	returning status::text into saved_status;
+
+	if saved_status <> 'waitlisted' then
+		raise exception 'Expected full waitlist-enabled shift to enforce waitlisted, got %', saved_status;
+	end if;
+
+	-- Cancel and reactivate while shift is still full -> stays waitlisted
+	update public.volunteer_signup_shifts
+	set status = 'cancelled', cancelled_at = now(), confirmed_at = null
+	where id = '00000000-0000-4000-8000-00000000a602';
+
+	update public.volunteer_signup_shifts
+	set status = 'waitlisted', cancelled_at = null, confirmed_at = null
+	where id = '00000000-0000-4000-8000-00000000a602'
+	returning status::text into saved_status;
+
+	if saved_status <> 'waitlisted' then
+		raise exception 'Expected reactivated full waitlist-enabled shift to be waitlisted, got %', saved_status;
+	end if;
+end $$;
+
+-- 3. Full shift with waitlist_enabled = false rejects non-host inserts and reactivations
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a002', true);
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+values (
+	'00000000-0000-4000-8000-00000000a603',
+	'00000000-0000-4000-8000-00000000a503',
+	'00000000-0000-4000-8000-00000000a302',
+	'approved'
+);
+
+-- Vol Two cannot insert onto full shift a302 when waitlist_enabled = false
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a003', true);
+do $$
+begin
+	begin
+		insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+		values (
+			'00000000-0000-4000-8000-00000000a604',
+			'00000000-0000-4000-8000-00000000a504',
+			'00000000-0000-4000-8000-00000000a302',
+			'approved'
+		);
+		raise exception 'Expected full waitlist-disabled shift to reject insert';
+	exception
+		when raise_exception then
+			if sqlerrm not ilike '%Shift is full%' then
+				raise;
+			end if;
+	end;
+end $$;
+
+-- Seed a cancelled row for Vol Two on a302, then verify non-host reactivation is blocked while shift is full
+select set_config('request.jwt.claim.sub', '', true);
+set local role service_role;
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status, cancelled_at)
+values (
+	'00000000-0000-4000-8000-00000000a604',
+	'00000000-0000-4000-8000-00000000a504',
+	'00000000-0000-4000-8000-00000000a302',
+	'cancelled',
+	now()
+);
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a003', true);
+do $$
+begin
+	begin
+		update public.volunteer_signup_shifts
+		set status = 'approved', cancelled_at = null
+		where id = '00000000-0000-4000-8000-00000000a604';
+		raise exception 'Expected full waitlist-disabled shift to reject reactivation';
+	exception
+		when raise_exception then
+			if sqlerrm not ilike '%Shift is full%' then
+				raise;
+			end if;
+	end;
+end $$;
+
+-- 4. Host override can still approve Vol Three over capacity
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a001', true);
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+values (
+	'00000000-0000-4000-8000-00000000a605',
+	'00000000-0000-4000-8000-00000000a505',
+	'00000000-0000-4000-8000-00000000a302',
+	'approved'
+);
+
+-- 5. Zero capacity shift (a303) is treated as unlimited for non-hosts
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a002', true);
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+values (
+	'00000000-0000-4000-8000-00000000a606',
+	'00000000-0000-4000-8000-00000000a503',
+	'00000000-0000-4000-8000-00000000a303',
+	'approved'
+);
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-00000000a003', true);
+insert into public.volunteer_signup_shifts (id, signup_id, shift_id, status)
+values (
+	'00000000-0000-4000-8000-00000000a607',
+	'00000000-0000-4000-8000-00000000a504',
+	'00000000-0000-4000-8000-00000000a303',
+	'approved'
+);
+
+rollback;
+select 'ok';
+`;
+
+		const output = run(verificationSql).trim();
+		assert.match(output, /ok$/);
+	}
+);
+
+test(
+	'PostgreSQL row lock in protect_volunteer_signup_shift_transitions prevents concurrent last-spot overbooking',
+	{ skip: !databaseUrl },
+	async () => {
+		assert.ok(databaseUrl);
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+
+		/** @param {string} sql */
+		const runPsql = (sql) =>
+			new Promise((resolve, reject) => {
+				const child = spawn(
+					'psql',
+					[databaseUrl, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-t', '-A'],
+					{
+						stdio: ['pipe', 'pipe', 'pipe']
+					}
+				);
+				let stdout = '';
+				let stderr = '';
+				child.stdout.on('data', (chunk) => {
+					stdout += chunk.toString('utf8');
+				});
+				child.stderr.on('data', (chunk) => {
+					stderr += chunk.toString('utf8');
+				});
+				child.on('error', reject);
+				child.on('close', (code) => {
+					if (code === 0) {
+						resolve({ stdout, stderr });
+					} else {
+						reject(Object.assign(new Error(stderr || `psql exited with ${code}`), { stderr }));
+					}
+				});
+				child.stdin.end(sql);
+			});
+
+		const hostId = '00000000-0000-4000-8000-00000000b001';
+		const volAId = '00000000-0000-4000-8000-00000000b002';
+		const volBId = '00000000-0000-4000-8000-00000000b003';
+		const eventNoWaitlistId = '00000000-0000-4000-8000-00000000b101';
+		const eventWaitlistId = '00000000-0000-4000-8000-00000000b102';
+		const oppNoWaitlistId = '00000000-0000-4000-8000-00000000b201';
+		const oppWaitlistId = '00000000-0000-4000-8000-00000000b202';
+		const shiftNoWaitlistId = '00000000-0000-4000-8000-00000000b301';
+		const shiftWaitlistId = '00000000-0000-4000-8000-00000000b302';
+		const signupA1Id = '00000000-0000-4000-8000-00000000b501';
+		const signupB1Id = '00000000-0000-4000-8000-00000000b502';
+		const signupA2Id = '00000000-0000-4000-8000-00000000b503';
+		const signupB2Id = '00000000-0000-4000-8000-00000000b504';
+
+		const cleanupSql = `
+set role service_role;
+delete from public.volunteer_events where id in ('${eventNoWaitlistId}', '${eventWaitlistId}');
+reset role;
+delete from public.profiles where user_id in ('${hostId}', '${volAId}', '${volBId}');
+delete from auth.users where id in ('${hostId}', '${volAId}', '${volBId}');
+`;
+
+		await runPsql(cleanupSql);
+
+		try {
+			await runPsql(`
+insert into auth.users (id, email)
+values
+	('${hostId}', 'host-race@example.com'),
+	('${volAId}', 'vol-race-a@example.com'),
+	('${volBId}', 'vol-race-b@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (user_id, email, full_name)
+values
+	('${hostId}', 'host-race@example.com', 'Race Host'),
+	('${volAId}', 'vol-race-a@example.com', 'Race Vol A'),
+	('${volBId}', 'vol-race-b@example.com', 'Race Vol B')
+on conflict (user_id) do nothing;
+
+set role service_role;
+insert into public.volunteer_events (
+	id, slug, title, status, host_user_id, created_by_user_id,
+	event_start, event_end, timezone, require_signup_approval, waitlist_enabled
+) values
+	('${eventNoWaitlistId}', 'volunteer-race-no-waitlist', 'Race No Waitlist', 'published', '${hostId}', '${hostId}', now() + interval '5 days', now() + interval '5 days 4 hours', 'UTC', false, false),
+	('${eventWaitlistId}', 'volunteer-race-waitlist', 'Race Waitlist', 'published', '${hostId}', '${hostId}', now() + interval '6 days', now() + interval '6 days 4 hours', 'UTC', false, true);
+
+insert into public.volunteer_opportunities (id, event_id, title, opportunity_type, requires_approval)
+values
+	('${oppNoWaitlistId}', '${eventNoWaitlistId}', 'Marshal', 'marshal', false),
+	('${oppWaitlistId}', '${eventWaitlistId}', 'Marshal', 'marshal', false);
+
+insert into public.volunteer_opportunity_shifts (id, opportunity_id, starts_at, ends_at, timezone, capacity)
+values
+	('${shiftNoWaitlistId}', '${oppNoWaitlistId}', now() + interval '5 days', now() + interval '5 days 2 hours', 'UTC', 1),
+	('${shiftWaitlistId}', '${oppWaitlistId}', now() + interval '6 days', now() + interval '6 days 2 hours', 'UTC', 1);
+
+insert into public.volunteer_signups (id, event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email, signed_waiver)
+values
+	('${signupA1Id}', '${eventNoWaitlistId}', '${oppNoWaitlistId}', '${volAId}', 'Race Vol A', 'vol-race-a@example.com', true),
+	('${signupB1Id}', '${eventNoWaitlistId}', '${oppNoWaitlistId}', '${volBId}', 'Race Vol B', 'vol-race-b@example.com', true),
+	('${signupA2Id}', '${eventWaitlistId}', '${oppWaitlistId}', '${volAId}', 'Race Vol A', 'vol-race-a@example.com', true),
+	('${signupB2Id}', '${eventWaitlistId}', '${oppWaitlistId}', '${volBId}', 'Race Vol B', 'vol-race-b@example.com', true);
+`);
+
+			const attemptInsert = async (userId, signupId, shiftId, delaySec = 0) => {
+				const sql = `
+begin;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '${userId}', true);
+insert into public.volunteer_signup_shifts (signup_id, shift_id, status)
+values ('${signupId}', '${shiftId}', 'approved')
+returning status::text;
+${delaySec > 0 ? `select pg_sleep(${delaySec});` : ''}
+commit;
+`;
+				try {
+					const { stdout } = await runPsql(sql);
+					const lines = stdout
+						.trim()
+						.split(/\r?\n/)
+						.map((line) => line.trim())
+						.filter(Boolean);
+					return { ok: true, status: lines[lines.length - 1] };
+				} catch (err) {
+					return { ok: false, stderr: String(err?.stderr || err?.message || '') };
+				}
+			};
+
+			// Race 1: waitlist_enabled = false -> 1 succeeds with approved, 1 fails with "Shift is full"
+			const raceNoWaitlist = await Promise.all([
+				attemptInsert(volAId, signupA1Id, shiftNoWaitlistId, 0.25),
+				new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
+					attemptInsert(volBId, signupB1Id, shiftNoWaitlistId, 0)
+				)
+			]);
+			const succeeded1 = raceNoWaitlist.filter((r) => r.ok);
+			const failed1 = raceNoWaitlist.filter((r) => !r.ok);
+			assert.equal(succeeded1.length, 1, 'Expected exactly one volunteer to claim the last spot');
+			assert.equal(succeeded1[0].status, 'approved');
+			assert.equal(failed1.length, 1, 'Expected second concurrent volunteer to fail');
+			assert.match(failed1[0].stderr ?? '', /Shift is full/i);
+
+			// Race 2: waitlist_enabled = true -> both succeed, 1 approved and 1 waitlisted
+			const raceWaitlist = await Promise.all([
+				attemptInsert(volAId, signupA2Id, shiftWaitlistId, 0.25),
+				new Promise((resolve) => setTimeout(resolve, 50)).then(() =>
+					attemptInsert(volBId, signupB2Id, shiftWaitlistId, 0)
+				)
+			]);
+			assert.equal(
+				raceWaitlist.every((r) => r.ok),
+				true,
+				'Expected both volunteers to succeed when waitlist is enabled'
+			);
+			const statuses2 = raceWaitlist.map((r) => r.status).sort();
+			assert.deepEqual(statuses2, ['approved', 'waitlisted']);
+		} finally {
+			await runPsql(cleanupSql).catch(() => {});
+		}
 	}
 );

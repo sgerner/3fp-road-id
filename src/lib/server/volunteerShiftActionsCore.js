@@ -201,17 +201,22 @@ function canCancelOrRescheduleShift(shift, assignment, now = new Date()) {
 }
 
 /**
- * Derives initial volunteer shift status from the opportunity's requires_approval flag.
+ * Derives initial volunteer shift status from the event's require_signup_approval
+ * flag and the opportunity's requires_approval flag.
  *
  * @param {any} opportunity
+ * @param {any} [event]
  * @returns {'pending' | 'approved'}
  */
-export function deriveInitialAssignmentStatus(opportunity) {
+export function deriveInitialAssignmentStatus(opportunity, event = null) {
 	if (!opportunity || typeof opportunity !== 'object') return 'pending';
-	const requiresApproval = Boolean(
+	const opportunityRequiresApproval = Boolean(
 		opportunity.requires_approval ?? opportunity.requiresApproval ?? false
 	);
-	return requiresApproval ? 'pending' : 'approved';
+	const eventRequiresApproval = Boolean(
+		event?.require_signup_approval ?? event?.requireSignupApproval ?? false
+	);
+	return opportunityRequiresApproval || eventRequiresApproval ? 'pending' : 'approved';
 }
 
 /**
@@ -1009,7 +1014,7 @@ export async function uncancelShiftActionCore({
 		throw err;
 	}
 
-	const targetStatus = deriveInitialAssignmentStatus(context.opportunity);
+	const targetStatus = deriveInitialAssignmentStatus(context.opportunity, context.event);
 	const body = {
 		cancelled_at: null,
 		status: targetStatus,
@@ -1399,7 +1404,7 @@ export async function rescheduleShiftActionCore({
 	}
 
 	const reusableAssignment = existingAssignments[0] ?? null;
-	const targetStatus = deriveInitialAssignmentStatus(targetOpportunity);
+	const targetStatus = deriveInitialAssignmentStatus(targetOpportunity, context.event);
 
 	/** @type {any} */
 	let newAssignmentId = null;

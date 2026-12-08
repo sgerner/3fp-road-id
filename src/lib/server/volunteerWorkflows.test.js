@@ -776,6 +776,14 @@ test('rescheduleShiftActionCore supports cross-role rescheduling, creates target
 	// Helpers direct check
 	assert.equal(deriveInitialAssignmentStatus({ requires_approval: false }), 'approved');
 	assert.equal(deriveInitialAssignmentStatus({ requires_approval: true }), 'pending');
+	assert.equal(
+		deriveInitialAssignmentStatus({ requires_approval: false }, { require_signup_approval: true }),
+		'pending'
+	);
+	assert.equal(
+		deriveInitialAssignmentStatus({ requires_approval: false }, { require_signup_approval: false }),
+		'approved'
+	);
 	const ownershipCheck = await verifyShiftSignupOwnership({
 		event: { cookies: {} },
 		signup: roleBSignup,
