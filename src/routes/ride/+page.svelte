@@ -31,10 +31,12 @@
 	} from '#lib/url/directoryUrlState';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBike from '@lucide/svelte/icons/bike';
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconLoader2 from '@lucide/svelte/icons/loader-circle';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
+	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import IconX from '@lucide/svelte/icons/x';
 	import { onDestroy, onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
@@ -127,6 +129,7 @@
 	let ridePaginationNavEl = $state(null);
 	let scrollToCardsAfterNav = $state(false);
 	let scrollNavigationToken = 0;
+	let mobileFiltersOpen = $state(false);
 
 	const urlSync = createDirectoryUrlSyncController({ goto });
 	const hasStateList = $derived(Boolean(DIRECTORY_STATES_BY_COUNTRY[country]?.length));
@@ -185,6 +188,14 @@
 			stateRegion.trim() ||
 			city.trim()
 		)
+	);
+	const secondaryFilterCount = $derived(
+		(selectedDifficulty !== 'all' ? 1 : 0) +
+			(needsHost ? 1 : 0) +
+			(hostGroupId.trim() ? 1 : 0) +
+			(country.trim() ? 1 : 0) +
+			(stateRegion.trim() ? 1 : 0) +
+			(city.trim() ? 1 : 0)
 	);
 	const hasClearableScope = $derived(hasExplicitFilters || Boolean(data?.proximityActive));
 	const showScopeControls = $derived(
@@ -356,6 +367,12 @@
 		viewerTimezone = getViewerTimezone('UTC') || 'UTC';
 	});
 
+	function isNarrowViewport() {
+		return (
+			typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 1023px)')?.matches)
+		);
+	}
+
 	function scrollToRideCards() {
 		if (!rideListEl || isFocusInsideContainer(ridePaginationNavEl)) return;
 		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
@@ -513,13 +530,19 @@
 	function selectDifficulty(difficulty) {
 		urlSync.cancelPendingApply();
 		selectedDifficulty = difficulty;
-		applyFilters(true);
+		const scrollToCards = isNarrowViewport();
+		if (!applyFilters(true, { scrollToCards }) && scrollToCards) {
+			scrollToCardsAfterNav = true;
+		}
 	}
 
 	function toggleNeedsHost() {
 		urlSync.cancelPendingApply();
 		needsHost = !needsHost;
-		applyFilters(true);
+		const scrollToCards = isNarrowViewport();
+		if (!applyFilters(true, { scrollToCards }) && scrollToCards) {
+			scrollToCardsAfterNav = true;
+		}
 	}
 
 	/**
@@ -672,32 +695,36 @@
 		aria-labelledby="ride-hero-heading"
 	>
 		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			class="border-primary-500 flex flex-col justify-between gap-3 border-l-4 px-4 py-3.5 sm:gap-5 sm:px-10 sm:py-6 lg:gap-6 lg:px-12 lg:py-10"
 		>
-			<div class="flex flex-col gap-3">
+			<div class="flex flex-col gap-1.5 sm:gap-2.5 lg:gap-3">
 				<p
-					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
+					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-bold tracking-[0.2em] uppercase sm:gap-x-3 sm:text-xs sm:tracking-[0.22em]"
 				>
-					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+					<span class="bg-tertiary-500 h-2 w-2 sm:h-2.5 sm:w-2.5" aria-hidden="true"></span>
 					<span>Community rides</span>
 				</p>
 
 				<h1
 					id="ride-hero-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					class="text-surface-50! m-0 text-[1.45rem] leading-[1.04] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-4xl lg:text-5xl lg:leading-[0.94]"
 				>
 					Find a ride worth <span class="text-primary-500">showing up for.</span>
 				</h1>
-				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
+				<p
+					class="text-surface-300 m-0 line-clamp-2 max-w-xl text-xs leading-snug font-medium text-balance sm:line-clamp-none sm:text-base"
+				>
 					Discover public rides, recurring series, and group-hosted events—then help keep the rides
 					your community loves accurate and welcoming.
 				</p>
 			</div>
 
-			<div class="border-surface-800 flex flex-wrap items-center gap-4 border-t pt-5">
+			<div
+				class="border-surface-800 flex flex-wrap items-center gap-3 pt-1 lg:gap-4 lg:border-t lg:pt-5"
+			>
 				<a
 					href="/ride/new"
-					class="group bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-2.5 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+					class="group bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline lg:gap-2.5 lg:px-7 lg:py-4 lg:text-sm"
 				>
 					<IconPlus class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span>Create ride</span>
@@ -708,7 +735,7 @@
 		{#if heroRide && heroImageUrl}
 			{@const heroTzBadge = rideTimezoneBadge(heroRide)}
 			<div
-				class="bg-surface-900 border-surface-800 relative min-h-[12rem] border-t-2 sm:min-h-[15rem] lg:min-h-0 lg:border-t-0 lg:border-l-2"
+				class="bg-surface-900 border-surface-800 relative hidden min-h-[12rem] border-l-2 lg:block lg:min-h-0"
 			>
 				<img
 					src={heroImageUrl}
@@ -756,52 +783,93 @@
 
 	<!-- DISCOVERY TOOLBAR -->
 	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12"
+		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 sm:px-10 sm:py-4 lg:px-12 lg:py-5"
 		aria-label="Search and filter rides"
 	>
-		<div class="flex flex-col gap-4">
-			<!-- Row 1: Keyword search + Country / Region / City + Clear filters -->
-			<div class="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1.25fr)_auto]">
-				<div
-					class="bg-surface-950 border-surface-500 focus-within:border-primary-500 flex min-h-11 min-w-0 border-2"
-				>
-					<input
-						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm"
-						type="text"
-						aria-label="Search rides"
-						bind:this={searchInputEl}
-						bind:value={search}
-						oninput={handleSearchInput}
-						onkeydown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault();
-								flushSearchSync();
-							}
-						}}
-						placeholder="Search by title, location, pace, discipline…"
-					/>
-					{#if search}
-						<button
-							type="button"
-							class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition"
-							onclick={clearSearch}
-							aria-label="Clear search"
-						>
-							<IconX class="h-4 w-4" />
-						</button>
-					{/if}
+		<div
+			class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-2.5 lg:grid-cols-12 lg:gap-4"
+		>
+			<!-- Keyword search -->
+			<div
+				class="bg-surface-950 border-surface-500 focus-within:border-primary-500 col-span-2 flex min-h-11 min-w-0 border-2 lg:col-span-12 {hasClearableScope
+					? 'xl:col-span-5'
+					: 'xl:col-span-6'}"
+			>
+				<input
+					class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm"
+					type="text"
+					aria-label="Search rides"
+					bind:this={searchInputEl}
+					bind:value={search}
+					oninput={handleSearchInput}
+					onkeydown={(event) => {
+						if (event.key === 'Enter') {
+							event.preventDefault();
+							flushSearchSync();
+						}
+					}}
+					placeholder="Search by title, location, pace, discipline…"
+				/>
+				{#if search}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center px-3.5 transition"
-						onclick={handleSearchButtonClick}
-						aria-label="Run ride search"
-						title="Run ride search"
+						class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition"
+						onclick={clearSearch}
+						aria-label="Clear search"
 					>
-						<IconSearch class="h-4 w-4" />
+						<IconX class="h-4 w-4" />
 					</button>
-				</div>
+				{/if}
+				<button
+					type="button"
+					class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center px-3.5 transition"
+					onclick={handleSearchButtonClick}
+					aria-label="Run ride search"
+					title="Run ride search"
+				>
+					<IconSearch class="h-4 w-4" />
+				</button>
+			</div>
 
-				<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+			<!-- Mobile Filters disclosure trigger (< lg) -->
+			<div class="flex flex-wrap items-center gap-2 lg:hidden">
+				<button
+					type="button"
+					class="bg-surface-950 border-surface-500 text-surface-50 hover:border-primary-500 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-2 px-2.5 py-2 text-[11px] font-black tracking-[0.12em] uppercase transition"
+					aria-expanded={mobileFiltersOpen}
+					aria-controls="ride-filter-accordion"
+					onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
+				>
+					<IconSlidersHorizontal class="text-primary-500 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span>Filters</span>
+					{#if secondaryFilterCount > 0}
+						<span
+							class="bg-tertiary-500 text-surface-950 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black tabular-nums"
+						>
+							{secondaryFilterCount}
+						</span>
+					{/if}
+					<IconChevronDown
+						class="text-surface-300 h-3.5 w-3.5 shrink-0 transition-transform {mobileFiltersOpen
+							? 'rotate-180'
+							: ''}"
+						aria-hidden="true"
+					/>
+				</button>
+			</div>
+
+			<!-- Secondary filter controls: inline accordion below lg, always open at lg+ -->
+			<div
+				id="ride-filter-accordion"
+				class="{mobileFiltersOpen
+					? 'border-surface-800 order-last col-span-2 flex flex-col gap-3 border-t pt-3'
+					: 'hidden'} lg:contents"
+			>
+				<div
+					class="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:col-span-12 {hasClearableScope
+						? 'xl:col-span-5'
+						: 'xl:col-span-6'}"
+				>
 					<select
 						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.35rem_center] py-2 pr-7 pl-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs"
 						aria-label="Country"
@@ -871,113 +939,100 @@
 					/>
 				</div>
 
-				{#if hasClearableScope}
-					<button
-						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
-						onclick={clearFilters}
+				<!-- Active club filter bar -->
+				{#if activeHostGroup}
+					<div
+						class="border-secondary-500 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-t-4 px-4 py-2.5 lg:col-span-12"
+						role="group"
+						aria-label="Active club filter"
 					>
-						<IconX class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Clear filters</span>
-					</button>
-				{/if}
-			</div>
-
-			<!-- Active club filter bar -->
-			{#if activeHostGroup}
-				<div
-					class="border-secondary-500 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-t-4 px-4 py-2.5"
-					role="group"
-					aria-label="Active club filter"
-				>
-					<div class="flex min-w-0 flex-wrap items-center gap-2 text-xs font-bold uppercase">
-						<span class="text-primary-500 tracking-[0.18em]">Riding with</span>
-						{#if activeHostGroup.slug}
-							<a
-								href={`/groups/${encodeURIComponent(activeHostGroup.slug)}`}
-								class="text-surface-50 hover:text-primary-500 inline-flex min-h-11 items-center font-black underline decoration-2 underline-offset-4"
-							>
-								{activeHostGroup.name}
-							</a>
-						{:else}
-							<span class="text-surface-50 font-black">{activeHostGroup.name}</span>
-						{/if}
+						<div class="flex min-w-0 flex-wrap items-center gap-2 text-xs font-bold uppercase">
+							<span class="text-primary-500 tracking-[0.18em]">Riding with</span>
+							{#if activeHostGroup.slug}
+								<a
+									href={`/groups/${encodeURIComponent(activeHostGroup.slug)}`}
+									class="text-surface-50 hover:text-primary-500 inline-flex min-h-11 items-center font-black underline decoration-2 underline-offset-4"
+								>
+									{activeHostGroup.name}
+								</a>
+							{:else}
+								<span class="text-surface-50 font-black">{activeHostGroup.name}</span>
+							{/if}
+						</div>
+						<button
+							type="button"
+							class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+							onclick={clearHostGroup}
+						>
+							<IconX class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Remove club<span class="sr-only">: {activeHostGroup.name}</span></span>
+						</button>
 					</div>
-					<button
-						type="button"
-						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
-						onclick={clearHostGroup}
-					>
-						<IconX class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Remove club<span class="sr-only">: {activeHostGroup.name}</span></span>
-					</button>
-				</div>
-			{/if}
+				{/if}
 
-			<!-- Proximity & Sort Scope Controls -->
-			{#if showScopeControls}
-				<div
-					class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-2.5"
-					role="group"
-					aria-label="Directory scope and sort"
-				>
-					<span
-						class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.16em] uppercase"
+				<!-- Proximity & Sort Scope Controls -->
+				{#if showScopeControls}
+					<div
+						class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-2.5 lg:col-span-12"
+						role="group"
+						aria-label="Directory scope and sort"
 					>
-						<IconMapPin class="text-primary-500 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-						{#if data?.proximityActive}
-							Near {data.proximityLabel || 'you'}
-						{:else if data?.proximityFallback}
-							No local rides{data?.proximityLabel ? ` near ${data.proximityLabel}` : ''} — showing nationwide
-						{:else if sort === 'name'}
-							Sorted alphabetically (A–Z)
-						{:else}
-							Nationwide · Soonest first
-						{/if}
-					</span>
+						<span
+							class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.16em] uppercase"
+						>
+							<IconMapPin class="text-primary-500 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							{#if data?.proximityActive}
+								Near {data.proximityLabel || 'you'}
+							{:else if data?.proximityFallback}
+								No local rides{data?.proximityLabel ? ` near ${data.proximityLabel}` : ''} — showing nationwide
+							{:else if sort === 'name'}
+								Sorted alphabetically (A–Z)
+							{:else}
+								Nationwide · Soonest first
+							{/if}
+						</span>
 
-					<div class="flex flex-wrap items-center gap-2">
-						{#if data?.visitorHasLocalScope && !data?.proximityFallback}
+						<div class="flex flex-wrap items-center gap-2">
+							{#if data?.visitorHasLocalScope && !data?.proximityFallback}
+								<button
+									type="button"
+									aria-pressed={Boolean(data?.proximityActive)}
+									class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {data?.proximityActive
+										? 'bg-primary-500 text-surface-950 border-primary-500'
+										: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
+									onclick={() => setScopeMode('proximity')}
+								>
+									{data?.proximityLabel ? `Near ${data.proximityLabel}` : 'Nearby'}
+								</button>
+							{/if}
 							<button
 								type="button"
-								aria-pressed={Boolean(data?.proximityActive)}
-								class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {data?.proximityActive
+								aria-pressed={!data?.proximityActive && sort !== 'name'}
+								class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {!data?.proximityActive &&
+								sort !== 'name'
 									? 'bg-primary-500 text-surface-950 border-primary-500'
 									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
-								onclick={() => setScopeMode('proximity')}
+								onclick={() => setScopeMode('date')}
 							>
-								{data?.proximityLabel ? `Near ${data.proximityLabel}` : 'Nearby'}
+								{data?.visitorHasLocalScope ? 'Nationwide' : 'Soonest'}
 							</button>
-						{/if}
-						<button
-							type="button"
-							aria-pressed={!data?.proximityActive && sort !== 'name'}
-							class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {!data?.proximityActive &&
-							sort !== 'name'
-								? 'bg-primary-500 text-surface-950 border-primary-500'
-								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
-							onclick={() => setScopeMode('date')}
-						>
-							{data?.visitorHasLocalScope ? 'Nationwide' : 'Soonest'}
-						</button>
-						<button
-							type="button"
-							aria-pressed={sort === 'name'}
-							class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {sort ===
-							'name'
-								? 'bg-primary-500 text-surface-950 border-primary-500'
-								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
-							onclick={() => setScopeMode('name')}
-						>
-							A–Z
-						</button>
+							<button
+								type="button"
+								aria-pressed={sort === 'name'}
+								class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {sort ===
+								'name'
+									? 'bg-primary-500 text-surface-950 border-primary-500'
+									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'}"
+								onclick={() => setScopeMode('name')}
+							>
+								A–Z
+							</button>
+						</div>
 					</div>
-				</div>
-			{/if}
+				{/if}
 
-			<!-- Row 2: Canonical Difficulty Chips + Single Result Count + View Switcher -->
-			<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-				<div class="flex flex-wrap gap-2">
+				<!-- Canonical Difficulty Chips -->
+				<div class="flex flex-wrap gap-2 lg:col-span-7">
 					<button
 						type="button"
 						class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition {selectedDifficulty ===
@@ -1013,60 +1068,68 @@
 						Needs Host
 					</button>
 				</div>
+			</div>
 
-				<div class="flex flex-wrap items-center justify-between gap-3 lg:justify-end">
-					<div>
-						<p
-							class="text-surface-300 m-0 text-xs font-bold tracking-[0.22em] uppercase tabular-nums"
-						>
-							{toolbarCountText}
-						</p>
-						<LiveStatusRegion
-							message={rideStatusMessage}
-							announceKey={rideFilterKey}
-							busy={navigating.to !== null}
-						/>
-					</div>
+			{#if hasClearableScope}
+				<button
+					type="button"
+					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 col-span-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition lg:col-span-12 xl:order-none xl:col-span-2 xl:col-start-11 xl:row-start-1"
+					onclick={clearFilters}
+				>
+					<IconX class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Clear filters</span>
+				</button>
+			{/if}
 
-					<div
-						class="border-surface-500 flex shrink-0 border-2"
-						role="group"
-						aria-label="View mode"
+			<!-- Single Result Count + View Switcher -->
+			<div class="flex min-w-0 flex-wrap items-center justify-end gap-2 lg:col-span-5 lg:gap-3">
+				<div class="min-w-0">
+					<p
+						class="text-surface-300 m-0 text-[11px] font-bold tracking-[0.12em] uppercase tabular-nums sm:text-xs sm:tracking-[0.22em]"
 					>
-						<button
-							type="button"
-							class="min-h-11 min-w-11 cursor-pointer px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition {view ===
-							'list'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
-							aria-pressed={view === 'list'}
-							onclick={() => selectView('list')}
-						>
-							List
-						</button>
-						<button
-							type="button"
-							class="border-surface-500 min-h-11 min-w-11 cursor-pointer border-l-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition {view ===
-							'calendar'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
-							aria-pressed={view === 'calendar'}
-							onclick={() => selectView('calendar')}
-						>
-							Calendar
-						</button>
-						<button
-							type="button"
-							class="border-surface-500 min-h-11 min-w-11 cursor-pointer border-l-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition {view ===
-							'map'
-								? 'bg-primary-500 text-surface-950'
-								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
-							aria-pressed={view === 'map'}
-							onclick={() => selectView('map')}
-						>
-							Map
-						</button>
-					</div>
+						{toolbarCountText}
+					</p>
+					<LiveStatusRegion
+						message={rideStatusMessage}
+						announceKey={rideFilterKey}
+						busy={navigating.to !== null}
+					/>
+				</div>
+
+				<div class="border-surface-500 flex shrink-0 border-2" role="group" aria-label="View mode">
+					<button
+						type="button"
+						class="min-h-11 min-w-11 cursor-pointer px-2.5 py-2 text-[11px] font-black tracking-[0.08em] uppercase transition sm:px-4 sm:text-xs sm:tracking-[0.16em] {view ===
+						'list'
+							? 'bg-primary-500 text-surface-950'
+							: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+						aria-pressed={view === 'list'}
+						onclick={() => selectView('list')}
+					>
+						List
+					</button>
+					<button
+						type="button"
+						class="border-surface-500 min-h-11 min-w-11 cursor-pointer border-l-2 px-2.5 py-2 text-[11px] font-black tracking-[0.08em] uppercase transition sm:px-4 sm:text-xs sm:tracking-[0.16em] {view ===
+						'calendar'
+							? 'bg-primary-500 text-surface-950'
+							: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+						aria-pressed={view === 'calendar'}
+						onclick={() => selectView('calendar')}
+					>
+						Calendar
+					</button>
+					<button
+						type="button"
+						class="border-surface-500 min-h-11 min-w-11 cursor-pointer border-l-2 px-2.5 py-2 text-[11px] font-black tracking-[0.08em] uppercase transition sm:px-4 sm:text-xs sm:tracking-[0.16em] {view ===
+						'map'
+							? 'bg-primary-500 text-surface-950'
+							: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+						aria-pressed={view === 'map'}
+						onclick={() => selectView('map')}
+					>
+						Map
+					</button>
 				</div>
 			</div>
 		</div>
@@ -1075,7 +1138,7 @@
 	<!-- RIDE LISTING DIRECTORY -->
 	<section
 		id="ride-list"
-		class="bg-surface-950 text-surface-50 flex scroll-mt-[var(--app-header-height)] flex-col gap-6 px-6 py-6 sm:px-10 lg:px-12"
+		class="bg-surface-950 text-surface-50 flex scroll-mt-[var(--app-header-height)] flex-col gap-6 px-4 py-3 sm:px-10 sm:py-5 lg:px-12 lg:py-6"
 		bind:this={rideListEl}
 		aria-labelledby="directory-heading"
 	>
