@@ -2920,7 +2920,7 @@
 										<button
 											type="submit"
 											data-testid="guest-magic-link-submit"
-											class="btn preset-filled-primary-500 w-full px-4 py-4 text-center whitespace-normal sm:px-7"
+											class="btn preset-filled-primary-500 w-full px-3 py-4 text-center text-xs whitespace-normal sm:px-7 sm:text-base"
 											disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 										>
 											{#if guestMagicLinkBusy}
@@ -3252,7 +3252,7 @@
 		max-width: 72rem;
 		min-width: 0;
 		margin: 0 auto;
-		padding: 1rem;
+		padding: 0.5rem 0 1.5rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
@@ -3456,8 +3456,14 @@
 		display: flex;
 		align-items: center;
 		gap: 1rem;
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		border-bottom: 1px solid color-mix(in oklab, var(--color-surface-500) 12%, transparent);
+	}
+
+	@media (min-width: 640px) {
+		.section-header {
+			padding: 1.25rem;
+		}
 	}
 
 	.section-header.compact {
@@ -3848,10 +3854,16 @@
 
 	/* ── Join Card ── */
 	.join-content {
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;
+	}
+
+	@media (min-width: 640px) {
+		.join-content {
+			padding: 1.25rem;
+		}
 	}
 
 	.summary-box {
@@ -4550,7 +4562,7 @@
 	}
 
 	.handoff-main {
-		padding: 1.5rem;
+		padding: 1.5rem 0.75rem;
 	}
 
 	@media (min-width: 640px) {
@@ -4599,8 +4611,8 @@
 	.handoff-destination-row {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
-		padding: 0.75rem 1rem;
+		gap: 0.125rem;
+		padding: 0.5rem 1rem;
 		margin-bottom: 1.5rem;
 		border: 1px solid var(--color-surface-700);
 		background: var(--color-surface-950);
@@ -4625,6 +4637,11 @@
 	}
 
 	.handoff-destination-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		max-width: 100%;
+		padding: 0.5rem 0;
 		font-size: 0.875rem;
 		font-weight: 700;
 		color: var(--color-primary-500);
