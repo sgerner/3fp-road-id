@@ -424,6 +424,20 @@ jobs:
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: node scripts/test-db.mjs --start-only
+      - name: Capture local Supabase container diagnostics
+        if: failure()
+        run: |
+          echo "=== Local Supabase containers (3fp-road-id) ==="
+          docker ps -a --filter "label=com.supabase.cli.project=3fp-road-id" || true
+          mapfile -t supabase_containers < <(
+            docker ps -a --filter "label=com.supabase.cli.project=3fp-road-id" --format '{{.Names}}' 2>/dev/null || true
+          )
+          for container in "${supabase_containers[@]}"; do
+            if [ -n "$container" ]; then
+              echo "=== docker logs: ${container} ==="
+              docker logs --tail 200 "$container" 2>&1 || true
+            fi
+          done
       - name: Save Supabase Docker images
         if: steps.supabase-images-cache.outputs.cache-hit != 'true'
         run: |
