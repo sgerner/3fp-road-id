@@ -28,7 +28,17 @@ export function resolveTurnstileSize(element) {
 		: 'flexible';
 }
 
-let loadPromise;
+/**
+ * @param {any} timeoutMs
+ * @returns {number}
+ */
+function normalizeTimeoutMs(timeoutMs) {
+	const numericTimeoutMs = Number(timeoutMs);
+	return Number.isFinite(numericTimeoutMs) ? Math.max(0, numericTimeoutMs) : TURNSTILE_TIMEOUT_MS;
+}
+
+/** @type {{ promise: Promise<any>, deadline: number, extendDeadline: (nextDeadline: number) => void, timeoutNow: () => void } | undefined} */
+let activeLoad;
 
 /**
  * @param {any} script
@@ -42,9 +52,34 @@ function removeScriptNode(script) {
 	}
 }
 
-function appendScript() {
-	return new Promise((resolve, reject) => {
+/**
+ * @param {number} [timeoutMs]
+ * @returns {{ promise: Promise<any>, extendDeadline: (nextDeadline: number) => void, timeoutNow: () => void }}
+ */
+function appendScript(timeoutMs = TURNSTILE_TIMEOUT_MS) {
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let timeoutId;
+	let settled = false;
+	/** @type {(() => void) | null} */
+	let handleTimeout = null;
+
+	/**
+	 * @param {number} nextDeadline
+	 */
+	const extendDeadline = (nextDeadline) => {
+		if (settled || !handleTimeout) return;
+		clearTimeout(timeoutId);
+		timeoutId = setTimeout(handleTimeout, Math.max(0, nextDeadline - Date.now()));
+	};
+
+	const timeoutNow = () => {
+		if (settled || !handleTimeout) return;
+		handleTimeout();
+	};
+
+	const promise = new Promise((resolve, reject) => {
 		if (typeof document === 'undefined') {
+			settled = true;
 			resolve(null);
 			return;
 		}
@@ -53,36 +88,49 @@ function appendScript() {
 		);
 		if (existing) {
 			if (window.turnstile) {
+				settled = true;
 				resolve(window.turnstile);
 				return;
 			}
 			if (existing.dataset?.turnstileLoading === 'true') {
-				existing.addEventListener(
-					'load',
-					() => {
-						if (existing.dataset) {
-							delete existing.dataset.turnstileLoading;
-						}
-						if (window.turnstile) {
-							resolve(window.turnstile);
-							return;
-						}
-						removeScriptNode(existing);
-						reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
-					},
-					{ once: true }
-				);
-				existing.addEventListener(
-					'error',
-					(event) => {
-						if (existing.dataset) {
-							delete existing.dataset.turnstileLoading;
-						}
-						removeScriptNode(existing);
-						reject(event);
-					},
-					{ once: true }
-				);
+				const cleanup = () => {
+					clearTimeout(timeoutId);
+					if (typeof existing.removeEventListener === 'function') {
+						existing.removeEventListener('load', onLoad);
+						existing.removeEventListener('error', onError);
+					}
+					if (existing.dataset) {
+						delete existing.dataset.turnstileLoading;
+					}
+				};
+				const onLoad = () => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					if (window.turnstile) {
+						resolve(window.turnstile);
+						return;
+					}
+					removeScriptNode(existing);
+					reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
+				};
+				const onError = (/** @type {any} */ event) => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					removeScriptNode(existing);
+					reject(event);
+				};
+				handleTimeout = () => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					removeScriptNode(existing);
+					reject(new Error('Cloudflare Turnstile script load timed out'));
+				};
+				existing.addEventListener('load', onLoad, { once: true });
+				existing.addEventListener('error', onError, { once: true });
+				timeoutId = setTimeout(handleTimeout, timeoutMs);
 				return;
 			}
 			removeScriptNode(existing);
@@ -93,10 +141,18 @@ function appendScript() {
 		script.defer = true;
 		script.dataset.turnstile = 'true';
 		script.dataset.turnstileLoading = 'true';
-		script.onload = () => {
+		const cleanup = () => {
+			clearTimeout(timeoutId);
+			script.onload = null;
+			script.onerror = null;
 			if (script.dataset) {
 				delete script.dataset.turnstileLoading;
 			}
+		};
+		script.onload = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
 			if (window.turnstile) {
 				resolve(window.turnstile);
 				return;
@@ -105,34 +161,68 @@ function appendScript() {
 			reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
 		};
 		script.onerror = (event) => {
-			if (script.dataset) {
-				delete script.dataset.turnstileLoading;
-			}
+			if (settled) return;
+			settled = true;
+			cleanup();
 			removeScriptNode(script);
 			reject(event);
 		};
+		handleTimeout = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			removeScriptNode(script);
+			reject(new Error('Cloudflare Turnstile script load timed out'));
+		};
 		document.head.appendChild(script);
+		if (!settled) {
+			timeoutId = setTimeout(handleTimeout, timeoutMs);
+		}
 	});
+
+	return { promise, extendDeadline, timeoutNow };
 }
 
-export async function loadTurnstile() {
+/**
+ * @param {{ timeoutMs?: number }} [options]
+ */
+export async function loadTurnstile({ timeoutMs = TURNSTILE_TIMEOUT_MS } = {}) {
 	if (typeof window === 'undefined') return null;
 	if (window.turnstile) return window.turnstile;
-	if (!loadPromise) {
-		const pending = appendScript()
-			.then((turnstile) => turnstile || null)
-			.catch((error) => {
-				console.error('Failed to load Cloudflare Turnstile:', error);
-				return null;
-			})
-			.finally(() => {
-				if (loadPromise === pending) {
-					loadPromise = undefined;
-				}
-			});
-		loadPromise = pending;
+	const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+	const now = Date.now();
+	if (activeLoad && now >= activeLoad.deadline) {
+		activeLoad.timeoutNow();
+		activeLoad = undefined;
 	}
-	return loadPromise;
+	const requestedDeadline = now + effectiveTimeoutMs;
+	if (activeLoad) {
+		if (requestedDeadline > activeLoad.deadline) {
+			activeLoad.deadline = requestedDeadline;
+			activeLoad.extendDeadline(requestedDeadline);
+		}
+		return activeLoad.promise;
+	}
+	const { promise: scriptPromise, extendDeadline, timeoutNow } = appendScript(effectiveTimeoutMs);
+	const currentLoad = {
+		deadline: requestedDeadline,
+		extendDeadline,
+		timeoutNow,
+		promise: /** @type {Promise<any>} */ (Promise.resolve(null))
+	};
+	currentLoad.promise = scriptPromise
+		.then((turnstile) => turnstile || null)
+		.catch((error) => {
+			console.error('Failed to load Cloudflare Turnstile:', error);
+			return null;
+		})
+		.finally(() => {
+			if (activeLoad === currentLoad) {
+				activeLoad = undefined;
+			}
+		});
+	activeLoad = currentLoad;
+	return currentLoad.promise;
 }
 
 /**
@@ -154,10 +244,7 @@ export async function requestTurnstileToken(
 ) {
 	if (!sitekey || signal?.aborted || !element?.isConnected) return null;
 
-	const numericTimeoutMs = Number(timeoutMs);
-	const effectiveTimeoutMs = Number.isFinite(numericTimeoutMs)
-		? Math.max(0, numericTimeoutMs)
-		: TURNSTILE_TIMEOUT_MS;
+	const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
 	const deadline = Date.now() + effectiveTimeoutMs;
 
 	/** @type {any} */
@@ -183,15 +270,17 @@ export async function requestTurnstileToken(
 				signal.addEventListener('abort', abortHandler, { once: true });
 			}
 
-			timeout = setTimeout(() => finish(null), effectiveTimeoutMs);
-
 			let loadResult;
 			try {
-				loadResult = loadTurnstileImpl();
+				loadResult = loadTurnstileImpl({ timeoutMs: effectiveTimeoutMs });
 			} catch (error) {
 				console.error('Failed to load Cloudflare Turnstile:', error);
 				finish(null);
 				return;
+			}
+
+			if (!settled) {
+				timeout = setTimeout(() => finish(null), Math.max(0, deadline - Date.now()));
 			}
 
 			Promise.resolve(loadResult)

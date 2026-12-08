@@ -431,6 +431,14 @@ function createTurnstileDomStub() {
 			addEventListener(type, fn, options = {}) {
 				listeners[type]?.push({ fn, once: Boolean(options?.once) });
 			},
+			/**
+			 * @param {'load' | 'error'} type
+			 * @param {(event?: any) => void} fn
+			 */
+			removeEventListener(type, fn) {
+				if (!listeners[type]) return;
+				listeners[type] = listeners[type].filter((entry) => entry.fn !== fn);
+			},
 			remove() {
 				if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
 					node.parentNode.removeChild(node);
@@ -616,6 +624,33 @@ test('loadTurnstile removes failed or stale script nodes, retries with a fresh s
 		assert.equal(res1, api);
 		assert.equal(res2, api);
 	});
+
+	// 5. Script load that never settles times out, clears the shared promise, discards the stale script, and retries cleanly.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const timedOutAttempt = loadTurnstile({ timeoutMs: 25 });
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, 'true');
+
+		assert.equal(await timedOutAttempt, null);
+		assert.equal(head.children.length, 0);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, undefined);
+
+		// Late events on the discarded script should be ignored.
+		createdScripts[0].dispatchLoad();
+		assert.equal(head.children.length, 0);
+
+		const { api } = createFakeCloudflareTurnstile();
+		const retryAttempt = loadTurnstile({ timeoutMs: 500 });
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[1]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		assert.equal(await retryAttempt, api);
+		assert.equal(createdScripts[1].dataset.turnstileLoading, undefined);
+	});
 });
 
 test('requestTurnstileToken enforces abort and timeout bounds during script loading without canceling concurrent callers', async () => {
@@ -736,4 +771,60 @@ test('requestTurnstileToken enforces abort and timeout bounds during script load
 		assert.equal(gate.state.busy, false);
 		assert.equal(gate.state.error, '');
 	}
+
+	// 5. Defensive retry regression: shared loadTurnstile discards a hung mocked script on timeout and succeeds on retry.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const slot = { isConnected: true };
+
+		// First attempt uses a mocked script that never fires load or error and times out.
+		const firstToken = await requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 25
+		});
+		assert.equal(firstToken, null);
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 0);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, undefined);
+
+		// Immediate retry mounts a fresh script that loads successfully.
+		const retryPromise = requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 500
+		});
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[1]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		const retryToken = await retryPromise;
+		assert.match(String(retryToken), /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(api.widgets.size, 0);
+	});
+
+	// 6. Concurrent callers with different timeouts extend the shared script deadline instead of discarding it early.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const slot1 = { isConnected: true };
+		const slot2 = { isConnected: true };
+
+		const shortReq = requestTurnstileToken(slot1, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 25
+		});
+		const longReq = requestTurnstileToken(slot2, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 500
+		});
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+
+		// Short caller times out, while the shared script stays mounted for the longer caller.
+		assert.equal(await shortReq, null);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[0]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[0].dispatchLoad();
+		const longToken = await longReq;
+		assert.match(String(longToken), /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(api.widgets.size, 0);
+	});
 });
