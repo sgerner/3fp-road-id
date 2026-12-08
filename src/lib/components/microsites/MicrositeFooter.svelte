@@ -1,6 +1,7 @@
 <script>
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities.js';
 
 	/** @type {{ site?: Record<string, any> | null; basePath?: string }} */
 	let { site = null, basePath = undefined } = $props();
@@ -9,16 +10,42 @@
 	const group = $derived(site?.group ?? null);
 	/** @type {any} */
 	const config = $derived(site?.siteConfig ?? null);
+	/** @type {any} */
+	const capabilities = $derived(deriveMicrositeCapabilities(site));
 	/** @type {string} */
 	const resolvedBasePath = $derived(basePath ?? site?.basePath ?? '');
 	/** @type {boolean} */
 	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
 	/** @type {boolean} */
-	const isTbagSite = $derived(config?.site_variant === 'tbag');
+	const isTbagSite = $derived(
+		config?.site_variant === 'tbag' ||
+			group?.slug === 'tempe-bicycle-action-group' ||
+			group?.slug === 'tbag'
+	);
+	/** @type {boolean} */
+	const isFlagshipSite = $derived(isAdvocacySite || isTbagSite);
+	/** @type {string} */
+	const clubName = $derived(config?.site_title || group?.name || 'This organization');
+	/** @type {string} */
+	const directoryProfileHref = $derived(
+		!isFlagshipSite && group?.slug && capabilities.isGroupPublished
+			? capabilities.groupProfileHref
+			: ''
+	);
+	/** @type {string} */
+	const claimGroupHref = $derived(
+		!isFlagshipSite && !capabilities.isClaimed && capabilities.isGroupPublished
+			? capabilities.claimGroupHref
+			: ''
+	);
+	/** @type {boolean} */
+	const showUnclaimedBridge = $derived(
+		Boolean(!isFlagshipSite && !capabilities.isClaimed && claimGroupHref)
+	);
 </script>
 
 <footer class="site-footer">
-	{#if isAdvocacySite || isTbagSite}
+	{#if isFlagshipSite}
 		<div class="footer-community-bridge">
 			<div class="footer-community-copy">
 				{#if isAdvocacySite}
@@ -47,6 +74,22 @@
 				<IconExternalLink class="h-4 w-4" />
 			</a>
 		</div>
+	{:else if showUnclaimedBridge}
+		<div class="footer-community-bridge footer-claim-bridge">
+			<div class="footer-community-copy">
+				<p class="footer-community-label">Unclaimed directory microsite</p>
+				<h2>Organize {clubName} on 3fp.org?</h2>
+				<p>Claim this free listing to post rides, manage members, and customize this page.</p>
+			</div>
+			<div class="footer-claim-actions">
+				<a href={claimGroupHref} class="footer-community-button">Claim this group</a>
+				{#if directoryProfileHref}
+					<a href={directoryProfileHref} class="footer-community-button-secondary"
+						>View directory profile</a
+					>
+				{/if}
+			</div>
+		</div>
 	{/if}
 	{#if config?.footer_blurb}
 		<AutoLinkText
@@ -57,11 +100,19 @@
 		/>
 	{/if}
 	<p class="footer-powered">
-		{config?.site_title || group?.name || 'This organization'} is part of the 3fp.org community.
-		{#if !(isAdvocacySite || isTbagSite)}
-			<a href="https://3fp.org" target="_blank" rel="noopener noreferrer" class="footer-brand"
-				>Explore the community</a
-			>
+		{clubName} is part of the 3fp.org community.
+		{#if !isFlagshipSite}
+			{#if directoryProfileHref}
+				<a href={directoryProfileHref} class="footer-brand">View directory profile</a>
+				{#if showUnclaimedBridge}
+					<span aria-hidden="true" class="footer-powered-sep">·</span>
+					<a href={claimGroupHref} class="footer-brand">Claim this group</a>
+				{/if}
+			{:else}
+				<a href="https://3fp.org" target="_blank" rel="noopener noreferrer" class="footer-brand"
+					>Explore the community</a
+				>
+			{/if}
 		{/if}
 	</p>
 </footer>
@@ -156,9 +207,73 @@
 		transform: translateY(-1px);
 	}
 
+	.footer-claim-bridge {
+		background: #134e4a;
+		border-color: rgb(196 211 45 / 0.34);
+		padding: clamp(1.25rem, 2.5vw, 1.75rem) clamp(1.25rem, 3vw, 2rem);
+		gap: 1.5rem;
+	}
+
+	.footer-claim-bridge .footer-community-copy h2 {
+		font-size: clamp(1.2rem, 2.2vw, 1.5rem);
+		line-height: 1.2;
+		letter-spacing: -0.02em;
+	}
+
+	.footer-claim-bridge .footer-community-copy > p:last-child {
+		margin-top: 0.45rem;
+		color: rgb(255 255 255 / 0.88);
+		font-size: 0.925rem;
+		line-height: 1.55;
+	}
+
+	.footer-claim-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.625rem;
+		flex-shrink: 0;
+	}
+
+	.footer-community-button-secondary {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		gap: 0.5rem;
+		min-height: 2.75rem;
+		padding: 0.7rem 1rem;
+		border: 1px solid rgb(255 255 255 / 0.48);
+		border-radius: 0.45rem;
+		background: transparent;
+		color: #ffffff;
+		font-size: 0.9rem;
+		font-weight: 750;
+		text-decoration: none;
+		transition:
+			background-color 160ms ease,
+			border-color 160ms ease,
+			transform 160ms ease;
+	}
+
+	.footer-community-button-secondary:hover {
+		background: rgb(255 255 255 / 0.12);
+		border-color: #ffffff;
+		transform: translateY(-1px);
+	}
+
+	.footer-powered-sep {
+		margin: 0 0.35rem;
+	}
+
 	:global([data-color-mode='dark']) .footer-community-bridge {
 		border-color: rgb(196 211 45 / 0.34);
 		background: #103341;
+	}
+
+	:global([data-color-mode='dark']) .footer-claim-bridge {
+		border-color: rgb(196 211 45 / 0.36);
+		background: #0d3835;
 	}
 
 	.site-footer :global(.footer-blurb) {

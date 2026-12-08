@@ -763,9 +763,21 @@
 			return !normalized || !heroActionHrefs.has(normalized);
 		})
 	);
+	const showContactDirectoryProfileRow = $derived(
+		Boolean(
+			group?.slug &&
+			capabilities.isGroupPublished &&
+			capabilities.groupProfileHref &&
+			!isAdvocacySite &&
+			!isTbagSite
+		)
+	);
+	const hasVisibleContactBlockLinks = $derived(
+		displayedContactLinks.length > 0 || showContactDirectoryProfileRow
+	);
 	const hasVisibleContactSection = $derived(
 		pageBlocks.some((candidate) => candidate?.type === 'contact' && candidate.enabled !== false) &&
-			displayedContactLinks.length > 0
+			hasVisibleContactBlockLinks
 	);
 	const showAboutFactsContactCells = $derived(!hasVisibleContactSection);
 	const firstEmailSignupBlockIndex = $derived(
@@ -1945,7 +1957,7 @@ DONATE — Quick donation widget (optional)
 			<!-- ═══════════════════════════════════════════════════════════
 NEW RIDER NOTE — Helpful for newcomers (optional)
 ═══════════════════════════════════════════════════════════ -->
-		{:else if block.type === 'contact' && displayedContactLinks.length}
+		{:else if block.type === 'contact' && hasVisibleContactBlockLinks}
 			<section
 				class="contact-section"
 				id="contact"
@@ -1985,6 +1997,18 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 								<IconArrowRight class="contact-link-arrow" />
 							</a>
 						{/each}
+						{#if showContactDirectoryProfileRow}
+							<a href={capabilities.groupProfileHref} class="contact-link contact-link-directory">
+								<div class="contact-link-icon"><IconUsers class="h-4 w-4" /></div>
+								<div class="contact-link-text">
+									<span class="contact-link-label">3 Feet Please group profile</span>
+									<span class="contact-link-value"
+										>View {group?.name || config?.site_title || 'this group'} in the 3fp.org directory</span
+									>
+								</div>
+								<IconArrowRight class="contact-link-arrow" />
+							</a>
+						{/if}
 					</div>
 				</div>
 			</section>

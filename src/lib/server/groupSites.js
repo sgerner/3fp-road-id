@@ -1399,7 +1399,8 @@ async function loadGroupMicrositeUncached({
 		newsPosts,
 		membershipProgram: membership.program,
 		membershipTiers: membership.tiers,
-		donationEnabled
+		donationEnabled,
+		isHostMounted: Boolean(isHostMounted)
 	});
 	const assetScopeSite = { group, siteConfig, contactLinks, basePath, capabilities };
 	const assetBuckets = isTbagSite

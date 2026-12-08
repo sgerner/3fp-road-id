@@ -235,10 +235,41 @@ test('empty /assets, /gallery, and /join subroutes return HTTP 307 redirects to 
 		}
 	);
 
+	// Unclaimed published club with a directory profile can access /join (HTTP 200)
+	const unclaimedJoinResult = await joinMod?.load({
+		parent: async () => ({ site: emptyClubSite })
+	});
+	assert.equal(unclaimedJoinResult?.site, emptyClubSite);
+
+	// Unpublished club without contact links or follow options still redirects (HTTP 307)
+	const unpublishedEmptyClubSite = {
+		...emptyClubSite,
+		group: { ...emptyClubSite.group, is_published: false }
+	};
 	await assert.rejects(
 		() =>
 			joinMod?.load({
-				parent: async () => ({ site: emptyClubSite })
+				parent: async () => ({ site: unpublishedEmptyClubSite })
+			}),
+		(thrown) => {
+			assert.equal(/** @type {any} */ (thrown)?.status, 307);
+			assert.equal(/** @type {any} */ (thrown)?.location, '/restonbikeclubrestonva');
+			return true;
+		}
+	);
+
+	// Explicitly disabled join section still redirects (HTTP 307)
+	const joinDisabledClubSite = {
+		...emptyClubSite,
+		siteConfig: {
+			...emptyClubSite.siteConfig,
+			sections: { ...emptyClubSite.siteConfig.sections, join: false }
+		}
+	};
+	await assert.rejects(
+		() =>
+			joinMod?.load({
+				parent: async () => ({ site: joinDisabledClubSite })
 			}),
 		(thrown) => {
 			assert.equal(/** @type {any} */ (thrown)?.status, 307);
@@ -454,4 +485,182 @@ test('unclaimed club microsite hides lone desktop Home nav and renders Website, 
 		(renderedPage.body.match(/href="https:\/\/instagram\.com\/restonbikeclub"/g) || []).length,
 		1
 	);
+	assert.match(renderedPage.body, /href="\/groups\/reston-bike-club-reston-va"/);
+	assert.match(renderedPage.body, /3 Feet Please group profile/);
+});
+
+test('MicrositeFooter, home contact block, and /join render unclaimed profile and claim bridge while excluding claimed, unpublished, and flagship sites', async () => {
+	const footerMod = await vite?.ssrLoadModule(
+		'/src/lib/components/microsites/MicrositeFooter.svelte'
+	);
+	const pageMod = await vite?.ssrLoadModule('/src/routes/[siteSlug]/+page.svelte');
+	const joinPageMod = await vite?.ssrLoadModule('/src/routes/[siteSlug]/join/+page.svelte');
+
+	const clubGroup = {
+		slug: 'reston-bike-club-reston-va',
+		name: 'Reston Bike Club',
+		city: 'Reston',
+		state_region: 'VA',
+		is_published: true,
+		website_url: 'https://www.restonbikeclub.org/',
+		public_contact_email: 'admin@restonbikeclub.org'
+	};
+	const siteConfig = normalizeGroupSiteConfig(
+		{
+			site_title: 'Reston Bike Club',
+			sections: { join: true, news: true, gallery: true, contact: true }
+		},
+		{ group: clubGroup }
+	);
+	const unclaimedSite = {
+		basePath: '/restonbikeclubrestonva',
+		siteUrl: 'https://3fp.org/restonbikeclubrestonva',
+		isHostMounted: false,
+		group: clubGroup,
+		siteConfig,
+		contactLinks: [
+			{ key: 'website', href: 'https://www.restonbikeclub.org/', label: 'Website' },
+			{ key: 'email', href: 'mailto:admin@restonbikeclub.org', label: 'admin@restonbikeclub.org' }
+		],
+		trust: { isClaimed: false, ownerCount: 0 },
+		storyParagraphs: ['Community cycling club.'],
+		assetBuckets: [],
+		photoBucket: null,
+		newsPosts: [],
+		rides: [],
+		widgetRides: [],
+		volunteerEvents: [],
+		taxonomy: { audiences: [], disciplines: [], skills: [] }
+	};
+
+	// 1. Unclaimed published microsite footer renders bridge banner + directory/claim links
+	const unclaimedFooter = renderSsr(footerMod?.default, {
+		props: { site: unclaimedSite }
+	});
+	assert.match(unclaimedFooter.body, /footer-claim-bridge/);
+	assert.match(unclaimedFooter.body, /View directory profile/);
+	assert.match(unclaimedFooter.body, /Claim this group/);
+	assert.match(unclaimedFooter.body, /href="\/groups\/reston-bike-club-reston-va"/);
+	assert.match(
+		unclaimedFooter.body,
+		/href="\/groups\/reston-bike-club-reston-va\?claim=1#claim-heading"/
+	);
+	assert.doesNotMatch(unclaimedFooter.body, /Explore the community/);
+
+	// 2. Host-mounted (custom domain) unclaimed microsite resolves canonical https://3fp.org links
+	const customDomainFooter = renderSsr(footerMod?.default, {
+		props: { site: { ...unclaimedSite, isHostMounted: true, basePath: '' } }
+	});
+	assert.match(
+		customDomainFooter.body,
+		/href="https:\/\/3fp\.org\/groups\/reston-bike-club-reston-va"/
+	);
+	assert.match(
+		customDomainFooter.body,
+		/href="https:\/\/3fp\.org\/groups\/reston-bike-club-reston-va\?claim=1#claim-heading"/
+	);
+
+	// 3. Claimed published microsite footer links to group profile without claim bridge
+	const claimedSite = {
+		...unclaimedSite,
+		trust: { isClaimed: true, ownerCount: 1 }
+	};
+	const claimedFooter = renderSsr(footerMod?.default, {
+		props: { site: claimedSite }
+	});
+	assert.doesNotMatch(claimedFooter.body, /footer-claim-bridge/);
+	assert.doesNotMatch(claimedFooter.body, /Claim this group/);
+	assert.match(claimedFooter.body, /href="\/groups\/reston-bike-club-reston-va"/);
+	assert.match(claimedFooter.body, /View directory profile/);
+
+	// 4. Unpublished microsite omits claim bridge and group profile link
+	const unpublishedSite = {
+		...unclaimedSite,
+		group: { ...clubGroup, is_published: false }
+	};
+	const unpublishedFooter = renderSsr(footerMod?.default, {
+		props: { site: unpublishedSite }
+	});
+	assert.doesNotMatch(unpublishedFooter.body, /footer-claim-bridge/);
+	assert.doesNotMatch(unpublishedFooter.body, /Claim this group/);
+	assert.doesNotMatch(unpublishedFooter.body, /\/groups\/reston-bike-club-reston-va/);
+
+	// 5. Flagship sites (3-feet-please and tbag) omit unclaimed claim bridge
+	const advocacyFooter = renderSsr(footerMod?.default, {
+		props: {
+			site: {
+				...unclaimedSite,
+				group: { slug: '3-feet-please', name: '3 Feet Please', is_published: true },
+				siteConfig: buildThreeFeetPleaseSite({
+					group: { slug: '3-feet-please', name: '3 Feet Please' }
+				})
+			}
+		}
+	});
+	assert.doesNotMatch(advocacyFooter.body, /footer-claim-bridge/);
+	assert.doesNotMatch(advocacyFooter.body, /Claim this group/);
+
+	const tbagConfig = buildTempeBicycleActionGroupSite({
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ'
+	});
+	const tbagFooter = renderSsr(footerMod?.default, {
+		props: {
+			site: {
+				...unclaimedSite,
+				group: {
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					is_published: true
+				},
+				siteConfig: tbagConfig
+			}
+		}
+	});
+	assert.doesNotMatch(tbagFooter.body, /footer-claim-bridge/);
+	assert.doesNotMatch(tbagFooter.body, /Claim this group/);
+
+	// 6. Unclaimed /join page renders directory profile and direct Claim this group action
+	mockPageState.url = new URL('https://3fp.org/restonbikeclubrestonva/join');
+	const unclaimedJoinHtml = renderSsr(joinPageMod?.default, {
+		props: { data: { site: unclaimedSite } }
+	});
+	assert.match(unclaimedJoinHtml.body, /Connect with Reston Bike Club/);
+	assert.match(unclaimedJoinHtml.body, /3 Feet Please group profile/);
+	assert.match(unclaimedJoinHtml.body, /href="\/groups\/reston-bike-club-reston-va"/);
+	assert.match(unclaimedJoinHtml.body, /Claim this group/);
+	assert.match(
+		unclaimedJoinHtml.body,
+		/href="\/groups\/reston-bike-club-reston-va\?claim=1#claim-heading"/
+	);
+
+	// 7. Claimed /join page omits Claim this group action
+	const claimedJoinHtml = renderSsr(joinPageMod?.default, {
+		props: { data: { site: claimedSite } }
+	});
+	assert.match(claimedJoinHtml.body, /3 Feet Please group profile/);
+	assert.doesNotMatch(claimedJoinHtml.body, /Claim this group/);
+
+	// 8. Flagship home contact block does not append 3 Feet Please group profile row
+	mockPageState.url = new URL('https://3fp.org/biketempe');
+	const tbagHomeHtml = renderSsr(pageMod?.default, {
+		props: {
+			data: {
+				site: {
+					...unclaimedSite,
+					basePath: '/biketempe',
+					group: {
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						is_published: true,
+						public_contact_email: 'info@biketempe.org'
+					},
+					siteConfig: tbagConfig
+				},
+				currentPage: tbagConfig.site_pages[0]
+			}
+		}
+	});
+	assert.doesNotMatch(tbagHomeHtml.body, /3 Feet Please group profile/);
 });
