@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 import prettier from 'prettier';
 import ts from 'typescript';
 import {
+	isFarinDeployPath,
+	isFarinRelevantPath,
 	parsePrePushUpdates,
 	partitionStagedFiles,
 	runPrePush
@@ -971,6 +973,52 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 	assert.equal(plan.runMigrationsCheck, true);
 	assert.equal(plan.runFarinCheck, true);
 
+	for (const relevantPath of [
+		'.dockerignore',
+		'ops/farin/compose.yaml',
+		'.github/workflows/ci.yml',
+		'.github/workflows/release.yaml',
+		'scripts/helper.sh',
+		'helper.sh',
+		'.githooks/pre-commit',
+		'.githooks/pre-push',
+		'scripts/check-farin.mjs'
+	]) {
+		assert.equal(
+			isFarinRelevantPath(relevantPath),
+			true,
+			`Expected isFarinRelevantPath("${relevantPath}") to be true`
+		);
+		const stagedPlan = partitionStagedFiles([relevantPath], [relevantPath]);
+		assert.equal(
+			stagedPlan.runFarinCheck,
+			true,
+			`Expected partitionStagedFiles to trigger runFarinCheck for "${relevantPath}"`
+		);
+	}
+
+	for (const deployPath of ['.dockerignore', 'ops/farin/compose.yaml']) {
+		assert.equal(isFarinDeployPath(deployPath), true);
+	}
+	for (const nonDeployPath of [
+		'.github/workflows/ci.yml',
+		'.github/workflows/release.yaml',
+		'scripts/helper.sh',
+		'.githooks/pre-commit',
+		'scripts/check-farin.mjs',
+		'README.md'
+	]) {
+		assert.equal(
+			isFarinDeployPath(nonDeployPath),
+			false,
+			`Expected isFarinDeployPath("${nonDeployPath}") to be false`
+		);
+	}
+
+	const unrelatedPlan = partitionStagedFiles(['README.md', 'src/lib/util.js'], ['README.md']);
+	assert.equal(unrelatedPlan.runFarinCheck, false);
+	assert.equal(unrelatedPlan.runMigrationsCheck, false);
+
 	const deleteStdin =
 		'(delete) 0000000000000000000000000000000000000000 refs/heads/old-branch 1111111111111111111111111111111111111111\n';
 	const parsedDeletes = parsePrePushUpdates(deleteStdin);
@@ -1007,4 +1055,93 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 		['run', 'check'],
 		['run', 'check:migrations']
 	]);
+
+	// Verify runPrePush scopes check:farin vs test:farin based on pushed commit diff paths.
+	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-pre-push-scope-'));
+	try {
+		/** @param {string[]} args */
+		const runGit = (args) => {
+			const res = spawnSync('git', args, { cwd: tempRoot, encoding: 'utf8' });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			return res.stdout.trim();
+		};
+		runGit(['init', '-b', 'main']);
+		runGit(['config', 'user.email', 'test@example.com']);
+		runGit(['config', 'user.name', 'Test User']);
+		writeFileSync(join(tempRoot, 'README.md'), '# init\n');
+		runGit(['add', 'README.md']);
+		runGit(['commit', '-m', 'init']);
+		const baseSha = runGit(['rev-parse', 'HEAD']);
+
+		/**
+		 * @param {string} relPath
+		 * @param {string} content
+		 * @returns {string[][]}
+		 */
+		const pushSingleFileEdit = (relPath, content) => {
+			runGit(['checkout', '-B', 'test-branch', baseSha]);
+			const fullPath = join(tempRoot, relPath);
+			mkdirSync(join(fullPath, '..'), { recursive: true });
+			writeFileSync(fullPath, content);
+			runGit(['add', relPath]);
+			runGit(['commit', '-m', `edit ${relPath}`]);
+			const headSha = runGit(['rev-parse', 'HEAD']);
+			/** @type {string[][]} */
+			const argsList = [];
+			const exitCode = runPrePush({
+				cwd: tempRoot,
+				stdinText: `refs/heads/test-branch ${headSha} refs/heads/test-branch ${baseSha}\n`,
+				runCommand: (spec) => {
+					argsList.push(spec.args);
+					return 0;
+				}
+			});
+			assert.equal(exitCode, 0);
+			return argsList;
+		};
+
+		// Unrelated edit: runs only check + check:migrations.
+		assert.deepEqual(pushSingleFileEdit('README.md', '# updated\n'), [
+			['run', 'check'],
+			['run', 'check:migrations']
+		]);
+
+		// Workflow, non-Farin *.sh, .githooks/*, and scripts/check-farin.mjs: run check:farin, NOT test:farin.
+		for (const checkOnlyCase of [
+			{ path: '.github/workflows/ci.yml', content: 'name: CI\n' },
+			{ path: '.github/workflows/nightly.yaml', content: 'name: Nightly\n' },
+			{ path: 'scripts/helper.sh', content: '#!/usr/bin/env bash\necho ok\n' },
+			{ path: '.githooks/pre-commit', content: '#!/bin/sh\necho ok\n' },
+			{ path: 'scripts/check-farin.mjs', content: '// check\n' }
+		]) {
+			assert.deepEqual(
+				pushSingleFileEdit(checkOnlyCase.path, checkOnlyCase.content),
+				[
+					['run', 'check'],
+					['run', 'check:migrations'],
+					['run', 'check:farin']
+				],
+				`Expected pre-push for ${checkOnlyCase.path} to run check:farin without test:farin`
+			);
+		}
+
+		// Farin deployment paths (.dockerignore and ops/farin/*): run both check:farin and test:farin.
+		for (const deployCase of [
+			{ path: '.dockerignore', content: '.git\n' },
+			{ path: 'ops/farin/compose.yaml', content: 'services: {}\n' }
+		]) {
+			assert.deepEqual(
+				pushSingleFileEdit(deployCase.path, deployCase.content),
+				[
+					['run', 'check'],
+					['run', 'check:migrations'],
+					['run', 'check:farin'],
+					['run', 'test:farin']
+				],
+				`Expected pre-push for ${deployCase.path} to run both check:farin and test:farin`
+			);
+		}
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
 });

@@ -124,15 +124,35 @@ function gitNullList(cwd, args, env) {
 	return { ok: true, items };
 }
 
+const WORKFLOW_FILE_PATTERN = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+
 /**
- * Checks whether a path is related to Farin deployment or Docker context rules.
+ * Checks whether a path is related to Farin container/deployer configuration.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+export function isFarinDeployPath(filePath) {
+	const normalized = filePath.replaceAll('\\', '/');
+	return normalized === '.dockerignore' || normalized.startsWith('ops/farin/');
+}
+
+/**
+ * Checks whether a path is validated by `scripts/check-farin.mjs` (Farin deployment files,
+ * GitHub Actions workflows, shell scripts, Git hooks, or the validator script itself).
  *
  * @param {string} filePath
  * @returns {boolean}
  */
 export function isFarinRelevantPath(filePath) {
 	const normalized = filePath.replaceAll('\\', '/');
-	return normalized === '.dockerignore' || normalized.startsWith('ops/farin/');
+	return (
+		isFarinDeployPath(normalized) ||
+		WORKFLOW_FILE_PATTERN.test(normalized) ||
+		normalized.endsWith('.sh') ||
+		normalized.startsWith('.githooks/') ||
+		normalized === 'scripts/check-farin.mjs'
+	);
 }
 
 /**
@@ -450,6 +470,15 @@ export function runPrePush(options = {}) {
 	const pushedFiles =
 		nonDeleteUpdates.length > 0 ? collectPushedChangedFiles(repoRoot, nonDeleteUpdates, env) : [];
 	if (pushedFiles.some(isFarinRelevantPath)) {
+		const farinCheckStatus = runCommand({
+			command: npmCommand,
+			args: ['run', 'check:farin'],
+			cwd: repoRoot,
+			env
+		});
+		if (farinCheckStatus !== 0) return farinCheckStatus;
+	}
+	if (pushedFiles.some(isFarinDeployPath)) {
 		const farinStatus = runCommand({
 			command: npmCommand,
 			args: ['run', 'test:farin'],
