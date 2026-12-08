@@ -130,7 +130,7 @@
 	data-manage-filter-toolbar
 	class={`border-surface-800 bg-surface-950 text-surface-50 flex w-full min-w-0 flex-col border-b-2 ${
 		sticky
-			? 'border-t-primary-500 sticky top-[var(--app-header-height)] z-20 gap-2 border-t-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-3'
+			? 'border-t-primary-500 sticky top-[calc(var(--app-header-height,0px)+var(--manage-header-height,0px))] z-20 gap-2 border-t-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-3'
 			: 'gap-3 px-4 py-3'
 	} ${className}`}
 >

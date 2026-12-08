@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { sanitizeGroupMediaFields } from '#lib/media/storageUrls.js';
 import { normalizeMicrositeSlug } from '#lib/microsites/host';
 import {
 	canViewerReadPrivateGroupNews,
@@ -16,9 +17,11 @@ export const load = async ({ params, cookies, url }) => {
 	const { user, supabase } = await getGroupNewsClient(cookies);
 	const isAuthenticated = Boolean(user?.id);
 	const readClient = isAuthenticated ? supabase : getGroupNewsPublicReadClient();
-	const group = isAuthenticated
-		? await getGroupBySlug(supabase, params.slug)
-		: await getPublicGroupBySlug(readClient, params.slug);
+	const group = sanitizeGroupMediaFields(
+		isAuthenticated
+			? await getGroupBySlug(supabase, params.slug)
+			: await getPublicGroupBySlug(readClient, params.slug)
+	);
 
 	if (!group) {
 		throw error(404, 'Group not found.');

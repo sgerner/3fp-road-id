@@ -45,7 +45,7 @@ const SVELTE_CHECK_BIN = './node_modules/svelte-check/bin/svelte-check';
 const ESLINT_BIN = './node_modules/eslint/bin/eslint.js';
 const EXPECTED_LINT_JS_SCRIPT =
 	"eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .";
-const EXPECTED_TEST_SCRIPT = 'node --test src/lib/server/*.test.js src/lib/security/*.test.js';
+const EXPECTED_TEST_SCRIPT = "node --test 'src/**/*.test.js'";
 const REQUIRED_PRETTIERIGNORE_BASE_PATTERNS = [
 	'package-lock.json',
 	'pnpm-lock.yaml',
@@ -674,8 +674,7 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			name: 'adding heap flags to npm test workers',
 			mutate: (f) => {
 				if (f.packageJson.scripts) {
-					f.packageJson.scripts.test =
-						'node --max-old-space-size=4096 --test src/lib/server/*.test.js src/lib/security/*.test.js';
+					f.packageJson.scripts.test = "node --max-old-space-size=4096 --test 'src/**/*.test.js'";
 				}
 			},
 			expectedPattern: /scripts\["test"\] must not override V8 heap limits/

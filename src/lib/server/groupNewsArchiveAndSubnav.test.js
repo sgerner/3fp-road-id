@@ -33,6 +33,11 @@ before(async () => {
 		'$app/navigation': `
 			export async function goto() {}
 		`,
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/groups/tempe-bicycle-action-group/news')
+			};
+		`,
 		'$app/env/private': `
 			export const SUPABASE_SERVICE_ROLE_KEY = '';
 			export const SUPABASE_URL = '';
@@ -984,4 +989,175 @@ test('focusScrollTarget scrolls and focuses #post-${post.id} clear of .app-heade
 		assert.deepEqual(scrollCalls, [{ behavior: 'instant', block: 'start' }]);
 		assert.equal(focusScrollTarget('#post-missing', { doc, win }), null);
 	}
+});
+
+test('loadGroupNewsArchive strips retired *.supabase.co cover_image_url while preserving valid supabase.3fp.org and third-party URLs', async () => {
+	const retiredCover = 'https://oldproj.supabase.co/storage/v1/object/public/group-media/post.jpg';
+	const valid3fpCover = 'https://supabase.3fp.org/storage/v1/object/public/group-media/post.jpg';
+	const thirdPartyCover = 'https://cdn.example.org/news/post.jpg';
+
+	for (const [inputUrl, expectedUrl] of [
+		[retiredCover, null],
+		[valid3fpCover, valid3fpCover],
+		[thirdPartyCover, thirdPartyCover]
+	]) {
+		const client = createArchiveSupabaseStub({
+			totalCount: 1,
+			openPostRow: {
+				id: 'post_cover_check',
+				group_id: 'group_tbag',
+				created_by_user_id: 'user_1',
+				updated_by_user_id: 'user_1',
+				title: 'Cover Check Update',
+				slug: 'cover-check-update',
+				summary: 'Checking cover sanitization.',
+				body_markdown: 'Body copy.',
+				published_at: '2026-09-10T12:00:00Z',
+				created_at: '2026-09-10T12:00:00Z',
+				updated_at: '2026-09-10T12:00:00Z',
+				source_url: null,
+				source_name: null,
+				source_published_at: null,
+				cover_image_url: inputUrl,
+				is_private: false
+			}
+		});
+		const archive = await loadGroupNewsArchive(client, 'group_tbag', {
+			isPublic: false,
+			page: 1,
+			pageSize: 24,
+			openSlug: 'cover-check-update'
+		});
+		assert.ok(archive.openPost);
+		assert.equal(archive.openPost.cover_image_url, expectedUrl);
+	}
+});
+
+test('GroupNewsArchiveView and groups/[slug]/news/+page.svelte omit retired covers and fall back seoImage to logo_url', async () => {
+	assert.ok(vite, 'expected Vite SSR server');
+	const { render: ssrRender } = await vite.ssrLoadModule('svelte/server');
+	const { default: GroupNewsArchiveView } = await vite.ssrLoadModule(
+		'/src/lib/components/groups/GroupNewsArchiveView.svelte'
+	);
+	const { default: GroupNewsPage } = await vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/news/+page.svelte'
+	);
+
+	const retiredCover = 'https://oldproj.supabase.co/storage/v1/object/public/group-media/cover.jpg';
+	const validLogo = 'https://cdn.example.org/tbag-logo.png';
+	const valid3fpCover = 'https://supabase.3fp.org/storage/v1/object/public/group-media/banner.jpg';
+	const basePost = {
+		id: 'post_1',
+		slug: 'mill-avenue-update',
+		title: 'Mill Avenue Update',
+		preview_text: 'Latest route update.',
+		published_at: '2026-09-10T12:00:00Z',
+		bodyHtml: '<p>Update body</p>'
+	};
+
+	// GroupNewsArchiveView omits cover <img> for retired *.supabase.co URLs in both variants
+	for (const variant of /** @type {const} */ (['group', 'microsite'])) {
+		const retiredRendered = ssrRender(GroupNewsArchiveView, {
+			props: {
+				variant,
+				posts: [basePost],
+				openPost: { ...basePost, cover_image_url: retiredCover },
+				initialOpenSlug: 'mill-avenue-update',
+				page: 1,
+				pageSize: 24,
+				totalCount: 1,
+				search: '',
+				baseHref: variant === 'microsite' ? '?' : '/groups/tempe-bicycle-action-group/news',
+				publisherName: 'Tempe Bicycle Action Group'
+			}
+		});
+		const retiredDoc = parseDocument(retiredRendered.body);
+		assert.equal(
+			findElements(retiredDoc, (el) => el.name === 'img').length,
+			0,
+			`expected no <img> for retired cover in ${variant} variant`
+		);
+
+		const validRendered = ssrRender(GroupNewsArchiveView, {
+			props: {
+				variant,
+				posts: [basePost],
+				openPost: { ...basePost, cover_image_url: valid3fpCover },
+				initialOpenSlug: 'mill-avenue-update',
+				page: 1,
+				pageSize: 24,
+				totalCount: 1,
+				search: '',
+				baseHref: variant === 'microsite' ? '?' : '/groups/tempe-bicycle-action-group/news',
+				publisherName: 'Tempe Bicycle Action Group'
+			}
+		});
+		const validDoc = parseDocument(validRendered.body);
+		const validImgs = findElements(validDoc, (el) => el.name === 'img');
+		assert.equal(validImgs.length, 1);
+		assert.equal(validImgs[0].attribs?.src, valid3fpCover);
+	}
+
+	// Group news page falls back seoImage from retired cover_photo_url to logo_url and omits .news-hero-cover
+	const retiredHeroRendered = ssrRender(GroupNewsPage, {
+		props: {
+			data: {
+				group: {
+					id: 'group_tbag',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					cover_photo_url: retiredCover,
+					logo_url: validLogo
+				},
+				posts: [basePost],
+				openPost: { ...basePost, cover_image_url: retiredCover },
+				initialOpenSlug: 'mill-avenue-update',
+				page: 1,
+				pageSize: 24,
+				totalCount: 1,
+				search: ''
+			}
+		}
+	});
+	const retiredHeroHeadDoc = parseDocument(retiredHeroRendered.head);
+	const ogImageMeta = findElements(
+		retiredHeroHeadDoc,
+		(el) => el.name === 'meta' && el.attribs?.property === 'og:image'
+	)[0];
+	assert.ok(ogImageMeta, 'expected og:image meta tag');
+	assert.equal(ogImageMeta.attribs?.content, validLogo);
+	const retiredHeroBodyDoc = parseDocument(retiredHeroRendered.body);
+	assert.equal(
+		findElements(retiredHeroBodyDoc, (el) => el.name === 'img').length,
+		0,
+		'expected no hero or detail <img> when cover URLs are retired'
+	);
+	assert.doesNotMatch(retiredHeroRendered.body, /news-hero-cover/);
+
+	// Group news page renders optimized distinct hero cover when cover_photo_url is valid and distinct from logo_url
+	const validHeroRendered = ssrRender(GroupNewsPage, {
+		props: {
+			data: {
+				group: {
+					id: 'group_tbag',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					cover_photo_url: valid3fpCover,
+					logo_url: validLogo
+				},
+				posts: [basePost],
+				openPost: null,
+				initialOpenSlug: '',
+				page: 1,
+				pageSize: 24,
+				totalCount: 1,
+				search: ''
+			}
+		}
+	});
+	const validHeroBodyDoc = parseDocument(validHeroRendered.body);
+	const heroImgs = findElements(validHeroBodyDoc, (el) => el.name === 'img');
+	assert.equal(heroImgs.length, 1);
+	assert.match(heroImgs[0].attribs?.src || '', /^\/api\/media\/image\?/);
+	assert.equal(heroImgs[0].attribs?.alt, 'Tempe Bicycle Action Group cover');
 });

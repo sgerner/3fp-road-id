@@ -10,7 +10,7 @@
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
-		"test": "node --test src/lib/server/*.test.js src/lib/security/*.test.js",
+		"test": "node --test 'src/**/*.test.js'",
 		"test:unit": "node scripts/run-test-tier.mjs unit --test-concurrency=4",
 		"test:browser": "node scripts/run-test-tier.mjs browser --test-concurrency=1",
 		"test:integration": "node scripts/run-test-tier.mjs database --test-concurrency=2",
