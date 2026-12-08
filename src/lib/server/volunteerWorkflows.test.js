@@ -241,7 +241,139 @@ function createMockServiceSupabase(initialState = {}) {
 		return builder;
 	}
 
-	return { state, operations, client: { from } };
+	function rpc(fnName, args = {}) {
+		if (fnName !== 'claim_volunteer_shift_assignment') {
+			return Promise.resolve({ data: null, error: new Error(`Unknown RPC: ${fnName}`) });
+		}
+		const signupId = args.p_signup_id;
+		const shiftId = args.p_shift_id;
+		const assignmentId = args.p_assignment_id ?? null;
+
+		const signup = state.volunteer_signups.find((row) => String(row.id) === String(signupId));
+		const shift = state.volunteer_opportunity_shifts.find(
+			(row) => String(row.id) === String(shiftId)
+		);
+		const opportunity = shift
+			? state.volunteer_opportunities.find((row) => String(row.id) === String(shift.opportunity_id))
+			: null;
+		const event = opportunity
+			? state.volunteer_events.find((row) => String(row.id) === String(opportunity.event_id))
+			: null;
+
+		if (
+			!signup ||
+			!shift ||
+			!opportunity ||
+			!event ||
+			String(signup.opportunity_id) !== String(opportunity.id) ||
+			String(signup.event_id) !== String(event.id)
+		) {
+			return Promise.resolve({
+				data: null,
+				error: Object.assign(
+					new Error('The selected volunteer shift is not part of the signup event'),
+					{ code: '42501' }
+				)
+			});
+		}
+
+		const occupyingStatuses = new Set(['approved', 'confirmed', 'checked_in']);
+		const occupiedCount = state.volunteer_signup_shifts.filter(
+			(row) =>
+				String(row.shift_id) === String(shiftId) &&
+				(assignmentId === null || String(row.id) !== String(assignmentId)) &&
+				!row.cancelled_at &&
+				occupyingStatuses.has(String(row.status ?? '').toLowerCase())
+		).length;
+
+		const capacity = Number(shift.capacity);
+		const isShiftFull = Number.isFinite(capacity) && capacity > 0 && occupiedCount >= capacity;
+		const waitlistEnabled = Boolean(event.waitlist_enabled);
+		const requiresApproval = Boolean(
+			event.require_signup_approval || opportunity.requires_approval
+		);
+
+		let effectiveStatus = 'approved';
+		if (isShiftFull) {
+			if (!waitlistEnabled) {
+				return Promise.resolve({
+					data: null,
+					error: Object.assign(new Error('Shift is full'), { code: 'P0001' })
+				});
+			}
+			effectiveStatus = 'waitlisted';
+		} else if (requiresApproval) {
+			effectiveStatus = 'pending';
+		}
+
+		if (assignmentId !== null && assignmentId !== undefined) {
+			const idx = state.volunteer_signup_shifts.findIndex(
+				(row) =>
+					String(row.id) === String(assignmentId) &&
+					String(row.signup_id) === String(signupId) &&
+					String(row.shift_id) === String(shiftId) &&
+					(['cancelled', 'no_show', 'declined'].includes(String(row.status ?? '').toLowerCase()) ||
+						Boolean(row.cancelled_at))
+			);
+			if (idx === -1) {
+				return Promise.resolve({
+					data: null,
+					error: Object.assign(new Error('Only a cancelled assignment can be reactivated'), {
+						code: 'P0001'
+					})
+				});
+			}
+			const payload = {
+				status: effectiveStatus,
+				cancelled_at: null,
+				confirmed_at: null
+			};
+			state.volunteer_signup_shifts[idx] = {
+				...state.volunteer_signup_shifts[idx],
+				...payload
+			};
+			operations.push({
+				table: 'volunteer_signup_shifts',
+				op: 'update',
+				payload,
+				filters: [['eq', 'id', assignmentId]]
+			});
+			return Promise.resolve({ data: { ...state.volunteer_signup_shifts[idx] }, error: null });
+		}
+
+		const dup = state.volunteer_signup_shifts.find(
+			(row) =>
+				String(row.signup_id) === String(signupId) && String(row.shift_id) === String(shiftId)
+		);
+		if (dup) {
+			return Promise.resolve({
+				data: null,
+				error: new Error(
+					'duplicate key value violates unique constraint "volunteer_signup_shifts_signup_id_shift_id_key"'
+				)
+			});
+		}
+
+		const created = {
+			id: `assign-${++nextAssignmentNum}`,
+			created_at: '2026-12-01T00:00:00.000Z',
+			signup_id: signupId,
+			shift_id: shiftId,
+			status: effectiveStatus,
+			confirmed_at: null,
+			cancelled_at: null
+		};
+		state.volunteer_signup_shifts.push(created);
+		operations.push({
+			table: 'volunteer_signup_shifts',
+			op: 'insert',
+			payload: { ...created },
+			filters: []
+		});
+		return Promise.resolve({ data: { ...created }, error: null });
+	}
+
+	return { state, operations, client: { from, rpc } };
 }
 
 test('cron attendance checks include checked_in and exclude no_show assignments', () => {
@@ -1110,4 +1242,250 @@ test('confirmShiftActionCore and cancelShiftActionCore enforce session, ownershi
 	assert.equal(mock.state.volunteer_signup_shifts[0].cancelled_at, now.toISOString());
 	assert.equal(mock.state.volunteer_signup_shifts[0].confirmed_at, null);
 	assert.deepEqual(notifications, [{ id: 'assign-1', type: 'cancel' }]);
+});
+
+test('uncancelShiftActionCore and rescheduleShiftActionCore enforce event approval, full-shift rejection, and waitlist via atomic RPC', async () => {
+	const futureStartA = '2026-12-20T14:00:00.000Z';
+	const futureEndA = '2026-12-20T16:00:00.000Z';
+	const futureStartB = '2026-12-20T16:30:00.000Z';
+	const futureEndB = '2026-12-20T19:00:00.000Z';
+	const now = new Date('2026-12-01T12:00:00.000Z');
+
+	const mock = createMockServiceSupabase({
+		volunteer_events: [
+			{
+				id: 'evt-no-waitlist',
+				slug: 'no-waitlist',
+				title: 'No Waitlist Event',
+				require_signup_approval: false,
+				waitlist_enabled: false
+			},
+			{
+				id: 'evt-waitlist-approval',
+				slug: 'waitlist-approval',
+				title: 'Waitlist + Approval Event',
+				require_signup_approval: true,
+				waitlist_enabled: true
+			}
+		],
+		volunteer_opportunities: [
+			{ id: 'opp-nw-a', event_id: 'evt-no-waitlist', title: 'Role A', requires_approval: false },
+			{ id: 'opp-nw-b', event_id: 'evt-no-waitlist', title: 'Role B', requires_approval: false },
+			{
+				id: 'opp-wa-a',
+				event_id: 'evt-waitlist-approval',
+				title: 'Role WA A',
+				requires_approval: false
+			},
+			{
+				id: 'opp-wa-b',
+				event_id: 'evt-waitlist-approval',
+				title: 'Role WA B',
+				requires_approval: false
+			}
+		],
+		volunteer_opportunity_shifts: [
+			{
+				id: 'shift-nw-full',
+				opportunity_id: 'opp-nw-b',
+				starts_at: futureStartB,
+				ends_at: futureEndB,
+				capacity: 1
+			},
+			{
+				id: 'shift-nw-source',
+				opportunity_id: 'opp-nw-a',
+				starts_at: futureStartA,
+				ends_at: futureEndA,
+				capacity: 2
+			},
+			{
+				id: 'shift-wa-open',
+				opportunity_id: 'opp-wa-a',
+				starts_at: futureStartA,
+				ends_at: futureEndA,
+				capacity: 2
+			},
+			{
+				id: 'shift-wa-full',
+				opportunity_id: 'opp-wa-b',
+				starts_at: futureStartB,
+				ends_at: futureEndB,
+				capacity: 1
+			}
+		],
+		volunteer_signups: [
+			{
+				id: 'signup-nw-other',
+				event_id: 'evt-no-waitlist',
+				opportunity_id: 'opp-nw-b',
+				volunteer_user_id: 'user-other',
+				volunteer_email: 'other@example.com',
+				volunteer_name: 'Other Vol'
+			},
+			{
+				id: 'signup-nw-user',
+				event_id: 'evt-no-waitlist',
+				opportunity_id: 'opp-nw-a',
+				volunteer_user_id: 'user-1',
+				volunteer_email: 'user1@example.com',
+				volunteer_name: 'User One'
+			},
+			{
+				id: 'signup-nw-user-b',
+				event_id: 'evt-no-waitlist',
+				opportunity_id: 'opp-nw-b',
+				volunteer_user_id: 'user-1',
+				volunteer_email: 'user1@example.com',
+				volunteer_name: 'User One'
+			},
+			{
+				id: 'signup-wa-other',
+				event_id: 'evt-waitlist-approval',
+				opportunity_id: 'opp-wa-b',
+				volunteer_user_id: 'user-other',
+				volunteer_email: 'other@example.com',
+				volunteer_name: 'Other Vol'
+			},
+			{
+				id: 'signup-wa-user',
+				event_id: 'evt-waitlist-approval',
+				opportunity_id: 'opp-wa-a',
+				volunteer_user_id: 'user-1',
+				volunteer_email: 'user1@example.com',
+				volunteer_name: 'User One'
+			}
+		],
+		volunteer_signup_shifts: [
+			{
+				id: 'assign-nw-occupant',
+				signup_id: 'signup-nw-other',
+				shift_id: 'shift-nw-full',
+				status: 'approved',
+				cancelled_at: null,
+				confirmed_at: null
+			},
+			{
+				id: 'assign-nw-cancelled',
+				signup_id: 'signup-nw-user-b',
+				shift_id: 'shift-nw-full',
+				status: 'cancelled',
+				cancelled_at: '2026-11-30T10:00:00.000Z',
+				confirmed_at: null
+			},
+			{
+				id: 'assign-nw-active',
+				signup_id: 'signup-nw-user',
+				shift_id: 'shift-nw-source',
+				status: 'approved',
+				cancelled_at: null,
+				confirmed_at: null
+			},
+			{
+				id: 'assign-wa-occupant',
+				signup_id: 'signup-wa-other',
+				shift_id: 'shift-wa-full',
+				status: 'approved',
+				cancelled_at: null,
+				confirmed_at: null
+			},
+			{
+				id: 'assign-wa-cancelled',
+				signup_id: 'signup-wa-user',
+				shift_id: 'shift-wa-open',
+				status: 'cancelled',
+				cancelled_at: '2026-11-30T10:00:00.000Z',
+				confirmed_at: null
+			}
+		]
+	});
+
+	const load404 = async () => {
+		const err = new Error('Not found');
+		/** @type {any} */ (err).status = 404;
+		throw err;
+	};
+	const session = async () => ({
+		user: { id: 'user-1', email: 'user1@example.com' },
+		verified: true
+	});
+
+	// 1. Uncancel on full non-waitlist shift returns reason: 'full'
+	const fullUncancel = await uncancelShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-nw-cancelled',
+		resolveSessionFn: session,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(fullUncancel.success, false);
+	assert.equal(fullUncancel.reason, 'full');
+
+	// 2. Reschedule into full non-waitlist shift returns reason: 'full' and keeps prior active
+	const fullReschedule = await rescheduleShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-nw-active',
+		newShiftId: 'shift-nw-full',
+		resolveSessionFn: session,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(fullReschedule.success, false);
+	assert.equal(fullReschedule.reason, 'full');
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === 'assign-nw-active')?.status,
+		'approved'
+	);
+
+	// 3. Uncancel on event with require_signup_approval = true (role requires_approval = false) saves 'pending'
+	const approvalUncancel = await uncancelShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-wa-cancelled',
+		resolveSessionFn: session,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(approvalUncancel.success, true);
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === 'assign-wa-cancelled')?.status,
+		'pending'
+	);
+
+	// 4. Cross-role reschedule into full waitlist-enabled shift saves 'waitlisted' and cancels prior
+	const waitlistReschedule = await rescheduleShiftActionCore({
+		event: { cookies: {}, fetch: async () => new Response() },
+		assignmentId: 'assign-wa-cancelled',
+		newShiftId: 'shift-wa-full',
+		resolveSessionFn: session,
+		getServiceSupabaseFn: () => mock.client,
+		loadAssignmentContextFn: load404,
+		callApiFn: async () => null,
+		fetchListFn: async () => [],
+		fetchSingleFn: async () => null,
+		sendHostNotificationFn: async () => null,
+		now
+	});
+	assert.equal(waitlistReschedule.success, true);
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === waitlistReschedule.newAssignmentId)
+			?.status,
+		'waitlisted'
+	);
+	assert.equal(
+		mock.state.volunteer_signup_shifts.find((r) => r.id === 'assign-wa-cancelled')?.status,
+		'cancelled'
+	);
 });
