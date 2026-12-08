@@ -7,7 +7,11 @@ import { fileURLToPath } from 'node:url';
 import {
 	ACCOUNTING_SUITES,
 	BOOTSTRAP_SQL_HELPERS,
+	MAX_SUPABASE_START_ATTEMPTS,
+	SUPABASE_EXCLUDED_CONTAINERS,
+	SUPABASE_PROJECT_ID,
 	TRANSACTIONAL_SUITES,
+	collectLocalSupabaseDockerDiagnostics,
 	resolveLocalSupabaseApiStatus,
 	runCli,
 	verifySupabaseTestSqlInventory
@@ -287,4 +291,291 @@ test('resolveLocalSupabaseApiStatus skips outside CI (unset or false) and throws
 
 		assert.equal(skipped, false, 'Must never call t.skip when CI is truthy');
 	}
+});
+
+test('runCli retries failed supabase start with diagnostics, stop --no-backup, --debug, and API readiness check', () => {
+	/** @type {string[][]} */
+	const cliCalls = [];
+	/** @type {string[]} */
+	const diagnosticReasons = [];
+	/** @type {string[]} */
+	const prunedUrls = [];
+	/** @type {string[]} */
+	const logs = [];
+	/** @type {string[]} */
+	const warnings = [];
+	let startAttempts = 0;
+	let apiChecks = 0;
+
+	runCli(
+		['--start-only'],
+		{ CI: 'true' },
+		{
+			verifyInventory: () => {},
+			isDatabaseReachable: () => false,
+			runSupabaseCli: (args) => {
+				cliCalls.push([...args]);
+				if (args[0] === 'start') {
+					startAttempts += 1;
+					if (startAttempts === 1) {
+						throw new Error('container exited during startup');
+					}
+				}
+			},
+			resolveLocalSupabaseApiStatus: (_t, options) => {
+				assert.equal(options?.env?.CI, 'true');
+				assert.equal(options?.requireAnonKey, true);
+				apiChecks += 1;
+				return {
+					apiUrl: 'http://127.0.0.1:54321',
+					anonKey: 'anon-key',
+					serviceRoleKey: 'service-role-key'
+				};
+			},
+			pruneSyntheticBaselineMigrationRecord: (url) => {
+				prunedUrls.push(url);
+			},
+			collectDockerDiagnostics: (reason) => {
+				diagnosticReasons.push(reason);
+			},
+			log: (message) => logs.push(message),
+			warn: (message) => warnings.push(message)
+		}
+	);
+
+	assert.equal(startAttempts, 2);
+	assert.equal(apiChecks, 1);
+	assert.deepEqual(cliCalls, [
+		['start', '-x', SUPABASE_EXCLUDED_CONTAINERS],
+		['stop', '--no-backup'],
+		['start', '--debug', '-x', SUPABASE_EXCLUDED_CONTAINERS]
+	]);
+	assert.equal(diagnosticReasons.length, 1);
+	assert.deepEqual(prunedUrls, ['postgresql://postgres:postgres@127.0.0.1:54322/postgres']);
+	assert.ok(logs.includes('Local Supabase stack is ready.'));
+	assert.ok(warnings.some((line) => line.includes('attempt 1/3 failed')));
+});
+
+test('runCli stops and restarts partial stack when PostgreSQL responds on 54322 but Kong fails on 54321', () => {
+	/** @type {string[][]} */
+	const cliCalls = [];
+	/** @type {string[]} */
+	const diagnosticReasons = [];
+	/** @type {string[]} */
+	const prunedUrls = [];
+	let apiCheckCount = 0;
+
+	runCli(
+		['--start-only'],
+		{},
+		{
+			verifyInventory: () => {},
+			isDatabaseReachable: () => true,
+			runSupabaseCli: (args) => {
+				cliCalls.push([...args]);
+			},
+			resolveLocalSupabaseApiStatus: (_t, options) => {
+				apiCheckCount += 1;
+				return resolveLocalSupabaseApiStatus(undefined, {
+					...options,
+					runStatusCommand: () =>
+						apiCheckCount === 1
+							? JSON.stringify({
+									DB_URL: 'postgresql://postgres:postgres@127.0.0.1:54322/postgres',
+									ANON_KEY: 'anon-key',
+									SERVICE_ROLE_KEY: 'service-role-key'
+								})
+							: JSON.stringify({
+									API_URL: 'http://127.0.0.1:54321',
+									ANON_KEY: 'anon-key',
+									SERVICE_ROLE_KEY: 'service-role-key'
+								})
+				});
+			},
+			pruneSyntheticBaselineMigrationRecord: (url) => {
+				prunedUrls.push(url);
+			},
+			collectDockerDiagnostics: (reason) => {
+				diagnosticReasons.push(reason);
+			},
+			log: () => {},
+			warn: () => {}
+		}
+	);
+
+	assert.equal(apiCheckCount, 2);
+	assert.deepEqual(cliCalls, [
+		['stop', '--no-backup'],
+		['start', '-x', SUPABASE_EXCLUDED_CONTAINERS]
+	]);
+	assert.equal(diagnosticReasons.length, 1);
+	assert.deepEqual(prunedUrls, ['postgresql://postgres:postgres@127.0.0.1:54322/postgres']);
+});
+
+test('runCli exhausts all three startup attempts with --debug retries and cleanup when API never becomes ready', () => {
+	/** @type {string[][]} */
+	const cliCalls = [];
+	/** @type {string[]} */
+	const diagnosticReasons = [];
+	/** @type {string[]} */
+	const prunedUrls = [];
+
+	assert.equal(MAX_SUPABASE_START_ATTEMPTS, 3);
+	assert.throws(
+		() =>
+			runCli(
+				['--start-only'],
+				{ CI: 'true' },
+				{
+					verifyInventory: () => {},
+					isDatabaseReachable: () => false,
+					runSupabaseCli: (args) => {
+						cliCalls.push([...args]);
+					},
+					resolveLocalSupabaseApiStatus: (_t, options) =>
+						resolveLocalSupabaseApiStatus(undefined, {
+							...options,
+							runStatusCommand: () =>
+								JSON.stringify({
+									DB_URL: 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+								})
+						}),
+					pruneSyntheticBaselineMigrationRecord: (url) => {
+						prunedUrls.push(url);
+					},
+					collectDockerDiagnostics: (reason) => {
+						diagnosticReasons.push(reason);
+					},
+					log: () => {},
+					warn: () => {}
+				}
+			),
+		/Failed to start local Supabase stack after 3 attempt\(s\): Local Supabase status missing required keys \(API_URL, ANON_KEY, SERVICE_ROLE_KEY\)/
+	);
+
+	assert.deepEqual(cliCalls, [
+		['start', '-x', SUPABASE_EXCLUDED_CONTAINERS],
+		['stop', '--no-backup'],
+		['start', '--debug', '-x', SUPABASE_EXCLUDED_CONTAINERS],
+		['stop', '--no-backup'],
+		['start', '--debug', '-x', SUPABASE_EXCLUDED_CONTAINERS]
+	]);
+	assert.equal(diagnosticReasons.length, 3);
+	assert.deepEqual(prunedUrls, []);
+});
+
+test('runCli allows local --skip-reset against standalone PostgreSQL when CI is unset, and verifies API readiness in CI', () => {
+	/** @type {string[]} */
+	const executedSuites = [];
+	let apiStatusCalls = 0;
+
+	runCli(
+		['--skip-reset'],
+		{},
+		{
+			verifyInventory: () => {},
+			isDatabaseReachable: () => true,
+			runSupabaseCli: () => {
+				throw new Error('Must not invoke supabase CLI for local --skip-reset when DB is reachable');
+			},
+			resolveLocalSupabaseApiStatus: () => {
+				apiStatusCalls += 1;
+				throw new Error('Must not require Supabase API status for local --skip-reset');
+			},
+			pruneSyntheticBaselineMigrationRecord: () => {
+				throw new Error('Must not prune baseline on --skip-reset');
+			},
+			runSqlSuite: (_url, suite) => {
+				executedSuites.push(suite);
+			},
+			log: () => {},
+			warn: () => {}
+		}
+	);
+
+	assert.equal(apiStatusCalls, 0);
+	assert.equal(executedSuites.length, TRANSACTIONAL_SUITES.length + ACCOUNTING_SUITES.length);
+
+	/** @type {string[]} */
+	const ciExecutedSuites = [];
+	let ciApiStatusCalls = 0;
+	runCli(
+		['--skip-reset'],
+		{ CI: 'true' },
+		{
+			verifyInventory: () => {},
+			isDatabaseReachable: () => true,
+			runSupabaseCli: () => {
+				throw new Error('Must not restart when CI API status is already ready');
+			},
+			resolveLocalSupabaseApiStatus: () => {
+				ciApiStatusCalls += 1;
+				return {
+					apiUrl: 'http://127.0.0.1:54321',
+					anonKey: 'anon-key',
+					serviceRoleKey: 'service-role-key'
+				};
+			},
+			runSqlSuite: (_url, suite) => {
+				ciExecutedSuites.push(suite);
+			},
+			log: () => {},
+			warn: () => {}
+		}
+	);
+
+	assert.equal(ciApiStatusCalls, 1);
+	assert.equal(ciExecutedSuites.length, TRANSACTIONAL_SUITES.length + ACCOUNTING_SUITES.length);
+});
+
+test('collectLocalSupabaseDockerDiagnostics prints docker ps -a and docker logs for 3fp-road-id containers', () => {
+	/** @type {Array<{ command: string; args: string[] }>} */
+	const commands = [];
+	/** @type {string[]} */
+	const warnings = [];
+
+	collectLocalSupabaseDockerDiagnostics({
+		projectId: SUPABASE_PROJECT_ID,
+		execCommand: (command, args) => {
+			commands.push({ command, args });
+			if (args.includes('--format')) {
+				return 'supabase_db_3fp-road-id\nsupabase_kong_3fp-road-id\n';
+			}
+			if (args[0] === 'ps') {
+				return 'NAMES\tSTATUS\nsupabase_db_3fp-road-id\tUp\nsupabase_kong_3fp-road-id\tExited (1)\n';
+			}
+			if (args[0] === 'logs') {
+				return `log output for ${args[args.length - 1]}`;
+			}
+			return '';
+		},
+		warn: (message) => warnings.push(message)
+	});
+
+	assert.deepEqual(commands, [
+		{
+			command: 'docker',
+			args: ['ps', '-a', '--filter', 'label=com.supabase.cli.project=3fp-road-id']
+		},
+		{
+			command: 'docker',
+			args: [
+				'ps',
+				'-a',
+				'--filter',
+				'label=com.supabase.cli.project=3fp-road-id',
+				'--format',
+				'{{.Names}}'
+			]
+		},
+		{
+			command: 'docker',
+			args: ['logs', '--tail', '200', 'supabase_db_3fp-road-id']
+		},
+		{
+			command: 'docker',
+			args: ['logs', '--tail', '200', 'supabase_kong_3fp-road-id']
+		}
+	]);
+	assert.ok(warnings.some((line) => line.includes('log output for supabase_kong_3fp-road-id')));
 });
