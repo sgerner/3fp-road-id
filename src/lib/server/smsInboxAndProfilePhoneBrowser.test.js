@@ -755,7 +755,9 @@ test('mobile /profile viewports (320x568, 360x800, 375x667) prevent pillar/QR cl
 				const tlRect = tablist?.getBoundingClientRect();
 				const saveBar = document.getElementById('profile-sticky-save-bar');
 				const pillars = Array.from(
-					document.querySelectorAll('section[aria-labelledby="profile-heading"] .grid > div')
+					document.querySelectorAll(
+						'section[aria-labelledby="profile-heading"] .grid > button[data-readiness-pillar]'
+					)
 				)
 					.filter((el) => /Discovery|Medical|Contacts|Bracelets/i.test(el.textContent || ''))
 					.map((el) => ({
@@ -799,8 +801,8 @@ test('mobile /profile viewports (320x568, 360x800, 375x667) prevent pillar/QR cl
 				});
 			}
 
-			// 2. Activating #road-id keeps tablist >= 77px, QR button unclipped, and keyboard roving tabs working
-			await page.locator('a[href="#road-id"]').click();
+			// 2. Activating Emergency ID keeps tablist >= 77px, QR button unclipped, and readiness tiles + keyboard roving tabs working
+			await page.locator('#tab-road-id').click();
 			await waitForScrollSettle(page);
 			const roadIdCheck = await page.evaluate(() => {
 				const tablist = document.querySelector('[role="tablist"]');
@@ -809,7 +811,7 @@ test('mobile /profile viewports (320x568, 360x800, 375x667) prevent pillar/QR cl
 				);
 				return {
 					tablistTop: tablist?.getBoundingClientRect().top ?? -1,
-					activeElementId: document.activeElement?.id ?? '',
+					panelHidden: document.getElementById('panel-road-id')?.hidden ?? true,
 					qrClientWidth: qrBtn?.clientWidth ?? 0,
 					qrScrollWidth: qrBtn?.scrollWidth ?? 9999
 				};
@@ -818,13 +820,19 @@ test('mobile /profile viewports (320x568, 360x800, 375x667) prevent pillar/QR cl
 				roadIdCheck.tablistTop >= 77,
 				`Expected #road-id tablist top >= 77 at ${viewport.width}x${viewport.height}, got ${roadIdCheck.tablistTop}`
 			);
-			assert.equal(roadIdCheck.activeElementId, 'road-id');
+			assert.equal(roadIdCheck.panelHidden, false);
 			assert.ok(
 				roadIdCheck.qrClientWidth > 0 && roadIdCheck.qrScrollWidth <= roadIdCheck.qrClientWidth,
 				`Generate Digital QR Code clipped at ${viewport.width}x${viewport.height}`
 			);
 
 			if (viewport.width === 375) {
+				await page.locator('button[data-readiness-pillar="contacts"]').click();
+				await waitForScrollSettle(page);
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'road-id-contacts');
+				await page.locator('button[data-readiness-pillar="discovery"]').click();
+				await waitForScrollSettle(page);
+				assert.equal(await page.evaluate(() => document.activeElement?.id), 'essentials-heading');
 				await page.locator('#tab-road-id').focus();
 				await page.keyboard.press('Home');
 				assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-profile');
