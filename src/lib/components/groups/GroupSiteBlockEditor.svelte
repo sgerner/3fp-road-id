@@ -13,7 +13,6 @@
 	import IconMonitor from '@lucide/svelte/icons/monitor';
 	import IconPhone from '@lucide/svelte/icons/smartphone';
 	import IconPlus from '@lucide/svelte/icons/plus';
-	import IconPanelsTopLeft from '@lucide/svelte/icons/panels-top-left';
 	import IconX from '@lucide/svelte/icons/x';
 	import IconRedo from '@lucide/svelte/icons/redo-2';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -63,7 +62,6 @@
 	let mobileInspectorOpen = $state(false);
 	let mobilePaletteOpen = $state(false);
 	let suppressPaletteClick = false;
-	let editorRoot;
 	/** @type {Record<string, boolean>} */
 	let failedPreviewImageUrls = $state({});
 	/** @param {string | null | undefined} url */
@@ -79,7 +77,7 @@
 	const showPreviewLogo = $derived(
 		Boolean(previewLogoUrl && !failedPreviewImageUrls[previewLogoUrl])
 	);
-	let editorVisible = $state(false);
+	const mobileSheetOpen = $derived(mobileInspectorOpen || mobilePaletteOpen);
 	let sequence = 0;
 
 	function previewToneClass(block, index) {
@@ -255,12 +253,22 @@
 
 	onMount(() => {
 		if (window.matchMedia('(max-width: 639px)').matches) device = 'phone';
-		const observer = new IntersectionObserver(
-			(entries) => (editorVisible = entries.some((entry) => entry.isIntersecting)),
-			{ threshold: 0.05 }
-		);
-		if (editorRoot) observer.observe(editorRoot);
-		return () => observer.disconnect();
+	});
+
+	$effect(() => {
+		if (!mobileSheetOpen || typeof document === 'undefined') return;
+		if (
+			!mobilePaletteOpen &&
+			typeof window !== 'undefined' &&
+			window.matchMedia('(min-width: 96rem)').matches
+		) {
+			return;
+		}
+		const previousOverflow = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			document.body.style.overflow = previousOverflow;
+		};
 	});
 
 	function announce(message) {
@@ -546,7 +554,6 @@
 {/if}
 
 <div
-	bind:this={editorRoot}
 	class="grid min-w-0 gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] 2xl:grid-cols-[16rem_minmax(0,1fr)_20rem]"
 >
 	<aside
@@ -623,6 +630,14 @@
 					disabled={!redoStack.length}
 					aria-label="Redo layout change"><IconRedo class="h-4 w-4" /></button
 				>
+				<button
+					class="btn btn-sm preset-filled-primary-500 lg:hidden"
+					type="button"
+					onclick={() => (mobilePaletteOpen = true)}
+					aria-expanded={mobilePaletteOpen}
+				>
+					<IconPlus class="h-4 w-4" /> Add section
+				</button>
 			</div>
 
 			<div class="preset-tonal-surface min-h-[42rem] overflow-auto p-2 sm:p-4">
@@ -1214,6 +1229,16 @@
 							>{/if}
 					</div>
 				</div>
+				<div class="mt-3 flex justify-center lg:hidden">
+					<button
+						class="btn btn-sm preset-tonal-primary w-full justify-center"
+						type="button"
+						onclick={() => (mobilePaletteOpen = true)}
+						aria-expanded={mobilePaletteOpen}
+					>
+						<IconPlus class="h-4 w-4" /> Add section
+					</button>
+				</div>
 			</div>
 		</div>
 	</section>
@@ -1226,7 +1251,7 @@
 		></button>{/if}
 	<div
 		class="card preset-tonal-surface order-3 content-start gap-4 p-4 {mobileInspectorOpen
-			? 'fixed inset-x-3 bottom-3 z-[100] grid max-h-[calc(100dvh-1.5rem)] overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:inset-y-3 lg:right-3 lg:left-auto lg:w-[24rem]'
+			? 'fixed inset-x-3 bottom-3 z-[100] grid max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:inset-y-3 lg:right-3 lg:left-auto lg:w-[24rem]'
 			: 'hidden'} 2xl:sticky 2xl:top-3 2xl:grid 2xl:max-h-none 2xl:overflow-visible"
 		aria-label="Section settings"
 		role="dialog"
@@ -1385,15 +1410,6 @@
 	</div>
 </div>
 
-{#if editorVisible && !mobilePaletteOpen && !mobileInspectorOpen}<button
-		class="btn preset-filled-primary-500 fixed bottom-28 left-4 z-40 shadow-2xl lg:hidden"
-		type="button"
-		onclick={() => (mobilePaletteOpen = true)}
-		aria-expanded={mobilePaletteOpen}
-	>
-		<IconPanelsTopLeft class="h-5 w-5" /> Add section
-	</button>{/if}
-
 {#if mobilePaletteOpen}
 	<button
 		class="bg-surface-950/45 fixed inset-0 z-[90] backdrop-blur-sm lg:hidden"
@@ -1402,7 +1418,7 @@
 		onclick={() => (mobilePaletteOpen = false)}
 	></button>
 	<div
-		class="card preset-tonal-surface fixed inset-x-3 bottom-3 z-[100] grid max-h-[78dvh] gap-3 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:hidden"
+		class="card preset-tonal-surface fixed inset-x-3 bottom-3 z-[100] grid max-h-[78dvh] gap-3 overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:hidden"
 		aria-label="Add page sections"
 		role="dialog"
 		aria-modal="true"

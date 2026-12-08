@@ -67,18 +67,23 @@ registerHooks({
 
 const volunteerManageUtilsModule = await import('../volunteer/manage-utils.js');
 const {
+	applyEmailInputToAddVolunteerForm,
+	applyProfileToAddVolunteerForm,
 	clearScheduledBroadcastDeliveryLedger,
 	computeVolunteerCounts,
 	countApprovedVolunteers,
+	createAddVolunteerContactSources,
 	createStatusEmailCoordinator,
 	deliverVolunteerBroadcastEmail,
 	filterVolunteerAssignments,
 	findCurrentAssignmentSnapshot,
+	hasManualProfileFieldConflicts,
 	isRosterAssignmentStatus,
 	matchesAssignmentStatusFilter,
 	normalizeAssignmentStatus,
 	parseAssignmentRevision,
 	planTargetedShiftMove,
+	updateAddVolunteerContactField,
 	volunteerMatchesTargetStatuses
 } = volunteerManageUtilsModule;
 const { createVolunteerEmailComposer } = await import('../volunteer/communications-ai.js');
@@ -3856,4 +3861,148 @@ test('volunteer-signup-shifts PUT and DELETE fail closed with HTTP 400 on 42703 
 	} finally {
 		globalThis.__volunteerManageApiHarness.requestSupabase = prevRequestSupabase;
 	}
+});
+
+test('manual volunteer form helpers preserve manually typed contact fields across email edits and clear only untouched profile fields', () => {
+	const initialForm = {
+		email: '',
+		name: '',
+		phone: '',
+		emergencyContactName: '',
+		emergencyContactPhone: '',
+		shiftActivityId: 'opp-1',
+		shiftId: 'shift-1',
+		status: 'approved'
+	};
+	let form = initialForm;
+	let sources = createAddVolunteerContactSources();
+
+	// 1. Typing name, phone, and emergency contact before email marks them manual
+	({ form, sources } = updateAddVolunteerContactField(form, sources, 'name', 'Alex Rivera'));
+	({ form, sources } = updateAddVolunteerContactField(form, sources, 'phone', '(602) 555-0142'));
+	({ form, sources } = updateAddVolunteerContactField(
+		form,
+		sources,
+		'emergencyContactName',
+		'Sam Rivera'
+	));
+	({ form, sources } = updateAddVolunteerContactField(
+		form,
+		sources,
+		'emergencyContactPhone',
+		'(602) 555-0199'
+	));
+
+	// 2. Typing and fixing typos in email preserves all manually typed fields
+	for (const draftEmail of ['a', 'alex@exmple.com', 'alex@example.com', '']) {
+		const next = applyEmailInputToAddVolunteerForm(form, sources, null, draftEmail);
+		form = next.form;
+		sources = next.sources;
+		assert.equal(form.name, 'Alex Rivera');
+		assert.equal(form.phone, '(602) 555-0142');
+		assert.equal(form.emergencyContactName, 'Sam Rivera');
+		assert.equal(form.emergencyContactPhone, '(602) 555-0199');
+		assert.equal(form.shiftActivityId, 'opp-1');
+		assert.equal(form.shiftId, 'shift-1');
+		assert.equal(form.status, 'approved');
+	}
+
+	// 3. Applying a profile fills only blank fields and preserves manually typed fields
+	let partialForm = { ...initialForm };
+	let partialSources = createAddVolunteerContactSources();
+	({ form: partialForm, sources: partialSources } = updateAddVolunteerContactField(
+		partialForm,
+		partialSources,
+		'name',
+		'Typed Name'
+	));
+
+	const matchedProfile = {
+		email: 'jane@example.org',
+		name: 'Jane Profile',
+		phone: '(480) 555-0111',
+		emergencyContactName: 'Morgan Profile',
+		emergencyContactPhone: '(480) 555-0122'
+	};
+
+	({ form: partialForm, sources: partialSources } = applyProfileToAddVolunteerForm(
+		partialForm,
+		partialSources,
+		matchedProfile
+	));
+	assert.equal(partialForm.email, 'jane@example.org');
+	assert.equal(partialForm.name, 'Typed Name', 'Manual name must not be silently overwritten');
+	assert.equal(partialForm.phone, '(480) 555-0111', 'Blank phone should populate from profile');
+	assert.equal(
+		partialForm.emergencyContactName,
+		'Morgan Profile',
+		'Blank emergency contact name should populate from profile'
+	);
+	assert.equal(
+		partialForm.emergencyContactPhone,
+		'(480) 555-0122',
+		'Blank emergency contact phone should populate from profile'
+	);
+	assert.equal(
+		hasManualProfileFieldConflicts(partialForm, partialSources, matchedProfile),
+		true,
+		'Should detect conflict between manually typed name and profile name'
+	);
+
+	// 4. Changing email away from selectedProfile clears only untouched profile fields
+	const switched = applyEmailInputToAddVolunteerForm(
+		partialForm,
+		partialSources,
+		matchedProfile,
+		'different@example.org'
+	);
+	assert.equal(switched.matchedSelectedProfile, false);
+	assert.equal(switched.selectedProfile, null);
+	assert.equal(switched.form.name, 'Typed Name', 'Manual name must survive switching profiles');
+	assert.equal(switched.form.phone, '', 'Untouched profile phone must clear');
+	assert.equal(
+		switched.form.emergencyContactName,
+		'',
+		'Untouched profile emergency name must clear'
+	);
+	assert.equal(
+		switched.form.emergencyContactPhone,
+		'',
+		'Untouched profile emergency phone must clear'
+	);
+	assert.deepEqual(switched.sources, {
+		name: 'manual',
+		phone: 'empty',
+		emergencyContactName: 'empty',
+		emergencyContactPhone: 'empty'
+	});
+
+	// 5. Explicit overwrite replaces manual fields and marks them profile-sourced
+	({ form: partialForm, sources: partialSources } = applyProfileToAddVolunteerForm(
+		switched.form,
+		switched.sources,
+		matchedProfile,
+		{ overwriteManual: true }
+	));
+	assert.equal(partialForm.name, 'Jane Profile');
+	assert.equal(partialForm.phone, '(480) 555-0111');
+	assert.equal(hasManualProfileFieldConflicts(partialForm, partialSources, matchedProfile), false);
+
+	// 6. Editing one profile-populated field marks only that field manual before switching away
+	({ form: partialForm, sources: partialSources } = updateAddVolunteerContactField(
+		partialForm,
+		partialSources,
+		'phone',
+		'(480) 555-9999'
+	));
+	const switchedAgain = applyEmailInputToAddVolunteerForm(
+		partialForm,
+		partialSources,
+		matchedProfile,
+		'another@example.org'
+	);
+	assert.equal(switchedAgain.form.name, '', 'Unedited profile name should clear');
+	assert.equal(switchedAgain.form.phone, '(480) 555-9999', 'Manually edited phone must stay');
+	assert.equal(switchedAgain.form.emergencyContactName, '');
+	assert.equal(switchedAgain.form.emergencyContactPhone, '');
 });

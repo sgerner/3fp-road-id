@@ -540,7 +540,10 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 	if (!browser) return;
 
 	try {
-		const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+		const context = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true
+		});
 		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 		const page = await context.newPage();
 		/** @type {string[]} */
@@ -951,6 +954,199 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await target.scrollIntoViewIfNeeded();
 			await target.click({ trial: true });
 		}
+
+		// 6. Verify coarse-pointer 44px touch targets on website tabs, Remove logo, and taxonomy checkbox rows
+		await page.locator('#presence-view-profile').click();
+		await page.evaluate(() => window.scrollTo(0, 0));
+		const touchMetrics = await page.evaluate(() => {
+			const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+			const websiteTabIds = [
+				'presence-view-builder',
+				'presence-view-quick',
+				'presence-view-navigation',
+				'presence-view-appearance',
+				'presence-view-rides',
+				'presence-view-address',
+				'presence-view-more'
+			];
+			const websiteTabs = websiteTabIds.map((id) => {
+				const el = document.getElementById(id);
+				if (!el) throw new Error(`Missing website tab #${id}`);
+				const rect = el.getBoundingClientRect();
+				return { id, width: rect.width, height: rect.height };
+			});
+			const removeLogo = document.querySelector('button[aria-label="Remove logo"]');
+			if (!removeLogo) throw new Error('Missing Remove logo button');
+			const removeLogoRect = removeLogo.getBoundingClientRect();
+
+			const taxonomyHeadings = [
+				'Group Types',
+				'Audience Focus',
+				'Riding Disciplines',
+				'Skill Levels'
+			];
+			const taxonomyLabels = [];
+			for (const headingText of taxonomyHeadings) {
+				const heading = Array.from(document.querySelectorAll('#presence-panel-profile p')).find(
+					(p) => p.textContent?.trim() === headingText
+				);
+				if (!heading?.parentElement) {
+					throw new Error(`Missing taxonomy list for ${headingText}`);
+				}
+				const labels = Array.from(heading.parentElement.querySelectorAll('label'));
+				if (!labels.length) {
+					throw new Error(`Expected taxonomy checkbox labels under ${headingText}`);
+				}
+				for (const label of labels) {
+					const rect = label.getBoundingClientRect();
+					taxonomyLabels.push({
+						headingText,
+						text: label.textContent?.trim() || '',
+						width: rect.width,
+						height: rect.height
+					});
+				}
+			}
+
+			return {
+				coarsePointer,
+				websiteTabs,
+				removeLogo: { width: removeLogoRect.width, height: removeLogoRect.height },
+				taxonomyLabels
+			};
+		});
+		assert.equal(touchMetrics.coarsePointer, true, 'Expected coarse pointer emulation');
+		for (const tab of touchMetrics.websiteTabs) {
+			assert.ok(
+				tab.width >= 44 && tab.height >= 44,
+				`Expected website tab ${tab.id} >= 44x44, got ${tab.width}x${tab.height}`
+			);
+		}
+		assert.ok(
+			touchMetrics.removeLogo.width >= 44 && touchMetrics.removeLogo.height >= 44,
+			`Expected Remove logo button >= 44x44, got ${touchMetrics.removeLogo.width}x${touchMetrics.removeLogo.height}`
+		);
+		for (const row of touchMetrics.taxonomyLabels) {
+			assert.ok(
+				row.width >= 44 && row.height >= 44,
+				`Expected taxonomy label "${row.headingText}: ${row.text}" >= 44x44, got ${row.width}x${row.height}`
+			);
+		}
+
+		// 7. Verify builder mobile sheets lock body scroll, contain overscroll, and dirty publish bar has zero Add section overlap at 375px and 320px
+		await page.locator('#presence-view-builder').click();
+		await page.evaluate(() => window.scrollTo(0, 0));
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+
+		const addSectionButtons = page.getByRole('button', { name: /Add section/i });
+		assert.equal(
+			await addSectionButtons.count(),
+			2,
+			'Expected toolbar and bottom inline Add section buttons below lg'
+		);
+		await addSectionButtons.first().click();
+
+		const paletteSheet = page.locator('[role="dialog"][aria-label="Add page sections"]');
+		await paletteSheet.waitFor({ state: 'visible' });
+		const paletteMetrics = await page.evaluate(() => {
+			const dialog = document.querySelector('[role="dialog"][aria-label="Add page sections"]');
+			if (!dialog) throw new Error('Missing Add page sections dialog');
+			return {
+				bodyOverflow: document.body.style.overflow,
+				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
+			};
+		});
+		assert.equal(paletteMetrics.bodyOverflow, 'hidden');
+		assert.equal(paletteMetrics.overscrollY, 'contain');
+
+		// Add a Text section to transition to Section settings and set dirty = true
+		await paletteSheet.getByRole('button', { name: /^Text\b/i }).click();
+		const inspectorSheet = page.locator('[role="dialog"][aria-label="Section settings"]');
+		await inspectorSheet.waitFor({ state: 'visible' });
+		const inspectorMetrics = await page.evaluate(() => {
+			const dialog = document.querySelector('[role="dialog"][aria-label="Section settings"]');
+			if (!dialog) throw new Error('Missing Section settings dialog');
+			return {
+				bodyOverflow: document.body.style.overflow,
+				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
+			};
+		});
+		assert.equal(inspectorMetrics.bodyOverflow, 'hidden');
+		assert.equal(inspectorMetrics.overscrollY, 'contain');
+
+		// Closing Section settings restores body scroll
+		await inspectorSheet.getByRole('button', { name: /^Done$/ }).click();
+		await inspectorSheet.waitFor({ state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+
+		const assertDirtyBuilderNoOverlap = async (/** @type {string} */ label) => {
+			await assertNoHorizontalOverflow(label);
+			const overlapCheck = await page.evaluate(() => {
+				const bar = document.querySelector('[data-testid="presence-publish-bar"]');
+				if (!bar) throw new Error('Missing presence-publish-bar');
+				const barText = bar.textContent || '';
+				const barRect = bar.getBoundingClientRect();
+				const buttons = Array.from(document.querySelectorAll('button')).filter(
+					(btn) => /Add section/i.test(btn.textContent || '') && btn.offsetParent !== null
+				);
+				const overlaps = buttons.map((btn) => {
+					const rect = btn.getBoundingClientRect();
+					const horizontalOverlap = rect.left < barRect.right && rect.right > barRect.left;
+					const verticalOverlap = rect.top < barRect.bottom && rect.bottom > barRect.top;
+					return {
+						position: getComputedStyle(btn).position,
+						overlaps: horizontalOverlap && verticalOverlap,
+						rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
+					};
+				});
+				return {
+					hasUnpublished: barText.includes('Unpublished changes ready'),
+					hasDiscard: barText.includes('Discard changes'),
+					hasPublish: barText.includes('Publish changes'),
+					buttonCount: buttons.length,
+					overlaps
+				};
+			});
+			assert.equal(overlapCheck.hasUnpublished, true, `${label}: expected dirty publish bar copy`);
+			assert.equal(overlapCheck.hasDiscard, true, `${label}: expected Discard changes button`);
+			assert.equal(overlapCheck.hasPublish, true, `${label}: expected Publish changes button`);
+			assert.equal(overlapCheck.buttonCount, 2, `${label}: expected 2 visible Add section buttons`);
+			for (const btn of overlapCheck.overlaps) {
+				assert.notEqual(
+					btn.position,
+					'fixed',
+					`${label}: Add section button must not be position: fixed`
+				);
+				assert.equal(
+					btn.overlaps,
+					false,
+					`${label}: Add section button overlapped presence-publish-bar (${JSON.stringify(btn.rect)})`
+				);
+			}
+		};
+
+		for (const viewport of [
+			{ width: 375, height: 667, label: 'builder-dirty-375' },
+			{ width: 320, height: 568, label: 'builder-dirty-320' }
+		]) {
+			await page.setViewportSize({ width: viewport.width, height: viewport.height });
+			await page.evaluate(() => window.scrollTo(0, 0));
+			await assertDirtyBuilderNoOverlap(`${viewport.label}-top`);
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			await assertDirtyBuilderNoOverlap(`${viewport.label}-bottom`);
+		}
+
+		// Leaving the builder view while a sheet is open restores body scroll on unmount
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await page.getByRole('button', { name: /Hero/i }).first().click();
+		await inspectorSheet.waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden');
+		await inspectorSheet.getByRole('button', { name: /Edit Core Profile/i }).click();
+		await page.waitForFunction(() => document.body.style.overflow === '', null, {
+			timeout: 5_000
+		});
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
 	} finally {
 		await browser.close();
 	}

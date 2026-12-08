@@ -1158,7 +1158,9 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		align-items: center;
 		justify-content: center;
 		gap: 0.45rem;
-		height: 2.5rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		height: 2.75rem;
 		border-radius: 999px;
 		border: 1px solid var(--ms-toggle-border);
 		background: var(--ms-toggle-bg);
@@ -1201,7 +1203,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-menu-btn {
-		width: 2.5rem;
+		width: 2.75rem;
 		padding: 0;
 	}
 

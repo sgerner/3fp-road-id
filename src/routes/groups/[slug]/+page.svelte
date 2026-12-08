@@ -2015,7 +2015,7 @@
 									href={post.permalink}
 									target="_blank"
 									rel="noopener noreferrer"
-									class="border-surface-800 relative block aspect-square w-full overflow-hidden border-b-2 bg-black"
+									class="group/media border-surface-800 focus-visible:outline-primary-500 relative block aspect-square w-full overflow-hidden border-b-2 bg-black focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 								>
 									{#if instagramHasInlineMedia(post)}
 										<img
@@ -2042,16 +2042,12 @@
 											<BrandInstagram class="h-10 w-10" />
 										</div>
 									{/if}
-									<div
-										class="bg-surface-950/80 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
+									<span
+										class="bg-surface-950/90 text-surface-50 border-surface-50/30 group-hover/media:border-primary-500 group-focus-visible/media:border-primary-500 pointer-events-none absolute right-2 bottom-2 z-10 inline-flex items-center gap-1.5 border px-2.5 py-1 text-[0.7rem] font-black tracking-wide uppercase transition"
 									>
-										<span
-											class="bg-primary-500 text-surface-950 inline-flex items-center gap-2 px-4 py-2 text-xs font-black uppercase"
-										>
-											<BrandInstagram class="h-4 w-4" />
-											View on Instagram
-										</span>
-									</div>
+										<BrandInstagram class="text-primary-500 h-3.5 w-3.5 shrink-0" />
+										View on Instagram
+									</span>
 								</a>
 
 								<div class="flex flex-1 flex-col justify-between gap-4 p-4">
