@@ -502,6 +502,104 @@ test('syncActivityOccurrences with cutoffStart ignores past schedule entries and
 	assert.equal(supabase.store.activity_occurrences.length, 2);
 });
 
+test('syncActivityOccurrences aligns cutoffStart to venue day start so earlier same-day recurring times reuse existing occurrences and keep prior dates intact', async () => {
+	const supabase = createInMemorySupabase({
+		role: 'service_role',
+		tables: {
+			activity_events: [
+				{
+					id: 'ride-same-day',
+					activity_type: 'ride',
+					status: 'published',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-12-12T13:30:00.000Z',
+					ends_at: '2026-12-12T15:30:00.000Z',
+					next_occurrence_start: '2026-12-12T15:00:00.000Z',
+					next_occurrence_end: '2026-12-12T17:00:00.000Z'
+				}
+			],
+			activity_occurrences: [
+				{
+					// Dec 11 11:00 PM America/Phoenix (prior venue date, even though UTC date is Dec 12)
+					id: 'occ-prior-day-late',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T06:00:00.000Z',
+					ends_at: '2026-12-12T08:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				},
+				{
+					// Existing generated occurrence earlier on the Dec 12 cutoff date (6:30 AM America/Phoenix)
+					id: 'occ-cutoff-earlier',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T13:30:00.000Z',
+					ends_at: '2026-12-12T15:30:00.000Z',
+					status: 'cancelled',
+					is_generated: true
+				},
+				{
+					// Previous 8:00 AM America/Phoenix occurrence on the Dec 12 cutoff date
+					id: 'occ-cutoff-old',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T15:00:00.000Z',
+					ends_at: '2026-12-12T17:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				},
+				{
+					// Previous 8:00 AM America/Phoenix occurrence on Dec 19
+					id: 'occ-next-old',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-19T15:00:00.000Z',
+					ends_at: '2026-12-19T17:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				}
+			]
+		}
+	});
+
+	await syncActivityOccurrences(
+		supabase,
+		'ride-same-day',
+		[
+			{
+				starts_at: '2026-12-12T13:30:00.000Z',
+				ends_at: '2026-12-12T15:30:00.000Z'
+			},
+			{
+				starts_at: '2026-12-19T13:30:00.000Z',
+				ends_at: '2026-12-19T15:30:00.000Z'
+			}
+		],
+		{
+			cutoffStart: '2026-12-12T15:00:00.000Z',
+			timezone: 'America/Phoenix'
+		}
+	);
+
+	const rows = supabase.store.activity_occurrences;
+	assert.equal(rows.length, 5);
+
+	const priorDayRow = rows.find((row) => row.id === 'occ-prior-day-late');
+	assert.equal(priorDayRow?.status, 'scheduled');
+
+	const reusedEarlierRows = rows.filter((row) => row.starts_at === '2026-12-12T13:30:00.000Z');
+	assert.equal(reusedEarlierRows.length, 1);
+	assert.equal(reusedEarlierRows[0]?.id, 'occ-cutoff-earlier');
+	assert.equal(reusedEarlierRows[0]?.status, 'scheduled');
+
+	const oldCutoffRow = rows.find((row) => row.id === 'occ-cutoff-old');
+	assert.equal(oldCutoffRow?.status, 'cancelled');
+
+	const oldNextRow = rows.find((row) => row.id === 'occ-next-old');
+	assert.equal(oldNextRow?.status, 'cancelled');
+
+	const newNextRow = rows.find((row) => row.starts_at === '2026-12-19T13:30:00.000Z');
+	assert.equal(newNextRow?.status, 'scheduled');
+	assert.ok(supabase.store.activity_events[0]?.next_occurrence_start);
+});
+
 test('ten-minute ride-emails cron extends open-ended recurring series 18 months ahead, preserves cancelled rows, and syncs stale next_occurrence_start', async () => {
 	const now = new Date();
 	const pastStart = '2025-05-06T01:30:00.000Z';
