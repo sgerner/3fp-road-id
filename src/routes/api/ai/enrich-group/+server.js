@@ -54,6 +54,15 @@ const EXTRACTION_RETRY_TIMEOUT_MS = 22000;
 const NARRATIVE_PASS_TIMEOUT_MS = 12000;
 const ENRICHMENT_SOFT_BUDGET_MS = 55000;
 const MIN_TIME_LEFT_FOR_NARRATIVE_MS = 8000;
+const CREATE_EXCLUDED_FIELDS = new Set([
+	'membership_info',
+	'specific_meeting_point_address',
+	'service_area_description',
+	'skill_levels_description',
+	'activity_frequency',
+	'typical_activity_day_time',
+	'logo_url'
+]);
 /** @type {any} */
 const PRIORITY_FIELDS = [
 	'how_to_join_instructions',
@@ -64,6 +73,8 @@ const PRIORITY_FIELDS = [
 	'preferred_contact_method_instructions'
 ];
 /** @type {any} */
+const CREATE_PRIORITY_FIELDS = PRIORITY_FIELDS.filter((key) => !CREATE_EXCLUDED_FIELDS.has(key));
+/** @type {any} */
 const VOICE_FIELDS = [
 	'tagline',
 	'description',
@@ -72,6 +83,8 @@ const VOICE_FIELDS = [
 	'service_area_description',
 	'preferred_contact_method_instructions'
 ];
+/** @type {any} */
+const CREATE_VOICE_FIELDS = VOICE_FIELDS.filter((key) => !CREATE_EXCLUDED_FIELDS.has(key));
 /** @type {any} */
 const ALL_FIELD_KEYS = [
 	'name',
@@ -96,6 +109,48 @@ const ALL_FIELD_KEYS = [
 	'logo_url',
 	'cover_photo_url'
 ];
+/** @type {any} */
+const CREATE_FIELD_KEYS = ALL_FIELD_KEYS.filter((key) => !CREATE_EXCLUDED_FIELDS.has(key));
+
+/**
+ * @param {unknown} rawScope
+ * @returns {'create' | 'full'}
+ */
+function normalizeEnrichScope(rawScope) {
+	return rawScope === 'create' ? 'create' : 'full';
+}
+
+/**
+ * @param {'create' | 'full'} scope
+ * @returns {{
+ *   scope: 'create' | 'full';
+ *   fieldKeys: string[];
+ *   priorityFields: string[];
+ *   voiceFields: string[];
+ *   responseSchema: any;
+ *   narrativeSchema: any;
+ * }}
+ */
+function getScopedFieldConfig(scope) {
+	if (scope === 'create') {
+		return {
+			scope: 'create',
+			fieldKeys: CREATE_FIELD_KEYS,
+			priorityFields: CREATE_PRIORITY_FIELDS,
+			voiceFields: CREATE_VOICE_FIELDS,
+			responseSchema: CREATE_RESPONSE_SCHEMA,
+			narrativeSchema: CREATE_NARRATIVE_RESPONSE_SCHEMA
+		};
+	}
+	return {
+		scope: 'full',
+		fieldKeys: ALL_FIELD_KEYS,
+		priorityFields: PRIORITY_FIELDS,
+		voiceFields: VOICE_FIELDS,
+		responseSchema: RESPONSE_SCHEMA,
+		narrativeSchema: NARRATIVE_RESPONSE_SCHEMA
+	};
+}
 /** @type {any} */
 const SOCIAL_FIELD_KEYS = [
 	'instagram',
@@ -274,6 +329,22 @@ const RESPONSE_SCHEMA = {
 };
 
 /** @type {any} */
+const CREATE_RESPONSE_SCHEMA = {
+	...RESPONSE_SCHEMA,
+	properties: {
+		...RESPONSE_SCHEMA.properties,
+		fields: {
+			...RESPONSE_SCHEMA.properties.fields,
+			properties: Object.fromEntries(
+				Object.entries(RESPONSE_SCHEMA.properties.fields.properties).filter(
+					([key]) => !CREATE_EXCLUDED_FIELDS.has(key)
+				)
+			)
+		}
+	}
+};
+
+/** @type {any} */
 const NARRATIVE_RESPONSE_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
@@ -290,6 +361,21 @@ const NARRATIVE_RESPONSE_SCHEMA = {
 				service_area_description: { type: 'string', nullable: true },
 				preferred_contact_method_instructions: { type: 'string', nullable: true }
 			}
+		}
+	}
+};
+
+/** @type {any} */
+const CREATE_NARRATIVE_RESPONSE_SCHEMA = {
+	...NARRATIVE_RESPONSE_SCHEMA,
+	properties: {
+		narrative_fields: {
+			...NARRATIVE_RESPONSE_SCHEMA.properties.narrative_fields,
+			properties: Object.fromEntries(
+				Object.entries(NARRATIVE_RESPONSE_SCHEMA.properties.narrative_fields.properties).filter(
+					([key]) => !CREATE_EXCLUDED_FIELDS.has(key)
+				)
+			)
 		}
 	}
 };
@@ -489,6 +575,8 @@ export const POST = async (event) => {
 	const facebook = textInput(body.facebook, 320);
 	const website = textInput(body.website, 2_000);
 	const name = textInput(body.name, 240);
+	const scope = normalizeEnrichScope(body.scope);
+	const scopedConfig = getScopedFieldConfig(scope);
 	const { existing_profile, existing_categories } = body;
 	const existingProfile = normalizeExistingProfileInput({
 		fields: existing_profile?.fields || existing_profile || {},
@@ -603,7 +691,8 @@ export const POST = async (event) => {
 				client: extractionModelPrimary.client,
 				model: extractionModelPrimary.model.model,
 				context,
-				name
+				name,
+				scope
 			}),
 			EXTRACTION_PASS_TIMEOUT_MS,
 			'Extraction pass timeout'
@@ -611,7 +700,7 @@ export const POST = async (event) => {
 		logStage(
 			'ai-extraction-primary',
 			extractionPrimaryStartedAt,
-			`model=${extractionModelPrimary.model.model}`
+			`model=${extractionModelPrimary.model.model} scope=${scope}`
 		);
 		aiParsed = extraction.parsed;
 		extractionRaw = extraction.raw;
@@ -620,7 +709,7 @@ export const POST = async (event) => {
 			extractionModelRetry &&
 			extractionModelRetry.model.model !== extractionModelPrimary.model.model &&
 			hasTime(MIN_TIME_LEFT_FOR_NARRATIVE_MS + 4000) &&
-			shouldRetryExtractionPass(aiParsed);
+			shouldRetryExtractionPass(aiParsed, scope);
 		if (shouldRetryExtraction) {
 			const extractionRetryStartedAt = Date.now();
 			const retryExtraction = await withTimeout(
@@ -628,7 +717,8 @@ export const POST = async (event) => {
 					client: extractionModelRetry.client,
 					model: extractionModelRetry.model.model,
 					context,
-					name
+					name,
+					scope
 				}),
 				EXTRACTION_RETRY_TIMEOUT_MS,
 				'Extraction retry timeout'
@@ -639,8 +729,8 @@ export const POST = async (event) => {
 					extractionRetryStartedAt,
 					`model=${extractionModelRetry.model.model}`
 				);
-				const primaryScore = extractionPayloadScore(aiParsed);
-				const retryScore = extractionPayloadScore(retryExtraction.parsed);
+				const primaryScore = extractionPayloadScore(aiParsed, scope);
+				const retryScore = extractionPayloadScore(retryExtraction.parsed, scope);
 				if (retryScore >= primaryScore) {
 					aiParsed = retryExtraction.parsed;
 					extractionRaw = retryExtraction.raw;
@@ -666,17 +756,22 @@ export const POST = async (event) => {
 			socialFacts
 		});
 
-		let normalized = normalizeAndValidateResult(resolved);
+		let normalized = normalizeAndValidateResult({ ...resolved, scope });
 		const locationResolutionPromise = resolveLocationFields({
 			fields: normalized.fields,
 			socialFacts,
-			fieldEvidence: resolved.fieldEvidence
+			fieldEvidence: resolved.fieldEvidence,
+			scope
 		});
 		let locationResolution = { applied: false };
 		let narrativePassStatus = 'ok';
 		const shouldRunNarrative =
 			hasTime(MIN_TIME_LEFT_FOR_NARRATIVE_MS) &&
-			shouldRunNarrativePass({ fields: normalized.fields, fieldEvidence: resolved.fieldEvidence });
+			shouldRunNarrativePass({
+				fields: normalized.fields,
+				fieldEvidence: resolved.fieldEvidence,
+				scope
+			});
 		if (shouldRunNarrative) {
 			const narrativeStartedAt = Date.now();
 			const narrativePromise = withTimeout(
@@ -686,7 +781,8 @@ export const POST = async (event) => {
 					facts: normalized.fields,
 					categories: normalized.categories,
 					evidence: resolved.fieldEvidence,
-					name
+					name,
+					scope
 				}),
 				NARRATIVE_PASS_TIMEOUT_MS,
 				'Narrative pass timeout'
@@ -699,13 +795,14 @@ export const POST = async (event) => {
 			logStage('ai-narrative', narrativeStartedAt, `model=${narrativeModel.model.model}`);
 			narrativeRaw = narrative.raw;
 			if (narrative.parsed?.narrative_fields) {
-				for (const key of VOICE_FIELDS) {
+				for (const key of scopedConfig.voiceFields) {
 					const value = narrative.parsed.narrative_fields?.[key];
 					if (typeof value === 'string' && value.trim()) normalized.fields[key] = value.trim();
 				}
 				normalized = normalizeAndValidateResult({
 					fields: normalized.fields,
-					categories: normalized.categories
+					categories: normalized.categories,
+					scope
 				});
 			} else {
 				aiErrors.push(
@@ -722,11 +819,12 @@ export const POST = async (event) => {
 			fields: normalized.fields,
 			existingProfile,
 			selectedSite,
-			requestedSite
+			requestedSite,
+			scope
 		});
 
 		if (hasTime(1500)) {
-			await mirrorImageFields(normalized.fields);
+			await mirrorImageFields(normalized.fields, { scope });
 		}
 
 		const metadata = buildEnrichmentMetadata({
@@ -740,7 +838,8 @@ export const POST = async (event) => {
 			socialFacts,
 			aiErrors,
 			locationResolution,
-			existingProfile
+			existingProfile,
+			scope
 		});
 		logStage('total', startedAt, `remaining=${timeRemaining()}ms`);
 
@@ -749,6 +848,7 @@ export const POST = async (event) => {
 			categories: normalized.categories,
 			enrichment_meta: {
 				...metadata,
+				scope,
 				passes: {
 					extraction: extractionPassStatus,
 					narrative: narrativePassStatus
@@ -767,17 +867,19 @@ export const POST = async (event) => {
 			requestedSite,
 			socialFacts
 		});
-		const normalized = normalizeAndValidateResult(resolved);
+		const normalized = normalizeAndValidateResult({ ...resolved, scope });
 		const locationResolution = await resolveLocationFields({
 			fields: normalized.fields,
 			socialFacts,
-			fieldEvidence: resolved.fieldEvidence
+			fieldEvidence: resolved.fieldEvidence,
+			scope
 		});
 		normalized.fields = applyFieldQualityGuards({
 			fields: normalized.fields,
 			existingProfile,
 			selectedSite,
-			requestedSite
+			requestedSite,
+			scope
 		});
 		const metadata = buildEnrichmentMetadata({
 			fields: normalized.fields,
@@ -790,13 +892,15 @@ export const POST = async (event) => {
 			socialFacts,
 			aiErrors,
 			locationResolution,
-			existingProfile
+			existingProfile,
+			scope
 		});
 		return json({
 			fields: normalized.fields,
 			categories: normalized.categories,
 			enrichment_meta: {
 				...metadata,
+				scope,
 				passes: {
 					extraction: aiParsed?.fields ? 'partial' : 'fallback',
 					narrative: narrativeRaw ? 'partial' : 'fallback'
@@ -890,11 +994,12 @@ async function mirrorRemoteImageToStorage(remoteUrl, destBasePath) {
 
 /**
  * @param {any} fields
+ * @param {{ scope?: 'create' | 'full' }} [options]
  */
-async function mirrorImageFields(fields) {
+async function mirrorImageFields(fields, { scope = 'full' } = {}) {
 	if (!fields || typeof fields !== 'object') return;
 	try {
-		if (fields.logo_url && /^https?:\/\//i.test(fields.logo_url)) {
+		if (scope !== 'create' && fields.logo_url && /^https?:\/\//i.test(fields.logo_url)) {
 			const url = await mirrorRemoteImageToStorage(fields.logo_url, 'enrich/logo');
 			if (url) fields.logo_url = url;
 		}
@@ -910,13 +1015,14 @@ async function mirrorImageFields(fields) {
 /**
  * @param {any} param0
  */
-async function runExtractionPass({ client, model, context, name }) {
-	const contents = buildExtractionContents(context, name);
+async function runExtractionPass({ client, model, context, name, scope = 'full' }) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
+	const contents = buildExtractionContents(context, name, scoped.scope);
 	const response = await client.generateContent({
 		model,
 		contents,
 		config: {
-			responseSchema: RESPONSE_SCHEMA
+			responseSchema: scoped.responseSchema
 		}
 	});
 	let text = response.text ?? '';
@@ -927,10 +1033,19 @@ async function runExtractionPass({ client, model, context, name }) {
 /**
  * @param {any} param0
  */
-async function runNarrativePass({ client, model, facts, categories, evidence, name }) {
+async function runNarrativePass({
+	client,
+	model,
+	facts,
+	categories,
+	evidence,
+	name,
+	scope = 'full'
+}) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
 	/** @type {any} */
 	const evidenceLines = [];
-	for (const field of VOICE_FIELDS) {
+	for (const field of scoped.voiceFields) {
 		const meta = evidence?.[field];
 		if (!meta?.evidence?.length) continue;
 		for (const ev of meta.evidence) {
@@ -939,6 +1054,10 @@ async function runNarrativePass({ client, model, facts, categories, evidence, na
 		}
 		if (evidenceLines.length >= MAX_NARRATIVE_EVIDENCE_SNIPPETS) break;
 	}
+
+	const narrativeFieldsSpec = scoped.voiceFields
+		.map((/** @type {string} */ field) => `    "${field}": string|null`)
+		.join(',\n');
 
 	const instruction = `You will refine only narrative fields for a cycling group profile.
 Rules:
@@ -952,12 +1071,7 @@ Rules:
 Return STRICT JSON:
 {
   "narrative_fields": {
-    "tagline": string|null,
-    "description": string|null,
-    "how_to_join_instructions": string|null,
-    "membership_info": string|null,
-    "service_area_description": string|null,
-    "preferred_contact_method_instructions": string|null
+${narrativeFieldsSpec}
   }
 }
 Organization name hint: ${name || facts?.name || ''}
@@ -970,7 +1084,7 @@ ${evidenceLines.join('\n') || '(none provided)'}`;
 		model,
 		contents: [instruction],
 		config: {
-			responseSchema: NARRATIVE_RESPONSE_SCHEMA
+			responseSchema: scoped.narrativeSchema
 		}
 	});
 	let text = response.text ?? '';
@@ -1012,16 +1126,20 @@ function buildModelContext({
 /**
  * @param {any} context
  * @param {any} name
+ * @param {'create' | 'full'} [scope]
  */
-function buildExtractionContents(context, name) {
+function buildExtractionContents(context, name, scope = 'full') {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
 	const { scraped, siteCrawlPlan, hints, socialFacts, deterministicFacts, existingProfile } =
 		context;
 	const rankedDocs = rankDocsForContext(scraped, siteCrawlPlan);
 	const hintBlock = hints.length
 		? `High-level cues derived from retrieved content:\n${hints.map((h) => `- ${h}`).join('\n')}\n`
 		: '';
-	const priorityList = PRIORITY_FIELDS.map((f) => `fields.${f}`).join(', ');
-	const voiceList = VOICE_FIELDS.join(', ');
+	const priorityList = scoped.priorityFields
+		.map((/** @type {string} */ f) => `fields.${f}`)
+		.join(', ');
+	const voiceList = scoped.voiceFields.join(', ');
 	const socialOnlyNotice =
 		!siteCrawlPlan.length && socialFacts?.websiteCandidates?.length
 			? `No first-party website was supplied. Social profiles mention possible websites: ${socialFacts.websiteCandidates.join(', ')}.`
@@ -1870,10 +1988,11 @@ function mergeAndResolveFacts({
 /**
  * @param {any} param0
  */
-function normalizeAndValidateResult({ fields = {}, categories = {} }) {
+function normalizeAndValidateResult({ fields = {}, categories = {}, scope = 'full' }) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
 	/** @type {any} */
 	const out = {};
-	for (const key of ALL_FIELD_KEYS) out[key] = normalizeFieldValue(key, fields[key]);
+	for (const key of scoped.fieldKeys) out[key] = normalizeFieldValue(key, fields[key]);
 	out.latitude = normalizeLatitudeLongitude(out.latitude, 'lat');
 	out.longitude = normalizeLatitudeLongitude(out.longitude, 'lng');
 	if (out.latitude == null || out.longitude == null) {
@@ -1905,11 +2024,13 @@ function buildEnrichmentMetadata({
 	socialFacts,
 	aiErrors,
 	locationResolution,
-	existingProfile
+	existingProfile,
+	scope = 'full'
 }) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
 	/** @type {any} */
 	const fieldConfidence = {};
-	for (const key of ALL_FIELD_KEYS) {
+	for (const key of scoped.fieldKeys) {
 		fieldConfidence[key] = finalizeFieldConfidence(key, fields[key], fieldEvidence?.[key]);
 	}
 	for (const socialKey of SOCIAL_FIELD_KEYS) {
@@ -1960,7 +2081,7 @@ function buildEnrichmentMetadata({
 /**
  * @param {any} param0
  */
-async function resolveLocationFields({ fields, socialFacts, fieldEvidence }) {
+async function resolveLocationFields({ fields, socialFacts, fieldEvidence, scope = 'full' }) {
 	const base = fields || {};
 	/** @type {any} */
 	const output = {
@@ -2015,7 +2136,12 @@ async function resolveLocationFields({ fields, socialFacts, fieldEvidence }) {
 			applyFieldEvidence(fieldEvidence, 'city', top.label, top, confidence - 0.08);
 			changed = true;
 		}
-		if (!base.specific_meeting_point_address && parsed.address && candidate.type === 'address') {
+		if (
+			scope !== 'create' &&
+			!base.specific_meeting_point_address &&
+			parsed.address &&
+			candidate.type === 'address'
+		) {
 			base.specific_meeting_point_address = parsed.address;
 			applyFieldEvidence(
 				fieldEvidence,
@@ -3095,8 +3221,9 @@ function buildPreferredContactFallback(fields = {}) {
 /**
  * @param {any} param0
  */
-function shouldRunNarrativePass({ fields = {}, fieldEvidence = {} }) {
-	for (const key of VOICE_FIELDS) {
+function shouldRunNarrativePass({ fields = {}, fieldEvidence = {}, scope = 'full' }) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
+	for (const key of scoped.voiceFields) {
 		if (!fields?.[key]) return true;
 	}
 	if ((fields.tagline || '').length > 130) return true;
@@ -3112,19 +3239,24 @@ function shouldRunNarrativePass({ fields = {}, fieldEvidence = {} }) {
 
 /**
  * @param {any} parsed
+ * @param {'create' | 'full'} [scope]
  */
-function shouldRetryExtractionPass(parsed) {
+function shouldRetryExtractionPass(parsed, scope = 'full') {
 	if (!parsed?.fields || !parsed?.categories) return true;
 	const fields = parsed.fields || {};
+	const normalizedScope = normalizeEnrichScope(scope);
 	/** @type {any} */
-	const critical = [
-		'name',
-		'description',
-		'how_to_join_instructions',
-		'membership_info',
-		'service_area_description',
-		'preferred_contact_method_instructions'
-	];
+	const critical =
+		normalizedScope === 'create'
+			? ['name', 'description', 'how_to_join_instructions', 'preferred_contact_method_instructions']
+			: [
+					'name',
+					'description',
+					'how_to_join_instructions',
+					'membership_info',
+					'service_area_description',
+					'preferred_contact_method_instructions'
+				];
 	let present = 0;
 	for (const key of critical) {
 		const value = fields?.[key];
@@ -3135,15 +3267,18 @@ function shouldRetryExtractionPass(parsed) {
 		(parsed?.categories?.audience_focuses?.length || 0) +
 		(parsed?.categories?.riding_disciplines?.length || 0) +
 		(parsed?.categories?.skill_levels?.length || 0);
-	return present < 3 || categoryCount < 2;
+	const minPresent = normalizedScope === 'create' ? 2 : 3;
+	return present < minPresent || categoryCount < 2;
 }
 
 /**
  * @param {any} parsed
+ * @param {'create' | 'full'} [scope]
  */
-function extractionPayloadScore(parsed) {
+function extractionPayloadScore(parsed, scope = 'full') {
 	if (!parsed?.fields || !parsed?.categories) return 0;
 	const fields = parsed.fields || {};
+	const normalizedScope = normalizeEnrichScope(scope);
 	/** @type {any} */
 	const weighted = [
 		{ key: 'name', score: 2.5 },
@@ -3156,7 +3291,7 @@ function extractionPayloadScore(parsed) {
 		{ key: 'public_phone_number', score: 1.1 },
 		{ key: 'tagline', score: 0.8 },
 		{ key: 'website_url', score: 0.6 }
-	];
+	].filter((item) => normalizedScope !== 'create' || !CREATE_EXCLUDED_FIELDS.has(item.key));
 	let score = 0;
 	for (const item of weighted) {
 		const value = fields?.[item.key];
@@ -3176,8 +3311,10 @@ function applyFieldQualityGuards({
 	fields = {},
 	existingProfile = null,
 	selectedSite = null,
-	requestedSite = null
+	requestedSite = null,
+	scope = 'full'
 }) {
+	const scoped = getScopedFieldConfig(normalizeEnrichScope(scope));
 	const out = { ...fields, social_links: normalizeSocialLinks(fields.social_links || {}) };
 	const baseline = existingProfile?.fields || {};
 	if (out.public_phone_number) out.public_phone_number = normalizePhone(out.public_phone_number);
@@ -3207,9 +3344,11 @@ function applyFieldQualityGuards({
 		});
 	}
 
-	for (const key of ALL_FIELD_KEYS) out[key] = normalizeFieldValue(key, out[key]);
-	out.social_links = normalizeSocialLinks(out.social_links || {});
-	return out;
+	/** @type {any} */
+	const scopedOut = {};
+	for (const key of scoped.fieldKeys) scopedOut[key] = normalizeFieldValue(key, out[key]);
+	scopedOut.social_links = normalizeSocialLinks(out.social_links || {});
+	return scopedOut;
 }
 
 /**
