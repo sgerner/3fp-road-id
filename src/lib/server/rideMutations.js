@@ -1065,7 +1065,7 @@ export async function finalizeRideMutation(
 			scheduleActivity,
 			recurrenceRule: persistenceResult.recurrenceRule,
 			hostIds,
-			cutoffStart: resolvedCutoffStart,
+			cutoffStart: persistenceResult.recurrenceRule ? resolvedCutoffStart : null,
 			timezone
 		},
 		dependencies

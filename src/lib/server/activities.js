@@ -136,8 +136,13 @@ export async function syncActivityOccurrences(
 	schedule,
 	{ cutoffStart = null, timezone = 'UTC' } = {}
 ) {
-	const cutoffIso = cutoffStart ? toZonedIso(cutoffStart, timezone) : null;
-	const cutoffEpoch = cutoffIso ? Date.parse(cutoffIso) : Number.NaN;
+	const resolvedTimezone = normalizeTimezone(timezone);
+	const cutoffIso = cutoffStart ? toZonedIso(cutoffStart, resolvedTimezone) : null;
+	const cutoffDateKey = cutoffIso ? toEventDateKey(cutoffIso, resolvedTimezone) : '';
+	const cutoffBoundaryIso = cutoffDateKey
+		? toZonedIso(`${cutoffDateKey}T00:00:00`, resolvedTimezone)
+		: cutoffIso;
+	const cutoffEpoch = cutoffBoundaryIso ? Date.parse(cutoffBoundaryIso) : Number.NaN;
 	const effectiveSchedule = Number.isFinite(cutoffEpoch)
 		? asArray(schedule).filter((entry) => {
 				const startEpoch = Date.parse(entry?.starts_at);
@@ -149,7 +154,7 @@ export async function syncActivityOccurrences(
 		.select('*')
 		.eq('activity_event_id', activityEventId)
 		.order('starts_at', { ascending: true });
-	if (cutoffIso) occurrenceQuery = occurrenceQuery.gte('starts_at', cutoffIso);
+	if (cutoffBoundaryIso) occurrenceQuery = occurrenceQuery.gte('starts_at', cutoffBoundaryIso);
 	const { data: existingRows, error: existingError } = await occurrenceQuery;
 	if (existingError) throw existingError;
 
@@ -196,7 +201,7 @@ export async function syncActivityOccurrences(
 	for (const row of existing) {
 		const startKey = normalizeOccurrenceStartKey(row.starts_at);
 		if (!row.is_generated) continue;
-		if (cutoffIso && startKey && startKey < cutoffIso) continue;
+		if (cutoffBoundaryIso && startKey && startKey < cutoffBoundaryIso) continue;
 		if (wantedStarts.has(startKey)) continue;
 		const { error } = await supabase
 			.from('activity_occurrences')
