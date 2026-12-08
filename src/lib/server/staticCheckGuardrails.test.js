@@ -18,7 +18,8 @@ import ts from 'typescript';
 import {
 	parsePrePushUpdates,
 	partitionStagedFiles,
-	runPrePush
+	runPrePush,
+	stripHookGitEnv
 } from '../../../scripts/run-git-hook.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
@@ -1006,4 +1007,21 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 		['run', 'check'],
 		['run', 'check:migrations']
 	]);
+});
+
+test('git hook child commands do not inherit hook-exported repository env vars', () => {
+	const stripped = stripHookGitEnv({
+		PATH: '/usr/bin',
+		GIT_DIR: '/repo/.git',
+		GIT_WORK_TREE: '/repo',
+		GIT_INDEX_FILE: '/repo/.git/index',
+		GIT_PREFIX: '',
+		GIT_OBJECT_DIRECTORY: '/repo/.git/objects',
+		GIT_ALTERNATE_OBJECT_DIRECTORIES: '/other',
+		GIT_COMMON_DIR: '/repo/.git',
+		GIT_QUARANTINE_PATH: '/repo/.git/objects/incoming',
+		GIT_PUSH_OPTION_COUNT: '1',
+		GIT_PUSH_OPTION_0: 'x'
+	});
+	assert.deepEqual(stripped, { PATH: '/usr/bin' });
 });
