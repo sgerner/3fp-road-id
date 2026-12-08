@@ -129,6 +129,7 @@
 	let lastLoadedStorageKey = $state('');
 	let lastLoadedLocationStorageKey = $state('');
 	let activeTopicOverride = $state('');
+	let learnComposerAction = $state(/** @type {'write' | 'ask'} */ ('write'));
 	/**
 	 * @type {Array<{
 	 *   id: string,
@@ -160,6 +161,35 @@
 	);
 	const maxInputLength = $derived(activeModeMeta?.maxLength || 500);
 	const starterPrompts = $derived(activeModeMeta?.starterPrompts || []);
+	const showHeaderEyebrow = $derived(
+		!hasPageMode &&
+			Boolean(
+				activeModeMeta?.tabLabel &&
+				(activeModeMeta?.isOpenRide || activeModeMeta.tabLabel !== 'General discovery')
+			)
+	);
+	const hasUserMessage = $derived(
+		messages.some((entry) => entry?.role === 'user' && !entry?.synthetic)
+	);
+	const showStarterPrompts = $derived(starterPrompts.length > 0 && !hasUserMessage);
+	const effectiveLearnComposerAction = $derived(
+		activeMode === 'learn-write' && learnComposerAction === 'ask' && pageConfig?.canAskSavedArticle
+			? 'ask'
+			: 'write'
+	);
+	const canPreviewLearnTakeaways = $derived.by(() => {
+		if (activeMode !== 'learn-write') return false;
+		if (typeof pageConfig?.hasBodyText === 'boolean') {
+			return pageConfig.hasBodyText;
+		}
+		return Boolean(String(pageConfig?.getContext?.()?.bodyMarkdown || '').trim());
+	});
+	const composerPlaceholder = $derived(
+		activeMode === 'learn-write' && effectiveLearnComposerAction === 'ask'
+			? 'Ask a question about the saved article…'
+			: activeModeMeta?.placeholder ||
+					'Ask for rides, groups, volunteer events, articles, or posting help'
+	);
 	const isAuthoringMode = $derived(
 		activeMode === 'learn-write' ||
 			activeMode === 'ride-write' ||
@@ -198,6 +228,7 @@
 	$effect(() => {
 		pathname;
 		activeTopicOverride = '';
+		learnComposerAction = 'write';
 		statusBanner = null;
 		error = '';
 	});
@@ -228,11 +259,19 @@
 				input = req.prompt.slice(0, maxInputLength);
 			}
 			if (req.learnAction) {
+				if (req.learnAction === 'ask' && pageConfig?.canAskSavedArticle) {
+					learnComposerAction = 'ask';
+				} else if (req.learnAction === 'write') {
+					learnComposerAction = 'write';
+				}
 				const fallbackPrompt =
 					req.learnAction === 'takeaways'
 						? req.prompt || 'Preview key takeaways for my current draft'
 						: req.prompt;
 				if (fallbackPrompt) {
+					if (req.learnAction === 'takeaways' && !canPreviewLearnTakeaways) {
+						return;
+					}
 					input = fallbackPrompt.slice(0, maxInputLength);
 					void sendMessage({ learnAction: req.learnAction });
 				}
@@ -1027,31 +1066,18 @@
 		void sendMessage();
 	}
 
-	function triggerLearnStudioAction(action) {
-		if (sending) return;
+	function triggerLearnTakeawaysPreview() {
+		if (sending || !canPreviewLearnTakeaways) return;
+		const current = pageConfig?.getContext?.() ?? {};
+		if (!String(current.bodyMarkdown || '').trim()) {
+			return;
+		}
 		error = '';
 		statusBanner = null;
-		if (action === 'takeaways') {
-			const current = pageConfig?.getContext?.() ?? {};
-			if (!String(current.bodyMarkdown || '').trim()) {
-				error = 'Add some article text before generating takeaways.';
-				return;
-			}
-			if (!input.trim()) {
-				input = 'Preview key takeaways for my current draft';
-			}
-			void sendMessage({ learnAction: 'takeaways' });
-			return;
-		}
 		if (!input.trim()) {
-			error =
-				action === 'ask'
-					? 'Type a question about the saved article first.'
-					: 'Add a short instruction for the writing assistant first.';
-			inputTextareaEl?.focus();
-			return;
+			input = 'Preview key takeaways for my current draft';
 		}
-		void sendMessage({ learnAction: action });
+		void sendMessage({ learnAction: 'takeaways' });
 	}
 
 	async function handleApplyProposal(messageId, proposal) {
@@ -1272,21 +1298,12 @@
 
 	/** @param {{ learnAction?: string }} [options] */
 	async function sendMessage(options = {}) {
-		const explicitLearnAction = options.learnAction || '';
+		const explicitLearnAction =
+			options.learnAction || (activeMode === 'learn-write' ? effectiveLearnComposerAction : '');
 		const message = input.trim();
 		if (sending || !message) return;
 
 		ensureStorageHydrated();
-
-		if (activeMode === 'learn-write' && !explicitLearnAction) {
-			const ctx = pageConfig?.getContext?.() ?? {};
-			const looksLikeTakeaways =
-				/\b(?:preview|generate|find|create)\s+(?:key\s+)?takeaways?\b|^takeaways\b/i.test(message);
-			if (looksLikeTakeaways && !String(ctx.bodyMarkdown || '').trim()) {
-				error = 'Add some article text before generating takeaways.';
-				return;
-			}
-		}
 
 		const requestId = generateId('req');
 		const requestActorKey = actorKey;
@@ -1616,9 +1633,11 @@
 							<IconBot class="h-4 w-4" />
 						</div>
 						<div class="min-w-0">
-							<p class="text-primary-500 m-0 text-[10px] font-bold tracking-[0.22em] uppercase">
-								{activeModeMeta?.tabLabel || '3FP Assistant'}
-							</p>
+							{#if showHeaderEyebrow}
+								<p class="text-primary-500 m-0 text-[10px] font-bold tracking-[0.22em] uppercase">
+									{activeModeMeta?.tabLabel}
+								</p>
+							{/if}
 							<h2
 								class="text-surface-50! m-0 truncate text-sm leading-tight font-black uppercase italic"
 							>
@@ -2212,7 +2231,7 @@
 				</div>
 			{/if}
 
-			{#if starterPrompts.length}
+			{#if showStarterPrompts}
 				<div
 					class="border-surface-800 bg-surface-950 flex shrink-0 gap-1.5 overflow-x-auto border-t px-3 py-2"
 					role="group"
@@ -2231,51 +2250,81 @@
 				</div>
 			{/if}
 
-			{#if activeMode === 'learn-write'}
-				<div
-					class="border-surface-800 bg-surface-950 flex shrink-0 flex-wrap gap-1.5 border-t px-3 pt-2"
-				>
-					<button
-						type="button"
-						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50"
-						disabled={sending}
-						onclick={() => triggerLearnStudioAction('write')}
-					>
-						Suggest draft
-					</button>
-					<button
-						type="button"
-						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50"
-						disabled={sending}
-						onclick={() => triggerLearnStudioAction('takeaways')}
-					>
-						Preview takeaways
-					</button>
-					{#if pageConfig?.canAskSavedArticle}
-						<button
-							type="button"
-							class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50"
-							disabled={sending}
-							onclick={() => triggerLearnStudioAction('ask')}
-						>
-							Ask saved article
-						</button>
-					{/if}
-				</div>
-			{/if}
-
 			<form
-				class="border-surface-800 bg-surface-950 shrink-0 border-t-2 p-3"
+				class="border-surface-800 bg-surface-950 shrink-0 space-y-2 border-t-2 p-3"
 				onsubmit={(event) => {
 					event.preventDefault();
 					void sendMessage();
 				}}
 			>
-				<label
-					for="assistant-message-input"
-					class="text-surface-300 mb-1.5 block text-[10px] font-bold tracking-[0.18em] uppercase"
-				>
-					Ask 3FP Assistant<span class="sr-only"> ({activeModeMeta?.tabLabel || 'AI'})</span>
+				{#if activeMode === 'learn-write'}
+					<div class="space-y-1">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div
+								class="flex flex-wrap items-center gap-1.5"
+								role="group"
+								aria-label="Writing action"
+							>
+								<button
+									type="button"
+									aria-pressed={effectiveLearnComposerAction === 'write'}
+									class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 {effectiveLearnComposerAction ===
+									'write'
+										? 'border-primary-500 bg-surface-900 text-primary-500'
+										: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
+									disabled={sending}
+									onclick={() => {
+										learnComposerAction = 'write';
+										error = '';
+										inputTextareaEl?.focus();
+									}}
+								>
+									Draft
+								</button>
+								{#if pageConfig?.canAskSavedArticle}
+									<button
+										type="button"
+										aria-pressed={effectiveLearnComposerAction === 'ask'}
+										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 {effectiveLearnComposerAction ===
+										'ask'
+											? 'border-primary-500 bg-surface-900 text-primary-500'
+											: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
+										disabled={sending}
+										onclick={() => {
+											learnComposerAction = 'ask';
+											error = '';
+											inputTextareaEl?.focus();
+										}}
+									>
+										Saved Q&amp;A
+									</button>
+								{/if}
+							</div>
+							<button
+								type="button"
+								class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
+								disabled={sending || !canPreviewLearnTakeaways}
+								aria-describedby={!canPreviewLearnTakeaways
+									? 'assistant-takeaways-hint'
+									: undefined}
+								title={!canPreviewLearnTakeaways
+									? 'Add article text to preview takeaways'
+									: undefined}
+								onclick={triggerLearnTakeawaysPreview}
+							>
+								Preview takeaways
+							</button>
+						</div>
+						{#if !canPreviewLearnTakeaways}
+							<p id="assistant-takeaways-hint" class="text-surface-400 m-0 text-[11px]">
+								Add article text to preview takeaways.
+							</p>
+						{/if}
+					</div>
+				{/if}
+
+				<label for="assistant-message-input" class="sr-only">
+					Ask 3FP Assistant ({activeModeMeta?.tabLabel || 'AI'})
 				</label>
 				<div class="flex items-end gap-2">
 					<textarea
@@ -2283,8 +2332,7 @@
 						bind:this={inputTextareaEl}
 						bind:value={input}
 						rows="1"
-						placeholder={activeModeMeta?.placeholder ||
-							'Ask for rides, groups, volunteer events, articles, or posting help'}
+						placeholder={composerPlaceholder}
 						maxlength={maxInputLength}
 						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full resize-none rounded-none border-2 p-2.5 text-sm focus:ring-0 focus:outline-none pointer-coarse:min-h-11"
 						disabled={sending}
@@ -2307,18 +2355,16 @@
 		type="button"
 		class="group border-primary-500 bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 text-xs font-black tracking-[0.16em] uppercase transition-colors sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
-		aria-label={isOpen ? 'Close 3FP assistant' : undefined}
 	>
 		{#if isOpen}
 			<IconX class="h-4 w-4" aria-hidden="true" />
+			<span class="sr-only">Close 3FP assistant</span>
 		{:else}
 			<IconSparkles
 				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
 				aria-hidden="true"
 			/>
-			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs">
-				{activeModeMeta?.buttonBadge || 'AI'}
-			</span>
+			<span class="text-[11px] font-black tracking-[0.16em] uppercase sm:text-xs">AI</span>
 			<span class="sr-only">{getAssistantTriggerSuffix(activeModeMeta)}</span>
 		{/if}
 	</button>

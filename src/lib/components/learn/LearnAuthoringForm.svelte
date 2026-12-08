@@ -130,6 +130,7 @@
 	/** @type {string[]} */
 	let sessionLinkedAssetIds = $state(untrack(() => parseAssetIds(values.linkedAssetIds)));
 	let summaryValue = $state(untrack(() => values.summary || ''));
+	let bodyMarkdownValue = $state(untrack(() => values.bodyMarkdown || ''));
 	let selectedCategoryName = $state(
 		untrack(() => values.categoryName || data?.categories?.[0]?.name || 'General')
 	);
@@ -148,6 +149,7 @@
 			coverImageUrl = values.coverImageUrl || '';
 			coverImageAlt = values.coverImageAlt || '';
 			summaryValue = values.summary || '';
+			bodyMarkdownValue = values.bodyMarkdown || '';
 			selectedCategoryName = values.categoryName || data?.categories?.[0]?.name || 'General';
 			selectedSubcategorySlug = values.subcategorySlug || '';
 			const restoredIds = parseAssetIds(values.linkedAssetIds);
@@ -480,6 +482,7 @@
 			<LearnWritingAssistant
 				articleId={article?.id ?? null}
 				canAsk={!!article?.id}
+				hasBodyText={Boolean(bodyMarkdownValue.trim())}
 				getContext={buildContext}
 				getEditor={() => editorApi}
 				getSummary={() => summaryValue}
@@ -497,6 +500,9 @@
 				onReady={(api) => {
 					editorApi = api;
 					editorReady = !!api;
+				}}
+				onChange={(markdown) => {
+					bodyMarkdownValue = markdown;
 				}}
 			/>
 

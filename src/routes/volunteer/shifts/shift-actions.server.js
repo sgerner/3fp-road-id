@@ -239,7 +239,7 @@ async function loadAssignmentContext(fetchImpl, assignmentId) {
 				id: eventId,
 				params: {
 					select:
-						'id,slug,title,event_start,event_end,timezone,location_name,location_address,status,host_user_id,host_group_id,contact_email,contact_phone,cancel_notifications,register_notifications'
+						'id,slug,title,event_start,event_end,timezone,location_name,location_address,status,host_user_id,host_group_id,contact_email,contact_phone,cancel_notifications,register_notifications,require_signup_approval,waitlist_enabled'
 				}
 			})
 		: null;

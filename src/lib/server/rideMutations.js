@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { toEventDateKey } from '#lib/calendar/monthGrid';
+import { buildOccurrenceSchedule } from '#lib/server/rideRecurrence.js';
 import {
-	buildOccurrenceSchedule,
 	canManageActivity,
 	getActivityClient,
 	loadRideBySlug,
@@ -1065,7 +1065,7 @@ export async function finalizeRideMutation(
 			scheduleActivity,
 			recurrenceRule: persistenceResult.recurrenceRule,
 			hostIds,
-			cutoffStart: resolvedCutoffStart,
+			cutoffStart: persistenceResult.recurrenceRule ? resolvedCutoffStart : null,
 			timezone
 		},
 		dependencies

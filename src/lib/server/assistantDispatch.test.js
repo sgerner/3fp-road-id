@@ -1518,13 +1518,13 @@ test('dispatchContextualAssistantRequest and AI endpoints return HTTP 503 JSON w
 	);
 });
 
-test('getContextualModeDefaults serves Guide badge and open-ride prompts on /ride/[slug] while keeping /ride, /ride/new, /ride/widget, and /ride/[slug]/manage on directory or Ride Muse configs', () => {
+test('getContextualModeDefaults serves unified AI badge and open-ride prompts on /ride/[slug] while keeping /ride, /ride/new, /ride/widget, and /ride/[slug]/manage on directory or Ride Muse configs', () => {
 	const openRideMeta = getContextualModeDefaults('discover', {
 		pathname: '/ride/summer-night-ride',
 		rideTitle: 'Summer Night Ride'
 	});
 	assert.equal(openRideMeta.isOpenRide, true);
-	assert.equal(openRideMeta.buttonBadge, 'Guide');
+	assert.equal(openRideMeta.buttonBadge, 'AI');
 	assert.equal(openRideMeta.tabLabel, 'Ride guide');
 	assert.equal(openRideMeta.triggerSuffix, ', open 3FP assistant (Ride guide)');
 	assert.match(openRideMeta.subtitle, /Summer Night Ride/);
@@ -1553,6 +1553,7 @@ test('getContextualModeDefaults serves Guide badge and open-ride prompts on /rid
 	}
 
 	const rideMuseMeta = getContextualModeDefaults('ride-write', { pathname: '/ride/new' });
-	assert.equal(rideMuseMeta.buttonBadge, 'Ride AI');
+	assert.equal(rideMuseMeta.buttonBadge, 'AI');
 	assert.equal(rideMuseMeta.tabLabel, 'Ride Muse');
+	assert.equal(rideMuseMeta.triggerSuffix, ', open 3FP assistant (Ride Muse)');
 });

@@ -7,6 +7,7 @@ import { importMeetupRoadCyclingTopic, mapGroupEventToSeedEvent } from './meetup
 import {
 	BIKE_OPTION_IDS,
 	DIFFICULTY_LEVEL_IDS,
+	buildOccurrenceSchedule,
 	classifyRideBikeCategoryOptionIds,
 	deriveRideTraits,
 	extractLocationName,
@@ -16,6 +17,7 @@ import {
 	inferRideDifficultyLevelIds,
 	reconcileImportedRideTaxonomy
 } from './ride-imports.js';
+import { parseDateOnly } from './rideRecurrence.js';
 import {
 	extractRideCity,
 	extractRideState,
@@ -2755,4 +2757,76 @@ test('reconcileImportedRideTaxonomy archives non-cycling rows, updates MTB/Begin
 		.map((r) => r.difficulty_level_id);
 	assert.equal(tempoDiffIds.includes(DIFFICULTY_LEVEL_IDS.BEGINNER), false);
 	assert.ok(tempoDiffIds.includes(DIFFICULTY_LEVEL_IDS.CHALLENGING));
+});
+
+test('ride-imports buildOccurrenceSchedule preserves local times across DST spring-forward, DST fall-back, evening UTC-midnight rollovers, and exclusions', () => {
+	// DST spring-forward: weekly 8:00 AM America/Los_Angeles transitions from 16:00Z to 15:00Z
+	const springSchedule = buildOccurrenceSchedule(
+		{
+			starts_at: '2026-03-01T16:00:00.000Z',
+			ends_at: '2026-03-01T18:00:00.000Z',
+			timezone: 'America/Los_Angeles'
+		},
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [7],
+			by_set_positions: [],
+			starts_on: '2026-03-01',
+			until_on: '2026-03-15'
+		},
+		[]
+	);
+	assert.deepEqual(
+		springSchedule.map((item) => item.starts_at),
+		['2026-03-01T16:00:00.000Z', '2026-03-08T15:00:00.000Z', '2026-03-15T15:00:00.000Z']
+	);
+
+	// DST fall-back: weekly 8:00 AM America/Los_Angeles transitions from 15:00Z to 16:00Z
+	const fallSchedule = buildOccurrenceSchedule(
+		{
+			starts_at: '2026-10-25T15:00:00.000Z',
+			ends_at: '2026-10-25T17:00:00.000Z',
+			timezone: 'America/Los_Angeles'
+		},
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [7],
+			by_set_positions: [],
+			starts_on: '2026-10-25',
+			until_on: '2026-11-08'
+		},
+		[]
+	);
+	assert.deepEqual(
+		fallSchedule.map((item) => item.starts_at),
+		['2026-10-25T15:00:00.000Z', '2026-11-01T16:00:00.000Z', '2026-11-08T16:00:00.000Z']
+	);
+
+	// Evening UTC-midnight rollover: Tuesday 6:00 PM America/Phoenix (Wed 01:00Z) keeps opening date and skips excluded Tuesday
+	const eveningSchedule = buildOccurrenceSchedule(
+		{
+			starts_at: '2026-11-04T01:00:00.000Z',
+			ends_at: '2026-11-04T03:00:00.000Z',
+			timezone: 'America/Phoenix'
+		},
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [2],
+			by_set_positions: [],
+			starts_on: '2026-11-03',
+			until_on: '2026-11-17'
+		},
+		[{ starts_on: '2026-11-10', ends_on: '2026-11-10' }]
+	);
+	assert.deepEqual(
+		eveningSchedule.map((item) => item.starts_at),
+		['2026-11-04T01:00:00.000Z', '2026-11-18T01:00:00.000Z']
+	);
+
+	// Shared parseDateOnly rejects calendar overflows like Feb 31
+	assert.equal(parseDateOnly('2026-02-31'), null);
+	assert.deepEqual(parseDateOnly('2026-02-28'), { year: 2026, month: 1, day: 28 });
 });

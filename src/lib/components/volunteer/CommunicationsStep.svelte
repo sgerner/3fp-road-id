@@ -1437,18 +1437,18 @@
 								>
 									Require confirmation?
 								</span>
-								<div class="flex min-h-11 items-center gap-3">
-									<Toggle
-										name={`email-confirm-toggle-${email.id}`}
-										ariaLabelledby={`email-confirm-${email.id} email-confirm-label-${email.id}`}
-										checked={email.requireConfirmation}
-										onChange={(v) =>
-											handleConfirmationChange({ currentTarget: { checked: v } }, email)}
-									/>
+								<Toggle
+									name={`email-confirm-toggle-${email.id}`}
+									ariaLabelledby={`email-confirm-${email.id} email-confirm-label-${email.id}`}
+									checked={email.requireConfirmation}
+									onChange={(v) =>
+										handleConfirmationChange({ currentTarget: { checked: v } }, email)}
+									class="min-h-11"
+								>
 									<span id={`email-confirm-label-${email.id}`} class="text-surface-800-200 text-sm"
 										>Require attendance confirmation</span
 									>
-								</div>
+								</Toggle>
 							</div>
 						{/if}
 					</div>

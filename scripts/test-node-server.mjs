@@ -351,6 +351,41 @@ await runInStagedNodeRuntime(async (stagedRoot) => {
 				false
 			);
 			assert.equal(countRawHeader(widgetFrameRes.rawHeaders, 'permissions-policy'), 1);
+
+			// SSR HTML on / and /learn/safe-passing-laws must wrap the mount div in Cloudflare email_off markers
+			// and keep mailto:hi@3fp.org intact without Cloudflare obfuscation markers.
+			for (const htmlPath of ['/', '/learn/safe-passing-laws']) {
+				const ssrHtmlRes = await rawHttpGet(`${baseUrl}${htmlPath}`, {
+					host,
+					accept: 'text/html'
+				});
+				assert.equal(
+					ssrHtmlRes.statusCode,
+					200,
+					`Expected HTTP 200 for ${host}${htmlPath}, got ${ssrHtmlRes.statusCode}`
+				);
+				const openMarkerIdx = ssrHtmlRes.body.indexOf('<!--email_off-->');
+				const mountDivIdx = ssrHtmlRes.body.indexOf('<div style="display: contents"');
+				const closeMarkerIdx = ssrHtmlRes.body.indexOf('<!--/email_off-->');
+				assert.ok(
+					openMarkerIdx !== -1 && mountDivIdx > openMarkerIdx && closeMarkerIdx > mountDivIdx,
+					`Expected <!--email_off--> to wrap <div style="display: contents"> on ${host}${htmlPath}`
+				);
+				assert.ok(
+					ssrHtmlRes.body.includes('mailto:hi@3fp.org'),
+					`Expected intact mailto:hi@3fp.org link on ${host}${htmlPath}`
+				);
+				assert.equal(
+					ssrHtmlRes.body.includes('/cdn-cgi/l/email-protection'),
+					false,
+					`Expected zero /cdn-cgi/l/email-protection paths on ${host}${htmlPath}`
+				);
+				assert.equal(
+					ssrHtmlRes.body.includes('__cf_email__'),
+					false,
+					`Expected zero __cf_email__ spans on ${host}${htmlPath}`
+				);
+			}
 		}
 
 		// 4. Region checks across loopback, US Cloudflare edge headers, non-US short-circuit, trusted fallback, and direct-to-Caddy spoofed headers

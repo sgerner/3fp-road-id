@@ -21,6 +21,16 @@
 	import { plainTextFromHtml } from '#lib/volunteer/responses';
 	import { notifyVolunteerHosts } from '#lib/services/volunteerHostNotifications';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates.js';
+	import {
+		buildSignupConfirmationSummary,
+		formatShiftCapacityLabel as formatShiftCapacityStatusLabel,
+		getShiftAvailability,
+		groupAddedShiftsByStatus,
+		isOccupyingShiftStatus,
+		normalizeShiftStatus,
+		requiresSignupApproval,
+		resolveRequestedShiftStatus
+	} from '#lib/volunteer/signup-rules.js';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
 	import { getTimezoneShortName } from '#lib/calendar/monthGrid';
 	import {
@@ -347,6 +357,8 @@
 		const rawOpportunities = sourceData.opportunities ?? [];
 		const rawProfile = sourceData.profile ?? null;
 		const rawUser = sourceData.user ?? null;
+		const rawEvent = sourceData.event ?? {};
+		const rawShiftSignupCounts = sourceData.shiftSignupCounts ?? {};
 		const rawIsSponsorshipPreview = Boolean(sourceData.isSponsorshipPreview);
 
 		const signupMap = rawUserSignups.reduce((acc, signup) => {
@@ -422,7 +434,21 @@
 					!existing &&
 					opportunity.shifts?.length === 1
 				) {
-					return [opportunity.shifts[0].id];
+					const onlyShift = opportunity.shifts[0];
+					const rawCountEntry = rawShiftSignupCounts[onlyShift.id];
+					const approvedCount =
+						rawCountEntry && typeof rawCountEntry === 'object'
+							? Number(rawCountEntry.approved) || 0
+							: Number(rawCountEntry) || 0;
+					const availability = getShiftAvailability({
+						approvedCount,
+						capacity: onlyShift.capacity,
+						waitlistEnabled: Boolean(rawEvent?.waitlist_enabled),
+						isUserAssigned: false
+					});
+					if (!availability.isBlocked) {
+						return [onlyShift.id];
+					}
 				}
 				return [];
 			})();
@@ -534,7 +560,16 @@
 					!existing &&
 					opportunity.shifts?.length === 1
 				) {
-					return [opportunity.shifts[0].id];
+					const onlyShift = opportunity.shifts[0];
+					const availability = getShiftAvailability({
+						approvedCount: getShiftSignupCount(onlyShift.id),
+						capacity: onlyShift.capacity,
+						waitlistEnabled: Boolean(event?.waitlist_enabled),
+						isUserAssigned: false
+					});
+					if (!availability.isBlocked) {
+						return [onlyShift.id];
+					}
 				}
 				return [];
 			})();
@@ -733,6 +768,10 @@
 		emailWarning: '',
 		mode: 'signup'
 	});
+	let bulkSubmitSummary = $state({
+		heading: '',
+		body: ''
+	});
 	/** @type {HTMLElement | null} */
 	let signInSectionEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
@@ -899,6 +938,7 @@
 			volunteerPhoneEdited = false;
 			if (bulkSubmit.success || bulkSubmit.error) {
 				bulkSubmit = { loading: false, success: '', error: '', emailWarning: '', mode: 'signup' };
+				bulkSubmitSummary = { heading: '', body: '' };
 			}
 			if (eventChanged) {
 				editedQuestionFieldKeys = new Set();
@@ -1227,14 +1267,8 @@
 		return getTimezoneShortName(referenceInstant, tz) || 'Local time';
 	}
 
-	function formatShiftCapacityLabel(approvedCount, cap) {
-		if (cap > 0) {
-			return `${approvedCount}/${cap} spots filled`;
-		}
-		if (approvedCount > 0) {
-			return `${approvedCount} registered`;
-		}
-		return 'Open capacity';
+	function formatShiftCapacityLabel(approvedCount, cap, options = {}) {
+		return formatShiftCapacityStatusLabel(approvedCount, cap, options);
 	}
 
 	function isShiftPast(shift, now = new Date()) {
@@ -1568,7 +1602,7 @@
 		bulkSubmit = { loading: true, success: '', error: '', emailWarning: '', mode: submitMode };
 
 		const allCreatedAssignmentIds = [];
-		const allNewlyAddedShifts = [];
+		const allNewlyAddedShiftEntries = [];
 		let volunteerInfo = null;
 		let completedRoles = 0;
 
@@ -1594,12 +1628,16 @@
 				if (result.createdAssignmentIds?.length) {
 					allCreatedAssignmentIds.push(...result.createdAssignmentIds);
 				}
-				if (result.newlyAddedShifts?.length) {
-					allNewlyAddedShifts.push({
-						opportunity: result.opportunity,
-						shifts: result.newlyAddedShifts,
-						status: result.status
-					});
+				if (result.newlyAddedShiftEntries?.length) {
+					allNewlyAddedShiftEntries.push(...result.newlyAddedShiftEntries);
+				} else if (result.newlyAddedShifts?.length) {
+					for (const shift of result.newlyAddedShifts) {
+						allNewlyAddedShiftEntries.push({
+							opportunity: result.opportunity,
+							shift,
+							status: result.status || 'approved'
+						});
+					}
 				}
 				if (result.volunteer && !volunteerInfo) {
 					volunteerInfo = result.volunteer;
@@ -1617,29 +1655,36 @@
 			}
 
 			let emailWarning = '';
-			if (allNewlyAddedShifts.length && volunteerInfo) {
-				const allShifts = allNewlyAddedShifts.flatMap((item) => item.shifts);
-				const status = allNewlyAddedShifts[0]?.status;
-				const firstOpportunity = allNewlyAddedShifts[0]?.opportunity;
-
-				const emailResult = await sendVolunteerStatusUpdateEmail({
-					shifts: allShifts,
-					opportunity: firstOpportunity,
-					status,
-					volunteer: volunteerInfo
-				});
-				if (emailResult && !emailResult.ok) {
-					emailWarning =
-						'Your volunteer registration is saved, but we could not send your confirmation email. View your schedule and calendar links on your shifts page.';
+			const groupedAddedShifts = groupAddedShiftsByStatus(allNewlyAddedShiftEntries);
+			if (groupedAddedShifts.length && volunteerInfo) {
+				for (const group of groupedAddedShifts) {
+					const emailResult = await sendVolunteerStatusUpdateEmail({
+						shifts: group.shifts,
+						opportunity: group.opportunity,
+						status: group.status,
+						volunteer: volunteerInfo
+					});
+					if (emailResult && !emailResult.ok) {
+						emailWarning =
+							'Your volunteer registration is saved, but we could not send your confirmation email. View your schedule and calendar links on your shifts page.';
+					}
 				}
 			}
+
+			bulkSubmitSummary =
+				submitMode === 'removal'
+					? {
+							heading: 'Shifts updated',
+							body: 'Your unchecked shifts have been removed from your schedule.'
+						}
+					: buildSignupConfirmationSummary(allNewlyAddedShiftEntries);
 
 			bulkSubmit = {
 				loading: false,
 				success:
 					submitMode === 'removal'
 						? 'Your volunteer shifts have been updated.'
-						: "Thanks for volunteering! We'll be in touch soon.",
+						: bulkSubmitSummary.body || "Thanks for volunteering! We'll be in touch soon.",
 				error: '',
 				emailWarning,
 				mode: submitMode
@@ -1758,11 +1803,26 @@
 
 	function toggleShiftSelection(opportunityId, shiftId) {
 		if (eventFinished) return;
-		editedShiftOpportunityIds.add(String(opportunityId));
 		const current = signupForms[opportunityId] ?? signupFormDefaults[opportunityId];
 		const next = new Set(current.shiftIds || []);
-		if (next.has(shiftId)) next.delete(shiftId);
-		else next.add(shiftId);
+		if (next.has(shiftId)) {
+			next.delete(shiftId);
+		} else {
+			const opportunity = opportunities.find((opp) => opp.id === opportunityId);
+			const shift = findShift(opportunity, shiftId);
+			const isUserAssigned = opportunity
+				? getSavedActiveShiftIds(opportunity).includes(shiftId)
+				: false;
+			const availability = getShiftAvailability({
+				approvedCount: getShiftSignupCount(shiftId),
+				capacity: shift?.capacity,
+				waitlistEnabled: Boolean(event?.waitlist_enabled),
+				isUserAssigned
+			});
+			if (availability.isBlocked) return;
+			next.add(shiftId);
+		}
+		editedShiftOpportunityIds.add(String(opportunityId));
 		updateSignupForm(opportunityId, { shiftIds: Array.from(next) });
 	}
 
@@ -2025,26 +2085,37 @@
 			const toAdd = selectedShiftIds.filter((shiftId) => !existingShiftIds.includes(shiftId));
 			const toRemove = existingShiftIds.filter((shiftId) => !selectedShiftIds.includes(shiftId));
 
-			/** @type {string} */
-			const status = opportunity.requires_approval ? 'pending' : 'approved';
 			const newlyAddedShifts = [];
+			const newlyAddedShiftEntries = [];
 			const createdAssignmentIds = [];
 
 			for (const shiftId of toAdd) {
+				const shiftDetails = findShift(opportunity, shiftId);
+				const counts = ensureShiftCountEntry(shiftId);
+				const requestedStatus = resolveRequestedShiftStatus({
+					event,
+					opportunity,
+					approvedCount: counts.approved,
+					capacity: shiftDetails?.capacity
+				});
+				if (!requestedStatus) {
+					throw new Error('Shift is full');
+				}
+
 				const inactiveRow = allExistingShiftRows.find(
 					(row) => row.shift_id === shiftId && !isActiveShiftAssignment(row)
 				);
 				let savedRow;
 				if (inactiveRow?.id) {
 					const response = await updateVolunteerSignupShift(inactiveRow.id, {
-						status,
+						status: requestedStatus,
 						cancelled_at: null,
 						confirmed_at: null
 					});
 					savedRow = response?.data ??
 						response ?? {
 							...inactiveRow,
-							status,
+							status: requestedStatus,
 							cancelled_at: null,
 							confirmed_at: null
 						};
@@ -2053,7 +2124,7 @@
 					const response = await createVolunteerSignupShift({
 						signup_id: signupRecord.id,
 						shift_id: shiftId,
-						status
+						status: requestedStatus
 					});
 					savedRow = response?.data ?? response;
 					if (savedRow?.id) {
@@ -2061,11 +2132,17 @@
 					}
 				}
 				if (savedRow?.id) {
+					const savedStatus = normalizeShiftStatus(savedRow.status || requestedStatus);
 					createdAssignmentIds.push(savedRow.id);
-					const counts = ensureShiftCountEntry(shiftId);
-					const shiftDetails = findShift(opportunity, shiftId);
-					if (shiftDetails) newlyAddedShifts.push(shiftDetails);
-					if (status === 'approved') {
+					if (shiftDetails) {
+						newlyAddedShifts.push(shiftDetails);
+						newlyAddedShiftEntries.push({
+							shift: shiftDetails,
+							opportunity,
+							status: savedStatus
+						});
+					}
+					if (isOccupyingShiftStatus(savedStatus)) {
 						shiftSignupCounts = {
 							...shiftSignupCounts,
 							[shiftId]: {
@@ -2073,7 +2150,7 @@
 								approved: counts.approved + 1
 							}
 						};
-					} else if (status === 'waitlisted') {
+					} else if (savedStatus === 'waitlisted') {
 						shiftSignupCounts = {
 							...shiftSignupCounts,
 							[shiftId]: {
@@ -2096,7 +2173,7 @@
 					await deleteVolunteerSignupShift(row.id);
 					signupShifts = signupShifts.filter((existing) => existing.id !== row.id);
 					const counts = ensureShiftCountEntry(shiftId);
-					if (row.status === 'approved') {
+					if (isOccupyingShiftStatus(row.status)) {
 						shiftSignupCounts = {
 							...shiftSignupCounts,
 							[shiftId]: {
@@ -2104,7 +2181,7 @@
 								approved: Math.max(counts.approved - 1, 0)
 							}
 						};
-					} else if (row.status === 'waitlisted') {
+					} else if (normalizeShiftStatus(row.status) === 'waitlisted') {
 						shiftSignupCounts = {
 							...shiftSignupCounts,
 							[shiftId]: {
@@ -2119,6 +2196,11 @@
 			const latestForm = signupForms[opportunity.id] ?? form;
 			await syncSignupResponses(signupRecord, opportunity, latestForm);
 
+			const groupedAddedShifts = groupAddedShiftsByStatus(newlyAddedShiftEntries);
+			const primaryStatus =
+				groupedAddedShifts[0]?.status ??
+				(requiresSignupApproval(event, opportunity) ? 'pending' : 'approved');
+
 			if (!skipRefresh) {
 				if (createdAssignmentIds.length) {
 					await notifyVolunteerHosts({
@@ -2129,19 +2211,20 @@
 					});
 				}
 
-				if (newlyAddedShifts.length) {
+				for (const group of groupedAddedShifts) {
 					await sendVolunteerStatusUpdateEmail({
-						shifts: newlyAddedShifts,
+						shifts: group.shifts,
 						opportunity,
-						status,
+						status: group.status,
 						volunteer: { name: volunteerName, email: volunteerEmail }
 					});
 				}
 			}
 
+			const inlineSummary = buildSignupConfirmationSummary(newlyAddedShiftEntries);
 			updateSignupForm(opportunity.id, {
 				loading: false,
-				success: skipRefresh ? 'Signup saved!' : 'Signup saved! Refreshing...',
+				success: skipRefresh ? inlineSummary.body : `${inlineSummary.body} Refreshing...`,
 				error: '',
 				questionErrors: {}
 			});
@@ -2160,9 +2243,10 @@
 				signup: signupRecord,
 				createdAssignmentIds,
 				newlyAddedShifts,
+				newlyAddedShiftEntries,
 				volunteer: { name: volunteerName, email: volunteerEmail },
 				opportunity,
-				status
+				status: primaryStatus
 			};
 		} catch (err) {
 			console.error(err);
@@ -2781,12 +2865,15 @@
 					<h2
 						class="text-surface-950! m-0 text-4xl leading-[0.9] font-black uppercase italic sm:text-6xl"
 					>
-						{bulkSubmit.mode === 'removal' ? 'Shifts updated' : 'Thank you for volunteering!'}
+						{bulkSubmit.mode === 'removal'
+							? 'Shifts updated'
+							: bulkSubmitSummary.heading || 'Thank you for volunteering!'}
 					</h2>
 					<p class="m-0 text-lg font-medium">
 						{bulkSubmit.mode === 'removal'
 							? 'Your unchecked shifts have been removed from your schedule.'
-							: 'We received your signup and look forward to seeing you there.'}
+							: bulkSubmitSummary.body ||
+								'We received your signup and look forward to seeing you there.'}
 					</p>
 					<div>
 						<a
@@ -2941,7 +3028,7 @@
 											>
 												{signupStatusText(opportunity)}
 											</span>
-											{#if opportunity.requires_approval}
+											{#if requiresSignupApproval(event, opportunity)}
 												<span
 													class="bg-tertiary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.16em] uppercase"
 												>
@@ -3007,7 +3094,11 @@
 															<div
 																class="text-surface-300 shrink-0 text-xs font-bold tracking-[0.12em] uppercase tabular-nums"
 															>
-																<span>{formatShiftCapacityLabel(approvedCount, cap)}</span>
+																<span
+																	>{formatShiftCapacityLabel(approvedCount, cap, {
+																		isPast: true
+																	})}</span
+																>
 																{#if waitlistedCount > 0}
 																	<span class="ml-2">{waitlistedCount} waitlisted</span>
 																{/if}
@@ -3020,13 +3111,21 @@
 												{/each}
 											</ul>
 										{:else}
+											{@const savedActiveShiftIds = getSavedActiveShiftIds(opportunity)}
 											<ul class="m-0 grid list-none gap-4 p-0 md:grid-cols-2">
 												{#each opportunity.shifts as shift (shift.id)}
 													{@const isSelected = form.shiftIds?.includes(shift.id)}
+													{@const isUserAssigned = savedActiveShiftIds.includes(shift.id)}
 													{@const approvedCount = getShiftSignupCount(shift.id)}
 													{@const waitlistedCount = getShiftWaitlistCount(shift.id)}
 													{@const calendarLinks = volunteerShiftCalendarLinks(shift, opportunity)}
 													{@const cap = Number(shift.capacity) || 0}
+													{@const availability = getShiftAvailability({
+														approvedCount,
+														capacity: cap,
+														waitlistEnabled: Boolean(event.waitlist_enabled),
+														isUserAssigned
+													})}
 													{@const pct = cap
 														? Math.min(100, Math.round((approvedCount / cap) * 100))
 														: 0}
@@ -3036,12 +3135,18 @@
 															class={`group relative min-h-11 w-full border-[3px] p-4 text-left transition ${
 																isSelected
 																	? 'border-primary-500 bg-primary-500 text-surface-950'
-																	: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
+																	: availability.isBlocked
+																		? 'border-surface-800 bg-surface-900/60 text-surface-400 cursor-not-allowed opacity-70'
+																		: availability.canJoinWaitlist
+																			? 'border-tertiary-500/80 bg-surface-900 text-surface-50 hover:border-tertiary-400'
+																			: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
 															}`}
-															aria-pressed={user && !isSponsorshipPreview ? isSelected : undefined}
-															disabled={isSponsorshipPreview}
+															aria-pressed={user && !isSponsorshipPreview && !availability.isBlocked
+																? isSelected
+																: undefined}
+															disabled={isSponsorshipPreview || availability.isBlocked}
 															onclick={() => {
-																if (isSponsorshipPreview) return;
+																if (isSponsorshipPreview || availability.isBlocked) return;
 																if (!user) {
 																	window.dispatchEvent(new CustomEvent('open-login'));
 																	return;
@@ -3069,7 +3174,11 @@
 																		class={`flex h-8 w-8 shrink-0 items-center justify-center ${
 																			isSelected
 																				? 'text-surface-950'
-																				: 'text-surface-300 group-hover:text-primary-500'
+																				: availability.isBlocked
+																					? 'text-surface-500'
+																					: availability.canJoinWaitlist
+																						? 'text-tertiary-400 group-hover:text-tertiary-300'
+																						: 'text-surface-300 group-hover:text-primary-500'
 																		}`}
 																	>
 																		<IconCircleCheckBig class="h-7 w-7" />
@@ -3087,9 +3196,20 @@
 																	</div>
 																</div>
 																<div class="text-right text-xs font-black uppercase tabular-nums">
-																	<span>
-																		{formatShiftCapacityLabel(approvedCount, cap)}
+																	<span
+																		class={availability.canJoinWaitlist && !isSelected
+																			? 'text-tertiary-400'
+																			: ''}
+																	>
+																		{formatShiftCapacityLabel(approvedCount, cap, {
+																			waitlistEnabled: Boolean(event.waitlist_enabled)
+																		})}
 																	</span>
+																	{#if availability.isFull && cap > 0}
+																		<p class="m-0 text-[11px] opacity-80">
+																			{approvedCount}/{cap} spots filled
+																		</p>
+																	{/if}
 																	{#if waitlistedCount > 0}
 																		<p class="m-0 text-[11px]">
 																			{waitlistedCount} waitlisted
@@ -3100,8 +3220,11 @@
 															{#if shift.notes}
 																<p class="m-0 mt-2 text-xs opacity-85">{shift.notes}</p>
 															{/if}
-															{#if !user && !isSponsorshipPreview}<span
-																	class="mt-2 block text-xs font-bold">Sign in to select</span
+															{#if !user && !isSponsorshipPreview && !availability.isBlocked}<span
+																	class="mt-2 block text-xs font-bold"
+																	>{availability.canJoinWaitlist
+																		? 'Sign in to join waitlist'
+																		: 'Sign in to select'}</span
 																>{/if}
 														</button>
 														{#if !eventFinished && !isShiftPast(shift) && (calendarLinks.googleUrl || calendarLinks.icsUrl)}

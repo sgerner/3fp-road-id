@@ -19,7 +19,10 @@ Verifies the Farin Cloudflare -> Caddy -> 3fp-web (ADDRESS_HEADER=x-forwarded-fo
   4. Direct-to-Caddy Cloudflare-bypass spoof rejection (--origin-ip <ip> or --connect-url), confirming
      untrusted peers spoofing CF-Connecting-IP and CF-* headers fail hasTrustedProxyHeaders
      (source != "request_header", stateCode != "ZZ").
-  5. Optional rate-limit bucket isolation and anti-spoofing (--verify-rate-limit) using zero-side-effect
+  5. HTML email-link integrity checks on / and /learn/safe-passing-laws, failing if responses
+     return non-200 or include Cloudflare email obfuscation (/cdn-cgi/l/email-protection or
+     __cf_email__).
+  6. Optional rate-limit bucket isolation and anti-spoofing (--verify-rate-limit) using zero-side-effect
      invalid '[]' POST payloads to /api/donations/create-payment-intent (400 x 12 -> 429 on #13).
      Run --origin-ip 45.142.194.24 --verify-rate-limit from Farin itself so the exhausted 10-minute
      bucket pins to Farin's IP while external Cloudflare visitors remain isolated.
@@ -344,6 +347,36 @@ verify_health_endpoint() {
 	fi
 }
 
+verify_html_email_integrity() {
+	local kind="$1"
+	local label="$2"
+	local url="$3"
+	local resolve_spec="$4"
+	shift 4
+	if ! perform_request 'GET' "$url" "$resolve_spec" '' 'Accept: text/html' "$@"; then
+		return 0
+	fi
+	local status_code
+	status_code="$(http_status "$headers_tmp")"
+	local failed=0
+	if [[ "$status_code" != '200' ]]; then
+		record_failure "${label}: expected HTTP 200 for HTML email integrity check, got ${status_code}"
+		failed=1
+	fi
+	if grep -Fq '/cdn-cgi/l/email-protection' "$body_tmp"; then
+		record_failure "${label}: HTML response contains Cloudflare /cdn-cgi/l/email-protection obfuscation"
+		failed=1
+	fi
+	if grep -Fq '__cf_email__' "$body_tmp"; then
+		record_failure "${label}: HTML response contains Cloudflare __cf_email__ obfuscation"
+		failed=1
+	fi
+	if [[ "$failed" -eq 0 ]]; then
+		printf '[PASS] %-16s %-42s status=%s cf-email-obfuscation=none\n' \
+			"$kind" "$label" "$status_code"
+	fi
+}
+
 if [[ -n "$connect_url" ]]; then
 	[[ ${#target_urls[@]} -eq 0 && -z "$origin_ip" ]] || usage
 	IFS=',' read -r -a host_list <<< "$hosts_csv"
@@ -385,6 +418,19 @@ if [[ -n "$connect_url" ]]; then
 			"X-Forwarded-Proto: ${forwarded_proto}" \
 			'X-Forwarded-For: 203.0.113.201, 172.70.42.10' \
 			'X-Real-IP: 203.0.113.201'
+
+		for html_path in '/' '/learn/safe-passing-laws'; do
+			verify_html_email_integrity \
+				'proxied-email-html' \
+				"${host_trimmed}${html_path}" \
+				"${connect_url}${html_path}" \
+				'' \
+				"Host: ${host_trimmed}" \
+				"X-Forwarded-Host: ${host_trimmed}" \
+				"X-Forwarded-Proto: ${forwarded_proto}" \
+				'X-Forwarded-For: 203.0.113.201, 172.70.42.10' \
+				'X-Real-IP: 203.0.113.201'
+		done
 
 		# Trusted Cloudflare -> Caddy US visitor attribution
 		if perform_request 'GET' "${connect_url}/api/location/region" '' '' \
@@ -542,6 +588,14 @@ for target_url in "${target_urls[@]}"; do
 	host_label="${host_label%%/*}"
 
 	verify_health_endpoint 'edge-health' "${host_label}/api/health" "${target_url}/api/health" ''
+
+	for html_path in '/' '/learn/safe-passing-laws'; do
+		verify_html_email_integrity \
+			'edge-email-html' \
+			"${host_label}${html_path}" \
+			"${target_url}${html_path}" \
+			''
+	done
 
 	if perform_request 'GET' "${target_url}/api/location/region" '' '' 'Accept: application/json'; then
 		region_pair="$(parse_json_region "$body_tmp" || true)"

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	INSUFFICIENT_PRIVILEGE_MESSAGE,
+	SHIFT_FULL_MESSAGE,
+	SHIFT_REQUIRES_APPROVAL_MESSAGE,
 	UNAUTHORIZED_HOST_GROUP_MESSAGE,
 	getApiV1ErrorStatus,
 	resolveApiV1WriteError
@@ -49,4 +51,20 @@ test('resolveApiV1WriteError returns generic 403 for non-host-group privilege re
 	);
 	assert.equal(badRequest.status, 400);
 	assert.equal(badRequest.error, 'Unable to complete request.');
+});
+
+test('resolveApiV1WriteError maps volunteer shift full and host approval trigger rejections cleanly', () => {
+	const fullShift = resolveApiV1WriteError(
+		{ code: 'P0001', message: 'Shift is full' },
+		{ tableName: 'volunteer_signup_shifts', body: { status: 'approved' } }
+	);
+	assert.equal(fullShift.status, 409);
+	assert.equal(fullShift.error, SHIFT_FULL_MESSAGE);
+
+	const approvalRequired = resolveApiV1WriteError(
+		{ code: '42501', message: 'This assignment requires host approval' },
+		{ tableName: 'volunteer_signup_shifts', body: { status: 'approved' } }
+	);
+	assert.equal(approvalRequired.status, 403);
+	assert.equal(approvalRequired.error, SHIFT_REQUIRES_APPROVAL_MESSAGE);
 });
