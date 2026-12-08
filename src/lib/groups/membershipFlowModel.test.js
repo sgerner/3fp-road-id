@@ -269,4 +269,48 @@ test('membership pages preserve contact stability, single-tier collapse, split h
 			'Custom questions are only asked when access mode is set to Private (review required).'
 		)
 	);
+
+	// 8. Inline Stripe setup surfaces errors with role="alert", retry button, and fallback prepare ordering
+	const prepareMatch = membershipPage.match(
+		/async function prepareInlinePaymentElement\([\s\S]*?\n\t\}/
+	);
+	assert.ok(prepareMatch, 'prepareInlinePaymentElement should exist');
+	assert.ok(
+		membershipPage.includes("let paymentPrepareError = $state('');"),
+		'paymentPrepareError reactive state should be declared'
+	);
+	assert.ok(
+		prepareMatch[0].includes('paymentPrepareError = errorMessage;'),
+		'prepareInlinePaymentElement catch block should store error in paymentPrepareError even when quiet'
+	);
+
+	const inlinePaymentMatch = membershipPage.match(
+		/\{#snippet inlineStripePaymentSection[\s\S]*?\{\/snippet\}/
+	);
+	assert.ok(inlinePaymentMatch, 'inlineStripePaymentSection snippet should exist');
+	assert.ok(
+		inlinePaymentMatch[0].includes('role="alert"') &&
+			inlinePaymentMatch[0].includes('{paymentPrepareError}'),
+		'inlineStripePaymentSection should render paymentPrepareError inside a role="alert" container'
+	);
+	assert.ok(
+		inlinePaymentMatch[0].includes('disabled={preparingPayment}') &&
+			inlinePaymentMatch[0].includes('prepareInlinePaymentElement({ quiet: false })'),
+		'inlineStripePaymentSection should render a retry button disabled while preparingPayment'
+	);
+
+	const submitMatch = membershipPage.match(
+		/async function submitInlinePayment\(\)\s*\{[\s\S]*?\n\t\}/
+	);
+	assert.ok(submitMatch, 'submitInlinePayment should exist');
+	const prepareGuardIndex = submitMatch[0].indexOf(
+		'!paymentFormReady || preparedPaymentSignature !== buildPaymentSignature()'
+	);
+	const completeGuardIndex = submitMatch[0].indexOf('if (!paymentFormComplete)');
+	assert.ok(prepareGuardIndex !== -1, 'submitInlinePayment should check payment form readiness');
+	assert.ok(completeGuardIndex !== -1, 'submitInlinePayment should check paymentFormComplete');
+	assert.ok(
+		prepareGuardIndex < completeGuardIndex,
+		'submitInlinePayment should check readiness before !paymentFormComplete'
+	);
 });
