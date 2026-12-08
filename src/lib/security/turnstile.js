@@ -30,29 +30,87 @@ export function resolveTurnstileSize(element) {
 
 let loadPromise;
 
+/**
+ * @param {any} script
+ */
+function removeScriptNode(script) {
+	if (!script) return;
+	if (typeof script.remove === 'function') {
+		script.remove();
+	} else if (script.parentNode && typeof script.parentNode.removeChild === 'function') {
+		script.parentNode.removeChild(script);
+	}
+}
+
 function appendScript() {
 	return new Promise((resolve, reject) => {
 		if (typeof document === 'undefined') {
 			resolve(null);
 			return;
 		}
-		const existing = document.querySelector('script[data-turnstile]');
+		const existing = /** @type {HTMLScriptElement | null} */ (
+			document.querySelector('script[data-turnstile]')
+		);
 		if (existing) {
 			if (window.turnstile) {
 				resolve(window.turnstile);
 				return;
 			}
-			existing.addEventListener('load', () => resolve(window.turnstile), { once: true });
-			existing.addEventListener('error', (event) => reject(event), { once: true });
-			return;
+			if (existing.dataset?.turnstileLoading === 'true') {
+				existing.addEventListener(
+					'load',
+					() => {
+						if (existing.dataset) {
+							delete existing.dataset.turnstileLoading;
+						}
+						if (window.turnstile) {
+							resolve(window.turnstile);
+							return;
+						}
+						removeScriptNode(existing);
+						reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
+					},
+					{ once: true }
+				);
+				existing.addEventListener(
+					'error',
+					(event) => {
+						if (existing.dataset) {
+							delete existing.dataset.turnstileLoading;
+						}
+						removeScriptNode(existing);
+						reject(event);
+					},
+					{ once: true }
+				);
+				return;
+			}
+			removeScriptNode(existing);
 		}
 		const script = document.createElement('script');
 		script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 		script.async = true;
 		script.defer = true;
 		script.dataset.turnstile = 'true';
-		script.onload = () => resolve(window.turnstile);
-		script.onerror = (event) => reject(event);
+		script.dataset.turnstileLoading = 'true';
+		script.onload = () => {
+			if (script.dataset) {
+				delete script.dataset.turnstileLoading;
+			}
+			if (window.turnstile) {
+				resolve(window.turnstile);
+				return;
+			}
+			removeScriptNode(script);
+			reject(new Error('Cloudflare Turnstile script loaded without window.turnstile'));
+		};
+		script.onerror = (event) => {
+			if (script.dataset) {
+				delete script.dataset.turnstileLoading;
+			}
+			removeScriptNode(script);
+			reject(event);
+		};
 		document.head.appendChild(script);
 	});
 }
@@ -61,11 +119,18 @@ export async function loadTurnstile() {
 	if (typeof window === 'undefined') return null;
 	if (window.turnstile) return window.turnstile;
 	if (!loadPromise) {
-		loadPromise = appendScript().catch((error) => {
-			console.error('Failed to load Cloudflare Turnstile:', error);
-			loadPromise = undefined;
-			return null;
-		});
+		const pending = appendScript()
+			.then((turnstile) => turnstile || null)
+			.catch((error) => {
+				console.error('Failed to load Cloudflare Turnstile:', error);
+				return null;
+			})
+			.finally(() => {
+				if (loadPromise === pending) {
+					loadPromise = undefined;
+				}
+			});
+		loadPromise = pending;
 	}
 	return loadPromise;
 }
@@ -88,15 +153,21 @@ export async function requestTurnstileToken(
 	} = {}
 ) {
 	if (!sitekey || signal?.aborted || !element?.isConnected) return null;
-	const turnstile = await loadTurnstileImpl();
-	if (!turnstile || signal?.aborted || !element?.isConnected) return null;
 
+	const numericTimeoutMs = Number(timeoutMs);
+	const effectiveTimeoutMs = Number.isFinite(numericTimeoutMs)
+		? Math.max(0, numericTimeoutMs)
+		: TURNSTILE_TIMEOUT_MS;
+	const deadline = Date.now() + effectiveTimeoutMs;
+
+	/** @type {any} */
+	let turnstile = null;
 	let widgetId;
 	let timeout;
 	let abortHandler;
+	let settled = false;
 	try {
 		return await new Promise((resolve) => {
-			let settled = false;
 			const finish = (value) => {
 				if (settled) return;
 				settled = true;
@@ -112,53 +183,84 @@ export async function requestTurnstileToken(
 				signal.addEventListener('abort', abortHandler, { once: true });
 			}
 
-			timeout = setTimeout(() => finish(null), timeoutMs);
+			timeout = setTimeout(() => finish(null), effectiveTimeoutMs);
 
+			let loadResult;
 			try {
-				const size = resolveTurnstileSize(element);
-				if (typeof element?.setAttribute === 'function') {
-					element.setAttribute('data-turnstile-size', size);
-				} else if (element?.dataset && typeof element.dataset === 'object') {
-					element.dataset.turnstileSize = size;
-				}
-				onSizeChange?.(size);
-				widgetId = turnstile.render(element, {
-					sitekey,
-					size,
-					execution: 'execute',
-					appearance: 'interaction-only',
-					retry: 'never',
-					callback: (token) => finish(typeof token === 'string' && token ? token : null),
-					'before-interactive-callback': () => {
-						onBeforeInteractive?.();
-					},
-					'after-interactive-callback': () => {
-						onAfterInteractive?.();
-					},
-					'error-callback': () => {
-						finish(null);
-						return true;
-					},
-					'expired-callback': () => finish(null),
-					'timeout-callback': () => finish(null),
-					'unsupported-callback': () => finish(null)
-				});
-				if (widgetId == null) {
-					finish(null);
-					return;
-				}
-				turnstile.execute(widgetId);
+				loadResult = loadTurnstileImpl();
 			} catch (error) {
-				console.error('Failed to execute Cloudflare Turnstile:', error);
+				console.error('Failed to load Cloudflare Turnstile:', error);
 				finish(null);
+				return;
 			}
+
+			Promise.resolve(loadResult)
+				.then((loadedTurnstile) => {
+					if (settled || !loadedTurnstile || signal?.aborted || !element?.isConnected) {
+						finish(null);
+						return;
+					}
+
+					const remainingMs = deadline - Date.now();
+					if (remainingMs <= 0) {
+						finish(null);
+						return;
+					}
+
+					turnstile = loadedTurnstile;
+					clearTimeout(timeout);
+					timeout = setTimeout(() => finish(null), remainingMs);
+
+					try {
+						const size = resolveTurnstileSize(element);
+						if (typeof element?.setAttribute === 'function') {
+							element.setAttribute('data-turnstile-size', size);
+						} else if (element?.dataset && typeof element.dataset === 'object') {
+							element.dataset.turnstileSize = size;
+						}
+						onSizeChange?.(size);
+						widgetId = turnstile.render(element, {
+							sitekey,
+							size,
+							execution: 'execute',
+							appearance: 'interaction-only',
+							retry: 'never',
+							callback: (token) => finish(typeof token === 'string' && token ? token : null),
+							'before-interactive-callback': () => {
+								onBeforeInteractive?.();
+							},
+							'after-interactive-callback': () => {
+								onAfterInteractive?.();
+							},
+							'error-callback': () => {
+								finish(null);
+								return true;
+							},
+							'expired-callback': () => finish(null),
+							'timeout-callback': () => finish(null),
+							'unsupported-callback': () => finish(null)
+						});
+						if (widgetId == null || settled) {
+							finish(null);
+							return;
+						}
+						turnstile.execute(widgetId);
+					} catch (error) {
+						console.error('Failed to execute Cloudflare Turnstile:', error);
+						finish(null);
+					}
+				})
+				.catch((error) => {
+					console.error('Failed to load Cloudflare Turnstile:', error);
+					finish(null);
+				});
 		});
 	} finally {
 		clearTimeout(timeout);
 		if (signal && abortHandler) {
 			signal.removeEventListener('abort', abortHandler);
 		}
-		if (widgetId != null) {
+		if (turnstile && widgetId != null) {
 			try {
 				turnstile.remove(widgetId);
 			} catch {
