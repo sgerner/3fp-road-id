@@ -1,4 +1,4 @@
-<script context="module">
+<script module>
 	let idSequence = 0;
 </script>
 
@@ -13,41 +13,32 @@
 		shouldCloseComboboxOnWindowClick
 	} from '#lib/ui/formControlHelpers';
 
-	/** @type {any} */
-	export let items = [];
-	/** @type {any} */
-	export let query = '';
-	/** @type {any} */
-	export let placeholder = 'Search';
-	/** @type {any} */
-	export let ariaLabel = '';
-	/** @type {any} */
-	export let id = '';
-	/** @type {any} */
-	export let emptyMessage = 'No matches.';
-	/** @type {any} */
-	export let maxItems = 12;
-	/** @type {any} */
-	export let disabled = false;
-	/** @type {any} */
-	export let onQueryChange = undefined;
-	/** @type {any} */
-	export let onSelect = undefined;
-	/** @type {any} */
-	export let itemLabel = (item) => item?.label || '';
-	/** @type {any} */
-	export let itemMeta = () => '';
+	/** @type {Record<string, any>} */
+	let {
+		items = [],
+		query = $bindable(''),
+		placeholder = 'Search',
+		ariaLabel = '',
+		id = '',
+		emptyMessage = 'No matches.',
+		maxItems = 12,
+		disabled = false,
+		onQueryChange = undefined,
+		onSelect = undefined,
+		itemLabel = (/** @type {any} */ item) => item?.label || '',
+		itemMeta = () => ''
+	} = $props();
 
-	let open = false;
-	let listboxId = '';
-	let activeIndex = -1;
+	let open = $state(false);
+	let listboxId = $state('');
+	let activeIndex = $state(-1);
 	/** @type {HTMLDivElement | null} */
-	let containerEl = null;
+	let containerEl = $state(null);
 	/** @type {HTMLInputElement | null} */
-	let inputEl = null;
-	let openUpward = false;
+	let inputEl = $state(null);
+	let openUpward = $state(false);
 	/** @type {number | null} */
-	let listboxMaxHeight = null;
+	let listboxMaxHeight = $state(null);
 	/** @type {(() => void) | null} */
 	let stopViewportObserver = null;
 
@@ -141,24 +132,41 @@
 		if (typeof onSelect === 'function') onSelect(item);
 	}
 
-	$: visibleItems = /** @type {any} */ (Array.isArray(items) ? items.slice(0, maxItems) : []);
-	$: if (activeIndex >= visibleItems.length) activeIndex = visibleItems.length - 1;
-	$: if (disabled && open) {
-		open = false;
-		activeIndex = -1;
-	}
-	$: syncViewportObserver(open);
-	$: activeOptionId = activeIndex >= 0 && listboxId ? `${listboxId}-option-${activeIndex}` : '';
-	$: comboboxAria = getComboboxAriaState({
-		open,
-		optionCount: visibleItems.length,
-		listboxId,
-		activeOptionId
+	const visibleItems = $derived(
+		/** @type {any} */ (Array.isArray(items) ? items.slice(0, maxItems) : [])
+	);
+	const activeOptionId = $derived(
+		activeIndex >= 0 && listboxId ? `${listboxId}-option-${activeIndex}` : ''
+	);
+	const comboboxAria = $derived(
+		getComboboxAriaState({
+			open,
+			optionCount: visibleItems.length,
+			listboxId,
+			activeOptionId
+		})
+	);
+	const statusMessage = $derived(
+		getComboboxStatusMessage({
+			open,
+			optionCount: visibleItems.length,
+			emptyMessage
+		})
+	);
+
+	$effect(() => {
+		if (activeIndex >= visibleItems.length) activeIndex = visibleItems.length - 1;
 	});
-	$: statusMessage = getComboboxStatusMessage({
-		open,
-		optionCount: visibleItems.length,
-		emptyMessage
+
+	$effect(() => {
+		if (disabled && open) {
+			open = false;
+			activeIndex = -1;
+		}
+	});
+
+	$effect(() => {
+		syncViewportObserver(open);
 	});
 
 	async function scrollActiveOptionIntoView() {

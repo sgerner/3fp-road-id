@@ -252,7 +252,7 @@
 												<button
 													type="button"
 													aria-label={`Preview ${asset.title}`}
-													class="group bg-surface-900 border-surface-800 hover:border-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition"
+													class="group bg-surface-900 border-surface-800 hover:border-primary-500 focus-visible:border-primary-500 focus-visible:outline-primary-500 relative aspect-square cursor-pointer overflow-hidden border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
 													onclick={() => openPhotoLightbox(bucket, { index, mode: 'single' })}
 													in:fade={{ duration: 160 }}
 												>
@@ -266,7 +266,7 @@
 															use:watchImageError={() => markImageFailed(tileSrc)}
 														/>
 														<div
-															class="bg-surface-950/75 text-primary-500 absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100"
+															class="bg-surface-950/75 text-primary-500 pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100"
 															aria-hidden="true"
 														>
 															<IconImage class="h-5 w-5" />

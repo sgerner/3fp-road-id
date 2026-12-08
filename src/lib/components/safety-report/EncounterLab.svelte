@@ -10,12 +10,37 @@
 	let doorStep = $state('check');
 	let crossing = $state(true);
 	let motionDuration = $state(150);
+	/** @type {HTMLDivElement | undefined} */
+	let sceneEl;
+	let sceneOverflows = $state(false);
+	let sceneAtEnd = $state(false);
+
+	function updateSceneOverflow() {
+		if (!sceneEl) {
+			sceneOverflows = false;
+			sceneAtEnd = false;
+			return;
+		}
+		const overflows = sceneEl.scrollWidth > sceneEl.clientWidth + 1;
+		sceneOverflows = overflows;
+		sceneAtEnd = !overflows || sceneEl.scrollLeft + sceneEl.clientWidth >= sceneEl.scrollWidth - 2;
+	}
+
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 		const update = () => (motionDuration = preference.matches ? 0 : 150);
 		update();
 		preference.addEventListener('change', update);
-		return () => preference.removeEventListener('change', update);
+		updateSceneOverflow();
+		const observer =
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSceneOverflow) : null;
+		if (observer && sceneEl) observer.observe(sceneEl);
+		window.addEventListener('resize', updateSceneOverflow);
+		return () => {
+			preference.removeEventListener('change', update);
+			observer?.disconnect();
+			window.removeEventListener('resize', updateSceneOverflow);
+		};
 	});
 
 	const modes = $derived(
@@ -97,170 +122,181 @@
 		<div class="scene-wrap">
 			<div class="scene-top">
 				<span>Road scene / {mode}</span>
+				{#if sceneOverflows}
+					<span class="swipe-cue" aria-hidden="true">Swipe diagram →</span>
+				{/if}
 			</div>
-			<div class="scene">
-				<svg viewBox="0 0 760 440" role="img" aria-label={title + '. ' + action}>
-					<defs>
-						<marker
-							id={`${instanceId}-lab-arrow-pink`}
-							viewBox="0 0 10 10"
-							refX="8"
-							refY="5"
-							markerWidth="8"
-							markerHeight="8"
-							orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#ff0180" /></marker
-						>
-						<marker
-							id={`${instanceId}-lab-arrow-yellow`}
-							viewBox="0 0 10 10"
-							refX="8"
-							refY="5"
-							markerWidth="8"
-							markerHeight="8"
-							orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#ffff0a" /></marker
-						>
-						<g id={`${instanceId}-lab-car`}
-							><rect
-								x="-34"
-								y="-63"
-								width="68"
-								height="126"
-								rx="22"
-								fill="#fff3df"
-								stroke="#23143a"
-								stroke-width="5"
-							/><path d="M-25 -30 Q0 -43 25 -30 L24 -8 Q0 -17 -24 -8Z" fill="#7926cb" /><path
-								d="M-23 22 Q0 29 23 22 L20 43 Q0 49 -20 43Z"
-								fill="#b9a0da"
-							/><rect x="-28" y="-54" width="13" height="5" rx="2" fill="#ffff0a" /><rect
-								x="15"
-								y="-54"
-								width="13"
-								height="5"
-								rx="2"
-								fill="#ffff0a"
-							/></g
-						>
-						<g id={`${instanceId}-lab-bike`}>
-							<rect x="-5" y="-36" width="10" height="26" rx="3" fill="#fff3df" />
-							<rect x="-5" y="10" width="10" height="26" rx="3" fill="#fff3df" />
+			<div class="scene-stage">
+				<div class="scene" bind:this={sceneEl} onscroll={updateSceneOverflow}>
+					<svg viewBox="0 0 760 440" role="img" aria-label={title + '. ' + action}>
+						<defs>
+							<marker
+								id={`${instanceId}-lab-arrow-pink`}
+								viewBox="0 0 10 10"
+								refX="8"
+								refY="5"
+								markerWidth="8"
+								markerHeight="8"
+								orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#ff0180" /></marker
+							>
+							<marker
+								id={`${instanceId}-lab-arrow-yellow`}
+								viewBox="0 0 10 10"
+								refX="8"
+								refY="5"
+								markerWidth="8"
+								markerHeight="8"
+								orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#ffff0a" /></marker
+							>
+							<g id={`${instanceId}-lab-car`}
+								><rect
+									x="-34"
+									y="-63"
+									width="68"
+									height="126"
+									rx="22"
+									fill="#fff3df"
+									stroke="#23143a"
+									stroke-width="5"
+								/><path d="M-25 -30 Q0 -43 25 -30 L24 -8 Q0 -17 -24 -8Z" fill="#7926cb" /><path
+									d="M-23 22 Q0 29 23 22 L20 43 Q0 49 -20 43Z"
+									fill="#b9a0da"
+								/><rect x="-28" y="-54" width="13" height="5" rx="2" fill="#ffff0a" /><rect
+									x="15"
+									y="-54"
+									width="13"
+									height="5"
+									rx="2"
+									fill="#ffff0a"
+								/></g
+							>
+							<g id={`${instanceId}-lab-bike`}>
+								<rect x="-5" y="-36" width="10" height="26" rx="3" fill="#fff3df" />
+								<rect x="-5" y="10" width="10" height="26" rx="3" fill="#fff3df" />
+								<path
+									d="M0 -20V22 M-17 -17H17"
+									fill="none"
+									stroke="#fff3df"
+									stroke-width="6"
+									stroke-linecap="round"
+								/>
+								<circle cy="0" r="12" fill="#ff0180" stroke="#fff3df" stroke-width="3" />
+							</g>
+						</defs>
+						<rect width="760" height="440" fill="#ae8dcb" />
+						<rect x="130" width="500" height="440" fill="#39284b" />
+						<path d="M130 0V440 M630 0V440" stroke="#fff3df" stroke-width="8" />
+						{#if mode === 'passing'}
 							<path
-								d="M0 -20V22 M-17 -17H17"
-								fill="none"
+								d="M380 0V440"
 								stroke="#fff3df"
-								stroke-width="6"
-								stroke-linecap="round"
+								stroke-width="4"
+								stroke-dasharray="25 20"
+								opacity=".7"
 							/>
-							<circle cy="0" r="12" fill="#ff0180" stroke="#fff3df" stroke-width="3" />
-						</g>
-					</defs>
-					<rect width="760" height="440" fill="#ae8dcb" />
-					<rect x="130" width="500" height="440" fill="#39284b" />
-					<path d="M130 0V440 M630 0V440" stroke="#fff3df" stroke-width="8" />
-					{#if mode === 'passing'}
-						<path
-							d="M380 0V440"
-							stroke="#fff3df"
-							stroke-width="4"
-							stroke-dasharray="25 20"
-							opacity=".7"
-						/>
-						{#if limitedRoom}<path
-								d="M580 0V440"
-								stroke="#ff0180"
-								stroke-width="18"
-								stroke-dasharray="8 7"
-							/><text x="568" y="45" text-anchor="end" class="svg-label">LIMITED ROOM</text>{/if}
-						{#if oncoming}<use
-								href={`#${instanceId}-lab-car`}
-								transform="translate(265 105) rotate(180)"
-							/><text x="265" y="195" text-anchor="middle" class="svg-label">ONCOMING</text>{/if}
-						<use href={`#${instanceId}-lab-bike`} transform="translate(475 140) scale(1.4)" /><path
-							d="M425 95V40"
-							stroke="#ffff0a"
-							stroke-width="6"
-							marker-end={`url(#${instanceId}-lab-arrow-yellow)`}
-						/><use href={`#${instanceId}-lab-car`} transform="translate(475 320)" /><text
-							x="475"
-							y="410"
-							text-anchor="middle"
-							class="svg-label">DRIVER</text
-						>
-					{:else if mode === 'door'}
-						<path
-							d="M485 0V440"
-							stroke="#fff3df"
-							stroke-width="4"
-							stroke-dasharray="20 14"
-							opacity=".7"
-						/><use href={`#${instanceId}-lab-car`} transform="translate(540 215)" /><text
-							x="540"
-							y="320"
-							text-anchor="middle"
-							class="svg-label">PARKED</text
-						>
-						{#if doorStep === 'open'}<path
-								d="M506 180 L465 158 L460 208 L506 215"
-								fill="#fff3df"
-								stroke="#23143a"
-								stroke-width="5"
-							/><use
+							{#if limitedRoom}<path
+									d="M580 0V440"
+									stroke="#ff0180"
+									stroke-width="18"
+									stroke-dasharray="8 7"
+								/><text x="568" y="45" text-anchor="end" class="svg-label">LIMITED ROOM</text>{/if}
+							{#if oncoming}<use
+									href={`#${instanceId}-lab-car`}
+									transform="translate(265 105) rotate(180)"
+								/><text x="265" y="195" text-anchor="middle" class="svg-label">ONCOMING</text>{/if}
+							<use
 								href={`#${instanceId}-lab-bike`}
-								transform="translate(395 60) scale(1.4)"
-							/>{:else}<use
-								href={`#${instanceId}-lab-bike`}
-								transform="translate(395 340) scale(1.4)"
+								transform="translate(475 140) scale(1.4)"
 							/><path
-								d="M445 290V100"
+								d="M425 95V40"
 								stroke="#ffff0a"
 								stroke-width="6"
 								marker-end={`url(#${instanceId}-lab-arrow-yellow)`}
+							/><use href={`#${instanceId}-lab-car`} transform="translate(475 320)" /><text
+								x="475"
+								y="410"
+								text-anchor="middle"
+								class="svg-label">DRIVER</text
+							>
+						{:else if mode === 'door'}
+							<path
+								d="M485 0V440"
+								stroke="#fff3df"
+								stroke-width="4"
+								stroke-dasharray="20 14"
+								opacity=".7"
+							/><use href={`#${instanceId}-lab-car`} transform="translate(540 215)" /><text
+								x="540"
+								y="320"
+								text-anchor="middle"
+								class="svg-label">PARKED</text
+							>
+							{#if doorStep === 'open'}<path
+									d="M506 180 L465 158 L460 208 L506 215"
+									fill="#fff3df"
+									stroke="#23143a"
+									stroke-width="5"
+								/><use
+									href={`#${instanceId}-lab-bike`}
+									transform="translate(395 60) scale(1.4)"
+								/>{:else}<use
+									href={`#${instanceId}-lab-bike`}
+									transform="translate(395 340) scale(1.4)"
+								/><path
+									d="M445 290V100"
+									stroke="#ffff0a"
+									stroke-width="6"
+									marker-end={`url(#${instanceId}-lab-arrow-yellow)`}
+								/><path
+									d="M500 190 Q470 200 458 230"
+									fill="none"
+									stroke="#ff0180"
+									stroke-width="5"
+									stroke-dasharray="7 5"
+									marker-end={`url(#${instanceId}-lab-arrow-pink)`}
+								/>{/if}
+						{:else}
+							<rect x="130" y="0" width="500" height="160" fill="#39284b" /><rect
+								x="0"
+								y="95"
+								width="760"
+								height="135"
+								fill="#39284b"
 							/><path
-								d="M500 190 Q470 200 458 230"
+								d="M130 230H630 M130 95H630"
+								stroke="#fff3df"
+								stroke-width="4"
+								stroke-dasharray="18 12"
+								opacity=".65"
+							/><path
+								d="M480 440V230 Q480 160 650 160"
 								fill="none"
 								stroke="#ff0180"
-								stroke-width="5"
-								stroke-dasharray="7 5"
+								stroke-width="6"
+								stroke-dasharray="12 9"
 								marker-end={`url(#${instanceId}-lab-arrow-pink)`}
-							/>{/if}
-					{:else}
-						<rect x="130" y="0" width="500" height="160" fill="#39284b" /><rect
-							x="0"
-							y="95"
-							width="760"
-							height="135"
-							fill="#39284b"
-						/><path
-							d="M130 230H630 M130 95H630"
-							stroke="#fff3df"
-							stroke-width="4"
-							stroke-dasharray="18 12"
-							opacity=".65"
-						/><path
-							d="M480 440V230 Q480 160 650 160"
-							fill="none"
-							stroke="#ff0180"
-							stroke-width="6"
-							stroke-dasharray="12 9"
-							marker-end={`url(#${instanceId}-lab-arrow-pink)`}
-						/><use href={`#${instanceId}-lab-car`} transform="translate(480 340)" /><use
-							href={`#${instanceId}-lab-bike`}
-							transform={crossing
-								? 'translate(555 255) scale(1.4)'
-								: 'translate(555 65) scale(1.4)'}
-						/><path
-							d="M610 225V110"
-							stroke="#ffff0a"
-							stroke-width="6"
-							marker-end={`url(#${instanceId}-lab-arrow-yellow)`}
-						/><text x="660" y="195" text-anchor="middle" class="svg-label">FUTURE TURN</text><text
-							x="480"
-							y="425"
-							text-anchor="middle"
-							class="svg-label">{crossing ? 'DRIVER WAITS' : 'DRIVER CHECKS'}</text
-						>
-					{/if}
-				</svg>
+							/><use href={`#${instanceId}-lab-car`} transform="translate(480 340)" /><use
+								href={`#${instanceId}-lab-bike`}
+								transform={crossing
+									? 'translate(555 255) scale(1.4)'
+									: 'translate(555 65) scale(1.4)'}
+							/><path
+								d="M610 225V110"
+								stroke="#ffff0a"
+								stroke-width="6"
+								marker-end={`url(#${instanceId}-lab-arrow-yellow)`}
+							/><text x="660" y="195" text-anchor="middle" class="svg-label">FUTURE TURN</text><text
+								x="480"
+								y="425"
+								text-anchor="middle"
+								class="svg-label">{crossing ? 'DRIVER WAITS' : 'DRIVER CHECKS'}</text
+							>
+						{/if}
+					</svg>
+				</div>
+				{#if sceneOverflows && !sceneAtEnd}
+					<div class="scene-fade" aria-hidden="true"></div>
+				{/if}
 			</div>
 			<p class="caption">Illustrative road scene. Check local rules and actual road layout.</p>
 		</div>
@@ -451,16 +487,40 @@
 		align-items: center;
 		gap: 0.5rem;
 	}
-	.scene {
+	.swipe-cue {
+		font-size: 0.72rem;
+		font-weight: 700;
+		letter-spacing: 0.02em;
+		text-transform: none;
+		color: var(--color-secondary-200);
+		white-space: nowrap;
+	}
+	.scene-stage {
+		position: relative;
 		margin: 1rem auto 0;
+		max-width: 100%;
+	}
+	.scene {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		max-width: 100%;
 	}
 	svg {
 		display: block;
 		width: 100%;
+		min-width: 480px;
+		height: auto;
+	}
+	.scene-fade {
+		pointer-events: none;
+		position: absolute;
+		inset: 0 0 0 auto;
+		width: 2.5rem;
+		background: linear-gradient(to left, var(--color-secondary-800), transparent);
 	}
 	.svg-label {
 		fill: var(--color-surface-50);
-		font-size: 15px;
+		font-size: 18px;
 		font-weight: 900;
 		letter-spacing: 1px;
 	}

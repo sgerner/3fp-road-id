@@ -1,17 +1,31 @@
 <script>
-	export let checked = false;
-	export let disabled = false;
-	export let id = '';
-	export let name = '';
-	/** @type {'switch' | 'checkbox' | ''} */
-	export let role = 'switch';
-	export let ariaLabel = '';
-	export let ariaLabelledby = '';
-	export let ariaDescribedby = '';
-	export let onChange = undefined; // Support optional callback
+	/**
+	 * @type {{
+	 *   checked?: boolean;
+	 *   disabled?: boolean;
+	 *   id?: string;
+	 *   name?: string;
+	 *   role?: 'switch' | 'checkbox' | '';
+	 *   ariaLabel?: string;
+	 *   ariaLabelledby?: string;
+	 *   ariaDescribedby?: string;
+	 *   onChange?: ((checked: boolean) => any) | undefined;
+	 * }}
+	 */
+	let {
+		checked = $bindable(false),
+		disabled = false,
+		id = '',
+		name = '',
+		role = 'switch',
+		ariaLabel = '',
+		ariaLabelledby = '',
+		ariaDescribedby = '',
+		onChange = undefined
+	} = $props();
 
-	$: hasExternalLabel = Boolean(ariaLabelledby.trim() || id.trim());
-	$: resolvedAriaLabel = hasExternalLabel ? undefined : ariaLabel || name || 'Toggle';
+	const hasExternalLabel = $derived(Boolean(ariaLabelledby.trim() || id.trim()));
+	const resolvedAriaLabel = $derived(hasExternalLabel ? undefined : ariaLabel || name || 'Toggle');
 
 	function handleChange(e) {
 		if (disabled) return;
@@ -38,7 +52,7 @@
 		aria-describedby={ariaDescribedby.trim() || undefined}
 		bind:checked
 		{disabled}
-		on:change={handleChange}
+		onchange={handleChange}
 		class="peer sr-only"
 	/>
 	<div

@@ -669,7 +669,7 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
 
-		// 1. Verify ?mode=evidence initial render at 375x667 keeps all 3 tabs visible without horizontal scroll
+		// 1. Verify ?mode=evidence initial render at 375x667 keeps all 3 compact single-row tabs visible without horizontal scroll
 		await page.setViewportSize({ width: 375, height: 667 });
 		await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=evidence`);
 
@@ -681,11 +681,16 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 				throw new Error('Missing expected .mode-bar, tabs, or dialog');
 			}
 			const gridCols = getComputedStyle(modeBar).gridTemplateColumns.trim().split(/\s+/).length;
+			const barRect = modeBar.getBoundingClientRect();
+			const appHeaderHeight =
+				document.querySelector('.app-header')?.getBoundingClientRect().height ?? 73;
 			return {
 				scrollY: window.scrollY,
 				docScrollWidth: document.documentElement.scrollWidth,
 				viewportWidth: window.innerWidth,
 				gridCols,
+				barHeight: barRect.height,
+				combinedChromeHeight: appHeaderHeight + barRect.height,
 				barScrollWidth: modeBar.scrollWidth,
 				barClientWidth: modeBar.clientWidth,
 				activeTabId: document.querySelector('.mode-tab[aria-selected="true"]')?.id,
@@ -694,8 +699,9 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 				dialogDisplay: getComputedStyle(dialog).display,
 				tabs: tabs.map((tab) => {
 					const rect = tab.getBoundingClientRect();
-					const idxRect = tab.querySelector('.mode-index')?.getBoundingClientRect();
-					const labelRect = tab.querySelector('span:last-child')?.getBoundingClientRect();
+					const idxEl = tab.querySelector('.mode-index');
+					const fullLabelEl = tab.querySelector('.mode-label-full');
+					const shortLabelEl = tab.querySelector('.mode-label-short');
 					return {
 						id: tab.id,
 						left: rect.left,
@@ -703,7 +709,12 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 						height: rect.height,
 						scrollWidth: tab.scrollWidth,
 						clientWidth: tab.clientWidth,
-						stacked: Boolean(idxRect && labelRect && idxRect.bottom <= labelRect.top + 2)
+						indexHidden: idxEl ? getComputedStyle(idxEl).display === 'none' : true,
+						fullLabelHidden: fullLabelEl ? getComputedStyle(fullLabelEl).display === 'none' : true,
+						shortLabelVisible: shortLabelEl
+							? getComputedStyle(shortLabelEl).display !== 'none'
+							: false,
+						shortLabelText: shortLabelEl?.textContent?.trim() ?? ''
 					};
 				})
 			};
@@ -717,6 +728,14 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 		assert.ok(evidenceInitial.docScrollWidth <= 375);
 		assert.equal(evidenceInitial.gridCols, 3, 'Expected 3-column .mode-bar grid on 375x667');
 		assert.ok(
+			evidenceInitial.barHeight <= 48,
+			`Expected compact .mode-bar height <= 48px, got ${evidenceInitial.barHeight}px`
+		);
+		assert.ok(
+			evidenceInitial.combinedChromeHeight <= 125,
+			`Expected combined sticky chrome <= 125px, got ${evidenceInitial.combinedChromeHeight}px`
+		);
+		assert.ok(
 			evidenceInitial.barScrollWidth <= evidenceInitial.barClientWidth,
 			`Expected zero .mode-bar horizontal overflow (${evidenceInitial.barScrollWidth} <= ${evidenceInitial.barClientWidth})`
 		);
@@ -728,6 +747,11 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 			'none',
 			'Expected closed <dialog> to remain hidden'
 		);
+		assert.deepEqual(
+			evidenceInitial.tabs.map((tab) => tab.shortLabelText),
+			['Report', 'Kit', 'Evidence'],
+			'Expected short mobile tab labels'
+		);
 		for (const tab of evidenceInitial.tabs) {
 			assert.ok(
 				tab.left >= -0.5 && tab.right <= 375.5,
@@ -735,37 +759,248 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 			);
 			assert.ok(tab.height >= 44, `Expected ${tab.id} height >= 44px, got ${tab.height}px`);
 			assert.ok(tab.scrollWidth <= tab.clientWidth + 1, `Expected ${tab.id} label unclipped`);
-			assert.equal(tab.stacked, true, `Expected .mode-index stacked above label in ${tab.id}`);
+			assert.equal(tab.indexHidden, true, `Expected .mode-index hidden on mobile in ${tab.id}`);
+			assert.equal(tab.fullLabelHidden, true, `Expected full label hidden on mobile in ${tab.id}`);
+			assert.equal(
+				tab.shortLabelVisible,
+				true,
+				`Expected short label visible on mobile in ${tab.id}`
+			);
 		}
 
-		// 2. Verify narrowest 320px viewport keeps all 3 wrapped tabs unclipped
-		await page.setViewportSize({ width: 320, height: 667 });
-		const narrow320 = await page.evaluate(() => {
-			const modeBar = document.querySelector('.mode-bar');
-			const tabs = [...document.querySelectorAll('.mode-tab')];
-			return {
-				docScrollWidth: document.documentElement.scrollWidth,
-				barScrollWidth: modeBar?.scrollWidth ?? 0,
-				barClientWidth: modeBar?.clientWidth ?? 0,
-				clippedTabs: tabs
-					.map((tab) => ({
-						id: tab.id,
-						left: tab.getBoundingClientRect().left,
-						right: tab.getBoundingClientRect().right,
-						scrollWidth: tab.scrollWidth,
-						clientWidth: tab.clientWidth
-					}))
-					.filter(
-						(tab) => tab.left < -0.5 || tab.right > 320.5 || tab.scrollWidth > tab.clientWidth + 1
-					)
-			};
+		// 2. Verify 320x568, 360x800, and 375x667 viewports: compact mode-bar, zero page overflow,
+		// legible SVG labels (>=11px) with swipe cues, cued overflowing chapter tables, and >=24x24px table links
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			const evidenceVp = await page.evaluate(() => {
+				const modeBar = document.querySelector('.mode-bar');
+				const tabs = [...document.querySelectorAll('.mode-tab')];
+				const barRect = modeBar?.getBoundingClientRect();
+				const appHeaderHeight =
+					document.querySelector('.app-header')?.getBoundingClientRect().height ?? 73;
+				const chartSvg = document.querySelector('#r42-chart svg');
+				const chartScroll = document.querySelector('#r42-chart .chart-scroll');
+				const chartCue = document.querySelector('#r42-chart .swipe-cue');
+				const chartFade = document.querySelector('#r42-chart .chart-fade');
+				const chartViewBoxWidth =
+					chartSvg instanceof SVGSVGElement ? chartSvg.viewBox.baseVal.width || 600 : 600;
+				const chartScale = chartSvg
+					? chartSvg.getBoundingClientRect().width / chartViewBoxWidth
+					: 0;
+				const chartLabels = [...document.querySelectorAll('#r42-chart svg .chart-label')].map(
+					(el) => parseFloat(getComputedStyle(el).fontSize) * chartScale
+				);
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					barHeight: barRect?.height ?? 0,
+					combinedChromeHeight: appHeaderHeight + (barRect?.height ?? 0),
+					barScrollWidth: modeBar?.scrollWidth ?? 0,
+					barClientWidth: modeBar?.clientWidth ?? 0,
+					clippedTabs: tabs
+						.map((tab) => ({
+							id: tab.id,
+							left: tab.getBoundingClientRect().left,
+							right: tab.getBoundingClientRect().right,
+							height: tab.getBoundingClientRect().height,
+							scrollWidth: tab.scrollWidth,
+							clientWidth: tab.clientWidth
+						}))
+						.filter(
+							(tab) =>
+								tab.left < -0.5 ||
+								tab.right > window.innerWidth + 0.5 ||
+								tab.height < 44 ||
+								tab.scrollWidth > tab.clientWidth + 1
+						),
+					chartOverflows: Boolean(
+						chartScroll && chartScroll.scrollWidth > chartScroll.clientWidth + 1
+					),
+					chartCueVisible: Boolean(
+						chartCue &&
+						getComputedStyle(chartCue).display !== 'none' &&
+						chartCue.getBoundingClientRect().height > 0
+					),
+					chartFadeVisible: Boolean(
+						chartFade &&
+						getComputedStyle(chartFade).display !== 'none' &&
+						chartFade.getBoundingClientRect().width > 0
+					),
+					minChartLabelPx: chartLabels.length ? Math.min(...chartLabels) : 0
+				};
+			});
+
+			assert.ok(
+				evidenceVp.docScrollWidth <= vp.width,
+				`Expected no page overflow in Evidence view at ${vp.width}x${vp.height}, got ${evidenceVp.docScrollWidth}`
+			);
+			assert.ok(
+				evidenceVp.barHeight <= 48,
+				`Expected .mode-bar <= 48px at ${vp.width}x${vp.height}, got ${evidenceVp.barHeight}`
+			);
+			assert.ok(
+				evidenceVp.combinedChromeHeight <= 125,
+				`Expected combined sticky chrome <= 125px at ${vp.width}x${vp.height}, got ${evidenceVp.combinedChromeHeight}`
+			);
+			assert.ok(evidenceVp.barScrollWidth <= evidenceVp.barClientWidth);
+			assert.deepEqual(
+				evidenceVp.clippedTabs,
+				[],
+				`Expected unclipped single-row tabs at ${vp.width}x${vp.height}`
+			);
+			assert.ok(
+				evidenceVp.minChartLabelPx >= 11,
+				`Expected #r42-chart labels >= 11px at ${vp.width}x${vp.height}, got ${evidenceVp.minChartLabelPx.toFixed(2)}px`
+			);
+			if (evidenceVp.chartOverflows) {
+				assert.equal(
+					evidenceVp.chartCueVisible,
+					true,
+					`Expected visible swipe cue on overflowing #r42-chart at ${vp.width}x${vp.height}`
+				);
+				assert.equal(
+					evidenceVp.chartFadeVisible,
+					true,
+					`Expected visible right-edge fade on overflowing #r42-chart at ${vp.width}x${vp.height}`
+				);
+			}
+		}
+
+		// Switch to Read Report and verify EncounterLab SVG labels/swipe cue, chapter tables, and all 31 table links
+		await page.click('#tab-read');
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
 		});
-		assert.ok(
-			narrow320.docScrollWidth <= 320,
-			`Expected no page overflow at 320px, got ${narrow320.docScrollWidth}`
-		);
-		assert.ok(narrow320.barScrollWidth <= narrow320.barClientWidth);
-		assert.deepEqual(narrow320.clippedTabs, [], 'Expected unclipped wrapped tabs at 320px');
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			const readVp = await page.evaluate(() => {
+				const labs = [...document.querySelectorAll('.chapter-interactive .lab')].map((lab) => {
+					const svg = lab.querySelector('.scene svg');
+					const scene = lab.querySelector('.scene');
+					const cue = lab.querySelector('.swipe-cue');
+					const fade = lab.querySelector('.scene-fade');
+					const viewBoxWidth =
+						svg instanceof SVGSVGElement ? svg.viewBox.baseVal.width || 760 : 760;
+					const scale = svg ? svg.getBoundingClientRect().width / viewBoxWidth : 0;
+					const labels = [...lab.querySelectorAll('.scene svg .svg-label')].map(
+						(el) => parseFloat(getComputedStyle(el).fontSize) * scale
+					);
+					return {
+						overflows: Boolean(scene && scene.scrollWidth > scene.clientWidth + 1),
+						cueVisible: Boolean(
+							cue &&
+							getComputedStyle(cue).display !== 'none' &&
+							cue.getBoundingClientRect().height > 0
+						),
+						fadeVisible: Boolean(
+							fade &&
+							getComputedStyle(fade).display !== 'none' &&
+							fade.getBoundingClientRect().width > 0
+						),
+						minLabelPx: labels.length ? Math.min(...labels) : 0
+					};
+				});
+				const tables = [...document.querySelectorAll('.chapter-copy .chapter-table-wrap')].map(
+					(wrap) => {
+						const scroll = wrap.querySelector('.chapter-table-scroll');
+						const cue = wrap.querySelector('.chapter-table-cue');
+						const fade = wrap.querySelector('.chapter-table-fade');
+						return {
+							overflows: Boolean(scroll && scroll.scrollWidth > scroll.clientWidth + 1),
+							cueVisible: Boolean(
+								cue &&
+								getComputedStyle(cue).display !== 'none' &&
+								cue.getBoundingClientRect().height > 0
+							),
+							fadeVisible: Boolean(
+								fade &&
+								getComputedStyle(fade).display !== 'none' &&
+								fade.getBoundingClientRect().width > 0
+							)
+						};
+					}
+				);
+				const tableLinks = [...document.querySelectorAll('.chapter-copy table a')].map((a) => {
+					const rect = a.getBoundingClientRect();
+					return {
+						text: (a.textContent || '').trim(),
+						width: rect.width,
+						height: rect.height
+					};
+				});
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					labs,
+					tables,
+					tableLinks
+				};
+			});
+
+			assert.ok(
+				readVp.docScrollWidth <= vp.width,
+				`Expected zero document overflow in Read Report at ${vp.width}x${vp.height}, got ${readVp.docScrollWidth}`
+			);
+			assert.ok(readVp.labs.length >= 2, 'Expected both EncounterLab diagrams');
+			for (const lab of readVp.labs) {
+				assert.ok(
+					lab.minLabelPx >= 11,
+					`Expected EncounterLab SVG labels >= 11px at ${vp.width}x${vp.height}, got ${lab.minLabelPx.toFixed(2)}px`
+				);
+				if (lab.overflows) {
+					assert.equal(
+						lab.cueVisible,
+						true,
+						`Expected visible swipe cue on overflowing EncounterLab at ${vp.width}x${vp.height}`
+					);
+					assert.equal(
+						lab.fadeVisible,
+						true,
+						`Expected visible right-edge fade on overflowing EncounterLab at ${vp.width}x${vp.height}`
+					);
+				}
+			}
+			for (const table of readVp.tables) {
+				if (table.overflows) {
+					assert.equal(
+						table.cueVisible,
+						true,
+						`Expected visible "Swipe table" cue on overflowing chapter table at ${vp.width}x${vp.height}`
+					);
+					assert.equal(
+						table.fadeVisible,
+						true,
+						`Expected visible right-edge fade on overflowing chapter table at ${vp.width}x${vp.height}`
+					);
+				}
+			}
+			assert.ok(
+				readVp.tableLinks.length >= 31,
+				`Expected at least 31 chapter table links, found ${readVp.tableLinks.length}`
+			);
+			const undersizedTableLinks = readVp.tableLinks.filter(
+				(link) => link.width < 23.5 || link.height < 23.5
+			);
+			assert.deepEqual(
+				undersizedTableLinks,
+				[],
+				`Expected all chapter table links >= 24x24px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersizedTableLinks)}`
+			);
+		}
 
 		// 3. Verify citation jump from Read Report into Evidence Table clears sticky header + .mode-bar
 		await page.setViewportSize({ width: 375, height: 667 });

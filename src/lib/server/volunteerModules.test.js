@@ -228,8 +228,8 @@ test('CommunicationsStep.svelte and volunteer/new/+page.svelte drop dead helpers
 			`expected ${deadHelper} to be removed from CommunicationsStep.svelte`
 		);
 	}
-	assert.match(communicationsSource, /\blet openMergePreviews = \{\};/);
-	assert.match(communicationsSource, /\blet openSentEmails = \{\};/);
+	assert.match(communicationsSource, /\blet openMergePreviews = \$state\(\{\}\);/);
+	assert.match(communicationsSource, /\blet openSentEmails = \$state\(\{\}\);/);
 
 	assert.doesNotMatch(
 		newPageSource,
@@ -369,6 +369,8 @@ test('CommunicationsStep.svelte server render preserves immediate and scheduled 
 		'email-body-rem-1',
 		'email-preview-rem-1',
 		'email-card-now-2',
+		'email-timing-hours-now-2',
+		'email-timing-direction-now-2',
 		'email-subject-now-2',
 		'email-body-now-2'
 	]) {
@@ -488,11 +490,30 @@ test('CommunicationsStep.svelte server render preserves immediate and scheduled 
 	assert.ok('disabled' in zeroSendImmediatelyButtons[0].attribs);
 	assert.match(zeroCountsRender.body, /No volunteers match the selected statuses\./);
 	assert.match(zeroCountsRender.body, /No approved volunteers are ready yet\./);
+	assert.match(scheduledFirstSlice, /Scheduled 24 hrs before/);
 	assert.match(scheduledFirstSlice, /Sending now will override the scheduled delivery\./);
-	assert.doesNotMatch(
-		zeroCountsRender.body.slice(scheduledSecondStart),
-		/Sending now will override the scheduled delivery\./
+	const scheduledSecondSlice = zeroCountsRender.body.slice(scheduledSecondStart);
+	assert.equal(
+		byId(zeroDoc, 'email-timing-hours-now-2')?.attribs?.value,
+		'0',
+		'expected zero-offset email to keep hours input mounted with value 0'
 	);
+	assert.match(
+		scheduledSecondSlice,
+		/Not scheduled/,
+		'expected zero-offset email card header to show Not scheduled'
+	);
+	assert.doesNotMatch(
+		scheduledSecondSlice,
+		/Scheduled 0 hrs/,
+		'expected zero-offset email card header not to show Scheduled 0 hrs'
+	);
+	assert.match(
+		scheduledSecondSlice,
+		/This email won&#39;t send automatically\.|This email won't send automatically\./,
+		'expected zero-offset email to keep non-automatic helper text'
+	);
+	assert.doesNotMatch(scheduledSecondSlice, /Sending now will override the scheduled delivery\./);
 
 	// 2. Checked-in only (approved=0, checkedIn=2): default immediate ['approved'] stays disabled while scheduled enables
 	const checkedInOnlyRender = render(CommunicationsStep, {
