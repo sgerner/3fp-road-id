@@ -1,14 +1,15 @@
 <script>
 	import { renderMarkdown } from '#lib/markdown';
 
-	/** @type {any} */
-	export let questions = [];
-	/** @type {any} */
-	export let values = {};
-	/** @type {any} */
-	export let errors = {};
-	/** @type {any} */
-	export let onChange = () => {};
+	/**
+	 * @type {{
+	 *   questions?: any[],
+	 *   values?: Record<string, any>,
+	 *   errors?: Record<string, any>,
+	 *   onChange?: (id: any, value: any) => any
+	 * }}
+	 */
+	let { questions = [], values = {}, errors = {}, onChange = () => {} } = $props();
 
 	/**
 	 * @param {any} questionId
