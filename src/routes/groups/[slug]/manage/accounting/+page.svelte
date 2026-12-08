@@ -1436,7 +1436,6 @@
 		};
 	});
 	const selectedYear = $derived(data.year || new Date().getFullYear());
-	let pendingBudgetYear = $derived(String(selectedYear));
 	const yearStart = $derived(data.fiscal_year_from || `${selectedYear}-01-01`);
 	const yearEnd = $derived(data.fiscal_year_to || `${selectedYear}-12-31`);
 	const fiscalYearOptions = $derived(
@@ -2434,7 +2433,7 @@
 							srLabelSuffix=", budget"
 							submitLabel="Apply"
 							options={fiscalYearSelectOptions}
-							bind:value={pendingBudgetYear}
+							value={String(selectedYear)}
 							onSubmit={(nextYear) => changeBudgetYear(nextYear)}
 							class="flex flex-wrap items-center gap-2"
 							labelClass="text-xs font-semibold whitespace-nowrap"

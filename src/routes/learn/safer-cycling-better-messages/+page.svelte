@@ -87,7 +87,6 @@
 			(section) => section.title.replace(/^\d+\.\s*/, '') === currentChapterTopic
 		)?.id || ''
 	);
-	let pendingChapterId = $derived(activeChapterId);
 	const chapterSelectOptions = $derived(
 		report.sections.map((section) => ({
 			value: section.id,
@@ -963,7 +962,7 @@
 					placeholder="Choose a chapter"
 					submitLabel="Go"
 					options={chapterSelectOptions}
-					bind:value={pendingChapterId}
+					value={activeChapterId}
 					onSubmit={(chapterId) => navigateTo(chapterId)}
 				/>
 				<button type="button" onclick={() => openChapters(true)}>Open all chapters +</button>

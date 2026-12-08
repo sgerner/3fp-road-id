@@ -46,7 +46,6 @@
 	let pageSize = $state(24);
 	/** @type {any} */
 	let expandedGroups = $state(new Set());
-	let pendingWindowDays = $derived(String(data.windowDays));
 
 	/** @type {any} */
 	const healthData = $derived(data.healthData);
@@ -197,7 +196,7 @@
 			label="Time window"
 			submitLabel="Apply"
 			options={TIME_WINDOW_OPTIONS}
-			bind:value={pendingWindowDays}
+			value={String(data.windowDays)}
 			class="flex flex-wrap items-center gap-3"
 			labelClass="text-surface-300 text-xs font-bold tracking-[0.18em] whitespace-nowrap uppercase"
 			selectClass="select h-10 w-auto py-0 pr-10 pl-3 text-sm"
