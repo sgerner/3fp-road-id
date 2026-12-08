@@ -1795,14 +1795,14 @@ ABOUT — Comprehensive group profile
 							{#if hasRides && ridesCalendarHref}
 								<a
 									href={ridesCalendarHref}
-									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
+									class="text-surface-700-300 hover:text-primary-500 inline-flex min-h-11 items-center py-2 text-sm font-semibold transition-colors"
 									>View all rides →</a
 								>
 							{/if}
 							{#if volunteerOpportunitiesHref}
 								<a
 									href={volunteerOpportunitiesHref}
-									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
+									class="text-surface-700-300 hover:text-primary-500 inline-flex min-h-11 items-center py-2 text-sm font-semibold transition-colors"
 									>Volunteer opportunities →</a
 								>
 							{/if}
