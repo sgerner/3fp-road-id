@@ -524,6 +524,9 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	const browserIndex = testsSection.indexOf('run: npm run test:browser');
 	const supabaseImagesCacheIndex = testsSection.indexOf('id: supabase-images-cache');
 	const supabaseStartIndex = testsSection.indexOf('run: node scripts/test-db.mjs --start-only');
+	const supabaseDiagnosticsIndex = testsSection.indexOf(
+		'- name: Capture local Supabase container diagnostics'
+	);
 	const supabaseSaveImagesIndex = testsSection.indexOf('- name: Save Supabase Docker images');
 	const sqlSuitesIndex = testsSection.indexOf('run: npm run test:db -- --skip-reset');
 	const databaseIndex = testsSection.indexOf('run: npm run test:integration');
@@ -539,6 +542,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		['browser', browserIndex],
 		['supabase-images-cache', supabaseImagesCacheIndex],
 		['supabase-start', supabaseStartIndex],
+		['supabase-diagnostics', supabaseDiagnosticsIndex],
 		['supabase-save-images', supabaseSaveImagesIndex],
 		['sql-suites', sqlSuitesIndex],
 		['database', databaseIndex],
@@ -559,10 +563,28 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		'browser phase must finish before Supabase Docker image load/start'
 	);
 	assert.ok(supabaseImagesCacheIndex < supabaseStartIndex);
-	assert.ok(supabaseStartIndex < supabaseSaveImagesIndex);
+	assert.ok(
+		supabaseStartIndex < supabaseDiagnosticsIndex,
+		'Supabase failure diagnostics step must follow Start local Supabase stack'
+	);
+	assert.ok(
+		supabaseDiagnosticsIndex < supabaseSaveImagesIndex,
+		'Supabase failure diagnostics step must precede Save Supabase Docker images'
+	);
 	assert.ok(supabaseSaveImagesIndex < sqlSuitesIndex, 'Supabase startup must precede SQL suites');
 	assert.ok(sqlSuitesIndex < databaseIndex, 'SQL suites must precede database phase');
 	assert.ok(databaseIndex < webhookIndex, 'database phase must precede webhook phase');
+
+	const supabaseDiagnosticsBlock = testsSection.slice(
+		supabaseDiagnosticsIndex,
+		supabaseSaveImagesIndex
+	);
+	assert.match(supabaseDiagnosticsBlock, /^\s+if:\s*failure\(\)\s*$/m);
+	assert.match(
+		supabaseDiagnosticsBlock,
+		/docker ps -a --filter "label=com\.supabase\.cli\.project=3fp-road-id"/
+	);
+	assert.match(supabaseDiagnosticsBlock, /docker logs\b/);
 
 	const supabaseStepHeaderIndex = testsSection.indexOf('- name: Start local Supabase stack');
 	assert.notEqual(supabaseStepHeaderIndex, -1);

@@ -1,10 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DB_URL = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+export const SUPABASE_PROJECT_ID = '3fp-road-id';
+export const MAX_SUPABASE_START_ATTEMPTS = 3;
+const DOCKER_DIAGNOSTIC_LOG_TAIL = '200';
 export const SUPABASE_EXCLUDED_CONTAINERS =
 	'studio,edge-runtime,logflare,vector,imgproxy,mailpit,realtime,supavisor,postgres-meta';
 const LOCAL_WORKDIR = path.join(DEFAULT_REPO_ROOT, '.cache/supabase-local');
@@ -437,49 +440,258 @@ export function resolveTestDatabaseUrl(env = process.env) {
 }
 
 /**
+ * @typedef {object} CollectDockerDiagnosticsOptions
+ * @property {string} [projectId]
+ * @property {(command: string, args: string[]) => string} [execCommand]
+ * @property {(message: string) => void} [warn]
+ */
+
+/**
+ * Runs a Docker CLI command and returns combined stdout/stderr output.
+ *
+ * @param {string} command
+ * @param {string[]} args
+ * @returns {string}
+ */
+function defaultExecDockerCommand(command, args) {
+	const result = spawnSync(command, args, {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	if (result.error) {
+		throw result.error;
+	}
+	const combined = [result.stdout ?? '', result.stderr ?? ''].filter(Boolean).join('\n').trimEnd();
+	if (result.status !== 0) {
+		throw new Error(combined || `${command} ${args.join(' ')} exited with status ${result.status}`);
+	}
+	return combined;
+}
+
+/**
+ * Best-effort diagnostic collector for local Supabase Docker containers (`docker ps -a` and
+ * `docker logs`) scoped to the repository's Supabase project label.
+ *
+ * @param {CollectDockerDiagnosticsOptions} [options]
+ */
+export function collectLocalSupabaseDockerDiagnostics(options = {}) {
+	const projectId = options.projectId ?? SUPABASE_PROJECT_ID;
+	const warn = options.warn ?? ((message) => console.error(message));
+	const execCommand = options.execCommand ?? defaultExecDockerCommand;
+	const labelFilter = `label=com.supabase.cli.project=${projectId}`;
+
+	warn(`=== Local Supabase Docker diagnostics (${projectId}) ===`);
+	try {
+		const psOutput = execCommand('docker', ['ps', '-a', '--filter', labelFilter]);
+		if (psOutput.trim()) {
+			warn(psOutput.trimEnd());
+		} else {
+			warn(`No containers found matching ${labelFilter}.`);
+		}
+	} catch (err) {
+		const detail = err instanceof Error ? err.message : String(err);
+		warn(`Failed to inspect Docker containers for ${projectId}: ${detail}`);
+		return;
+	}
+
+	/** @type {string[]} */
+	let containerNames = [];
+	try {
+		const namesOutput = execCommand('docker', [
+			'ps',
+			'-a',
+			'--filter',
+			labelFilter,
+			'--format',
+			'{{.Names}}'
+		]);
+		containerNames = namesOutput
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0);
+	} catch (err) {
+		const detail = err instanceof Error ? err.message : String(err);
+		warn(`Failed to list Docker container names for ${projectId}: ${detail}`);
+		return;
+	}
+
+	for (const container of containerNames) {
+		warn(`=== docker logs: ${container} ===`);
+		try {
+			const logs = execCommand('docker', ['logs', '--tail', DOCKER_DIAGNOSTIC_LOG_TAIL, container]);
+			if (logs.trim()) {
+				warn(logs.trimEnd());
+			} else {
+				warn('<empty>');
+			}
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			warn(`Failed to read docker logs for ${container}: ${detail}`);
+		}
+	}
+}
+
+/**
+ * @typedef {object} RunCliDependencies
+ * @property {() => unknown} [verifyInventory]
+ * @property {(connectionUrl: string) => boolean} [isDatabaseReachable]
+ * @property {(args: string[]) => void} [runSupabaseCli]
+ * @property {(t?: SkippableTestContext | null, options?: ResolveLocalSupabaseApiStatusOptions) => LocalSupabaseApiStatus | null} [resolveLocalSupabaseApiStatus]
+ * @property {(connectionUrl: string) => void} [pruneSyntheticBaselineMigrationRecord]
+ * @property {(connectionUrl: string, relativeFilePath: string, options?: { wrapInTransaction?: boolean, repoRoot?: string }) => void} [runSqlSuite]
+ * @property {(reason: string) => void} [collectDockerDiagnostics]
+ * @property {(message: string) => void} [log]
+ * @property {(message: string) => void} [warn]
+ * @property {number} [maxStartAttempts]
+ */
+
+/**
  * @param {string[]} [argv]
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {RunCliDependencies} [deps]
  */
-export function runCli(argv = process.argv.slice(2), env = process.env) {
+export function runCli(argv = process.argv.slice(2), env = process.env, deps = {}) {
 	const dbUrl = resolveTestDatabaseUrl(env) || DEFAULT_DB_URL;
 
 	const startOnly = argv.includes('--start-only');
 	const stopOnly = argv.includes('--stop');
 	const skipReset = argv.includes('--skip-reset');
 
+	const verifyInventory = deps.verifyInventory ?? (() => verifySupabaseTestSqlInventory());
+	const checkDatabaseReachable = deps.isDatabaseReachable ?? isDatabaseReachable;
+	const invokeSupabaseCli = deps.runSupabaseCli ?? ((args) => runSupabaseCli(args));
+	const resolveApiStatus = deps.resolveLocalSupabaseApiStatus ?? resolveLocalSupabaseApiStatus;
+	const pruneBaseline =
+		deps.pruneSyntheticBaselineMigrationRecord ?? pruneSyntheticBaselineMigrationRecord;
+	const executeSqlSuite = deps.runSqlSuite ?? runSqlSuite;
+	const log = deps.log ?? ((message) => console.log(message));
+	const warn = deps.warn ?? ((message) => console.error(message));
+	const collectDiagnostics =
+		deps.collectDockerDiagnostics ?? (() => collectLocalSupabaseDockerDiagnostics({ warn }));
+	const maxStartAttempts = deps.maxStartAttempts ?? MAX_SUPABASE_START_ATTEMPTS;
+
 	if (stopOnly) {
-		runSupabaseCli(['stop']);
+		invokeSupabaseCli(['stop']);
 		return;
 	}
 
-	verifySupabaseTestSqlInventory();
+	verifyInventory();
 
-	if (!isDatabaseReachable(dbUrl)) {
-		console.log('Starting minimal local Supabase containers...');
-		runSupabaseCli(['start', '-x', SUPABASE_EXCLUDED_CONTAINERS]);
-		pruneSyntheticBaselineMigrationRecord(dbUrl);
-	} else if (!startOnly && !skipReset) {
-		console.log('Resetting local Supabase database across all migrations...');
-		runSupabaseCli(['db', 'reset']);
-		pruneSyntheticBaselineMigrationRecord(dbUrl);
+	/**
+	 * @returns {LocalSupabaseApiStatus}
+	 */
+	function verifyApiReadiness() {
+		const status = resolveApiStatus(undefined, {
+			env: { ...env, CI: 'true' },
+			requireAnonKey: true
+		});
+		if (!status || !status.apiUrl || !status.anonKey || !status.serviceRoleKey) {
+			throw new Error(
+				'Local Supabase status missing required API readiness keys (API_URL, ANON_KEY, SERVICE_ROLE_KEY)'
+			);
+		}
+		return status;
+	}
+
+	/**
+	 * @param {string} reason
+	 */
+	function stopLocalSupabaseNoBackup(reason) {
+		warn(`${reason}; running supabase stop --no-backup before restart...`);
+		try {
+			invokeSupabaseCli(['stop', '--no-backup']);
+		} catch (stopErr) {
+			const detail = stopErr instanceof Error ? stopErr.message : String(stopErr);
+			warn(`supabase stop --no-backup failed during cleanup: ${detail}`);
+		}
+	}
+
+	function startLocalSupabaseWithRetries() {
+		/** @type {unknown} */
+		let lastError = null;
+		for (let attempt = 1; attempt <= maxStartAttempts; attempt += 1) {
+			const isRetry = attempt > 1;
+			const startArgs = isRetry
+				? ['start', '--debug', '-x', SUPABASE_EXCLUDED_CONTAINERS]
+				: ['start', '-x', SUPABASE_EXCLUDED_CONTAINERS];
+			log(
+				isRetry
+					? `Starting minimal local Supabase containers (attempt ${attempt}/${maxStartAttempts}, --debug)...`
+					: `Starting minimal local Supabase containers (attempt ${attempt}/${maxStartAttempts})...`
+			);
+			try {
+				invokeSupabaseCli(startArgs);
+				verifyApiReadiness();
+				return;
+			} catch (err) {
+				lastError = err;
+				const detail = err instanceof Error ? err.message : String(err);
+				warn(`Local Supabase startup attempt ${attempt}/${maxStartAttempts} failed: ${detail}`);
+				collectDiagnostics(`startup attempt ${attempt}/${maxStartAttempts} failed`);
+				if (attempt < maxStartAttempts) {
+					stopLocalSupabaseNoBackup(
+						`Retrying local Supabase startup after attempt ${attempt}/${maxStartAttempts} failed`
+					);
+				}
+			}
+		}
+
+		const detail = lastError instanceof Error ? lastError.message : String(lastError);
+		throw new Error(
+			`Failed to start local Supabase stack after ${maxStartAttempts} attempt(s): ${detail}`,
+			{ cause: lastError }
+		);
+	}
+
+	const requireApiReadiness = startOnly || isCiEnvironment(env);
+
+	if (!checkDatabaseReachable(dbUrl)) {
+		startLocalSupabaseWithRetries();
+		pruneBaseline(dbUrl);
+	} else if (requireApiReadiness) {
+		let apiReady = false;
+		try {
+			verifyApiReadiness();
+			apiReady = true;
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			warn(
+				`PostgreSQL is reachable at ${dbUrl}, but local Supabase API readiness check failed: ${detail}`
+			);
+			collectDiagnostics(
+				'local Supabase API readiness check failed while PostgreSQL was reachable'
+			);
+			stopLocalSupabaseNoBackup('Restarting partial local Supabase stack');
+			startLocalSupabaseWithRetries();
+			pruneBaseline(dbUrl);
+		}
+
+		if (apiReady && !startOnly && !skipReset) {
+			log('Resetting local Supabase database across all migrations...');
+			invokeSupabaseCli(['db', 'reset']);
+			pruneBaseline(dbUrl);
+			verifyApiReadiness();
+		}
+	} else if (!skipReset) {
+		log('Resetting local Supabase database across all migrations...');
+		invokeSupabaseCli(['db', 'reset']);
+		pruneBaseline(dbUrl);
 	}
 
 	if (startOnly) {
-		console.log('Local Supabase stack is ready.');
+		log('Local Supabase stack is ready.');
 		return;
 	}
 
 	for (const suite of TRANSACTIONAL_SUITES) {
-		runSqlSuite(dbUrl, suite);
+		executeSqlSuite(dbUrl, suite);
 	}
 
 	for (const suite of ACCOUNTING_SUITES) {
-		runSqlSuite(dbUrl, suite, { wrapInTransaction: true });
+		executeSqlSuite(dbUrl, suite, { wrapInTransaction: true });
 	}
 
-	console.log(
-		`All ${TRANSACTIONAL_SUITES.length + ACCOUNTING_SUITES.length} Supabase SQL suites passed.`
-	);
+	log(`All ${TRANSACTIONAL_SUITES.length + ACCOUNTING_SUITES.length} Supabase SQL suites passed.`);
 }
 
 const entryPath = process.argv[1];
