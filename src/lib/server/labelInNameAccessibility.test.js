@@ -963,42 +963,56 @@ test('assistantHelpers provides punctuation-prefixed triggerSuffix values across
 			mode: 'discover',
 			options: { pathname: '/' },
 			badge: 'AI',
+			tabLabel: 'General discovery',
 			suffix: ', open 3FP assistant (General discovery)'
 		},
 		{
 			mode: 'learn-library',
 			options: { categoryName: 'Commuting' },
-			badge: 'Guide',
+			badge: 'AI',
+			tabLabel: 'Library guide',
 			suffix: ', open 3FP assistant (Library guide)'
 		},
 		{
 			mode: 'learn-article',
 			options: { articleTitle: 'Safe Passing' },
-			badge: 'Article',
+			badge: 'AI',
+			tabLabel: 'This article',
 			suffix: ', open 3FP assistant (This article)'
 		},
 		{
 			mode: 'safety-report',
 			options: { pathname: '/learn/safer-cycling-better-messages' },
-			badge: 'Report',
+			badge: 'AI',
+			tabLabel: 'Safety report',
 			suffix: ', open 3FP assistant (Safety report)'
 		},
 		{
 			mode: 'learn-write',
 			options: { canAskSavedArticle: true },
-			badge: 'Write',
+			badge: 'AI',
+			tabLabel: 'Article studio',
 			suffix: ', open 3FP assistant (Article studio)'
 		},
 		{
 			mode: 'ride-write',
 			options: {},
-			badge: 'Ride AI',
+			badge: 'AI',
+			tabLabel: 'Ride Muse',
 			suffix: ', open 3FP assistant (Ride Muse)'
+		},
+		{
+			mode: 'volunteer-write',
+			options: {},
+			badge: 'AI',
+			tabLabel: 'Volunteer Muse',
+			suffix: ', open 3FP assistant (Volunteer Muse)'
 		},
 		{
 			mode: 'group-site-write',
 			options: {},
-			badge: 'Site AI',
+			badge: 'AI',
+			tabLabel: 'Website studio',
 			suffix: ', open 3FP assistant (Website studio)'
 		}
 	];
@@ -1006,6 +1020,7 @@ test('assistantHelpers provides punctuation-prefixed triggerSuffix values across
 	for (const expected of modes) {
 		const meta = getContextualModeDefaults(expected.mode, expected.options);
 		assert.equal(meta.buttonBadge, expected.badge);
+		assert.equal(meta.tabLabel, expected.tabLabel);
 		assert.equal(meta.triggerSuffix, expected.suffix);
 		assert.equal(getAssistantTriggerSuffix(meta), expected.suffix);
 		const combined = `${meta.buttonBadge}${getAssistantTriggerSuffix(meta)}`;
@@ -1776,7 +1791,7 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		const closedAssistant = initialSnapshot.find((c) => c.inAssistantLane);
 		assert.ok(closedAssistant, 'Expected closed GlobalAssistant trigger');
 		assert.equal(closedAssistant.startsWithVisibleLabel, true);
-		assert.match(closedAssistant.axName, /^Article\s*,\s*open 3FP assistant \(This article\)$/i);
+		assert.match(closedAssistant.axName, /^AI\s*,\s*open 3FP assistant \(This article\)$/i);
 
 		await page.locator('.assistant-lane-root button').click();
 		await page.waitForSelector('.assistant-lane-dialog');
@@ -1792,7 +1807,7 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		assert.equal(openToggle.visibleText, '');
 		const assistantInput = openSnapshot.find((c) => c.id === 'assistant-message-input');
 		assert.ok(assistantInput, 'Expected #assistant-message-input in open GlobalAssistant');
-		assert.equal(assistantInput.visibleText, 'Ask 3FP Assistant');
+		assert.equal(assistantInput.visibleText, '');
 		assert.equal(assistantInput.startsWithVisibleLabel, true);
 		assert.match(assistantInput.axName, /^Ask 3FP Assistant\s*\(This article\)$/i);
 	} finally {

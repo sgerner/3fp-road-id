@@ -22,11 +22,8 @@
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
 	import BrandInstagram from '#lib/icons/BrandInstagram.svelte';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
-	import IconCornerDownRight from '@lucide/svelte/icons/corner-down-right';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
-	import IconPlay from '@lucide/svelte/icons/play';
 	import IconEdit3 from '@lucide/svelte/icons/pen-line';
-	import IconMoreVertical from '@lucide/svelte/icons/ellipsis-vertical';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';

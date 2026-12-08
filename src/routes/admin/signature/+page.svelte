@@ -152,11 +152,17 @@
 			</div>
 
 			<div class="border-surface-800 flex flex-col border-t-2">
-				<div class="border-surface-800 flex items-center justify-between gap-3 border-b py-4">
-					<span id="signature-show-phone-label" class="text-sm font-black tracking-wide uppercase"
-						>Phone<span class="sr-only">, show on signature</span></span
+				<div class="border-surface-800 border-b py-4">
+					<Toggle
+						ariaLabelledby="signature-show-phone-label"
+						bind:checked={form.showPhone}
+						labelPosition="start"
+						class="w-full justify-between"
 					>
-					<Toggle ariaLabelledby="signature-show-phone-label" bind:checked={form.showPhone} />
+						<span id="signature-show-phone-label" class="text-sm font-black tracking-wide uppercase"
+							>Phone<span class="sr-only">, show on signature</span></span
+						>
+					</Toggle>
 				</div>
 				<div class="border-surface-800 border-b py-4">
 					<input
@@ -167,11 +173,19 @@
 						oninput={handlePhoneInput}
 					/>
 				</div>
-				<div class="border-surface-800 flex items-center justify-between gap-3 border-b py-4">
-					<span id="signature-show-address-label" class="text-sm font-black tracking-wide uppercase"
-						>Address<span class="sr-only">, show on signature</span></span
+				<div class="border-surface-800 border-b py-4">
+					<Toggle
+						ariaLabelledby="signature-show-address-label"
+						bind:checked={form.showAddress}
+						labelPosition="start"
+						class="w-full justify-between"
 					>
-					<Toggle ariaLabelledby="signature-show-address-label" bind:checked={form.showAddress} />
+						<span
+							id="signature-show-address-label"
+							class="text-sm font-black tracking-wide uppercase"
+							>Address<span class="sr-only">, show on signature</span></span
+						>
+					</Toggle>
 				</div>
 			</div>
 		</section>

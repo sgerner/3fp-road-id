@@ -1,6 +1,5 @@
-export const SOCIAL_PLATFORMS = ['facebook', 'instagram'];
-export const SOCIAL_ACCOUNT_STATUSES = ['active', 'expired', 'revoked', 'error'];
-export const SOCIAL_POST_STATUSES = [
+const SOCIAL_PLATFORMS = ['facebook', 'instagram'];
+const SOCIAL_POST_STATUSES = [
 	'draft',
 	'scheduled',
 	'queued',
@@ -9,9 +8,8 @@ export const SOCIAL_POST_STATUSES = [
 	'failed',
 	'cancelled'
 ];
-export const SOCIAL_POST_TARGETS = ['page', 'story'];
+const SOCIAL_POST_TARGETS = ['page', 'story'];
 
-export const SOCIAL_REPLY_STATUSES = ['draft', 'sending', 'sent', 'failed'];
 export const SOCIAL_SCHEDULING_INTERVAL_MINUTES = 15;
 export const SOCIAL_MAX_PUBLISH_ATTEMPTS = 3;
 

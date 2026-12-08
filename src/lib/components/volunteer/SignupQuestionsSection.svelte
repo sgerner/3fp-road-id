@@ -131,18 +131,18 @@
 								id={`question-required-prompt-${question.id}`}
 								class="text-surface-800-200 text-sm font-medium">Required?</span
 							>
-							<div class="flex min-h-11 items-center gap-3">
-								<Toggle
-									name={`question-required-${question.id}`}
-									ariaLabelledby={`question-required-prompt-${question.id} question-required-label-${question.id} question-heading-${question.id}`}
-									checked={question.isRequired}
-									onChange={(v) => onUpdateQuestion(question.id, { isRequired: v })}
-								/>
+							<Toggle
+								name={`question-required-${question.id}`}
+								ariaLabelledby={`question-required-prompt-${question.id} question-required-label-${question.id} question-heading-${question.id}`}
+								checked={question.isRequired}
+								onChange={(v) => onUpdateQuestion(question.id, { isRequired: v })}
+								class="min-h-11"
+							>
 								<span
 									id={`question-required-label-${question.id}`}
 									class="text-surface-800-200 text-sm">Required</span
 								>
-							</div>
+							</Toggle>
 						</div>
 						<div class="flex min-w-0 flex-col gap-1.5 md:col-span-2">
 							<label

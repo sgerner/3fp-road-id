@@ -2034,7 +2034,7 @@ test('open-ride participation rules cover claimed, Meetup-linked, legacy, and un
 	assert.equal(claimedTimeoutTurn.learnedContext?.location ?? null, null);
 });
 
-test('GlobalAssistant on /ride/[slug] renders Guide badge, open-ride header strip, three open-ride starter prompts, external https target=_blank CTA, and same-page RSVP focus', async (t) => {
+test('GlobalAssistant on /ride/[slug] renders unified AI badge, open-ride header strip, three open-ride starter prompts, external https target=_blank CTA, and same-page RSVP focus', async (t) => {
 	let browser = await launchChromiumForRideTest();
 	if (!browser) {
 		t.skip('No Chromium executable available');
@@ -2174,7 +2174,7 @@ test('GlobalAssistant on /ride/[slug] renders Guide badge, open-ride header stri
 		const page = await context.newPage();
 		page.setDefaultTimeout(20000);
 
-		// A. Claimed ride: Guide badge, square corners, header strip, 3 starter prompts, and same-page focus
+		// A. Claimed ride: unified AI badge, square corners, header strip, 3 starter prompts, and same-page focus
 		await page.goto(`http://127.0.0.1:${address.port}/ride/summer-night-ride`, {
 			waitUntil: 'domcontentloaded'
 		});
@@ -2183,7 +2183,8 @@ test('GlobalAssistant on /ride/[slug] renders Guide badge, open-ride header stri
 		const triggerBtn = page.locator('.assistant-lane-root > button');
 		await page.waitForFunction(() => {
 			const btn = document.querySelector('.assistant-lane-root > button');
-			return btn?.textContent?.includes('Guide');
+			const text = btn?.textContent?.replace(/\s+/g, ' ').trim() || '';
+			return text.startsWith('AI') && text.includes('(Ride guide)');
 		});
 		const triggerRadius = await triggerBtn.evaluate((el) => getComputedStyle(el).borderRadius);
 		assert.equal(triggerRadius, '0px');
@@ -2205,6 +2206,11 @@ test('GlobalAssistant on /ride/[slug] renders Guide badge, open-ride header stri
 		assert.match(dialogInitialText, /What pace, distance, or bike setup should I expect\?/);
 
 		await dialog.getByRole('button', { name: 'How do I RSVP or register for this ride?' }).click();
+		assert.equal(
+			await dialog.locator('[aria-label="Starter prompts"]').count(),
+			0,
+			'Starter prompts strip should hide once a user message is sent'
+		);
 		const actionBtn = dialog.getByTestId('assistant-action-button');
 		await actionBtn.waitFor({ state: 'visible' });
 		assert.equal(await actionBtn.getAttribute('href'), '/ride/summer-night-ride');

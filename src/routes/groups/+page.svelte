@@ -20,6 +20,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconUsers from '@lucide/svelte/icons/users';
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconMaximize2 from '@lucide/svelte/icons/maximize-2';
@@ -124,6 +125,7 @@
 	let groupPaginationNavEl = $state();
 	let scrollToCardsAfterSearch = $state(false);
 	let scrollNavigationToken = 0;
+	let mobileFiltersOpen = $state(false);
 
 	const urlSync = createDirectoryUrlSyncController({ goto });
 
@@ -184,8 +186,22 @@
 		urlSync.destroy();
 	});
 
-	function scheduleApply() {
-		urlSync.scheduleApply(() => applyFilters(true));
+	function isNarrowViewport() {
+		return (
+			typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 1023px)')?.matches)
+		);
+	}
+
+	/**
+	 * @param {{ scrollToCards?: boolean }} [options]
+	 */
+	function scheduleApply(options = {}) {
+		const { scrollToCards = false } = options;
+		urlSync.scheduleApply(() => {
+			if (!applyFilters(true, { scrollToCards }) && scrollToCards) {
+				scrollToCardsAfterSearch = true;
+			}
+		});
 	}
 
 	/**
@@ -347,7 +363,7 @@
 		if (s.has(id)) s.delete(id);
 		else s.add(id);
 		group_type_ids = Array.from(s);
-		scheduleApply();
+		scheduleApply({ scrollToCards: isNarrowViewport() });
 	}
 
 	function toggleSkill(id) {
@@ -355,7 +371,7 @@
 		if (s.has(id)) s.delete(id);
 		else s.add(id);
 		skill_level_ids = Array.from(s);
-		scheduleApply();
+		scheduleApply({ scrollToCards: isNarrowViewport() });
 	}
 
 	function toggleAudience(id) {
@@ -363,7 +379,7 @@
 		if (s.has(id)) s.delete(id);
 		else s.add(id);
 		audience_focus_ids = Array.from(s);
-		scheduleApply();
+		scheduleApply({ scrollToCards: isNarrowViewport() });
 	}
 
 	function toggleDiscipline(id) {
@@ -371,12 +387,20 @@
 		if (s.has(id)) s.delete(id);
 		else s.add(id);
 		riding_discipline_ids = Array.from(s);
-		scheduleApply();
+		scheduleApply({ scrollToCards: isNarrowViewport() });
 	}
 
 	const activeFilterCount = $derived(
 		(q.trim() ? 1 : 0) +
 			(country ? 1 : 0) +
+			(state_region.trim() ? 1 : 0) +
+			group_type_ids.length +
+			skill_level_ids.length +
+			audience_focus_ids.length +
+			riding_discipline_ids.length
+	);
+	const secondaryFilterCount = $derived(
+		(country ? 1 : 0) +
 			(state_region.trim() ? 1 : 0) +
 			group_type_ids.length +
 			skill_level_ids.length +
@@ -408,7 +432,7 @@
 		else if (tabKey === 'disciplines') riding_discipline_ids = [];
 		else if (tabKey === 'audience') audience_focus_ids = [];
 		else if (tabKey === 'skills') skill_level_ids = [];
-		scheduleApply();
+		scheduleApply({ scrollToCards: isNarrowViewport() });
 	}
 
 	/**
@@ -614,57 +638,63 @@
 	>
 		<div class="grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]">
 			<div
-				class="border-primary-500 flex flex-col justify-between gap-7 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+				class="border-primary-500 flex flex-col justify-between gap-3 border-l-4 px-4 py-3.5 sm:gap-5 sm:px-10 sm:py-6 lg:gap-7 lg:px-12 lg:py-10"
 			>
-				<div class="flex flex-col gap-3">
+				<div class="flex flex-col gap-1.5 sm:gap-2.5 lg:gap-3">
 					<p
-						class="text-primary-500 m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
+						class="text-primary-500 m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-bold tracking-[0.2em] uppercase sm:gap-x-2.5 sm:text-xs sm:tracking-[0.22em]"
 					>
-						<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
+						<span class="bg-tertiary-500 h-2 w-2 sm:h-2.5 sm:w-2.5" aria-hidden="true"></span>
 						<span>Cycling communities</span>
 					</p>
 
 					<h1
 						id="groups-hero-heading"
-						class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+						class="text-surface-50! m-0 text-[1.4rem] leading-[1.04] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-4xl lg:text-5xl lg:leading-[0.92]"
 					>
 						Find the people who make <span class="text-primary-500">riding better.</span>
 					</h1>
-					<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium sm:text-lg">
+					<p
+						class="text-surface-300 m-0 line-clamp-2 max-w-xl text-xs leading-snug font-medium sm:line-clamp-none sm:text-base lg:text-lg"
+					>
 						Discover clubs, teams, and advocacy organizations that match where—and how—you ride.
 					</p>
 				</div>
 
-				<div class="flex flex-wrap items-center justify-between gap-6">
-					<div class="flex flex-wrap gap-3">
+				<div
+					class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-6"
+				>
+					<div class="flex flex-wrap gap-1.5 sm:gap-3">
 						<a
 							href="#group-list"
-							class="group bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							class="group bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-black tracking-wide uppercase transition hover:no-underline sm:gap-2.5 sm:px-5 sm:py-3 sm:text-sm"
 						>
 							Explore groups
-							<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+							<IconArrowRight
+								class="h-3.5 w-3.5 transition group-hover:translate-x-1 sm:h-4 sm:w-4"
+							/>
 						</a>
 						<a
 							href="/groups/new"
-							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center justify-center gap-1.5 border-2 px-2.5 py-2 text-[11px] font-black tracking-wide uppercase transition hover:no-underline sm:gap-2 sm:px-5 sm:py-3 sm:text-sm"
 						>
-							<IconPlus class="h-4 w-4" /> Start a group
+							<IconPlus class="h-3.5 w-3.5 sm:h-4 sm:w-4" /> Start a group
 						</a>
 					</div>
 
 					<dl
-						class="border-surface-800 m-0 flex flex-wrap items-center gap-6 border-t pt-4 sm:border-t-0 sm:pt-0"
+						class="border-surface-800 m-0 grid grid-cols-3 gap-3 border-t pt-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-6 sm:border-t-0 sm:pt-0"
 						aria-label="Directory statistics"
 					>
 						{#each [{ value: directoryTotalGroups, label: 'Groups' }, { value: regionCount, label: 'Regions' }, { value: data.group_types?.length || 0, label: 'Types' }] as stat (stat.label)}
-							<div class="border-surface-700 border-l-2 pl-3">
+							<div class="border-surface-700 border-l-2 pl-2 sm:pl-3">
 								<dd
-									class="text-primary-500 m-0 text-2xl leading-none font-black italic tabular-nums sm:text-3xl"
+									class="text-primary-500 m-0 text-lg leading-none font-black italic tabular-nums sm:text-3xl"
 								>
 									{stat.value}
 								</dd>
 								<dt
-									class="text-surface-400 mt-1 text-[0.68rem] font-bold tracking-[0.18em] uppercase"
+									class="text-surface-400 mt-0.5 text-[0.625rem] font-bold tracking-[0.14em] uppercase sm:mt-1 sm:text-[0.68rem] sm:tracking-[0.18em]"
 								>
 									{stat.label}
 								</dt>
@@ -715,51 +745,91 @@
 
 	<!-- DIRECTORY FILTERS (compact dark toolbar) -->
 	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-6 sm:px-10 lg:px-14"
+		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 sm:px-10 sm:py-5 lg:px-14 lg:py-6"
 		aria-label="Directory filters"
 	>
-		<div class="flex flex-col gap-5">
-			<div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto]">
-				<div
-					class="bg-surface-950 border-surface-500 focus-within:border-primary-500 flex min-h-11 border-2"
-				>
-					<input
-						type="text"
-						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm pointer-coarse:min-h-11"
-						aria-label="Search groups"
-						bind:this={searchInputEl}
-						bind:value={q}
-						placeholder="Search by group name, city, or description…"
-						oninput={handleSearchInput}
-						onkeydown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault();
-								flushSearch();
-							}
-						}}
-					/>
-					{#if q}
-						<button
-							type="button"
-							class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition"
-							onclick={clearSearch}
-							aria-label="Clear search"
-						>
-							<IconX class="h-4 w-4" />
-						</button>
-					{/if}
+		<div
+			class="grid grid-cols-1 gap-2.5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:gap-x-3 lg:gap-y-5"
+		>
+			<div
+				class="bg-surface-950 border-surface-500 focus-within:border-primary-500 flex min-h-11 border-2"
+			>
+				<input
+					type="text"
+					class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm pointer-coarse:min-h-11"
+					aria-label="Search groups"
+					bind:this={searchInputEl}
+					bind:value={q}
+					placeholder="Search by group name, city, or description…"
+					oninput={handleSearchInput}
+					onkeydown={(event) => {
+						if (event.key === 'Enter') {
+							event.preventDefault();
+							flushSearch();
+						}
+					}}
+				/>
+				{#if q}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-primary-400 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center px-4 transition"
-						onclick={handleSearchButtonClick}
-						aria-label="Run group search"
-						title="Run group search"
+						class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition"
+						onclick={clearSearch}
+						aria-label="Clear search"
 					>
-						<IconSearch class="h-4 w-4" />
+						<IconX class="h-4 w-4" />
 					</button>
-				</div>
+				{/if}
+				<button
+					type="button"
+					class="bg-primary-500 text-surface-950 hover:bg-primary-400 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center px-4 transition"
+					onclick={handleSearchButtonClick}
+					aria-label="Run group search"
+					title="Run group search"
+				>
+					<IconSearch class="h-4 w-4" />
+				</button>
+			</div>
 
-				<div class="grid grid-cols-2 gap-3">
+			<!-- Mobile Filters disclosure trigger (< lg) -->
+			<div class="flex flex-wrap items-center justify-between gap-2 lg:hidden">
+				<button
+					type="button"
+					class="bg-surface-950 border-surface-500 text-surface-50 hover:border-primary-500 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+					aria-expanded={mobileFiltersOpen}
+					aria-controls="groups-filter-accordion"
+					onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
+				>
+					<IconSlidersHorizontal class="text-primary-500 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span>Filters</span>
+					{#if secondaryFilterCount > 0}
+						<span
+							class="bg-tertiary-500 text-surface-950 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black tabular-nums"
+						>
+							{secondaryFilterCount}
+						</span>
+					{/if}
+					<IconChevronDown
+						class="text-surface-300 h-3.5 w-3.5 shrink-0 transition-transform {mobileFiltersOpen
+							? 'rotate-180'
+							: ''}"
+						aria-hidden="true"
+					/>
+				</button>
+
+				<span class="text-surface-300 text-xs font-bold tracking-[0.14em] uppercase tabular-nums">
+					{totalGroupsCount}
+					{totalGroupsCount === 1 ? 'group' : 'groups'}
+				</span>
+			</div>
+
+			<!-- Secondary filter controls: inline accordion below lg, always open at lg+ -->
+			<div
+				id="groups-filter-accordion"
+				class="{mobileFiltersOpen
+					? 'border-surface-800 order-last flex flex-col gap-3 border-t pt-3'
+					: 'hidden'} lg:contents"
+			>
+				<div class="grid grid-cols-2 gap-3 lg:col-start-2 lg:row-start-1">
 					<select
 						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 						aria-label="Country"
@@ -801,7 +871,7 @@
 							aria-label="State or region"
 							bind:this={stateRegionInputEl}
 							bind:value={state_region}
-							oninput={scheduleApply}
+							oninput={() => scheduleApply()}
 							onkeydown={(event) => {
 								if (event.key === 'Enter') {
 									event.preventDefault();
@@ -813,168 +883,168 @@
 					{/if}
 				</div>
 
-				{#if hasClearableScope}
-					<button
-						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex cursor-pointer items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
-						onclick={clearAll}
-						in:fade={{ duration: 120 }}
-					>
-						{activeFilterCount > 0 ? `Clear (${activeFilterCount})` : 'Clear local sort'}
-					</button>
-				{/if}
-			</div>
-
-			{#if showSortControls}
-				<div
-					class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-2.5"
-					role="group"
-					aria-label="Directory sort order"
-				>
-					<span
-						class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.18em] uppercase"
-					>
-						<IconMapPin class="text-primary-500 h-3.5 w-3.5 shrink-0" />
-						{#if data.proximityActive}
-							Sorted near {data.proximityLabel || 'you'}
-						{:else}
-							Sorted alphabetically (A–Z)
-						{/if}
-					</span>
-
-					<div class="flex flex-wrap items-center gap-2">
-						<button
-							type="button"
-							aria-pressed={Boolean(data.proximityActive)}
-							class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {data.proximityActive
-								? 'bg-primary-500 text-surface-950 border-primary-500 border-2'
-								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2'}"
-							onclick={() => setSortMode('proximity')}
-						>
-							{data.proximityLabel ? `Near ${data.proximityLabel}` : 'Near you'}
-						</button>
-						<button
-							type="button"
-							aria-pressed={!data.proximityActive}
-							class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {!data.proximityActive
-								? 'bg-primary-500 text-surface-950 border-primary-500 border-2'
-								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2'}"
-							onclick={() => setSortMode('name')}
-						>
-							A–Z
-						</button>
-					</div>
-				</div>
-			{/if}
-
-			<div class="flex flex-col gap-3">
-				<div class="border-surface-800 flex flex-wrap items-end justify-between gap-3 border-b-2">
-					<div class="flex min-w-0 flex-1 items-center gap-3">
-						<span
-							class="text-surface-400 hidden shrink-0 items-center gap-1.5 pb-2.5 text-xs font-bold tracking-[0.18em] uppercase sm:inline-flex"
-						>
-							<IconSlidersHorizontal class="h-3.5 w-3.5" />
-							Filter:
-						</span>
-						<RovingTabList
-							ariaLabel="Category filter facets"
-							value={activeFacetTab}
-							values={facetTabValues}
-							onSelect={(nextValue) => {
-								activeFacetTab = /** @type {'type' | 'disciplines' | 'audience' | 'skills'} */ (
-									nextValue
-								);
-							}}
-							class="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto sm:gap-1"
-						>
-							{#each facetTabs as tab (tab.key)}
-								{@const isTabActive = currentFacetTab?.key === tab.key}
-								{@const isTabEmpty =
-									tab.visibleOptions.length === 0 && tab.selectedIds.length === 0}
-								<RovingTab
-									id={tab.tabId}
-									panelId={tab.panelId}
-									value={tab.key}
-									disabled={isTabEmpty}
-									class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 border-b-4 px-2 py-2.5 text-[11px] font-black tracking-[0.08em] uppercase transition sm:gap-2 sm:px-3.5 sm:text-xs sm:tracking-[0.18em] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isTabActive
-										? 'border-primary-500 text-primary-500 bg-surface-950'
-										: 'text-surface-300 hover:text-surface-50 hover:bg-surface-950/60 border-transparent disabled:cursor-not-allowed disabled:opacity-40'}"
-								>
-									<span>{tab.label}</span>
-									{#if tab.selectedIds.length > 0}
-										<span
-											class="bg-tertiary-500 text-surface-950 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black tabular-nums"
-										>
-											{tab.selectedIds.length}
-										</span>
-									{/if}
-								</RovingTab>
-							{/each}
-						</RovingTabList>
-					</div>
-				</div>
-
-				{#if currentFacetTab}
+				{#if showSortControls}
 					<div
-						id={currentFacetTab.panelId}
-						role="tabpanel"
-						aria-labelledby={currentFacetTab.tabId}
-						class="flex flex-wrap items-center gap-1.5 pt-1"
-					>
-						<button
-							type="button"
-							aria-pressed={currentFacetTab.selectedIds.length === 0}
-							class="{filterChipClass(
-								currentFacetTab.selectedIds.length === 0
-							)} border-surface-700 border"
-							onclick={() => clearFacetSelections(currentFacetTab.key)}
-						>
-							{currentFacetTab.allLabel}
-						</button>
-						{#each currentFacetTab.visibleOptions as option (option.id)}
-							{@const isChipSelected = currentFacetTab.selectedIds.includes(option.id)}
-							<button
-								type="button"
-								aria-pressed={isChipSelected}
-								class="{filterChipClass(isChipSelected)} border-surface-700 border"
-								onclick={() => toggleFacetOption(currentFacetTab.key, option.id)}
-							>
-								{option.name}
-							</button>
-						{/each}
-					</div>
-				{/if}
-
-				{#if activeCategoryChips.length > 0}
-					<div
-						class="border-surface-800 flex flex-wrap items-center gap-1.5 border-t pt-3"
+						class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-2.5 lg:col-span-3"
 						role="group"
-						aria-label="Active category filters"
+						aria-label="Directory sort order"
 					>
-						<span class="text-surface-400 mr-1 text-[11px] font-bold tracking-[0.18em] uppercase">
-							Active:
+						<span
+							class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.18em] uppercase"
+						>
+							<IconMapPin class="text-primary-500 h-3.5 w-3.5 shrink-0" />
+							{#if data.proximityActive}
+								Sorted near {data.proximityLabel || 'you'}
+							{:else}
+								Sorted alphabetically (A–Z)
+							{/if}
 						</span>
-						{#each activeCategoryChips as chip (chip.uid)}
+
+						<div class="flex flex-wrap items-center gap-2">
 							<button
 								type="button"
-								aria-pressed="true"
-								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-black tracking-[0.12em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-								onclick={() => toggleFacetOption(chip.tabKey, chip.id)}
+								aria-pressed={Boolean(data.proximityActive)}
+								class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {data.proximityActive
+									? 'bg-primary-500 text-surface-950 border-primary-500 border-2'
+									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2'}"
+								onclick={() => setSortMode('proximity')}
 							>
-								<span>{chip.facetLabel}: {chip.name}</span>
-								<IconX class="h-3.5 w-3.5 shrink-0" />
+								{data.proximityLabel ? `Near ${data.proximityLabel}` : 'Near you'}
 							</button>
-						{/each}
+							<button
+								type="button"
+								aria-pressed={!data.proximityActive}
+								class="inline-flex cursor-pointer items-center justify-center px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {!data.proximityActive
+									? 'bg-primary-500 text-surface-950 border-primary-500 border-2'
+									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2'}"
+								onclick={() => setSortMode('name')}
+							>
+								A–Z
+							</button>
+						</div>
 					</div>
 				{/if}
+
+				<div class="flex flex-col gap-3 lg:col-span-3">
+					<div class="border-surface-800 flex flex-wrap items-end justify-between gap-3 border-b-2">
+						<div class="flex min-w-0 flex-1 items-center gap-3">
+							<span
+								class="text-surface-400 hidden shrink-0 items-center gap-1.5 pb-2.5 text-xs font-bold tracking-[0.18em] uppercase sm:inline-flex"
+							>
+								<IconSlidersHorizontal class="h-3.5 w-3.5" />
+								Filter:
+							</span>
+							<RovingTabList
+								ariaLabel="Category filter facets"
+								value={activeFacetTab}
+								values={facetTabValues}
+								onSelect={(nextValue) => {
+									activeFacetTab = /** @type {'type' | 'disciplines' | 'audience' | 'skills'} */ (
+										nextValue
+									);
+								}}
+								class="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto sm:gap-1"
+							>
+								{#each facetTabs as tab (tab.key)}
+									{@const isTabActive = currentFacetTab?.key === tab.key}
+									{@const isTabEmpty =
+										tab.visibleOptions.length === 0 && tab.selectedIds.length === 0}
+									<RovingTab
+										id={tab.tabId}
+										panelId={tab.panelId}
+										value={tab.key}
+										disabled={isTabEmpty}
+										class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 border-b-4 px-2 py-2.5 text-[11px] font-black tracking-[0.08em] uppercase transition sm:gap-2 sm:px-3.5 sm:text-xs sm:tracking-[0.18em] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isTabActive
+											? 'border-primary-500 text-primary-500 bg-surface-950'
+											: 'text-surface-300 hover:text-surface-50 hover:bg-surface-950/60 border-transparent disabled:cursor-not-allowed disabled:opacity-40'}"
+									>
+										<span>{tab.label}</span>
+										{#if tab.selectedIds.length > 0}
+											<span
+												class="bg-tertiary-500 text-surface-950 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black tabular-nums"
+											>
+												{tab.selectedIds.length}
+											</span>
+										{/if}
+									</RovingTab>
+								{/each}
+							</RovingTabList>
+						</div>
+					</div>
+
+					{#if currentFacetTab}
+						<div
+							id={currentFacetTab.panelId}
+							role="tabpanel"
+							aria-labelledby={currentFacetTab.tabId}
+							class="flex flex-wrap items-center gap-1.5 pt-1"
+						>
+							<button
+								type="button"
+								aria-pressed={currentFacetTab.selectedIds.length === 0}
+								class="{filterChipClass(
+									currentFacetTab.selectedIds.length === 0
+								)} border-surface-700 border"
+								onclick={() => clearFacetSelections(currentFacetTab.key)}
+							>
+								{currentFacetTab.allLabel}
+							</button>
+							{#each currentFacetTab.visibleOptions as option (option.id)}
+								{@const isChipSelected = currentFacetTab.selectedIds.includes(option.id)}
+								<button
+									type="button"
+									aria-pressed={isChipSelected}
+									class="{filterChipClass(isChipSelected)} border-surface-700 border"
+									onclick={() => toggleFacetOption(currentFacetTab.key, option.id)}
+								>
+									{option.name}
+								</button>
+							{/each}
+						</div>
+					{/if}
+
+					{#if activeCategoryChips.length > 0}
+						<div
+							class="border-surface-800 flex flex-wrap items-center gap-1.5 border-t pt-3"
+							role="group"
+							aria-label="Active category filters"
+						>
+							<span class="text-surface-400 mr-1 text-[11px] font-bold tracking-[0.18em] uppercase">
+								Active:
+							</span>
+							{#each activeCategoryChips as chip (chip.uid)}
+								<button
+									type="button"
+									aria-pressed="true"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-black tracking-[0.12em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+									onclick={() => toggleFacetOption(chip.tabKey, chip.id)}
+								>
+									<span>{chip.facetLabel}: {chip.name}</span>
+									<IconX class="h-3.5 w-3.5 shrink-0" />
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</div>
 			</div>
+
+			{#if hasClearableScope}
+				<button
+					type="button"
+					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 px-4 py-2.5 text-xs font-black tracking-wide uppercase transition lg:col-start-3 lg:row-start-1"
+					onclick={clearAll}
+					in:fade={{ duration: 120 }}
+				>
+					{activeFilterCount > 0 ? `Clear (${activeFilterCount})` : 'Clear local sort'}
+				</button>
+			{/if}
 		</div>
 	</section>
 
 	<!-- RESULTS + MAP -->
 	<section
 		id="group-list"
-		class="bg-surface-950 text-surface-50 scroll-mt-[var(--app-header-height)] px-6 py-8 sm:px-10 lg:px-14 lg:py-10"
+		class="bg-surface-950 text-surface-50 scroll-mt-[var(--app-header-height)] px-4 py-3 sm:px-10 sm:py-6 lg:px-14 lg:py-10"
 		aria-labelledby="listings-heading"
 	>
 		{#if data.error}
@@ -986,7 +1056,7 @@
 		<h2 id="listings-heading" class="sr-only">Group listings</h2>
 
 		<!-- Results toolbar -->
-		<div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+		<div class="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-6 sm:gap-4">
 			<div>
 				{#if hasAppliedFilters}
 					<p
