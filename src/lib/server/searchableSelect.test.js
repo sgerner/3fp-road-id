@@ -13,6 +13,7 @@ import {
 } from '#lib/ui/formControlHelpers.js';
 
 const componentUrl = new URL('../components/ui/SearchableSelect.svelte', import.meta.url);
+const toggleComponentUrl = new URL('../components/ui/Toggle.svelte', import.meta.url);
 const themeCssUrl = new URL('../../3fp.css', import.meta.url);
 const skeletonThemeUrl = new URL(
 	'../../../node_modules/@skeletonlabs/skeleton/src/base/theme.css',
@@ -20,6 +21,7 @@ const skeletonThemeUrl = new URL(
 );
 
 const componentSource = fs.readFileSync(componentUrl, 'utf8');
+const toggleComponentSource = fs.readFileSync(toggleComponentUrl, 'utf8');
 const themeCss = fs.readFileSync(themeCssUrl, 'utf8');
 const skeletonThemeCss = fs.readFileSync(skeletonThemeUrl, 'utf8');
 
@@ -115,26 +117,48 @@ function createSearchableSelectHarness(initialProps = {}) {
 		onclick: getAttributeExpressionSource(optionEl, 'onclick')
 	};
 
-	const reactiveStatements = [];
-	let transformedInstance = instanceRaw
-		.replace(/^\s*import\s+[^;]+;\s*$/gm, '')
-		.replace(/^\s*export\s+let\s+([A-Za-z0-9_$]+)\s*=\s*([^;]+);/gm, (_, name, fallback) => {
-			return `let ${name} = Object.prototype.hasOwnProperty.call(__props, '${name}') ? __props.${name} : (${fallback});`;
-		});
+	const derivedStatements = [];
+	const baseOffset = ast.instance.content.start;
+	const replacements = [];
 
-	transformedInstance = transformedInstance.replace(
-		/^\s*\$:\s*([\s\S]*?)(?=^\s*(?:\$:|\bfunction\b|\basync\s+function\b|$))/gm,
-		(_, body) => {
-			const trimmed = body.trim();
-			if (/^[A-Za-z0-9_$]+\s*=/.test(trimmed) && !trimmed.startsWith('if')) {
-				const varName = trimmed.match(/^([A-Za-z0-9_$]+)\s*=/)[1];
-				reactiveStatements.push(trimmed);
-				return `let ${varName};`;
-			}
-			reactiveStatements.push(trimmed);
-			return '';
+	for (const stmt of ast.instance.content.body) {
+		if (stmt.type === 'ImportDeclaration') {
+			replacements.push({
+				start: stmt.start - baseOffset,
+				end: stmt.end - baseOffset,
+				text: ''
+			});
+			continue;
 		}
-	);
+		if (stmt.type === 'VariableDeclaration' && stmt.declarations.length === 1) {
+			const declarator = stmt.declarations[0];
+			if (
+				declarator.id?.type === 'Identifier' &&
+				declarator.init?.type === 'CallExpression' &&
+				declarator.init.callee?.type === 'Identifier' &&
+				declarator.init.callee.name === '$derived' &&
+				declarator.init.arguments.length === 1
+			) {
+				const varName = declarator.id.name;
+				const arg = declarator.init.arguments[0];
+				const exprSource = componentSource.slice(arg.start, arg.end);
+				derivedStatements.push(`${varName} = (${exprSource});`);
+				replacements.push({
+					start: stmt.start - baseOffset,
+					end: stmt.end - baseOffset,
+					text: `let ${varName};`
+				});
+			}
+		}
+	}
+
+	let transformedInstance = instanceRaw;
+	for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+		transformedInstance =
+			transformedInstance.slice(0, replacement.start) +
+			replacement.text +
+			transformedInstance.slice(replacement.end);
+	}
 
 	let nextTimerId = 1;
 	const timers = new Map();
@@ -177,11 +201,20 @@ function createSearchableSelectHarness(initialProps = {}) {
 	const harnessSource = `
 		${moduleCode}
 		function __mount(__props) {
+			const $props = () => __props;
+			const $bindable = (fallback) => fallback;
+			const $state = (initial) => initial;
+			const __effects = [];
+			const $effect = (fn) => {
+				if (typeof fn === 'function') __effects.push(fn);
+			};
 			${transformedInstance}
 			if (__props.__containerEl) containerEl = __props.__containerEl;
 			if (__props.__inputEl) inputEl = __props.__inputEl;
 			function __recompute() {
-				${reactiveStatements.join('\n')}
+				${derivedStatements.join('\n')}
+				for (const __runEffect of __effects) __runEffect();
+				${derivedStatements.join('\n')}
 			}
 			__recompute();
 
@@ -372,17 +405,34 @@ function getThemeCustomProperty(css, propName) {
 	return match[1].trim();
 }
 
-test('SearchableSelect compiles cleanly for client and server targets', () => {
-	const clientResult = compile(componentSource, {
-		filename: 'SearchableSelect.svelte',
-		generate: 'client'
-	});
-	const serverResult = compile(componentSource, {
-		filename: 'SearchableSelect.svelte',
-		generate: 'server'
-	});
-	assert.ok(clientResult.js.code.length > 0);
-	assert.ok(serverResult.js.code.length > 0);
+test('SearchableSelect and Toggle compile cleanly in Svelte 5 runes mode for client and server targets', () => {
+	for (const [filename, source] of [
+		['SearchableSelect.svelte', componentSource],
+		['Toggle.svelte', toggleComponentSource]
+	]) {
+		const clientResult = compile(source, {
+			filename,
+			generate: 'client'
+		});
+		const serverResult = compile(source, {
+			filename,
+			generate: 'server'
+		});
+		assert.ok(clientResult.js.code.length > 0, `${filename} client output should be non-empty`);
+		assert.ok(serverResult.js.code.length > 0, `${filename} server output should be non-empty`);
+		assert.deepEqual(clientResult.warnings, [], `${filename} client warnings should be empty`);
+		assert.deepEqual(serverResult.warnings, [], `${filename} server warnings should be empty`);
+		assert.equal(
+			clientResult.metadata.runes,
+			true,
+			`${filename} client should compile in runes mode`
+		);
+		assert.equal(
+			serverResult.metadata.runes,
+			true,
+			`${filename} server should compile in runes mode`
+		);
+	}
 });
 
 test('SearchableSelect reopens listbox on tap/click and typing while input remains focused', () => {
