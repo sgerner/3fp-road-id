@@ -316,6 +316,35 @@ before(async () => {
 				props: { data: window.__FIXTURE_DATA }
 			});
 			window.__TEST_READY = true;
+		`,
+		'virtual:toggle-callsites-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import HostNotificationSettings from '/src/lib/components/volunteer/HostNotificationSettings.svelte';
+			import SignaturePage from '/src/routes/admin/signature/+page.svelte';
+			let notifyValue = { register: true, cancel: false };
+			window.__HOST_NOTIFY_VALUE = notifyValue;
+			const hostMount = document.getElementById('host-notify-mount');
+			let hostInstance = null;
+			const renderHost = () => {
+				if (hostInstance) hostMount.innerHTML = '';
+				hostInstance = mount(HostNotificationSettings, {
+					target: hostMount,
+					props: {
+						value: notifyValue,
+						onChange: (next) => {
+							notifyValue = next;
+							window.__HOST_NOTIFY_VALUE = next;
+						}
+					}
+				});
+			};
+			renderHost();
+			mount(SignaturePage, {
+				target: document.getElementById('signature-mount'),
+				props: { data: {} }
+			});
+			window.__TEST_READY = true;
 		`
 	};
 
@@ -441,13 +470,16 @@ before(async () => {
 					'/__test/volunteer-edit': 'virtual:volunteer-edit-harness',
 					'/__test/shared-controls': 'virtual:shared-controls-harness',
 					'/__test/ride-widget': 'virtual:ride-widget-harness',
-					'/__test/merch-checkout': 'virtual:merch-checkout-harness'
+					'/__test/merch-checkout': 'virtual:merch-checkout-harness',
+					'/__test/toggle-callsites': 'virtual:toggle-callsites-harness'
 				};
 				const entry = entryMap[url.pathname];
 				const bodyMarkup =
 					url.pathname === '/__test/shared-controls'
 						? `<div id="ride-selector-mount" class="mb-6"></div><div id="presence-map-mount"></div>`
-						: `<div id="app"></div>`;
+						: url.pathname === '/__test/toggle-callsites'
+							? `<div id="host-notify-mount" class="mb-6"></div><div id="signature-mount"></div>`
+							: `<div id="app"></div>`;
 
 				const rawHtml = `<!doctype html>
 <html lang="en" data-theme="3fp" data-mode="dark">
@@ -2658,6 +2690,202 @@ test('Volunteer manage groups interleaved concurrent shifts without each_key_dup
 		}
 
 		await mobileContext.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('published edit mode wraps #volunteer-form-action-bar cleanly at 320px and 390px and tapping visible Toggle labels flips switches with >=44px coarse-pointer targets', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const screenshotDir = process.env.SAVE_VOLUNTEER_SCREENSHOTS || '';
+	if (screenshotDir) {
+		mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const publishedFixture = buildVolunteerEditFixture();
+		publishedFixture.event.status = 'published';
+		const publishedFixtureId = sharedHarness.registerFixture(publishedFixture);
+
+		for (const vp of [
+			{ width: 320, height: 667 },
+			{ width: 390, height: 844 }
+		]) {
+			const context = await browser.newContext({
+				viewport: vp,
+				hasTouch: true,
+				isMobile: true
+			});
+			const page = await context.newPage();
+			await page.goto(`${sharedHarness.origin}/__test/volunteer-edit?id=${publishedFixtureId}`, {
+				waitUntil: 'networkidle'
+			});
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+
+			// Expand <details> sections so SignupQuestionsSection and CommunicationsStep toggles are visible
+			await page.evaluate(() => {
+				document.querySelectorAll('details').forEach((details) => {
+					details.open = true;
+				});
+			});
+
+			const actionBarAudit = await page.evaluate(() => {
+				const bar = document.getElementById('volunteer-form-action-bar');
+				if (!bar) throw new Error('Missing #volunteer-form-action-bar');
+				const buttons = Array.from(bar.querySelectorAll('button')).map((btn) => {
+					const rect = btn.getBoundingClientRect();
+					const style = getComputedStyle(btn);
+					return {
+						text: (btn.textContent || '').trim(),
+						height: rect.height,
+						left: rect.left,
+						right: rect.right,
+						scrollWidth: btn.scrollWidth,
+						clientWidth: btn.clientWidth,
+						whiteSpace: style.whiteSpace
+					};
+				});
+				return {
+					viewportWidth: window.innerWidth,
+					docScrollWidth: document.documentElement.scrollWidth,
+					barHeight: bar.getBoundingClientRect().height,
+					buttons
+				};
+			});
+
+			assert.ok(
+				actionBarAudit.docScrollWidth <= vp.width + 0.5,
+				`Expected zero horizontal overflow at ${vp.width}px in published edit mode, got scrollWidth=${actionBarAudit.docScrollWidth}`
+			);
+			assert.equal(actionBarAudit.buttons.length, 2);
+			assert.deepEqual(
+				actionBarAudit.buttons.map((b) => b.text),
+				['Unpublish to draft', 'Save changes']
+			);
+			for (const btn of actionBarAudit.buttons) {
+				assert.ok(
+					btn.height >= 43.5,
+					`Expected "${btn.text}" height >= 44px at ${vp.width}px, got ${btn.height}px`
+				);
+				assert.ok(
+					btn.left >= -0.5 && btn.right <= vp.width + 0.5,
+					`Expected "${btn.text}" inside ${vp.width}px viewport, got [${btn.left}, ${btn.right}]`
+				);
+				assert.ok(
+					btn.scrollWidth <= btn.clientWidth + 1,
+					`Expected "${btn.text}" not to clip horizontally at ${vp.width}px (scrollWidth=${btn.scrollWidth}, clientWidth=${btn.clientWidth})`
+				);
+				assert.equal(btn.whiteSpace, 'normal');
+			}
+
+			// Verify SignupQuestionsSection and CommunicationsStep Toggle labels measure >=44px and toggle on visible label click
+			const requiredLabel = page.locator('#question-required-label-question-shirt-1');
+			await requiredLabel.scrollIntoViewIfNeeded();
+			const requiredInput = page.locator('input[name="question-required-question-shirt-1"]');
+			const requiredWrapperHeight = await requiredInput.evaluate(
+				(el) => el.closest('label')?.getBoundingClientRect().height ?? 0
+			);
+			assert.ok(
+				requiredWrapperHeight >= 43.5,
+				`Expected Required Toggle label height >= 44px at ${vp.width}px, got ${requiredWrapperHeight}px`
+			);
+			const initialRequired = await requiredInput.isChecked();
+			await requiredLabel.click();
+			assert.equal(
+				await requiredInput.isChecked(),
+				!initialRequired,
+				`Clicking visible "Required" label text must flip switch at ${vp.width}px`
+			);
+			await requiredLabel.click();
+			assert.equal(await requiredInput.isChecked(), initialRequired);
+
+			const confirmLabel = page.locator('#email-confirm-label-email-reminder-1');
+			await confirmLabel.scrollIntoViewIfNeeded();
+			const confirmInput = page.locator('input[name="email-confirm-toggle-email-reminder-1"]');
+			const confirmWrapperHeight = await confirmInput.evaluate(
+				(el) => el.closest('label')?.getBoundingClientRect().height ?? 0
+			);
+			assert.ok(
+				confirmWrapperHeight >= 43.5,
+				`Expected confirmation Toggle label height >= 44px at ${vp.width}px, got ${confirmWrapperHeight}px`
+			);
+			const initialConfirm = await confirmInput.isChecked();
+			await confirmLabel.click();
+			assert.equal(
+				await confirmInput.isChecked(),
+				!initialConfirm,
+				`Clicking visible "Require attendance confirmation" label text must flip switch at ${vp.width}px`
+			);
+			await confirmLabel.click();
+			assert.equal(await confirmInput.isChecked(), initialConfirm);
+
+			if (screenshotDir) {
+				await requiredLabel.scrollIntoViewIfNeeded();
+				await page.waitForTimeout(100);
+				await page.screenshot({
+					path: resolve(screenshotDir, `volunteer-published-edit-${vp.width}px.png`)
+				});
+			}
+
+			await context.close();
+		}
+
+		// Verify HostNotificationSettings and admin/signature Toggle labels flip switches on visible label click with >=44px targets
+		const callsitesFixtureId = sharedHarness.registerFixture({});
+		const callsitesContext = await browser.newContext({
+			viewport: { width: 390, height: 844 },
+			hasTouch: true,
+			isMobile: true
+		});
+		const callsitesPage = await callsitesContext.newPage();
+		await callsitesPage.goto(
+			`${sharedHarness.origin}/__test/toggle-callsites?id=${callsitesFixtureId}`,
+			{ waitUntil: 'networkidle' }
+		);
+		await callsitesPage.waitForFunction(() => window.__TEST_READY === true, null, {
+			timeout: 15_000
+		});
+
+		for (const check of [
+			{
+				labelSelector: '#host-notify-register-label',
+				inputSelector: 'input[name="host-register"]'
+			},
+			{
+				labelSelector: '#host-notify-cancel-label',
+				inputSelector: 'input[name="host-cancel"]'
+			},
+			{
+				labelSelector: '#signature-show-phone-label',
+				inputSelector: 'input[aria-labelledby="signature-show-phone-label"]'
+			},
+			{
+				labelSelector: '#signature-show-address-label',
+				inputSelector: 'input[aria-labelledby="signature-show-address-label"]'
+			}
+		]) {
+			const labelEl = callsitesPage.locator(check.labelSelector);
+			const inputEl = callsitesPage.locator(check.inputSelector);
+			await labelEl.scrollIntoViewIfNeeded();
+			const wrapperHeight = await inputEl.evaluate(
+				(el) => el.closest('label')?.getBoundingClientRect().height ?? 0
+			);
+			assert.ok(
+				wrapperHeight >= 43.5,
+				`Expected ${check.labelSelector} Toggle label height >= 44px on coarse pointer, got ${wrapperHeight}px`
+			);
+			const beforeChecked = await inputEl.isChecked();
+			await labelEl.click();
+			assert.equal(
+				await inputEl.isChecked(),
+				!beforeChecked,
+				`Expected clicking ${check.labelSelector} to toggle ${check.inputSelector}`
+			);
+		}
+
+		await callsitesContext.close();
 	} finally {
 		await browser.close();
 	}
