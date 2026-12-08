@@ -3,7 +3,7 @@ function cleanText(value) {
 	return String(value).trim().toLowerCase();
 }
 
-export function getPlatformComposeConstraints(platform) {
+function getPlatformComposeConstraints(platform) {
 	const key = cleanText(platform);
 	if (key === 'instagram') {
 		return {
