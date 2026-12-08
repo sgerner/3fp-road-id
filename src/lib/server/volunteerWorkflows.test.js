@@ -851,7 +851,7 @@ test('Svelte components compile cleanly, clear immediate drafts on delivery, pre
 	// Verify PR #133 scheduled email body textarea binding remains intact
 	assert.match(
 		commSource,
-		/id=\{`email-body-\$\{email\.id\}`\}[\s\S]*?on:input=\{\(event\) => \{\s*onUpdateEmail\(email\.id, \{ body: event\.currentTarget\.value \}\);\s*resetSendNowFeedback\(email\.id\);\s*\}\}/
+		/id=\{`email-body-\$\{email\.id\}`\}[\s\S]*?oninput=\{\(event\) => \{\s*onUpdateEmail\(email\.id, \{ body: event\.currentTarget\.value \}\);\s*resetSendNowFeedback\(email\.id\);\s*\}\}/
 	);
 
 	// Verify manage page passes follow_up option and uses buildImmediateBroadcastRecordPayload

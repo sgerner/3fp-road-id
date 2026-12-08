@@ -4,26 +4,32 @@
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 
-	/** @type {any} */
-	export let opportunities = [];
-	/** @type {any} */
-	export let opportunityTypeOptions = [];
-	/** @type {any} */
-	export let onAddOpportunity = () => {};
-	/** @type {any} */
-	export let onRemoveOpportunity = () => {};
-	/** @type {any} */
-	export let onUpdateOpportunity = () => {};
-	/** @type {any} */
-	export let onAddShift = () => {};
-	/** @type {any} */
-	export let onRemoveShift = () => {};
-	/** @type {any} */
-	export let onUpdateShift = () => {};
+	/**
+	 * @type {{
+	 *   opportunities?: any[],
+	 *   opportunityTypeOptions?: any[],
+	 *   onAddOpportunity?: () => any,
+	 *   onRemoveOpportunity?: (id: any) => any,
+	 *   onUpdateOpportunity?: (id: any, patch: Record<string, any>) => any,
+	 *   onAddShift?: (opportunityId: any) => any,
+	 *   onRemoveShift?: (opportunityId: any, shiftId: any) => any,
+	 *   onUpdateShift?: (opportunityId: any, shiftId: any, patch: Record<string, any>) => any
+	 * }}
+	 */
+	let {
+		opportunities = [],
+		opportunityTypeOptions = [],
+		onAddOpportunity = () => {},
+		onRemoveOpportunity = () => {},
+		onUpdateOpportunity = () => {},
+		onAddShift = () => {},
+		onRemoveShift = () => {},
+		onUpdateShift = () => {}
+	} = $props();
 
 	// Keep track of which roles have their advanced settings expanded
-	/** @type {any} */
-	let expandedSettings = {};
+	/** @type {Record<string, boolean>} */
+	let expandedSettings = $state({});
 	/**
 	 * @param {any} id
 	 */

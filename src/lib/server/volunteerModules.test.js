@@ -228,8 +228,8 @@ test('CommunicationsStep.svelte and volunteer/new/+page.svelte drop dead helpers
 			`expected ${deadHelper} to be removed from CommunicationsStep.svelte`
 		);
 	}
-	assert.match(communicationsSource, /\blet openMergePreviews = \{\};/);
-	assert.match(communicationsSource, /\blet openSentEmails = \{\};/);
+	assert.match(communicationsSource, /\blet openMergePreviews = \$state\(\{\}\);/);
+	assert.match(communicationsSource, /\blet openSentEmails = \$state\(\{\}\);/);
 
 	assert.doesNotMatch(
 		newPageSource,
