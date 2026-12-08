@@ -1638,7 +1638,7 @@
 									Edit
 								</button>
 								<button
-									class="btn btn-sm preset-tonal-error"
+									class="btn btn-sm preset-outlined-error-500 border-error-500 text-error-300 border-2"
 									type="button"
 									onclick={() => removeSender(sender)}
 									disabled={mutatingSenderId === sender.id || verifyingSenderId === sender.id}
@@ -1685,7 +1685,7 @@
 										Save changes
 									</button>
 									<button
-										class="btn btn-sm preset-tonal-surface"
+										class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 										type="button"
 										onclick={cancelEditSender}
 										disabled={mutatingSenderId === sender.id}
