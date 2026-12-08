@@ -35,7 +35,7 @@ function compactText(value) {
 		.trim();
 }
 
-export function escapeIcsText(value) {
+function escapeIcsText(value) {
 	return String(value || '')
 		.replace(/\\/g, '\\\\')
 		.replace(/\r?\n/g, '\\n')

@@ -1,5 +1,12 @@
 import path from 'node:path';
 import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
+import {
+	addUtcDays,
+	buildOccurrenceSchedule,
+	isoWeekday,
+	parseDateOnly,
+	toDateOnlyUtc
+} from '#lib/server/rideRecurrence.js';
 import { uploadCanonicalMediaAsset } from './mediaAssets.js';
 import { inferRideCountry } from './proximity.js';
 import {
@@ -14,10 +21,11 @@ import {
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
 import { sniffRasterImageMimeType } from './storageImages.js';
 
+export { buildOccurrenceSchedule };
+
 export const DEFAULT_CREATED_BY_USER_ID = '9f78db1a-27b6-488a-8288-fbd38e85c815';
 const DEFAULT_TIMEZONE = 'America/Phoenix';
 const DEFAULT_UTC_OFFSET = '-07:00';
-const MAX_OCCURRENCE_MONTHS = 18;
 
 export const DIFFICULTY_LEVEL_IDS = Object.freeze({
 	BEGINNER: 1,
@@ -225,174 +233,6 @@ function toIsoWeekday(sourceDay) {
 	if (day === 0) return 7;
 	if (day >= 1 && day <= 7) return day;
 	return null;
-}
-
-function toDateOnlyUtc(value) {
-	const date = value instanceof Date ? value : new Date(value);
-	if (Number.isNaN(date.getTime())) return '';
-	return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
-		date.getUTCDate()
-	).padStart(2, '0')}`;
-}
-
-function parseDateOnly(value) {
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
-	if (!match) return null;
-	return {
-		year: Number(match[1]),
-		month: Number(match[2]) - 1,
-		day: Number(match[3])
-	};
-}
-
-function buildUtcDateFromParts({ year, month, day }, templateDate) {
-	return new Date(
-		Date.UTC(
-			year,
-			month,
-			day,
-			templateDate.getUTCHours(),
-			templateDate.getUTCMinutes(),
-			templateDate.getUTCSeconds(),
-			templateDate.getUTCMilliseconds()
-		)
-	);
-}
-
-function isoWeekday(date) {
-	const day = date.getUTCDay();
-	return day === 0 ? 7 : day;
-}
-
-function startOfUtcDay(date) {
-	return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
-function endOfUtcDay(date) {
-	return new Date(
-		Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23, 59, 59, 999)
-	);
-}
-
-function addUtcDays(date, days) {
-	const next = new Date(date);
-	next.setUTCDate(next.getUTCDate() + days);
-	return next;
-}
-
-function addUtcMonths(date, months) {
-	const next = new Date(date);
-	next.setUTCMonth(next.getUTCMonth() + months);
-	return next;
-}
-
-function nthWeekdayOfMonth(year, month, weekday, position) {
-	const dates = [];
-	const first = new Date(Date.UTC(year, month, 1));
-	for (
-		let cursor = new Date(first);
-		cursor.getUTCMonth() === month;
-		cursor = addUtcDays(cursor, 1)
-	) {
-		if (isoWeekday(cursor) === weekday) dates.push(new Date(cursor));
-	}
-	if (!dates.length) return null;
-	if (position === -1) return dates[dates.length - 1];
-	return dates[position - 1] ?? null;
-}
-
-function generateWeeklyOccurrences({ templateStart, durationMs, rule, horizonEnd }) {
-	const results = [];
-	const firstDate = parseDateOnly(rule.starts_on);
-	if (!firstDate) return results;
-	const cursor = startOfUtcDay(new Date(Date.UTC(firstDate.year, firstDate.month, firstDate.day)));
-	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateStart)];
-	for (let day = new Date(cursor); day <= horizonEnd; day = addUtcDays(day, 1)) {
-		const diffDays = Math.floor((day.getTime() - cursor.getTime()) / 86_400_000);
-		const weekIndex = Math.floor(diffDays / 7);
-		if (weekIndex % rule.interval_count !== 0) continue;
-		if (!weekdays.includes(isoWeekday(day))) continue;
-		const startsAt = buildUtcDateFromParts(
-			{ year: day.getUTCFullYear(), month: day.getUTCMonth(), day: day.getUTCDate() },
-			templateStart
-		);
-		if (startsAt < templateStart) continue;
-		results.push({
-			starts_at: startsAt.toISOString(),
-			ends_at: new Date(startsAt.getTime() + durationMs).toISOString()
-		});
-	}
-	return results;
-}
-
-function generateMonthlyOccurrences({ templateStart, durationMs, rule, horizonEnd }) {
-	const results = [];
-	const startDate = parseDateOnly(rule.starts_on);
-	if (!startDate) return results;
-	const origin = new Date(Date.UTC(startDate.year, startDate.month, 1));
-	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateStart)];
-	const positions = rule.by_set_positions.length ? rule.by_set_positions : [1];
-	for (
-		let monthCursor = new Date(origin);
-		monthCursor <= horizonEnd;
-		monthCursor = addUtcMonths(monthCursor, 1)
-	) {
-		const monthDelta =
-			(monthCursor.getUTCFullYear() - origin.getUTCFullYear()) * 12 +
-			(monthCursor.getUTCMonth() - origin.getUTCMonth());
-		if (monthDelta % rule.interval_count !== 0) continue;
-		for (const weekday of weekdays) {
-			for (const position of positions) {
-				const day = nthWeekdayOfMonth(
-					monthCursor.getUTCFullYear(),
-					monthCursor.getUTCMonth(),
-					weekday,
-					position
-				);
-				if (!day) continue;
-				const startsAt = buildUtcDateFromParts(
-					{ year: day.getUTCFullYear(), month: day.getUTCMonth(), day: day.getUTCDate() },
-					templateStart
-				);
-				if (startsAt < templateStart) continue;
-				if (startsAt > horizonEnd) continue;
-				results.push({
-					starts_at: startsAt.toISOString(),
-					ends_at: new Date(startsAt.getTime() + durationMs).toISOString()
-				});
-			}
-		}
-	}
-	return results;
-}
-
-export function buildOccurrenceSchedule(activity, recurrenceRule, { now = new Date() } = {}) {
-	const templateStart = new Date(activity.starts_at);
-	const templateEnd = new Date(activity.ends_at);
-	if (Number.isNaN(templateStart.getTime()) || Number.isNaN(templateEnd.getTime())) return [];
-	const durationMs = Math.max(30 * 60_000, templateEnd.getTime() - templateStart.getTime());
-	if (!recurrenceRule) {
-		return [
-			{
-				starts_at: templateStart.toISOString(),
-				ends_at: new Date(templateStart.getTime() + durationMs).toISOString()
-			}
-		];
-	}
-	const parsedNow = now instanceof Date ? now : new Date(now);
-	const effectiveNow = Number.isNaN(parsedNow.getTime()) ? new Date() : parsedNow;
-	const horizonBase =
-		effectiveNow.getTime() > templateStart.getTime() ? effectiveNow : templateStart;
-	const horizonEnd = recurrenceRule.until_on
-		? endOfUtcDay(new Date(`${recurrenceRule.until_on}T00:00:00.000Z`))
-		: endOfUtcDay(addUtcMonths(horizonBase, MAX_OCCURRENCE_MONTHS));
-	const occurrences =
-		recurrenceRule.frequency === 'monthly'
-			? generateMonthlyOccurrences({ templateStart, durationMs, rule: recurrenceRule, horizonEnd })
-			: generateWeeklyOccurrences({ templateStart, durationMs, rule: recurrenceRule, horizonEnd });
-	return occurrences.sort(
-		(left, right) => new Date(left.starts_at).getTime() - new Date(right.starts_at).getTime()
-	);
 }
 
 function pickPrimaryLink(event) {

@@ -1,7 +1,7 @@
 import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { hasTrustedProxyHeaders } from '#lib/server/security.js';
 
-export const LOCATION_HEADERS = {
+const LOCATION_HEADERS = {
 	city: ['cf-ipcity', 'x-vercel-ip-city', 'x-azure-clientip-city', 'x-city'],
 	region: [
 		'cf-region-code',
@@ -248,7 +248,7 @@ function normalizeLookupKey(value) {
 		.trim();
 }
 
-export function readLocationHeader(headers, names) {
+function readLocationHeader(headers, names) {
 	if (!headers?.get) return '';
 	for (const name of names) {
 		const value = headers.get(name);
@@ -452,10 +452,11 @@ function parseAddressParts(text) {
 	return { city, region, country };
 }
 
-export function formatVisitorAreaLabel({ city = '', stateRegion = '', region = '' } = {}) {
+function formatVisitorAreaLabel({ city = '', stateRegion = '', region = '' } = {}) {
 	return [safeTrim(city), safeTrim(stateRegion || region)].filter(Boolean).join(', ');
 }
 
+/** @internal */
 export function parseProfileLocation(metadata) {
 	if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
 	const context = metadata.recommendation_context;
@@ -504,6 +505,7 @@ export function parseProfileLocation(metadata) {
 	};
 }
 
+/** @internal */
 export function readNetworkLocation(headers) {
 	const rawCity = readLocationHeader(headers, LOCATION_HEADERS.city);
 	const rawRegion = readLocationHeader(headers, LOCATION_HEADERS.region);
