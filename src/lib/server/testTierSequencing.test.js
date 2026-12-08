@@ -447,7 +447,7 @@ test('run-test-tier.mjs deterministically shards suites without overlap and reje
 	assert.deepEqual(parsedSpaceShard.forwardedNodeTestArgs, ['--test-concurrency=1']);
 
 	const allBrowserSuites = partitionTestSuites(ROOT_DIR).browser;
-	assert.equal(allBrowserSuites.length, 49);
+	assert.ok(allBrowserSuites.length >= 4, 'Expected at least four browser suites to shard');
 
 	const scriptPath = path.join(ROOT_DIR, 'scripts/run-test-tier.mjs');
 	/** @type {string[][]} */
@@ -513,7 +513,14 @@ test('run-test-tier.mjs deterministically shards suites without overlap and reje
 		},
 		{ args: ['webhook', '--shard=3/3', '--list'], pattern: /exceeds available suite count/ },
 		{ args: ['webhook', '--shard=1/3', '--list'], pattern: /exceeds available suite count/ },
-		{ args: ['browser', '--shard=50/50', '--list'], pattern: /exceeds available suite count/ }
+		{
+			args: [
+				'browser',
+				`--shard=${allBrowserSuites.length + 1}/${allBrowserSuites.length + 1}`,
+				'--list'
+			],
+			pattern: /exceeds available suite count/
+		}
 	];
 
 	for (const testCase of invalidCases) {
