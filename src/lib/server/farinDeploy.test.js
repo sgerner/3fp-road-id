@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
@@ -464,8 +465,30 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 
 	const verifySection = jobSections.get('verify');
 	const buildSection = jobSections.get('build');
+	const testsSection = jobSections.get('tests');
 	assert.ok(verifySection, 'Expected verify job section in .github/workflows/ci.yml');
 	assert.ok(buildSection, 'Expected build job section in .github/workflows/ci.yml');
+	assert.ok(testsSection, 'Expected tests job section in .github/workflows/ci.yml');
+
+	const workflowActionViolations = collectWorkflowActionViolations(
+		ciYaml,
+		'.github/workflows/ci.yml'
+	);
+	assert.deepEqual(
+		workflowActionViolations,
+		[],
+		`Expected all .github/workflows/ci.yml actions to be pinned and all actions/checkout steps to set persist-credentials: false:\n${workflowActionViolations.join('\n')}`
+	);
+
+	for (const jobName of ['verify', 'build', 'tests', 'deploy-farin']) {
+		const section = jobSections.get(jobName);
+		assert.ok(section, `Expected ${jobName} job section in .github/workflows/ci.yml`);
+		assert.match(
+			section,
+			/- uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+persist-credentials: false\s*\n/,
+			`Expected ${jobName} job to pin actions/checkout to a 40-char SHA with persist-credentials: false`
+		);
+	}
 
 	const verifyCacheShaMatch = verifySection.match(/actions\/cache@([0-9a-f]{40})\b/);
 	assert.ok(verifyCacheShaMatch, 'Expected pinned actions/cache SHA in verify job');

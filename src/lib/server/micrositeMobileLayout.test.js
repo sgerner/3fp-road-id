@@ -1997,7 +1997,7 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 		});
 		assert.equal(newsLinkHref, '/3feetplease/updates');
 
-		// 2. /3feetplease/get-involved: hides dead volunteer CTA, renders Give eyebrow + donation body, renders single Email/Phone labels + contact body
+		// 2. /3feetplease/get-involved: resolves unpublished volunteer CTA to #contact fallback, renders Give eyebrow + donation body, renders single Email/Phone labels + contact body
 		const getInvolvedPage = threeFpConfig.site_pages.find((p) => p.slug === 'get-involved');
 		assert.ok(getInvolvedPage);
 		const getInvolvedId = sharedHarness.registerFixture({
@@ -2025,6 +2025,7 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 		await gotoReady(`${sharedHarness.origin}/__test/shell-subpage?id=${getInvolvedId}`);
 		const getInvolvedCheck = await page.evaluate(() => {
 			const volunteerSection = document.querySelector('[data-site-block-type="volunteer"]');
+			const volunteerButton = volunteerSection?.querySelector('a.custom-content-button');
 			const donateSection = document.querySelector('[data-site-block-type="donation"]');
 			const contactSection = document.querySelector('[data-site-block-type="contact"]');
 			const contactRows = [...document.querySelectorAll('.contact-link')].map((row) => ({
@@ -2035,7 +2036,8 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 				volunteerLinks: [...document.querySelectorAll('a[href*="/volunteer/groups/"]')].map((el) =>
 					el.getAttribute('href')
 				),
-				hasVolunteerButton: Boolean(volunteerSection?.querySelector('a.custom-content-button')),
+				volunteerButtonHref: volunteerButton?.getAttribute('href') || '',
+				volunteerButtonLabel: volunteerButton?.textContent?.trim() || '',
 				donateEyebrow: donateSection?.querySelector('.donate-label')?.textContent?.trim() || '',
 				donateBody: donateSection?.querySelector('.donate-body')?.textContent?.trim() || '',
 				contactBody:
@@ -2044,7 +2046,8 @@ test('Playwright verifies microsite template guards, internal events links, 3fp.
 			};
 		});
 		assert.deepEqual(getInvolvedCheck.volunteerLinks, []);
-		assert.equal(getInvolvedCheck.hasVolunteerButton, false);
+		assert.equal(getInvolvedCheck.volunteerButtonHref, '#contact');
+		assert.equal(getInvolvedCheck.volunteerButtonLabel, 'Contact us to volunteer');
 		assert.equal(getInvolvedCheck.donateEyebrow, 'Give');
 		assert.match(getInvolvedCheck.donateBody, /CycleSafe Coalition/);
 		assert.match(getInvolvedCheck.contactBody, /Email hi@3fp\.org/);

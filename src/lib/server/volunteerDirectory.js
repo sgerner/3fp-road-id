@@ -1,3 +1,4 @@
+import { resolveFlagshipPublicHostGroup } from '#lib/microsites/threeFeetPlease.js';
 import { VOLUNTEER_EVENT_COLUMNS, normalizeVolunteerEvents } from '#lib/volunteer/event-utils.js';
 import { loadOpportunities } from '#lib/volunteer/loadOpportunities.js';
 
@@ -144,6 +145,26 @@ export async function loadVolunteerDirectoryData(
 				}
 			} else {
 				console.warn('Failed to load host groups for volunteer events');
+			}
+
+			const resolvedIds = new Set(hostGroups.map((group) => String(group.id).toLowerCase()));
+			for (const hostGroupId of hostGroupIds) {
+				if (resolvedIds.has(String(hostGroupId).toLowerCase())) continue;
+				const flagshipGroup = resolveFlagshipPublicHostGroup(hostGroupId);
+				if (!flagshipGroup) continue;
+				hostGroups.push({
+					...projectHostGroup({
+						city: null,
+						state_region: null,
+						country: null,
+						logo_url: null,
+						latitude: null,
+						longitude: null,
+						...flagshipGroup
+					}),
+					is_published: false
+				});
+				resolvedIds.add(String(flagshipGroup.id).toLowerCase());
 			}
 		}
 	}

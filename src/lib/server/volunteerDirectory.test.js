@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compile } from 'svelte/compiler';
+import { MAIN_ORG_GROUP_ID, MAIN_ORG_GROUP_SLUG, MAIN_ORG_NAME } from '#lib/donations/constants.js';
 import {
 	VOLUNTEER_EVENT_COLUMNS,
 	buildVolunteerExplorerProps,
@@ -604,4 +605,122 @@ test('volunteer hub and group pages compile cleanly and spread shared explorerPr
 		assert.equal(clientCompiled.warnings.length, 0);
 		assert.equal(serverCompiled.warnings.length, 0);
 	}
+});
+
+test('loadVolunteerDirectoryData resolves flagship 3 Feet Please host fallback when /api/v1/groups hides it and keeps unpublished third-party groups hidden', async () => {
+	const hiddenThirdPartyId = '11111111-1111-4111-8111-111111111111';
+	const publishedGroup = makeGroupRow({
+		id: '22222222-2222-4222-8222-222222222222',
+		slug: 'tempe-bike-club',
+		name: 'Tempe Bike Club'
+	});
+
+	const eventRows = [
+		makeEventRow({
+			id: 'flagship-ev',
+			slug: 'kids-learn-to-ride',
+			host_group_id: MAIN_ORG_GROUP_ID,
+			event_start: '2026-11-30T16:00:00.000Z',
+			event_end: '2026-11-30T19:00:00.000Z'
+		}),
+		makeEventRow({
+			id: 'hidden-third-party-ev',
+			slug: 'secret-club-ride',
+			host_group_id: hiddenThirdPartyId,
+			event_start: '2026-12-01T16:00:00.000Z',
+			event_end: '2026-12-01T19:00:00.000Z'
+		}),
+		makeEventRow({
+			id: 'published-third-party-ev',
+			slug: 'tempe-ride',
+			host_group_id: publishedGroup.id,
+			event_start: '2026-12-02T16:00:00.000Z',
+			event_end: '2026-12-02T19:00:00.000Z'
+		})
+	];
+
+	// 1. Public RLS returns only published third-party group (flagship and hidden third-party omitted)
+	const rlsMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return { body: { data: eventRows, error: null } };
+		}
+		if (url.startsWith('/api/v1/groups?')) {
+			return { body: { data: [publishedGroup], error: null } };
+		}
+		return { body: { data: [], error: null } };
+	});
+
+	const rlsResult = await loadVolunteerDirectoryData(rlsMock.fetchImpl, {
+		filterEndedEvents: true,
+		abortOnEventsError: true,
+		now: FIXED_NOW
+	});
+
+	assert.equal(rlsResult.hostGroups.length, 2);
+	assert.equal(
+		rlsResult.hostGroups.some((g) => g.id === hiddenThirdPartyId),
+		false
+	);
+	const flagshipHost = rlsResult.hostGroups.find((g) => g.id === MAIN_ORG_GROUP_ID);
+	assert.deepEqual(flagshipHost, {
+		id: MAIN_ORG_GROUP_ID,
+		slug: MAIN_ORG_GROUP_SLUG,
+		name: MAIN_ORG_NAME,
+		city: null,
+		state_region: null,
+		country: null,
+		logo_url: null,
+		latitude: null,
+		longitude: null,
+		is_published: false
+	});
+
+	// 2. When /api/v1/groups returns empty for a flagship-only directory, flagship fallback is still included
+	const emptyGroupsMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return { body: { data: [eventRows[0]], error: null } };
+		}
+		return { body: { data: [], error: null } };
+	});
+
+	const flagshipOnlyResult = await loadVolunteerDirectoryData(emptyGroupsMock.fetchImpl, {
+		filterEndedEvents: true,
+		abortOnEventsError: true,
+		now: FIXED_NOW
+	});
+	assert.equal(flagshipOnlyResult.hostGroups.length, 1);
+	assert.equal(flagshipOnlyResult.hostGroups[0].id, MAIN_ORG_GROUP_ID);
+	assert.equal(flagshipOnlyResult.hostGroups[0].name, MAIN_ORG_NAME);
+	assert.equal(flagshipOnlyResult.hostGroups[0].is_published, false);
+
+	// 3. When /api/v1/groups already returns the flagship row (e.g. admin session), it is not duplicated
+	const adminMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return { body: { data: [eventRows[0]], error: null } };
+		}
+		if (url.startsWith('/api/v1/groups?')) {
+			return {
+				body: {
+					data: [
+						makeGroupRow({
+							id: MAIN_ORG_GROUP_ID,
+							slug: MAIN_ORG_GROUP_SLUG,
+							name: MAIN_ORG_NAME,
+							is_published: false
+						})
+					],
+					error: null
+				}
+			};
+		}
+		return { body: { data: [], error: null } };
+	});
+
+	const adminResult = await loadVolunteerDirectoryData(adminMock.fetchImpl, {
+		filterEndedEvents: true,
+		abortOnEventsError: true,
+		now: FIXED_NOW
+	});
+	assert.equal(adminResult.hostGroups.length, 1);
+	assert.equal(adminResult.hostGroups[0].id, MAIN_ORG_GROUP_ID);
 });

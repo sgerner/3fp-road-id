@@ -19,6 +19,10 @@
 	import IconBuilding2 from '@lucide/svelte/icons/building-complex';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import {
+		isThreeFeetPleaseGroup,
+		THREE_FEET_PLEASE_PUBLIC_HOST_HREF
+	} from '#lib/microsites/threeFeetPlease.js';
 
 	const { data } = $props();
 
@@ -124,6 +128,30 @@
 			.slice(0, 2)
 			.map((w) => w[0]?.toUpperCase() ?? '')
 			.join('');
+	}
+
+	function isGroupPublished(group) {
+		return Boolean(group && group.is_published !== false);
+	}
+
+	function groupHeadingHref(group) {
+		if (!group) return '';
+		if (isThreeFeetPleaseGroup(group)) return THREE_FEET_PLEASE_PUBLIC_HOST_HREF;
+		return isGroupPublished(group) && group.slug ? `/volunteer/groups/${group.slug}` : '';
+	}
+
+	function groupProfileHref(group) {
+		if (!group) return '';
+		if (isThreeFeetPleaseGroup(group)) return THREE_FEET_PLEASE_PUBLIC_HOST_HREF;
+		return isGroupPublished(group) && group.slug ? `/groups/${group.slug}` : '';
+	}
+
+	function groupAllEventsHref(group) {
+		if (!group) return '';
+		if (isThreeFeetPleaseGroup(group)) {
+			return group.id ? `/volunteer?hostGroupId=${encodeURIComponent(String(group.id))}` : '';
+		}
+		return isGroupPublished(group) && group.slug ? `/volunteer/groups/${group.slug}` : '';
 	}
 </script>
 
@@ -322,6 +350,10 @@
 								quality: 68
 							})
 						: ''}
+					{@const headingHref = groupHeadingHref(group)}
+					{@const profileHref = groupProfileHref(group)}
+					{@const showAllEvents = (group.total_event_count ?? group.events?.length ?? 0) > 3}
+					{@const allEventsHref = showAllEvents ? groupAllEventsHref(group) : ''}
 					<li class="border-surface-800 flex flex-col gap-6 border-b-2 py-10" transition:slide>
 						<!-- Group header row -->
 						<div
@@ -363,9 +395,9 @@
 									<h3
 										class="text-surface-50! m-0 min-w-0 text-2xl leading-tight font-black wrap-anywhere uppercase italic sm:text-3xl"
 									>
-										{#if group.slug}
+										{#if headingHref}
 											<a
-												href={`/volunteer/groups/${group.slug}`}
+												href={headingHref}
 												class="text-surface-50 hover:text-primary-500 transition hover:no-underline"
 											>
 												{group.name}
@@ -391,24 +423,26 @@
 							</div>
 
 							<!-- Action buttons -->
-							{#if group.slug}
+							{#if allEventsHref || profileHref}
 								<div class="flex shrink-0 flex-wrap items-center gap-3 sm:pl-14 @[52rem]:pl-0">
-									{#if (group.total_event_count ?? group.events?.length ?? 0) > 3}
+									{#if allEventsHref}
 										<a
-											href={`/volunteer/groups/${group.slug}`}
+											href={allEventsHref}
 											class="group bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex items-center gap-2 px-5 py-3 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
 										>
 											All events
 											<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
 										</a>
 									{/if}
-									<a
-										href={`/groups/${group.slug}`}
-										class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
-									>
-										<IconBuilding2 class="h-4 w-4" />
-										Group profile
-									</a>
+									{#if profileHref}
+										<a
+											href={profileHref}
+											class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+										>
+											<IconBuilding2 class="h-4 w-4" />
+											Group profile
+										</a>
+									{/if}
 								</div>
 							{/if}
 						</div>

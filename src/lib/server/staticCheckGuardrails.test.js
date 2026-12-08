@@ -20,6 +20,7 @@ import {
 	partitionStagedFiles,
 	runPrePush
 } from '../../../scripts/run-git-hook.mjs';
+import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -396,6 +397,8 @@ function collectStaticCheckGuardrailViolations(fixture) {
 			'.github/workflows/ci.yml must not set NODE_OPTIONS (keep heap limits scoped to static check scripts)'
 		);
 	}
+
+	violations.push(...collectWorkflowActionViolations(ciWorkflowSource, '.github/workflows/ci.yml'));
 
 	const verifyStart = ciWorkflowSource.indexOf('\n  verify:\n');
 	const buildStart = ciWorkflowSource.indexOf('\n  build:\n');
@@ -801,6 +804,27 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 					.replaceAll('core.hooksPath', '');
 			},
 			expectedPattern: /Expected AGENTS\.md:L16 to document tracked \.githooks/
+		},
+		{
+			name: 'unpinning an external action in .github/workflows/ci.yml',
+			mutate: (f) => {
+				f.ciWorkflowSource = f.ciWorkflowSource.replace(
+					/actions\/setup-node@[0-9a-f]{40}/,
+					'actions/setup-node@v7'
+				);
+			},
+			expectedPattern:
+				/external action "actions\/setup-node@v7" must pin a 40-character hexadecimal commit SHA/
+		},
+		{
+			name: 'removing persist-credentials: false from an actions/checkout step in .github/workflows/ci.yml',
+			mutate: (f) => {
+				f.ciWorkflowSource = f.ciWorkflowSource.replace(
+					'        with:\n          persist-credentials: false\n',
+					''
+				);
+			},
+			expectedPattern: /actions\/checkout step must set "persist-credentials: false" under with:/
 		}
 	];
 

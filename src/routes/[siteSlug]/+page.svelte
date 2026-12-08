@@ -31,7 +31,7 @@
 	import {
 		deriveMicrositeCapabilities,
 		isSamePageReloadHref,
-		resolveMicrositeActionHref
+		resolveMicrositeAction
 	} from '#lib/microsites/capabilities';
 	import { buildRideWidgetSearchParams } from '#lib/rides/widgetConfig';
 	import {
@@ -662,8 +662,8 @@
 	/**
 	 * @param {any} block
 	 */
-	function blockActionHref(block) {
-		return resolveMicrositeActionHref(block, {
+	function blockAction(block) {
+		return resolveMicrositeAction(block, {
 			site,
 			capabilities,
 			currentPage,
@@ -672,6 +672,12 @@
 			basePath,
 			origin: page.url.origin
 		});
+	}
+	/**
+	 * @param {any} block
+	 */
+	function blockActionHref(block) {
+		return blockAction(block).href;
 	}
 	/** @type {any} */
 	const ridesCalendarHref = $derived.by(() => {
@@ -2136,17 +2142,19 @@ SPONSORS — Community partners showcase
 									{signupMessage}
 								</p>{/if}
 						</form>
-					{:else if actionBlockTypes.includes(block.type) && block.button_label && blockActionHref(block)}
-						{@const actionHref = blockActionHref(block)}
-						<a
-							href={actionHref}
-							target={/^https?:\/\//i.test(actionHref) ? '_blank' : undefined}
-							rel={/^https?:\/\//i.test(actionHref) ? 'noopener noreferrer' : undefined}
-							class="btn preset-filled-primary-500 custom-content-button"
-						>
-							{block.button_label}
-							<IconArrowRight class="h-4 w-4" />
-						</a>
+					{:else if actionBlockTypes.includes(block.type)}
+						{@const action = blockAction(block)}
+						{#if action.label && action.href}
+							<a
+								href={action.href}
+								target={/^https?:\/\//i.test(action.href) ? '_blank' : undefined}
+								rel={/^https?:\/\//i.test(action.href) ? 'noopener noreferrer' : undefined}
+								class="btn preset-filled-primary-500 custom-content-button"
+							>
+								{action.label}
+								<IconArrowRight class="h-4 w-4" />
+							</a>
+						{/if}
 					{/if}
 				</div>
 			</section>
