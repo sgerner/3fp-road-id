@@ -2370,7 +2370,8 @@
 					{#each websiteViews as view}
 						{@const ViewIcon = view.icon}
 						<RovingTab
-							class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 {activeView === view.id
+							class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {activeView ===
+							view.id
 								? 'preset-filled-primary-500 text-surface-950 font-bold'
 								: 'border-surface-800 bg-surface-950 text-surface-200 hover:bg-surface-800 border'}"
 							id={`presence-view-${view.id}`}
@@ -2581,7 +2582,7 @@
 									/>
 									<button
 										type="button"
-										class="bg-surface-950/80 hover:bg-error-500 absolute top-1 right-1 p-0.5 text-white"
+										class="bg-surface-950/80 hover:bg-error-500 absolute top-1 right-1 inline-flex items-center justify-center p-0.5 text-white pointer-coarse:h-11 pointer-coarse:w-11"
 										aria-label="Remove logo"
 										onclick={() => removeImage('logo')}
 									>
@@ -2992,7 +2993,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Group Types</p>
 							<div class="flex flex-col gap-2">
 								{#each data.group_types as gt}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3010,7 +3011,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Audience Focus</p>
 							<div class="flex flex-col gap-2">
 								{#each data.audience_focuses as af}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3028,7 +3029,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Riding Disciplines</p>
 							<div class="flex flex-col gap-2">
 								{#each data.riding_disciplines as rd}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3050,7 +3051,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Skill Levels</p>
 							<div class="flex flex-col gap-2">
 								{#each data.skill_levels as sl}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"

@@ -338,16 +338,19 @@ before(async () => {
 			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 			import Subpage from '/src/routes/[siteSlug]/[pageSlug]/+page.svelte';
 			import JoinPage from '/src/routes/[siteSlug]/join/+page.svelte';
+			import GalleryPage from '/src/routes/[siteSlug]/gallery/+page.svelte';
 			import UpdatesPage from '/src/routes/[siteSlug]/updates/+page.svelte';
 			const fixture = window.__FIXTURE_DATA;
 			const LeafComponent =
 				fixture.__shellRoute === 'updates'
 					? UpdatesPage
-					: fixture.__shellRoute === 'join'
-						? JoinPage
-						: fixture.__shellRoute === 'home'
-							? MicrositePage
-							: Subpage;
+					: fixture.__shellRoute === 'gallery'
+						? GalleryPage
+						: fixture.__shellRoute === 'join'
+							? JoinPage
+							: fixture.__shellRoute === 'home'
+								? MicrositePage
+								: Subpage;
 			const children = createRawSnippet(() => ({
 				render: () => '<div data-microsite-leaf></div>',
 				setup(target) {
@@ -358,10 +361,11 @@ before(async () => {
 					return () => unmount(leaf);
 				}
 			}));
-			mount(MicrositeLayout, {
+			const shellInstance = mount(MicrositeLayout, {
 				target: document.getElementById('app'),
 				props: { data: fixture, children }
 			});
+			window.__UNMOUNT_MICROSITE_SHELL = () => unmount(shellInstance);
 			window.__TEST_READY = true;
 		`,
 		'virtual:editor-harness': `
@@ -3142,6 +3146,439 @@ test('Playwright verifies microsite header anchor offsets, focusScrollTarget law
 		});
 		assert.equal(flagshipMobileMenu.communityText, 'Visit the 3fp.org community');
 		assert.equal(flagshipMobileMenu.visiblePrimaryNavCount, 1);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Playwright verifies >=44px microsite header buttons, events/join action links, desktop header guard, and gallery lightbox scroll lock across themes', async (t) => {
+	assert.ok(sharedHarness, 'Expected shared harness');
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const samplePhotoBucket = {
+		id: 'bucket-touch-lightbox',
+		name: 'Community Rides',
+		image_assets: Array.from({ length: 12 }, (_, index) => ({
+			id: `photo-touch-${index + 1}`,
+			title: `Community Ride Photo ${index + 1}`,
+			href: index % 2 === 0 ? SVG_DATA_COVER : SVG_DATA_LOGO
+		}))
+	};
+
+	const tbagGroup = {
+		id: 'group-biketempe-touch',
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'biketempe',
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		is_published: true,
+		cover_photo_url: SVG_DATA_COVER,
+		logo_url: SVG_DATA_LOGO,
+		public_contact_email: 'info@biketempe.org',
+		social_links: {
+			instagram: 'https://www.instagram.com/tempebicycleactiongroup/'
+		}
+	};
+	const tbagConfig = buildTempeBicycleActionGroupSite(tbagGroup);
+	const tbagHomePage = tbagConfig.site_pages[0];
+	const tbagCalendarPage =
+		tbagConfig.site_pages.find((entry) => entry.slug === 'calendar') || tbagHomePage;
+	const tbagBaseSite = {
+		group: tbagGroup,
+		siteConfig: tbagConfig,
+		basePath: '/biketempe',
+		announcementIsActive: false,
+		taxonomy: { audiences: ['All riders'], disciplines: ['Urban'], skills: ['All levels'] },
+		rides: [
+			{
+				id: 'ride-tbag-1',
+				slug: 'tempe-town-lake-sunset',
+				title: 'Tempe Town Lake Sunset Loop',
+				nextOccurrenceStart: '2026-12-14T23:30:00Z',
+				summary: '4:30 PM · Tempe Beach Park'
+			}
+		],
+		volunteerEvents: [
+			{
+				id: 'vol-tbag-1',
+				slug: 'mill-ave-safety-audit',
+				title: 'Mill Ave Bikeway Safety Audit',
+				event_start: '2026-12-21T16:00:00Z',
+				summary: '9:00 AM · 5th St & Mill Ave'
+			}
+		],
+		newsPosts: [
+			{
+				id: 'tbag-news-touch-1',
+				slug: 'tempe-bike-count',
+				title: 'Tempe Bike Count Volunteers Needed',
+				preview_text: 'Sign up for a two-hour shift.',
+				published_at: '2026-05-01T15:00:00Z'
+			}
+		],
+		instagramPosts: [],
+		photoBucket: samplePhotoBucket,
+		assetBuckets: [],
+		contactLinks: [
+			{ key: 'email', href: 'mailto:info@biketempe.org', label: 'info@biketempe.org' }
+		],
+		storyParagraphs: [tbagConfig.home_intro],
+		actions: [],
+		trust: { isClaimed: true, ownerCount: 1 },
+		donationEnabled: true
+	};
+
+	const tbagHomeTouchFixture = {
+		__shellRoute: 'home',
+		site: {
+			...tbagBaseSite,
+			siteConfig: { ...tbagConfig, page_blocks: tbagHomePage.blocks }
+		},
+		currentPage: tbagHomePage
+	};
+	const tbagCalendarTouchFixture = {
+		__shellRoute: 'subpage',
+		site: {
+			...tbagBaseSite,
+			siteConfig: { ...tbagConfig, page_blocks: tbagCalendarPage.blocks }
+		},
+		currentPage: tbagCalendarPage
+	};
+	const tbagGalleryTouchFixture = {
+		__shellRoute: 'gallery',
+		site: tbagBaseSite,
+		currentPage: tbagHomePage
+	};
+
+	const flagshipHomeTouchFixture = buildMicrositeFixture({
+		slug: '3feetplease',
+		isAdvocacy: true
+	});
+	flagshipHomeTouchFixture.__shellRoute = 'home';
+	flagshipHomeTouchFixture.site.basePath = '/3feetplease';
+	flagshipHomeTouchFixture.site.photoBucket = samplePhotoBucket;
+	flagshipHomeTouchFixture.currentPage = flagshipHomeTouchFixture.site.siteConfig.site_pages[0];
+	flagshipHomeTouchFixture.site.siteConfig.page_blocks =
+		flagshipHomeTouchFixture.currentPage.blocks;
+
+	const flagshipJoinTouchFixture = {
+		...flagshipHomeTouchFixture,
+		__shellRoute: 'join',
+		site: {
+			...flagshipHomeTouchFixture.site,
+			group: {
+				...flagshipHomeTouchFixture.site.group,
+				how_to_join_instructions: 'Visit [3fp.org](https://3fp.org) for details.'
+			},
+			trust: { isClaimed: true, ownerCount: 1 },
+			donationEnabled: true
+		}
+	};
+
+	const defaultClubTouchFixture = buildMicrositeFixture({
+		slug: 'reston-bike-club',
+		name: 'Reston Bike Club',
+		photoBucket: samplePhotoBucket
+	});
+	defaultClubTouchFixture.__shellRoute = 'home';
+	defaultClubTouchFixture.site.basePath = '/reston-bike-club';
+	defaultClubTouchFixture.site.siteConfig = mergeGroupSiteConfig(
+		defaultClubTouchFixture.site.siteConfig,
+		{
+			site_pages: [
+				defaultClubTouchFixture.site.siteConfig.site_pages[0],
+				{
+					id: 'page-rides',
+					slug: 'rides',
+					title: 'Rides',
+					nav_label: 'Rides',
+					show_in_nav: true,
+					blocks: []
+				}
+			]
+		}
+	);
+	defaultClubTouchFixture.currentPage = defaultClubTouchFixture.site.siteConfig.site_pages[0];
+	defaultClubTouchFixture.site.siteConfig.page_blocks = defaultClubTouchFixture.currentPage.blocks;
+
+	sharedHarness.registerShellRoute('/touch-biketempe', tbagHomeTouchFixture);
+	sharedHarness.registerShellRoute('/touch-biketempe/calendar', tbagCalendarTouchFixture);
+	sharedHarness.registerShellRoute('/touch-biketempe/gallery', tbagGalleryTouchFixture);
+	sharedHarness.registerShellRoute('/touch-3feetplease', flagshipHomeTouchFixture);
+	sharedHarness.registerShellRoute('/touch-3feetplease/join', flagshipJoinTouchFixture);
+	sharedHarness.registerShellRoute('/touch-default', defaultClubTouchFixture);
+
+	const context = await browser.newContext({
+		viewport: { width: 320, height: 568 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		const page = await context.newPage();
+		/** @param {string} pathname */
+		const gotoShellReady = async (pathname) => {
+			const fullUrl = `${sharedHarness.origin}${pathname}`;
+			if (page.url() === fullUrl) {
+				await page.goto('about:blank');
+			}
+			for (let attempt = 0; attempt < 3; attempt++) {
+				await page.goto(fullUrl, { waitUntil: 'domcontentloaded' });
+				try {
+					await page.waitForFunction(() => window.__TEST_READY === true, null, {
+						timeout: 10_000
+					});
+					break;
+				} catch (error) {
+					if (attempt === 2) throw error;
+				}
+			}
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+		};
+
+		// 1. Header buttons >= 44x44px with zero horizontal overflow at 320x568 and 375x667 across all themes
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(viewport);
+			for (const routePath of [
+				'/touch-biketempe',
+				'/touch-biketempe/calendar',
+				'/touch-3feetplease',
+				'/touch-default'
+			]) {
+				await gotoShellReady(routePath);
+				const headerMetrics = await page.evaluate(() => {
+					const themeBtn = document.querySelector('.microsite-theme-btn');
+					const menuBtn = document.querySelector('.microsite-menu-btn');
+					const themeRect = themeBtn?.getBoundingClientRect();
+					const menuRect = menuBtn?.getBoundingClientRect();
+					return {
+						overflowX: document.documentElement.scrollWidth - window.innerWidth,
+						themeWidth: themeRect?.width ?? 0,
+						themeHeight: themeRect?.height ?? 0,
+						menuWidth: menuRect?.width ?? 0,
+						menuHeight: menuRect?.height ?? 0
+					};
+				});
+				assert.ok(
+					headerMetrics.overflowX <= 0,
+					`Expected 0px horizontal overflow on ${routePath} at ${viewport.width}x${viewport.height}, got ${headerMetrics.overflowX}px`
+				);
+				assert.ok(
+					headerMetrics.themeWidth >= 44 && headerMetrics.themeHeight >= 44,
+					`Expected .microsite-theme-btn >= 44x44px on ${routePath} at ${viewport.width}x${viewport.height}, got ${headerMetrics.themeWidth}x${headerMetrics.themeHeight}`
+				);
+				assert.ok(
+					headerMetrics.menuWidth >= 44 && headerMetrics.menuHeight >= 44,
+					`Expected .microsite-menu-btn >= 44x44px on ${routePath} at ${viewport.width}x${viewport.height}, got ${headerMetrics.menuWidth}x${headerMetrics.menuHeight}`
+				);
+			}
+		}
+
+		// 2. Desktop header guard above 1024px on /3feetplease
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await gotoShellReady('/touch-3feetplease');
+		const desktopHeader = await page.evaluate(() => {
+			const menuBtn = document.querySelector('.microsite-menu-btn');
+			const communityLink = document.querySelector('.microsite-community-link');
+			return {
+				menuDisplay: menuBtn ? getComputedStyle(menuBtn).display : 'missing',
+				communityDisplay: communityLink ? getComputedStyle(communityLink).display : 'missing',
+				communityWidth: communityLink?.getBoundingClientRect().width ?? 0
+			};
+		});
+		assert.equal(desktopHeader.menuDisplay, 'none');
+		assert.notEqual(desktopHeader.communityDisplay, 'none');
+		assert.ok(desktopHeader.communityWidth > 0);
+
+		// 3. View all rides ->, Volunteer opportunities ->, and .join-inline-link >= 44px tall on mobile
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(viewport);
+			await gotoShellReady('/touch-biketempe/calendar');
+			const calendarLinks = await page.evaluate(() => {
+				const anchors = Array.from(document.querySelectorAll('a'));
+				const ridesLink = anchors.find((a) => a.textContent?.trim() === 'View all rides →');
+				const volunteerLink = anchors.find(
+					(a) => a.textContent?.trim() === 'Volunteer opportunities →'
+				);
+				return {
+					ridesHeight: ridesLink?.getBoundingClientRect().height ?? 0,
+					ridesHasInlineFlex: ridesLink?.classList.contains('inline-flex') ?? false,
+					ridesDisplay: ridesLink ? getComputedStyle(ridesLink).display : '',
+					volunteerHeight: volunteerLink?.getBoundingClientRect().height ?? 0,
+					volunteerHasInlineFlex: volunteerLink?.classList.contains('inline-flex') ?? false,
+					volunteerDisplay: volunteerLink ? getComputedStyle(volunteerLink).display : ''
+				};
+			});
+			assert.equal(calendarLinks.ridesHasInlineFlex, true);
+			assert.ok(
+				calendarLinks.ridesDisplay === 'inline-flex' || calendarLinks.ridesDisplay === 'flex'
+			);
+			assert.ok(
+				calendarLinks.ridesHeight >= 44,
+				`Expected View all rides link >= 44px tall at ${viewport.width}x${viewport.height}, got ${calendarLinks.ridesHeight}`
+			);
+			assert.equal(calendarLinks.volunteerHasInlineFlex, true);
+			assert.ok(
+				calendarLinks.volunteerDisplay === 'inline-flex' ||
+					calendarLinks.volunteerDisplay === 'flex'
+			);
+			assert.ok(
+				calendarLinks.volunteerHeight >= 44,
+				`Expected Volunteer opportunities link >= 44px tall at ${viewport.width}x${viewport.height}, got ${calendarLinks.volunteerHeight}`
+			);
+
+			await gotoShellReady('/touch-3feetplease/join');
+			const joinLinkMetrics = await page.evaluate(() => {
+				const link = document.querySelector('.join-inline-link');
+				if (!link) return null;
+				const rect = link.getBoundingClientRect();
+				const cs = getComputedStyle(link);
+				return {
+					height: rect.height,
+					overflowWrap: cs.overflowWrap,
+					overflowX: document.documentElement.scrollWidth - window.innerWidth
+				};
+			});
+			assert.ok(joinLinkMetrics, 'Expected .join-inline-link on /touch-3feetplease/join');
+			assert.ok(
+				joinLinkMetrics.height >= 44,
+				`Expected .join-inline-link >= 44px tall at ${viewport.width}x${viewport.height}, got ${joinLinkMetrics.height}`
+			);
+			assert.equal(joinLinkMetrics.overflowWrap, 'anywhere');
+			assert.ok(joinLinkMetrics.overflowX <= 0);
+		}
+
+		// 4. MicrositeGalleryLightbox scroll lock & overscroll-behavior on /biketempe/gallery and /biketempe home preview
+		await page.setViewportSize({ width: 375, height: 667 });
+		for (const scenario of [
+			{
+				route: '/touch-biketempe/gallery',
+				triggerSelector: '.gallery-item'
+			},
+			{
+				route: '/touch-biketempe',
+				triggerSelector: '#gallery .gallery-item'
+			}
+		]) {
+			await gotoShellReady(scenario.route);
+			await page.evaluate(() => {
+				window.scrollTo(0, 260);
+				document.documentElement.style.overflow = 'auto';
+			});
+			const scrollBeforeOpen = await page.evaluate(() => window.scrollY);
+			assert.ok(scrollBeforeOpen > 0, `Expected scrollable page on ${scenario.route}`);
+
+			await page.locator(scenario.triggerSelector).first().click();
+			await page.waitForSelector('dialog.lightbox-dialog[open]');
+
+			const openState = await page.evaluate(() => {
+				const dialogEl = document.querySelector('dialog.lightbox-dialog');
+				return {
+					htmlInlineOverflow: document.documentElement.style.overflow,
+					htmlComputedOverflow: getComputedStyle(document.documentElement).overflow,
+					dialogOverscroll: dialogEl ? getComputedStyle(dialogEl).overscrollBehavior : '',
+					scrollY: window.scrollY
+				};
+			});
+			assert.equal(openState.htmlInlineOverflow, 'hidden');
+			assert.equal(openState.htmlComputedOverflow, 'hidden');
+			assert.equal(openState.dialogOverscroll, 'contain');
+
+			// Wheel and touch-drag scroll gestures must not shift background window.scrollY
+			await page.mouse.move(180, 320);
+			await page.mouse.wheel(0, 500);
+			const cdp = await context.newCDPSession(page);
+			try {
+				await cdp.send('Input.dispatchTouchEvent', {
+					type: 'touchStart',
+					touchPoints: [{ x: 180, y: 420, id: 1 }]
+				});
+				for (const y of [360, 300, 240, 180]) {
+					await cdp.send('Input.dispatchTouchEvent', {
+						type: 'touchMove',
+						touchPoints: [{ x: 180, y, id: 1 }]
+					});
+				}
+				await cdp.send('Input.dispatchTouchEvent', {
+					type: 'touchEnd',
+					touchPoints: []
+				});
+			} finally {
+				await cdp.detach();
+			}
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			const scrollAfterAttempt = await page.evaluate(() => window.scrollY);
+			assert.equal(
+				scrollAfterAttempt - openState.scrollY,
+				0,
+				`Expected 0px background scroll delta while lightbox open on ${scenario.route}`
+			);
+
+			// Close via close button -> restores exact prior inline overflow ('auto') and resumes scrolling
+			await page.locator('button.lightbox-close').click();
+			await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+			const afterCloseButton = await page.evaluate(() => {
+				const htmlInlineOverflow = document.documentElement.style.overflow;
+				const beforeScroll = window.scrollY;
+				window.scrollBy(0, 120);
+				return {
+					htmlInlineOverflow,
+					scrollDelta: window.scrollY - beforeScroll
+				};
+			});
+			assert.equal(afterCloseButton.htmlInlineOverflow, 'auto');
+			assert.notEqual(
+				afterCloseButton.scrollDelta,
+				0,
+				`Expected normal page scrolling to resume after closing lightbox on ${scenario.route}`
+			);
+
+			// Close via Escape key -> restores exact prior inline overflow ('')
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = '';
+			});
+			await page.locator(scenario.triggerSelector).first().click();
+			await page.waitForSelector('dialog.lightbox-dialog[open]');
+			await page.keyboard.press('Escape');
+			await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
+
+			// Close via backdrop click -> restores exact prior inline overflow ('clip')
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+			});
+			await page.locator(scenario.triggerSelector).first().click();
+			await page.waitForSelector('dialog.lightbox-dialog[open]');
+			await page.evaluate(() => {
+				const dialogEl = document.querySelector('dialog.lightbox-dialog');
+				dialogEl?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+			});
+			await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+			// Close via route navigation / component unmount -> restores exact prior inline overflow ('auto')
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'auto';
+			});
+			await page.locator(scenario.triggerSelector).first().click();
+			await page.waitForSelector('dialog.lightbox-dialog[open]');
+			await page.evaluate(() => {
+				/** @type {any} */ (window).__UNMOUNT_MICROSITE_SHELL?.();
+			});
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'auto');
+		}
 	} finally {
 		await context.close();
 	}
