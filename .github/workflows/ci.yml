@@ -202,9 +202,9 @@ jobs:
             mkdir -p "$(dirname "$cache_dir")"
             mv "$cache_next" "$cache_dir"
           fi
-  tests:
+  tests-unit:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -216,6 +216,22 @@ jobs:
       - run: npm ci
       - name: Run unit test phase
         run: npm run test:unit
+  tests-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
       - name: Compute CI test cache keys
         id: test-cache-keys
         run: node scripts/ci-test-cache-keys.mjs --github-output
@@ -394,7 +410,24 @@ jobs:
             fi
           fi
       - name: Run browser test phase
-        run: npm run test:browser
+        env:
+          BROWSER_SHARD: ${{ matrix.shard }}
+        run: node scripts/run-test-tier.mjs browser --shard="${BROWSER_SHARD}/4" --test-concurrency=1
+  tests-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Compute CI test cache keys
+        id: test-cache-keys
+        run: node scripts/ci-test-cache-keys.mjs --github-output
       - name: Cache Supabase Docker images
         id: supabase-images-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -480,6 +513,34 @@ jobs:
         env:
           ACCOUNTING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: node scripts/with-webhook-test-server.mjs node scripts/run-test-tier.mjs webhook --test-concurrency=2
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [tests-unit, tests-browser, tests-db]
+    if: always()
+    steps:
+      - name: Verify all test tiers succeeded
+        env:
+          TESTS_UNIT_RESULT: ${{ needs.tests-unit.result }}
+          TESTS_BROWSER_RESULT: ${{ needs.tests-browser.result }}
+          TESTS_DB_RESULT: ${{ needs.tests-db.result }}
+        run: |
+          status=0
+          for entry in \
+            "tests-unit:${TESTS_UNIT_RESULT}" \
+            "tests-browser:${TESTS_BROWSER_RESULT}" \
+            "tests-db:${TESTS_DB_RESULT}"; do
+            job="${entry%%:*}"
+            result="${entry#*:}"
+            printf '%s: %s\n' "$job" "$result"
+            if [ "$result" != "success" ]; then
+              status=1
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "One or more upstream test jobs did not succeed." >&2
+            exit 1
+          fi
 
   deploy-farin:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
