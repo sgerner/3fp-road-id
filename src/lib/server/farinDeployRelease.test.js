@@ -12,6 +12,7 @@ import {
 	ensureShellcheckAvailable,
 	runFarinChecks
 } from '../../../scripts/check-farin.mjs';
+import { buildFarinReleaseManifest } from '../../../scripts/build-farin-release-manifest.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const CHECK_FARIN_SCRIPT = path.join(REPO_ROOT, 'scripts/check-farin.mjs');
@@ -30,6 +31,7 @@ const AGENTS_DOC = path.join(REPO_ROOT, 'AGENTS.md');
 const FARIN_README = path.join(REPO_ROOT, 'ops/farin/README.md');
 const CI_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/ci.yml');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
+const VALID_DOCKERFILE = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/Dockerfile'), 'utf8');
 
 /**
  * @param {string} name
@@ -98,6 +100,7 @@ function git(cwd, args) {
  *   mvBehavior?: Record<string, unknown>;
  *   chmodBehavior?: Record<string, unknown>;
  *   verifyBehavior?: Record<string, unknown>;
+ *   ghBehavior?: Record<string, unknown>;
  * }} [options]
  */
 function createDeployHarness(options = {}) {
@@ -108,7 +111,8 @@ function createDeployHarness(options = {}) {
 		curlBehavior = {},
 		mvBehavior = {},
 		chmodBehavior = {},
-		verifyBehavior = {}
+		verifyBehavior = {},
+		ghBehavior = {}
 	} = options;
 
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
@@ -252,7 +256,12 @@ process.exit(0);
 	);
 
 	git(originWorkDir, ['init', '--initial-branch=main']);
+	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/Dockerfile'), VALID_DOCKERFILE);
 	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), VALID_COMPOSE_YAML);
+	fs.writeFileSync(
+		path.join(originWorkDir, 'package-lock.json'),
+		'{"name":"3fp-road-id","lockfileVersion":3}\n'
+	);
 	fs.writeFileSync(
 		path.join(originWorkDir, 'ops/farin/deploy-release.sh'),
 		rewriteSandboxScript(),
@@ -359,6 +368,10 @@ process.exit(0);
 			failStage2HeadersCount: 0,
 			failStage2IngressCount: 0,
 			...verifyBehavior
+		},
+		ghBehavior: {
+			failAttestationVerify: false,
+			...ghBehavior
 		}
 	};
 	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
@@ -394,7 +407,8 @@ state.calls.push({
 	env: {
 		PUBLIC_ENV_SHA256: process.env.PUBLIC_ENV_SHA256 ?? null,
 		GIT_COMMIT: process.env.GIT_COMMIT ?? null,
-		BUILD_CREATED: process.env.BUILD_CREATED ?? null
+		BUILD_CREATED: process.env.BUILD_CREATED ?? null,
+		MANIFEST_SHA256: process.env.MANIFEST_SHA256 ?? null
 	}
 });
 
@@ -740,14 +754,50 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 }
 `;
 
+	const fakeGhSource = `#!/usr/bin/env node
+import fs from 'node:fs';
+
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const args = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+state.calls.push({ bin: 'gh', args });
+const tmp = statePath + '.' + process.pid + '.tmp';
+fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+fs.renameSync(tmp, statePath);
+
+if (
+	args[0] !== 'attestation' ||
+	args[1] !== 'verify' ||
+	!args[2] ||
+	!fs.existsSync(args[2]) ||
+	!args.includes('--owner') ||
+	args[args.indexOf('--owner') + 1] !== 'sgerner' ||
+	!args.includes('--signer-workflow') ||
+	args[args.indexOf('--signer-workflow') + 1] !== 'sgerner/3fp-road-id/.github/workflows/ci.yml'
+) {
+	fs.writeSync(2, 'unexpected gh attestation verify invocation: ' + JSON.stringify(args) + '\\n');
+	process.exit(1);
+}
+
+if (state.ghBehavior?.failAttestationVerify) {
+	fs.writeSync(2, 'simulated attestation verification failure\\n');
+	process.exit(1);
+}
+
+fs.writeSync(1, 'Loaded digest for ' + args[2] + '\\nVerification succeeded!\\n');
+process.exit(0);
+`;
+
 	const dockerBin = path.join(binDir, 'docker');
 	const curlBin = path.join(binDir, 'curl');
 	const mvBin = path.join(binDir, 'mv');
 	const chmodBin = path.join(binDir, 'chmod');
+	const ghBin = path.join(binDir, 'gh');
 	fs.writeFileSync(dockerBin, fakeDockerSource, { mode: 0o755 });
 	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
 	fs.writeFileSync(mvBin, fakeMvSource, { mode: 0o755 });
 	fs.writeFileSync(chmodBin, fakeChmodSource, { mode: 0o755 });
+	fs.writeFileSync(ghBin, fakeGhSource, { mode: 0o755 });
 
 	/**
 	 * Writes a sandboxed copy of deploy-release.sh with isolated temp paths and health poll settings.
@@ -821,9 +871,17 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 	}
 
 	/**
+	 * @param {string} commit
+	 */
+	function manifestShaForCommit(commit) {
+		return buildFarinReleaseManifest({ repoDir: originWorkDir, commit }).sha256;
+	}
+
+	/**
 	 * @param {{
 	 *   ref?: string;
 	 *   sha: string;
+	 *   manifestSha?: string;
 	 *   scriptPath?: string;
 	 *   extraEnv?: Record<string, string>;
 	 * }} params
@@ -831,9 +889,18 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 	function runDeploy({
 		ref = 'refs/heads/main',
 		sha,
+		manifestSha,
 		scriptPath = defaultSandboxScript,
 		extraEnv = {}
 	}) {
+		let resolvedManifestSha = manifestSha;
+		if (resolvedManifestSha === undefined) {
+			try {
+				resolvedManifestSha = manifestShaForCommit(sha);
+			} catch {
+				resolvedManifestSha = 'a'.repeat(64);
+			}
+		}
 		return new Promise((resolve, reject) => {
 			const child = spawn('bash', [scriptPath], {
 				cwd: rootDir,
@@ -849,7 +916,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 				stderr += chunk.toString();
 			});
 			child.once('error', reject);
-			child.stdin.end(`${ref}\n${sha}\n`);
+			child.stdin.end(`${ref}\n${sha}\n${resolvedManifestSha}\n`);
 			child.once('close', (code, signal) => {
 				resolve({ code, signal, stdout, stderr });
 			});
@@ -917,6 +984,7 @@ if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
 		initialImageId,
 		builtImageId,
 		pushOriginCommit,
+		manifestShaForCommit,
 		buildEnv,
 		runDeploy,
 		readMockState,
@@ -1734,7 +1802,9 @@ for (const signalName of /** @type {const} */ (['SIGTERM', 'SIGHUP'])) {
 				}),
 				stdio: ['pipe', 'pipe', 'pipe']
 			});
-			child.stdin.end(`refs/heads/main\n${targetCommit}\n`);
+			child.stdin.end(
+				`refs/heads/main\n${targetCommit}\n${harness.manifestShaForCommit(targetCommit)}\n`
+			);
 
 			await waitForMarker(markerFile, 'inspect-health:1:starting');
 			// Simulate dropped SSH session: close read ends of stdout and stderr before delivering SIGHUP/SIGTERM.
@@ -1808,7 +1878,9 @@ test('pre-cutover SIGHUP during image build reverts only git checkout and remove
 			}),
 			stdio: ['pipe', 'pipe', 'pipe']
 		});
-		child.stdin.end(`refs/heads/main\n${targetCommit}\n`);
+		child.stdin.end(
+			`refs/heads/main\n${targetCommit}\n${harness.manifestShaForCommit(targetCommit)}\n`
+		);
 
 		await waitForMarker(markerFile, 'build-started');
 		child.stdout.destroy();
@@ -1856,7 +1928,7 @@ for (const signalName of /** @type {const} */ (['SIGHUP', 'SIGTERM', 'SIGINT']))
 				}),
 				stdio: ['pipe', 'pipe', 'pipe']
 			});
-			child.stdin.end(`refs/heads/main\n${v2Commit}\n`);
+			child.stdin.end(`refs/heads/main\n${v2Commit}\n${harness.manifestShaForCommit(v2Commit)}\n`);
 
 			await waitForMarker(markerFile, 'commit-mv-renamed');
 			// Simulate SSH pipe closure alongside HUP/TERM/INT right after mv advances last-successful-commit.
@@ -2930,7 +3002,7 @@ test('SIGTERM during Stage 2 retry sleep interrupts health_sleep_pid and rolls b
 		child.stderr.on('data', (chunk) => {
 			stderr += chunk.toString();
 		});
-		child.stdin.end(`refs/heads/main\n${v2Commit}\n`);
+		child.stdin.end(`refs/heads/main\n${v2Commit}\n${harness.manifestShaForCommit(v2Commit)}\n`);
 
 		await waitForMarker(markerFile, 'stage2-headers:1');
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2947,6 +3019,79 @@ test('SIGTERM during Stage 2 retry sleep interrupts health_sleep_pid and rolls b
 		const state = harness.readMockState();
 		assert.equal(state.container.image, harness.initialImageId);
 		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy passes verified MANIFEST_SHA256 to docker compose build web and verifies attestation before checkout', async () => {
+	const harness = createDeployHarness();
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-attested' });
+		const expectedManifestSha = harness.manifestShaForCommit(targetCommit);
+		const result = await harness.runDeploy({ sha: targetCommit, manifestSha: expectedManifestSha });
+
+		assert.equal(result.code, 0, result.stderr);
+		assert.match(result.stdout, new RegExp(`Deployed refs/heads/main at ${targetCommit}\\.`));
+
+		const state = harness.readMockState();
+		const ghCalls = state.calls.filter((call) => call.bin === 'gh');
+		assert.equal(ghCalls.length, 1);
+		assert.deepEqual(ghCalls[0].args.slice(0, 2), ['attestation', 'verify']);
+
+		const buildCall = state.calls.find(
+			(call) =>
+				call.bin === 'docker' &&
+				call.args.includes('compose') &&
+				call.args.includes('build') &&
+				call.args.includes('web')
+		);
+		assert.ok(buildCall, 'Expected docker compose build web call');
+		assert.equal(buildCall.env.MANIFEST_SHA256, expectedManifestSha);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('gatekeeper rejects manifest digest mismatch and failed attestation before checkout or container changes', async () => {
+	const harness = createDeployHarness({
+		ghBehavior: {
+			failAttestationVerify: true
+		}
+	});
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-unattested' });
+
+		const invalidDigest = await harness.runDeploy({
+			sha: targetCommit,
+			manifestSha: 'not-a-sha256'
+		});
+		assert.equal(invalidDigest.code, 2);
+		assert.match(invalidDigest.stderr, /Rejected deployment manifest digest\./);
+
+		const mismatch = await harness.runDeploy({
+			sha: targetCommit,
+			manifestSha: '0'.repeat(64)
+		});
+		assert.equal(mismatch.code, 1);
+		assert.match(mismatch.stderr, /Release manifest digest mismatch/i);
+
+		const unattested = await harness.runDeploy({
+			sha: targetCommit,
+			manifestSha: harness.manifestShaForCommit(targetCommit)
+		});
+		assert.equal(unattested.code, 1);
+		assert.match(unattested.stderr, /attestation verification failed/i);
+
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		const state = harness.readMockState();
+		assert.equal(state.upCount, 0);
+		assert.equal(
+			state.calls.some((call) => call.bin === 'docker'),
+			false,
+			'Docker must not be invoked when manifest verification fails'
+		);
 	} finally {
 		harness.cleanup();
 	}
