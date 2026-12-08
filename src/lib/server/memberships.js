@@ -5657,16 +5657,9 @@ export async function updateMembershipStatus({ cookies, groupSlug, membershipId,
  * }
  */
 function normalizeMembershipEmailCampaignPayload(payload) {
-	const campaignName = cleanText(payload?.campaign_name || '', 120);
+	const campaignName = cleanText(payload?.campaign_name || '', 120) || 'Untitled campaign';
 	const subjectTemplate = cleanText(payload?.subject_template || '', 300);
 	const bodyTemplate = String(payload?.body_template || '').trim();
-	if (!campaignName || !subjectTemplate || !bodyTemplate) {
-		return {
-			ok: false,
-			status: 400,
-			error: 'campaign_name, subject_template, and body_template are required.'
-		};
-	}
 	if (bodyTemplate.length > MAX_EMAIL_HTML_LENGTH) {
 		return {
 			ok: false,
@@ -5688,6 +5681,41 @@ function normalizeMembershipEmailCampaignPayload(payload) {
 			senderDomainId: cleanNullableText(audienceFilters?.sender_domain_id, 64)
 		}
 	};
+}
+
+/**
+ * Validates that a draft campaign has a non-empty subject line and non-empty message content
+ * before it can be scheduled or sent.
+ * @param {any} campaign
+ * @returns {{ ok: true } | { ok: false, status: number, error: string }}
+ */
+function validateMembershipEmailCampaignReadyForSend(campaign) {
+	const subjectTemplate = cleanText(campaign?.subject_template || '', 300);
+	if (!subjectTemplate) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Add a subject line before sending or scheduling.'
+		};
+	}
+	const bodyTemplate = String(campaign?.body_template || '').trim();
+	const editorBlocks = campaign?.audience_filters?.editor?.blocks;
+	const hasEmptyEditorBlocks = Array.isArray(editorBlocks) && editorBlocks.length === 0;
+	if (!bodyTemplate || hasEmptyEditorBlocks) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Add message content before sending or scheduling.'
+		};
+	}
+	if (bodyTemplate.length > MAX_EMAIL_HTML_LENGTH) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Email content is too large. Shorten the message before sending.'
+		};
+	}
+	return { ok: true };
 }
 
 async function validateMembershipEmailSender({
@@ -5721,8 +5749,13 @@ async function validateMembershipEmailSender({
 	return { ok: true, data };
 }
 
-export async function createMembershipEmailCampaign({ cookies, groupSlug, payload }) {
-	const auth = await requireMembershipManager(cookies, groupSlug);
+export async function createMembershipEmailCampaign({
+	cookies,
+	groupSlug,
+	payload,
+	authOverride = null
+}) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 	const normalized = normalizeMembershipEmailCampaignPayload(payload);
@@ -5769,8 +5802,14 @@ function isGroupUpdateEmailCampaign(row) {
 	return row?.audience_filters?.source === 'group_update';
 }
 
-export async function updateMembershipEmailCampaign({ cookies, groupSlug, emailId, payload }) {
-	const auth = await requireMembershipManager(cookies, groupSlug);
+export async function updateMembershipEmailCampaign({
+	cookies,
+	groupSlug,
+	emailId,
+	payload,
+	authOverride = null
+}) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 	const { data: before, error: beforeError } = await serviceSupabase
@@ -5827,8 +5866,14 @@ export async function updateMembershipEmailCampaign({ cookies, groupSlug, emailI
 	return { ok: true, data };
 }
 
-export async function scheduleMembershipEmailCampaign({ cookies, groupSlug, emailId, payload }) {
-	const auth = await requireMembershipManager(cookies, groupSlug);
+export async function scheduleMembershipEmailCampaign({
+	cookies,
+	groupSlug,
+	emailId,
+	payload,
+	authOverride = null
+}) {
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 
@@ -5845,6 +5890,9 @@ export async function scheduleMembershipEmailCampaign({ cookies, groupSlug, emai
 	if (before.status !== 'draft') {
 		return { ok: false, status: 409, error: 'Only draft campaigns can be scheduled.' };
 	}
+
+	const contentValidation = validateMembershipEmailCampaignReadyForSend(before);
+	if (!contentValidation.ok) return contentValidation;
 
 	const scheduledAt = normalizeTimestamp(payload?.scheduled_at, null);
 	if (!scheduledAt) return { ok: false, status: 400, error: 'scheduled_at is required.' };
@@ -6051,6 +6099,10 @@ async function sendMembershipCampaignNowInternal({
 }) {
 	let campaignClaimed = false;
 	try {
+		const contentValidation = validateMembershipEmailCampaignReadyForSend(emailCampaign);
+		if (!contentValidation.ok) {
+			throw new Error(contentValidation.error);
+		}
 		const now = toIsoNow();
 		const recipients = await resolveEmailAudience({
 			serviceSupabase,
@@ -6365,9 +6417,10 @@ export async function sendMembershipEmailCampaignNow({
 	groupSlug,
 	emailId,
 	fetchImpl,
-	originBaseUrl
+	originBaseUrl,
+	authOverride = null
 }) {
-	const auth = await requireMembershipManager(cookies, groupSlug);
+	const auth = authOverride || (await requireMembershipManager(cookies, groupSlug));
 	if (!auth.ok) return auth;
 	const serviceSupabase = auth.serviceSupabase;
 
@@ -6384,6 +6437,8 @@ export async function sendMembershipEmailCampaignNow({
 	if (emailCampaign.status !== 'draft') {
 		return { ok: false, status: 409, error: 'Only draft campaigns can be sent immediately.' };
 	}
+	const contentValidation = validateMembershipEmailCampaignReadyForSend(emailCampaign);
+	if (!contentValidation.ok) return contentValidation;
 	const senderValidation = await validateMembershipEmailSender({
 		serviceSupabase,
 		groupId: auth.group.id,

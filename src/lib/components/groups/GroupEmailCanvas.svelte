@@ -448,7 +448,7 @@
 				<span class="badge preset-filled-primary-500">Live canvas</span>
 				{#if !externalMobilePaletteTrigger}
 					<button
-						class="btn btn-sm preset-filled-primary-500 xl:hidden"
+						class="btn btn-sm preset-filled-primary-500 min-h-11 xl:hidden"
 						type="button"
 						onclick={(event) => openMobilePalette(event.currentTarget)}
 						aria-expanded={mobilePaletteOpen}
@@ -499,6 +499,7 @@
 		</div>
 
 		<div
+			id="email-design-canvas"
 			class="preset-tonal-tertiary min-h-[38rem] flex-1 overflow-auto p-3 sm:p-6"
 			role="region"
 			aria-label="Email design canvas"

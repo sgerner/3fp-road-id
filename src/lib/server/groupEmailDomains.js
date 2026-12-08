@@ -807,6 +807,165 @@ export async function verifyGroupEmailSendingDomain({ cookies, groupSlug, domain
 	}
 }
 
+/**
+ * @param {{
+ *   cookies?: any,
+ *   groupSlug: string,
+ *   domainId: string,
+ *   payload: any,
+ *   deps?: {
+ *     requireManager?: typeof requireGroupEmailManager
+ *   }
+ * }} options
+ */
+export async function updateGroupEmailSendingDomain({
+	cookies,
+	groupSlug,
+	domainId,
+	payload,
+	deps = {}
+}) {
+	const requireManager = deps.requireManager || requireGroupEmailManager;
+	const auth = await requireManager(cookies, groupSlug);
+	if (!auth.ok) return auth;
+
+	const { data: existingRow, error: lookupError } = await auth.serviceSupabase
+		.from('group_email_sending_domains')
+		.select('*')
+		.eq('id', domainId)
+		.eq('group_id', auth.group.id)
+		.maybeSingle();
+	if (lookupError) return { ok: false, status: 400, error: lookupError.message };
+	if (!existingRow) return { ok: false, status: 404, error: 'Sender domain not found.' };
+
+	/** @type {Record<string, any>} */
+	const updates = {
+		updated_at: nowIso()
+	};
+
+	if (payload && 'from_name' in payload) {
+		updates.from_name = cleanNullableText(payload.from_name, 120);
+	}
+
+	if (payload && 'from_local_part' in payload) {
+		const nextLocalPart = cleanText(payload.from_local_part, 64);
+		if (!nextLocalPart || !/^[a-z0-9._%+-]+$/i.test(nextLocalPart)) {
+			return { ok: false, status: 400, error: 'From address local part is invalid.' };
+		}
+		updates.from_local_part = nextLocalPart;
+	}
+
+	if (payload && 'reply_to_email' in payload) {
+		const rawReplyTo = cleanText(payload.reply_to_email, 320);
+		if (rawReplyTo && !normalizeEmail(rawReplyTo)) {
+			return { ok: false, status: 400, error: 'Reply-to email is invalid.' };
+		}
+		updates.reply_to_email = rawReplyTo ? normalizeEmail(rawReplyTo) : null;
+	}
+
+	const nextIsDefault =
+		payload && 'is_default' in payload
+			? normalizeBoolean(payload.is_default, existingRow.is_default === true)
+			: existingRow.is_default === true;
+	if (payload && 'is_default' in payload) {
+		updates.is_default = nextIsDefault;
+	}
+
+	if (nextIsDefault === true) {
+		await auth.serviceSupabase
+			.from('group_email_sending_domains')
+			.update({ is_default: false, updated_at: nowIso() })
+			.eq('group_id', auth.group.id)
+			.neq('id', existingRow.id)
+			.eq('is_default', true);
+	}
+
+	const { data, error } = await auth.serviceSupabase
+		.from('group_email_sending_domains')
+		.update(updates)
+		.eq('id', existingRow.id)
+		.eq('group_id', auth.group.id)
+		.select('*')
+		.single();
+	if (error) return { ok: false, status: 400, error: error.message };
+
+	return { ok: true, data: decorateDomainRow(data) };
+}
+
+/**
+ * @param {{
+ *   cookies?: any,
+ *   groupSlug: string,
+ *   domainId: string,
+ *   deps?: {
+ *     requireManager?: typeof requireGroupEmailManager
+ *   }
+ * }} options
+ */
+export async function deleteGroupEmailSendingDomain({ cookies, groupSlug, domainId, deps = {} }) {
+	const requireManager = deps.requireManager || requireGroupEmailManager;
+	const auth = await requireManager(cookies, groupSlug);
+	if (!auth.ok) return auth;
+
+	const { data: existingRow, error: lookupError } = await auth.serviceSupabase
+		.from('group_email_sending_domains')
+		.select('*')
+		.eq('id', domainId)
+		.eq('group_id', auth.group.id)
+		.maybeSingle();
+	if (lookupError) return { ok: false, status: 400, error: lookupError.message };
+	if (!existingRow) return { ok: false, status: 404, error: 'Sender domain not found.' };
+
+	const { data: activeCampaigns, error: activeError } = await auth.serviceSupabase
+		.from('group_membership_emails')
+		.select('id,status,audience_filters')
+		.eq('group_id', auth.group.id)
+		.in('status', ['scheduled', 'sending']);
+	if (activeError) return { ok: false, status: 400, error: activeError.message };
+
+	const blockingCampaign = (Array.isArray(activeCampaigns) ? activeCampaigns : []).find(
+		(row) => String(row?.audience_filters?.sender_domain_id || '') === String(existingRow.id)
+	);
+	if (blockingCampaign) {
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'This sender cannot be removed while a scheduled or sending campaign uses it. Unschedule or wait for delivery to finish first.'
+		};
+	}
+
+	const { error: deleteError } = await auth.serviceSupabase
+		.from('group_email_sending_domains')
+		.delete()
+		.eq('id', existingRow.id)
+		.eq('group_id', auth.group.id);
+	if (deleteError) return { ok: false, status: 400, error: deleteError.message };
+
+	if (existingRow.is_default === true) {
+		const { data: remaining } = await auth.serviceSupabase
+			.from('group_email_sending_domains')
+			.select('id,ses_verified_for_sending,updated_at')
+			.eq('group_id', auth.group.id)
+			.order('ses_verified_for_sending', { ascending: false })
+			.order('updated_at', { ascending: false })
+			.limit(1);
+		const fallbackDefault = Array.isArray(remaining) ? remaining[0] : null;
+		if (fallbackDefault?.id) {
+			await auth.serviceSupabase
+				.from('group_email_sending_domains')
+				.update({ is_default: true, updated_at: nowIso() })
+				.eq('id', fallbackDefault.id)
+				.eq('group_id', auth.group.id);
+		}
+	}
+
+	return {
+		ok: true,
+		data: { id: existingRow.id, deleted: true }
+	};
+}
+
 export async function autoProvisionEmailSenderForRegisteredDomain({
 	serviceSupabase,
 	groupId,
