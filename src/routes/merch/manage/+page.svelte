@@ -719,7 +719,7 @@
 			{:else if printfulReconnectRequired}
 				<AdminNotice tone="error" title="Printful Reconnection Required">
 					<div class="flex flex-wrap items-center justify-between gap-3">
-						<span>
+						<span class="min-w-0 [overflow-wrap:anywhere]">
 							Printful authorization has expired or disconnected. Apparel checkout is paused until
 							an administrator reconnects Printful{data.printfulAccount?.last_error
 								? ` (${data.printfulAccount.last_error})`
@@ -806,7 +806,7 @@
 							<div
 								class="bg-surface-950 border-surface-800 flex flex-wrap items-start justify-between gap-4 border-2 p-4"
 							>
-								<div class="min-w-[16rem] flex-1 text-sm">
+								<div class="min-w-0 flex-1 text-sm sm:min-w-[16rem]">
 									<div class="flex items-center gap-2 font-black uppercase">
 										<span
 											class="h-2.5 w-2.5 shrink-0 {printfulReconnectRequired
@@ -837,7 +837,7 @@
 										</div>
 									{/if}
 									{#if data.printfulAccount?.last_error}
-										<div class="text-error-500 mt-2 text-xs font-bold">
+										<div class="text-error-500 mt-2 text-xs font-bold [overflow-wrap:anywhere]">
 											{data.printfulAccount.last_error}
 										</div>
 									{/if}
@@ -847,7 +847,7 @@
 										</div>
 									{/if}
 									{#if data.store?.printful_last_sync_error}
-										<div class="text-error-500 mt-2 text-xs font-bold">
+										<div class="text-error-500 mt-2 text-xs font-bold [overflow-wrap:anywhere]">
 											{data.store.printful_last_sync_error}
 										</div>
 									{/if}
@@ -930,7 +930,7 @@
 
 									<div class="flex flex-wrap gap-2 md:col-span-2">
 										<button
-											class="btn preset-filled-primary-500"
+											class="btn preset-filled-primary-500 max-w-full whitespace-normal"
 											type="submit"
 											disabled={printfulActionState !== ''}
 										>
@@ -942,7 +942,7 @@
 											{/if}
 										</button>
 										<button
-											class="btn preset-outlined-surface-500"
+											class="btn preset-outlined-surface-500 max-w-full whitespace-normal"
 											type="submit"
 											formaction="?/syncPrintfulCatalog"
 											disabled={printfulActionState !== ''}
@@ -1260,7 +1260,7 @@
 													</select>
 												</div>
 
-												<div class="grid grid-cols-2 items-end gap-3 pb-1">
+												<div class="grid grid-cols-1 items-end gap-3 pb-1 sm:grid-cols-2">
 													<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
 														<input
 															type="checkbox"
@@ -1575,7 +1575,10 @@
 								</div>
 
 								<div class="md:col-span-2">
-									<button class="btn preset-filled-primary-500" type="submit">
+									<button
+										class="btn preset-filled-primary-500 max-w-full whitespace-normal"
+										type="submit"
+									>
 										Add Fulfillment Method
 									</button>
 								</div>
@@ -1725,9 +1728,9 @@
 									{#each newProductVariants as variantRow, rowIndex (variantRow.id)}
 										{@const rowRequired = isVariantRowRequired(variantRow)}
 										<div
-											class="bg-surface-900 border-surface-800 grid grid-cols-2 items-end gap-3 border p-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto]"
+											class="bg-surface-900 border-surface-800 grid grid-cols-1 items-end gap-3 border p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto]"
 										>
-											<div class="col-span-2 flex flex-col gap-1.5 lg:col-span-1">
+											<div class="flex flex-col gap-1.5 sm:col-span-2 lg:col-span-1">
 												<label
 													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
 													for={`create-variant-name-${variantRow.id}`}
@@ -1814,7 +1817,7 @@
 
 											<button
 												type="button"
-												class="btn btn-sm preset-outlined-error-500 col-span-2 justify-self-start lg:col-span-1 lg:justify-self-auto"
+												class="btn btn-sm preset-outlined-error-500 justify-self-start sm:col-span-2 lg:col-span-1 lg:justify-self-auto"
 												aria-label={`Remove variant row ${rowIndex + 1}`}
 												onclick={() => removeVariantDraftRow(variantRow.id)}
 											>
@@ -2059,9 +2062,9 @@
 									class="bg-surface-900 border-surface-800 border-t-secondary-500 flex flex-col gap-4 border-2 border-t-4 p-5"
 								>
 									<div class="flex flex-wrap items-start justify-between gap-3">
-										<div>
+										<div class="max-w-full min-w-0">
 											<h3 class="m-0 text-lg">{order.order_number}</h3>
-											<p class="text-surface-300 m-0 mt-1 text-xs">
+											<p class="text-surface-300 m-0 mt-1 text-xs [overflow-wrap:anywhere]">
 												{formatDate(order.created_at)} · {order.customer_email}
 											</p>
 											<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem] font-black uppercase">
@@ -2143,7 +2146,7 @@
 													? 'border-l-error-500 border-l-4'
 													: 'border-l-success-500 border-l-4'}"
 										>
-											<div class="flex flex-col gap-0.5">
+											<div class="flex min-w-0 flex-col gap-0.5">
 												<span class="font-black tracking-[0.14em] uppercase">
 													{#if recoveredRefund.pending}
 														Refund Pending Confirmation
@@ -2153,7 +2156,7 @@
 														Last Refund Request Succeeded
 													{/if}
 												</span>
-												<span class="text-surface-300">
+												<span class="text-surface-300 [overflow-wrap:anywhere]">
 													{formatCurrency(recoveredRefund.amountCents)}{recoveredRefund.refundId
 														? ` · ${recoveredRefund.refundId}`
 														: ''}{recoveredRefund.errorMessage
@@ -2217,7 +2220,7 @@
 															''}
 													/>
 
-													<label class="flex flex-col gap-1.5">
+													<label class="flex w-full max-w-full min-w-0 flex-col gap-1.5 sm:w-auto">
 														<span
 															class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
 														>
@@ -2238,11 +2241,11 @@
 																? formatCurrency(refundableCents)
 																: 'Full amount'}
 															oninput={() => handleRefundFieldEdit(order.id)}
-															class="input w-36"
+															class="input w-full sm:w-36"
 														/>
 													</label>
 
-													<label class="flex flex-col gap-1.5">
+													<label class="flex w-full max-w-full min-w-0 flex-col gap-1.5 sm:w-auto">
 														<span
 															class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
 														>
@@ -2252,7 +2255,7 @@
 															<input type="hidden" name="reason" value={recoveredRefund.reason} />
 														{/if}
 														<select
-															class="select w-52"
+															class="select w-full sm:w-52"
 															name={recoveredRefund?.pending ? undefined : 'reason'}
 															disabled={Boolean(recoveredRefund?.pending)}
 															onchange={() => handleRefundFieldEdit(order.id)}

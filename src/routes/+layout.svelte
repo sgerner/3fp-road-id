@@ -1244,10 +1244,6 @@
 		return item.match(page.url.pathname);
 	}
 
-	function isGetInvolvedActive() {
-		return page.url.pathname.startsWith('/get-involved');
-	}
-
 	let isMicrositeRoute = $derived(Boolean(data?.isMicrosite));
 	let layoutWrapperMode = $derived(
 		resolveRootLayoutWrapperMode({
