@@ -13,6 +13,7 @@
 	const bannerHeadingId = `${id}-banner`;
 	const sheetHeadingId = `${id}-sheet`;
 	const phoneErrorId = `${id}-phone-error`;
+	const submitHintId = `${id}-submit-hint`;
 
 	let loading = $state(true);
 	let saving = $state(false);
@@ -71,6 +72,20 @@
 		!saving &&
 			(enablingAnyRideCategory ? Boolean(sheetPhone.trim()) && sheetConsent : hadAnyRideCategory)
 	);
+	const submitHint = $derived.by(() => {
+		if (saving || canSubmitSheet) return '';
+		if (!enablingAnyRideCategory) {
+			return 'Turn on at least one alert to save.';
+		}
+		const hasPhone = Boolean(sheetPhone.trim());
+		if (!hasPhone && !sheetConsent) {
+			return 'Enter your mobile number and check consent to save.';
+		}
+		if (!hasPhone) {
+			return 'Enter your mobile number to save.';
+		}
+		return 'Check the consent box to save.';
+	});
 
 	const bannerSummary = $derived.by(() => {
 		if (loading) {
@@ -235,12 +250,7 @@
 					SMS opted out via STOP
 				</h2>
 				<p class="text-surface-200 m-0 text-xs leading-relaxed">
-					Reply START from your mobile phone or re-check consent online to resume text alerts, or
-					manage categories in your
-					<a
-						class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
-						href="/profile#sms">Profile</a
-					>.
+					Ride text alerts are paused for this number. Open SMS preferences to resume.
 				</p>
 				{#if bannerNotice}
 					<p class="text-success-200 m-0 mt-1 text-xs font-bold" role="status">
@@ -285,13 +295,6 @@
 					class={`m-0 mt-0.5 text-xs leading-snug ${loadError ? 'text-error-200' : 'text-surface-200'}`}
 				>
 					{bannerSummary}
-					{#if !loading && !loadError}
-						Manage all SMS categories in your
-						<a
-							class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
-							href="/profile#sms">Profile</a
-						>.
-					{/if}
 				</p>
 				{#if bannerNotice}
 					<p class="text-success-200 m-0 mt-1 text-xs font-bold" role="status">
@@ -404,63 +407,70 @@
 			</label>
 		</div>
 
-		<label class="flex flex-col gap-1.5">
-			<span class="text-surface-100 text-xs font-bold tracking-[0.18em] uppercase">
-				Mobile number
-			</span>
-			<input
-				class="bg-surface-950 border-surface-300 text-surface-50 placeholder:text-surface-300 focus:border-primary-400 min-h-11 w-full border-2 px-3.5 py-2.5 text-base focus:outline-none"
-				type="tel"
-				autocomplete="tel"
-				maxlength="20"
-				placeholder="(480) 555-0123"
-				bind:value={sheetPhone}
-				readonly={saving}
-				aria-invalid={phoneInvalid || undefined}
-				aria-describedby={phoneInvalid ? phoneErrorId : undefined}
-				oninput={() => {
-					if (phoneInvalid) {
-						sheetError = '';
-						phoneInvalid = false;
-					}
-				}}
-				required={enablingAnyRideCategory}
-			/>
-			<span class="text-surface-200 text-xs leading-snug">
-				Separate from your emergency profile phone. US numbers are saved in E.164 format for
-				delivery.
-			</span>
-		</label>
+		{#if enablingAnyRideCategory}
+			<label class="flex flex-col gap-1.5">
+				<span class="text-surface-100 text-xs font-bold tracking-[0.18em] uppercase">
+					Mobile number
+				</span>
+				<input
+					class="bg-surface-950 border-surface-300 text-surface-50 placeholder:text-surface-300 focus:border-primary-400 min-h-11 w-full border-2 px-3.5 py-2.5 text-base focus:outline-none"
+					type="tel"
+					autocomplete="tel"
+					maxlength="20"
+					placeholder="(480) 555-0123"
+					bind:value={sheetPhone}
+					readonly={saving}
+					aria-invalid={phoneInvalid || undefined}
+					aria-describedby={phoneInvalid ? phoneErrorId : undefined}
+					oninput={() => {
+						if (phoneInvalid) {
+							sheetError = '';
+							phoneInvalid = false;
+						}
+					}}
+					required={enablingAnyRideCategory}
+				/>
+				<span class="text-surface-200 text-xs leading-snug">
+					Separate from your emergency profile phone. Enter any 10-digit US mobile number.
+				</span>
+			</label>
 
-		<label
-			class="border-surface-700 border-l-primary-400 bg-surface-950 flex cursor-pointer items-start gap-3 border border-l-4 p-3.5"
-		>
-			<input
-				class="sms-consent-box mt-0.5 shrink-0"
-				type="checkbox"
-				bind:checked={sheetConsent}
-				disabled={saving}
-				required={enablingAnyRideCategory}
-			/>
-			<span class="text-surface-50 text-xs leading-relaxed">{consentText}</span>
-		</label>
-
-		<p class="text-surface-200 m-0 text-xs leading-relaxed">
-			SMS is optional and not a condition of using 3FP. See our
-			<a
-				class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
-				href="/terms"
-				target="_blank"
-				rel="noreferrer">Terms</a
+			<label
+				class="border-surface-700 border-l-primary-400 bg-surface-950 flex cursor-pointer items-start gap-3 border border-l-4 p-3.5"
 			>
-			and
-			<a
-				class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
-				href="/privacy"
-				target="_blank"
-				rel="noreferrer">Privacy Policy</a
-			>.
-		</p>
+				<input
+					class="sms-consent-box mt-0.5 shrink-0"
+					type="checkbox"
+					bind:checked={sheetConsent}
+					disabled={saving}
+					required={enablingAnyRideCategory}
+				/>
+				<span class="text-surface-50 text-xs leading-relaxed">{consentText}</span>
+			</label>
+
+			<p class="text-surface-200 m-0 text-xs leading-relaxed">
+				SMS is optional and not a condition of using 3FP. See our
+				<a
+					class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+					href="/terms"
+					target="_blank"
+					rel="noreferrer">Terms</a
+				>
+				and
+				<a
+					class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+					href="/privacy"
+					target="_blank"
+					rel="noreferrer">Privacy Policy</a
+				>.
+			</p>
+		{:else if hadAnyRideCategory}
+			<p
+				class="border-surface-700 bg-surface-900 text-surface-200 m-0 border-l-4 p-3 text-xs leading-relaxed"
+			>
+				Turning off both switches stops ride texts without changing your saved phone number.
+			</p>
+		{/if}
 
 		<div id={phoneErrorId} role="alert">
 			{#if sheetError}
@@ -468,19 +478,36 @@
 			{/if}
 		</div>
 
-		<button
-			type="submit"
-			class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 w-full items-center justify-center px-6 py-3 text-sm font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-55"
-			disabled={!canSubmitSheet}
-		>
-			{#if saving}
-				Saving…
-			{:else if enablingAnyRideCategory || !hadAnyRideCategory}
-				Save SMS preferences
-			{:else}
-				Turn off ride SMS
+		<div class="flex flex-col gap-2">
+			{#if submitHint}
+				<p id={submitHintId} class="text-primary-300 m-0 text-xs leading-snug">
+					{submitHint}
+				</p>
 			{/if}
-		</button>
+
+			<button
+				type="submit"
+				class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 w-full items-center justify-center px-6 py-3 text-sm font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-55"
+				disabled={!canSubmitSheet}
+				aria-describedby={submitHint ? submitHintId : undefined}
+			>
+				{#if saving}
+					Saving…
+				{:else if enablingAnyRideCategory || !hadAnyRideCategory}
+					Save SMS preferences
+				{:else}
+					Turn off ride SMS
+				{/if}
+			</button>
+		</div>
+
+		<p class="text-surface-200 m-0 text-center text-xs leading-relaxed">
+			Manage all SMS categories in your
+			<a
+				class="text-primary-300 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+				href="/profile#sms">Profile</a
+			>
+		</p>
 	</form>
 </dialog>
 

@@ -1351,7 +1351,7 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 		});
 		await assertZeroBackwardScrollOnTab('GlobalAssistant citation -> #ref-R42');
 
-		// 5. Profile #road-id jump opens Emergency ID panel, focuses #road-id, and places next Tab inside controls
+		// 5. Profile readiness tile jump opens Emergency ID panel, focuses #road-id-medical, and places next Tab inside controls
 		await page.close();
 		page = await openTrackedPage();
 		await gotoReady(`${sharedHarness.origin}/__test/profile`);
@@ -1359,13 +1359,13 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 			() => document.getElementById('panel-road-id')?.hidden
 		);
 		assert.equal(initialRoadIdHidden, true);
-		await page.focus('a[href="#road-id"] >> nth=0');
+		await page.focus('button[data-readiness-pillar="medical"]');
 		await page.keyboard.press('Enter');
 		await page.waitForFunction(() => {
 			const panel = document.getElementById('panel-road-id');
-			return Boolean(panel && !panel.hidden && document.activeElement?.id === 'road-id');
+			return Boolean(panel && !panel.hidden && document.activeElement?.id === 'road-id-medical');
 		});
-		await assertZeroBackwardScrollOnTab('profile #road-id');
+		await assertZeroBackwardScrollOnTab('profile #road-id-medical');
 		const nextFocusInsideRoadId = await page.evaluate(() => {
 			const roadId = document.getElementById('road-id');
 			return Boolean(
