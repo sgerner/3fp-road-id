@@ -1,4 +1,5 @@
 import { buildGroupNewsPreviewText, stripGroupNewsMarkdown } from '#lib/groups/newsPreview.js';
+import { sanitizeGroupMediaFields, sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 
 export { buildGroupNewsPreviewText, stripGroupNewsMarkdown };
 
@@ -138,7 +139,7 @@ export async function getPublicGroupBySlug(serviceSupabase, slug) {
 	if (queryError) throw queryError;
 	if (!data || data.is_published !== true) return null;
 
-	return pickFields(data, PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST);
+	return sanitizeGroupMediaFields(pickFields(data, PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST));
 }
 
 async function isPublishedPublicGroup(serviceSupabase, groupId) {
@@ -216,6 +217,7 @@ export async function listPublicGroupNewsSummaries(
 			const projected = pickFields(post, PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST);
 			return {
 				...projected,
+				cover_image_url: sanitizeStorageMediaUrl(projected?.cover_image_url),
 				preview_text:
 					buildGroupNewsPreviewText(projected) || 'Open to read the full update from the archive.'
 			};
@@ -260,6 +262,7 @@ export async function getPublicGroupNewsPostBySlug(serviceSupabase, groupId, new
 	if (!projected) return null;
 	return {
 		...projected,
+		cover_image_url: sanitizeStorageMediaUrl(projected.cover_image_url),
 		is_published: true,
 		preview_text: buildGroupNewsPreviewText(projected)
 	};

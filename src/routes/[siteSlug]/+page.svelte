@@ -1795,14 +1795,14 @@ ABOUT — Comprehensive group profile
 							{#if hasRides && ridesCalendarHref}
 								<a
 									href={ridesCalendarHref}
-									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
+									class="text-surface-700-300 hover:text-primary-500 inline-flex min-h-11 items-center py-2 text-sm font-semibold transition-colors"
 									>View all rides →</a
 								>
 							{/if}
 							{#if volunteerOpportunitiesHref}
 								<a
 									href={volunteerOpportunitiesHref}
-									class="text-surface-700-300 hover:text-primary-500 text-sm font-semibold transition-colors"
+									class="text-surface-700-300 hover:text-primary-500 inline-flex min-h-11 items-center py-2 text-sm font-semibold transition-colors"
 									>Volunteer opportunities →</a
 								>
 							{/if}
@@ -1910,7 +1910,7 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 													alt="Instagram post"
 												/>
 											</noscript>
-											<div class="instagram-preview-overlay">
+											<div class="instagram-preview-overlay" aria-hidden="true">
 												<BrandInstagram class="h-4 w-4 text-white" />
 											</div>
 										{/if}
@@ -3132,13 +3132,18 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		overflow: hidden;
 		cursor: pointer;
 	}
+	.gallery-item:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
 	.gallery-item img {
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
 		transition: transform 0.4s ease;
 	}
-	.gallery-item:hover img {
+	.gallery-item:hover img,
+	.gallery-item:focus-visible img {
 		transform: scale(1.05);
 	}
 
@@ -3170,13 +3175,18 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		border-radius: 0.5rem;
 		overflow: hidden;
 	}
+	.instagram-preview-item:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
 	.instagram-preview-item img {
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
 		transition: transform 0.3s ease;
 	}
-	.instagram-preview-item:hover img {
+	.instagram-preview-item:hover img,
+	.instagram-preview-item:focus-visible img {
 		transform: scale(1.05);
 	}
 	.instagram-preview-overlay {
@@ -3187,34 +3197,48 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		align-items: center;
 		justify-content: center;
 		opacity: 0;
+		pointer-events: none;
 		transition: opacity 0.2s ease;
 	}
-	.instagram-preview-item:hover .instagram-preview-overlay {
+	.instagram-preview-item:hover .instagram-preview-overlay,
+	.instagram-preview-item:focus-visible .instagram-preview-overlay {
 		opacity: 1;
 	}
 	.gallery-overlay {
 		position: absolute;
-		inset: 0;
+		inset-inline: 0;
+		bottom: 0;
 		z-index: 1;
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.6), transparent);
 		display: flex;
 		align-items: flex-end;
 		justify-content: center;
-		padding: 0.75rem;
-		opacity: 0;
-		transition: opacity 0.2s ease;
-	}
-	.gallery-item:hover .gallery-overlay {
-		opacity: 1;
+		padding: 0.45rem;
+		pointer-events: none;
 	}
 	.gallery-view {
-		font-size: 0.875rem;
+		font-size: 0.72rem;
 		font-weight: 600;
-		color: white;
-		background: rgba(255, 255, 255, 0.2);
-		backdrop-filter: blur(4px);
-		padding: 0.375rem 1rem;
+		line-height: 1.2;
+		color: #ffffff;
+		background: rgba(15, 23, 42, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.28);
+		backdrop-filter: blur(6px);
+		-webkit-backdrop-filter: blur(6px);
+		padding: 0.25rem 0.6rem;
 		border-radius: 9999px;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+		white-space: nowrap;
+		max-width: calc(100% - 0.5rem);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transition:
+			background-color 0.2s ease,
+			border-color 0.2s ease;
+	}
+	.gallery-item:hover .gallery-view,
+	.gallery-item:focus-visible .gallery-view {
+		background: rgba(15, 23, 42, 0.94);
+		border-color: rgba(255, 255, 255, 0.85);
 	}
 	.gallery-footer {
 		margin-top: 1rem;
