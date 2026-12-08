@@ -81,10 +81,8 @@
 		normalizeInviteTtlMinutes
 	} from '#lib/groups/ownerInviteHint';
 	import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks';
-	import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
 	import BrandInstagram from '#lib/icons/BrandInstagram.svelte';
-	import BrandMastodon from '#lib/icons/BrandMastodon.svelte';
 	import BrandStrava from '#lib/icons/BrandStrava.svelte';
 	import BrandTikTok from '#lib/icons/BrandTikTok.svelte';
 	import BrandX from '#lib/icons/BrandX.svelte';

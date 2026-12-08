@@ -11,7 +11,7 @@ function toDate(value) {
 	return null;
 }
 
-export function getScheduleIntervalMilliseconds(minutes = SOCIAL_SCHEDULING_INTERVAL_MINUTES) {
+function getScheduleIntervalMilliseconds(minutes = SOCIAL_SCHEDULING_INTERVAL_MINUTES) {
 	const value = Number(minutes);
 	if (!Number.isFinite(value) || value <= 0) {
 		return SOCIAL_SCHEDULING_INTERVAL_MINUTES * 60_000;
@@ -19,7 +19,7 @@ export function getScheduleIntervalMilliseconds(minutes = SOCIAL_SCHEDULING_INTE
 	return Math.floor(value) * 60_000;
 }
 
-export function roundToNextScheduleBucket(value, minutes = SOCIAL_SCHEDULING_INTERVAL_MINUTES) {
+function roundToNextScheduleBucket(value, minutes = SOCIAL_SCHEDULING_INTERVAL_MINUTES) {
 	const date = toDate(value);
 	if (!date) return null;
 	const intervalMs = getScheduleIntervalMilliseconds(minutes);
@@ -27,7 +27,7 @@ export function roundToNextScheduleBucket(value, minutes = SOCIAL_SCHEDULING_INT
 	return new Date(rounded);
 }
 
-export function roundToNearestFutureScheduleBucket(
+function roundToNearestFutureScheduleBucket(
 	value,
 	{ now = new Date(), minutes = SOCIAL_SCHEDULING_INTERVAL_MINUTES, requireFuture = true } = {}
 ) {
