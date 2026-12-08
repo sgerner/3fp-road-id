@@ -12,7 +12,7 @@
 	 *   label?: string;
 	 *   labelPosition?: 'start' | 'end';
 	 *   class?: string;
-	 *   onChange?: ((checked: boolean) => void) | undefined;
+	 *   onChange?: ((checked: boolean) => any) | undefined;
 	 *   children?: import('svelte').Snippet | undefined;
 	 * }}
 	 */

@@ -1,10 +1,20 @@
 <script>
 	import Toggle from '#lib/components/ui/Toggle.svelte';
 
-	export let value = { register: true, cancel: true };
-	export let onChange = null;
-	export let disabled = false;
-	export let saving = false;
+	/**
+	 * @type {{
+	 *   value?: { register?: boolean, cancel?: boolean } | null,
+	 *   onChange?: ((next: { register: boolean, cancel: boolean }) => any) | null,
+	 *   disabled?: boolean,
+	 *   saving?: boolean
+	 * }}
+	 */
+	let {
+		value = { register: true, cancel: true },
+		onChange = null,
+		disabled = false,
+		saving = false
+	} = $props();
 
 	const coerceBoolean = (input, fallback = false) => {
 		if (input === true) return true;
@@ -12,12 +22,12 @@
 		return fallback;
 	};
 
-	$: registerEnabled = coerceBoolean(value?.register, true);
-	$: cancelEnabled = coerceBoolean(value?.cancel, true);
-	$: isInteractive = !disabled && !saving && typeof onChange === 'function';
+	const registerEnabled = $derived(coerceBoolean(value?.register, true));
+	const cancelEnabled = $derived(coerceBoolean(value?.cancel, true));
+	const isInteractive = $derived(!disabled && !saving && typeof onChange === 'function');
 
 	function handleToggle(key, checked) {
-		if (!isInteractive) return;
+		if (!isInteractive || typeof onChange !== 'function') return;
 		const next = {
 			register: registerEnabled,
 			cancel: cancelEnabled,

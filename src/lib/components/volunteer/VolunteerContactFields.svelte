@@ -1,12 +1,20 @@
 <script>
-	/** @type {any} */
-	export let values = {};
-	/** @type {any} */
-	export let onChange = () => {};
-	/** @type {any} */
-	export let disabled = false;
-	export let phoneRequired = false;
-	export let phoneError = '';
+	/**
+	 * @type {{
+	 *   values?: Record<string, any>,
+	 *   onChange?: (key: string, value: string) => any,
+	 *   disabled?: boolean,
+	 *   phoneRequired?: boolean,
+	 *   phoneError?: string
+	 * }}
+	 */
+	let {
+		values = {},
+		onChange = () => {},
+		disabled = false,
+		phoneRequired = false,
+		phoneError = ''
+	} = $props();
 
 	/** @type {any} */
 	const fields = [
