@@ -261,7 +261,6 @@ before(async () => {
 			export const applyFormUpdate = async () => {};
 			export const completeFormUpdate = async () => {};
 			export const navigateAfterMutation = async () => {};
-			export const navigateClient = async () => {};
 			export const refreshPageData = async () => {};
 			export const replaceShallowQueryParam = async () => {};
 			export const replaceShallowState = async () => {};
