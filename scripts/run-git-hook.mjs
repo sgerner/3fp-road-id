@@ -80,6 +80,34 @@ function getNpmCommand() {
 	return process.platform === 'win32' ? 'npm.cmd' : 'npm';
 }
 
+const HOOK_GIT_ENV_KEYS = new Set([
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_INDEX_FILE',
+	'GIT_PREFIX',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_COMMON_DIR',
+	'GIT_QUARANTINE_PATH',
+	'GIT_NAMESPACE',
+	'GIT_REFLOG_ACTION'
+]);
+
+/**
+ * Drops repository-pointing variables that git exports to hooks, so nested `git init` or
+ * `git clone` calls in check commands cannot rewrite the real repository's config.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function stripHookGitEnv(env = process.env) {
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			([key]) => !HOOK_GIT_ENV_KEYS.has(key) && !key.startsWith('GIT_PUSH_OPTION_')
+		)
+	);
+}
+
 /**
  * @param {CommandSpec} spec
  * @returns {number}
@@ -368,6 +396,7 @@ function linkSnapshotDependencies(repoRoot, snapshotDir) {
  */
 export function runPreCommit(options = {}) {
 	const env = options.env ?? process.env;
+	const childEnv = stripHookGitEnv(env);
 	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
 	const runCommand = options.runCommand ?? defaultRunCommand;
 
@@ -442,7 +471,7 @@ export function runPreCommit(options = {}) {
 				command: process.execPath,
 				args: [PRETTIER_BIN, '--check', '--ignore-unknown', ...batch],
 				cwd: snapshotDir,
-				env
+				env: childEnv
 			});
 			if (status !== 0) return status;
 		}
@@ -452,7 +481,7 @@ export function runPreCommit(options = {}) {
 				command: process.execPath,
 				args: [ESLINT_BIN, '--max-warnings=0', '--no-warn-ignored', ...batch],
 				cwd: snapshotDir,
-				env
+				env: childEnv
 			});
 			if (status !== 0) return status;
 		}
@@ -468,7 +497,7 @@ export function runPreCommit(options = {}) {
 					...batch
 				],
 				cwd: snapshotDir,
-				env
+				env: childEnv
 			});
 			if (status !== 0) return status;
 		}
@@ -479,7 +508,7 @@ export function runPreCommit(options = {}) {
 				args: ['scripts/check-supabase-migrations.mjs'],
 				cwd: snapshotDir,
 				env: {
-					...env,
+					...childEnv,
 					GIT_DIR: gitDirResult.gitDir,
 					GIT_WORK_TREE: snapshotDir
 				}
@@ -492,7 +521,7 @@ export function runPreCommit(options = {}) {
 				command: process.execPath,
 				args: ['scripts/check-farin.mjs'],
 				cwd: snapshotDir,
-				env
+				env: childEnv
 			});
 			if (status !== 0) return status;
 		}
@@ -511,6 +540,7 @@ export function runPreCommit(options = {}) {
  */
 export function runPrePush(options = {}) {
 	const env = options.env ?? process.env;
+	const childEnv = stripHookGitEnv(env);
 	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
 	const runCommand = options.runCommand ?? defaultRunCommand;
 	const stdinText = options.stdinText ?? '';
@@ -526,7 +556,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (checkStatus !== 0) return checkStatus;
 
@@ -534,7 +564,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check:migrations'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (migrationsStatus !== 0) return migrationsStatus;
 
@@ -546,7 +576,7 @@ export function runPrePush(options = {}) {
 			command: npmCommand,
 			args: ['run', 'test:farin'],
 			cwd: repoRoot,
-			env
+			env: childEnv
 		});
 		if (farinStatus !== 0) return farinStatus;
 	}
