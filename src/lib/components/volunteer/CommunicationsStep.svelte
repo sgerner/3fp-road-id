@@ -648,6 +648,14 @@
 		Boolean((immediateEmail.subject ?? '').trim() || (immediateEmail.body ?? '').trim());
 	$: warnBeforeUnload = immediateDraftDirty;
 
+	function makePreviewHtmlNonInteractive(html) {
+		if (typeof html !== 'string' || !html) return '';
+		return html.replace(/<a\b([^>]*)>/gi, (_match, attrs) => {
+			const withoutTabindex = attrs.replace(/\s+tabindex\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+			return `<a${withoutTabindex} tabindex="-1">`;
+		});
+	}
+
 	onMount(() => {
 		const handleBeforeUnload = (event) => {
 			if (!warnBeforeUnload) return;
@@ -714,7 +722,7 @@
 					{@const historySubject = buildSubjectPreview(historyEmail)}
 					{@const historyBody = buildBodyPreview(historyEmail)}
 					<li
-						class="even:bg-secondary-500/10 border-primary-500/30 odd:bg-surface-50-950/70 border"
+						class="even:bg-secondary-500/10 border-primary-500/30 odd:bg-surface-50-950/70 max-w-full min-w-0 border"
 					>
 						<button
 							type="button"
@@ -739,7 +747,7 @@
 						</button>
 						{#if openSentEmails[historyKey]}
 							<div
-								class="border-surface-200-800/60 space-y-3 border-t px-4 py-3 text-sm"
+								class="border-surface-200-800/60 max-w-full min-w-0 space-y-3 border-t px-4 py-3 text-sm"
 								transition:slide
 							>
 								<div class="space-y-1">
@@ -750,14 +758,16 @@
 										{historySubject || historyEmail.subject || 'No subject'}
 									</p>
 								</div>
-								<div class="space-y-1">
+								<div class="min-w-0 space-y-1">
 									<span class="text-surface-600-400 text-[11px] tracking-wide uppercase">Body</span>
 									<div
-										class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
+										class="keep-radius text-surface-900-100 max-w-full min-w-0 overflow-x-auto text-sm leading-relaxed !normal-case"
 										data-prose-links
 									>
 										{#if historyBody?.html}
-											<div aria-live="polite">{@html historyBody.html}</div>
+											<div class="pointer-events-none space-y-3" aria-live="polite">
+												{@html makePreviewHtmlNonInteractive(historyBody.html)}
+											</div>
 										{:else if historyBody?.text}
 											<p class="whitespace-pre-wrap">{historyBody.text}</p>
 										{:else}
@@ -875,18 +885,20 @@
 
 	{#snippet bodyPreviewCard(immediate, previewId, brandedHtml)}
 		<div
-			class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
+			class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 max-w-full min-w-0 space-y-2 border p-3 text-xs"
 		>
 			<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 				Body preview
 			</strong>
 			{#if brandedHtml}
 				<div
-					class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
+					class="keep-radius text-surface-900-100 max-w-full min-w-0 overflow-x-auto text-sm leading-relaxed !normal-case"
 					id={previewId}
 					data-prose-links
 				>
-					{@html brandedHtml}
+					<div class="pointer-events-none space-y-3">
+						{@html makePreviewHtmlNonInteractive(brandedHtml)}
+					</div>
 				</div>
 			{:else if immediate}
 				<p class="text-surface-600-400 !normal-case">

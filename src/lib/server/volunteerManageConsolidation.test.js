@@ -433,6 +433,8 @@ test('volunteer management templates enforce 3 labeled tabs, retired AnalyticsOv
 	assert.match(signupSource, /buildVolunteerRosterCsv\(/);
 	assert.match(signupSource, /onMoveShift\(/);
 	assert.match(signupSource, /onPresent\(/);
+	assert.match(signupSource, /new SvelteMap<string, ShiftGroupBlock>\(\)/);
+	assert.match(signupSource, /function compareShifts\(/);
 
 	assert.equal(
 		fs.existsSync(path.join(repoRoot, 'src/lib/components/volunteer/manage/ApprovedRoster.svelte')),

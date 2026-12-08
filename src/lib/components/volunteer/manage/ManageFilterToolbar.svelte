@@ -1,5 +1,8 @@
 <script lang="ts">
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
+	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 	import IconSearch from '@lucide/svelte/icons/search';
+	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import type { Snippet } from 'svelte';
 
 	export type ToolbarFilterOption = {
@@ -32,7 +35,10 @@
 		searchLabel?: string;
 		onSearch?: ((value: string) => void) | undefined;
 		sticky?: boolean;
+		hasActiveFilters?: boolean;
 		class?: string;
+		compactSummary?: Snippet;
+		drawerActions?: Snippet<[() => void]>;
 		summary?: Snippet;
 		actions?: Snippet;
 	};
@@ -48,12 +54,27 @@
 		searchLabel = 'Search',
 		onSearch = undefined,
 		sticky = false,
+		hasActiveFilters = false,
 		class: className = '',
+		compactSummary = undefined,
+		drawerActions = undefined,
 		summary = undefined,
 		actions = undefined
 	}: Props = $props();
 
 	const baseId = $props.id();
+	let mobileDrawerOpen = $state(false);
+
+	const hasMobileDrawerControls = $derived(filters.length > 0 || Boolean(drawerActions));
+
+	function closeMobileDrawer() {
+		mobileDrawerOpen = false;
+	}
+
+	function handleMobileFilterChange(filter: ToolbarSelectFilter, value: string) {
+		filter.onChange(value);
+		mobileDrawerOpen = false;
+	}
 
 	function pillClasses(pill: ToolbarPillOption, active: boolean): string {
 		const tone = pill.tone ?? 'primary';
@@ -106,8 +127,11 @@
 </script>
 
 <div
-	class={`border-surface-800 bg-surface-950 text-surface-50 flex w-full min-w-0 flex-col gap-3 border-b-2 px-4 py-3 ${
-		sticky ? 'border-t-primary-500 sticky top-[var(--app-header-height)] z-20 border-t-2' : ''
+	data-manage-filter-toolbar
+	class={`border-surface-800 bg-surface-950 text-surface-50 flex w-full min-w-0 flex-col border-b-2 ${
+		sticky
+			? 'border-t-primary-500 sticky top-[var(--app-header-height)] z-20 gap-2 border-t-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-3'
+			: 'gap-3 px-4 py-3'
 	} ${className}`}
 >
 	{#if pills.length > 0 && onPillChange}
@@ -146,7 +170,7 @@
 				aria-label={pillGroupLabel}
 				value={selectedPill}
 				onchange={(e) => onPillChange(e.currentTarget.value)}
-				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm font-semibold focus:outline-none"
+				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none sm:text-sm"
 			>
 				{#each pills as pill (pill.value)}
 					<option value={pill.value}>{pill.label}</option>
@@ -155,7 +179,94 @@
 		</div>
 	{/if}
 
-	<div class="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+	{#if sticky}
+		<!-- Compact single-row sticky mobile bar (< 640px) -->
+		<div class="flex w-full min-w-0 items-center gap-2 sm:hidden">
+			{#if onSearch}
+				<div class="relative flex min-w-0 flex-1 items-center">
+					<label for={`${baseId}-mobile-search`} class="sr-only">{searchLabel}</label>
+					<IconSearch
+						class="text-primary-500 pointer-events-none absolute left-3 h-4 w-4 shrink-0"
+						aria-hidden="true"
+					/>
+					<input
+						id={`${baseId}-mobile-search`}
+						type="search"
+						aria-label={searchLabel}
+						value={searchValue}
+						placeholder={searchPlaceholder}
+						oninput={(e) => onSearch(e.currentTarget.value)}
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-2.5 pl-9 text-base font-medium focus:outline-none"
+					/>
+				</div>
+			{/if}
+
+			{#if compactSummary}
+				{@render compactSummary()}
+			{/if}
+
+			{#if hasMobileDrawerControls}
+				<button
+					type="button"
+					aria-expanded={mobileDrawerOpen}
+					aria-controls={`${baseId}-mobile-filters`}
+					onclick={() => (mobileDrawerOpen = !mobileDrawerOpen)}
+					class={`focus-visible:outline-primary-500 inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-none border-2 px-2.5 py-2 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+						mobileDrawerOpen
+							? 'border-primary-500 bg-primary-500 text-surface-950'
+							: hasActiveFilters
+								? 'border-primary-500 bg-surface-950 text-primary-500'
+								: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'
+					}`}
+				>
+					<IconSlidersHorizontal class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Filters</span>
+					{#if mobileDrawerOpen}
+						<IconChevronUp class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					{:else}
+						<IconChevronDown class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					{/if}
+				</button>
+			{/if}
+		</div>
+
+		{#if mobileDrawerOpen && hasMobileDrawerControls}
+			<div
+				id={`${baseId}-mobile-filters`}
+				class="border-surface-800 flex w-full min-w-0 flex-col gap-2.5 border-t pt-2.5 sm:hidden"
+			>
+				{#each filters as filter (filter.id)}
+					<div class="flex min-w-0 flex-col gap-1">
+						<label
+							for={`${baseId}-mobile-${filter.id}`}
+							class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+						>
+							{filter.label}
+						</label>
+						<select
+							id={`${baseId}-mobile-${filter.id}`}
+							aria-label={filter.label}
+							value={filter.value}
+							onchange={(e) => handleMobileFilterChange(filter, e.currentTarget.value)}
+							class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none"
+						>
+							{#each filter.options as option (option.value)}
+								<option value={option.value}>{option.label}</option>
+							{/each}
+						</select>
+					</div>
+				{/each}
+
+				{#if drawerActions}
+					{@render drawerActions(closeMobileDrawer)}
+				{/if}
+			</div>
+		{/if}
+	{/if}
+
+	<div
+		class={`${sticky ? 'hidden sm:flex' : 'flex'} w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end`}
+	>
 		{#each filters as filter (filter.id)}
 			<div class="flex min-w-0 flex-col gap-1 sm:max-w-[17rem] sm:min-w-[11rem] sm:flex-1">
 				<label
@@ -169,7 +280,7 @@
 					aria-label={filter.label}
 					value={filter.value}
 					onchange={(e) => filter.onChange(e.currentTarget.value)}
-					class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm font-semibold focus:outline-none"
+					class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none sm:text-sm"
 				>
 					{#each filter.options as option (option.value)}
 						<option value={option.value}>{option.label}</option>
@@ -198,7 +309,7 @@
 						value={searchValue}
 						placeholder={searchPlaceholder}
 						oninput={(e) => onSearch(e.currentTarget.value)}
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-3 pl-9 text-sm font-medium focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-3 pl-9 text-base font-medium focus:outline-none sm:text-sm"
 					/>
 				</div>
 			</div>
@@ -212,7 +323,9 @@
 	</div>
 
 	{#if summary}
-		<div class="border-surface-800 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+		<div
+			class={`border-surface-800 ${sticky ? 'hidden sm:flex' : 'flex'} flex-wrap items-center justify-between gap-2 border-t pt-2`}
+		>
 			{@render summary()}
 		</div>
 	{/if}

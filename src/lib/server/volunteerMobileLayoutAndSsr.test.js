@@ -2200,3 +2200,465 @@ test('Inline comboboxes enforce visual-viewport placement, upward flip, header/a
 		await browser.close();
 	}
 });
+
+test('Volunteer manage groups interleaved concurrent shifts without each_key_duplicate, keeps mobile Check-In sticky chrome under 25% with collapsible drawer, and contains non-interactive email previews at 320px-375px', async (t) => {
+	assert.ok(sharedHarness, 'expected shared Vite harness to be initialized');
+
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const screenshotDir = process.env.VOLUNTEER_MOBILE_SCREENSHOT_DIR || '';
+	if (screenshotDir) {
+		mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const editFixture = buildVolunteerEditFixture();
+		const sharedStartsAt = '2026-05-16T15:00:00.000Z';
+		const sharedEndsAt = '2026-05-16T18:00:00.000Z';
+		const manageFixture = {
+			event: {
+				...editFixture.event,
+				id: '44444444-4444-4444-8444-444444444444',
+				title: 'Rob Dollar Bike Rodeo',
+				status: 'published',
+				register_notifications: true,
+				cancel_notifications: true
+			},
+			opportunities: [
+				{
+					id: 'opp-rodeo-course',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					title: 'Bike Rodeo Course',
+					opportunity_type: 'coordination',
+					shifts: [
+						{
+							id: 'shift-course-a',
+							opportunity_id: 'opp-rodeo-course',
+							starts_at: sharedStartsAt,
+							ends_at: sharedEndsAt,
+							timezone: 'America/Phoenix',
+							capacity: 6
+						}
+					]
+				},
+				{
+					id: 'opp-helmet-fit',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					title: 'Helmet Fitting Station',
+					opportunity_type: 'coordination',
+					shifts: [
+						{
+							id: 'shift-helmet-a',
+							opportunity_id: 'opp-helmet-fit',
+							starts_at: sharedStartsAt,
+							ends_at: sharedEndsAt,
+							timezone: 'America/Phoenix',
+							capacity: 4
+						}
+					]
+				}
+			],
+			// Interleaved arrival order across concurrent shifts + a multi-shift volunteer
+			signups: [
+				{
+					id: 'signup-1',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					opportunity_id: 'opp-rodeo-course',
+					volunteer_name: 'Ana Course',
+					volunteer_email: 'ana@example.org',
+					volunteer_phone: '480-555-0111',
+					created_at: '2026-05-01T10:00:00.000Z'
+				},
+				{
+					id: 'signup-2',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					opportunity_id: 'opp-helmet-fit',
+					volunteer_name: 'Ben Helmet',
+					volunteer_email: 'ben@example.org',
+					volunteer_phone: '480-555-0112',
+					created_at: '2026-05-01T10:05:00.000Z'
+				},
+				{
+					id: 'signup-3',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					opportunity_id: 'opp-rodeo-course',
+					volunteer_name: 'Cara Both',
+					volunteer_email: 'cara@example.org',
+					volunteer_phone: '480-555-0113',
+					created_at: '2026-05-01T10:10:00.000Z'
+				},
+				{
+					id: 'signup-4',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					opportunity_id: 'opp-helmet-fit',
+					volunteer_name: 'Devon Helmet',
+					volunteer_email: 'devon@example.org',
+					volunteer_phone: '480-555-0114',
+					created_at: '2026-05-01T10:15:00.000Z'
+				}
+			],
+			signupShifts: [
+				{
+					id: 'assign-1',
+					signup_id: 'signup-1',
+					shift_id: 'shift-course-a',
+					status: 'approved',
+					revision: 1
+				},
+				{
+					id: 'assign-2',
+					signup_id: 'signup-2',
+					shift_id: 'shift-helmet-a',
+					status: 'checked_in',
+					revision: 1
+				},
+				{
+					id: 'assign-3a',
+					signup_id: 'signup-3',
+					shift_id: 'shift-course-a',
+					status: 'approved',
+					revision: 1
+				},
+				{
+					id: 'assign-3b',
+					signup_id: 'signup-3',
+					shift_id: 'shift-helmet-a',
+					status: 'approved',
+					revision: 1
+				},
+				{
+					id: 'assign-4',
+					signup_id: 'signup-4',
+					shift_id: 'shift-helmet-a',
+					status: 'approved',
+					revision: 1
+				}
+			],
+			signupResponses: [],
+			customQuestions: editFixture.customQuestions,
+			eventEmails: [
+				{
+					id: 'email-scheduled-confirm',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					email_type: 'reminder',
+					is_active: true,
+					send_offset_minutes: 1440,
+					require_confirmation: true,
+					subject: 'Reminder: {{event_title}}',
+					body: `Hi {{volunteer_name}},\n\nPlease review your shift details.\n\n${CONFIRMATION_TOKEN}`,
+					last_sent_at: null
+				},
+				{
+					id: 'email-sent-history-1',
+					event_id: '44444444-4444-4444-8444-444444444444',
+					email_type: 'custom',
+					is_active: false,
+					send_offset_minutes: 0,
+					subject: 'Tent setup instructions',
+					body: `Check the tent map and confirm your shift:\n\n${CONFIRMATION_TOKEN}`,
+					last_sent_at: '2026-05-10T16:00:00.000Z'
+				}
+			],
+			profiles: [],
+			eventHosts: [],
+			groupOwners: [],
+			hostGroup: { id: 'group-1', name: 'Tempe Bike Crew', slug: 'tempe-bike-crew' },
+			organizerEmail: 'organizer@3fp.org',
+			session: { user: editFixture.currentUser },
+			user: editFixture.currentUser
+		};
+		const manageFixtureId = sharedHarness.registerFixture(manageFixture);
+
+		const mobileContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true
+		});
+		const page = await mobileContext.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => {
+			pageErrors.push(String(err?.message || err));
+		});
+
+		await page.goto(`${sharedHarness.origin}/__test/volunteer-manage?id=${manageFixtureId}`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => Reflect.get(window, '__TEST_READY') === true, {
+			timeout: 20_000
+		});
+
+		// 1. Zero each_key_duplicate errors & exactly 2 unique shift headers rendered in stable order
+		assert.deepEqual(
+			pageErrors.filter((msg) => /each_key_duplicate/i.test(msg)),
+			[],
+			`expected zero each_key_duplicate errors on mount, got: ${pageErrors.join('; ')}`
+		);
+		const shiftHeaders = await page.evaluate(() => {
+			return Array.from(document.querySelectorAll('#section-volunteers h3')).map((h) =>
+				(h.textContent || '').replace(/\s+/g, ' ').trim()
+			);
+		});
+		assert.equal(
+			shiftHeaders.length,
+			2,
+			`expected 2 unique shift headers, got ${shiftHeaders.length}`
+		);
+
+		// 2. Enable Check-In Mode and verify compact mobile sticky chrome (<25% of 667px with 77px header)
+		await page.getByRole('button', { name: /^Check-In/i }).click();
+		await page.waitForSelector('[data-manage-filter-toolbar]');
+
+		// Match live 3fp.org 77px .app-header height
+		await page.evaluate(() => {
+			const existing = document.querySelector('.app-header');
+			const header = existing instanceof HTMLElement ? existing : document.createElement('header');
+			if (!(existing instanceof HTMLElement)) {
+				header.className = 'app-header sticky top-0 z-60 bg-surface-950';
+				document.body.prepend(header);
+			}
+			header.style.height = '77px';
+			document.documentElement.style.setProperty('--app-header-height', '77px');
+		});
+
+		const collapsedCheckInAudit = await page.evaluate(() => {
+			const header = document.querySelector('.app-header');
+			const toolbar = document.querySelector('[data-manage-filter-toolbar]');
+			const searchInput = toolbar?.querySelector('input[id$="-mobile-search"]');
+			const filterToggle = Array.from(toolbar?.querySelectorAll('button') ?? []).find((btn) =>
+				/Filters/i.test(btn.textContent || '')
+			);
+			if (!header || !toolbar || !searchInput || !filterToggle) {
+				throw new Error(
+					`Missing Check-In Mode header/toolbar controls: header=${Boolean(header)} toolbar=${Boolean(toolbar)} search=${Boolean(searchInput)} toggle=${Boolean(filterToggle)}`
+				);
+			}
+			const headerRect = header.getBoundingClientRect();
+			const toolbarRect = toolbar.getBoundingClientRect();
+			const searchRect = searchInput.getBoundingClientRect();
+			const toggleRect = filterToggle.getBoundingClientRect();
+			const searchStyle = getComputedStyle(searchInput);
+			const totalStickyHeight = headerRect.height + toolbarRect.height;
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				headerHeight: headerRect.height,
+				toolbarHeight: toolbarRect.height,
+				stickyCoverageRatio: totalStickyHeight / window.innerHeight,
+				visibleSpaceWith260pxKeyboard: window.innerHeight - 260 - totalStickyHeight,
+				searchFontSize: parseFloat(searchStyle.fontSize),
+				searchHeight: searchRect.height,
+				toggleHeight: toggleRect.height,
+				drawerExpanded: filterToggle.getAttribute('aria-expanded')
+			};
+		});
+
+		assert.ok(
+			collapsedCheckInAudit.docScrollWidth <= 375,
+			`expected docScrollWidth <= 375 in Check-In Mode, got ${collapsedCheckInAudit.docScrollWidth}`
+		);
+		assert.ok(
+			collapsedCheckInAudit.stickyCoverageRatio < 0.25,
+			`expected collapsed Check-In sticky chrome < 25% of 667px, got ${(collapsedCheckInAudit.stickyCoverageRatio * 100).toFixed(1)}% (${collapsedCheckInAudit.headerHeight} + ${collapsedCheckInAudit.toolbarHeight}px)`
+		);
+		assert.ok(
+			collapsedCheckInAudit.visibleSpaceWith260pxKeyboard >= 150,
+			`expected visible roster space below sticky bar with 260px keyboard, got ${collapsedCheckInAudit.visibleSpaceWith260pxKeyboard}px`
+		);
+		assert.ok(
+			collapsedCheckInAudit.searchFontSize >= 16,
+			`expected Check-In mobile search fontSize >= 16px, got ${collapsedCheckInAudit.searchFontSize}px`
+		);
+		assert.ok(
+			collapsedCheckInAudit.searchHeight >= 43.5,
+			`expected Check-In mobile search height >= 44px, got ${collapsedCheckInAudit.searchHeight}px`
+		);
+		assert.ok(
+			collapsedCheckInAudit.toggleHeight >= 43.5,
+			`expected Check-In mobile Filters toggle height >= 44px, got ${collapsedCheckInAudit.toggleHeight}px`
+		);
+		assert.equal(collapsedCheckInAudit.drawerExpanded, 'false');
+
+		if (screenshotDir) {
+			await page.evaluate(() => {
+				const toolbar = document.querySelector('[data-manage-filter-toolbar]');
+				if (toolbar) {
+					const top = toolbar.getBoundingClientRect().top + window.scrollY - 77;
+					window.scrollTo(0, Math.max(0, top));
+				}
+			});
+			await page.screenshot({
+				path: resolve(screenshotDir, 'checkin-mobile-collapsed-375x667.png')
+			});
+		}
+
+		// 3. Expand mobile filter drawer, verify Activity, Active Shift, Show All >= 44px & >=16px selects, and verify auto-close on selection
+		const filtersToggle = page.locator('[data-manage-filter-toolbar] button:has-text("Filters")');
+		await filtersToggle.click();
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'true');
+
+		const drawerAudit = await page.evaluate(() => {
+			const toolbar = document.querySelector('[data-manage-filter-toolbar]');
+			const drawer = toolbar?.querySelector('[id$="-mobile-filters"]');
+			if (!drawer) throw new Error('Missing mobile filter drawer');
+			const activitySelect = drawer.querySelector('select[aria-label="Activity"]');
+			const shiftSelect = drawer.querySelector('select[aria-label="Active Shift"]');
+			const showAllBtn = Array.from(drawer.querySelectorAll('button')).find((b) =>
+				/Show All/i.test(b.textContent || '')
+			);
+			if (!activitySelect || !shiftSelect || !showAllBtn) {
+				throw new Error(
+					'Expected Activity, Active Shift, and Show All inside mobile filter drawer'
+				);
+			}
+			return {
+				activityHeight: activitySelect.getBoundingClientRect().height,
+				activityFontSize: parseFloat(getComputedStyle(activitySelect).fontSize),
+				shiftHeight: shiftSelect.getBoundingClientRect().height,
+				shiftFontSize: parseFloat(getComputedStyle(shiftSelect).fontSize),
+				showAllHeight: showAllBtn.getBoundingClientRect().height
+			};
+		});
+		assert.ok(
+			drawerAudit.activityHeight >= 43.5,
+			`Activity select height ${drawerAudit.activityHeight}px`
+		);
+		assert.ok(
+			drawerAudit.activityFontSize >= 16,
+			`Activity select fontSize ${drawerAudit.activityFontSize}px`
+		);
+		assert.ok(
+			drawerAudit.shiftHeight >= 43.5,
+			`Active Shift select height ${drawerAudit.shiftHeight}px`
+		);
+		assert.ok(
+			drawerAudit.shiftFontSize >= 16,
+			`Active Shift select fontSize ${drawerAudit.shiftFontSize}px`
+		);
+		assert.ok(
+			drawerAudit.showAllHeight >= 43.5,
+			`Show All button height ${drawerAudit.showAllHeight}px`
+		);
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: resolve(screenshotDir, 'checkin-mobile-drawer-open-375x667.png')
+			});
+		}
+
+		// Selecting an Active Shift closes the mobile drawer
+		await page
+			.locator(
+				'[data-manage-filter-toolbar] [id$="-mobile-filters"] select[aria-label="Active Shift"]'
+			)
+			.selectOption('shift-helmet-a');
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'false');
+
+		// 4. Switch to Communications tab and verify Immediate, Scheduled, and Sent History previews at 375px and 320px
+		await page.getByRole('button', { name: 'Communications' }).click();
+		await page.waitForSelector('#section-communications');
+
+		// Populate Immediate email body with confirmation block so #immediate-email-preview mounts
+		await page.locator('#immediate-email-body').fill(`Bring water.\n\n${CONFIRMATION_TOKEN}`);
+		await page.waitForSelector('#immediate-email-preview');
+
+		// Open Sent History preview
+		await page.getByRole('button', { name: /Tent setup instructions/i }).click();
+		await page.waitForSelector('#section-communications [data-prose-links]');
+
+		for (const vp of [
+			{ width: 375, height: 667 },
+			{ width: 320, height: 568 }
+		]) {
+			await page.setViewportSize(vp);
+			const previewAudit = await page.evaluate(() => {
+				const section = document.getElementById('section-communications');
+				if (!section) throw new Error('Missing #section-communications');
+				const cards = Array.from(
+					section.querySelectorAll(
+						'#immediate-email-preview, #email-preview-email-scheduled-confirm, li'
+					)
+				);
+				const overflowingCards = cards
+					.map((el) => ({
+						id: el.id || el.tagName,
+						scrollWidth: el.scrollWidth,
+						clientWidth: el.clientWidth,
+						overflow:
+							el.id === 'immediate-email-preview' || el.id.startsWith('email-preview-')
+								? 0
+								: Math.max(0, el.scrollWidth - el.clientWidth)
+					}))
+					.filter((item) => item.overflow > 1);
+
+				const previewBoxes = Array.from(section.querySelectorAll('[data-prose-links]'));
+				const boxChecks = previewBoxes.map((box) => {
+					const style = getComputedStyle(box);
+					const links = Array.from(box.querySelectorAll('a'));
+					return {
+						id: box.id || 'sent-history',
+						hasKeepRadius: box.classList.contains('keep-radius'),
+						overflowX: style.overflowX,
+						linkCount: links.length,
+						allLinksInert: links.every(
+							(a) => getComputedStyle(a).pointerEvents === 'none' && a.tabIndex === -1
+						),
+						textLength: (box.textContent || '').trim().length
+					};
+				});
+
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					overflowingCards,
+					boxChecks
+				};
+			});
+
+			assert.ok(
+				previewAudit.docScrollWidth <= vp.width + 0.5,
+				`expected 0px horizontal overflow in Communications at ${vp.width}px, got scrollWidth=${previewAudit.docScrollWidth}`
+			);
+			assert.deepEqual(
+				previewAudit.overflowingCards,
+				[],
+				`expected zero overflowing cards in Communications at ${vp.width}px`
+			);
+			assert.ok(
+				previewAudit.boxChecks.length >= 3,
+				`expected Immediate, Scheduled, and Sent History preview boxes, got ${previewAudit.boxChecks.length}`
+			);
+			for (const box of previewAudit.boxChecks) {
+				assert.equal(box.hasKeepRadius, true, `expected .keep-radius on ${box.id}`);
+				assert.equal(box.overflowX, 'auto', `expected overflow-x: auto on ${box.id}`);
+				assert.ok(box.linkCount >= 2, `expected confirmation links inside ${box.id}`);
+				assert.equal(
+					box.allLinksInert,
+					true,
+					`expected pointer-events: none and tabIndex -1 on all links in ${box.id}`
+				);
+				assert.ok(box.textLength > 10, `expected readable text inside ${box.id}`);
+			}
+
+			// Verify tapping on the coordinates of a preview Cancel link does not trigger navigation
+			const beforeUrl = page.url();
+			const cancelBox = await page
+				.locator('#email-preview-email-scheduled-confirm a[href*="cancel"]')
+				.first()
+				.boundingBox();
+			assert.ok(cancelBox, 'expected Cancel link bounding box in scheduled preview');
+			await page.mouse.click(cancelBox.x + cancelBox.width / 2, cancelBox.y + cancelBox.height / 2);
+			assert.equal(page.url(), beforeUrl, 'tapping preview Cancel link must not navigate');
+
+			if (screenshotDir && vp.width === 320) {
+				await page
+					.locator('#email-card-email-scheduled-confirm')
+					.screenshot({ path: resolve(screenshotDir, 'communications-preview-320.png') });
+			}
+		}
+
+		await mobileContext.close();
+	} finally {
+		await browser.close();
+	}
+});
