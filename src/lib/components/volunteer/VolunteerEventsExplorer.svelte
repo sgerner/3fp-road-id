@@ -17,6 +17,10 @@
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { isValidLatLng } from '#lib/map/leaflet';
+	import {
+		isThreeFeetPleaseGroup,
+		THREE_FEET_PLEASE_PUBLIC_HOST_HREF
+	} from '#lib/microsites/threeFeetPlease.js';
 	import { applyVolunteerUrlState, parseVolunteerUrlState } from '#lib/url/directoryUrlState';
 	import { onMount, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -86,6 +90,14 @@
 			if (name) return name;
 		}
 		return e?.host_org?.name ?? e?.host_org?.title ?? e?.host_org_name ?? '';
+	}
+
+	function resolveHostGroupHref(group) {
+		if (!group || scopedClub) return '';
+		if (group.slug && group.slug === normalizedScopedGroupSlug) return '';
+		if (isThreeFeetPleaseGroup(group)) return THREE_FEET_PLEASE_PUBLIC_HOST_HREF;
+		if (group.is_published === false) return '';
+		return group.slug ? `/volunteer/groups/${group.slug}` : '';
 	}
 
 	const initialSearchQuery = untrack(() => page.url.search);
@@ -860,6 +872,7 @@
 					<ol class="border-surface-50 m-0 list-none border-t-2 p-0">
 						{#each filteredEvents as event, i (event.id)}
 							{@const hostGroup = eventHostGroup(event)}
+							{@const hostGroupHref = resolveHostGroupHref(hostGroup)}
 							{@const listTzBadge = eventTimezoneBadge(event)}
 							{@const eventOpportunityCount = opportunities.filter(
 								(opportunity) =>
@@ -927,10 +940,10 @@
 											<div class="flex items-center gap-1.5">
 												<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
 												<span class="font-bold">Hosted by</span>
-												{#if hostGroup && hostGroup.slug && !scopedClub && hostGroup.slug !== normalizedScopedGroupSlug}
+												{#if hostGroup && hostGroupHref}
 													<a
 														class="text-surface-50 decoration-primary-500 hover:text-primary-500 inline-flex min-h-6 items-center font-bold underline decoration-2 underline-offset-4 pointer-coarse:min-h-11"
-														href={`/volunteer/groups/${hostGroup.slug}`}
+														href={hostGroupHref}
 													>
 														{hostGroup.name}
 													</a>
