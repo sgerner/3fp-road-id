@@ -30,6 +30,7 @@
 	import { slide } from 'svelte/transition';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
+	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import { buildAccountingBucketOptions } from '#lib/ui/formControlHelpers';
@@ -1478,13 +1479,22 @@
 	const fiscalYearOptions = $derived(
 		Array.from({ length: 7 }, (_, index) => Number(selectedYear) - 5 + index)
 	);
+	const fiscalYearSelectOptions = $derived(
+		fiscalYearOptions.map((fiscalYear) => ({
+			value: String(fiscalYear),
+			label: `FY ${fiscalYear}`
+		}))
+	);
 	const fiscalMonths = Array.from({ length: 12 }, (_, index) => ({
 		value: index + 1,
 		label: new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date(2020, index, 1))
 	}));
 
-	function changeBudgetYear(event) {
-		const nextYear = Number(event.currentTarget.value);
+	/**
+	 * @param {string | number} rawYear
+	 */
+	function changeBudgetYear(rawYear) {
+		const nextYear = Number(rawYear);
 		if (!Number.isInteger(nextYear) || nextYear < 2000 || nextYear > 2200) return;
 		const url = new URL(page.url.href);
 		url.searchParams.set('tab', 'budgets');
@@ -1538,22 +1548,31 @@
 	</label>
 {/snippet}
 
-{#snippet visibilityCheckboxes(containerClass, labelVariant = 'short')}
-	<div class={containerClass}>
-		{#each reportVisibilityOptions as option (option.name)}
-			<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
-				<input
-					class="checkbox"
-					type="checkbox"
-					name={option.name}
-					checked={option.defaultChecked
-						? visibility[option.key] !== false
-						: visibility[option.key] === true}
-				/>
-				<span>{labelVariant === 'full' ? option.fullLabel : option.shortLabel}</span>
-			</label>
-		{/each}
-	</div>
+{#snippet visibilityFieldset(
+	legendId,
+	fieldsetClass,
+	containerClass,
+	labelVariant = 'short',
+	legend
+)}
+	<fieldset class={fieldsetClass} aria-labelledby={legendId}>
+		{@render legend()}
+		<div class={containerClass}>
+			{#each reportVisibilityOptions as option (option.name)}
+				<label class="flex cursor-pointer items-center gap-2 text-sm font-medium">
+					<input
+						class="checkbox"
+						type="checkbox"
+						name={option.name}
+						checked={option.defaultChecked
+							? visibility[option.key] !== false
+							: visibility[option.key] === true}
+					/>
+					<span>{labelVariant === 'full' ? option.fullLabel : option.shortLabel}</span>
+				</label>
+			{/each}
+		</div>
+	</fieldset>
 {/snippet}
 
 {#snippet receiptLinks(items, linkClass = '')}
@@ -2454,18 +2473,20 @@
 					divider={true}
 				>
 					{#snippet actions()}
-						<label class="flex flex-wrap items-center gap-2 text-xs font-semibold">
-							<span>Fiscal year<span class="sr-only">, budget</span></span>
-							<select
-								class="select preset-tonal-surface h-9 text-sm"
-								value={selectedYear}
-								onchange={changeBudgetYear}
-							>
-								{#each fiscalYearOptions as fiscalYear}
-									<option value={fiscalYear}>FY {fiscalYear}</option>
-								{/each}
-							</select>
-						</label>
+						<ActionSelectForm
+							id="accounting-budget-fiscal-year"
+							name="year"
+							label="Fiscal year"
+							srLabelSuffix=", budget"
+							submitLabel="Apply"
+							options={fiscalYearSelectOptions}
+							value={String(selectedYear)}
+							onSubmit={(nextYear) => changeBudgetYear(nextYear)}
+							class="flex flex-wrap items-center gap-2"
+							labelClass="text-xs font-semibold whitespace-nowrap"
+							selectClass="select preset-tonal-surface h-9 w-auto text-sm"
+							buttonClass="btn btn-sm preset-filled-primary-500 h-9 px-3 font-semibold"
+						/>
 					{/snippet}
 				</ManageCardHeader>
 
@@ -2882,15 +2903,20 @@
 						/>
 					</label>
 				</div>
-				<div class="space-y-2">
-					<span class="text-surface-700-300 text-xs font-semibold"
-						>Snapshot Visibility Settings</span
+				{#snippet snapshotVisibilityLegend()}
+					<legend
+						id="snapshot-visibility-legend"
+						class="text-surface-700-300 mb-2 p-0 text-xs font-semibold"
+						>Snapshot Visibility Settings</legend
 					>
-					{@render visibilityCheckboxes(
-						'bg-surface-500/5 border-surface-500/5 flex flex-wrap gap-x-6 gap-y-2 rounded-xl border p-4',
-						'short'
-					)}
-				</div>
+				{/snippet}
+				{@render visibilityFieldset(
+					'snapshot-visibility-legend',
+					'm-0 min-w-0 border-0 p-0',
+					'bg-surface-500/5 border-surface-500/5 flex flex-wrap gap-x-6 gap-y-2 rounded-xl border p-4',
+					'short',
+					snapshotVisibilityLegend
+				)}
 				<label class="label">
 					<span class="text-surface-700-300 text-xs font-semibold">Notes</span>
 					<textarea
@@ -4526,15 +4552,20 @@
 						</select>
 					</label>
 
-					<div class="mt-2 space-y-2">
-						<span class="text-surface-700-300 text-xs font-semibold"
-							>Visible Reports by Default</span
+					{#snippet defaultVisibilityLegend()}
+						<legend
+							id="default-visibility-legend"
+							class="text-surface-700-300 mb-2 p-0 text-xs font-semibold"
+							>Visible Reports by Default</legend
 						>
-						{@render visibilityCheckboxes(
-							'bg-surface-500/5 border-surface-500/5 grid grid-cols-1 gap-x-4 gap-y-2 rounded-xl border p-4 sm:grid-cols-2',
-							'full'
-						)}
-					</div>
+					{/snippet}
+					{@render visibilityFieldset(
+						'default-visibility-legend',
+						'm-0 mt-2 min-w-0 border-0 p-0',
+						'bg-surface-500/5 border-surface-500/5 grid grid-cols-1 gap-x-4 gap-y-2 rounded-xl border p-4 sm:grid-cols-2',
+						'full',
+						defaultVisibilityLegend
+					)}
 
 					<button
 						class="btn preset-filled-primary-500 mt-2 w-full font-bold sm:w-auto"
