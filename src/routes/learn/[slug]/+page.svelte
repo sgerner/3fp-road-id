@@ -15,6 +15,7 @@
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
 	import { filterLearnAttachmentAssets } from '#lib/learn/altText';
 	import { selectTopLevelLearnHeadings } from '#lib/learn/readingAid';
+	import { enhance } from '$app/forms';
 	import { page } from '$app/state';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
@@ -35,6 +36,21 @@
 	let tocAnnouncement = $state('');
 	let failedCoverUrl = $state('');
 	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	function isDiscussionHash() {
+		const rawHash = (
+			(typeof window !== 'undefined' ? window.location.hash : '') ||
+			page.url?.hash ||
+			''
+		)
+			.replace(/^#+/, '')
+			.trim();
+		return rawHash === 'discussion';
+	}
+
+	let discussionOpen = $state(
+		untrack(() => Boolean(form?.commentError || form?.commentSuccess) || isDiscussionHash())
+	);
 
 	/**
 	 * @param {MouseEvent} event
@@ -65,12 +81,19 @@
 	});
 
 	$effect(() => {
+		if (form?.commentError || form?.commentSuccess) {
+			discussionOpen = true;
+		}
+	});
+
+	$effect(() => {
 		const slug = data?.article?.slug ?? '';
 		if (slug !== lastArticleSlug) {
 			lastArticleSlug = slug;
 			tocExpanded = false;
 			tocAnnouncement = '';
 			failedCoverUrl = '';
+			discussionOpen = isDiscussionHash();
 		}
 	});
 
@@ -321,7 +344,7 @@
 	}
 
 	function realignHashScrollTarget() {
-		if (typeof window === 'undefined' || !proseEl) return;
+		if (typeof window === 'undefined') return;
 		const rawHash = (window.location.hash || page.url?.hash || '').replace(/^#+/, '').trim();
 		if (!rawHash) return;
 		let decodedId = rawHash;
@@ -332,7 +355,16 @@
 		}
 		if (!decodedId) return;
 		const target = document.getElementById(decodedId);
-		if (!target || !proseEl.contains(target)) return;
+		if (!target) return;
+		if (decodedId === 'discussion') {
+			discussionOpen = true;
+			void tick().then(() => {
+				focusScrollTarget(target, { scroll: true, focus: false, behavior: 'instant' });
+				onScroll();
+			});
+			return;
+		}
+		if (!proseEl || !proseEl.contains(target)) return;
 		focusScrollTarget(target, { scroll: true, focus: false, behavior: 'instant' });
 		if (/^H[1-6]$/i.test(target.tagName) && target.id) {
 			activeHeadingId = target.id;
@@ -821,7 +853,11 @@
 		class="bg-surface-950 border-surface-800 border-t-2 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 	>
 		<div class="mx-auto flex max-w-5xl flex-col gap-8">
-			<details id="discussion" class="border-surface-50 bg-surface-950 border-2">
+			<details
+				id="discussion"
+				bind:open={discussionOpen}
+				class="group border-surface-50 bg-surface-950 border-2"
+			>
 				<summary
 					class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none flex-wrap items-center justify-between gap-4 px-4 py-5 text-lg font-black uppercase transition sm:px-6 [&::-webkit-details-marker]:hidden"
 				>
@@ -831,13 +867,26 @@
 					</span>
 					<span class="flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase">
 						{data.article.comments.length} comments
-						<IconChevronDown class="h-4 w-4 shrink-0" />
+						<IconChevronDown
+							class="h-4 w-4 shrink-0 transition-transform duration-200 group-open:rotate-180"
+						/>
 					</span>
 				</summary>
 
 				<div class="border-surface-800 flex flex-col gap-6 border-t-2 p-6">
 					{#if data.currentUser}
-						<form class="flex flex-col gap-3" method="POST" action="?/comment">
+						<form
+							class="flex flex-col gap-3"
+							method="POST"
+							action="?/comment"
+							use:enhance={() => {
+								discussionOpen = true;
+								return async ({ update }) => {
+									discussionOpen = true;
+									await update();
+								};
+							}}
+						>
 							<textarea
 								class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus:border-primary-500 focus-visible:outline-primary-500 min-h-32 w-full border-2 p-4 text-sm focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 								name="bodyMarkdown"
@@ -959,7 +1008,7 @@
 										<p
 											class="text-tertiary-500 m-0 mt-2 text-xs font-bold tracking-[0.2em] uppercase"
 										>
-											Restore from edit screen
+											Preview this revision
 										</p>
 									{/if}
 								</a>

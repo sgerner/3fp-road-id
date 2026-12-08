@@ -16,16 +16,24 @@
 	/** @type {any} */
 	const report = $derived(data.report);
 	const modeTabs = [
-		{ id: 'read', label: 'Read Report', tabId: 'tab-read', panelId: 'panel-read' },
+		{
+			id: 'read',
+			label: 'Read Report',
+			shortLabel: 'Report',
+			tabId: 'tab-read',
+			panelId: 'panel-read'
+		},
 		{
 			id: 'campaign',
 			label: 'Campaign Kit and Templates',
+			shortLabel: 'Kit',
 			tabId: 'tab-campaign',
 			panelId: 'panel-campaign'
 		},
 		{
 			id: 'evidence',
 			label: 'Evidence Table',
+			shortLabel: 'Evidence',
 			tabId: 'tab-evidence',
 			panelId: 'panel-evidence'
 		}
@@ -213,7 +221,12 @@
 	function chapterHtml(section) {
 		return rawSectionHtml(section)
 			.replace(new RegExp(`<h2 id="${section.id}">[\\s\\S]*?<\\/h2>`), '')
-			.replaceAll('<img ', '<img loading="lazy" decoding="async" ');
+			.replaceAll('<img ', '<img loading="lazy" decoding="async" ')
+			.replace(
+				/<table\b[\s\S]*?<\/table>/g,
+				(tableMarkup) =>
+					`<div class="chapter-table-wrap"><div class="chapter-table-cue" aria-hidden="true">Swipe table →</div><div class="chapter-table-stage"><div class="chapter-table-scroll">${tableMarkup}</div><div class="chapter-table-fade" aria-hidden="true"></div></div></div>`
+			);
 	}
 
 	function chapterParts(section) {
@@ -659,12 +672,60 @@
 		window.addEventListener('resize', queueActiveChapter);
 		queueActiveChapter();
 
+		/** @param {HTMLElement} wrap */
+		const syncChapterTableWrap = (wrap) => {
+			const scrollEl = wrap.querySelector('.chapter-table-scroll');
+			if (!(scrollEl instanceof HTMLElement)) return;
+			const overflows = scrollEl.scrollWidth > scrollEl.clientWidth + 1;
+			wrap.classList.toggle('is-overflowing', overflows);
+			const atEnd =
+				!overflows || scrollEl.scrollLeft + scrollEl.clientWidth >= scrollEl.scrollWidth - 2;
+			wrap.classList.toggle('is-scrolled-end', atEnd);
+		};
+		const tableWraps = [...document.querySelectorAll('.report-reading .chapter-table-wrap')].filter(
+			(el) => el instanceof HTMLElement
+		);
+		const syncAllChapterTables = () => {
+			for (const wrap of tableWraps) syncChapterTableWrap(wrap);
+		};
+		/** @type {Array<() => void>} */
+		const tableCleanups = [];
+		const tableObserver =
+			typeof ResizeObserver !== 'undefined'
+				? new ResizeObserver((entries) => {
+						for (const entry of entries) {
+							const wrap = entry.target.closest('.chapter-table-wrap');
+							if (wrap instanceof HTMLElement) syncChapterTableWrap(wrap);
+						}
+					})
+				: null;
+		for (const wrap of tableWraps) {
+			const scrollEl = wrap.querySelector('.chapter-table-scroll');
+			if (!(scrollEl instanceof HTMLElement)) continue;
+			const onScroll = () => syncChapterTableWrap(wrap);
+			scrollEl.addEventListener('scroll', onScroll, { passive: true });
+			tableCleanups.push(() => scrollEl.removeEventListener('scroll', onScroll));
+			tableObserver?.observe(scrollEl);
+		}
+		const chapterDetails = [...document.querySelectorAll('.report-reading > details')].filter(
+			(el) => el instanceof HTMLDetailsElement
+		);
+		for (const details of chapterDetails) {
+			details.addEventListener('toggle', syncAllChapterTables);
+			tableCleanups.push(() => details.removeEventListener('toggle', syncAllChapterTables));
+		}
+		window.addEventListener('resize', syncAllChapterTables);
+		syncAllChapterTables();
+
 		return () => {
 			printMedia.removeEventListener('change', handlePrintMedia);
 			window.removeEventListener('beforeprint', enterPrint);
 			window.removeEventListener('afterprint', exitPrint);
 			window.removeEventListener('scroll', queueActiveChapter);
 			window.removeEventListener('resize', queueActiveChapter);
+			window.removeEventListener('resize', syncAllChapterTables);
+			tableObserver?.disconnect();
+			for (const cleanup of tableCleanups) cleanup();
 			cancelAnimationFrame(frame);
 		};
 	});
@@ -829,7 +890,8 @@
 				onkeydown={(event) => handleTabKeydown(event, index)}
 			>
 				<span class="mode-index" aria-hidden="true">0{index + 1}</span>
-				<span>{tab.label}</span>
+				<span class="mode-label-full">{tab.label}</span>
+				<span class="mode-label-short">{tab.shortLabel}</span>
 			</button>
 		{/each}
 	</div>
@@ -1591,6 +1653,10 @@
 		color: var(--pink);
 	}
 
+	.mode-label-short {
+		display: none;
+	}
+
 	.mode-panel {
 		scroll-margin-top: var(--report-sticky-offset, 132px);
 	}
@@ -2072,6 +2138,16 @@
 		overflow-wrap: anywhere;
 	}
 
+	.chapter-copy :global(table a) {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-width: 24px;
+		min-height: 24px;
+		padding: 0.2rem 0.25rem;
+		line-height: 1.3;
+	}
+
 	.chapter-copy :global(ul),
 	.chapter-copy :global(ol) {
 		padding-left: 1.4rem;
@@ -2114,14 +2190,56 @@
 		color: var(--muted);
 	}
 
+	.chapter-copy :global(.chapter-table-wrap) {
+		margin: 1.5rem 0;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-cue) {
+		display: none;
+		justify-content: flex-end;
+		margin-bottom: 0.35rem;
+		font-size: 0.74rem;
+		font-weight: 700;
+		color: var(--purple);
+		white-space: nowrap;
+	}
+
+	.chapter-copy :global(.chapter-table-wrap.is-overflowing .chapter-table-cue) {
+		display: flex;
+	}
+
+	.chapter-copy :global(.chapter-table-stage) {
+		position: relative;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-scroll) {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		max-width: 100%;
+	}
+
+	.chapter-copy :global(.chapter-table-fade) {
+		display: none;
+		pointer-events: none;
+		position: absolute;
+		inset: 0 0 0 auto;
+		width: 2rem;
+		background: linear-gradient(to left, var(--report-paper), transparent);
+	}
+
+	.chapter-copy
+		:global(.chapter-table-wrap.is-overflowing:not(.is-scrolled-end) .chapter-table-fade) {
+		display: block;
+	}
+
 	.chapter-copy :global(table) {
 		border-collapse: collapse;
 		font-size: 0.8rem;
 		line-height: 1.5;
 		width: 100%;
-		display: block;
-		overflow: auto;
-		margin: 1.5rem 0;
+		margin: 0;
 	}
 
 	.chapter-copy :global(td),
@@ -2244,14 +2362,25 @@
 			font-size: 0.76rem;
 		}
 
+		.mode-index,
+		.mode-label-full {
+			display: none;
+		}
+
+		.mode-label-short {
+			display: inline;
+		}
+
 		.mode-tab {
-			flex-direction: column;
-			gap: 0.2rem;
-			padding: 0.55rem 0.35rem;
-			font-size: 0.75rem;
-			line-height: 1.2;
-			white-space: normal;
-			overflow-wrap: break-word;
+			flex-direction: row;
+			gap: 0;
+			height: 44px;
+			min-height: 44px;
+			padding: 0 0.5rem;
+			font-size: 0.78rem;
+			line-height: 1;
+			white-space: nowrap;
+			border-bottom-width: 3px;
 		}
 
 		.quick-takeaways,
@@ -2342,6 +2471,14 @@
 		}
 	}
 
+	@media (max-width: 480px) {
+		.chapter-copy :global(td),
+		.chapter-copy :global(th) {
+			min-width: 84px;
+			padding: 0.6rem;
+		}
+	}
+
 	@media (prefers-reduced-motion: reduce) {
 		* {
 			scroll-behavior: auto;
@@ -2429,6 +2566,15 @@
 
 		.chapter-copy :global(figure) {
 			break-inside: avoid;
+		}
+
+		.chapter-copy :global(.chapter-table-cue),
+		.chapter-copy :global(.chapter-table-fade) {
+			display: none !important;
+		}
+
+		.chapter-copy :global(.chapter-table-scroll) {
+			overflow: visible !important;
 		}
 	}
 </style>
