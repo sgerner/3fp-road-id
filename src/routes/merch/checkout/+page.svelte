@@ -1376,7 +1376,11 @@
 						</div>
 
 						{#if quote?.printful?.addressReady && (quote?.printful?.options?.length ?? 0) > 0}
-							<div class="border-surface-50 flex flex-col border-t-2">
+							<div
+								role="radiogroup"
+								aria-labelledby="step-shipping-speed"
+								class="border-surface-50 flex flex-col border-t-2"
+							>
 								{#each quote.printful.options as option (option.id)}
 									{@const isSelected = printfulShippingOptionId === option.id}
 									<label
