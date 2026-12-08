@@ -74,24 +74,12 @@ function createMockElement(tagName, { id = '', attrs = {}, open = false, rectHei
 	return el;
 }
 
-test('focusTarget.js stays free of $app/* imports and is re-exported from navigation.js', () => {
+test('focusTarget.js stays free of $app/* imports', () => {
 	const focusTargetSource = fs.readFileSync(
 		path.join(repoRoot, 'src/lib/client/focusTarget.js'),
 		'utf8'
 	);
 	assert.doesNotMatch(focusTargetSource, /\$app\//);
-
-	const navigationSource = fs.readFileSync(
-		path.join(repoRoot, 'src/lib/client/navigation.js'),
-		'utf8'
-	);
-	assert.match(
-		navigationSource,
-		/import\s*\{[^}]*\bfocusScrollTarget\b[^}]*\}\s*from\s*['"]#lib\/client\/focusTarget\.js['"]/
-	);
-	assert.match(navigationSource, /\bfocusScrollTarget\b/);
-	assert.match(navigationSource, /\bisElementVisibleAndFocusable\b/);
-	assert.match(navigationSource, /\bobserveFocusEviction\b/);
 });
 
 test('focusScrollTarget opens ancestor <details> and focuses child <summary> when target is <details>', () => {

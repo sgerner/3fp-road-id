@@ -794,8 +794,8 @@
 					>
 				</div>
 				<div class="grid gap-3">
-					<div>
-						<p class="text-sm font-semibold">Send to</p>
+					<fieldset class="m-0 min-w-0 border-0 p-0" aria-describedby="email-audience-summary">
+						<legend class="p-0 text-sm font-semibold">Send to</legend>
 						<ManageActionRow class="mt-2">
 							{#each audienceOptions as option}
 								<label
@@ -825,11 +825,11 @@
 								Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
 							</label>
 						</ManageActionRow>
-						<p class="mt-2 text-xs opacity-60">
+						<p id="email-audience-summary" class="mt-2 text-xs opacity-60">
 							{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people
 							on more than one list receive one email
 						</p>
-					</div>
+					</fieldset>
 					<label class="label"
 						><span>From</span><select class="select" bind:value={draft.senderDomainId}
 							><option value="">Choose a verified sender</option

@@ -21,7 +21,16 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+
+	const TIME_WINDOW_OPTIONS = [
+		{ value: '7', label: '7 Days' },
+		{ value: '30', label: '30 Days' },
+		{ value: '90', label: '90 Days' },
+		{ value: '180', label: '180 Days' },
+		{ value: '365', label: '1 Year' }
+	];
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -66,22 +75,23 @@
 		filteredGroups.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 	);
 	const healthFilterKey = $derived(
-		`${statusFilter}|${searchTerm.trim().toLowerCase()}|${currentPage}|${pageSize}`
+		`${data.windowDays}|${statusFilter}|${searchTerm.trim().toLowerCase()}|${currentPage}|${pageSize}`
 	);
 	const healthStatusMessage = $derived.by(() => {
 		const filterParts = [];
 		if (statusFilter !== 'all') filterParts.push(`status ${statusFilter}`);
 		if (searchTerm.trim()) filterParts.push(`matching "${searchTerm.trim()}"`);
 		const suffix = filterParts.length ? ` (${filterParts.join(', ')})` : '';
+		const windowLabel = `${data.windowDays} days`;
 		if (filteredGroups.length === 0) {
-			return `Showing 0 of ${allGroups.length} groups${suffix}. No groups found.`;
+			return `Showing 0 of ${allGroups.length} groups over ${windowLabel}${suffix}. No groups found.`;
 		}
 		if (totalPages > 1) {
 			const startIdx = (currentPage - 1) * pageSize + 1;
 			const endIdx = Math.min(currentPage * pageSize, filteredGroups.length);
-			return `Showing ${startIdx} to ${endIdx} of ${filteredGroups.length} matching groups${suffix}.`;
+			return `Showing ${startIdx} to ${endIdx} of ${filteredGroups.length} matching groups over ${windowLabel}${suffix}.`;
 		}
-		return `Showing ${filteredGroups.length} of ${allGroups.length} groups${suffix}.`;
+		return `Showing ${filteredGroups.length} of ${allGroups.length} groups over ${windowLabel}${suffix}.`;
 	});
 
 	// Full class names so Tailwind can see them. `field` is the solid color a status takes over.
@@ -179,27 +189,19 @@
 	aria-label="Group filters"
 >
 	<div class="flex flex-wrap items-center gap-x-6 gap-y-3">
-		<form method="GET" class="flex items-center gap-3">
-			<label
-				for="group-health-window"
-				class="text-surface-300 text-xs font-bold tracking-[0.18em] whitespace-nowrap uppercase"
-			>
-				Time window
-			</label>
-			<select
-				name="window_days"
-				id="group-health-window"
-				class="select h-10 py-0 pr-10 pl-3 text-sm"
-				value={String(data.windowDays)}
-				onchange={(e) => /** @type {any} */ (e.target).form.submit()}
-			>
-				<option value="7">7 Days</option>
-				<option value="30">30 Days</option>
-				<option value="90">90 Days</option>
-				<option value="180">180 Days</option>
-				<option value="365">1 Year</option>
-			</select>
-		</form>
+		<ActionSelectForm
+			id="group-health-window"
+			name="window_days"
+			method="GET"
+			label="Time window"
+			submitLabel="Apply"
+			options={TIME_WINDOW_OPTIONS}
+			value={String(data.windowDays)}
+			class="flex flex-wrap items-center gap-3"
+			labelClass="text-surface-300 text-xs font-bold tracking-[0.18em] whitespace-nowrap uppercase"
+			selectClass="select h-10 w-auto py-0 pr-10 pl-3 text-sm"
+			buttonClass="btn btn-sm preset-filled-primary-500 h-10 px-4 font-bold"
+		/>
 
 		<div class="relative w-full sm:w-72">
 			<IconSearch
