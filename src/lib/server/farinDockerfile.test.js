@@ -90,17 +90,55 @@ function extractRuntimeCopyTargets(source) {
 
 test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes devDependencies', () => {
 	const stages = parseStages(dockerfile);
+	const stageNames = Array.from(stages.keys());
+	assert.deepEqual(
+		stageNames,
+		['npm_seed', 'npm_manifest', 'build', 'runtime'],
+		'Expected npm_seed, npm_manifest, build, and runtime stages in order with runtime last'
+	);
+
+	const npmSeedStage = stages.get('npm_seed');
+	const npmManifestStage = stages.get('npm_manifest');
 	const buildStage = stages.get('build');
 	const runtimeStage = stages.get('runtime');
+	assert.ok(npmSeedStage, 'Expected an npm_seed stage in ops/farin/Dockerfile');
+	assert.ok(npmManifestStage, 'Expected an npm_manifest stage in ops/farin/Dockerfile');
 	assert.ok(buildStage, 'Expected a build stage in ops/farin/Dockerfile');
 	assert.ok(runtimeStage, 'Expected a runtime stage in ops/farin/Dockerfile');
+
 	assert.equal(buildStage.image, 'node:24-bookworm-slim');
-	assert.equal(runtimeStage.image, buildStage.image);
 	assert.match(buildStage.digest, /^sha256:[0-9a-f]{64}$/);
-	assert.equal(
-		runtimeStage.digest,
-		buildStage.digest,
-		'Expected build and runtime stages to pin identical SHA-256 digests'
+	for (const [name, stage] of stages.entries()) {
+		assert.equal(
+			stage.image,
+			buildStage.image,
+			`Expected ${name} stage to use ${buildStage.image}`
+		);
+		assert.equal(
+			stage.digest,
+			buildStage.digest,
+			`Expected ${name} stage to pin identical SHA-256 digest`
+		);
+		assert.ok(
+			stage.lines.includes('LABEL org.3fp.service="web"'),
+			`Expected ${name} stage to declare LABEL org.3fp.service="web"`
+		);
+	}
+
+	assert.ok(
+		npmManifestStage.lines.some((line) =>
+			/^COPY\s+package\.json\s+\.\/package\.json\.raw$/.test(line)
+		),
+		'Expected npm_manifest stage to copy package.json for normalization'
+	);
+	assert.ok(
+		npmManifestStage.lines.some(
+			(line) =>
+				line.startsWith('RUN node -e ') &&
+				line.includes('"prepare"') &&
+				line.includes('package.json')
+		),
+		'Expected npm_manifest stage to strip non-lifecycle scripts while keeping prepare'
 	);
 
 	const buildLines = buildStage.lines;
@@ -109,24 +147,31 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 		'Build stage must not declare commit/timestamp ARGs that would bust npm ci or npm run build cache'
 	);
 
-	const copyManifestIndex = buildLines.findIndex(
+	const copyNormalizedManifestIndex = buildLines.findIndex(
+		(line) => line === 'COPY --from=npm_manifest /manifest/package.json ./package.json'
+	);
+	const copyLockAndNpmrcIndex = buildLines.findIndex(
 		(line) =>
-			line.startsWith('COPY ') &&
-			line.includes('package.json') &&
-			line.includes('package-lock.json') &&
-			line.includes('.npmrc')
+			line.startsWith('COPY ') && line.includes('package-lock.json') && line.includes('.npmrc')
 	);
 	const npmCiIndex = buildLines.findIndex(
 		(line) =>
 			line.startsWith('RUN ') &&
 			line.includes('--mount=type=cache,target=/root/.npm') &&
+			line.includes(
+				'--mount=type=bind,from=npm_seed,source=_cacache,target=/tmp/npm-seed,readonly'
+			) &&
 			/\bnpm ci\b/.test(line)
 	);
 	assert.ok(
-		copyManifestIndex !== -1,
-		'Expected package.json, package-lock.json, and .npmrc COPY in build'
+		copyNormalizedManifestIndex !== -1,
+		'Expected normalized package.json COPY --from=npm_manifest in build'
 	);
-	assert.ok(npmCiIndex > copyManifestIndex, 'Expected cached npm ci after manifest COPY');
+	assert.ok(copyLockAndNpmrcIndex !== -1, 'Expected package-lock.json and .npmrc COPY in build');
+	assert.ok(
+		npmCiIndex > copyNormalizedManifestIndex && npmCiIndex > copyLockAndNpmrcIndex,
+		'Expected cached npm ci with npm_seed mount after normalized manifest and lockfile COPY'
+	);
 	assert.ok(
 		!buildLines[npmCiIndex].includes('--ignore-scripts'),
 		'Keep lifecycle scripts enabled during npm ci for @google/genai and protobufjs'
@@ -136,14 +181,17 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 		!buildLines.some((line) => /^(?:COPY|ADD)\s+\.\s+\./i.test(line)),
 		'Must not copy entire build context with COPY . .'
 	);
+	const copyFullManifestAndConfigsIndex = buildLines.findIndex(
+		(line) =>
+			line.startsWith('COPY ') &&
+			!line.includes('--from=') &&
+			line.includes('package.json') &&
+			line.includes('tsconfig.json') &&
+			line.includes('vite.config.ts')
+	);
 	assert.ok(
-		buildLines.some(
-			(line) =>
-				line.startsWith('COPY ') &&
-				line.includes('tsconfig.json') &&
-				line.includes('vite.config.ts')
-		),
-		'Expected explicit tsconfig.json and vite.config.ts COPY'
+		copyFullManifestAndConfigsIndex > npmCiIndex,
+		'Expected unmodified package.json alongside tsconfig.json and vite.config.ts COPY after npm ci'
 	);
 	assert.ok(
 		buildLines.some((line) => /^COPY\s+src\s+\.\/src$/.test(line)),
@@ -175,8 +223,8 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 			line.includes('npm run build')
 	);
 	assert.ok(
-		buildRunIndex > publicEnvShaArgIndex,
-		'Expected secret-mounted npm run build after ARG PUBLIC_ENV_SHA256=unknown'
+		buildRunIndex > publicEnvShaArgIndex && buildRunIndex > copyFullManifestAndConfigsIndex,
+		'Expected secret-mounted npm run build after unmodified package.json COPY and ARG PUBLIC_ENV_SHA256=unknown'
 	);
 
 	const pruneIndex = buildLines.findIndex(
@@ -201,6 +249,61 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 		chmodWikiIndex >= buildRunIndex,
 		'Expected read-only chmod on docs/3ftwiki in build stage'
 	);
+});
+
+test('ops/farin/Dockerfile npm_manifest stage strips non-lifecycle scripts while preserving prepare and dependencies', async () => {
+	const stages = parseStages(dockerfile);
+	const npmManifestStage = stages.get('npm_manifest');
+	assert.ok(npmManifestStage, 'Expected npm_manifest stage');
+	const runLine = npmManifestStage.lines.find((line) => line.startsWith("RUN node -e '"));
+	assert.ok(runLine, 'Expected node -e normalization command in npm_manifest stage');
+	const scriptMatch = runLine.match(/^RUN node -e '([\s\S]+)'$/);
+	assert.ok(scriptMatch, 'Expected single-quoted node -e script in npm_manifest stage');
+	const normalizeScript = scriptMatch[1];
+
+	const realPackageJson = JSON.parse(
+		fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')
+	);
+	const mutatedPackageJson = structuredClone(realPackageJson);
+	mutatedPackageJson.scripts.dev = 'vite dev --host 0.0.0.0';
+	mutatedPackageJson.scripts['custom:probe'] = 'echo cache-check';
+
+	const tempDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), '3fp-npm-manifest-'));
+	try {
+		/** @param {Record<string, unknown>} manifest */
+		const runNormalizer = async (manifest) => {
+			await fsPromises.writeFile(
+				path.join(tempDir, 'package.json.raw'),
+				JSON.stringify(manifest, null, '\t') + '\n',
+				'utf8'
+			);
+			const result = spawnSync(process.execPath, ['-e', normalizeScript], {
+				cwd: tempDir,
+				encoding: 'utf8'
+			});
+			assert.equal(result.status, 0, result.stderr);
+			return fsPromises.readFile(path.join(tempDir, 'package.json'), 'utf8');
+		};
+
+		const normalizedOriginal = await runNormalizer(realPackageJson);
+		const normalizedMutated = await runNormalizer(mutatedPackageJson);
+		assert.equal(
+			normalizedMutated,
+			normalizedOriginal,
+			'Editing non-lifecycle scripts must produce byte-identical normalized package.json'
+		);
+
+		const parsed = JSON.parse(normalizedOriginal);
+		assert.deepEqual(Object.keys(parsed.scripts), ['prepare']);
+		assert.equal(parsed.scripts.prepare, realPackageJson.scripts.prepare);
+		assert.deepEqual(parsed.dependencies, realPackageJson.dependencies);
+		assert.deepEqual(parsed.devDependencies, realPackageJson.devDependencies);
+		assert.deepEqual(parsed.overrides, realPackageJson.overrides);
+		assert.deepEqual(parsed.engines, realPackageJson.engines);
+		assert.equal(parsed.type, realPackageJson.type);
+	} finally {
+		await fsPromises.rm(tempDir, { recursive: true, force: true });
+	}
 });
 
 test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, package.json, and read-only docs/3ftwiki', () => {

@@ -432,21 +432,41 @@ test('Farin shell scripts pass bash -n syntax validation', () => {
 	execFileSync('bash', ['-n', installScriptPath]);
 });
 
-test('ops/farin/Dockerfile labels both build and runtime stages while preserving build/runtime commands', () => {
+test('ops/farin/Dockerfile labels all stages with org.3fp.service="web" while preserving build/runtime commands', () => {
 	const dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
 	const stages = dockerfile.split(/^FROM\s+/m).slice(1);
-	assert.equal(stages.length, 2, 'Expected build and runtime stages in ops/farin/Dockerfile');
+	assert.equal(
+		stages.length,
+		4,
+		'Expected npm_seed, npm_manifest, build, and runtime stages in ops/farin/Dockerfile'
+	);
 
+	const npmSeedStage = stages.find((stage) => /^[^\n]+\s+AS\s+npm_seed\b/m.test(stage));
+	const npmManifestStage = stages.find((stage) => /^[^\n]+\s+AS\s+npm_manifest\b/m.test(stage));
 	const buildStage = stages.find((stage) => /^[^\n]+\s+AS\s+build\b/m.test(stage));
 	const runtimeStage = stages.find((stage) => /^[^\n]+\s+AS\s+runtime\b/m.test(stage));
+	assert.ok(npmSeedStage, 'Expected npm_seed stage');
+	assert.ok(npmManifestStage, 'Expected npm_manifest stage');
 	assert.ok(buildStage, 'Expected build stage');
 	assert.ok(runtimeStage, 'Expected runtime stage');
 
+	assert.match(npmSeedStage, /^LABEL\s+org\.3fp\.service="web"$/m);
+	assert.match(npmManifestStage, /^LABEL\s+org\.3fp\.service="web"$/m);
 	assert.match(buildStage, /^LABEL\s+org\.3fp\.service="web"$/m);
 	assert.match(runtimeStage, /^LABEL\s+org\.3fp\.service="web"$/m);
 
-	assert.match(buildStage, /^COPY package\.json package-lock\.json \.npmrc \.\//m);
-	assert.match(buildStage, /^RUN --mount=type=cache,target=\/root\/\.npm npm ci$/m);
+	assert.match(
+		buildStage,
+		/^COPY --from=npm_manifest \/manifest\/package\.json \.\/package\.json$/m
+	);
+	assert.match(buildStage, /^COPY package-lock\.json \.npmrc \.\/$/m);
+	assert.match(buildStage, /--mount=type=cache,target=\/root\/\.npm/);
+	assert.match(
+		buildStage,
+		/--mount=type=bind,from=npm_seed,source=_cacache,target=\/tmp\/npm-seed,readonly/
+	);
+	assert.match(buildStage, /\bnpm ci\b/);
+	assert.match(buildStage, /^COPY package\.json tsconfig\.json vite\.config\.ts \.\/$/m);
 	assert.match(
 		buildStage,
 		/^RUN --mount=type=secret,id=production_env,target=\/app\/\.env,required=true npm run build$/m

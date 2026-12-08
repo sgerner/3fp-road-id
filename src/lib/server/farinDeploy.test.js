@@ -492,20 +492,61 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 
 	const verifyCacheShaMatch = verifySection.match(/actions\/cache@([0-9a-f]{40})\b/);
 	assert.ok(verifyCacheShaMatch, 'Expected pinned actions/cache SHA in verify job');
-	const buildCacheShaMatch = buildSection.match(/actions\/cache@([0-9a-f]{40})\b/);
-	assert.ok(buildCacheShaMatch, 'Expected pinned actions/cache SHA in build job');
-	assert.equal(
-		buildCacheShaMatch[1],
-		verifyCacheShaMatch[1],
-		'Expected build job to reuse the pinned actions/cache SHA from verify'
+	const buildCacheMatches = [...buildSection.matchAll(/actions\/cache@([0-9a-f]{40})\b/g)];
+	assert.ok(
+		buildCacheMatches.length >= 2,
+		'Expected pinned actions/cache steps for Buildx layers and BuildKit archive in build job'
 	);
+	for (const match of buildCacheMatches) {
+		assert.equal(
+			match[1],
+			verifyCacheShaMatch[1],
+			'Expected build job to reuse the pinned actions/cache SHA from verify'
+		);
+	}
+	assert.match(
+		buildSection,
+		/FARIN_BUILDKIT_DIGEST:\s*sha256:[0-9a-f]{64}\b/,
+		'Expected build job to pin FARIN_BUILDKIT_DIGEST to a SHA-256 digest'
+	);
+	assert.match(
+		buildSection,
+		/FARIN_BUILDKIT_IMAGE:\s*moby\/buildkit:buildx-stable-1@sha256:[0-9a-f]{64}\b/,
+		'Expected build job to pin moby/buildkit by @sha256 digest'
+	);
+	assert.match(buildSection, /run:\s*npm ci\b/);
 	assert.match(buildSection, /run:\s*npm run build\b/);
 	assert.match(buildSection, /run:\s*npm run test:server-sanitizer\b/);
 	assert.match(buildSection, /run:\s*npm run test:node-server\b/);
 	assert.match(
 		buildSection,
-		/docker buildx create[^\n]*--driver docker-container/,
-		'Expected build job to configure a docker-container Buildx builder'
+		/key:\s*\$\{\{ runner\.os \}\}-farin-buildx-\$\{\{ hashFiles\('ops\/farin\/Dockerfile', '\.dockerignore', 'package-lock\.json', '\.npmrc'\) \}\}/,
+		'Expected farin-buildx-cache key to hash Dockerfile, .dockerignore, package-lock.json, and .npmrc without package.json'
+	);
+	assert.match(
+		buildSection,
+		/path:\s*~\/\.cache\/farin-buildkit\/buildkit\.tar\.zst\b/,
+		'Expected build job to cache ~/.cache/farin-buildkit/buildkit.tar.zst'
+	);
+	assert.match(
+		buildSection,
+		/zstd -d -T0 -c "\$buildkit_archive" \| docker load/,
+		'Expected build job to decompress and load cached BuildKit image archive'
+	);
+	assert.match(
+		buildSection,
+		/docker pull "\$FARIN_BUILDKIT_IMAGE"/,
+		'Expected build job to pull pinned BuildKit image by @sha256 on cache miss'
+	);
+	assert.match(
+		buildSection,
+		/docker save "\$buildkit_local_tag" \| zstd -T0 -3 -f -o "\$buildkit_tmp_archive"/,
+		'Expected build job to save pinned BuildKit image into zstd archive on cache miss'
+	);
+	assert.match(
+		buildSection,
+		/docker buildx create[^\n]*--driver docker-container[^\n]*--driver-opt "image=\$\{buildkit_local_tag\}"/,
+		'Expected build job to pass --driver docker-container and --driver-opt image=${buildkit_local_tag} to docker buildx create'
 	);
 	assert.match(
 		buildSection,
@@ -524,10 +565,25 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(
 		buildSection,
+		/--output type=cacheonly/,
+		'Expected build job to keep --output type=cacheonly'
+	);
+	assert.match(
+		buildSection,
+		/--build-context "npm_seed=\$\{HOME\}\/\.npm"/,
+		'Expected build job to pass --build-context "npm_seed=${HOME}/.npm" to docker buildx build'
+	);
+	assert.match(
+		buildSection,
 		/--secret "id=production_env,src=\$\{secret_env_file\}"/,
 		'Expected build job to mount the placeholder production_env BuildKit secret'
 	);
 	assert.match(buildSection, /--cache-from "type=local,src=\$\{cache_dir\}"/);
+	assert.match(
+		buildSection,
+		/\[ "\$\{FARIN_BUILDX_CACHE_HIT:-\}" != "true" \] \|\| \[ ! -f "\$cache_dir\/index\.json" \]/,
+		'Expected build job to export --cache-to when primary lockfile key misses or index.json is absent'
+	);
 	assert.match(buildSection, /--cache-to "type=local,dest=\$\{cache_next\},mode=max/);
 	assert.match(buildSection, /\bdocker buildx build\b/);
 	assert.doesNotMatch(buildSection, /\bsecrets\./);

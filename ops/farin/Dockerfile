@@ -1,14 +1,29 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS npm_seed
+LABEL org.3fp.service="web"
+RUN mkdir -p /_cacache
+
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS npm_manifest
+LABEL org.3fp.service="web"
+
+WORKDIR /manifest
+
+COPY package.json ./package.json.raw
+RUN node -e 'const fs = require("node:fs"); const pkg = JSON.parse(fs.readFileSync("package.json.raw", "utf8")); const keep = new Set(["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"]); const scripts = {}; for (const key of Object.keys(pkg.scripts || {}).sort()) { if (keep.has(key)) scripts[key] = pkg.scripts[key]; } if (Object.keys(scripts).length > 0) { pkg.scripts = scripts; } else { delete pkg.scripts; } fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");'
+
 FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 LABEL org.3fp.service="web"
 
 WORKDIR /app
 
-COPY package.json package-lock.json .npmrc ./
-RUN --mount=type=cache,target=/root/.npm npm ci
+COPY --from=npm_manifest /manifest/package.json ./package.json
+COPY package-lock.json .npmrc ./
+RUN --mount=type=cache,target=/root/.npm \
+	--mount=type=bind,from=npm_seed,source=_cacache,target=/tmp/npm-seed,readonly \
+	sh -c 'if [ -d /tmp/npm-seed ] && [ -n "$(ls -A /tmp/npm-seed)" ]; then mkdir -p /root/.npm/_cacache && cp -an /tmp/npm-seed/. /root/.npm/_cacache/; fi && npm ci --prefer-offline'
 
-COPY tsconfig.json vite.config.ts ./
+COPY package.json tsconfig.json vite.config.ts ./
 COPY static ./static
 COPY src ./src
 COPY docs/3ftwiki ./docs/3ftwiki
