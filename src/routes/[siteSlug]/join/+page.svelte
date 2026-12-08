@@ -771,6 +771,7 @@
 	}
 
 	:global(.join-inline-link) {
+		padding-block: 0.8125rem;
 		color: var(--join-ink);
 		font-weight: 600;
 		text-decoration: underline;

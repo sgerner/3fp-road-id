@@ -14,6 +14,8 @@
 		formatDate,
 		resolveArchiveReadMinutes
 	} from '#lib/groups/groupNewsArchiveView.js';
+	import { watchImageError } from '#lib/media/optimized.js';
+	import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 
 	/**
@@ -52,6 +54,19 @@
 	const isMicrosite = $derived(variant === 'microsite');
 	const openSlug = $derived(initialOpenSlug || '');
 	let pendingSlug = $state('');
+	let failedImageUrls = $state(/** @type {Record<string, boolean>} */ ({}));
+
+	/** @param {string} url */
+	function markImageFailed(url) {
+		if (!url || failedImageUrls[url]) return;
+		failedImageUrls = { ...failedImageUrls, [url]: true };
+	}
+
+	/** @param {string | null | undefined} rawUrl */
+	function resolveDetailCoverImage(rawUrl) {
+		const sanitized = sanitizeStorageMediaUrl(rawUrl);
+		return sanitized && !failedImageUrls[sanitized] ? sanitized : '';
+	}
 
 	/** @type {string | null} */
 	let inPlaceToggleSlug = null;
@@ -295,6 +310,7 @@
 					{@const detail = open && openPost?.slug === post.slug ? openPost : null}
 					{@const readMinutes = resolveArchiveReadMinutes(detail, { preferServerReadMinutes })}
 					{@const sourceHref = detail ? resolveSourceHref(detail.source_url) : ''}
+					{@const detailCoverImage = detail ? resolveDetailCoverImage(detail.cover_image_url) : ''}
 					<article
 						id={`post-${post.id}`}
 						class="glass-card card-interactive rounded-xl border p-5"
@@ -351,12 +367,13 @@
 								id={`microsite-post-body-${post.id}`}
 								class="border-surface-500/10 mt-5 border-t pt-5"
 							>
-								{#if detail.cover_image_url}
+								{#if detailCoverImage}
 									<img
-										src={detail.cover_image_url}
+										src={detailCoverImage}
 										alt={detail.title}
 										loading="lazy"
 										class="mb-5 max-h-80 w-full rounded-xl object-cover"
+										use:watchImageError={() => markImageFailed(detailCoverImage)}
 									/>
 								{/if}
 								<div
@@ -448,6 +465,7 @@
 			{@const toggleHref = postToggleHref(post.slug)}
 			{@const readMinutes = resolveArchiveReadMinutes(detail, { preferServerReadMinutes })}
 			{@const sourceHref = detail ? resolveSourceHref(detail.source_url) : ''}
+			{@const detailCoverImage = detail ? resolveDetailCoverImage(detail.cover_image_url) : ''}
 
 			<article id={`post-${post.id}`} class="news-card min-w-0 {open ? 'expanded' : ''}">
 				<div
@@ -535,12 +553,13 @@
 
 				{#if detail}
 					<div id={`news-post-body-${post.id}`} class="border-surface-800 mt-5 border-t-2 pt-5">
-						{#if detail.cover_image_url}
+						{#if detailCoverImage}
 							<img
-								src={detail.cover_image_url}
+								src={detailCoverImage}
 								alt={detail.title}
 								loading="lazy"
 								class="border-surface-800 mb-5 max-h-96 w-full border-2 object-cover"
+								use:watchImageError={() => markImageFailed(detailCoverImage)}
 							/>
 						{/if}
 
