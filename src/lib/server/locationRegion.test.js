@@ -284,6 +284,7 @@ exit 1
 	let rejectAllCfConnectingIp = false;
 	let connectUrlMode = false;
 	let edgeAntiSpoofFailureMode = 'none';
+	let htmlObfuscationMode = 'none';
 	let sawDirectRegionCfConnectingIp = false;
 	let sawDirectRateLimitCfConnectingIp = false;
 	let createIntentCount = 0;
@@ -294,6 +295,31 @@ exit 1
 		res.setHeader('permissions-policy', 'camera=(), geolocation=(), microphone=()');
 		res.setHeader('cache-control', 'no-store');
 		res.setHeader('content-type', 'application/json');
+		if (req.url === '/' || req.url === '/learn/safe-passing-laws') {
+			res.setHeader('content-type', 'text/html; charset=utf-8');
+			if (htmlObfuscationMode === 'http-500' && req.url === '/learn/safe-passing-laws') {
+				res.statusCode = 500;
+				res.end('<html><body>Internal Server Error</body></html>');
+				return;
+			}
+			res.statusCode = 200;
+			if (htmlObfuscationMode === 'cf-link' && req.url === '/') {
+				res.end(
+					'<!doctype html><html><body><a href="/cdn-cgi/l/email-protection#deadbeef">Email</a></body></html>'
+				);
+				return;
+			}
+			if (htmlObfuscationMode === 'cf-span' && req.url === '/learn/safe-passing-laws') {
+				res.end(
+					'<!doctype html><html><body><span class="__cf_email__" data-cfemail="deadbeef">[email&#160;protected]</span></body></html>'
+				);
+				return;
+			}
+			res.end(
+				'<!doctype html><html><body><!--email_off--><div style="display: contents"><a href="mailto:hi@3fp.org">hi@3fp.org</a></div><!--/email_off--></body></html>'
+			);
+			return;
+		}
 		if (req.url === '/api/health') {
 			const isDirectHealth = !rejectAllCfConnectingIp && xff.includes('172.70.42.10');
 			if (!isDirectHealth && hasCfConnectingIp) {
@@ -447,6 +473,7 @@ exit 1
 		]);
 		assert.equal(passRun.code, 0, passRun.stderr);
 		assert.match(passRun.stdout, /\[PASS\] container-probe/);
+		assert.match(passRun.stdout, /\[PASS\] edge-email-html\s+[^\n]*\/learn\/safe-passing-laws/);
 		assert.match(passRun.stdout, /\[PASS\] edge-region/);
 		assert.match(passRun.stdout, /\[PASS\] edge-anti-spoof/);
 		assert.match(passRun.stdout, /\[PASS\] direct-bypass/);
@@ -486,6 +513,26 @@ exit 1
 		assert.equal(edgeSpoofAcceptedRun.code, 1);
 		assert.match(edgeSpoofAcceptedRun.stderr, /edge path accepted spoofed CF-Region-Code=ZZ/);
 		acceptEdgeSpoof = false;
+
+		// HTML email-link integrity check fails on /cdn-cgi/l/email-protection, __cf_email__, or non-200
+		htmlObfuscationMode = 'cf-link';
+		const cfLinkRun = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(cfLinkRun.code, 1);
+		assert.match(
+			cfLinkRun.stderr,
+			/HTML response contains Cloudflare \/cdn-cgi\/l\/email-protection obfuscation/
+		);
+
+		htmlObfuscationMode = 'cf-span';
+		const cfSpanRun = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(cfSpanRun.code, 1);
+		assert.match(cfSpanRun.stderr, /HTML response contains Cloudflare __cf_email__ obfuscation/);
+
+		htmlObfuscationMode = 'http-500';
+		const html500Run = await runIngressScript([localTarget, '--skip-header-matrix']);
+		assert.equal(html500Run.code, 1);
+		assert.match(html500Run.stderr, /expected HTTP 200 for HTML email integrity check, got 500/);
+		htmlObfuscationMode = 'none';
 
 		// --connect-url combined with --check-container verifies both container env/loopback and direct ingress
 		acceptDirectSpoof = false;
