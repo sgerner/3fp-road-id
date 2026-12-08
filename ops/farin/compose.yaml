@@ -4,6 +4,7 @@ services:
       context: ../..
       dockerfile: ops/farin/Dockerfile
       args:
+        PUBLIC_ENV_SHA256: ${PUBLIC_ENV_SHA256:-unknown}
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
         BUILD_CREATED: ${BUILD_CREATED:-unknown}
       secrets:
@@ -13,6 +14,7 @@ services:
     restart: unless-stopped
     init: true
     env_file:
+      - /etc/3fp/build.env
       - /etc/3fp/production.env
     environment:
       NODE_ENV: production

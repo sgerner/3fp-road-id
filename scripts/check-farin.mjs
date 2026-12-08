@@ -185,6 +185,21 @@ export async function runFarinChecks(options = {}) {
 		'ops/farin/Dockerfile build and runtime stages must pin the same @sha256 digest.'
 	);
 
+	const envNodeProdIndex = buildStage.lines.findIndex((line) => line === 'ENV NODE_ENV=production');
+	const publicEnvDigestArgIndex = buildStage.lines.findIndex(
+		(line) => line === 'ARG PUBLIC_ENV_SHA256=unknown'
+	);
+	const secretBuildRunIndex = buildStage.lines.findIndex(
+		(line) =>
+			/^RUN\s+/i.test(line) &&
+			line.includes('--mount=type=secret,id=production_env,target=/app/.env,required=true') &&
+			line.includes('npm run build')
+	);
+	assert.ok(
+		publicEnvDigestArgIndex > envNodeProdIndex && secretBuildRunIndex > publicEnvDigestArgIndex,
+		'ops/farin/Dockerfile build stage must declare ARG PUBLIC_ENV_SHA256=unknown after ENV NODE_ENV=production and before RUN --mount=type=secret npm run build.'
+	);
+
 	const lastCopyFromBuildIndex = runtimeStage.lines.reduce(
 		(lastIdx, line, idx) => (/^COPY\s+.*--from=build\b/i.test(line) ? idx : lastIdx),
 		-1
@@ -246,6 +261,11 @@ export async function runFarinChecks(options = {}) {
 	const composeManifest = readFileSync(composePath, 'utf8');
 	assert.match(
 		composeManifest,
+		/^\s+args:\s*\n(?:.*\n)*?\s+PUBLIC_ENV_SHA256:\s*\$\{PUBLIC_ENV_SHA256:-unknown\}/m,
+		'ops/farin/compose.yaml must pass PUBLIC_ENV_SHA256: ${PUBLIC_ENV_SHA256:-unknown} under build.args.'
+	);
+	assert.match(
+		composeManifest,
 		/^\s+args:\s*\n(?:.*\n)*?\s+GIT_COMMIT:\s*\$\{GIT_COMMIT:-unknown\}/m,
 		'ops/farin/compose.yaml must pass GIT_COMMIT: ${GIT_COMMIT:-unknown} under build.args.'
 	);
@@ -253,6 +273,11 @@ export async function runFarinChecks(options = {}) {
 		composeManifest,
 		/^\s+args:\s*\n(?:.*\n)*?\s+BUILD_CREATED:\s*\$\{BUILD_CREATED:-unknown\}/m,
 		'ops/farin/compose.yaml must pass BUILD_CREATED: ${BUILD_CREATED:-unknown} under build.args.'
+	);
+	assert.match(
+		composeManifest,
+		/^\s+env_file:\s*\n\s+-\s+\/etc\/3fp\/build\.env\s*\n\s+-\s+\/etc\/3fp\/production\.env\s*$/m,
+		'ops/farin/compose.yaml must load /etc/3fp/build.env before /etc/3fp/production.env under services.web.env_file.'
 	);
 
 	const caddyFragment = readFileSync(caddyFragmentPath, 'utf8');

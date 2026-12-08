@@ -6,7 +6,7 @@ import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
 import { sendServerEmail } from '#lib/server/email';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { enforceRateLimit, isSafeInternalPath, readJsonBody } from '#lib/server/security';
-import { isTurnstileEnabled } from '#lib/server/turnstile';
+import { verifyTurnstileToken } from '#lib/server/turnstile';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import {
 	authorizeOwnerInviteLogin,
@@ -26,7 +26,6 @@ import { normalizeRoadIdCodeInput, resolveConfirmRedirectDestination } from '#li
 //    email: "user@example.com",
 //    createProfile: true   // if creating a new profile; false for normal login
 // }
-const hasTurnstileSecret = Boolean(privateEnv.TURNSTILE_SECRET_KEY);
 const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
 
 /**
@@ -92,36 +91,11 @@ export async function POST(event) {
 			return jsonNoStore({ error: 'Invalid submission.' }, 400);
 		}
 
-		const turnstileEnabled = isTurnstileEnabled();
-
-		if (turnstileEnabled && hasTurnstileSecret) {
-			if (!turnstileToken || typeof turnstileToken !== 'string') {
-				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
-			}
-			const payload = new URLSearchParams({
-				secret: privateEnv.TURNSTILE_SECRET_KEY || '',
-				response: turnstileToken
-			});
-			const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-				method: 'POST',
-				redirect: 'error',
-				body: payload,
-				signal: AbortSignal.timeout(5000)
-			});
-			if (!verify.ok) {
-				console.error('Turnstile verification failed to respond:', verify.status);
-				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
-			}
-			const verification = await verify.json().catch(() => ({ success: false }));
-			if (!verification?.success) {
-				console.warn('Turnstile verification failure', verification);
-				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
-			}
-		} else if (turnstileEnabled && !hasTurnstileSecret) {
-			console.error('TURNSTILE_SECRET_KEY is not configured while Turnstile is enabled.');
-			if (!dev) {
-				return jsonNoStore({ error: 'Verification is temporarily unavailable.' }, 503);
-			}
+		const turnstileResult = await verifyTurnstileToken(turnstileToken, {
+			allowDevBypass: dev
+		});
+		if (!turnstileResult.ok) {
+			return jsonNoStore({ error: turnstileResult.error }, turnstileResult.status);
 		}
 
 		// Build confirm URL with return_to so users land back where they started.

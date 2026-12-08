@@ -1,18 +1,16 @@
 import { dev } from '$app/env';
 import { fail } from '@sveltejs/kit';
-import { TURNSTILE_SECRET_KEY } from '$app/env/private';
 import {
 	createRequestSupabaseClient,
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
-import { isTurnstileEnabled } from '#lib/server/turnstile';
+import { verifyTurnstileToken } from '#lib/server/turnstile';
 import { requireAdmin } from '#lib/server/admin';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { enforceRateLimit, readFormData } from '#lib/server/security';
 
 const emailPattern = /^\S+@\S+\.\S+$/;
-const hasTurnstileSecret = Boolean(TURNSTILE_SECRET_KEY);
 const MAX_OPPORTUNITIES_PER_SUBMISSION = 20;
 const MAX_NAME_LENGTH = 160;
 const MAX_EMAIL_LENGTH = 254;
@@ -111,43 +109,6 @@ ${escapedMessage ? `<h3>Message</h3><p>${escapedMessage}</p>` : ''}
 	} catch (error) {
 		console.warn('Unable to send admin get involved notification email', error);
 	}
-}
-
-async function verifyTurnstile(token) {
-	if (!isTurnstileEnabled()) return true;
-	if (!hasTurnstileSecret) {
-		console.error('TURNSTILE_SECRET_KEY is not configured while Turnstile is enabled.');
-		return dev;
-	}
-
-	if (!token || typeof token !== 'string') return false;
-
-	const payload = new URLSearchParams({
-		secret: TURNSTILE_SECRET_KEY,
-		response: token
-	});
-	const verificationResponse = await fetch(
-		'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-		{
-			method: 'POST',
-			redirect: 'error',
-			body: payload,
-			signal: AbortSignal.timeout(5000)
-		}
-	);
-
-	if (!verificationResponse.ok) {
-		console.error('Turnstile verification failed to respond:', verificationResponse.status);
-		return false;
-	}
-
-	const verification = await verificationResponse.json().catch(() => ({ success: false }));
-	if (!verification?.success) {
-		console.warn('Turnstile verification failure', verification);
-		return false;
-	}
-
-	return true;
 }
 
 export const load = async ({ cookies, parent }) => {
@@ -306,10 +267,12 @@ export const actions = {
 		}
 
 		if (!user?.id) {
-			const verified = await verifyTurnstile(turnstileToken);
-			if (!verified) {
-				return fail(400, {
-					interestError: 'Verification failed. Please try again.',
+			const turnstileResult = await verifyTurnstileToken(turnstileToken, {
+				allowDevBypass: dev
+			});
+			if (!turnstileResult.ok) {
+				return fail(turnstileResult.status, {
+					interestError: turnstileResult.error,
 					interestValues
 				});
 			}

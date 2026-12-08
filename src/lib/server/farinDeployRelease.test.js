@@ -392,6 +392,7 @@ state.calls.push({
 	bin: 'docker',
 	args,
 	env: {
+		PUBLIC_ENV_SHA256: process.env.PUBLIC_ENV_SHA256 ?? null,
 		GIT_COMMIT: process.env.GIT_COMMIT ?? null,
 		BUILD_CREATED: process.env.BUILD_CREATED ?? null
 	}
@@ -2399,6 +2400,136 @@ test('empty quoted SUPABASE_SERVICE_ROLE_KEY skips microsite sync container and 
 		assert.equal(initialFailHarness.readMockState().container.exists, false);
 	} finally {
 		initialFailHarness.cleanup();
+	}
+});
+
+test('deploy-release.sh migrates legacy TURNSTILE_* keys to production.env with mode 0600, preserves non-empty production values, and computes PUBLIC_ENV_SHA256 from PUBLIC_* lines only', async () => {
+	const harness = createDeployHarness();
+	try {
+		fs.writeFileSync(
+			harness.buildEnvFile,
+			[
+				'PUBLIC_URL_BASE=https://3fp.org',
+				'PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA',
+				'TURNSTILE_ENABLED=true',
+				'TURNSTILE_SECRET_KEY=canary-turnstile-secret-from-build-env',
+				''
+			].join('\n'),
+			{ mode: 0o600 }
+		);
+		fs.writeFileSync(harness.productionEnvFile, 'NODE_ENV=production\n', { mode: 0o600 });
+
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-turnstile-migrate' });
+		const firstDeploy = await harness.runDeploy({ sha: v2Commit });
+		assert.equal(firstDeploy.code, 0, firstDeploy.stderr);
+
+		const migratedBuildEnv = fs.readFileSync(harness.buildEnvFile, 'utf8');
+		const migratedProdEnv = fs.readFileSync(harness.productionEnvFile, 'utf8');
+		assert.equal(migratedBuildEnv.includes('TURNSTILE_ENABLED'), false);
+		assert.equal(migratedBuildEnv.includes('TURNSTILE_SECRET_KEY'), false);
+		assert.equal(migratedBuildEnv.includes('PUBLIC_URL_BASE=https://3fp.org'), true);
+		assert.equal(migratedProdEnv.includes('TURNSTILE_ENABLED=true'), true);
+		assert.equal(
+			migratedProdEnv.includes('TURNSTILE_SECRET_KEY=canary-turnstile-secret-from-build-env'),
+			true
+		);
+		assert.equal(fs.statSync(harness.buildEnvFile).mode & 0o777, 0o600);
+		assert.equal(fs.statSync(harness.productionEnvFile).mode & 0o777, 0o600);
+
+		const firstBuildCall = harness
+			.readMockState()
+			.calls.find(
+				(/** @type {any} */ call) =>
+					call.bin === 'docker' &&
+					Array.isArray(call.args) &&
+					call.args.includes('compose') &&
+					call.args.includes('build')
+			);
+		assert.ok(firstBuildCall, 'Expected docker compose build call');
+		const firstPublicSha = firstBuildCall.env?.PUBLIC_ENV_SHA256;
+		assert.match(
+			String(firstPublicSha || ''),
+			/^[0-9a-f]{64}$/,
+			'Expected 64-hex PUBLIC_ENV_SHA256 build arg'
+		);
+
+		// Re-introducing TURNSTILE_* in build.env with different values must NOT overwrite non-empty production.env entries,
+		// and non-PUBLIC lines must NOT change PUBLIC_ENV_SHA256.
+		fs.writeFileSync(
+			harness.buildEnvFile,
+			[
+				'PUBLIC_URL_BASE=https://3fp.org',
+				'PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA',
+				'TURNSTILE_ENABLED=false',
+				'TURNSTILE_SECRET_KEY=should-not-overwrite-existing-prod-secret',
+				'UNRELATED_NON_PUBLIC_NOTE=ignored-in-digest',
+				''
+			].join('\n'),
+			{ mode: 0o600 }
+		);
+		const v3Commit = harness.pushOriginCommit({ version: 'v3-preserve-prod-turnstile' });
+		const secondDeploy = await harness.runDeploy({ sha: v3Commit });
+		assert.equal(secondDeploy.code, 0, secondDeploy.stderr);
+
+		const prodAfterSecond = fs.readFileSync(harness.productionEnvFile, 'utf8');
+		const buildAfterSecond = fs.readFileSync(harness.buildEnvFile, 'utf8');
+		assert.equal(buildAfterSecond.includes('TURNSTILE_ENABLED'), false);
+		assert.equal(buildAfterSecond.includes('TURNSTILE_SECRET_KEY'), false);
+		assert.equal(prodAfterSecond.includes('TURNSTILE_ENABLED=true'), true);
+		assert.equal(
+			prodAfterSecond.includes('TURNSTILE_SECRET_KEY=canary-turnstile-secret-from-build-env'),
+			true
+		);
+		assert.equal(prodAfterSecond.includes('should-not-overwrite-existing-prod-secret'), false);
+
+		const buildCallsAfterSecond = harness
+			.readMockState()
+			.calls.filter(
+				(/** @type {any} */ call) =>
+					call.bin === 'docker' &&
+					Array.isArray(call.args) &&
+					call.args.includes('compose') &&
+					call.args.includes('build')
+			);
+		const secondPublicSha = buildCallsAfterSecond.at(-1)?.env?.PUBLIC_ENV_SHA256;
+		assert.equal(
+			secondPublicSha,
+			firstPublicSha,
+			'Expected PUBLIC_ENV_SHA256 to remain identical when only non-PUBLIC lines change'
+		);
+
+		// Editing a PUBLIC_* value in build.env MUST change PUBLIC_ENV_SHA256.
+		fs.writeFileSync(
+			harness.buildEnvFile,
+			[
+				'PUBLIC_URL_BASE=https://3fp.org',
+				'PUBLIC_TURNSTILE_SITE_KEY=2x00000000000000000000AB',
+				''
+			].join('\n'),
+			{ mode: 0o600 }
+		);
+		const v4Commit = harness.pushOriginCommit({ version: 'v4-public-env-changed' });
+		const thirdDeploy = await harness.runDeploy({ sha: v4Commit });
+		assert.equal(thirdDeploy.code, 0, thirdDeploy.stderr);
+
+		const buildCallsAfterThird = harness
+			.readMockState()
+			.calls.filter(
+				(/** @type {any} */ call) =>
+					call.bin === 'docker' &&
+					Array.isArray(call.args) &&
+					call.args.includes('compose') &&
+					call.args.includes('build')
+			);
+		const thirdPublicSha = buildCallsAfterThird.at(-1)?.env?.PUBLIC_ENV_SHA256;
+		assert.match(String(thirdPublicSha || ''), /^[0-9a-f]{64}$/);
+		assert.notEqual(
+			thirdPublicSha,
+			firstPublicSha,
+			'Expected editing a PUBLIC_* value in build.env to invalidate PUBLIC_ENV_SHA256'
+		);
+	} finally {
+		harness.cleanup();
 	}
 });
 
