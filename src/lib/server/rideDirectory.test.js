@@ -1073,6 +1073,7 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 			start_location_address: 'Toronto, ON, Canada',
 			start_latitude: 43.6465,
 			start_longitude: -79.4637,
+			difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[3] }],
 			group: null
 		}),
 		makeActivityRow(3, {
@@ -1100,8 +1101,9 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 	});
 	assert.deepEqual(
 		listPage.rides.map((r) => r.slug),
-		['tour-de-plantersville', 'meetup-sunrise-spin']
+		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore']
 	);
+	assert.equal(listPage.difficultyOptions.includes('Expert'), true);
 	assert.equal(listPage.rides[0].startLocationName, 'Plantersville, TX');
 	assert.equal(listPage.rides[0].isNoDrop, true);
 	assert.equal(listPage.rides[1].startLocationName, 'Kapiolani Park');
@@ -1112,20 +1114,41 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 	assert.equal(listPage.rides[1].externalOrganizerName, 'Aloha Cycling Club');
 	assert.equal(listPage.featuredRide?.startLocationName, 'Kapiolani Park');
 
-	// Map view omits (0, 0) Null Island coordinates so map bounds stay tightly scoped to real pins
+	// Map view omits (0, 0) Null Island coordinates while keeping valid US and international pins
 	const mapPage = await queryRideDirectoryPage(supabase, {
 		url: new URL('https://3fp.org/ride?view=map'),
 		nowIso: '2026-11-21T00:00:00.000Z'
 	});
 	assert.deepEqual(
 		mapPage.mapPoints.map((p) => p.slug),
-		['meetup-sunrise-spin']
+		['meetup-sunrise-spin', 'toronto-lakeshore']
 	);
 	assert.equal(mapPage.mapPoints[0].startLocationName, 'Kapiolani Park');
 	assert.equal(mapPage.mapPoints[0].locationLabel, 'Kapiolani Park · Honolulu, HI');
 	assert.equal(mapPage.mapPoints[0].groupName, 'Aloha Cycling Club');
 
-	// Explicit ?scope=global bypasses US timezone/country filters even when visitorLocation has local scope
+	// Explicit ?country=US restricts results and difficulty chips to US timezone/country rides
+	const usPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?country=US'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		usPage.rides.map((r) => r.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin']
+	);
+	assert.equal(usPage.difficultyOptions.includes('Expert'), false);
+
+	// Keyword search under Any Country matches international rides
+	const intlSearchPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=Toronto'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		intlSearchPage.rides.map((r) => r.slug),
+		['toronto-lakeshore']
+	);
+
+	// Explicit ?scope=global still disables local proximity even when visitorLocation has local scope
 	const globalPage = await queryRideDirectoryPage(supabase, {
 		url: new URL('https://3fp.org/ride?scope=global'),
 		visitorLocation: {
@@ -1149,7 +1172,7 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore']
 	);
 
-	// Explicit ?country=CA unlocks non-US timezone rides while still filtering commercial tours
+	// Explicit ?country=CA filters to Canadian rides while still filtering commercial tours
 	const caPage = await queryRideDirectoryPage(supabase, {
 		url: new URL('https://3fp.org/ride?country=CA'),
 		nowIso: '2026-11-21T00:00:00.000Z'
