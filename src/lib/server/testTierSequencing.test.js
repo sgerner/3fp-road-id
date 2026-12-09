@@ -922,7 +922,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		);
 	}
 
-	assert.match(deployJob, /^ {4}needs: \[verify, build, tests\]\s*$/m);
+	assert.match(deployJob, /^ {4}needs: \[verify, build, tests, attest-release\]\s*$/m);
 
 	const agentsDoc = fs.readFileSync(path.join(ROOT_DIR, 'AGENTS.md'), 'utf8');
 	assert.match(agentsDoc, /npm run test:unit/);
