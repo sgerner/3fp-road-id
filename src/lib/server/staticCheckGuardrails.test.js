@@ -1260,6 +1260,10 @@ function createPreCommitFixtureRepo(tempRoot) {
 }
 
 test('runPreCommit validates the exact staged Git index snapshot without modifying the working tree', () => {
+	// CI push/PR event context points the migration check at commits the fixture repo lacks.
+	const ciEventKeys = ['GITHUB_EVENT_NAME', 'GITHUB_EVENT_BEFORE', 'GITHUB_BASE_REF'];
+	const savedCiEnv = ciEventKeys.map((key) => process.env[key]);
+	for (const key of ciEventKeys) delete process.env[key];
 	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-pre-commit-test-'));
 	try {
 		const fixtureRepo = createPreCommitFixtureRepo(tempRoot);
@@ -1366,12 +1370,12 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
 		const validMigration = join(
 			fixtureRepo,
-			'supabase/migrations/20261208000000_valid_forward_change.sql'
+			'supabase/migrations/20991231235959_valid_forward_change.sql'
 		);
 		writeFileSync(validMigration, 'select 2;\n');
 		runGitFixture(fixtureRepo, [
 			'add',
-			'supabase/migrations/20261208000000_valid_forward_change.sql'
+			'supabase/migrations/20991231235959_valid_forward_change.sql'
 		]);
 		writeFileSync(
 			join(fixtureRepo, 'supabase/migrations/20260101000000_init.sql'),
@@ -1460,6 +1464,11 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		assert.equal(conflictExit, 1, 'unmerged conflict entries must fail closed with exit code 1');
 		assert.equal(conflictRunnerCalled, false);
 	} finally {
+		ciEventKeys.forEach((key, index) => {
+			const value = savedCiEnv[index];
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		});
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 });
