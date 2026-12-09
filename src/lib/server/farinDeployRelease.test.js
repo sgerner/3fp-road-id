@@ -3279,9 +3279,9 @@ test('deploy passes verified MANIFEST_SHA256 to docker compose build web and ver
 				call.bin === 'docker' &&
 				call.args.includes('compose') &&
 				call.args.includes('build') &&
-				call.args.includes('web')
+				call.args.includes('web-candidate')
 		);
-		assert.ok(buildCall, 'Expected docker compose build web call');
+		assert.ok(buildCall, 'Expected docker compose build web-candidate call');
 		assert.equal(buildCall.env.MANIFEST_SHA256, expectedManifestSha);
 	} finally {
 		harness.cleanup();
