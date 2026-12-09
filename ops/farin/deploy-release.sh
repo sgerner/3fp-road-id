@@ -192,7 +192,7 @@ verify_release_manifest_attestation() {
 	fi
 
 	local verify_output=''
-	manifest_bundle_file="$(mktemp)"
+	manifest_bundle_file="$(mktemp --suffix=.json)"
 	printf '%s\n' "$manifest_bundle" > "$manifest_bundle_file"
 	if ! verify_output="$(
 		gh attestation verify "$manifest_file" \
