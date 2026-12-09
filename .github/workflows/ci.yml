@@ -32,6 +32,19 @@ jobs:
           else
             git fetch --no-tags --filter=blob:none origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
           fi
+      - name: Warn when a pull request changes the Farin gatekeeper revision
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          revision() {
+            sed -n 's/^readonly gatekeeper_revision=\([0-9][0-9]*\)$/\1/p' | head -n 1
+          }
+          base_revision="$(git show "origin/${GITHUB_BASE_REF}:ops/farin/deploy-release.sh" | revision)"
+          head_revision="$(revision < ops/farin/deploy-release.sh)"
+          if [ "$base_revision" != "$head_revision" ]; then
+            printf '::warning file=ops/farin/deploy-release.sh::Gatekeeper revision changes from %s to %s. Before squash-merging, run install-deployer.sh --refresh-script with this exact file on Farin (see AGENTS.md); otherwise the merge deploy fails with Stale Farin gatekeeper.\n' "${base_revision:-none}" "${head_revision:-none}"
+          fi
       - name: Fetch prior commit for migration checks
         if: github.event_name == 'push'
         env:
@@ -660,6 +673,7 @@ jobs:
         run: |
           set -o pipefail
           ssh_output="$RUNNER_TEMP/farin-ssh/deploy-output.log"
+          ssh_status=0
           printf '%s\n%s\n%s\n%s\n' "$DEPLOY_REF" "$DEPLOY_SHA" "$MANIFEST_SHA256" "$MANIFEST_BUNDLE" | ssh -T \
             -i "$RUNNER_TEMP/farin-ssh/id_ed25519" \
             -o BatchMode=yes \
@@ -669,7 +683,13 @@ jobs:
             -o ConnectTimeout=15 \
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=65 \
-            3fp-deploy@45.142.194.24 | tee "$ssh_output"
+            3fp-deploy@45.142.194.24 2>&1 | tee "$ssh_output" || ssh_status=$?
+          if grep -Fq 'Stale Farin gatekeeper:' "$ssh_output"; then
+            printf '::error title=Stale Farin gatekeeper::Nothing was deployed. On Farin run the sudo install-deployer.sh --refresh-script command printed above, then re-run this job.\n'
+          fi
+          if ((ssh_status != 0)); then
+            exit "$ssh_status"
+          fi
           if grep -Fq "Deployed refs/heads/main at ${DEPLOY_SHA}." "$ssh_output" ||
             grep -Fq "Commit ${DEPLOY_SHA} is already deployed." "$ssh_output"; then
             printf 'deployed=true\n' >> "$GITHUB_OUTPUT"
