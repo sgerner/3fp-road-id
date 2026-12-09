@@ -13,6 +13,7 @@ import {
 	resolveBaseRef,
 	runCli
 } from '../../../scripts/check-supabase-migrations.mjs';
+import { withoutCiEventEnv } from './testSupport/ciEventEnv.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts/check-supabase-migrations.mjs');
@@ -93,11 +94,11 @@ test('repository baseline passes check-supabase-migrations in under one second',
 	// CI `tests` checks out `refs/remotes/pull/<n>/merge` (or a release tag) shallowly without
 	// fetching `origin/main` or `main`; fall back to `HEAD` there while using the default base ref
 	// whenever present.
-	const defaultBase = resolveBaseRef({ cwd: REPO_ROOT, env: process.env });
+	const defaultBase = resolveBaseRef({ cwd: REPO_ROOT, env: withoutCiEventEnv() });
 	const baseRef = defaultBase.ok ? defaultBase.ref : 'HEAD';
 
 	const start = performance.now();
-	const result = checkSupabaseMigrations({ cwd: REPO_ROOT, baseRef, env: process.env });
+	const result = checkSupabaseMigrations({ cwd: REPO_ROOT, baseRef, env: withoutCiEventEnv() });
 	const elapsedMs = performance.now() - start;
 
 	assert.equal(result.ok, true, result.errors.join('\n'));
