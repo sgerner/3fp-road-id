@@ -28,6 +28,7 @@ import {
 } from '../../../scripts/run-git-hook.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
+import { withoutCiEventEnv } from './testSupport/ciEventEnv.js';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const packageJsonPath = join(repoRoot, 'package.json');
@@ -1155,7 +1156,7 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 		const envHeadSha = runGit(['rev-parse', 'HEAD']);
 		const fixtureGitDir = runGit(['rev-parse', '--absolute-git-dir']);
 		const hookEnv = {
-			...process.env,
+			...withoutCiEventEnv(),
 			GIT_DIR: fixtureGitDir,
 			GIT_WORK_TREE: tempRoot,
 			GIT_INDEX_FILE: join(fixtureGitDir, 'index'),
@@ -1261,9 +1262,7 @@ function createPreCommitFixtureRepo(tempRoot) {
 
 test('runPreCommit validates the exact staged Git index snapshot without modifying the working tree', () => {
 	// CI push/PR event context points the migration check at commits the fixture repo lacks.
-	const ciEventKeys = ['GITHUB_EVENT_NAME', 'GITHUB_EVENT_BEFORE', 'GITHUB_BASE_REF'];
-	const savedCiEnv = ciEventKeys.map((key) => process.env[key]);
-	for (const key of ciEventKeys) delete process.env[key];
+	const ciSafeEnv = withoutCiEventEnv();
 	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-pre-commit-test-'));
 	try {
 		const fixtureRepo = createPreCommitFixtureRepo(tempRoot);
@@ -1293,6 +1292,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const modifiedSpecs = [];
 		const modifiedExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: makeRecordingRunner(modifiedSpecs)
 		});
 		assert.notEqual(modifiedExit, 0, 'broken staged blob fixed on disk must still fail');
@@ -1311,6 +1311,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const deletedSpecs = [];
 		const deletedExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: makeRecordingRunner(deletedSpecs)
 		});
 		assert.notEqual(deletedExit, 0, 'broken staged file deleted on disk must still fail');
@@ -1328,6 +1329,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const partialSpecs = [];
 		const partialExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: makeRecordingRunner(partialSpecs)
 		});
 		assert.equal(partialExit, 0, 'clean staged blob must pass despite unstaged broken edits');
@@ -1352,6 +1354,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const badMigrationSpecs = [];
 		const badMigrationExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: makeRecordingRunner(badMigrationSpecs)
 		});
 		assert.notEqual(badMigrationExit, 0, 'invalid staged migration deleted on disk must fail');
@@ -1386,6 +1389,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const validMigrationSpecs = [];
 		const validMigrationExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: makeRecordingRunner(validMigrationSpecs)
 		});
 		assert.equal(
@@ -1401,7 +1405,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		const defaultRunnerMigrationExit = runPreCommit({
 			cwd: fixtureRepo,
 			env: {
-				...process.env,
+				...ciSafeEnv,
 				GIT_DIR: fixtureGitDir,
 				GIT_PREFIX: '',
 				GIT_INDEX_FILE: join(fixtureGitDir, 'index')
@@ -1420,6 +1424,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 			() =>
 				runPreCommit({
 					cwd: fixtureRepo,
+					env: ciSafeEnv,
 					runCommand: (spec) => {
 						thrownSnapshotDir = spec.cwd;
 						assert.equal(existsSync(spec.cwd), true);
@@ -1456,6 +1461,7 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		let conflictRunnerCalled = false;
 		const conflictExit = runPreCommit({
 			cwd: fixtureRepo,
+			env: ciSafeEnv,
 			runCommand: () => {
 				conflictRunnerCalled = true;
 				return 0;
@@ -1464,11 +1470,6 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		assert.equal(conflictExit, 1, 'unmerged conflict entries must fail closed with exit code 1');
 		assert.equal(conflictRunnerCalled, false);
 	} finally {
-		ciEventKeys.forEach((key, index) => {
-			const value = savedCiEnv[index];
-			if (value === undefined) delete process.env[key];
-			else process.env[key] = value;
-		});
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 });
