@@ -1,0 +1,60 @@
+name: Production staleness
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-staleness
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PRODUCTION_URL: https://3fp.org
+      STALE_AFTER_SECONDS: '3600'
+    steps:
+      - name: Compare production revision with main
+        run: |
+          set -euo pipefail
+
+          production_revision="$(curl -fsS --retry 3 --retry-delay 5 --max-time 20 "${PRODUCTION_URL}/api/health" | jq -r '.revision // empty')"
+          if [ -z "$production_revision" ]; then
+            printf '::warning::%s/api/health did not report a revision; skipping the staleness check.\n' "$PRODUCTION_URL"
+            exit 0
+          fi
+
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')"
+          main_date="$(gh api "repos/${GH_REPO}/commits/main" --jq '.commit.committer.date')"
+          main_age_seconds=$(($(date -u +%s) - $(date -u -d "$main_date" +%s)))
+          printf 'production=%s main=%s main_age_seconds=%s\n' "$production_revision" "$main_sha" "$main_age_seconds"
+
+          gh label create production-stale --color D93F0B --description 'Production is behind main' --force
+          issue_number="$(gh issue list --label production-stale --state open --limit 1 --json number --jq '.[0].number // empty')"
+
+          if [ "$production_revision" = "$main_sha" ]; then
+            if [ -n "$issue_number" ]; then
+              gh issue close "$issue_number" --comment "Production is back in sync with main at ${main_sha}."
+            fi
+            exit 0
+          fi
+
+          if [ "$main_age_seconds" -lt "$STALE_AFTER_SECONDS" ]; then
+            printf 'main is newer than production but only %s seconds old; waiting for the deploy.\n' "$main_age_seconds"
+            exit 0
+          fi
+
+          body="$(printf 'Production runs %s but main is at %s (committed %s).\nProduction URL: %s\nRun: %s/%s/actions/runs/%s\n' \
+            "$production_revision" "$main_sha" "$main_date" "$PRODUCTION_URL" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID")"
+          if [ -z "$issue_number" ]; then
+            gh issue create --label production-stale --title 'production is stale' --body "$body"
+          elif ! gh issue view "$issue_number" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")' | grep -Fq "$main_sha"; then
+            gh issue comment "$issue_number" --body "$body"
+          fi

@@ -60,6 +60,8 @@ LABEL org.opencontainers.image.created="${BUILD_CREATED}"
 LABEL org.opencontainers.image.base.name="docker.io/library/node:24-bookworm-slim"
 LABEL org.opencontainers.image.base.digest="sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f"
 LABEL org.3fp.release.manifest_sha256="${MANIFEST_SHA256}"
+# Exposed by /api/health as `revision` so production staleness can be checked.
+ENV GIT_COMMIT=${GIT_COMMIT}
 
 USER node
 
