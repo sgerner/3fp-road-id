@@ -1529,6 +1529,7 @@ test('CI workflow opens a main-red issue on main failures and closes it after a 
 	);
 	assert.match(resolveSection, /^ {4}needs: \[deploy-farin\]\s*$/m);
 	assert.match(resolveSection, /gh issue close "\$issue_number"/);
+	assert.match(resolveSection, /\[ "\$main_sha" != "\$COMMIT_SHA" \]/);
 
 	for (const [jobName, section] of [
 		['notify-failure', notifySection],
