@@ -3288,6 +3288,69 @@ test('deploy passes verified MANIFEST_SHA256 to docker compose build web and ver
 	}
 });
 
+test('gatekeeper fails fast when its revision differs from the target commit and allows post-checkout-only changes', async () => {
+	const harness = createDeployHarness();
+	try {
+		const scriptFile = path.join(harness.originWorkDir, 'ops/farin/deploy-release.sh');
+		const original = fs.readFileSync(scriptFile, 'utf8');
+		assert.match(original, /^readonly gatekeeper_revision=1$/m);
+
+		// Changing only post-checkout code keeps the revision and still deploys.
+		fs.writeFileSync(
+			scriptFile,
+			original.replace(
+				'run_post_checkout() {\n',
+				'run_post_checkout() {\n\t: post-checkout-only change\n'
+			)
+		);
+		const postCheckoutOnly = harness.pushOriginCommit({ version: 'v2-post-checkout' });
+		const deployed = await harness.runDeploy({ sha: postCheckoutOnly });
+		assert.equal(deployed.code, 0, deployed.stderr);
+		assert.equal(harness.readStoredCommit(), postCheckoutOnly);
+
+		// Bumping the revision makes the installed (old) gatekeeper refuse before touching anything.
+		const bumped = fs
+			.readFileSync(scriptFile, 'utf8')
+			.replace('readonly gatekeeper_revision=1', 'readonly gatekeeper_revision=2');
+		fs.writeFileSync(scriptFile, bumped);
+		const staleCommit = harness.pushOriginCommit({ version: 'v3-gatekeeper' });
+		const upCountBefore = harness.readMockState().upCount;
+		const stale = await harness.runDeploy({ sha: staleCommit });
+		assert.equal(stale.code, 3);
+		assert.match(
+			stale.stderr,
+			/Stale Farin gatekeeper: .* is revision 1 but commit .* requires revision 2\./
+		);
+		assert.match(stale.stderr, /Nothing was deployed\./);
+		assert.match(
+			stale.stderr,
+			/sudo \/opt\/3fp-farin-release\/ops\/farin\/install-deployer\.sh --refresh-script \S+deploy-release\.next\.sh/
+		);
+		assert.equal(harness.readCheckoutHead(), postCheckoutOnly);
+		assert.equal(harness.readStoredCommit(), postCheckoutOnly);
+		assert.equal(harness.readMockState().upCount, upCountBefore);
+		assert.equal(
+			fs.readFileSync(path.join(harness.stateDir, 'deploy-release.next.sh'), 'utf8'),
+			bumped,
+			'staged refresh script must be the target commit file'
+		);
+
+		// A refreshed gatekeeper (the staged script) deploys the commit.
+		const refreshed = harness.createSandboxScript({ healthPollSeconds: 0.06 });
+		fs.writeFileSync(
+			refreshed,
+			fs
+				.readFileSync(refreshed, 'utf8')
+				.replace('readonly gatekeeper_revision=1', 'readonly gatekeeper_revision=2')
+		);
+		const refreshedDeploy = await harness.runDeploy({ sha: staleCommit, scriptPath: refreshed });
+		assert.equal(refreshedDeploy.code, 0, refreshedDeploy.stderr);
+		assert.equal(harness.readStoredCommit(), staleCommit);
+	} finally {
+		harness.cleanup();
+	}
+});
+
 test('gatekeeper rejects manifest digest mismatch and failed attestation before checkout or container changes', async () => {
 	const harness = createDeployHarness({
 		ghBehavior: {

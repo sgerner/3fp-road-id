@@ -175,6 +175,8 @@ sudo flock -n /run/lock/3fp-farin-release-deploy.lock \
   /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script /path/to/verified/deploy-release.sh
 ```
 
+A pull request that changes gatekeeper-stage code in `deploy-release.sh` must bump `readonly gatekeeper_revision` (`src/lib/server/farinDeploy.test.js` pins the gatekeeper functions and fails until it is bumped) and the installed gatekeeper refreshed from that exact file before the squash-merge. CI warns on pull requests that change the revision. If the installed gatekeeper is stale, it exits `3` after attestation verification without touching `/opt/3fp-farin-release` or any container, prints `Stale Farin gatekeeper:` with the exact `install-deployer.sh --refresh-script /var/lib/3fp-farin-release-deploy/deploy-release.next.sh` command (the staged target-commit script), and `deploy-farin` annotates the failure; re-run the job after refreshing.
+
 Verify workflow, release manifest builder, Supabase Auth email templates/Compose overrides, proxy/header coordination, and deployment script changes locally (requires `shellcheck`—for example `brew install shellcheck` on macOS or `sudo apt-get install shellcheck` on Ubuntu/Debian—plus Docker with `docker compose` and `docker buildx`):
 
 ```sh

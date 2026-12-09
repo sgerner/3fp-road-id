@@ -27,6 +27,10 @@ readonly attestation_repo='sgerner/3fp-road-id'
 readonly attestation_signer_workflow='sgerner/3fp-road-id/.github/workflows/ci.yml'
 readonly manifest_schema='3fp.farin.release-manifest.v1'
 readonly manifest_bundle_limit=65536
+# Bump whenever gatekeeper-stage code changes (the functions pinned by
+# src/lib/server/farinDeploy.test.js). The installed /usr/local/sbin/deploy-3fp-release
+# then refuses commits whose revision differs until it is refreshed.
+readonly gatekeeper_revision=1
 
 target_commit=''
 previous_commit=''
@@ -211,6 +215,29 @@ verify_release_manifest_attestation() {
 	fi
 
 	cleanup_manifest_file
+}
+
+verify_gatekeeper_is_current() {
+	local commit="$1"
+	local target_revision=''
+	local staged_script="$state_directory/deploy-release.next.sh"
+	target_revision="$(
+		git -C "$repository_path" show "${commit}:ops/farin/deploy-release.sh" |
+			sed -n 's/^readonly gatekeeper_revision=\([0-9][0-9]*\)$/\1/p' |
+			head -n 1
+	)"
+	if [[ "${target_revision:-0}" == "$gatekeeper_revision" ]]; then
+		return 0
+	fi
+
+	install -d -m 0755 "$state_directory"
+	git -C "$repository_path" show "${commit}:ops/farin/deploy-release.sh" > "$staged_script"
+	chmod 0600 "$staged_script"
+	printf 'Stale Farin gatekeeper: installed /usr/local/sbin/deploy-3fp-release is revision %s but commit %s requires revision %s.\n' \
+		"$gatekeeper_revision" "$commit" "${target_revision:-0}" >&2
+	printf 'Nothing was deployed. Refresh the gatekeeper, then re-run the deploy:\n' >&2
+	printf '  sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script %s\n' "$staged_script" >&2
+	exit 3
 }
 
 prune_docker_artifacts() {
@@ -944,6 +971,7 @@ run_gatekeeper() {
 	fi
 
 	verify_release_manifest_attestation "$expected_commit" "$expected_manifest_sha256" "$manifest_bundle"
+	verify_gatekeeper_is_current "$expected_commit"
 
 	target_commit="$expected_commit"
 	checkout_modified=true

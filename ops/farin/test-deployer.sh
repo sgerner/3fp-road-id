@@ -55,6 +55,9 @@ run_static_checks() {
 	grep -Fq 'readonly lock_wait_seconds=1800' "$repo_root/ops/farin/deploy-release.sh" ||
 		fail 'ops/farin/deploy-release.sh must set readonly lock_wait_seconds=1800'
 
+	grep -Eq '^readonly gatekeeper_revision=[0-9]+$' "$repo_root/ops/farin/deploy-release.sh" ||
+		fail 'ops/farin/deploy-release.sh must set readonly gatekeeper_revision=<integer>'
+
 	if [[ "$EUID" -ne 0 ]]; then
 		local non_root_err=''
 		local non_root_rc=0

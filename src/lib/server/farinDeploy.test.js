@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
 	cpSync,
@@ -1369,6 +1370,16 @@ fi
 		const failedRun = runWorkflowSteps('Deployment health check failed', 1);
 		assert.equal(failedRun.deployRes.status, 1);
 		assert.equal(failedRun.outputText, '');
+
+		// 5. A stale installed gatekeeper (exit 3) fails the job with a clear annotation.
+		const staleRun = runWorkflowSteps(
+			`Stale Farin gatekeeper: installed /usr/local/sbin/deploy-3fp-release is revision 1 but commit ${sampleSha} requires revision 2.`,
+			3
+		);
+		assert.equal(staleRun.deployRes.status, 3);
+		assert.equal(staleRun.outputText, '');
+		assert.match(staleRun.deployRes.stdout, /::error title=Stale Farin gatekeeper::/);
+		assert.match(staleRun.deployRes.stdout, /install-deployer\.sh --refresh-script/);
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
@@ -1546,4 +1557,59 @@ test('CI workflow opens a main-red issue on main failures and closes it after a 
 	}
 	assert.doesNotMatch(ciYaml.slice(0, ciYaml.indexOf('\njobs:\n')), /issues:/);
 	assert.equal(ciYaml.match(/^ {6}issues: write\s*$/gm)?.length, 2);
+});
+
+// The installed /usr/local/sbin/deploy-3fp-release only refreshes when an operator runs
+// install-deployer.sh, so gatekeeper-stage edits must bump `readonly gatekeeper_revision`
+// (making a stale installed copy fail fast) and be re-pinned here.
+const GATEKEEPER_PIN = {
+	revision: 1,
+	sha256: '10c8ca409ac5ac2f0345de2de867e05b0d472f2f45e52d85715c889c3109740f'
+};
+
+test('gatekeeper-stage code changes bump gatekeeper_revision and update the pin', () => {
+	const script = readFileSync(deployScriptPath, 'utf8');
+	const gatekeeperFunctions = [
+		'validate_deploy_ref_and_commit',
+		'validate_deploy_inputs',
+		'acquire_deploy_lock',
+		'cleanup_manifest_file',
+		'sha256_stdin',
+		'verify_release_manifest_attestation',
+		'verify_gatekeeper_is_current',
+		'run_gatekeeper'
+	];
+	const gatekeeperConstants = [
+		'repository_url',
+		'repository_path',
+		'state_directory',
+		'state_file',
+		'lock_wait_seconds',
+		'attestation_repo',
+		'attestation_signer_workflow',
+		'manifest_schema',
+		'manifest_bundle_limit'
+	];
+	const parts = gatekeeperConstants.map((name) => {
+		const match = script.match(new RegExp(`^readonly ${name}=.*$`, 'm'));
+		assert.ok(match, `Expected readonly ${name} in deploy-release.sh`);
+		return match[0];
+	});
+	for (const name of gatekeeperFunctions) {
+		const match = script.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm'));
+		assert.ok(match, `Expected function ${name} in deploy-release.sh`);
+		parts.push(match[0]);
+	}
+	const dispatch = script.match(/^if \[\[ \$# -eq 0 \]\]; then\n[\s\S]*$/m);
+	assert.ok(dispatch, 'Expected gatekeeper dispatch block in deploy-release.sh');
+	parts.push(dispatch[0]);
+	const sha256 = createHash('sha256').update(parts.join('\n')).digest('hex');
+
+	const revision = script.match(/^readonly gatekeeper_revision=(\d+)$/m);
+	assert.ok(revision, 'Expected readonly gatekeeper_revision=<integer> in deploy-release.sh');
+	assert.ok(
+		Number(revision[1]) === GATEKEEPER_PIN.revision && sha256 === GATEKEEPER_PIN.sha256,
+		`Gatekeeper-stage code changed. Bump readonly gatekeeper_revision in ops/farin/deploy-release.sh and set GATEKEEPER_PIN to { revision: <new revision>, sha256: '${sha256}' }. ` +
+			'Before squash-merging, run install-deployer.sh --refresh-script with the PR file on Farin.'
+	);
 });
