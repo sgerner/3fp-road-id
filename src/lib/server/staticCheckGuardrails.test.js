@@ -39,7 +39,7 @@ const dockerignorePath = join(repoRoot, '.dockerignore');
 const tsconfigPath = join(repoRoot, 'tsconfig.json');
 const eslintConfigPath = join(repoRoot, 'eslint.config.js');
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
-const agentsDocPath = join(repoRoot, 'AGENTS.md');
+const checksDocPath = join(repoRoot, 'docs/development/checks.md');
 const preCommitHookPath = join(repoRoot, '.githooks/pre-commit');
 const prePushHookPath = join(repoRoot, '.githooks/pre-push');
 const setupGitHooksPath = join(repoRoot, 'scripts/setup-git-hooks.mjs');
@@ -128,7 +128,7 @@ const EXPECTED_VERIFY_RESTORE_KEYS = [
  *   tsconfigSource: string;
  *   eslintConfigSource: string;
  *   ciWorkflowSource: string;
- *   agentsDocSource: string;
+ *   checksDocSource: string;
  *   preCommitHookSource: string;
  *   prePushHookSource: string;
  *   setupGitHooksSource: string;
@@ -156,7 +156,7 @@ function loadBaselineFixture() {
 		tsconfigSource: readFileSync(tsconfigPath, 'utf8'),
 		eslintConfigSource: readFileSync(eslintConfigPath, 'utf8'),
 		ciWorkflowSource: readFileSync(ciWorkflowPath, 'utf8'),
-		agentsDocSource: readFileSync(agentsDocPath, 'utf8'),
+		checksDocSource: readFileSync(checksDocPath, 'utf8'),
 		preCommitHookSource: readFileSync(preCommitHookPath, 'utf8'),
 		prePushHookSource: readFileSync(prePushHookPath, 'utf8'),
 		setupGitHooksSource: readFileSync(setupGitHooksPath, 'utf8'),
@@ -184,7 +184,7 @@ function cloneFixture(base) {
 		tsconfigSource: base.tsconfigSource,
 		eslintConfigSource: base.eslintConfigSource,
 		ciWorkflowSource: base.ciWorkflowSource,
-		agentsDocSource: base.agentsDocSource,
+		checksDocSource: base.checksDocSource,
 		preCommitHookSource: base.preCommitHookSource,
 		prePushHookSource: base.prePushHookSource,
 		setupGitHooksSource: base.setupGitHooksSource,
@@ -205,7 +205,7 @@ function parseHeapLimitMb(command) {
 }
 
 /**
- * Validates all static check heap, CLI path, warning, tsconfig, CI, and AGENTS.md guardrails.
+ * Validates all static check heap, CLI path, warning, tsconfig, CI, and docs/development/checks.md guardrails.
  * @param {GuardrailFixture} fixture
  * @returns {string[]}
  */
@@ -221,7 +221,7 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		tsconfigSource,
 		eslintConfigSource,
 		ciWorkflowSource,
-		agentsDocSource,
+		checksDocSource,
 		preCommitHookSource,
 		prePushHookSource,
 		setupGitHooksSource,
@@ -460,10 +460,8 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		);
 	}
 
-	const agentsLines = agentsDocSource.split(/\r?\n/);
-	const checksBullet = agentsLines[15] ?? '';
+	const checksBullet = checksDocSource;
 	if (
-		!checksBullet.startsWith('- Before committing code changes,') ||
 		!checksBullet.includes('`check`') ||
 		!checksBullet.includes('`check:ci`') ||
 		!checksBullet.includes('`check:watch`') ||
@@ -473,12 +471,12 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		!checksBullet.includes('Node 24')
 	) {
 		violations.push(
-			'Expected AGENTS.md:L16 to document 4,096 MiB (--max-old-space-size=4096) V8 heap limits for check, check:ci, check:watch, and lint:svelte on Node 24'
+			'Expected docs/development/checks.md to document 4,096 MiB (--max-old-space-size=4096) V8 heap limits for check, check:ci, check:watch, and lint:svelte on Node 24'
 		);
 	}
 	if (!checksBullet.includes('.githooks') || !checksBullet.includes('core.hooksPath')) {
 		violations.push(
-			'Expected AGENTS.md:L16 to document tracked .githooks and local core.hooksPath configuration'
+			'Expected docs/development/checks.md to document tracked .githooks and local core.hooksPath configuration'
 		);
 	}
 
@@ -558,13 +556,13 @@ function collectStaticCheckGuardrailViolations(fixture) {
 	return violations;
 }
 
-test('Svelte static check scripts, tsconfig, CI verify workflow, and AGENTS.md enforce 4,096 MiB V8 heap and strict warning guardrails', () => {
+test('Svelte static check scripts, tsconfig, CI verify workflow, and docs/development/checks.md enforce 4,096 MiB V8 heap and strict warning guardrails', () => {
 	const baseline = loadBaselineFixture();
 	const violations = collectStaticCheckGuardrailViolations(baseline);
 	assert.deepEqual(violations, [], violations.join('\n'));
 });
 
-test('guardrail validator rejects simulated removal or weakening of heap flags, CLI paths, warning flags, tsconfig strictness, or CI/AGENTS parity', () => {
+test('guardrail validator rejects simulated removal or weakening of heap flags, CLI paths, warning flags, tsconfig strictness, or CI/checks doc parity', () => {
 	const baseline = loadBaselineFixture();
 
 	/** @type {Array<{ name: string; mutate: (fixture: GuardrailFixture) => void; expectedPattern: RegExp }>} */
@@ -712,11 +710,11 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			expectedPattern: /compilerOptions\.checkJs to remain true/
 		},
 		{
-			name: 'removing 4,096 MiB V8 heap limit documentation from AGENTS.md:L16',
+			name: 'removing 4,096 MiB V8 heap limit documentation from docs/development/checks.md',
 			mutate: (f) => {
-				f.agentsDocSource = f.agentsDocSource.replace('--max-old-space-size=4096', '');
+				f.checksDocSource = f.checksDocSource.replace('--max-old-space-size=4096', '');
 			},
-			expectedPattern: /AGENTS\.md:L16 to document 4,096 MiB/
+			expectedPattern: /docs\/development\/checks\.md to document 4,096 MiB/
 		},
 		{
 			name: 'removing binary asset globs from .prettierignore',
@@ -803,13 +801,13 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			expectedPattern: /Expected scripts\/run-git-hook\.mjs to enforce Prettier --ignore-unknown/
 		},
 		{
-			name: 'removing .githooks documentation from AGENTS.md:L16',
+			name: 'removing .githooks documentation from docs/development/checks.md',
 			mutate: (f) => {
-				f.agentsDocSource = f.agentsDocSource
+				f.checksDocSource = f.checksDocSource
 					.replaceAll('.githooks', '')
 					.replaceAll('core.hooksPath', '');
 			},
-			expectedPattern: /Expected AGENTS\.md:L16 to document tracked \.githooks/
+			expectedPattern: /Expected docs\/development\/checks\.md to document tracked \.githooks/
 		},
 		{
 			name: 'unpinning an external action in .github/workflows/ci.yml',

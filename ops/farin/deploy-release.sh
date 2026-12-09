@@ -722,7 +722,7 @@ run_public_verification_with_retries() {
 			health_sleep_pid=''
 		fi
 	done
-	printf '%s failed after %d attempts. Leaving 3fp-web running without rollback or advancing last-successful-commit; inspect Caddy (/root/wazi2/ops/Caddyfile) and Cloudflare edge routing.\n' \
+	printf '%s failed after %d attempts. Leaving 3fp-web running without rollback or advancing last-successful-commit; inspect Caddy (/root/wazi2/ops/caddy-config/Caddyfile) and Cloudflare edge routing.\n' \
 		"$label" "$public_verify_attempts" >&2 || true
 	return 1
 }
@@ -1099,7 +1099,7 @@ run_post_checkout() {
 		checkout_modified=false
 		build_started=false
 		rollback_tag_pinned=false
-		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2 || true
+		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/caddy-config/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2 || true
 		exit 1
 	fi
 

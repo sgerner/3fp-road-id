@@ -728,7 +728,7 @@ jobs:
                 sleep "$retry_delay_seconds"
               fi
             done
-            printf '%s failed after %d attempts. Leaving 3fp-web running without rollback; inspect Caddy (/root/wazi2/ops/Caddyfile) and Cloudflare edge routing.\n' \
+            printf '%s failed after %d attempts. Leaving 3fp-web running without rollback; inspect Caddy (/root/wazi2/ops/caddy-config/Caddyfile) and Cloudflare edge routing.\n' \
               "$label" "$max_attempts" >&2
             return 1
           }

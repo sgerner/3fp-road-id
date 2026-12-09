@@ -717,7 +717,7 @@ PY
 	dup_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v3_sha" "$v3_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || dup_rc=$?
 	assert_eq "$dup_rc" '1' 'duplicate permissions-policy exit code'
 	assert_contains "$dup_err" 'Duplicate permissions-policy headers' 'duplicate permissions-policy remediation message'
-	assert_contains "$dup_err" '/root/wazi2/ops/Caddyfile' 'duplicate permissions-policy Caddyfile path'
+	assert_contains "$dup_err" '/root/wazi2/ops/caddy-config/Caddyfile' 'duplicate permissions-policy Caddyfile path'
 	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
 		fail 'duplicate permissions-policy must not roll back 3fp-web image'
 	fi
