@@ -3108,6 +3108,41 @@ test('Playwright 320x256 keyboard regression keeps focused pin visible and unobs
 				`${modeLabel}: restored inline focused pin must not be obscured after Clear at 320x256: ${JSON.stringify(inlineRestored)}`
 			);
 
+			// Pressing Clear while the selection's animated pan is still in flight (at any point of its
+			// 250ms ease-out) must not let that pan finish at a destination aimed at the old sticky sheet.
+			for (const clearDelayMs of [0, 40, 80, 120, 160, 200]) {
+				await kbPage.keyboard.press('Enter');
+				await kbPage.waitForTimeout(clearDelayMs);
+				await kbPage.keyboard.press('Tab');
+				await kbPage.keyboard.press('Enter');
+				await kbPage.waitForFunction(
+					() =>
+						!document.querySelector('.leaflet-pan-anim') &&
+						document.activeElement?.classList.contains('map-pin-btn') &&
+						document.activeElement.getAttribute('aria-pressed') === 'false'
+				);
+				const rapidClear = await kbPage.evaluate(() => {
+					const active = document.activeElement;
+					const pr = active instanceof HTMLElement ? active.getBoundingClientRect() : null;
+					const hitEl = pr
+						? document.elementFromPoint(
+								Math.round(pr.left + pr.width / 2),
+								Math.round(pr.top + pr.height / 2)
+							)
+						: null;
+					return {
+						pin: pr ? { top: pr.top, bottom: pr.bottom } : null,
+						hit: hitEl ? `${hitEl.tagName}.${hitEl.className}` : null,
+						unobstructedHit: Boolean(hitEl && active && active.contains(hitEl))
+					};
+				});
+				assert.equal(
+					rapidClear.unobstructedHit,
+					true,
+					`${modeLabel}: inline pin must stay unobstructed when Clear follows selection by ${clearDelayMs}ms: ${JSON.stringify(rapidClear)}`
+				);
+			}
+
 			await kbPage.keyboard.press('Escape');
 			const inlineSkipAfterClear = await kbPage.evaluate(() => document.activeElement?.id ?? '');
 			assert.match(inlineSkipAfterClear, /-after-map$/);

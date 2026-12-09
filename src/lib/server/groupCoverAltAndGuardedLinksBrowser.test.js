@@ -604,7 +604,9 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		const deadLinksCount = await page.locator('a[href="/groups/hidden-spokes"]').count();
 		assert.equal(deadLinksCount, 0, 'expected zero dead /groups/hidden-spokes links');
 
-		const hashAnchorsCount = await page.locator('a[href="#"]').count();
+		// Leaflet's lazily mounted zoom controls are role="button" anchors with href="#", so they appear
+		// whenever the map chunk finishes loading. Only non-Leaflet anchors can be fallback CTA links.
+		const hashAnchorsCount = await page.locator('a[href="#"]:not(.leaflet-container a)').count();
 		assert.equal(hashAnchorsCount, 0, 'expected zero href="#" fallback CTA anchors');
 
 		const presenceInitialAlt = await page.inputValue('input[name="cover_photo_alt"]');
