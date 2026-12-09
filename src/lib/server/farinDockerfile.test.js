@@ -143,8 +143,8 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 
 	const buildLines = buildStage.lines;
 	assert.ok(
-		!buildLines.some((line) => /^ARG\s+(?:GIT_COMMIT|BUILD_CREATED)\b/i.test(line)),
-		'Build stage must not declare commit/timestamp ARGs that would bust npm ci or npm run build cache'
+		!buildLines.some((line) => /^ARG\s+(?:GIT_COMMIT|BUILD_CREATED|MANIFEST_SHA256)\b/i.test(line)),
+		'Build stage must not declare commit/timestamp/manifest ARGs that would bust npm ci or npm run build cache'
 	);
 
 	const copyNormalizedManifestIndex = buildLines.findIndex(
@@ -335,6 +335,7 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 	);
 	const gitCommitArgIndex = runtimeLines.indexOf('ARG GIT_COMMIT=unknown');
 	const buildCreatedArgIndex = runtimeLines.indexOf('ARG BUILD_CREATED=unknown');
+	const manifestShaArgIndex = runtimeLines.indexOf('ARG MANIFEST_SHA256=unknown');
 	assert.ok(
 		gitCommitArgIndex > lastCopyIndex,
 		'Expected ARG GIT_COMMIT=unknown after COPY --from=build to preserve cached layers'
@@ -342,6 +343,10 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 	assert.ok(
 		buildCreatedArgIndex > lastCopyIndex,
 		'Expected ARG BUILD_CREATED=unknown after COPY --from=build to preserve cached layers'
+	);
+	assert.ok(
+		manifestShaArgIndex > lastCopyIndex,
+		'Expected ARG MANIFEST_SHA256=unknown after COPY --from=build to preserve cached layers'
 	);
 
 	/** @type {Map<string, { value: string; index: number }>} */
@@ -360,7 +365,8 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 		'org.opencontainers.image.revision': '${GIT_COMMIT}',
 		'org.opencontainers.image.created': '${BUILD_CREATED}',
 		'org.opencontainers.image.base.name': 'docker.io/library/node:24-bookworm-slim',
-		'org.opencontainers.image.base.digest': runtimeStage.digest
+		'org.opencontainers.image.base.digest': runtimeStage.digest,
+		'org.3fp.release.manifest_sha256': '${MANIFEST_SHA256}'
 	};
 	for (const [key, expectedValue] of Object.entries(expectedOciLabels)) {
 		const entry = runtimeLabels.get(key);
@@ -375,6 +381,7 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 	assert.match(composeYaml, /^\s+PUBLIC_ENV_SHA256:\s*\$\{PUBLIC_ENV_SHA256:-unknown\}$/m);
 	assert.match(composeYaml, /^\s+GIT_COMMIT:\s*\$\{GIT_COMMIT:-unknown\}$/m);
 	assert.match(composeYaml, /^\s+BUILD_CREATED:\s*\$\{BUILD_CREATED:-unknown\}$/m);
+	assert.match(composeYaml, /^\s+MANIFEST_SHA256:\s*\$\{MANIFEST_SHA256:-unknown\}$/m);
 	assert.match(
 		composeYaml,
 		/^\s+env_file:\s*\n\s+-\s+\/etc\/3fp\/build\.env\s*\n\s+-\s+\/etc\/3fp\/production\.env$/m

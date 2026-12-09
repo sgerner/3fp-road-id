@@ -23,6 +23,10 @@ readonly candidate_service_name='web-candidate'
 readonly rollback_image_name='3fp-road-id:rollback'
 readonly build_env_file=/etc/3fp/build.env
 readonly production_env_file=/etc/3fp/production.env
+readonly attestation_repo='sgerner/3fp-road-id'
+readonly attestation_signer_workflow='sgerner/3fp-road-id/.github/workflows/ci.yml'
+readonly manifest_schema='3fp.farin.release-manifest.v1'
+readonly manifest_bundle_limit=65536
 
 target_commit=''
 previous_commit=''
@@ -33,6 +37,8 @@ candidate_container_id=''
 had_previous_state_file=false
 state_tmp=''
 health_headers=''
+manifest_file=''
+manifest_bundle_file=''
 checkout_modified=false
 rollback_tag_pinned=false
 build_started=false
@@ -48,7 +54,7 @@ compose=(
 	-f "$compose_file"
 )
 
-validate_deploy_inputs() {
+validate_deploy_ref_and_commit() {
 	local ref="$1"
 	local commit="$2"
 	case "$ref" in
@@ -64,6 +70,17 @@ validate_deploy_inputs() {
 	fi
 	if [[ ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then
 		printf 'Rejected deployment commit.\n' >&2
+		exit 2
+	fi
+}
+
+validate_deploy_inputs() {
+	local ref="$1"
+	local commit="$2"
+	local manifest_sha256="${3:-}"
+	validate_deploy_ref_and_commit "$ref" "$commit"
+	if [[ ! "$manifest_sha256" =~ ^[a-f0-9]{64}$ ]]; then
+		printf 'Rejected deployment manifest digest.\n' >&2
 		exit 2
 	fi
 }
@@ -89,6 +106,111 @@ cleanup_health_headers() {
 		rm -f -- "$health_headers" >/dev/null 2>&1 || true
 		health_headers=''
 	fi
+}
+
+cleanup_manifest_file() {
+	if [[ -n "$manifest_file" ]]; then
+		rm -f -- "$manifest_file" >/dev/null 2>&1 || true
+		manifest_file=''
+	fi
+	if [[ -n "$manifest_bundle_file" ]]; then
+		rm -f -- "$manifest_bundle_file" >/dev/null 2>&1 || true
+		manifest_bundle_file=''
+	fi
+}
+
+sha256_stdin() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | awk '{print $1}'
+	else
+		shasum -a 256 | awk '{print $1}'
+	fi
+}
+
+verify_release_manifest_attestation() {
+	local commit="$1"
+	local expected_manifest_sha256="$2"
+	local manifest_bundle="$3"
+
+	if ! command -v gh >/dev/null 2>&1; then
+		printf 'GitHub CLI (gh) is required on Farin to verify release manifest attestations.\n' >&2
+		exit 1
+	fi
+
+	local tree_sha=''
+	tree_sha="$(git -C "$repository_path" rev-parse --verify --quiet "${commit}^{tree}" 2>/dev/null || true)"
+	if [[ ! "$tree_sha" =~ ^[a-f0-9]{40}$ ]]; then
+		printf 'Failed to resolve Git tree for commit %s.\n' "$commit" >&2
+		exit 1
+	fi
+
+	local rel_path blob_sha
+	local dockerfile_sha=''
+	local compose_sha=''
+	local deploy_script_sha=''
+	local package_lock_sha=''
+	for rel_path in \
+		'ops/farin/Dockerfile' \
+		'ops/farin/compose.yaml' \
+		'ops/farin/deploy-release.sh' \
+		'package-lock.json'; do
+		if ! git -C "$repository_path" cat-file -e "${commit}:${rel_path}" 2>/dev/null; then
+			printf 'Required release manifest file %s is missing from commit %s.\n' "$rel_path" "$commit" >&2
+			exit 1
+		fi
+		blob_sha="$(git -C "$repository_path" show "${commit}:${rel_path}" | sha256_stdin)"
+		if [[ ! "$blob_sha" =~ ^[a-f0-9]{64}$ ]]; then
+			printf 'Failed to hash %s from commit %s.\n' "$rel_path" "$commit" >&2
+			exit 1
+		fi
+		case "$rel_path" in
+			'ops/farin/Dockerfile') dockerfile_sha="$blob_sha" ;;
+			'ops/farin/compose.yaml') compose_sha="$blob_sha" ;;
+			'ops/farin/deploy-release.sh') deploy_script_sha="$blob_sha" ;;
+			'package-lock.json') package_lock_sha="$blob_sha" ;;
+		esac
+	done
+
+	manifest_file="$(mktemp)"
+	printf '{"commit":"%s","files":{"ops/farin/Dockerfile":"%s","ops/farin/compose.yaml":"%s","ops/farin/deploy-release.sh":"%s","package-lock.json":"%s"},"repository":"%s","schema":"%s","tree":"%s"}\n' \
+		"$commit" \
+		"$dockerfile_sha" \
+		"$compose_sha" \
+		"$deploy_script_sha" \
+		"$package_lock_sha" \
+		"$attestation_repo" \
+		"$manifest_schema" \
+		"$tree_sha" > "$manifest_file"
+
+	local computed_manifest_sha256=''
+	computed_manifest_sha256="$(sha256_stdin < "$manifest_file")"
+	if [[ "$computed_manifest_sha256" != "$expected_manifest_sha256" ]]; then
+		printf 'Release manifest digest mismatch for commit %s (expected %s, computed %s).\n' \
+			"$commit" "$expected_manifest_sha256" "$computed_manifest_sha256" >&2
+		cleanup_manifest_file
+		exit 1
+	fi
+
+	local verify_output=''
+	manifest_bundle_file="$(mktemp)"
+	printf '%s\n' "$manifest_bundle" > "$manifest_bundle_file"
+	if ! verify_output="$(
+		gh attestation verify "$manifest_file" \
+			--bundle "$manifest_bundle_file" \
+			--repo "$attestation_repo" \
+			--signer-workflow "$attestation_signer_workflow" \
+			--source-ref refs/heads/main \
+			--source-digest "$commit" 2>&1
+	)"; then
+		if [[ -n "$verify_output" ]]; then
+			printf '%s\n' "$verify_output" >&2
+		fi
+		printf 'Release manifest attestation verification failed for commit %s.\n' "$commit" >&2
+		cleanup_manifest_file
+		exit 1
+	fi
+
+	cleanup_manifest_file
 }
 
 prune_docker_artifacts() {
@@ -605,6 +727,7 @@ rollback() {
 
 	stop_health_sleep
 	cleanup_health_headers
+	cleanup_manifest_file
 	cleanup_candidate_container
 	docker image rm "$candidate_image_name" >/dev/null 2>&1 || true
 	exec </dev/null
@@ -696,6 +819,7 @@ on_exit() {
 
 	stop_health_sleep
 	cleanup_health_headers
+	cleanup_manifest_file
 	if [[ "$deploy_succeeded" == 'true' ]]; then
 		exit "$exit_code"
 	fi
@@ -726,6 +850,7 @@ on_signal() {
 
 	stop_health_sleep
 	cleanup_health_headers
+	cleanup_manifest_file
 	if [[ "$deploy_succeeded" == 'true' ]]; then
 		exit 0
 	fi
@@ -756,11 +881,22 @@ trap 'on_signal TERM 143' TERM
 run_gatekeeper() {
 	local deploy_ref=''
 	local expected_commit=''
+	local expected_manifest_sha256=''
+	local manifest_bundle=''
+	local bundle_read=false
 	local fetched_commit=''
 	IFS= read -r deploy_ref || true
 	IFS= read -r expected_commit || true
+	IFS= read -r expected_manifest_sha256 || true
+	if LC_ALL=C IFS= read -r -n "$((manifest_bundle_limit + 1))" manifest_bundle; then
+		bundle_read=true
+	fi
 	exec </dev/null
-	validate_deploy_inputs "$deploy_ref" "$expected_commit"
+	validate_deploy_inputs "$deploy_ref" "$expected_commit" "$expected_manifest_sha256"
+	if [[ "$bundle_read" != 'true' || -z "$manifest_bundle" || ${#manifest_bundle} -gt $manifest_bundle_limit ]]; then
+		printf 'Rejected deployment attestation bundle.\n' >&2
+		exit 2
+	fi
 
 	acquire_deploy_lock
 
@@ -807,6 +943,8 @@ run_gatekeeper() {
 		fi
 	fi
 
+	verify_release_manifest_attestation "$expected_commit" "$expected_manifest_sha256" "$manifest_bundle"
+
 	target_commit="$expected_commit"
 	checkout_modified=true
 	git -C "$repository_path" checkout --detach --force "$target_commit" >/dev/null
@@ -820,14 +958,20 @@ run_gatekeeper() {
 		exit 1
 	fi
 
-	exec /usr/bin/bash "$repository_path/ops/farin/deploy-release.sh" --post-checkout "$deploy_ref" "$target_commit"
+	exec /usr/bin/bash "$repository_path/ops/farin/deploy-release.sh" --post-checkout "$deploy_ref" "$target_commit" "$expected_manifest_sha256"
 }
 
 run_post_checkout() {
 	local deploy_ref="$1"
 	target_commit="$2"
+	local manifest_sha256="${3:-}"
 	exec </dev/null
-	validate_deploy_inputs "$deploy_ref" "$target_commit"
+	if [[ -n "$manifest_sha256" ]]; then
+		validate_deploy_inputs "$deploy_ref" "$target_commit" "$manifest_sha256"
+	else
+		validate_deploy_ref_and_commit "$deploy_ref" "$target_commit"
+		manifest_sha256='unknown'
+	fi
 
 	if ! { true >&9; } 2>/dev/null; then
 		acquire_deploy_lock
@@ -881,7 +1025,7 @@ run_post_checkout() {
 	build_created="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 	public_env_sha256="$(compute_public_env_sha256 "$build_env_file")"
 	build_started=true
-	PUBLIC_ENV_SHA256="$public_env_sha256" GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" --profile candidate build "$candidate_service_name"
+	PUBLIC_ENV_SHA256="$public_env_sha256" GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" MANIFEST_SHA256="$manifest_sha256" "${compose[@]}" --profile candidate build "$candidate_service_name"
 	built_image="$(docker image inspect --format '{{.Id}}' "$candidate_image_name" 2>/dev/null || true)"
 
 	candidate_started=true
@@ -955,12 +1099,12 @@ run_post_checkout() {
 
 if [[ $# -eq 0 ]]; then
 	run_gatekeeper
-elif [[ $# -eq 3 && "$1" == '--post-checkout' && "${BASH_SOURCE[0]}" != '/usr/local/sbin/deploy-3fp-release' ]]; then
+elif [[ ($# -eq 3 || $# -eq 4) && "$1" == '--post-checkout' && "${BASH_SOURCE[0]}" != '/usr/local/sbin/deploy-3fp-release' ]]; then
 	{
-		run_post_checkout "$2" "$3"
+		run_post_checkout "$2" "$3" "${4:-}"
 		exit 0
 	}
 else
-	printf 'Usage: deploy-3fp-release (reads deploy ref and commit from stdin)\n' >&2
+	printf 'Usage: deploy-3fp-release (reads deploy ref, commit, manifest sha256, and attestation bundle from stdin)\n' >&2
 	exit 2
 fi

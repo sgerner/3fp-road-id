@@ -436,8 +436,43 @@ fi
 exec "$real_sleep" "$@"
 EOF
 
-	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl" "$scratch/bin/mv" "$scratch/bin/sleep"
+	cat > "$scratch/bin/gh" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+printf '%s\n' "\$*" >> "\$state_dir/gh.log"
+if [[ "\${1:-}" != 'attestation' || "\${2:-}" != 'verify' ]]; then
+	printf 'unexpected gh invocation: %s\n' "\$*" >&2
+	exit 1
+fi
+manifest_path="\${3:-}"
+if [[ -z "\$manifest_path" || ! -f "\$manifest_path" ]]; then
+	printf 'missing manifest file for gh attestation verify\n' >&2
+	exit 1
+fi
+if [[ "\${4:-}" != '--bundle' || "\$(cat -- "\${5:-}")" != '{}' ||
+	"\$*" != *'--repo sgerner/3fp-road-id'* || "\$*" != *'--signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml'* ||
+	"\$*" != *'--source-ref refs/heads/main --source-digest '* ]]; then
+	printf 'unexpected gh attestation verify flags: %s\n' "\$*" >&2
+	exit 1
+fi
+mode="\$(cat "\$state_dir/gh-mode" 2>/dev/null || echo 'ok')"
+if [[ "\$mode" == 'fail' ]]; then
+	printf 'gh: no attestations found for subject\n' >&2
+	exit 1
+fi
+printf 'Verification succeeded!\n'
+exit 0
+EOF
+
+	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl" "$scratch/bin/mv" "$scratch/bin/sleep" "$scratch/bin/gh"
 	export PATH="$scratch/bin:$PATH"
+
+	manifest_sha256_for_commit() {
+		local repo_dir="$1"
+		local commit="$2"
+		node "$repo_root/scripts/build-farin-release-manifest.mjs" --repo "$repo_dir" --commit "$commit" --print-sha256
+	}
 
 	# 1. Empty stdin without --refresh-script exits 2 with clear stderr message.
 	local empty_err='' empty_rc=0
@@ -498,8 +533,10 @@ EOF
 	git -C "$scratch/work" init --quiet --initial-branch=main
 	git -C "$scratch/work" config user.name 'Farin Test'
 	git -C "$scratch/work" config user.email 'farin-test@example.com'
+	cp "$repo_root/ops/farin/Dockerfile" "$scratch/work/ops/farin/Dockerfile"
 	cp "$repo_root/ops/farin/compose.yaml" "$scratch/work/ops/farin/compose.yaml"
 	cp "$repo_root/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/deploy-release.sh"
+	printf '{"name":"3fp-road-id","lockfileVersion":3}\n' > "$scratch/work/package-lock.json"
 	cat > "$scratch/work/ops/farin/verify-host-headers.sh" <<EOF
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -532,11 +569,12 @@ if [[ "\$*" != *'--connect-url'* && "\$mode" == 'fail-stage2-ingress' ]]; then
 fi
 printf '[PASS] mock verify-farin-ingress\n'
 EOF
-	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/compose.yaml" "$scratch/work/ops/farin/verify-host-headers.sh" "$scratch/work/ops/farin/verify-farin-ingress.sh"
-	git -C "$scratch/work" add ops/farin/compose.yaml ops/farin/deploy-release.sh ops/farin/verify-host-headers.sh ops/farin/verify-farin-ingress.sh
+	chmod 0644 "$scratch/work/ops/farin/Dockerfile" "$scratch/work/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/compose.yaml" "$scratch/work/ops/farin/verify-host-headers.sh" "$scratch/work/ops/farin/verify-farin-ingress.sh" "$scratch/work/package-lock.json"
+	git -C "$scratch/work" add ops/farin/Dockerfile ops/farin/compose.yaml ops/farin/deploy-release.sh ops/farin/verify-host-headers.sh ops/farin/verify-farin-ingress.sh package-lock.json
 	git -C "$scratch/work" commit --quiet -m 'v1 release'
-	local v1_sha
+	local v1_sha v1_manifest
 	v1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v1_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v1_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 	git -C "$scratch/work" tag v1.0.0 "$v1_sha"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" refs/tags/v1.0.0
@@ -548,26 +586,53 @@ EOF
 
 	# Gatekeeper rejects non-main refs (including refs/tags/*) with exit code 2.
 	local tag_ref_rc=0 tag_ref_err=''
-	tag_ref_err="$(printf 'refs/tags/v1.0.0\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || tag_ref_rc=$?
+	tag_ref_err="$(printf 'refs/tags/v1.0.0\n%s\n%s\n{}\n' "$v1_sha" "$v1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || tag_ref_rc=$?
 	assert_eq "$tag_ref_rc" '2' 'gatekeeper rejects tag ref'
 	assert_eq "$tag_ref_err" 'Rejected deployment ref.' 'gatekeeper tag ref stderr'
 
+	# Gatekeeper rejects missing/invalid manifest sha256 with exit code 2.
+	local bad_manifest_rc=0 bad_manifest_err=''
+	bad_manifest_err="$(printf 'refs/heads/main\n%s\nnot-a-sha256\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || bad_manifest_rc=$?
+	assert_eq "$bad_manifest_rc" '2' 'gatekeeper rejects invalid manifest digest'
+	assert_eq "$bad_manifest_err" 'Rejected deployment manifest digest.' 'gatekeeper invalid manifest digest stderr'
+
 	# Gatekeeper rejects --post-checkout arguments directly on /usr/local/sbin/deploy-3fp-release.
 	local direct_arg_rc=0
-	/usr/local/sbin/deploy-3fp-release --post-checkout refs/heads/main "$v1_sha" >/dev/null 2>&1 || direct_arg_rc=$?
+	/usr/local/sbin/deploy-3fp-release --post-checkout refs/heads/main "$v1_sha" "$v1_manifest" >/dev/null 2>&1 || direct_arg_rc=$?
 	assert_eq "$direct_arg_rc" '2' 'gatekeeper rejects direct --post-checkout arguments'
 
 	# Gatekeeper rejects non-ancestor commit SHA before executing checked-out files.
 	local mismatch_rc=0 mismatch_err=''
 	local wrong_sha='0000000000000000000000000000000000000000'
-	mismatch_err="$(printf 'refs/heads/main\n%s\n' "$wrong_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mismatch_rc=$?
+	mismatch_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$wrong_sha" "$v1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mismatch_rc=$?
 	assert_eq "$mismatch_rc" '1' 'non-ancestor SHA exit code'
 	assert_eq "$mismatch_err" "Commit $wrong_sha is not an ancestor of refs/heads/main." 'non-ancestor SHA stderr'
+
+	# Gatekeeper rejects mismatched manifest digest before checking out files.
+	local wrong_manifest='0000000000000000000000000000000000000000000000000000000000000000'
+	local manifest_mismatch_rc=0 manifest_mismatch_err=''
+	manifest_mismatch_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v1_sha" "$wrong_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || manifest_mismatch_rc=$?
+	assert_eq "$manifest_mismatch_rc" '1' 'manifest digest mismatch exit code'
+	assert_contains "$manifest_mismatch_err" 'Release manifest digest mismatch' 'manifest digest mismatch stderr'
+	if [[ -f /opt/3fp-farin-release/ops/farin/deploy-release.sh ]]; then
+		fail 'manifest digest mismatch must abort before checking out repository files'
+	fi
+
+	# Gatekeeper rejects failed gh attestation verify before checking out files.
+	printf 'fail\n' > "$scratch/state/gh-mode"
+	local attest_fail_rc=0 attest_fail_err=''
+	attest_fail_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v1_sha" "$v1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || attest_fail_rc=$?
+	printf 'ok\n' > "$scratch/state/gh-mode"
+	assert_eq "$attest_fail_rc" '1' 'failed attestation verify exit code'
+	assert_contains "$attest_fail_err" 'Release manifest attestation verification failed' 'failed attestation verify stderr'
+	if [[ -f /opt/3fp-farin-release/ops/farin/deploy-release.sh ]]; then
+		fail 'failed attestation verify must abort before checking out repository files'
+	fi
 
 	# 6. Deploy v1 through the gatekeeper.
 	printf 'single-header\n' > "$scratch/state/curl-mode"
 	local v1_out
-	v1_out="$(printf 'refs/heads/main\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	v1_out="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v1_sha" "$v1_manifest" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$v1_out" "Deployed refs/heads/main at $v1_sha." 'v1 deploy stdout'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v1_sha" 'v1 last-successful-commit'
 	assert_eq "$(git -C /opt/3fp-farin-release tag --list)" '' 'gatekeeper fetches without tags'
@@ -593,12 +658,13 @@ PY
 	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh"
 	git -C "$scratch/work" add ops/farin/deploy-release.sh
 	git -C "$scratch/work" commit --quiet -m 'v2 post-checkout update'
-	local v2_sha
+	local v2_sha v2_manifest
 	v2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v2_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v2_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	local v2_out
-	v2_out="$(printf 'refs/heads/main\n%s\n' "$v2_sha" | /usr/local/sbin/deploy-3fp-release)"
+	v2_out="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v2_sha" "$v2_manifest" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$v2_out" "Deployed refs/heads/main at $v2_sha." 'v2 deploy stdout'
 	assert_eq "$(cat "$scratch/state/v2-marker")" "v2-locked:$v2_sha" 'v2 --post-checkout ran under active flock'
 	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'docker compose up observed active flock'
@@ -606,7 +672,7 @@ PY
 
 	# Verify gatekeeper skips superseded ancestor commits cleanly with exit 0.
 	local superseded_out=''
-	superseded_out="$(printf 'refs/heads/main\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	superseded_out="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v1_sha" "$v1_manifest" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$superseded_out" "Skipping commit $v1_sha; newer commit $v2_sha is already deployed." 'superseded ancestor stdout'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v2_sha" 'last-successful-commit preserved after superseded skip'
 
@@ -614,11 +680,12 @@ PY
 	git -C "$scratch/work" checkout --quiet -b divergent "$v1_sha"
 	printf '# divergent\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'divergent commit'
-	local divergent_sha
+	local divergent_sha divergent_manifest
 	divergent_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	divergent_manifest="$(manifest_sha256_for_commit "$scratch/work" "$divergent_sha")"
 	git -C "$scratch/work" push --quiet --force "$scratch/origin.git" divergent:main
 	local non_ff_rc=0 non_ff_err=''
-	non_ff_err="$(printf 'refs/heads/main\n%s\n' "$divergent_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || non_ff_rc=$?
+	non_ff_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$divergent_sha" "$divergent_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || non_ff_rc=$?
 	assert_eq "$non_ff_rc" '1' 'non-fast-forward exit code'
 	assert_eq "$non_ff_err" 'New deployment is not a fast-forward from the last successful version.' 'non-fast-forward stderr'
 	git -C "$scratch/work" checkout --quiet main
@@ -627,14 +694,15 @@ PY
 	# 8. Duplicate permissions-policy headers fail --post-checkout with Caddy remediation WITHOUT rolling back 3fp-web.
 	printf '# v3\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'v3 release'
-	local v3_sha
+	local v3_sha v3_manifest
 	v3_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v3_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v3_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log"
 	printf 'duplicate-permissions-policy\n' > "$scratch/state/curl-mode"
 	local dup_rc=0 dup_err=''
-	dup_err="$(printf 'refs/heads/main\n%s\n' "$v3_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || dup_rc=$?
+	dup_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v3_sha" "$v3_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || dup_rc=$?
 	assert_eq "$dup_rc" '1' 'duplicate permissions-policy exit code'
 	assert_contains "$dup_err" 'Duplicate permissions-policy headers' 'duplicate permissions-policy remediation message'
 	assert_contains "$dup_err" '/root/wazi2/ops/Caddyfile' 'duplicate permissions-policy Caddyfile path'
@@ -646,7 +714,7 @@ PY
 	# After reloading Caddy (single permissions-policy header), re-running v3 succeeds.
 	printf 'single-header\n' > "$scratch/state/curl-mode"
 	local v3_out
-	v3_out="$(printf 'refs/heads/main\n%s\n' "$v3_sha" | /usr/local/sbin/deploy-3fp-release)"
+	v3_out="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v3_sha" "$v3_manifest" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$v3_out" "Deployed refs/heads/main at $v3_sha." 'v3 deploy stdout after Caddy reload'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'v3 last-successful-commit'
 
@@ -656,14 +724,15 @@ PY
 	v3_prior_rollback="$(cat "$scratch/state/rollback-pinned-image")"
 	printf '# v4\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'v4 release'
-	local v4_sha
+	local v4_sha v4_manifest
 	v4_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v4_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v4_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	: > "$scratch/state/docker.log"
 	printf 'http-500\n' > "$scratch/state/curl-mode"
 	local fail_rc=0 fail_err=''
-	fail_err="$(printf 'refs/heads/main\n%s\n' "$v4_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || fail_rc=$?
+	fail_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v4_sha" "$v4_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || fail_rc=$?
 	assert_eq "$fail_rc" '1' 'HTTP 500 health check exit code'
 	assert_contains "$fail_err" 'Deployment health check failed; restoring the previous image.' 'HTTP 500 rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'rollback restored v3 image'
@@ -677,15 +746,16 @@ PY
 	# 10. SIGHUP during docker compose up -d cutover restores previous image and preserves last-successful-commit.
 	printf '# v5\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'v5 release'
-	local v5_sha
+	local v5_sha v5_manifest
 	v5_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v5_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v5_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/cutover-in-progress" "$scratch/state/cutover-image"
 	: > "$scratch/state/docker.log"
 	printf 'single-header\n' > "$scratch/state/curl-mode"
 	printf 'block-for-signal\n' > "$scratch/state/up-mode"
-	printf 'refs/heads/main\n%s\n' "$v5_sha" > "$scratch/state/deploy-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$v5_sha" "$v5_manifest" > "$scratch/state/deploy-stdin"
 	/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin" > "$scratch/state/deploy-stdout" 2> "$scratch/state/deploy-stderr" &
 	local cutover_pid=$!
 	for _ in {1..250}; do
@@ -795,8 +865,9 @@ PY
 	printf '# v6\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" add ops/farin/deploy-release.sh ops/farin/compose.yaml
 	git -C "$scratch/work" commit --quiet -m 'v6 success-boundary release'
-	local v6_sha
+	local v6_sha v6_manifest
 	v6_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v6_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v6_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	# 13. Pre-commit SIGHUP right after public /api/health probe succeeds rolls back image, checkout, and state consistently.
@@ -804,7 +875,7 @@ PY
 	: > "$scratch/state/docker.log"
 	printf 'signal-hup-after-ok\n' > "$scratch/state/curl-mode"
 	local pre_commit_rc=0 pre_commit_err=''
-	pre_commit_err="$(printf 'refs/heads/main\n%s\n' "$v6_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || pre_commit_rc=$?
+	pre_commit_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v6_sha" "$v6_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || pre_commit_rc=$?
 	assert_eq "$pre_commit_rc" '129' 'pre-commit SIGHUP exit code'
 	assert_contains "$pre_commit_err" 'Deployment interrupted by SIGHUP; restoring the previous image.' 'pre-commit SIGHUP rollback message'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v5_image" 'pre-commit SIGHUP restored v5 image on 3fp-web'
@@ -819,7 +890,7 @@ PY
 	: > "$scratch/state/docker.log"
 	printf 'single-header\n' > "$scratch/state/curl-mode"
 	printf 'pause-and-signal-hup\n' > "$scratch/state/mv-mode"
-	printf 'refs/heads/main\n%s\n' "$v6_sha" > "$scratch/state/v6-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$v6_sha" "$v6_manifest" > "$scratch/state/v6-stdin"
 	local post_mv_rc
 	post_mv_rc="$(
 		python3 - "$scratch/state" <<'PY'
@@ -863,15 +934,16 @@ PY
 	# 15. Failed state rename after partial write restores last-successful-commit, checkout, and image back to v6.
 	printf '# v7\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'v7 failed-state-commit release'
-	local v7_sha
+	local v7_sha v7_manifest
 	v7_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	v7_manifest="$(manifest_sha256_for_commit "$scratch/work" "$v7_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log"
 	: > "$scratch/state/docker.log"
 	printf 'write-and-fail\n' > "$scratch/state/mv-mode"
 	local mv_fail_rc=0 mv_fail_err=''
-	mv_fail_err="$(printf 'refs/heads/main\n%s\n' "$v7_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mv_fail_rc=$?
+	mv_fail_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$v7_sha" "$v7_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mv_fail_rc=$?
 	assert_eq "$mv_fail_rc" '1' 'failed state rename exit code'
 	assert_contains "$mv_fail_err" 'Failed to record deployed commit state; restoring the previous image.' 'failed state rename rollback message'
 	assert_contains "$mv_fail_err" "Restored deployment state file to $v6_sha." 'failed state rename state restore message'
@@ -884,25 +956,29 @@ PY
 	assert_eq "$(ls -A /var/lib/3fp-farin-release-deploy)" 'last-successful-commit' 'failed state rename cleaned up temporary state files'
 
 	# 16. Four-commit burst with out-of-order CI completion serializes on flock (1800s) and skips older ancestors cleanly.
-	local b1_sha b2_sha b3_sha b4_sha
+	local b1_sha b2_sha b3_sha b4_sha b1_manifest b2_manifest b3_manifest b4_manifest
 	printf '# burst-1\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'burst 1 release'
 	b1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	b1_manifest="$(manifest_sha256_for_commit "$scratch/work" "$b1_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	printf '# burst-2\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'burst 2 release'
 	b2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	b2_manifest="$(manifest_sha256_for_commit "$scratch/work" "$b2_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	printf '# burst-3\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'burst 3 release'
 	b3_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	b3_manifest="$(manifest_sha256_for_commit "$scratch/work" "$b3_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	printf '# burst-4\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'burst 4 release'
 	b4_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	b4_manifest="$(manifest_sha256_for_commit "$scratch/work" "$b4_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/build-in-progress" "$scratch/state/fail-commit"
@@ -911,10 +987,10 @@ PY
 	local builds_before_burst
 	builds_before_burst="$(cat "$scratch/state/build-count")"
 
-	printf 'refs/heads/main\n%s\n' "$b4_sha" > "$scratch/state/b4-stdin"
-	printf 'refs/heads/main\n%s\n' "$b2_sha" > "$scratch/state/b2-stdin"
-	printf 'refs/heads/main\n%s\n' "$b1_sha" > "$scratch/state/b1-stdin"
-	printf 'refs/heads/main\n%s\n' "$b3_sha" > "$scratch/state/b3-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$b4_sha" "$b4_manifest" > "$scratch/state/b4-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$b2_sha" "$b2_manifest" > "$scratch/state/b2-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$b1_sha" "$b1_manifest" > "$scratch/state/b1-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$b3_sha" "$b3_manifest" > "$scratch/state/b3-stdin"
 
 	/usr/local/sbin/deploy-3fp-release < "$scratch/state/b4-stdin" > "$scratch/state/b4-out" 2> "$scratch/state/b4-err" &
 	local b4_pid=$!
@@ -950,24 +1026,26 @@ PY
 	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$b4_sha" 'four-commit burst converged checkout HEAD to b4'
 
 	# 17. Queued intermediate healthy commit deploys and persists as rollback target when subsequent commit fails /api/health.
-	local b4_image m1_sha m2_sha
+	local b4_image m1_sha m2_sha m1_manifest m2_manifest
 	b4_image="$(cat "$scratch/state/current-image")"
 
 	printf '# intermediate-healthy\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'intermediate healthy release'
 	m1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	m1_manifest="$(manifest_sha256_for_commit "$scratch/work" "$m1_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	printf '# subsequent-broken\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'subsequent broken release'
 	m2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	m2_manifest="$(manifest_sha256_for_commit "$scratch/work" "$m2_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/build-in-progress" "$scratch/state/rollback-tags.log"
 	printf '0.12\n' > "$scratch/state/build-delay"
 	printf '%s\n' "$m2_sha" > "$scratch/state/fail-commit"
-	printf 'refs/heads/main\n%s\n' "$m1_sha" > "$scratch/state/m1-stdin"
-	printf 'refs/heads/main\n%s\n' "$m2_sha" > "$scratch/state/m2-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$m1_sha" "$m1_manifest" > "$scratch/state/m1-stdin"
+	printf 'refs/heads/main\n%s\n%s\n{}\n' "$m2_sha" "$m2_manifest" > "$scratch/state/m2-stdin"
 
 	/usr/local/sbin/deploy-3fp-release < "$scratch/state/m1-stdin" > "$scratch/state/m1-out" 2> "$scratch/state/m1-err" &
 	local m1_pid=$!
@@ -1000,8 +1078,9 @@ PY
 	# 18. Stage 1 candidate verification failure aborts before touching 3fp-web, cleans up web-candidate, and restores checkout.
 	printf '# stage1-fail\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'stage 1 regression'
-	local s1_sha
+	local s1_sha s1_manifest
 	s1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	s1_manifest="$(manifest_sha256_for_commit "$scratch/work" "$s1_sha")"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log"
@@ -1009,7 +1088,7 @@ PY
 	: > "$scratch/state/verify.log"
 	printf 'fail-stage1-ingress\n' > "$scratch/state/verify-mode"
 	local s1_rc=0 s1_err=''
-	s1_err="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s1_rc=$?
+	s1_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s1_rc=$?
 	assert_eq "$s1_rc" '1' 'Stage 1 candidate ingress failure exit code'
 	assert_contains "$s1_err" 'Candidate route and ingress verification failed; aborting before cutover.' 'Stage 1 candidate abort message'
 	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
@@ -1035,7 +1114,7 @@ PY
 	printf 'ok\n' > "$scratch/state/verify-mode"
 	printf 'unhealthy\n' > "$scratch/state/candidate-health-mode"
 	local cand_health_rc=0 cand_health_err=''
-	cand_health_err="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || cand_health_rc=$?
+	cand_health_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || cand_health_rc=$?
 	assert_eq "$cand_health_rc" '1' 'Candidate health failure exit code'
 	assert_contains "$cand_health_err" 'Candidate container health check failed; aborting before cutover.' 'Candidate health abort message'
 	if grep -Fq 'up -d --no-deps web' "$scratch/state/docker.log"; then
@@ -1050,7 +1129,7 @@ PY
 	rm -f "$scratch/state/rollback-tags.log"
 	printf 'fail-stage2-ingress\n' > "$scratch/state/verify-mode"
 	local s2_rc=0 s2_err=''
-	s2_err="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s2_rc=$?
+	s2_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s2_rc=$?
 	assert_eq "$s2_rc" '1' 'Stage 2 ingress failure exit code'
 	assert_contains "$s2_err" 'Leaving 3fp-web running without rollback or advancing last-successful-commit' 'Stage 2 remediation message'
 	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
@@ -1061,7 +1140,7 @@ PY
 
 	printf 'ok\n' > "$scratch/state/verify-mode"
 	local s2_retry_out=''
-	s2_retry_out="$(printf 'refs/heads/main\n%s\n' "$s1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	s2_retry_out="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$s2_retry_out" "Deployed refs/heads/main at $s1_sha." 'Stage 2 retry stdout'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$s1_sha" 'Stage 2 retry promoted last-successful-commit'
 	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$m1_image" 'Stage 2 retry preserved committed m1 image on 3fp-road-id:rollback'
