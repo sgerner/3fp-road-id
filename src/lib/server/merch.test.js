@@ -3819,8 +3819,8 @@ test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete bu
 		},
 		{
 			id: 'prod-wristband-2',
-			name: '3FP Road ID Emergency Contact Silicone Wristband & Helmet Tag Bundle',
-			description: 'Weatherproof QR Road ID tag kit.',
+			name: '3FP Ride Tag Emergency Contact Silicone Wristband & Helmet Tag Bundle',
+			description: 'Weatherproof QR Ride Tag tag kit.',
 			status: 'draft',
 			source_of_truth: 'local',
 			default_partner: 'manual',

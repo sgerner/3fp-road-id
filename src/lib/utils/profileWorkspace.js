@@ -64,7 +64,7 @@ export function sanitizeAccountDisplayName(value, email = '') {
 
 /**
  * Resolves Emergency ID responder name/phone values and override flags from account
- * and Road ID records, keeping custom overrides and empty/whitespace-only explicit
+ * and Ride Tag records, keeping custom overrides and empty/whitespace-only explicit
  * clears intact while letting unset (null) or matching fields inherit from the account profile.
  * @param {Record<string, any> | null | undefined} roadId
  * @param {Record<string, any> | null | undefined} accountProfile

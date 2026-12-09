@@ -2175,7 +2175,7 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 	});
 });
 
-test('detail +page.server.js batches multi-opportunity shifts, reconciles Road ID profile, and masks draft sponsorship previews', async () => {
+test('detail +page.server.js batches multi-opportunity shifts, reconciles Ride Tag profile, and masks draft sponsorship previews', async () => {
 	routeMocks.state = createDefaultRouteState();
 	const eventId = '8d740d62-36d8-4559-aaba-dd340d6aadda';
 	const hostUserId = makeUuid(50);
@@ -2274,7 +2274,7 @@ test('detail +page.server.js batches multi-opportunity shifts, reconciles Road I
 		tokenPayload: null
 	};
 	routeMocks.state.safetyState = {
-		roadIdProfile: { full_name: 'Road ID Reviewer', phone: '+16025550100' },
+		roadIdProfile: { full_name: 'Ride Tag Reviewer', phone: '+16025550100' },
 		emergencyContacts: [{ id: 1, contact_name: 'Pat', contact_phone: '+16025550199' }],
 		claimedCodes: []
 	};
@@ -2360,7 +2360,7 @@ test('detail +page.server.js batches multi-opportunity shifts, reconciles Road I
 	assert.deepEqual(draftPreviewData.userSignups, []);
 	assert.equal(draftPreviewData.profile, null);
 
-	// 3. _loadVolunteerEvent with hydrateBundle: false skips child bundle tables while reconciling Road ID profile
+	// 3. _loadVolunteerEvent with hydrateBundle: false skips child bundle tables while reconciling Ride Tag profile
 	routeMocks.state.pendingPreview = null;
 	routeMocks.state.session = {
 		accessToken: 'test-token',
@@ -2410,7 +2410,7 @@ test('detail +page.server.js batches multi-opportunity shifts, reconciles Road I
 		{ hydrateBundle: false }
 	);
 	assert.equal(baseOnly.canManageEvent, true);
-	assert.equal(baseOnly.profile?.full_name, 'Road ID Reviewer');
+	assert.equal(baseOnly.profile?.full_name, 'Ride Tag Reviewer');
 	assert.equal(baseOnly.profile?.emergency_contact_name, 'Pat');
 	assert.deepEqual(baseOnly.opportunities, []);
 	assert.deepEqual(baseOnly.signups, []);

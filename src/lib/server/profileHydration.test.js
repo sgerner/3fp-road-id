@@ -238,7 +238,7 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 	};
 }
 
-test('/profile/+page.svelte preserves dirty profile and Road ID fields across same-user refreshes, updates clean fields, and resets on identity changes', async () => {
+test('/profile/+page.svelte preserves dirty profile and Ride Tag fields across same-user refreshes, updates clean fields, and resets on identity changes', async () => {
 	const harness = createProfileRouteHarness(
 		{
 			currentUser: { id: 'user-dirty-1', email: 'alex@3fp.org', user_metadata: {} },
@@ -579,7 +579,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 		'Issuing a digital QR code must keep unsaved workspace edits dirty'
 	);
 
-	// 3. Same-user server refresh arrives with updated bio, location, SMS volunteer_reminders, and explicit server Road ID phone
+	// 3. Same-user server refresh arrives with updated bio, location, SMS volunteer_reminders, and explicit server Ride Tag phone
 	const refreshedServerSeed = buildProfileServerSeed(
 		{
 			...initialData,

@@ -1293,8 +1293,8 @@ test('Requirement 6 & 8: membership-emails cron verifies private.cron_secrets an
 	// Word-boundary check: legitimate words containing suspicious substrings ("begun", "burgundy", "cryptographic") are NOT flagged
 	const cleanIssues = emailApiMod._detectContentIssues(
 		'Registration Has Begun',
-		'Registration has begun for our burgundy jersey ride and cryptographic Road ID check.',
-		'<p>Registration has begun for our burgundy jersey ride and cryptographic Road ID check.</p>'
+		'Registration has begun for our burgundy jersey ride and cryptographic Ride Tag check.',
+		'<p>Registration has begun for our burgundy jersey ride and cryptographic Ride Tag check.</p>'
 	);
 	assert.deepEqual(cleanIssues, []);
 

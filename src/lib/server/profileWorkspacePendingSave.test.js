@@ -792,7 +792,7 @@ test('/profile reconciles digital QR issuance while the profile has unsaved iden
 		assert.equal(preventedWhileDirtyAfterIssue, true);
 
 		// 3. Clicking the single explicit save button persists dirty edits and clears
-		//    server-seeded pre-save Road ID name & phone so Emergency ID inherits Section 01
+		//    server-seeded pre-save Ride Tag name & phone so Emergency ID inherits Section 01
 		await saveButton.click();
 		await page.waitForFunction(() => {
 			const bar = document.getElementById('profile-sticky-save-bar');

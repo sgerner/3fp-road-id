@@ -184,7 +184,7 @@ const APP_SHELL_EXACT_TITLES = {
 	'/learn': 'Learn',
 	'/learn/new': 'Create Article',
 	'/get-involved': 'Get Involved',
-	'/roadid': 'Road ID',
+	'/roadid': 'Ride Tag',
 	'/merch': 'Merch',
 	'/merch/checkout': 'Checkout',
 	'/merch/confirmation': 'Order Confirmation',
@@ -209,7 +209,7 @@ const APP_SHELL_PREFIX_TITLES = [
 	['/ride/', 'Ride'],
 	['/volunteer/', 'Volunteer'],
 	['/learn/', 'Learn'],
-	['/roadid/', 'Road ID'],
+	['/roadid/', 'Ride Tag'],
 	['/merch/', 'Merch'],
 	['/donate/', 'Donate'],
 	['/auth/', 'Account Access']

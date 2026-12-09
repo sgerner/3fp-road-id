@@ -189,7 +189,7 @@ test('OpenAI provider runs bounded tool calls at low reasoning effort without em
 	const result = await runBoundedToolLoop({
 		client,
 		model: { provider: 'openai', model: 'gpt-6-luna' },
-		prompt: 'Set up Road ID',
+		prompt: 'Set up Ride Tag',
 		tools: sharedTools,
 		reasoningEffort: 'low',
 		responseMimeType: 'application/json',

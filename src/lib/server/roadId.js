@@ -68,20 +68,20 @@ export async function isDigitalRoadIdIssuanceAvailable(serviceSupabase) {
 		});
 		if (error) {
 			if (!isMissingIssueDigitalRpcError(error)) {
-				console.warn('Digital Road ID issuance RPC check failed:', error);
+				console.warn('Digital Ride Tag issuance RPC check failed:', error);
 			}
 			return false;
 		}
 		const row = Array.isArray(data) ? data[0] : data;
 		if (row?.status === 'misconfigured_acl') {
 			console.warn(
-				'Digital Road ID issuance RPC ACL check failed: EXECUTE must be limited to service_role.'
+				'Digital Ride Tag issuance RPC ACL check failed: EXECUTE must be limited to service_role.'
 			);
 			return false;
 		}
 		return row?.status === 'invalid';
 	} catch (err) {
-		console.warn('Digital Road ID issuance RPC check threw:', err);
+		console.warn('Digital Ride Tag issuance RPC check threw:', err);
 		return false;
 	}
 }
@@ -335,7 +335,7 @@ export async function issueDigitalRoadIdCodeForUser({
 
 		if (rpcError) {
 			if (isMissingIssueDigitalRpcError(rpcError)) {
-				console.error('Digital Road ID QR issuance RPC unavailable:', rpcError);
+				console.error('Digital Ride Tag QR issuance RPC unavailable:', rpcError);
 				return {
 					ok: false,
 					status: 503,
@@ -353,7 +353,7 @@ export async function issueDigitalRoadIdCodeForUser({
 		const outcome = row?.status || 'invalid';
 		if (outcome === 'misconfigured_acl') {
 			console.error(
-				'Digital Road ID QR issuance RPC ACL is misconfigured (EXECUTE must be limited to service_role).'
+				'Digital Ride Tag QR issuance RPC ACL is misconfigured (EXECUTE must be limited to service_role).'
 			);
 			return {
 				ok: false,
@@ -385,7 +385,7 @@ export async function issueDigitalRoadIdCodeForUser({
 		break;
 	}
 
-	console.error('Digital Road ID QR issuance failed:', rpcFailure);
+	console.error('Digital Ride Tag QR issuance failed:', rpcFailure);
 	return { ok: false, status: 500, error: 'Unable to generate digital QR code.' };
 }
 
@@ -554,7 +554,7 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 		}
 
 		if (deleteError) {
-			console.error('Digital Road ID delete failed:', deleteError);
+			console.error('Digital Ride Tag delete failed:', deleteError);
 			return { ok: false, status: 400, error: 'Unable to delete digital QR code.' };
 		}
 		if (deletedCount === 0) {
@@ -597,7 +597,7 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 }
 
 /**
- * Resolves a Road ID code for public responder display via `serviceSupabase`,
+ * Resolves a Ride Tag code for public responder display via `serviceSupabase`,
  * preserving unclaimed physical wristband prompts (`profile: null`), legacy
  * wristband and legacy `qr-` responder cards, case-insensitive lookup for
  * lowercase-issued `qr-` codes, and HTTP 404 on deleted or orphaned `qr-` rows.

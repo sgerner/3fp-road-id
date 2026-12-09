@@ -79,7 +79,7 @@ export function normalizeRoadIdCodeInput(rawValue) {
 }
 
 /**
- * Returns true when a Road ID code uses the digital sticker prefix (`qr-`).
+ * Returns true when a Ride Tag code uses the digital sticker prefix (`qr-`).
  * @param {any} rawValue
  */
 export function isDigitalRoadIdCode(rawValue) {

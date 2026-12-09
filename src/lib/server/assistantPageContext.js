@@ -33,7 +33,7 @@ const ROAD_ID_CRASH_CHECKLIST_STEPS = [
 ];
 
 const ROAD_ID_ALERT_SUMMARY =
-	'A.L.E.R.T. Rider Habits — Aware (scan intersections and parked cars for dooring), Lawful (ride predictably with traffic and signals), Eye Contact (confirm drivers see you before crossing), Visible (run daytime/night lights and high-contrast gear), Tools (wear a properly fitted helmet and carry an In Case Road ID wristband).';
+	'A.L.E.R.T. Rider Habits — Aware (scan intersections and parked cars for dooring), Lawful (ride predictably with traffic and signals), Eye Contact (confirm drivers see you before crossing), Visible (run daytime/night lights and high-contrast gear), Tools (wear a properly fitted helmet and carry an In Case Ride Tag wristband).';
 
 /**
  * @param {unknown} value
@@ -904,7 +904,7 @@ async function resolveVolunteerPageContext(supabase, slug) {
 }
 
 /**
- * Resolve non-PII Road ID bracelet page context.
+ * Resolve non-PII Ride Tag bracelet page context.
  *
  * SECURITY / PRIVACY INVARIANT:
  * Only queries `qr_codes(code, profile_id)` to check whether the bracelet code is
@@ -940,12 +940,12 @@ async function resolveRoadIdPageContext(dbClient, rawCode) {
 	const claimStatusLabel = !codeFound
 		? 'Unregistered or example code (not linked to an active rider profile)'
 		: claimed
-			? 'Claimed bracelet (linked to an active Road ID emergency profile; responder medical/contact fields remain strictly on-page and redacted from AI)'
+			? 'Claimed bracelet (linked to an active Ride Tag emergency profile; responder medical/contact fields remain strictly on-page and redacted from AI)'
 			: 'Unclaimed bracelet (ready for a rider to scan, sign in, and activate at /roadid)';
 
 	const url = `/roadid/${encodeURIComponent(rawCode)}`;
 	const lines = [
-		`Active page: 3 Feet Please Road ID Bracelet Responder & Safety Page (${url})`,
+		`Active page: 3 Feet Please Ride Tag Bracelet Responder & Safety Page (${url})`,
 		`Bracelet status: ${claimStatusLabel}`,
 		'Privacy boundary: Rider name, phone, blood type, allergies, medications, and emergency contacts are never shared with AI models. Direct first responders to read the on-page Emergency Responder card directly.',
 		'On-page Crash Response Checklist:',
@@ -954,22 +954,22 @@ async function resolveRoadIdPageContext(dbClient, rawCode) {
 	];
 
 	const statusSummary = !codeFound
-		? `Road ID page \`${url}\` displays the 5-step **Crash Response** checklist and **A.L.E.R.T.** safety guide (this bracelet code is not currently registered to an active rider).`
+		? `Ride Tag page \`${url}\` displays the 5-step **Crash Response** checklist and **A.L.E.R.T.** safety guide (this bracelet code is not currently registered to an active rider).`
 		: claimed
-			? `This **In Case** Road ID bracelet (\`${url}\`) is **claimed**. First responders can view emergency details directly on the page card (kept private from AI) and follow the 5-step **Crash Response** checklist: check injuries/call 911, move to safety, exchange driver info, document the scene, and follow up.`
-			: `This **In Case** Road ID bracelet (\`${url}\`) is **unclaimed** and ready to link to a 3 Feet Please account. The page also includes the 5-step **Crash Response** checklist (check injuries/call 911, move out of traffic, exchange driver info, document everything, and follow up).`;
+			? `This **In Case** Ride Tag bracelet (\`${url}\`) is **claimed**. First responders can view emergency details directly on the page card (kept private from AI) and follow the 5-step **Crash Response** checklist: check injuries/call 911, move to safety, exchange driver info, document the scene, and follow up.`
+			: `This **In Case** Ride Tag bracelet (\`${url}\`) is **unclaimed** and ready to link to a 3 Feet Please account. The page also includes the 5-step **Crash Response** checklist (check injuries/call 911, move out of traffic, exchange driver info, document everything, and follow up).`;
 
 	return {
 		kind: 'roadid',
 		pathname: url,
 		url,
-		navLabel: 'Open Road ID Hub',
-		title: claimed ? 'Claimed Road ID Bracelet' : 'Road ID Bracelet & Crash Checklist',
+		navLabel: 'Open Ride Tag Hub',
+		title: claimed ? 'Claimed Ride Tag Bracelet' : 'Ride Tag Bracelet & Crash Checklist',
 		subtitle: claimed
 			? 'Claimed bracelet'
 			: codeFound
 				? 'Unclaimed bracelet'
-				: 'Road ID safety card',
+				: 'Ride Tag safety card',
 		claimed,
 		codeFound,
 		checklistSteps: ROAD_ID_CRASH_CHECKLIST_STEPS,
