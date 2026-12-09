@@ -1366,12 +1366,12 @@ test('runPreCommit validates the exact staged Git index snapshot without modifyi
 		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
 		const validMigration = join(
 			fixtureRepo,
-			'supabase/migrations/20261208000000_valid_forward_change.sql'
+			'supabase/migrations/20991231235959_valid_forward_change.sql'
 		);
 		writeFileSync(validMigration, 'select 2;\n');
 		runGitFixture(fixtureRepo, [
 			'add',
-			'supabase/migrations/20261208000000_valid_forward_change.sql'
+			'supabase/migrations/20991231235959_valid_forward_change.sql'
 		]);
 		writeFileSync(
 			join(fixtureRepo, 'supabase/migrations/20260101000000_init.sql'),
