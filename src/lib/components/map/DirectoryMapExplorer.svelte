@@ -699,6 +699,10 @@
 		bounds: CanvasSafeBounds,
 		immediate: boolean
 	) {
+		// Cancel any in-flight animated pan first: it was aimed at the layout from before this call
+		// (for example the sticky inspector sheet that Clear just removed) and would otherwise finish
+		// after we decide the pin is already inside the safe bounds, leaving it obscured.
+		surface.map.stop?.();
 		const point = surface.map.latLngToContainerPoint([lat, lng]);
 		const dx =
 			point.x < bounds.left
@@ -716,7 +720,6 @@
 				: point.y - (bounds.midY ?? (bounds.top + bounds.bottom) / 2);
 
 		if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
-			surface.map.stop?.();
 			surface.map.panBy([Math.round(dx), Math.round(dy)], {
 				animate: !immediate,
 				duration: immediate ? 0 : 0.25
