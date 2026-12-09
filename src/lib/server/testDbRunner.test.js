@@ -98,9 +98,13 @@ test('verifySupabaseTestSqlInventory rejects uncategorized, missing, and duplica
 	);
 });
 
-test('AGENTS.md line 21 documents all transactional SQL suites and group_accounting_*.sql in parity with scripts/test-db.mjs', () => {
-	const agentsLines = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/);
-	const line21 = agentsLines[20] ?? '';
+test('docs/development/checks.md documents all transactional SQL suites and group_accounting_*.sql in parity with scripts/test-db.mjs', () => {
+	const checksLines = fs
+		.readFileSync(path.join(REPO_ROOT, 'docs/development/checks.md'), 'utf8')
+		.split(/\r?\n/);
+	const line21 =
+		checksLines.find((line) => line.startsWith('- Run all Supabase migrations and SQL suites')) ??
+		'';
 	assert.match(line21, /`npm run test:db`/);
 
 	const documentedSqlPatterns = Array.from(

@@ -96,7 +96,10 @@ test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #
 	assert.match(readme, /#190/);
 	assert.match(readme, /#561/);
 	assert.match(readme, /WIDGET_STORAGE_GONE/);
-	assert.match(readme, /application deploy does not apply `\/root\/wazi2\/ops\/Caddyfile` changes/);
+	assert.match(
+		readme,
+		/application deploy does not apply `\/root\/wazi2\/ops\/caddy-config\/Caddyfile` changes/
+	);
 	assert.match(readme, /caddy validate --config \/etc\/caddy\/Caddyfile/);
 	assert.match(readme, /caddy reload --config \/etc\/caddy\/Caddyfile/);
 	assert.match(

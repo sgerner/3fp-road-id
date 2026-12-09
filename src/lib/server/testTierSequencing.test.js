@@ -689,7 +689,7 @@ test('run-test-tier.mjs bridges SUPABASE_DB_URL to ACCOUNTING_TEST_DATABASE_URL 
 	assert.equal(parseTapSkippedCount('no summary'), null);
 });
 
-test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce isolated test phase sequencing', () => {
+test('package.json, with-webhook-test-server.mjs, docs/development/checks.md, and ci.yml enforce isolated test phase sequencing', () => {
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
 	assert.equal(pkg.scripts.test, `node --test '${TEST_SUITE_GLOB}'`);
 	assert.match(
@@ -924,7 +924,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 
 	assert.match(deployJob, /^ {4}needs: \[verify, build, tests, attest-release\]\s*$/m);
 
-	const agentsDoc = fs.readFileSync(path.join(ROOT_DIR, 'AGENTS.md'), 'utf8');
+	const agentsDoc = fs.readFileSync(path.join(ROOT_DIR, 'docs/development/checks.md'), 'utf8');
 	assert.match(agentsDoc, /npm run test:unit/);
 	assert.match(agentsDoc, /npm run test:browser/);
 	assert.match(agentsDoc, /npm run test:integration/);

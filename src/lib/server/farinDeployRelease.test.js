@@ -1135,15 +1135,18 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 
 	const agentsDoc = fs.readFileSync(AGENTS_DOC, 'utf8');
 	assert.ok(!agentsDoc.includes('Merge one pull request at a time'));
-	assert.match(agentsDoc, /farin-production-deploy-\$\{\{ github\.run_id \}\}/);
-	assert.match(agentsDoc, /lock_wait_seconds=1800/);
-	assert.match(agentsDoc, /Deployed refs\/heads\/main at/);
+	assert.match(agentsDoc, /ops\/farin\/README\.md/);
+	assert.match(agentsDoc, /gatekeeper_revision/);
 	assert.match(agentsDoc, /--refresh-script/);
-	assert.match(agentsDoc, /ancestor of `refs\/heads\/main`/);
 	assert.match(agentsDoc, /\/usr\/local\/sbin\/deploy-3fp-release/);
-	assert.match(agentsDoc, /\bshellcheck\b/);
+
+	const checksDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs/development/checks.md'), 'utf8');
+	assert.match(checksDoc, /\bshellcheck\b/);
 	for (const relScript of FARIN_SHELL_SCRIPTS) {
-		assert.ok(agentsDoc.includes(relScript), `Expected AGENTS.md to document ${relScript}.`);
+		assert.ok(
+			checksDoc.includes(relScript),
+			`Expected docs/development/checks.md to document ${relScript}.`
+		);
 	}
 
 	const farinReadme = fs.readFileSync(FARIN_README, 'utf8');

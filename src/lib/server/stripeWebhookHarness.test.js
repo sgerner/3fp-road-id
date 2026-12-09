@@ -217,9 +217,11 @@ test('live webhook suites skip cleanly only when CI and all three ACCOUNTING_TES
 	);
 });
 
-test('AGENTS.md line 16 documents npm run test:stripe-webhook across all six suites and both secrets without shifting line numbers', () => {
-	const agentsLines = fs.readFileSync(path.join(ROOT_DIR, 'AGENTS.md'), 'utf8').split(/\r?\n/);
-	const line16 = agentsLines[15] ?? '';
+test('docs/development/checks.md documents npm run test:stripe-webhook across all six suites and both secrets', () => {
+	const checksLines = fs
+		.readFileSync(path.join(ROOT_DIR, 'docs/development/checks.md'), 'utf8')
+		.split(/\r?\n/);
+	const line16 = checksLines.find((line) => line.includes('`npm run test:stripe-webhook`')) ?? '';
 
 	assert.match(line16, /`npm run test:stripe-webhook`/);
 	assert.match(line16, /`STRIPE_WEBHOOK_SECRET`/);
@@ -231,7 +233,7 @@ test('AGENTS.md line 16 documents npm run test:stripe-webhook across all six sui
 		const suiteFile = path.basename(suitePath);
 		assert.ok(
 			line16.includes(`\`${suiteFile}\``),
-			`Expected AGENTS.md:L16 to document ${suiteFile}`
+			`Expected docs/development/checks.md to document ${suiteFile}`
 		);
 	}
 });
