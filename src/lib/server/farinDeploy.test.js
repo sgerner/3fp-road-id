@@ -189,6 +189,15 @@ try {
 set -Eeuo pipefail
 printf '%s\\n' "$*" >> "$FARIN_TEST_DOCKER_LOG"
 if [[ "\${1:-}" == 'inspect' ]]; then
+	target="\${@: -1}"
+	if [[ "$target" == 'farin-candidate-123' ]]; then
+		if [[ "$*" == *'supabase_default'* ]]; then
+			printf '%s\\n' "\${FARIN_TEST_CANDIDATE_IP:-172.18.0.20}"
+			exit 0
+		fi
+		printf '%s\\n' "\${FARIN_TEST_CANDIDATE_HEALTH:-healthy}"
+		exit 0
+	fi
 	if [[ "\${FARIN_TEST_CONTAINER_HEALTH:-healthy}" == 'missing' ]]; then
 		exit 1
 	fi
@@ -205,6 +214,10 @@ if [[ "\${1:-}" == 'inspect' ]]; then
 		exit 0
 	fi
 	printf '%s\\n' "\${FARIN_TEST_CONTAINER_HEALTH:-healthy}"
+	exit 0
+fi
+if [[ "\${1:-}" == 'compose' && "$*" == *' ps -q web-candidate'* ]]; then
+	printf 'farin-candidate-123\\n'
 	exit 0
 fi
 if [[ "\${1:-}" == 'run' ]]; then
@@ -496,6 +509,9 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(ciYaml, /^ {2}verify:\s*$/m);
 	assert.match(ciYaml, /^ {2}build:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-unit:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-browser:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-db:\s*$/m);
 	assert.match(ciYaml, /^ {2}tests:\s*$/m);
 
 	const jobsSectionIndex = ciYaml.indexOf('\njobs:\n');
@@ -507,7 +523,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		jobSections.set(match[1], match[2]);
 	}
 
-	for (const ciJobName of ['verify', 'build', 'tests']) {
+	for (const ciJobName of ['verify', 'build', 'tests-unit', 'tests-browser', 'tests-db', 'tests']) {
 		const jobSection = jobSections.get(ciJobName);
 		assert.ok(jobSection, `Expected ${ciJobName} job in .github/workflows/ci.yml`);
 		assert.doesNotMatch(
@@ -539,7 +555,15 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		`Expected all .github/workflows/ci.yml actions to be pinned and all actions/checkout steps to set persist-credentials: false:\n${workflowActionViolations.join('\n')}`
 	);
 
-	for (const jobName of ['verify', 'build', 'tests', 'attest-release', 'deploy-farin']) {
+	for (const jobName of [
+		'verify',
+		'build',
+		'tests-unit',
+		'tests-browser',
+		'tests-db',
+		'attest-release',
+		'deploy-farin'
+	]) {
 		const section = jobSections.get(jobName);
 		assert.ok(section, `Expected ${jobName} job section in .github/workflows/ci.yml`);
 		assert.match(
@@ -1374,6 +1398,54 @@ test('deploy-release.sh handles four-commit bursts, out-of-order skips, and inte
 				readFileSync(join(checkoutDir, 'version.txt'), 'utf8'),
 				'intermediate-healthy\n'
 			);
+		}
+	);
+});
+
+test('deploy-release.sh verifies web-candidate before cutover, aborts without touching 3fp-web on Stage 1 failure, and tears down candidate before web cutover', () => {
+	withFarinDeployHarness(
+		({ authorDir, checkoutDir, stateFile, dockerLogFile, gitEnv, runDeploy }) => {
+			const c1 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+			const initialDeploy = runDeploy('refs/heads/main', c1);
+			assert.equal(initialDeploy.status, 0, initialDeploy.stderr);
+
+			const initialDockerLog = readFileSync(dockerLogFile, 'utf8');
+			const buildCandidateIdx = initialDockerLog.indexOf('--profile candidate build web-candidate');
+			const upCandidateIdx = initialDockerLog.indexOf(
+				'--profile candidate up -d --no-deps --force-recreate web-candidate'
+			);
+			const rmCandidateIdx = initialDockerLog.indexOf('--profile candidate rm -f -s web-candidate');
+			const tagFarinIdx = initialDockerLog.indexOf(
+				'image tag 3fp-road-id:candidate 3fp-road-id:farin'
+			);
+			const upWebIdx = initialDockerLog.indexOf('up -d --no-deps web');
+			assert.ok(buildCandidateIdx >= 0, 'Expected candidate image build');
+			assert.ok(upCandidateIdx > buildCandidateIdx, 'Expected candidate startup after build');
+			assert.ok(rmCandidateIdx > upCandidateIdx, 'Expected candidate teardown after Stage 1');
+			assert.ok(tagFarinIdx > rmCandidateIdx, 'Expected :candidate -> :farin retag after teardown');
+			assert.ok(upWebIdx > tagFarinIdx, 'Expected 3fp-web cutover after retagging :farin');
+
+			writeFileSync(join(authorDir, 'version.txt'), 'v2-stage1-broken\n');
+			git(authorDir, ['add', 'version.txt'], gitEnv);
+			git(authorDir, ['commit', '-m', 'Ship broken stage 1 commit'], gitEnv);
+			const c2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
+			git(authorDir, ['push', 'origin', `${c2}:refs/heads/main`], gitEnv);
+
+			writeFileSync(dockerLogFile, '');
+			const abortedDeploy = runDeploy('refs/heads/main', c2, {
+				FARIN_TEST_STAGE1_HEADERS_FAIL: '1'
+			});
+			assert.equal(abortedDeploy.status, 1);
+			assert.match(
+				abortedDeploy.stderr,
+				/Candidate route and ingress verification failed; aborting before cutover\./
+			);
+			assert.equal(readFileSync(stateFile, 'utf8'), `${c1}\n`);
+			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c1);
+			const abortedDockerLog = readFileSync(dockerLogFile, 'utf8');
+			assert.match(abortedDockerLog, /--profile candidate rm -f -s web-candidate/);
+			assert.match(abortedDockerLog, /image rm 3fp-road-id:candidate/);
+			assert.doesNotMatch(abortedDockerLog, /up -d --no-deps web\b/);
 		}
 	);
 });

@@ -175,13 +175,44 @@ export async function loadOwnedVolunteerSignupsViaService({
 }
 
 /**
- * @param {any} value
+ * @param {any} error
  */
-function normalizeCapacity(value) {
-	if (value === null || value === undefined) return null;
-	const num = Number(value);
-	if (!Number.isFinite(num)) return null;
-	return Math.max(0, Math.floor(num));
+function isShiftFullError(error) {
+	if (!error) return false;
+	if (error.status === 409) return true;
+	const message = String(error?.message ?? '');
+	return /shift is full/i.test(message);
+}
+
+/**
+ * Atomically claims or reactivates a volunteer shift assignment through the
+ * `claim_volunteer_shift_assignment` RPC so capacity, waitlist, and approval
+ * rules are enforced under the shift row lock.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   signupId: any,
+ *   shiftId: any,
+ *   assignmentId?: any
+ * }} params
+ */
+async function claimShiftAssignmentViaService({
+	serviceSupabase,
+	signupId,
+	shiftId,
+	assignmentId = null
+}) {
+	const { data, error } = await serviceSupabase.rpc('claim_volunteer_shift_assignment', {
+		p_signup_id: signupId,
+		p_shift_id: shiftId,
+		p_assignment_id: assignmentId ?? null
+	});
+	if (error) throw error;
+	const row = Array.isArray(data) ? data[0] : data;
+	if (!row?.id) {
+		throw new Error('Unable to save volunteer shift assignment.');
+	}
+	return row;
 }
 
 /**
@@ -201,17 +232,22 @@ function canCancelOrRescheduleShift(shift, assignment, now = new Date()) {
 }
 
 /**
- * Derives initial volunteer shift status from the opportunity's requires_approval flag.
+ * Derives initial volunteer shift status from the event's require_signup_approval
+ * flag and the opportunity's requires_approval flag.
  *
  * @param {any} opportunity
+ * @param {any} [event]
  * @returns {'pending' | 'approved'}
  */
-export function deriveInitialAssignmentStatus(opportunity) {
+export function deriveInitialAssignmentStatus(opportunity, event = null) {
 	if (!opportunity || typeof opportunity !== 'object') return 'pending';
-	const requiresApproval = Boolean(
+	const opportunityRequiresApproval = Boolean(
 		opportunity.requires_approval ?? opportunity.requiresApproval ?? false
 	);
-	return requiresApproval ? 'pending' : 'approved';
+	const eventRequiresApproval = Boolean(
+		event?.require_signup_approval ?? event?.requireSignupApproval ?? false
+	);
+	return opportunityRequiresApproval || eventRequiresApproval ? 'pending' : 'approved';
 }
 
 /**
@@ -376,7 +412,7 @@ async function loadAssignmentContextViaService(serviceSupabase, assignmentId) {
 		? await serviceSupabase
 				.from('volunteer_events')
 				.select(
-					'id,slug,title,event_start,event_end,timezone,location_name,location_address,status,host_user_id,host_group_id,contact_email,contact_phone,cancel_notifications,register_notifications'
+					'id,slug,title,event_start,event_end,timezone,location_name,location_address,status,host_user_id,host_group_id,contact_email,contact_phone,cancel_notifications,register_notifications,require_signup_approval,waitlist_enabled'
 				)
 				.eq('id', eventId)
 				.maybeSingle()
@@ -384,79 +420,6 @@ async function loadAssignmentContextViaService(serviceSupabase, assignmentId) {
 	if (eventErr) throw eventErr;
 
 	return { assignment, signup, shift, opportunity, event };
-}
-
-/**
- * Asserts shift capacity using serviceSupabase when available (for full cross-volunteer
- * visibility) or fetchListFn as a fallback.
- *
- * @param {{
- *   serviceSupabase?: any,
- *   fetchImpl?: any,
- *   fetchListFn?: (fetchImpl: any, resource: string, options?: any) => Promise<any[]>,
- *   shift: any,
- *   excludeAssignmentId?: any
- * }} params
- */
-async function assertShiftCapacityAvailable({
-	serviceSupabase,
-	fetchImpl,
-	fetchListFn,
-	shift,
-	excludeAssignmentId
-}) {
-	const shiftId = normalizeShiftActionId(shift?.id);
-	if (!shiftId) {
-		const invalid = new Error('Shift is missing an identifier.');
-		/** @type {any} */ (invalid).status = 400;
-		throw invalid;
-	}
-	const capacity = normalizeCapacity(shift?.capacity ?? shift?.max_volunteers ?? null);
-	if (capacity === null) {
-		return { capacity: null, remaining: null, count: null };
-	}
-
-	/** @type {any[]} */
-	let rows = [];
-	if (serviceSupabase) {
-		const { data, error } = await serviceSupabase
-			.from('volunteer_signup_shifts')
-			.select('id,status,cancelled_at')
-			.eq('shift_id', shiftId);
-		if (error) throw error;
-		rows = data ?? [];
-	} else if (typeof fetchListFn === 'function' && fetchImpl) {
-		rows = await fetchListFn(fetchImpl, 'volunteer-signup-shifts', {
-			params: {
-				shift_id: `eq.${shiftId}`,
-				select: 'id,status,cancelled_at'
-			}
-		});
-	}
-
-	let count = 0;
-	for (const row of rows) {
-		const rowId = normalizeShiftActionId(row?.id);
-		if (
-			excludeAssignmentId !== null &&
-			excludeAssignmentId !== undefined &&
-			rowId !== null &&
-			String(rowId) === String(excludeAssignmentId)
-		) {
-			continue;
-		}
-		const status = row?.status ?? null;
-		if (isCancelledStatus(status) || row?.cancelled_at) continue;
-		if (isWaitlistedStatus(status)) continue;
-		count += 1;
-	}
-	const remaining = Math.max(0, capacity - count);
-	if (remaining <= 0) {
-		const full = new Error('This shift is already full.');
-		/** @type {any} */ (full).status = 409;
-		throw full;
-	}
-	return { capacity, remaining, count };
 }
 
 /**
@@ -587,6 +550,166 @@ export async function ensureTargetRoleSignup({
 }
 
 /**
+ * Resolves the verified session, loads the shift assignment context (with
+ * service-role 404 fallback), and verifies signup ownership.
+ *
+ * @param {{
+ *   event: any,
+ *   assignmentId: any,
+ *   resolveSessionFn: (cookies: any) => Promise<any>,
+ *   getServiceSupabaseFn: () => any,
+ *   loadAssignmentContextFn?: (fetchImpl: any, assignmentId: any) => Promise<any>,
+ *   fetchSingleFn?: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   includeAssignmentIdOnNotFound: boolean
+ * }} params
+ */
+async function loadAuthorizedShiftContext({
+	event,
+	assignmentId,
+	resolveSessionFn,
+	getServiceSupabaseFn,
+	loadAssignmentContextFn,
+	fetchSingleFn,
+	includeAssignmentIdOnNotFound
+}) {
+	const fetchImpl = event?.fetch;
+	const serviceSupabase =
+		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
+
+	const session =
+		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
+	if (!session?.verified || !session?.user?.id) {
+		return {
+			ok: /** @type {const} */ (false),
+			result: buildActionResult({
+				success: false,
+				reason: 'login_required',
+				message: 'Please sign in to manage your volunteer shifts.',
+				assignmentId: normalizeShiftActionId(assignmentId)
+			})
+		};
+	}
+
+	/**
+	 * @param {any} message
+	 */
+	const buildNotFoundResult = (message) =>
+		buildActionResult({
+			success: false,
+			reason: 'not_found',
+			message,
+			...(includeAssignmentIdOnNotFound
+				? { assignmentId: normalizeShiftActionId(assignmentId) }
+				: {})
+		});
+
+	/** @type {any} */
+	let context = null;
+	if (typeof loadAssignmentContextFn === 'function') {
+		try {
+			context = await loadAssignmentContextFn(fetchImpl, assignmentId);
+		} catch (err) {
+			if (err?.status === 404 && serviceSupabase) {
+				context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+			} else if (err?.status === 404) {
+				return {
+					ok: /** @type {const} */ (false),
+					result: buildNotFoundResult(err.message)
+				};
+			} else {
+				throw err;
+			}
+		}
+	} else if (serviceSupabase) {
+		context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
+	}
+
+	if (!context) {
+		return {
+			ok: /** @type {const} */ (false),
+			result: buildNotFoundResult('Shift signup not found.')
+		};
+	}
+
+	const ownership = await verifyShiftSignupOwnership({
+		event,
+		signup: context.signup,
+		resolveSessionFn: async () => session,
+		fetchSingleFn,
+		serviceSupabase
+	});
+	if (!ownership.ok) {
+		return {
+			ok: /** @type {const} */ (false),
+			result: buildActionResult({
+				success: false,
+				reason: ownership.reason,
+				message: ownership.message,
+				assignmentId: normalizeShiftActionId(assignmentId)
+			})
+		};
+	}
+
+	return {
+		ok: /** @type {const} */ (true),
+		fetchImpl,
+		serviceSupabase,
+		context,
+		ownership
+	};
+}
+
+/**
+ * Persists a volunteer shift assignment update via serviceSupabase (linking an
+ * unowned signup to the verified user first) or falls back to callApiFn.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   fetchImpl: any,
+ *   callApiFn: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
+ *   assignmentId: any,
+ *   signup: any,
+ *   userId: any,
+ *   body: Record<string, any>,
+ *   failureMessage: string
+ * }} params
+ */
+async function persistShiftAssignmentUpdate({
+	serviceSupabase,
+	fetchImpl,
+	callApiFn,
+	assignmentId,
+	signup,
+	userId,
+	body,
+	failureMessage
+}) {
+	if (serviceSupabase) {
+		await linkUnownedSignupToUser(serviceSupabase, signup, userId);
+		const { error: updateErr } = await serviceSupabase
+			.from('volunteer_signup_shifts')
+			.update(body)
+			.eq('id', assignmentId);
+		if (updateErr) {
+			return buildActionResult({
+				success: false,
+				reason: 'update_failed',
+				message: failureMessage,
+				assignmentId: normalizeShiftActionId(assignmentId)
+			});
+		}
+		return null;
+	}
+
+	await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
+		id: assignmentId,
+		method: 'PUT',
+		body
+	});
+	return null;
+}
+
+/**
  * Core implementation of confirmShiftAction with verified session resolution,
  * service-client fallback for email-matched signups, ownership verification,
  * compare-and-set volunteer_user_id linking, and confirm window validation.
@@ -612,68 +735,19 @@ export async function confirmShiftActionCore({
 	fetchSingleFn,
 	now = new Date()
 }) {
-	const fetchImpl = event?.fetch;
-	const serviceSupabase =
-		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
-
-	const session =
-		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
-	if (!session?.verified || !session?.user?.id) {
-		return buildActionResult({
-			success: false,
-			reason: 'login_required',
-			message: 'Please sign in to manage your volunteer shifts.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	/** @type {any} */
-	let context = null;
-	if (typeof loadAssignmentContextFn === 'function') {
-		try {
-			context = await loadAssignmentContextFn(fetchImpl, assignmentId);
-		} catch (err) {
-			if (err?.status === 404 && serviceSupabase) {
-				context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-			} else if (err?.status === 404) {
-				return buildActionResult({
-					success: false,
-					reason: 'not_found',
-					message: err.message,
-					assignmentId: normalizeShiftActionId(assignmentId)
-				});
-			} else {
-				throw err;
-			}
-		}
-	} else if (serviceSupabase) {
-		context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-	}
-
-	if (!context) {
-		return buildActionResult({
-			success: false,
-			reason: 'not_found',
-			message: 'Shift signup not found.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	const ownership = await verifyShiftSignupOwnership({
+	const authorized = await loadAuthorizedShiftContext({
 		event,
-		signup: context.signup,
-		resolveSessionFn: async () => session,
+		assignmentId,
+		resolveSessionFn,
+		getServiceSupabaseFn,
+		loadAssignmentContextFn,
 		fetchSingleFn,
-		serviceSupabase
+		includeAssignmentIdOnNotFound: true
 	});
-	if (!ownership.ok) {
-		return buildActionResult({
-			success: false,
-			reason: ownership.reason,
-			message: ownership.message,
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
+	if (!authorized.ok) {
+		return authorized.result;
 	}
+	const { fetchImpl, serviceSupabase, context, ownership } = authorized;
 
 	if (isCancelledStatus(context.assignment?.status) || context.assignment?.cancelled_at) {
 		return buildActionResult({
@@ -726,26 +800,18 @@ export async function confirmShiftActionCore({
 		cancelled_at: null
 	};
 
-	if (serviceSupabase) {
-		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
-		const { error: updateErr } = await serviceSupabase
-			.from('volunteer_signup_shifts')
-			.update(body)
-			.eq('id', assignmentId);
-		if (updateErr) {
-			return buildActionResult({
-				success: false,
-				reason: 'update_failed',
-				message: 'Unable to confirm this shift.',
-				assignmentId: normalizeShiftActionId(assignmentId)
-			});
-		}
-	} else {
-		await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
-			id: assignmentId,
-			method: 'PUT',
-			body
-		});
+	const updateFailure = await persistShiftAssignmentUpdate({
+		serviceSupabase,
+		fetchImpl,
+		callApiFn,
+		assignmentId,
+		signup: context.signup,
+		userId: ownership.user?.id,
+		body,
+		failureMessage: 'Unable to confirm this shift.'
+	});
+	if (updateFailure) {
+		return updateFailure;
 	}
 
 	return buildActionResult({
@@ -784,68 +850,19 @@ export async function cancelShiftActionCore({
 	sendHostNotificationFn,
 	now = new Date()
 }) {
-	const fetchImpl = event?.fetch;
-	const serviceSupabase =
-		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
-
-	const session =
-		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
-	if (!session?.verified || !session?.user?.id) {
-		return buildActionResult({
-			success: false,
-			reason: 'login_required',
-			message: 'Please sign in to manage your volunteer shifts.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	/** @type {any} */
-	let context = null;
-	if (typeof loadAssignmentContextFn === 'function') {
-		try {
-			context = await loadAssignmentContextFn(fetchImpl, assignmentId);
-		} catch (err) {
-			if (err?.status === 404 && serviceSupabase) {
-				context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-			} else if (err?.status === 404) {
-				return buildActionResult({
-					success: false,
-					reason: 'not_found',
-					message: err.message,
-					assignmentId: normalizeShiftActionId(assignmentId)
-				});
-			} else {
-				throw err;
-			}
-		}
-	} else if (serviceSupabase) {
-		context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-	}
-
-	if (!context) {
-		return buildActionResult({
-			success: false,
-			reason: 'not_found',
-			message: 'Shift signup not found.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	const ownership = await verifyShiftSignupOwnership({
+	const authorized = await loadAuthorizedShiftContext({
 		event,
-		signup: context.signup,
-		resolveSessionFn: async () => session,
+		assignmentId,
+		resolveSessionFn,
+		getServiceSupabaseFn,
+		loadAssignmentContextFn,
 		fetchSingleFn,
-		serviceSupabase
+		includeAssignmentIdOnNotFound: true
 	});
-	if (!ownership.ok) {
-		return buildActionResult({
-			success: false,
-			reason: ownership.reason,
-			message: ownership.message,
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
+	if (!authorized.ok) {
+		return authorized.result;
 	}
+	const { fetchImpl, serviceSupabase, context, ownership } = authorized;
 
 	const cancellation = canCancelOrRescheduleShift(context.shift, context.assignment, now);
 	if (!cancellation.ok) {
@@ -863,26 +880,18 @@ export async function cancelShiftActionCore({
 		confirmed_at: null
 	};
 
-	if (serviceSupabase) {
-		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
-		const { error: updateErr } = await serviceSupabase
-			.from('volunteer_signup_shifts')
-			.update(body)
-			.eq('id', assignmentId);
-		if (updateErr) {
-			return buildActionResult({
-				success: false,
-				reason: 'update_failed',
-				message: 'Unable to cancel this shift.',
-				assignmentId: normalizeShiftActionId(assignmentId)
-			});
-		}
-	} else {
-		await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
-			id: assignmentId,
-			method: 'PUT',
-			body
-		});
+	const updateFailure = await persistShiftAssignmentUpdate({
+		serviceSupabase,
+		fetchImpl,
+		callApiFn,
+		assignmentId,
+		signup: context.signup,
+		userId: ownership.user?.id,
+		body,
+		failureMessage: 'Unable to cancel this shift.'
+	});
+	if (updateFailure) {
+		return updateFailure;
 	}
 
 	if (typeof sendHostNotificationFn === 'function') {
@@ -908,7 +917,7 @@ export async function cancelShiftActionCore({
  *   getServiceSupabaseFn: () => any,
  *   loadAssignmentContextFn: (fetchImpl: any, assignmentId: any) => Promise<any>,
  *   callApiFn: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
- *   fetchListFn: (fetchImpl: any, resource: string, options?: any) => Promise<any[]>,
+ *   fetchListFn?: (fetchImpl: any, resource: string, options?: any) => Promise<any[]>,
  *   fetchSingleFn: (fetchImpl: any, resource: string, options?: any) => Promise<any>,
  *   sendHostNotificationFn: (fetchImpl: any, assignmentId: any, type: string) => Promise<any>,
  *   now?: Date
@@ -921,63 +930,23 @@ export async function uncancelShiftActionCore({
 	getServiceSupabaseFn,
 	loadAssignmentContextFn,
 	callApiFn,
-	fetchListFn,
 	fetchSingleFn,
 	sendHostNotificationFn,
 	now = new Date()
 }) {
-	const fetchImpl = event?.fetch;
-	const serviceSupabase =
-		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
-
-	const session =
-		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
-	if (!session?.verified || !session?.user?.id) {
-		return buildActionResult({
-			success: false,
-			reason: 'login_required',
-			message: 'Please sign in to manage your volunteer shifts.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	/** @type {any} */
-	let context = null;
-	try {
-		context = await loadAssignmentContextFn(fetchImpl, assignmentId);
-	} catch (err) {
-		if (err?.status === 404 && serviceSupabase) {
-			context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-		} else if (err?.status === 404) {
-			return buildActionResult({ success: false, reason: 'not_found', message: err.message });
-		} else {
-			throw err;
-		}
-	}
-
-	if (!context) {
-		return buildActionResult({
-			success: false,
-			reason: 'not_found',
-			message: 'Shift signup not found.'
-		});
-	}
-
-	const ownership = await verifyShiftSignupOwnership({
+	const authorized = await loadAuthorizedShiftContext({
 		event,
-		signup: context.signup,
-		resolveSessionFn: async () => session,
+		assignmentId,
+		resolveSessionFn,
+		getServiceSupabaseFn,
+		loadAssignmentContextFn,
 		fetchSingleFn,
-		serviceSupabase
+		includeAssignmentIdOnNotFound: false
 	});
-	if (!ownership.ok) {
-		return buildActionResult({
-			success: false,
-			reason: ownership.reason,
-			message: ownership.message,
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
+	if (!authorized.ok) {
+		return authorized.result;
 	}
+	const { fetchImpl, serviceSupabase, context, ownership } = authorized;
 
 	const shiftStart = parseDate(context.shift?.starts_at ?? context.shift?.startsAt ?? null);
 	if (!shiftStart || shiftStart.getTime() <= now.getTime()) {
@@ -989,27 +958,7 @@ export async function uncancelShiftActionCore({
 		});
 	}
 
-	try {
-		await assertShiftCapacityAvailable({
-			serviceSupabase,
-			fetchImpl,
-			fetchListFn,
-			shift: context.shift,
-			excludeAssignmentId: assignmentId
-		});
-	} catch (err) {
-		if (err?.status === 409) {
-			return buildActionResult({
-				success: false,
-				reason: 'full',
-				message: err.message || 'This shift is already full.',
-				assignmentId: normalizeShiftActionId(assignmentId)
-			});
-		}
-		throw err;
-	}
-
-	const targetStatus = deriveInitialAssignmentStatus(context.opportunity);
+	const targetStatus = deriveInitialAssignmentStatus(context.opportunity, context.event);
 	const body = {
 		cancelled_at: null,
 		status: targetStatus,
@@ -1018,11 +967,22 @@ export async function uncancelShiftActionCore({
 
 	if (serviceSupabase) {
 		await linkUnownedSignupToUser(serviceSupabase, context.signup, ownership.user?.id);
-		const { error: updateErr } = await serviceSupabase
-			.from('volunteer_signup_shifts')
-			.update(body)
-			.eq('id', assignmentId);
-		if (updateErr) {
+		try {
+			await claimShiftAssignmentViaService({
+				serviceSupabase,
+				signupId: context.signup.id,
+				shiftId: context.shift.id,
+				assignmentId
+			});
+		} catch (updateErr) {
+			if (isShiftFullError(updateErr)) {
+				return buildActionResult({
+					success: false,
+					reason: 'full',
+					message: 'This shift is already full.',
+					assignmentId: normalizeShiftActionId(assignmentId)
+				});
+			}
 			return buildActionResult({
 				success: false,
 				reason: 'update_failed',
@@ -1031,11 +991,23 @@ export async function uncancelShiftActionCore({
 			});
 		}
 	} else {
-		await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
-			id: assignmentId,
-			method: 'PUT',
-			body
-		});
+		try {
+			await callApiFn(fetchImpl, 'volunteer-signup-shifts', {
+				id: assignmentId,
+				method: 'PUT',
+				body
+			});
+		} catch (updateErr) {
+			if (isShiftFullError(updateErr)) {
+				return buildActionResult({
+					success: false,
+					reason: 'full',
+					message: 'This shift is already full.',
+					assignmentId: normalizeShiftActionId(assignmentId)
+				});
+			}
+			throw updateErr;
+		}
 	}
 
 	await sendHostNotificationFn(fetchImpl, assignmentId, 'register');
@@ -1088,58 +1060,19 @@ export async function rescheduleShiftActionCore({
 		throw fail(400, { error: 'Select a new shift to reschedule.' });
 	}
 
-	const fetchImpl = event?.fetch;
-	const serviceSupabase =
-		typeof getServiceSupabaseFn === 'function' ? getServiceSupabaseFn() : null;
-
-	const session =
-		typeof resolveSessionFn === 'function' ? await resolveSessionFn(event?.cookies) : null;
-	if (!session?.verified || !session?.user?.id) {
-		return buildActionResult({
-			success: false,
-			reason: 'login_required',
-			message: 'Please sign in to manage your volunteer shifts.',
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
-	}
-
-	/** @type {any} */
-	let context = null;
-	try {
-		context = await loadAssignmentContextFn(fetchImpl, assignmentId);
-	} catch (err) {
-		if (err?.status === 404 && serviceSupabase) {
-			context = await loadAssignmentContextViaService(serviceSupabase, assignmentId);
-		} else if (err?.status === 404) {
-			return buildActionResult({ success: false, reason: 'not_found', message: err.message });
-		} else {
-			throw err;
-		}
-	}
-
-	if (!context) {
-		return buildActionResult({
-			success: false,
-			reason: 'not_found',
-			message: 'Shift signup not found.'
-		});
-	}
-
-	const ownership = await verifyShiftSignupOwnership({
+	const authorized = await loadAuthorizedShiftContext({
 		event,
-		signup: context.signup,
-		resolveSessionFn: async () => session,
+		assignmentId,
+		resolveSessionFn,
+		getServiceSupabaseFn,
+		loadAssignmentContextFn,
 		fetchSingleFn,
-		serviceSupabase
+		includeAssignmentIdOnNotFound: false
 	});
-	if (!ownership.ok) {
-		return buildActionResult({
-			success: false,
-			reason: ownership.reason,
-			message: ownership.message,
-			assignmentId: normalizeShiftActionId(assignmentId)
-		});
+	if (!authorized.ok) {
+		return authorized.result;
 	}
+	const { fetchImpl, serviceSupabase, context, ownership } = authorized;
 
 	const canReschedule = canCancelOrRescheduleShift(context.shift, context.assignment, now);
 	if (!canReschedule.ok) {
@@ -1282,26 +1215,6 @@ export async function rescheduleShiftActionCore({
 		});
 	}
 
-	try {
-		await assertShiftCapacityAvailable({
-			serviceSupabase,
-			fetchImpl,
-			fetchListFn,
-			shift: targetShift,
-			excludeAssignmentId: assignmentId
-		});
-	} catch (err) {
-		if (err?.status === 409) {
-			return buildActionResult({
-				success: false,
-				reason: 'full',
-				message: err.message || 'This shift is already full.',
-				assignmentId: normalizeShiftActionId(assignmentId)
-			});
-		}
-		throw err;
-	}
-
 	// Check for an already-active assignment on targetShift for this user before writing
 	if (serviceSupabase) {
 		const { data: userEventSignups, error: signupsErr } = await serviceSupabase
@@ -1399,7 +1312,7 @@ export async function rescheduleShiftActionCore({
 	}
 
 	const reusableAssignment = existingAssignments[0] ?? null;
-	const targetStatus = deriveInitialAssignmentStatus(targetOpportunity);
+	const targetStatus = deriveInitialAssignmentStatus(targetOpportunity, context.event);
 
 	/** @type {any} */
 	let newAssignmentId = null;
@@ -1416,17 +1329,12 @@ export async function rescheduleShiftActionCore({
 			};
 
 			if (serviceSupabase) {
-				const { data: reactivated, error: reactivateErr } = await serviceSupabase
-					.from('volunteer_signup_shifts')
-					.update({
-						status: targetStatus,
-						cancelled_at: null,
-						confirmed_at: null
-					})
-					.eq('id', reusableAssignment.id)
-					.select('id')
-					.single();
-				if (reactivateErr) throw reactivateErr;
+				const reactivated = await claimShiftAssignmentViaService({
+					serviceSupabase,
+					signupId: targetSignup.id,
+					shiftId: targetShift.id,
+					assignmentId: reusableAssignment.id
+				});
 				newAssignmentId = normalizeShiftActionId(reactivated?.id ?? reusableAssignment.id);
 				rollbackTarget = async () => {
 					await serviceSupabase
@@ -1454,18 +1362,11 @@ export async function rescheduleShiftActionCore({
 				};
 			}
 		} else if (serviceSupabase) {
-			const { data: created, error: createErr } = await serviceSupabase
-				.from('volunteer_signup_shifts')
-				.insert({
-					signup_id: targetSignup.id,
-					shift_id: targetShift.id,
-					status: targetStatus
-				})
-				.select('id')
-				.single();
-			if (createErr || !created?.id) {
-				throw createErr || new Error('Unable to create target shift assignment.');
-			}
+			const created = await claimShiftAssignmentViaService({
+				serviceSupabase,
+				signupId: targetSignup.id,
+				shiftId: targetShift.id
+			});
 			newAssignmentId = normalizeShiftActionId(created.id);
 			rollbackTarget = async () => {
 				await serviceSupabase.from('volunteer_signup_shifts').delete().eq('id', created.id);
@@ -1504,6 +1405,14 @@ export async function rescheduleShiftActionCore({
 					cleanupErr
 				);
 			}
+		}
+		if (isShiftFullError(targetErr)) {
+			return buildActionResult({
+				success: false,
+				reason: 'full',
+				message: 'This shift is already full.',
+				assignmentId: normalizeShiftActionId(assignmentId)
+			});
 		}
 		console.error('Failed to activate target shift during reschedule', targetErr);
 		return buildActionResult({

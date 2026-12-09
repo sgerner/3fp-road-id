@@ -176,11 +176,7 @@ export async function fetchFacebookComments({ account, limitPosts = 10, limitCom
 /**
  * @param {{ account?: Record<string, any> | null, limitMedia?: number, limitComments?: number }} [options]
  */
-export async function fetchInstagramComments({
-	account,
-	limitMedia = 10,
-	limitComments = 25
-} = {}) {
+async function fetchInstagramComments({ account, limitMedia = 10, limitComments = 25 } = {}) {
 	const igAccountId = cleanSocialText(account?.meta_instagram_account_id, 120);
 	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
 	if (!igAccountId || !accessToken) return [];

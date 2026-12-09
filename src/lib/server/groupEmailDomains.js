@@ -48,6 +48,11 @@ function isUniqueDomainViolationError(error) {
 	);
 }
 
+function isClientInputDbError(error) {
+	const code = cleanText(error?.code, 32);
+	return code === '22023' || code === '22P02';
+}
+
 function generateVerificationToken() {
 	return crypto.randomBytes(16).toString('hex');
 }
@@ -620,22 +625,29 @@ async function upsertSenderDomainRow({
 		vercelDnsSync
 	});
 
-	if (rowPayload.is_default) {
-		await serviceSupabase
-			.from('group_email_sending_domains')
-			.update({ is_default: false, updated_at: nowIso() })
-			.eq('group_id', auth.group.id)
-			.neq('id', existingRow?.id || '00000000-0000-0000-0000-000000000000')
-			.eq('is_default', true);
-	}
-
-	const persistQuery = existingRow
-		? serviceSupabase
-				.from('group_email_sending_domains')
-				.update(rowPayload)
-				.eq('id', existingRow.id)
-		: serviceSupabase.from('group_email_sending_domains').insert(rowPayload);
-	const { data, error } = await persistQuery.select('*').single();
+	const { data, error } = await serviceSupabase.rpc('upsert_group_email_sending_domain', {
+		p_group_id: rowPayload.group_id,
+		p_existing_id: existingRow?.id || null,
+		p_domain: rowPayload.domain,
+		p_verification_token: rowPayload.verification_token,
+		p_mail_from_subdomain: rowPayload.mail_from_subdomain,
+		p_from_name: rowPayload.from_name,
+		p_from_local_part: rowPayload.from_local_part,
+		p_reply_to_email: rowPayload.reply_to_email,
+		p_is_default: rowPayload.is_default,
+		p_status: rowPayload.status,
+		p_ses_identity_arn: rowPayload.ses_identity_arn,
+		p_ses_verified_for_sending: rowPayload.ses_verified_for_sending,
+		p_ses_dkim_status: rowPayload.ses_dkim_status,
+		p_ses_mail_from_status: rowPayload.ses_mail_from_status,
+		p_dns_records: rowPayload.dns_records,
+		p_verification_details: rowPayload.verification_details,
+		p_error_text: rowPayload.error_text,
+		p_created_by: rowPayload.created_by,
+		p_updated_at: rowPayload.updated_at,
+		p_last_synced_at: rowPayload.last_synced_at,
+		p_last_verified_at: rowPayload.last_verified_at
+	});
 
 	if (error) {
 		if (isUniqueDomainViolationError(error)) {
@@ -645,9 +657,23 @@ async function upsertSenderDomainRow({
 			conflictError.status = 409;
 			throw conflictError;
 		}
-		throw new Error(error.message);
+		const dbError = /** @type {Error & { status?: number }} */ (
+			new Error(error.message || 'Unable to save sender domain.')
+		);
+		if (isClientInputDbError(error)) dbError.status = 400;
+		throw dbError;
 	}
-	return decorateDomainRow(data);
+	if (data?.status === 'not_found') {
+		const notFoundError = /** @type {Error & { status?: number }} */ (
+			new Error('Sender domain not found.')
+		);
+		notFoundError.status = 404;
+		throw notFoundError;
+	}
+	if (!data?.domain) {
+		throw new Error('Unable to save sender domain.');
+	}
+	return decorateDomainRow(data.domain);
 }
 
 export async function listGroupEmailSendingDomains({ cookies, groupSlug }) {
@@ -805,6 +831,143 @@ export async function verifyGroupEmailSendingDomain({ cookies, groupSlug, domain
 			error: /** @type {any} */ (verifyError)?.message || 'Unable to verify sender domain.'
 		};
 	}
+}
+
+/**
+ * @param {{
+ *   cookies?: any,
+ *   groupSlug: string,
+ *   domainId: string,
+ *   payload: any,
+ *   deps?: {
+ *     requireManager?: typeof requireGroupEmailManager
+ *   }
+ * }} options
+ */
+export async function updateGroupEmailSendingDomain({
+	cookies,
+	groupSlug,
+	domainId,
+	payload,
+	deps = {}
+}) {
+	const requireManager = deps.requireManager || requireGroupEmailManager;
+	const auth = await requireManager(cookies, groupSlug);
+	if (!auth.ok) return auth;
+
+	const hasFromName = Boolean(payload && 'from_name' in payload);
+	const fromName = hasFromName ? cleanNullableText(payload.from_name, 120) : null;
+
+	const hasFromLocalPart = Boolean(payload && 'from_local_part' in payload);
+	let fromLocalPart = null;
+	if (hasFromLocalPart) {
+		const nextLocalPart = cleanText(payload.from_local_part, 64);
+		if (!nextLocalPart || !/^[a-z0-9._%+-]+$/i.test(nextLocalPart)) {
+			return { ok: false, status: 400, error: 'From address local part is invalid.' };
+		}
+		fromLocalPart = nextLocalPart;
+	}
+
+	const hasReplyToEmail = Boolean(payload && 'reply_to_email' in payload);
+	let replyToEmail = null;
+	if (hasReplyToEmail) {
+		const rawReplyTo = cleanText(payload.reply_to_email, 320);
+		if (rawReplyTo && !normalizeEmail(rawReplyTo)) {
+			return { ok: false, status: 400, error: 'Reply-to email is invalid.' };
+		}
+		replyToEmail = rawReplyTo ? normalizeEmail(rawReplyTo) : null;
+	}
+
+	const hasIsDefault = Boolean(
+		payload &&
+		'is_default' in payload &&
+		payload.is_default !== undefined &&
+		payload.is_default !== null
+	);
+	const isDefault = hasIsDefault ? normalizeBoolean(payload.is_default, false) : null;
+
+	const { data, error } = await auth.serviceSupabase.rpc('update_group_email_sending_domain', {
+		p_group_id: auth.group.id,
+		p_domain_id: domainId,
+		p_set_from_name: hasFromName,
+		p_from_name: fromName,
+		p_set_from_local_part: hasFromLocalPart,
+		p_from_local_part: fromLocalPart,
+		p_set_reply_to_email: hasReplyToEmail,
+		p_reply_to_email: replyToEmail,
+		p_set_is_default: hasIsDefault,
+		p_is_default: isDefault,
+		p_updated_at: nowIso()
+	});
+
+	if (error) {
+		return {
+			ok: false,
+			status: isClientInputDbError(error) ? 400 : 500,
+			error: error.message || 'Unable to update sender domain.'
+		};
+	}
+	if (data?.status === 'not_found') {
+		return { ok: false, status: 404, error: 'Sender domain not found.' };
+	}
+	if (!data?.domain) {
+		return { ok: false, status: 500, error: 'Unable to update sender domain.' };
+	}
+
+	return { ok: true, data: decorateDomainRow(data.domain) };
+}
+
+/**
+ * @param {{
+ *   cookies?: any,
+ *   groupSlug: string,
+ *   domainId: string,
+ *   deps?: {
+ *     requireManager?: typeof requireGroupEmailManager
+ *   }
+ * }} options
+ */
+export async function deleteGroupEmailSendingDomain({ cookies, groupSlug, domainId, deps = {} }) {
+	const requireManager = deps.requireManager || requireGroupEmailManager;
+	const auth = await requireManager(cookies, groupSlug);
+	if (!auth.ok) return auth;
+
+	const { data, error } = await auth.serviceSupabase.rpc('delete_group_email_sending_domain', {
+		p_group_id: auth.group.id,
+		p_domain_id: domainId,
+		p_updated_at: nowIso()
+	});
+
+	if (error) {
+		return {
+			ok: false,
+			status: isClientInputDbError(error) ? 400 : 500,
+			error: error.message || 'Unable to remove sender domain.'
+		};
+	}
+	if (data?.status === 'not_found') {
+		return { ok: false, status: 404, error: 'Sender domain not found.' };
+	}
+	if (data?.status === 'in_use') {
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'This sender cannot be removed while a scheduled or sending campaign uses it. Unschedule or wait for delivery to finish first.'
+		};
+	}
+	if (data?.status !== 'deleted') {
+		return { ok: false, status: 500, error: 'Unable to remove sender domain.' };
+	}
+
+	return {
+		ok: true,
+		data: {
+			id: data.id || domainId,
+			deleted: true,
+			promoted_default_id: data.promoted_default_id || null
+		}
+	};
 }
 
 export async function autoProvisionEmailSenderForRegisteredDomain({

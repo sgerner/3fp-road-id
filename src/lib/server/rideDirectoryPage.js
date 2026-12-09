@@ -810,8 +810,7 @@ export async function queryRideDirectoryPage(
 		difficultyOptions: canonicalDifficultyOptions
 	});
 	const hasLocationFilter = Boolean(parsedUrl.country || parsedUrl.state_region || parsedUrl.city);
-	const restrictToUsScope =
-		parsedUrl.scope !== 'global' && (!parsedUrl.country || parsedUrl.country === 'US');
+	const restrictToUsScope = parsedUrl.scope !== 'global' && parsedUrl.country === 'US';
 	const difficultyOptions = await resolvePopulatedDifficultyOptions(
 		supabase,
 		difficultyRows,

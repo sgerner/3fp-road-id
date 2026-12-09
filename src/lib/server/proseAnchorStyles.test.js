@@ -108,6 +108,7 @@ test('computed styles underline .linkified-url and [data-prose-links] anchors ac
 			export const invalidate = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
+			export const replaceState = () => {};
 		`,
 		'virtual:ProseLinksHarness.svelte': `
 			<script>

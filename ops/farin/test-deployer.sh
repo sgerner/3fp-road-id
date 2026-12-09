@@ -46,6 +46,10 @@ run_static_checks() {
 		fail 'ops/farin/Caddyfile.fragment missing import access_log'
 	grep -Fq 'reverse_proxy 3fp-web:3000' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing reverse_proxy 3fp-web:3000'
+	grep -Fq 'lb_try_duration 15s' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing lb_try_duration 15s'
+	grep -Fq 'lb_try_interval 250ms' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing lb_try_interval 250ms'
 	grep -Fq 'header_up X-Real-IP {client_ip}' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing header_up X-Real-IP {client_ip}'
 	grep -Fq 'readonly lock_wait_seconds=1800' "$repo_root/ops/farin/deploy-release.sh" ||
@@ -135,6 +139,15 @@ case "\${1:-}" in
 	inspect)
 		format="\${3:-}"
 		target="\${4:-}"
+		if [[ -f "\$state_dir/candidate-id" && "\$target" == "\$(cat "\$state_dir/candidate-id")" ]]; then
+			if [[ "\$format" == *'supabase_default'* ]]; then
+				printf '172.18.0.20\\n'
+			else
+				touch "\$state_dir/candidate-health-poll-seen"
+				cat "\$state_dir/candidate-health"
+			fi
+			exit 0
+		fi
 		if [[ "\$target" != '3fp-web' || ! -f "\$state_dir/current-image" ]]; then
 			exit 1
 		fi
@@ -154,28 +167,58 @@ case "\${1:-}" in
 			cat "\$state_dir/container-health"
 		fi
 		;;
+	rm)
+		if [[ "\${2:-}" == '-f' && -f "\$state_dir/candidate-id" && "\${3:-}" == "\$(cat "\$state_dir/candidate-id")" ]]; then
+			rm -f "\$state_dir/candidate-id" "\$state_dir/candidate-image" "\$state_dir/candidate-health"
+		fi
+		exit 0
+		;;
 	compose)
 		shift
 		while [[ \$# -gt 0 ]]; do
 			case "\$1" in
-				--project-name | --project-directory | -f)
+				--project-name | --project-directory | -f | --profile)
 					shift 2
 					;;
 				build)
+					service="\${2:-web}"
 					touch "\$state_dir/build-in-progress"
 					if [[ -f "\$state_dir/build-delay" ]]; then
 						sleep "\$(cat "\$state_dir/build-delay")"
 					fi
 					build_count=\$(( \$(cat "\$state_dir/build-count" 2>/dev/null || echo 0) + 1 ))
 					printf '%s\n' "\$build_count" > "\$state_dir/build-count"
-					printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/tagged-image"
+					if [[ "\$service" == 'web-candidate' ]]; then
+						printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/candidate-tagged-image"
+					else
+						printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/tagged-image"
+					fi
 					if [[ -n "\${GIT_COMMIT:-}" ]]; then
 						printf '%s\n' "\$GIT_COMMIT" > "\$state_dir/image-rev-sha256:image-\$build_count"
 					fi
 					rm -f "\$state_dir/build-in-progress"
 					exit 0
 					;;
+				ps)
+					if [[ -f "\$state_dir/candidate-id" ]]; then
+						cat "\$state_dir/candidate-id"
+					fi
+					exit 0
+					;;
+				rm)
+					rm -f "\$state_dir/candidate-id" "\$state_dir/candidate-image" "\$state_dir/candidate-health"
+					exit 0
+					;;
 				up)
+					service="\${!#:-web}"
+					if [[ "\$service" == 'web-candidate' ]]; then
+						cp "\$state_dir/candidate-tagged-image" "\$state_dir/candidate-image"
+						printf 'farin-web-candidate-%s\n' "\$(cat "\$state_dir/build-count" 2>/dev/null || echo 0)" > "\$state_dir/candidate-id"
+						cand_health="\$(cat "\$state_dir/candidate-health-mode" 2>/dev/null || echo 'healthy')"
+						rm -f "\$state_dir/candidate-health-mode"
+						printf '%s\n' "\$cand_health" > "\$state_dir/candidate-health"
+						exit 0
+					fi
 					up_mode="\$(cat "\$state_dir/up-mode" 2>/dev/null || echo 'normal')"
 					rm -f "\$state_dir/up-mode"
 					if flock -n /run/lock/3fp-farin-release-deploy.lock true 2>/dev/null; then
@@ -211,6 +254,10 @@ case "\${1:-}" in
 		case "\${2:-}" in
 			inspect)
 				target="\${5:-}"
+				if [[ "\$target" == '3fp-road-id:candidate' && -f "\$state_dir/candidate-tagged-image" ]]; then
+					cat "\$state_dir/candidate-tagged-image"
+					exit 0
+				fi
 				if [[ "\$target" == '3fp-road-id:farin' && -f "\$state_dir/tagged-image" ]]; then
 					cat "\$state_dir/tagged-image"
 					exit 0
@@ -222,7 +269,9 @@ case "\${1:-}" in
 				exit 1
 				;;
 			tag)
-				if [[ "\${4:-}" == '3fp-road-id:farin' ]]; then
+				if [[ "\${3:-}" == '3fp-road-id:candidate' && "\${4:-}" == '3fp-road-id:farin' ]]; then
+					cp "\$state_dir/candidate-tagged-image" "\$state_dir/tagged-image"
+				elif [[ "\${4:-}" == '3fp-road-id:farin' ]]; then
 					printf '%s\n' "\$3" > "\$state_dir/tagged-image"
 					printf '%s\n' "\$3" >> "\$state_dir/rollback-tags.log"
 				elif [[ "\${4:-}" == '3fp-road-id:rollback' ]]; then
@@ -233,6 +282,8 @@ case "\${1:-}" in
 			rm)
 				if [[ "\${3:-}" == '3fp-road-id:rollback' ]]; then
 					rm -f "\$state_dir/rollback-pinned-image"
+				elif [[ "\${3:-}" == '3fp-road-id:candidate' ]]; then
+					rm -f "\$state_dir/candidate-tagged-image"
 				fi
 				exit 0
 				;;
@@ -1024,7 +1075,7 @@ PY
 	assert_eq "$(cat "$scratch/state/tagged-image")" "$m1_image" 'rollback restored intermediate m1 image on 3fp-road-id:farin'
 	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'rollback preserved b4 as prior 3fp-road-id:rollback tag'
 
-	# 18. Stage 1 container verification failure triggers rollback before advancing state.
+	# 18. Stage 1 candidate verification failure aborts before touching 3fp-web, cleans up web-candidate, and restores checkout.
 	printf '# stage1-fail\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'stage 1 regression'
 	local s1_sha s1_manifest
@@ -1033,14 +1084,46 @@ PY
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log"
+	: > "$scratch/state/docker.log"
+	: > "$scratch/state/verify.log"
 	printf 'fail-stage1-ingress\n' > "$scratch/state/verify-mode"
 	local s1_rc=0 s1_err=''
 	s1_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || s1_rc=$?
-	assert_eq "$s1_rc" '1' 'Stage 1 ingress failure exit code'
-	assert_contains "$s1_err" 'Container route and ingress verification failed; restoring the previous image.' 'Stage 1 rollback message'
-	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'Stage 1 rollback restored m1 image on 3fp-web'
-	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'Stage 1 rollback restored b4 on 3fp-road-id:rollback'
-	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'Stage 1 rollback kept last-successful-commit at m1'
+	assert_eq "$s1_rc" '1' 'Stage 1 candidate ingress failure exit code'
+	assert_contains "$s1_err" 'Candidate route and ingress verification failed; aborting before cutover.' 'Stage 1 candidate abort message'
+	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
+		fail 'Stage 1 candidate failure must not roll back or touch 3fp-web'
+	fi
+	if grep -Fq 'up -d --no-deps web' "$scratch/state/docker.log"; then
+		fail 'Stage 1 candidate failure must not run compose up -d --no-deps web'
+	fi
+	if [[ -f "$scratch/state/candidate-id" || -f "$scratch/state/candidate-tagged-image" ]]; then
+		fail 'Stage 1 candidate failure must stop/remove web-candidate and remove candidate image tag'
+	fi
+	assert_contains "$(cat "$scratch/state/verify.log")" '--connect-url http://172.18.0.20:3000' 'Stage 1 probed candidate IP'
+	assert_contains "$(cat "$scratch/state/verify.log")" '--check-container farin-web-candidate-' 'Stage 1 passed candidate container ID'
+	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'Stage 1 candidate failure left m1 image running on 3fp-web'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$b4_image" 'Stage 1 candidate failure restored b4 on 3fp-road-id:rollback'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$m1_sha" 'Stage 1 candidate failure restored checkout HEAD to m1'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'Stage 1 candidate failure kept last-successful-commit at m1'
+
+	# 18b. Candidate HTTP healthcheck failure aborts before Stage 1 and before touching 3fp-web.
+	rm -f "$scratch/state/rollback-tags.log"
+	: > "$scratch/state/docker.log"
+	: > "$scratch/state/verify.log"
+	printf 'ok\n' > "$scratch/state/verify-mode"
+	printf 'unhealthy\n' > "$scratch/state/candidate-health-mode"
+	local cand_health_rc=0 cand_health_err=''
+	cand_health_err="$(printf 'refs/heads/main\n%s\n%s\n{}\n' "$s1_sha" "$s1_manifest" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || cand_health_rc=$?
+	assert_eq "$cand_health_rc" '1' 'Candidate health failure exit code'
+	assert_contains "$cand_health_err" 'Candidate container health check failed; aborting before cutover.' 'Candidate health abort message'
+	if grep -Fq 'up -d --no-deps web' "$scratch/state/docker.log"; then
+		fail 'Candidate health failure must not run compose up -d --no-deps web'
+	fi
+	assert_eq "$(cat "$scratch/state/verify.log")" '' 'Candidate health failure skipped Stage 1 verification'
+	assert_eq "$(cat "$scratch/state/current-image")" "$m1_image" 'Candidate health failure left m1 running on 3fp-web'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$m1_sha" 'Candidate health failure restored checkout HEAD to m1'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$m1_sha" 'Candidate health failure kept last-successful-commit at m1'
 
 	# 19. Stage 2 public failure leaves 3fp-web running without advancing state, and retry preserves committed rollback lineage.
 	rm -f "$scratch/state/rollback-tags.log"

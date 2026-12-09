@@ -209,7 +209,7 @@ async function expandWidgetRecurringOccurrences(
  * @param {any} ride
  * @param {Array<[string, string | null]> | null} [expandedOccurrences=null]
  */
-export function projectCompactWidgetRide(ride, expandedOccurrences = null) {
+function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 	const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
 	const compactGroup =
 		rawGroup && typeof rawGroup === 'object' && (rawGroup.id || rawGroup.slug || rawGroup.name)

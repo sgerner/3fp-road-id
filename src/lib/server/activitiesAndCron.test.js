@@ -65,13 +65,13 @@ registerHooks({
 
 const { DEFAULT_RIDE_EMAIL_TEMPLATES } = await import('#lib/rides/constants');
 const {
-	buildOccurrenceSchedule,
 	buildOccurrenceView,
 	loadRideById,
 	loadRideBySlug,
 	maintainRecurringRideOccurrences,
 	syncActivityOccurrences
 } = await import('./activities.js');
+const { buildOccurrenceSchedule } = await import('./rideRecurrence.js');
 const { buildOccurrenceSchedule: buildImportedOccurrenceSchedule } =
 	await import('./ride-imports.js');
 const { buildMicrositeRideWidgetRides, loadAllPublishedRides } = await import('./groupSites.js');
@@ -432,7 +432,7 @@ test('buildOccurrenceSchedule anchors open-ended horizons to max(now, starts_at)
 	const now = new Date('2026-11-28T12:00:00.000Z');
 
 	const activitySchedule = buildOccurrenceSchedule(activity, rule, [], { now });
-	const importSchedule = buildImportedOccurrenceSchedule(activity, rule, { now });
+	const importSchedule = buildImportedOccurrenceSchedule(activity, rule, [], { now });
 
 	const lastActivityStart = activitySchedule.at(-1)?.starts_at ?? '';
 	const lastImportStart = importSchedule.at(-1)?.starts_at ?? '';
@@ -452,6 +452,81 @@ test('buildOccurrenceSchedule anchors open-ended horizons to max(now, starts_at)
 	const futureRule = { ...rule, starts_on: '2027-06-01' };
 	const futureSchedule = buildOccurrenceSchedule(futureActivity, futureRule, [], { now });
 	assert.ok((futureSchedule.at(-1)?.starts_at ?? '') >= '2028-11-25T00:00:00.000Z');
+});
+
+test('activities and ride-imports share buildOccurrenceSchedule across DST transitions, evening rollovers, and exclusions', () => {
+	assert.equal(buildImportedOccurrenceSchedule, buildOccurrenceSchedule);
+
+	// DST spring-forward: weekly 8:00 AM America/Los_Angeles (16:00Z -> 15:00Z)
+	const springActivity = {
+		starts_at: '2026-03-01T16:00:00.000Z',
+		ends_at: '2026-03-01T18:00:00.000Z',
+		timezone: 'America/Los_Angeles'
+	};
+	const springRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [7],
+		by_set_positions: [],
+		starts_on: '2026-03-01',
+		until_on: '2026-03-15'
+	};
+	const springActivitySchedule = buildOccurrenceSchedule(springActivity, springRule, []);
+	const springImportSchedule = buildImportedOccurrenceSchedule(springActivity, springRule, []);
+	assert.deepEqual(springImportSchedule, springActivitySchedule);
+	assert.deepEqual(
+		springImportSchedule.map((item) => item.starts_at),
+		['2026-03-01T16:00:00.000Z', '2026-03-08T15:00:00.000Z', '2026-03-15T15:00:00.000Z']
+	);
+
+	// DST fall-back: weekly 8:00 AM America/Los_Angeles (15:00Z -> 16:00Z)
+	const fallActivity = {
+		starts_at: '2026-10-25T15:00:00.000Z',
+		ends_at: '2026-10-25T17:00:00.000Z',
+		timezone: 'America/Los_Angeles'
+	};
+	const fallRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [7],
+		by_set_positions: [],
+		starts_on: '2026-10-25',
+		until_on: '2026-11-08'
+	};
+	const fallActivitySchedule = buildOccurrenceSchedule(fallActivity, fallRule, []);
+	const fallImportSchedule = buildImportedOccurrenceSchedule(fallActivity, fallRule, []);
+	assert.deepEqual(fallImportSchedule, fallActivitySchedule);
+	assert.deepEqual(
+		fallImportSchedule.map((item) => item.starts_at),
+		['2026-10-25T15:00:00.000Z', '2026-11-01T16:00:00.000Z', '2026-11-08T16:00:00.000Z']
+	);
+
+	// Evening UTC-midnight rollover + exclusion date: Tuesday 6:00 PM America/Phoenix (Wed 01:00Z)
+	const eveningActivity = {
+		starts_at: '2026-11-04T01:00:00.000Z',
+		ends_at: '2026-11-04T03:00:00.000Z',
+		timezone: 'America/Phoenix'
+	};
+	const eveningRule = {
+		frequency: 'weekly',
+		interval_count: 1,
+		by_weekdays: [2],
+		by_set_positions: [],
+		starts_on: '2026-11-03',
+		until_on: '2026-11-17'
+	};
+	const exclusions = [{ starts_on: '2026-11-10', ends_on: '2026-11-10' }];
+	const eveningActivitySchedule = buildOccurrenceSchedule(eveningActivity, eveningRule, exclusions);
+	const eveningImportSchedule = buildImportedOccurrenceSchedule(
+		eveningActivity,
+		eveningRule,
+		exclusions
+	);
+	assert.deepEqual(eveningImportSchedule, eveningActivitySchedule);
+	assert.deepEqual(
+		eveningImportSchedule.map((item) => item.starts_at),
+		['2026-11-04T01:00:00.000Z', '2026-11-18T01:00:00.000Z']
+	);
 });
 
 test('syncActivityOccurrences with cutoffStart ignores past schedule entries and keeps historical occurrences intact', async () => {
@@ -500,6 +575,104 @@ test('syncActivityOccurrences with cutoffStart ignores past schedule entries and
 
 	// Past row must not be duplicated; only the future entry should be inserted
 	assert.equal(supabase.store.activity_occurrences.length, 2);
+});
+
+test('syncActivityOccurrences aligns cutoffStart to venue day start so earlier same-day recurring times reuse existing occurrences and keep prior dates intact', async () => {
+	const supabase = createInMemorySupabase({
+		role: 'service_role',
+		tables: {
+			activity_events: [
+				{
+					id: 'ride-same-day',
+					activity_type: 'ride',
+					status: 'published',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-12-12T13:30:00.000Z',
+					ends_at: '2026-12-12T15:30:00.000Z',
+					next_occurrence_start: '2026-12-12T15:00:00.000Z',
+					next_occurrence_end: '2026-12-12T17:00:00.000Z'
+				}
+			],
+			activity_occurrences: [
+				{
+					// Dec 11 11:00 PM America/Phoenix (prior venue date, even though UTC date is Dec 12)
+					id: 'occ-prior-day-late',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T06:00:00.000Z',
+					ends_at: '2026-12-12T08:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				},
+				{
+					// Existing generated occurrence earlier on the Dec 12 cutoff date (6:30 AM America/Phoenix)
+					id: 'occ-cutoff-earlier',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T13:30:00.000Z',
+					ends_at: '2026-12-12T15:30:00.000Z',
+					status: 'cancelled',
+					is_generated: true
+				},
+				{
+					// Previous 8:00 AM America/Phoenix occurrence on the Dec 12 cutoff date
+					id: 'occ-cutoff-old',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-12T15:00:00.000Z',
+					ends_at: '2026-12-12T17:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				},
+				{
+					// Previous 8:00 AM America/Phoenix occurrence on Dec 19
+					id: 'occ-next-old',
+					activity_event_id: 'ride-same-day',
+					starts_at: '2026-12-19T15:00:00.000Z',
+					ends_at: '2026-12-19T17:00:00.000Z',
+					status: 'scheduled',
+					is_generated: true
+				}
+			]
+		}
+	});
+
+	await syncActivityOccurrences(
+		supabase,
+		'ride-same-day',
+		[
+			{
+				starts_at: '2026-12-12T13:30:00.000Z',
+				ends_at: '2026-12-12T15:30:00.000Z'
+			},
+			{
+				starts_at: '2026-12-19T13:30:00.000Z',
+				ends_at: '2026-12-19T15:30:00.000Z'
+			}
+		],
+		{
+			cutoffStart: '2026-12-12T15:00:00.000Z',
+			timezone: 'America/Phoenix'
+		}
+	);
+
+	const rows = supabase.store.activity_occurrences;
+	assert.equal(rows.length, 5);
+
+	const priorDayRow = rows.find((row) => row.id === 'occ-prior-day-late');
+	assert.equal(priorDayRow?.status, 'scheduled');
+
+	const reusedEarlierRows = rows.filter((row) => row.starts_at === '2026-12-12T13:30:00.000Z');
+	assert.equal(reusedEarlierRows.length, 1);
+	assert.equal(reusedEarlierRows[0]?.id, 'occ-cutoff-earlier');
+	assert.equal(reusedEarlierRows[0]?.status, 'scheduled');
+
+	const oldCutoffRow = rows.find((row) => row.id === 'occ-cutoff-old');
+	assert.equal(oldCutoffRow?.status, 'cancelled');
+
+	const oldNextRow = rows.find((row) => row.id === 'occ-next-old');
+	assert.equal(oldNextRow?.status, 'cancelled');
+
+	const newNextRow = rows.find((row) => row.starts_at === '2026-12-19T13:30:00.000Z');
+	assert.equal(newNextRow?.status, 'scheduled');
+	assert.ok(supabase.store.activity_events[0]?.next_occurrence_start);
 });
 
 test('ten-minute ride-emails cron extends open-ended recurring series 18 months ahead, preserves cancelled rows, and syncs stale next_occurrence_start', async () => {

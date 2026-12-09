@@ -1,5 +1,6 @@
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
 import { estimateReadMinutes } from '#lib/learn/readingAid.js';
+import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 import { scopeMicrositeHref } from '#lib/microsites/capabilities.js';
 import {
 	isTbagLegacyUrl,
@@ -85,6 +86,7 @@ export async function listPublishedGroupNewsSummaries(
 				);
 				return {
 					...projected,
+					cover_image_url: sanitizeStorageMediaUrl(projected.cover_image_url),
 					...(includePrivate ? { is_private: Boolean(post?.is_private) } : {}),
 					preview_text:
 						buildGroupNewsPreviewText(projected) || 'Open to read the full update from the archive.'
@@ -164,7 +166,7 @@ export async function buildGroupNewsView(post, { profiles = new Map(), basePath 
 		cover_image_url:
 			isImportedTbagPost && isTbagLegacyUrl(post?.cover_image_url)
 				? null
-				: post?.cover_image_url || null,
+				: sanitizeStorageMediaUrl(post?.cover_image_url),
 		bodyHtml: resolvedBodyHtml,
 		preview_text: buildGroupNewsPreviewText(post),
 		estimatedReadMinutes: estimateReadMinutes(post?.body_markdown || ''),

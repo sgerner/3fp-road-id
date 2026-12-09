@@ -24,11 +24,12 @@ import { resolveTimezoneFromCoordinates } from './timezones.js';
 import { rankGroupsForCoverDiscovery } from '../groups/media.js';
 
 export const DEFAULT_PROXIMITY_RADIUS_MILES = 250;
+/** @internal */
 export const HOMEPAGE_NEARBY_CANDIDATE_LIMIT = 100;
-export const HOMEPAGE_LOCAL_URGENCY_RADIUS_MILES = 25;
+const HOMEPAGE_LOCAL_URGENCY_RADIUS_MILES = 25;
 const HOMEPAGE_URGENCY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const HOMEPAGE_GROUP_COLUMNS = [
+const HOMEPAGE_GROUP_COLUMNS = [
 	'id',
 	'slug',
 	'name',
@@ -42,7 +43,7 @@ export const HOMEPAGE_GROUP_COLUMNS = [
 	'longitude'
 ].join(',');
 
-export const HOMEPAGE_FEATURED_RIDE_SELECT = `
+const HOMEPAGE_FEATURED_RIDE_SELECT = `
 	id,
 	title,
 	slug,
@@ -392,6 +393,7 @@ function dedupeRidesBySeriesKey(rides) {
 	return result;
 }
 
+/** @internal */
 export function matchNearbyRidesInMemory(
 	rides,
 	location,
@@ -477,7 +479,7 @@ export function matchNearbyRidesInMemory(
 		});
 	return dedupeRidesBySeriesKey(sortedFallback).slice(0, safeLimit);
 }
-export function formatNearbyRideRow(row) {
+function formatNearbyRideRow(row) {
 	if (!row) return null;
 	const imageUrls = Array.isArray(row.image_urls)
 		? row.image_urls
@@ -807,6 +809,7 @@ function isLocalHomepageRide(ride, visitorCity) {
 	return Boolean(visitorCity && containsWholeWord(extractRideCityText(ride), visitorCity));
 }
 
+/** @internal */
 export function rankHomepageNearbyRides(
 	rides,
 	visitorLocation,

@@ -4,7 +4,7 @@ import { uploadCanonicalMediaAsset } from '#lib/server/mediaAssets';
 import { cleanSocialText } from '#lib/server/social/types';
 
 export const GROUP_SOCIAL_MEDIA_BUCKET = 'group-social-media';
-export const GROUP_SOCIAL_MEDIA_PUBLIC_PATH = `/storage/v1/object/public/${GROUP_SOCIAL_MEDIA_BUCKET}/`;
+const GROUP_SOCIAL_MEDIA_PUBLIC_PATH = `/storage/v1/object/public/${GROUP_SOCIAL_MEDIA_BUCKET}/`;
 export const GROUP_SOCIAL_MAX_FILE_BYTES = 15 * 1024 * 1024;
 export const GROUP_SOCIAL_MAX_FILES = 8;
 export const GROUP_SOCIAL_ALLOWED_MIME_TYPES = new Set([

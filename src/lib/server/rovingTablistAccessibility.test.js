@@ -1608,10 +1608,65 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 		}
 	);
 
-	// 4b. Newsletter Studio mobile controls, #email-content-library dialog, Send review focus, and 44px targets
+	// 4b. Newsletter Studio mobile controls, #email-content-library dialog, Review fix links, above-the-fold canvas, and 44px targets
 	await withStudioPage(
 		`${sharedHarness.origin}/__test/studio?shell=email&theme=3fp&id=${emailFixtureId}`,
 		async (page) => {
+			// Verify desktop 1280x800: Not saved badge, canonical single actions, and canvas above the fold
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await page.locator('#email-view-compose').click();
+			const desktopAudit = await page.evaluate(() => {
+				const badgeText = (
+					document.querySelector('[data-testid="save-status-badge"]')?.textContent || ''
+				).trim();
+				const allButtons = Array.from(document.querySelectorAll('button')).map((btn) =>
+					(btn.textContent || '').replace(/\s+/g, ' ').trim()
+				);
+				const canvas = document.getElementById('email-design-canvas');
+				const canvasTop = canvas ? canvas.getBoundingClientRect().top : 9999;
+				const stickyBottomBars = document.querySelectorAll('#email-panel-compose .sticky').length;
+				return {
+					badgeText,
+					newEmailCount: allButtons.filter((label) => label === 'New email').length,
+					saveDraftCount: allButtons.filter((label) => label === 'Save draft').length,
+					reviewTabCount: allButtons.filter((label) => label === 'Review & send').length,
+					duplicateReviewCount: allButtons.filter((label) => label === 'Review').length,
+					canvasTop,
+					stickyBottomBars
+				};
+			});
+			assert.equal(desktopAudit.badgeText, 'Not saved');
+			assert.equal(desktopAudit.newEmailCount, 1);
+			assert.equal(desktopAudit.saveDraftCount, 1);
+			assert.equal(desktopAudit.reviewTabCount, 1);
+			assert.equal(desktopAudit.duplicateReviewCount, 0);
+			assert.equal(desktopAudit.stickyBottomBars, 0);
+			assert.ok(
+				desktopAudit.canvasTop < 800,
+				`Expected GroupEmailCanvas above the fold at 1280x800, got top=${desktopAudit.canvasTop}px`
+			);
+			if (saveScreenshots) {
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-compose-desktop.png',
+					animations: 'disabled'
+				});
+				await page.locator('#email-subject-input').fill('');
+				await page.locator('#email-view-review').click();
+				await page.locator('#email-send-review-title').waitFor({ state: 'visible' });
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-review-desktop.png',
+					animations: 'disabled'
+				});
+				await page.locator('#email-view-senders').click();
+				await page.locator('#email-panel-senders').waitFor({ state: 'visible' });
+				await page.screenshot({
+					path: '/tmp/newsletter-studio-senders-desktop.png',
+					animations: 'disabled'
+				});
+				await page.locator('#email-view-compose').click();
+				await page.locator('#email-subject-input').fill('News from Southern Tier Bicycle Club');
+			}
+
 			for (const viewport of [
 				{ width: 320, height: 568 },
 				{ width: 375, height: 667 }
@@ -1619,36 +1674,31 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				await page.setViewportSize(viewport);
 				await page.locator('#email-view-compose').click();
 
+				// Open the Template disclosure so starter purpose cards can be audited for opaque surfaces & 44px targets
+				const templateToggle = page.locator(
+					'#email-panel-compose button[aria-controls="email-setup-panel-template"]'
+				);
+				if ((await templateToggle.getAttribute('aria-expanded')) !== 'true') {
+					await templateToggle.click();
+				}
+
 				const composeMobileAudit = await page.evaluate(() => {
 					const docEl = document.documentElement;
-					const stickyBar = document.querySelector('#email-panel-compose .sticky');
-					if (!(stickyBar instanceof HTMLElement)) return null;
-					const summaryLead = stickyBar.querySelector('.manage-action-row > div:first-child');
-					const buttons = Array.from(stickyBar.querySelectorAll('button')).filter(
-						(el) => el instanceof HTMLElement && window.getComputedStyle(el).display !== 'none'
+					const addContentBtn = Array.from(
+						document.querySelectorAll('#email-panel-compose button')
+					).find(
+						(btn) =>
+							btn instanceof HTMLElement &&
+							(btn.textContent || '').includes('Add content') &&
+							window.getComputedStyle(btn).display !== 'none'
 					);
-					const rects = buttons.map((btn) => btn.getBoundingClientRect());
-					let maxOverlapPx = 0;
-					for (let i = 0; i < rects.length; i++) {
-						for (let j = i + 1; j < rects.length; j++) {
-							const overlapX = Math.max(
-								0,
-								Math.min(rects[i].right, rects[j].right) - Math.max(rects[i].left, rects[j].left)
-							);
-							const overlapY = Math.max(
-								0,
-								Math.min(rects[i].bottom, rects[j].bottom) - Math.max(rects[i].top, rects[j].top)
-							);
-							maxOverlapPx = Math.max(maxOverlapPx, overlapX * overlapY);
-						}
-					}
 					const fixedAddButtons = Array.from(document.querySelectorAll('button')).filter(
 						(btn) =>
 							(btn.textContent || '').includes('Add content') &&
 							window.getComputedStyle(btn).position === 'fixed'
 					);
 					const purposeCards = Array.from(
-						document.querySelectorAll('#email-panel-compose button.card')
+						document.querySelectorAll('#email-setup-panel-template button.card')
 					).filter(
 						(btn) =>
 							btn instanceof HTMLElement &&
@@ -1667,42 +1717,35 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 					return {
 						scrollWidth: docEl.scrollWidth,
 						clientWidth: docEl.clientWidth,
-						summaryDisplay:
-							summaryLead instanceof HTMLElement
-								? window.getComputedStyle(summaryLead).display
-								: '',
-						buttonLabels: buttons.map((btn) => (btn.textContent || '').trim()),
-						buttonHeights: rects.map((r) => r.height),
-						maxOverlapPx,
+						addContentHeight: addContentBtn ? addContentBtn.getBoundingClientRect().height : 0,
 						fixedAddCount: fixedAddButtons.length,
 						purposeSurfaces
 					};
 				});
 
-				assert.ok(composeMobileAudit, 'Expected sticky Compose action bar');
 				assert.equal(
 					composeMobileAudit.scrollWidth,
 					composeMobileAudit.clientWidth,
 					`Expected 0px horizontal overflow on manage/email at ${viewport.width}x${viewport.height}`
 				);
-				assert.equal(composeMobileAudit.summaryDisplay, 'none');
-				assert.deepEqual(composeMobileAudit.buttonLabels, ['Add content', 'Save', 'Review']);
-				assert.equal(composeMobileAudit.maxOverlapPx, 0);
+				assert.ok(
+					composeMobileAudit.addContentHeight >= 44,
+					`Expected canvas Add content button height >= 44px, got ${composeMobileAudit.addContentHeight}px`
+				);
 				assert.equal(composeMobileAudit.fixedAddCount, 0);
-				for (const h of composeMobileAudit.buttonHeights) {
-					assert.ok(h >= 44, `Expected sticky bar button height >= 44px, got ${h}px`);
-				}
 				assert.ok(composeMobileAudit.purposeSurfaces.length >= 4);
 				for (const surface of composeMobileAudit.purposeSurfaces) {
 					assert.notEqual(surface.bg, 'rgba(0, 0, 0, 0)');
 					assert.ok(surface.paddingLeft >= 10 && surface.paddingRight >= 10);
 					assert.ok(surface.height >= 44);
 				}
+
+				await templateToggle.click();
 			}
 
-			// Open #email-content-library from sticky Add content button at 375x667 and verify bottom anchor, opaque surfaces, and body scroll lock
+			// Open #email-content-library from canvas toolbar Add content button at 375x667 and verify bottom anchor, opaque surfaces, and body scroll lock
 			const addContentButton = page
-				.locator('#email-panel-compose .sticky')
+				.locator('#email-panel-compose')
 				.getByRole('button', { name: 'Add content' });
 			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
 			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
@@ -1771,7 +1814,7 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				});
 			}
 
-			// Escape closes #email-content-library, unlocks body scroll, and returns focus to sticky Add content
+			// Escape closes #email-content-library, unlocks body scroll, and returns focus to Add content
 			await page.keyboard.press('Escape');
 			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
 			await page.waitForFunction(
@@ -1839,25 +1882,9 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				);
 			}
 
-			// Clicking sticky Review switches to review, compacts preview iframe to 240px, and focuses + scrolls #email-send-review-title
-			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-			if (saveScreenshots) {
-				await page.screenshot({
-					path: '/tmp/newsletter-studio-mobile-compose-sticky.png',
-					animations: 'disabled'
-				});
-			}
-			await page
-				.locator('#email-panel-compose .sticky')
-				.getByRole('button', { name: 'Review' })
-				.click();
+			// Clicking Review & send tab switches to review and compacts preview iframe to 240px on mobile
+			await page.locator('#email-view-review').click();
 			await page.locator('iframe[title="Email preview"]').waitFor({ state: 'visible' });
-			await page.waitForFunction(() => {
-				const el = document.getElementById('email-send-review-title');
-				if (!(el instanceof HTMLElement)) return false;
-				const rect = el.getBoundingClientRect();
-				return rect.top >= 0 && rect.bottom <= window.innerHeight;
-			});
 			if (saveScreenshots) {
 				await page.screenshot({
 					path: '/tmp/newsletter-studio-mobile-review.png',
@@ -1867,31 +1894,25 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 
 			const reviewMobileAudit = await page.evaluate(() => {
 				const iframe = document.querySelector('iframe[title="Email preview"]');
-				const reviewTitle = document.getElementById('email-send-review-title');
-				if (!(iframe instanceof HTMLElement) || !(reviewTitle instanceof HTMLElement)) return null;
-				const titleRect = reviewTitle.getBoundingClientRect();
+				if (!(iframe instanceof HTMLElement)) return null;
 				return {
-					iframeHeight: iframe.getBoundingClientRect().height,
-					activeId: document.activeElement?.id || '',
-					titleTabIndex: reviewTitle.getAttribute('tabindex'),
-					titleVisibleInViewport: titleRect.top >= 0 && titleRect.bottom <= window.innerHeight
+					iframeHeight: iframe.getBoundingClientRect().height
 				};
 			});
 			assert.deepEqual(reviewMobileAudit, {
-				iframeHeight: 240,
-				activeId: 'email-send-review-title',
-				titleTabIndex: '-1',
-				titleVisibleInViewport: true
+				iframeHeight: 240
 			});
 
-			// Clearing Subject line creates a blocking issue; invoking Send now surfaces alert and focuses #email-send-review-title
+			// Clearing Subject line creates a blocking issue with a clickable fix button that jumps to #email-subject-input; invoking Send now surfaces alert and focuses #email-send-review-title
 			await page.locator('#email-view-compose').click();
 			await page.getByLabel(/Subject line/i).fill('');
-			await page.locator('header').getByRole('button', { name: 'Review', exact: true }).click();
-			assert.equal(
-				await page.evaluate(() => document.activeElement?.id),
-				'email-send-review-title'
-			);
+			await page.locator('#email-view-review').click();
+			const fixSubjectBtn = page.locator('[data-readiness-fix="subject"]');
+			await fixSubjectBtn.waitFor({ state: 'visible' });
+			await fixSubjectBtn.click();
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-subject-input');
+
+			await page.locator('#email-view-review').click();
 			await page.getByRole('button', { name: 'Back to design' }).focus();
 			await page.evaluate(() => {
 				const sendBtn = Array.from(document.querySelectorAll('#email-panel-review button')).find(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, posix, relative, resolve } from 'node:path';
@@ -64,6 +64,34 @@ export function collectShellScripts(dirPath, prefix = 'ops/farin') {
 	return scripts.sort();
 }
 
+const POSIX_SHEBANG_PATTERN =
+	/^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?sh(?:\s|$)|(?:\/usr)?\/bin\/sh(?:\s|$))/;
+const BASH_SHEBANG_PATTERN =
+	/^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?bash(?:\s|$)|(?:\/usr)?\/bin\/bash(?:\s|$))/;
+
+/**
+ * Inspects a file's shebang line to classify it as a POSIX `sh` or `bash` script.
+ *
+ * @param {string} filePath
+ * @returns {'sh' | 'bash' | null}
+ */
+export function detectShellScriptKind(filePath) {
+	let content = '';
+	try {
+		content = readFileSync(filePath, 'utf8');
+	} catch {
+		return null;
+	}
+	const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? '';
+	if (POSIX_SHEBANG_PATTERN.test(firstLine)) {
+		return 'sh';
+	}
+	if (BASH_SHEBANG_PATTERN.test(firstLine)) {
+		return 'bash';
+	}
+	return null;
+}
+
 /**
  * @param {string} dirPath
  * @param {string} [prefix]
@@ -72,6 +100,7 @@ export function collectShellScripts(dirPath, prefix = 'ops/farin') {
 function collectFilesystemShellScripts(dirPath, prefix = '') {
 	/** @type {string[]} */
 	const scripts = [];
+	const inGitHooksDir = prefix === '.githooks' || prefix.startsWith('.githooks/');
 	for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
 		if (entry.isDirectory() && IGNORED_SHELL_SCAN_DIRS.has(entry.name)) {
 			continue;
@@ -80,7 +109,10 @@ function collectFilesystemShellScripts(dirPath, prefix = '') {
 		const fullPath = join(dirPath, entry.name);
 		if (entry.isDirectory()) {
 			scripts.push(...collectFilesystemShellScripts(fullPath, relPath));
-		} else if (entry.isFile() && entry.name.endsWith('.sh')) {
+		} else if (
+			entry.isFile() &&
+			(entry.name.endsWith('.sh') || (inGitHooksDir && detectShellScriptKind(fullPath) !== null))
+		) {
 			scripts.push(relPath);
 		}
 	}
@@ -88,24 +120,37 @@ function collectFilesystemShellScripts(dirPath, prefix = '') {
 }
 
 /**
- * Discovers all tracked `.sh` scripts across the repository when `.git` and `git`
- * are available, falling back to filesystem scanning for isolated test fixtures.
+ * Discovers all tracked `.sh` scripts and tracked `.githooks/` POSIX/Bash scripts across the
+ * repository when `.git` and `git` are available, falling back to filesystem scanning for
+ * isolated test fixtures.
  * @param {string} repoRoot
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string[]}
  */
 export function collectRepoShellScripts(repoRoot, env = process.env) {
 	if (existsSync(join(repoRoot, '.git'))) {
-		const probe = spawnSync('git', ['ls-files', '-z', '--', '*.sh'], {
+		const probe = spawnSync('git', ['ls-files', '-z', '--', '*.sh', '.githooks'], {
 			cwd: repoRoot,
 			env,
 			encoding: 'utf8'
 		});
 		if (!probe.error && probe.status === 0) {
-			return probe.stdout
-				.split('\0')
-				.filter((relPath) => relPath.length > 0 && existsSync(join(repoRoot, relPath)))
-				.sort();
+			const matched = probe.stdout.split('\0').filter((relPath) => {
+				if (relPath.length === 0) return false;
+				const fullPath = join(repoRoot, relPath);
+				if (!existsSync(fullPath)) return false;
+				try {
+					if (!statSync(fullPath).isFile()) return false;
+				} catch {
+					return false;
+				}
+				if (relPath.endsWith('.sh')) return true;
+				if (relPath.startsWith('.githooks/')) {
+					return detectShellScriptKind(fullPath) !== null;
+				}
+				return false;
+			});
+			return [...new Set(matched)].sort();
 		}
 	}
 	return collectFilesystemShellScripts(repoRoot);
@@ -651,6 +696,16 @@ function resolveBashBinary(env = process.env) {
 }
 
 /**
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function resolveShBinary(env = process.env) {
+	const probe = spawnSync('sh', ['-c', 'exit 0'], { env, encoding: 'utf8' });
+	if (!probe.error && probe.status === 0) return 'sh';
+	if (existsSync('/usr/bin/sh')) return '/usr/bin/sh';
+	return '/bin/sh';
+}
+
+/**
  * @param {unknown} rawEnv
  * @returns {Record<string, string>}
  */
@@ -863,6 +918,16 @@ export async function runFarinChecks(options = {}) {
 		/\breverse_proxy\s+3fp-web:3000\b/,
 		'ops/farin/Caddyfile.fragment must reverse_proxy 3fp-web:3000.'
 	);
+	assert.match(
+		caddyFragment,
+		/\breverse_proxy\s+3fp-web:3000\s*\{[^}]*\blb_try_duration\s+15s\b[^}]*\}/s,
+		'ops/farin/Caddyfile.fragment must set lb_try_duration 15s inside reverse_proxy 3fp-web:3000.'
+	);
+	assert.match(
+		caddyFragment,
+		/\breverse_proxy\s+3fp-web:3000\s*\{[^}]*\blb_try_interval\s+250ms\b[^}]*\}/s,
+		'ops/farin/Caddyfile.fragment must set lb_try_interval 250ms inside reverse_proxy 3fp-web:3000.'
+	);
 	assert.doesNotMatch(
 		caddyFragment,
 		/import\s+security_headers/,
@@ -889,11 +954,36 @@ export async function runFarinChecks(options = {}) {
 	const shellScripts = [...new Set([...farinShellScripts, ...repoShellScripts])].sort();
 
 	const bashBin = resolveBashBinary(env);
-	execFileSync(bashBin, ['-n', ...shellScripts], {
-		cwd: repoRoot,
-		env,
-		stdio
-	});
+	/** @type {string[]} */
+	const posixShellScripts = [];
+	/** @type {string[]} */
+	const bashShellScripts = [];
+	for (const script of shellScripts) {
+		if (detectShellScriptKind(join(repoRoot, script)) === 'sh') {
+			posixShellScripts.push(script);
+		} else {
+			bashShellScripts.push(script);
+		}
+	}
+
+	if (posixShellScripts.length > 0) {
+		const shBin = resolveShBinary(env);
+		for (const script of posixShellScripts) {
+			execFileSync(shBin, ['-n', script], {
+				cwd: repoRoot,
+				env,
+				stdio
+			});
+		}
+	}
+
+	for (const script of bashShellScripts) {
+		execFileSync(bashBin, ['-n', script], {
+			cwd: repoRoot,
+			env,
+			stdio
+		});
+	}
 
 	ensureShellcheckAvailable(env);
 	execFileSync('shellcheck', shellScripts, {
@@ -985,6 +1075,9 @@ export async function runFarinChecks(options = {}) {
 			'  web:',
 			'    env_file: !override',
 			`      - ${JSON.stringify(runtimeEnvPath)}`,
+			'  web-candidate:',
+			'    env_file: !override',
+			`      - ${JSON.stringify(runtimeEnvPath)}`,
 			'secrets:',
 			'  production_env:',
 			`    file: ${JSON.stringify(secretEnvPath)}`,
@@ -1002,6 +1095,8 @@ export async function runFarinChecks(options = {}) {
 				composePath,
 				'-f',
 				composeOverridePath,
+				'--profile',
+				'candidate',
 				'config',
 				'--quiet'
 			],
@@ -1011,6 +1106,128 @@ export async function runFarinChecks(options = {}) {
 				stdio
 			}
 		);
+
+		const resolvedFarinComposeRaw = execFileSync(
+			'docker',
+			[
+				'compose',
+				'--project-directory',
+				farinDir,
+				'-f',
+				composePath,
+				'-f',
+				composeOverridePath,
+				'--profile',
+				'candidate',
+				'config',
+				'--format',
+				'json'
+			],
+			{
+				cwd: repoRoot,
+				env,
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', stdio]
+			}
+		);
+		const resolvedFarinCompose = JSON.parse(resolvedFarinComposeRaw);
+		const webService = resolvedFarinCompose?.services?.web;
+		const candidateService = resolvedFarinCompose?.services?.['web-candidate'];
+		assert.ok(webService, 'ops/farin/compose.yaml must define services.web.');
+		assert.ok(candidateService, 'ops/farin/compose.yaml must define services.web-candidate.');
+		assert.equal(
+			webService.container_name,
+			'3fp-web',
+			'services.web must retain container_name: 3fp-web.'
+		);
+		assert.equal(
+			webService.image,
+			'3fp-road-id:farin',
+			'services.web must use image: 3fp-road-id:farin.'
+		);
+		assert.ok(
+			Array.isArray(webService.networks?.supabase_default?.aliases) &&
+				webService.networks.supabase_default.aliases.includes('3fp-web'),
+			'services.web must keep the 3fp-web alias on supabase_default.'
+		);
+		assert.equal(
+			candidateService.image,
+			'3fp-road-id:candidate',
+			'services.web-candidate must use image: 3fp-road-id:candidate.'
+		);
+		assert.ok(
+			Array.isArray(candidateService.profiles) && candidateService.profiles.includes('candidate'),
+			'services.web-candidate must declare profiles: [candidate].'
+		);
+		assert.equal(
+			candidateService.container_name,
+			undefined,
+			'services.web-candidate must not pin container_name.'
+		);
+		assert.ok(
+			candidateService.networks &&
+				Object.prototype.hasOwnProperty.call(candidateService.networks, 'supabase_default'),
+			'services.web-candidate must attach to supabase_default.'
+		);
+		assert.ok(
+			!(candidateService.networks?.supabase_default?.aliases ?? []).includes('3fp-web'),
+			'services.web-candidate must not claim the 3fp-web network alias.'
+		);
+
+		for (const [svcName, svcConfig] of [
+			['web', webService],
+			['web-candidate', candidateService]
+		]) {
+			assert.equal(Number(svcConfig.cpus), 1, `services.${svcName} must keep cpus: 1.0.`);
+			assert.equal(
+				Number(svcConfig.mem_limit),
+				1073741824,
+				`services.${svcName} must keep mem_limit: 1g.`
+			);
+			const hc = svcConfig.healthcheck;
+			assert.ok(
+				hc && hc.disable !== true,
+				`services.${svcName} must define an active healthcheck.`
+			);
+			assert.ok(
+				Array.isArray(hc.test) && hc.test[0] === 'CMD' && hc.test[1] === 'node',
+				`services.${svcName} healthcheck must run a Node CMD probe.`
+			);
+			const probeScript = hc.test.slice(2).join(' ');
+			assert.match(
+				probeScript,
+				/fetch\(['"]http:\/\/127\.0\.0\.1:3000\/api\/health['"]/,
+				`services.${svcName} healthcheck must fetch http://127.0.0.1:3000/api/health.`
+			);
+			assert.match(
+				probeScript,
+				/200/,
+				`services.${svcName} healthcheck must verify HTTP 200 status.`
+			);
+			assert.match(
+				probeScript,
+				/\.ok\s*===\s*true/,
+				`services.${svcName} healthcheck must verify JSON {"ok":true}.`
+			);
+			assert.doesNotMatch(
+				probeScript,
+				/require\(['"]net['"]\)/,
+				`services.${svcName} healthcheck must not use TCP-only net.connect.`
+			);
+			assert.ok(
+				hc.interval === '5s' || hc.interval === 5_000_000_000,
+				`services.${svcName} healthcheck interval must be 5s (got ${JSON.stringify(hc.interval)}).`
+			);
+			assert.ok(
+				hc.timeout === '3s' || hc.timeout === 3_000_000_000,
+				`services.${svcName} healthcheck timeout must be 3s (got ${JSON.stringify(hc.timeout)}).`
+			);
+			assert.equal(hc.retries, 5, `services.${svcName} healthcheck retries must be 5.`);
+			assert.ok(
+				hc.start_period === '15s' || hc.start_period === 15_000_000_000,
+				`services.${svcName} healthcheck start_period must be 15s (got ${JSON.stringify(hc.start_period)}).`
+			);
+		}
 
 		const supabaseAuthTempDir = join(tempDir, 'supabase-auth');
 		const renderedTemplatesDir = join(supabaseAuthTempDir, 'auth-email-templates');

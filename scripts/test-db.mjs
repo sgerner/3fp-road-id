@@ -28,6 +28,7 @@ export const TRANSACTIONAL_SUITES = [
 	'supabase/tests/merch_checkout_integrity.sql',
 	'supabase/tests/group_site_domain_checkout_admission.sql',
 	'supabase/tests/email_queue_and_archive_hardening.sql',
+	'supabase/tests/group_email_sender_mutations.sql',
 	'supabase/tests/proximity_rpcs.sql'
 ];
 

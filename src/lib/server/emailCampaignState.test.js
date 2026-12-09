@@ -127,3 +127,45 @@ test('stale campaign claims expire into a recoverable failed state', async () =>
 	assert.equal(rows[1].status, 'sending');
 	assert.equal(rows[2].status, 'draft');
 });
+
+test('claimEmailCampaign surfaces sender guard DB errors without marking campaignNotClaimed', async () => {
+	for (const code of ['23503', '22023']) {
+		const serviceSupabase = {
+			from() {
+				const builder = {
+					update() {
+						return builder;
+					},
+					eq() {
+						return builder;
+					},
+					select() {
+						return builder;
+					},
+					async maybeSingle() {
+						return {
+							data: null,
+							error: { code, message: 'Selected sender domain does not belong to this group.' }
+						};
+					}
+				};
+				return builder;
+			}
+		};
+		await assert.rejects(
+			() =>
+				claimEmailCampaign({
+					serviceSupabase,
+					campaignId: 'campaign',
+					groupId: 'group',
+					expectedStatus: 'draft',
+					updatedAt: '2026-12-08T12:00:00.000Z'
+				}),
+			(/** @type {any} */ err) => {
+				assert.match(err.message, /Selected sender domain/);
+				assert.notEqual(err.campaignNotClaimed, true);
+				return true;
+			}
+		);
+	}
+});

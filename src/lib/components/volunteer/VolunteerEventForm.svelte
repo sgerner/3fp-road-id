@@ -541,12 +541,12 @@
 			</div>
 
 			<div
-				class="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-wrap sm:justify-end sm:gap-2"
+				class="flex w-full min-w-0 flex-wrap items-stretch gap-1.5 sm:w-auto sm:items-center sm:justify-end sm:gap-2"
 			>
 				{#if !isEditMode || isDraftStatus}
 					<button
 						type="button"
-						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSaveDraft}
 						disabled={saving || !isFormValid}
 					>
@@ -560,7 +560,7 @@
 					</button>
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSubmit}
 						disabled={saving || !isFormValid}
 					>
@@ -574,7 +574,7 @@
 				{:else if isPublishedLifecycle}
 					<button
 						type="button"
-						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onUnpublish}
 						disabled={saving || !isFormValid}
 					>
@@ -587,7 +587,7 @@
 					</button>
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSaveChanges}
 						disabled={saving || !isFormValid}
 					>
@@ -602,7 +602,7 @@
 				{:else}
 					<button
 						type="button"
-						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSubmit}
 						disabled={saving || !isFormValid}
 					>
@@ -615,7 +615,7 @@
 					</button>
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-center text-xs whitespace-normal sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSaveChanges}
 						disabled={saving || !isFormValid}
 					>

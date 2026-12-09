@@ -66,7 +66,7 @@ export function resolveMetaOAuthRedirectUri(url, provider = 'facebook') {
 	return OAUTH_CALLBACK_URI;
 }
 
-export function getMetaOAuthScopes(provider) {
+function getMetaOAuthScopes(provider) {
 	const normalized = cleanSocialText(provider, 40).toLowerCase();
 	if (normalized === 'instagram') return INSTAGRAM_SCOPES;
 	return FACEBOOK_SCOPES;
@@ -219,7 +219,7 @@ export async function refreshLongLivedInstagramToken(accessToken) {
 	};
 }
 
-export async function fetchMetaUserProfile(userAccessToken) {
+async function fetchMetaUserProfile(userAccessToken) {
 	const profile = await callMetaApi({
 		path: '/me',
 		accessToken: userAccessToken,
@@ -231,7 +231,7 @@ export async function fetchMetaUserProfile(userAccessToken) {
 	};
 }
 
-export async function fetchInstagramLoginProfile(userAccessToken) {
+async function fetchInstagramLoginProfile(userAccessToken) {
 	const profile = await callInstagramApi({
 		path: '/me',
 		accessToken: userAccessToken,
@@ -245,7 +245,7 @@ export async function fetchInstagramLoginProfile(userAccessToken) {
 	};
 }
 
-export async function fetchManagedFacebookPages(userAccessToken) {
+async function fetchManagedFacebookPages(userAccessToken) {
 	const response = await callMetaApi({
 		path: '/me/accounts',
 		accessToken: userAccessToken,

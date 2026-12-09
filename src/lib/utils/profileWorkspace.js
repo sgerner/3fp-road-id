@@ -384,7 +384,7 @@ export function validateUnifiedProfileForm(state = {}) {
 	if (rawPrimaryPhone && !normalizeE164PhoneNumber(rawPrimaryPhone)) {
 		return {
 			ok: false,
-			error: 'Enter a valid phone number in Essentials (Section 01).',
+			error: 'Enter a valid phone number on the Profile tab.',
 			targetTab: 'profile',
 			targetFieldId: 'profile-phone'
 		};

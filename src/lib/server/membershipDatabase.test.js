@@ -73,9 +73,9 @@ function buildWhereClause(filters) {
 
 /**
  * Builds a Supabase-compatible client executing real SQL statements against an isolated
- * PostgreSQL 17 database so both pre-migration compensation (`rollbackUnifiedSaveMutations`)
- * and post-migration transactional RPC (`save_group_membership_program_bundle`) are verified
- * against real PostgreSQL constraints, foreign keys, partial unique indexes, and role grants.
+ * PostgreSQL 17 database so the transactional RPC (`save_group_membership_program_bundle`)
+ * is verified against real PostgreSQL constraints, foreign keys, partial unique indexes,
+ * and role grants.
  *
  * @param {string} connectionUrl
  */
@@ -307,7 +307,7 @@ function createPostgresSupabaseAdapter(connectionUrl) {
 }
 
 test(
-	'membership atomic save migration and pre-migration compensation preserve default/tier/form state and historical answers across mid-save failure and retry in PostgreSQL 17',
+	'membership atomic save RPC preserves default/tier/form state and historical answers across mid-save failure and retry in PostgreSQL 17',
 	{ skip: !databaseUrl },
 	async () => {
 		if (!databaseUrl) return;
@@ -350,9 +350,9 @@ test(
 		const answerId = '00000000-0000-4000-8000-000000009211';
 
 		try {
-			// Stage 1: Boot the pre-20261202072700 membership schema in isolated PostgreSQL 17
-			// (where group_membership_application_answers.field_id is still ON DELETE CASCADE and
-			// save_group_membership_program_bundle does not yet exist).
+			// Boot the membership schema in isolated PostgreSQL 17, including
+			// 20261202061000_serialize_membership_billing_replacements.sql and
+			// 20261202072700_atomic_membership_program_save_and_answer_retention.sql.
 			runSql(
 				testDbUrl,
 				`
@@ -411,6 +411,8 @@ test(
 				${fs.readFileSync('supabase/migrations/20260322210737_add_membership_tier_stripe_catalog_fields.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261118180000_restrict_server_managed_workflow_writes.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261126000000_add_membership_scoped_contact_fields.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202061000_serialize_membership_billing_replacements.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202072700_atomic_membership_program_save_and_answer_retention.sql', 'utf8')}
 
 				grant all on all tables in schema public to service_role;
 				`
@@ -480,8 +482,25 @@ test(
 					`
 				);
 
-			const initialState = readBundleState();
-			const savePayload = {
+			// Execute the SQL transactional suite against the live PostgreSQL 17 database.
+			runSql(
+				testDbUrl,
+				fs.readFileSync('supabase/tests/membership_atomic_save_and_answers.sql', 'utf8')
+			);
+
+			// Verify executeUnifiedProgramAndTiersSave executes solely via the live PostgreSQL RPC:
+			// any non-RPC table write fails immediately.
+			pgAdapter.setFaultInjector(({ tableName, action }) => {
+				if (action !== 'select') {
+					return {
+						code: 'XX000',
+						message: `Unexpected non-RPC table write to ${tableName} when RPC is required`
+					};
+				}
+				return null;
+			});
+
+			const initialSavePayload = {
 				enabled: true,
 				access_mode: 'private_request',
 				contribution_mode: 'donation',
@@ -534,193 +553,17 @@ test(
 				]
 			};
 
-			// Stage 1A: Pre-migration mid-save failure in PostgreSQL (RPC returns 42883 -> compensation fallback runs;
-			// fault injected on final form-field insert AFTER tier soft-delete, tier hard-delete, tier update,
-			// draft tier insert, field soft-delete, field hard-delete, and field update committed in PostgreSQL).
-			let failOnceOnFieldInsert = true;
-			pgAdapter.setFaultInjector(({ tableName, action }) => {
-				if (
-					failOnceOnFieldInsert &&
-					tableName === 'group_membership_form_fields' &&
-					action === 'insert'
-				) {
-					failOnceOnFieldInsert = false;
-					return { code: 'XX000', message: 'Injected PostgreSQL mid-save failure' };
-				}
-				return null;
-			});
-
-			let prematureAuditCount = 0;
-			const failedPreMigrationSave = await executeUnifiedProgramAndTiersSave({
+			const initialState = readBundleState();
+			const initialRpcSave = await executeUnifiedProgramAndTiersSave({
 				serviceSupabase: pgAdapter,
 				before: initialState.program,
 				existingTiers: initialState.tiers,
 				existingFields: initialState.fields,
-				now: '2026-11-30T10:00:00.000Z',
-				payload: savePayload,
-				onTierCreated: () => {
-					prematureAuditCount += 1;
-				},
-				onTierUpdated: () => {
-					prematureAuditCount += 1;
-				},
-				onTierDeleted: () => {
-					prematureAuditCount += 1;
-				},
-				onFieldCreated: () => {
-					prematureAuditCount += 1;
-				},
-				onFieldUpdated: () => {
-					prematureAuditCount += 1;
-				},
-				onFieldDeleted: () => {
-					prematureAuditCount += 1;
-				}
-			});
-
-			assert.equal(failedPreMigrationSave.ok, false);
-			assert.equal(failedPreMigrationSave.rolledBack, true);
-			assert.equal(prematureAuditCount, 0);
-
-			const afterCompensatingRollback = readBundleState();
-			assert.equal(afterCompensatingRollback.program.default_tier_id, oldDefaultTierId);
-			assert.equal(afterCompensatingRollback.program.policy_markdown, 'Pre-migration policy v1');
-			assert.equal(afterCompensatingRollback.program.policy_version, 1);
-			assert.equal(afterCompensatingRollback.program.access_mode, 'public');
-			assert.equal(afterCompensatingRollback.tiers.length, 3);
-			assert.deepEqual(
-				afterCompensatingRollback.tiers.map((t) => ({
-					id: t.id,
-					name: t.name,
-					is_default: t.is_default,
-					is_active: t.is_active,
-					monthly_amount_cents: t.monthly_amount_cents
-				})),
-				[
-					{
-						id: oldDefaultTierId,
-						name: 'Legacy Default',
-						is_default: true,
-						is_active: true,
-						monthly_amount_cents: null
-					},
-					{
-						id: keepTierId,
-						name: 'Supporter',
-						is_default: false,
-						is_active: true,
-						monthly_amount_cents: 500
-					},
-					{
-						id: unusedTierId,
-						name: 'Unused Tier',
-						is_default: false,
-						is_active: true,
-						monthly_amount_cents: 2000
-					}
-				]
-			);
-			assert.equal(afterCompensatingRollback.application.selected_tier_id, oldDefaultTierId);
-			assert.equal(afterCompensatingRollback.fields.length, 3);
-			assert.deepEqual(
-				afterCompensatingRollback.fields.map((f) => ({
-					id: f.id,
-					label: f.label,
-					active: f.active,
-					required: f.required
-				})),
-				[
-					{ id: answeredFieldId, label: 'Why do you ride?', active: true, required: true },
-					{ id: keepFieldId, label: 'Group Pace', active: true, required: false },
-					{ id: unusedFieldId, label: 'Temporary Question', active: true, required: false }
-				]
-			);
-			assert.equal(afterCompensatingRollback.answers.length, 1);
-			assert.equal(
-				afterCompensatingRollback.answers[0].value_json,
-				'Protected bike lanes on Rural Rd'
-			);
-
-			// Stage 1B: Retry in pre-migration compensation mode succeeds cleanly with zero duplicate tiers,
-			// preserved application selected_tier_id, soft-deactivated answered question, and retained answers.
-			const retriedPreMigrationSave = await executeUnifiedProgramAndTiersSave({
-				serviceSupabase: pgAdapter,
-				before: afterCompensatingRollback.program,
-				existingTiers: afterCompensatingRollback.tiers,
-				existingFields: afterCompensatingRollback.fields,
 				now: '2026-11-30T10:02:00.000Z',
-				payload: savePayload
+				payload: initialSavePayload
 			});
-			assert.equal(retriedPreMigrationSave.ok, true);
+			assert.equal(initialRpcSave.ok, true);
 
-			const afterPreMigrationRetry = readBundleState();
-			const neighborTiersPreMig = afterPreMigrationRetry.tiers.filter((t) => t.name === 'Neighbor');
-			assert.equal(neighborTiersPreMig.length, 1);
-			assert.equal(neighborTiersPreMig[0].is_default, true);
-			assert.equal(afterPreMigrationRetry.program.default_tier_id, neighborTiersPreMig[0].id);
-			assert.equal(afterPreMigrationRetry.application.selected_tier_id, oldDefaultTierId);
-			const softDeactivatedOldTier = afterPreMigrationRetry.tiers.find(
-				(t) => t.id === oldDefaultTierId
-			);
-			assert.ok(softDeactivatedOldTier);
-			assert.equal(softDeactivatedOldTier.is_active, false);
-			assert.equal(softDeactivatedOldTier.is_default, false);
-			assert.equal(
-				afterPreMigrationRetry.tiers.some((t) => t.id === unusedTierId),
-				false
-			);
-			const softDeactivatedField = afterPreMigrationRetry.fields.find(
-				(f) => f.id === answeredFieldId
-			);
-			assert.ok(softDeactivatedField);
-			assert.equal(softDeactivatedField.active, false);
-			assert.equal(softDeactivatedField.required, false);
-			assert.equal(
-				afterPreMigrationRetry.fields.some((f) => f.id === unusedFieldId),
-				false
-			);
-			assert.equal(afterPreMigrationRetry.answers.length, 1);
-			assert.equal(
-				afterPreMigrationRetry.answers[0].value_json,
-				'Protected bike lanes on Rural Rd'
-			);
-
-			// Stage 2: Apply 20261202061000_serialize_membership_billing_replacements.sql and
-			// 20261202072700_atomic_membership_program_save_and_answer_retention.sql onto the
-			// populated PostgreSQL 17 database, execute the SQL transactional suite, and verify
-			// executeUnifiedProgramAndTiersSave through the live PostgreSQL RPC.
-			runSql(
-				testDbUrl,
-				fs.readFileSync(
-					'supabase/migrations/20261202061000_serialize_membership_billing_replacements.sql',
-					'utf8'
-				)
-			);
-			runSql(
-				testDbUrl,
-				fs.readFileSync(
-					'supabase/migrations/20261202072700_atomic_membership_program_save_and_answer_retention.sql',
-					'utf8'
-				)
-			);
-			runSql(
-				testDbUrl,
-				fs.readFileSync('supabase/tests/membership_atomic_save_and_answers.sql', 'utf8')
-			);
-
-			// Verify executeUnifiedProgramAndTiersSave executes via the live PostgreSQL RPC (not fallback):
-			// if fallback were invoked, this table-level fault injector would fail the save.
-			pgAdapter.setFaultInjector(({ tableName, action }) => {
-				if (action !== 'select') {
-					return {
-						code: 'XX000',
-						message: `Unexpected non-RPC table write to ${tableName} when RPC is deployed`
-					};
-				}
-				return null;
-			});
-
-			const postMigBefore = readBundleState();
 			const liveMemberId = '00000000-0000-4000-8000-000000009299';
 			const extraUnusedTierId = '00000000-0000-4000-8000-000000009298';
 			const extraUnusedFieldId = '00000000-0000-4000-8000-000000009297';
@@ -974,7 +817,8 @@ test(
 			assert.equal(postMigAfter.answers.length, 2);
 			assert.equal(postMigAfter.application.selected_tier_id, oldDefaultTierId);
 
-			// Verify documented rollback SQL cleanly reverts the function and constraint.
+			// Verify documented rollback SQL cleanly reverts the function and constraint,
+			// and that a missing RPC surfaces directly without non-RPC table writes.
 			runSql(
 				testDbUrl,
 				`
@@ -987,6 +831,18 @@ test(
 					validate constraint group_membership_application_answers_field_id_fkey;
 				`
 			);
+
+			const missingRpcSave = await executeUnifiedProgramAndTiersSave({
+				serviceSupabase: pgAdapter,
+				before: postMigAfter.program,
+				existingTiers: postMigAfter.tiers,
+				existingFields: postMigAfter.fields,
+				now: '2026-11-30T10:12:00.000Z',
+				payload: { cta_label: 'Should Fail Without RPC' }
+			});
+			assert.equal(missingRpcSave.ok, false);
+			assert.equal(missingRpcSave.status, 400);
+			assert.match(missingRpcSave.error || '', /save_group_membership_program_bundle/i);
 		} finally {
 			runSql(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

@@ -2989,6 +2989,11 @@ test('/profile guards dirty client exits via beforeNavigate and shows amber save
 	);
 	assert.match(profileSource, /data-testid="emergency-id-unsaved-banner"/);
 	assert.match(profileSource, /Unsaved Emergency ID draft:/);
+	assert.match(
+		profileSource,
+		/data-testid="emergency-id-unsaved-banner"[\s\S]*?onclick=\{saveProfile\}[\s\S]*?disabled=\{saving\}[\s\S]*?Save now/
+	);
+	assert.doesNotMatch(profileSource, /Jump to Save/);
 	assert.match(profileSource, /<RoadIdResponderCard[\s\S]*?dirty=\{hasUnsavedChanges\}/);
 
 	const harness = createProfilePageHarness(
