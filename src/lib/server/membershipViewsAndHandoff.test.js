@@ -141,6 +141,236 @@ function createMembershipSupabaseMock({
 			faultInjector = fn;
 		},
 		/**
+		 * @param {string} fnName
+		 * @param {Record<string, any>} [args]
+		 */
+		async rpc(fnName, args = {}) {
+			assert.equal(fnName, 'save_group_membership_program_bundle', `Unexpected RPC ${fnName}`);
+			const programId = args.p_program_id;
+			const plan = args.p_mutation_plan || {};
+			const now = args.p_now || new Date().toISOString();
+			const program = tables.group_membership_programs.find((row) => row.id === programId);
+			if (!program) {
+				return {
+					data: null,
+					error: { code: 'P0002', message: 'Membership program not found.' }
+				};
+			}
+
+			/** @type {Array<{ before: Record<string, any> }>} */
+			const deletedTiers = [];
+			/** @type {Array<{ before: Record<string, any>; after: Record<string, any> }>} */
+			const updatedTiers = [];
+			/** @type {Array<Record<string, any>>} */
+			const createdTiers = [];
+			/** @type {Array<{ before: Record<string, any> }>} */
+			const deletedFields = [];
+			/** @type {Array<{ before: Record<string, any>; after: Record<string, any> }>} */
+			const updatedFields = [];
+			/** @type {Array<Record<string, any>>} */
+			const createdFields = [];
+
+			const tierDeletes = Array.isArray(plan.tier_deletes) ? plan.tier_deletes : [];
+			const deletedTierIds = new Set(tierDeletes.map((entry) => entry.id));
+			if (program.default_tier_id && deletedTierIds.has(program.default_tier_id)) {
+				program.default_tier_id = null;
+				program.updated_at = now;
+			}
+
+			const liveStatuses = new Set(['active', 'past_due', 'paused']);
+			for (const entry of tierDeletes) {
+				const target = tables.group_membership_tiers.find(
+					(row) => row.id === entry.id && row.program_id === programId
+				);
+				if (!target) continue;
+				const hasLiveMember = tables.group_memberships.some(
+					(m) => m.tier_id === target.id && liveStatuses.has(String(m.status || '').toLowerCase())
+				);
+				if (hasLiveMember) {
+					return {
+						data: null,
+						error: {
+							code: 'P0001',
+							details: 'live_membership_conflict',
+							message:
+								'Cannot delete a tier while members are actively assigned to it. Deactivate the tier instead.'
+						}
+					};
+				}
+				const beforeSnap = { ...target };
+				const isReferenced =
+					Boolean(entry.soft_delete) ||
+					tables.group_memberships.some((m) => m.tier_id === target.id) ||
+					tables.group_membership_applications.some((a) => a.selected_tier_id === target.id) ||
+					tables.group_membership_tier_change_requests.some(
+						(r) => r.requested_tier_id === target.id
+					) ||
+					tables.group_membership_payment_transitions.some((t) => t.tier_id === target.id);
+				if (isReferenced) {
+					Object.assign(target, { is_active: false, is_default: false, updated_at: now });
+				} else {
+					const idx = tables.group_membership_tiers.indexOf(target);
+					if (idx >= 0) tables.group_membership_tiers.splice(idx, 1);
+				}
+				deletedTiers.push({ before: beforeSnap });
+			}
+
+			for (const entry of Array.isArray(plan.tier_updates) ? plan.tier_updates : []) {
+				const target = tables.group_membership_tiers.find(
+					(row) => row.id === entry.id && row.program_id === programId
+				);
+				if (!target) continue;
+				const beforeSnap = { ...target };
+				Object.assign(target, entry.updates || {}, { updated_at: now });
+				updatedTiers.push({ before: beforeSnap, after: { ...target } });
+			}
+
+			/** @type {Map<string, string>} */
+			const createdTierIdByClientId = new Map();
+			let resolvedDefaultTierId = plan.desired_default_tier_id || null;
+			const desiredDefaultClientId = plan.desired_default_client_id || null;
+			const desiredDefaultCreateIndex =
+				typeof plan.desired_default_create_index === 'number'
+					? plan.desired_default_create_index
+					: -1;
+
+			const tierCreates = Array.isArray(plan.tier_creates) ? plan.tier_creates : [];
+			for (let index = 0; index < tierCreates.length; index += 1) {
+				const entry = tierCreates[index];
+				generatedSeq += 1;
+				const created = {
+					id: `group_membership_tiers-gen-${generatedSeq}`,
+					...(entry.insert || {}),
+					program_id: programId,
+					is_default: false,
+					created_at: now,
+					updated_at: now
+				};
+				tables.group_membership_tiers.push(created);
+				if (entry.client_id) {
+					createdTierIdByClientId.set(entry.client_id, created.id);
+				}
+				if (
+					!resolvedDefaultTierId &&
+					!desiredDefaultClientId &&
+					desiredDefaultCreateIndex === index &&
+					created.is_active !== false
+				) {
+					resolvedDefaultTierId = created.id;
+				}
+				createdTiers.push({ ...created });
+			}
+
+			if (desiredDefaultClientId && createdTierIdByClientId.has(desiredDefaultClientId)) {
+				resolvedDefaultTierId = createdTierIdByClientId.get(desiredDefaultClientId) || null;
+			}
+
+			for (const entry of Array.isArray(plan.field_deletes) ? plan.field_deletes : []) {
+				const target = tables.group_membership_form_fields.find(
+					(row) => row.id === entry.id && row.program_id === programId
+				);
+				if (!target) continue;
+				const beforeSnap = { ...target };
+				const hasAnswers =
+					Boolean(entry.soft_delete) ||
+					tables.group_membership_application_answers.some((ans) => ans.field_id === target.id);
+				if (hasAnswers) {
+					Object.assign(target, { active: false, required: false, updated_at: now });
+				} else {
+					const idx = tables.group_membership_form_fields.indexOf(target);
+					if (idx >= 0) tables.group_membership_form_fields.splice(idx, 1);
+				}
+				deletedFields.push({ before: beforeSnap });
+			}
+
+			for (const entry of Array.isArray(plan.field_updates) ? plan.field_updates : []) {
+				const target = tables.group_membership_form_fields.find(
+					(row) => row.id === entry.id && row.program_id === programId
+				);
+				if (!target) continue;
+				const beforeSnap = { ...target };
+				Object.assign(target, entry.updates || {}, { updated_at: now });
+				updatedFields.push({ before: beforeSnap, after: { ...target } });
+			}
+
+			for (const entry of Array.isArray(plan.field_creates) ? plan.field_creates : []) {
+				generatedSeq += 1;
+				const created = {
+					id: `group_membership_form_fields-gen-${generatedSeq}`,
+					...(entry.insert || {}),
+					program_id: programId,
+					created_at: now,
+					updated_at: now
+				};
+				tables.group_membership_form_fields.push(created);
+				createdFields.push({ ...created });
+			}
+
+			if (resolvedDefaultTierId) {
+				const targetDefault = tables.group_membership_tiers.find(
+					(row) => row.id === resolvedDefaultTierId && row.program_id === programId
+				);
+				if (!targetDefault) {
+					return {
+						data: null,
+						error: {
+							code: '22023',
+							message: 'Default tier must belong to this membership program.'
+						}
+					};
+				}
+				if (targetDefault.is_active === false) {
+					resolvedDefaultTierId = null;
+				}
+			}
+
+			for (const tier of tables.group_membership_tiers) {
+				if (tier.program_id !== programId) continue;
+				tier.is_default = Boolean(resolvedDefaultTierId && tier.id === resolvedDefaultTierId);
+				tier.updated_at = now;
+			}
+			for (const item of createdTiers) {
+				item.is_default = Boolean(resolvedDefaultTierId && item.id === resolvedDefaultTierId);
+			}
+			for (const item of updatedTiers) {
+				item.after.is_default = Boolean(
+					resolvedDefaultTierId && item.after.id === resolvedDefaultTierId
+				);
+			}
+
+			const progUpd = plan.program_updates || {};
+			if (progUpd.enabled !== undefined) program.enabled = progUpd.enabled;
+			if (progUpd.access_mode !== undefined) program.access_mode = progUpd.access_mode;
+			if (progUpd.cta_label !== undefined) program.cta_label = progUpd.cta_label;
+			if (progUpd.contribution_mode !== undefined)
+				program.contribution_mode = progUpd.contribution_mode;
+			program.default_tier_id = resolvedDefaultTierId;
+			if (progUpd.has_policy_markdown) {
+				program.policy_markdown = progUpd.policy_markdown;
+				if (progUpd.update_policy_timestamp) {
+					program.policy_updated_at = now;
+				}
+				if (progUpd.policy_version !== undefined) {
+					program.policy_version = progUpd.policy_version;
+				}
+			}
+			program.updated_at = now;
+
+			return {
+				data: {
+					program: { ...program },
+					default_tier_id: resolvedDefaultTierId,
+					created_tiers: createdTiers,
+					updated_tiers: updatedTiers,
+					deleted_tiers: deletedTiers,
+					created_fields: createdFields,
+					updated_fields: updatedFields,
+					deleted_fields: deletedFields
+				},
+				error: null
+			};
+		},
+		/**
 		 * @param {string} tableName
 		 */
 		from(tableName) {
@@ -1427,7 +1657,7 @@ test('policy markdown sanitization and membership templates enforce Lane Lines a
 	assert.match(layoutSource, /clearMembershipHandoff/);
 });
 
-test('mid-save failure rolls back deleted defaults and staged inserts so retry leaves zero duplicate tiers and retains historical answers', async () => {
+test('RPC errors surface directly without partial writes or audit callbacks and healthy RPC retries retain historical answers', async () => {
 	const programUuid = '00000000-0000-4000-8000-000000008801';
 	const store = createMembershipSupabaseMock({
 		programs: [
@@ -1521,35 +1751,17 @@ test('mid-save failure rolls back deleted defaults and staged inserts so retry l
 		]
 	});
 
-	// Non-missing RPC constraint errors (e.g. 23514) surface directly without invoking sequential fallback.
-	/** @type {any} */ (store).rpc = async () => ({
-		data: null,
-		error: {
-			code: '23514',
-			message: 'new row violates check constraint'
+	const defaultRpc = store.rpc.bind(store);
+	let nonRpcTableWrites = 0;
+	store.setFaultInjector(({ tableName, action }) => {
+		if (action !== 'select') {
+			nonRpcTableWrites += 1;
+			return {
+				code: 'XX000',
+				message: `Unexpected non-RPC table write to ${tableName}`
+			};
 		}
-	});
-	const constraintRpcFailure = await executeUnifiedProgramAndTiersSave({
-		serviceSupabase: store,
-		before: store.tables.group_membership_programs[0],
-		existingTiers: store.tables.group_membership_tiers,
-		existingFields: store.tables.group_membership_form_fields,
-		now: '2026-11-30T09:59:00.000Z',
-		payload: { cta_label: 'Join Club' }
-	});
-	assert.equal(constraintRpcFailure.ok, false);
-	assert.equal(constraintRpcFailure.status, 400);
-	assert.equal(constraintRpcFailure.error, 'new row violates check constraint');
-	assert.equal(store.tables.group_membership_programs[0].cta_label, 'Follow');
-
-	// Verify pre-migration PGRST202 fallback engages cleanly while mid-save failure triggers compensating rollback.
-	/** @type {any} */ (store).rpc = async () => ({
-		data: null,
-		error: {
-			code: 'PGRST202',
-			message:
-				'Could not find the function public.save_group_membership_program_bundle in the schema cache'
-		}
+		return null;
 	});
 
 	const savePayload = {
@@ -1596,73 +1808,120 @@ test('mid-save failure rolls back deleted defaults and staged inserts so retry l
 		]
 	};
 
-	// Fail AFTER tier delete, tier update, tier insert, and field delete/soft-delete have executed!
-	let failNextFieldInsert = true;
-	store.setFaultInjector(({ tableName, action }) => {
-		if (
-			failNextFieldInsert &&
-			tableName === 'group_membership_form_fields' &&
-			action === 'insert'
-		) {
-			failNextFieldInsert = false;
-			return { code: 'XX000', message: 'Simulated transient database failure mid-save' };
+	const rpcErrorCases = [
+		{
+			label: 'constraint violation (23514)',
+			response: {
+				data: null,
+				error: { code: '23514', message: 'new row violates check constraint' }
+			},
+			expectedStatus: 400,
+			expectedError: 'new row violates check constraint'
+		},
+		{
+			label: 'missing PostgREST RPC (PGRST202)',
+			response: {
+				data: null,
+				error: {
+					code: 'PGRST202',
+					message:
+						'Could not find the function public.save_group_membership_program_bundle in the schema cache'
+				}
+			},
+			expectedStatus: 400,
+			expectedError:
+				'Could not find the function public.save_group_membership_program_bundle in the schema cache'
+		},
+		{
+			label: 'missing PostgreSQL function (42883)',
+			response: {
+				data: null,
+				error: {
+					code: '42883',
+					message: 'function public.save_group_membership_program_bundle does not exist'
+				}
+			},
+			expectedStatus: 400,
+			expectedError: 'function public.save_group_membership_program_bundle does not exist'
+		},
+		{
+			label: 'not found (P0002)',
+			response: {
+				data: null,
+				error: { code: 'P0002', message: 'Membership program not found.' }
+			},
+			expectedStatus: 404,
+			expectedError: 'Membership program not found.'
+		},
+		{
+			label: 'live membership conflict (409)',
+			response: {
+				data: null,
+				error: {
+					code: 'P0001',
+					details: 'live_membership_conflict',
+					message:
+						'Cannot delete a tier while members are actively assigned to it. Deactivate the tier instead.'
+				}
+			},
+			expectedStatus: 409,
+			expectedError:
+				'Cannot delete a tier while members are actively assigned to it. Deactivate the tier instead.'
+		},
+		{
+			label: 'empty RPC bundle (500)',
+			response: { data: {}, error: null },
+			expectedStatus: 500,
+			expectedError: 'Membership program save returned an empty result.'
 		}
-		return null;
-	});
+	];
 
-	let auditCountDuringFailure = 0;
-	const failedSave = await executeUnifiedProgramAndTiersSave({
-		serviceSupabase: store,
-		before: store.tables.group_membership_programs[0],
-		existingTiers: store.tables.group_membership_tiers,
-		existingFields: store.tables.group_membership_form_fields,
-		now: '2026-11-30T10:00:00.000Z',
-		payload: savePayload,
-		onTierCreated: () => {
-			auditCountDuringFailure += 1;
-		},
-		onTierUpdated: () => {
-			auditCountDuringFailure += 1;
-		},
-		onTierDeleted: () => {
-			auditCountDuringFailure += 1;
-		},
-		onFieldCreated: () => {
-			auditCountDuringFailure += 1;
-		},
-		onFieldDeleted: () => {
-			auditCountDuringFailure += 1;
-		}
-	});
+	for (const errorCase of rpcErrorCases) {
+		/** @type {any} */ (store).rpc = async () => errorCase.response;
+		let auditCount = 0;
+		const failedSave = await executeUnifiedProgramAndTiersSave({
+			serviceSupabase: store,
+			before: store.tables.group_membership_programs[0],
+			existingTiers: store.tables.group_membership_tiers,
+			existingFields: store.tables.group_membership_form_fields,
+			now: '2026-11-30T10:00:00.000Z',
+			payload: savePayload,
+			onTierCreated: () => {
+				auditCount += 1;
+			},
+			onTierUpdated: () => {
+				auditCount += 1;
+			},
+			onTierDeleted: () => {
+				auditCount += 1;
+			},
+			onFieldCreated: () => {
+				auditCount += 1;
+			},
+			onFieldUpdated: () => {
+				auditCount += 1;
+			},
+			onFieldDeleted: () => {
+				auditCount += 1;
+			}
+		});
 
-	assert.equal(failedSave.ok, false);
-	assert.equal(failedSave.rolledBack, true);
-	assert.equal(auditCountDuringFailure, 0);
+		assert.equal(failedSave.ok, false, errorCase.label);
+		assert.equal(failedSave.status, errorCase.expectedStatus, errorCase.label);
+		assert.equal(failedSave.error, errorCase.expectedError, errorCase.label);
+		assert.equal(auditCount, 0, errorCase.label);
+		assert.equal(nonRpcTableWrites, 0, errorCase.label);
+		assert.equal(store.tables.group_membership_programs[0].default_tier_id, 'tier-old-default');
+		assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Original policy v1');
+		assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
+		assert.equal(store.tables.group_membership_tiers.length, 2);
+		assert.equal(store.tables.group_membership_form_fields.length, 2);
+		assert.equal(store.tables.group_membership_application_answers.length, 1);
+	}
 
-	// Original default_tier_id, tiers, fields, and historical answers must all be intact after rollback!
-	assert.equal(store.tables.group_membership_programs[0].default_tier_id, 'tier-old-default');
-	assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Original policy v1');
-	assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
-	assert.equal(store.tables.group_membership_tiers.length, 2);
-	const restoredOldDefault = store.tables.group_membership_tiers.find(
-		(t) => t.id === 'tier-old-default'
-	);
-	const restoredKeep = store.tables.group_membership_tiers.find((t) => t.id === 'tier-keep');
-	assert.ok(restoredOldDefault);
-	assert.equal(restoredOldDefault.is_default, true);
-	assert.ok(restoredKeep);
-	assert.equal(restoredKeep.name, 'Supporter');
-	assert.equal(store.tables.group_membership_form_fields.length, 2);
-	const restoredAnsweredField = store.tables.group_membership_form_fields.find(
-		(f) => f.id === 'field-answered'
-	);
-	assert.ok(restoredAnsweredField);
-	assert.equal(restoredAnsweredField.active, true);
-	assert.equal(restoredAnsweredField.required, true);
-	assert.equal(store.tables.group_membership_application_answers.length, 1);
-
-	// Now retry the exact same save payload: must succeed cleanly with ZERO duplicate Neighbor tiers,
-	// valid new default_tier_id, hard-deleted unused field, and soft-deactivated answered field retaining historical answers!
+	// Restore the healthy RPC handler and retry the exact same save payload: must succeed cleanly
+	// with zero duplicate tiers, valid default_tier_id, hard-deleted unused field, and soft-deactivated answered field.
+	/** @type {any} */ (store).rpc = defaultRpc;
 	let retryAudits = 0;
 	const retriedSave = await executeUnifiedProgramAndTiersSave({
 		serviceSupabase: store,
@@ -1678,13 +1937,13 @@ test('mid-save failure rolls back deleted defaults and staged inserts so retry l
 
 	assert.equal(retriedSave.ok, true);
 	assert.equal(retryAudits, 1);
+	assert.equal(nonRpcTableWrites, 0);
 	const neighborTiers = store.tables.group_membership_tiers.filter((t) => t.name === 'Neighbor');
 	assert.equal(neighborTiers.length, 1);
 	assert.equal(neighborTiers[0].is_default, true);
 	assert.equal(store.tables.group_membership_programs[0].default_tier_id, neighborTiers[0].id);
 	assert.equal(store.tables.group_membership_tiers.length, 2);
 
-	// Historical application answers are retained; answered field is soft-deactivated, unused field is hard-deleted.
 	assert.equal(store.tables.group_membership_application_answers.length, 1);
 	assert.equal(
 		store.tables.group_membership_application_answers[0].value_json,

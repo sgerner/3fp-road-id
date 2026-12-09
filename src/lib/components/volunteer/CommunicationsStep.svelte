@@ -8,7 +8,7 @@
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
-	import { tick, onMount, onDestroy } from 'svelte';
+	import { tick, onMount, onDestroy, untrack } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
 	import { ensureConfirmationBlock, removeConfirmationBlock } from './form-utils';
@@ -31,61 +31,81 @@
 	} from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 
-	/** @type {any[]} */
-	export let customQuestions = [];
-	export let showCustomQuestionsSection = true;
-	export let showScheduledEmailsSection = true;
-	export let showSectionHeaders = true;
-	export let showHostNotifications = false;
-	export let showSentHistory = false;
-	export let showAiComposer = false;
-	/** @type {any[]} */
-	export let eventEmails = [];
-	/** @type {Record<string, any>} */
-	export let eventDetails = {};
-	/** @type {any[]} */
-	export let opportunities = [];
-	/** @type {any[]} */
-	export let fieldTypeOptions = [];
-	/** @type {any[]} */
-	export let emailTypeOptions = [];
-	/** @type {() => any} */
-	export let onAddQuestion = () => {};
-	/** @type {(id: any) => any} */
-	export let onRemoveQuestion = () => {};
-	/** @type {(id: any, patch: Record<string, any>) => any} */
-	export let onUpdateQuestion = () => {};
-	/** @type {() => any} */
-	export let onAddEmail = () => {};
-	/** @type {(id: any) => any} */
-	export let onRemoveEmail = () => {};
-	/** @type {(id: any, patch: Record<string, any>) => any} */
-	export let onUpdateEmail = () => {};
-	/** @type {(id: any) => any} */
-	export let onComposeEmail = () => {};
-	/** @type {(id: any) => any} */
-	export let onCancelEmailComposition = () => {};
-	export let showImmediateEmailOption = false;
-	/** @type {{ total?: number, approved?: number, pending?: number, waitlisted?: number, checkedIn?: number, declined?: number, [key: string]: any }} */
-	export let volunteerCounts = {
-		total: 0,
-		approved: 0,
-		pending: 0,
-		waitlisted: 0,
-		checkedIn: 0,
-		declined: 0
-	};
-	/** @type {(payload: any) => Promise<any>} */
-	export let onSendImmediateEmail = async () => {};
-	export let hostNotificationSettings = { register: true, cancel: true };
-	/** @type {any} */
-	export let onHostNotificationChange = () => {};
-	export let hostNotificationSaving = false;
-	export let hostNotificationDisabled = false;
+	/**
+	 * @type {{
+	 *   customQuestions?: any[],
+	 *   showCustomQuestionsSection?: boolean,
+	 *   showScheduledEmailsSection?: boolean,
+	 *   showSectionHeaders?: boolean,
+	 *   showHostNotifications?: boolean,
+	 *   showSentHistory?: boolean,
+	 *   showAiComposer?: boolean,
+	 *   eventEmails?: any[],
+	 *   eventDetails?: Record<string, any>,
+	 *   opportunities?: any[],
+	 *   fieldTypeOptions?: any[],
+	 *   emailTypeOptions?: any[],
+	 *   onAddQuestion?: () => any,
+	 *   onRemoveQuestion?: (id: any) => any,
+	 *   onUpdateQuestion?: (id: any, patch: Record<string, any>) => any,
+	 *   onAddEmail?: () => any,
+	 *   onRemoveEmail?: (id: any) => any,
+	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
+	 *   onComposeEmail?: (id: any) => any,
+	 *   onCancelEmailComposition?: (id: any) => any,
+	 *   showImmediateEmailOption?: boolean,
+	 *   volunteerCounts?: { total?: number, approved?: number, pending?: number, waitlisted?: number, checkedIn?: number, declined?: number, [key: string]: any },
+	 *   onSendImmediateEmail?: (payload: any) => Promise<any>,
+	 *   hostNotificationSettings?: { register?: boolean, cancel?: boolean } | null,
+	 *   onHostNotificationChange?: any,
+	 *   hostNotificationSaving?: boolean,
+	 *   hostNotificationDisabled?: boolean
+	 * }}
+	 */
+	let {
+		customQuestions = [],
+		showCustomQuestionsSection = true,
+		showScheduledEmailsSection = true,
+		showSectionHeaders = true,
+		showHostNotifications = false,
+		showSentHistory = false,
+		showAiComposer = false,
+		eventEmails = [],
+		eventDetails = {},
+		opportunities = [],
+		fieldTypeOptions = [],
+		emailTypeOptions = [],
+		onAddQuestion = () => {},
+		onRemoveQuestion = () => {},
+		onUpdateQuestion = () => {},
+		onAddEmail = () => {},
+		onRemoveEmail = () => {},
+		onUpdateEmail = () => {},
+		onComposeEmail = () => {},
+		onCancelEmailComposition = () => {},
+		showImmediateEmailOption = false,
+		volunteerCounts = {
+			total: 0,
+			approved: 0,
+			pending: 0,
+			waitlisted: 0,
+			checkedIn: 0,
+			declined: 0
+		},
+		onSendImmediateEmail = async () => {},
+		hostNotificationSettings = { register: true, cancel: true },
+		onHostNotificationChange = () => {},
+		hostNotificationSaving = false,
+		hostNotificationDisabled = false
+	} = $props();
 
-	let targetStatuses = ['approved'];
-	$: targetVolunteerCount = computeTargetVolunteerCount(targetStatuses, volunteerCounts);
-	$: hasScheduledRecipients = Boolean(volunteerCounts.approved || volunteerCounts.checkedIn);
+	let targetStatuses = $state(['approved']);
+	const targetVolunteerCount = $derived(
+		computeTargetVolunteerCount(targetStatuses, volunteerCounts)
+	);
+	const hasScheduledRecipients = $derived(
+		Boolean(volunteerCounts.approved || volunteerCounts.checkedIn)
+	);
 
 	function formatEmailType(type) {
 		if (type === 'thankyou' || type === 'thank_you') {
@@ -115,6 +135,12 @@
 		}
 	}
 
+	/** @type {Record<string, string>} */
+	let timingHoursDrafts = $state({});
+	/** @type {Record<string, 'before' | 'after'>} */
+	let timingDirectionDrafts = $state({});
+
+	/** @param {any} minutes @returns {{ hours: number, direction: 'before' | 'after' }} */
 	function getEmailTiming(minutes) {
 		const value = Number(minutes);
 		if (!Number.isFinite(value) || value === 0) {
@@ -130,8 +156,78 @@
 		const parsedHours = Number(hours);
 		const numericHours = Number.isFinite(parsedHours) && parsedHours >= 0 ? parsedHours : 0;
 		const safeDirection = direction === 'after' ? 'after' : 'before';
-		const minutes = numericHours * 60 * (safeDirection === 'before' ? 1 : -1);
+		const rawMinutes = numericHours * 60 * (safeDirection === 'before' ? 1 : -1);
+		const minutes = rawMinutes === 0 ? 0 : rawMinutes;
 		onUpdateEmail(id, { sendOffsetMinutes: minutes });
+	}
+
+	/** @param {any} id @param {string} rawValue @param {'before' | 'after'} direction */
+	function handleTimingHoursInput(id, rawValue, direction) {
+		const key = String(id);
+		timingHoursDrafts = { ...timingHoursDrafts, [key]: rawValue };
+		const trimmed = rawValue.trim();
+		if (!trimmed) return;
+		const parsedHours = Number(trimmed);
+		if (!Number.isFinite(parsedHours) || parsedHours < 0) return;
+		if (parsedHours === 0) {
+			timingDirectionDrafts = { ...timingDirectionDrafts, [key]: direction };
+		} else if (key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		handleTimingChange(id, { hours: parsedHours, direction });
+	}
+
+	/** @param {any} id @param {number} fallbackHours @param {HTMLInputElement} [inputEl] */
+	function handleTimingHoursBlur(id, fallbackHours, inputEl) {
+		const key = String(id);
+		if (key in timingHoursDrafts) {
+			const nextDrafts = { ...timingHoursDrafts };
+			delete nextDrafts[key];
+			timingHoursDrafts = nextDrafts;
+		}
+		if (fallbackHours > 0 && key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		if (inputEl && inputEl.value !== String(fallbackHours)) {
+			inputEl.value = String(fallbackHours);
+		}
+	}
+
+	/** @param {any} id @param {string} rawDirection @param {number} currentHours */
+	function handleTimingDirectionChange(id, rawDirection, currentHours) {
+		const key = String(id);
+		/** @type {'before' | 'after'} */
+		const safeDirection = rawDirection === 'after' ? 'after' : 'before';
+		const draftValue = timingHoursDrafts[key];
+		if (draftValue !== undefined) {
+			const trimmed = draftValue.trim();
+			const parsedDraft = trimmed ? Number(trimmed) : Number.NaN;
+			if (!trimmed || !Number.isFinite(parsedDraft) || parsedDraft < 0) {
+				timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+				return;
+			}
+			if (parsedDraft === 0) {
+				timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+			} else if (key in timingDirectionDrafts) {
+				const nextDirections = { ...timingDirectionDrafts };
+				delete nextDirections[key];
+				timingDirectionDrafts = nextDirections;
+			}
+			handleTimingChange(id, { hours: parsedDraft, direction: safeDirection });
+			return;
+		}
+		if (currentHours === 0) {
+			timingDirectionDrafts = { ...timingDirectionDrafts, [key]: safeDirection };
+		} else if (key in timingDirectionDrafts) {
+			const nextDirections = { ...timingDirectionDrafts };
+			delete nextDirections[key];
+			timingDirectionDrafts = nextDirections;
+		}
+		handleTimingChange(id, { hours: currentHours, direction: safeDirection });
 	}
 
 	/** @param {Record<string, any>} email @param {string} val */
@@ -184,17 +280,17 @@
 	let activeFieldType = null;
 	/** @type {'immediate' | 'scheduled' | null} */
 	let activeComposerMode = null;
-	let immediateEmail = { subject: '', body: '', requireConfirmation: false };
-	let immediateEmailSending = false;
-	let immediateEmailError = '';
-	let immediateEmailSuccess = '';
-	let immediateEmailWarning = '';
-	let immediateAiOpen = false;
-	let immediateAiPrompt = '';
-	let immediateAiLoading = false;
-	let immediateAiError = '';
+	let immediateEmail = $state({ subject: '', body: '', requireConfirmation: false });
+	let immediateEmailSending = $state(false);
+	let immediateEmailError = $state('');
+	let immediateEmailSuccess = $state('');
+	let immediateEmailWarning = $state('');
+	let immediateAiOpen = $state(false);
+	let immediateAiPrompt = $state('');
+	let immediateAiLoading = $state(false);
+	let immediateAiError = $state('');
 	/** @type {Record<string, { sending?: boolean, error?: string, success?: string, warning?: string }>} */
-	let sendNowFeedback = {};
+	let sendNowFeedback = $state({});
 
 	const composeImmediateWithAi = createVolunteerEmailComposer({
 		getEmails: () => [
@@ -230,12 +326,13 @@
 			}),
 		mergeTags: VOLUNTEER_MERGE_TAGS
 	});
-	let warnBeforeUnload = false;
-	let openMergePreviews = {};
-	let openSentEmails = {};
+	/** @type {Record<string, boolean>} */
+	let openMergePreviews = $state({});
+	/** @type {Record<string, boolean>} */
+	let openSentEmails = $state({});
 	let immediateValuesInitialised = false;
-	let lastImmediateSubject = immediateEmail.subject ?? '';
-	let lastImmediateBody = immediateEmail.body ?? '';
+	let lastImmediateSubject = '';
+	let lastImmediateBody = '';
 	const markdownHints = ['**bold**', '_italic_', '`inline code`', '[links](https://example.org)'];
 	const BEFORE_UNLOAD_MESSAGE =
 		'You drafted an immediate email that has not been sent. Are you sure you want to leave?';
@@ -244,34 +341,40 @@
 	const PARTIAL_DELIVERY_WARNING =
 		'Some recipients already received this email. Do not resend the full list unless you intend to email those volunteers again.';
 
-	$: previewContext = createPreviewContext({ eventDetails, opportunities, origin: previewOrigin });
-	$: mergeTagPreviews = VOLUNTEER_MERGE_TAGS.map((tag) => ({
-		...tag,
-		exampleHtml: getMergeTagExample(tag.token, previewContext, 'html'),
-		exampleText: getMergeTagExample(tag.token, previewContext, 'text')
-	}));
-	$: immediateBodyPreview = renderEmailBody(immediateEmail.body ?? '', previewContext);
-	$: immediateSubjectPreview = renderSubject(immediateEmail.subject ?? '', previewContext);
-	$: immediateFeedback = {
+	const previewContext = $derived(
+		createPreviewContext({ eventDetails, opportunities, origin: previewOrigin })
+	);
+	const mergeTagPreviews = $derived(
+		VOLUNTEER_MERGE_TAGS.map((tag) => ({
+			...tag,
+			exampleHtml: getMergeTagExample(tag.token, previewContext, 'html'),
+			exampleText: getMergeTagExample(tag.token, previewContext, 'text')
+		}))
+	);
+	const immediateBodyPreview = $derived(renderEmailBody(immediateEmail.body ?? '', previewContext));
+	const immediateSubjectPreview = $derived(
+		renderSubject(immediateEmail.subject ?? '', previewContext)
+	);
+	const immediateFeedback = $derived({
 		sending: immediateEmailSending,
 		error: immediateEmailError,
 		success: immediateEmailSuccess,
 		warning: immediateEmailWarning
-	};
+	});
 
-	$: {
+	$effect(() => {
 		const nextSubject = immediateEmail.subject ?? '';
 		const nextBody = immediateEmail.body ?? '';
 		if (immediateValuesInitialised) {
 			if (nextSubject !== lastImmediateSubject || nextBody !== lastImmediateBody) {
-				resetImmediateFeedback();
+				untrack(() => resetImmediateFeedback());
 			}
 		} else {
 			immediateValuesInitialised = true;
 		}
 		lastImmediateSubject = nextSubject;
 		lastImmediateBody = nextBody;
-	}
+	});
 
 	function buildBodyPreview(email) {
 		return renderEmailBody(email.body ?? '', previewContext);
@@ -313,7 +416,6 @@
 	function toggleSentEmail(key) {
 		if (!key) return;
 		openSentEmails[key] = !openSentEmails[key];
-		openSentEmails = openSentEmails;
 	}
 
 	/** @param {'immediate' | 'scheduled'} mode @param {any} emailId @param {'subject' | 'body'} field @param {HTMLInputElement | HTMLTextAreaElement} element */
@@ -623,30 +725,36 @@
 		if (!token) return;
 		const key = getMergePreviewKey(scope, token);
 		openMergePreviews[key] = !openMergePreviews[key];
-		openMergePreviews = openMergePreviews;
 	}
 
-	$: scheduledEmails = Array.isArray(eventEmails)
-		? eventEmails.filter((email) => isScheduledEmail(email))
-		: [];
-	$: scheduledEmailIds = new Set(scheduledEmails.map((email) => String(email?.id ?? '')));
-	$: reconciledScheduledFeedback = Object.entries(sendNowFeedback).filter(
-		([id, fb]) => !scheduledEmailIds.has(id) && Boolean(fb?.error || fb?.success || fb?.warning)
+	const scheduledEmails = $derived(
+		Array.isArray(eventEmails) ? eventEmails.filter((email) => isScheduledEmail(email)) : []
+	);
+	const scheduledEmailIds = $derived(
+		new Set(scheduledEmails.map((email) => String(email?.id ?? '')))
+	);
+	const reconciledScheduledFeedback = $derived(
+		Object.entries(sendNowFeedback).filter(
+			([id, fb]) => !scheduledEmailIds.has(id) && Boolean(fb?.error || fb?.success || fb?.warning)
+		)
 	);
 
-	$: sentEmailHistory = Array.isArray(eventEmails)
-		? [...eventEmails]
-				.filter((email) => Boolean(email?.lastSentAt || email?.last_sent_at))
-				.sort(compareSentEmail)
-		: [];
+	const sentEmailHistory = $derived(
+		Array.isArray(eventEmails)
+			? [...eventEmails]
+					.filter((email) => Boolean(email?.lastSentAt || email?.last_sent_at))
+					.sort(compareSentEmail)
+			: []
+	);
 
-	$: immediateDraftDirty =
+	const immediateDraftDirty = $derived(
 		showImmediateEmailOption &&
-		!immediateEmailSending &&
-		!immediateEmailSuccess &&
-		!immediateEmailWarning &&
-		Boolean((immediateEmail.subject ?? '').trim() || (immediateEmail.body ?? '').trim());
-	$: warnBeforeUnload = immediateDraftDirty;
+			!immediateEmailSending &&
+			!immediateEmailSuccess &&
+			!immediateEmailWarning &&
+			Boolean((immediateEmail.subject ?? '').trim() || (immediateEmail.body ?? '').trim())
+	);
+	const warnBeforeUnload = $derived(immediateDraftDirty);
 
 	function makePreviewHtmlNonInteractive(html) {
 		if (typeof html !== 'string' || !html) return '';
@@ -727,7 +835,7 @@
 						<button
 							type="button"
 							class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-							on:click={() => {
+							onclick={() => {
 								toggleSentEmail(historyKey);
 							}}
 						>
@@ -793,7 +901,7 @@
 			<button
 				type="button"
 				class={`btn ${sizeClass}flex min-h-11 items-center gap-2 ${open ? 'preset-outlined-error-500' : 'preset-tonal-primary'}`}
-				on:click={() => setAiComposerOpen(immediate, email, !open)}
+				onclick={() => setAiComposerOpen(immediate, email, !open)}
 				disabled={immediate ? immediateAiLoading : email.aiLoading}
 			>
 				<IconSparkles class="h-4 w-4" />
@@ -818,7 +926,7 @@
 					id={promptId}
 					class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
 					value={prompt ?? ''}
-					on:input={(e) =>
+					oninput={(e) =>
 						immediate
 							? (immediateAiPrompt = e.currentTarget.value)
 							: onUpdateEmail(email.id, { aiPrompt: e.currentTarget.value })}
@@ -828,7 +936,7 @@
 					<button
 						type="button"
 						class="btn preset-filled-secondary-500 flex min-h-11 items-center gap-2"
-						on:click={() =>
+						onclick={() =>
 							immediate ? composeImmediateWithAi('immediate') : onComposeEmail(email.id)}
 						disabled={!prompt?.trim() || loading}
 					>
@@ -841,7 +949,7 @@
 					<button
 						type="button"
 						class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-						on:click={() => setAiComposerOpen(immediate, email, false)}
+						onclick={() => setAiComposerOpen(immediate, email, false)}
 						disabled={loading}><span>Cancel</span></button
 					>
 				</div>
@@ -863,10 +971,10 @@
 				id={inputId}
 				class={`input ${immediate ? 'bg-surface-50-950/60' : 'preset-tonal-surface px-4 py-2'} min-h-11 w-full min-w-0`}
 				value={(immediate ? immediateEmail.subject : email.subject) ?? ''}
-				on:focus={(e) => setActiveEditor(mode, emailId, 'subject', e.currentTarget)}
-				on:blur={(e) => clearActiveEditor(e.currentTarget)}
-				on:input={(e) => handleEmailInput(e, mode, emailId, 'subject', restoreSelection)}
-				on:keydown={immediate ? resetImmediateFeedback : undefined}
+				onfocus={(e) => setActiveEditor(mode, emailId, 'subject', e.currentTarget)}
+				onblur={(e) => clearActiveEditor(e.currentTarget)}
+				oninput={(e) => handleEmailInput(e, mode, emailId, 'subject', restoreSelection)}
+				onkeydown={immediate ? resetImmediateFeedback : undefined}
 				{placeholder}
 				disabled={immediate ? immediateEmailSending : false}
 			/>
@@ -928,7 +1036,7 @@
 								<button
 									type="button"
 									class={`${surfaceClass} ${immediate ? 'py-1' : 'py-1.5'} text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 text-xs font-semibold`}
-									on:click={() => insertBodyTag(emailId, tag.token, immediate)}
+									onclick={() => insertBodyTag(emailId, tag.token, immediate)}
 								>
 									{tag.label}
 								</button>
@@ -937,7 +1045,7 @@
 									class={`text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center${immediate ? ' p-1' : ''}`}
 									aria-label={`Toggle preview for ${tag.label}`}
 									aria-expanded={previewOpen}
-									on:click={() => toggleMergePreview(scope, tag.token)}
+									onclick={() => toggleMergePreview(scope, tag.token)}
 								>
 									{#if previewOpen}
 										<IconChevronUp class="h-4 w-4" />
@@ -1007,7 +1115,7 @@
 			<button
 				type="button"
 				class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-				on:click={() => sendComposerEmailNow(mode, email, hasRecipients)}
+				onclick={() => sendComposerEmailNow(mode, email, hasRecipients)}
 				disabled={Boolean(feedback.sending || !hasRecipients)}
 			>
 				{#if feedback.sending}
@@ -1020,7 +1128,7 @@
 				<button
 					type="button"
 					class="btn preset-tonal-surface min-h-11 text-xs"
-					on:click={() => {
+					onclick={() => {
 						clearImmediateDraft();
 						resetImmediateFeedback();
 					}}
@@ -1099,7 +1207,7 @@
 									value={status.value}
 									class="sr-only"
 									checked={targetStatuses.includes(status.value)}
-									on:change={(e) => {
+									onchange={(e) => {
 										if (e.currentTarget.checked) {
 											targetStatuses = [...targetStatuses, status.value];
 										} else {
@@ -1152,10 +1260,10 @@
 						id="immediate-email-body"
 						class="textarea bg-surface-50-950/60 min-h-32 w-full min-w-0"
 						value={immediateEmail.body ?? ''}
-						on:focus={(e) => setActiveEditor('immediate', 'immediate', 'body', e.currentTarget)}
-						on:blur={(e) => clearActiveEditor(e.currentTarget)}
-						on:input={(e) => handleEmailInput(e, 'immediate', 'immediate', 'body', false)}
-						on:keydown={resetImmediateFeedback}
+						onfocus={(e) => setActiveEditor('immediate', 'immediate', 'body', e.currentTarget)}
+						onblur={(e) => clearActiveEditor(e.currentTarget)}
+						oninput={(e) => handleEmailInput(e, 'immediate', 'immediate', 'body', false)}
+						onkeydown={resetImmediateFeedback}
 						placeholder="Share meetup adjustments, last-minute needs, or celebration notes."
 						disabled={immediateEmailSending}></textarea>
 					{@render bodyPreviewCard(
@@ -1186,7 +1294,7 @@
 
 					<button
 						type="button"
-						on:click={handleAddEmail}
+						onclick={handleAddEmail}
 						class="btn btn-sm preset-tonal-primary flex min-h-11 items-center gap-2"
 					>
 						<IconPlus class="h-3.5 w-3.5" />
@@ -1210,10 +1318,17 @@
 			{/if}
 
 			{#each scheduledEmails as email (email.id)}
+				{@const emailKey = String(email.id)}
 				{@const subjectPreview = buildSubjectPreview(email)}
 				{@const bodyPreview = buildBodyPreview(email)}
 				{@const timing = getEmailTiming(email.sendOffsetMinutes)}
 				{@const timingMode = getTimingModeFromMinutes(email.sendOffsetMinutes)}
+				{@const timingHoursValue =
+					timingHoursDrafts[emailKey] !== undefined ? timingHoursDrafts[emailKey] : timing.hours}
+				{@const timingDirectionValue =
+					timing.hours === 0 || timingHoursDrafts[emailKey] !== undefined
+						? (timingDirectionDrafts[emailKey] ?? timing.direction)
+						: timing.direction}
 				{@const feedback = sendNowFeedback[email.id] ?? {
 					sending: false,
 					error: '',
@@ -1227,7 +1342,11 @@
 							<h3 class="text-lg font-bold">
 								{formatEmailType(email.emailType)}
 								<span class="text-tertiary-500 block text-sm italic sm:ml-4 sm:inline">
-									Scheduled {timing.hours} hrs {timing.direction}
+									{#if timingMode === 'now'}
+										Not scheduled
+									{:else}
+										Scheduled {timing.hours} hrs {timing.direction}
+									{/if}
 								</span>
 							</h3>
 						</div>
@@ -1235,7 +1354,7 @@
 							<button
 								type="button"
 								class="btn preset-tonal-error flex min-h-11 items-center gap-2"
-								on:click={() => onRemoveEmail(email.id)}
+								onclick={() => onRemoveEmail(email.id)}
 							>
 								<IconTrash class="h-4 w-4" />
 								<span>Remove</span>
@@ -1251,7 +1370,7 @@
 								name={`email-type-${email.id}`}
 								class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
 								value={email.emailType}
-								on:change={(e) => handleEmailTypeChange(email, e.currentTarget.value)}
+								onchange={(e) => handleEmailTypeChange(email, e.currentTarget.value)}
 							>
 								{#each emailTypeOptions as option (option)}
 									<option value={option}>{formatEmailType(option)}</option>
@@ -1277,36 +1396,31 @@
 								for={`email-timing-hours-${email.id}`}>Send timing</label
 							>
 							<div class="flex min-w-0 flex-col gap-2">
+								<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
+									<input
+										id={`email-timing-hours-${email.id}`}
+										type="number"
+										min="0"
+										step="1"
+										class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
+										value={timingHoursValue}
+										oninput={(e) =>
+											handleTimingHoursInput(email.id, e.currentTarget.value, timingDirectionValue)}
+										onblur={(e) => handleTimingHoursBlur(email.id, timing.hours, e.currentTarget)}
+									/>
+									<select
+										id={`email-timing-direction-${email.id}`}
+										aria-label="Send timing direction"
+										class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
+										value={timingDirectionValue}
+										onchange={(e) =>
+											handleTimingDirectionChange(email.id, e.currentTarget.value, timing.hours)}
+									>
+										<option value="before">hours before</option>
+										<option value="after">hours after</option>
+									</select>
+								</div>
 								{#if timingMode !== 'now'}
-									<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
-										<input
-											id={`email-timing-hours-${email.id}`}
-											type="number"
-											min="0"
-											step="1"
-											class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
-											value={timing.hours}
-											on:input={(e) =>
-												handleTimingChange(email.id, {
-													hours: e.currentTarget.value,
-													direction: timing.direction
-												})}
-										/>
-										<select
-											id={`email-timing-direction-${email.id}`}
-											aria-label="Send timing direction"
-											class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
-											value={timing.direction}
-											on:change={(e) =>
-												handleTimingChange(email.id, {
-													hours: timing.hours,
-													direction: e.currentTarget.value
-												})}
-										>
-											<option value="before">hours before</option>
-											<option value="after">hours after</option>
-										</select>
-									</div>
 									<p class="text-surface-500 text-xs">
 										This email sends automatically relative to the event start.
 									</p>
@@ -1323,18 +1437,18 @@
 								>
 									Require confirmation?
 								</span>
-								<div class="flex min-h-11 items-center gap-3">
-									<Toggle
-										name={`email-confirm-toggle-${email.id}`}
-										ariaLabelledby={`email-confirm-${email.id} email-confirm-label-${email.id}`}
-										checked={email.requireConfirmation}
-										onChange={(v) =>
-											handleConfirmationChange({ currentTarget: { checked: v } }, email)}
-									/>
+								<Toggle
+									name={`email-confirm-toggle-${email.id}`}
+									ariaLabelledby={`email-confirm-${email.id} email-confirm-label-${email.id}`}
+									checked={email.requireConfirmation}
+									onChange={(v) =>
+										handleConfirmationChange({ currentTarget: { checked: v } }, email)}
+									class="min-h-11"
+								>
 									<span id={`email-confirm-label-${email.id}`} class="text-surface-800-200 text-sm"
 										>Require attendance confirmation</span
 									>
-								</div>
+								</Toggle>
 							</div>
 						{/if}
 					</div>
@@ -1356,9 +1470,9 @@
 							id={`email-body-${email.id}`}
 							class="textarea preset-tonal-surface min-h-32 w-full min-w-0 px-4 py-2"
 							value={email.body}
-							on:focus={(e) => setActiveEditor('scheduled', email.id, 'body', e.currentTarget)}
-							on:blur={(e) => clearActiveEditor(e.currentTarget)}
-							on:input={(event) => {
+							onfocus={(e) => setActiveEditor('scheduled', email.id, 'body', e.currentTarget)}
+							onblur={(e) => clearActiveEditor(e.currentTarget)}
+							oninput={(event) => {
 								onUpdateEmail(email.id, { body: event.currentTarget.value });
 								resetSendNowFeedback(email.id);
 							}}
@@ -1384,7 +1498,7 @@
 				<div class={scheduledEmails.length > 0 ? 'border-surface-500/15 border-t pt-4' : 'pt-1'}>
 					<button
 						type="button"
-						on:click={handleAddEmail}
+						onclick={handleAddEmail}
 						class="btn preset-tonal-surface min-h-11 gap-2 font-medium"
 					>
 						<IconPlus class="h-4 w-4" />

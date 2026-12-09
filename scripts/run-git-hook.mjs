@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -79,6 +80,34 @@ function getNpmCommand() {
 	return process.platform === 'win32' ? 'npm.cmd' : 'npm';
 }
 
+const HOOK_GIT_ENV_KEYS = new Set([
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_INDEX_FILE',
+	'GIT_PREFIX',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_COMMON_DIR',
+	'GIT_QUARANTINE_PATH',
+	'GIT_NAMESPACE',
+	'GIT_REFLOG_ACTION'
+]);
+
+/**
+ * Drops repository-pointing variables that git exports to hooks, so nested `git init` or
+ * `git clone` calls in check commands cannot rewrite the real repository's config.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function stripHookGitEnv(env = process.env) {
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			([key]) => !HOOK_GIT_ENV_KEYS.has(key) && !key.startsWith('GIT_PUSH_OPTION_')
+		)
+	);
+}
+
 /**
  * @param {CommandSpec} spec
  * @returns {number}
@@ -124,15 +153,35 @@ function gitNullList(cwd, args, env) {
 	return { ok: true, items };
 }
 
+const WORKFLOW_FILE_PATTERN = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+
 /**
- * Checks whether a path is related to Farin deployment or Docker context rules.
+ * Checks whether a path is related to Farin container/deployer configuration.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+export function isFarinDeployPath(filePath) {
+	const normalized = filePath.replaceAll('\\', '/');
+	return normalized === '.dockerignore' || normalized.startsWith('ops/farin/');
+}
+
+/**
+ * Checks whether a path is validated by `scripts/check-farin.mjs` (Farin deployment files,
+ * GitHub Actions workflows, shell scripts, Git hooks, or the validator script itself).
  *
  * @param {string} filePath
  * @returns {boolean}
  */
 export function isFarinRelevantPath(filePath) {
 	const normalized = filePath.replaceAll('\\', '/');
-	return normalized === '.dockerignore' || normalized.startsWith('ops/farin/');
+	return (
+		isFarinDeployPath(normalized) ||
+		WORKFLOW_FILE_PATTERN.test(normalized) ||
+		normalized.endsWith('.sh') ||
+		normalized.startsWith('.githooks/') ||
+		normalized === 'scripts/check-farin.mjs'
+	);
 }
 
 /**
@@ -316,13 +365,58 @@ function collectPushedChangedFiles(repoRoot, updates, env) {
 }
 
 /**
- * Executes the `pre-commit` hook checks on staged files.
+ * Resolves the absolute `.git` directory for `repoRoot` (supporting linked worktrees).
+ *
+ * @param {string} repoRoot
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ ok: true; gitDir: string } | { ok: false; stderr: string }}
+ */
+function resolveAbsoluteGitDir(repoRoot, env) {
+	const result = spawnSync('git', ['rev-parse', '--absolute-git-dir'], {
+		cwd: repoRoot,
+		env,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	if (result.error) {
+		return { ok: false, stderr: result.error.message };
+	}
+	if (result.status !== 0) {
+		return { ok: false, stderr: (result.stderr ?? '').trim() };
+	}
+	const gitDir = (result.stdout ?? '').trim();
+	if (!gitDir) {
+		return { ok: false, stderr: 'git rev-parse --absolute-git-dir returned an empty path' };
+	}
+	return { ok: true, gitDir: path.resolve(repoRoot, gitDir) };
+}
+
+/**
+ * Links workspace tool directories (such as `node_modules` and `.svelte-kit`) into a snapshot
+ * directory when present in `repoRoot`.
+ *
+ * @param {string} repoRoot
+ * @param {string} snapshotDir
+ */
+function linkSnapshotDependencies(repoRoot, snapshotDir) {
+	for (const entryName of ['node_modules', '.svelte-kit']) {
+		const sourcePath = path.join(repoRoot, entryName);
+		const targetPath = path.join(snapshotDir, entryName);
+		if (fs.existsSync(sourcePath) && !fs.existsSync(targetPath)) {
+			fs.symlinkSync(sourcePath, targetPath, 'junction');
+		}
+	}
+}
+
+/**
+ * Executes the `pre-commit` hook checks on staged files in an isolated Git index snapshot.
  *
  * @param {HookExecutionOptions} [options]
  * @returns {number}
  */
 export function runPreCommit(options = {}) {
 	const env = options.env ?? process.env;
+	const childEnv = stripHookGitEnv(env);
 	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
 	const runCommand = options.runCommand ?? defaultRunCommand;
 
@@ -347,68 +441,115 @@ export function runPreCommit(options = {}) {
 		return 1;
 	}
 
-	const existingStagedFiles = existingStagedResult.items.filter((file) =>
-		fs.existsSync(path.join(repoRoot, file))
-	);
-	const plan = partitionStagedFiles(allStagedResult.items, existingStagedFiles);
-
-	for (const batch of chunkItems(plan.prettierFiles)) {
-		const status = runCommand({
-			command: process.execPath,
-			args: [PRETTIER_BIN, '--check', '--ignore-unknown', ...batch],
-			cwd: repoRoot,
-			env
-		});
-		if (status !== 0) return status;
+	const unmergedResult = gitNullList(repoRoot, ['ls-files', '-u', '-z'], env);
+	if (!unmergedResult.ok) {
+		console.error(`pre-commit: failed to check unmerged index entries: ${unmergedResult.stderr}`);
+		return 1;
+	}
+	if (unmergedResult.items.length > 0) {
+		console.error(
+			'pre-commit: cannot validate staged Git index snapshot with unmerged conflict entries.'
+		);
+		return 1;
 	}
 
-	for (const batch of chunkItems(plan.eslintScriptFiles)) {
-		const status = runCommand({
-			command: process.execPath,
-			args: [ESLINT_BIN, '--max-warnings=0', '--no-warn-ignored', ...batch],
-			cwd: repoRoot,
-			env
-		});
-		if (status !== 0) return status;
+	const plan = partitionStagedFiles(allStagedResult.items, existingStagedResult.items);
+
+	const gitDirResult = resolveAbsoluteGitDir(repoRoot, env);
+	if (!gitDirResult.ok) {
+		console.error(`pre-commit: failed to resolve Git directory: ${gitDirResult.stderr}`);
+		return 1;
 	}
 
-	for (const batch of chunkItems(plan.eslintSvelteFiles)) {
-		const status = runCommand({
-			command: process.execPath,
-			args: [
-				`--max-old-space-size=${SVELTE_HEAP_LIMIT_MB}`,
-				ESLINT_BIN,
-				'--max-warnings=0',
-				'--no-warn-ignored',
-				...batch
-			],
-			cwd: repoRoot,
-			env
-		});
-		if (status !== 0) return status;
-	}
+	const snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-pre-commit-'));
+	try {
+		const snapshotPrefix = snapshotDir.endsWith(path.sep)
+			? snapshotDir
+			: `${snapshotDir}${path.sep}`;
+		const checkoutResult = spawnSync(
+			'git',
+			['checkout-index', '--all', '--force', `--prefix=${snapshotPrefix}`],
+			{
+				cwd: repoRoot,
+				env,
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe']
+			}
+		);
+		if (checkoutResult.error || checkoutResult.status !== 0) {
+			const detail = checkoutResult.error
+				? checkoutResult.error.message
+				: (checkoutResult.stderr ?? '').trim();
+			console.error(`pre-commit: failed to materialize staged Git index snapshot: ${detail}`);
+			return 1;
+		}
 
-	if (plan.runMigrationsCheck) {
-		const status = runCommand({
-			command: process.execPath,
-			args: ['scripts/check-supabase-migrations.mjs'],
-			cwd: repoRoot,
-			env
-		});
-		if (status !== 0) return status;
-	}
+		linkSnapshotDependencies(repoRoot, snapshotDir);
 
-	if (plan.runFarinCheck) {
-		const status = runCommand({
-			command: process.execPath,
-			args: ['scripts/check-farin.mjs'],
-			cwd: repoRoot,
-			env
-		});
-		if (status !== 0) return status;
-	}
+		for (const batch of chunkItems(plan.prettierFiles)) {
+			const status = runCommand({
+				command: process.execPath,
+				args: [PRETTIER_BIN, '--check', '--ignore-unknown', ...batch],
+				cwd: snapshotDir,
+				env: childEnv
+			});
+			if (status !== 0) return status;
+		}
 
-	return 0;
+		for (const batch of chunkItems(plan.eslintScriptFiles)) {
+			const status = runCommand({
+				command: process.execPath,
+				args: [ESLINT_BIN, '--max-warnings=0', '--no-warn-ignored', ...batch],
+				cwd: snapshotDir,
+				env: childEnv
+			});
+			if (status !== 0) return status;
+		}
+
+		for (const batch of chunkItems(plan.eslintSvelteFiles)) {
+			const status = runCommand({
+				command: process.execPath,
+				args: [
+					`--max-old-space-size=${SVELTE_HEAP_LIMIT_MB}`,
+					ESLINT_BIN,
+					'--max-warnings=0',
+					'--no-warn-ignored',
+					...batch
+				],
+				cwd: snapshotDir,
+				env: childEnv
+			});
+			if (status !== 0) return status;
+		}
+
+		if (plan.runMigrationsCheck) {
+			const status = runCommand({
+				command: process.execPath,
+				args: ['scripts/check-supabase-migrations.mjs'],
+				cwd: snapshotDir,
+				env: {
+					...childEnv,
+					GIT_DIR: gitDirResult.gitDir,
+					GIT_WORK_TREE: snapshotDir
+				}
+			});
+			if (status !== 0) return status;
+		}
+
+		if (plan.runFarinCheck) {
+			const status = runCommand({
+				command: process.execPath,
+				args: ['scripts/check-farin.mjs'],
+				cwd: snapshotDir,
+				env: childEnv
+			});
+			if (status !== 0) return status;
+		}
+
+		return 0;
+	} finally {
+		fs.rmSync(snapshotDir, { recursive: true, force: true });
+	}
 }
 
 /**
@@ -419,6 +560,7 @@ export function runPreCommit(options = {}) {
  */
 export function runPrePush(options = {}) {
 	const env = options.env ?? process.env;
+	const childEnv = stripHookGitEnv(env);
 	const repoRoot = resolveRepoRoot(options.cwd ?? process.cwd(), env);
 	const runCommand = options.runCommand ?? defaultRunCommand;
 	const stdinText = options.stdinText ?? '';
@@ -434,7 +576,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (checkStatus !== 0) return checkStatus;
 
@@ -442,7 +584,7 @@ export function runPrePush(options = {}) {
 		command: npmCommand,
 		args: ['run', 'check:migrations'],
 		cwd: repoRoot,
-		env
+		env: childEnv
 	});
 	if (migrationsStatus !== 0) return migrationsStatus;
 
@@ -450,11 +592,20 @@ export function runPrePush(options = {}) {
 	const pushedFiles =
 		nonDeleteUpdates.length > 0 ? collectPushedChangedFiles(repoRoot, nonDeleteUpdates, env) : [];
 	if (pushedFiles.some(isFarinRelevantPath)) {
+		const farinCheckStatus = runCommand({
+			command: npmCommand,
+			args: ['run', 'check:farin'],
+			cwd: repoRoot,
+			env: childEnv
+		});
+		if (farinCheckStatus !== 0) return farinCheckStatus;
+	}
+	if (pushedFiles.some(isFarinDeployPath)) {
 		const farinStatus = runCommand({
 			command: npmCommand,
 			args: ['run', 'test:farin'],
 			cwd: repoRoot,
-			env
+			env: childEnv
 		});
 		if (farinStatus !== 0) return farinStatus;
 	}

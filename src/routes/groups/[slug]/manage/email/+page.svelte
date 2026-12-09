@@ -3,22 +3,28 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { guardUnsavedNavigation, replaceShallowQueryParam } from '#lib/client/navigation';
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
+	import IconAtSign from '@lucide/svelte/icons/at-sign';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import IconCheck from '@lucide/svelte/icons/check';
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconCircleAlert from '@lucide/svelte/icons/circle-alert';
 	import IconClock from '@lucide/svelte/icons/clock-3';
 	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
+	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconGlobe from '@lucide/svelte/icons/earth';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
-	import IconLayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconPalette from '@lucide/svelte/icons/palette';
+	import IconPencil from '@lucide/svelte/icons/pencil';
 	import IconRefresh from '@lucide/svelte/icons/refresh-cw';
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconSettings from '@lucide/svelte/icons/settings-2';
+	import IconStar from '@lucide/svelte/icons/star';
+	import IconTrash from '@lucide/svelte/icons/trash-2';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
@@ -31,6 +37,7 @@
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
+		MAX_EMAIL_HTML_LENGTH,
 		blocksFromBodyTemplate,
 		createDefaultEmailDraft,
 		createPurposeBlocks,
@@ -67,17 +74,23 @@
 			campaign?.audience_filters?.editor && typeof campaign.audience_filters.editor === 'object'
 				? clone(campaign.audience_filters.editor)
 				: {};
-		const editorBlocks =
-			Array.isArray(editor.blocks) && editor.blocks.length ? editor.blocks : null;
-		const fallbackBlocks = !editorBlocks
+		const hasEditorBlocks = Array.isArray(editor.blocks);
+		const fallbackBlocks = !hasEditorBlocks
 			? blocksFromBodyTemplate(campaign?.body_template, editorGroup.website_url)
 			: [];
 		return {
 			...baseDraft,
 			...editor,
-			blocks: editorBlocks || (fallbackBlocks.length ? fallbackBlocks : baseDraft.blocks),
+			blocks: hasEditorBlocks
+				? editor.blocks
+				: fallbackBlocks.length
+					? fallbackBlocks
+					: baseDraft.blocks,
 			campaignName: campaign?.campaign_name || editor.campaignName || 'Untitled campaign',
-			subject: campaign?.subject_template || editor.subject || '',
+			subject:
+				typeof campaign?.subject_template === 'string'
+					? campaign.subject_template
+					: editor.subject || '',
 			audienceStatuses: Array.isArray(campaign?.audience_filters?.statuses)
 				? campaign.audience_filters.statuses
 				: editor.audienceStatuses || ['active'],
@@ -156,8 +169,8 @@
 	let emailCanvas = $state(null);
 	/** @type {any} */
 	let mobilePaletteOpen = $state(false);
-	/** @type {any} */
-	let mobilePaletteTrigger = $state(null);
+	/** @type {'' | 'template' | 'audience' | 'sender' | 'colors'} */
+	let openSetupPanel = $state('');
 	/** @type {any} */
 	let savedSnapshot = $state(untrack(() => JSON.stringify(draft)));
 	/** @type {any} */
@@ -174,6 +187,12 @@
 	let senderBusy = $state(false);
 	/** @type {any} */
 	let verifyingSenderId = $state('');
+	/** @type {string} */
+	let mutatingSenderId = $state('');
+	/** @type {string} */
+	let editingSenderId = $state('');
+	/** @type {{ from_name: string, reply_to_email: string }} */
+	let editSenderForm = $state({ from_name: '', reply_to_email: '' });
 	/** @type {any} */
 	let senderNotice = $state('');
 	/** @type {any} */
@@ -195,6 +214,16 @@
 
 	/** @type {any} */
 	const dirty = $derived(JSON.stringify(draft) !== savedSnapshot);
+	/** @type {'not_saved' | 'unsaved' | 'saved'} */
+	const saveStatus = $derived(!currentCampaignId ? 'not_saved' : dirty ? 'unsaved' : 'saved');
+	/** @type {string} */
+	const activePurposeLabel = $derived(
+		EMAIL_PURPOSES.find((item) => item.id === draft.purpose)?.label || 'Newsletter'
+	);
+	/** @type {string} */
+	const activeBrandLabel = $derived(
+		EMAIL_BRAND_PRESETS.find((item) => item.id === draft.brandPresetId)?.label || 'Group brand'
+	);
 	/** @type {any} */
 	const selectedAudienceCount = $derived(
 		countAudience(draft.audienceStatuses, draft.includeNewsletterSubscribers)
@@ -206,6 +235,12 @@
 	/** @type {any} */
 	const verifiedSenderCount = $derived(
 		senderDomains.filter((row) => row.ses_verified_for_sending === true).length
+	);
+	/** @type {string} */
+	const selectedSenderLabel = $derived(
+		selectedSender?.from_email_address ||
+			selectedSender?.domain ||
+			(verifiedSenderCount > 0 ? 'Choose sender' : 'No verified sender')
 	);
 	/** @type {any} */
 	const previewHtml = $derived(renderCampaignHtml({ draft, group }));
@@ -268,9 +303,9 @@
 
 	function campaignPayload() {
 		return {
-			campaign_name: draft.campaignName || `${group.name || 'Group'} campaign`,
-			subject_template: draft.subject,
-			body_template: previewHtml,
+			campaign_name: String(draft.campaignName || '').trim() || 'Untitled campaign',
+			subject_template: String(draft.subject || ''),
+			body_template: draft.blocks.length > 0 ? previewHtml : '',
 			audience_filters: {
 				statuses: draft.audienceStatuses,
 				subscribers: draft.includeNewsletterSubscribers === true,
@@ -341,7 +376,8 @@
 
 	async function refreshSenders() {
 		senderDomains = await api(`/api/groups/${group.slug}/email/domains`);
-		if (!draft.senderDomainId) {
+		const stillExists = senderDomains.some((row) => row.id === draft.senderDomainId);
+		if (!draft.senderDomainId || !stillExists) {
 			draft.senderDomainId =
 				senderDomains.find((row) => row.is_default && row.ses_verified_for_sending)?.id ||
 				senderDomains.find((row) => row.ses_verified_for_sending)?.id ||
@@ -351,11 +387,8 @@
 
 	async function saveDraft() {
 		clearMessages();
-		const contentIssue = readiness.find(
-			(item) => ['subject', 'content'].includes(item.key) && !item.ready
-		);
-		if (contentIssue) {
-			error = contentIssue.label;
+		if (previewHtml.length > MAX_EMAIL_HTML_LENGTH) {
+			error = 'Shorten the message before saving.';
 			return;
 		}
 		try {
@@ -368,6 +401,63 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	/**
+	 * @param {'template' | 'audience' | 'sender' | 'colors'} panel
+	 */
+	function toggleSetupPanel(panel) {
+		openSetupPanel = openSetupPanel === panel ? '' : panel;
+	}
+
+	/**
+	 * @param {string} key
+	 */
+	function readinessFixLabel(key) {
+		if (key === 'subject') return 'Add subject';
+		if (key === 'content') return draft.blocks.length === 0 ? 'Add content' : 'Edit message';
+		if (key === 'audience') return 'Choose audience';
+		if (key === 'sender') return verifiedSenderCount === 0 ? 'Set up sender' : 'Choose sender';
+		if (key === 'links') return 'Fix links';
+		if (key === 'alt') return 'Add alt text';
+		return 'Edit blocks';
+	}
+
+	/**
+	 * @param {string} key
+	 */
+	async function fixReadinessIssue(key) {
+		if (key === 'subject') {
+			openSetupPanel = '';
+			await selectView('compose');
+			await tick();
+			focusScrollTarget('email-subject-input');
+			return;
+		}
+		if (key === 'audience') {
+			openSetupPanel = 'audience';
+			await selectView('compose');
+			await tick();
+			focusScrollTarget('email-audience-first-option');
+			return;
+		}
+		if (key === 'sender') {
+			if (verifiedSenderCount === 0) {
+				await selectView('senders');
+				await tick();
+				focusScrollTarget(`${uid}-sender-from-name`);
+				return;
+			}
+			openSetupPanel = 'sender';
+			await selectView('compose');
+			await tick();
+			focusScrollTarget('email-sender-select');
+			return;
+		}
+		openSetupPanel = '';
+		await selectView('compose');
+		await tick();
+		focusScrollTarget('email-design-canvas');
 	}
 
 	async function sendNow() {
@@ -621,6 +711,91 @@
 		}
 	}
 
+	/**
+	 * @param {any} sender
+	 */
+	function startEditSender(sender) {
+		senderNotice = '';
+		senderError = '';
+		editingSenderId = sender.id;
+		editSenderForm = {
+			from_name: sender.from_name || '',
+			reply_to_email: sender.reply_to_email || ''
+		};
+	}
+
+	function cancelEditSender() {
+		editingSenderId = '';
+		editSenderForm = { from_name: '', reply_to_email: '' };
+	}
+
+	/**
+	 * @param {string} senderId
+	 */
+	async function saveSenderEdit(senderId) {
+		senderNotice = '';
+		senderError = '';
+		try {
+			mutatingSenderId = senderId;
+			await api(`/api/groups/${group.slug}/email/domains/${senderId}`, {
+				method: 'PATCH',
+				body: JSON.stringify({
+					from_name: editSenderForm.from_name,
+					reply_to_email: editSenderForm.reply_to_email
+				})
+			});
+			await refreshSenders();
+			editingSenderId = '';
+			senderNotice = 'Sender details updated.';
+		} catch (cause) {
+			senderError = cause?.message || 'Unable to update this sender.';
+		} finally {
+			mutatingSenderId = '';
+		}
+	}
+
+	/**
+	 * @param {any} sender
+	 */
+	async function setDefaultSender(sender) {
+		senderNotice = '';
+		senderError = '';
+		try {
+			mutatingSenderId = sender.id;
+			await api(`/api/groups/${group.slug}/email/domains/${sender.id}`, {
+				method: 'PATCH',
+				body: JSON.stringify({ is_default: true })
+			});
+			await refreshSenders();
+			senderNotice = `${sender.from_email_address || sender.domain} is now the default sender.`;
+		} catch (cause) {
+			senderError = cause?.message || 'Unable to set the default sender.';
+		} finally {
+			mutatingSenderId = '';
+		}
+	}
+
+	/**
+	 * @param {any} sender
+	 */
+	async function removeSender(sender) {
+		const address = sender.from_email_address || sender.domain || 'this sender';
+		if (!confirm(`Remove ${address}? You can add and verify it again later.`)) return;
+		senderNotice = '';
+		senderError = '';
+		try {
+			mutatingSenderId = sender.id;
+			await api(`/api/groups/${group.slug}/email/domains/${sender.id}`, { method: 'DELETE' });
+			if (editingSenderId === sender.id) editingSenderId = '';
+			await refreshSenders();
+			senderNotice = `Removed ${address}.`;
+		} catch (cause) {
+			senderError = cause?.message || 'Unable to remove this sender.';
+		} finally {
+			mutatingSenderId = '';
+		}
+	}
+
 	beforeNavigate((navigation) => {
 		guardUnsavedNavigation(navigation, {
 			shouldWarn: dirty && !busy,
@@ -648,22 +823,29 @@
 <svelte:head><title>Newsletter Studio | {group.name}</title></svelte:head>
 
 <div class="mx-auto grid max-w-[1600px] gap-4 pb-10">
-	<header class="card preset-tonal-surface p-4 sm:p-5">
+	<header class="card preset-tonal-surface p-3 sm:p-4">
 		<ManageCardHeader
 			as="h1"
 			title="Newsletter Studio"
-			titleClass="h2"
+			titleClass="h3 sm:h2"
 			eyebrow="Communications · Email"
-			subtitle="Write, design, review, and send without leaving one calm workspace."
 			align="start"
 		>
 			{#snippet iconSlot()}
-				<span class="card preset-tonal-primary shrink-0 p-2.5"><IconMail class="h-6 w-6" /></span>
+				<span class="card preset-tonal-primary shrink-0 p-2"><IconMail class="h-5 w-5" /></span>
 			{/snippet}
 			{#snippet badges()}
-				{#if dirty}<span class="badge preset-tonal-warning">Unsaved</span>{:else}<span
-						class="badge preset-tonal-success"><IconCheck class="h-3 w-3" /> Saved</span
-					>{/if}
+				{#if saveStatus === 'not_saved'}
+					<span class="badge preset-tonal-warning" data-testid="save-status-badge">Not saved</span>
+				{:else if saveStatus === 'unsaved'}
+					<span class="badge preset-tonal-warning" data-testid="save-status-badge"
+						>Unsaved changes</span
+					>
+				{:else}
+					<span class="badge preset-tonal-success" data-testid="save-status-badge"
+						><IconCheck class="h-3 w-3" /> Saved</span
+					>
+				{/if}
 			{/snippet}
 			{#snippet actions()}
 				<button
@@ -672,13 +854,11 @@
 					onclick={() => startNewDraft()}
 					disabled={busy}>New email</button
 				>
-				<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
-					><IconSave class="h-4 w-4" /> Save draft</button
-				>
 				<button
 					class="btn preset-filled-primary-500"
 					type="button"
-					onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
+					onclick={saveDraft}
+					disabled={busy}><IconSave class="h-4 w-4" /> Save draft</button
 				>
 			{/snippet}
 		</ManageCardHeader>
@@ -725,85 +905,179 @@
 		active={activeView === 'compose'}
 	>
 		{#if verifiedSenderCount === 0}
-			<div class="card preset-tonal-warning p-4">
-				<ManageCardHeader
-					as="div"
-					title="One setup step before you can send"
-					titleClass="font-semibold"
-					subtitle="Design your email now, then verify a sender address when you are ready."
+			<div
+				class="card preset-tonal-warning flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
+			>
+				<span class="font-medium">
+					Verify a sender address before sending. You can draft and save now.
+				</span>
+				<button
+					class="btn btn-sm preset-filled-warning-500"
+					type="button"
+					onclick={() => selectView('senders')}
+					><IconSettings class="h-4 w-4" /> Set up sender</button
 				>
-					{#snippet actions()}
-						<button
-							class="btn preset-filled-warning-500"
-							type="button"
-							onclick={() => selectView('senders')}
-							><IconSettings class="h-4 w-4" /> Set up sender</button
-						>
-					{/snippet}
-				</ManageCardHeader>
 			</div>
 		{/if}
 
-		<div class="card preset-tonal-surface grid gap-5 p-4 sm:p-5">
-			<div>
-				<p class="h4">Start with the job</p>
-				<p class="text-sm opacity-65">Pick the closest goal. You can change every word.</p>
-			</div>
-			<div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
-				{#each EMAIL_PURPOSES as purpose}
-					<button
-						class="card cursor-pointer p-3 text-left {draft.purpose === purpose.id
-							? 'preset-filled-primary-500'
-							: 'preset-tonal-surface hover:preset-tonal-primary'}"
-						type="button"
-						aria-pressed={draft.purpose === purpose.id}
-						onclick={() => applyPurpose(purpose.id)}
+		<section aria-label="Email setup" class="card preset-tonal-surface grid min-w-0 gap-3 p-3">
+			<div class="flex min-w-0 flex-wrap items-center gap-2">
+				<div
+					class="border-surface-500 bg-surface-950/70 focus-within:border-primary-500 flex max-w-full min-w-0 flex-1 basis-52 items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:basis-64 sm:px-3"
+				>
+					<label
+						for="email-subject-input"
+						class="shrink-0 text-xs font-semibold whitespace-nowrap opacity-75"
 					>
-						<span class="block font-semibold">{purpose.label}</span><span
-							class="mt-1 block text-xs opacity-65">{purpose.description}</span
-						>
-					</button>
-				{/each}
-			</div>
-
-			<div class="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-				<div class="grid gap-3 sm:grid-cols-2">
-					<label class="label sm:col-span-2"
-						><span>Subject line <span class="opacity-50">{draft.subject.length}/300</span></span
-						><input
-							class="input"
-							bind:value={draft.subject}
-							maxlength="300"
-							placeholder="A useful reason to open"
-						/></label
-					>
-					<label class="label"
-						><span>Campaign name</span><input
-							class="input"
-							bind:value={draft.campaignName}
-							maxlength="120"
-						/></label
-					>
-					<label class="label"
-						><span>Inbox preview</span><input
-							class="input"
-							bind:value={draft.preheader}
-							maxlength="180"
-							placeholder="Complete the thought"
-						/></label
+						Subject line
+					</label>
+					<span class="bg-surface-700 h-4 w-px shrink-0" aria-hidden="true"></span>
+					<input
+						id="email-subject-input"
+						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm focus:ring-0"
+						bind:value={draft.subject}
+						maxlength="300"
+						placeholder="A useful reason to open"
+					/>
+					<span class="hidden shrink-0 text-xs tabular-nums opacity-50 sm:inline"
+						>{draft.subject.length}/300</span
 					>
 				</div>
-				<div class="grid gap-3">
+				<div class="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
+					<button
+						class="btn btn-sm max-w-full min-w-0 {openSetupPanel === 'template'
+							? 'preset-filled-primary-500'
+							: 'preset-tonal-surface'}"
+						type="button"
+						aria-expanded={openSetupPanel === 'template'}
+						aria-controls="email-setup-panel-template"
+						onclick={() => toggleSetupPanel('template')}
+					>
+						<IconFileText class="h-4 w-4 shrink-0" />
+						<span class="truncate">Template: {activePurposeLabel}</span>
+						<IconChevronDown
+							class="h-3.5 w-3.5 shrink-0 transition-transform {openSetupPanel === 'template'
+								? 'rotate-180'
+								: ''}"
+						/>
+					</button>
+					<button
+						class="btn btn-sm max-w-full min-w-0 {openSetupPanel === 'audience'
+							? 'preset-filled-primary-500'
+							: 'preset-tonal-surface'}"
+						type="button"
+						aria-expanded={openSetupPanel === 'audience'}
+						aria-controls="email-setup-panel-audience"
+						onclick={() => toggleSetupPanel('audience')}
+					>
+						<IconUsers class="h-4 w-4 shrink-0" />
+						<span class="truncate"
+							>Audience: {selectedAudienceCount.toLocaleString()}
+							{selectedAudienceCount === 1 ? 'recipient' : 'recipients'}</span
+						>
+						<IconChevronDown
+							class="h-3.5 w-3.5 shrink-0 transition-transform {openSetupPanel === 'audience'
+								? 'rotate-180'
+								: ''}"
+						/>
+					</button>
+					<button
+						class="btn btn-sm max-w-full min-w-0 {openSetupPanel === 'sender'
+							? 'preset-filled-primary-500'
+							: 'preset-tonal-surface'}"
+						type="button"
+						aria-expanded={openSetupPanel === 'sender'}
+						aria-controls="email-setup-panel-sender"
+						onclick={() => toggleSetupPanel('sender')}
+					>
+						<IconAtSign class="h-4 w-4 shrink-0" />
+						<span class="max-w-44 truncate">From: {selectedSenderLabel}</span>
+						<IconChevronDown
+							class="h-3.5 w-3.5 shrink-0 transition-transform {openSetupPanel === 'sender'
+								? 'rotate-180'
+								: ''}"
+						/>
+					</button>
+					<button
+						class="btn btn-sm max-w-full min-w-0 {openSetupPanel === 'colors'
+							? 'preset-filled-primary-500'
+							: 'preset-tonal-surface'}"
+						type="button"
+						aria-expanded={openSetupPanel === 'colors'}
+						aria-controls="email-setup-panel-colors"
+						onclick={() => toggleSetupPanel('colors')}
+					>
+						<IconPalette class="h-4 w-4 shrink-0" />
+						<span class="truncate">Colors: {activeBrandLabel}</span>
+						<IconChevronDown
+							class="h-3.5 w-3.5 shrink-0 transition-transform {openSetupPanel === 'colors'
+								? 'rotate-180'
+								: ''}"
+						/>
+					</button>
+				</div>
+			</div>
+
+			{#if openSetupPanel === 'template'}
+				<div id="email-setup-panel-template" class="preset-divider-top grid gap-4 pt-3">
+					<div class="grid gap-3 sm:grid-cols-2">
+						<label class="label">
+							<span>Campaign name</span>
+							<input
+								id="email-campaign-name-input"
+								class="input"
+								bind:value={draft.campaignName}
+								maxlength="120"
+								placeholder="Untitled campaign"
+							/>
+						</label>
+						<label class="label">
+							<span>Inbox preview</span>
+							<input
+								id="email-preheader-input"
+								class="input"
+								bind:value={draft.preheader}
+								maxlength="180"
+								placeholder="Complete the thought"
+							/>
+						</label>
+					</div>
 					<div>
-						<p class="text-sm font-semibold">Send to</p>
+						<p class="mb-2 text-xs font-semibold tracking-wide uppercase opacity-65">
+							Starter layouts
+						</p>
+						<div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+							{#each EMAIL_PURPOSES as purpose}
+								<button
+									class="card cursor-pointer p-3 text-left {draft.purpose === purpose.id
+										? 'preset-filled-primary-500'
+										: 'preset-tonal-surface hover:preset-tonal-primary'}"
+									type="button"
+									aria-pressed={draft.purpose === purpose.id}
+									onclick={() => applyPurpose(purpose.id)}
+								>
+									<span class="block font-semibold">{purpose.label}</span>
+									<span class="mt-1 block text-xs opacity-65">{purpose.description}</span>
+								</button>
+							{/each}
+						</div>
+					</div>
+				</div>
+			{/if}
+
+			{#if openSetupPanel === 'audience'}
+				<div id="email-setup-panel-audience" class="preset-divider-top grid gap-2 pt-3">
+					<fieldset class="m-0 min-w-0 border-0 p-0" aria-describedby="email-audience-summary">
+						<legend class="p-0 text-sm font-semibold">Send to</legend>
 						<ManageActionRow class="mt-2">
-							{#each audienceOptions as option}
+							{#each audienceOptions as option, optionIndex}
 								<label
 									class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
 										? 'preset-filled-primary-500'
 										: 'preset-tonal-surface'}"
 								>
 									<input
+										id={optionIndex === 0 ? 'email-audience-first-option' : undefined}
 										class="sr-only"
 										type="checkbox"
 										checked={draft.audienceStatuses.includes(option.id)}
@@ -825,89 +1099,71 @@
 								Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
 							</label>
 						</ManageActionRow>
-						<p class="mt-2 text-xs opacity-60">
+						<p id="email-audience-summary" class="mt-2 mb-0 text-xs opacity-60">
 							{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people
 							on more than one list receive one email
 						</p>
-					</div>
-					<label class="label"
-						><span>From</span><select class="select" bind:value={draft.senderDomainId}
-							><option value="">Choose a verified sender</option
-							>{#each senderDomains.filter((row) => row.ses_verified_for_sending) as sender}<option
-									value={sender.id}
-									>{sender.formatted_from_address || sender.from_email_address}</option
-								>{/each}</select
-						></label
-					>
+					</fieldset>
 				</div>
-			</div>
+			{/if}
 
-			<div class="preset-divider-top pt-4">
-				<div class="mb-3 flex items-center gap-2">
-					<IconPalette class="h-4 w-4" />
-					<p class="text-sm font-semibold">Email colors</p>
-				</div>
-				<div class="flex flex-wrap gap-2">
-					{#each EMAIL_BRAND_PRESETS as preset}
+			{#if openSetupPanel === 'sender'}
+				<div id="email-setup-panel-sender" class="preset-divider-top grid gap-2 pt-3">
+					<div class="flex flex-wrap items-end gap-3">
+						<label class="label min-w-0 flex-1">
+							<span>From</span>
+							<select id="email-sender-select" class="select" bind:value={draft.senderDomainId}>
+								<option value="">Choose a verified sender</option>
+								{#each senderDomains.filter((row) => row.ses_verified_for_sending) as sender}
+									<option value={sender.id}>
+										{sender.formatted_from_address || sender.from_email_address}
+									</option>
+								{/each}
+							</select>
+						</label>
 						<button
-							class="btn btn-sm {draft.brandPresetId === preset.id
-								? 'preset-filled-primary-500'
-								: 'preset-tonal-surface'}"
+							class="btn preset-tonal-surface"
 							type="button"
-							aria-pressed={draft.brandPresetId === preset.id}
-							onclick={() => applyBrand(preset)}
+							onclick={() => selectView('senders')}
 						>
-							<span class="h-3 w-3 rounded-full" style:background={preset.primaryColor}
-							></span>{preset.label}
+							<IconSettings class="h-4 w-4" /> Manage senders
 						</button>
-					{/each}
+					</div>
 				</div>
-			</div>
-		</div>
+			{/if}
+
+			{#if openSetupPanel === 'colors'}
+				<div id="email-setup-panel-colors" class="preset-divider-top grid gap-2 pt-3">
+					<p class="text-sm font-semibold">Email colors</p>
+					<div class="flex flex-wrap gap-2">
+						{#each EMAIL_BRAND_PRESETS as preset}
+							<button
+								class="btn btn-sm {draft.brandPresetId === preset.id
+									? 'preset-filled-primary-500'
+									: 'preset-tonal-surface'}"
+								type="button"
+								aria-pressed={draft.brandPresetId === preset.id}
+								onclick={() => applyBrand(preset)}
+							>
+								<span class="h-3 w-3 rounded-full" style:background={preset.primaryColor}
+								></span>{preset.label}
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</section>
 
 		<div class="card preset-outlined-surface-200-800 overflow-hidden">
 			{#key canvasKey}<GroupEmailCanvas
 					bind:this={emailCanvas}
 					bind:mobilePaletteOpen
-					externalMobilePaletteTrigger={mobilePaletteTrigger || true}
 					blocks={draft.blocks}
 					brand={draft.brand}
 					groupName={group.name}
 					defaultActionUrl={editorGroup.website_url}
 					onchange={(blocks) => (draft.blocks = blocks)}
 				/>{/key}
-		</div>
-		<div class="card preset-tonal-surface sticky bottom-3 z-20 p-3 shadow-xl">
-			<ManageActionRow align="between">
-				<div class="hidden min-w-[min(100%,11rem)] flex-1 sm:block">
-					<p class="m-0 text-sm font-semibold">
-						{dirty ? 'Unsaved changes' : currentCampaignId ? 'Draft saved' : 'New email'}
-					</p>
-					<p class="m-0 text-xs opacity-60">
-						{draft.blocks.length} blocks · {selectedAudienceCount.toLocaleString()} recipients
-					</p>
-				</div>
-				<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-					<button
-						bind:this={mobilePaletteTrigger}
-						class="btn preset-tonal-surface xl:hidden"
-						type="button"
-						onclick={(event) => emailCanvas?.openMobilePalette(event.currentTarget)}
-						aria-expanded={mobilePaletteOpen}
-						aria-controls="email-content-library"
-					>
-						<IconLayoutGrid class="h-4 w-4" /> Add content
-					</button>
-					<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
-						><IconSave class="h-4 w-4" /> Save</button
-					>
-					<button
-						class="btn preset-filled-primary-500"
-						type="button"
-						onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
-					>
-				</div>
-			</ManageActionRow>
 		</div>
 	</TabPanelShell>
 
@@ -955,17 +1211,35 @@
 					{/snippet}
 				</ManageCardHeader>
 				<div class="grid gap-2">
-					{#each readiness as check}<div
+					{#each readiness as check (check.key)}
+						<div
 							class="{check.ready
 								? 'preset-tonal-success'
 								: check.blocking
 									? 'preset-tonal-error'
-									: 'preset-tonal-warning'} flex items-start gap-2 p-3 text-sm"
+									: 'preset-tonal-warning'} flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
 						>
-							{#if check.ready}<IconCheck class="mt-0.5 h-4 w-4 shrink-0" />{:else}<IconCircleAlert
-									class="mt-0.5 h-4 w-4 shrink-0"
-								/>{/if}<span>{check.label}</span>
-						</div>{/each}
+							<div class="flex min-w-0 items-start gap-2">
+								{#if check.ready}
+									<IconCheck class="mt-0.5 h-4 w-4 shrink-0" />
+								{:else}
+									<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" />
+								{/if}
+								<span>{check.label}</span>
+							</div>
+							{#if !check.ready}
+								<button
+									class="btn btn-sm preset-tonal-surface shrink-0"
+									type="button"
+									data-readiness-fix={check.key}
+									onclick={() => fixReadinessIssue(check.key)}
+								>
+									<span>{readinessFixLabel(check.key)}</span>
+									<IconArrowRight class="h-3.5 w-3.5" />
+								</button>
+							{/if}
+						</div>
+					{/each}
 				</div>
 			</div>
 			<div class="card preset-tonal-primary grid gap-3 p-4">
@@ -1013,10 +1287,6 @@
 				{#snippet actions()}
 					<button class="btn preset-tonal-surface" type="button" onclick={refreshHistory}
 						><IconRefresh class="h-4 w-4" /> Refresh</button
-					><button
-						class="btn preset-filled-primary-500"
-						type="button"
-						onclick={() => startNewDraft()}><IconMail class="h-4 w-4" /> New email</button
 					>
 				{/snippet}
 			</ManageCardHeader>
@@ -1035,7 +1305,7 @@
 					>
 						<ManageCardHeader
 							as="div"
-							title={campaign.campaign_name || campaign.subject_template}
+							title={campaign.campaign_name || campaign.subject_template || 'Untitled campaign'}
 							titleClass="font-semibold"
 							align="start"
 						>
@@ -1050,7 +1320,9 @@
 												: 'preset-tonal-surface'}">{campaign.status.replace('_', ' ')}</span
 								>
 							{/snippet}
-							<p class="m-0 mt-1 line-clamp-2 text-sm opacity-65">{campaign.subject_template}</p>
+							<p class="m-0 mt-1 line-clamp-2 text-sm opacity-65">
+								{campaign.subject_template || 'No subject line yet'}
+							</p>
 						</ManageCardHeader>
 						<div class="grid grid-cols-2 gap-2 text-xs opacity-65">
 							<span>Created {formatDate(campaign.created_at)}</span><span
@@ -1329,14 +1601,15 @@
 							{/snippet}
 							<p class="text-surface-300 m-0 mt-1 font-mono text-xs">
 								DKIM: {sender.ses_dkim_status || 'pending'} · MAIL FROM: {sender.ses_mail_from_status ||
-									'pending'}
+									'pending'}{#if sender.reply_to_email}
+									<span> · Reply-to: {sender.reply_to_email}</span>{/if}
 							</p>
 							{#snippet actions()}
 								<button
 									class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 									type="button"
 									onclick={() => verifySender(sender.id)}
-									disabled={verifyingSenderId === sender.id}
+									disabled={verifyingSenderId === sender.id || mutatingSenderId === sender.id}
 								>
 									<IconRefresh
 										class="h-4 w-4 {verifyingSenderId === sender.id
@@ -1345,10 +1618,90 @@
 									/>
 									Verify
 								</button>
+								{#if !sender.is_default}
+									<button
+										class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+										type="button"
+										onclick={() => setDefaultSender(sender)}
+										disabled={mutatingSenderId === sender.id || verifyingSenderId === sender.id}
+									>
+										<IconStar class="h-4 w-4" />
+										Set default
+									</button>
+								{/if}
+								<button
+									class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+									type="button"
+									onclick={() =>
+										editingSenderId === sender.id ? cancelEditSender() : startEditSender(sender)}
+									disabled={mutatingSenderId === sender.id}
+								>
+									<IconPencil class="h-4 w-4" />
+									Edit
+								</button>
+								<button
+									class="btn btn-sm preset-outlined-error-500 border-error-500 text-error-300 border-2"
+									type="button"
+									onclick={() => removeSender(sender)}
+									disabled={mutatingSenderId === sender.id || verifyingSenderId === sender.id}
+								>
+									<IconTrash class="h-4 w-4" />
+									Remove
+								</button>
 							{/snippet}
 						</ManageCardHeader>
+						{#if editingSenderId === sender.id}
+							<div class="border-surface-700 bg-surface-950 grid gap-3 border p-3">
+								<div class="grid gap-3 sm:grid-cols-2">
+									<div class="flex flex-col gap-1.5">
+										<label for="{uid}-edit-from-name-{sender.id}" class={eyebrowLabelClass}>
+											From name
+										</label>
+										<input
+											id="{uid}-edit-from-name-{sender.id}"
+											class={fieldControlClass}
+											bind:value={editSenderForm.from_name}
+											placeholder={group.name}
+										/>
+									</div>
+									<div class="flex flex-col gap-1.5">
+										<label for="{uid}-edit-reply-to-{sender.id}" class={eyebrowLabelClass}>
+											Reply-to email
+										</label>
+										<input
+											id="{uid}-edit-reply-to-{sender.id}"
+											class="{fieldControlClass} font-mono"
+											type="email"
+											bind:value={editSenderForm.reply_to_email}
+											placeholder={sender.from_email_address}
+										/>
+									</div>
+								</div>
+								<ManageActionRow>
+									<button
+										class="btn btn-sm preset-filled-primary-500"
+										type="button"
+										onclick={() => saveSenderEdit(sender.id)}
+										disabled={mutatingSenderId === sender.id}
+									>
+										Save changes
+									</button>
+									<button
+										class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+										type="button"
+										onclick={cancelEditSender}
+										disabled={mutatingSenderId === sender.id}
+									>
+										Cancel
+									</button>
+								</ManageActionRow>
+							</div>
+						{/if}
 						{#if sender.dns_records?.length}
-							<details class="border-warning-500 bg-surface-950 border-2">
+							<details
+								class="border-warning-500 bg-surface-950 border-2"
+								open={!sender.ses_verified_for_sending}
+							>
 								<summary class="text-surface-50 cursor-pointer p-3 text-sm font-bold uppercase">
 									DNS steps ({sender.dns_records.length})
 								</summary>

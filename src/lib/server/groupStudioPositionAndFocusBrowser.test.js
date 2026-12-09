@@ -213,12 +213,29 @@ before(async () => {
 			</script>
 			<PresenceStudioPage {data} form={null} />
 		`,
+		'virtual:PositionBarHost.svelte': `
+			<script>
+				import PositionAssignmentBar from '/src/lib/components/ui/PositionAssignmentBar.svelte';
+				let { itemLabel, index, count, groups, groupValue } = $props();
+			</script>
+			<div class="app-shell p-4">
+				<PositionAssignmentBar
+					{itemLabel}
+					{index}
+					{count}
+					{groups}
+					{groupValue}
+					focusKey="test-bar"
+				/>
+			</div>
+		`,
 		'virtual:studio-harness': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
 			import EmailCanvasHost from 'virtual:EmailCanvasHost.svelte';
 			import SiteEditorHost from 'virtual:SiteEditorHost.svelte';
 			import PresenceHost from 'virtual:PresenceHost.svelte';
+			import PositionBarHost from 'virtual:PositionBarHost.svelte';
 
 			const mode = window.__HARNESS_MODE;
 			const target = document.getElementById('app');
@@ -230,6 +247,8 @@ before(async () => {
 				mount(SiteEditorHost, { target, props: window.__FIXTURE_DATA });
 			} else if (mode === 'presence') {
 				mount(PresenceHost, { target, props: { data: window.__FIXTURE_DATA } });
+			} else if (mode === 'position-bar') {
+				mount(PositionBarHost, { target, props: window.__FIXTURE_DATA });
 			}
 			window.__TEST_READY = true;
 		`
@@ -576,6 +595,103 @@ test('Presence Studio keeps focus on boundary page moves and moves the same menu
 		if (CAPTURE_SCREENSHOTS) {
 			await page.screenshot({ path: '/tmp/presence-menu-verified.png' });
 		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('PositionAssignmentBar enforces >=44px coarse-pointer touch targets across Position, Section, Move up, and Move down while preserving 36px desktop height', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const id = harness.registerFixture('position-bar', {
+			itemLabel: 'Safety Checklist',
+			index: 1,
+			count: 4,
+			groups: [
+				{ value: 'general', label: 'General' },
+				{ value: 'logistics', label: 'Logistics' }
+			],
+			groupValue: 'general'
+		});
+
+		const measureBar = (page) =>
+			page.evaluate(() => {
+				const keys = ['test-bar-pos', 'test-bar-group', 'test-bar-up', 'test-bar-down'];
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					controls: keys.map((key) => {
+						const el = document.querySelector(`[data-focus-key="${key}"]`);
+						if (!el) throw new Error(`Missing [data-focus-key="${key}"]`);
+						const rect = el.getBoundingClientRect();
+						const style = getComputedStyle(el);
+						return {
+							key,
+							tag: el.tagName,
+							height: rect.height,
+							width: rect.width,
+							fontSize: parseFloat(style.fontSize)
+						};
+					})
+				};
+			});
+
+		// 1. Coarse-pointer mobile viewport (390x844): all 4 controls >= 44px tall, step buttons >= 44px wide, selects >= 16px font
+		const coarseContext = await browser.newContext({
+			viewport: { width: 390, height: 844 },
+			hasTouch: true,
+			isMobile: true
+		});
+		const coarsePage = await coarseContext.newPage();
+		await coarsePage.goto(`${harness.baseUrl}/fixture?id=${id}`, { waitUntil: 'domcontentloaded' });
+		await coarsePage.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		const coarseMetrics = await measureBar(coarsePage);
+		assert.ok(
+			coarseMetrics.docScrollWidth <= coarseMetrics.viewportWidth + 0.5,
+			`Expected zero horizontal overflow on coarse-pointer PositionAssignmentBar, got ${coarseMetrics.docScrollWidth}`
+		);
+		for (const ctrl of coarseMetrics.controls) {
+			assert.ok(
+				ctrl.height >= 43.5,
+				`Expected ${ctrl.key} height >= 44px on coarse pointer, got ${ctrl.height}px`
+			);
+			assert.ok(
+				ctrl.width >= 43.5,
+				`Expected ${ctrl.key} width >= 44px on coarse pointer, got ${ctrl.width}px`
+			);
+			if (ctrl.tag === 'SELECT') {
+				assert.ok(
+					ctrl.fontSize >= 16,
+					`Expected ${ctrl.key} select font-size >= 16px on coarse pointer, got ${ctrl.fontSize}px`
+				);
+			}
+		}
+		if (CAPTURE_SCREENSHOTS) {
+			await coarsePage.screenshot({ path: '/tmp/position-assignment-bar-mobile-390px.png' });
+		}
+		await coarseContext.close();
+
+		// 2. Fine-pointer desktop viewport (1280x800): compact 36px height preserved
+		const desktopContext = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			hasTouch: false,
+			isMobile: false
+		});
+		const desktopPage = await desktopContext.newPage();
+		await desktopPage.goto(`${harness.baseUrl}/fixture?id=${id}`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await desktopPage.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		const desktopMetrics = await measureBar(desktopPage);
+		for (const ctrl of desktopMetrics.controls) {
+			assert.ok(
+				ctrl.height >= 35 && ctrl.height <= 38,
+				`Expected ${ctrl.key} to retain compact ~36px desktop height on fine pointer, got ${ctrl.height}px`
+			);
+		}
+		await desktopContext.close();
 	} finally {
 		await browser.close();
 	}

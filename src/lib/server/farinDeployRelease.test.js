@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	SHELLCHECK_INSTALL_MESSAGE,
 	ShellcheckMissingError,
+	collectRepoShellScripts,
 	collectShellScripts,
 	ensureShellcheckAvailable,
 	runFarinChecks
@@ -2556,6 +2557,68 @@ test('check-farin.mjs lints non-Farin .sh scripts across the repository and work
 		});
 		execFileSync('git', ['add', '.'], { cwd: fixtureRoot, stdio: 'pipe' });
 		await assert.rejects(runFixtureChecks);
+
+		// 10. Real repository discovery includes tracked .githooks/ POSIX hooks.
+		const realRepoScripts = collectRepoShellScripts(REPO_ROOT);
+		assert.ok(
+			realRepoScripts.includes('.githooks/pre-commit'),
+			'Expected collectRepoShellScripts(REPO_ROOT) to include .githooks/pre-commit'
+		);
+		assert.ok(
+			realRepoScripts.includes('.githooks/pre-push'),
+			'Expected collectRepoShellScripts(REPO_ROOT) to include .githooks/pre-push'
+		);
+
+		// 11. Tracked .githooks/ POSIX scripts are discovered (ignoring non-shell files) and
+		//     validated with sh -n and shellcheck.
+		fs.writeFileSync(
+			extraScriptPath,
+			'#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "ok"\n',
+			{ mode: 0o755 }
+		);
+		const gitHooksDir = path.join(fixtureRoot, '.githooks');
+		fs.mkdirSync(gitHooksDir, { recursive: true });
+		const posixHookPath = path.join(gitHooksDir, 'pre-commit');
+		const envShHookPath = path.join(gitHooksDir, 'pre-push');
+		const hookReadmePath = path.join(gitHooksDir, 'README.md');
+		fs.writeFileSync(hookReadmePath, '# Hooks\n');
+		fs.writeFileSync(posixHookPath, '#!/bin/sh\nset -eu\nprintf "%s\\n" "ok"\n', { mode: 0o755 });
+		fs.writeFileSync(envShHookPath, '#!/usr/bin/env sh\nset -eu\nprintf "%s\\n" "ok"\n', {
+			mode: 0o755
+		});
+		execFileSync('git', ['add', '.'], { cwd: fixtureRoot, stdio: 'pipe' });
+
+		const discoveredTracked = collectRepoShellScripts(fixtureRoot);
+		assert.ok(discoveredTracked.includes('.githooks/pre-commit'));
+		assert.ok(discoveredTracked.includes('.githooks/pre-push'));
+		assert.equal(discoveredTracked.includes('.githooks/README.md'), false);
+		await runFixtureChecks();
+
+		// POSIX syntax error in #!/bin/sh hook fails sh -n.
+		fs.writeFileSync(posixHookPath, '#!/bin/sh\nif [ ; then\n', { mode: 0o755 });
+		await assert.rejects(runFixtureChecks);
+
+		// ShellCheck violation in #!/bin/sh hook fails shellcheck.
+		fs.writeFileSync(posixHookPath, '#!/bin/sh\nunused_var=1\necho $unquoted_posix\n', {
+			mode: 0o755
+		});
+		await assert.rejects(runFixtureChecks);
+
+		// Restore #!/bin/sh hook and verify #!/usr/bin/env sh syntax error also fails sh -n.
+		fs.writeFileSync(posixHookPath, '#!/bin/sh\nset -eu\nprintf "%s\\n" "ok"\n', { mode: 0o755 });
+		fs.writeFileSync(envShHookPath, '#!/usr/bin/env sh\nif ; then\n', { mode: 0o755 });
+		await assert.rejects(runFixtureChecks);
+
+		// Filesystem fallback (without .git) also discovers .githooks/ POSIX scripts and ignores non-shell files.
+		fs.writeFileSync(envShHookPath, '#!/usr/bin/env sh\nset -eu\nprintf "%s\\n" "ok"\n', {
+			mode: 0o755
+		});
+		fs.rmSync(path.join(fixtureRoot, '.git'), { recursive: true, force: true });
+		const discoveredFs = collectRepoShellScripts(fixtureRoot);
+		assert.ok(discoveredFs.includes('.githooks/pre-commit'));
+		assert.ok(discoveredFs.includes('.githooks/pre-push'));
+		assert.equal(discoveredFs.includes('.githooks/README.md'), false);
+		await runFixtureChecks();
 	} finally {
 		fs.rmSync(fixtureRoot, { recursive: true, force: true });
 	}

@@ -99,7 +99,7 @@
 			id={`${uid}-position`}
 			data-focus-key={focusKey ? `${focusKey}-pos` : undefined}
 			aria-label={`${positionLabel} for ${itemLabel}`}
-			class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 min-w-20 border-2 py-1 pr-8 pl-2.5 text-xs font-black tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40"
+			class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-9 min-w-20 border-2 py-1 pr-8 pl-2.5 text-xs font-black tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40 pointer-coarse:min-h-11"
 			value={safeIndex + 1}
 			disabled={disabled || isLockedSlot || movableCount <= 1}
 			onchange={handlePositionSelect}
@@ -122,7 +122,7 @@
 				id={`${uid}-group`}
 				data-focus-key={focusKey ? `${focusKey}-group` : undefined}
 				aria-label={`${groupLabel} for ${itemLabel}`}
-				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40"
+				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40 pointer-coarse:min-h-11"
 				value={groupValue}
 				{disabled}
 				onchange={handleGroupSelect}
@@ -138,7 +138,7 @@
 		<button
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-up` : undefined}
-			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
+			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 			disabled={disabled || isLockedSlot || safeIndex <= safeMinIndex}
 			onclick={() => handleStep(-1)}
 		>
@@ -148,7 +148,7 @@
 		<button
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-down` : undefined}
-			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
+			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 			disabled={disabled || isLockedSlot || safeIndex >= safeCount - 1}
 			onclick={() => handleStep(1)}
 		>

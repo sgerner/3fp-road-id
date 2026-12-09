@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,9 +18,13 @@ import { fileURLToPath } from 'node:url';
 import prettier from 'prettier';
 import ts from 'typescript';
 import {
+	isFarinDeployPath,
+	isFarinRelevantPath,
 	parsePrePushUpdates,
 	partitionStagedFiles,
-	runPrePush
+	runPreCommit,
+	runPrePush,
+	stripHookGitEnv
 } from '../../../scripts/run-git-hook.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
 import { setupGitHooks } from '../../../scripts/setup-git-hooks.mjs';
@@ -44,7 +50,7 @@ const SVELTE_CHECK_BIN = './node_modules/svelte-check/bin/svelte-check';
 const ESLINT_BIN = './node_modules/eslint/bin/eslint.js';
 const EXPECTED_LINT_JS_SCRIPT =
 	"eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .";
-const EXPECTED_TEST_SCRIPT = 'node --test src/lib/server/*.test.js src/lib/security/*.test.js';
+const EXPECTED_TEST_SCRIPT = "node --test 'src/**/*.test.js'";
 const REQUIRED_PRETTIERIGNORE_BASE_PATTERNS = [
 	'package-lock.json',
 	'pnpm-lock.yaml',
@@ -673,8 +679,7 @@ test('guardrail validator rejects simulated removal or weakening of heap flags, 
 			name: 'adding heap flags to npm test workers',
 			mutate: (f) => {
 				if (f.packageJson.scripts) {
-					f.packageJson.scripts.test =
-						'node --max-old-space-size=4096 --test src/lib/server/*.test.js src/lib/security/*.test.js';
+					f.packageJson.scripts.test = "node --max-old-space-size=4096 --test 'src/**/*.test.js'";
 				}
 			},
 			expectedPattern: /scripts\["test"\] must not override V8 heap limits/
@@ -971,6 +976,52 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 	assert.equal(plan.runMigrationsCheck, true);
 	assert.equal(plan.runFarinCheck, true);
 
+	for (const relevantPath of [
+		'.dockerignore',
+		'ops/farin/compose.yaml',
+		'.github/workflows/ci.yml',
+		'.github/workflows/release.yaml',
+		'scripts/helper.sh',
+		'helper.sh',
+		'.githooks/pre-commit',
+		'.githooks/pre-push',
+		'scripts/check-farin.mjs'
+	]) {
+		assert.equal(
+			isFarinRelevantPath(relevantPath),
+			true,
+			`Expected isFarinRelevantPath("${relevantPath}") to be true`
+		);
+		const stagedPlan = partitionStagedFiles([relevantPath], [relevantPath]);
+		assert.equal(
+			stagedPlan.runFarinCheck,
+			true,
+			`Expected partitionStagedFiles to trigger runFarinCheck for "${relevantPath}"`
+		);
+	}
+
+	for (const deployPath of ['.dockerignore', 'ops/farin/compose.yaml']) {
+		assert.equal(isFarinDeployPath(deployPath), true);
+	}
+	for (const nonDeployPath of [
+		'.github/workflows/ci.yml',
+		'.github/workflows/release.yaml',
+		'scripts/helper.sh',
+		'.githooks/pre-commit',
+		'scripts/check-farin.mjs',
+		'README.md'
+	]) {
+		assert.equal(
+			isFarinDeployPath(nonDeployPath),
+			false,
+			`Expected isFarinDeployPath("${nonDeployPath}") to be false`
+		);
+	}
+
+	const unrelatedPlan = partitionStagedFiles(['README.md', 'src/lib/util.js'], ['README.md']);
+	assert.equal(unrelatedPlan.runFarinCheck, false);
+	assert.equal(unrelatedPlan.runMigrationsCheck, false);
+
 	const deleteStdin =
 		'(delete) 0000000000000000000000000000000000000000 refs/heads/old-branch 1111111111111111111111111111111111111111\n';
 	const parsedDeletes = parsePrePushUpdates(deleteStdin);
@@ -1007,4 +1058,425 @@ test('Git hook runner partitions staged files accurately and skips pre-push chec
 		['run', 'check'],
 		['run', 'check:migrations']
 	]);
+
+	// Verify runPrePush scopes check:farin vs test:farin based on pushed commit diff paths.
+	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-pre-push-scope-'));
+	try {
+		/** @param {string[]} args */
+		const runGit = (args) => {
+			const res = spawnSync('git', args, { cwd: tempRoot, encoding: 'utf8' });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			return res.stdout.trim();
+		};
+		runGit(['init', '-b', 'main']);
+		runGit(['config', 'user.email', 'test@example.com']);
+		runGit(['config', 'user.name', 'Test User']);
+		writeFileSync(join(tempRoot, 'README.md'), '# init\n');
+		runGit(['add', 'README.md']);
+		runGit(['commit', '-m', 'init']);
+		const baseSha = runGit(['rev-parse', 'HEAD']);
+
+		/**
+		 * @param {string} relPath
+		 * @param {string} content
+		 * @returns {string[][]}
+		 */
+		const pushSingleFileEdit = (relPath, content) => {
+			runGit(['checkout', '-B', 'test-branch', baseSha]);
+			const fullPath = join(tempRoot, relPath);
+			mkdirSync(join(fullPath, '..'), { recursive: true });
+			writeFileSync(fullPath, content);
+			runGit(['add', relPath]);
+			runGit(['commit', '-m', `edit ${relPath}`]);
+			const headSha = runGit(['rev-parse', 'HEAD']);
+			/** @type {string[][]} */
+			const argsList = [];
+			const exitCode = runPrePush({
+				cwd: tempRoot,
+				stdinText: `refs/heads/test-branch ${headSha} refs/heads/test-branch ${baseSha}\n`,
+				runCommand: (spec) => {
+					argsList.push(spec.args);
+					return 0;
+				}
+			});
+			assert.equal(exitCode, 0);
+			return argsList;
+		};
+
+		// Unrelated edit: runs only check + check:migrations.
+		assert.deepEqual(pushSingleFileEdit('README.md', '# updated\n'), [
+			['run', 'check'],
+			['run', 'check:migrations']
+		]);
+
+		// Workflow, non-Farin *.sh, .githooks/*, and scripts/check-farin.mjs: run check:farin, NOT test:farin.
+		for (const checkOnlyCase of [
+			{ path: '.github/workflows/ci.yml', content: 'name: CI\n' },
+			{ path: '.github/workflows/nightly.yaml', content: 'name: Nightly\n' },
+			{ path: 'scripts/helper.sh', content: '#!/usr/bin/env bash\necho ok\n' },
+			{ path: '.githooks/pre-commit', content: '#!/bin/sh\necho ok\n' },
+			{ path: 'scripts/check-farin.mjs', content: '// check\n' }
+		]) {
+			assert.deepEqual(
+				pushSingleFileEdit(checkOnlyCase.path, checkOnlyCase.content),
+				[
+					['run', 'check'],
+					['run', 'check:migrations'],
+					['run', 'check:farin']
+				],
+				`Expected pre-push for ${checkOnlyCase.path} to run check:farin without test:farin`
+			);
+		}
+
+		// Farin deployment paths (.dockerignore and ops/farin/*): run both check:farin and test:farin.
+		for (const deployCase of [
+			{ path: '.dockerignore', content: '.git\n' },
+			{ path: 'ops/farin/compose.yaml', content: 'services: {}\n' }
+		]) {
+			assert.deepEqual(
+				pushSingleFileEdit(deployCase.path, deployCase.content),
+				[
+					['run', 'check'],
+					['run', 'check:migrations'],
+					['run', 'check:farin'],
+					['run', 'test:farin']
+				],
+				`Expected pre-push for ${deployCase.path} to run both check:farin and test:farin`
+			);
+		}
+
+		// Verify check:farin (and all other pre-push commands) receive childEnv with hook Git env
+		// vars stripped and caller/pre-push env overrides preserved.
+		runGit(['checkout', '-B', 'test-env-branch', baseSha]);
+		mkdirSync(join(tempRoot, '.github/workflows'), { recursive: true });
+		writeFileSync(join(tempRoot, '.github/workflows/env-check.yml'), 'name: Env Check\n');
+		runGit(['add', '.github/workflows/env-check.yml']);
+		runGit(['commit', '-m', 'edit workflow for env check']);
+		const envHeadSha = runGit(['rev-parse', 'HEAD']);
+		const fixtureGitDir = runGit(['rev-parse', '--absolute-git-dir']);
+		const hookEnv = {
+			...process.env,
+			GIT_DIR: fixtureGitDir,
+			GIT_WORK_TREE: tempRoot,
+			GIT_INDEX_FILE: join(fixtureGitDir, 'index'),
+			GIT_PREFIX: '',
+			GIT_PUSH_OPTION_COUNT: '1',
+			GIT_PUSH_OPTION_0: 'ci.skip',
+			PRE_PUSH_ENV_OVERRIDE: 'farin-check-override'
+		};
+		const expectedChildEnv = stripHookGitEnv(hookEnv);
+		/** @type {Array<{ args: string[]; env: NodeJS.ProcessEnv }>} */
+		const recordedSpecs = [];
+		const envExitCode = runPrePush({
+			cwd: tempRoot,
+			env: hookEnv,
+			stdinText: `refs/heads/test-env-branch ${envHeadSha} refs/heads/test-env-branch ${baseSha}\n`,
+			runCommand: (spec) => {
+				recordedSpecs.push({ args: spec.args, env: spec.env });
+				return 0;
+			}
+		});
+		assert.equal(envExitCode, 0);
+		assert.deepEqual(
+			recordedSpecs.map((spec) => spec.args),
+			[
+				['run', 'check'],
+				['run', 'check:migrations'],
+				['run', 'check:farin']
+			]
+		);
+		const farinCheckSpec = recordedSpecs.find(
+			(spec) => spec.args[0] === 'run' && spec.args[1] === 'check:farin'
+		);
+		assert.ok(farinCheckSpec, 'expected check:farin to be invoked');
+		assert.equal(farinCheckSpec.env.PRE_PUSH_ENV_OVERRIDE, 'farin-check-override');
+		assert.equal(farinCheckSpec.env.GIT_DIR, undefined);
+		assert.equal(farinCheckSpec.env.GIT_WORK_TREE, undefined);
+		assert.equal(farinCheckSpec.env.GIT_INDEX_FILE, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PREFIX, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PUSH_OPTION_COUNT, undefined);
+		assert.equal(farinCheckSpec.env.GIT_PUSH_OPTION_0, undefined);
+		for (const spec of recordedSpecs) {
+			assert.deepEqual(spec.env, expectedChildEnv);
+		}
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+/**
+ * Runs a git command in a fixture repo and asserts exit code 0.
+ *
+ * @param {string} cwd
+ * @param {string[]} args
+ * @returns {string}
+ */
+function runGitFixture(cwd, args) {
+	const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+	assert.equal(
+		result.status,
+		0,
+		`git ${args.join(' ')} failed:\n${result.stdout ?? ''}\n${result.stderr ?? ''}`
+	);
+	return (result.stdout ?? '').trim();
+}
+
+/**
+ * Creates a minimal temporary Git repository with Prettier, ESLint, and migration check scripts
+ * configured so `runPreCommit` can be exercised end-to-end against isolated index snapshots.
+ *
+ * @param {string} tempRoot
+ * @returns {string}
+ */
+function createPreCommitFixtureRepo(tempRoot) {
+	const fixtureRepo = join(tempRoot, 'repo');
+	mkdirSync(join(fixtureRepo, 'src'), { recursive: true });
+	mkdirSync(join(fixtureRepo, 'scripts'), { recursive: true });
+	mkdirSync(join(fixtureRepo, 'supabase/migrations'), { recursive: true });
+
+	runGitFixture(fixtureRepo, ['init', '-b', 'main']);
+	runGitFixture(fixtureRepo, ['config', 'user.email', 'test@example.com']);
+	runGitFixture(fixtureRepo, ['config', 'user.name', 'Test User']);
+
+	for (const relPath of [
+		'.prettierrc',
+		'.prettierignore',
+		'.gitignore',
+		'package.json',
+		'eslint.config.js',
+		'scripts/check-supabase-migrations.mjs'
+	]) {
+		copyFileSync(join(repoRoot, relPath), join(fixtureRepo, relPath));
+	}
+
+	writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = 1;\n');
+	writeFileSync(join(fixtureRepo, 'supabase/migrations/20260101000000_init.sql'), 'select 1;\n');
+
+	runGitFixture(fixtureRepo, ['add', '.']);
+	runGitFixture(fixtureRepo, ['commit', '-m', 'initial fixture']);
+
+	symlinkSync(join(repoRoot, 'node_modules'), join(fixtureRepo, 'node_modules'), 'junction');
+	return fixtureRepo;
+}
+
+test('runPreCommit validates the exact staged Git index snapshot without modifying the working tree', () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), '3fp-pre-commit-test-'));
+	try {
+		const fixtureRepo = createPreCommitFixtureRepo(tempRoot);
+
+		/**
+		 * Executes commands quietly while recording each CommandSpec for assertions.
+		 *
+		 * @param {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} recorded
+		 */
+		const makeRecordingRunner = (recorded) => (spec) => {
+			recorded.push(spec);
+			const result = spawnSync(spec.command, spec.args, {
+				cwd: spec.cwd,
+				env: spec.env,
+				encoding: 'utf8',
+				stdio: 'pipe'
+			});
+			return result.status ?? 1;
+		};
+
+		// 1. Modified-after-staging bypass: broken staged blob must fail even if fixed on disk.
+		writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = undeclaredVar;\n');
+		runGitFixture(fixtureRepo, ['add', 'src/example.js']);
+		writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = 1;\n');
+
+		/** @type {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} */
+		const modifiedSpecs = [];
+		const modifiedExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: makeRecordingRunner(modifiedSpecs)
+		});
+		assert.notEqual(modifiedExit, 0, 'broken staged blob fixed on disk must still fail');
+		assert.ok(modifiedSpecs.length > 0);
+		assert.notEqual(modifiedSpecs[0].cwd, fixtureRepo);
+		assert.equal(existsSync(modifiedSpecs[0].cwd), false, 'snapshot dir must be cleaned up');
+
+		// 2. Deleted-after-staging bypass: broken staged file deleted on disk must still fail.
+		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
+		const deletedTarget = join(fixtureRepo, 'src/deleted-after-stage.js');
+		writeFileSync(deletedTarget, 'export const bad =   1\n');
+		runGitFixture(fixtureRepo, ['add', 'src/deleted-after-stage.js']);
+		rmSync(deletedTarget);
+
+		/** @type {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} */
+		const deletedSpecs = [];
+		const deletedExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: makeRecordingRunner(deletedSpecs)
+		});
+		assert.notEqual(deletedExit, 0, 'broken staged file deleted on disk must still fail');
+		assert.ok(deletedSpecs.some((spec) => spec.args.includes('src/deleted-after-stage.js')));
+		assert.equal(existsSync(deletedSpecs[0].cwd), false, 'snapshot dir must be cleaned up');
+
+		// 3. Clean partial-staging pass: clean staged blob must pass despite broken unstaged edits on disk.
+		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
+		writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = 2;\n');
+		runGitFixture(fixtureRepo, ['add', 'src/example.js']);
+		const unstagedBroken = 'export const value =   undeclaredVar\n';
+		writeFileSync(join(fixtureRepo, 'src/example.js'), unstagedBroken);
+
+		/** @type {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} */
+		const partialSpecs = [];
+		const partialExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: makeRecordingRunner(partialSpecs)
+		});
+		assert.equal(partialExit, 0, 'clean staged blob must pass despite unstaged broken edits');
+		assert.equal(
+			readFileSync(join(fixtureRepo, 'src/example.js'), 'utf8'),
+			unstagedBroken,
+			'working tree must remain untouched'
+		);
+		assert.equal(existsSync(partialSpecs[0].cwd), false, 'snapshot dir must be cleaned up');
+
+		// 4. Staged migration snapshot execution against real Git history.
+		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
+		runGitFixture(fixtureRepo, ['checkout', '-b', 'feature-migrations']);
+
+		// 4a. Out-of-order staged migration deleted on disk must still fail via snapshot + GIT_DIR/GIT_WORK_TREE.
+		const badMigration = join(fixtureRepo, 'supabase/migrations/20250101000000_out_of_order.sql');
+		writeFileSync(badMigration, 'select 1;\n');
+		runGitFixture(fixtureRepo, ['add', 'supabase/migrations/20250101000000_out_of_order.sql']);
+		rmSync(badMigration);
+
+		/** @type {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} */
+		const badMigrationSpecs = [];
+		const badMigrationExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: makeRecordingRunner(badMigrationSpecs)
+		});
+		assert.notEqual(badMigrationExit, 0, 'invalid staged migration deleted on disk must fail');
+		const migrationSpec = badMigrationSpecs.find((spec) =>
+			spec.args.includes('scripts/check-supabase-migrations.mjs')
+		);
+		assert.ok(migrationSpec, 'expected check-supabase-migrations.mjs to run');
+		assert.equal(
+			migrationSpec.env.GIT_DIR,
+			runGitFixture(fixtureRepo, ['rev-parse', '--absolute-git-dir'])
+		);
+		assert.equal(migrationSpec.env.GIT_WORK_TREE, migrationSpec.cwd);
+		assert.equal(existsSync(migrationSpec.cwd), false, 'snapshot dir must be cleaned up');
+
+		// 4b. Clean staged migration must pass even if an existing committed migration is modified on disk.
+		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
+		const validMigration = join(
+			fixtureRepo,
+			'supabase/migrations/20261208000000_valid_forward_change.sql'
+		);
+		writeFileSync(validMigration, 'select 2;\n');
+		runGitFixture(fixtureRepo, [
+			'add',
+			'supabase/migrations/20261208000000_valid_forward_change.sql'
+		]);
+		writeFileSync(
+			join(fixtureRepo, 'supabase/migrations/20260101000000_init.sql'),
+			'select 999; -- unstaged tamper\n'
+		);
+
+		/** @type {Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>} */
+		const validMigrationSpecs = [];
+		const validMigrationExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: makeRecordingRunner(validMigrationSpecs)
+		});
+		assert.equal(
+			validMigrationExit,
+			0,
+			'valid staged migration must pass despite unstaged tampering on disk'
+		);
+		assert.equal(existsSync(validMigrationSpecs[0].cwd), false, 'snapshot dir must be cleaned up');
+
+		// 4c. Default runner preserves snapshot GIT_DIR/GIT_WORK_TREE for check-supabase-migrations.mjs
+		// even when invoked with hook-exported Git env vars.
+		const fixtureGitDir = runGitFixture(fixtureRepo, ['rev-parse', '--absolute-git-dir']);
+		const defaultRunnerMigrationExit = runPreCommit({
+			cwd: fixtureRepo,
+			env: {
+				...process.env,
+				GIT_DIR: fixtureGitDir,
+				GIT_PREFIX: '',
+				GIT_INDEX_FILE: join(fixtureGitDir, 'index')
+			}
+		});
+		assert.equal(
+			defaultRunnerMigrationExit,
+			0,
+			'default runner must preserve snapshot GIT_DIR/GIT_WORK_TREE for migration checks'
+		);
+
+		// 5. Temporary directory cleanup when runCommand throws an exception.
+		/** @type {string | null} */
+		let thrownSnapshotDir = null;
+		assert.throws(
+			() =>
+				runPreCommit({
+					cwd: fixtureRepo,
+					runCommand: (spec) => {
+						thrownSnapshotDir = spec.cwd;
+						assert.equal(existsSync(spec.cwd), true);
+						throw new Error('simulated runner failure');
+					}
+				}),
+			/simulated runner failure/
+		);
+		assert.ok(thrownSnapshotDir);
+		assert.equal(
+			existsSync(thrownSnapshotDir),
+			false,
+			'snapshot dir must be removed even when runCommand throws'
+		);
+
+		// 6. Unmerged conflict entries fail closed with exit code 1.
+		runGitFixture(fixtureRepo, ['reset', '--hard', 'HEAD']);
+		runGitFixture(fixtureRepo, ['checkout', '-b', 'conflict-a']);
+		writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = 10;\n');
+		runGitFixture(fixtureRepo, ['add', 'src/example.js']);
+		runGitFixture(fixtureRepo, ['commit', '-m', 'branch a']);
+
+		runGitFixture(fixtureRepo, ['checkout', 'feature-migrations']);
+		writeFileSync(join(fixtureRepo, 'src/example.js'), 'export const value = 20;\n');
+		runGitFixture(fixtureRepo, ['add', 'src/example.js']);
+		runGitFixture(fixtureRepo, ['commit', '-m', 'branch b']);
+
+		const mergeResult = spawnSync('git', ['merge', 'conflict-a'], {
+			cwd: fixtureRepo,
+			encoding: 'utf8'
+		});
+		assert.notEqual(mergeResult.status, 0, 'expected merge conflict');
+
+		let conflictRunnerCalled = false;
+		const conflictExit = runPreCommit({
+			cwd: fixtureRepo,
+			runCommand: () => {
+				conflictRunnerCalled = true;
+				return 0;
+			}
+		});
+		assert.equal(conflictExit, 1, 'unmerged conflict entries must fail closed with exit code 1');
+		assert.equal(conflictRunnerCalled, false);
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+test('git hook child commands do not inherit hook-exported repository env vars', () => {
+	const stripped = stripHookGitEnv({
+		PATH: '/usr/bin',
+		GIT_DIR: '/repo/.git',
+		GIT_WORK_TREE: '/repo',
+		GIT_INDEX_FILE: '/repo/.git/index',
+		GIT_PREFIX: '',
+		GIT_OBJECT_DIRECTORY: '/repo/.git/objects',
+		GIT_ALTERNATE_OBJECT_DIRECTORIES: '/other',
+		GIT_COMMON_DIR: '/repo/.git',
+		GIT_QUARANTINE_PATH: '/repo/.git/objects/incoming',
+		GIT_PUSH_OPTION_COUNT: '1',
+		GIT_PUSH_OPTION_0: 'x'
+	});
+	assert.deepEqual(stripped, { PATH: '/usr/bin' });
 });

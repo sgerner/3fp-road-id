@@ -115,7 +115,7 @@ export async function authorizeGroupSocialManager(event, dependencies = {}) {
  * }} options
  * @returns {string | null}
  */
-export function validateRequestedPlatforms({
+function validateRequestedPlatforms({
 	requestedPlatforms,
 	connectedPlatforms,
 	media,

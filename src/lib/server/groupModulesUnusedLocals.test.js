@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
@@ -23,7 +23,25 @@ test('scoped group modules report zero TS6133 unused-local diagnostics', () => {
 		'src/lib/groups/presenceStudio.js',
 		'src/lib/groups/groupContext.js',
 		'src/lib/server/groupSites.js',
-		'src/lib/server/groupSnapshots.js'
+		'src/lib/server/groupSnapshots.js',
+		'src/lib/server/social/ai.js',
+		'src/lib/server/social/auth.js',
+		'src/lib/server/social/comments.js',
+		'src/lib/server/social/crypto.js',
+		'src/lib/server/social/db.js',
+		'src/lib/server/social/media.js',
+		'src/lib/server/social/meta/client.js',
+		'src/lib/server/social/meta/comments.js',
+		'src/lib/server/social/meta/normalize.js',
+		'src/lib/server/social/meta/oauth.js',
+		'src/lib/server/social/meta/permissions.js',
+		'src/lib/server/social/meta/publish.js',
+		'src/lib/server/social/meta/tokens.js',
+		'src/lib/server/social/permissions.js',
+		'src/lib/server/social/postRoutes.js',
+		'src/lib/server/social/publish.js',
+		'src/lib/server/social/scheduler.js',
+		'src/lib/server/social/types.js'
 	];
 
 	const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
@@ -110,4 +128,29 @@ test('scoped group modules report zero TS6133 unused-local diagnostics', () => {
 	}
 
 	assert.deepEqual(unusedLocalDiagnostics, []);
+});
+
+test('group social and presence views omit removed unused icon imports', () => {
+	const repoRoot = path.resolve(import.meta.dirname, '../../..');
+	const removedImportsByFile = [
+		{
+			relativePath: 'src/lib/components/groups/GroupSocialManager.svelte',
+			symbols: ['IconCornerDownRight', 'IconPlay', 'IconMoreVertical']
+		},
+		{
+			relativePath: 'src/routes/groups/[slug]/manage/presence/+page.svelte',
+			symbols: ['BrandDiscord', 'BrandMastodon']
+		}
+	];
+
+	for (const { relativePath, symbols } of removedImportsByFile) {
+		const source = readFileSync(path.join(repoRoot, relativePath), 'utf8');
+		for (const symbol of symbols) {
+			assert.doesNotMatch(
+				source,
+				new RegExp(`\\bimport\\s+${symbol}\\b`),
+				`Expected ${relativePath} not to reintroduce unused import ${symbol}`
+			);
+		}
+	}
 });

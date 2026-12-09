@@ -348,7 +348,7 @@ export function inferCountryFromTimezone(timezone) {
 	return '';
 }
 
-export function hasCoordinateAxis(value) {
+function hasCoordinateAxis(value) {
 	if (value === null || value === undefined || typeof value === 'boolean') return false;
 	if (typeof value === 'string') return value.trim() !== '';
 	return true;

@@ -14,7 +14,9 @@ export const VALID_TEST_TIERS = Object.freeze(['unit', 'browser', 'database', 'w
 export const DATABASE_REQUIRED_TIERS = new Set(['database', 'webhook']);
 
 const DEFAULT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TEST_SUITE_DIRECTORIES = ['src/lib/server', 'src/lib/security'];
+export const TEST_SUITE_ROOT = 'src';
+export const TEST_SUITE_EXTENSION = '.test.js';
+export const TEST_SUITE_GLOB = `${TEST_SUITE_ROOT}/**/*${TEST_SUITE_EXTENSION}`;
 
 const PLAYWRIGHT_IMPORT_PATTERN =
 	/^\s*import\s+(?:[^;\r\n]*?\s+from\s+)?['"]playwright['"]|\bimport\(\s*['"]playwright['"]\s*\)/m;
@@ -56,7 +58,8 @@ export function classifyTestSuiteSource(source, relativePath) {
 }
 
 /**
- * Discovers all `.test.js` files across `src/lib/server/` and `src/lib/security/`.
+ * Discovers all `.test.js` files recursively under `src/`, skipping hidden files and
+ * directories so discovery matches `TEST_SUITE_GLOB`.
  *
  * @param {string} [rootDir]
  * @returns {string[]}
@@ -65,17 +68,29 @@ export function discoverTestSuiteFiles(rootDir = DEFAULT_ROOT_DIR) {
 	/** @type {string[]} */
 	const discovered = [];
 
-	for (const relativeDir of TEST_SUITE_DIRECTORIES) {
-		const absoluteDir = path.join(rootDir, relativeDir);
-		const entries = fs
-			.readdirSync(absoluteDir, { withFileTypes: true })
-			.filter((entry) => entry.isFile() && entry.name.endsWith('.test.js'))
-			.map((entry) => path.posix.join(relativeDir, entry.name))
-			.sort();
-		discovered.push(...entries);
-	}
+	/**
+	 * @param {string} absoluteDir
+	 * @param {string} relativeDir
+	 */
+	const walk = (absoluteDir, relativeDir) => {
+		const entries = fs.readdirSync(absoluteDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (entry.name.startsWith('.')) {
+				continue;
+			}
+			if (entry.isDirectory()) {
+				walk(path.join(absoluteDir, entry.name), path.posix.join(relativeDir, entry.name));
+				continue;
+			}
+			if (entry.isFile() && entry.name.endsWith(TEST_SUITE_EXTENSION)) {
+				discovered.push(path.posix.join(relativeDir, entry.name));
+			}
+		}
+	};
 
-	return discovered;
+	walk(path.join(rootDir, TEST_SUITE_ROOT), TEST_SUITE_ROOT);
+
+	return discovered.sort();
 }
 
 /**
@@ -141,11 +156,135 @@ export function partitionTestSuites(rootDir = DEFAULT_ROOT_DIR) {
 }
 
 /**
+ * @typedef {object} ShardSpec
+ * @property {number} index
+ * @property {number} total
+ */
+
+/**
+ * @typedef {object} ParsedTierCliArgs
+ * @property {TestTier} tier
+ * @property {boolean} listOnly
+ * @property {ShardSpec | null} shard
+ * @property {string[]} forwardedNodeTestArgs
+ */
+
+const USAGE_MESSAGE = `Usage: node scripts/run-test-tier.mjs <${VALID_TEST_TIERS.join('|')}> [--list] [--shard=<index>/<total>] [...node --test flags]`;
+
+/**
  * @param {string} value
  * @returns {value is TestTier}
  */
 function isValidTestTier(value) {
 	return VALID_TEST_TIERS.includes(/** @type {TestTier} */ (value));
+}
+
+/**
+ * Parses and validates a 1-based `<index>/<total>` shard specification.
+ *
+ * @param {string} rawValue
+ * @returns {ShardSpec}
+ */
+export function parseShardSpec(rawValue) {
+	const value = String(rawValue ?? '');
+	const match = value.match(/^([1-9]\d*)\/([1-9]\d*)$/);
+	if (!match) {
+		throw new Error(
+			`Invalid --shard value "${value}": expected "<index>/<total>" with positive integers (for example --shard=1/4).\n${USAGE_MESSAGE}`
+		);
+	}
+
+	const index = Number.parseInt(match[1], 10);
+	const total = Number.parseInt(match[2], 10);
+	if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 1 || total < 1) {
+		throw new Error(
+			`Invalid --shard value "${value}": index and total must be positive integers.\n${USAGE_MESSAGE}`
+		);
+	}
+	if (index > total) {
+		throw new Error(
+			`Invalid --shard value "${value}": shard index (${index}) must be less than or equal to total shards (${total}).\n${USAGE_MESSAGE}`
+		);
+	}
+
+	return { index, total };
+}
+
+/**
+ * Deterministically selects the 1-based shard slice of suites using round-robin assignment
+ * so all shards in `1..total` are disjoint, cover every suite once, and stay balanced.
+ *
+ * @param {readonly string[]} suites
+ * @param {ShardSpec} shard
+ * @returns {string[]}
+ */
+export function selectShardSuites(suites, shard) {
+	const { index, total } = shard;
+	if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 1 || index > total) {
+		throw new Error(`Invalid shard specification ${index}/${total}: expected 1 <= index <= total.`);
+	}
+	if (suites.length === 0 || total > suites.length) {
+		throw new Error(
+			`Invalid --shard=${index}/${total}: shard count (${total}) exceeds available suite count (${suites.length}) and would produce empty shards.`
+		);
+	}
+
+	const selected = suites.filter((_, suiteIndex) => suiteIndex % total === index - 1);
+	if (selected.length === 0) {
+		throw new Error(
+			`Invalid --shard=${index}/${total}: shard matched zero suites out of ${suites.length}.`
+		);
+	}
+	return selected;
+}
+
+/**
+ * Parses CLI arguments for `scripts/run-test-tier.mjs`, stripping wrapper-only flags
+ * (`--list` and `--shard`) from the arguments forwarded to `node --test`.
+ *
+ * @param {readonly string[]} argv
+ * @returns {ParsedTierCliArgs}
+ */
+export function parseTierCliArgs(argv) {
+	const [requestedTier, ...rawArgs] = argv;
+	if (!requestedTier || !isValidTestTier(requestedTier)) {
+		throw new Error(USAGE_MESSAGE);
+	}
+
+	let listOnly = false;
+	/** @type {ShardSpec | null} */
+	let shard = null;
+	/** @type {string[]} */
+	const forwardedNodeTestArgs = [];
+
+	for (let i = 0; i < rawArgs.length; i += 1) {
+		const arg = rawArgs[i];
+		if (arg === '--list') {
+			listOnly = true;
+			continue;
+		}
+		if (arg === '--shard' || arg.startsWith('--shard=')) {
+			if (shard !== null) {
+				throw new Error(
+					`Duplicate --shard argument: specify --shard at most once.\n${USAGE_MESSAGE}`
+				);
+			}
+			const rawShardValue = arg === '--shard' ? rawArgs[++i] : arg.slice('--shard='.length);
+			if (rawShardValue === undefined) {
+				throw new Error(`Missing value for --shard.\n${USAGE_MESSAGE}`);
+			}
+			shard = parseShardSpec(rawShardValue);
+			continue;
+		}
+		forwardedNodeTestArgs.push(arg);
+	}
+
+	return {
+		tier: requestedTier,
+		listOnly,
+		shard,
+		forwardedNodeTestArgs
+	};
 }
 
 /**
@@ -295,21 +434,30 @@ const isDirectExecution =
 	path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectExecution) {
-	const [requestedTier, ...rawArgs] = process.argv.slice(2);
-	if (!requestedTier || !isValidTestTier(requestedTier)) {
-		console.error(
-			`Usage: node scripts/run-test-tier.mjs <${VALID_TEST_TIERS.join('|')}> [--list] [...node --test flags]`
-		);
+	/** @type {ParsedTierCliArgs} */
+	let parsedArgs;
+	try {
+		parsedArgs = parseTierCliArgs(process.argv.slice(2));
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);
 	}
 
-	const listOnly = rawArgs.includes('--list');
-	const forwardedNodeTestArgs = rawArgs.filter((arg) => arg !== '--list');
-	const suites = partitionTestSuites(DEFAULT_ROOT_DIR)[requestedTier];
+	const { tier: requestedTier, listOnly, shard, forwardedNodeTestArgs } = parsedArgs;
+	let suites = partitionTestSuites(DEFAULT_ROOT_DIR)[requestedTier];
 
 	if (suites.length === 0) {
 		console.error(`No test suites matched tier "${requestedTier}".`);
 		process.exit(1);
+	}
+
+	if (shard !== null) {
+		try {
+			suites = selectShardSuites(suites, shard);
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exit(1);
+		}
 	}
 
 	if (listOnly) {

@@ -1,17 +1,40 @@
 <script>
-	export let checked = false;
-	export let disabled = false;
-	export let id = '';
-	export let name = '';
-	/** @type {'switch' | 'checkbox' | ''} */
-	export let role = 'switch';
-	export let ariaLabel = '';
-	export let ariaLabelledby = '';
-	export let ariaDescribedby = '';
-	export let onChange = undefined; // Support optional callback
+	/**
+	 * @type {{
+	 *   checked?: boolean;
+	 *   disabled?: boolean;
+	 *   id?: string;
+	 *   name?: string;
+	 *   role?: 'switch' | 'checkbox' | '';
+	 *   ariaLabel?: string;
+	 *   ariaLabelledby?: string;
+	 *   ariaDescribedby?: string;
+	 *   label?: string;
+	 *   labelPosition?: 'start' | 'end';
+	 *   class?: string;
+	 *   onChange?: ((checked: boolean) => any) | undefined;
+	 *   children?: import('svelte').Snippet | undefined;
+	 * }}
+	 */
+	let {
+		checked = $bindable(false),
+		disabled = false,
+		id = '',
+		name = '',
+		role = 'switch',
+		ariaLabel = '',
+		ariaLabelledby = '',
+		ariaDescribedby = '',
+		label = '',
+		labelPosition = 'end',
+		class: className = '',
+		onChange = undefined,
+		children = undefined
+	} = $props();
 
-	$: hasExternalLabel = Boolean(ariaLabelledby.trim() || id.trim());
-	$: resolvedAriaLabel = hasExternalLabel ? undefined : ariaLabel || name || 'Toggle';
+	const hasInlineLabel = $derived(Boolean(label.trim() || children));
+	const hasExternalLabel = $derived(Boolean(ariaLabelledby.trim() || id.trim() || hasInlineLabel));
+	const resolvedAriaLabel = $derived(hasExternalLabel ? undefined : ariaLabel || name || 'Toggle');
 
 	function handleChange(e) {
 		if (disabled) return;
@@ -23,9 +46,9 @@
 </script>
 
 <label
-	class="relative inline-flex cursor-pointer items-center {disabled
+	class="relative inline-flex cursor-pointer items-center gap-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {disabled
 		? 'cursor-not-allowed opacity-50'
-		: ''}"
+		: ''} {className}"
 >
 	<input
 		type="checkbox"
@@ -38,19 +61,33 @@
 		aria-describedby={ariaDescribedby.trim() || undefined}
 		bind:checked
 		{disabled}
-		on:change={handleChange}
+		onchange={handleChange}
 		class="peer sr-only"
 	/>
-	<div
+	{#if labelPosition === 'start' && hasInlineLabel}
+		{#if children}
+			{@render children()}
+		{:else}
+			<span>{label}</span>
+		{/if}
+	{/if}
+	<span
 		aria-hidden="true"
-		class="peer-focus-visible:ring-primary-400 h-6 w-11 rounded-full transition-colors duration-200 ease-in-out peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 {checked
+		class="peer-focus-visible:ring-primary-400 relative inline-block h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ease-in-out peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 {checked
 			? 'preset-filled-primary-500'
 			: 'preset-outlined-primary-800-200'}"
 	>
-		<div
+		<span
 			class="bg-surface-50 absolute top-[2px] left-[2px] h-5 w-5 rounded-full shadow-sm transition-transform duration-200 ease-in-out {checked
 				? 'translate-x-full'
 				: 'translate-x-0'}"
-		></div>
-	</div>
+		></span>
+	</span>
+	{#if labelPosition !== 'start' && hasInlineLabel}
+		{#if children}
+			{@render children()}
+		{:else}
+			<span>{label}</span>
+		{/if}
+	{/if}
 </label>

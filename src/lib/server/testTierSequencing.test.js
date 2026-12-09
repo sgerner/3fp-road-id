@@ -11,13 +11,19 @@ import {
 	parseUbuntuVersionId
 } from '../../../scripts/ci-test-cache-keys.mjs';
 import {
+	TEST_SUITE_EXTENSION,
+	TEST_SUITE_GLOB,
+	TEST_SUITE_ROOT,
 	VALID_TEST_TIERS,
 	classifyTestSuiteSource,
 	discoverTestSuiteFiles,
+	parseShardSpec,
 	parseTapSkippedCount,
+	parseTierCliArgs,
 	partitionTestSuites,
 	prepareTierChildEnv,
-	runNodeTestProcess
+	runNodeTestProcess,
+	selectShardSuites
 } from '../../../scripts/run-test-tier.mjs';
 import { SUPABASE_EXCLUDED_CONTAINERS, resolveTestDatabaseUrl } from '../../../scripts/test-db.mjs';
 
@@ -29,8 +35,28 @@ const EXPECTED_SUPABASE_CACHE_KEY = '${{ steps.test-cache-keys.outputs.supabase_
 const EXPECTED_SUPABASE_RESTORE_KEYS = '${{ steps.test-cache-keys.outputs.supabase_restore_keys }}';
 
 /**
+ * Extracts top-level job blocks from `.github/workflows/ci.yml`.
+ *
+ * @param {string} ciYaml
+ * @returns {Map<string, string>}
+ */
+function extractWorkflowJobSections(ciYaml) {
+	const jobsSectionIndex = ciYaml.indexOf('\njobs:\n');
+	/** @type {Map<string, string>} */
+	const sections = new Map();
+	if (jobsSectionIndex === -1) {
+		return sections;
+	}
+	const jobsYaml = ciYaml.slice(jobsSectionIndex + '\njobs:\n'.length);
+	for (const match of jobsYaml.matchAll(/^ {2}([a-z0-9-]+):\n((?: {4}.*\n|\n)*)/gm)) {
+		sections.set(match[1], match[2]);
+	}
+	return sections;
+}
+
+/**
  * Validates scoped cache keys, restore-keys, prefix-hit reuse, and archive integrity checks
- * in the `tests` job of `.github/workflows/ci.yml`.
+ * across `tests-browser` and `tests-db` jobs in `.github/workflows/ci.yml`.
  *
  * @param {string} ciYaml
  * @returns {string[]}
@@ -38,30 +64,29 @@ const EXPECTED_SUPABASE_RESTORE_KEYS = '${{ steps.test-cache-keys.outputs.supaba
 function collectTestsCacheGuardrailViolations(ciYaml) {
 	/** @type {string[]} */
 	const violations = [];
-	const testsStart = ciYaml.indexOf('\n  tests:\n');
-	const deployStart = ciYaml.indexOf('\n  deploy-farin:\n');
-	if (testsStart === -1 || deployStart === -1 || deployStart <= testsStart) {
-		violations.push('Expected tests and deploy-farin jobs in .github/workflows/ci.yml');
+	const jobSections = extractWorkflowJobSections(ciYaml);
+	const browserSection = jobSections.get('tests-browser');
+	const dbSection = jobSections.get('tests-db');
+	if (!browserSection || !dbSection) {
+		violations.push('Expected tests-browser and tests-db jobs in .github/workflows/ci.yml');
 		return violations;
 	}
 
-	const testsSection = ciYaml.slice(testsStart, deployStart);
-
 	if (
 		!/id: test-cache-keys\n[ \t]+run: node scripts\/ci-test-cache-keys\.mjs --github-output/.test(
-			testsSection
+			browserSection
 		)
 	) {
 		violations.push(
-			'Expected tests job to compute scoped cache keys via scripts/ci-test-cache-keys.mjs --github-output'
+			'Expected tests-browser job to compute scoped cache keys via scripts/ci-test-cache-keys.mjs --github-output'
 		);
 	}
 
-	const playwrightCacheMatch = testsSection.match(
+	const playwrightCacheMatch = browserSection.match(
 		/id: playwright-cache\n[ \t]+uses: actions\/cache@[0-9a-f]{40}[^\n]*\n[ \t]+with:\n[ \t]+path: \|\n(?:[ \t]+[^\n]+\n)+?[ \t]+key: ([^\n]+)(?:\n[ \t]+restore-keys: ([^\n]+))?/
 	);
 	if (!playwrightCacheMatch) {
-		violations.push('Expected playwright-cache actions/cache step in tests job');
+		violations.push('Expected playwright-cache actions/cache step in tests-browser job');
 	} else {
 		const actualKey = playwrightCacheMatch[1].trim();
 		const actualRestoreKeys = (playwrightCacheMatch[2] ?? '').trim();
@@ -81,7 +106,7 @@ function collectTestsCacheGuardrailViolations(ciYaml) {
 	}
 
 	if (
-		!testsSection.includes(
+		!browserSection.includes(
 			'mapfile -t playwright_packages < <(node scripts/ci-test-cache-keys.mjs --print-playwright-packages)'
 		)
 	) {
@@ -89,20 +114,30 @@ function collectTestsCacheGuardrailViolations(ciYaml) {
 			'Expected Playwright setup step to load playwright_packages from scripts/ci-test-cache-keys.mjs'
 		);
 	}
-	if (testsSection.includes('rm -rf "$apt_cache_dir"')) {
+	if (browserSection.includes('rm -rf "$apt_cache_dir"')) {
 		violations.push(
 			'Playwright setup step must not delete "$apt_cache_dir" on cache misses (preserves restore-keys .deb files)'
 		);
 	}
-	if (!testsSection.includes('prune_stale_browser_revisions')) {
+	if (!browserSection.includes('prune_stale_browser_revisions')) {
 		violations.push('Expected Playwright setup step to prune stale browser revisions');
 	}
 
-	const supabaseCacheMatch = testsSection.match(
+	if (
+		!/id: test-cache-keys\n[ \t]+run: node scripts\/ci-test-cache-keys\.mjs --github-output/.test(
+			dbSection
+		)
+	) {
+		violations.push(
+			'Expected tests-db job to compute scoped cache keys via scripts/ci-test-cache-keys.mjs --github-output'
+		);
+	}
+
+	const supabaseCacheMatch = dbSection.match(
 		/id: supabase-images-cache\n[ \t]+uses: actions\/cache@[0-9a-f]{40}[^\n]*\n[ \t]+with:\n[ \t]+path: ~\/\.cache\/supabase-docker\/images\.tar\.zst\n[ \t]+key: ([^\n]+)(?:\n[ \t]+restore-keys: ([^\n]+))?/
 	);
 	if (!supabaseCacheMatch) {
-		violations.push('Expected supabase-images-cache actions/cache step in tests job');
+		violations.push('Expected supabase-images-cache actions/cache step in tests-db job');
 	} else {
 		const actualKey = supabaseCacheMatch[1].trim();
 		const actualRestoreKeys = (supabaseCacheMatch[2] ?? '').trim();
@@ -123,14 +158,14 @@ function collectTestsCacheGuardrailViolations(ciYaml) {
 		}
 	}
 
-	const loadStepStart = testsSection.indexOf('- name: Load cached Supabase Docker images');
-	const startStepStart = testsSection.indexOf('- name: Start local Supabase stack');
+	const loadStepStart = dbSection.indexOf('- name: Load cached Supabase Docker images');
+	const startStepStart = dbSection.indexOf('- name: Start local Supabase stack');
 	if (loadStepStart === -1 || startStepStart === -1 || startStepStart <= loadStepStart) {
 		violations.push(
 			'Expected Load cached Supabase Docker images step before Start local Supabase stack'
 		);
 	} else {
-		const loadStepSection = testsSection.slice(loadStepStart, startStepStart);
+		const loadStepSection = dbSection.slice(loadStepStart, startStepStart);
 		if (
 			/if:\s*steps\.supabase-images-cache\.outputs\.cache-hit\s*==\s*'true'/.test(loadStepSection)
 		) {
@@ -153,12 +188,12 @@ function collectTestsCacheGuardrailViolations(ciYaml) {
 		}
 	}
 
-	const saveStepStart = testsSection.indexOf('- name: Save Supabase Docker images');
-	const sqlSuitesStart = testsSection.indexOf('- name: Run Supabase SQL suites');
+	const saveStepStart = dbSection.indexOf('- name: Save Supabase Docker images');
+	const sqlSuitesStart = dbSection.indexOf('- name: Run Supabase SQL suites');
 	if (saveStepStart === -1 || sqlSuitesStart === -1 || sqlSuitesStart <= saveStepStart) {
 		violations.push('Expected Save Supabase Docker images step before Run Supabase SQL suites');
 	} else {
-		const saveStepSection = testsSection.slice(saveStepStart, sqlSuitesStart);
+		const saveStepSection = dbSection.slice(saveStepStart, sqlSuitesStart);
 		if (
 			!saveStepSection.includes('zstd -T0 -3 -f -o "$tmp_archive"') ||
 			!saveStepSection.includes('zstd -t "$tmp_archive"') ||
@@ -190,8 +225,29 @@ function buildCleanTierEnv(overrides = {}) {
 	return { ...nextEnv, ...overrides };
 }
 
-test('partitionTestSuites partitions every server and security test file once into unit, browser, database, and webhook', () => {
+/**
+ * Expands `TEST_SUITE_GLOB` using Node's native globbing (the same glob convention used by
+ * `npm test`), normalized to POSIX separators and sorted deterministically.
+ *
+ * @param {string} rootDir
+ * @returns {string[]}
+ */
+function collectNodeTestGlobSuites(rootDir) {
+	return fs
+		.globSync(TEST_SUITE_GLOB, { cwd: rootDir })
+		.map((filePath) => filePath.split(path.sep).join('/'))
+		.sort();
+}
+
+test('partitionTestSuites partitions every src test file once into unit, browser, database, and webhook', () => {
 	const discovered = discoverTestSuiteFiles(ROOT_DIR);
+	const globSuites = collectNodeTestGlobSuites(ROOT_DIR);
+	assert.deepEqual(
+		discovered,
+		globSuites,
+		`Expected discoverTestSuiteFiles to match every ${TEST_SUITE_GLOB} file matched by npm test`
+	);
+
 	const partitions = partitionTestSuites(ROOT_DIR);
 
 	assert.deepEqual(VALID_TEST_TIERS, ['unit', 'browser', 'database', 'webhook']);
@@ -237,6 +293,57 @@ test('partitionTestSuites partitions every server and security test file once in
 		partitions.unit.includes('src/lib/server/testTierSequencing.test.js'),
 		'Expected testTierSequencing.test.js in unit phase'
 	);
+	assert.ok(
+		partitions.unit.includes('src/lib/groups/membershipFlowModel.test.js'),
+		'Expected membershipFlowModel.test.js in unit phase'
+	);
+});
+
+test('discoverTestSuiteFiles and the npm test glob share the same src/**/*.test.js convention in deterministic POSIX order', (t) => {
+	assert.equal(TEST_SUITE_ROOT, 'src');
+	assert.equal(TEST_SUITE_EXTENSION, '.test.js');
+	assert.equal(TEST_SUITE_GLOB, 'src/**/*.test.js');
+
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'discover-test-suites-'));
+	t.after(() => {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	const filesToCreate = [
+		'src/zRoot.test.js',
+		'src/lib/groups/membershipFlowModel.test.js',
+		'src/lib/server/alpha.test.js',
+		'src/routes/events/nested/beta.test.js',
+		'src/lib/groups/helper.js',
+		'src/lib/groups/ignored.spec.js',
+		'src/lib/groups/ignored.spec.ts',
+		'src/lib/groups/ignored.test.mjs',
+		'src/lib/groups/ignored.test.ts',
+		'src/.hidden/shouldSkip.test.js',
+		'src/lib/.cache/alsoSkip.test.js',
+		'src/.dotfile.test.js',
+		'outside/notInSrc.test.js'
+	];
+
+	for (const relativeFile of filesToCreate) {
+		const absoluteFile = path.join(tempDir, relativeFile);
+		fs.mkdirSync(path.dirname(absoluteFile), { recursive: true });
+		fs.writeFileSync(
+			absoluteFile,
+			"import test from 'node:test';\ntest('ok', () => {});\n",
+			'utf8'
+		);
+	}
+
+	const expectedSuites = [
+		'src/lib/groups/membershipFlowModel.test.js',
+		'src/lib/server/alpha.test.js',
+		'src/routes/events/nested/beta.test.js',
+		'src/zRoot.test.js'
+	];
+
+	assert.deepEqual(discoverTestSuiteFiles(tempDir), expectedSuites);
+	assert.deepEqual(collectNodeTestGlobSuites(tempDir), expectedSuites);
 });
 
 test('classifyTestSuiteSource rejects mixed Playwright and database or webhook suites', () => {
@@ -323,6 +430,115 @@ test('run-test-tier.mjs CLI validates tier names and lists isolated suites deter
 	});
 	assert.equal(databaseList.status, 0, databaseList.stderr);
 	assert.ok(databaseList.stdout.trim().split('\n').length > 0);
+});
+
+test('run-test-tier.mjs deterministically shards suites without overlap and rejects invalid or empty shards', () => {
+	assert.deepEqual(parseShardSpec('1/4'), { index: 1, total: 4 });
+	assert.deepEqual(parseShardSpec('4/4'), { index: 4, total: 4 });
+
+	const parsedArgs = parseTierCliArgs(['browser', '--shard=2/4', '--test-concurrency=1', '--list']);
+	assert.equal(parsedArgs.tier, 'browser');
+	assert.equal(parsedArgs.listOnly, true);
+	assert.deepEqual(parsedArgs.shard, { index: 2, total: 4 });
+	assert.deepEqual(parsedArgs.forwardedNodeTestArgs, ['--test-concurrency=1']);
+
+	const parsedSpaceShard = parseTierCliArgs(['browser', '--shard', '3/4', '--test-concurrency=1']);
+	assert.deepEqual(parsedSpaceShard.shard, { index: 3, total: 4 });
+	assert.deepEqual(parsedSpaceShard.forwardedNodeTestArgs, ['--test-concurrency=1']);
+
+	const allBrowserSuites = partitionTestSuites(ROOT_DIR).browser;
+	assert.ok(
+		allBrowserSuites.length >= 4,
+		'Expected at least 4 browser suites for 4-way CI sharding'
+	);
+
+	const scriptPath = path.join(ROOT_DIR, 'scripts/run-test-tier.mjs');
+	/** @type {string[][]} */
+	const cliShards = [];
+	for (let shardIndex = 1; shardIndex <= 4; shardIndex += 1) {
+		const run = spawnSync(
+			process.execPath,
+			[scriptPath, 'browser', `--shard=${shardIndex}/4`, '--list'],
+			{
+				cwd: ROOT_DIR,
+				encoding: 'utf8',
+				env: buildCleanTierEnv()
+			}
+		);
+		assert.equal(run.status, 0, run.stderr);
+		const listed = run.stdout.trim().split('\n').filter(Boolean);
+		assert.ok(listed.length > 0, `Expected non-empty browser shard ${shardIndex}/4`);
+		assert.deepEqual(listed, selectShardSuites(allBrowserSuites, { index: shardIndex, total: 4 }));
+		cliShards.push(listed);
+	}
+
+	const combinedBrowserShards = cliShards.flat();
+	assert.equal(
+		combinedBrowserShards.length,
+		allBrowserSuites.length,
+		'Expected union of 4 browser shards to match total browser suite count without overlap'
+	);
+	assert.equal(
+		new Set(combinedBrowserShards).size,
+		allBrowserSuites.length,
+		'Expected 4 browser shards to be pairwise disjoint'
+	);
+	assert.deepEqual(
+		[...combinedBrowserShards].sort(),
+		[...allBrowserSuites].sort(),
+		'Expected 4 browser shards to cover every suite in partitionTestSuites().browser exactly once'
+	);
+
+	// Repeated invocation must be deterministic.
+	const repeatedShard2 = spawnSync(
+		process.execPath,
+		[scriptPath, 'browser', '--shard=2/4', '--list'],
+		{
+			cwd: ROOT_DIR,
+			encoding: 'utf8',
+			env: buildCleanTierEnv()
+		}
+	);
+	assert.equal(repeatedShard2.status, 0, repeatedShard2.stderr);
+	assert.deepEqual(repeatedShard2.stdout.trim().split('\n').filter(Boolean), cliShards[1]);
+
+	const webhookTooMany = partitionTestSuites(ROOT_DIR).webhook.length + 1;
+	const browserTooMany = allBrowserSuites.length + 1;
+	const invalidCases = [
+		{ args: ['browser', '--shard=0/4', '--list'], pattern: /Invalid --shard/ },
+		{ args: ['browser', '--shard=-1/4', '--list'], pattern: /Invalid --shard/ },
+		{ args: ['browser', '--shard=1/0', '--list'], pattern: /Invalid --shard/ },
+		{ args: ['browser', '--shard=5/4', '--list'], pattern: /less than or equal to total shards/ },
+		{ args: ['browser', '--shard=abc', '--list'], pattern: /Invalid --shard/ },
+		{ args: ['browser', '--shard=', '--list'], pattern: /Invalid --shard/ },
+		{ args: ['browser', '--shard'], pattern: /Missing value for --shard/ },
+		{
+			args: ['browser', '--shard=1/4', '--shard=2/4', '--list'],
+			pattern: /Duplicate --shard argument/
+		},
+		{
+			args: ['webhook', `--shard=${webhookTooMany}/${webhookTooMany}`, '--list'],
+			pattern: /exceeds available suite count/
+		},
+		{
+			args: ['webhook', `--shard=1/${webhookTooMany}`, '--list'],
+			pattern: /exceeds available suite count/
+		},
+		{
+			args: ['browser', `--shard=${browserTooMany}/${browserTooMany}`, '--list'],
+			pattern: /exceeds available suite count/
+		}
+	];
+
+	for (const testCase of invalidCases) {
+		const res = spawnSync(process.execPath, [scriptPath, ...testCase.args], {
+			cwd: ROOT_DIR,
+			encoding: 'utf8',
+			env: buildCleanTierEnv()
+		});
+		assert.equal(res.status, 1, `Expected invalid args ${JSON.stringify(testCase.args)} to exit 1`);
+		assert.match(res.stderr, testCase.pattern);
+	}
 });
 
 test('resolveTestDatabaseUrl prefers SUPABASE_DB_URL over ACCOUNTING_TEST_DATABASE_URL and validates local hosts', () => {
@@ -475,7 +691,7 @@ test('run-test-tier.mjs bridges SUPABASE_DB_URL to ACCOUNTING_TEST_DATABASE_URL 
 
 test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce isolated test phase sequencing', () => {
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-	assert.equal(pkg.scripts.test, 'node --test src/lib/server/*.test.js src/lib/security/*.test.js');
+	assert.equal(pkg.scripts.test, `node --test '${TEST_SUITE_GLOB}'`);
 	assert.match(
 		pkg.scripts['test:unit'],
 		/^node scripts\/run-test-tier\.mjs unit --test-concurrency=\d+$/
@@ -497,50 +713,102 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	assert.doesNotMatch(webhookWrapper, /src\/lib\/server\/groupAccountingWebhook\.test\.js/);
 
 	const ciYaml = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/ci.yml'), 'utf8');
-	const testsStart = ciYaml.indexOf('\n  tests:\n');
-	const deployStart = ciYaml.indexOf('\n  deploy-farin:\n');
-	assert.notEqual(testsStart, -1, 'Expected tests job in .github/workflows/ci.yml');
-	assert.notEqual(deployStart, -1, 'Expected deploy-farin job in .github/workflows/ci.yml');
-	assert.ok(testsStart < deployStart);
+	const jobSections = extractWorkflowJobSections(ciYaml);
 
-	const testsSection = ciYaml.slice(testsStart, deployStart);
-	assert.match(testsSection, /^ {4}timeout-minutes: 20\s*$/m);
+	const unitJob = jobSections.get('tests-unit');
+	const browserJob = jobSections.get('tests-browser');
+	const dbJob = jobSections.get('tests-db');
+	const testsGateJob = jobSections.get('tests');
+	const deployJob = jobSections.get('deploy-farin');
 
-	const stepsIndex = testsSection.indexOf('\n    steps:\n');
-	assert.notEqual(stepsIndex, -1);
-	const testsJobHeader = testsSection.slice(0, stepsIndex);
+	assert.ok(unitJob, 'Expected tests-unit job in .github/workflows/ci.yml');
+	assert.ok(browserJob, 'Expected tests-browser job in .github/workflows/ci.yml');
+	assert.ok(dbJob, 'Expected tests-db job in .github/workflows/ci.yml');
+	assert.ok(testsGateJob, 'Expected tests gate job in .github/workflows/ci.yml');
+	assert.ok(deployJob, 'Expected deploy-farin job in .github/workflows/ci.yml');
+
+	// tests-unit: runs unit phase only, with no DB URLs.
+	assert.match(unitJob, /^\s+timeout-minutes:\s*\d+\s*$/m);
+	assert.match(unitJob, /run: npm run test:unit/);
 	assert.doesNotMatch(
-		testsJobHeader,
+		unitJob,
 		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
-		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset at the tests job level'
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset in tests-unit'
 	);
 
-	const unitIndex = testsSection.indexOf('run: npm run test:unit');
-	const cacheKeysIndex = testsSection.indexOf('id: test-cache-keys');
-	const playwrightCacheIndex = testsSection.indexOf('id: playwright-cache');
-	const playwrightInstallIndex = testsSection.indexOf(
+	// tests-browser: 4-shard matrix with fail-fast: false, concurrency 1, Playwright cache, no DB URLs.
+	assert.match(browserJob, /^\s+timeout-minutes:\s*\d+\s*$/m);
+	assert.match(
+		browserJob,
+		/^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}shard: \[1, 2, 3, 4\]\s*$/m,
+		'Expected tests-browser to configure 4-shard matrix with strategy.fail-fast: false'
+	);
+	assert.doesNotMatch(
+		browserJob,
+		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset in tests-browser'
+	);
+
+	const browserCacheKeysIndex = browserJob.indexOf('id: test-cache-keys');
+	const playwrightCacheIndex = browserJob.indexOf('id: playwright-cache');
+	const playwrightInstallIndex = browserJob.indexOf(
 		'- name: Ensure Playwright OS dependencies and headless shell'
 	);
-	const browserIndex = testsSection.indexOf('run: npm run test:browser');
-	const supabaseImagesCacheIndex = testsSection.indexOf('id: supabase-images-cache');
-	const supabaseStartIndex = testsSection.indexOf('run: node scripts/test-db.mjs --start-only');
-	const supabaseDiagnosticsIndex = testsSection.indexOf(
+	const browserRunIndex = browserJob.indexOf(
+		'run: node scripts/run-test-tier.mjs browser --shard="${BROWSER_SHARD}/4" --test-concurrency=1'
+	);
+	for (const [label, index] of [
+		['test-cache-keys', browserCacheKeysIndex],
+		['playwright-cache', playwrightCacheIndex],
+		['playwright-install', playwrightInstallIndex],
+		['browser', browserRunIndex]
+	]) {
+		assert.notEqual(index, -1, `Expected ${label} step in tests-browser job`);
+	}
+	assert.ok(
+		browserCacheKeysIndex < playwrightCacheIndex,
+		'cache keys must be computed before Playwright cache'
+	);
+	assert.ok(playwrightCacheIndex < playwrightInstallIndex);
+	assert.ok(
+		playwrightInstallIndex < browserRunIndex,
+		'Playwright setup must precede browser phase'
+	);
+	assert.match(
+		browserJob,
+		/BROWSER_SHARD:\s*\$\{\{\s*matrix\.shard\s*\}\}/,
+		'Expected tests-browser to pass matrix.shard via BROWSER_SHARD env'
+	);
+
+	// tests-db: Supabase Docker cache, diagnostics, SQL suites, integration, webhook, scoped DB URLs.
+	assert.match(dbJob, /^\s+timeout-minutes:\s*\d+\s*$/m);
+	const dbStepsIndex = dbJob.indexOf('\n    steps:\n');
+	assert.notEqual(dbStepsIndex, -1);
+	const dbJobHeader = dbJob.slice(0, dbStepsIndex);
+	assert.doesNotMatch(
+		dbJobHeader,
+		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset at the tests-db job level'
+	);
+
+	const dbCacheKeysIndex = dbJob.indexOf('id: test-cache-keys');
+	const supabaseImagesCacheIndex = dbJob.indexOf('id: supabase-images-cache');
+	const supabaseLoadIndex = dbJob.indexOf('- name: Load cached Supabase Docker images');
+	const supabaseStartIndex = dbJob.indexOf('run: node scripts/test-db.mjs --start-only');
+	const supabaseDiagnosticsIndex = dbJob.indexOf(
 		'- name: Capture local Supabase container diagnostics'
 	);
-	const supabaseSaveImagesIndex = testsSection.indexOf('- name: Save Supabase Docker images');
-	const sqlSuitesIndex = testsSection.indexOf('run: npm run test:db -- --skip-reset');
-	const databaseIndex = testsSection.indexOf('run: npm run test:integration');
-	const webhookIndex = testsSection.indexOf(
+	const supabaseSaveImagesIndex = dbJob.indexOf('- name: Save Supabase Docker images');
+	const sqlSuitesIndex = dbJob.indexOf('run: npm run test:db -- --skip-reset');
+	const databaseIndex = dbJob.indexOf('run: npm run test:integration');
+	const webhookIndex = dbJob.indexOf(
 		'run: node scripts/with-webhook-test-server.mjs node scripts/run-test-tier.mjs webhook --test-concurrency=2'
 	);
 
 	for (const [label, index] of [
-		['unit', unitIndex],
-		['test-cache-keys', cacheKeysIndex],
-		['playwright-cache', playwrightCacheIndex],
-		['playwright-install', playwrightInstallIndex],
-		['browser', browserIndex],
+		['test-cache-keys', dbCacheKeysIndex],
 		['supabase-images-cache', supabaseImagesCacheIndex],
+		['supabase-load-images', supabaseLoadIndex],
 		['supabase-start', supabaseStartIndex],
 		['supabase-diagnostics', supabaseDiagnosticsIndex],
 		['supabase-save-images', supabaseSaveImagesIndex],
@@ -548,21 +816,15 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 		['database', databaseIndex],
 		['webhook', webhookIndex]
 	]) {
-		assert.notEqual(index, -1, `Expected ${label} step in tests job`);
+		assert.notEqual(index, -1, `Expected ${label} step in tests-db job`);
 	}
 
-	assert.ok(unitIndex < cacheKeysIndex, 'unit phase must run before computing CI test cache keys');
 	assert.ok(
-		cacheKeysIndex < playwrightCacheIndex,
-		'cache keys must be computed before Playwright cache'
+		dbCacheKeysIndex < supabaseImagesCacheIndex,
+		'cache keys must be computed before Supabase cache'
 	);
-	assert.ok(playwrightCacheIndex < playwrightInstallIndex);
-	assert.ok(playwrightInstallIndex < browserIndex, 'Playwright setup must precede browser phase');
-	assert.ok(
-		browserIndex < supabaseImagesCacheIndex,
-		'browser phase must finish before Supabase Docker image load/start'
-	);
-	assert.ok(supabaseImagesCacheIndex < supabaseStartIndex);
+	assert.ok(supabaseImagesCacheIndex < supabaseLoadIndex);
+	assert.ok(supabaseLoadIndex < supabaseStartIndex);
 	assert.ok(
 		supabaseStartIndex < supabaseDiagnosticsIndex,
 		'Supabase failure diagnostics step must follow Start local Supabase stack'
@@ -575,10 +837,7 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	assert.ok(sqlSuitesIndex < databaseIndex, 'SQL suites must precede database phase');
 	assert.ok(databaseIndex < webhookIndex, 'database phase must precede webhook phase');
 
-	const supabaseDiagnosticsBlock = testsSection.slice(
-		supabaseDiagnosticsIndex,
-		supabaseSaveImagesIndex
-	);
+	const supabaseDiagnosticsBlock = dbJob.slice(supabaseDiagnosticsIndex, supabaseSaveImagesIndex);
 	assert.match(supabaseDiagnosticsBlock, /^\s+if:\s*failure\(\)\s*$/m);
 	assert.match(
 		supabaseDiagnosticsBlock,
@@ -586,14 +845,13 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	);
 	assert.match(supabaseDiagnosticsBlock, /docker logs\b/);
 
-	const supabaseStepHeaderIndex = testsSection.indexOf('- name: Start local Supabase stack');
+	const supabaseStepHeaderIndex = dbJob.indexOf('- name: Start local Supabase stack');
 	assert.notEqual(supabaseStepHeaderIndex, -1);
-	assert.ok(browserIndex < supabaseStepHeaderIndex);
-	const preSupabaseSection = testsSection.slice(0, supabaseStepHeaderIndex);
+	const preSupabaseSection = dbJob.slice(0, supabaseStepHeaderIndex);
 	assert.doesNotMatch(
 		preSupabaseSection,
 		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
-		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must not be set on unit or browser steps'
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must not be set before Start local Supabase stack'
 	);
 
 	const postSupabaseSteps = [
@@ -604,24 +862,77 @@ test('package.json, with-webhook-test-server.mjs, AGENTS.md, and ci.yml enforce 
 	];
 	for (const stepName of postSupabaseSteps) {
 		const stepHeader = `      - name: ${stepName}`;
-		const stepStart = testsSection.indexOf(stepHeader);
-		assert.notEqual(stepStart, -1, `Expected "${stepName}" step in tests job`);
-		const nextStepStart = testsSection.indexOf('\n      - name: ', stepStart + stepHeader.length);
+		const stepStart = dbJob.indexOf(stepHeader);
+		assert.notEqual(stepStart, -1, `Expected "${stepName}" step in tests-db job`);
+		const nextStepStart = dbJob.indexOf('\n      - name: ', stepStart + stepHeader.length);
 		const stepBlock =
-			nextStepStart === -1
-				? testsSection.slice(stepStart)
-				: testsSection.slice(stepStart, nextStepStart);
+			nextStepStart === -1 ? dbJob.slice(stepStart) : dbJob.slice(stepStart, nextStepStart);
 		assert.match(
 			stepBlock,
 			/^\s{8}env:\n(?:.*\n)*?\s{10}(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL):\s*postgresql:\/\/[^\s]+@(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/[^\s]+/m,
-			`Expected "${stepName}" step in tests job to declare a local PostgreSQL ACCOUNTING_TEST_DATABASE_URL or SUPABASE_DB_URL`
+			`Expected "${stepName}" step in tests-db job to declare a local PostgreSQL ACCOUNTING_TEST_DATABASE_URL or SUPABASE_DB_URL`
 		);
 	}
+
+	// tests gate job: runs always() after [tests-unit, tests-browser, tests-db] and gates deploy-farin.
+	assert.match(testsGateJob, /^ {4}needs: \[tests-unit, tests-browser, tests-db\]\s*$/m);
+	assert.match(testsGateJob, /^ {4}if: always\(\)\s*$/m);
+	assert.doesNotMatch(
+		testsGateJob,
+		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,
+		'ACCOUNTING_TEST_DATABASE_URL and SUPABASE_DB_URL must be unset in tests gate job'
+	);
+	assert.match(testsGateJob, /TESTS_UNIT_RESULT:\s*\$\{\{\s*needs\.tests-unit\.result\s*\}\}/);
+	assert.match(
+		testsGateJob,
+		/TESTS_BROWSER_RESULT:\s*\$\{\{\s*needs\.tests-browser\.result\s*\}\}/
+	);
+	assert.match(testsGateJob, /TESTS_DB_RESULT:\s*\$\{\{\s*needs\.tests-db\.result\s*\}\}/);
+
+	// Execute the gate script directly to verify pass/fail behavior across upstream job outcomes.
+	const gateScriptMatch = testsGateJob.match(/run: \|\n((?: {10}.*\n?)+)/);
+	assert.ok(gateScriptMatch, 'Expected bash run block in tests gate job');
+	const gateScript = gateScriptMatch[1].replace(/^ {10}/gm, '');
+
+	const allSuccess = spawnSync('bash', ['-euo', 'pipefail', '-c', gateScript], {
+		encoding: 'utf8',
+		env: {
+			...process.env,
+			TESTS_UNIT_RESULT: 'success',
+			TESTS_BROWSER_RESULT: 'success',
+			TESTS_DB_RESULT: 'success'
+		}
+	});
+	assert.equal(allSuccess.status, 0, allSuccess.stderr);
+
+	for (const failingEnv of [
+		{ TESTS_UNIT_RESULT: 'success', TESTS_BROWSER_RESULT: 'failure', TESTS_DB_RESULT: 'success' },
+		{ TESTS_UNIT_RESULT: 'failure', TESTS_BROWSER_RESULT: 'success', TESTS_DB_RESULT: 'success' },
+		{ TESTS_UNIT_RESULT: 'success', TESTS_BROWSER_RESULT: 'success', TESTS_DB_RESULT: 'cancelled' },
+		{ TESTS_UNIT_RESULT: 'skipped', TESTS_BROWSER_RESULT: 'success', TESTS_DB_RESULT: 'success' }
+	]) {
+		const gateRun = spawnSync('bash', ['-euo', 'pipefail', '-c', gateScript], {
+			encoding: 'utf8',
+			env: { ...process.env, ...failingEnv }
+		});
+		assert.equal(
+			gateRun.status,
+			1,
+			`Expected tests gate script to fail for ${JSON.stringify(failingEnv)}`
+		);
+	}
+
+	assert.match(deployJob, /^ {4}needs: \[verify, build, tests\]\s*$/m);
 
 	const agentsDoc = fs.readFileSync(path.join(ROOT_DIR, 'AGENTS.md'), 'utf8');
 	assert.match(agentsDoc, /npm run test:unit/);
 	assert.match(agentsDoc, /npm run test:browser/);
 	assert.match(agentsDoc, /npm run test:integration/);
+	assert.match(agentsDoc, /tests-unit/);
+	assert.match(agentsDoc, /tests-browser/);
+	assert.match(agentsDoc, /tests-db/);
+	assert.match(agentsDoc, /27614384/);
+	assert.match(agentsDoc, /--shard=/);
 });
 
 test('CI tests job enforces scoped Playwright and Supabase cache keys, restore-keys, and archive integrity checks', () => {

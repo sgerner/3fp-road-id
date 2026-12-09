@@ -1,36 +1,48 @@
 <script>
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
 
-	/** @type {Record<string, any>} */
-	export let eventDetails;
-	/** @type {any[]} */
-	export let eventTypeOptions = [];
-	/** @type {any[]} */
-	export let statusOptions = [];
-	/** @type {string[]} */
-	export let timezoneOptions = [];
-	/** @type {any[]} */
-	export let hostGroups = [];
-	export let initialHostGroupId = '';
-	export let sponsorshipGroupId = '';
-	export let sponsorshipMessage = '';
-	/** @type {any} */
-	export let activeSponsorshipRequest = null;
-	export let eventId = '';
-	export let showStatusField = false;
-	export let currentEventTypeDescription = '';
-	/** @type {(patch: Record<string, any>) => any} */
-	export let onEventDetailsChange = () => {};
-	/** @type {() => any} */
-	export let onTimezoneManualChange = () => {};
-	/** @type {(groupId: string, options?: Record<string, any>) => any} */
-	export let onHostGroupChange = () => {};
-	/** @type {(payload: { groupId: string, message: string }) => any} */
-	export let onSponsorshipChange = () => {};
-	/** @type {(request: any) => any} */
-	export let onActiveSponsorshipRequestChange = () => {};
-	/** @type {(group: any) => any} */
-	export let onGroupClaimed = () => {};
+	/**
+	 * @type {{
+	 *   eventDetails: Record<string, any>,
+	 *   eventTypeOptions?: any[],
+	 *   statusOptions?: any[],
+	 *   timezoneOptions?: string[],
+	 *   hostGroups?: any[],
+	 *   initialHostGroupId?: string,
+	 *   sponsorshipGroupId?: string,
+	 *   sponsorshipMessage?: string,
+	 *   activeSponsorshipRequest?: any,
+	 *   eventId?: string,
+	 *   showStatusField?: boolean,
+	 *   currentEventTypeDescription?: string,
+	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
+	 *   onTimezoneManualChange?: () => any,
+	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
+	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
+	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
+	 *   onGroupClaimed?: (group: any) => any
+	 * }}
+	 */
+	let {
+		eventDetails,
+		eventTypeOptions = [],
+		statusOptions = [],
+		timezoneOptions = [],
+		hostGroups = [],
+		initialHostGroupId = '',
+		sponsorshipGroupId = '',
+		sponsorshipMessage = '',
+		activeSponsorshipRequest = null,
+		eventId = '',
+		showStatusField = false,
+		currentEventTypeDescription = '',
+		onEventDetailsChange = () => {},
+		onTimezoneManualChange = () => {},
+		onHostGroupChange = () => {},
+		onSponsorshipChange = () => {},
+		onActiveSponsorshipRequestChange = () => {},
+		onGroupClaimed = () => {}
+	} = $props();
 </script>
 
 <div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">

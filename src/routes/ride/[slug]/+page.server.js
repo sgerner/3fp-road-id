@@ -10,7 +10,7 @@ import {
 	verifyPendingSponsorshipPreview
 } from '#lib/server/eventSponsorships';
 
-export const load = async ({ params, cookies, setHeaders }) => {
+export const load = async ({ params, cookies, setHeaders, url }) => {
 	let privateNoStoreApplied = false;
 	const markPrivateNoStore = () => {
 		if (!privateNoStoreApplied) {
@@ -18,6 +18,9 @@ export const load = async ({ params, cookies, setHeaders }) => {
 			privateNoStoreApplied = true;
 		}
 	};
+
+	const rawOccurrenceId = url?.searchParams?.get('occurrenceId');
+	const initialOccurrenceId = rawOccurrenceId ? rawOccurrenceId.trim() || null : null;
 
 	const { supabase, user } = await getActivityClient(cookies);
 	if (user?.id) markPrivateNoStore();
@@ -42,6 +45,7 @@ export const load = async ({ params, cookies, setHeaders }) => {
 				includeTemplates: false,
 				includePrivateProfiles: false,
 				includePrivateRsvps: false,
+				includeSeriesSiblings: false,
 				rsvpViewerId: undefined
 			}).catch((err) => {
 				console.error('Unable to load sponsorship preview ride', err);
@@ -52,6 +56,7 @@ export const load = async ({ params, cookies, setHeaders }) => {
 				markPrivateNoStore();
 				return {
 					ride: previewRide,
+					initialOccurrenceId,
 					currentUser: user ?? null,
 					canManage: false,
 					isSponsorshipPreview: true,
@@ -69,6 +74,7 @@ export const load = async ({ params, cookies, setHeaders }) => {
 
 	return {
 		ride,
+		initialOccurrenceId,
 		currentUser: user ?? null,
 		canManage: ride.canManageRsvps,
 		isSponsorshipPreview: false,

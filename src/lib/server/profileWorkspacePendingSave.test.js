@@ -849,3 +849,221 @@ test('/profile reconciles digital QR issuance while the profile has unsaved iden
 		await browser.close();
 	}
 });
+
+test('/profile readiness tiles navigate to target sections, Enter submits all peer save forms without breaking chips/claim, and unsaved banner Save now persists', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+	assert.ok(sharedHarness, 'Expected shared profile test harness');
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 960 } });
+		const page = await context.newPage();
+		/** @type {Array<Record<string, any>>} */
+		const putBodies = [];
+		/** @type {Array<Record<string, any>>} */
+		const claimBodies = [];
+
+		await page.route('**/api/profile', async (route) => {
+			if (route.request().method() !== 'PUT') return route.continue();
+			const body = route.request().postDataJSON();
+			putBodies.push(body);
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					profile: {
+						user_id: '00000000-0000-4000-8000-000000000197',
+						full_name: body.full_name,
+						phone: body.phone,
+						avatar_url: body.avatar_url,
+						bio: body.bio
+					},
+					context: {
+						location: body.location,
+						home_location: { label: 'Tempe, AZ' },
+						interests: body.interests,
+						recommendation_focus: body.recommendation_focus
+					},
+					smsPreferences: {
+						phone: body.sms?.phone || body.phone || '+14805550101',
+						status: 'active',
+						ride_reminders: body.sms?.ride_reminders === true,
+						volunteer_reminders: body.sms?.volunteer_reminders === true,
+						admin_messages: body.sms?.admin_messages === true,
+						bike_valet_messages: body.sms?.bike_valet_messages === true
+					},
+					hasSmsSubscription: true,
+					roadIdProfile: {
+						user_id: '00000000-0000-4000-8000-000000000197',
+						full_name: body.safety?.full_name ?? body.full_name,
+						phone: body.safety?.phone ?? body.phone,
+						blood_type: body.safety?.blood_type ?? 'O+',
+						allergies: body.safety?.allergies ?? 'None known',
+						medication: body.safety?.medication ?? 'None known'
+					},
+					emergencyContacts: (body.safety?.emergency_contacts ?? []).map((contact, idx) => ({
+						id: contact.id ?? 200 + idx,
+						...contact
+					}))
+				})
+			});
+		});
+
+		await page.route('**/api/v1/road-id-profile/codes', async (route) => {
+			const body = route.request().postDataJSON();
+			claimBodies.push(body);
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					code: body.code,
+					linkedCodes: [
+						{ code: 'BAND197', created_at: '2026-11-29T00:00:00.000Z' },
+						{ code: body.code, created_at: '2026-12-08T00:00:00.000Z' }
+					]
+				})
+			});
+		});
+
+		const fixtureId = sharedHarness.registerFixture(buildProfilePageFixture());
+		await page.goto(`${sharedHarness.baseUrl}/__test/profile?id=${fixtureId}`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+		// No stale hero jump link or Section 01 copy
+		assert.equal(await page.locator('a[href="#road-id"]').count(), 0);
+		assert.equal(await page.getByText('Section 01').count(), 0);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/profile-tab-desktop.png' });
+		}
+
+		// 1. Interactive readiness tiles switch tabs and focus target sections
+		const tileMappings = [
+			['medical', 'panel-road-id', 'road-id-medical'],
+			['contacts', 'panel-road-id', 'road-id-contacts'],
+			['bracelets', 'panel-road-id', 'road-id-bracelets'],
+			['discovery', 'panel-profile', 'essentials-heading']
+		];
+		for (const [pillar, panelId, targetId] of tileMappings) {
+			await page.locator(`button[data-readiness-pillar="${pillar}"]`).click();
+			await page.waitForFunction(
+				({ pId, tId }) => {
+					const panel = document.getElementById(pId);
+					return Boolean(panel && !panel.hidden && document.activeElement?.id === tId);
+				},
+				{ pId: panelId, tId: targetId }
+			);
+		}
+
+		// 2. Custom interest chip Enter adds chip without submitting saveProfile
+		const customInterestInput = page.getByLabel('Custom interest');
+		await customInterestInput.fill('Bike camping');
+		await customInterestInput.press('Enter');
+		assert.equal(putBodies.length, 0);
+		assert.equal(await page.getByText('Bike camping').isVisible(), true);
+
+		// 3. Enter inside Profile tab input submits saveProfile
+		const fullNameInput = page.locator('#profile-full-name');
+		await fullNameInput.fill('Maya Chen Enter');
+		await fullNameInput.press('Enter');
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.getElementById('profile-sticky-save-bar')
+					?.textContent?.includes('Emergency ID saved.')
+			)
+		);
+		assert.equal(putBodies.length, 1);
+		assert.equal(putBodies[0].full_name, 'Maya Chen Enter');
+
+		// 4. SMS tab inline "Edit in Profile tab" link + Enter inside SMS input submits saveProfile
+		await page.locator('#tab-sms').click();
+		const smsSwitch = page.locator('#sms-separate-phone-switch');
+		await smsSwitch.click();
+		const smsPhoneInput = page.locator('#sms-mobile-phone');
+		await smsPhoneInput.fill('(480) 555-0144');
+		await smsPhoneInput.press('Enter');
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.getElementById('profile-sticky-save-bar')
+					?.textContent?.includes('Emergency ID saved.')
+			)
+		);
+		assert.equal(putBodies.length, 2);
+
+		// 5. Emergency ID tab: chip inputs add without saving, Save now in unsaved banner saves directly,
+		//    Enter in Medical Details & Emergency Contacts submits saveProfile, and Enter in claim input claims bracelet
+		await page.locator('#tab-road-id').click();
+		const customAllergy = page.getByLabel('Custom allergy');
+		await customAllergy.fill('Bee stings');
+		await customAllergy.press('Enter');
+		assert.equal(putBodies.length, 2);
+		assert.equal(await page.locator('#road-id-medical').getByText('Bee stings').isVisible(), true);
+
+		const unsavedBanner = page.getByTestId('emergency-id-unsaved-banner');
+		assert.equal(await unsavedBanner.isVisible(), true);
+		assert.equal(await unsavedBanner.getByRole('button', { name: 'Save now' }).isVisible(), true);
+		assert.equal(await unsavedBanner.getByText('Jump to Save').count(), 0);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.setViewportSize({ width: 1280, height: 1080 });
+			await page.evaluate(() => window.scrollTo(0, 0));
+			await page.screenshot({ path: '/tmp/profile-road-id-desktop.png' });
+			await page.setViewportSize({ width: 1280, height: 960 });
+		}
+
+		await unsavedBanner.getByRole('button', { name: 'Save now' }).click();
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.getElementById('profile-sticky-save-bar')
+					?.textContent?.includes('Emergency ID saved.')
+			)
+		);
+		assert.equal(putBodies.length, 3);
+
+		// Medical Details form Enter submission
+		await page.locator('#emergency-identity-override-switch').click();
+		const overrideName = page.locator('#emergency-override-name');
+		await overrideName.fill('Maya L. Chen');
+		await overrideName.press('Enter');
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.getElementById('profile-sticky-save-bar')
+					?.textContent?.includes('Emergency ID saved.')
+			)
+		);
+		assert.equal(putBodies.length, 4);
+
+		// Emergency Contacts form Enter submission
+		const contactName = page.locator('#emergency-contact-0-name');
+		await contactName.fill('Jordan Chen Updated');
+		await contactName.press('Enter');
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.getElementById('profile-sticky-save-bar')
+					?.textContent?.includes('Emergency ID saved.')
+			)
+		);
+		assert.equal(putBodies.length, 5);
+		assert.equal(putBodies[4].safety.emergency_contacts[0].contact_name, 'Jordan Chen Updated');
+
+		// Bracelet claim form Enter submission triggers claim endpoint, not saveProfile
+		const claimInput = page.locator('#claim-bracelet-code');
+		await claimInput.fill('XYZ98765');
+		await claimInput.press('Enter');
+		await page.waitForFunction(() => Boolean(document.body.textContent?.includes('XYZ98765')));
+		assert.equal(claimBodies.length, 1);
+		assert.equal(claimBodies[0].code, 'XYZ98765');
+		assert.equal(putBodies.length, 5);
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});

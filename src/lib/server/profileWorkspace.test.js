@@ -1449,10 +1449,66 @@ test('/profile Svelte template mounts one sticky save bar, removes legacy save/c
 	const ast = parse(source, { modern: true });
 	assert.ok(ast.fragment);
 
-	// Sticky primary save bar and single saveProfile button
+	// Sticky primary save bar and direct Save now button inside unsaved Emergency ID banner
 	assert.match(source, /id="profile-sticky-save-bar"/);
 	assert.match(source, /id="profile-unified-save-button"/);
-	assert.equal((source.match(/onclick=\{saveProfile\}/g) || []).length, 1);
+	assert.equal((source.match(/onclick=\{saveProfile\}/g) || []).length, 2);
+
+	// Stale linear numerals, Section 01 copy, duplicate hero jump link, and Jump to Save removed
+	assert.doesNotMatch(source, /Section 01/);
+	assert.doesNotMatch(
+		source,
+		/Jump to Emergency ID &amp; Bracelets|Jump to Emergency ID & Bracelets/
+	);
+	assert.doesNotMatch(source, /Jump to Save/);
+	assert.doesNotMatch(source, /04 · Optional notifications/);
+	assert.doesNotMatch(source, />\s*0[1235]\s*</);
+
+	// Interactive readiness tiles map to target tabs and section anchors
+	assert.match(
+		source,
+		/discovery:\s*\{\s*tab:\s*'profile',\s*scrollToId:\s*'essentials-heading'\s*\}/
+	);
+	assert.match(source, /medical:\s*\{\s*tab:\s*'road-id',\s*scrollToId:\s*'road-id-medical'\s*\}/);
+	assert.match(
+		source,
+		/contacts:\s*\{\s*tab:\s*'road-id',\s*scrollToId:\s*'road-id-contacts'\s*\}/
+	);
+	assert.match(
+		source,
+		/bracelets:\s*\{\s*tab:\s*'road-id',\s*scrollToId:\s*'road-id-bracelets'\s*\}/
+	);
+	assert.match(source, /<button[\s\S]*?data-readiness-pillar=\{pillar\.key\}/);
+	assert.match(source, /id="essentials-heading"/);
+	assert.match(source, /id="road-id-medical"/);
+	assert.match(source, /id="road-id-contacts"/);
+	assert.match(source, /id="road-id-bracelets"/);
+
+	// Four peer saveProfile forms with sr-only submit buttons and separate sibling bracelet claim form
+	assert.equal((source.match(/onsubmit=\{saveProfile\}/g) || []).length, 4);
+	assert.equal((source.match(/<button type="submit" class="sr-only"/g) || []).length, 4);
+	assert.equal((source.match(/onsubmit=\{handleClaimBracelet\}/g) || []).length, 1);
+
+	// Verify AST has zero nested <form> elements
+	const countNestedForms = (node, insideForm = false) => {
+		if (!node || typeof node !== 'object') return 0;
+		const isForm = node.type === 'RegularElement' && node.name === 'form';
+		let nested = isForm && insideForm ? 1 : 0;
+		const nextInside = insideForm || isForm;
+		for (const value of Object.values(node)) {
+			if (Array.isArray(value)) {
+				for (const child of value) nested += countNestedForms(child, nextInside);
+			} else if (value && typeof value === 'object' && typeof value.type === 'string') {
+				nested += countNestedForms(value, nextInside);
+			}
+		}
+		return nested;
+	};
+	assert.equal(
+		countNestedForms(ast.fragment),
+		0,
+		'Profile workspace must not nest <form> elements'
+	);
 
 	// Legacy competing save buttons, copy buttons, and comma-separated medical inputs removed
 	assert.doesNotMatch(source, /Save profile &amp; SMS|Save profile & SMS/i);
@@ -2036,6 +2092,7 @@ test('validateUnifiedProfileForm returns exact targetFieldId for every invalid f
 	const badPrimaryPhone = validateUnifiedProfileForm({ phone: '123' });
 	assert.equal(badPrimaryPhone.ok, false);
 	if (!badPrimaryPhone.ok) {
+		assert.equal(badPrimaryPhone.error, 'Enter a valid phone number on the Profile tab.');
 		assert.equal(badPrimaryPhone.targetTab, 'profile');
 		assert.equal(badPrimaryPhone.targetFieldId, 'profile-phone');
 	}

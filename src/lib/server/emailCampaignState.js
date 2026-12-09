@@ -71,7 +71,12 @@ export async function claimEmailCampaign({
 		.eq('status', expectedStatus)
 		.select('id')
 		.maybeSingle();
-	if (error) throw new CampaignNotClaimedError(error.message);
+	if (error) {
+		if (error.code === '22023' || error.code === '23503') {
+			throw new Error(error.message);
+		}
+		throw new CampaignNotClaimedError(error.message);
+	}
 	if (!data) throw new CampaignNotClaimedError('This campaign is already being processed.');
 	return data;
 }

@@ -450,6 +450,9 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(ciYaml, /^ {2}verify:\s*$/m);
 	assert.match(ciYaml, /^ {2}build:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-unit:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-browser:\s*$/m);
+	assert.match(ciYaml, /^ {2}tests-db:\s*$/m);
 	assert.match(ciYaml, /^ {2}tests:\s*$/m);
 
 	const jobsSectionIndex = ciYaml.indexOf('\njobs:\n');
@@ -461,7 +464,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		jobSections.set(match[1], match[2]);
 	}
 
-	for (const ciJobName of ['verify', 'build', 'tests']) {
+	for (const ciJobName of ['verify', 'build', 'tests-unit', 'tests-browser', 'tests-db', 'tests']) {
 		const jobSection = jobSections.get(ciJobName);
 		assert.ok(jobSection, `Expected ${ciJobName} job in .github/workflows/ci.yml`);
 		assert.doesNotMatch(
@@ -493,7 +496,14 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 		`Expected all .github/workflows/ci.yml actions to be pinned and all actions/checkout steps to set persist-credentials: false:\n${workflowActionViolations.join('\n')}`
 	);
 
-	for (const jobName of ['verify', 'build', 'tests', 'deploy-farin']) {
+	for (const jobName of [
+		'verify',
+		'build',
+		'tests-unit',
+		'tests-browser',
+		'tests-db',
+		'deploy-farin'
+	]) {
 		const section = jobSections.get(jobName);
 		assert.ok(section, `Expected ${jobName} job section in .github/workflows/ci.yml`);
 		assert.match(

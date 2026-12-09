@@ -81,10 +81,8 @@
 		normalizeInviteTtlMinutes
 	} from '#lib/groups/ownerInviteHint';
 	import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks';
-	import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
 	import BrandInstagram from '#lib/icons/BrandInstagram.svelte';
-	import BrandMastodon from '#lib/icons/BrandMastodon.svelte';
 	import BrandStrava from '#lib/icons/BrandStrava.svelte';
 	import BrandTikTok from '#lib/icons/BrandTikTok.svelte';
 	import BrandX from '#lib/icons/BrandX.svelte';
@@ -2258,6 +2256,14 @@
 						{showPreview ? 'Hide Live Preview' : 'Show Live Preview'}
 					{/if}
 				</button>
+				{#if canShowLivePreview}
+					<a
+						href="#presence-live-preview"
+						class="btn btn-sm border-primary-500/60 bg-surface-950 text-primary-300 hover:bg-surface-800 border 2xl:hidden"
+					>
+						Jump to live preview
+					</a>
+				{/if}
 			{/snippet}
 		</ManageCardHeader>
 	</header>
@@ -2372,7 +2378,8 @@
 					{#each websiteViews as view}
 						{@const ViewIcon = view.icon}
 						<RovingTab
-							class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 {activeView === view.id
+							class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {activeView ===
+							view.id
 								? 'preset-filled-primary-500 text-surface-950 font-bold'
 								: 'border-surface-800 bg-surface-950 text-surface-200 hover:bg-surface-800 border'}"
 							id={`presence-view-${view.id}`}
@@ -2395,25 +2402,6 @@
 			? '2xl:grid-cols-[minmax(0,1fr)_minmax(34rem,0.9fr)]'
 			: ''}"
 	>
-		{#if canShowLivePreview}
-			<LandmarkAside
-				ariaLabel="Published presence preview"
-				class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last"
-			>
-				<GroupSitePreview
-					bind:mode={previewMode}
-					directorySrc={directoryPreviewSrc}
-					directoryLiveUrl={data.directoryUrl}
-					websiteSrc={websitePreviewSrc}
-					websiteLiveUrl={data.liveUrl}
-					title={liveGroupDraft.name || data.group.name}
-					{dirty}
-					isPublished={isGroupPublished}
-					isFlagship={isFlagshipGroup}
-				/>
-			</LandmarkAside>
-		{/if}
-
 		<div class="grid min-w-0 gap-5">
 			<TabPanelShell
 				panelId="presence-panel-profile"
@@ -2583,7 +2571,7 @@
 									/>
 									<button
 										type="button"
-										class="bg-surface-950/80 hover:bg-error-500 absolute top-1 right-1 p-0.5 text-white"
+										class="bg-surface-950/80 hover:bg-error-500 absolute top-1 right-1 inline-flex items-center justify-center p-0.5 text-white pointer-coarse:h-11 pointer-coarse:w-11"
 										aria-label="Remove logo"
 										onclick={() => removeImage('logo')}
 									>
@@ -2994,7 +2982,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Group Types</p>
 							<div class="flex flex-col gap-2">
 								{#each data.group_types as gt}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3012,7 +3000,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Audience Focus</p>
 							<div class="flex flex-col gap-2">
 								{#each data.audience_focuses as af}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3030,7 +3018,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Riding Disciplines</p>
 							<div class="flex flex-col gap-2">
 								{#each data.riding_disciplines as rd}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -3052,7 +3040,7 @@
 							<p class="text-surface-100 mb-2 text-sm font-semibold">Skill Levels</p>
 							<div class="flex flex-col gap-2">
 								{#each data.skill_levels as sl}
-									<label class="flex cursor-pointer items-center gap-2 text-sm">
+									<label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
 										<input
 											type="checkbox"
 											class="checkbox"
@@ -4234,6 +4222,27 @@
 				</ManageActionRow>
 			</div>
 		</div>
+
+		{#if canShowLivePreview}
+			<LandmarkAside
+				id="presence-live-preview"
+				tabindex={-1}
+				ariaLabel="Published presence preview"
+				class="min-w-0 scroll-mt-24 2xl:sticky 2xl:top-24"
+			>
+				<GroupSitePreview
+					bind:mode={previewMode}
+					directorySrc={directoryPreviewSrc}
+					directoryLiveUrl={data.directoryUrl}
+					websiteSrc={websitePreviewSrc}
+					websiteLiveUrl={data.liveUrl}
+					title={liveGroupDraft.name || data.group.name}
+					{dirty}
+					isPublished={isGroupPublished}
+					isFlagship={isFlagshipGroup}
+				/>
+			</LandmarkAside>
+		{/if}
 	</div>
 </div>
 

@@ -60,7 +60,7 @@ export async function listGroupSocialAccounts(supabase, groupId, { includeTokens
 	if (includeTokens) {
 		select += ',access_token_encrypted,refresh_token_encrypted';
 	}
-	const { data, error, count } = await supabase
+	const { data, error } = await supabase
 		.from('group_social_accounts')
 		.select(select)
 		.eq('group_id', groupId)

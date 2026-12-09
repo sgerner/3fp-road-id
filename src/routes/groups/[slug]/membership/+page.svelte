@@ -277,6 +277,7 @@
 				: ''
 	);
 	let preparingPayment = $state(false);
+	let paymentPrepareError = $state('');
 	let paymentFormReady = $state(false);
 	let paymentFormComplete = $state(false);
 	let paymentIntentId = $state('');
@@ -915,6 +916,7 @@
 		forceUpgradeCheckout = false;
 		teardownPaymentElement();
 		preparedPaymentSignature = '';
+		paymentPrepareError = '';
 		const target =
 			activatedMembership ||
 			(data?.my_memberships || []).find((entry) =>
@@ -931,6 +933,7 @@
 
 	function resetRedirectCheckoutBlock() {
 		redirectSuppressAutoPrepare = false;
+		paymentPrepareError = '';
 		if (redirectState === 'failed') {
 			redirectState = '';
 		}
@@ -1078,6 +1081,7 @@
 		if (paymentFormReady && preparedPaymentSignature === nextSignature) return true;
 
 		preparingPayment = true;
+		paymentPrepareError = '';
 		if (!quiet) setFeedback();
 		try {
 			teardownPaymentElement();
@@ -1144,7 +1148,9 @@
 			return true;
 		} catch (paymentError) {
 			teardownPaymentElement();
-			if (!quiet) setFeedback('', paymentError?.message || 'Unable to prepare payment form.');
+			const errorMessage = paymentError?.message || 'Unable to prepare payment form.';
+			paymentPrepareError = errorMessage;
+			if (!quiet) setFeedback('', errorMessage);
 			return false;
 		} finally {
 			preparingPayment = false;
@@ -1218,10 +1224,6 @@
 			setFeedback('', 'Payments are temporarily unavailable. This group needs to connect Stripe.');
 			return;
 		}
-		if (!paymentFormComplete) {
-			setFeedback('', 'Complete the card details before continuing.');
-			return;
-		}
 
 		try {
 			busy = true;
@@ -1229,6 +1231,11 @@
 			if (!paymentFormReady || preparedPaymentSignature !== buildPaymentSignature()) {
 				const prepared = await prepareInlinePaymentElement({ quiet: false });
 				if (!prepared) return;
+				if (!paymentFormComplete) return;
+			}
+			if (!paymentFormComplete) {
+				setFeedback('', 'Complete the card details before continuing.');
+				return;
 			}
 			if (!stripe || !elements) {
 				throw new Error('Stripe payment form is not ready yet.');
@@ -1303,6 +1310,47 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	/**
+	 * @type {Record<
+	 * 	string,
+	 * 	{
+	 * 		type: import('svelte/elements').HTMLInputTypeAttribute;
+	 * 		placeholder?: string;
+	 * 		inputmode?: import('svelte/elements').HTMLAttributes<HTMLInputElement>['inputmode'];
+	 * 		autocomplete?: import('svelte/elements').FullAutoFill;
+	 * 	}
+	 * >}
+	 */
+	const CUSTOM_FIELD_INPUT_CONFIG = {
+		number: { type: 'number', placeholder: '0' },
+		date: { type: 'date' },
+		email: { type: 'email', placeholder: 'email@example.com' },
+		phone: {
+			type: 'tel',
+			inputmode: 'tel',
+			autocomplete: 'tel',
+			placeholder: '(555) 123-4567'
+		},
+		text: { type: 'text', placeholder: 'Enter your answer...' }
+	};
+
+	function setCustomFieldAnswer(fieldId, value) {
+		answers = { ...answers, [fieldId]: value };
+	}
+
+	function getCustomFieldControlAttrs(field, { labelledBySuffix = '' } = {}) {
+		const labelId = `custom-field-label-${field.id}`;
+		return {
+			id: `custom-field-${field.id}`,
+			'aria-labelledby': labelledBySuffix ? `${labelId} ${labelledBySuffix}` : labelId,
+			'aria-describedby': field.help_text ? `custom-field-help-${field.id}` : undefined
+		};
+	}
+
+	function getCustomFieldInputConfig(fieldType) {
+		return CUSTOM_FIELD_INPUT_CONFIG[fieldType] || CUSTOM_FIELD_INPUT_CONFIG.text;
 	}
 
 	function toggleMultiOption(fieldId, optionValue, checked) {
@@ -1809,22 +1857,26 @@
 		if (hasRedirectParams || redirectState === 'processing' || redirectSuppressAutoPrepare) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		if (!shouldShowInlinePayment || !paymentElementHost) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		if (selectedTierBlockedByStripe || customAmountInvalidForPaid) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			paymentPrepareError = '';
 			return;
 		}
 		const targetSignature = buildPaymentSignature();
 		if (paymentFormReady && preparedPaymentSignature === targetSignature) {
 			return;
 		}
+		paymentPrepareError = '';
 		const profileError = validateProfilePayload(buildProfilePayload(), { requireFullName: true });
 		if (profileError) {
 			return;
@@ -1905,7 +1957,22 @@
 						Try Another Payment Method
 					</button>
 				</div>
-			{:else if !preparingPayment && !paymentFormReady}
+			{:else if paymentPrepareError && !preparingPayment && !paymentFormReady}
+				<div class="stripe-error" role="alert">
+					<div class="stripe-error-message">
+						<IconAlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{paymentPrepareError}</span>
+					</div>
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500 whitespace-normal"
+						disabled={preparingPayment}
+						onclick={() => prepareInlinePaymentElement({ quiet: false })}
+					>
+						Retry Payment Setup
+					</button>
+				</div>
+			{:else if !redirectSuppressAutoPrepare && !preparingPayment && !paymentFormReady}
 				<p class="stripe-loading">Payment form will appear once details are complete.</p>
 			{/if}
 		</div>
@@ -2112,6 +2179,86 @@
 			</div>
 		{/each}
 	</div>
+{/snippet}
+
+{#snippet membershipHistorySection()}
+	{#if myMemberships.length > 0}
+		<section class="history-section" in:fade={{ duration: 400, delay: 200 }}>
+			<div class="card-accent-bar"></div>
+			<div class="section-header">
+				<div class="section-icon-ring small">
+					<IconClock class="h-4 w-4 text-white" />
+				</div>
+				<h2 class="section-title">Membership History</h2>
+			</div>
+			<div class="history-list">
+				{#each myMemberships as membership (membership.id)}
+					{@const tier = tiers.find((t) => t.id === membership.tier_id)}
+					<div class="history-item">
+						<div class="history-icon">
+							<IconUser class="h-4 w-4" />
+						</div>
+						<div class="history-content">
+							<div class="history-title">
+								<span class="history-tier">{tier?.name || 'Membership'}</span>
+								<span class="status-chip {membership.status}">{membership.status}</span>
+							</div>
+							<div class="history-meta">
+								<span>{getMembershipTierSummary(tier, membership)}</span>
+								{#if membership.started_at}
+									<span
+										>Started {new Date(membership.started_at).toLocaleDateString(undefined, {
+											month: 'short',
+											day: 'numeric',
+											year: 'numeric'
+										})}</span
+									>
+								{/if}
+							</div>
+						</div>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/if}
+{/snippet}
+
+{#snippet applicationHistorySection()}
+	{#if currentUserId && myApplications.length > 0}
+		<section class="history-section" in:fade={{ duration: 400, delay: 300 }}>
+			<div class="card-accent-bar"></div>
+			<div class="section-header">
+				<div class="section-icon-ring small">
+					<IconClock class="h-4 w-4 text-white" />
+				</div>
+				<h2 class="section-title">Application History</h2>
+			</div>
+			<div class="history-list">
+				{#each myApplications as app (app.id)}
+					<div class="history-item">
+						<div class="history-icon">
+							<IconSend class="h-4 w-4" />
+						</div>
+						<div class="history-content">
+							<div class="history-title">
+								<span>Application Submitted</span>
+								<span class="status-chip {app.status}">{app.status}</span>
+							</div>
+							<div class="history-meta">
+								<span
+									>{new Date(app.submitted_at).toLocaleDateString(undefined, {
+										month: 'short',
+										day: 'numeric',
+										year: 'numeric'
+									})}</span
+								>
+							</div>
+						</div>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/if}
 {/snippet}
 
 <PageTitle
@@ -2388,45 +2535,7 @@
 		{@render membershipPolicySection()}
 
 		<!-- Membership History -->
-		{#if myMemberships.length > 0}
-			<section class="history-section" in:fade={{ duration: 400, delay: 200 }}>
-				<div class="card-accent-bar"></div>
-				<div class="section-header">
-					<div class="section-icon-ring small">
-						<IconClock class="h-4 w-4 text-white" />
-					</div>
-					<h2 class="section-title">Membership History</h2>
-				</div>
-				<div class="history-list">
-					{#each myMemberships as membership (membership.id)}
-						{@const tier = tiers.find((t) => t.id === membership.tier_id)}
-						<div class="history-item">
-							<div class="history-icon">
-								<IconUser class="h-4 w-4" />
-							</div>
-							<div class="history-content">
-								<div class="history-title">
-									<span class="history-tier">{tier?.name || 'Membership'}</span>
-									<span class="status-chip {membership.status}">{membership.status}</span>
-								</div>
-								<div class="history-meta">
-									<span>{getMembershipTierSummary(tier, membership)}</span>
-									{#if membership.started_at}
-										<span
-											>Started {new Date(membership.started_at).toLocaleDateString(undefined, {
-												month: 'short',
-												day: 'numeric',
-												year: 'numeric'
-											})}</span
-										>
-									{/if}
-								</div>
-							</div>
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/if}
+		{@render membershipHistorySection()}
 	{:else if !hasJoinableProgram}
 		<!-- Handoff Panel for Unclaimed or Tierless Clubs -->
 		<div
@@ -2516,81 +2625,9 @@
 			{/if}
 		</div>
 
-		{#if myMemberships.length > 0}
-			<section class="history-section" in:fade={{ duration: 400, delay: 200 }}>
-				<div class="card-accent-bar"></div>
-				<div class="section-header">
-					<div class="section-icon-ring small">
-						<IconClock class="h-4 w-4 text-white" />
-					</div>
-					<h2 class="section-title">Membership History</h2>
-				</div>
-				<div class="history-list">
-					{#each myMemberships as membership (membership.id)}
-						{@const tier = tiers.find((t) => t.id === membership.tier_id)}
-						<div class="history-item">
-							<div class="history-icon">
-								<IconUser class="h-4 w-4" />
-							</div>
-							<div class="history-content">
-								<div class="history-title">
-									<span class="history-tier">{tier?.name || 'Membership'}</span>
-									<span class="status-chip {membership.status}">{membership.status}</span>
-								</div>
-								<div class="history-meta">
-									<span>{getMembershipTierSummary(tier, membership)}</span>
-									{#if membership.started_at}
-										<span
-											>Started {new Date(membership.started_at).toLocaleDateString(undefined, {
-												month: 'short',
-												day: 'numeric',
-												year: 'numeric'
-											})}</span
-										>
-									{/if}
-								</div>
-							</div>
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/if}
+		{@render membershipHistorySection()}
 
-		{#if currentUserId && myApplications.length > 0}
-			<section class="history-section" in:fade={{ duration: 400, delay: 300 }}>
-				<div class="card-accent-bar"></div>
-				<div class="section-header">
-					<div class="section-icon-ring small">
-						<IconClock class="h-4 w-4 text-white" />
-					</div>
-					<h2 class="section-title">Application History</h2>
-				</div>
-				<div class="history-list">
-					{#each myApplications as app (app.id)}
-						<div class="history-item">
-							<div class="history-icon">
-								<IconSend class="h-4 w-4" />
-							</div>
-							<div class="history-content">
-								<div class="history-title">
-									<span>Application Submitted</span>
-									<span class="status-chip {app.status}">{app.status}</span>
-								</div>
-								<div class="history-meta">
-									<span
-										>{new Date(app.submitted_at).toLocaleDateString(undefined, {
-											month: 'short',
-											day: 'numeric',
-											year: 'numeric'
-										})}</span
-									>
-								</div>
-							</div>
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/if}
+		{@render applicationHistorySection()}
 	{:else}
 		<!-- Join Flow -->
 		<div class="membership-layout" class:single-column={!flowModel.shouldShowTierSelection}>
@@ -2920,7 +2957,7 @@
 										<button
 											type="submit"
 											data-testid="guest-magic-link-submit"
-											class="btn preset-filled-primary-500 w-full px-4 py-4 text-center whitespace-normal sm:px-7"
+											class="btn preset-filled-primary-500 w-full px-3 py-4 text-center text-xs whitespace-normal sm:px-7 sm:text-base"
 											disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 										>
 											{#if guestMagicLinkBusy}
@@ -2947,6 +2984,7 @@
 											</div>
 											<div class="custom-fields">
 												{#each formFields as field (field.id)}
+													{@const controlAttrs = getCustomFieldControlAttrs(field)}
 													<div class="custom-field">
 														<div class="field-label" id={`custom-field-label-${field.id}`}>
 															{field.label}{#if field.required === true}<span
@@ -2961,28 +2999,19 @@
 														{/if}
 														{#if field.field_type === 'textarea'}
 															<textarea
-																id={`custom-field-${field.id}`}
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
+																{...controlAttrs}
 																aria-required={field.required === true ? 'true' : undefined}
 																placeholder="Enter your answer..."
 																value={answers[field.id] || ''}
 																oninput={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
-															></textarea>
+																	setCustomFieldAnswer(field.id, e.currentTarget.value)}></textarea>
 														{:else if field.field_type === 'select'}
 															<select
-																id={`custom-field-${field.id}`}
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
+																{...controlAttrs}
 																aria-required={field.required === true ? 'true' : undefined}
 																value={answers[field.id] || ''}
 																onchange={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+																	setCustomFieldAnswer(field.id, e.currentTarget.value)}
 															>
 																<option value="">Select an option</option>
 																{#each readOptions(field) as option}
@@ -2993,10 +3022,8 @@
 															<div
 																class="checkbox-group"
 																role="group"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
+																aria-labelledby={controlAttrs['aria-labelledby']}
+																aria-describedby={controlAttrs['aria-describedby']}
 															>
 																{#each readOptions(field) as option}
 																	<label class="checkbox-item">
@@ -3019,90 +3046,31 @@
 														{:else if field.field_type === 'checkbox'}
 															<label class="checkbox-item single">
 																<input
-																	id={`custom-field-${field.id}`}
+																	{...getCustomFieldControlAttrs(field, {
+																		labelledBySuffix: `custom-field-checkbox-yes-${field.id}`
+																	})}
 																	type="checkbox"
-																	aria-labelledby={`custom-field-label-${field.id} custom-field-checkbox-yes-${field.id}`}
-																	aria-describedby={field.help_text
-																		? `custom-field-help-${field.id}`
-																		: undefined}
 																	aria-required={field.required === true ? 'true' : undefined}
 																	checked={answers[field.id] === true}
 																	onchange={(e) =>
-																		(answers = { ...answers, [field.id]: e.currentTarget.checked })}
+																		setCustomFieldAnswer(field.id, e.currentTarget.checked)}
 																/>
 																<span class="checkbox-check"></span>
 																<span id={`custom-field-checkbox-yes-${field.id}`}>Yes</span>
 															</label>
-														{:else if field.field_type === 'number'}
-															<input
-																id={`custom-field-${field.id}`}
-																type="number"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
-																aria-required={field.required === true ? 'true' : undefined}
-																placeholder="0"
-																value={answers[field.id] || ''}
-																oninput={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
-															/>
-														{:else if field.field_type === 'date'}
-															<input
-																id={`custom-field-${field.id}`}
-																type="date"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
-																aria-required={field.required === true ? 'true' : undefined}
-																value={answers[field.id] || ''}
-																onchange={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
-															/>
-														{:else if field.field_type === 'email'}
-															<input
-																id={`custom-field-${field.id}`}
-																type="email"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
-																aria-required={field.required === true ? 'true' : undefined}
-																placeholder="email@example.com"
-																value={answers[field.id] || ''}
-																oninput={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
-															/>
-														{:else if field.field_type === 'phone'}
-															<input
-																id={`custom-field-${field.id}`}
-																type="tel"
-																inputmode="tel"
-																autocomplete="tel"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
-																aria-required={field.required === true ? 'true' : undefined}
-																placeholder="(555) 123-4567"
-																value={answers[field.id] || ''}
-																oninput={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
-															/>
 														{:else}
+															{@const inputConfig = getCustomFieldInputConfig(field.field_type)}
 															<input
-																id={`custom-field-${field.id}`}
-																type="text"
-																aria-labelledby={`custom-field-label-${field.id}`}
-																aria-describedby={field.help_text
-																	? `custom-field-help-${field.id}`
-																	: undefined}
+																{...controlAttrs}
+																{...inputConfig}
 																aria-required={field.required === true ? 'true' : undefined}
-																placeholder="Enter your answer..."
 																value={answers[field.id] || ''}
-																oninput={(e) =>
-																	(answers = { ...answers, [field.id]: e.currentTarget.value })}
+																oninput={field.field_type === 'date'
+																	? undefined
+																	: (e) => setCustomFieldAnswer(field.id, e.currentTarget.value)}
+																onchange={field.field_type === 'date'
+																	? (e) => setCustomFieldAnswer(field.id, e.currentTarget.value)
+																	: undefined}
 															/>
 														{/if}
 													</div>
@@ -3130,7 +3098,7 @@
 										{@render inlineStripePaymentSection('membership-stripe-payment-section')}
 									{/if}
 
-									{#if canCompletePrivatePayment}
+									{#if canCompletePrivatePayment || requiresPayment}
 										<button
 											type="button"
 											class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
@@ -3146,25 +3114,7 @@
 											{:else}
 												<IconCreditCard class="h-5 w-5 shrink-0" />
 											{/if}
-											Complete Payment
-										</button>
-									{:else if requiresPayment}
-										<button
-											type="button"
-											class="btn preset-filled-primary-500 w-full px-4 py-4 whitespace-normal sm:px-7"
-											onclick={submitInlinePayment}
-											disabled={busy ||
-												preparingPayment ||
-												selectedTierBlockedByStripe ||
-												customAmountInvalidForPaid ||
-												!paymentFormComplete}
-										>
-											{#if busy}
-												<IconLoader class="h-5 w-5 shrink-0 motion-safe:animate-spin" />
-											{:else}
-												<IconCreditCard class="h-5 w-5 shrink-0" />
-											{/if}
-											Pay & Join
+											{canCompletePrivatePayment ? 'Complete Payment' : 'Pay & Join'}
 										</button>
 									{:else}
 										<button
@@ -3206,41 +3156,7 @@
 		</div>
 
 		<!-- Application History -->
-		{#if currentUserId && myApplications.length > 0}
-			<section class="history-section" in:fade={{ duration: 400, delay: 300 }}>
-				<div class="card-accent-bar"></div>
-				<div class="section-header">
-					<div class="section-icon-ring small">
-						<IconClock class="h-4 w-4 text-white" />
-					</div>
-					<h2 class="section-title">Application History</h2>
-				</div>
-				<div class="history-list">
-					{#each myApplications as app (app.id)}
-						<div class="history-item">
-							<div class="history-icon">
-								<IconSend class="h-4 w-4" />
-							</div>
-							<div class="history-content">
-								<div class="history-title">
-									<span>Application Submitted</span>
-									<span class="status-chip {app.status}">{app.status}</span>
-								</div>
-								<div class="history-meta">
-									<span
-										>{new Date(app.submitted_at).toLocaleDateString(undefined, {
-											month: 'short',
-											day: 'numeric',
-											year: 'numeric'
-										})}</span
-									>
-								</div>
-							</div>
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/if}
+		{@render applicationHistorySection()}
 	{/if}
 </div>
 
@@ -3252,7 +3168,7 @@
 		max-width: 72rem;
 		min-width: 0;
 		margin: 0 auto;
-		padding: 1rem;
+		padding: 0.5rem 0 1.5rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
@@ -3456,8 +3372,14 @@
 		display: flex;
 		align-items: center;
 		gap: 1rem;
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		border-bottom: 1px solid color-mix(in oklab, var(--color-surface-500) 12%, transparent);
+	}
+
+	@media (min-width: 640px) {
+		.section-header {
+			padding: 1.25rem;
+		}
 	}
 
 	.section-header.compact {
@@ -3848,10 +3770,16 @@
 
 	/* ── Join Card ── */
 	.join-content {
-		padding: 1.25rem;
+		padding: 1.25rem 0.75rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;
+	}
+
+	@media (min-width: 640px) {
+		.join-content {
+			padding: 1.25rem;
+		}
 	}
 
 	.summary-box {
@@ -3941,9 +3869,13 @@
 		letter-spacing: 0.05em;
 	}
 
-	.form-field input {
+	.form-field input,
+	.custom-field input:not([type='checkbox']):not([type='radio']),
+	.custom-field select,
+	.custom-field textarea {
 		width: 100%;
 		min-width: 0;
+		min-height: 2.75rem;
 		padding: 0.75rem 1rem;
 		background-color: var(--color-surface-950);
 		border: 2px solid var(--color-surface-500);
@@ -3956,18 +3888,26 @@
 	}
 
 	@media (pointer: coarse) {
-		.form-field input {
+		.form-field input,
+		.custom-field input:not([type='checkbox']):not([type='radio']),
+		.custom-field select,
+		.custom-field textarea {
 			font-size: max(16px, 1rem);
 		}
 	}
 
-	.form-field input:focus {
+	.form-field input:focus,
+	.custom-field input:not([type='checkbox']):not([type='radio']):focus,
+	.custom-field select:focus,
+	.custom-field textarea:focus {
 		outline: none;
 		box-shadow: none;
 		border-color: var(--color-primary-500);
 	}
 
-	.form-field input::placeholder {
+	.form-field input::placeholder,
+	.custom-field input:not([type='checkbox']):not([type='radio'])::placeholder,
+	.custom-field textarea::placeholder {
 		color: var(--color-surface-400);
 		opacity: 1;
 	}
@@ -4001,31 +3941,6 @@
 		overflow-wrap: anywhere;
 	}
 
-	.custom-field input:not([type='checkbox']):not([type='radio']),
-	.custom-field select,
-	.custom-field textarea {
-		width: 100%;
-		min-width: 0;
-		min-height: 2.75rem;
-		padding: 0.75rem 1rem;
-		background-color: var(--color-surface-950);
-		border: 2px solid var(--color-surface-500);
-		border-radius: 0;
-		box-shadow: none;
-		font-size: 0.9375rem;
-		color: var(--color-surface-50);
-		color-scheme: dark;
-		transition: border-color 160ms ease;
-	}
-
-	@media (pointer: coarse) {
-		.custom-field input:not([type='checkbox']):not([type='radio']),
-		.custom-field select,
-		.custom-field textarea {
-			font-size: max(16px, 1rem);
-		}
-	}
-
 	.custom-field select {
 		padding-right: 2.5rem;
 	}
@@ -4038,20 +3953,6 @@
 	.custom-field textarea {
 		min-height: 6rem;
 		resize: vertical;
-	}
-
-	.custom-field input:not([type='checkbox']):not([type='radio']):focus,
-	.custom-field select:focus,
-	.custom-field textarea:focus {
-		outline: none;
-		box-shadow: none;
-		border-color: var(--color-primary-500);
-	}
-
-	.custom-field input:not([type='checkbox']):not([type='radio'])::placeholder,
-	.custom-field textarea::placeholder {
-		color: var(--color-surface-400);
-		opacity: 1;
 	}
 
 	.checkbox-group {
@@ -4424,6 +4325,28 @@
 		padding: 0.75rem;
 	}
 
+	.stripe-error {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.875rem 1rem;
+		border-radius: 0.75rem;
+		background: color-mix(in oklab, var(--color-error-500) 10%, var(--color-surface-900));
+		border: 1px solid color-mix(in oklab, var(--color-error-500) 30%, transparent);
+		color: var(--color-error-400);
+		font-size: 0.875rem;
+		text-align: center;
+	}
+
+	.stripe-error-message {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		font-weight: 500;
+	}
+
 	.active-actions {
 		display: flex;
 		flex-wrap: wrap;
@@ -4550,7 +4473,7 @@
 	}
 
 	.handoff-main {
-		padding: 1.5rem;
+		padding: 1.5rem 0.75rem;
 	}
 
 	@media (min-width: 640px) {
@@ -4599,8 +4522,8 @@
 	.handoff-destination-row {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
-		padding: 0.75rem 1rem;
+		gap: 0.125rem;
+		padding: 0.5rem 1rem;
 		margin-bottom: 1.5rem;
 		border: 1px solid var(--color-surface-700);
 		background: var(--color-surface-950);
@@ -4625,6 +4548,11 @@
 	}
 
 	.handoff-destination-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		max-width: 100%;
+		padding: 0.5rem 0;
 		font-size: 0.875rem;
 		font-weight: 700;
 		color: var(--color-primary-500);

@@ -14,10 +14,17 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
 	import {
+		applyEmailInputToAddVolunteerForm,
+		applyProfileToAddVolunteerForm,
 		countApprovedVolunteers,
+		createAddVolunteerContactSources,
+		hasManualProfileFieldConflicts,
 		isRosterAssignmentStatus,
 		matchesAssignmentStatusFilter,
-		normalizeAssignmentStatus
+		normalizeAssignmentStatus,
+		updateAddVolunteerContactField,
+		type AddVolunteerContactField,
+		type AddVolunteerContactSources
 	} from '#lib/volunteer/manage-utils.js';
 	import ManageActionButton from './ManageActionButton.svelte';
 	import ManageActionGrid from './ManageActionGrid.svelte';
@@ -263,6 +270,10 @@
 		shiftId: '',
 		status: 'approved'
 	});
+	let contactFieldSources = $state<AddVolunteerContactSources>(createAddVolunteerContactSources());
+	const hasProfileFieldConflicts = $derived(
+		hasManualProfileFieldConflicts(addForm, contactFieldSources, selectedProfile)
+	);
 	let addError = $state('');
 	let addSuccess = $state('');
 	let addLoading = $state(false);
@@ -743,57 +754,43 @@
 		}
 	}
 
-	function applyProfileToForm(profile: NormalizedProfile) {
+	function updateContactField(field: AddVolunteerContactField, value: string) {
+		const next = updateAddVolunteerContactField(addForm, contactFieldSources, field, value);
+		addForm = next.form;
+		contactFieldSources = next.sources;
+	}
+
+	function applyProfileToForm(profile: NormalizedProfile, options?: { overwriteManual?: boolean }) {
 		if (!profile) return;
 		clearProfileLookup();
 		selectedProfile = profile;
-		addForm = {
-			...addForm,
-			email: profile.email,
-			name: profile.name || '',
-			phone: profile.phone || '',
-			emergencyContactName: profile.emergencyContactName || '',
-			emergencyContactPhone: profile.emergencyContactPhone || ''
-		};
+		const next = applyProfileToAddVolunteerForm(addForm, contactFieldSources, profile, options);
+		addForm = next.form;
+		contactFieldSources = next.sources;
 		emailSuggestions = [];
 		if (suggestionTimeout) clearTimeout(suggestionTimeout);
 	}
 
 	function handleEmailInput(value: string) {
-		const email = value.trim();
-		addForm = { ...addForm, email };
-		if (selectedProfile && selectedProfile.email === email) return;
+		const next = applyEmailInputToAddVolunteerForm(
+			addForm,
+			contactFieldSources,
+			selectedProfile,
+			value
+		);
+		addForm = next.form;
+		contactFieldSources = next.sources;
+		if (next.matchedSelectedProfile) return;
 		if (suggestionTimeout) clearTimeout(suggestionTimeout);
-		if (!email) {
-			selectedProfile = null;
+		selectedProfile = next.selectedProfile;
+		clearProfileLookup();
+		if (!next.email) {
 			profileLookupError = '';
-			clearProfileLookup();
 			emailSuggestions = [];
-			addForm = {
-				email: '',
-				name: '',
-				phone: '',
-				emergencyContactName: '',
-				emergencyContactPhone: '',
-				shiftActivityId: addForm.shiftActivityId,
-				shiftId: addForm.shiftId,
-				status: addForm.status
-			};
 			return;
 		}
-		selectedProfile = null;
-		addForm = {
-			email,
-			name: '',
-			phone: '',
-			emergencyContactName: '',
-			emergencyContactPhone: '',
-			shiftActivityId: addForm.shiftActivityId,
-			shiftId: addForm.shiftId,
-			status: addForm.status
-		};
 		suggestionTimeout = setTimeout(() => {
-			fetchEmailSuggestions(email);
+			fetchEmailSuggestions(next.email);
 		}, 250);
 	}
 
@@ -831,6 +828,7 @@
 			}
 			addSuccess = result?.message || 'Volunteer added to the shift.';
 			selectedProfile = null;
+			contactFieldSources = createAddVolunteerContactSources();
 			addForm = {
 				email: '',
 				name: '',
@@ -1534,7 +1532,7 @@
 						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
 						placeholder="Alex Smith"
 						value={addForm.name}
-						oninput={(e) => (addForm = { ...addForm, name: e.currentTarget.value })}
+						oninput={(e) => updateContactField('name', e.currentTarget.value)}
 					/>
 				</div>
 
@@ -1624,16 +1622,31 @@
 						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
 						placeholder="(555) 555-1234"
 						value={addForm.phone}
-						oninput={(e) => (addForm = { ...addForm, phone: e.currentTarget.value })}
+						oninput={(e) => updateContactField('phone', e.currentTarget.value)}
 					/>
 				</div>
 
 				{#if selectedProfile}
 					<div
-						class="bg-primary-500 text-surface-950 border-primary-500 border-2 px-3 py-2 text-xs font-bold md:col-span-2"
+						class="bg-primary-500 text-surface-950 border-primary-500 flex flex-wrap items-center justify-between gap-2 border-2 px-3 py-2 text-xs font-bold md:col-span-2"
 					>
-						<span>Existing profile:</span>
-						<span class="ml-2">{selectedProfile.email}</span>
+						<div>
+							<span>Existing profile:</span>
+							<span class="ml-2">{selectedProfile.email}</span>
+							{#if hasProfileFieldConflicts}
+								<span class="ml-2 font-normal">(kept your manually entered contact details)</span>
+							{/if}
+						</div>
+						{#if hasProfileFieldConflicts}
+							<button
+								type="button"
+								class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-900 focus-visible:outline-surface-950 min-h-9 shrink-0 rounded-none border-2 px-3 py-1 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+								onclick={() =>
+									selectedProfile && applyProfileToForm(selectedProfile, { overwriteManual: true })}
+							>
+								Use profile details
+							</button>
+						{/if}
 					</div>
 				{:else if addForm.email.trim() && !profileLookupLoading && !profileLookupError}
 					<div

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, posix, relative, resolve } from 'node:path';
@@ -64,6 +64,34 @@ export function collectShellScripts(dirPath, prefix = 'ops/farin') {
 	return scripts.sort();
 }
 
+const POSIX_SHEBANG_PATTERN =
+	/^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?sh(?:\s|$)|(?:\/usr)?\/bin\/sh(?:\s|$))/;
+const BASH_SHEBANG_PATTERN =
+	/^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?bash(?:\s|$)|(?:\/usr)?\/bin\/bash(?:\s|$))/;
+
+/**
+ * Inspects a file's shebang line to classify it as a POSIX `sh` or `bash` script.
+ *
+ * @param {string} filePath
+ * @returns {'sh' | 'bash' | null}
+ */
+export function detectShellScriptKind(filePath) {
+	let content = '';
+	try {
+		content = readFileSync(filePath, 'utf8');
+	} catch {
+		return null;
+	}
+	const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? '';
+	if (POSIX_SHEBANG_PATTERN.test(firstLine)) {
+		return 'sh';
+	}
+	if (BASH_SHEBANG_PATTERN.test(firstLine)) {
+		return 'bash';
+	}
+	return null;
+}
+
 /**
  * @param {string} dirPath
  * @param {string} [prefix]
@@ -72,6 +100,7 @@ export function collectShellScripts(dirPath, prefix = 'ops/farin') {
 function collectFilesystemShellScripts(dirPath, prefix = '') {
 	/** @type {string[]} */
 	const scripts = [];
+	const inGitHooksDir = prefix === '.githooks' || prefix.startsWith('.githooks/');
 	for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
 		if (entry.isDirectory() && IGNORED_SHELL_SCAN_DIRS.has(entry.name)) {
 			continue;
@@ -80,7 +109,10 @@ function collectFilesystemShellScripts(dirPath, prefix = '') {
 		const fullPath = join(dirPath, entry.name);
 		if (entry.isDirectory()) {
 			scripts.push(...collectFilesystemShellScripts(fullPath, relPath));
-		} else if (entry.isFile() && entry.name.endsWith('.sh')) {
+		} else if (
+			entry.isFile() &&
+			(entry.name.endsWith('.sh') || (inGitHooksDir && detectShellScriptKind(fullPath) !== null))
+		) {
 			scripts.push(relPath);
 		}
 	}
@@ -88,24 +120,37 @@ function collectFilesystemShellScripts(dirPath, prefix = '') {
 }
 
 /**
- * Discovers all tracked `.sh` scripts across the repository when `.git` and `git`
- * are available, falling back to filesystem scanning for isolated test fixtures.
+ * Discovers all tracked `.sh` scripts and tracked `.githooks/` POSIX/Bash scripts across the
+ * repository when `.git` and `git` are available, falling back to filesystem scanning for
+ * isolated test fixtures.
  * @param {string} repoRoot
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string[]}
  */
 export function collectRepoShellScripts(repoRoot, env = process.env) {
 	if (existsSync(join(repoRoot, '.git'))) {
-		const probe = spawnSync('git', ['ls-files', '-z', '--', '*.sh'], {
+		const probe = spawnSync('git', ['ls-files', '-z', '--', '*.sh', '.githooks'], {
 			cwd: repoRoot,
 			env,
 			encoding: 'utf8'
 		});
 		if (!probe.error && probe.status === 0) {
-			return probe.stdout
-				.split('\0')
-				.filter((relPath) => relPath.length > 0 && existsSync(join(repoRoot, relPath)))
-				.sort();
+			const matched = probe.stdout.split('\0').filter((relPath) => {
+				if (relPath.length === 0) return false;
+				const fullPath = join(repoRoot, relPath);
+				if (!existsSync(fullPath)) return false;
+				try {
+					if (!statSync(fullPath).isFile()) return false;
+				} catch {
+					return false;
+				}
+				if (relPath.endsWith('.sh')) return true;
+				if (relPath.startsWith('.githooks/')) {
+					return detectShellScriptKind(fullPath) !== null;
+				}
+				return false;
+			});
+			return [...new Set(matched)].sort();
 		}
 	}
 	return collectFilesystemShellScripts(repoRoot);
@@ -651,6 +696,16 @@ function resolveBashBinary(env = process.env) {
 }
 
 /**
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function resolveShBinary(env = process.env) {
+	const probe = spawnSync('sh', ['-c', 'exit 0'], { env, encoding: 'utf8' });
+	if (!probe.error && probe.status === 0) return 'sh';
+	if (existsSync('/usr/bin/sh')) return '/usr/bin/sh';
+	return '/bin/sh';
+}
+
+/**
  * @param {unknown} rawEnv
  * @returns {Record<string, string>}
  */
@@ -886,11 +941,36 @@ export async function runFarinChecks(options = {}) {
 	const shellScripts = [...new Set([...farinShellScripts, ...repoShellScripts])].sort();
 
 	const bashBin = resolveBashBinary(env);
-	execFileSync(bashBin, ['-n', ...shellScripts], {
-		cwd: repoRoot,
-		env,
-		stdio
-	});
+	/** @type {string[]} */
+	const posixShellScripts = [];
+	/** @type {string[]} */
+	const bashShellScripts = [];
+	for (const script of shellScripts) {
+		if (detectShellScriptKind(join(repoRoot, script)) === 'sh') {
+			posixShellScripts.push(script);
+		} else {
+			bashShellScripts.push(script);
+		}
+	}
+
+	if (posixShellScripts.length > 0) {
+		const shBin = resolveShBinary(env);
+		for (const script of posixShellScripts) {
+			execFileSync(shBin, ['-n', script], {
+				cwd: repoRoot,
+				env,
+				stdio
+			});
+		}
+	}
+
+	for (const script of bashShellScripts) {
+		execFileSync(bashBin, ['-n', script], {
+			cwd: repoRoot,
+			env,
+			stdio
+		});
+	}
 
 	ensureShellcheckAvailable(env);
 	execFileSync('shellcheck', shellScripts, {

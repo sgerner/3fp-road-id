@@ -508,6 +508,21 @@ test('Presence Studio mobile layout CSS and markup contracts hold across modifie
 		presencePageSource,
 		/data-testid="presence-publish-bar"[\s\S]{0,220}sticky bottom-3/
 	);
+	assert.equal(presencePageSource.includes('order-first'), false);
+	assert.equal(presencePageSource.includes('2xl:order-last'), false);
+	assert.match(
+		presencePageSource,
+		/<LandmarkAside[\s\S]{0,240}id="presence-live-preview"[\s\S]{0,240}tabindex=\{-1\}/
+	);
+	assert.match(
+		presencePageSource,
+		/<a[\s\S]{0,160}href="#presence-live-preview"[\s\S]{0,160}2xl:hidden/
+	);
+	assert.ok(
+		presencePageSource.indexOf('<TabPanelShell') <
+			presencePageSource.indexOf('id="presence-live-preview"'),
+		'Expected <TabPanelShell> to precede <LandmarkAside id="presence-live-preview"> in DOM order'
+	);
 });
 
 test('SSR renders Presence Studio views, partner filename truncation markup, and domain purchase panel', async () => {
@@ -540,7 +555,10 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 	if (!browser) return;
 
 	try {
-		const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+		const context = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true
+		});
 		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 		const page = await context.newPage();
 		/** @type {string[]} */
@@ -951,6 +969,363 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await target.scrollIntoViewIfNeeded();
 			await target.click({ trial: true });
 		}
+
+		// 6. Verify coarse-pointer 44px touch targets on website tabs, Remove logo, and taxonomy checkbox rows
+		await page.locator('#presence-view-profile').click();
+		await page.evaluate(() => window.scrollTo(0, 0));
+		const touchMetrics = await page.evaluate(() => {
+			const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+			const websiteTabIds = [
+				'presence-view-builder',
+				'presence-view-quick',
+				'presence-view-navigation',
+				'presence-view-appearance',
+				'presence-view-rides',
+				'presence-view-address',
+				'presence-view-more'
+			];
+			const websiteTabs = websiteTabIds.map((id) => {
+				const el = document.getElementById(id);
+				if (!el) throw new Error(`Missing website tab #${id}`);
+				const rect = el.getBoundingClientRect();
+				return { id, width: rect.width, height: rect.height };
+			});
+			const removeLogo = document.querySelector('button[aria-label="Remove logo"]');
+			if (!removeLogo) throw new Error('Missing Remove logo button');
+			const removeLogoRect = removeLogo.getBoundingClientRect();
+
+			const taxonomyHeadings = [
+				'Group Types',
+				'Audience Focus',
+				'Riding Disciplines',
+				'Skill Levels'
+			];
+			const taxonomyLabels = [];
+			for (const headingText of taxonomyHeadings) {
+				const heading = Array.from(document.querySelectorAll('#presence-panel-profile p')).find(
+					(p) => p.textContent?.trim() === headingText
+				);
+				if (!heading?.parentElement) {
+					throw new Error(`Missing taxonomy list for ${headingText}`);
+				}
+				const labels = Array.from(heading.parentElement.querySelectorAll('label'));
+				if (!labels.length) {
+					throw new Error(`Expected taxonomy checkbox labels under ${headingText}`);
+				}
+				for (const label of labels) {
+					const rect = label.getBoundingClientRect();
+					taxonomyLabels.push({
+						headingText,
+						text: label.textContent?.trim() || '',
+						width: rect.width,
+						height: rect.height
+					});
+				}
+			}
+
+			return {
+				coarsePointer,
+				websiteTabs,
+				removeLogo: { width: removeLogoRect.width, height: removeLogoRect.height },
+				taxonomyLabels
+			};
+		});
+		assert.equal(touchMetrics.coarsePointer, true, 'Expected coarse pointer emulation');
+		for (const tab of touchMetrics.websiteTabs) {
+			assert.ok(
+				tab.width >= 44 && tab.height >= 44,
+				`Expected website tab ${tab.id} >= 44x44, got ${tab.width}x${tab.height}`
+			);
+		}
+		assert.ok(
+			touchMetrics.removeLogo.width >= 44 && touchMetrics.removeLogo.height >= 44,
+			`Expected Remove logo button >= 44x44, got ${touchMetrics.removeLogo.width}x${touchMetrics.removeLogo.height}`
+		);
+		for (const row of touchMetrics.taxonomyLabels) {
+			assert.ok(
+				row.width >= 44 && row.height >= 44,
+				`Expected taxonomy label "${row.headingText}: ${row.text}" >= 44x44, got ${row.width}x${row.height}`
+			);
+		}
+
+		// 7. Verify builder mobile sheets lock body scroll, contain overscroll, and dirty publish bar has zero Add section overlap at 375px and 320px
+		await page.locator('#presence-view-builder').click();
+		await page.evaluate(() => window.scrollTo(0, 0));
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+
+		const addSectionButtons = page.getByRole('button', { name: /Add section/i });
+		assert.equal(
+			await addSectionButtons.count(),
+			2,
+			'Expected toolbar and bottom inline Add section buttons below lg'
+		);
+		await addSectionButtons.first().click();
+
+		const paletteSheet = page.locator('[role="dialog"][aria-label="Add page sections"]');
+		await paletteSheet.waitFor({ state: 'visible' });
+		const paletteMetrics = await page.evaluate(() => {
+			const dialog = document.querySelector('[role="dialog"][aria-label="Add page sections"]');
+			if (!dialog) throw new Error('Missing Add page sections dialog');
+			return {
+				bodyOverflow: document.body.style.overflow,
+				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
+			};
+		});
+		assert.equal(paletteMetrics.bodyOverflow, 'hidden');
+		assert.equal(paletteMetrics.overscrollY, 'contain');
+
+		// Add a Text section to transition to Section settings and set dirty = true
+		await paletteSheet.getByRole('button', { name: /^Text\b/i }).click();
+		const inspectorSheet = page.locator('[role="dialog"][aria-label="Section settings"]');
+		await inspectorSheet.waitFor({ state: 'visible' });
+		const inspectorMetrics = await page.evaluate(() => {
+			const dialog = document.querySelector('[role="dialog"][aria-label="Section settings"]');
+			if (!dialog) throw new Error('Missing Section settings dialog');
+			return {
+				bodyOverflow: document.body.style.overflow,
+				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
+			};
+		});
+		assert.equal(inspectorMetrics.bodyOverflow, 'hidden');
+		assert.equal(inspectorMetrics.overscrollY, 'contain');
+
+		// Closing Section settings restores body scroll
+		await inspectorSheet.getByRole('button', { name: /^Done$/ }).click();
+		await inspectorSheet.waitFor({ state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+
+		const assertDirtyBuilderNoOverlap = async (/** @type {string} */ label) => {
+			await assertNoHorizontalOverflow(label);
+			const overlapCheck = await page.evaluate(() => {
+				const bar = document.querySelector('[data-testid="presence-publish-bar"]');
+				if (!bar) throw new Error('Missing presence-publish-bar');
+				const barText = bar.textContent || '';
+				const barRect = bar.getBoundingClientRect();
+				const buttons = Array.from(document.querySelectorAll('button')).filter(
+					(btn) => /Add section/i.test(btn.textContent || '') && btn.offsetParent !== null
+				);
+				const overlaps = buttons.map((btn) => {
+					const rect = btn.getBoundingClientRect();
+					const horizontalOverlap = rect.left < barRect.right && rect.right > barRect.left;
+					const verticalOverlap = rect.top < barRect.bottom && rect.bottom > barRect.top;
+					return {
+						position: getComputedStyle(btn).position,
+						overlaps: horizontalOverlap && verticalOverlap,
+						rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
+					};
+				});
+				return {
+					hasUnpublished: barText.includes('Unpublished changes ready'),
+					hasDiscard: barText.includes('Discard changes'),
+					hasPublish: barText.includes('Publish changes'),
+					buttonCount: buttons.length,
+					overlaps
+				};
+			});
+			assert.equal(overlapCheck.hasUnpublished, true, `${label}: expected dirty publish bar copy`);
+			assert.equal(overlapCheck.hasDiscard, true, `${label}: expected Discard changes button`);
+			assert.equal(overlapCheck.hasPublish, true, `${label}: expected Publish changes button`);
+			assert.equal(overlapCheck.buttonCount, 2, `${label}: expected 2 visible Add section buttons`);
+			for (const btn of overlapCheck.overlaps) {
+				assert.notEqual(
+					btn.position,
+					'fixed',
+					`${label}: Add section button must not be position: fixed`
+				);
+				assert.equal(
+					btn.overlaps,
+					false,
+					`${label}: Add section button overlapped presence-publish-bar (${JSON.stringify(btn.rect)})`
+				);
+			}
+		};
+
+		for (const viewport of [
+			{ width: 375, height: 667, label: 'builder-dirty-375' },
+			{ width: 320, height: 568, label: 'builder-dirty-320' }
+		]) {
+			await page.setViewportSize({ width: viewport.width, height: viewport.height });
+			await page.evaluate(() => window.scrollTo(0, 0));
+			await assertDirtyBuilderNoOverlap(`${viewport.label}-top`);
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			await assertDirtyBuilderNoOverlap(`${viewport.label}-bottom`);
+		}
+
+		// Leaving the builder view while a sheet is open restores body scroll on unmount
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await page.getByRole('button', { name: /Hero/i }).first().click();
+		await inspectorSheet.waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden');
+		await inspectorSheet.getByRole('button', { name: /Edit Core Profile/i }).click();
+		await page.waitForFunction(() => document.body.style.overflow === '', null, {
+			timeout: 5_000
+		});
+		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright 1600x900 (2xl) and 390x844 (mobile) verify Tab enters active TabPanelShell before LandmarkAside when Live Preview is enabled', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		await context.route(
+			/\/(?:southerntierbike|groups\/southern-tier-bicycle-club)(?:\?.*)?$/,
+			(route) =>
+				route.fulfill({
+					status: 200,
+					contentType: 'text/html; charset=utf-8',
+					body: '<!doctype html><html lang="en"><body><main>Preview Stub</main></body></html>'
+				})
+		);
+
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		const fixtureId = sharedHarness.registerFixture(
+			buildPresenceStudioFixture({ initialView: 'profile' })
+		);
+		await page.goto(`${sharedHarness.origin}/__test/presence?id=${fixtureId}`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+			timeout: 15_000
+		});
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+
+		// Enable Show Live Preview
+		const previewToggle = page.getByRole('button', { name: /Show Live Preview/i });
+		await previewToggle.click();
+		await page.locator('#presence-live-preview').waitFor({ state: 'visible' });
+
+		const viewports = [
+			{
+				label: '2xl (1600x900)',
+				width: 1600,
+				height: 900,
+				expectSideBySide: true,
+				expectJumpLinkVisible: false
+			},
+			{
+				label: 'mobile (390x844)',
+				width: 390,
+				height: 844,
+				expectSideBySide: false,
+				expectJumpLinkVisible: true
+			}
+		];
+
+		for (const vp of viewports) {
+			await page.setViewportSize({ width: vp.width, height: vp.height });
+
+			const layout = await page.evaluate(() => {
+				const panel = document.getElementById('presence-panel-profile');
+				const bar = document.querySelector('[data-testid="presence-publish-bar"]');
+				const aside = document.getElementById('presence-live-preview');
+				const jumpLink = document.querySelector('a[href="#presence-live-preview"]');
+				if (!panel || !bar || !aside || !jumpLink) {
+					throw new Error('Missing panel, publish bar, preview aside, or jump link');
+				}
+				const panelRect = panel.getBoundingClientRect();
+				const barRect = bar.getBoundingClientRect();
+				const asideRect = aside.getBoundingClientRect();
+				const jumpStyle = getComputedStyle(jumpLink);
+				return {
+					asideTag: aside.tagName,
+					asideTabindex: aside.getAttribute('tabindex'),
+					asideFollowsPanelInDom: Boolean(
+						panel.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING
+					),
+					asideOrder: getComputedStyle(aside).order,
+					asideRightOfPanel: asideRect.left >= panelRect.right - 1,
+					asideBelowBar: asideRect.top >= barRect.bottom - 1,
+					jumpDisplay: jumpStyle.display,
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth
+				};
+			});
+
+			assert.equal(layout.asideTag, 'ASIDE', `Expected <aside> in ${vp.label}`);
+			assert.equal(layout.asideTabindex, '-1', `Expected tabindex="-1" on aside in ${vp.label}`);
+			assert.equal(
+				layout.asideFollowsPanelInDom,
+				true,
+				`Expected LandmarkAside to follow TabPanelShell in DOM in ${vp.label}`
+			);
+			assert.equal(layout.asideOrder, '0', `Expected no CSS order override in ${vp.label}`);
+			assert.ok(
+				layout.docScrollWidth <= layout.viewportWidth,
+				`Expected no horizontal overflow in ${vp.label}, got ${layout.docScrollWidth} > ${layout.viewportWidth}`
+			);
+
+			if (vp.expectSideBySide) {
+				assert.equal(
+					layout.asideRightOfPanel,
+					true,
+					`Expected preview aside in right column at ${vp.label}`
+				);
+			} else {
+				assert.equal(
+					layout.asideBelowBar,
+					true,
+					`Expected preview aside stacked below publish bar at ${vp.label}`
+				);
+			}
+
+			if (vp.expectJumpLinkVisible) {
+				assert.notEqual(layout.jumpDisplay, 'none', `Expected jump link visible at ${vp.label}`);
+			} else {
+				assert.equal(layout.jumpDisplay, 'none', `Expected jump link hidden at ${vp.label}`);
+			}
+
+			// Verify keyboard Tab moves from active RovingTab directly into active TabPanelShell before LandmarkAside
+			await page.locator('#presence-view-profile').focus();
+			await page.keyboard.press('Tab');
+
+			const focusResult = await page.evaluate(() => {
+				const active = document.activeElement;
+				const panel = document.getElementById('presence-panel-profile');
+				const aside = document.getElementById('presence-live-preview');
+				return {
+					activeTag: active?.tagName || null,
+					activeId: active?.id || null,
+					inActivePanel: Boolean(active && panel?.contains(active)),
+					inPreviewAside: Boolean(active && aside?.contains(active))
+				};
+			});
+
+			assert.equal(
+				focusResult.inActivePanel,
+				true,
+				`Expected Tab from RovingTabList to enter active TabPanelShell at ${vp.label}, landed on ${JSON.stringify(focusResult)}`
+			);
+			assert.equal(
+				focusResult.inPreviewAside,
+				false,
+				`Expected Tab from RovingTabList not to enter LandmarkAside first at ${vp.label}`
+			);
+		}
+
+		// At mobile (390x844), activating the jump link focuses #presence-live-preview
+		await page.locator('a[href="#presence-live-preview"]').click();
+		const jumpedTargetId = await page.evaluate(() => document.activeElement?.id || null);
+		assert.equal(
+			jumpedTargetId,
+			'presence-live-preview',
+			'Expected mobile jump link to move focus to #presence-live-preview'
+		);
+
+		// Switching to builder view hides both the preview aside and the jump link
+		await page.locator('#presence-view-builder').click();
+		assert.equal(await page.locator('#presence-live-preview').count(), 0);
+		assert.equal(await page.locator('a[href="#presence-live-preview"]').count(), 0);
 	} finally {
 		await browser.close();
 	}

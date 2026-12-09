@@ -351,6 +351,73 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 					};
 				}
 				throw new Error(`Unexpected table: ${table}`);
+			},
+			async rpc(fnName, params = {}) {
+				if (fnName !== 'upsert_group_email_sending_domain') {
+					throw new Error(`Unexpected RPC: ${fnName}`);
+				}
+				const payload = {
+					group_id: params.p_group_id,
+					domain: params.p_domain,
+					verification_token: params.p_verification_token,
+					mail_from_subdomain: params.p_mail_from_subdomain,
+					from_name: params.p_from_name,
+					from_local_part: params.p_from_local_part,
+					reply_to_email: params.p_reply_to_email,
+					is_default: params.p_is_default,
+					status: params.p_status,
+					ses_identity_arn: params.p_ses_identity_arn,
+					ses_verified_for_sending: params.p_ses_verified_for_sending,
+					ses_dkim_status: params.p_ses_dkim_status,
+					ses_mail_from_status: params.p_ses_mail_from_status,
+					dns_records: params.p_dns_records,
+					verification_details: params.p_verification_details,
+					error_text: params.p_error_text,
+					created_by: params.p_created_by,
+					updated_at: params.p_updated_at,
+					last_synced_at: params.p_last_synced_at,
+					last_verified_at: params.p_last_verified_at
+				};
+				const conflict = domainTable.find(
+					(r) =>
+						r.domain.toLowerCase() === String(payload.domain || '').toLowerCase() &&
+						r.group_id !== payload.group_id
+				);
+				if (conflict) {
+					return {
+						data: null,
+						error: {
+							code: '23505',
+							message:
+								'duplicate key value violates unique constraint "group_email_sending_domains_domain_lower_uidx"'
+						}
+					};
+				}
+				const existingIdx = params.p_existing_id
+					? domainTable.findIndex((r) => r.id === params.p_existing_id)
+					: domainTable.findIndex(
+							(r) =>
+								r.group_id === payload.group_id &&
+								r.domain.toLowerCase() === String(payload.domain || '').toLowerCase()
+						);
+				if (params.p_existing_id && existingIdx < 0) {
+					return { data: { status: 'not_found' }, error: null };
+				}
+				if (payload.is_default) {
+					for (const row of domainTable) {
+						if (row.group_id === payload.group_id && row.id !== params.p_existing_id) {
+							row.is_default = false;
+						}
+					}
+				}
+				const saved = {
+					id: existingIdx >= 0 ? domainTable[existingIdx].id : `dom_${domainTable.length + 1}`,
+					...(existingIdx >= 0 ? domainTable[existingIdx] : {}),
+					...payload
+				};
+				if (existingIdx >= 0) domainTable[existingIdx] = saved;
+				else domainTable.push(saved);
+				return { data: { status: 'saved', domain: saved }, error: null };
 			}
 		};
 	}
@@ -511,6 +578,13 @@ test('Requirement 1 & 2: sender domain rules block reserved domains, cross-group
 				};
 			}
 			throw new Error(`Unexpected table: ${table}`);
+		},
+		async rpc(fnName) {
+			if (fnName !== 'upsert_group_email_sending_domain') {
+				throw new Error(`Unexpected RPC: ${fnName}`);
+			}
+			domainPersistAttempts += 1;
+			return { data: null, error: undefinedColumnDomainError };
 		}
 	};
 	const domainErrorRes = await domainsMod.upsertGroupEmailSendingDomain({

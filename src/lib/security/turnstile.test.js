@@ -6,6 +6,7 @@ import {
 	TURNSTILE_FAILURE_MESSAGE,
 	TURNSTILE_TIMEOUT_MS,
 	createTurnstileGate,
+	loadTurnstile,
 	requestTurnstileToken,
 	resolveTurnstileSize
 } from './turnstile.js';
@@ -394,4 +395,436 @@ test('selects compact widget below 300px, preserves flexible at >=300px or unmea
 	assert.equal(wideResult.ok, true);
 	assert.equal(gate.state.size, '');
 	assert.ok(observedStates.some((entry) => entry.interactive && entry.size === 'compact'));
+});
+
+function createTurnstileDomStub() {
+	/** @type {any[]} */
+	const createdScripts = [];
+	/** @type {any[]} */
+	const headChildren = [];
+
+	/**
+	 * @param {string} [tagName]
+	 */
+	function createScriptNode(tagName = 'script') {
+		/** @type {{ load: Array<{ fn: (event?: any) => void, once: boolean }>, error: Array<{ fn: (event?: any) => void, once: boolean }> }} */
+		const listeners = { load: [], error: [] };
+		/** @type {any} */
+		const node = {
+			tagName: String(tagName).toLowerCase(),
+			src: '',
+			async: false,
+			defer: false,
+			/** @type {Record<string, string>} */
+			dataset: {},
+			/** @type {any} */
+			parentNode: null,
+			/** @type {((event?: any) => void) | null} */
+			onload: null,
+			/** @type {((event?: any) => void) | null} */
+			onerror: null,
+			/**
+			 * @param {'load' | 'error'} type
+			 * @param {(event?: any) => void} fn
+			 * @param {{ once?: boolean }} [options]
+			 */
+			addEventListener(type, fn, options = {}) {
+				listeners[type]?.push({ fn, once: Boolean(options?.once) });
+			},
+			/**
+			 * @param {'load' | 'error'} type
+			 * @param {(event?: any) => void} fn
+			 */
+			removeEventListener(type, fn) {
+				if (!listeners[type]) return;
+				listeners[type] = listeners[type].filter((entry) => entry.fn !== fn);
+			},
+			remove() {
+				if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+					node.parentNode.removeChild(node);
+				}
+			},
+			dispatchLoad(event = { type: 'load' }) {
+				node.onload?.(event);
+				const current = [...listeners.load];
+				listeners.load = current.filter((entry) => !entry.once);
+				for (const entry of current) {
+					entry.fn(event);
+				}
+			},
+			dispatchError(event = new Error('Script load failed')) {
+				node.onerror?.(event);
+				const current = [...listeners.error];
+				listeners.error = current.filter((entry) => !entry.once);
+				for (const entry of current) {
+					entry.fn(event);
+				}
+			}
+		};
+		return node;
+	}
+
+	const head = {
+		children: headChildren,
+		appendChild(/** @type {any} */ node) {
+			node.parentNode = head;
+			headChildren.push(node);
+			return node;
+		},
+		removeChild(/** @type {any} */ node) {
+			const idx = headChildren.indexOf(node);
+			if (idx !== -1) {
+				headChildren.splice(idx, 1);
+			}
+			node.parentNode = null;
+			return node;
+		}
+	};
+
+	const fakeDocument = {
+		head,
+		createElement(/** @type {string} */ tagName) {
+			const node = createScriptNode(tagName);
+			createdScripts.push(node);
+			return node;
+		},
+		querySelector(/** @type {string} */ selector) {
+			if (selector === 'script[data-turnstile]') {
+				return (
+					headChildren.find(
+						(node) => node.tagName === 'script' && node.dataset?.turnstile !== undefined
+					) ?? null
+				);
+			}
+			return null;
+		}
+	};
+
+	/** @type {Record<string, any>} */
+	const fakeWindow = {};
+
+	return {
+		fakeWindow,
+		fakeDocument,
+		head,
+		createdScripts,
+		createScriptNode
+	};
+}
+
+/**
+ * @param {(env: ReturnType<typeof createTurnstileDomStub>) => Promise<void>} fn
+ */
+async function withTurnstileDomStub(fn) {
+	const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+	const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+	const prevWindow = globalThis.window;
+	const prevDocument = globalThis.document;
+	const prevConsoleError = console.error;
+	const env = createTurnstileDomStub();
+
+	globalThis.window = /** @type {any} */ (env.fakeWindow);
+	globalThis.document = /** @type {any} */ (env.fakeDocument);
+	console.error = () => {};
+
+	try {
+		await fn(env);
+	} finally {
+		console.error = prevConsoleError;
+		if (hadWindow) {
+			globalThis.window = prevWindow;
+		} else {
+			delete (/** @type {any} */ (globalThis).window);
+		}
+		if (hadDocument) {
+			globalThis.document = prevDocument;
+		} else {
+			delete (/** @type {any} */ (globalThis).document);
+		}
+	}
+}
+
+test('loadTurnstile removes failed or stale script nodes, retries with a fresh script, and deduplicates concurrent loads', async () => {
+	// 1. Script onerror removes failed script tag and allows a fresh retry to succeed.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const firstAttempt = loadTurnstile();
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+		assert.equal(createdScripts[0].dataset.turnstile, 'true');
+		assert.equal(createdScripts[0].dataset.turnstileLoading, 'true');
+
+		createdScripts[0].dispatchError(new Error('network error'));
+		assert.equal(await firstAttempt, null);
+		assert.equal(head.children.length, 0);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, undefined);
+
+		const { api } = createFakeCloudflareTurnstile();
+		const retryAttempt = loadTurnstile();
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[1]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		assert.equal(await retryAttempt, api);
+		assert.equal(createdScripts[1].dataset.turnstileLoading, undefined);
+		assert.equal(head.children.length, 1);
+	});
+
+	// 2. Script onload without setting window.turnstile removes script node, returns null, and allows fresh retry.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const missingGlobalAttempt = loadTurnstile();
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+
+		createdScripts[0].dispatchLoad();
+		assert.equal(await missingGlobalAttempt, null);
+		assert.equal(head.children.length, 0);
+
+		const { api } = createFakeCloudflareTurnstile();
+		const retryAttempt = loadTurnstile();
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		assert.equal(await retryAttempt, api);
+	});
+
+	// 3. Stale script[data-turnstile] node without window.turnstile or active loading marker is removed before appending a fresh script.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts, createScriptNode }) => {
+		const staleScript = createScriptNode('script');
+		staleScript.dataset.turnstile = 'true';
+		head.appendChild(staleScript);
+		assert.equal(head.children.length, 1);
+
+		const { api } = createFakeCloudflareTurnstile();
+		const attempt = loadTurnstile();
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[0]);
+		assert.equal(head.children.includes(staleScript), false);
+
+		fakeWindow.turnstile = api;
+		createdScripts[0].dispatchLoad();
+		assert.equal(await attempt, api);
+	});
+
+	// 4. Concurrent loadTurnstile calls share one in-flight loadPromise and mount only one script tag.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const p1 = loadTurnstile();
+		const p2 = loadTurnstile();
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+
+		fakeWindow.turnstile = api;
+		createdScripts[0].dispatchLoad();
+		const [res1, res2] = await Promise.all([p1, p2]);
+		assert.equal(res1, api);
+		assert.equal(res2, api);
+	});
+
+	// 5. Script load that never settles times out, clears the shared promise, discards the stale script, and retries cleanly.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const timedOutAttempt = loadTurnstile({ timeoutMs: 25 });
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, 'true');
+
+		assert.equal(await timedOutAttempt, null);
+		assert.equal(head.children.length, 0);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, undefined);
+
+		// Late events on the discarded script should be ignored.
+		createdScripts[0].dispatchLoad();
+		assert.equal(head.children.length, 0);
+
+		const { api } = createFakeCloudflareTurnstile();
+		const retryAttempt = loadTurnstile({ timeoutMs: 500 });
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[1]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		assert.equal(await retryAttempt, api);
+		assert.equal(createdScripts[1].dataset.turnstileLoading, undefined);
+	});
+});
+
+test('requestTurnstileToken enforces abort and timeout bounds during script loading without canceling concurrent callers', async () => {
+	// 1. Aborting caller 1 during script load settles caller 1 with null while caller 2 completes on the same in-flight script.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const slot1 = { isConnected: true };
+		const slot2 = { isConnected: true };
+		const controller1 = new AbortController();
+		const controller2 = new AbortController();
+
+		const req1 = requestTurnstileToken(slot1, TURNSTILE_TEST_SITEKEYS.pass, {
+			signal: controller1.signal,
+			timeoutMs: 500
+		});
+		const req2 = requestTurnstileToken(slot2, TURNSTILE_TEST_SITEKEYS.pass, {
+			signal: controller2.signal,
+			timeoutMs: 500
+		});
+
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+
+		controller1.abort();
+		assert.equal(await req1, null);
+		assert.equal(head.children.length, 1);
+		assert.equal(api.events.length, 0);
+
+		fakeWindow.turnstile = api;
+		createdScripts[0].dispatchLoad();
+		const token2 = await req2;
+		assert.match(String(token2), /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(api.events.filter((event) => event.type === 'render').length, 1);
+		assert.equal(api.widgets.size, 0);
+	});
+
+	// 2. Timeout during script load settles with null and never renders a widget if the loader resolves later.
+	{
+		const { api } = createFakeCloudflareTurnstile();
+		/** @type {(value: any) => void} */
+		let resolveLateLoad = () => {};
+		const lateLoadPromise = new Promise((resolve) => {
+			resolveLateLoad = resolve;
+		});
+		const slot = { isConnected: true };
+
+		const startedAt = Date.now();
+		const token = await requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 25,
+			loadTurnstileImpl: () => lateLoadPromise
+		});
+		const elapsedMs = Date.now() - startedAt;
+
+		assert.equal(token, null);
+		assert.ok(
+			elapsedMs < 200,
+			`Expected timeout during load to settle promptly, took ${elapsedMs}ms`
+		);
+
+		resolveLateLoad(api);
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		assert.equal(api.events.length, 0);
+		assert.equal(api.widgets.size, 0);
+	}
+
+	// 3. Remaining timeout budget after script load is applied to widget execution and cleans up the widget.
+	{
+		const { api } = createFakeCloudflareTurnstile();
+		const slot = { isConnected: true };
+
+		const startedAt = Date.now();
+		const token = await requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.interactive, {
+			timeoutMs: 70,
+			loadTurnstileImpl: () =>
+				new Promise((resolve) => {
+					setTimeout(() => resolve(api), 35);
+				})
+		});
+		const elapsedMs = Date.now() - startedAt;
+
+		assert.equal(token, null);
+		assert.ok(
+			elapsedMs >= 55 && elapsedMs < 200,
+			`Expected total timeout near 70ms, took ${elapsedMs}ms`
+		);
+		assert.equal(api.widgets.size, 0);
+	}
+
+	// 4. createTurnstileGate clears busy/verifying on load timeout and recovers on subsequent retry.
+	{
+		const { api } = createFakeCloudflareTurnstile();
+		const slot = { isConnected: true };
+		let hangLoader = true;
+
+		const gate = createTurnstileGate({
+			isEnabled: () => true,
+			getSiteKey: () => TURNSTILE_TEST_SITEKEYS.pass,
+			prepareElement: async () => slot,
+			getTimeoutMs: () => 25,
+			requestTokenImpl: (el, key, opts) =>
+				requestTurnstileToken(el, key, {
+					...opts,
+					loadTurnstileImpl: () => (hangLoader ? new Promise(() => {}) : Promise.resolve(api))
+				})
+		});
+
+		const firstResult = await gate.requestToken();
+		assert.equal(firstResult.ok, false);
+		assert.equal(gate.state.verifying, false);
+		assert.equal(gate.state.busy, false);
+		assert.equal(gate.state.error, TURNSTILE_FAILURE_MESSAGE);
+
+		hangLoader = false;
+		const retryResult = await gate.requestToken();
+		assert.equal(retryResult.ok, true);
+		assert.match(retryResult.token, /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(gate.state.verifying, false);
+		assert.equal(gate.state.busy, false);
+		assert.equal(gate.state.error, '');
+	}
+
+	// 5. Defensive retry regression: shared loadTurnstile discards a hung mocked script on timeout and succeeds on retry.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const slot = { isConnected: true };
+
+		// First attempt uses a mocked script that never fires load or error and times out.
+		const firstToken = await requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 25
+		});
+		assert.equal(firstToken, null);
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 0);
+		assert.equal(createdScripts[0].dataset.turnstileLoading, undefined);
+
+		// Immediate retry mounts a fresh script that loads successfully.
+		const retryPromise = requestTurnstileToken(slot, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 500
+		});
+		assert.equal(createdScripts.length, 2);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[1]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[1].dispatchLoad();
+		const retryToken = await retryPromise;
+		assert.match(String(retryToken), /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(api.widgets.size, 0);
+	});
+
+	// 6. Concurrent callers with different timeouts extend the shared script deadline instead of discarding it early.
+	await withTurnstileDomStub(async ({ fakeWindow, head, createdScripts }) => {
+		const { api } = createFakeCloudflareTurnstile();
+		const slot1 = { isConnected: true };
+		const slot2 = { isConnected: true };
+
+		const shortReq = requestTurnstileToken(slot1, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 25
+		});
+		const longReq = requestTurnstileToken(slot2, TURNSTILE_TEST_SITEKEYS.pass, {
+			timeoutMs: 500
+		});
+		assert.equal(createdScripts.length, 1);
+		assert.equal(head.children.length, 1);
+
+		// Short caller times out, while the shared script stays mounted for the longer caller.
+		assert.equal(await shortReq, null);
+		assert.equal(head.children.length, 1);
+		assert.equal(head.children[0], createdScripts[0]);
+
+		fakeWindow.turnstile = api;
+		createdScripts[0].dispatchLoad();
+		const longToken = await longReq;
+		assert.match(String(longToken), /^XXXX\.DUMMY\.TOKEN\./);
+		assert.equal(api.widgets.size, 0);
+	});
 });

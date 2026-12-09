@@ -845,9 +845,10 @@ test('normalizeRidePayload and toLocalDateTimeValue preserve America/Phoenix wal
 
 test('buildOccurrenceSchedule keeps evening opening dates, matches local weekdays/skips, holds DST hours, and resolves spring-forward gaps', async () => {
 	assert.ok(vite, 'Vite server must be initialized');
-	const { buildOccurrenceSchedule, normalizeRidePayload, toZonedIso } = await vite.ssrLoadModule(
+	const { normalizeRidePayload, toZonedIso } = await vite.ssrLoadModule(
 		'#lib/server/activities.js'
 	);
+	const { buildOccurrenceSchedule } = await vite.ssrLoadModule('#lib/server/rideRecurrence.js');
 
 	// 1. Evening Tuesday 6:00 PM ride in America/Phoenix (UTC date is Wednesday 01:00Z)
 	const eveningPayload = normalizeRidePayload({
