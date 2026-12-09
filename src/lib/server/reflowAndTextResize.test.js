@@ -2608,7 +2608,7 @@ test('mounted Turnstile slots select compact (<300px) vs flexible (>=300px) with
 	}
 });
 
-test('375x667 mobile Road ID scans keep medical values and tel: links above the fold, fit tabs on one row, and gate tabs on claimed codes', async (t) => {
+test('375x667 mobile Ride Tag scans keep medical values and tel: links above the fold, fit tabs on one row, and gate tabs on claimed codes', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
 

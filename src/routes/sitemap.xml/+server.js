@@ -198,7 +198,6 @@ function addCommonPublicEntries(entryMap, origin) {
 		'/merch',
 		'/get-involved',
 		'/donate',
-		'/roadid',
 		'/terms',
 		'/privacy',
 		'/data-deletion'

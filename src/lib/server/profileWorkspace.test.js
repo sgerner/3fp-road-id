@@ -687,7 +687,7 @@ test('override switches stay off across reloads when saved values match Section 
 	assert.equal(matching.emergencyNameOverridden, false);
 	assert.equal(matching.emergencyPhoneOverridden, false);
 
-	// Unset Road ID fields also inherit from Section 01
+	// Unset Ride Tag fields also inherit from Section 01
 	const inherited = resolveEmergencyIdentityState(
 		{ full_name: null, phone: null },
 		{ full_name: 'Maya Chen', phone: '(480) 555-0101' }

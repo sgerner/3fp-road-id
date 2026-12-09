@@ -15,7 +15,7 @@
 </script>
 
 <svelte:head>
-	<title>Road ID · 3 Feet Please</title>
+	<title>Ride Tag · 3 Feet Please</title>
 	<meta
 		name="description"
 		content="Emergency medical profiles, responder QR lookups, and crash response guidance for 3 Feet Please In Case bracelets."
@@ -45,7 +45,7 @@
 						id="roadid-landing-heading"
 						class="text-surface-950-50! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-6xl"
 					>
-						Road ID. <span class="text-secondary-700 dark:text-primary-500"
+						Ride Tag. <span class="text-secondary-700 dark:text-primary-500"
 							>Ready when seconds count.</span
 						>
 					</h1>

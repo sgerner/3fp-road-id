@@ -1021,7 +1021,7 @@ test('turning off ride SMS when all other categories are false pauses subscripti
 	assert.equal(db.tables.sms_threads[0].status, 'open');
 });
 
-test('enrolling in SMS via SmsPreferencesSheet or saveInlineSmsPreferences keeps profiles.phone and public Road ID responses unchanged', async () => {
+test('enrolling in SMS via SmsPreferencesSheet or saveInlineSmsPreferences keeps profiles.phone and public Ride Tag responses unchanged', async () => {
 	const { reconcileRiderSafetyData } = await import('./roadIdProfile.js');
 	const { lookupRoadIdCode } = await import('./roadId.js');
 

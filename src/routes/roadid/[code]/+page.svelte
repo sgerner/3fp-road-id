@@ -114,7 +114,7 @@
 </script>
 
 <svelte:head>
-	<title>{code ? `Road ID · ${code}` : 'Road ID'} · 3 Feet Please</title>
+	<title>{code ? `Ride Tag · ${code}` : 'Ride Tag'} · 3 Feet Please</title>
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
@@ -163,7 +163,7 @@
 						href="/roadid"
 						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-sm font-black uppercase transition"
 					>
-						About Road ID
+						About Ride Tag
 					</a>
 					{#if user}
 						<a

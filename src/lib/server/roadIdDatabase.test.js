@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
 
 test(
-	'Road ID claim RPC atomically creates emergency profiles, serializes concurrent claims, preserves overrides, and enforces RLS',
+	'Ride Tag claim RPC atomically creates emergency profiles, serializes concurrent claims, preserves overrides, and enforces RLS',
 	{ skip: !databaseUrl },
 	async () => {
 		if (!databaseUrl) return;
@@ -369,7 +369,7 @@ test(
 
 				-- Start from the legacy {public} policies (20260610014550) and the revoked
 				-- table/sequence privileges (20260915130000 + 20260915131500) before running
-				-- the Road ID migrations under test.
+				-- the Ride Tag migrations under test.
 				create policy road_id_profiles_select on public.road_id_profiles
 					for select using (auth.uid() = user_id);
 				create policy road_id_profiles_insert on public.road_id_profiles

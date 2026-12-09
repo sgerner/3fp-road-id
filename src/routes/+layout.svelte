@@ -217,12 +217,6 @@
 			match: (pathname) => pathname.startsWith('/get-involved')
 		},
 		{
-			href: '/roadid',
-			label: 'Road ID',
-			icon: IconContact,
-			match: (pathname) => pathname.startsWith('/roadid')
-		},
-		{
 			href: '/merch',
 			label: 'Merch',
 			icon: IconShoppingBag,

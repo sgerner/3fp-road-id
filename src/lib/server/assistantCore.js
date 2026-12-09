@@ -161,7 +161,7 @@ const ASSISTANT_ROUTES = {
 	roadid: {
 		key: 'roadid',
 		url: '/roadid',
-		label: 'Open Road ID',
+		label: 'Open Ride Tag',
 		reason:
 			'Claim or manage your 3 Feet Please In Case emergency QR bracelet profile and crash checklist.'
 	},
@@ -242,6 +242,7 @@ const ASSISTANT_ROUTES = {
 const ROUTE_KEY_ALIASES = {
 	'/roadid': 'roadid',
 	'road-id': 'roadid',
+	'ride-tag': 'roadid',
 	road_id: 'roadid',
 	'/donate': 'donate',
 	donations: 'donate',
@@ -1813,7 +1814,7 @@ function classifyDeterministicPlan(messages = []) {
 		if (!text) return null;
 
 		if (
-			/\b(road\s*id|roadid|in\s+case\s+bracelet|emergency\s+(?:qr|bracelet|wristband|id|contact\s+card))\b/.test(
+			/\b(ride\s*tag|road\s*id|roadid|in\s+case\s+bracelet|emergency\s+(?:qr|bracelet|wristband|id|contact\s+card))\b/.test(
 				text
 			)
 		) {
@@ -1947,7 +1948,7 @@ function sanitizeAssistantReplyText(replyText, { navigationTarget = null } = {})
 		.replace(/\[([^\]]+)\]\((?:https?:\/\/[^)\s]*)?\/learn\/to-?do[^)\s]*\)/gi, '$1')
 		.replace(/(?:https?:\/\/(?:www\.)?3fp\.org)?\/learn\/to-?do\b[^\s,.!?;)]*/gi, '/learn');
 
-	// Prevent commercial Road iD hallucinations when referring to Road ID.
+	// Prevent hallucinated links to a third-party commercial product.
 	if (/\broad\s*id\.com\b/i.test(cleaned) || /\bcommercial\s+road\s*id\b/i.test(cleaned)) {
 		cleaned = cleaned.replace(
 			/https?:\/\/(?:www\.)?roadid\.com[^\s)]*/gi,
@@ -2033,8 +2034,8 @@ function buildDeterministicReply({
 	if (routeUrl === '/roadid') {
 		return {
 			reply:
-				'3 Feet Please includes a built-in **Road ID** emergency QR profile system at [3fp.org/roadid](/roadid). Scan your **In Case** silicone wristband to claim or update emergency contacts and medical details for first responders, or preview an example profile on `/roadid/3feetpls`.',
-			follow_up_question: 'Want to open Road ID or look up cycling safety guides next?',
+				'3 Feet Please includes a built-in **Ride Tag** emergency QR profile system at [3fp.org/roadid](/roadid). Scan your **In Case** silicone wristband to claim or update emergency contacts and medical details for first responders, or preview an example profile on `/roadid/3feetpls`.',
+			follow_up_question: 'Want to open Ride Tag or look up cycling safety guides next?',
 			learnedContext: null
 		};
 	}
@@ -2205,8 +2206,8 @@ function buildAssistantSystemPrompt({
 
 	return `You are the 3 Feet Please (3fp.org) assistant helping visitors find rides, cycling groups, volunteer events, safety guides, and support tools in one clear step.
 
-Built-in 3 Feet Please routes (ONLY link to real 3fp.org routes and tool results; NEVER mention /learn/to-do and NEVER claim Road ID is an external commercial Road iD app):
-- /roadid (https://3fp.org/roadid): Built-in 3 Feet Please Road ID emergency QR profile system for In Case silicone wristbands. Riders scan a bracelet QR code to claim or update emergency contacts and medical info for first responders, view an example profile (/roadid/3feetpls), and read the crash checklist. (New physical wristband orders are temporarily paused while existing bracelets & profiles remain fully supported.)
+Built-in 3 Feet Please routes (ONLY link to real 3fp.org routes and tool results; NEVER mention /learn/to-do and NEVER claim Ride Tag is an external commercial app):
+- /roadid (https://3fp.org/roadid): Built-in 3 Feet Please Ride Tag emergency QR profile system for In Case silicone wristbands. Riders scan a bracelet QR code to claim or update emergency contacts and medical info for first responders, view an example profile (/roadid/3feetpls), and read the crash checklist. (New physical wristband orders are temporarily paused while existing bracelets & profiles remain fully supported.)
 - /donate (https://3fp.org/donate): Official online donation page supporting 3 Feet Please and participating local cycling groups.
 - /volunteer (https://3fp.org/volunteer): Browse published volunteer events and shifts (/volunteer/new to host a volunteer event).
 - /get-involved (https://3fp.org/get-involved): Advocacy roles, partnerships, board/volunteer interest form, and posting hub.
@@ -2218,9 +2219,9 @@ Built-in 3 Feet Please routes (ONLY link to real 3fp.org routes and tool results
 
 Tool-calling rules:
 1. Always call select_route when a destination page or creation form matches the user's goal (for example roadid, donate, volunteer, get_involved, learn, learn_new, ride, ride_new, groups, groups_new, merch).
-2. For direct page or creation requests (Road ID, donating, merch, getting involved, writing a guide, posting a ride/group/volunteer event), call select_route WITHOUT running unnecessary listing searches.
+2. For direct page or creation requests (Ride Tag, donating, merch, getting involved, writing a guide, posting a ride/group/volunteer event), call select_route WITHOUT running unnecessary listing searches.
 3. For rides, groups, volunteer shifts, or safety guides across 3 Feet Please, call the matching search tool (search_rides, search_groups, search_volunteer_events, or search_guides) AND select_route.
-4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Road ID bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /ride/[slug], <current_page_context> reflects either the visitor's selected ride occurrence or the next scheduled ride—preserve that distinction, report its exact date and meetup, and report the exact Participation / RSVP rule (on-page 3FP RSVP, external registration link on Meetup/BikeReg/Eventbrite, or unclaimed imported listing requiring organizer claim) without calling search_rides unless the user asks to search other rides. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
+4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Ride Tag bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /ride/[slug], <current_page_context> reflects either the visitor's selected ride occurrence or the next scheduled ride—preserve that distinction, report its exact date and meetup, and report the exact Participation / RSVP rule (on-page 3FP RSVP, external registration link on Meetup/BikeReg/Eventbrite, or unclaimed imported listing requiring organizer claim) without calling search_rides unless the user asks to search other rides. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
 5. Maintain multi-turn context! If an earlier turn asked for rides/groups/volunteering and the latest turn supplies a city/state (such as "Phoenix, AZ"), search that entity type using city="Phoenix", state="AZ".
 6. When the user says "near me" without naming a city, use active_location_hint (from saved_profile_location or request_geo_ip_location) if available; if none is available, ask for their city and state.
 ${currentPageBlock}

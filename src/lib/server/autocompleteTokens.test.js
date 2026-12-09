@@ -322,7 +322,7 @@ test('donate, profile, layout, and auth confirmation routes expose personal auto
 	assert.equal(confirmHoneypots[0]?.attrs.autocomplete, 'off');
 });
 
-test('Road ID login forms expose email autocomplete and keep honeypots disabled', () => {
+test('Ride Tag login forms expose email autocomplete and keep honeypots disabled', () => {
 	const roadId = parseRouteInputs('src/routes/roadid/[code]/+page.svelte');
 
 	const emailInputs = roadId.inputs.filter((entry) => entry.attrs.type === 'email');

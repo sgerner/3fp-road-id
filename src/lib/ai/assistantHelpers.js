@@ -766,7 +766,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				placeholder: discovery.placeholder,
 				maxLength: 500,
 				welcome:
-					'Ask for **rides**, **cycling groups**, **volunteer shifts**, **safety guides**, **Road ID** (`/roadid`), **merch** (`/merch`), or **donations** (`/donate`)—or tell me your city and state to search nearby.',
+					'Ask for **rides**, **cycling groups**, **volunteer shifts**, **safety guides**, **merch** (`/merch`), or **donations** (`/donate`)—or tell me your city and state to search nearby.',
 				starterPrompts: discovery.starterPrompts
 			};
 		}

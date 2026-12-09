@@ -1492,7 +1492,7 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 	);
 });
 
-test('mounted /profile preserves dirty profile and Road ID fields while updating clean fields across same-user reconciliation and resets on identity changes', async (t) => {
+test('mounted /profile preserves dirty profile and Ride Tag fields while updating clean fields across same-user reconciliation and resets on identity changes', async (t) => {
 	assert.ok(sharedHarness, 'Expected shared Vite harness');
 	const { origin, state, resetState } = sharedHarness;
 	const browser = await getSharedBrowserOrSkip(t);
@@ -1523,7 +1523,7 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 			const stickySaveBar = page.locator('#profile-sticky-save-bar');
 			await stickySaveBar.waitFor({ state: 'visible', timeout: 5000 });
 
-			// Switch to Emergency ID / Road ID tab: edit Allergies + Emergency Name (dirty), leave Blood Type + Medication clean
+			// Switch to Emergency ID / Ride Tag tab: edit Allergies + Emergency Name (dirty), leave Blood Type + Medication clean
 			await page.locator('#tab-road-id').click();
 			const emergencyNameInput = page.locator(
 				'input[placeholder="Full legal name for responders"]'
@@ -1601,7 +1601,7 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 				'Expected same-user reconciliation to refresh page data'
 			);
 
-			// Dirty Road ID fields stay preserved; clean Road ID fields update to the new server seed
+			// Dirty Ride Tag fields stay preserved; clean Ride Tag fields update to the new server seed
 			await page.waitForFunction(
 				() =>
 					/** @type {HTMLSelectElement | null} */ (document.querySelector('#blood_type'))?.value ===

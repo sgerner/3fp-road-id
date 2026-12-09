@@ -1278,7 +1278,7 @@ test('isValidRoadIdEmail accepts plus-tagged and 5+ char TLD addresses and rejec
 	assert.equal(isValidRoadIdEmail(`${'a'.repeat(245)}@example.com`), false);
 });
 
-test('Road ID routes share email/profile helpers and bind #blood_type in unified /profile#road-id', () => {
+test('Ride Tag routes share email/profile helpers and bind #blood_type in unified /profile#road-id', () => {
 	const codePage = readSource('../../routes/roadid/[code]/+page.svelte');
 	const confirmPage = readSource('../../routes/auth/confirm/+page.svelte');
 	const profilePage = readSource('../../routes/profile/+page.svelte');
@@ -1408,7 +1408,7 @@ test('/profile restores vector QR print sheets, syncs workspace tabs, unifies sa
 	}
 });
 
-test('Road ID checklists pair adaptive foreground and surface tokens across color modes', () => {
+test('Ride Tag checklists pair adaptive foreground and surface tokens across color modes', () => {
 	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
 	const crashResponse = readSource('../components/CrashResponse.svelte');
 	const alertSystem = readSource('../components/AlertSystem.svelte');
@@ -2972,7 +2972,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(
 		savedFromNullRoadIdBody.safety.clear_emergency_name,
 		true,
-		'Server-seeded pre-save Road ID name must be cleared on save so Emergency ID inherits Section 01'
+		'Server-seeded pre-save Ride Tag name must be cleared on save so Emergency ID inherits Section 01'
 	);
 	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, false);
 });

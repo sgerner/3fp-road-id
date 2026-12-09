@@ -118,7 +118,7 @@ export async function POST(event) {
 			resolvedProfile = refreshed.roadIdProfile ?? resolvedProfile;
 			resolvedCodes = refreshed.linkedCodes.length ? refreshed.linkedCodes : resolvedCodes;
 		} catch (err) {
-			console.warn('Unable to reconcile rider safety data after Road ID code link:', err);
+			console.warn('Unable to reconcile rider safety data after Ride Tag code link:', err);
 		}
 	}
 

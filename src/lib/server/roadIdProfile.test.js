@@ -1020,7 +1020,7 @@ test('claimBraceletForUser invokes RPC first without pre-RPC reads or unconditio
 	}
 });
 
-test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road ID overrides, seeds contacts, and backfills profiles', async () => {
+test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Ride Tag overrides, seeds contacts, and backfills profiles', async () => {
 	const guardDb = createMockSupabase();
 	assert.equal(await reconcileAfterBraceletClaim(null, 'user-1'), undefined);
 	assert.equal(await reconcileAfterBraceletClaim(guardDb, ''), undefined);
@@ -1312,7 +1312,7 @@ test('reconcileAfterBraceletClaim ignores profile read and write errors while pr
 	);
 });
 
-test('Road ID RLS migration scopes policies to authenticated and grants DML + sequence privileges', async () => {
+test('Ride Tag RLS migration scopes policies to authenticated and grants DML + sequence privileges', async () => {
 	const fs = await import('node:fs');
 	const migrationSql = fs.readFileSync(
 		new URL(
@@ -1532,7 +1532,7 @@ test('reconcileRiderSafetyData masks @-containing full_name strings and honors i
 	assert.equal(claimEmailDb.state.road_id_profiles[1].phone, '+14805558888');
 });
 
-test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return HTTP 400 for non-dialable phones before Supabase writes', async () => {
+test('validateDialablePhoneInput and /api/v1 Ride Tag & contact endpoints return HTTP 400 for non-dialable phones before Supabase writes', async () => {
 	assert.deepEqual(validateDialablePhoneInput('', { allowEmpty: true }), { ok: true, value: '' });
 	assert.equal(validateDialablePhoneInput('', { allowEmpty: false }).ok, false);
 	assert.equal(validateDialablePhoneInput('123-45', { allowEmpty: true }).ok, false);
@@ -1937,7 +1937,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	assert.equal((await roadIdProfileRoute.GET({ cookies: {} })).status, 401);
 	assert.equal((await apiProfileRoute.GET({ cookies: {} })).status, 401);
 
-	// 5. Claim-to-public-scan regressions: saved blank Road ID overrides ("") remain "" through
+	// 5. Claim-to-public-scan regressions: saved blank Ride Tag overrides ("") remain "" through
 	//    both /api/v1/code/[code]/claim and /api/v1/road-id-profile/codes when the account has
 	//    nonempty identity fields, and GET /api/v1/code/[code] projects "" without leaking account identity.
 	const codeClaimRoute = await import(

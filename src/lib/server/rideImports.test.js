@@ -2295,7 +2295,7 @@ test('Meetup topic mapping rejects pure non-cycling events, keeps triathlon bric
 	});
 	assert.ok(brickSeed);
 
-	// Cycle Craft NJ Rides (even mentioning "flowy fire roads") links strictly to Mountain Biking (MTB) ID 2, NOT Road ID 1
+	// Cycle Craft NJ Rides (even mentioning "flowy fire roads") links strictly to Mountain Biking (MTB) ID 2, NOT Ride Tag 1
 	const cycleCraftSeed = mapGroupEventToSeedEvent(
 		{
 			id: 'g-ccnj',
@@ -2319,7 +2319,7 @@ test('Meetup topic mapping rejects pure non-cycling events, keeps triathlon bric
 	assert.ok(cycleCraftSeed);
 	assert.deepEqual(cycleCraftSeed.categories.cat_L7VpwwziHgCs0DV1r7T6p, [BIKE_OPTION_IDS.MOUNTAIN]);
 
-	// SWAMP Mountain Bike Club links strictly to Mountain Biking (MTB) ID 2, NOT Road ID 1
+	// SWAMP Mountain Bike Club links strictly to Mountain Biking (MTB) ID 2, NOT Ride Tag 1
 	const swampSeed = mapGroupEventToSeedEvent(
 		{
 			id: 'g-swamp',

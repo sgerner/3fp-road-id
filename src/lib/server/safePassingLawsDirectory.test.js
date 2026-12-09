@@ -1330,7 +1330,6 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 			'/volunteer',
 			'/learn',
 			'/get-involved',
-			'/roadid',
 			'/merch'
 		]);
 		assert.equal(navHrefs.includes('/learn/safe-passing-laws'), false);

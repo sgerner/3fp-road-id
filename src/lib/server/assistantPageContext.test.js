@@ -567,7 +567,7 @@ test('/roadid/[code] grounds claimed status and Crash Response checklist while n
 		assert.equal(turn.reply.includes(pii), false, `Expected PII "${pii}" never to appear in reply`);
 	}
 
-	// Digital qr- Road ID codes resolve case-insensitively when claimed, while unlinked qr- codes
+	// Digital qr- Ride Tag codes resolve case-insensitively when claimed, while unlinked qr- codes
 	// report as unregistered rather than an unclaimed physical bracelet (matching lookupRoadIdCode).
 	const digitalDb = createTableSupabase({
 		qr_codes: [
@@ -900,7 +900,7 @@ test('detail-page deterministic fallback preserves explicit navigation actions a
 		assert.match(donateTurn.reply, /3fp\.org\/donate|\/donate/);
 		assert.doesNotMatch(
 			donateTurn.reply,
-			/Safer biking and community rides in Tempe|Casual 12-mile no-drop|Immediate steps to stay safe|Road ID bracelet AB23CD45/
+			/Safer biking and community rides in Tempe|Casual 12-mile no-drop|Immediate steps to stay safe|Ride Tag bracelet AB23CD45/
 		);
 	}
 
