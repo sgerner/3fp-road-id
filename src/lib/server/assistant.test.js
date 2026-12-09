@@ -438,9 +438,9 @@ const SAMPLE_FIXTURES = {
 	]
 };
 
-test('route selection covers Road ID, donate, volunteer, get-involved, learn, learn/new, ride, groups, and merch without unnecessary searches', async () => {
+test('route selection covers Ride Tag, donate, volunteer, get-involved, learn, learn/new, ride, groups, and merch without unnecessary searches', async () => {
 	const cases = [
-		{ message: 'How do I set up Road ID for my emergency bracelet?', expectedUrl: '/roadid' },
+		{ message: 'How do I set up Ride Tag for my emergency bracelet?', expectedUrl: '/roadid' },
 		{ message: 'Where can I donate to 3 Feet Please?', expectedUrl: '/donate' },
 		{ message: 'How can I get involved with advocacy?', expectedUrl: '/get-involved' },
 		{ message: 'I want to write a safety guide', expectedUrl: '/learn/new' },
@@ -491,7 +491,7 @@ test('route selection covers Road ID, donate, volunteer, get-involved, learn, le
 	}
 });
 
-test('Road ID and donation replies describe 3fp.org/roadid and 3fp.org/donate, omit commercial Road iD hallucinations, and exclude /learn/to-do', async () => {
+test('Ride Tag and donation replies describe 3fp.org/roadid and 3fp.org/donate, omit commercial third-party hallucinations, and exclude /learn/to-do', async () => {
 	assert.equal(isPlaceholderLearnArticle({ slug: 'to-do', title: 'Safety Guide' }), true);
 	assert.equal(
 		isPlaceholderLearnArticle({ slug: 'three-foot-passing', title: '3-Foot Passing' }),
@@ -502,7 +502,7 @@ test('Road ID and donation replies describe 3fp.org/roadid and 3fp.org/donate, o
 
 	const roadIdTurn = await runAssistantTurn({
 		supabase,
-		messages: [{ role: 'user', content: 'Tell me about Road ID on 3 Feet Please' }],
+		messages: [{ role: 'user', content: 'Tell me about Ride Tag on 3 Feet Please' }],
 		aiModelOverride: {
 			model: { provider: 'openai', model: 'gpt-6-luna' },
 			client: {
@@ -852,7 +852,7 @@ test('assistant turn enforces timeout and falls back deterministically', async (
 
 	const result = await runAssistantTurn({
 		supabase,
-		messages: [{ role: 'user', content: 'How do I set up Road ID?' }],
+		messages: [{ role: 'user', content: 'How do I set up Ride Tag?' }],
 		turnTimeoutMs: 60,
 		aiModelOverride: {
 			model: { provider: 'openai', model: 'gpt-6-luna' },
@@ -891,17 +891,17 @@ test('inline message formatter renders emphasis, linkifies /roadid and /merch, r
 	assert.equal(normalizeAssistantHref('//evil.example/phish'), '');
 	assert.equal(normalizeAssistantHref('javascript:alert(1)'), '');
 	assert.equal(normalizeNavigationTarget({ url: '//evil.example', label: 'Bad' }), null);
-	assert.deepEqual(normalizeNavigationTarget({ url: 'https://.../roadid', label: 'Road ID' }), {
+	assert.deepEqual(normalizeNavigationTarget({ url: 'https://.../roadid', label: 'Ride Tag' }), {
 		url: '/roadid',
-		label: 'Road ID',
+		label: 'Ride Tag',
 		reason: ''
 	});
 
 	const rendered = renderAssistantMessageHtml(
-		'Check **Road ID** at /roadid, grab gear on /merch, or open [Madison Bikes, Inc.](https://.../groups/madison-bikes-inc-madison-wi) and https://donate/. <script>alert(1)</script>'
+		'Check **Ride Tag** at /roadid, grab gear on /merch, or open [Madison Bikes, Inc.](https://.../groups/madison-bikes-inc-madison-wi) and https://donate/. <script>alert(1)</script>'
 	);
 
-	assert.match(rendered, /<strong>Road ID<\/strong>/);
+	assert.match(rendered, /<strong>Ride Tag<\/strong>/);
 	assert.match(rendered, /<a href="\/roadid" class="assistant-link">\/roadid<\/a>,/);
 	assert.match(rendered, /<a href="\/merch" class="assistant-link">\/merch<\/a>,/);
 	assert.match(

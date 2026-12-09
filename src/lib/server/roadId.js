@@ -477,7 +477,7 @@ export async function claimRoadIdCodeForUser({
 	});
 
 	if (rpcError) {
-		console.error('Atomic Road ID claim failed:', rpcError);
+		console.error('Atomic Ride Tag claim failed:', rpcError);
 		return { ok: false, status: 400, error: 'Unable to claim bracelet code.' };
 	}
 
@@ -579,7 +579,7 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 	});
 
 	if (rpcError) {
-		console.error('Road ID unlink failed:', rpcError);
+		console.error('Ride Tag unlink failed:', rpcError);
 		return { ok: false, status: 400, error: 'Unable to unlink bracelet code.' };
 	}
 	if (unlinked !== true) {

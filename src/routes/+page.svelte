@@ -701,12 +701,6 @@
 				>
 					Safety library <IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
 				</a>
-				<a
-					href="/roadid"
-					class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 font-black uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:py-2"
-				>
-					Road ID <IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
-				</a>
 			</div>
 		</div>
 

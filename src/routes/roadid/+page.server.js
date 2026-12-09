@@ -19,7 +19,7 @@ export const load = async ({ cookies }) => {
 			.eq('user_id', user.id)
 			.maybeSingle(),
 		loadRiderSafetyState(supabase, user.id).catch((err) => {
-			console.warn('Unable to load Road ID state for /roadid', err);
+			console.warn('Unable to load Ride Tag state for /roadid', err);
 			return { roadIdProfile: null, emergencyContacts: [], claimedCodes: [] };
 		})
 	]);

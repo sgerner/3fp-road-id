@@ -146,7 +146,7 @@
 	let fileInputEl = $state(null);
 
 	// ---------------------------
-	// Emergency ID / Safety & Road ID State
+	// Emergency ID / Safety & Ride Tag State
 	// ---------------------------
 	let emergencyFullName = $state(initialEmergencyIdentity.emergencyFullName);
 	let emergencyPhone = $state(initialEmergencyIdentity.emergencyPhone);
@@ -2251,7 +2251,7 @@
 			</section>
 		</div>
 
-		<!-- TAB 3: ROAD ID / EMERGENCY ID WORKSPACE -->
+		<!-- TAB 3: RIDE TAG / EMERGENCY ID WORKSPACE -->
 		<div
 			id="panel-road-id"
 			role="tabpanel"
@@ -2293,7 +2293,7 @@
 							class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
 						>
 							<IconContact class="h-4 w-4 shrink-0" />
-							Road ID &amp; responder tools
+							Ride Tag &amp; responder tools
 						</a>
 					</div>
 				</div>
@@ -2673,7 +2673,7 @@
 													}`}
 												>
 													{idx === 0
-														? 'Primary Contact · Volunteer & Road ID'
+														? 'Primary Contact · Volunteer & Ride Tag'
 														: `Contact #${idx + 1}`}
 												</span>
 												<button
