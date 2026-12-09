@@ -586,6 +586,31 @@ jobs:
             exit 1
           fi
           printf 'manifest_bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
+      - name: Verify release attestation with the real GitHub CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ github.sha }}
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+          MANIFEST_BUNDLE: ${{ steps.bundle.outputs.manifest_bundle }}
+        run: |
+          # Mirrors verify_release_manifest_attestation in ops/farin/deploy-release.sh so the
+          # Farin gatekeeper's gh invocation is exercised against the real CLI on every main push.
+          min_gh_version='2.106.1'
+          gh_version="$(gh --version | awk 'NR == 1 {print $3}')"
+          if [[ ! "$gh_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            [[ "$(printf '%s\n%s\n' "$min_gh_version" "$gh_version" | sort -V | head -n 1)" != "$min_gh_version" ]]; then
+            printf 'GitHub CLI %s is older than %s, which Farin requires for gh attestation verify.\n' "${gh_version:-unknown}" "$min_gh_version" >&2
+            exit 1
+          fi
+          manifest_bundle_file="$(mktemp --suffix=.json)"
+          printf '%s\n' "$MANIFEST_BUNDLE" > "$manifest_bundle_file"
+          gh attestation verify "$MANIFEST_PATH" \
+            --bundle "$manifest_bundle_file" \
+            --repo sgerner/3fp-road-id \
+            --signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml \
+            --source-ref refs/heads/main \
+            --source-digest "$DEPLOY_SHA"
+          rm -f -- "$manifest_bundle_file"
 
   deploy-farin:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

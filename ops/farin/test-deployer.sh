@@ -457,9 +457,11 @@ case "\${5:-}" in
 	exit 1
 	;;
 esac
-if [[ "\${4:-}" != '--bundle' || "\$(cat -- "\${5:-}")" != '{}' ||
-	"\$*" != *'--repo sgerner/3fp-road-id'* || "\$*" != *'--signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml'* ||
-	"\$*" != *'--source-ref refs/heads/main --source-digest '* ]]; then
+if [[ "\$#" -ne 13 || "\${4:-}" != '--bundle' || "\$(cat -- "\${5:-}")" != '{}' ||
+	"\${6:-}" != '--repo' || "\${7:-}" != 'sgerner/3fp-road-id' ||
+	"\${8:-}" != '--signer-workflow' || "\${9:-}" != 'sgerner/3fp-road-id/.github/workflows/ci.yml' ||
+	"\${10:-}" != '--source-ref' || "\${11:-}" != 'refs/heads/main' ||
+	"\${12:-}" != '--source-digest' || ! "\${13:-}" =~ ^[0-9a-f]{40}\$ ]]; then
 	printf 'unexpected gh attestation verify flags: %s\n' "\$*" >&2
 	exit 1
 fi
