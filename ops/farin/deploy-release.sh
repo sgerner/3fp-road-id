@@ -18,6 +18,8 @@ readonly public_verify_delay_seconds=5
 readonly public_origin_ip='45.142.194.24'
 readonly lock_wait_seconds=1800
 readonly image_name='3fp-road-id:farin'
+readonly candidate_image_name='3fp-road-id:candidate'
+readonly candidate_service_name='web-candidate'
 readonly rollback_image_name='3fp-road-id:rollback'
 readonly build_env_file=/etc/3fp/build.env
 readonly production_env_file=/etc/3fp/production.env
@@ -27,12 +29,14 @@ previous_commit=''
 previous_image=''
 prior_rollback_image=''
 built_image=''
+candidate_container_id=''
 had_previous_state_file=false
 state_tmp=''
 health_headers=''
 checkout_modified=false
 rollback_tag_pinned=false
 build_started=false
+candidate_started=false
 cutover_started=false
 deploy_succeeded=false
 rollback_in_progress=false
@@ -103,19 +107,44 @@ restore_prior_rollback_tag() {
 	rollback_tag_pinned=false
 }
 
+cleanup_candidate_container() {
+	if [[ "$candidate_started" != 'true' && -z "$candidate_container_id" ]]; then
+		return 0
+	fi
+	"${compose[@]}" --profile candidate rm -f -s "$candidate_service_name" >/dev/null 2>&1 || true
+	if [[ -n "$candidate_container_id" ]]; then
+		docker rm -f "$candidate_container_id" >/dev/null 2>&1 || true
+	fi
+	candidate_container_id=''
+	candidate_started=false
+}
+
 cleanup_pre_cutover_build() {
+	cleanup_candidate_container
 	if [[ "$build_started" != 'true' && "$rollback_tag_pinned" != 'true' ]]; then
 		return 0
+	fi
+	local candidate_image_id="$built_image"
+	if [[ "$build_started" == 'true' && -z "$candidate_image_id" ]]; then
+		candidate_image_id="$(docker image inspect --format '{{.Id}}' "$candidate_image_name" 2>/dev/null || true)"
 	fi
 	local current_farin_image=''
 	if [[ "$build_started" == 'true' ]]; then
 		current_farin_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 	fi
 	if [[ -n "$previous_image" ]]; then
-		docker image tag "$previous_image" "$image_name" >/dev/null 2>&1 || true
+		if [[ "$current_farin_image" != "$previous_image" ]]; then
+			docker image tag "$previous_image" "$image_name" >/dev/null 2>&1 || true
+		fi
+	elif [[ -n "$current_farin_image" ]]; then
+		docker image rm "$image_name" >/dev/null 2>&1 || true
 	fi
 	restore_prior_rollback_tag
-	if [[ -n "$current_farin_image" && "$current_farin_image" != "$previous_image" && "$current_farin_image" != "$prior_rollback_image" ]]; then
+	docker image rm "$candidate_image_name" >/dev/null 2>&1 || true
+	if [[ -n "$candidate_image_id" && "$candidate_image_id" != "$previous_image" && "$candidate_image_id" != "$prior_rollback_image" ]]; then
+		docker image rm "$candidate_image_id" >/dev/null 2>&1 || true
+	fi
+	if [[ -n "$current_farin_image" && "$current_farin_image" != "$candidate_image_id" && "$current_farin_image" != "$previous_image" && "$current_farin_image" != "$prior_rollback_image" ]]; then
 		docker image rm "$current_farin_image" || true
 	fi
 	if [[ "$build_started" == 'true' ]]; then
@@ -403,13 +432,13 @@ sync_3fp_microsite_config() {
 		-- /app/scripts/publish-3fp-site.mjs --env-file - --allow-missing-group
 }
 
-verify_health() {
-	local dump_headers_file="${1:-}"
+wait_for_container_health() {
+	local container_target="$1"
 	local healthy=false
 	local health=''
 	local attempt
 	for ((attempt = 1; attempt <= health_max_attempts; attempt++)); do
-		health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 3fp-web 2>/dev/null || true)"
+		health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_target" 2>/dev/null || true)"
 		if [[ "$health" == 'healthy' ]]; then
 			healthy=true
 			break
@@ -424,13 +453,19 @@ verify_health() {
 			health_sleep_pid=''
 		fi
 	done
-	if [[ "$healthy" != 'true' ]]; then
+	[[ "$healthy" == 'true' ]]
+}
+
+verify_health() {
+	local dump_headers_file="${1:-}"
+	if ! wait_for_container_health 3fp-web; then
 		return 1
 	fi
 
 	local local_healthy=false
+	local attempt
 	for ((attempt = 1; attempt <= local_health_attempts; attempt++)); do
-		if docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
+		if docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then(async (response) => { if (response.status !== 200) { process.exitCode = 1; return; } const data = await response.json(); if (!data || data.ok !== true) process.exitCode = 1; }).catch(() => { process.exitCode = 1; });'; then
 			local_healthy=true
 			break
 		fi
@@ -482,15 +517,16 @@ verify_health() {
 }
 
 verify_container_release() {
+	local container_target="${1:-3fp-web}"
 	if [[ ! -f "$compose_directory/verify-host-headers.sh" || ! -f "$compose_directory/verify-farin-ingress.sh" ]]; then
 		printf 'Farin verification scripts are missing from %s.\n' "$compose_directory" >&2
 		return 1
 	fi
 
 	local container_ip=''
-	container_ip="$(docker inspect --format '{{with index .NetworkSettings.Networks "supabase_default"}}{{.IPAddress}}{{end}}' 3fp-web 2>/dev/null || true)"
+	container_ip="$(docker inspect --format '{{with index .NetworkSettings.Networks "supabase_default"}}{{.IPAddress}}{{end}}' "$container_target" 2>/dev/null || true)"
 	if [[ -z "$container_ip" ]]; then
-		printf 'Failed to resolve 3fp-web IP address on supabase_default.\n' >&2
+		printf 'Failed to resolve %s IP address on supabase_default.\n' "$container_target" >&2
 		return 1
 	fi
 
@@ -512,7 +548,7 @@ verify_container_release() {
 		--connect-url "$container_connect_url" \
 		--hosts '3fp.org,www.3fp.org' \
 		--forwarded-proto https \
-		--check-container 3fp-web \
+		--check-container "$container_target" \
 		--skip-header-matrix >&2; then
 		return 1
 	fi
@@ -569,6 +605,8 @@ rollback() {
 
 	stop_health_sleep
 	cleanup_health_headers
+	cleanup_candidate_container
+	docker image rm "$candidate_image_name" >/dev/null 2>&1 || true
 	exec </dev/null
 	local intro_message="${reason}; restoring the previous image."
 	if [[ -z "$previous_image" ]]; then
@@ -664,6 +702,7 @@ on_exit() {
 	if [[ "$cutover_started" == 'true' && "$rollback_in_progress" != 'true' ]]; then
 		rollback 'Deployment aborted unexpectedly during cutover' "${exit_code:-1}"
 	fi
+	cleanup_candidate_container
 	if [[ "$checkout_modified" == 'true' ]]; then
 		exec </dev/null
 		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment exited before cutover; reverting checkout.\n' >&3); then
@@ -693,6 +732,7 @@ on_signal() {
 	if [[ "$cutover_started" == 'true' ]]; then
 		rollback "Deployment interrupted by SIG${signal_name}" "$exit_code"
 	fi
+	cleanup_candidate_container
 	if [[ "$checkout_modified" == 'true' ]]; then
 		exec </dev/null
 		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment interrupted by SIG%s before cutover; reverting checkout.\n' "$signal_name" >&3); then
@@ -841,8 +881,34 @@ run_post_checkout() {
 	build_created="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 	public_env_sha256="$(compute_public_env_sha256 "$build_env_file")"
 	build_started=true
-	PUBLIC_ENV_SHA256="$public_env_sha256" GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" build web
-	built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	PUBLIC_ENV_SHA256="$public_env_sha256" GIT_COMMIT="$target_commit" BUILD_CREATED="$build_created" "${compose[@]}" --profile candidate build "$candidate_service_name"
+	built_image="$(docker image inspect --format '{{.Id}}' "$candidate_image_name" 2>/dev/null || true)"
+
+	candidate_started=true
+	if ! "${compose[@]}" --profile candidate up -d --no-deps --force-recreate "$candidate_service_name"; then
+		printf 'Candidate container startup failed; aborting before cutover.\n' >&2
+		exit 1
+	fi
+	candidate_container_id="$("${compose[@]}" --profile candidate ps -q "$candidate_service_name" 2>/dev/null | head -n 1 || true)"
+	if [[ -z "$candidate_container_id" ]]; then
+		printf 'Failed to resolve web-candidate container ID; aborting before cutover.\n' >&2
+		exit 1
+	fi
+
+	if ! wait_for_container_health "$candidate_container_id"; then
+		printf 'Candidate container health check failed; aborting before cutover.\n' >&2
+		exit 1
+	fi
+
+	if ! verify_container_release "$candidate_container_id"; then
+		printf 'Candidate route and ingress verification failed; aborting before cutover.\n' >&2
+		exit 1
+	fi
+
+	cleanup_candidate_container
+	docker image tag "$candidate_image_name" "$image_name"
+	docker image rm "$candidate_image_name" >/dev/null 2>&1 || true
+
 	cutover_started=true
 	if ! "${compose[@]}" up -d --no-deps web; then
 		rollback 'Container cutover failed' 1
@@ -851,10 +917,6 @@ run_post_checkout() {
 	health_headers="$(mktemp)"
 	if ! verify_health "$health_headers"; then
 		rollback 'Deployment health check failed' 1
-	fi
-
-	if ! verify_container_release; then
-		rollback 'Container route and ingress verification failed' 1
 	fi
 
 	local permissions_policy_count
