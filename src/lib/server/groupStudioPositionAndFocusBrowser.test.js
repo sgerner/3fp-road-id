@@ -274,6 +274,17 @@ before(async () => {
 		appType: 'custom',
 		logLevel: 'error',
 		resolve: { alias: { '#lib': resolve(ROOT_DIR, 'src/lib') } },
+		// Pre-bundle every dependency the harness pulls in before the first request. Without entries,
+		// Vite discovers them while the page loads, re-optimizes, and force-reloads the page, which can
+		// destroy the execution context or reset focus in the middle of a test.
+		optimizeDeps: {
+			entries: [
+				'src/lib/components/groups/GroupEmailCanvas.svelte',
+				'src/lib/components/groups/GroupSiteBlockEditor.svelte',
+				'src/lib/components/ui/PositionAssignmentBar.svelte',
+				'src/routes/groups/[slug]/manage/presence/+page.svelte'
+			]
+		},
 		plugins: [
 			{
 				name: 'studio-position-focus-virtual-entries',
