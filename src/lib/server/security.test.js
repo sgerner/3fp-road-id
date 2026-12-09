@@ -89,6 +89,33 @@ test('health endpoint returns non-cacheable service identity for localhost and p
 	}
 });
 
+test('health endpoint exposes the deployed revision only when GIT_COMMIT is a full SHA', async () => {
+	const previous = process.env.GIT_COMMIT;
+	const readRevision = async () => {
+		const response = await getHealth(
+			/** @type {any} */ ({ url: new URL('https://3fp.org/api/health') })
+		);
+		return (await response.json()).revision;
+	};
+	try {
+		const sha = 'a'.repeat(40);
+		process.env.GIT_COMMIT = sha;
+		assert.equal(await readRevision(), sha);
+		process.env.GIT_COMMIT = 'unknown';
+		assert.equal(await readRevision(), null);
+		process.env.GIT_COMMIT = 'not-a-sha; secret';
+		assert.equal(await readRevision(), null);
+		delete process.env.GIT_COMMIT;
+		assert.equal(await readRevision(), null);
+	} finally {
+		if (previous === undefined) {
+			delete process.env.GIT_COMMIT;
+		} else {
+			process.env.GIT_COMMIT = previous;
+		}
+	}
+});
+
 test('13 distinct visitor IPs behind one private proxy socket pass a 12-request limit while a 13th request from one IP returns HTTP 429', async () => {
 	const proxySocketIp = '172.18.0.5';
 	const cloudflareEdgeIp = '172.70.42.10';
