@@ -680,3 +680,58 @@ jobs:
             bash ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
           run_with_retries 'Farin ingress verification' \
             bash ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --skip-header-matrix
+
+  notify-failure:
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure')
+    needs: [verify, build, tests, attest-release, deploy-farin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: main-red-issue
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Open or update the main-red issue
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          failed_jobs="$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<<"$NEEDS_JSON")"
+          body="$(printf 'Failed jobs: %s\nCommit: %s\nRun: %s\n' "$failed_jobs" "$COMMIT_SHA" "$RUN_URL")"
+          gh label create main-red --color B60205 --description 'CI failed on main' --force
+          issue_number="$(gh issue list --label main-red --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$issue_number" ]; then
+            gh issue comment "$issue_number" --body "$body"
+          else
+            gh issue create --label main-red --title 'main is failing' --body "$body"
+          fi
+
+  resolve-main-red:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.deploy-farin.result == 'success'
+    needs: [deploy-farin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: main-red-issue
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Close the main-red issue
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          for issue_number in $(gh issue list --label main-red --state open --json number --jq '.[].number'); do
+            gh issue close "$issue_number" --comment "$(printf 'main is green again: %s deployed in %s\n' "$COMMIT_SHA" "$RUN_URL")"
+          done
