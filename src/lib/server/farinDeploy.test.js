@@ -1449,3 +1449,51 @@ test('deploy-release.sh verifies web-candidate before cutover, aborts without to
 		}
 	);
 });
+
+test('CI workflow opens a main-red issue on main failures and closes it after a successful deploy', () => {
+	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
+	const jobsYaml = ciYaml.slice(ciYaml.indexOf('\njobs:\n') + '\njobs:\n'.length);
+	/** @type {Map<string, string>} */
+	const jobSections = new Map();
+	for (const match of jobsYaml.matchAll(/^ {2}([a-z0-9-]+):\n((?: {4}.*\n|\n)*)/gm)) {
+		jobSections.set(match[1], match[2]);
+	}
+
+	const notifySection = jobSections.get('notify-failure');
+	assert.ok(notifySection, 'Expected notify-failure job in .github/workflows/ci.yml');
+	assert.match(
+		notifySection,
+		/^ {4}if: always\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && contains\(needs\.\*\.result, 'failure'\)\s*$/m
+	);
+	assert.match(
+		notifySection,
+		/^ {4}needs: \[verify, build, tests, attest-release, deploy-farin\]\s*$/m
+	);
+	assert.match(notifySection, /gh issue create --label main-red --title 'main is failing'/);
+	assert.match(notifySection, /gh issue comment "\$issue_number"/);
+
+	const resolveSection = jobSections.get('resolve-main-red');
+	assert.ok(resolveSection, 'Expected resolve-main-red job in .github/workflows/ci.yml');
+	assert.match(
+		resolveSection,
+		/^ {4}if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && needs\.deploy-farin\.result == 'success'\s*$/m
+	);
+	assert.match(resolveSection, /^ {4}needs: \[deploy-farin\]\s*$/m);
+	assert.match(resolveSection, /gh issue close "\$issue_number"/);
+
+	for (const [jobName, section] of [
+		['notify-failure', notifySection],
+		['resolve-main-red', resolveSection]
+	]) {
+		assert.match(
+			section,
+			/^ {4}permissions:\n {6}contents: read\n {6}issues: write\s*$/m,
+			`Expected ${jobName} to scope issues: write to the job`
+		);
+		assert.doesNotMatch(section, /\buses:/, `Expected ${jobName} to use only gh in run steps`);
+		assert.doesNotMatch(section, /\bsecrets\./, `Expected ${jobName} to omit repository secrets`);
+		assert.doesNotMatch(section, /^\s+environment\s*:/m);
+	}
+	assert.doesNotMatch(ciYaml.slice(0, ciYaml.indexOf('\njobs:\n')), /issues:/);
+	assert.equal(ciYaml.match(/^ {6}issues: write\s*$/gm)?.length, 2);
+});
