@@ -848,16 +848,16 @@ if (
 	args[1] !== 'verify' ||
 	!args[2] ||
 	!fs.existsSync(args[2]) ||
-	!args.includes('--bundle') ||
-	!fs.existsSync(args[args.indexOf('--bundle') + 1]) ||
-	fs.readFileSync(args[args.indexOf('--bundle') + 1], 'utf8').trim() !== '{}' ||
-	!args.includes('--repo') ||
+	args[3] !== '--bundle' ||
+	// The real gh rejects bundle files that do not end in .json or .jsonl.
+	!/\\.jsonl?$/.test(args[4] ?? '') ||
+	!fs.existsSync(args[4]) ||
+	fs.readFileSync(args[4], 'utf8').trim() !== '{}' ||
 	args[args.indexOf('--repo') + 1] !== 'sgerner/3fp-road-id' ||
-	!args.includes('--source-ref') ||
 	args[args.indexOf('--source-ref') + 1] !== 'refs/heads/main' ||
-	!args.includes('--source-digest') ||
-	!args.includes('--signer-workflow') ||
-	args[args.indexOf('--signer-workflow') + 1] !== 'sgerner/3fp-road-id/.github/workflows/ci.yml'
+	!/^[0-9a-f]{40}$/.test(args[args.indexOf('--source-digest') + 1] ?? '') ||
+	args[args.indexOf('--signer-workflow') + 1] !== 'sgerner/3fp-road-id/.github/workflows/ci.yml' ||
+	args.length !== 13
 ) {
 	fs.writeSync(2, 'unexpected gh attestation verify invocation: ' + JSON.stringify(args) + '\\n');
 	process.exit(1);

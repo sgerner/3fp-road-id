@@ -268,9 +268,18 @@ if [[ -z "$manifest_path" || ! -f "$manifest_path" ]]; then
 	printf 'missing manifest file\\n' >&2
 	exit 1
 fi
-if [[ "\${4:-}" != '--bundle' || "$(cat -- "\${5:-}")" != '{}' ||
-	"$*" != *'--repo sgerner/3fp-road-id'* || "$*" != *'--signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml'* ||
-	"$*" != *'--source-ref refs/heads/main --source-digest '* ]]; then
+case "\${5:-}" in
+*.json | *.jsonl) ;;
+*)
+	printf 'Error: bundle file extension not supported, must be json or jsonl\\n' >&2
+	exit 1
+	;;
+esac
+if [[ "$#" -ne 13 || "\${4:-}" != '--bundle' || "$(cat -- "\${5:-}")" != '{}' ||
+	"\${6:-}" != '--repo' || "\${7:-}" != 'sgerner/3fp-road-id' ||
+	"\${8:-}" != '--signer-workflow' || "\${9:-}" != 'sgerner/3fp-road-id/.github/workflows/ci.yml' ||
+	"\${10:-}" != '--source-ref' || "\${11:-}" != 'refs/heads/main' ||
+	"\${12:-}" != '--source-digest' || ! "\${13:-}" =~ ^[0-9a-f]{40}$ ]]; then
 	printf 'unexpected gh attestation verify flags: %s\\n' "$*" >&2
 	exit 1
 fi
@@ -699,6 +708,41 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(attestSection, /uses: actions\/attest-build-provenance@[0-9a-f]{40}\b/);
 	assert.doesNotMatch(attestSection, /\bsecrets\./);
+
+	// CI re-runs the gatekeeper's real `gh attestation verify` so stub-vs-real drift fails on main.
+	const realVerifyStep = attestSection.match(
+		/- name: Verify release attestation with the real GitHub CLI\n((?: {8}.*\n|\n)+)/
+	);
+	assert.ok(realVerifyStep, 'Expected real gh attestation verify step in attest-release');
+	const realVerifyYaml = realVerifyStep[1];
+	assert.match(realVerifyYaml, /min_gh_version='2\.106\.1'/);
+	assert.match(realVerifyYaml, /mktemp --suffix=\.json/);
+	assert.match(
+		realVerifyYaml,
+		/MANIFEST_BUNDLE: \$\{\{ steps\.bundle\.outputs\.manifest_bundle \}\}/
+	);
+	assert.match(
+		realVerifyYaml,
+		/MANIFEST_PATH: \$\{\{ steps\.manifest\.outputs\.manifest_path \}\}/
+	);
+	assert.match(
+		realVerifyYaml,
+		/gh attestation verify "\$MANIFEST_PATH" \\\n\s+--bundle "\$manifest_bundle_file" \\\n\s+--repo sgerner\/3fp-road-id \\\n\s+--signer-workflow sgerner\/3fp-road-id\/\.github\/workflows\/ci\.yml \\\n\s+--source-ref refs\/heads\/main \\\n\s+--source-digest "\$DEPLOY_SHA"/
+	);
+	const deployReleaseSh = readFileSync(
+		new URL('../../../ops/farin/deploy-release.sh', import.meta.url),
+		'utf8'
+	);
+	assert.match(deployReleaseSh, /manifest_bundle_file="\$\(mktemp --suffix=\.json\)"/);
+	assert.match(
+		deployReleaseSh,
+		/gh attestation verify "\$manifest_file" \\\n\s+--bundle "\$manifest_bundle_file" \\\n\s+--repo "\$attestation_repo" \\\n\s+--signer-workflow "\$attestation_signer_workflow" \\\n\s+--source-ref refs\/heads\/main \\\n\s+--source-digest "\$commit"/
+	);
+	assert.match(deployReleaseSh, /readonly attestation_repo='sgerner\/3fp-road-id'/);
+	assert.match(
+		deployReleaseSh,
+		/readonly attestation_signer_workflow='sgerner\/3fp-road-id\/\.github\/workflows\/ci\.yml'/
+	);
 
 	const deploySection = jobSections.get('deploy-farin');
 	assert.ok(deploySection, 'Expected parsed deploy-farin job body in .github/workflows/ci.yml');
