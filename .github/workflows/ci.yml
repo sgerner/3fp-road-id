@@ -757,6 +757,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          # An older run can finish after a newer push; only the current main tip may close the issue.
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')"
+          if [ "$main_sha" != "$COMMIT_SHA" ]; then
+            printf 'main moved to %s; leaving the main-red issue to that run.\n' "$main_sha"
+            exit 0
+          fi
           for issue_number in $(gh issue list --label main-red --state open --json number --jq '.[].number'); do
             gh issue close "$issue_number" --comment "$(printf 'main is green again: %s deployed in %s\n' "$COMMIT_SHA" "$RUN_URL")"
           done
