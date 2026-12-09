@@ -586,6 +586,18 @@ jobs:
             exit 1
           fi
           printf 'manifest_bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
+      - name: Install pinned GitHub CLI
+        env:
+          GH_VERSION: 2.106.1
+          GH_SHA256: 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+        run: |
+          # ubuntu-latest can ship a gh older than the 2.106.1 that Farin requires.
+          archive="gh_${GH_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${archive}"
+          printf '%s  %s\n' "$GH_SHA256" "${RUNNER_TEMP}/${archive}" | sha256sum --check --strict -
+          install -d "${RUNNER_TEMP}/gh-cli"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/gh-cli" --strip-components=1
+          printf '%s\n' "${RUNNER_TEMP}/gh-cli/bin" >> "$GITHUB_PATH"
       - name: Verify release attestation with the real GitHub CLI
         env:
           GH_TOKEN: ${{ github.token }}

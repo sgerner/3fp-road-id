@@ -716,6 +716,11 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.ok(realVerifyStep, 'Expected real gh attestation verify step in attest-release');
 	const realVerifyYaml = realVerifyStep[1];
 	assert.match(realVerifyYaml, /min_gh_version='2\.106\.1'/);
+	assert.match(
+		attestSection,
+		/- name: Install pinned GitHub CLI\n {8}env:\n {10}GH_VERSION: 2\.106\.1\n {10}GH_SHA256: [0-9a-f]{64}\n/
+	);
+	assert.match(attestSection, /sha256sum --check --strict -/);
 	assert.match(realVerifyYaml, /mktemp --suffix=\.json/);
 	assert.match(
 		realVerifyYaml,
