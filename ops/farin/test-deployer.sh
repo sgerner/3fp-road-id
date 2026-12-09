@@ -450,6 +450,13 @@ if [[ -z "\$manifest_path" || ! -f "\$manifest_path" ]]; then
 	printf 'missing manifest file for gh attestation verify\n' >&2
 	exit 1
 fi
+case "\${5:-}" in
+*.json | *.jsonl) ;;
+*)
+	printf 'Error: bundle file extension not supported, must be json or jsonl\n' >&2
+	exit 1
+	;;
+esac
 if [[ "\${4:-}" != '--bundle' || "\$(cat -- "\${5:-}")" != '{}' ||
 	"\$*" != *'--repo sgerner/3fp-road-id'* || "\$*" != *'--signer-workflow sgerner/3fp-road-id/.github/workflows/ci.yml'* ||
 	"\$*" != *'--source-ref refs/heads/main --source-digest '* ]]; then
