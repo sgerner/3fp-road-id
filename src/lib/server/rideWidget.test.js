@@ -1253,6 +1253,7 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import VolunteerEventsExplorer from '/src/lib/components/volunteer/VolunteerEventsExplorer.svelte';
+			import DirectoryMapExplorer from '/src/lib/components/map/DirectoryMapExplorer.svelte';
 			import LearnPage from '/src/routes/learn/+page.svelte';
 
 			const mode = window.__HARNESS_MODE;
@@ -1461,6 +1462,101 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 						context: new Map()
 					});
 				});
+			} else if (mode === 'touch-floor') {
+				const shells = ['app-shell', 'admin-shell', 'microsite-shell', 'ride-widget-shell'];
+				root.innerHTML = shells
+					.map(
+						(shell) => \`
+						<div class="\${shell} p-3" data-shell="\${shell}">
+							<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+								<button type="button" class="btn min-h-9 px-3 text-xs" data-touch-probe="min-h-9">Confirm</button>
+								<button type="button" class="btn min-h-10 min-w-10 p-2" data-touch-probe="min-h-10">Del</button>
+								<button type="button" class="btn btn-sm max-w-full min-w-0" data-touch-probe="min-w-0-truncate">
+									<span class="truncate">Template: Very long email setup panel label that must truncate cleanly without horizontal overflow</span>
+								</button>
+								<button type="button" class="btn sm:min-h-0 px-2 py-1 text-xs" data-touch-probe="sm-min-h-0">Feed</button>
+								<button type="button" class="btn-icon min-h-9 min-w-0" data-touch-probe="btn-icon">X</button>
+								<a href="#chip" class="chip min-h-6 px-2 text-xs" data-touch-probe="chip">Tag</a>
+								<button type="button" class="chip-icon min-h-6" data-touch-probe="chip-icon">+</button>
+								<details>
+									<summary class="min-h-6 inline-flex cursor-pointer list-none items-center text-xs" data-touch-probe="summary">Details</summary>
+									<p class="text-xs">Expanded body</p>
+								</details>
+							</div>
+						</div>
+					\`
+					)
+					.join('');
+			} else if (mode === 'map-default') {
+				root.innerHTML = '<div class="app-shell"><main id="main-content" class="min-w-0 p-4"></main></div>';
+				const main = root.querySelector('main');
+				flushSync(() => {
+					mount(DirectoryMapExplorer, {
+						target: main,
+						props: {
+							regionLabel: 'Ride directory map',
+							itemNounSingular: 'ride',
+							itemNounPlural: 'rides',
+							cluster: false,
+							variant: 'default',
+							items: [
+								{
+									id: 'ride-1',
+									lat: 33.4255,
+									lng: -111.94,
+									title: 'Wednesday Show & Go Ride',
+									subtitle: 'Wed, Dec 9 · 10:00 AM – 1:00 PM PST',
+									meta: 'Tempe Bicycle Action Group · Tempe Beach Park, Tempe, AZ',
+									href: '/ride/wednesday-show-and-go',
+									ctaLabel: 'View ride'
+								}
+							]
+						}
+					});
+				});
+			} else if (mode === 'frame-map') {
+				flushSync(() => {
+					mount(RideWidgetFramePage, {
+						target: root,
+						props: {
+							data: {
+								config: {
+									defaultTab: 'map',
+									theme: 'light',
+									density: 'comfortable',
+									showUserFilters: true,
+									showAddButton: true,
+									prefixCity: false,
+									difficultyColors: true,
+									radiusMiles: 25,
+									iframeHeight: 680
+								},
+								center: { latitude: 33.4255, longitude: -111.94, label: 'Tempe, AZ' },
+								geocodeUnmatched: false,
+								geocodeQuery: '',
+								notice: null,
+								rides: [
+									{
+										id: 'ride-1',
+										slug: 'tempe-morning-roll',
+										title: 'Tempe Morning Roll',
+										summary: 'Friendly social ride along the canal.',
+										startLocationName: 'Tempe Beach Park',
+										startLocationCity: 'Tempe',
+										startLocationState: 'AZ',
+										startLatitude: 33.4255,
+										startLongitude: -111.94,
+										nextOccurrenceStart: '2026-05-15T15:00:00Z',
+										nextOccurrenceEnd: '2026-05-15T17:00:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Casual' }],
+										group: { id: 'org-1', slug: 'tbag', name: 'Tempe Bicycle Action Group' }
+									}
+								]
+							}
+						}
+					});
+				});
 			}
 
 			window.__COARSE_HARNESS_READY = true;
@@ -1546,6 +1642,7 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 		}
 		const htmlTheme = url.searchParams.get('dataTheme') === 'club' ? 'club' : '3fp';
 		if (url.pathname.startsWith('/ride/widget/frame')) {
+			const frameMode = url.searchParams.get('defaultTab') === 'map' ? 'frame-map' : 'frame';
 			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
 			res.end(`<!doctype html>
 <html lang="en" data-theme="${htmlTheme}">
@@ -1556,13 +1653,20 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 </head>
 <body style="margin:0">
 	<div id="app"></div>
-	<script>window.__HARNESS_MODE = 'frame';</script>
+	<script>window.__HARNESS_MODE = '${frameMode}';</script>
 	<script type="module" src="/harness.js"></script>
 </body>
 </html>`);
 			return;
 		}
-		const mode = url.pathname === '/shells' ? 'shells' : 'builder';
+		const mode =
+			url.pathname === '/shells'
+				? 'shells'
+				: url.pathname === '/touch-floor'
+					? 'touch-floor'
+					: url.pathname === '/map-default'
+						? 'map-default'
+						: 'builder';
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
 		res.end(`<!doctype html>
 <html lang="en" data-theme="${htmlTheme}">
@@ -1833,6 +1937,95 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 			}
 		}
 
+		// 4. Unlayered coarse-pointer touch floor across all 4 shells at portrait (375x667, 390x844) and landscape (667x375)
+		for (const viewport of [
+			{ width: 375, height: 667 },
+			{ width: 390, height: 844 },
+			{ width: 667, height: 375 }
+		]) {
+			await coarsePage.setViewportSize(viewport);
+			await coarsePage.goto(`${origin}/touch-floor`, { waitUntil: 'load' });
+			await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+
+			const touchFloorMetrics = await coarsePage.evaluate(() => {
+				const probes = [...document.querySelectorAll('[data-touch-probe]')].map((el) => {
+					const shell = el.closest('[data-shell]')?.getAttribute('data-shell') || '';
+					const r = el.getBoundingClientRect();
+					const s = getComputedStyle(el);
+					return {
+						shell,
+						probe: el.getAttribute('data-touch-probe') || '',
+						minWidth: parseFloat(s.minWidth) || 0,
+						minHeight: parseFloat(s.minHeight) || 0,
+						width: r.width,
+						height: r.height
+					};
+				});
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					probes
+				};
+			});
+
+			assert.ok(
+				touchFloorMetrics.docScrollWidth <= touchFloorMetrics.viewportWidth,
+				`Expected 0px overflow on /touch-floor at ${viewport.width}x${viewport.height}, got ${touchFloorMetrics.docScrollWidth}px`
+			);
+			assert.equal(touchFloorMetrics.probes.length, 32);
+			for (const p of touchFloorMetrics.probes) {
+				assert.ok(
+					p.minHeight >= 44 && p.height >= 43.5,
+					`Expected >=44px height for ${p.shell} ${p.probe} at ${viewport.width}x${viewport.height}, got minHeight=${p.minHeight}px height=${p.height}px`
+				);
+				assert.ok(
+					p.minWidth >= 44 && p.width >= 43.5,
+					`Expected >=44px width for ${p.shell} ${p.probe} at ${viewport.width}x${viewport.height}, got minWidth=${p.minWidth}px width=${p.width}px`
+				);
+			}
+		}
+
+		// 5. Mobile More details summary on /map-default (.app-shell) and /ride/widget/frame?defaultTab=map (.ride-widget-shell) at 375x667 and 390x844
+		for (const viewport of [
+			{ width: 375, height: 667 },
+			{ width: 390, height: 844 }
+		]) {
+			await coarsePage.setViewportSize(viewport);
+			for (const mapUrl of [
+				`${origin}/map-default`,
+				`${origin}/ride/widget/frame?defaultTab=map`
+			]) {
+				await coarsePage.goto(mapUrl, { waitUntil: 'load' });
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+				const marker = coarsePage.locator('.leaflet-marker-icon').first();
+				await marker.waitFor({ state: 'visible', timeout: 10000 });
+				await marker.click();
+
+				const summaryLocator = coarsePage.locator('[data-inspector-meta-details] summary');
+				await summaryLocator.waitFor({ state: 'visible', timeout: 5000 });
+				const summaryMetrics = await coarsePage.evaluate(() => {
+					const summary = document.querySelector('[data-inspector-meta-details] summary');
+					if (!summary) throw new Error('Missing More details summary');
+					const r = summary.getBoundingClientRect();
+					const s = getComputedStyle(summary);
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						minHeight: parseFloat(s.minHeight) || 0,
+						height: r.height
+					};
+				});
+				assert.ok(
+					summaryMetrics.docScrollWidth <= summaryMetrics.viewportWidth,
+					`Expected 0px overflow on ${mapUrl} at ${viewport.width}x${viewport.height}, got ${summaryMetrics.docScrollWidth}px`
+				);
+				assert.ok(
+					summaryMetrics.minHeight >= 44 && summaryMetrics.height >= 43.5,
+					`Expected >=44px More details summary on ${mapUrl} at ${viewport.width}x${viewport.height}, got minHeight=${summaryMetrics.minHeight}px height=${summaryMetrics.height}px`
+				);
+			}
+		}
+
 		await coarseContext.close();
 
 		// Fine-pointer desktop negative assertions: compact density preserved
@@ -1881,6 +2074,55 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 		});
 		assert.ok(desktopResourceFontSize.resource < 16);
 		assert.ok(desktopResourceFontSize.artwork < 13);
+
+		// Fine-pointer desktop negative assertions for utility buttons
+		await finePage.goto(`${origin}/touch-floor`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+		const desktopTouchFloor = await finePage.evaluate(() => {
+			const pick = (probe) => {
+				const el = document.querySelector(`[data-shell="app-shell"] [data-touch-probe="${probe}"]`);
+				if (!el) throw new Error(`Missing fine-pointer probe ${probe}`);
+				const r = el.getBoundingClientRect();
+				return { minHeight: parseFloat(getComputedStyle(el).minHeight) || 0, height: r.height };
+			};
+			return {
+				minH9: pick('min-h-9'),
+				minH10: pick('min-h-10'),
+				smMinH0: pick('sm-min-h-0')
+			};
+		});
+		assert.ok(
+			desktopTouchFloor.minH9.height < 44,
+			`Expected compact fine-pointer min-h-9 button (<44px), got ${desktopTouchFloor.minH9.height}px`
+		);
+		assert.ok(
+			desktopTouchFloor.minH10.height < 44,
+			`Expected compact fine-pointer min-h-10 button (<44px), got ${desktopTouchFloor.minH10.height}px`
+		);
+		assert.ok(
+			desktopTouchFloor.smMinH0.height < 44,
+			`Expected compact fine-pointer sm:min-h-0 button (<44px), got ${desktopTouchFloor.smMinH0.height}px`
+		);
+
+		// Fine-pointer narrow viewport negative assertion for .widget-inspector-meta-summary (stays 24px)
+		await finePage.setViewportSize({ width: 375, height: 667 });
+		await finePage.goto(`${origin}/ride/widget/frame?defaultTab=map`, { waitUntil: 'load' });
+		await finePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+		const fineMarker = finePage.locator('.leaflet-marker-icon').first();
+		await fineMarker.waitFor({ state: 'visible', timeout: 10000 });
+		await fineMarker.click();
+		await finePage
+			.locator('[data-inspector-meta-details] summary')
+			.waitFor({ state: 'visible', timeout: 5000 });
+		const fineSummaryHeight = await finePage.evaluate(() => {
+			const summary = document.querySelector('[data-inspector-meta-details] summary');
+			if (!summary) throw new Error('Missing fine-pointer widget summary');
+			return summary.getBoundingClientRect().height;
+		});
+		assert.ok(
+			fineSummaryHeight < 44,
+			`Expected compact fine-pointer .widget-inspector-meta-summary (<44px), got ${fineSummaryHeight}px`
+		);
 
 		await fineContext.close();
 	} finally {
