@@ -8,6 +8,7 @@
 	import IconCrown from '@lucide/svelte/icons/crown';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconRefresh from '@lucide/svelte/icons/refresh-ccw';
+	import { buildGroupActionLabel } from '#lib/groups/cardLinkLabels.js';
 	import { resolveGroupCoverAlt } from '#lib/groups/contactLinks.js';
 	import { resolveDistinctGroupCoverUrl } from '#lib/groups/media.js';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
@@ -276,7 +277,7 @@
 												use:watchImageError={() => markImageFailed(logoUrl)}
 											/>
 										{:else}
-											<IconUsers class="h-6 w-6" />
+											<IconUsers class="h-6 w-6" aria-hidden="true" />
 										{/if}
 									</div>
 
@@ -289,7 +290,7 @@
 										<p
 											class="text-surface-300 m-0 mt-1 flex items-center gap-1 truncate text-xs font-bold tracking-[0.12em] uppercase"
 										>
-											<IconMapPin class="h-3.5 w-3.5 shrink-0" />
+											<IconMapPin class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 											{#if group.city}{group.city},{/if}
 											{group.state_region}
 											{#if group.state_region && group.country}·{/if}
@@ -326,9 +327,10 @@
 										<input type="hidden" name="return_to" value="/groups/my" />
 										<button
 											type="submit"
+											aria-label={buildGroupActionLabel('Republish Group', group)}
 											class="bg-surface-950 text-warning-400 hover:bg-warning-500 hover:text-surface-950 flex w-full items-center justify-center gap-2 px-2 py-3.5 text-xs font-black tracking-[0.14em] uppercase transition"
 										>
-											<IconRefresh class="h-3.5 w-3.5 shrink-0" />
+											<IconRefresh class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 											<span>Republish Group</span>
 										</button>
 									</form>
@@ -337,16 +339,18 @@
 								<a
 									class="border-surface-800 text-surface-50 hover:bg-secondary-500 flex items-center justify-center gap-2 border-r py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 									href={`/groups/${group.slug}`}
+									aria-label={buildGroupActionLabel('View', group)}
 								>
-									<IconExternalLink class="h-3.5 w-3.5" />
+									<IconExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
 									View
 								</a>
 							{/if}
 							<a
 								class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 flex items-center justify-center gap-2 py-3.5 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 								href={`/groups/${group.slug}/manage`}
+								aria-label={buildGroupActionLabel('Manage', group)}
 							>
-								<IconSquarePen class="h-3.5 w-3.5" />
+								<IconSquarePen class="h-3.5 w-3.5" aria-hidden="true" />
 								Manage
 							</a>
 						</div>

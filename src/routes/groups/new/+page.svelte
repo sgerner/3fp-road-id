@@ -6,23 +6,14 @@
 	import { onMount, onDestroy } from 'svelte';
 	import * as env from '$app/env/public';
 	import { geocodeAddress } from '#lib/groups/geocoding';
-	import { isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
+	import { GROUP_SOCIAL_CHANNELS, isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
 	import { resolveTaxonomyCategoryIds } from '#lib/groups/taxonomyClassifier.js';
 
-	const SOCIAL_PLATFORM_OPTIONS = [
-		{ key: 'instagram', label: 'Instagram', placeholder: 'https://instagram.com/yourgroup' },
-		{ key: 'facebook', label: 'Facebook', placeholder: 'https://facebook.com/yourgroup' },
-		{ key: 'strava', label: 'Strava', placeholder: 'https://strava.com/clubs/yourgroup' },
-		{ key: 'discord', label: 'Discord', placeholder: 'https://discord.gg/yourgroup' },
-		{ key: 'x', label: 'X / Twitter', placeholder: 'https://x.com/yourgroup' },
-		{ key: 'threads', label: 'Threads', placeholder: 'https://threads.net/@yourgroup' },
-		{ key: 'youtube', label: 'YouTube', placeholder: 'https://youtube.com/@yourgroup' },
-		{ key: 'tiktok', label: 'TikTok', placeholder: 'https://tiktok.com/@yourgroup' },
-		{ key: 'bluesky', label: 'Bluesky', placeholder: 'https://bsky.app/profile/yourgroup' },
-		{ key: 'mastodon', label: 'Mastodon', placeholder: 'https://mastodon.social/@yourgroup' },
-		{ key: 'linkedin', label: 'LinkedIn', placeholder: 'https://linkedin.com/company/yourgroup' },
-		{ key: 'other', label: 'Other', placeholder: 'https://example.org' }
-	];
+	const SOCIAL_PLATFORM_OPTIONS = GROUP_SOCIAL_CHANNELS.map((channel) => ({
+		key: channel.key,
+		label: channel.inputLabel,
+		placeholder: channel.urlPlaceholder
+	}));
 	const SOCIAL_PLATFORM_MAP = new Map(SOCIAL_PLATFORM_OPTIONS.map((item) => [item.key, item]));
 
 	/**
@@ -119,10 +110,7 @@
 	/** @type {string} */
 	let howToJoinInstructions = $state(String(initialValues.how_to_join_instructions || ''));
 
-	// Stateless AI Autofill lookup inputs (never submitted directly)
-	let aiInstagram = $state('');
-	let aiFacebook = $state('');
-	let aiWebsite = $state('');
+	// AI Autofill status state (reads directly from canonical websiteUrl and socialLinkRows)
 	let aiLoading = $state(false);
 	let aiError = $state('');
 	let aiPopulatedSocials = $state(false);
@@ -212,6 +200,33 @@
 		const used = new Set(socialLinkRows.map((row) => row.platform.toLowerCase()));
 		return SOCIAL_PLATFORM_OPTIONS.filter((opt) => !used.has(opt.key));
 	});
+
+	/**
+	 * @param {string} platform
+	 * @returns {string}
+	 */
+	function getSocialLinkValue(platform) {
+		const target = platform.toLowerCase();
+		for (const row of socialLinkRows) {
+			if (
+				String(row.platform || '')
+					.trim()
+					.toLowerCase() !== target
+			) {
+				continue;
+			}
+			const value = String(row.value || '').trim();
+			if (value) return value;
+		}
+		return '';
+	}
+
+	const autofillWebsite = $derived(websiteUrl.trim());
+	const autofillInstagram = $derived(getSocialLinkValue('instagram'));
+	const autofillFacebook = $derived(getSocialLinkValue('facebook'));
+	const hasAutofillSource = $derived(
+		Boolean(autofillWebsite || autofillInstagram || autofillFacebook)
+	);
 
 	function addSocialLinkRow() {
 		const nextPlatform = availableExtraPlatforms[0]?.key || 'other';
@@ -353,6 +368,10 @@
 	/** @type {any} */
 	let geocoder;
 	async function suggestFromAI() {
+		if (aiLoading || !hasAutofillSource) return;
+		const instagramInput = autofillInstagram;
+		const facebookInput = autofillFacebook;
+		const websiteInput = autofillWebsite;
 		aiError = '';
 		aiLoading = true;
 		try {
@@ -360,9 +379,9 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					instagram: aiInstagram.trim() || null,
-					facebook: aiFacebook.trim() || null,
-					website: aiWebsite.trim() || null,
+					instagram: instagramInput || null,
+					facebook: facebookInput || null,
+					website: websiteInput || null,
 					name,
 					scope: 'create'
 				})
@@ -380,8 +399,9 @@
 			}
 			if (f.tagline != null) tagline = `${f.tagline}`.trim();
 			if (f.description != null) description = `${f.description}`.trim();
-			if (f.website_url != null) {
-				websiteUrl = `${f.website_url}`.trim();
+			const aiWebsiteUrl = typeof f.website_url === 'string' ? f.website_url.trim() : '';
+			if (aiWebsiteUrl) {
+				websiteUrl = aiWebsiteUrl;
 			} else if (f.social_links?.website && !websiteUrl.trim()) {
 				websiteUrl = `${f.social_links.website}`.trim();
 			}
@@ -696,95 +716,6 @@
 		</header>
 
 		<form method="POST" class="flex flex-col">
-			<!-- OPTIONAL AI ASSIST (STATELESS LOOKUP) -->
-			<section
-				class="bg-secondary-500 text-surface-50 border-surface-950 flex flex-col gap-6 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
-				aria-labelledby="ai-autofill-heading"
-			>
-				<div class="flex flex-wrap items-end justify-between gap-4">
-					<div class="flex flex-col gap-2">
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							Fast Track · Optional
-						</p>
-						<h2
-							id="ai-autofill-heading"
-							class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
-						>
-							Optional: AI Autofill
-						</h2>
-						<p class="m-0 max-w-2xl text-sm leading-relaxed opacity-90">
-							Enter a website or social handle to pre-fill the visible form fields below. Lookup
-							inputs are not saved separately.
-						</p>
-					</div>
-				</div>
-
-				<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiInstagram"
-						>
-							Instagram Username
-						</label>
-						<input
-							id="aiInstagram"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiInstagram}
-							placeholder="e.g. @bikeclub"
-						/>
-					</div>
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiFacebook"
-						>
-							Facebook Group Name
-						</label>
-						<input
-							id="aiFacebook"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiFacebook}
-							placeholder="e.g. mybikegroup"
-						/>
-					</div>
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiWebsite"
-						>
-							Website or Social URL
-						</label>
-						<input
-							id="aiWebsite"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiWebsite}
-							placeholder="https://example.org"
-						/>
-					</div>
-				</div>
-
-				{#if aiError}
-					<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">{aiError}</p>
-				{/if}
-
-				<div class="flex flex-wrap items-center justify-end gap-4">
-					{#if aiLoading}
-						<Progress value={null} class="w-32" />
-					{/if}
-					<button
-						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition {aiLoading
-							? 'animate-pulse'
-							: ''}"
-						type="button"
-						onclick={suggestFromAI}
-						disabled={aiLoading}
-					>
-						{aiLoading ? 'Working…' : 'Autofill'}
-					</button>
-				</div>
-			</section>
-
 			<!-- Derived non-text fields (geocoded coordinates, visible cover media, serialized visible social links) -->
 			<input type="hidden" id="latitude" name="latitude" value={hiddenLat} />
 			<input type="hidden" id="longitude" name="longitude" value={hiddenLng} />
@@ -824,7 +755,7 @@
 										href={`/groups/${candidate.slug}`}
 										target="_blank"
 										rel="noreferrer"
-										class="underline"
+										class="inline-flex items-center underline pointer-coarse:min-h-11 pointer-coarse:py-2"
 									>
 										{candidate.name}
 									</a>
@@ -897,7 +828,7 @@
 								}}
 							/>
 						</div>
-						<div class="flex flex-col gap-2">
+						<div class="flex min-w-0 flex-col gap-2">
 							<label
 								class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
 								for="handle"
@@ -915,19 +846,24 @@
 								}}
 								autocomplete="off"
 							/>
-							<div class="flex items-center justify-between">
-								<p class="text-surface-300 m-0 text-xs">
-									/groups/<code>{handle || 'your-group'}</code>
+							<div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+								<p class="text-surface-300 m-0 min-w-0 flex-1 basis-40 text-xs break-all">
+									/groups/<code class="break-all whitespace-normal">{handle || 'your-group'}</code>
 								</p>
 								{#if handleStatus === 'checking'}
-									<span class="text-surface-300 text-xs font-bold uppercase">Checking…</span>
+									<span class="text-surface-300 shrink-0 text-xs font-bold uppercase"
+										>Checking…</span
+									>
 								{:else if handleStatus === 'available'}
-									<span class="text-primary-500 text-xs font-black uppercase">✓ Available</span>
+									<span class="text-primary-500 shrink-0 text-xs font-black uppercase"
+										>✓ Available</span
+									>
 								{:else if handleStatus === 'taken'}
-									<span class="text-tertiary-500 text-xs font-black uppercase">✗ Already taken</span
+									<span class="text-tertiary-500 shrink-0 text-xs font-black uppercase"
+										>✗ Already taken</span
 									>
 								{:else if handleStatus === 'invalid'}
-									<span class="text-tertiary-500 text-xs font-bold uppercase"
+									<span class="text-tertiary-500 shrink-0 text-xs font-bold uppercase"
 										>Use 3+ letters/numbers</span
 									>
 								{/if}
@@ -1132,7 +1068,7 @@
 								{#if websiteUrl}
 									<button
 										type="button"
-										class="text-surface-300 hover:text-primary-500 text-xs font-bold tracking-[0.16em] uppercase transition"
+										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center rounded-none border px-3 py-1 text-xs font-bold tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-4"
 										onclick={clearWebsite}
 									>
 										Clear
@@ -1256,7 +1192,7 @@
 									/>
 									<button
 										type="button"
-										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-tertiary-500 hover:text-tertiary-500 border px-3 py-2 text-xs font-bold tracking-[0.14em] uppercase transition"
+										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-tertiary-500 hover:text-tertiary-500 inline-flex items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 										aria-label={`Remove ${getSocialPlatformLabel(row.platform)} link`}
 										onclick={() => removeSocialLinkRow(row.id)}
 									>
@@ -1269,12 +1205,46 @@
 						{#if availableExtraPlatforms.length > 0}
 							<button
 								type="button"
-								class="border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 self-start border px-4 py-2 text-xs font-bold tracking-[0.18em] uppercase transition"
+								class="border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center self-stretch rounded-none border px-4 py-2 text-xs font-bold tracking-[0.18em] uppercase transition sm:self-start pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								onclick={addSocialLinkRow}
 							>
 								+ Add Social Link
 							</button>
 						{/if}
+					</div>
+
+					<div
+						class="bg-surface-900 border-primary-500 mt-auto flex flex-col gap-3 border-t-2 px-4 py-3"
+						data-autofill-bar
+					>
+						{#if aiError}
+							<p
+								class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-xs font-bold"
+								role="alert"
+							>
+								{aiError}
+							</p>
+						{/if}
+						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+							<p class="text-surface-300 m-0 text-sm">
+								Pre-fill remaining details from your website or social links
+							</p>
+							<div class="flex shrink-0 items-center gap-3">
+								{#if aiLoading}
+									<Progress value={null} class="w-24" />
+								{/if}
+								<button
+									type="button"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition disabled:cursor-not-allowed disabled:opacity-50 {aiLoading
+										? 'motion-safe:animate-pulse'
+										: ''}"
+									onclick={suggestFromAI}
+									disabled={aiLoading || !hasAutofillSource}
+								>
+									{aiLoading ? 'Working…' : 'Autofill from Links'}
+								</button>
+							</div>
+						</div>
 					</div>
 				</section>
 			</div>
@@ -1318,16 +1288,16 @@
 						>
 							Group Types
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:pr-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:pr-6 pointer-coarse:gap-1">
 							{#each data.group_types as gt (gt.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="group_type_ids"
 										value={String(gt.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedGroupTypeIds}
 									/>
 									<span>{gt.name}</span>
@@ -1342,16 +1312,16 @@
 						>
 							Audience Focus
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:px-6 pointer-coarse:gap-1">
 							{#each data.audience_focuses as af (af.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="audience_focus_ids"
 										value={String(af.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedAudienceFocusIds}
 									/>
 									<span>{af.name}</span>
@@ -1366,16 +1336,16 @@
 						>
 							Riding Disciplines
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:px-6 pointer-coarse:gap-1">
 							{#each data.riding_disciplines as rd (rd.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="riding_discipline_ids"
 										value={String(rd.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedRidingDisciplineIds}
 									/>
 									<span>{rd.name}</span>
@@ -1390,16 +1360,16 @@
 						>
 							Skill Levels
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:pl-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:pl-6 pointer-coarse:gap-1">
 							{#each data.skill_levels as sl (sl.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="skill_level_ids"
 										value={String(sl.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedSkillLevelIds}
 									/>
 									<span>{sl.name}</span>
