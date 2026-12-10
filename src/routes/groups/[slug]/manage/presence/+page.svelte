@@ -293,6 +293,7 @@
 	let pageBlocks = $state(initialEditorSiteState.pageBlocks);
 	let sitePages = $state(initialEditorSiteState.sitePages);
 	let selectedPageId = $state(initialEditorSiteState.selectedPageId);
+	let editorResetVersion = $state(0);
 
 	let sponsorSequence = initialEditorSiteState.nextSponsorSequence;
 	let sponsorItems = $state(initialEditorSiteState.sponsorItems);
@@ -868,6 +869,7 @@
 		localNotice = '';
 		localError = '';
 		previewVersion += 1;
+		editorResetVersion += 1;
 		savedSnapshot = snapshot();
 		syncViewFromUrl('profile');
 	}
@@ -1597,6 +1599,7 @@
 			? [...siteConfig.ride_widget_group_ids]
 			: [];
 		previewVersion += 1;
+		editorResetVersion += 1;
 		localNotice =
 			source === 'ai'
 				? 'AI draft staged in studio. Review and publish changes when ready.'
@@ -1659,6 +1662,7 @@
 		ridePrefixCity = saved.ridePrefixCity;
 		rideDifficultyColors = saved.rideDifficultyColors;
 		selectedRideGroupIds = clone(saved.selectedRideGroupIds);
+		editorResetVersion += 1;
 	}
 
 	function applyAiProposal(proposal) {
@@ -1869,6 +1873,7 @@
 			{ homeBlocks: sitePages[0]?.blocks || pageBlocks }
 		);
 		selectSitePage(sitePages[0]?.id || 'home');
+		editorResetVersion += 1;
 		localNotice = `${page.title} removed from the draft.`;
 	}
 
@@ -3420,15 +3425,17 @@
 					</div>
 				</section>
 
-				<GroupSiteBlockEditor
-					blocks={pageBlocks}
-					config={syncedSiteConfig}
-					group={liveGroupDraft}
-					page={selectedSitePage}
-					onchange={updatePageBlocks}
-					onconfigchange={updateSiteConfig}
-					oneditcore={() => selectView('profile')}
-				/>
+				{#key `${activeSitePageId}:${editorResetVersion}`}
+					<GroupSiteBlockEditor
+						blocks={pageBlocks}
+						config={syncedSiteConfig}
+						group={liveGroupDraft}
+						page={selectedSitePage}
+						onchange={updatePageBlocks}
+						onconfigchange={updateSiteConfig}
+						oneditcore={() => selectView('profile')}
+					/>
+				{/key}
 			</TabPanelShell>
 
 			<TabPanelShell
