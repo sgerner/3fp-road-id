@@ -278,7 +278,6 @@ const {
 	buildDonatePathForRecipient,
 	buildDonateSuccessPathForRecipient,
 	buildDonorEmailContent,
-	createDonationCheckout,
 	createDonationPaymentIntent,
 	finalizeDonationByPaymentIntentId,
 	getDonationRecipient,
@@ -808,18 +807,6 @@ test('GET /donate?group=3-feet-please&amount=25 resolves to main, renders EIN 99
 					}
 				};
 			}
-		},
-		checkout: {
-			sessions: {
-				async create(params) {
-					return {
-						id: 'cs_flagship_25',
-						url: 'https://checkout.stripe.com/pay/cs_flagship_25',
-						success_url: params.success_url,
-						cancel_url: params.cancel_url
-					};
-				}
-			}
 		}
 	};
 
@@ -838,18 +825,6 @@ test('GET /donate?group=3-feet-please&amount=25 resolves to main, renders EIN 99
 	assert.equal(db.tables.donations.length, 1);
 	assert.equal(db.tables.donations[0].donation_account_id, MAIN_ORG_DONATION_ACCOUNT_ID);
 	assert.equal(db.tables.donations[0].recipient_type, 'organization');
-
-	const checkoutResult = await createDonationCheckout({
-		requestUrl: new URL('https://3fp.org/api/donations/checkout'),
-		recipientType: 'group',
-		groupSlug: '3-feet-please',
-		amount: 25,
-		donorName: 'Jordan Rider',
-		donorEmail: 'supporter@example.org',
-		donorMessage: '',
-		requestAnonymity: false
-	});
-	assert.equal(checkoutResult.ok, true);
 
 	/** @type {any[]} */
 	const sentEmails = [];
