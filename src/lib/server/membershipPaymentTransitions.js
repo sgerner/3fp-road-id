@@ -1,40 +1,12 @@
-const ACTIVE_MEMBERSHIP_STATUSES = ['active', 'past_due', 'paused'];
+import {
+	ACTIVE_MEMBERSHIP_STATUSES,
+	cleanNullableText,
+	cleanText,
+	extractStripeObjectId
+} from '#lib/server/membershipNormalization.js';
 
 /** @type {Map<string, Promise<{ refundId: string, refundIds: string[], refundedAmountCents: number, alreadyRefunded: boolean }>>} */
 const inFlightDuplicateRefunds = new Map();
-
-/**
- * @param {any} value
- * @param {number} [maxLength]
- * @returns {string}
- */
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	if (!maxLength) return trimmed;
-	return trimmed.slice(0, maxLength);
-}
-
-/**
- * @param {any} value
- * @param {number} [maxLength]
- * @returns {string | null}
- */
-function cleanNullableText(value, maxLength = 0) {
-	const cleaned = cleanText(value, maxLength);
-	return cleaned || null;
-}
-
-/**
- * @param {any} value
- * @returns {string | null}
- */
-function extractStripeId(value) {
-	if (!value) return null;
-	if (typeof value === 'string') return cleanNullableText(value, 255);
-	if (typeof value === 'object') return cleanNullableText(value.id, 255);
-	return null;
-}
 
 /**
  * @param {any} value
@@ -557,7 +529,7 @@ async function summarizeExistingStripeRefunds({
 		const pageItems = Array.isArray(page?.data) ? page.data : [];
 		let addedInPage = 0;
 		for (const item of pageItems) {
-			const id = extractStripeId(item);
+			const id = extractStripeObjectId(item);
 			if (!id || seenIds.has(id)) continue;
 			seenIds.add(id);
 			allEntries.push(item);
@@ -567,7 +539,7 @@ async function summarizeExistingStripeRefunds({
 			break;
 		}
 		const nextCursor =
-			pageItems.length > 0 ? extractStripeId(pageItems[pageItems.length - 1]) : null;
+			pageItems.length > 0 ? extractStripeObjectId(pageItems[pageItems.length - 1]) : null;
 		if (!nextCursor || addedInPage === 0 || pageIndex === maxPages - 1) {
 			throw createRefundReconciliationError(
 				'Unable to paginate full Stripe refund history; preserving loser_pending.'
@@ -584,7 +556,7 @@ async function summarizeExistingStripeRefunds({
 	const pendingIds = [];
 
 	for (const entry of allEntries) {
-		const id = extractStripeId(entry);
+		const id = extractStripeObjectId(entry);
 		if (!id) continue;
 		const status = cleanText(entry?.status, 40).toLowerCase();
 		if (status === 'failed' || status === 'canceled') {
@@ -720,7 +692,7 @@ async function refundDuplicateStripePaymentSafely({
 				},
 				stripeOptions
 			);
-			const createdId = extractStripeId(refund);
+			const createdId = extractStripeObjectId(refund);
 			if (!createdId) {
 				throw new Error('Stripe refund response did not include a refund ID.');
 			}
@@ -861,19 +833,19 @@ export async function reconcileLosingMembershipPayment({
 	const effectiveSubId =
 		cleanNullableText(subscriptionId, 255) ||
 		cleanNullableText(transition?.stripe_subscription_id, 255) ||
-		extractStripeId(stripeSession?.subscription);
+		extractStripeObjectId(stripeSession?.subscription);
 	let resolvedPiId =
 		cleanNullableText(paymentIntentId, 255) ||
 		cleanNullableText(transition?.stripe_payment_intent_id, 255) ||
-		extractStripeId(stripeSession?.payment_intent);
+		extractStripeObjectId(stripeSession?.payment_intent);
 	let resolvedChargeId =
 		cleanNullableText(chargeId, 255) ||
 		cleanNullableText(transition?.stripe_charge_id, 255) ||
-		extractStripeId(stripeSession?.latest_charge || stripeSession?.charge);
+		extractStripeObjectId(stripeSession?.latest_charge || stripeSession?.charge);
 	let resolvedInvoiceId =
 		cleanNullableText(invoiceId, 255) ||
 		cleanNullableText(transition?.stripe_invoice_id, 255) ||
-		extractStripeId(stripeSession?.invoice);
+		extractStripeObjectId(stripeSession?.invoice);
 	const resolvedSessionId =
 		cleanNullableText(checkoutSessionId, 255) ||
 		cleanNullableText(transition?.stripe_checkout_session_id, 255);
@@ -922,7 +894,7 @@ export async function reconcileLosingMembershipPayment({
 				}
 			} else if (rawLatestInvoice && typeof rawLatestInvoice === 'object') {
 				invoiceObj = rawLatestInvoice;
-				resolvedInvoiceId = extractStripeId(invoiceObj) || resolvedInvoiceId;
+				resolvedInvoiceId = extractStripeObjectId(invoiceObj) || resolvedInvoiceId;
 			}
 		} else if (!invoiceObj && resolvedInvoiceId && !resolvedPiId && !resolvedChargeId) {
 			if (typeof stripe?.invoices?.retrieve === 'function') {
@@ -931,8 +903,8 @@ export async function reconcileLosingMembershipPayment({
 		}
 
 		if (invoiceObj && typeof invoiceObj === 'object') {
-			resolvedPiId = resolvedPiId || extractStripeId(invoiceObj.payment_intent);
-			resolvedChargeId = resolvedChargeId || extractStripeId(invoiceObj.charge);
+			resolvedPiId = resolvedPiId || extractStripeObjectId(invoiceObj.payment_intent);
+			resolvedChargeId = resolvedChargeId || extractStripeObjectId(invoiceObj.charge);
 			if (
 				!resolvedPiId &&
 				!resolvedChargeId &&
@@ -947,8 +919,8 @@ export async function reconcileLosingMembershipPayment({
 					(payments?.data || []).find((/** @type {any} */ p) => p?.status === 'paid') ||
 					payments?.data?.[0] ||
 					null;
-				resolvedPiId = extractStripeId(paidEntry?.payment?.payment_intent) || resolvedPiId;
-				resolvedChargeId = extractStripeId(paidEntry?.payment?.charge) || resolvedChargeId;
+				resolvedPiId = extractStripeObjectId(paidEntry?.payment?.payment_intent) || resolvedPiId;
+				resolvedChargeId = extractStripeObjectId(paidEntry?.payment?.charge) || resolvedChargeId;
 			}
 		}
 
@@ -966,7 +938,7 @@ export async function reconcileLosingMembershipPayment({
 				{},
 				stripeOptions
 			);
-			resolvedPiId = extractStripeId(retrievedSessionObj?.payment_intent) || resolvedPiId;
+			resolvedPiId = extractStripeObjectId(retrievedSessionObj?.payment_intent) || resolvedPiId;
 		}
 
 		const expectedAmount =
@@ -993,7 +965,7 @@ export async function reconcileLosingMembershipPayment({
 		if (!resolvedPiId && !resolvedChargeId) {
 			if (invoiceObj && invoiceStatus && !['paid', 'void'].includes(invoiceStatus)) {
 				throw new Error(
-					`Invoice ${extractStripeId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending until settlement.`
+					`Invoice ${extractStripeObjectId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending until settlement.`
 				);
 			}
 			if (sessionPaymentStatus && !['paid', 'no_payment_required'].includes(sessionPaymentStatus)) {
@@ -1043,7 +1015,7 @@ export async function reconcileLosingMembershipPayment({
 		if (intentObj) {
 			const intentStatus = cleanText(intentObj?.status, 40).toLowerCase();
 			resolvedChargeId =
-				resolvedChargeId || extractStripeId(intentObj?.latest_charge || intentObj?.charge);
+				resolvedChargeId || extractStripeObjectId(intentObj?.latest_charge || intentObj?.charge);
 			if (intentStatus === 'canceled') {
 				const action = effectiveSubId
 					? 'canceled_subscription_and_payment_intent'
@@ -1183,12 +1155,12 @@ export async function reconcileLosingMembershipPayment({
 			const chargeStatus = cleanText(chargeObj?.status, 40).toLowerCase();
 			if (chargeObj.captured === false || chargeStatus === 'pending') {
 				throw new Error(
-					`Charge ${resolvedChargeId || extractStripeId(chargeObj) || ''} is pending or uncaptured; preserving loser_pending.`
+					`Charge ${resolvedChargeId || extractStripeObjectId(chargeObj) || ''} is pending or uncaptured; preserving loser_pending.`
 				);
 			}
 			if (chargeObj.paid === false || (chargeStatus && chargeStatus !== 'succeeded')) {
 				throw new Error(
-					`Charge ${resolvedChargeId || extractStripeId(chargeObj) || ''} has status '${chargeStatus || 'unpaid'}'; preserving loser_pending.`
+					`Charge ${resolvedChargeId || extractStripeObjectId(chargeObj) || ''} has status '${chargeStatus || 'unpaid'}'; preserving loser_pending.`
 				);
 			}
 			verifiedPaidOutcome = true;
@@ -1214,7 +1186,7 @@ export async function reconcileLosingMembershipPayment({
 		if (invoiceObj) {
 			if (invoiceStatus && invoiceStatus !== 'paid' && !verifiedPaidOutcome) {
 				throw new Error(
-					`Invoice ${extractStripeId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending.`
+					`Invoice ${extractStripeObjectId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending.`
 				);
 			}
 			if (invoiceStatus === 'paid' || invoiceObj.paid === true) {

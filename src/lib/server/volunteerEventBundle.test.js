@@ -7,7 +7,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { reconcileRiderSafetyData } from './roadIdProfile.js';
-import { buildVolunteerSignupStats, loadVolunteerEventBundle } from './volunteerEventBundle.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -46,11 +45,12 @@ function createDefaultRouteState() {
 	};
 }
 
-/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData, supabaseFactory: ((token: string | null) => any) | null, errorPageState: { status: number, error: { message: string } | null } }} */
+/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData, supabaseFactory: ((token: string | null) => any) | null, serviceSupabaseFactory: (() => any) | null, errorPageState: { status: number, error: { message: string } | null } }} */
 const routeMocks = {
 	state: createDefaultRouteState(),
 	reconcileRiderSafetyData,
 	supabaseFactory: null,
+	serviceSupabaseFactory: null,
 	errorPageState: {
 		status: 500,
 		error: null
@@ -162,7 +162,7 @@ registerHooks({
 				shortCircuit: true,
 				source: [
 					'export function createRequestSupabaseClient(token) { const factory = globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.supabaseFactory; return factory ? factory(token) : { kind: "request", token }; }',
-					'export function createServiceSupabaseClient() { return { kind: "service" }; }'
+					'export function createServiceSupabaseClient() { const factory = globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.serviceSupabaseFactory; return factory ? factory() : null; }'
 				].join('\n')
 			};
 		}
@@ -188,6 +188,8 @@ registerHooks({
 	}
 });
 
+const { buildVolunteerSignupStats, loadVolunteerEventBundle, loadVolunteerShiftSignupCounts } =
+	await import('./volunteerEventBundle.js');
 const { load: loadDetail, _loadVolunteerEvent } =
 	await import('../../routes/volunteer/[slug]/+page.server.js');
 const { load: loadManage } = await import('../../routes/volunteer/[slug]/manage/+page.server.js');
@@ -2133,11 +2135,16 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 		{ id: 'su-3', volunteer_user_id: 'user-9', volunteer_email: 'someone@example.org' }
 	];
 	const signupShifts = [
-		{ shift_id: 'sh-1', status: 'approved' },
-		{ shift_id: 'sh-1', status: 'waitlisted' },
-		{ volunteer_shift_id: 'sh-1', status: 'approved' },
-		{ shiftId: 'sh-2', status: 'confirmed' },
-		{ shift_id: 'sh-2', status: 'pending' }
+		{ shift_id: 'sh-1', status: 'approved', cancelled_at: null },
+		{ shift_id: 'sh-1', status: 'waitlisted', cancelled_at: null },
+		{ volunteer_shift_id: 'sh-1', status: 'approved', cancelled_at: null },
+		{ shift_id: 'sh-1', status: 'approved', cancelled_at: '2026-12-08T12:00:00.000Z' },
+		{ shift_id: 'sh-1', status: 'waitlisted', cancelled_at: '2026-12-08T12:05:00.000Z' },
+		{ shiftId: 'sh-2', status: 'confirmed', cancelled_at: null },
+		{ shift_id: 'sh-2', status: 'checked_in', cancelled_at: null },
+		{ shift_id: 'sh-2', status: 'checked_in', cancelled_at: '2026-12-08T12:10:00.000Z' },
+		{ shift_id: 'sh-2', status: 'pending', cancelled_at: null },
+		{ shift_id: 'sh-2', status: 'pending', cancelled_at: '2026-12-08T12:15:00.000Z' }
 	];
 
 	const stats = buildVolunteerSignupStats({
@@ -2150,10 +2157,10 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 
 	assert.deepEqual(stats.shiftSignupCounts, {
 		'sh-1': { approved: 2, waitlisted: 1 },
-		'sh-2': { approved: 0, waitlisted: 0 }
+		'sh-2': { approved: 2, waitlisted: 0 }
 	});
 	assert.deepEqual(stats.approvalCounts, {
-		confirmed: 3,
+		confirmed: 4,
 		pending: 1
 	});
 	assert.deepEqual(
@@ -2806,4 +2813,460 @@ test('edit/+page.server.js enforces 303 redirects and hydrates bundle with send_
 	assert.deepEqual(editData.activeSponsorshipRequest, { id: 'sp-1', status: 'pending' });
 	assert.equal(editData.isAdmin, true);
 	assert.equal(editData.returnTo, '/volunteer/fall-clinic/edit');
+});
+
+test('loadVolunteerShiftSignupCounts paginates and batches service-role queries, excludes cancelled rows, and degrades safely when service key is absent or query fails', async () => {
+	// 1. Empty shift IDs returns {} without calling service client or warning
+	let serviceCalled = 0;
+	routeMocks.serviceSupabaseFactory = () => {
+		serviceCalled += 1;
+		return null;
+	};
+	const emptyOutcome = await captureConsoleWarn(() => loadVolunteerShiftSignupCounts([]));
+	assert.deepEqual(emptyOutcome.result, {});
+	assert.equal(emptyOutcome.warnings.length, 0);
+	assert.equal(serviceCalled, 0);
+
+	// 2. Missing service-role key returns null and logs a warning
+	routeMocks.serviceSupabaseFactory = () => null;
+	const missingKeyOutcome = await captureConsoleWarn(() =>
+		loadVolunteerShiftSignupCounts(['sh-1'])
+	);
+	assert.equal(missingKeyOutcome.result, null);
+	assert.equal(missingKeyOutcome.warnings.length, 1);
+	assert.match(String(missingKeyOutcome.warnings[0][0]), /SUPABASE_SERVICE_ROLE_KEY/);
+
+	// 3. Large event (>1,000 rows) + >20 shift IDs paginates across multiple pages without truncation
+	const shiftIds = Array.from({ length: 22 }, (_, i) => `sh-${i + 1}`);
+	/** @type {Record<string, any>[]} */
+	const signupShiftRows = [];
+	for (let i = 0; i < 1050; i += 1) {
+		const status =
+			i % 5 === 0
+				? 'approved'
+				: i % 5 === 1
+					? 'confirmed'
+					: i % 5 === 2
+						? 'checked_in'
+						: i % 5 === 3
+							? 'waitlisted'
+							: 'pending';
+		signupShiftRows.push({
+			id: makeUuid(20_000 + i),
+			shift_id: 'sh-1',
+			status,
+			cancelled_at: null
+		});
+	}
+	// Add cancelled rows that must be excluded, plus a row on batch 2 (sh-22)
+	signupShiftRows.push(
+		{
+			id: makeUuid(30_001),
+			shift_id: 'sh-1',
+			status: 'approved',
+			cancelled_at: '2026-12-09T00:00:00.000Z'
+		},
+		{
+			id: makeUuid(30_002),
+			shift_id: 'sh-1',
+			status: 'confirmed',
+			cancelled_at: '2026-12-09T00:00:00.000Z'
+		},
+		{
+			id: makeUuid(30_003),
+			shift_id: 'sh-1',
+			status: 'checked_in',
+			cancelled_at: '2026-12-09T00:00:00.000Z'
+		},
+		{
+			id: makeUuid(30_004),
+			shift_id: 'sh-1',
+			status: 'waitlisted',
+			cancelled_at: '2026-12-09T00:00:00.000Z'
+		},
+		{
+			id: makeUuid(30_005),
+			shift_id: 'sh-22',
+			status: 'checked_in',
+			cancelled_at: null
+		}
+	);
+
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} */
+	const queryLog = [];
+	const serviceDb = createInMemorySupabase({ volunteer_signup_shifts: signupShiftRows }, queryLog);
+	routeMocks.serviceSupabaseFactory = () => serviceDb;
+
+	const paginatedOutcome = await captureConsoleWarn(() => loadVolunteerShiftSignupCounts(shiftIds));
+	assert.equal(paginatedOutcome.warnings.length, 0);
+	// 1050 / 5 = 210 per bucket -> approved(210) + confirmed(210) + checked_in(210) = 630 occupied, 210 waitlisted
+	assert.deepEqual(paginatedOutcome.result, {
+		'sh-1': { approved: 630, waitlisted: 210 },
+		'sh-22': { approved: 1, waitlisted: 0 }
+	});
+	// Batch 1 (20 shifts, 1054 rows -> 2 pages: 0..999 and 1000..1999) + Batch 2 (2 shifts, 1 row -> 1 page: 0..999) = 3 queries
+	assert.equal(queryLog.length, 3);
+	assert.deepEqual(queryLog[0].range, [0, 999]);
+	assert.deepEqual(queryLog[1].range, [1000, 1999]);
+	assert.deepEqual(queryLog[2].range, [0, 999]);
+
+	// 4. Query error degrades safely to null with warning
+	const failingClient = {
+		from() {
+			return {
+				select() {
+					return this;
+				},
+				in() {
+					return this;
+				},
+				order() {
+					return this;
+				},
+				range() {
+					return Promise.resolve({ data: null, error: { message: 'connection lost' } });
+				}
+			};
+		}
+	};
+	const errorOutcome = await captureConsoleWarn(() =>
+		loadVolunteerShiftSignupCounts(['sh-1'], { serviceSupabase: failingClient })
+	);
+	assert.equal(errorOutcome.result, null);
+	assert.equal(errorOutcome.warnings.length, 1);
+
+	routeMocks.serviceSupabaseFactory = null;
+});
+
+test('detail +page.server.js aggregates public shiftSignupCounts via service role without leaking other volunteer rows and skips service role for drafts and sponsorship previews', async () => {
+	const eventId = makeUuid(900);
+	const hostUserId = makeUuid(901);
+	const volunteerUserId = makeUuid(902);
+	const otherVolunteerUserId = makeUuid(903);
+
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} */
+	const serviceQueryLog = [];
+	const serviceDb = createInMemorySupabase(
+		{
+			volunteer_signup_shifts: [
+				{ id: makeUuid(910), shift_id: 'sh-full', status: 'approved', cancelled_at: null },
+				{ id: makeUuid(911), shift_id: 'sh-full', status: 'confirmed', cancelled_at: null },
+				{ id: makeUuid(912), shift_id: 'sh-full', status: 'checked_in', cancelled_at: null },
+				{ id: makeUuid(913), shift_id: 'sh-full', status: 'waitlisted', cancelled_at: null },
+				{
+					id: makeUuid(914),
+					shift_id: 'sh-full',
+					status: 'approved',
+					cancelled_at: '2026-12-09T01:00:00.000Z'
+				},
+				{ id: makeUuid(915), shift_id: 'sh-open', status: 'pending', cancelled_at: null }
+			]
+		},
+		serviceQueryLog
+	);
+
+	try {
+		// 1. Anonymous visitor on published event -> sees accurate counts, zero volunteer rows
+		routeMocks.state = createDefaultRouteState();
+		routeMocks.serviceSupabaseFactory = () => serviceDb;
+
+		const anonMock = createFetchMock((url) => {
+			if (url.startsWith('/api/v1/volunteer-events?')) {
+				return {
+					body: {
+						data: {
+							id: eventId,
+							slug: 'community-cleanup',
+							title: 'Community Cleanup',
+							status: 'published',
+							event_start: '2027-06-01T15:00:00.000Z',
+							event_end: '2027-06-01T19:00:00.000Z',
+							contact_email: 'host@3fp.org',
+							host_user_id: hostUserId,
+							host_group_id: null,
+							waitlist_enabled: false
+						}
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+				return { body: { data: [{ id: 'opp-1', title: 'Course Marshal' }] } };
+			}
+			if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+				return {
+					body: {
+						data: [
+							{
+								id: 'sh-full',
+								opportunity_id: 'opp-1',
+								capacity: 3,
+								starts_at: '2027-06-01T15:00:00.000Z'
+							},
+							{
+								id: 'sh-open',
+								opportunity_id: 'opp-1',
+								capacity: 5,
+								starts_at: '2027-06-01T17:00:00.000Z'
+							}
+						]
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+				return { body: { data: [] } };
+			}
+			if (url.startsWith('/api/v1/volunteer-signups?')) {
+				return { status: 403, body: { error: 'Forbidden' } };
+			}
+			throw new Error(`Unexpected anon URL: ${url}`);
+		});
+
+		const anonData = await loadDetail(
+			/** @type {any} */ ({
+				params: { slug: 'community-cleanup' },
+				fetch: anonMock.fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/community-cleanup'),
+				setHeaders: () => {}
+			})
+		);
+
+		assert.deepEqual(anonData.shiftSignupCounts, {
+			'sh-full': { approved: 3, waitlisted: 1 },
+			'sh-open': { approved: 0, waitlisted: 0 }
+		});
+		assert.deepEqual(anonData.signups, []);
+		assert.deepEqual(anonData.signupShifts, []);
+		assert.deepEqual(anonData.signupResponses, []);
+		assert.deepEqual(anonData.profiles, []);
+		assert.equal(serviceQueryLog.length, 1);
+
+		// 2. Non-host logged-in volunteer -> sees accurate aggregate counts while payload only has own rows
+		routeMocks.state = createDefaultRouteState();
+		routeMocks.state.session = {
+			accessToken: 'vol-token',
+			user: { id: volunteerUserId, email: 'vol@3fp.org' },
+			verified: true,
+			tokenPayload: null
+		};
+		const volMock = createFetchMock((url) => {
+			if (url.startsWith('/api/v1/volunteer-events?')) {
+				return {
+					body: {
+						data: {
+							id: eventId,
+							slug: 'community-cleanup',
+							title: 'Community Cleanup',
+							status: 'published',
+							event_start: '2027-06-01T15:00:00.000Z',
+							event_end: '2027-06-01T19:00:00.000Z',
+							contact_email: 'host@3fp.org',
+							host_user_id: hostUserId,
+							host_group_id: null
+						}
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+				return { body: { data: [{ id: 'opp-1', title: 'Course Marshal' }] } };
+			}
+			if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+				return {
+					body: {
+						data: [
+							{
+								id: 'sh-full',
+								opportunity_id: 'opp-1',
+								capacity: 3,
+								starts_at: '2027-06-01T15:00:00.000Z'
+							}
+						]
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+				return { body: { data: [] } };
+			}
+			if (url.startsWith('/api/v1/volunteer-signups?')) {
+				// RLS returns only this volunteer's own signup row
+				return {
+					body: {
+						data: [
+							{
+								id: 'su-self',
+								volunteer_user_id: volunteerUserId,
+								volunteer_email: 'vol@3fp.org'
+							}
+						]
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+				return {
+					body: {
+						data: [{ id: 'ss-self', signup_id: 'su-self', shift_id: 'sh-full', status: 'approved' }]
+					}
+				};
+			}
+			if (url.startsWith('/api/v1/volunteer-signup-responses?')) {
+				return { body: { data: [{ id: 'sr-self', signup_id: 'su-self', question_id: 'q-1' }] } };
+			}
+			if (url.startsWith('/api/v1/profiles?')) {
+				if (url.includes('single=true')) {
+					return {
+						body: {
+							data: {
+								user_id: volunteerUserId,
+								full_name: 'Self Volunteer',
+								email: 'vol@3fp.org',
+								admin: false
+							}
+						}
+					};
+				}
+				return {
+					body: { data: [{ id: 'p-self', user_id: volunteerUserId, full_name: 'Self Volunteer' }] }
+				};
+			}
+			if (url.startsWith('/api/v1/v-volunteer-event-hosts-with-profiles?')) {
+				return { body: { data: [] } };
+			}
+			throw new Error(`Unexpected non-host URL: ${url}`);
+		});
+
+		const volData = await loadDetail(
+			/** @type {any} */ ({
+				params: { slug: 'community-cleanup' },
+				fetch: volMock.fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/community-cleanup'),
+				setHeaders: () => {}
+			})
+		);
+
+		assert.deepEqual(volData.shiftSignupCounts, {
+			'sh-full': { approved: 3, waitlisted: 1 }
+		});
+		assert.deepEqual(
+			volData.signups.map((/** @type {any} */ s) => s.id),
+			['su-self']
+		);
+		assert.deepEqual(
+			volData.signupShifts.map((/** @type {any} */ s) => s.id),
+			['ss-self']
+		);
+		assert.deepEqual(
+			volData.signupResponses.map((/** @type {any} */ r) => r.id),
+			['sr-self']
+		);
+		assert.deepEqual(
+			volData.profiles.map((/** @type {any} */ p) => p.user_id),
+			[volunteerUserId]
+		);
+		assert.equal(
+			volData.profiles.some((/** @type {any} */ p) => p.user_id === otherVolunteerUserId),
+			false
+		);
+
+		// 3. Missing SUPABASE_SERVICE_ROLE_KEY degrades safely to caller-scoped counts and warns
+		routeMocks.serviceSupabaseFactory = () => null;
+		const fallbackOutcome = await captureConsoleWarn(() =>
+			loadDetail(
+				/** @type {any} */ ({
+					params: { slug: 'community-cleanup' },
+					fetch: volMock.fetchImpl,
+					cookies: { get: () => null },
+					url: new URL('https://3fp.org/volunteer/community-cleanup'),
+					setHeaders: () => {}
+				})
+			)
+		);
+		assert.deepEqual(fallbackOutcome.result.shiftSignupCounts, {
+			'sh-full': { approved: 1, waitlisted: 0 }
+		});
+		assert.equal(fallbackOutcome.warnings.length, 1);
+
+		// 4. Draft events (unauthorized non-host & sponsorship preview) NEVER invoke service-role client
+		let draftServiceCalls = 0;
+		routeMocks.serviceSupabaseFactory = () => {
+			draftServiceCalls += 1;
+			return serviceDb;
+		};
+
+		const makeDraftMock = () =>
+			createFetchMock((url) => {
+				if (url.startsWith('/api/v1/volunteer-events?')) {
+					return {
+						body: {
+							data: {
+								id: eventId,
+								slug: 'draft-cleanup',
+								title: 'Draft Cleanup',
+								status: 'draft',
+								contact_email: 'private@3fp.org',
+								host_user_id: hostUserId,
+								host_group_id: null
+							}
+						}
+					};
+				}
+				if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+					return { body: { data: [{ id: 'opp-1', title: 'Course Marshal' }] } };
+				}
+				if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+					return {
+						body: {
+							data: [
+								{ id: 'sh-full', opportunity_id: 'opp-1', starts_at: '2027-06-01T15:00:00.000Z' }
+							]
+						}
+					};
+				}
+				if (url.startsWith('/api/v1/profiles?') && url.includes('single=true')) {
+					return {
+						body: {
+							data: {
+								user_id: volunteerUserId,
+								full_name: 'Reviewer',
+								email: 'vol@3fp.org',
+								admin: false
+							}
+						}
+					};
+				}
+				return { body: { data: [] } };
+			});
+
+		// 4a. Unauthorized non-host on draft -> draftForbidden = true, zero service calls
+		routeMocks.state.pendingPreview = null;
+		const forbiddenDraftData = await loadDetail(
+			/** @type {any} */ ({
+				params: { slug: 'draft-cleanup' },
+				fetch: makeDraftMock().fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/draft-cleanup'),
+				setHeaders: () => {}
+			})
+		);
+		assert.equal(forbiddenDraftData.draftForbidden, true);
+		assert.equal(draftServiceCalls, 0);
+
+		// 4b. Sponsorship preview on draft -> isSponsorshipPreview = true, shiftSignupCounts = {}, zero service calls
+		routeMocks.state.pendingPreview = { request: { id: 'req-draft', status: 'pending' } };
+		const previewDraftData = await loadDetail(
+			/** @type {any} */ ({
+				params: { slug: 'draft-cleanup' },
+				fetch: makeDraftMock().fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/draft-cleanup'),
+				setHeaders: () => {}
+			})
+		);
+		assert.equal(previewDraftData.isSponsorshipPreview, true);
+		assert.deepEqual(previewDraftData.shiftSignupCounts, {});
+		assert.equal(draftServiceCalls, 0);
+	} finally {
+		routeMocks.serviceSupabaseFactory = null;
+		routeMocks.state = createDefaultRouteState();
+	}
 });

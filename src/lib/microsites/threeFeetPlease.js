@@ -9,10 +9,11 @@ import {
 
 const SHOP_URL = 'https://store.voler.com/collections/collection-3-feet-please';
 
+/** @internal */
 export const THREE_FEET_PLEASE_SITE_REVISION = '2026-12-07-home-laws-nav-v2';
 export const THREE_FEET_PLEASE_PUBLIC_HOST_HREF = '/3feetplease';
 
-export const THREE_FEET_PLEASE_LEGACY_HOSTNAMES = Object.freeze([
+const THREE_FEET_PLEASE_LEGACY_HOSTNAMES = Object.freeze([
 	'3feetplease.org',
 	'www.3feetplease.org'
 ]);
@@ -60,6 +61,7 @@ export function mapThreeFeetPleaseLegacyUrl(value) {
 }
 
 /**
+ * @internal
  * @param {unknown} groupId
  */
 export function isThreeFeetPleaseGroupId(groupId) {

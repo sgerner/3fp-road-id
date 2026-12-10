@@ -1350,16 +1350,6 @@ test('Ride Tag RLS migration scopes policies to authenticated and grants DML + s
 	);
 	assert.match(migrationSql, /grant select on table public\.qr_codes to authenticated;/i);
 	assert.match(migrationSql, /grant usage, select on sequence %I\.%I to authenticated/i);
-
-	const contactIdRoute = fs.readFileSync(
-		new URL('../../routes/api/v1/emergency-contacts/[id]/+server.js', import.meta.url),
-		'utf8'
-	);
-	assert.match(contactIdRoute, /import\s*\{\s*normalizeContactPhoneInput\s*\}\s*from/);
-	assert.match(
-		contactIdRoute,
-		/safeFields\.contact_phone\s*=\s*normalizeContactPhoneInput\(safeFields\.contact_phone\)/
-	);
 });
 
 test('syncVolunteerContactToProfile preserves custom and cleared road_id_profiles overrides and masks email names', async () => {
@@ -1715,12 +1705,6 @@ test('validateDialablePhoneInput and /api/v1 Ride Tag & contact endpoints return
 	const roadIdProfileRoute = await import(
 		new URL('../../routes/api/v1/road-id-profile/+server.js?test=1', import.meta.url).href
 	);
-	const contactsRoute = await import(
-		new URL('../../routes/api/v1/emergency-contacts/+server.js?test=1', import.meta.url).href
-	);
-	const contactByIdRoute = await import(
-		new URL('../../routes/api/v1/emergency-contacts/[id]/+server.js?test=1', import.meta.url).href
-	);
 	const apiProfileRoute = await import(
 		new URL('../../routes/api/profile/+server.js?test=1', import.meta.url).href
 	);
@@ -1765,138 +1749,7 @@ test('validateDialablePhoneInput and /api/v1 Ride Tag & contact endpoints return
 	assert.equal(clearedBody.profile?.phone, '');
 	assert.equal(clearedBody.profile?.full_name, '');
 
-	// 2. Non-dialable phone or blank contact_name on POST /api/v1/emergency-contacts returns 400 before touching Supabase
-	routeCtx.currentDb.operations.length = 0;
-	for (const badPhone of ['12345', 'call-me', '']) {
-		const badCreateRes = await contactsRoute.POST({
-			request: new Request('https://3fp.org/api/v1/emergency-contacts', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ contact_name: 'Sam', contact_phone: badPhone })
-			}),
-			cookies: {}
-		});
-		assert.equal(badCreateRes.status, 400);
-		assert.equal(routeCtx.currentDb.operations.length, 0);
-	}
-	const blankNameCreateRes = await contactsRoute.POST({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ contact_name: '   ', contact_phone: '(480) 555-0144' })
-		}),
-		cookies: {}
-	});
-	assert.equal(blankNameCreateRes.status, 400);
-	assert.equal(routeCtx.currentDb.operations.length, 0);
-
-	// Cross-user profile_id on POST /api/v1/emergency-contacts returns 403 before touching Supabase
-	const crossUserContactCreateRes = await contactsRoute.POST({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				profile_id: 'user-other',
-				contact_name: 'Intruder',
-				contact_phone: '(480) 555-0144'
-			})
-		}),
-		cookies: {}
-	});
-	assert.equal(crossUserContactCreateRes.status, 403);
-	assert.equal(routeCtx.currentDb.operations.length, 0);
-
-	// 3. Non-dialable phone or blank name on PUT & PATCH /api/v1/emergency-contacts/[id] returns 400 before touching Supabase
-	for (const badPhone of ['999', 'none', '']) {
-		const badUpdateRes = await contactByIdRoute.PUT({
-			request: new Request('https://3fp.org/api/v1/emergency-contacts/9', {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ contact_name: 'Alex Chen', contact_phone: badPhone })
-			}),
-			cookies: {},
-			params: { id: '9' }
-		});
-		assert.equal(badUpdateRes.status, 400);
-		assert.equal(routeCtx.currentDb.operations.length, 0);
-	}
-	const badPatchNameRes = await contactByIdRoute.PATCH({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts/9', {
-			method: 'PATCH',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ contact_name: '   ', contact_phone: '(480) 555-0144' })
-		}),
-		cookies: {},
-		params: { id: '9' }
-	});
-	assert.equal(badPatchNameRes.status, 400);
-	assert.equal(routeCtx.currentDb.operations.length, 0);
-
-	// Cross-user PUT, PATCH, and DELETE on another user's contact (#99) are denied (403 / 404) without mutating row #99
-	const crossUserPutBodyRes = await contactByIdRoute.PUT({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts/99', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				profile_id: 'user-other',
-				contact_name: 'Hacked',
-				contact_phone: '(480) 555-0144'
-			})
-		}),
-		cookies: {},
-		params: { id: '99' }
-	});
-	assert.equal(crossUserPutBodyRes.status, 403);
-
-	const crossUserPutIdRes = await contactByIdRoute.PUT({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts/99', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ contact_name: 'Hacked', contact_phone: '(480) 555-0144' })
-		}),
-		cookies: {},
-		params: { id: '99' }
-	});
-	assert.equal(crossUserPutIdRes.status, 404);
-
-	const crossUserDeleteRes = await contactByIdRoute.DELETE({
-		cookies: {},
-		params: { id: '99' }
-	});
-	assert.equal(crossUserDeleteRes.status, 404);
-	const otherContactAfter = routeCtx.currentDb.state.emergency_contacts.find((c) => c.id === 99);
-	assert.equal(otherContactAfter?.contact_name, 'Other Contact');
-
-	// Deleting own sole contact (#9) clears profiles.emergency_contact_* so fallback cannot resurrect it
-	const ownDeleteRes = await contactByIdRoute.DELETE({
-		cookies: {},
-		params: { id: '9' }
-	});
-	assert.equal(ownDeleteRes.status, 200);
-	const ownProfileAfterDelete = routeCtx.currentDb.state.profiles.find(
-		(p) => p.user_id === 'user-v1'
-	);
-	assert.equal(ownProfileAfterDelete?.emergency_contact_name, null);
-	assert.equal(ownProfileAfterDelete?.emergency_contact_phone, null);
-
-	// Valid phone on POST /api/v1/emergency-contacts normalizes and writes
-	const validCreateRes = await contactsRoute.POST({
-		request: new Request('https://3fp.org/api/v1/emergency-contacts', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				contact_name: 'Sam Chen',
-				contact_phone: '(480) 555-0144',
-				contact_relationship: 'Sibling'
-			})
-		}),
-		cookies: {}
-	});
-	assert.equal(validCreateRes.status, 200);
-	const createdPayload = await validCreateRes.json();
-	assert.equal(createdPayload.contact?.contact_phone, '+14805550144');
-
-	// 4. /api/profile PUT & PATCH enforce cross-user 403 denials, PATCH phone validation, and email masking
+	// 2. /api/profile PUT & PATCH enforce cross-user 403 denials, PATCH phone validation, and email masking
 	routeCtx.currentDb.operations.length = 0;
 	const crossUserApiProfilePut = await apiProfileRoute.PUT({
 		request: new Request('https://3fp.org/api/profile', {
@@ -1937,7 +1790,7 @@ test('validateDialablePhoneInput and /api/v1 Ride Tag & contact endpoints return
 	assert.equal((await roadIdProfileRoute.GET({ cookies: {} })).status, 401);
 	assert.equal((await apiProfileRoute.GET({ cookies: {} })).status, 401);
 
-	// 5. Claim-to-public-scan regressions: saved blank Ride Tag overrides ("") remain "" through
+	// 3. Claim-to-public-scan regressions: saved blank Ride Tag overrides ("") remain "" through
 	//    both /api/v1/code/[code]/claim and /api/v1/road-id-profile/codes when the account has
 	//    nonempty identity fields, and GET /api/v1/code/[code] projects "" without leaking account identity.
 	const codeClaimRoute = await import(

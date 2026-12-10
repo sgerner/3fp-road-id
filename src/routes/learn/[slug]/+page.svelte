@@ -1,6 +1,7 @@
 <script>
 	import { tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget';
+	import { enhanceScrollableRegions } from '#lib/client/scrollableRegion.js';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { enhanceScrollableTables } from '#lib/components/ui/responsiveTableScroll.js';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
@@ -334,6 +335,20 @@
 						: total > 1
 							? `Scrollable table ${index + 1}`
 							: 'Scrollable table';
+				}
+			})
+		);
+
+		cleanups.push(
+			enhanceScrollableRegions(container, {
+				selector: 'pre',
+				getLabel: (pre, index, total) => {
+					const headingText = findNearestSectionHeading(pre, container);
+					return headingText
+						? `Scrollable code block: ${headingText}`
+						: total > 1
+							? `Scrollable code block ${index + 1}`
+							: 'Scrollable code block';
 				}
 			})
 		);
@@ -1248,6 +1263,11 @@
 		border: 2px solid var(--color-surface-800);
 		background: var(--color-surface-900);
 		padding: 1rem;
+	}
+
+	.learn-prose :global(pre:focus-visible) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.learn-prose :global(.learn-pre-block) {

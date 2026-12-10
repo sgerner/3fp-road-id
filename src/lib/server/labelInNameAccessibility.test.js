@@ -1715,18 +1715,53 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 			'Expected image card Preview button with trailing filename context'
 		);
 
-		const draftBtnInitial = initialSnapshot.find((c) => c.visibleText === 'Draft with AI');
-		assert.ok(draftBtnInitial);
+		// LearnMediaUploader cards have no embedded Draft with AI button or alt-text input
+		assert.equal(
+			initialSnapshot.some((c) => c.visibleText === 'Draft with AI'),
+			false,
+			'Expected Draft with AI to live only inside the preview dialog, not on grid cards'
+		);
+		assert.equal(
+			await page.locator('input[id^="card-alt-input-"]').count(),
+			0,
+			'Expected no embedded card alt-text inputs in LearnMediaUploader grid'
+		);
+
+		// Dynamic state 1: "Inserted" after clicking Insert on a ready image card
+		await page
+			.getByRole('button', { name: /^Insert\s*,\s*protected-lane-dusk\.jpg into article$/i })
+			.click();
+		const insertedSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		const insertedBtn = insertedSnapshot.find((c) => c.visibleText === 'Inserted');
+		assert.ok(insertedBtn, 'Expected Inserted button state');
+		assert.equal(insertedBtn.startsWithVisibleLabel, true);
+		assert.match(insertedBtn.axName, /^Inserted\s*,\s*protected-lane-dusk\.jpg into article$/i);
+
+		// Dynamic state 2: Preview modal hosts Draft with AI -> Drafting…, Copy markdown -> Copied, Insert, and restores focus on close
+		const imagePreviewTrigger = page.getByRole('button', {
+			name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i
+		});
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+
+		const modalSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		const modalFailures = modalSnapshot.filter((item) => !item.containsVisibleLabel);
+		assert.deepEqual(modalFailures, [], 'Expected zero SC 2.5.3 failures inside preview dialog');
+
+		const draftBtnInitial = modalSnapshot.find((c) => c.visibleText === 'Draft with AI');
+		assert.ok(draftBtnInitial, 'Expected Draft with AI button inside preview dialog');
 		assert.equal(draftBtnInitial.startsWithVisibleLabel, true);
 		assert.match(
 			draftBtnInitial.axName,
 			/^Draft with AI\s*,\s*alt text for protected-lane-dusk\.jpg$/i
 		);
 
-		// Dynamic state 1: "Drafting…" during AI alt-text generation
-		await page.getByRole('button', { name: /^Draft with AI/i }).click();
+		await page
+			.locator('dialog[open]')
+			.getByRole('button', { name: /^Draft with AI/i })
+			.click();
 		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button')).some((b) =>
+			Array.from(document.querySelectorAll('dialog[open] button')).some((b) =>
 				(b.textContent || '').includes('Drafting…')
 			)
 		);
@@ -1739,39 +1774,27 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 			/** @type {any} */ (window).__RELEASE_LEARN_AI_FETCH?.();
 		});
 
-		// Wait for draft completion
 		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button')).some((b) =>
+			Array.from(document.querySelectorAll('dialog[open] button')).some((b) =>
 				(b.textContent || '').includes('Draft with AI')
 			)
 		);
 
-		// Dynamic state 2: "Inserted" after clicking Insert
-		await page
-			.getByRole('button', { name: /^Insert\s*,\s*protected-lane-dusk\.jpg into article$/i })
-			.click();
-		const insertedSnapshot = await collectControlAccessibilitySnapshot(context, page);
-		const insertedBtn = insertedSnapshot.find((c) => c.visibleText === 'Inserted');
-		assert.ok(insertedBtn, 'Expected Inserted button state');
-		assert.equal(insertedBtn.startsWithVisibleLabel, true);
-		assert.match(insertedBtn.axName, /^Inserted\s*,\s*protected-lane-dusk\.jpg into article$/i);
+		const dialogInsertBtn = modalSnapshot.find(
+			(c) =>
+				c.visibleText === 'Insert' &&
+				/^Insert\s*,\s*protected-lane-dusk\.jpg into article$/i.test(c.axName)
+		);
+		assert.ok(dialogInsertBtn, 'Expected Insert button in preview dialog footer');
+		assert.equal(dialogInsertBtn.startsWithVisibleLabel, true);
 
-		// Dynamic state 3: "Copy markdown" -> "Copied" inside preview modal & focus restoration on close
-		const imagePreviewTrigger = page.getByRole('button', {
-			name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i
-		});
-		await imagePreviewTrigger.click();
-		await page.waitForSelector('dialog[open]');
-
-		const modalSnapshot = await collectControlAccessibilitySnapshot(context, page);
-		const modalFailures = modalSnapshot.filter((item) => !item.containsVisibleLabel);
-		assert.deepEqual(modalFailures, [], 'Expected zero SC 2.5.3 failures inside preview dialog');
 		const copyMarkdownBtn = modalSnapshot.find((c) => c.visibleText === 'Copy markdown');
 		assert.ok(copyMarkdownBtn, 'Expected Copy markdown button in preview dialog');
 		assert.equal(copyMarkdownBtn.startsWithVisibleLabel, true);
 		assert.match(copyMarkdownBtn.axName, /^Copy markdown\s*,\s*for protected-lane-dusk\.jpg$/i);
 
 		await page
+			.locator('dialog[open]')
 			.getByRole('button', { name: /^Copy markdown\s*,\s*for protected-lane-dusk\.jpg$/i })
 			.click();
 		const copiedSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -1786,6 +1809,19 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 			() => document.activeElement?.textContent?.replace(/\s+/g, ' ').trim() || ''
 		);
 		assert.match(restoredFocusLabel, /^Preview,\s*protected-lane-dusk\.jpg$/i);
+
+		// Dynamic state 3: Clicking Insert inside preview dialog inserts markdown and closes the dialog
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+		await page
+			.locator('dialog[open]')
+			.getByRole('button', { name: /^Insert\s*,\s*protected-lane-dusk\.jpg into article$/i })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+		const insertedFromDialog = await page.evaluate(
+			() => /** @type {any} */ (window).__INSERTED_SNIPPET || ''
+		);
+		assert.match(insertedFromDialog, /^!\[.+\]\(.+\)$/);
 
 		// GlobalAssistant closed -> open icon-only toggle
 		const closedAssistant = initialSnapshot.find((c) => c.inAssistantLane);
