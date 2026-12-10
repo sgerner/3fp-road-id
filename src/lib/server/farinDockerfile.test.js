@@ -106,7 +106,7 @@ test('ops/farin/Dockerfile copies explicit build inputs, caches npm, and prunes 
 	assert.ok(buildStage, 'Expected a build stage in ops/farin/Dockerfile');
 	assert.ok(runtimeStage, 'Expected a runtime stage in ops/farin/Dockerfile');
 
-	assert.equal(buildStage.image, 'node:24-bookworm-slim');
+	assert.equal(buildStage.image, 'node:26-bookworm-slim');
 	assert.match(buildStage.digest, /^sha256:[0-9a-f]{64}$/);
 	for (const [name, stage] of stages.entries()) {
 		assert.equal(
@@ -364,7 +364,7 @@ test('ops/farin/Dockerfile runtime stage ships build, pruned node_modules, packa
 		'org.opencontainers.image.source': 'https://github.com/sgerner/3fp-road-id',
 		'org.opencontainers.image.revision': '${GIT_COMMIT}',
 		'org.opencontainers.image.created': '${BUILD_CREATED}',
-		'org.opencontainers.image.base.name': 'docker.io/library/node:24-bookworm-slim',
+		'org.opencontainers.image.base.name': 'docker.io/library/node:26-bookworm-slim',
 		'org.opencontainers.image.base.digest': runtimeStage.digest,
 		'org.3fp.release.manifest_sha256': '${MANIFEST_SHA256}'
 	};

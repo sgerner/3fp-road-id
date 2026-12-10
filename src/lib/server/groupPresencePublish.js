@@ -4,7 +4,8 @@ import { isReservedMicrositeSlug, normalizeMicrositeSlug } from '#lib/microsites
 import { parseGroupSiteFormData } from '#lib/microsites/config.js';
 import {
 	applyGroupCoverAltToSocialLinks,
-	collectGroupSocialLinkInputs
+	collectGroupSocialLinkInputs,
+	mergePreservedGroupSocialLinks
 } from '#lib/groups/socialLinks.js';
 import {
 	extractPresenceStudioFormValues,
@@ -629,10 +630,25 @@ export async function publishGroupPresence({
 		preferred_cta_label: preferredCtaLabel,
 		preferred_cta_url: preferredCtaUrl,
 		social_links: (() => {
-			const cleaned = collectGroupSocialLinkInputs(
-				(field) => form.get(`social_${field}`)?.toString() || ''
-			);
-			return Object.keys(cleaned).length ? cleaned : null;
+			const existingSocialLinks =
+				group?.social_links &&
+				typeof group.social_links === 'object' &&
+				!Array.isArray(group.social_links)
+					? group.social_links
+					: {};
+			const cleaned = collectGroupSocialLinkInputs((field) => {
+				const formKey = `social_${field}`;
+				if (form.has(formKey)) {
+					return form.get(formKey)?.toString() || '';
+				}
+				const existing = existingSocialLinks[field];
+				if (field === 'instagram_posts' && Array.isArray(existing)) {
+					return existing.join('\n');
+				}
+				return typeof existing === 'string' ? existing : '';
+			});
+			const merged = mergePreservedGroupSocialLinks(existingSocialLinks, cleaned);
+			return Object.keys(merged).length ? merged : null;
 		})()
 	};
 

@@ -1212,9 +1212,11 @@ test('rideDirectory exposes structured external fields and searches external_org
 	let rideDetailsOrExpr = '';
 	let activitySelectCols = '';
 	let activityOrExpr = '';
+	/** @type {Array<{ col: string; vals: unknown[] }>} */
+	const activityInFilters = [];
 	const mockSupabase = {
 		from(table) {
-			/** @type {{ ors: string[]; countExact?: boolean }} */
+			/** @type {{ ors: string[]; countExact?: boolean; idIn?: unknown[] }} */
 			const state = { ors: [] };
 			const builder = {
 				select(cols, opts) {
@@ -1228,7 +1230,11 @@ test('rideDirectory exposes structured external fields and searches external_org
 				is() {
 					return this;
 				},
-				in() {
+				in(col, vals) {
+					if (table === 'activity_events') {
+						activityInFilters.push({ col, vals });
+						if (col === 'id') state.idIn = vals;
+					}
 					return this;
 				},
 				ilike() {
@@ -1260,6 +1266,13 @@ test('rideDirectory exposes structured external fields and searches external_org
 						}).then(resolve, reject);
 					}
 					if (table === 'activity_events') {
+						if (!state.idIn?.includes('ride-ext-1')) {
+							return Promise.resolve({
+								data: [],
+								count: state.countExact ? 0 : null,
+								error: null
+							}).then(resolve, reject);
+						}
 						return Promise.resolve({
 							data: [
 								{
@@ -1316,18 +1329,21 @@ test('rideDirectory exposes structured external fields and searches external_org
 
 	assert.match(activitySelectCols, /\bsource_event_id\b/);
 	assert.match(rideDetailsOrExpr, /external_organizer_name\.ilike\."%Freewheelers%"/);
-	assert.match(activityOrExpr, /id\.in\.\(ride-ext-1\)/);
+	assert.doesNotMatch(activityOrExpr, /id\.in\.\(/);
+	assert.deepEqual(activityInFilters, [{ col: 'id', vals: ['ride-ext-1'] }]);
 	assert.equal(result.data.length, 1);
 	assert.equal(result.data[0].externalOrganizerName, 'South Florida Freewheelers');
 });
 
 test('rideDirectory search and row normalization resolve legacy external metadata when structured columns are absent', async () => {
 	let activityOrExpr = '';
+	/** @type {Array<{ col: string; vals: unknown[] }>} */
+	const activityInFilters = [];
 
 	const legacyMetadataSupabase = {
 		/** @param {string} table */
 		from(table) {
-			/** @type {{ countExact?: boolean }} */
+			/** @type {{ countExact?: boolean; idIn?: unknown[] }} */
 			const state = {};
 			const builder = {
 				/**
@@ -1344,7 +1360,15 @@ test('rideDirectory search and row normalization resolve legacy external metadat
 				is() {
 					return this;
 				},
-				in() {
+				/**
+				 * @param {string} col
+				 * @param {unknown[]} vals
+				 */
+				in(col, vals) {
+					if (table === 'activity_events') {
+						activityInFilters.push({ col, vals });
+						if (col === 'id') state.idIn = vals;
+					}
 					return this;
 				},
 				ilike() {
@@ -1379,6 +1403,13 @@ test('rideDirectory search and row normalization resolve legacy external metadat
 						}).then(resolve, reject);
 					}
 					if (table === 'activity_events') {
+						if (!state.idIn?.includes('ride-legacy-1')) {
+							return Promise.resolve({
+								data: [],
+								count: state.countExact ? 0 : null,
+								error: null
+							}).then(resolve, reject);
+						}
 						return Promise.resolve({
 							data: [
 								{
@@ -1428,7 +1459,8 @@ test('rideDirectory search and row normalization resolve legacy external metadat
 		{ nowIso: '2026-11-22T00:00:00.000Z' }
 	);
 
-	assert.match(activityOrExpr, /id\.in\.\(ride-legacy-1\)/);
+	assert.doesNotMatch(activityOrExpr, /id\.in\.\(/);
+	assert.deepEqual(activityInFilters, [{ col: 'id', vals: ['ride-legacy-1'] }]);
 	assert.equal(result.data.length, 1);
 	assert.equal(
 		result.data[0].externalEventUrl,

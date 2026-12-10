@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { parseDocument } from 'htmlparser2';
+import { GROUP_SOCIAL_LINK_KEYS } from '#lib/groups/socialLinks.js';
 import {
 	CANONICAL_TAXONOMY_DEFINITIONS,
 	inferTaxonomyFromGroupText,
@@ -152,20 +153,7 @@ function getScopedFieldConfig(scope) {
 	};
 }
 /** @type {any} */
-const SOCIAL_FIELD_KEYS = [
-	'instagram',
-	'facebook',
-	'x',
-	'threads',
-	'mastodon',
-	'youtube',
-	'tiktok',
-	'strava',
-	'bluesky',
-	'linkedin',
-	'discord',
-	'other'
-];
+const SOCIAL_FIELD_KEYS = [...GROUP_SOCIAL_LINK_KEYS];
 /** @type {any} */
 const SOURCE_RELIABILITY_WEIGHTS = {
 	'website-root': 1,
@@ -283,34 +271,10 @@ const RESPONSE_SCHEMA = {
 					type: 'object',
 					nullable: true,
 					additionalProperties: false,
-					required: [
-						'instagram',
-						'facebook',
-						'x',
-						'threads',
-						'mastodon',
-						'youtube',
-						'tiktok',
-						'strava',
-						'bluesky',
-						'linkedin',
-						'discord',
-						'other'
-					],
-					properties: {
-						instagram: { type: 'string', nullable: true },
-						facebook: { type: 'string', nullable: true },
-						x: { type: 'string', nullable: true },
-						threads: { type: 'string', nullable: true },
-						mastodon: { type: 'string', nullable: true },
-						youtube: { type: 'string', nullable: true },
-						tiktok: { type: 'string', nullable: true },
-						strava: { type: 'string', nullable: true },
-						bluesky: { type: 'string', nullable: true },
-						linkedin: { type: 'string', nullable: true },
-						discord: { type: 'string', nullable: true },
-						other: { type: 'string', nullable: true }
-					}
+					required: [...GROUP_SOCIAL_LINK_KEYS],
+					properties: Object.fromEntries(
+						GROUP_SOCIAL_LINK_KEYS.map((key) => [key, { type: 'string', nullable: true }])
+					)
 				}
 			}
 		},
@@ -1547,20 +1511,12 @@ function deriveSocialFactsFromDocs(docs, { instagramUrl, facebookUrl } = {}) {
 		nameCandidates: [],
 		bioSnippets: [],
 		locationSnippets: [],
-		social_links: {
-			instagram: instagramUrl || null,
-			facebook: facebookUrl || null,
-			x: null,
-			threads: null,
-			mastodon: null,
-			youtube: null,
-			tiktok: null,
-			strava: null,
-			bluesky: null,
-			linkedin: null,
-			discord: null,
-			other: null
-		}
+		social_links: Object.fromEntries(
+			GROUP_SOCIAL_LINK_KEYS.map((key) => [
+				key,
+				key === 'instagram' ? instagramUrl || null : key === 'facebook' ? facebookUrl || null : null
+			])
+		)
 	};
 	/** @type {any} */
 	const addUnique = (list, value) => {
@@ -1639,20 +1595,9 @@ function extractDeterministicFacts(
 	};
 
 	/** @type {any} */
-	const socialLinks = {
-		instagram: socialFacts?.social_links?.instagram || null,
-		facebook: socialFacts?.social_links?.facebook || null,
-		x: socialFacts?.social_links?.x || null,
-		threads: socialFacts?.social_links?.threads || null,
-		mastodon: socialFacts?.social_links?.mastodon || null,
-		youtube: socialFacts?.social_links?.youtube || null,
-		tiktok: socialFacts?.social_links?.tiktok || null,
-		strava: socialFacts?.social_links?.strava || null,
-		bluesky: socialFacts?.social_links?.bluesky || null,
-		linkedin: socialFacts?.social_links?.linkedin || null,
-		discord: socialFacts?.social_links?.discord || null,
-		other: socialFacts?.social_links?.other || null
-	};
+	const socialLinks = Object.fromEntries(
+		GROUP_SOCIAL_LINK_KEYS.map((key) => [key, socialFacts?.social_links?.[key] || null])
+	);
 
 	if (name) addCandidate('name', name, 0.95, 'Provided by user input', null, 'user-input');
 	if (requestedSite)
@@ -2370,7 +2315,8 @@ function isSocialHost(host = '') {
 		'linkedin.com',
 		'discord.gg',
 		'discord.com',
-		'mastodon.social'
+		'mastodon.social',
+		'meetup.com'
 	].some((item) => h === item || h.endsWith(`.${item}`));
 }
 
@@ -2411,6 +2357,7 @@ function applySocialUrlByHost(socialLinks, url) {
 	else if (/(^|\.)linkedin\.com$/.test(host)) socialLinks.linkedin = socialLinks.linkedin || url;
 	else if (/(^|\.)discord\.gg$|(^|\.)discord\.com$/.test(host))
 		socialLinks.discord = socialLinks.discord || url;
+	else if (/(^|\.)meetup\.com$/.test(host)) socialLinks.meetup = socialLinks.meetup || url;
 	else socialLinks.other = socialLinks.other || url;
 }
 
@@ -2898,6 +2845,7 @@ function normalizeSocialLinkValue(key, value) {
 	if (key === 'bluesky') return normalizeAnyUrl(`https://bsky.app/profile/${stripped}`);
 	if (key === 'linkedin') return normalizeAnyUrl(`https://www.linkedin.com/${stripped}`);
 	if (key === 'discord') return normalizeAnyUrl(`https://discord.gg/${stripped.replace(/^@/, '')}`);
+	if (key === 'meetup') return normalizeAnyUrl(`https://www.meetup.com/${stripped}`);
 	return normalizeAnyUrl(v);
 }
 

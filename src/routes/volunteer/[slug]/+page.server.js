@@ -8,7 +8,8 @@ import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	buildVolunteerSignupStats,
-	loadVolunteerEventBundle
+	loadVolunteerEventBundle,
+	loadVolunteerShiftSignupCounts
 } from '#lib/server/volunteerEventBundle.js';
 import { resolveFlagshipPublicHostGroup } from '#lib/microsites/threeFeetPlease.js';
 function buildQuery(params) {
@@ -361,13 +362,45 @@ export async function _loadVolunteerEvent(
 		}
 	}
 
-	const { shiftSignupCounts, approvalCounts, userSignups } = buildVolunteerSignupStats({
+	const {
+		shiftSignupCounts: scopedShiftSignupCounts,
+		approvalCounts,
+		userSignups
+	} = buildVolunteerSignupStats({
 		signups,
 		signupShifts,
 		user,
 		profile,
 		isSponsorshipPreview
 	});
+
+	let shiftSignupCounts = scopedShiftSignupCounts;
+	const isPublished =
+		String(eventStatus ?? '')
+			.trim()
+			.toLowerCase() === 'published';
+	if (
+		hydrateBundle &&
+		isPublished &&
+		!isDraft &&
+		!isSponsorshipPreview &&
+		!draftForbidden &&
+		!authRequired
+	) {
+		const eventShiftIds = opportunities.flatMap((opportunity) =>
+			Array.isArray(opportunity?.shifts)
+				? opportunity.shifts
+						.map((shift) => shift?.id)
+						.filter((id) => id !== null && id !== undefined)
+				: []
+		);
+		if (eventShiftIds.length > 0) {
+			const aggregatedCounts = await loadVolunteerShiftSignupCounts(eventShiftIds);
+			if (aggregatedCounts) {
+				shiftSignupCounts = aggregatedCounts;
+			}
+		}
+	}
 
 	return {
 		event,

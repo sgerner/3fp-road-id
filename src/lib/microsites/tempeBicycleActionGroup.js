@@ -8,7 +8,8 @@ import {
 
 export const TBAG_SOURCE_URL = 'https://www.biketempe.org';
 export const TBAG_SOURCE_NAME = 'Tempe Bicycle Action Group';
-export const TBAG_MICROSITE_VARIANT = 'tbag';
+const TBAG_MICROSITE_VARIANT = 'tbag';
+/** @internal */
 export const TBAG_SOURCE_CONTENT_REVISION = '2026-08-31-source-audit';
 export const TBAG_FOLLOW_CALENDAR_REVISION = '2026-12-07-take-action-signup-v2';
 
@@ -37,6 +38,7 @@ const TBAG_SOURCE_AUDITED_PAGE_IDS = new Set([
 // The old site is still the import source, but it is no longer a public
 // destination. Keep the replacement routes in one place so seeded content,
 // legacy database rows, and archived article links all converge on this site.
+/** @internal */
 export const TBAG_INTERNAL_ROUTES = Object.freeze({
 	action: '/take-action',
 	calendar: '/calendar',
@@ -57,7 +59,7 @@ export const TBAG_INTERNAL_ROUTES = Object.freeze({
 	donate: '/join#donate'
 });
 
-export const TBAG_LEGACY_HOSTNAMES = Object.freeze(['biketempe.org', 'www.biketempe.org']);
+const TBAG_LEGACY_HOSTNAMES = Object.freeze(['biketempe.org', 'www.biketempe.org']);
 
 // The former WordPress site stored page photos in a shared media library. Keep
 // a small, deterministic filename index so pages can still find their original
@@ -268,7 +270,7 @@ function resourcePage({ id, slug, title, description, seo_description, blocks })
  * from the primary header: visitors reach them from the Resources page,
  * while site owners can still edit them like any other website page.
  */
-export function buildTempeBicycleActionGroupResourcePages() {
+function buildTempeBicycleActionGroupResourcePages() {
 	return [
 		resourcePage({
 			id: 'board',

@@ -96,6 +96,7 @@ before(async () => {
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
 		'$app/navigation': `
+			export const beforeNavigate = () => {};
 			export const goto = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
@@ -2379,6 +2380,7 @@ test('RideEditor skips finish geocoding when endLocationAddress is blank and rej
 		`,
 		'$app/environment': `export const browser = true; export const dev = false; export const building = false; export const version = 'test';`,
 		'$app/navigation': `
+			export const beforeNavigate = () => {};
 			export const goto = async () => {};
 			export const invalidate = async () => {};
 			export const invalidateAll = async () => {};
@@ -2773,6 +2775,7 @@ test('RideEditor in headless Chromium restores default reminders, preserves empt
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 		`,
 		'$app/navigation': `
+			export const beforeNavigate = () => {};
 			export const goto = async (url) => {
 				window.__NAVIGATED_TO = String(url);
 			};
@@ -3093,8 +3096,8 @@ test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, pr
 		/** @type {Record<string, string>} */
 		const virtualModules = {
 			'$app/navigation':
-				'export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
-			'#lib/client/navigation': `export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
+			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
 			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
 			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
 			'virtual:ride-editor-scope-entry': `
