@@ -769,7 +769,7 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 		}
 
 		// 2. Verify 320x568, 360x800, and 375x667 viewports: compact mode-bar, zero page overflow,
-		// legible SVG labels (>=11px) with swipe cues, cued overflowing chapter tables, and >=24x24px table links
+		// legible SVG labels (>=11px) with swipe cues, cued overflowing chapter tables, and >=44x44px table links
 		for (const vp of [
 			{ width: 320, height: 568 },
 			{ width: 360, height: 800 },
@@ -993,12 +993,12 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 				`Expected at least 31 chapter table links, found ${readVp.tableLinks.length}`
 			);
 			const undersizedTableLinks = readVp.tableLinks.filter(
-				(link) => link.width < 23.5 || link.height < 23.5
+				(link) => link.width < 43.5 || link.height < 43.5
 			);
 			assert.deepEqual(
 				undersizedTableLinks,
 				[],
-				`Expected all chapter table links >= 24x24px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersizedTableLinks)}`
+				`Expected all chapter table links >= 44x44px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersizedTableLinks)}`
 			);
 		}
 
@@ -1375,6 +1375,135 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 	}
 });
 
+test('Playwright coarse-pointer sizes all 31 chapter table links >= 44x44px without overflow while desktop fine-pointer and print keep compact 24px minimums', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const coarseContext = await browser.newContext({
+		viewport: { width: 1024, height: 768 },
+		hasTouch: true,
+		reducedMotion: 'reduce'
+	});
+	await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+
+	try {
+		const page = await coarseContext.newPage();
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		await page.goto(`${sharedHarness.origin}/__test/safety-report`, { waitUntil: 'load' });
+		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
+		});
+
+		for (const vp of [
+			{ width: 1024, height: 768 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			const metrics = await page.evaluate(() => {
+				const chapterIds = ['chapter-1', 'chapter-2'];
+				const links = chapterIds.flatMap((id) =>
+					[...document.querySelectorAll(`#${id} .chapter-copy table a`)].map((a) => {
+						const rect = a.getBoundingClientRect();
+						return {
+							chapter: id,
+							text: (a.textContent || '').trim(),
+							width: rect.width,
+							height: rect.height
+						};
+					})
+				);
+				return {
+					pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+					docScrollWidth: document.documentElement.scrollWidth,
+					links
+				};
+			});
+
+			assert.equal(
+				metrics.pointerCoarse,
+				true,
+				`Expected (pointer: coarse) match at ${vp.width}x${vp.height}`
+			);
+			assert.ok(
+				metrics.docScrollWidth <= vp.width,
+				`Expected zero document overflow on coarse pointer at ${vp.width}x${vp.height}, got ${metrics.docScrollWidth}`
+			);
+			assert.equal(
+				metrics.links.length,
+				31,
+				`Expected 31 rendered chapter table links in chapter-1 and chapter-2, got ${metrics.links.length}`
+			);
+			const undersized = metrics.links.filter((link) => link.width < 43.5 || link.height < 43.5);
+			assert.deepEqual(
+				undersized,
+				[],
+				`Expected all 31 coarse-pointer chapter table links >= 44x44px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersized)}`
+			);
+		}
+
+		// Print media keeps compact 24px minimums even on a narrow coarse-pointer device
+		await page.emulateMedia({ media: 'print' });
+		const printStyles = await page.evaluate(() => {
+			const firstLink = document.querySelector('#chapter-1 .chapter-copy table a');
+			if (!firstLink) return null;
+			const cs = getComputedStyle(firstLink);
+			return { minWidth: cs.minWidth, minHeight: cs.minHeight };
+		});
+		assert.deepEqual(
+			printStyles,
+			{ minWidth: '24px', minHeight: '24px' },
+			'Expected @media print to keep compact 24px table link minimums'
+		);
+	} finally {
+		await coarseContext.close();
+	}
+
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		reducedMotion: 'reduce'
+	});
+	await desktopContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+
+	try {
+		const page = await desktopContext.newPage();
+		await page.goto(`${sharedHarness.origin}/__test/safety-report`, { waitUntil: 'load' });
+		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
+		});
+		const desktopStyles = await page.evaluate(() => {
+			const firstLink = document.querySelector('#chapter-1 .chapter-copy table a');
+			if (!firstLink) return null;
+			const cs = getComputedStyle(firstLink);
+			return {
+				pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+				minWidth: cs.minWidth,
+				minHeight: cs.minHeight
+			};
+		});
+		assert.deepEqual(
+			desktopStyles,
+			{ pointerCoarse: false, minWidth: '24px', minHeight: '24px' },
+			'Expected desktop fine-pointer viewport (>720px) to keep compact 24px table link minimums'
+		);
+	} finally {
+		await desktopContext.close();
+	}
+});
+
 test('Playwright verifies keyboard skip links, zero-yank focus order across citations/search/assistant, profile #road-id jumps, and standalone + embedded ride widget skip boundaries', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
@@ -1668,6 +1797,284 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 				)
 			);
 		assert.equal(iframeNextTabOnRideCard, true);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Playwright verifies keyboard-focusable scroll regions, focus-visible outlines, arrow-key scrolling, and desktop cleanup on safety report', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const context = await browser.newContext({
+		viewport: { width: 320, height: 568 },
+		reducedMotion: 'reduce'
+	});
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+
+	try {
+		const page = await context.newPage();
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		const gotoReady = async (url) => {
+			await page.goto(url, { waitUntil: 'load' });
+			await page.waitForFunction(() => window.__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		// 1. Evidence chart (.chart-scroll) at 320x568 and 375x667
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=evidence`);
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.waitForFunction(() => {
+				const el = document.querySelector('#r42-chart .chart-scroll');
+				return el?.getAttribute('data-overflowing') === 'true';
+			});
+
+			const chartAttrs = await page.evaluate(() => {
+				const el = document.querySelector('#r42-chart .chart-scroll');
+				return {
+					tabindex: el?.getAttribute('tabindex'),
+					role: el?.getAttribute('role'),
+					ariaLabel: el?.getAttribute('aria-label'),
+					overflowing: el?.getAttribute('data-overflowing')
+				};
+			});
+			assert.equal(chartAttrs.tabindex, '0', `Expected chart-scroll tabindex=0 at ${vp.width}px`);
+			assert.equal(chartAttrs.role, 'region');
+			assert.match(chartAttrs.ariaLabel || '', /Study R42 confidence interval chart:/);
+			assert.equal(chartAttrs.overflowing, 'true');
+		}
+
+		// Verify keyboard focus outline + arrow-key horizontal scroll on .chart-scroll at 320x568
+		await page.setViewportSize({ width: 320, height: 568 });
+		await page.evaluate(() => {
+			const el = document.querySelector('#r42-chart .chart-scroll');
+			if (el instanceof HTMLElement) el.scrollLeft = 0;
+		});
+		await page.locator('#interval-outcome').focus();
+		await page.keyboard.press('Tab');
+		const chartFocusState = await page.evaluate(() => {
+			const el = document.querySelector('#r42-chart .chart-scroll');
+			const style = el ? getComputedStyle(el) : null;
+			return {
+				isActive: document.activeElement === el,
+				matchesFocusVisible: Boolean(el?.matches(':focus-visible')),
+				outlineStyle: style?.outlineStyle,
+				outlineWidth: parseFloat(style?.outlineWidth || '0'),
+				scrollLeftBefore: el?.scrollLeft ?? 0
+			};
+		});
+		assert.equal(chartFocusState.isActive, true, 'Expected Tab from select to focus .chart-scroll');
+		assert.equal(chartFocusState.matchesFocusVisible, true);
+		assert.notEqual(chartFocusState.outlineStyle, 'none');
+		assert.ok(chartFocusState.outlineWidth >= 2);
+		await page.keyboard.press('ArrowRight');
+		await page.waitForFunction(() => {
+			const el = document.querySelector('#r42-chart .chart-scroll');
+			return Boolean(el && el.scrollLeft > 0);
+		});
+
+		// Dynamic label updates when outcome changes
+		await page.selectOption('#interval-outcome', '2');
+		const updatedChartLabel = await page.evaluate(() =>
+			document.querySelector('#r42-chart .chart-scroll')?.getAttribute('aria-label')
+		);
+		assert.match(updatedChartLabel || '', /Multi-party accidents in darkness/);
+
+		// Desktop width: .chart-scroll fits and omits tabindex, role, aria-label
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.waitForFunction(() => {
+			const el = document.querySelector('#r42-chart .chart-scroll');
+			return el?.getAttribute('data-overflowing') === 'false';
+		});
+		const desktopChartAttrs = await page.evaluate(() => {
+			const el = document.querySelector('#r42-chart .chart-scroll');
+			return {
+				tabindex: el?.getAttribute('tabindex'),
+				role: el?.getAttribute('role'),
+				ariaLabel: el?.getAttribute('aria-label')
+			};
+		});
+		assert.deepEqual(desktopChartAttrs, { tabindex: null, role: null, ariaLabel: null });
+
+		// 2. Read Report: chapter tables (.chapter-table-scroll) and EncounterLab (.scene) at 320x568
+		await page.setViewportSize({ width: 320, height: 568 });
+		await page.click('#tab-read');
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
+		});
+		await page.waitForFunction(() => {
+			const scene = document.querySelector('#chapter-4 .scene');
+			return scene?.getAttribute('data-overflowing') === 'true';
+		});
+
+		// Under headless fallback fonts (external fonts aborted), chapter tables may wrap within 280px;
+		// force #chapter-12's table wider (matching live web-font / zoomed overflow) to verify
+		// syncChapterTableWrap + ResizeObserver delegation, keyboard focus, outline, and arrow scrolling.
+		await page.evaluate(() => {
+			const table = document.querySelector('#chapter-12 .chapter-table-scroll table');
+			if (table instanceof HTMLElement) table.style.minWidth = '460px';
+		});
+		await page.waitForFunction(() => {
+			const tableScroll = document.querySelector('#chapter-12 .chapter-table-scroll');
+			return tableScroll?.getAttribute('data-overflowing') === 'true';
+		});
+
+		const readRegionState = await page.evaluate(() => {
+			const scenes = [...document.querySelectorAll('.chapter-interactive .scene')].map((el) => ({
+				overflowing: el.scrollWidth > el.clientWidth + 1,
+				dataOverflowing: el.getAttribute('data-overflowing'),
+				tabindex: el.getAttribute('tabindex'),
+				role: el.getAttribute('role'),
+				ariaLabel: el.getAttribute('aria-label')
+			}));
+			const overflowingTables = [
+				...document.querySelectorAll('.chapter-copy .chapter-table-scroll')
+			]
+				.filter((el) => el.scrollWidth > el.clientWidth + 1)
+				.map((el) => ({
+					dataOverflowing: el.getAttribute('data-overflowing'),
+					tabindex: el.getAttribute('tabindex'),
+					role: el.getAttribute('role'),
+					ariaLabel: el.getAttribute('aria-label')
+				}));
+			return { scenes, overflowingTables };
+		});
+
+		assert.ok(readRegionState.scenes.length >= 2, 'Expected both EncounterLab .scene elements');
+		for (const scene of readRegionState.scenes) {
+			assert.equal(scene.overflowing, true);
+			assert.equal(scene.dataOverflowing, 'true');
+			assert.equal(scene.tabindex, '0');
+			assert.equal(scene.role, 'region');
+			assert.match(scene.ariaLabel || '', /^Road scene:/);
+		}
+		assert.equal(
+			new Set(readRegionState.scenes.map((s) => s.ariaLabel)).size,
+			readRegionState.scenes.length,
+			'Expected unique aria-labels across EncounterLab scenes'
+		);
+
+		assert.ok(
+			readRegionState.overflowingTables.length >= 1,
+			'Expected overflowing chapter tables at 320px'
+		);
+		for (const table of readRegionState.overflowingTables) {
+			assert.equal(table.dataOverflowing, 'true');
+			assert.equal(table.tabindex, '0');
+			assert.equal(table.role, 'region');
+			assert.match(table.ariaLabel || '', /^Scrollable table/);
+		}
+
+		// Focus #chapter-12 .chapter-table-scroll via keyboard Tab and scroll horizontally with ArrowRight
+		await page.evaluate(() => {
+			const el = document.querySelector('#chapter-12 .chapter-table-scroll');
+			if (el instanceof HTMLElement) {
+				el.scrollLeft = 0;
+				el.scrollIntoView({ block: 'center' });
+			}
+		});
+		await page.locator('#chapter-12 > summary').focus();
+		let focusedTable12 = false;
+		for (let i = 0; i < 15; i += 1) {
+			await page.keyboard.press('Tab');
+			focusedTable12 = await page.evaluate(
+				() => document.activeElement === document.querySelector('#chapter-12 .chapter-table-scroll')
+			);
+			if (focusedTable12) break;
+		}
+		assert.equal(focusedTable12, true, 'Expected Tab to reach #chapter-12 .chapter-table-scroll');
+		const table12FocusStyle = await page.evaluate(() => {
+			const el = document.querySelector('#chapter-12 .chapter-table-scroll');
+			const style = el ? getComputedStyle(el) : null;
+			return {
+				matchesFocusVisible: Boolean(el?.matches(':focus-visible')),
+				outlineStyle: style?.outlineStyle,
+				outlineWidth: parseFloat(style?.outlineWidth || '0')
+			};
+		});
+		assert.equal(table12FocusStyle.matchesFocusVisible, true);
+		assert.notEqual(table12FocusStyle.outlineStyle, 'none');
+		assert.ok(table12FocusStyle.outlineWidth >= 2);
+		await page.keyboard.press('ArrowRight');
+		await page.waitForFunction(() => {
+			const el = document.querySelector('#chapter-12 .chapter-table-scroll');
+			return Boolean(el && el.scrollLeft > 0);
+		});
+
+		// Focus EncounterLab .scene via keyboard and scroll horizontally with ArrowRight
+		await page.evaluate(() => {
+			const el = document.querySelector('#chapter-4 .scene');
+			if (el instanceof HTMLElement) {
+				el.scrollLeft = 0;
+				el.scrollIntoView({ block: 'center' });
+			}
+		});
+		await page.locator('#chapter-4 > summary').focus();
+		let focusedScene4 = false;
+		for (let i = 0; i < 25; i += 1) {
+			await page.keyboard.press('Tab');
+			focusedScene4 = await page.evaluate(
+				() => document.activeElement === document.querySelector('#chapter-4 .scene')
+			);
+			if (focusedScene4) break;
+		}
+		assert.equal(focusedScene4, true, 'Expected Tab to reach #chapter-4 .scene');
+		const scene4FocusStyle = await page.evaluate(() => {
+			const el = document.querySelector('#chapter-4 .scene');
+			const style = el ? getComputedStyle(el) : null;
+			return {
+				matchesFocusVisible: Boolean(el?.matches(':focus-visible')),
+				outlineStyle: style?.outlineStyle,
+				outlineWidth: parseFloat(style?.outlineWidth || '0')
+			};
+		});
+		assert.equal(scene4FocusStyle.matchesFocusVisible, true);
+		assert.notEqual(scene4FocusStyle.outlineStyle, 'none');
+		assert.ok(scene4FocusStyle.outlineWidth >= 2);
+		await page.keyboard.press('ArrowRight');
+		await page.waitForFunction(() => {
+			const el = document.querySelector('#chapter-4 .scene');
+			return Boolean(el && el.scrollLeft > 0);
+		});
+
+		// Desktop width: non-overflowing .scene and .chapter-table-scroll omit tabindex/role/aria-label
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.waitForFunction(() => {
+			const scene = document.querySelector('#chapter-4 .scene');
+			const tableScroll = document.querySelector('#chapter-12 .chapter-table-scroll');
+			return (
+				scene?.getAttribute('data-overflowing') === 'false' &&
+				tableScroll?.getAttribute('data-overflowing') === 'false'
+			);
+		});
+		const desktopReadAttrs = await page.evaluate(() => {
+			const scene = document.querySelector('#chapter-4 .scene');
+			const tableScroll = document.querySelector('#chapter-12 .chapter-table-scroll');
+			return {
+				scene: {
+					tabindex: scene?.getAttribute('tabindex'),
+					role: scene?.getAttribute('role'),
+					ariaLabel: scene?.getAttribute('aria-label')
+				},
+				tableScroll: {
+					tabindex: tableScroll?.getAttribute('tabindex'),
+					role: tableScroll?.getAttribute('role'),
+					ariaLabel: tableScroll?.getAttribute('aria-label')
+				}
+			};
+		});
+		assert.deepEqual(desktopReadAttrs.scene, { tabindex: null, role: null, ariaLabel: null });
+		assert.deepEqual(desktopReadAttrs.tableScroll, { tabindex: null, role: null, ariaLabel: null });
 	} finally {
 		await context.close();
 	}
