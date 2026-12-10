@@ -1,3 +1,4 @@
+import { GROUP_SOCIAL_LINK_KEYS } from '../groups/socialLinks.js';
 import { safeHttpUrl, safeNavigationUrl } from '../security/urls.js';
 import { GROUP_SITE_BLOCK_TYPES, hasGroupSiteBlock } from './blocks.js';
 import { isHostMountedMicrosite, RESERVED_MICROSITE_SLUGS } from './host.js';
@@ -7,20 +8,6 @@ import {
 	isThreeFeetPleaseLegacyUrl,
 	mapThreeFeetPleaseLegacyUrl
 } from './threeFeetPlease.js';
-
-const SOCIAL_LINK_KEYS = Object.freeze([
-	'instagram',
-	'facebook',
-	'x',
-	'youtube',
-	'linkedin',
-	'threads',
-	'mastodon',
-	'tiktok',
-	'strava',
-	'bluesky',
-	'discord'
-]);
 
 const MICROSITE_BUILTIN_CHILD_PATHS = new Set(['/join', '/updates', '/assets', '/gallery']);
 const DEFAULT_ORIGIN = 'https://3fp.org';
@@ -36,7 +23,7 @@ function cleanText(value) {
 	return String(value).trim();
 }
 
-export function normalizeMicrositePathname(pathname = '/') {
+function normalizeMicrositePathname(pathname = '/') {
 	const raw = cleanText(pathname) || '/';
 	if (raw === '/') return '/';
 	const collapsed = raw.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
@@ -51,7 +38,7 @@ export function normalizeMicrositePathname(pathname = '/') {
  * @param {Record<string, any> | null} [siteConfig]
  * @param {string} [blockType]
  */
-export function siteHasBlockType(siteConfig = {}, blockType = '') {
+function siteHasBlockType(siteConfig = {}, blockType = '') {
 	const type = cleanText(blockType).toLowerCase();
 	if (!type) return false;
 	const pages = Array.isArray(siteConfig?.site_pages) ? siteConfig.site_pages : [];
@@ -85,7 +72,7 @@ function extractFallbackContactLinks(
 	}
 
 	const socialObj = g.social_links && typeof g.social_links === 'object' ? g.social_links : {};
-	for (const key of SOCIAL_LINK_KEYS) {
+	for (const key of GROUP_SOCIAL_LINK_KEYS) {
 		const rawValue = socialObj[key];
 		if (typeof rawValue !== 'string' || !rawValue.trim()) continue;
 		const href = safeNavigationUrl(rawValue);
@@ -158,10 +145,7 @@ function normalizeContactLinksList(
 	return normalized;
 }
 
-export function resolveCanonicalPlatformHref(
-	href = '',
-	{ isHostMounted = false, site = null } = {}
-) {
+function resolveCanonicalPlatformHref(href = '', { isHostMounted = false, site = null } = {}) {
 	const raw = cleanText(href);
 	if (!raw) return '';
 	if (
@@ -560,7 +544,7 @@ function getRelativeMicrositePath(pathname, basePath = '') {
  *   basePath?: string;
  * }} [options]
  */
-export function resolveMicrositeContactHref({
+function resolveMicrositeContactHref({
 	site = {},
 	capabilities = null,
 	currentPage = null,

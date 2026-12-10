@@ -31,10 +31,10 @@ jobs:
             exit 0
           fi
 
-          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')"
-          main_date="$(gh api "repos/${GH_REPO}/commits/main" --jq '.commit.committer.date')"
-          main_age_seconds=$(($(date -u +%s) - $(date -u -d "$main_date" +%s)))
-          printf 'production=%s main=%s main_age_seconds=%s\n' "$production_revision" "$main_sha" "$main_age_seconds"
+          main_json="$(gh api "repos/${GH_REPO}/commits/main")"
+          main_sha="$(jq -r '.sha // empty' <<< "$main_json")"
+          main_date="$(jq -r '.commit.committer.date // empty' <<< "$main_json")"
+          printf 'production=%s main=%s main_date=%s\n' "$production_revision" "$main_sha" "$main_date"
 
           gh label create production-stale --color D93F0B --description 'Production is behind main' --force
           issue_number="$(gh issue list --label production-stale --state open --limit 1 --json number --jq '.[0].number // empty')"
@@ -46,13 +46,38 @@ jobs:
             exit 0
           fi
 
-          if [ "$main_age_seconds" -lt "$STALE_AFTER_SECONDS" ]; then
-            printf 'main is newer than production but only %s seconds old; waiting for the deploy.\n' "$main_age_seconds"
+          compare_status='error'
+          ahead_by=''
+          oldest_sha=''
+          oldest_date=''
+          if compare_json="$(gh api "repos/${GH_REPO}/compare/${production_revision}...${main_sha}")"; then
+            compare_status="$(jq -r '.status // empty' <<< "$compare_json")"
+            ahead_by="$(jq -r '.ahead_by // empty' <<< "$compare_json")"
+            oldest_sha="$(jq -r '.commits[0].sha // empty' <<< "$compare_json")"
+            oldest_date="$(jq -r '.commits[0].commit.committer.date // empty' <<< "$compare_json")"
+          fi
+
+          drift_age_seconds=''
+          if [ "$compare_status" = 'ahead' ] && [ -n "$oldest_sha" ] && [ -n "$oldest_date" ]; then
+            if oldest_epoch="$(date -u -d "$oldest_date" +%s 2>/dev/null)"; then
+              drift_age_seconds=$(($(date -u +%s) - oldest_epoch))
+            fi
+          fi
+
+          printf 'compare_status=%s ahead_by=%s oldest_commit=%s oldest_date=%s drift_age_seconds=%s\n' \
+            "${compare_status:-unknown}" "${ahead_by:-unknown}" "${oldest_sha:-unknown}" "${oldest_date:-unknown}" "${drift_age_seconds:-unknown}"
+
+          if [ "$compare_status" = 'ahead' ] && [ -n "$drift_age_seconds" ] && [ "$drift_age_seconds" -lt "$STALE_AFTER_SECONDS" ]; then
+            printf 'production lags main by %s commit(s), oldest undeployed commit %s is only %s seconds old; waiting for the deploy.\n' \
+              "${ahead_by:-unknown}" "$oldest_sha" "$drift_age_seconds"
             exit 0
           fi
 
-          body="$(printf 'Production runs %s but main is at %s (committed %s).\nProduction URL: %s\nRun: %s/%s/actions/runs/%s\n' \
-            "$production_revision" "$main_sha" "$main_date" "$PRODUCTION_URL" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID")"
+          body="$(printf 'Production runs %s but main is at %s (committed %s).\nCompare status: %s (ahead by %s commit(s))\nOldest undeployed commit: %s (committed %s)\nProduction URL: %s\nRun: %s/%s/actions/runs/%s\n' \
+            "$production_revision" "$main_sha" "$main_date" \
+            "${compare_status:-unknown}" "${ahead_by:-unknown}" \
+            "${oldest_sha:-unknown}" "${oldest_date:-unknown}" \
+            "$PRODUCTION_URL" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID")"
           if [ -z "$issue_number" ]; then
             gh issue create --label production-stale --title 'production is stale' --body "$body"
           elif ! gh issue view "$issue_number" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")' | grep -Fq "$main_sha"; then

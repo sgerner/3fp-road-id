@@ -1785,9 +1785,108 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 			micrositeHigherEntries.map((el) => el.attribs.id),
 			['massachusetts', 'new-jersey', 'pennsylvania', 'south-dakota', 'vermont']
 		);
+
+		// 8. Verify streamlined hero/summary/row chrome, zero 3FT Laws.xlsx occurrences, single bottom disclaimer, and CopyStatusButton
+		setTestUrl('https://3fp.org/learn/safe-passing-laws');
+		const fullBody = render(SafePassingLawsPage, { props: { data: basePageData } }).body;
+		assert.equal(
+			fullBody.includes('3FT Laws.xlsx'),
+			false,
+			'rendered HTML must not expose internal spreadsheet filename 3FT Laws.xlsx'
+		);
+		const fullDoc = parseDocument(fullBody);
+
+		const heroHeader = findElements(fullDoc, (el) => el.name === 'header')[0];
+		assert.ok(heroHeader, 'renders compact hero header');
+		const heroText = getElementText(heroHeader);
+		assert.doesNotMatch(heroText, /passing rules/i, 'omits duplicate passing-rule count badge');
+		assert.doesNotMatch(heroText, /4ft\+ buffers/i, 'omits duplicate 4ft+ count badge');
+		assert.equal(
+			findElements(heroHeader, (el) => el.name === 'a' && el.attribs?.href === '#laws-search')
+				.length,
+			0,
+			'omits redundant #laws-search jump link in hero'
+		);
+		assert.equal(
+			findElements(
+				heroHeader,
+				(el) => el.name === 'a' && el.attribs?.href === '/learn/safer-cycling-better-messages'
+			).length,
+			1,
+			'preserves Safety research link in hero'
+		);
+
+		const summaryBar = findElements(
+			fullDoc,
+			(el) => el.name === 'div' && el.attribs?.['aria-live'] === 'polite'
+		)[0];
+		assert.ok(summaryBar, 'renders polite live summary bar');
+		const summaryBarText = getElementText(summaryBar).replace(/\s+/g, ' ').trim();
+		assert.equal(summaryBarText, 'Showing 51 of 51 jurisdictions');
+
+		const disclaimerMatches = fullBody.match(/not legal advice/gi) || [];
+		assert.equal(
+			disclaimerMatches.length,
+			1,
+			'displays educational legal-advice disclaimer exactly once'
+		);
+		const disclaimerSection = findElements(
+			fullDoc,
+			(el) => el.name === 'section' && el.attribs?.['aria-labelledby'] === 'laws-disclaimer-heading'
+		)[0];
+		assert.ok(disclaimerSection, 'renders bottom educational disclaimer section');
+		const disclaimerText = getElementText(disclaimerSection).replace(/\s+/g, ' ').trim();
+		assert.match(disclaimerText, /2022 state law reference/i);
+		assert.doesNotMatch(disclaimerText, /3FT Laws\.xlsx/i);
+
+		const paDetails = findElements(
+			fullDoc,
+			(el) => el.name === 'details' && el.attribs?.id === 'pennsylvania'
+		)[0];
+		assert.ok(paDetails, 'renders Pennsylvania row');
+		const paSummary = findElements(paDetails, (el) => el.name === 'summary')[0];
+		const paSummaryText = getElementText(paSummary);
+		assert.match(paSummaryText, /4 feet/i);
+		assert.match(paSummaryText, /Higher or graduated standard/i);
+		const paDl = findElements(paDetails, (el) => el.name === 'dl')[0];
+		assert.ok(paDl, 'renders expanded metadata definition list');
+		const paDtLabels = findElements(paDl, (el) => el.name === 'dt').map((el) =>
+			getElementText(el).replace(/\s+/g, ' ').trim()
+		);
+		assert.deepEqual(paDtLabels, ['Statute / Regulation', 'Enacted']);
+		const paDlText = getElementText(paDl);
+		assert.match(paDlText, /2012/);
+		assert.doesNotMatch(paDlText, /Minimum clearance|4 feet|Higher or graduated standard/i);
+		const paCopyButtons = findElements(
+			paDetails,
+			(el) => el.name === 'button' && /Copy PA link/i.test(getElementText(el))
+		);
+		assert.equal(paCopyButtons.length, 1, 'renders Copy PA link button');
+		assert.match(paCopyButtons[0].attribs?.class || '', /\bmin-h-11\b/);
+		assert.equal(
+			findElements(paDetails, (el) => el.name === 'a' && /Share PA link/i.test(getElementText(el)))
+				.length,
+			0,
+			'removes Share PA link anchor'
+		);
+
+		const akDetails = findElements(
+			fullDoc,
+			(el) => el.name === 'details' && el.attribs?.id === 'alaska'
+		)[0];
+		assert.ok(akDetails, 'renders Alaska row');
+		const akDl = findElements(akDetails, (el) => el.name === 'dl')[0];
+		const akDtLabels = findElements(akDl, (el) => el.name === 'dt').map((el) =>
+			getElementText(el).replace(/\s+/g, ' ').trim()
+		);
+		assert.deepEqual(
+			akDtLabels,
+			['Statute / Regulation'],
+			'omits Enacted and status fallback when law.passed is null'
+		);
 	});
 
-	test('Find a state law anchor clears sticky .app-header and blank or cleared queries keep all 51 jurisdictions collapsed', async (t) => {
+	test('Streamlined hero omits #laws-search jump link, blank or cleared queries keep all 51 jurisdictions collapsed, and Copy link copies deep-link without filtering', async (t) => {
 		const launchArgs = [
 			'--no-sandbox',
 			'--disable-setuid-sandbox',
@@ -2126,7 +2225,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					{ timeout: 30_000 }
 				);
 
-				// 1. Jump via "Find a state law" on 375x667 and 320x568 clears sticky .app-header (>= 77px)
+				// 1. Hero omits #laws-search jump link while #laws-search scroll margin still clears sticky .app-header (>= 77px) on 375x667 and 320x568
 				for (const vp of [
 					{ width: 375, height: 667 },
 					{ width: 320, height: 568 }
@@ -2140,7 +2239,14 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 						{ href: '/learn/safe-passing-laws', data: pageFixtureData }
 					);
 
-					await page.locator('a[href="#laws-search"]').click();
+					assert.equal(
+						await page.locator('a[href="#laws-search"]').count(),
+						0,
+						`Expected hero to omit #laws-search jump anchor at ${vp.width}x${vp.height}`
+					);
+					await page.evaluate(() => {
+						document.getElementById('laws-search')?.scrollIntoView({ block: 'start' });
+					});
 					const bounds = await page.evaluate(() => {
 						const header = document.querySelector('.app-header');
 						const label = document.querySelector('label[for="laws-search"]');
@@ -2265,6 +2371,90 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					afterFourFtFilter.pathnameAndSearch,
 					'/learn/safe-passing-laws?filter=higher-standard'
 				);
+
+				// 4b. Clicking Copy PA link copies canonical state deep-link, updates button & live status, handles clipboard errors, and keeps all 51 jurisdictions visible
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLawsRoute');
+						await fn(payload);
+					},
+					{ href: '/learn/safe-passing-laws', data: pageFixtureData }
+				);
+				await page.evaluate(() => {
+					const copied = [];
+					Reflect.set(globalThis, '__COPIED_TEXTS', copied);
+					Reflect.set(globalThis, '__CLIPBOARD_FAIL', false);
+					Object.defineProperty(navigator, 'clipboard', {
+						configurable: true,
+						value: {
+							writeText: async (text) => {
+								if (Reflect.get(globalThis, '__CLIPBOARD_FAIL')) {
+									throw new Error('Clipboard permission denied');
+								}
+								copied.push(text);
+							}
+						}
+					});
+				});
+
+				await page.locator('#pennsylvania > summary').click();
+				const paCopyBtn = page.locator('#pennsylvania button[data-copy-state]');
+				await paCopyBtn.click();
+
+				const afterCopySuccess = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					const btn = document.querySelector('#pennsylvania button[data-copy-state]');
+					const liveRegion = document.querySelector('#pennsylvania [role="status"]');
+					const searchInput = /** @type {HTMLInputElement | null} */ (
+						document.getElementById('laws-search')
+					);
+					return {
+						copiedTexts: Reflect.get(globalThis, '__COPIED_TEXTS'),
+						copyState: btn?.getAttribute('data-copy-state'),
+						buttonText: (btn?.textContent || '').replace(/\s+/g, ' ').trim(),
+						liveText: (liveRegion?.textContent || '').replace(/\s+/g, ' ').trim(),
+						total: details.length,
+						queryValue: searchInput?.value ?? '',
+						searchParams: window.location.search
+					};
+				});
+				assert.deepEqual(afterCopySuccess.copiedTexts, [
+					'https://3fp.org/learn/safe-passing-laws?state=PA#pennsylvania'
+				]);
+				assert.equal(afterCopySuccess.copyState, 'copied');
+				assert.match(afterCopySuccess.buttonText, /Copied!/i);
+				assert.match(afterCopySuccess.liveText, /Pennsylvania/i);
+				assert.equal(afterCopySuccess.total, 51);
+				assert.equal(afterCopySuccess.queryValue, '');
+				assert.equal(afterCopySuccess.searchParams, '');
+
+				await page.evaluate(() => {
+					Reflect.set(globalThis, '__CLIPBOARD_FAIL', true);
+				});
+				await paCopyBtn.click();
+
+				const afterCopyError = await page.evaluate(() => {
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					const btn = document.querySelector('#pennsylvania button[data-copy-state]');
+					const liveRegion = document.querySelector('#pennsylvania [role="status"]');
+					const searchInput = /** @type {HTMLInputElement | null} */ (
+						document.getElementById('laws-search')
+					);
+					return {
+						copyState: btn?.getAttribute('data-copy-state'),
+						buttonText: (btn?.textContent || '').replace(/\s+/g, ' ').trim(),
+						liveText: (liveRegion?.textContent || '').replace(/\s+/g, ' ').trim(),
+						total: details.length,
+						queryValue: searchInput?.value ?? '',
+						searchParams: window.location.search
+					};
+				});
+				assert.equal(afterCopyError.copyState, 'error');
+				assert.match(afterCopyError.buttonText, /Copy failed/i);
+				assert.match(afterCopyError.liveText, /Unable to copy Pennsylvania/i);
+				assert.equal(afterCopyError.total, 51);
+				assert.equal(afterCopyError.queryValue, '');
+				assert.equal(afterCopyError.searchParams, '');
 
 				// 5. Microsite /3feetplease/laws supports 4ft+ filter and resets openLawSlugs on Clear law search and Show all states
 				const micrositeConfig = buildThreeFeetPleaseSite({

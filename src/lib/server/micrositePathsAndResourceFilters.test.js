@@ -562,6 +562,202 @@ test('loadPublicGroupSnapshot and GroupAssetShowcase scope root-relative link as
 	assert.match(body, /href="https:\/\/3feetplease\.org\/?"/);
 });
 
+test('selectPrimaryCta scopes root-relative custom CTA paths with microsite_slug and respects host-mounted basePath', async () => {
+	const contactLinksMod = await vite?.ssrLoadModule('/src/lib/groups/contactLinks.js');
+	const selectPrimaryCta = contactLinksMod?.selectPrimaryCta;
+	assert.equal(typeof selectPrimaryCta, 'function');
+
+	const baseGroup = {
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'biketempe',
+		preferred_cta_kind: 'custom',
+		preferred_cta_label: 'Act now',
+		preferred_cta_url: '/take-action'
+	};
+
+	// Scopes root-relative microsite path using group.microsite_slug
+	assert.deepEqual(selectPrimaryCta(baseGroup, []), {
+		key: 'custom',
+		href: '/biketempe/take-action',
+		label: 'Act now'
+	});
+
+	// Avoids double-prefixing already-scoped microsite paths
+	assert.deepEqual(
+		selectPrimaryCta({ ...baseGroup, preferred_cta_url: '/biketempe/take-action' }, []),
+		{
+			key: 'custom',
+			href: '/biketempe/take-action',
+			label: 'Act now'
+		}
+	);
+
+	// Preserves reserved platform paths without microsite prefixing
+	assert.deepEqual(
+		selectPrimaryCta({ ...baseGroup, preferred_cta_url: '/groups/tempe-bicycle-action-group' }, []),
+		{
+			key: 'custom',
+			href: '/groups/tempe-bicycle-action-group',
+			label: 'Act now'
+		}
+	);
+	assert.deepEqual(
+		selectPrimaryCta(
+			{ ...baseGroup, preferred_cta_url: '/volunteer/groups/tempe-bicycle-action-group' },
+			[]
+		),
+		{
+			key: 'custom',
+			href: '/volunteer/groups/tempe-bicycle-action-group',
+			label: 'Act now'
+		}
+	);
+
+	// Preserves external URLs unchanged
+	assert.deepEqual(
+		selectPrimaryCta({ ...baseGroup, preferred_cta_url: 'https://example.org/take-action' }, []),
+		{
+			key: 'custom',
+			href: 'https://example.org/take-action',
+			label: 'Act now'
+		}
+	);
+
+	// Keeps root-relative paths unprefixed for host-mounted custom domains (basePath: '')
+	assert.deepEqual(selectPrimaryCta(baseGroup, [], { basePath: '' }), {
+		key: 'custom',
+		href: '/take-action',
+		label: 'Act now'
+	});
+
+	// Keeps root-relative paths unchanged when microsite_slug is missing
+	assert.deepEqual(selectPrimaryCta({ ...baseGroup, microsite_slug: null }, []), {
+		key: 'custom',
+		href: '/take-action',
+		label: 'Act now'
+	});
+
+	// Still rejects unsafe schemes and protocol-relative URLs
+	assert.equal(
+		selectPrimaryCta({ ...baseGroup, preferred_cta_url: 'javascript:alert(1)' }, []),
+		null
+	);
+	assert.equal(
+		selectPrimaryCta({ ...baseGroup, preferred_cta_url: '//evil.example/take-action' }, []),
+		null
+	);
+});
+
+test('GroupHeroCard renders same-tab internal primary CTAs, new-tab external CTAs, and _self email/phone CTAs', async () => {
+	const contactLinksMod = await vite?.ssrLoadModule('/src/lib/groups/contactLinks.js');
+	const heroCardMod = await vite?.ssrLoadModule('/src/lib/components/groups/GroupHeroCard.svelte');
+	const selectPrimaryCta = contactLinksMod?.selectPrimaryCta;
+	const group = {
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'biketempe',
+		name: 'Tempe Bicycle Action Group',
+		preferred_cta_kind: 'custom',
+		preferred_cta_label: 'Act now',
+		preferred_cta_url: '/take-action'
+	};
+
+	const internalCta = selectPrimaryCta(group, []);
+	const internalHtml =
+		renderSsr?.(heroCardMod?.default, {
+			props: {
+				group,
+				canEdit: false,
+				contactLinks: [],
+				primaryCta: internalCta,
+				profileHref: ''
+			}
+		}).body ?? '';
+	const internalAnchor = internalHtml.match(/<a[^>]*href="\/biketempe\/take-action"[^>]*>/)?.[0];
+	assert.ok(internalAnchor, 'expected scoped internal CTA anchor');
+	assert.doesNotMatch(internalAnchor, /\btarget=/);
+	assert.doesNotMatch(internalAnchor, /\brel=/);
+
+	const externalCta = selectPrimaryCta(
+		{ ...group, preferred_cta_url: 'https://example.org/take-action' },
+		[]
+	);
+	const externalHtml =
+		renderSsr?.(heroCardMod?.default, {
+			props: {
+				group,
+				canEdit: false,
+				contactLinks: [],
+				primaryCta: externalCta,
+				profileHref: ''
+			}
+		}).body ?? '';
+	const externalAnchor = externalHtml.match(
+		/<a[^>]*href="https:\/\/example\.org\/take-action"[^>]*>/
+	)?.[0];
+	assert.ok(externalAnchor, 'expected external CTA anchor');
+	assert.match(externalAnchor, /\btarget="_blank"/);
+	assert.match(externalAnchor, /\brel="noopener noreferrer"/);
+
+	const emailHtml =
+		renderSsr?.(heroCardMod?.default, {
+			props: {
+				group,
+				canEdit: false,
+				contactLinks: [],
+				primaryCta: { key: 'email', href: 'mailto:info@biketempe.org', label: 'Email' },
+				profileHref: ''
+			}
+		}).body ?? '';
+	const emailAnchor = emailHtml.match(/<a[^>]*href="mailto:info@biketempe\.org"[^>]*>/)?.[0];
+	assert.ok(emailAnchor, 'expected email CTA anchor');
+	assert.match(emailAnchor, /\btarget="_self"/);
+	assert.doesNotMatch(emailAnchor, /\brel=/);
+});
+
+test('volunteer group page server loader selects microsite_slug for group CTA scoping', async () => {
+	const loaderMod = await vite?.ssrLoadModule(
+		'/src/routes/volunteer/groups/[slug]/+page.server.js'
+	);
+	assert.ok(loaderMod);
+	/** @type {string[]} */
+	const requestedUrls = [];
+	const mockFetch = async (url) => {
+		const urlText = String(url);
+		requestedUrls.push(urlText);
+		if (urlText.startsWith('/api/v1/groups?')) {
+			return {
+				ok: true,
+				json: async () => ({
+					data: {
+						id: 'group-tbag',
+						slug: 'tempe-bicycle-action-group',
+						microsite_slug: 'biketempe',
+						is_published: true,
+						name: 'Tempe Bicycle Action Group',
+						preferred_cta_kind: 'custom',
+						preferred_cta_label: 'Act now',
+						preferred_cta_url: '/take-action'
+					},
+					error: null
+				})
+			};
+		}
+		return {
+			ok: true,
+			json: async () => ({ data: [], error: null })
+		};
+	};
+
+	const result = await loaderMod.load({
+		params: { slug: 'tempe-bicycle-action-group' },
+		fetch: mockFetch
+	});
+
+	const groupQuery = requestedUrls.find((url) => url.startsWith('/api/v1/groups?')) || '';
+	assert.match(groupQuery, /select=[^&]*microsite_slug/);
+	assert.equal(result.group.microsite_slug, 'biketempe');
+});
+
 test('PUBLIC_GROUP_NEWS_GROUP_COLUMNS includes microsite_slug and archive HTML scopes both legacy biketempe.org and seeded root-relative paths', async () => {
 	assert.equal(PUBLIC_GROUP_NEWS_GROUP_COLUMNS.split(',').includes('microsite_slug'), true);
 
