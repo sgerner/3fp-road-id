@@ -29,7 +29,9 @@ import {
 	fetchAllWidgetOrganizations,
 	loadRideWidgetBuilderData,
 	loadRideWidgetFrameData,
+	projectCompactWidgetRide,
 	resolveRadiusState,
+	toOccurrenceTuple,
 	uniqOrganizations
 } from './rideWidgetServer.js';
 import { applySecurityAndFramingHeaders, isEmbeddableWidgetFramePath } from './securityHeaders.js';
@@ -587,7 +589,7 @@ test('aggregateUpcomingRideOrganizations, fetchAllWidgetOrganizations, and loadR
 		url: new URL('https://3fp.org/ride/widget'),
 		fetchImpl: /** @type {any} */ (
 			async (input) => {
-				assert.equal(String(input), '/api/rides');
+				assert.equal(String(input), '/api/rides?scope=global');
 				return new Response(
 					JSON.stringify({
 						data: [
@@ -1047,6 +1049,29 @@ test('matchesRadius, resolveRadiusState, and loadRideWidgetFrameData fail closed
 		['tempe-ride']
 	);
 
+	// US ZIP+4 falls back to `<zip5>, USA` with countryCodes: 'us' when first lookup returns no matches
+	/** @type {Array<{ query: string, opts: any }>} */
+	const zipFallbackCalls = [];
+	const zipFallbackRadius = await resolveRadiusState(
+		normalizeRideWidgetConfig({ near: '85001-1234', radiusMiles: 25 }),
+		{
+			geocode: async (query, opts) => {
+				zipFallbackCalls.push({ query, opts });
+				if (query === '85001-1234') return [];
+				return [{ label: 'Phoenix, AZ 85001, USA', latitude: 33.4484, longitude: -112.074 }];
+			}
+		}
+	);
+	assert.deepEqual(
+		zipFallbackCalls.map(({ query, opts }) => ({ query, countryCodes: opts?.countryCodes })),
+		[
+			{ query: '85001-1234', countryCodes: 'us' },
+			{ query: '85001, USA', countryCodes: 'us' }
+		]
+	);
+	assert.equal(zipFallbackRadius.geocodeUnmatched, false);
+	assert.equal(zipFallbackRadius.center?.label, 'Phoenix, AZ 85001, USA');
+
 	// International / non-ZIP queries geocode globally without restricting countryCodes to 'us'
 	/** @type {Array<{ query: string, opts: any }>} */
 	const intlGeocodeCalls = [];
@@ -1283,6 +1308,9 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 					});
 				});
 			} else if (mode === 'frame') {
+				const frameParams = new URLSearchParams(window.location.search);
+				const widgetTheme = frameParams.get('widgetTheme') === 'dark' ? 'dark' : 'light';
+				const widgetDensity = frameParams.get('density') === 'compact' ? 'compact' : 'comfortable';
 				flushSync(() => {
 					mount(RideWidgetFramePage, {
 						target: root,
@@ -1290,8 +1318,8 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 							data: {
 								config: {
 									defaultTab: 'list',
-									theme: 'light',
-									density: 'comfortable',
+									theme: widgetTheme,
+									density: widgetDensity,
 									showUserFilters: true,
 									showAddButton: true,
 									prefixCity: false,
@@ -1317,6 +1345,39 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 										timezone: 'America/Phoenix',
 										difficultyLevels: [{ name: 'Casual' }],
 										group: { id: 'org-1', slug: 'tbag', name: 'Tempe Bicycle Action Group' }
+									},
+									{
+										id: 'ride-2',
+										slug: 'sunrise-spokes-and-smiles',
+										title: 'Sunrise Spokes & Smiles',
+										summary: 'Helmets required for all riders on this brisk morning loop.',
+										startLocationName: 'West Valley Cyclists Meet Up Page · Trailhead',
+										startLocationCity: 'Glendale',
+										startLocationState: 'AZ',
+										nextOccurrenceStart: '2026-05-16T13:00:00Z',
+										nextOccurrenceEnd: '2026-05-16T15:00:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Intermediate' }],
+										group: {
+											id: 'org-2',
+											slug: 'west-valley-cyclists',
+											name: 'West Valley Cyclists Meet Up Page & Endurance Road Club'
+										}
+									},
+									{
+										id: 'ride-3',
+										slug: 'usery-loop-ride',
+										title: 'Usery Loop Ride',
+										summary: 'No-drop road ride for experienced riders climbing Usery Pass.',
+										startLocationName: 'Usery Mountain Regional Park',
+										startLocationCity: 'Mesa',
+										startLocationState: 'AZ',
+										nextOccurrenceStart: '2026-05-17T12:45:00Z',
+										nextOccurrenceEnd: '2026-05-17T15:15:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Challenging' }],
+										externalOrganizerName:
+											'East Valley Mesa Endurance Cycling & Gravel Adventures Strava Collective'
 									}
 								]
 							}
@@ -1833,6 +1894,90 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 			}
 		}
 
+		// 4. Mobile club chip width constraint, ellipsis truncation, and full-name tooltip at 320x568, 360x800, and 375x667
+		const chipVariants = [
+			{ widgetTheme: 'light', density: 'comfortable' },
+			{ widgetTheme: 'dark', density: 'compact' }
+		];
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			await coarsePage.setViewportSize(viewport);
+			for (const variant of chipVariants) {
+				await coarsePage.goto(
+					`${origin}/ride/widget/frame?widgetTheme=${variant.widgetTheme}&density=${variant.density}`,
+					{ waitUntil: 'load' }
+				);
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+
+				const chipMetrics = await coarsePage.evaluate(() => {
+					const cards = [...document.querySelectorAll('.ride-widget-shell .ride-card')];
+					const chips = cards.map((card) => {
+						const chip = card.querySelector('.chip');
+						if (!chip) throw new Error('Expected .chip inside .ride-card');
+						const cardRect = card.getBoundingClientRect();
+						const cardStyle = getComputedStyle(card);
+						const chipRect = chip.getBoundingClientRect();
+						const chipStyle = getComputedStyle(chip);
+						return {
+							text: chip.textContent?.trim() || '',
+							title: chip.getAttribute('title') || '',
+							cardLeft: cardRect.left,
+							cardRight: cardRect.right,
+							cardBorderRight: parseFloat(cardStyle.borderRightWidth) || 0,
+							chipLeft: chipRect.left,
+							chipRight: chipRect.right,
+							chipScrollWidth: chip.scrollWidth,
+							chipClientWidth: chip.clientWidth,
+							textOverflow: chipStyle.textOverflow,
+							overflowX: chipStyle.overflowX,
+							whiteSpace: chipStyle.whiteSpace,
+							borderRightWidth: parseFloat(chipStyle.borderRightWidth) || 0,
+							paddingRight: parseFloat(chipStyle.paddingRight) || 0
+						};
+					});
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						chips
+					};
+				});
+
+				assert.ok(
+					chipMetrics.docScrollWidth <= chipMetrics.viewportWidth,
+					`Expected 0px overflow on /ride/widget/frame (${variant.widgetTheme}/${variant.density}) at ${viewport.width}x${viewport.height}, got ${chipMetrics.docScrollWidth}px`
+				);
+				assert.equal(chipMetrics.chips.length, 3);
+				let truncatedCount = 0;
+				for (const chip of chipMetrics.chips) {
+					assert.equal(
+						chip.title,
+						chip.text,
+						`Expected .chip title tooltip to match full organizer name "${chip.text}"`
+					);
+					assert.equal(chip.textOverflow, 'ellipsis');
+					assert.equal(chip.overflowX, 'hidden');
+					assert.equal(chip.whiteSpace, 'nowrap');
+					assert.ok(chip.borderRightWidth > 0, 'Expected visible right border on .chip');
+					assert.ok(chip.paddingRight > 0, 'Expected visible right padding on .chip');
+					assert.ok(
+						chip.chipLeft >= chip.cardLeft - 0.5 &&
+							chip.chipRight <= chip.cardRight - chip.cardBorderRight + 0.5,
+						`Expected .chip "${chip.text}" (${chip.chipLeft}..${chip.chipRight}) to stay within .ride-card (${chip.cardLeft}..${chip.cardRight - chip.cardBorderRight}) at ${viewport.width}x${viewport.height} (${variant.widgetTheme}/${variant.density})`
+					);
+					if (chip.chipScrollWidth > chip.chipClientWidth) {
+						truncatedCount += 1;
+					}
+				}
+				assert.ok(
+					truncatedCount >= 2,
+					`Expected long organizer chips to truncate with ellipsis at ${viewport.width}x${viewport.height} (${variant.widgetTheme}/${variant.density}), got ${truncatedCount}`
+				);
+			}
+		}
+
 		await coarseContext.close();
 
 		// Fine-pointer desktop negative assertions: compact density preserved
@@ -2247,9 +2392,9 @@ test('loadRideWidgetFrameData reads ride_directory_upcoming_mv via service clien
 	assert.deepEqual(firstRide.imageUrls, ['https://cdn.example.com/ride.jpg']);
 	assert.deepEqual(firstRide.difficultyLevels, [{ name: 'Casual' }]);
 	assert.deepEqual(firstRide.occurrences, [
-		['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z'],
-		['2026-12-15T14:00:00.000Z', '2026-12-15T16:00:00.000Z'],
-		['2027-01-05T14:00:00.000Z', '2027-01-05T16:00:00.000Z']
+		['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z', 'occ-1'],
+		['2026-12-15T14:00:00.000Z', '2026-12-15T16:00:00.000Z', 'occ-2'],
+		['2027-01-05T14:00:00.000Z', '2027-01-05T16:00:00.000Z', 'occ-3']
 	]);
 
 	const serializedBytes = Buffer.byteLength(JSON.stringify(frameData), 'utf8');
@@ -2257,6 +2402,220 @@ test('loadRideWidgetFrameData reads ride_directory_upcoming_mv via service clien
 		serializedBytes < 180_000,
 		`Expected compact widget frame payload < 180 KB, got ${serializedBytes} bytes`
 	);
+});
+
+test('toOccurrenceTuple, projectCompactWidgetRide, and loadRideWidgetFrameData preserve occurrenceId tuples and global scope for international cities', async () => {
+	// 3-element tuple, object occurrence, and backward-compatible 2-element tuple serialization
+	assert.deepEqual(
+		toOccurrenceTuple(['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z', 'occ-101']),
+		['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z', 'occ-101']
+	);
+	assert.deepEqual(toOccurrenceTuple(['2026-12-08T14:00:00.000Z', '2026-12-08T16:00:00.000Z']), [
+		'2026-12-08T14:00:00.000Z',
+		'2026-12-08T16:00:00.000Z'
+	]);
+	assert.deepEqual(
+		toOccurrenceTuple({
+			id: 'occ-obj-1',
+			starts_at: '2026-12-09T10:00:00.000Z',
+			ends_at: '2026-12-09T12:00:00.000Z'
+		}),
+		['2026-12-09T10:00:00.000Z', '2026-12-09T12:00:00.000Z', 'occ-obj-1']
+	);
+	assert.deepEqual(
+		toOccurrenceTuple({
+			occurrenceId: 'occ-obj-2',
+			start: '2026-12-10T10:00:00.000Z',
+			end: null
+		}),
+		['2026-12-10T10:00:00.000Z', null, 'occ-obj-2']
+	);
+
+	const projectedWithObjects = projectCompactWidgetRide({
+		id: 'ride-1',
+		slug: 'madrid-retiro',
+		title: 'Madrid Retiro Spin',
+		occurrences: [
+			{
+				id: 'occ-mad-1',
+				starts_at: '2026-12-12T08:00:00.000Z',
+				ends_at: '2026-12-12T10:00:00.000Z'
+			},
+			['2026-12-19T08:00:00.000Z', '2026-12-19T10:00:00.000Z']
+		]
+	});
+	assert.deepEqual(projectedWithObjects.occurrences, [
+		['2026-12-12T08:00:00.000Z', '2026-12-12T10:00:00.000Z', 'occ-mad-1'],
+		['2026-12-19T08:00:00.000Z', '2026-12-19T10:00:00.000Z']
+	]);
+
+	// loadRideWidgetFrameData queries globally via MV and returns Madrid, Cardiff, and Bengaluru rides
+	const internationalMvRows = [
+		{
+			id: 'intl-madrid',
+			title: 'Madrid Retiro Social',
+			slug: 'madrid-retiro-social',
+			summary: 'Morning loop in Madrid',
+			description: 'Meet at Retiro',
+			timezone: 'Europe/Madrid',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Parque del Retiro',
+			start_location_address: 'Plaza de la Independencia, Madrid, Spain',
+			start_latitude: 40.4153,
+			start_longitude: -3.6845,
+			next_occurrence_start: '2026-12-12T08:00:00.000Z',
+			next_occurrence_end: '2026-12-12T10:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		},
+		{
+			id: 'intl-cardiff',
+			title: 'Cardiff Bay Coastal Spin',
+			slug: 'cardiff-bay-coastal-spin',
+			summary: 'Coastal tempo',
+			description: 'Meet at Cardiff Bay',
+			timezone: 'Europe/London',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Cardiff Bay',
+			start_location_address: 'Roald Dahl Plass, Cardiff, UK',
+			start_latitude: 51.4647,
+			start_longitude: -3.1653,
+			next_occurrence_start: '2026-12-13T09:00:00.000Z',
+			next_occurrence_end: '2026-12-13T11:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		},
+		{
+			id: 'intl-bengaluru',
+			title: 'Bengaluru Cubbon Park Roll',
+			slug: 'bengaluru-cubbon-park-roll',
+			summary: 'Early spin',
+			description: 'Meet at Cubbon Park',
+			timezone: 'Asia/Kolkata',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Cubbon Park',
+			start_location_address: 'Kasturba Rd, Bengaluru, Karnataka, India',
+			start_latitude: 12.9763,
+			start_longitude: 77.5929,
+			next_occurrence_start: '2026-12-14T01:00:00.000Z',
+			next_occurrence_end: '2026-12-14T03:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {},
+			difficulty_levels_json: [],
+			riding_disciplines_json: []
+		}
+	];
+
+	/** @type {string[]} */
+	const observedOrFilters = [];
+	const intlSupabase = {
+		/** @param {string} table */
+		from(table) {
+			const chain = {
+				select() {
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				is() {
+					return chain;
+				},
+				in() {
+					return chain;
+				},
+				contains() {
+					return chain;
+				},
+				/** @param {string} expr */
+				or(expr) {
+					observedOrFilters.push(expr);
+					return chain;
+				},
+				gte() {
+					return chain;
+				},
+				lte() {
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				range() {
+					return chain;
+				},
+				/**
+				 * @param {(value: any) => any} resolve
+				 * @param {(reason?: any) => any} reject
+				 */
+				then(resolve, reject) {
+					return Promise.resolve()
+						.then(() => {
+							if (table === 'ride_directory_upcoming_mv') {
+								return {
+									data: internationalMvRows,
+									count: internationalMvRows.length,
+									error: null
+								};
+							}
+							return { data: [], error: null };
+						})
+						.then(resolve, reject);
+				}
+			};
+			return chain;
+		}
+	};
+
+	for (const [city, expectedSlug] of [
+		['Madrid', 'madrid-retiro-social'],
+		['Cardiff', 'cardiff-bay-coastal-spin'],
+		['Bengaluru', 'bengaluru-cubbon-park-roll']
+	]) {
+		const frameData = await loadRideWidgetFrameData({
+			url: new URL(`https://3fp.org/ride/widget/frame?location=${city}`),
+			fetchImpl: /** @type {any} */ (async () => new Response('{"data":[]}')),
+			geocode: async () => [],
+			supabase: intlSupabase,
+			nowIso: '2026-12-07T00:00:00.000Z'
+		});
+		assert.deepEqual(
+			frameData.rides.map((r) => r.slug),
+			[expectedSlug],
+			`Expected ?location=${city} to render ${expectedSlug}`
+		);
+	}
+	assert.equal(
+		observedOrFilters.length,
+		0,
+		'Global widget query must not apply US timezone OR filter'
+	);
+
+	// Fallback fetch path in loadRideWidgetFrameData passes scope=global
+	/** @type {string[]} */
+	const fetchedUrls = [];
+	await loadRideWidgetFrameData({
+		url: new URL('https://3fp.org/ride/widget/frame'),
+		fetchImpl: /** @type {any} */ (
+			async (input) => {
+				fetchedUrls.push(String(input));
+				return new Response(JSON.stringify({ data: [] }), { status: 200 });
+			}
+		),
+		geocode: async () => [],
+		supabase: null
+	});
+	assert.deepEqual(fetchedUrls, ['/api/rides?scope=global']);
 });
 
 test('widget frame SSR renders tab=calendar synchronously without flash, plots December 2026 & January 2027 recurring occurrences, filters Next week by all occurrences, and deduplicates list cards', async (t) => {
@@ -2291,12 +2650,12 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 				imageUrls: [],
 				difficultyLevels: [{ name: 'Casual' }],
 				occurrences: [
-					['2026-12-07T13:30:00.000Z', '2026-12-07T15:00:00.000Z'],
-					['2026-12-14T13:30:00.000Z', '2026-12-14T15:00:00.000Z'],
-					['2026-12-21T13:30:00.000Z', '2026-12-21T15:00:00.000Z'],
-					['2026-12-28T13:30:00.000Z', '2026-12-28T15:00:00.000Z'],
-					['2027-01-04T13:30:00.000Z', '2027-01-04T15:00:00.000Z'],
-					['2027-01-11T13:30:00.000Z', '2027-01-11T15:00:00.000Z']
+					['2026-12-07T13:30:00.000Z', '2026-12-07T15:00:00.000Z', 'occ-coffee-1'],
+					['2026-12-14T13:30:00.000Z', '2026-12-14T15:00:00.000Z', 'occ-coffee-2'],
+					['2026-12-21T13:30:00.000Z', '2026-12-21T15:00:00.000Z', 'occ-coffee-3'],
+					['2026-12-28T13:30:00.000Z', '2026-12-28T15:00:00.000Z', 'occ-coffee-4'],
+					['2027-01-04T13:30:00.000Z', '2027-01-04T15:00:00.000Z', 'occ-coffee-5'],
+					['2027-01-11T13:30:00.000Z', '2027-01-11T15:00:00.000Z', 'occ-coffee-6']
 				]
 			},
 			{
@@ -2322,13 +2681,33 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 					['2026-12-15T01:45:00.000Z', '2026-12-15T03:30:00.000Z'],
 					['2027-01-05T01:45:00.000Z', '2027-01-05T03:30:00.000Z']
 				]
+			},
+			{
+				id: 'ride-sunset',
+				slug: 'tempe-sunset-spin',
+				title: 'Tempe Sunset Spin',
+				summary: 'Evening canal spin.',
+				timezone: 'America/Phoenix',
+				hostGroupId: null,
+				startLocationName: 'Tempe Town Lake',
+				startLocationAddress: 'Tempe, AZ',
+				startLatitude: 33.43,
+				startLongitude: -111.94,
+				nextOccurrenceStart: '2026-12-08T02:30:00.000Z',
+				nextOccurrenceEnd: '2026-12-08T04:00:00.000Z',
+				recurrenceEnabled: true,
+				group: { slug: 'tbag', name: 'Bike Tempe', city: 'Tempe', state_region: 'AZ' },
+				externalOrganizerName: null,
+				imageUrls: [],
+				difficultyLevels: [{ name: 'Casual' }],
+				occurrences: [['2026-12-08T02:30:00.000Z', '2026-12-08T04:00:00.000Z', 'occ-sunset-1']]
 			}
 		],
 		center: null,
 		geocodeUnmatched: false,
 		geocodeQuery: '',
 		widgetId: null,
-		totalRides: 2,
+		totalRides: 3,
 		notice: null
 	};
 
@@ -2471,22 +2850,63 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 		await page.goto(`http://127.0.0.1:${addr.port}/`, { waitUntil: 'domcontentloaded' });
 		await page.waitForFunction(() => /** @type {any} */ (window).__FRAME_READY__);
 
-		// December 2026 shows all 4 in-month Mondays of ASU Coffee Ride
+		// December 2026 shows all 4 in-month Mondays of ASU Coffee Ride with per-occurrence ?occurrenceId= links
 		const decHeading = await page.locator('#widget-calendar-heading').textContent();
 		assert.equal(decHeading?.trim(), 'December 2026');
-		const decCoffeeLinks = await page
+		const decCoffeeHrefs = await page
 			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
-			.count();
-		assert.equal(decCoffeeLinks, 4);
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(decCoffeeHrefs, [
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-1',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-2',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-3',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-4'
+		]);
 
-		// Flipping to January 2027 shows January recurring occurrences
+		// Legacy 2-element occurrence tuples still render bare /ride/{slug} links safely
+		const decCrapHrefs = await page
+			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'CRAP Ride' })
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(decCrapHrefs, ['/ride/crap-ride', '/ride/crap-ride']);
+
+		// Agenda list also renders ?occurrenceId= links for 3-element tuples and bare links for 2-element tuples
+		const agendaCoffeeHrefs = await page
+			.locator('.calendar-agenda a', { hasText: 'ASU Coffee Ride' })
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(agendaCoffeeHrefs, [
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-1',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-2',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-3',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-4'
+		]);
+		const agendaCrapHrefs = await page
+			.locator('.calendar-agenda a', { hasText: 'CRAP Ride' })
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(agendaCrapHrefs, ['/ride/crap-ride', '/ride/crap-ride']);
+
+		// Day overflow modal on Dec 7 (+1 more) renders ?occurrenceId= links for rides with IDs and bare links without
+		await page.locator('.calendar-table .day-cell:not(.out) button.more').first().click();
+		const modalHrefs = await page
+			.locator('.modal-list a')
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(modalHrefs, [
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-1',
+			'/ride/crap-ride',
+			'/ride/tempe-sunset-spin?occurrenceId=occ-sunset-1'
+		]);
+		await page.getByRole('button', { name: 'Close ride details' }).click();
+
+		// Flipping to January 2027 shows January recurring occurrences with their January occurrenceIds
 		await page.getByRole('button', { name: 'Next month' }).click();
 		const janHeading = await page.locator('#widget-calendar-heading').textContent();
 		assert.equal(janHeading?.trim(), 'January 2027');
-		const janCoffeeLinks = await page
+		const janCoffeeHrefs = await page
 			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
-			.count();
-		assert.equal(janCoffeeLinks, 2);
+			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+		assert.deepEqual(janCoffeeHrefs, [
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-5',
+			'/ride/asu-coffee-ride?occurrenceId=occ-coffee-6'
+		]);
 
 		// Selecting "Next week" retains recurring series that have an occurrence during next week (Dec 13-19)
 		await page.getByRole('button', { name: 'Previous month' }).click();
@@ -2496,7 +2916,7 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 			.count();
 		assert.equal(nextWeekCoffeeLinks, 1);
 
-		// Switching to List deduplicates to 1 card per ride series
+		// Switching to List deduplicates to 1 card per ride series matching Next week (Dec 13-19)
 		await page.getByRole('button', { name: 'List' }).click();
 		const listCards = await page.locator('.ride-grid .ride-card').count();
 		assert.equal(listCards, 2);

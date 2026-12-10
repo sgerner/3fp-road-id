@@ -38,7 +38,7 @@
 			</div>
 			<button
 				type="button"
-				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-5 py-3 text-xs font-black tracking-wide uppercase transition"
+				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center px-5 py-3 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				onclick={() => window.dispatchEvent(new Event('open-login'))}
 			>
 				Sign in

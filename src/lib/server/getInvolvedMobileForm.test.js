@@ -392,8 +392,10 @@ test('/get-involved source preserves Lane Lines square geometry, scroll-margin-t
 		/<section[\s\S]*?id="interest-form"[\s\S]*?scroll-mt-\[calc\(var\(--app-header-height,5rem\)\+1rem\)\]/
 	);
 	assert.match(source, /<fieldset[\s\S]*?name="opportunityIds"/);
+	assert.doesNotMatch(source, /form="interest-submission-form"/);
 	assert.match(source, /role="alert"/);
-	assert.match(source, /Continue to form/);
+	assert.match(source, /Selected, go to form/);
+	assert.match(source, /Apply for this role/);
 	assert.match(source, /Signed in as[\s\S]*?Select one or more opportunities/i);
 });
 
@@ -527,7 +529,7 @@ test('/get-involved clears sticky .app-header, compacts mobile poster, and keeps
 	}
 });
 
-test('/get-involved synchronizes card and form checkboxes, transfers focus via Continue to form, and focuses first invalid control on validation errors', async (t) => {
+test('/get-involved renders a single checkbox fieldset, pre-selects via card buttons with focus transfer, submits non-duplicate IDs, and unifies the empty state', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
 
@@ -556,6 +558,30 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 			});
 		}, LIVE_OPPORTUNITIES_FIXTURE);
 
+		// 0. Exactly one opportunityIds checkbox per active role (all inside #interest-submission-form) and one #interest-form jump link
+		assert.equal(
+			await page.locator('input[name="opportunityIds"]').count(),
+			LIVE_OPPORTUNITIES_FIXTURE.length,
+			'Expected exactly one opportunityIds checkbox per active opportunity'
+		);
+		assert.equal(
+			await page.locator('#interest-submission-form input[name="opportunityIds"]').count(),
+			LIVE_OPPORTUNITIES_FIXTURE.length,
+			'Expected all opportunityIds checkboxes to live inside #interest-submission-form'
+		);
+		assert.equal(
+			await page
+				.locator('section[aria-labelledby="opportunities-heading"] input[name="opportunityIds"]')
+				.count(),
+			0,
+			'Expected zero opportunityIds checkboxes on opportunity cards'
+		);
+		assert.equal(
+			await page.locator('a[href="#interest-form"]').count(),
+			1,
+			'Expected only one #interest-form jump link above the opportunities grid'
+		);
+
 		// 1. Validation error when no opportunity is chosen moves focus to first form role checkbox and renders role="alert"
 		await page.locator('#fullName').fill('Alex Cyclist');
 		await page.locator('#email').fill('alex@example.org');
@@ -570,32 +596,30 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 			'Expected focus to move to first opportunity checkbox inside #interest-submission-form'
 		);
 
-		// 2. Checking a role inside #interest-submission-form syncs to the card checkbox and clears the role error
+		// 2. Checking and unchecking a role inside #interest-submission-form updates the card button label and clears the role error
+		const socialCardButton = page.locator(
+			'section[aria-labelledby="opportunities-heading"] button[data-opportunity-id="opp-social"]'
+		);
+		assert.match((await socialCardButton.textContent()) || '', /Apply for this role/i);
+
 		await page.locator('#form-opportunity-opp-social').check();
-		assert.equal(await page.locator('#opportunity-opp-social').isChecked(), true);
+		assert.match((await socialCardButton.textContent()) || '', /Selected, go to form/i);
 		assert.equal(await roleErrorBanner.count(), 0);
 
-		// Unchecking on the card syncs back to the form checkbox
-		await page.locator('#opportunity-opp-social').uncheck();
-		assert.equal(await page.locator('#form-opportunity-opp-social').isChecked(), false);
-		assert.equal(
-			await page
-				.locator('section[aria-labelledby="opportunities-heading"] a:has-text("Continue to form")')
-				.count(),
-			0,
-			'Continue to form link should only render on selected cards'
-		);
+		await page.locator('#form-opportunity-opp-social').uncheck();
+		assert.match((await socialCardButton.textContent()) || '', /Apply for this role/i);
 
-		// 3. Selecting a card reveals "Continue to form" and clicking it moves focus to #fullName clear of .app-header
-		await page.locator('#opportunity-opp-ambassador').check();
+		// 3. Clicking a card action button pre-selects the role inside #interest-submission-form and moves focus to #fullName clear of .app-header
+		const ambassadorCardButton = page.locator(
+			'section[aria-labelledby="opportunities-heading"] button[data-opportunity-id="opp-ambassador"]'
+		);
+		assert.match((await ambassadorCardButton.textContent()) || '', /Apply for this role/i);
+		await ambassadorCardButton.click();
+
 		assert.equal(await page.locator('#form-opportunity-opp-ambassador').isChecked(), true);
-		const continueLink = page.locator(
-			'section[aria-labelledby="opportunities-heading"] a:has-text("Continue to form")'
-		);
-		assert.equal(await continueLink.count(), 1);
-		await continueLink.click();
+		assert.match((await ambassadorCardButton.textContent()) || '', /Selected, go to form/i);
 
-		const postContinueState = await page.evaluate(() => {
+		const postCardClickState = await page.evaluate(() => {
 			const header = document.querySelector('.app-header');
 			const fullName = document.getElementById('fullName');
 			return {
@@ -604,11 +628,16 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 				fullNameTop: fullName?.getBoundingClientRect().top ?? 0
 			};
 		});
-		assert.equal(postContinueState.activeId, 'fullName');
+		assert.equal(postCardClickState.activeId, 'fullName');
 		assert.ok(
-			postContinueState.fullNameTop >= postContinueState.headerBottom - 1,
-			`Expected #fullName (${postContinueState.fullNameTop}px) to clear .app-header (${postContinueState.headerBottom}px)`
+			postCardClickState.fullNameTop >= postCardClickState.headerBottom - 1,
+			`Expected #fullName (${postCardClickState.fullNameTop}px) to clear .app-header (${postCardClickState.headerBottom}px)`
 		);
+
+		// Clicking an already-selected card button keeps the role selected and focuses #fullName
+		await ambassadorCardButton.click();
+		assert.equal(await page.locator('#form-opportunity-opp-ambassador').isChecked(), true);
+		assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'fullName');
 
 		// 4. Empty name validation focuses #fullName; invalid email validation focuses #email
 		await page.evaluate(() => {
@@ -628,18 +657,16 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 		assert.equal(await roleErrorBanner.textContent(), 'A valid email is required.');
 		assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'email');
 
-		// 4b. Submitting valid form includes synchronized opportunityIds
+		// 4b. Submitting valid form sends exact non-duplicate opportunityIds without Set deduplication
 		await page.locator('#email').fill('alex@example.org');
 		await page.locator('#interest-submission-form button[type="submit"]').click();
 		const submittedEntries = await page.evaluate(
 			() => /** @type {Array<[string, string]> | null} */ (globalThis.__LAST_SUBMITTED_ENTRIES)
 		);
 		assert.ok(Array.isArray(submittedEntries), 'Expected valid form submission to proceed');
-		const submittedOpportunityIds = Array.from(
-			new Set(
-				submittedEntries.filter(([key]) => key === 'opportunityIds').map(([, val]) => String(val))
-			)
-		);
+		const submittedOpportunityIds = submittedEntries
+			.filter(([key]) => key === 'opportunityIds')
+			.map(([, val]) => String(val));
 		assert.deepEqual(submittedOpportunityIds, ['opp-ambassador']);
 
 		// 5. Signed-in state keeps role selection prompt alongside prefill message
@@ -661,7 +688,7 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 		assert.match(signedInPosterCopy, /Signed in as rider@3fp\.org/i);
 		assert.match(signedInPosterCopy, /Select one or more opportunities/i);
 
-		// 6. Empty opportunities state renders hi@3fp.org fallback card and skips role fieldset
+		// 6. Empty opportunities state hides #interest-form + jump links and renders a single unified empty state
 		await page.evaluate(async () => {
 			await /** @type {any} */ (globalThis).__mountGetInvolved({
 				data: {
@@ -672,12 +699,26 @@ test('/get-involved synchronizes card and form checkboxes, transfers focus via C
 				}
 			});
 		});
+		assert.equal(await page.locator('#interest-form').count(), 0);
 		assert.equal(await page.locator('#interest-submission-form').count(), 0);
-		assert.equal(await page.locator('#interest-form fieldset').count(), 0);
 		assert.equal(
-			await page.locator('#interest-form a[href="mailto:hi@3fp.org"]').count(),
+			await page.locator('a[href="#interest-form"]').count(),
+			0,
+			'Expected no #interest-form jump links when opportunities list is empty'
+		);
+		assert.equal(
+			await page
+				.locator('section[aria-labelledby="opportunities-heading"] a[href="mailto:hi@3fp.org"]')
+				.count(),
 			1,
-			'Expected hi@3fp.org fallback CTA when opportunities list is empty'
+			'Expected exactly one hi@3fp.org fallback CTA inside the opportunities empty state'
+		);
+		assert.equal(
+			await page
+				.locator('section[aria-labelledby="opportunities-heading"] a[href="/volunteer"]')
+				.count(),
+			1,
+			'Expected a /volunteer path inside the unified empty state'
 		);
 	} finally {
 		await context.close();
