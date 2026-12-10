@@ -73,7 +73,7 @@ function parseRideListParams(searchParamsInput) {
 		hostParam === 'needed';
 
 	const rawScope = safeTrim(sp.get('scope')).toLowerCase();
-	const scope = rawScope === 'us' ? 'us' : 'global';
+	const scope = rawScope === 'global' ? 'global' : 'us';
 
 	const rawLimit = safeTrim(sp.get('limit'));
 	let limit = RIDES_SAFETY_CEILING;
