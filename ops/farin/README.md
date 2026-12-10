@@ -186,7 +186,7 @@ The gatekeeper stage of `ops/farin/deploy-release.sh` (the `readonly` constants,
 
 ### Failure alerts
 
-- When any job fails on a push to `main`, the `notify-failure` job in `.github/workflows/ci.yml` opens (or comments on) one `main-red` issue titled `main is failing`. After a successful `deploy-farin` on the current `main` tip, `resolve-main-red` closes it (an older run finishing late leaves the issue to the newer run).
+- When any job fails on a push to `main`, the `notify-failure` job in `.github/workflows/ci.yml` opens (or comments on) one `main-red` issue titled `main is failing`, skipping superseded runs if `main` has already moved to a newer commit. After a successful `deploy-farin` on the current `main` tip, `resolve-main-red` closes it (an older run finishing late leaves the issue to the newer run).
 - The hourly `.github/workflows/production-staleness.yml` workflow compares `revision` from `https://3fp.org/api/health` with `main` via the GitHub compare API. Staleness is measured from the oldest undeployed commit after the running production revision; if that commit is at least one hour old (or if the revisions have diverged or cannot be compared), it opens a `production-stale` issue titled `production is stale` (closed automatically when they match again). Check this issue before assuming a merged change is live.
 - `attest-release` installs a pinned GitHub CLI (`GH_VERSION: 2.106.1`) and verifies the attestation with the real `gh` before `deploy-farin` runs; Farin needs `gh` 2.106.1 or newer as well.
 
