@@ -4,11 +4,11 @@
 	import { page } from '$app/state';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
-		THREE_FEET_LAWS_SOURCE_FILE,
 		THREE_FEET_LAW_STATUS_LABELS,
 		applyLawDirectoryUrlState,
 		filterAndRankThreeFeetLaws,
@@ -90,8 +90,20 @@
 		buildCanonicalUrl(page.url, ['state', 'q', 'filter', 'auth', 'returnTo'])
 	);
 
+	const siteOrigin = $derived(data?.siteOrigin || page.url.origin);
+
+	/**
+	 * @param {Record<string, any>} law
+	 */
+	function buildLawShareUrl(law) {
+		return buildAbsoluteUrl(
+			siteOrigin,
+			`/learn/safe-passing-laws?state=${law.stateCode}#${law.slug}`
+		);
+	}
+
 	const structuredData = $derived.by(() => {
-		const origin = data?.siteOrigin || page.url.origin;
+		const origin = siteOrigin;
 		const pageUrl = buildAbsoluteUrl(origin, '/learn/safe-passing-laws');
 		return {
 			'@context': 'https://schema.org',
@@ -298,22 +310,6 @@
 		await scrollJurisdictionIntoView(law.slug, { focusSummary: true });
 	}
 
-	/**
-	 * Focuses and isolates a single jurisdiction with a shareable `?state=XX#slug` URL.
-	 *
-	 * @param {Record<string, any>} law
-	 * @param {MouseEvent} [event]
-	 */
-	async function isolateJurisdiction(law, event) {
-		event?.preventDefault();
-		lawQuery = law.stateCode;
-		lawFilter = 'all';
-		expandedSlug = law.slug;
-		openSlugs = [law.slug];
-		syncUrlState({ query: law.stateCode, filter: 'all', slug: law.slug });
-		await scrollJurisdictionIntoView(law.slug, { focusSummary: true });
-	}
-
 	async function applyLocationFromBrowser() {
 		if (typeof window === 'undefined') return;
 		const parsed = parseLawDirectoryUrlState(
@@ -356,9 +352,9 @@
 	<!-- COMPACT HERO -->
 	<header class="bg-surface-950 text-surface-50 border-surface-800 border-b-2">
 		<div
-			class="border-primary-500 flex flex-col gap-2 border-l-4 px-3 py-3 sm:gap-3 sm:px-10 sm:py-6 lg:px-12 lg:py-7"
+			class="border-primary-500 flex flex-col gap-2 border-l-4 px-3 py-3 sm:gap-3 sm:px-10 sm:py-6 md:flex-row md:items-end md:justify-between lg:px-12 lg:py-7"
 		>
-			<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="flex flex-col gap-2">
 				<p
 					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold tracking-[0.2em] uppercase"
 				>
@@ -367,37 +363,21 @@
 					<span>51 US jurisdictions · Statutory field guide</span>
 				</p>
 
-				<div class="flex flex-wrap items-center gap-2 text-xs font-black uppercase tabular-nums">
-					<span class="border-primary-500 text-primary-500 bg-surface-900 border px-2 py-0.5">
-						{lawCounts.rule} passing rules
-					</span>
-					<span class="border-surface-500 text-surface-200 bg-surface-900 border px-2 py-0.5">
-						{String(lawCounts.fourFootPlus).padStart(2, '0')} 4ft+ buffers
-					</span>
+				<div class="flex flex-col gap-1.5">
+					<h1
+						class="text-surface-50! m-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-4xl lg:text-5xl"
+					>
+						State safe-passing <span class="text-primary-500">laws.</span>
+					</h1>
+
+					<p class="text-surface-300 m-0 max-w-2xl text-xs leading-snug font-medium sm:text-base">
+						Look up overtaking buffers, lane-change rules, and verified statutory citations across
+						all 50 states and D.C.
+					</p>
 				</div>
 			</div>
 
-			<div class="flex flex-col gap-1.5">
-				<h1
-					class="text-surface-50! m-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-4xl lg:text-5xl"
-				>
-					State safe-passing <span class="text-primary-500">laws.</span>
-				</h1>
-
-				<p class="text-surface-300 m-0 max-w-2xl text-xs leading-snug font-medium sm:text-base">
-					Look up overtaking buffers, lane-change rules, and verified statutory citations across all
-					50 states and D.C.
-				</p>
-			</div>
-
-			<div class="flex flex-wrap items-center gap-2 pt-0.5 sm:pt-1">
-				<a
-					href="#laws-search"
-					class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
-				>
-					<span>Find a state law</span>
-					<IconArrowRight class="h-3.5 w-3.5 shrink-0" />
-				</a>
+			<div class="flex shrink-0 flex-wrap items-center gap-2 pt-0.5 sm:pt-1 md:pt-0">
 				<a
 					href="/learn/safer-cycling-better-messages"
 					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center justify-center gap-1.5 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
@@ -577,10 +557,6 @@
 					Showing {filteredLaws.length} of {THREE_FEET_LAWS.length}
 					{filteredLaws.length === 1 ? 'jurisdiction' : 'jurisdictions'}
 				</span>
-				<span class="text-surface-400">
-					{THREE_FEET_LAWS_SOURCE_FILE} ({THREE_FEET_LAWS_LAST_REVIEWED}) · Educational summary, not
-					legal advice
-				</span>
 			</div>
 
 			<!-- JURISDICTION ROWS -->
@@ -645,7 +621,9 @@
 								</p>
 
 								<dl
-									class="border-surface-800 bg-surface-950 mt-4 grid gap-4 border p-4 sm:grid-cols-3"
+									class="border-surface-800 bg-surface-950 mt-4 grid gap-4 border p-4 {law.passed
+										? 'sm:grid-cols-2'
+										: ''}"
 								>
 									<div>
 										<dt class="text-surface-400 text-[11px] font-bold tracking-[0.16em] uppercase">
@@ -655,22 +633,18 @@
 											{law.statute}
 										</dd>
 									</div>
-									<div>
-										<dt class="text-surface-400 text-[11px] font-bold tracking-[0.16em] uppercase">
-											Minimum clearance
-										</dt>
-										<dd class="text-surface-50 m-0 mt-1 text-sm font-bold">
-											{law.distance}
-										</dd>
-									</div>
-									<div>
-										<dt class="text-surface-400 text-[11px] font-bold tracking-[0.16em] uppercase">
-											Enacted / Standard
-										</dt>
-										<dd class="text-surface-50 m-0 mt-1 text-sm font-bold tabular-nums">
-											{law.passed ? `Enacted ${law.passed}` : lawStatusLabel(law.status)}
-										</dd>
-									</div>
+									{#if law.passed}
+										<div>
+											<dt
+												class="text-surface-400 text-[11px] font-bold tracking-[0.16em] uppercase"
+											>
+												Enacted
+											</dt>
+											<dd class="text-surface-50 m-0 mt-1 text-sm font-bold tabular-nums">
+												{law.passed}
+											</dd>
+										</div>
+									{/if}
 								</dl>
 
 								<div class="mt-4 flex flex-wrap items-center gap-3">
@@ -684,13 +658,15 @@
 										<IconExternalLink class="h-4 w-4 shrink-0" />
 									</a>
 
-									<a
-										href={`?state=${law.stateCode}#${law.slug}`}
-										onclick={(event) => isolateJurisdiction(law, event)}
-										class="border-surface-500 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-bold tracking-[0.14em] uppercase transition hover:no-underline"
-									>
-										<span>Share {law.stateCode} link</span>
-									</a>
+									<CopyStatusButton
+										value={buildLawShareUrl(law)}
+										label={`Copy ${law.stateCode} link`}
+										copiedLabel="Copied!"
+										successMessage={`Copied ${law.state} safe-passing law link to clipboard.`}
+										errorMessage={`Unable to copy ${law.state} safe-passing law link.`}
+										iconClass="h-4 w-4 shrink-0"
+										class="border-surface-500 text-surface-200 data-[copy-state=idle]:hover:border-primary-500 data-[copy-state=idle]:hover:text-primary-500 data-[copy-state=copied]:border-primary-500 data-[copy-state=copied]:bg-primary-500 data-[copy-state=copied]:text-surface-950 data-[copy-state=error]:border-error-500 data-[copy-state=error]:text-error-300 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-bold tracking-[0.14em] uppercase transition"
+									/>
 								</div>
 							</div>
 						</details>
@@ -738,10 +714,10 @@
 				</h2>
 				<p class="text-surface-300 m-0 max-w-3xl text-sm leading-relaxed sm:text-base">
 					This directory is an educational reference compiled from the {THREE_FEET_LAWS_LAST_REVIEWED}
-					{THREE_FEET_LAWS_SOURCE_FILE} research snapshot with updated links to official state codes and
-					municipal regulations. Legislatures amend traffic statutes, speed thresholds, and local ordinances
-					over time, and courts may interpret exceptions differently by jurisdiction. Always check the
-					linked legislature or transportation agency source for the current text.
+					state law reference with updated links to official state codes and municipal regulations. Legislatures
+					amend traffic statutes, speed thresholds, and local ordinances over time, and courts may interpret
+					exceptions differently by jurisdiction. Always check the linked legislature or transportation
+					agency source for the current text.
 					<strong class="text-surface-50">This page is not legal advice.</strong>
 				</p>
 			</div>
