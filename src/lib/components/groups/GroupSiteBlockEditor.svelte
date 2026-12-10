@@ -1,5 +1,5 @@
 <script>
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCalendar from '@lucide/svelte/icons/calendar-days';
 	import IconCheck from '@lucide/svelte/icons/check';
@@ -62,6 +62,7 @@
 	let mobileInspectorOpen = $state(false);
 	let mobilePaletteOpen = $state(false);
 	let suppressPaletteClick = false;
+	let lastPageId = untrack(() => page?.id ?? null);
 	/** @type {Record<string, boolean>} */
 	let failedPreviewImageUrls = $state({});
 	/** @param {string | null | undefined} url */
@@ -253,6 +254,22 @@
 
 	onMount(() => {
 		if (window.matchMedia('(max-width: 639px)').matches) device = 'phone';
+	});
+
+	$effect(() => {
+		const nextPageId = page?.id ?? null;
+		if (nextPageId === lastPageId) return;
+		lastPageId = nextPageId;
+		undoStack = [];
+		redoStack = [];
+		selectedId = untrack(() => blocks[0]?.id || 'site-hero');
+		manualInsertIndex = null;
+		mobileInspectorOpen = false;
+		mobilePaletteOpen = false;
+		draggedBlockId = '';
+		draggedPaletteType = '';
+		dropIndex = -1;
+		suppressPaletteClick = false;
 	});
 
 	$effect(() => {
