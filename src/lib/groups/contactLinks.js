@@ -17,6 +17,8 @@ import {
 	resolveGroupCoverAlt,
 	sanitizeGroupCoverAlt
 } from '#lib/groups/socialLinks.js';
+import { scopeMicrositeHref } from '#lib/microsites/capabilities.js';
+import { normalizeMicrositeSlug } from '#lib/microsites/host.js';
 import { safeNavigationUrl } from '#lib/security/urls.js';
 
 export { isReservedGroupSocialLinkKey, resolveGroupCoverAlt, sanitizeGroupCoverAlt };
@@ -158,7 +160,12 @@ export function formatContactValue(href = '') {
 		.replace(/\/$/, '');
 }
 
-export function selectPrimaryCta(group, contactLinks = []) {
+/**
+ * @param {Record<string, any> | null | undefined} group
+ * @param {any[]} [contactLinks]
+ * @param {{ basePath?: string }} [options]
+ */
+export function selectPrimaryCta(group, contactLinks = [], options = {}) {
 	const g = group || {};
 	const links = (Array.isArray(contactLinks) ? contactLinks : []).filter(
 		(link) => link && !isReservedGroupSocialLinkKey(link.key) && Boolean(link.href)
@@ -169,7 +176,15 @@ export function selectPrimaryCta(group, contactLinks = []) {
 
 	if (kind === 'custom') {
 		const label = (g.preferred_cta_label || '').slice(0, 10);
-		const href = safeNavigationUrl(g.preferred_cta_url);
+		const rawHref = safeNavigationUrl(g.preferred_cta_url);
+		const micrositeSlug = normalizeMicrositeSlug(g.microsite_slug);
+		const resolvedBasePath =
+			typeof options?.basePath === 'string'
+				? options.basePath
+				: micrositeSlug
+					? `/${micrositeSlug}`
+					: '';
+		const href = rawHref ? scopeMicrositeHref(rawHref, resolvedBasePath) : '';
 		if (label && href) return { key: 'custom', href, label };
 	}
 

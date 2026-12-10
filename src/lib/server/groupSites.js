@@ -1380,7 +1380,7 @@ async function loadGroupMicrositeUncached({
 			!(isTbagSite && link?.key === 'website') &&
 			!(isThreeFeetPleaseSite && link?.key === 'website' && isThreeFeetPleaseLegacyUrl(link?.href))
 	);
-	const rawPrimaryCta = selectPrimaryCta(group, rawContactLinks);
+	const rawPrimaryCta = selectPrimaryCta(group, rawContactLinks, { basePath });
 	const contactLinks = rawContactLinks.map(serializeContactLink).filter(Boolean);
 	const serializedPrimaryCta = serializePrimaryCta(rawPrimaryCta);
 	const trust = {
