@@ -520,19 +520,66 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		assert.equal(initialFormState.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await page.locator('#ai-autofill-heading').scrollIntoViewIfNeeded();
+			await page.locator('#new-group-heading').scrollIntoViewIfNeeded();
 			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
-			await page.locator('#social-links-heading').scrollIntoViewIfNeeded();
+			await page.locator('[data-autofill-bar]').scrollIntoViewIfNeeded();
 			await page.screenshot({ path: '/tmp/groups-new-contact-links.png', fullPage: false });
 		}
 
-		// Typing in stateless AI Autofill lookup inputs must NOT mutate submitted website_url, social_links, or cover_photo_alt
-		await page.fill('#aiInstagram', '@completelydifferent');
-		await page.fill('#aiFacebook', 'differentfb');
-		await page.fill('#aiWebsite', 'https://different-lookup.example.org');
-		const afterLookupEdit = await page.evaluate(() => ({
+		// Top AI Autofill banner and duplicate stateless lookup inputs are removed
+		assert.equal(await page.locator('#ai-autofill-heading').count(), 0);
+		assert.equal(await page.locator('#aiInstagram').count(), 0);
+		assert.equal(await page.locator('#aiFacebook').count(), 0);
+		assert.equal(await page.locator('#aiWebsite').count(), 0);
+
+		// Autofill from Links inside 04 · Contact & Links reads canonical website_url + social_links
+		// and populates returned visible fields without overwriting user-entered links omitted from the response
+		/** @type {any[]} */
+		const enrichRequests = [];
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			enrichRequests.push(route.request().postDataJSON());
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						tagline: 'Dawn patrol road and gravel rides across East Mesa.',
+						public_contact_email: 'rides@mesamorningvelo.org',
+						website_url: '',
+						social_links: {
+							youtube: 'https://youtube.com/@mesamorningvelo'
+						}
+					},
+					categories: {}
+				})
+			});
+		});
+
+		const autofillButton = page.getByRole('button', { name: 'Autofill from Links' });
+		assert.equal(await autofillButton.isDisabled(), false);
+		await autofillButton.click();
+		await page.waitForFunction(
+			() =>
+				/** @type {HTMLInputElement | null} */ (document.querySelector('input[name="tagline"]'))
+					?.value === 'Dawn patrol road and gravel rides across East Mesa.'
+		);
+		await page.unroute('**/api/ai/enrich-group');
+
+		assert.equal(enrichRequests.length, 1);
+		assert.deepEqual(enrichRequests[0], {
+			instagram: 'https://www.instagram.com/mesamorningvelo',
+			facebook: 'https://www.facebook.com/mesamorningvelo',
+			website: 'https://mesamorningvelo.org',
+			name: 'Mesa Morning Velo',
+			scope: 'create'
+		});
+
+		const afterAutofill = await page.evaluate(() => ({
 			websiteUrl: /** @type {HTMLInputElement} */ (
 				document.querySelector('input[name="website_url"]')
+			).value,
+			publicEmail: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="public_contact_email"]')
 			).value,
 			coverAlt: /** @type {HTMLInputElement} */ (
 				document.querySelector('input[name="cover_photo_alt"]')
@@ -542,15 +589,14 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 					.value || '{}'
 			)
 		}));
-		assert.equal(afterLookupEdit.websiteUrl, 'https://mesamorningvelo.org');
-		assert.equal(afterLookupEdit.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
-		assert.equal(
-			afterLookupEdit.socialLinks.instagram,
-			'https://www.instagram.com/mesamorningvelo'
-		);
-		assert.equal(afterLookupEdit.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
-		assert.equal(afterLookupEdit.socialLinks.discord, 'https://discord.gg/mesavelo');
-		assert.equal(afterLookupEdit.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(afterAutofill.websiteUrl, 'https://mesamorningvelo.org');
+		assert.equal(afterAutofill.publicEmail, 'rides@mesamorningvelo.org');
+		assert.equal(afterAutofill.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
+		assert.equal(afterAutofill.socialLinks.instagram, 'https://www.instagram.com/mesamorningvelo');
+		assert.equal(afterAutofill.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
+		assert.equal(afterAutofill.socialLinks.discord, 'https://discord.gg/mesavelo');
+		assert.equal(afterAutofill.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(afterAutofill.socialLinks.youtube, 'https://youtube.com/@mesamorningvelo');
 
 		// Clearing Website via the Clear button empties input[name="website_url"]
 		await page.getByRole('button', { name: 'Clear', exact: true }).click();
@@ -571,6 +617,11 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		assert.equal(updatedSocials.facebook, 'https://www.facebook.com/mesamorningvelo');
 		assert.equal(updatedSocials.strava, 'https://www.strava.com/clubs/mesavelo');
 		assert.equal('discord' in updatedSocials, false);
+
+		// Clearing Instagram and Facebook while Website is blank disables Autofill from Links
+		await page.getByRole('textbox', { name: 'Instagram link' }).fill('');
+		await page.getByRole('textbox', { name: 'Facebook link' }).fill('');
+		assert.equal(await autofillButton.isDisabled(), true);
 
 		// Editing CoverMediaField alt text updates hidden input[name="cover_photo_alt"]
 		const altInput = page.getByLabel('Cover image alt text');
@@ -754,6 +805,310 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		}
 
 		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright verifies /groups/new coarse-pointer 44px touch targets and wrapped slug preview at 320px and 375px viewports', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const LONG_SLUG = 'greater-phoenix-gravel-and-road-cycling-club';
+
+	/**
+	 * @param {import('playwright').Page} page
+	 * @param {string} url
+	 */
+	const gotoReady = async (page, url) => {
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		const onPageError = (/** @type {any} */ err) => pageErrors.push(String(err?.stack || err));
+		const onResponse = (/** @type {import('playwright').Response} */ res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		};
+		page.on('pageerror', onPageError);
+		page.on('response', onResponse);
+		try {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'load' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		} finally {
+			page.off('pageerror', onPageError);
+			page.off('response', onResponse);
+		}
+	};
+
+	/**
+	 * @param {import('playwright').Page} page
+	 * @param {string} statusText
+	 * @param {number} viewportWidth
+	 */
+	const assertSlugPreviewLayout = async (page, statusText, viewportWidth) => {
+		const statusLocator = page.getByText(statusText, { exact: true });
+		await statusLocator.waitFor({ state: 'visible', timeout: 5_000 });
+
+		const metrics = await page.evaluate((expectedStatus) => {
+			const handleInput = document.querySelector('#handle');
+			const previewRow = handleInput?.nextElementSibling;
+			const slugP = previewRow?.querySelector('p');
+			const slugCode = slugP?.querySelector('code');
+			const statusSpan = Array.from(previewRow?.querySelectorAll('span') || []).find(
+				(el) => el.textContent?.trim() === expectedStatus
+			);
+			if (!previewRow || !slugP || !slugCode || !statusSpan) return null;
+			const rowRect = previewRow.getBoundingClientRect();
+			const slugRect = slugP.getBoundingClientRect();
+			const codeRect = slugCode.getBoundingClientRect();
+			const statusRect = statusSpan.getBoundingClientRect();
+			const rectOverlaps = (/** @type {DOMRect} */ a, /** @type {DOMRect} */ b) =>
+				!(
+					a.right <= b.left + 0.5 ||
+					b.right <= a.left + 0.5 ||
+					a.bottom <= b.top + 0.5 ||
+					b.bottom <= a.top + 0.5
+				);
+			const overlaps = rectOverlaps(slugRect, statusRect) || rectOverlaps(codeRect, statusRect);
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				innerWidth: window.innerWidth,
+				rowRight: rowRect.right,
+				slugRight: Math.max(slugRect.right, codeRect.right),
+				statusRight: statusRect.right,
+				overlaps
+			};
+		}, statusText);
+
+		assert.ok(metrics, `Expected slug preview row and status "${statusText}" to render`);
+		assert.equal(
+			metrics.overlaps,
+			false,
+			`Slug preview and "${statusText}" badge must not overlap at ${viewportWidth}px`
+		);
+		assert.ok(
+			metrics.docScrollWidth <= metrics.innerWidth + 1,
+			`Page must not overflow horizontally at ${viewportWidth}px for "${statusText}" (scrollWidth=${metrics.docScrollWidth}, innerWidth=${metrics.innerWidth})`
+		);
+		assert.ok(
+			metrics.slugRight <= metrics.innerWidth + 1 && metrics.statusRight <= metrics.innerWidth + 1,
+			`Slug preview (${metrics.slugRight}) and "${statusText}" (${metrics.statusRight}) must fit within ${viewportWidth}px viewport`
+		);
+	};
+
+	try {
+		const newGroupReload = buildNewGroupReloadFixture();
+		const newGroupId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: newGroupReload.data,
+			form: newGroupReload.form
+		});
+
+		for (const width of [320, 375]) {
+			const context = await browser.newContext({
+				viewport: { width, height: 844 },
+				hasTouch: true,
+				isMobile: true
+			});
+			await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+			const page = await context.newPage();
+
+			let slugCheckMode = 'available';
+			/** @type {{ resolve: (() => void) | null }} */
+			const pendingCheck = { resolve: null };
+			await page.route('**/api/groups/check-slug*', async (route) => {
+				const parsed = new URL(route.request().url());
+				const slug = parsed.searchParams.get('slug') || '';
+				if (slugCheckMode === 'pending') {
+					await new Promise((resolvePending) => {
+						pendingCheck.resolve = () => resolvePending(undefined);
+					});
+				}
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						slug,
+						available: slugCheckMode === 'available',
+						...(slugCheckMode === 'invalid' ? { reason: 'too_short_or_invalid' } : {})
+					})
+				});
+			});
+
+			await gotoReady(page, `${sharedHarness.baseUrl}/__fixture__/${newGroupId}`);
+			await page.waitForTimeout(150);
+
+			const isCoarsePointer = await page.evaluate(
+				() => window.matchMedia('(pointer: coarse)').matches
+			);
+			assert.equal(
+				isCoarsePointer,
+				true,
+				`Expected (pointer: coarse) to match at ${width}px mobile emulation`
+			);
+
+			// Verify all required interactive targets measure >= 44px tall under coarse pointer
+			const targetHeights = await page.evaluate(() => {
+				const measure = (/** @type {Element[]} */ elements) =>
+					elements.map((el) => ({
+						text: (el.textContent || '').trim(),
+						height: Math.round(el.getBoundingClientRect().height * 100) / 100
+					}));
+
+				const clearButtons = Array.from(document.querySelectorAll('button')).filter(
+					(btn) => btn.textContent?.trim() === 'Clear'
+				);
+				const removeButtons = Array.from(document.querySelectorAll('button')).filter(
+					(btn) => btn.textContent?.trim() === 'Remove'
+				);
+				const addSocialButtons = Array.from(document.querySelectorAll('button')).filter(
+					(btn) => btn.textContent?.trim() === '+ Add Social Link'
+				);
+				const duplicateLinks = Array.from(
+					document.querySelectorAll('section ul li a[href^="/groups/"]')
+				);
+				const taxonomyGroups = [
+					'group_type_ids',
+					'audience_focus_ids',
+					'riding_discipline_ids',
+					'skill_level_ids'
+				].map((name) => ({
+					name,
+					labels: measure(
+						Array.from(document.querySelectorAll(`input[name="${name}"]`)).map(
+							(input) => /** @type {Element} */ (input.closest('label'))
+						)
+					)
+				}));
+
+				return {
+					clearButtons: measure(clearButtons),
+					removeButtons: measure(removeButtons),
+					addSocialButtons: measure(addSocialButtons),
+					duplicateLinks: measure(duplicateLinks),
+					taxonomyGroups
+				};
+			});
+
+			assert.ok(targetHeights.clearButtons.length >= 1, 'Expected Website Clear button');
+			assert.ok(targetHeights.removeButtons.length >= 1, 'Expected social Remove buttons');
+			assert.ok(targetHeights.addSocialButtons.length >= 1, 'Expected + Add Social Link button');
+			assert.ok(targetHeights.duplicateLinks.length >= 1, 'Expected duplicate candidate link');
+
+			/** @type {Array<[string, Array<{ text: string; height: number }>]>} */
+			const targetGroups = [
+				['Website Clear', targetHeights.clearButtons],
+				['Social Remove', targetHeights.removeButtons],
+				['+ Add Social Link', targetHeights.addSocialButtons],
+				['Duplicate candidate link', targetHeights.duplicateLinks]
+			];
+			for (const [label, items] of targetGroups) {
+				for (const item of items) {
+					assert.ok(
+						item.height >= 44,
+						`${label} ("${item.text}") must be >= 44px tall at ${width}px (got ${item.height}px)`
+					);
+				}
+			}
+
+			for (const group of targetHeights.taxonomyGroups) {
+				assert.ok(
+					group.labels.length >= 1,
+					`Expected taxonomy checkbox labels for ${group.name} at ${width}px`
+				);
+				for (const item of group.labels) {
+					assert.ok(
+						item.height >= 44,
+						`Taxonomy label "${item.text}" (${group.name}) must be >= 44px tall at ${width}px (got ${item.height}px)`
+					);
+				}
+			}
+
+			// Verify 40+ character slug wraps cleanly with zero overlap/overflow across status states
+			slugCheckMode = 'available';
+			await page.fill('#handle', LONG_SLUG);
+			await assertSlugPreviewLayout(page, '✓ Available', width);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && width === 375) {
+				await page.locator('#tagline').scrollIntoViewIfNeeded();
+				await page.screenshot({ path: '/tmp/groups-new-mobile-375-identity.png', fullPage: false });
+				await page.locator('#contact-heading').scrollIntoViewIfNeeded();
+				await page.screenshot({ path: '/tmp/groups-new-mobile-375-contact.png', fullPage: false });
+				await page.locator('#categories-heading').scrollIntoViewIfNeeded();
+				await page.screenshot({
+					path: '/tmp/groups-new-mobile-375-categories.png',
+					fullPage: false
+				});
+			}
+
+			slugCheckMode = 'taken';
+			await page.fill('#handle', `${LONG_SLUG}-2`);
+			await assertSlugPreviewLayout(page, '✗ Already taken', width);
+
+			slugCheckMode = 'pending';
+			await page.fill('#handle', `${LONG_SLUG}-3`);
+			await assertSlugPreviewLayout(page, 'Checking…', width);
+			pendingCheck.resolve?.();
+			pendingCheck.resolve = null;
+
+			slugCheckMode = 'invalid';
+			await page.fill('#handle', `${LONG_SLUG}-4`);
+			await assertSlugPreviewLayout(page, 'Use 3+ letters/numbers', width);
+
+			await context.close();
+		}
+
+		// Verify 1280px desktop layout keeps multi-column Identity, Contact, and 4-column Categories intact
+		const desktopContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await desktopContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const desktopPage = await desktopContext.newPage();
+		await gotoReady(desktopPage, `${sharedHarness.baseUrl}/__fixture__/${newGroupId}`);
+		await desktopPage.waitForTimeout(150);
+
+		const desktopLayout = await desktopPage.evaluate(() => {
+			const nameRect = document.querySelector('#name')?.getBoundingClientRect();
+			const handleRect = document.querySelector('#handle')?.getBoundingClientRect();
+			const websiteRect = document.querySelector('#website_url')?.getBoundingClientRect();
+			const emailRect = document.querySelector('#public_contact_email')?.getBoundingClientRect();
+			const categoryFieldsets = Array.from(
+				document.querySelectorAll('section[aria-labelledby="categories-heading"] fieldset')
+			).map((el) => el.getBoundingClientRect());
+			return {
+				identityTwoCol: Boolean(
+					nameRect && handleRect && Math.abs(nameRect.top - handleRect.top) < 20
+				),
+				contactTwoCol: Boolean(
+					websiteRect && emailRect && Math.abs(websiteRect.top - emailRect.top) < 20
+				),
+				categoryFourCol:
+					categoryFieldsets.length === 4 &&
+					categoryFieldsets.every((r, i) => i === 0 || r.left > categoryFieldsets[i - 1].left)
+			};
+		});
+
+		assert.equal(desktopLayout.identityTwoCol, true, 'Desktop Identity must stay 2-column');
+		assert.equal(desktopLayout.contactTwoCol, true, 'Desktop Contact must stay 2-column');
+		assert.equal(
+			desktopLayout.categoryFourCol,
+			true,
+			'Desktop Categories & Tags must stay 4-column'
+		);
+
+		await desktopContext.close();
 	} finally {
 		await browser.close();
 	}

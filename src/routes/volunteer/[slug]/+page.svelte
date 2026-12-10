@@ -2801,7 +2801,7 @@
 					</h2>
 				</div>
 				<div
-					class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+					class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 				>
 					{#if eventFinished || showFullOverview || eventDescriptionPlain.length <= TRUNCATE_LIMIT}
 						{@html eventDescriptionHtml}
@@ -2890,7 +2890,10 @@
 						>
 							<p class="m-0">
 								{bulkSubmit.emailWarning}
-								<a href="/volunteer/shifts" class="text-primary-400 ml-1 font-bold underline">
+								<a
+									href="/volunteer/shifts"
+									class="text-primary-400 ml-1 inline-flex items-center py-1 font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+								>
 									Manage your shifts
 								</a>
 							</p>
@@ -3041,7 +3044,7 @@
 									{#if opportunity.descriptionHtml}
 										<div class="lg:pl-20">
 											<div
-												class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+												class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 											>
 												{#if eventFinished || expandedOpportunityDescriptions.has(opportunity.id) || opportunity.descriptionPlain.length <= TRUNCATE_LIMIT}
 													{@html opportunity.descriptionHtml}

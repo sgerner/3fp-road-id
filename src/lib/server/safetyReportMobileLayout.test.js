@@ -769,7 +769,7 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 		}
 
 		// 2. Verify 320x568, 360x800, and 375x667 viewports: compact mode-bar, zero page overflow,
-		// legible SVG labels (>=11px) with swipe cues, cued overflowing chapter tables, and >=24x24px table links
+		// legible SVG labels (>=11px) with swipe cues, cued overflowing chapter tables, and >=44x44px table links
 		for (const vp of [
 			{ width: 320, height: 568 },
 			{ width: 360, height: 800 },
@@ -993,12 +993,12 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 				`Expected at least 31 chapter table links, found ${readVp.tableLinks.length}`
 			);
 			const undersizedTableLinks = readVp.tableLinks.filter(
-				(link) => link.width < 23.5 || link.height < 23.5
+				(link) => link.width < 43.5 || link.height < 43.5
 			);
 			assert.deepEqual(
 				undersizedTableLinks,
 				[],
-				`Expected all chapter table links >= 24x24px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersizedTableLinks)}`
+				`Expected all chapter table links >= 44x44px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersizedTableLinks)}`
 			);
 		}
 
@@ -1372,6 +1372,135 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 		assert.equal(desktopCols.gallery, 3);
 	} finally {
 		await context.close();
+	}
+});
+
+test('Playwright coarse-pointer sizes all 31 chapter table links >= 44x44px without overflow while desktop fine-pointer and print keep compact 24px minimums', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const coarseContext = await browser.newContext({
+		viewport: { width: 1024, height: 768 },
+		hasTouch: true,
+		reducedMotion: 'reduce'
+	});
+	await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+
+	try {
+		const page = await coarseContext.newPage();
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		await page.goto(`${sharedHarness.origin}/__test/safety-report`, { waitUntil: 'load' });
+		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
+		});
+
+		for (const vp of [
+			{ width: 1024, height: 768 },
+			{ width: 375, height: 667 }
+		]) {
+			await page.setViewportSize(vp);
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+			const metrics = await page.evaluate(() => {
+				const chapterIds = ['chapter-1', 'chapter-2'];
+				const links = chapterIds.flatMap((id) =>
+					[...document.querySelectorAll(`#${id} .chapter-copy table a`)].map((a) => {
+						const rect = a.getBoundingClientRect();
+						return {
+							chapter: id,
+							text: (a.textContent || '').trim(),
+							width: rect.width,
+							height: rect.height
+						};
+					})
+				);
+				return {
+					pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+					docScrollWidth: document.documentElement.scrollWidth,
+					links
+				};
+			});
+
+			assert.equal(
+				metrics.pointerCoarse,
+				true,
+				`Expected (pointer: coarse) match at ${vp.width}x${vp.height}`
+			);
+			assert.ok(
+				metrics.docScrollWidth <= vp.width,
+				`Expected zero document overflow on coarse pointer at ${vp.width}x${vp.height}, got ${metrics.docScrollWidth}`
+			);
+			assert.equal(
+				metrics.links.length,
+				31,
+				`Expected 31 rendered chapter table links in chapter-1 and chapter-2, got ${metrics.links.length}`
+			);
+			const undersized = metrics.links.filter((link) => link.width < 43.5 || link.height < 43.5);
+			assert.deepEqual(
+				undersized,
+				[],
+				`Expected all 31 coarse-pointer chapter table links >= 44x44px at ${vp.width}x${vp.height}, got: ${JSON.stringify(undersized)}`
+			);
+		}
+
+		// Print media keeps compact 24px minimums even on a narrow coarse-pointer device
+		await page.emulateMedia({ media: 'print' });
+		const printStyles = await page.evaluate(() => {
+			const firstLink = document.querySelector('#chapter-1 .chapter-copy table a');
+			if (!firstLink) return null;
+			const cs = getComputedStyle(firstLink);
+			return { minWidth: cs.minWidth, minHeight: cs.minHeight };
+		});
+		assert.deepEqual(
+			printStyles,
+			{ minWidth: '24px', minHeight: '24px' },
+			'Expected @media print to keep compact 24px table link minimums'
+		);
+	} finally {
+		await coarseContext.close();
+	}
+
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		reducedMotion: 'reduce'
+	});
+	await desktopContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+
+	try {
+		const page = await desktopContext.newPage();
+		await page.goto(`${sharedHarness.origin}/__test/safety-report`, { waitUntil: 'load' });
+		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+		await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				if (details instanceof HTMLDetailsElement) details.open = true;
+			}
+		});
+		const desktopStyles = await page.evaluate(() => {
+			const firstLink = document.querySelector('#chapter-1 .chapter-copy table a');
+			if (!firstLink) return null;
+			const cs = getComputedStyle(firstLink);
+			return {
+				pointerCoarse: window.matchMedia('(pointer: coarse)').matches,
+				minWidth: cs.minWidth,
+				minHeight: cs.minHeight
+			};
+		});
+		assert.deepEqual(
+			desktopStyles,
+			{ pointerCoarse: false, minWidth: '24px', minHeight: '24px' },
+			'Expected desktop fine-pointer viewport (>720px) to keep compact 24px table link minimums'
+		);
+	} finally {
+		await desktopContext.close();
 	}
 });
 

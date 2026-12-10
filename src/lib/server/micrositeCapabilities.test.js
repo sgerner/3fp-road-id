@@ -1014,3 +1014,39 @@ test('deriveMicrositeCapabilities derives claimGroupHref and canAccessJoinPage w
 	});
 	assert.equal(flagshipTbag.claimGroupHref, '');
 });
+
+test('deriveMicrositeCapabilities fallback contact extraction includes meetup and other social links and filters unsafe schemes', () => {
+	const capabilities = deriveMicrositeCapabilities({
+		group: {
+			slug: 'adirondack-velo-club-ny',
+			name: 'Adirondack Velo Club',
+			website_url: null,
+			public_contact_email: null,
+			public_phone_number: null,
+			is_published: true,
+			social_links: {
+				meetup: 'https://www.meetup.com/adirondack-velo-club',
+				other: 'https://groups.google.com/forum/#!forum/adkveloclub',
+				instagram: 'javascript:alert(1)'
+			}
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [
+				{
+					id: 'home',
+					is_home: true,
+					blocks: [{ type: 'hero' }, { type: 'contact' }]
+				}
+			]
+		},
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+
+	assert.equal(capabilities.hasContactLinks, true);
+	assert.equal(capabilities.canShowContactNav, true);
+	assert.deepEqual(capabilities.contactLinks, [
+		{ key: 'meetup', href: 'https://www.meetup.com/adirondack-velo-club' },
+		{ key: 'other', href: 'https://groups.google.com/forum/#!forum/adkveloclub' }
+	]);
+});
