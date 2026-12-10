@@ -94,7 +94,7 @@ function computeScheduledTime(eventStart, offsetMinutes) {
 	const eventStartMs = parseTimestamp(eventStart);
 	if (eventStartMs === null) return null;
 	const offset = toNumber(offsetMinutes);
-	if (offset === null) return null;
+	if (offset === null || offset === 0) return null;
 	return eventStartMs - offset * 60_000;
 }
 
@@ -529,10 +529,10 @@ function filterDueTemplates(records, now) {
 		const eventStatus = safeTrim(eventRecord.status || eventRecord.volunteer_event_status);
 		if (eventStatus && eventStatus !== 'published') continue;
 
-		const scheduledTime = computeScheduledTime(
-			eventRecord.event_start,
-			template.send_offset_minutes ?? template.sendOffsetMinutes ?? 0
-		);
+		const offsetMinutes = toNumber(template.send_offset_minutes ?? template.sendOffsetMinutes);
+		if (offsetMinutes === null || offsetMinutes === 0) continue;
+
+		const scheduledTime = computeScheduledTime(eventRecord.event_start, offsetMinutes);
 		if (scheduledTime === null) continue;
 		if (scheduledTime > now.getTime()) continue;
 
@@ -609,3 +609,5 @@ async function handleCron(event) {
 
 export const GET = handleCron;
 export const POST = handleCron;
+export const _computeScheduledTime = computeScheduledTime;
+export const _filterDueTemplates = filterDueTemplates;

@@ -17,6 +17,7 @@ export const RIDES_CHUNK_SIZE = 500;
 export const RIDES_SAFETY_CEILING = 2000;
 const RIDES_MAX_SCAN_MULTIPLIER = 2;
 export const RECURRENCE_LOOKUP_BATCH_SIZE = 150;
+export const RELATED_SEARCH_ID_CHUNK_SIZE = 100;
 const MAX_RELATED_SEARCH_IDS = RIDES_SAFETY_CEILING;
 
 const TRUTHY_VALUES = new Set(['1', 'true', 'yes', 'on']);
@@ -54,6 +55,14 @@ function sanitizeIlikeTerm(rawSearch) {
 export function buildPostgrestQuotedIlikePattern(rawSearch) {
 	const escaped = sanitizeIlikeTerm(rawSearch).replace(/"/g, '\\"');
 	return `"%${escaped}%"`;
+}
+
+export function buildMaterializedViewSearchFilter(rawSearch) {
+	const trimmed = safeTrim(rawSearch);
+	if (!trimmed) return '';
+	const quotedSearchLower = buildPostgrestQuotedIlikePattern(trimmed.toLowerCase());
+	const quotedSearchRaw = buildPostgrestQuotedIlikePattern(trimmed);
+	return `search_text.ilike.${quotedSearchLower},ride_details_json->>external_organizer_name.ilike.${quotedSearchRaw}`;
 }
 
 function parseRideListParams(searchParamsInput) {
@@ -365,13 +374,7 @@ async function queryRideDirectoryMaterializedView(
 	try {
 		const restrictToUsScope = params.scope !== 'global';
 		const safeChunkSize = Math.min(Math.max(1, chunkSize || RIDES_CHUNK_SIZE), retentionCeiling);
-		const quotedSearchLower = params.search
-			? buildPostgrestQuotedIlikePattern(params.search.toLowerCase())
-			: '';
-		const quotedSearchRaw = params.search ? buildPostgrestQuotedIlikePattern(params.search) : '';
-		const searchOrFilter = params.search
-			? `search_text.ilike.${quotedSearchLower},ride_details_json->>external_organizer_name.ilike.${quotedSearchRaw}`
-			: '';
+		const searchOrFilter = buildMaterializedViewSearchFilter(params.search);
 
 		/**
 		 * @param {number} from
@@ -604,29 +607,29 @@ export async function queryPublishedUpcomingRides(
 		}
 	}
 
-	let searchOrFilter = '';
+	let textSearchOrFilter = '';
+	/** @type {string[]} */
+	let matchingGroupIds = [];
+	/** @type {string[]} */
+	let relatedActivityIds = [];
 	if (params.search) {
 		const quotedPattern = buildPostgrestQuotedIlikePattern(params.search);
-		const { matchingGroupIds, relatedActivityIds } = await resolveSearchRelatedFilters(
-			supabase,
-			params.search,
-			nowIso
-		);
-		const orClauses = [
+		const related = await resolveSearchRelatedFilters(supabase, params.search, nowIso);
+		matchingGroupIds = params.needsHost
+			? []
+			: params.hostGroupId
+				? related.matchingGroupIds.filter((id) => id === params.hostGroupId)
+				: related.matchingGroupIds;
+		relatedActivityIds = related.relatedActivityIds;
+		textSearchOrFilter = [
 			`title.ilike.${quotedPattern}`,
 			`summary.ilike.${quotedPattern}`,
 			`description.ilike.${quotedPattern}`,
 			`start_location_name.ilike.${quotedPattern}`,
 			`start_location_address.ilike.${quotedPattern}`
-		];
-		if (matchingGroupIds.length) {
-			orClauses.push(`host_group_id.in.(${matchingGroupIds.join(',')})`);
-		}
-		if (relatedActivityIds.length) {
-			orClauses.push(`id.in.(${relatedActivityIds.join(',')})`);
-		}
-		searchOrFilter = orClauses.join(',');
+		].join(',');
 	}
+	const hasRelatedSearchIds = matchingGroupIds.length > 0 || relatedActivityIds.length > 0;
 
 	const selectColumns = buildSelectColumns({
 		filterByDifficulty: Boolean(difficultyLevelIds?.length)
@@ -634,7 +637,20 @@ export async function queryPublishedUpcomingRides(
 
 	const restrictToUsScope = params.scope !== 'global';
 
-	function buildChunkQuery(from, to, includeCount) {
+	/**
+	 * @param {{
+	 *   includeCount?: boolean;
+	 *   searchOrFilter?: string;
+	 *   hostGroupIdIn?: string[] | null;
+	 *   idIn?: string[] | null;
+	 * }} [queryOptions]
+	 */
+	function buildBaseActivityQuery({
+		includeCount = false,
+		searchOrFilter = '',
+		hostGroupIdIn = null,
+		idIn = null
+	} = {}) {
 		let query = supabase
 			.from('activity_events')
 			.select(selectColumns, includeCount ? { count: 'exact' } : undefined)
@@ -652,6 +668,12 @@ export async function queryPublishedUpcomingRides(
 		if (difficultyLevelIds?.length) {
 			query = query.in('difficulty_filter.difficulty_level_id', difficultyLevelIds);
 		}
+		if (hostGroupIdIn?.length) {
+			query = query.in('host_group_id', hostGroupIdIn);
+		}
+		if (idIn?.length) {
+			query = query.in('id', idIn);
+		}
 		if (restrictToUsScope && searchOrFilter) {
 			query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
 		} else if (restrictToUsScope) {
@@ -664,40 +686,21 @@ export async function queryPublishedUpcomingRides(
 			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
 			.limit(1, { referencedTable: 'upcoming_occurrences' })
 			.order('next_occurrence_start', { ascending: true, nullsFirst: true })
-			.order('id', { ascending: true })
-			.range(from, to);
+			.order('id', { ascending: true });
 	}
 
 	const activities = [];
 	const seenIds = new Set();
 	/** @type {Map<string, { index: number; activity: any; collapsedIds: string[] }>} */
 	const seriesByKey = new Map();
-	let from = 0;
 	let exactTotal = null;
 	let droppedInChunks = 0;
 	let exhaustedSource = false;
 
-	while (activities.length < retentionCeiling && from < maxScanCeiling) {
-		const remainingRetention = retentionCeiling - activities.length;
-		const remainingScan = maxScanCeiling - from;
-		const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
-		const windowSize = Math.min(
-			safeChunkSize,
-			remainingScan,
-			Math.max(remainingRetention, desiredWindow)
-		);
-		const includeCount = exactTotal === null;
-		const { data, error, count } = await buildChunkQuery(from, from + windowSize - 1, includeCount);
-		if (error) throw error;
-		if (includeCount && Number.isFinite(count)) {
-			exactTotal = count;
-		}
-		const batch = Array.isArray(data) ? data : [];
-		if (!batch.length) {
-			exhaustedSource = true;
-			break;
-		}
-
+	/**
+	 * @param {any[]} batch
+	 */
+	function ingestActivityBatch(batch) {
 		for (const row of batch) {
 			if (!row?.id || seenIds.has(row.id)) {
 				droppedInChunks += 1;
@@ -780,16 +783,113 @@ export async function queryPublishedUpcomingRides(
 				});
 			}
 		}
+	}
 
-		from += batch.length;
-		if (Number.isFinite(exactTotal) && from >= exactTotal) {
-			exhaustedSource = true;
-			break;
+	if (!hasRelatedSearchIds) {
+		let from = 0;
+
+		while (activities.length < retentionCeiling && from < maxScanCeiling) {
+			const remainingRetention = retentionCeiling - activities.length;
+			const remainingScan = maxScanCeiling - from;
+			const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
+			const windowSize = Math.min(
+				safeChunkSize,
+				remainingScan,
+				Math.max(remainingRetention, desiredWindow)
+			);
+			const includeCount = exactTotal === null;
+			const { data, error, count } = await buildBaseActivityQuery({
+				includeCount,
+				searchOrFilter: textSearchOrFilter
+			}).range(from, from + windowSize - 1);
+			if (error) throw error;
+			if (includeCount && Number.isFinite(count)) {
+				exactTotal = count;
+			}
+			const batch = Array.isArray(data) ? data : [];
+			if (!batch.length) {
+				exhaustedSource = true;
+				break;
+			}
+
+			ingestActivityBatch(batch);
+
+			from += batch.length;
+			if (Number.isFinite(exactTotal) && from >= exactTotal) {
+				exhaustedSource = true;
+				break;
+			}
+			if (batch.length < windowSize) {
+				exhaustedSource = true;
+				break;
+			}
 		}
-		if (batch.length < windowSize) {
-			exhaustedSource = true;
-			break;
+	} else {
+		let allSubScansExhausted = true;
+
+		let textFrom = 0;
+		let textExhausted = false;
+		while (textFrom < maxScanCeiling) {
+			const windowSize = Math.min(safeChunkSize, maxScanCeiling - textFrom);
+			const { data, error } = await buildBaseActivityQuery({
+				searchOrFilter: textSearchOrFilter
+			}).range(textFrom, textFrom + windowSize - 1);
+			if (error) throw error;
+			const batch = Array.isArray(data) ? data : [];
+			if (!batch.length) {
+				textExhausted = true;
+				break;
+			}
+			ingestActivityBatch(batch);
+			textFrom += batch.length;
+			if (batch.length < windowSize) {
+				textExhausted = true;
+				break;
+			}
 		}
+		if (!textExhausted) {
+			allSubScansExhausted = false;
+		}
+
+		for (const groupChunk of chunkArray(matchingGroupIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+			let groupFrom = 0;
+			let groupChunkExhausted = false;
+			while (groupFrom < maxScanCeiling) {
+				const windowSize = Math.min(safeChunkSize, maxScanCeiling - groupFrom);
+				const { data, error } = await buildBaseActivityQuery({
+					hostGroupIdIn: groupChunk
+				}).range(groupFrom, groupFrom + windowSize - 1);
+				if (error) throw error;
+				const batch = Array.isArray(data) ? data : [];
+				if (!batch.length) {
+					groupChunkExhausted = true;
+					break;
+				}
+				ingestActivityBatch(batch);
+				groupFrom += batch.length;
+				if (batch.length < windowSize) {
+					groupChunkExhausted = true;
+					break;
+				}
+			}
+			if (!groupChunkExhausted) {
+				allSubScansExhausted = false;
+			}
+		}
+
+		const remainingRelatedIds = relatedActivityIds.filter((id) => !seenIds.has(id));
+		for (const idChunk of chunkArray(remainingRelatedIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+			const { data, error } = await buildBaseActivityQuery({
+				idIn: idChunk
+			}).range(0, idChunk.length - 1);
+			if (error) throw error;
+			const batch = Array.isArray(data) ? data : [];
+			if (batch.length) {
+				ingestActivityBatch(batch);
+			}
+		}
+
+		exhaustedSource = allSubScansExhausted;
 	}
 
 	const eligibleCount = activities.length;

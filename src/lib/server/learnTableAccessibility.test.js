@@ -182,6 +182,7 @@ before(async () => {
 			import RootLayout from '/src/routes/+layout.svelte';
 			import LearnLayout from '/src/routes/learn/+layout.svelte';
 			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
+			import GroupNewsArchiveView from '/src/lib/components/groups/GroupNewsArchiveView.svelte';
 			import ResponsiveTableScroll from '/src/lib/components/ui/ResponsiveTableScroll.svelte';
 
 			let activeInstance = null;
@@ -271,6 +272,34 @@ before(async () => {
 					activeInstance = mount(ResponsiveTableScroll, {
 						target: appTarget,
 						props: { label, children: tableSnippet }
+					});
+				});
+
+				await tick();
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			};
+
+			globalThis.__mountGroupNewsArchiveDemo = async ({ post }) => {
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+
+				flushSync(() => {
+					activeInstance = mount(GroupNewsArchiveView, {
+						target: appTarget,
+						props: {
+							variant: 'group',
+							posts: [post],
+							openPost: post,
+							initialOpenSlug: post.slug,
+							totalCount: 1,
+							page: 1,
+							pageSize: 24,
+							baseHref: '/groups/bike-tempe/news?'
+						}
 					});
 				});
 
@@ -606,4 +635,180 @@ test('club and admin views expose scoped table headers with zero headerless tabl
 	);
 	assert.match(ridesImportSource, /<ResponsiveTableScroll label="Inserted rides">/);
 	assert.match(ridesImportSource, /<th\s+scope="col"/);
+});
+
+test('overflowing .learn-prose pre and .news-prose pre/table expose keyboard scroll region semantics, focus-visible outlines, and desktop cleanup', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness || !policyAuditData) return;
+
+	const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+	const page = await context.newPage();
+
+	try {
+		// 1. Learn article with an overflowing <pre> block (white-space: pre forces horizontal overflow)
+		const preArticleData = {
+			...policyAuditData,
+			article: {
+				...policyAuditData.article,
+				slug: 'pre-overflow-demo',
+				title: 'Pre Overflow Demo',
+				bodyHtml: `
+					<h2 id="sample-script">Sample Command</h2>
+					<pre style="white-space: pre;"><code style="white-space: pre;">curl -sS https://3fp.org/api/v1/corridors/complete-streets-policy-audit-export --header "Accept: application/json" --output complete-streets-audit.json</code></pre>
+				`
+			}
+		};
+
+		await page.goto(`${sharedHarness.origin}/learn/pre-overflow-demo`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TABLE_A11Y_READY));
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPolicyAudit(payload);
+			},
+			{ pathname: '/learn/pre-overflow-demo', data: preArticleData }
+		);
+
+		await page.waitForFunction(() => {
+			const pre = document.querySelector('.learn-prose pre');
+			return pre?.getAttribute('data-overflowing') === 'true';
+		});
+
+		const learnPreState = await page.evaluate(() => {
+			const pre = document.querySelector('.learn-prose pre');
+			return {
+				tabindex: pre?.getAttribute('tabindex'),
+				role: pre?.getAttribute('role'),
+				ariaLabel: pre?.getAttribute('aria-label'),
+				overflowing: pre?.getAttribute('data-overflowing')
+			};
+		});
+		assert.equal(learnPreState.tabindex, '0');
+		assert.equal(learnPreState.role, 'region');
+		assert.equal(learnPreState.ariaLabel, 'Scrollable code block: Sample Command');
+		assert.equal(learnPreState.overflowing, 'true');
+
+		// Keyboard focus + focus-visible outline + ArrowRight scrolling
+		await page.locator('.learn-copy-btn').focus();
+		await page.keyboard.press('Tab');
+		const learnPreFocus = await page.evaluate(() => {
+			const pre = document.querySelector('.learn-prose pre');
+			const style = pre ? getComputedStyle(pre) : null;
+			return {
+				isActive: document.activeElement === pre,
+				matchesFocusVisible: Boolean(pre?.matches(':focus-visible')),
+				outlineStyle: style?.outlineStyle,
+				outlineWidth: parseFloat(style?.outlineWidth || '0')
+			};
+		});
+		assert.equal(learnPreFocus.isActive, true);
+		assert.equal(learnPreFocus.matchesFocusVisible, true);
+		assert.notEqual(learnPreFocus.outlineStyle, 'none');
+		assert.ok(learnPreFocus.outlineWidth >= 2);
+		await page.keyboard.press('ArrowRight');
+		await page.waitForFunction(() => {
+			const pre = document.querySelector('.learn-prose pre');
+			return Boolean(pre && pre.scrollLeft > 0);
+		});
+
+		// 2. GroupNewsArchiveView .news-prose overflowing pre and table
+		await page.setViewportSize({ width: 320, height: 568 });
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountGroupNewsArchiveDemo({
+				post: {
+					id: 'news-1',
+					slug: 'corridor-update',
+					title: 'Corridor Update',
+					summary: 'Latest corridor metrics and sample export.',
+					published_at: '2026-03-15T12:00:00Z',
+					bodyHtml: `
+						<p>Wide code sample and data table:</p>
+						<pre style="white-space: pre;">corridor_id=mill-ave-northbound-segment-04&amp;buffer_width_ft=5&amp;speed_limit_mph=25&amp;audit_status=verified</pre>
+						<table style="display: block; width: 100%; overflow-x: auto;">
+							<thead>
+								<tr>
+									<th style="min-width: 140px;">Corridor</th>
+									<th style="min-width: 140px;">Protected Buffer</th>
+									<th style="min-width: 140px;">Signal Timing</th>
+									<th style="min-width: 140px;">Audit Status</th>
+								</tr>
+							</thead>
+							<tbody>
+								<tr>
+									<td>Mill Ave</td>
+									<td>5 ft</td>
+									<td>Leading bike interval</td>
+									<td>Verified</td>
+								</tr>
+							</tbody>
+						</table>
+					`
+				}
+			});
+		});
+
+		await page.waitForFunction(() => {
+			const pre = document.querySelector('.news-prose pre');
+			const table = document.querySelector('.news-prose table');
+			return (
+				pre?.getAttribute('data-overflowing') === 'true' &&
+				table?.getAttribute('data-overflowing') === 'true'
+			);
+		});
+
+		const newsState = await page.evaluate(() => {
+			const pre = document.querySelector('.news-prose pre');
+			const table = document.querySelector('.news-prose table');
+			return {
+				pre: {
+					tabindex: pre?.getAttribute('tabindex'),
+					role: pre?.getAttribute('role'),
+					ariaLabel: pre?.getAttribute('aria-label')
+				},
+				table: {
+					tabindex: table?.getAttribute('tabindex'),
+					role: table?.getAttribute('role'),
+					ariaLabel: table?.getAttribute('aria-label')
+				}
+			};
+		});
+		assert.equal(newsState.pre.tabindex, '0');
+		assert.equal(newsState.pre.role, 'region');
+		assert.match(newsState.pre.ariaLabel || '', /Scrollable code block.*Corridor Update/);
+		assert.equal(newsState.table.tabindex, '0');
+		assert.equal(newsState.table.role, 'region');
+		assert.match(newsState.table.ariaLabel || '', /Scrollable table.*Corridor Update/);
+
+		// Desktop viewport: fitting prose pre/table omit tabindex, role, aria-label
+		await page.setViewportSize({ width: 1440, height: 800 });
+		await page.waitForFunction(() => {
+			const pre = document.querySelector('.news-prose pre');
+			const table = document.querySelector('.news-prose table');
+			return (
+				pre?.getAttribute('data-overflowing') === 'false' &&
+				table?.getAttribute('data-overflowing') === 'false'
+			);
+		});
+		const desktopNewsState = await page.evaluate(() => {
+			const pre = document.querySelector('.news-prose pre');
+			const table = document.querySelector('.news-prose table');
+			return {
+				pre: {
+					tabindex: pre?.getAttribute('tabindex'),
+					role: pre?.getAttribute('role'),
+					ariaLabel: pre?.getAttribute('aria-label')
+				},
+				table: {
+					tabindex: table?.getAttribute('tabindex'),
+					role: table?.getAttribute('role'),
+					ariaLabel: table?.getAttribute('aria-label')
+				}
+			};
+		});
+		assert.deepEqual(desktopNewsState.pre, { tabindex: null, role: null, ariaLabel: null });
+		assert.deepEqual(desktopNewsState.table, { tabindex: null, role: null, ariaLabel: null });
+	} finally {
+		await context.close();
+	}
 });

@@ -338,6 +338,7 @@ before(async () => {
 			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 			import Subpage from '/src/routes/[siteSlug]/[pageSlug]/+page.svelte';
 			import JoinPage from '/src/routes/[siteSlug]/join/+page.svelte';
+			import AssetsPage from '/src/routes/[siteSlug]/assets/+page.svelte';
 			import GalleryPage from '/src/routes/[siteSlug]/gallery/+page.svelte';
 			import UpdatesPage from '/src/routes/[siteSlug]/updates/+page.svelte';
 			const fixture = window.__FIXTURE_DATA;
@@ -346,11 +347,13 @@ before(async () => {
 					? UpdatesPage
 					: fixture.__shellRoute === 'gallery'
 						? GalleryPage
-						: fixture.__shellRoute === 'join'
-							? JoinPage
-							: fixture.__shellRoute === 'home'
-								? MicrositePage
-								: Subpage;
+						: fixture.__shellRoute === 'assets'
+							? AssetsPage
+							: fixture.__shellRoute === 'join'
+								? JoinPage
+								: fixture.__shellRoute === 'home'
+									? MicrositePage
+									: Subpage;
 			const children = createRawSnippet(() => ({
 				render: () => '<div data-microsite-leaf></div>',
 				setup(target) {
@@ -3578,6 +3581,366 @@ test('Playwright verifies >=44px microsite header buttons, events/join action li
 				/** @type {any} */ (window).__UNMOUNT_MICROSITE_SHELL?.();
 			});
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'auto');
+		}
+	} finally {
+		await context.close();
+	}
+});
+
+test('hardened microsite mobile touch targets and blocks hold 44px height and zero clipping at 320px/375px while preserving 1280px desktop layout', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	// 1. 3 Feet Please Get Involved fixture with donate presets, active notice button, and sponsors block
+	const getInvolvedFixture = buildMicrositeFixture({
+		slug: '3feetplease',
+		isAdvocacy: true,
+		advocacyPageSlug: 'get-involved'
+	});
+	const sponsorBlock = createGroupSiteBlock('sponsors', {
+		overrides: {
+			eyebrow: 'Community Partners',
+			title: 'Local Cycling Sponsors',
+			body: 'Thank you to the bike shops and advocacy partners supporting safer streets.'
+		}
+	});
+	getInvolvedFixture.__shellRoute = 'subpage';
+	getInvolvedFixture.site.basePath = '/3feetplease';
+	getInvolvedFixture.site.donationEnabled = true;
+	getInvolvedFixture.site.announcementIsActive = true;
+	getInvolvedFixture.site.siteConfig = {
+		...getInvolvedFixture.site.siteConfig,
+		microsite_notice: 'Spring safety clinics are open for registration this month.',
+		microsite_notice_href: 'https://3fp.org/events/spring-clinics',
+		sponsor_items: [
+			{
+				name: 'Desert Spokes Bicycle Collective',
+				text: 'Community service and safety workshops.',
+				url: 'https://example.org/desert-spokes',
+				logo: SVG_DATA_LOGO
+			},
+			{
+				name: 'East Valley Trail Alliance',
+				text: 'Protected bike lane advocacy and route maps.',
+				url: 'https://example.org/east-valley',
+				logo: SVG_DATA_LOGO
+			},
+			{
+				name: 'Valley Commuter Coalition',
+				text: 'Lights, helmets, and youth bike rodeos.',
+				url: 'https://example.org/valley-commuter',
+				logo: SVG_DATA_LOGO
+			}
+		],
+		page_blocks: [...getInvolvedFixture.currentPage.blocks, sponsorBlock]
+	};
+	getInvolvedFixture.currentPage = {
+		...getInvolvedFixture.currentPage,
+		blocks: [...getInvolvedFixture.currentPage.blocks, sponsorBlock]
+	};
+
+	// 2. Non-flagship club fixture (Oakland Bike East Bay style) with unclaimed footer bridge
+	const nonFlagshipFixture = buildMicrositeFixture({
+		slug: 'oakland-bike-east-bay-ca',
+		name: 'Oakland Bike East Bay',
+		trust: { isClaimed: false, ownerCount: 0 }
+	});
+	nonFlagshipFixture.__shellRoute = 'home';
+	nonFlagshipFixture.site.basePath = '/oakland-bike-east-bay-ca';
+
+	// 3. Bike Tempe Assets fixture with both matching files and matching links for ?q=bike&panel=files
+	const assetsFixture = buildMicrositeFixture({
+		slug: 'biketempe',
+		isTbag: true,
+		assetBuckets: [
+			{
+				id: 'bucket-resources',
+				name: 'Advocacy Resources',
+				slug: 'advocacy-resources',
+				file_assets: [
+					{
+						id: 'asset-file-1',
+						bucket_id: 'bucket-resources',
+						title: 'Tempe Bike Map and Protected Lane Guide 2026',
+						description:
+							'Printable PDF showing low-stress neighborhood bikeways, multi-use paths, and downtown bike parking across Tempe.',
+						file_name: 'tempe-bike-map-2026.pdf',
+						mime_type: 'application/pdf',
+						size_bytes: 1843200,
+						created_at: '2026-03-01T12:00:00Z',
+						href: 'https://3fp.org/files/tempe-bike-map-2026.pdf',
+						external_url: null
+					}
+				],
+				link_assets: [
+					{
+						id: 'asset-link-1',
+						bucket_id: 'bucket-resources',
+						title: 'Bike Tempe Route Library',
+						description: 'Curated local bike routes and commuter tips.',
+						file_name: null,
+						mime_type: null,
+						size_bytes: null,
+						created_at: '2026-03-02T12:00:00Z',
+						href: 'https://biketempe.org/routes',
+						external_url: 'https://biketempe.org/routes'
+					}
+				]
+			}
+		]
+	});
+	assetsFixture.__shellRoute = 'assets';
+	assetsFixture.site.basePath = '/biketempe';
+	assetsFixture.site.trust = { isClaimed: true, ownerCount: 1 };
+
+	sharedHarness.registerShellRoute('/hardened-3feetplease/get-involved', getInvolvedFixture);
+	sharedHarness.registerShellRoute('/hardened-oakland', nonFlagshipFixture);
+	sharedHarness.registerShellRoute('/hardened-biketempe/assets', assetsFixture);
+
+	const context = await browser.newContext({
+		viewport: { width: 320, height: 568 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		const page = await context.newPage();
+		/** @param {string} pathWithQuery */
+		const gotoReady = async (pathWithQuery) => {
+			await page.goto(`${sharedHarness.origin}${pathWithQuery}`, { waitUntil: 'domcontentloaded' });
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 10_000 });
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+			);
+		};
+
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 },
+			{ width: 390, height: 844 }
+		]) {
+			await page.setViewportSize(viewport);
+
+			// Get Involved: microsite-mark, notice-btn, donate-presets, sponsor-grid
+			await gotoReady('/hardened-3feetplease/get-involved');
+			const getInvolvedMetrics = await page.evaluate(() => {
+				const mark = document.querySelector('a.microsite-mark');
+				const markImg = mark?.querySelector('img');
+				const noticeBtn = document.querySelector('a.notice-btn');
+				const presetsWrap = document.querySelector('.donate-presets');
+				const donateSection = document.querySelector('.donate-section');
+				const presetBtns = Array.from(document.querySelectorAll('button.donate-preset'));
+				const sponsorSection = document.querySelector('.sponsor-section');
+				const sponsorItems = Array.from(
+					document.querySelectorAll('.sponsor-grid .sponsor-item-link, .sponsor-grid .sponsor-item')
+				);
+				const sponsorStyle = sponsorSection ? getComputedStyle(sponsorSection) : null;
+				const sponsorRect = sponsorSection?.getBoundingClientRect() || null;
+				const sponsorInnerRight =
+					sponsorRect && sponsorStyle
+						? sponsorRect.right - parseFloat(sponsorStyle.paddingRight || '0')
+						: 0;
+				const sponsorInnerWidth =
+					sponsorRect && sponsorStyle
+						? sponsorRect.width -
+							parseFloat(sponsorStyle.paddingLeft || '0') -
+							parseFloat(sponsorStyle.paddingRight || '0')
+						: 0;
+				const donateRect = donateSection?.getBoundingClientRect() || null;
+				return {
+					overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+					markHeight: mark?.getBoundingClientRect().height || 0,
+					markImgHeight: markImg?.getBoundingClientRect().height || 0,
+					noticeBtnHeight: noticeBtn?.getBoundingClientRect().height || 0,
+					presetsFlexWrap: presetsWrap ? getComputedStyle(presetsWrap).flexWrap : '',
+					presetMetrics: presetBtns.map((btn) => {
+						const r = btn.getBoundingClientRect();
+						return {
+							height: r.height,
+							right: r.right,
+							exceedsSectionRight: donateRect ? r.right > donateRect.right + 1 : true
+						};
+					}),
+					sponsorInnerWidth,
+					sponsorInnerRight,
+					sponsorMetrics: sponsorItems.map((item) => {
+						const r = item.getBoundingClientRect();
+						return { width: r.width, right: r.right };
+					})
+				};
+			});
+
+			assert.ok(
+				getInvolvedMetrics.overflowX <= 0,
+				`Expected no horizontal overflow on get-involved at ${viewport.width}px, got ${getInvolvedMetrics.overflowX}`
+			);
+			assert.ok(
+				getInvolvedMetrics.markHeight >= 44,
+				`Expected .microsite-mark >= 44px at ${viewport.width}px, got ${getInvolvedMetrics.markHeight}`
+			);
+			assert.ok(
+				getInvolvedMetrics.markImgHeight >= 39 && getInvolvedMetrics.markImgHeight <= 41,
+				`Expected 40px logo image inside .microsite-mark, got ${getInvolvedMetrics.markImgHeight}`
+			);
+			assert.ok(
+				getInvolvedMetrics.noticeBtnHeight >= 44,
+				`Expected .notice-btn >= 44px at ${viewport.width}px, got ${getInvolvedMetrics.noticeBtnHeight}`
+			);
+			assert.equal(getInvolvedMetrics.presetsFlexWrap, 'wrap');
+			assert.ok(getInvolvedMetrics.presetMetrics.length >= 4);
+			for (const preset of getInvolvedMetrics.presetMetrics) {
+				assert.ok(
+					preset.height >= 44,
+					`Expected .donate-preset >= 44px at ${viewport.width}px, got ${preset.height}`
+				);
+				assert.equal(
+					preset.exceedsSectionRight,
+					false,
+					`Expected .donate-preset not to crowd/exceed right container edge at ${viewport.width}px`
+				);
+			}
+			assert.ok(getInvolvedMetrics.sponsorMetrics.length >= 3);
+			for (const item of getInvolvedMetrics.sponsorMetrics) {
+				assert.ok(
+					item.width <= getInvolvedMetrics.sponsorInnerWidth + 1,
+					`Expected .sponsor-grid item width (${item.width}) <= .sponsor-section inner width (${getInvolvedMetrics.sponsorInnerWidth}) at ${viewport.width}px`
+				);
+				assert.ok(
+					item.right <= getInvolvedMetrics.sponsorInnerRight + 1,
+					`Expected .sponsor-grid item right (${item.right}) <= .sponsor-section inner right (${getInvolvedMetrics.sponsorInnerRight}) at ${viewport.width}px`
+				);
+			}
+
+			// Non-flagship footer: .footer-brand >= 44px and zero overflow
+			await gotoReady('/hardened-oakland');
+			const footerMetrics = await page.evaluate(() => {
+				const brands = Array.from(document.querySelectorAll('footer.site-footer a.footer-brand'));
+				return {
+					overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+					brandHeights: brands.map((el) => el.getBoundingClientRect().height),
+					brandMaxRight: Math.max(...brands.map((el) => el.getBoundingClientRect().right), 0)
+				};
+			});
+			assert.ok(
+				footerMetrics.overflowX <= 0,
+				`Expected no horizontal overflow on non-flagship club at ${viewport.width}px, got ${footerMetrics.overflowX}`
+			);
+			assert.ok(
+				footerMetrics.brandHeights.length >= 2,
+				'Expected non-flagship .footer-brand links'
+			);
+			for (const h of footerMetrics.brandHeights) {
+				assert.ok(h >= 44, `Expected .footer-brand >= 44px at ${viewport.width}px, got ${h}`);
+			}
+			assert.ok(footerMetrics.brandMaxRight <= viewport.width + 1);
+
+			// Bike Tempe Assets: .cross-panel-link >= 44px and .resource-row.file-row stacks vertically
+			await gotoReady('/hardened-biketempe/assets?q=bike&panel=files');
+			const assetsMetrics = await page.evaluate(() => {
+				const crossLink = document.querySelector('a.cross-panel-link');
+				const fileRow = document.querySelector('a.resource-row.file-row');
+				const textCol = fileRow?.querySelector(':scope > div');
+				const actionLabel = fileRow?.querySelector('.file-action-label');
+				const rowStyle = fileRow ? getComputedStyle(fileRow) : null;
+				const rowRect = fileRow?.getBoundingClientRect() || null;
+				const rowInnerWidth =
+					rowRect && rowStyle
+						? rowRect.width -
+							parseFloat(rowStyle.paddingLeft || '0') -
+							parseFloat(rowStyle.paddingRight || '0') -
+							parseFloat(rowStyle.borderLeftWidth || '0') -
+							parseFloat(rowStyle.borderRightWidth || '0')
+						: 0;
+				return {
+					overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+					crossLinkDisplay: crossLink ? getComputedStyle(crossLink).display : '',
+					crossLinkHeight: crossLink?.getBoundingClientRect().height || 0,
+					rowInnerWidth,
+					textRect: textCol?.getBoundingClientRect().toJSON() || null,
+					actionRect: actionLabel?.getBoundingClientRect().toJSON() || null
+				};
+			});
+			assert.ok(
+				assetsMetrics.overflowX <= 0,
+				`Expected no horizontal overflow on assets at ${viewport.width}px, got ${assetsMetrics.overflowX}`
+			);
+			assert.equal(assetsMetrics.crossLinkDisplay, 'inline-flex');
+			assert.ok(
+				assetsMetrics.crossLinkHeight >= 44,
+				`Expected .cross-panel-link >= 44px at ${viewport.width}px, got ${assetsMetrics.crossLinkHeight}`
+			);
+			assert.ok(assetsMetrics.textRect && assetsMetrics.actionRect);
+			assert.ok(
+				assetsMetrics.actionRect.top >= assetsMetrics.textRect.bottom - 1,
+				`Expected .file-action-label to stack below text column at ${viewport.width}px`
+			);
+			assert.ok(
+				assetsMetrics.textRect.width >= assetsMetrics.rowInnerWidth - 2,
+				`Expected file-row text column (${assetsMetrics.textRect.width}) to span full card width (${assetsMetrics.rowInnerWidth}) at ${viewport.width}px`
+			);
+		}
+
+		// Desktop (1280x800): preserve horizontal alignment for donate presets, sponsor grids, file rows, and footer links
+		await page.setViewportSize({ width: 1280, height: 800 });
+
+		await gotoReady('/hardened-3feetplease/get-involved');
+		const desktopGetInvolved = await page.evaluate(() => {
+			const presets = Array.from(document.querySelectorAll('button.donate-preset')).map((el) =>
+				el.getBoundingClientRect()
+			);
+			const sponsors = Array.from(
+				document.querySelectorAll('.sponsor-grid .sponsor-item-link, .sponsor-grid .sponsor-item')
+			).map((el) => el.getBoundingClientRect());
+			return {
+				presetTopSpread:
+					presets.length > 1
+						? Math.max(...presets.map((r) => r.top)) - Math.min(...presets.map((r) => r.top))
+						: 0,
+				distinctSponsorLefts: new Set(sponsors.map((r) => Math.round(r.left))).size
+			};
+		});
+		assert.ok(
+			desktopGetInvolved.presetTopSpread <= 2,
+			`Expected desktop donate presets on one horizontal row, got spread ${desktopGetInvolved.presetTopSpread}`
+		);
+		assert.ok(
+			desktopGetInvolved.distinctSponsorLefts >= 2,
+			`Expected desktop sponsor grid multi-column layout, got ${desktopGetInvolved.distinctSponsorLefts} column(s)`
+		);
+
+		await gotoReady('/hardened-biketempe/assets?q=bike&panel=files');
+		const desktopAssets = await page.evaluate(() => {
+			const fileRow = document.querySelector('a.resource-row.file-row');
+			const textCol = fileRow?.querySelector(':scope > div');
+			const actionLabel = fileRow?.querySelector('.file-action-label');
+			return {
+				flexDirection: fileRow ? getComputedStyle(fileRow).flexDirection : '',
+				textRight: textCol?.getBoundingClientRect().right || 0,
+				actionLeft: actionLabel?.getBoundingClientRect().left || 0
+			};
+		});
+		assert.equal(desktopAssets.flexDirection, 'row');
+		assert.ok(
+			desktopAssets.actionLeft >= desktopAssets.textRight - 1,
+			`Expected desktop file-row action label beside text column, got actionLeft=${desktopAssets.actionLeft}, textRight=${desktopAssets.textRight}`
+		);
+
+		await gotoReady('/hardened-oakland');
+		const desktopFooter = await page.evaluate(() => {
+			const text = document.querySelector('footer.site-footer .footer-powered-text');
+			const brands = Array.from(document.querySelectorAll('footer.site-footer a.footer-brand'));
+			const textRect = text?.getBoundingClientRect();
+			const brandRects = brands.map((el) => el.getBoundingClientRect());
+			return {
+				textCenterY: textRect ? textRect.top + textRect.height / 2 : 0,
+				brandCentersY: brandRects.map((r) => r.top + r.height / 2)
+			};
+		});
+		for (const centerY of desktopFooter.brandCentersY) {
+			assert.ok(
+				Math.abs(centerY - desktopFooter.textCenterY) <= 4,
+				`Expected desktop footer links horizontally aligned with footer text`
+			);
 		}
 	} finally {
 		await context.close();
