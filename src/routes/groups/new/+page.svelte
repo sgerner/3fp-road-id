@@ -815,7 +815,7 @@
 										href={`/groups/${candidate.slug}`}
 										target="_blank"
 										rel="noreferrer"
-										class="underline"
+										class="inline-flex items-center underline pointer-coarse:min-h-11 pointer-coarse:py-2"
 									>
 										{candidate.name}
 									</a>
@@ -888,7 +888,7 @@
 								}}
 							/>
 						</div>
-						<div class="flex flex-col gap-2">
+						<div class="flex min-w-0 flex-col gap-2">
 							<label
 								class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
 								for="handle"
@@ -906,19 +906,24 @@
 								}}
 								autocomplete="off"
 							/>
-							<div class="flex items-center justify-between">
-								<p class="text-surface-300 m-0 text-xs">
-									/groups/<code>{handle || 'your-group'}</code>
+							<div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+								<p class="text-surface-300 m-0 min-w-0 flex-1 basis-40 text-xs break-all">
+									/groups/<code class="break-all whitespace-normal">{handle || 'your-group'}</code>
 								</p>
 								{#if handleStatus === 'checking'}
-									<span class="text-surface-300 text-xs font-bold uppercase">Checking…</span>
+									<span class="text-surface-300 shrink-0 text-xs font-bold uppercase"
+										>Checking…</span
+									>
 								{:else if handleStatus === 'available'}
-									<span class="text-primary-500 text-xs font-black uppercase">✓ Available</span>
+									<span class="text-primary-500 shrink-0 text-xs font-black uppercase"
+										>✓ Available</span
+									>
 								{:else if handleStatus === 'taken'}
-									<span class="text-tertiary-500 text-xs font-black uppercase">✗ Already taken</span
+									<span class="text-tertiary-500 shrink-0 text-xs font-black uppercase"
+										>✗ Already taken</span
 									>
 								{:else if handleStatus === 'invalid'}
-									<span class="text-tertiary-500 text-xs font-bold uppercase"
+									<span class="text-tertiary-500 shrink-0 text-xs font-bold uppercase"
 										>Use 3+ letters/numbers</span
 									>
 								{/if}
@@ -1123,7 +1128,7 @@
 								{#if websiteUrl}
 									<button
 										type="button"
-										class="text-surface-300 hover:text-primary-500 text-xs font-bold tracking-[0.16em] uppercase transition"
+										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center rounded-none border px-3 py-1 text-xs font-bold tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-4"
 										onclick={clearWebsite}
 									>
 										Clear
@@ -1247,7 +1252,7 @@
 									/>
 									<button
 										type="button"
-										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-tertiary-500 hover:text-tertiary-500 border px-3 py-2 text-xs font-bold tracking-[0.14em] uppercase transition"
+										class="border-surface-700 bg-surface-900 text-surface-300 hover:border-tertiary-500 hover:text-tertiary-500 inline-flex items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 										aria-label={`Remove ${getSocialPlatformLabel(row.platform)} link`}
 										onclick={() => removeSocialLinkRow(row.id)}
 									>
@@ -1260,7 +1265,7 @@
 						{#if availableExtraPlatforms.length > 0}
 							<button
 								type="button"
-								class="border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 self-start border px-4 py-2 text-xs font-bold tracking-[0.18em] uppercase transition"
+								class="border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center self-stretch rounded-none border px-4 py-2 text-xs font-bold tracking-[0.18em] uppercase transition sm:self-start pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								onclick={addSocialLinkRow}
 							>
 								+ Add Social Link
@@ -1309,16 +1314,16 @@
 						>
 							Group Types
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:pr-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:pr-6 pointer-coarse:gap-1">
 							{#each data.group_types as gt (gt.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="group_type_ids"
 										value={String(gt.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedGroupTypeIds}
 									/>
 									<span>{gt.name}</span>
@@ -1333,16 +1338,16 @@
 						>
 							Audience Focus
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:px-6 pointer-coarse:gap-1">
 							{#each data.audience_focuses as af (af.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="audience_focus_ids"
 										value={String(af.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedAudienceFocusIds}
 									/>
 									<span>{af.name}</span>
@@ -1357,16 +1362,16 @@
 						>
 							Riding Disciplines
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:px-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:px-6 pointer-coarse:gap-1">
 							{#each data.riding_disciplines as rd (rd.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="riding_discipline_ids"
 										value={String(rd.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedRidingDisciplineIds}
 									/>
 									<span>{rd.name}</span>
@@ -1381,16 +1386,16 @@
 						>
 							Skill Levels
 						</legend>
-						<div class="flex flex-col gap-2.5 pb-6 lg:pl-6">
+						<div class="flex flex-col gap-2.5 pb-6 lg:pl-6 pointer-coarse:gap-1">
 							{#each data.skill_levels as sl (sl.id)}
 								<label
-									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition"
+									class="hover:text-primary-500 flex cursor-pointer items-center gap-3 text-sm font-medium transition pointer-coarse:min-h-11 pointer-coarse:py-2"
 								>
 									<input
 										type="checkbox"
 										name="skill_level_ids"
 										value={String(sl.id)}
-										class="checkbox"
+										class="checkbox shrink-0"
 										bind:group={selectedSkillLevelIds}
 									/>
 									<span>{sl.name}</span>
