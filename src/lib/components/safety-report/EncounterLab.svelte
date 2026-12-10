@@ -1,6 +1,7 @@
 <script>
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
+	import { scrollableRegion } from '#lib/client/scrollableRegion.js';
 	/** @type {{ onAsk?: (question: string) => void, initialMode?: string, instanceId?: string, contextLabel?: string }} */
 	let { onAsk, initialMode = 'passing', instanceId = 'encounter', contextLabel = '' } = $props();
 	const trimmedContextLabel = $derived(contextLabel.trim());
@@ -10,36 +11,16 @@
 	let doorStep = $state('check');
 	let crossing = $state(true);
 	let motionDuration = $state(150);
-	/** @type {HTMLDivElement | undefined} */
-	let sceneEl;
 	let sceneOverflows = $state(false);
 	let sceneAtEnd = $state(false);
-
-	function updateSceneOverflow() {
-		if (!sceneEl) {
-			sceneOverflows = false;
-			sceneAtEnd = false;
-			return;
-		}
-		const overflows = sceneEl.scrollWidth > sceneEl.clientWidth + 1;
-		sceneOverflows = overflows;
-		sceneAtEnd = !overflows || sceneEl.scrollLeft + sceneEl.clientWidth >= sceneEl.scrollWidth - 2;
-	}
 
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 		const update = () => (motionDuration = preference.matches ? 0 : 150);
 		update();
 		preference.addEventListener('change', update);
-		updateSceneOverflow();
-		const observer =
-			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSceneOverflow) : null;
-		if (observer && sceneEl) observer.observe(sceneEl);
-		window.addEventListener('resize', updateSceneOverflow);
 		return () => {
 			preference.removeEventListener('change', update);
-			observer?.disconnect();
-			window.removeEventListener('resize', updateSceneOverflow);
 		};
 	});
 
@@ -58,6 +39,9 @@
 			: mode === 'door'
 				? 'Before the door opens'
 				: 'Before the turn'
+	);
+	let sceneRegionLabel = $derived(
+		trimmedContextLabel ? `Road scene: ${trimmedContextLabel} — ${title}` : `Road scene: ${title}`
 	);
 	let action = $derived(
 		mode === 'passing'
@@ -127,7 +111,16 @@
 				{/if}
 			</div>
 			<div class="scene-stage">
-				<div class="scene" bind:this={sceneEl} onscroll={updateSceneOverflow}>
+				<div
+					class="scene"
+					use:scrollableRegion={{
+						label: sceneRegionLabel,
+						onChange: ({ isOverflowing, atEnd }) => {
+							sceneOverflows = isOverflowing;
+							sceneAtEnd = atEnd;
+						}
+					}}
+				>
 					<svg viewBox="0 0 760 440" role="img" aria-label={title + '. ' + action}>
 						<defs>
 							<marker
@@ -504,6 +497,10 @@
 		overflow-x: auto;
 		-webkit-overflow-scrolling: touch;
 		max-width: 100%;
+	}
+	.scene:focus-visible {
+		outline: 3px solid var(--yellow);
+		outline-offset: 2px;
 	}
 	svg {
 		display: block;
