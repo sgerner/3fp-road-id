@@ -36,7 +36,7 @@ function cleanText(value) {
 	return String(value).trim();
 }
 
-export function normalizeMicrositePathname(pathname = '/') {
+function normalizeMicrositePathname(pathname = '/') {
 	const raw = cleanText(pathname) || '/';
 	if (raw === '/') return '/';
 	const collapsed = raw.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
@@ -51,7 +51,7 @@ export function normalizeMicrositePathname(pathname = '/') {
  * @param {Record<string, any> | null} [siteConfig]
  * @param {string} [blockType]
  */
-export function siteHasBlockType(siteConfig = {}, blockType = '') {
+function siteHasBlockType(siteConfig = {}, blockType = '') {
 	const type = cleanText(blockType).toLowerCase();
 	if (!type) return false;
 	const pages = Array.isArray(siteConfig?.site_pages) ? siteConfig.site_pages : [];
@@ -158,10 +158,7 @@ function normalizeContactLinksList(
 	return normalized;
 }
 
-export function resolveCanonicalPlatformHref(
-	href = '',
-	{ isHostMounted = false, site = null } = {}
-) {
+function resolveCanonicalPlatformHref(href = '', { isHostMounted = false, site = null } = {}) {
 	const raw = cleanText(href);
 	if (!raw) return '';
 	if (
@@ -560,7 +557,7 @@ function getRelativeMicrositePath(pathname, basePath = '') {
  *   basePath?: string;
  * }} [options]
  */
-export function resolveMicrositeContactHref({
+function resolveMicrositeContactHref({
 	site = {},
 	capabilities = null,
 	currentPage = null,
