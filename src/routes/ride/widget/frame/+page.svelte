@@ -253,6 +253,7 @@
 				seen.add(occurrenceKey);
 				entries.push({
 					...ride,
+					occurrenceId: occ.occurrenceId ?? null,
 					nextOccurrenceStart: occ.start,
 					nextOccurrenceEnd: occ.end,
 					_calendarStart: start,
@@ -336,31 +337,43 @@
 	}
 
 	/**
-	 * Resolve all scheduled occurrences for a ride from compact `[starts_at, ends_at]` tuples
-	 * with fallback to `nextOccurrenceStart`.
+	 * Resolve all scheduled occurrences for a ride from compact `[starts_at, ends_at]` or
+	 * `[starts_at, ends_at, occurrenceId]` tuples with fallback to `nextOccurrenceStart`.
 	 * @param {any} ride
-	 * @returns {Array<{ start: string, end: string | null }>}
+	 * @returns {Array<{ start: string, end: string | null, occurrenceId: string | null }>}
 	 */
 	function getRideOccurrences(ride) {
 		if (Array.isArray(ride?.occurrences) && ride.occurrences.length > 0) {
-			/** @type {Array<{ start: string, end: string | null }>} */
+			/** @type {Array<{ start: string, end: string | null, occurrenceId: string | null }>} */
 			const normalized = [];
 			for (const entry of ride.occurrences) {
 				if (Array.isArray(entry)) {
 					const start = typeof entry[0] === 'string' ? entry[0].trim() : '';
 					if (start) {
+						const rawId = entry[2];
+						const occurrenceId =
+							rawId !== null && rawId !== undefined && String(rawId).trim()
+								? String(rawId).trim()
+								: null;
 						normalized.push({
 							start,
-							end: typeof entry[1] === 'string' && entry[1].trim() ? entry[1].trim() : null
+							end: typeof entry[1] === 'string' && entry[1].trim() ? entry[1].trim() : null,
+							occurrenceId
 						});
 					}
 				} else if (entry && typeof entry === 'object') {
 					const start = String(entry.starts_at ?? entry.start ?? '').trim();
 					if (start) {
 						const endRaw = entry.ends_at ?? entry.end ?? null;
+						const rawId = entry.occurrenceId ?? entry.occurrence_id ?? entry.id ?? null;
+						const occurrenceId =
+							rawId !== null && rawId !== undefined && String(rawId).trim()
+								? String(rawId).trim()
+								: null;
 						normalized.push({
 							start,
-							end: typeof endRaw === 'string' && endRaw.trim() ? endRaw.trim() : null
+							end: typeof endRaw === 'string' && endRaw.trim() ? endRaw.trim() : null,
+							occurrenceId
 						});
 					}
 				}
@@ -368,14 +381,27 @@
 			if (normalized.length > 0) return normalized;
 		}
 		if (ride?.nextOccurrenceStart) {
+			const rawId = ride?.occurrenceId ?? ride?.nextOccurrenceId ?? null;
+			const occurrenceId =
+				rawId !== null && rawId !== undefined && String(rawId).trim() ? String(rawId).trim() : null;
 			return [
 				{
 					start: String(ride.nextOccurrenceStart),
-					end: ride?.nextOccurrenceEnd ? String(ride.nextOccurrenceEnd) : null
+					end: ride?.nextOccurrenceEnd ? String(ride.nextOccurrenceEnd) : null,
+					occurrenceId
 				}
 			];
 		}
 		return [];
+	}
+
+	/**
+	 * @param {any} ride
+	 */
+	function rideCalendarHref(ride) {
+		const base = `/ride/${ride.slug}`;
+		const occurrenceId = ride?.occurrenceId != null ? String(ride.occurrenceId).trim() : '';
+		return occurrenceId ? `${base}?occurrenceId=${encodeURIComponent(occurrenceId)}` : base;
 	}
 
 	function startOfMonth(date) {
@@ -856,7 +882,7 @@
 									<li>
 										<a
 											class="flex min-h-11 flex-wrap items-center gap-1.5 wrap-anywhere"
-											href={`/ride/${ride.slug}`}
+											href={rideCalendarHref(ride)}
 											target="_blank"
 											rel="noopener noreferrer"
 										>
@@ -908,7 +934,7 @@
 											{@const c = difficultyColor(primaryDifficulty(ride))}
 											{@const cellTzBadge = rideTimezoneBadge(ride)}
 											<a
-												href={`/ride/${ride.slug}`}
+												href={rideCalendarHref(ride)}
 												target="_blank"
 												rel="noopener noreferrer"
 												style={config.difficultyColors ? `border-left-color:${c}` : ''}
@@ -990,7 +1016,7 @@
 						{@const c = difficultyColor(primaryDifficulty(ride))}
 						{@const modalTzBadge = rideTimezoneBadge(ride)}
 						<a
-							href={`/ride/${ride.slug}`}
+							href={rideCalendarHref(ride)}
 							target="_blank"
 							rel="noopener noreferrer"
 							class="modal-ride"
