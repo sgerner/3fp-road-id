@@ -621,11 +621,14 @@
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
 		if (sourcePost) {
+			const connectedSet = new Set(connectedPlatforms);
 			editingPostId = sourcePost?.id ? String(sourcePost.id) : '';
 			composerSourceStatus = normalizeStatus(sourcePost?.status);
 			composerCaption = sourcePost?.caption || '';
 			composerPostTarget = normalizePostTarget(sourcePost?.post_target);
-			composerPlatforms = Array.isArray(sourcePost?.platforms) ? [...sourcePost.platforms] : [];
+			composerPlatforms = Array.isArray(sourcePost?.platforms)
+				? sourcePost.platforms.filter((platform) => connectedSet.has(platform))
+				: [];
 			composerMedia = Array.isArray(sourcePost?.media) ? [...sourcePost.media] : [];
 			composerAiPrompt = sourcePost?.ai_prompt || '';
 			composerAiAddPageText = sourcePost?.ai_add_page_text === true;
