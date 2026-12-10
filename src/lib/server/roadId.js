@@ -600,7 +600,8 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
  * Resolves a Ride Tag code for public responder display via `serviceSupabase`,
  * preserving unclaimed physical wristband prompts (`profile: null`), legacy
  * wristband and legacy `qr-` responder cards, case-insensitive lookup for
- * lowercase-issued `qr-` codes, and HTTP 404 on deleted or orphaned `qr-` rows.
+ * lowercase-issued `qr-` codes, HTTP 404 on missing or orphaned `qr-` rows,
+ * and HTTP 503 on database or network errors.
  *
  * @param {{
  *   serviceSupabase: any,
@@ -642,19 +643,55 @@ export async function lookupRoadIdCode({
 				)
 			`;
 
-	let [{ data, error }, resolvedViewerId] = await Promise.all([
-		serviceSupabase.from('qr_codes').select(selectColumns).eq('code', code).single(),
-		typeof resolveViewerUserId === 'function'
-			? resolveViewerUserId()
-			: Promise.resolve(viewerUserId)
-	]);
+	/** @param {any} err */
+	const isNotFoundError = (err) => err?.code === 'PGRST116';
 
-	if (error && isDigitalRoadIdCode(code) && code !== code.toLowerCase()) {
-		({ data, error } = await serviceSupabase
-			.from('qr_codes')
-			.select(selectColumns)
-			.eq('code', code.toLowerCase())
-			.single());
+	let data = null;
+	let error = null;
+	let resolvedViewerId = null;
+	try {
+		[{ data, error }, resolvedViewerId] = await Promise.all([
+			serviceSupabase.from('qr_codes').select(selectColumns).eq('code', code).single(),
+			typeof resolveViewerUserId === 'function'
+				? resolveViewerUserId()
+				: Promise.resolve(viewerUserId)
+		]);
+
+		if (error && !isNotFoundError(error)) {
+			console.error('Ride Tag code lookup failed:', error);
+			return {
+				ok: false,
+				status: 503,
+				error: 'Emergency profile lookup is temporarily unavailable.'
+			};
+		}
+
+		if (
+			(!data || isNotFoundError(error)) &&
+			isDigitalRoadIdCode(code) &&
+			code !== code.toLowerCase()
+		) {
+			({ data, error } = await serviceSupabase
+				.from('qr_codes')
+				.select(selectColumns)
+				.eq('code', code.toLowerCase())
+				.single());
+			if (error && !isNotFoundError(error)) {
+				console.error('Ride Tag code lookup failed:', error);
+				return {
+					ok: false,
+					status: 503,
+					error: 'Emergency profile lookup is temporarily unavailable.'
+				};
+			}
+		}
+	} catch (err) {
+		console.error('Ride Tag code lookup threw an exception:', err);
+		return {
+			ok: false,
+			status: 503,
+			error: 'Emergency profile lookup is temporarily unavailable.'
+		};
 	}
 
 	if (error || !data) {
@@ -687,13 +724,17 @@ export async function lookupRoadIdCode({
 		!hasExplicitRoadPhone ||
 		!roadIdRow?.emergency_contacts?.length;
 	if (needsProfileFallback) {
-		const profileRes = await serviceSupabase
-			.from('profiles')
-			.select('full_name,phone,emergency_contact_name,emergency_contact_phone')
-			.eq('user_id', ownerUserId)
-			.maybeSingle();
-		if (!profileRes.error) {
-			profileFallback = profileRes.data ?? null;
+		try {
+			const profileRes = await serviceSupabase
+				.from('profiles')
+				.select('full_name,phone,emergency_contact_name,emergency_contact_phone')
+				.eq('user_id', ownerUserId)
+				.maybeSingle();
+			if (!profileRes.error) {
+				profileFallback = profileRes.data ?? null;
+			}
+		} catch (err) {
+			console.error('Ride Tag profile fallback lookup failed:', err);
 		}
 	}
 
