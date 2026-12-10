@@ -2266,6 +2266,179 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					'/learn/safe-passing-laws?filter=higher-standard'
 				);
 
+				// 4b. Mobile compact rows, sticky search + single-row filters at scrollY=1500, zero horizontal overflow, and zero rounded-* classes at 320x568 and 375x667
+				for (const vp of [
+					{ width: 320, height: 568 },
+					{ width: 375, height: 667 }
+				]) {
+					await page.setViewportSize(vp);
+					await page.evaluate(
+						async (payload) => {
+							const fn = Reflect.get(globalThis, '__mountLawsRoute');
+							await fn(payload);
+						},
+						{ href: '/learn/safe-passing-laws', data: pageFixtureData }
+					);
+
+					const mobileMetrics = await page.evaluate(() => {
+						const summaries = Array.from(
+							document.querySelectorAll('#laws-directory details > summary')
+						);
+						const heights = summaries.map((el) => el.getBoundingClientRect().height);
+						const avgHeight = heights.reduce((sum, h) => sum + h, 0) / heights.length;
+						const alabamaHeight =
+							document.querySelector('#alabama > summary')?.getBoundingClientRect().height || 0;
+
+						const checkNoChevronOverlap = (slug) => {
+							const summary = document.querySelector(`#${slug} > summary`);
+							if (!summary) return { ok: false, reason: 'missing summary' };
+							const children = Array.from(summary.children);
+							const chevronEl = children[children.length - 1];
+							const chevronRect = chevronEl.getBoundingClientRect();
+							for (let i = 0; i < children.length - 1; i++) {
+								const rect = children[i].getBoundingClientRect();
+								if (rect.right > chevronRect.left + 1) {
+									return {
+										ok: false,
+										reason: `child ${i} right (${rect.right}) > chevron left (${chevronRect.left})`
+									};
+								}
+							}
+							return { ok: true, height: summary.getBoundingClientRect().height };
+						};
+
+						const filterGroup = document.querySelector(
+							'[role="group"][aria-label="Filter jurisdictions by rule status"]'
+						);
+						const filterButtons = filterGroup
+							? Array.from(filterGroup.querySelectorAll('button')).map((btn) => {
+									const r = btn.getBoundingClientRect();
+									return { top: r.top, height: r.height };
+								})
+							: [];
+
+						const lawsRoot = document.querySelector('[data-laws-leaf]');
+						const roundedClasses = lawsRoot
+							? Array.from(lawsRoot.querySelectorAll('*'))
+									.map((el) => el.getAttribute('class') || '')
+									.filter((cls) => /\brounded(?:-[a-z0-9[\]]+)?\b/.test(cls))
+							: [];
+
+						return {
+							summaryCount: summaries.length,
+							avgHeight,
+							alabamaHeight,
+							california: checkNoChevronOverlap('california'),
+							dc: checkNoChevronOverlap('district-of-columbia'),
+							filterButtons,
+							scrollWidth: document.documentElement.scrollWidth,
+							innerWidth: window.innerWidth,
+							roundedClasses
+						};
+					});
+
+					assert.equal(mobileMetrics.summaryCount, 51);
+					assert.ok(
+						mobileMetrics.avgHeight <= (vp.width <= 320 ? 115 : 100),
+						`Expected compact average <summary> height at ${vp.width}x${vp.height}, got ${mobileMetrics.avgHeight.toFixed(1)}px`
+					);
+					assert.ok(
+						mobileMetrics.alabamaHeight >= 56 && mobileMetrics.alabamaHeight <= 95,
+						`Expected Alabama <summary> height between 56px and 95px at ${vp.width}x${vp.height}, got ${mobileMetrics.alabamaHeight.toFixed(1)}px`
+					);
+					assert.equal(
+						mobileMetrics.california.ok,
+						true,
+						`California row should not overlap chevron at ${vp.width}x${vp.height}: ${mobileMetrics.california.reason || ''}`
+					);
+					assert.equal(
+						mobileMetrics.dc.ok,
+						true,
+						`District of Columbia row should not overlap chevron at ${vp.width}x${vp.height}: ${mobileMetrics.dc.reason || ''}`
+					);
+					assert.ok(mobileMetrics.filterButtons.length >= 4);
+					const firstBtnTop = mobileMetrics.filterButtons[0].top;
+					for (const btn of mobileMetrics.filterButtons) {
+						assert.ok(
+							Math.abs(btn.top - firstBtnTop) <= 2,
+							`Expected single-row category filters at ${vp.width}x${vp.height}, got tops ${firstBtnTop} vs ${btn.top}`
+						);
+						assert.ok(btn.height >= 44, `Expected >=44px touch target, got ${btn.height}px`);
+					}
+					assert.ok(
+						mobileMetrics.scrollWidth <= mobileMetrics.innerWidth,
+						`Expected zero horizontal overflow at ${vp.width}x${vp.height}, got scrollWidth=${mobileMetrics.scrollWidth} > innerWidth=${mobileMetrics.innerWidth}`
+					);
+					assert.deepEqual(
+						mobileMetrics.roundedClasses,
+						[],
+						`Expected zero rounded-* classes in rendered page at ${vp.width}x${vp.height}`
+					);
+
+					// Scroll to scrollY=1500 and verify #laws-search and sticky bar stay visible below .app-header
+					const scrolledMetrics = await page.evaluate(async () => {
+						window.scrollTo(0, 1500);
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						const header = document.querySelector('.app-header');
+						const input = document.getElementById('laws-search');
+						const filterGroup = document.querySelector(
+							'[role="group"][aria-label="Filter jurisdictions by rule status"]'
+						);
+						if (!header || !input || !filterGroup) return null;
+						const headerRect = header.getBoundingClientRect();
+						const inputRect = input.getBoundingClientRect();
+						const filterRect = filterGroup.getBoundingClientRect();
+						return {
+							scrollY: window.scrollY,
+							headerBottom: headerRect.bottom,
+							inputTop: inputRect.top,
+							inputBottom: inputRect.bottom,
+							filterBottom: filterRect.bottom,
+							scrollWidth: document.documentElement.scrollWidth,
+							innerWidth: window.innerWidth
+						};
+					});
+					assert.ok(scrolledMetrics, 'found sticky search elements after scrolling');
+					assert.ok(
+						scrolledMetrics.scrollY >= 1400,
+						`Expected scrollY >= 1400, got ${scrolledMetrics.scrollY}`
+					);
+					assert.ok(
+						scrolledMetrics.inputTop >= scrolledMetrics.headerBottom - 1 &&
+							scrolledMetrics.inputBottom <= vp.height,
+						`Expected #laws-search to stay visible below .app-header at scrollY=1500 (${vp.width}x${vp.height}): top=${scrolledMetrics.inputTop}, bottom=${scrolledMetrics.inputBottom}, headerBottom=${scrolledMetrics.headerBottom}`
+					);
+					assert.ok(
+						scrolledMetrics.filterBottom <= vp.height,
+						`Expected filter bar to remain within viewport at scrollY=1500 (${vp.width}x${vp.height})`
+					);
+					assert.ok(
+						scrolledMetrics.scrollWidth <= scrolledMetrics.innerWidth,
+						`Expected zero horizontal overflow at scrollY=1500 (${vp.width}x${vp.height})`
+					);
+
+					// Scroll back to top and click visitor quick-jump (#colorado); verify details#colorado clears both .app-header and sticky bar
+					await page.evaluate(() => window.scrollTo(0, 0));
+					await page.locator('a[href="#colorado"]').click();
+					const jumpMetrics = await page.evaluate(async () => {
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						const colorado = document.getElementById('colorado');
+						const stickyBar = document.getElementById('laws-search')?.closest('.sticky');
+						if (!colorado || !stickyBar) return null;
+						return {
+							open: colorado.hasAttribute('open'),
+							coloradoTop: colorado.getBoundingClientRect().top,
+							stickyBottom: stickyBar.getBoundingClientRect().bottom
+						};
+					});
+					assert.ok(jumpMetrics, 'found #colorado and sticky bar after visitor quick-jump');
+					assert.equal(jumpMetrics.open, true, 'visitor quick-jump opens details#colorado');
+					assert.ok(
+						jumpMetrics.coloradoTop >= jumpMetrics.stickyBottom - 1,
+						`Expected details#colorado top (${jumpMetrics.coloradoTop}) >= sticky bar bottom (${jumpMetrics.stickyBottom}) at ${vp.width}x${vp.height}`
+					);
+				}
+
 				// 5. Microsite /3feetplease/laws supports 4ft+ filter and resets openLawSlugs on Clear law search and Show all states
 				const micrositeConfig = buildThreeFeetPleaseSite({
 					group: { slug: '3-feet-please', name: '3 Feet Please' }
