@@ -586,6 +586,7 @@
 						articleId={article?.id}
 						uploaded={mergedAssets}
 						allowUpload={learnMediaAvailable}
+						embedded={true}
 						heading={learnMediaAvailable
 							? 'Photos, files, and attachments'
 							: 'Archive files & attachments'}
