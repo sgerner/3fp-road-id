@@ -1364,7 +1364,7 @@
 							<summary
 								class={variant === 'widget'
 									? 'widget-inspector-meta-summary'
-									: 'text-surface-300 hover:text-primary-500 inline-flex min-h-6 cursor-pointer list-none items-center gap-1 py-0.5 text-xs font-bold tracking-wider uppercase select-none'}
+									: 'text-surface-300 hover:text-primary-500 inline-flex cursor-pointer list-none items-center gap-1 py-0.5 text-xs font-bold tracking-wider uppercase select-none'}
 							>
 								<span>More details</span>
 								<IconChevronDown
@@ -1700,6 +1700,7 @@
 	}
 
 	@media (pointer: coarse) {
+		.widget-inspector-meta-summary,
 		.widget-inspector-cta,
 		.widget-inspector-clear {
 			min-height: 44px;
