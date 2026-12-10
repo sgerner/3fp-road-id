@@ -6,6 +6,7 @@
 	import IconLock from '@lucide/svelte/icons/lock';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconEyeOff from '@lucide/svelte/icons/eye-off';
+	import IconPlus from '@lucide/svelte/icons/plus';
 	import {
 		DEFAULT_DONATION_AMOUNT,
 		MAIN_ORG_TAX_NOTICE,
@@ -46,6 +47,7 @@
 	let donorEmail = $state(initialPrefill.donorEmail);
 	let donorMessage = $state('');
 	let requestAnonymity = $state(false);
+	let showOptionalDetails = $state(Boolean(initialPrefill.donorName));
 	let submitting = $state(false);
 	let confirmingPayment = $state(false);
 	let redirecting = $state(false);
@@ -254,6 +256,9 @@
 		}
 		if (nextDonorName !== lastPrefill.donorName) {
 			donorName = nextDonorName;
+			if (nextDonorName) {
+				showOptionalDetails = true;
+			}
 		}
 		if (nextDonorEmail !== lastPrefill.donorEmail) {
 			donorEmail = nextDonorEmail;
@@ -681,11 +686,11 @@
 		aria-labelledby="donate-heading"
 	>
 		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
+			class="border-primary-500 flex flex-col justify-between gap-3 border-l-4 px-4 py-3.5 sm:px-6 lg:gap-6 lg:px-12 lg:py-10"
 		>
-			<div class="flex flex-col gap-3">
+			<div class="flex flex-col gap-1.5 lg:gap-3">
 				<div
-					class="flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					class="hidden flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase lg:flex"
 				>
 					<span
 						class="bg-primary-500 text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1"
@@ -704,16 +709,28 @@
 
 				<h1
 					id="donate-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
+					class="text-surface-50! m-0 text-2xl leading-none font-black tracking-[-0.03em] text-balance uppercase italic lg:text-5xl lg:leading-[0.94]"
 				>
-					{#if isGroupRecipient}
-						Support {recipientLabel}.
-						<span class="text-primary-500">Fund local impact.</span>
-					{:else}
-						Every ride counts. <span class="text-primary-500">Fund safer streets.</span>
-					{/if}
+					<span class="lg:hidden">Support {recipientLabel}</span>
+					<span class="hidden lg:inline">
+						{#if isGroupRecipient}
+							Support {recipientLabel}.
+							<span class="text-primary-500">Fund local impact.</span>
+						{:else}
+							Every ride counts. <span class="text-primary-500">Fund safer streets.</span>
+						{/if}
+					</span>
 				</h1>
-				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
+				<p class="text-surface-300 m-0 text-xs leading-snug tracking-wide lg:hidden">
+					{#if isGroupRecipient}
+						Tax status varies · Secure via Stripe
+					{:else}
+						501(c)(3) tax-deductible · Secure via Stripe
+					{/if}
+				</p>
+				<p
+					class="text-surface-300 m-0 hidden max-w-xl text-base leading-snug font-medium text-balance lg:block"
+				>
 					{#if isGroupRecipient}
 						This page sends donations directly to <strong class="text-surface-50"
 							>{recipientLabel}</strong
@@ -727,9 +744,13 @@
 				</p>
 			</div>
 
-			<div class="flex flex-col gap-4">
+			<div
+				class="{data.canceled || data.stripeStatus === 'connected' || data.stripeStatus === 'error'
+					? 'flex'
+					: 'hidden lg:flex'} flex-col gap-3 lg:gap-4"
+			>
 				<div
-					class="border-surface-800 text-surface-300 flex flex-wrap items-center gap-x-6 gap-y-2 border-t pt-4 text-xs font-bold tracking-[0.14em] uppercase"
+					class="border-surface-800 text-surface-300 hidden flex-wrap items-center gap-x-6 gap-y-2 border-t pt-4 text-xs font-bold tracking-[0.14em] uppercase lg:flex"
 				>
 					<span class="flex items-center gap-2">
 						<IconLock class="text-primary-500 h-4 w-4 shrink-0" />
@@ -833,7 +854,7 @@
 
 	<!-- DONATION FORM / STATUS -->
 	<section
-		class="bg-surface-950 text-surface-50 px-6 py-14 sm:px-10 lg:px-14 lg:py-20"
+		class="bg-surface-950 text-surface-50 px-4 py-4 sm:px-6 sm:py-5 lg:px-14 lg:py-20"
 		aria-labelledby="donation-form-heading"
 	>
 		{#if data.loadError}
@@ -927,8 +948,8 @@
 			</div>
 		{:else}
 			<div class="grid gap-12 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-16">
-				<!-- Left column: Form header & context -->
-				<div class="flex flex-col justify-between gap-10">
+				<!-- Left column: Form header & context (desktop only) -->
+				<div class="hidden flex-col justify-between gap-10 lg:flex">
 					<div class="flex flex-col gap-5">
 						<p
 							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
@@ -964,11 +985,11 @@
 
 				<!-- Right column: Interactive form -->
 				<form
-					class="border-surface-800 flex flex-col gap-8 border-t-2 pt-8 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-14"
+					class="border-surface-800 flex flex-col gap-5 lg:gap-8 lg:border-l lg:pl-14"
 					onsubmit={startCheckout}
 				>
 					<!-- Amount selector -->
-					<div class="flex flex-col gap-4">
+					<div class="flex flex-col gap-3 lg:gap-4">
 						<label
 							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
 							for="donation_amount"
@@ -981,7 +1002,7 @@
 									type="button"
 									aria-pressed={Number(amount) === preset}
 									disabled={submitting || redirecting}
-									class="border-[3px] px-4 py-3 text-lg font-black tracking-wide uppercase tabular-nums transition disabled:opacity-50 {Number(
+									class="min-h-11 border-[3px] px-3 py-2.5 text-base font-black tracking-wide uppercase tabular-nums transition disabled:opacity-50 lg:px-4 lg:py-3 lg:text-lg {Number(
 										amount
 									) === preset
 										? 'border-primary-500 bg-primary-500 text-surface-950'
@@ -992,7 +1013,7 @@
 								</button>
 							{/each}
 						</div>
-						<div class="relative max-w-xs">
+						<div class="relative w-full lg:max-w-xs">
 							<span
 								class="text-primary-500 pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-xl font-black"
 							>
@@ -1001,7 +1022,7 @@
 							<input
 								id="donation_amount"
 								type="number"
-								class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-[3px] py-3 pr-4 pl-9 text-xl font-black tabular-nums focus:outline-none disabled:opacity-50"
+								class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-[3px] py-2.5 pr-4 pl-9 text-lg font-black tabular-nums focus:outline-none disabled:opacity-50 lg:py-3 lg:text-xl"
 								min="1"
 								max="25000"
 								step="0.01"
@@ -1013,39 +1034,22 @@
 					</div>
 
 					<!-- Donor info -->
-					<div class="border-surface-800 flex flex-col gap-5 border-t pt-6">
+					<div class="border-surface-800 flex flex-col gap-3.5 border-t pt-4 lg:gap-5 lg:pt-6">
 						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 							02 / Donor details
 						</p>
-						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<div class="flex flex-col gap-1.5">
-								<label
-									class="text-surface-50 text-xs font-bold tracking-[0.16em] uppercase"
-									for="donor_name"
-								>
-									Name <span class="text-surface-300 normal-case">(optional)</span>
-								</label>
-								<input
-									id="donor_name"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
-									type="text"
-									autocomplete="name"
-									maxlength="120"
-									placeholder="Your name"
-									disabled={confirmingPayment || redirecting}
-									bind:value={donorName}
-								/>
-							</div>
-							<div class="flex flex-col gap-1.5">
+						<div class="grid grid-cols-1 gap-3.5 lg:grid-cols-2 lg:gap-x-4 lg:gap-y-5">
+							<div class="flex flex-col gap-1.5 lg:order-2">
 								<label
 									class="text-surface-50 text-xs font-bold tracking-[0.16em] uppercase"
 									for="donor_email"
 								>
 									Email <span class="text-surface-300 normal-case">(for receipt)</span>
+									<span class="text-primary-500 lg:hidden" aria-hidden="true">*</span>
 								</label>
 								<input
 									id="donor_email"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus:outline-none disabled:opacity-50 lg:py-3"
 									type="email"
 									autocomplete="email"
 									maxlength="160"
@@ -1058,56 +1062,102 @@
 									required
 								/>
 							</div>
-						</div>
 
-						<div class="flex flex-col gap-1.5">
-							<label
-								class="text-surface-50 text-xs font-bold tracking-[0.16em] uppercase"
-								for="donor_message"
-							>
-								Message <span class="text-surface-300 normal-case">(optional)</span>
-							</label>
-							<textarea
-								id="donor_message"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
-								rows="3"
-								maxlength="1000"
-								placeholder="Share what inspires you to give…"
-								disabled={confirmingPayment || redirecting}
-								bind:value={donorMessage}></textarea>
-						</div>
+							<div class="border-surface-700 bg-surface-900 border-2 lg:contents">
+								<button
+									type="button"
+									aria-expanded={showOptionalDetails}
+									aria-controls="optional-donor-details"
+									class="text-surface-200 hover:text-surface-50 flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs font-semibold tracking-wide transition lg:hidden"
+									onclick={() => (showOptionalDetails = !showOptionalDetails)}
+								>
+									<span>Add name, message, or anonymity (optional)</span>
+									<IconPlus
+										class="text-primary-500 h-4 w-4 shrink-0 transition-transform {showOptionalDetails
+											? 'rotate-45'
+											: ''}"
+										aria-hidden="true"
+									/>
+								</button>
 
-						<!-- Anonymity checkbox -->
-						<label
-							class="flex cursor-pointer items-start gap-3 border-2 p-4 transition {requestAnonymity
-								? 'border-primary-500 bg-surface-950'
-								: 'border-surface-500 bg-surface-950 hover:border-primary-500'}"
-						>
-							<input
-								type="checkbox"
-								class="checkbox border-surface-400 bg-surface-950 checked:border-primary-500 mt-0.5 shrink-0"
-								disabled={confirmingPayment || redirecting}
-								bind:checked={requestAnonymity}
-							/>
-							<div class="flex flex-col gap-1">
-								<div class="text-surface-50 flex items-center gap-2 text-sm font-black uppercase">
-									<IconEyeOff class="text-primary-500 h-4 w-4" />
-									Request anonymity from the recipient
+								<div
+									id="optional-donor-details"
+									class="{showOptionalDetails
+										? 'flex'
+										: 'hidden'} border-surface-800 flex-col gap-4 border-t p-4 lg:contents"
+								>
+									<div class="flex flex-col gap-1.5 lg:order-1">
+										<label
+											class="text-surface-50 text-xs font-bold tracking-[0.16em] uppercase"
+											for="donor_name"
+										>
+											Name <span class="text-surface-300 normal-case">(optional)</span>
+										</label>
+										<input
+											id="donor_name"
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus:outline-none disabled:opacity-50 lg:py-3"
+											type="text"
+											autocomplete="name"
+											maxlength="120"
+											placeholder="Your name"
+											disabled={confirmingPayment || redirecting}
+											bind:value={donorName}
+										/>
+									</div>
+
+									<div class="flex flex-col gap-1.5 lg:order-3 lg:col-span-2">
+										<label
+											class="text-surface-50 text-xs font-bold tracking-[0.16em] uppercase"
+											for="donor_message"
+										>
+											Message <span class="text-surface-300 normal-case">(optional)</span>
+										</label>
+										<textarea
+											id="donor_message"
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+											rows="3"
+											maxlength="1000"
+											placeholder="Share what inspires you to give…"
+											disabled={confirmingPayment || redirecting}
+											bind:value={donorMessage}></textarea>
+									</div>
+
+									<!-- Anonymity checkbox -->
+									<label
+										class="flex cursor-pointer items-start gap-3 border-2 p-4 transition lg:order-4 lg:col-span-2 {requestAnonymity
+											? 'border-primary-500 bg-surface-950'
+											: 'border-surface-500 bg-surface-950 hover:border-primary-500'}"
+									>
+										<input
+											type="checkbox"
+											class="checkbox border-surface-400 bg-surface-950 checked:border-primary-500 mt-0.5 shrink-0"
+											disabled={confirmingPayment || redirecting}
+											bind:checked={requestAnonymity}
+										/>
+										<div class="flex flex-col gap-1">
+											<div
+												class="text-surface-50 flex items-center gap-2 text-sm font-black uppercase"
+											>
+												<IconEyeOff class="text-primary-500 h-4 w-4" />
+												Request anonymity from the recipient
+											</div>
+											<p class="text-surface-300 m-0 text-xs leading-relaxed">
+												Card and payment records may still contain identifying information; this
+												asks the recipient to keep your donation private.
+											</p>
+										</div>
+									</label>
 								</div>
-								<p class="text-surface-300 m-0 text-xs leading-relaxed">
-									Card and payment records may still contain identifying information; this asks the
-									recipient to keep your donation private.
-								</p>
 							</div>
-						</label>
+						</div>
 					</div>
 
 					<!-- Payment Element -->
-					<div class="border-surface-800 flex flex-col gap-3 border-t pt-6">
+					<div class="border-surface-800 flex flex-col gap-3 border-t pt-4 lg:pt-6">
 						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 							03 / Payment method
 						</p>
-						<div class="border-surface-700 bg-surface-900 min-h-24 border-2 p-4">
+						<div class="border-surface-700 bg-surface-900 min-h-24 border-2 p-3.5 lg:p-4">
 							<div bind:this={paymentElementHost}></div>
 							{#if !paymentFormReady}
 								<p class="text-surface-300 m-0 text-sm">
@@ -1141,10 +1191,10 @@
 					{/if}
 
 					<!-- Submit -->
-					<div class="sm: flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center">
+					<div class="flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center">
 						<button
 							type="submit"
-							class="group bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:text-surface-950 inline-flex items-center justify-center gap-3 px-8 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-50"
+							class="group bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-12 w-full items-center justify-center gap-3 px-8 py-3.5 text-base font-black tracking-wide uppercase transition disabled:opacity-50 sm:w-auto lg:py-4"
 							disabled={submitting || preparingPayment || redirecting}
 							onpointerdown={markSubmitPointerDown}
 							onmousedown={markSubmitPointerDown}
@@ -1172,6 +1222,14 @@
 							</p>
 						{/if}
 					</div>
+
+					{#if resolvedTaxNotice}
+						<p
+							class="border-surface-800 text-surface-300 m-0 border-t pt-4 text-xs leading-relaxed lg:hidden"
+						>
+							{resolvedTaxNotice}
+						</p>
+					{/if}
 				</form>
 			</div>
 		{/if}
