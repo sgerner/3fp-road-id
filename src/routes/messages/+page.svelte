@@ -21,6 +21,8 @@
 	/** @type {any} */
 	let replyTextarea = $state(null);
 	/** @type {any} */
+	let messageListElement = $state(null);
+	/** @type {any} */
 	let activeThreadButton = null;
 	let message = $state('');
 	let sending = $state(false);
@@ -63,6 +65,9 @@
 		})
 	);
 
+	const hasThreadsWorkspace = $derived(
+		Boolean(pageData.currentUser && !pageData.loadError && canManageSms && threads.length)
+	);
 	const selectedThread = $derived.by(() => {
 		if (!threads.length) return null;
 		return threads.find((thread) => thread.id === selectedThreadId) ?? threads[0];
@@ -297,13 +302,21 @@
 		replyTextarea?.focus();
 	}
 
+	function scrollMessagesToBottom() {
+		if (!messageListElement) return;
+		messageListElement.scrollTop = messageListElement.scrollHeight;
+	}
+
 	async function selectThread(id, trigger) {
 		selectedThreadId = id;
 		activeThreadButton = trigger;
 		mobileThreadOpen = true;
 		sendError = '';
 		await tick();
-		if (mobileBackButton?.getClientRects().length) mobileBackButton.focus();
+		scrollMessagesToBottom();
+		if (mobileBackButton?.getClientRects().length) {
+			mobileBackButton.focus({ preventScroll: true });
+		}
 	}
 
 	async function showConversations() {
@@ -380,7 +393,11 @@
 			}
 
 			message = '';
+			await tick();
+			scrollMessagesToBottom();
 			await refreshPageData();
+			await tick();
+			scrollMessagesToBottom();
 		} catch (error) {
 			sendError = error?.message || 'Unable to queue SMS.';
 		} finally {
@@ -396,9 +413,17 @@
 </svelte:head>
 
 <div
-	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-var(--app-header-height))] flex-col overflow-hidden"
+	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
+		hasThreadsWorkspace
+			? 'h-[calc(100dvh-var(--app-header-height))]'
+			: 'min-h-[calc(100dvh-var(--app-header-height))]'
+	}`}
 >
-	<header class="bg-surface-950 border-surface-800 border-b-2">
+	<header
+		class={`bg-surface-950 border-surface-800 shrink-0 border-b-2 ${
+			mobileThreadOpen && hasThreadsWorkspace ? 'hidden lg:block' : ''
+		}`}
+	>
 		<div class="px-6 py-6 sm:px-10 lg:px-14 lg:py-7">
 			<div
 				class="border-primary-500 flex flex-wrap items-center justify-between gap-4 border-l-4 pl-4 sm:pl-6"
@@ -554,19 +579,19 @@
 		</section>
 	{:else}
 		<div
-			class="bg-surface-950 grid min-h-[38rem] flex-1 lg:grid-cols-[minmax(19rem,0.36fr)_minmax(0,1fr)]"
+			class="bg-surface-950 grid min-h-0 flex-1 lg:grid-cols-[minmax(19rem,0.36fr)_minmax(0,1fr)]"
 		>
 			<aside
-				class={`${mobileThreadOpen ? 'hidden' : 'flex'} lg:border-surface-800 flex-col lg:flex lg:border-r-2`}
+				class={`${mobileThreadOpen ? 'hidden' : 'flex'} lg:border-surface-800 min-h-0 flex-col lg:flex lg:border-r-2`}
 				aria-label="SMS conversations"
 			>
 				<div
-					class="bg-secondary-500 text-surface-50 flex items-center justify-between gap-2 px-6 py-3.5 text-xs font-black tracking-[0.22em] uppercase"
+					class="bg-secondary-500 text-surface-50 flex shrink-0 items-center justify-between gap-2 px-6 py-3.5 text-xs font-black tracking-[0.22em] uppercase"
 				>
 					<span>Conversations</span>
 					<span class="tabular-nums opacity-85">{threads.length}</span>
 				</div>
-				<div class="divide-surface-800 flex flex-col divide-y">
+				<div class="divide-surface-800 flex min-h-0 flex-1 flex-col divide-y overflow-y-auto">
 					{#each threads as thread, index (thread.id)}
 						{@const active = selectedThread?.id === thread.id}
 						{@const role = participantRole(thread)}
@@ -662,7 +687,7 @@
 			</aside>
 
 			<section
-				class={`${mobileThreadOpen ? 'flex' : 'hidden'} min-h-[38rem] flex-col lg:flex`}
+				class={`${mobileThreadOpen ? 'flex' : 'hidden'} min-h-0 flex-col lg:flex`}
 				aria-label="Selected SMS conversation"
 			>
 				{#if selectedThread}
@@ -675,52 +700,53 @@
 						selectedThread.formatted_last_message_at
 					)}
 					<header
-						class="bg-surface-900 border-surface-800 flex flex-wrap items-center justify-between gap-4 border-b-2 px-6 py-4 sm:px-10"
+						class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 px-4 py-2 sm:gap-4 sm:px-10 sm:py-4"
 					>
-						<div class="flex min-w-0 items-center gap-4">
-							<button
-								type="button"
-								class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-3 py-2 text-xs font-black uppercase transition lg:hidden"
-								bind:this={mobileBackButton}
-								onclick={showConversations}
-							>
-								<IconArrowLeft class="h-4 w-4" aria-hidden="true" />
-								Conversations
-							</button>
-							<div class="min-w-0">
-								<div class="flex flex-wrap items-center gap-2.5">
-									<h2 class="text-surface-50! m-0 text-xl font-black uppercase sm:text-2xl">
-										{threadLabel(selectedThread)}
-									</h2>
-									<span
-										class={`px-2.5 py-0.5 text-[0.68rem] font-black tracking-[0.18em] uppercase ${
-											activeEligibilityBadge.tone === 'open'
-												? 'bg-primary-500 text-surface-950'
-												: activeEligibilityBadge.tone === 'danger'
-													? 'bg-tertiary-500 text-surface-950'
-													: activeEligibilityBadge.tone === 'warning'
-														? 'border-primary-500 bg-surface-950 text-primary-500 border-2'
-														: 'border-surface-500 bg-surface-950 text-surface-200 border-2'
-										}`}
-									>
-										{activeEligibilityBadge.label}
-									</span>
-								</div>
-								<p class="text-surface-300 m-0 mt-1 text-xs font-bold tracking-wide">
-									<span class="tabular-nums">{formattedPhone(selectedThread)}</span>
-									<span> · {activeRole}</span>
-									<span> · {contextTitle(selectedThread)}</span>
-									{#if activeTimestamp}
-										<span class="tabular-nums"> · {activeTimestamp}</span>
-									{/if}
-								</p>
+						<button
+							type="button"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 order-1 inline-flex min-h-11 items-center gap-1.5 border-2 px-2.5 py-2 text-[0.7rem] font-black uppercase transition sm:gap-2 sm:px-3 sm:text-xs lg:hidden"
+							bind:this={mobileBackButton}
+							onclick={showConversations}
+						>
+							<IconArrowLeft class="h-4 w-4" aria-hidden="true" />
+							Conversations
+						</button>
+
+						<div class="order-3 min-w-0 basis-full lg:order-2 lg:flex-1 lg:basis-auto">
+							<div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+								<h2 class="text-surface-50! m-0 text-lg font-black uppercase sm:text-2xl">
+									{threadLabel(selectedThread)}
+								</h2>
+								<span
+									class={`px-2 py-0.5 text-[0.68rem] font-black tracking-[0.18em] uppercase sm:px-2.5 ${
+										activeEligibilityBadge.tone === 'open'
+											? 'bg-primary-500 text-surface-950'
+											: activeEligibilityBadge.tone === 'danger'
+												? 'bg-tertiary-500 text-surface-950'
+												: activeEligibilityBadge.tone === 'warning'
+													? 'border-primary-500 bg-surface-950 text-primary-500 border-2'
+													: 'border-surface-500 bg-surface-950 text-surface-200 border-2'
+									}`}
+								>
+									{activeEligibilityBadge.label}
+								</span>
 							</div>
+							<p
+								class="text-surface-300 m-0 mt-0.5 text-[0.7rem] leading-tight font-bold tracking-wide sm:mt-1 sm:text-xs"
+							>
+								<span class="tabular-nums">{formattedPhone(selectedThread)}</span>
+								<span> · {activeRole}</span>
+								<span> · {contextTitle(selectedThread)}</span>
+								{#if activeTimestamp}
+									<span class="tabular-nums"> · {activeTimestamp}</span>
+								{/if}
+							</p>
 						</div>
 
 						{#if selectedThread.context_href}
 							<a
 								href={selectedThread.context_href}
-								class="border-surface-600 bg-surface-950 text-primary-500 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+								class="border-surface-600 bg-surface-950 text-primary-500 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 order-2 inline-flex min-h-11 items-center gap-1.5 border-2 px-2.5 py-2 text-[0.7rem] font-black tracking-normal uppercase transition hover:no-underline sm:gap-2 sm:px-3.5 sm:text-xs sm:tracking-wide lg:order-3"
 							>
 								{selectedThread.context_link_label || 'Open event'}
 								<IconArrowUpRight class="h-4 w-4" aria-hidden="true" />
@@ -728,7 +754,10 @@
 						{/if}
 					</header>
 
-					<div class="flex flex-1 flex-col gap-4 overflow-y-auto px-6 py-6 sm:px-10">
+					<div
+						bind:this={messageListElement}
+						class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-10 sm:py-6"
+					>
 						{#each selectedThread.messages ?? [] as sms, idx (sms.id ?? sms.outbox_id ?? idx)}
 							{@const msgTimestamp = formatLocalTimestamp(
 								sms.sent_at || sms.created_at,
@@ -789,7 +818,7 @@
 										<div class="mt-3">
 											<button
 												type="button"
-												class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
+												class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-1.5 border px-3 py-2 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
 												disabled={!canReplySelected}
 												onclick={() => restoreFailedMessage(sms)}
 											>
@@ -849,7 +878,7 @@
 					</div>
 
 					<form
-						class="bg-surface-900 border-surface-800 flex flex-col gap-4 border-t-2 px-6 py-5 sm:px-10"
+						class="bg-surface-900 border-surface-800 flex shrink-0 flex-col gap-1.5 border-t-2 px-4 py-2 sm:gap-4 sm:px-10 sm:py-5"
 						onsubmit={(event) => {
 							event.preventDefault();
 							sendMessage();
@@ -859,7 +888,7 @@
 							<div
 								id="sms-reply-blocked"
 								role="status"
-								class={`bg-surface-950 border-surface-700 border border-t-4 p-3.5 ${
+								class={`bg-surface-950 border-surface-700 border border-t-4 p-2 sm:p-3.5 ${
 									activeCallout.tone === 'danger'
 										? 'border-t-tertiary-500'
 										: activeCallout.tone === 'warning'
@@ -867,7 +896,9 @@
 											: 'border-t-surface-500'
 								}`}
 							>
-								<p class="text-surface-50 m-0 text-xs leading-relaxed sm:text-sm">
+								<p
+									class="text-surface-50 m-0 text-[0.7rem] leading-snug sm:text-sm sm:leading-relaxed"
+								>
 									<span
 										class={`mr-1.5 font-black tracking-[0.14em] uppercase ${
 											activeCallout.tone === 'danger'
@@ -883,13 +914,13 @@
 								</p>
 							</div>
 						{/if}
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<div class="flex flex-wrap items-center gap-2 text-xs">
+						<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 sm:gap-3">
+							<div class="flex flex-wrap items-center gap-1.5 text-[0.7rem] sm:gap-2 sm:text-xs">
 								<span class="text-primary-500 font-bold tracking-[0.22em] uppercase">
 									Reply category
 								</span>
 								<span
-									class="bg-surface-950 border-surface-700 text-surface-50 border px-2.5 py-1 font-black tracking-wide uppercase"
+									class="bg-surface-950 border-surface-700 text-surface-50 border px-2 py-0.5 font-black tracking-wide uppercase sm:px-2.5 sm:py-1"
 								>
 									{replyKindLabel}
 								</span>
@@ -897,7 +928,7 @@
 							<span
 								id="sms-reply-budget"
 								aria-live="polite"
-								class={`text-xs font-black tabular-nums ${
+								class={`text-[0.7rem] font-black tabular-nums sm:text-xs ${
 									smsBudget.overLimit ? 'text-tertiary-500' : 'text-surface-300'
 								}`}
 							>
@@ -920,7 +951,7 @@
 						<textarea
 							id="sms-reply"
 							bind:this={replyTextarea}
-							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-24 w-full border-2 p-3 text-sm focus:ring-0 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-16 w-full border-2 p-2 text-sm focus:ring-0 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-24 sm:p-3"
 							bind:value={message}
 							disabled={!canReplySelected || sending}
 							aria-invalid={smsBudget.overLimit}
@@ -930,8 +961,11 @@
 							placeholder={canReplySelected
 								? 'Write a plain-text reply…'
 								: activeCallout.placeholder}></textarea>
-						<div class="flex flex-wrap items-center justify-between gap-4">
-							<p id="sms-reply-help" class="text-surface-300 m-0 max-w-xl text-xs">
+						<div class="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+							<p
+								id="sms-reply-help"
+								class="text-surface-300 m-0 max-w-xl text-[0.7rem] leading-tight sm:text-xs"
+							>
 								No photos or files. Links must be to 3fp.org.
 								{#if smsBudget.footerIncluded}
 									Includes 23-character “Reply STOP to opt out.” footer.
@@ -940,7 +974,7 @@
 								{/if}
 							</p>
 							<button
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
+								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50 sm:px-6 sm:py-3 sm:text-sm"
 								type="submit"
 								disabled={!canReplySelected || sending || !message.trim() || smsBudget.overLimit}
 							>
