@@ -1710,14 +1710,14 @@
 
 			{#if hasPageMode && pageModeMeta}
 				<div
-					class="border-surface-800 bg-surface-950 flex shrink-0 border-b-2 px-2"
+					class="border-surface-800 bg-surface-950 flex shrink-0 border-b-2 px-2 pointer-coarse:gap-2"
 					role="group"
 					aria-label="Assistant mode"
 				>
 					<button
 						type="button"
 						aria-pressed={activeMode !== 'discover'}
-						class="rounded-none px-3 py-2 text-[11px] font-black tracking-[0.16em] uppercase transition {activeMode !==
+						class="rounded-none px-3 py-2 text-[11px] font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {activeMode !==
 						'discover'
 							? 'border-primary-500 text-primary-500 -mb-0.5 border-b-4'
 							: 'text-surface-300 hover:text-surface-50'}"
@@ -1728,7 +1728,7 @@
 					<button
 						type="button"
 						aria-pressed={activeMode === 'discover'}
-						class="rounded-none px-3 py-2 text-[11px] font-black tracking-[0.16em] uppercase transition {activeMode ===
+						class="rounded-none px-3 py-2 text-[11px] font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {activeMode ===
 						'discover'
 							? 'border-primary-500 text-primary-500 -mb-0.5 border-b-4'
 							: 'text-surface-300 hover:text-surface-50'}"
@@ -1751,7 +1751,7 @@
 							{#if pageConfig?.canUndoDraft}
 								<button
 									type="button"
-									class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition"
+									class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									onclick={() => handleUndoActiveDraft()}
 								>
 									<IconUndo2 class="h-3.5 w-3.5" />
@@ -1761,7 +1761,7 @@
 							{#if pageConfig?.canUndoSummary}
 								<button
 									type="button"
-									class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition"
+									class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 rounded-none border-2 px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									onclick={() => handleUndoActiveSummary()}
 								>
 									<IconUndo2 class="h-3.5 w-3.5" />
@@ -1874,7 +1874,7 @@
 													<li class="border-surface-800 border-b">
 														<a
 															href={`#${section.id}`}
-															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-2 px-2 py-2 font-bold transition hover:no-underline"
+															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-2 px-2 py-2 font-bold transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 															onclick={(event) => handleReportCitationClick(event, section.id)}
 														>
 															<span class="flex min-w-0 items-center gap-2">
@@ -1903,11 +1903,11 @@
 											<ul class="m-0 list-none space-y-1.5 p-0">
 												{#each entry.reportEvidence.sources as source}
 													<li
-														class="border-surface-800 bg-surface-900 flex flex-wrap items-center gap-1.5 border p-2"
+														class="border-surface-800 bg-surface-900 flex flex-wrap items-center gap-1.5 border p-2 pointer-coarse:gap-2"
 													>
 														<a
 															href={`#ref-${source.record}`}
-															class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 px-1.5 py-0.5 text-[11px] font-black uppercase hover:no-underline"
+															class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 px-1.5 py-0.5 text-[11px] font-black uppercase hover:no-underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
 															onclick={(event) =>
 																handleReportCitationClick(event, `ref-${source.record}`)}
 														>
@@ -1919,7 +1919,7 @@
 																href={source.url}
 																target="_blank"
 																rel="noopener noreferrer"
-																class="text-primary-500 hover:text-tertiary-500 ml-auto text-[11px] font-bold underline"
+																class="text-primary-500 hover:text-tertiary-500 ml-auto text-[11px] font-bold underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center"
 															>
 																Original source ↗
 															</a>
@@ -1952,14 +1952,16 @@
 														<a
 															href={template.pdfUrl}
 															download
-															class="text-primary-500 font-bold underline">PDF</a
+															class="text-primary-500 font-bold underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
+															>PDF</a
 														>
 													{/if}
 													{#if template.editableUrl}
 														<a
 															href={template.editableUrl}
 															download
-															class="text-primary-500 font-bold underline">PowerPoint</a
+															class="text-primary-500 font-bold underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
+															>PowerPoint</a
 														>
 													{/if}
 													{#if template.canvaTemplateUrl}
@@ -1967,7 +1969,8 @@
 															href={template.canvaTemplateUrl}
 															target="_blank"
 															rel="noopener noreferrer"
-															class="text-primary-500 font-bold underline">Canva ↗</a
+															class="text-primary-500 font-bold underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
+															>Canva ↗</a
 														>
 													{/if}
 												</div>
@@ -2008,14 +2011,14 @@
 											<div class="flex flex-wrap gap-2">
 												<button
 													type="button"
-													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-3 py-2 text-xs font-black tracking-wider uppercase transition"
+													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-3 py-2 text-xs font-black tracking-wider uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 													onclick={() => handleApplyProposal(entry.id, entry.proposal)}
 												>
 													Use this draft
 												</button>
 												<button
 													type="button"
-													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition"
+													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 													onclick={() => dismissProposal(entry.id)}
 												>
 													Keep current
@@ -2038,7 +2041,7 @@
 													{:else}
 														<button
 															type="button"
-															class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-2.5 py-1 text-[11px] font-black uppercase transition"
+															class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-2.5 py-1 text-[11px] font-black uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 															onclick={() => handleApplySummary(entry.id, entry.proposal)}
 														>
 															Use summary
@@ -2109,7 +2112,7 @@
 											<div class="flex flex-wrap gap-2">
 												<button
 													type="button"
-													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-3 py-2 text-xs font-black tracking-wider uppercase transition"
+													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 rounded-none px-3 py-2 text-xs font-black tracking-wider uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 													onclick={() => handleApplyProposal(entry.id, entry.proposal)}
 												>
 													{entry.proposal.kind === 'ride-draft'
@@ -2120,7 +2123,7 @@
 												</button>
 												<button
 													type="button"
-													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition"
+													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 													onclick={() => dismissProposal(entry.id)}
 												>
 													{entry.proposal.kind === 'group-site-draft'
@@ -2233,14 +2236,14 @@
 
 			{#if showStarterPrompts}
 				<div
-					class="border-surface-800 bg-surface-950 flex shrink-0 gap-1.5 overflow-x-auto border-t px-3 py-2"
+					class="border-surface-800 bg-surface-950 flex shrink-0 gap-1.5 overflow-x-auto border-t px-3 py-2 pointer-coarse:gap-2"
 					role="group"
 					aria-label="Starter prompts"
 				>
 					{#each starterPrompts as promptItem}
 						<button
 							type="button"
-							class="border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 shrink-0 rounded-none border px-2.5 py-1 text-[11px] font-bold transition disabled:opacity-50"
+							class="border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 shrink-0 rounded-none border px-2.5 py-1 text-[11px] font-bold transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							disabled={sending}
 							onclick={() => submitStarterPrompt(promptItem)}
 						>
@@ -2262,14 +2265,14 @@
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							{#if pageConfig?.canAskSavedArticle}
 								<div
-									class="flex flex-wrap items-center gap-1.5"
+									class="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-2"
 									role="group"
 									aria-label="Writing action"
 								>
 									<button
 										type="button"
 										aria-pressed={effectiveLearnComposerAction === 'write'}
-										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 {effectiveLearnComposerAction ===
+										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {effectiveLearnComposerAction ===
 										'write'
 											? 'border-primary-500 bg-surface-900 text-primary-500'
 											: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
@@ -2285,7 +2288,7 @@
 									<button
 										type="button"
 										aria-pressed={effectiveLearnComposerAction === 'ask'}
-										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 {effectiveLearnComposerAction ===
+										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {effectiveLearnComposerAction ===
 										'ask'
 											? 'border-primary-500 bg-surface-900 text-primary-500'
 											: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
@@ -2302,7 +2305,7 @@
 							{/if}
 							<button
 								type="button"
-								class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
+								class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								disabled={sending || !canPreviewLearnTakeaways}
 								aria-describedby={!canPreviewLearnTakeaways
 									? 'assistant-takeaways-hint'
@@ -2410,5 +2413,18 @@
 		color: inherit;
 		border-color: currentColor;
 		background: transparent;
+	}
+
+	@media (pointer: coarse) {
+		.assistant-lane-dialog :is(button, a) {
+			min-height: 2.75rem;
+			min-width: 2.75rem;
+		}
+
+		.assistant-lane-dialog .assistant-message-copy p a,
+		.assistant-lane-dialog .assistant-message-copy :global(a.assistant-link) {
+			min-height: auto;
+			min-width: auto;
+		}
 	}
 </style>

@@ -1802,6 +1802,342 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 	}
 });
 
+test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px spacing, inline link exemption, and desktop compactness', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const seededMessages = [
+		{
+			id: 'welcome',
+			role: 'assistant',
+			synthetic: true,
+			mode: 'safety-report',
+			content:
+				'Ask about cycling safety campaigns, or visit [Learn library](/learn) for more guides.'
+		},
+		{
+			id: 'msg-user-1',
+			role: 'user',
+			synthetic: false,
+			mode: 'safety-report',
+			content: 'Show evidence from [Learn](/learn) and templates.'
+		},
+		{
+			id: 'msg-assistant-evidence',
+			role: 'assistant',
+			synthetic: false,
+			mode: 'safety-report',
+			content: 'Bicycle light findings appear in [R42] and [Chapter 4].',
+			reportEvidence: {
+				sections: [
+					{ id: 'chapter-4', title: 'Passing behavior and visibility' },
+					{ id: 'chapter-5', title: 'Campaign messaging strategy' }
+				],
+				sources: [
+					{
+						record: 'R42',
+						title: 'Daytime running lights field trial',
+						url: 'https://example.org/r42'
+					}
+				]
+			},
+			templates: [
+				{
+					assetId: 'tpl-1',
+					title: 'Three-Foot Passing Yard Sign',
+					src: '/favicon.ico',
+					alt: 'Yard sign preview',
+					pdfUrl: '/templates/sign.pdf',
+					editableUrl: '/templates/sign.pptx',
+					canvaTemplateUrl: 'https://www.canva.com/design/example'
+				}
+			]
+		}
+	];
+
+	for (const vp of [
+		{ width: 375, height: 667 },
+		{ width: 390, height: 844 }
+	]) {
+		const context = await browser.newContext({
+			viewport: vp,
+			hasTouch: true,
+			isMobile: true
+		});
+		try {
+			// Pass 1: Fresh conversation (starter prompts visible alongside mode tabs)
+			const freshPage = await context.newPage();
+			await freshPage.goto(`${sharedHarness.origin}/__test/safety-report?assistant=1`, {
+				waitUntil: 'load'
+			});
+			await freshPage.waitForFunction(() => window.__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			await freshPage.click('.assistant-lane-root button');
+			await freshPage.waitForSelector('.assistant-lane-dialog');
+
+			const freshMetrics = await freshPage.evaluate(() => {
+				const coarseMatches = window.matchMedia('(pointer: coarse)').matches;
+				const dialog = document.querySelector('.assistant-lane-dialog');
+				if (!dialog) {
+					throw new Error('Expected .assistant-lane-dialog to be rendered');
+				}
+
+				const measure = (el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						tag: el.tagName.toLowerCase(),
+						text: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),
+						width: r.width,
+						height: r.height,
+						left: r.left,
+						right: r.right,
+						top: r.top,
+						bottom: r.bottom
+					};
+				};
+
+				const getHorizontalGaps = (els) => {
+					const rects = els.map((el) => el.getBoundingClientRect());
+					const gaps = [];
+					for (let i = 1; i < rects.length; i += 1) {
+						if (Math.abs(rects[i].top - rects[i - 1].top) < 8) {
+							gaps.push(rects[i].left - rects[i - 1].right);
+						}
+					}
+					return gaps;
+				};
+
+				const modeGroup = dialog.querySelector('[role="group"][aria-label="Assistant mode"]');
+				if (!modeGroup) {
+					throw new Error('Expected Assistant mode group to be rendered');
+				}
+				const modeTabs = [...modeGroup.querySelectorAll('button')].map(measure);
+				const modeTabGaps = getHorizontalGaps([...modeGroup.querySelectorAll('button')]);
+				const modeGroupOverflow = modeGroup.scrollWidth - modeGroup.clientWidth;
+
+				const starterGroup = dialog.querySelector('[role="group"][aria-label="Starter prompts"]');
+				if (!starterGroup) {
+					throw new Error('Expected Starter prompts group to be rendered');
+				}
+				const starterChips = [...starterGroup.querySelectorAll('button')].map(measure);
+				const starterChipGaps = getHorizontalGaps([...starterGroup.querySelectorAll('button')]);
+
+				return {
+					coarseMatches,
+					modeTabs,
+					modeTabGaps,
+					modeGroupOverflow,
+					starterChips,
+					starterChipGaps
+				};
+			});
+
+			assert.equal(
+				freshMetrics.coarseMatches,
+				true,
+				`Expected (pointer: coarse) to match at ${vp.width}x${vp.height}`
+			);
+			assert.equal(freshMetrics.modeTabs.length, 2, 'Expected 2 mode switcher tabs');
+			for (const tab of freshMetrics.modeTabs) {
+				assert.ok(
+					tab.height >= 43.5 && tab.width >= 43.5,
+					`Expected mode tab "${tab.text}" >= 44x44px at ${vp.width}x${vp.height}, got ${tab.width.toFixed(1)}x${tab.height.toFixed(1)}`
+				);
+			}
+			for (const gap of freshMetrics.modeTabGaps) {
+				assert.ok(
+					gap >= 7.5,
+					`Expected mode tab gap >= 8px at ${vp.width}x${vp.height}, got ${gap.toFixed(1)}px`
+				);
+			}
+			assert.ok(
+				freshMetrics.modeGroupOverflow <= 1,
+				`Expected no horizontal overflow in mode tab bar at ${vp.width}x${vp.height}, got ${freshMetrics.modeGroupOverflow}px`
+			);
+
+			assert.ok(freshMetrics.starterChips.length >= 2, 'Expected starter prompt chips');
+			const firstChipTop = freshMetrics.starterChips[0].top;
+			for (const chip of freshMetrics.starterChips) {
+				assert.ok(
+					chip.height >= 43.5 && chip.width >= 43.5,
+					`Expected starter chip "${chip.text}" >= 44x44px at ${vp.width}x${vp.height}, got ${chip.width.toFixed(1)}x${chip.height.toFixed(1)}`
+				);
+				assert.ok(
+					Math.abs(chip.top - firstChipTop) < 2,
+					`Expected single-row starter prompts at ${vp.width}x${vp.height}`
+				);
+			}
+			for (const gap of freshMetrics.starterChipGaps) {
+				assert.ok(
+					gap >= 7.5,
+					`Expected starter chip gap >= 8px at ${vp.width}x${vp.height}, got ${gap.toFixed(1)}px`
+				);
+			}
+			await freshPage.close();
+
+			// Pass 2: Seeded conversation (evidence links, templates, proposals, inline citations/links)
+			const page = await context.newPage();
+			await page.addInitScript((messagesJson) => {
+				window.localStorage.setItem('3fp-assistant-chat-guest:safety-report', messagesJson);
+			}, JSON.stringify(seededMessages));
+
+			await page.goto(`${sharedHarness.origin}/__test/safety-report?assistant=1`, {
+				waitUntil: 'load'
+			});
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+			await page.click('.assistant-lane-root button');
+			await page.waitForSelector('.assistant-lane-dialog');
+
+			const metrics = await page.evaluate(() => {
+				const dialog = document.querySelector('.assistant-lane-dialog');
+				if (!dialog) {
+					throw new Error('Expected .assistant-lane-dialog to be rendered');
+				}
+
+				const measure = (el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						tag: el.tagName.toLowerCase(),
+						text: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),
+						width: r.width,
+						height: r.height,
+						left: r.left,
+						right: r.right,
+						top: r.top,
+						bottom: r.bottom
+					};
+				};
+
+				const inlineCitations = [...dialog.querySelectorAll('.assistant-message-copy p a')].map(
+					measure
+				);
+				const inlineProseLinks = [
+					...dialog.querySelectorAll('.assistant-message-copy a.assistant-link')
+				].map(measure);
+
+				const allStandaloneControls = [...dialog.querySelectorAll('button, a[href]')]
+					.filter((el) => !el.closest('.assistant-message-copy'))
+					.map(measure);
+
+				const getHorizontalGaps = (els) => {
+					const rects = els.map((el) => el.getBoundingClientRect());
+					const gaps = [];
+					for (let i = 1; i < rects.length; i += 1) {
+						if (Math.abs(rects[i].top - rects[i - 1].top) < 8) {
+							gaps.push(rects[i].left - rects[i - 1].right);
+						}
+					}
+					return gaps;
+				};
+
+				const proposalActionGroups = [...dialog.querySelectorAll('.flex.flex-wrap.gap-2')]
+					.filter((group) => group.querySelectorAll('button, a[href]').length >= 2)
+					.map((group) => getHorizontalGaps([...group.querySelectorAll('button, a[href]')]));
+
+				const chatBody = dialog.querySelector('.overflow-y-auto');
+				const chatBodyOverflow = chatBody ? chatBody.scrollWidth - chatBody.clientWidth : 0;
+
+				return {
+					inlineCitations,
+					inlineProseLinks,
+					allStandaloneControls,
+					proposalActionGroups,
+					chatBodyOverflow
+				};
+			});
+
+			assert.ok(
+				metrics.allStandaloneControls.length >= 12,
+				`Expected at least 12 standalone controls in seeded drawer, got ${metrics.allStandaloneControls.length}`
+			);
+			for (const ctrl of metrics.allStandaloneControls) {
+				assert.ok(
+					ctrl.height >= 43.5 && ctrl.width >= 43.5,
+					`Expected standalone ${ctrl.tag} "${ctrl.text}" >= 44x44px at ${vp.width}x${vp.height}, got ${ctrl.width.toFixed(1)}x${ctrl.height.toFixed(1)}`
+				);
+			}
+
+			for (const gaps of metrics.proposalActionGroups) {
+				for (const gap of gaps) {
+					assert.ok(
+						gap >= 7.5,
+						`Expected adjacent control gap >= 8px at ${vp.width}x${vp.height}, got ${gap.toFixed(1)}px`
+					);
+				}
+			}
+
+			// Inline prose links and inline citations must stay compact (< 44px tall)
+			assert.ok(metrics.inlineCitations.length >= 1, 'Expected inline safety-report citations');
+			for (const citation of metrics.inlineCitations) {
+				assert.ok(
+					citation.height < 36,
+					`Expected inline citation "${citation.text}" to stay compact (<36px), got ${citation.height.toFixed(1)}px`
+				);
+			}
+			assert.ok(metrics.inlineProseLinks.length >= 1, 'Expected inline .assistant-link prose link');
+			for (const link of metrics.inlineProseLinks) {
+				assert.ok(
+					link.height < 36,
+					`Expected inline prose link "${link.text}" to stay compact (<36px), got ${link.height.toFixed(1)}px`
+				);
+			}
+
+			// Zero horizontal overflow outside the starter prompts strip
+			assert.ok(
+				metrics.chatBodyOverflow <= 1,
+				`Expected no horizontal overflow in chat body at ${vp.width}x${vp.height}, got ${metrics.chatBodyOverflow}px`
+			);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// Desktop fine-pointer check: ensure desktop dimensions remain compact (< 44px)
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+	try {
+		const page = await desktopContext.newPage();
+		await page.goto(`${sharedHarness.origin}/__test/safety-report?assistant=1`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+		await page.click('.assistant-lane-root button');
+		await page.waitForSelector('.assistant-lane-dialog');
+
+		const desktopMetrics = await page.evaluate(() => {
+			const fineMatches = window.matchMedia('(pointer: fine)').matches;
+			const dialog = document.querySelector('.assistant-lane-dialog');
+			if (!dialog) {
+				throw new Error('Expected .assistant-lane-dialog to be rendered');
+			}
+			const modeTabs = [
+				...dialog.querySelectorAll('[role="group"][aria-label="Assistant mode"] button')
+			].map((el) => el.getBoundingClientRect().height);
+			const starterChips = [
+				...dialog.querySelectorAll('[role="group"][aria-label="Starter prompts"] button')
+			].map((el) => el.getBoundingClientRect().height);
+			return { fineMatches, modeTabs, starterChips };
+		});
+
+		assert.equal(desktopMetrics.fineMatches, true, 'Expected (pointer: fine) on desktop');
+		for (const h of desktopMetrics.modeTabs) {
+			assert.ok(h < 42, `Expected desktop mode tab to stay compact (<42px), got ${h.toFixed(1)}px`);
+		}
+		for (const h of desktopMetrics.starterChips) {
+			assert.ok(
+				h < 36,
+				`Expected desktop starter chip to stay compact (<36px), got ${h.toFixed(1)}px`
+			);
+		}
+	} finally {
+		await desktopContext.close();
+	}
+});
+
 test('Playwright verifies keyboard-focusable scroll regions, focus-visible outlines, arrow-key scrolling, and desktop cleanup on safety report', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
