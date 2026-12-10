@@ -35,11 +35,11 @@ import {
 } from './rideReadProjection.js';
 import { expandRegionCandidates, normalizeCountryCode } from './visitorLocation.js';
 
-export { containsWholeWord as containsRideWholeWord, extractRideCityText, extractRideRegionText };
+export { containsWholeWord as containsRideWholeWord };
 
-export const CALENDAR_OCCURRENCES_PAGE_SIZE = 1000;
-export const RIDE_DIRECTORY_PAGE_SIZE = 24;
-export const CANONICAL_RIDE_DIFFICULTY_LEVELS = [
+const CALENDAR_OCCURRENCES_PAGE_SIZE = 1000;
+const RIDE_DIRECTORY_PAGE_SIZE = 24;
+const CANONICAL_RIDE_DIFFICULTY_LEVELS = [
 	'Beginner',
 	'Casual',
 	'Challenging',
