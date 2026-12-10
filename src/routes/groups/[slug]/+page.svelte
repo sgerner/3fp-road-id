@@ -21,6 +21,10 @@
 	import GroupAssetShowcase from '#lib/components/groups/GroupAssetShowcase.svelte';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import {
+		buildInstagramPostLabel,
+		buildInstagramPostLinkLabel
+	} from '#lib/groups/cardLinkLabels.js';
+	import {
 		buildContactLinks,
 		resolveGroupCoverAlt,
 		selectPrimaryCta,
@@ -240,9 +244,15 @@
 	}
 
 	const contactLinks = $derived(buildContactLinks(data.group));
-	const connectedInstagram = $derived(instagramFeed?.connectedInstagram ?? null);
+	const rawPageData = $derived(/** @type {Record<string, any>} */ (data ?? {}));
+	const activeInstagramFeed = $derived(instagramFeed ?? rawPageData.instagramFeed ?? null);
+	const connectedInstagram = $derived(activeInstagramFeed?.connectedInstagram ?? null);
 	const instagramPosts = $derived(
-		Array.isArray(instagramFeed?.instagramPosts) ? instagramFeed.instagramPosts.slice(0, 3) : []
+		Array.isArray(activeInstagramFeed?.instagramPosts)
+			? activeInstagramFeed.instagramPosts.slice(0, 3)
+			: Array.isArray(rawPageData.instagramPosts)
+				? rawPageData.instagramPosts.slice(0, 3)
+				: []
 	);
 	const groupNewsPosts = $derived(
 		Array.isArray(data.group_news_posts) ? data.group_news_posts.slice(0, 3) : []
@@ -251,7 +261,9 @@
 		Array.isArray(data.accounting_public_reports) ? data.accounting_public_reports.slice(0, 3) : []
 	);
 	const latestAccountingReport = $derived(accountingReports[0] ?? null);
-	const instagramPostsSource = $derived(instagramFeed?.instagramPostsSource || 'none');
+	const instagramPostsSource = $derived(
+		activeInstagramFeed?.instagramPostsSource || rawPageData.instagramPostsSource || 'none'
+	);
 	const connectedInstagramLabel = $derived(
 		connectedInstagram?.username
 			? `@${connectedInstagram.username}`
@@ -2006,49 +2018,58 @@
 
 				{#if instagramPosts.length > 0}
 					<div class="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3">
-						{#each instagramPosts as post (post.id)}
+						{#each instagramPosts as post, index (post.id ?? post.permalink ?? index)}
 							{@const postMediaSrc = instagramMediaUrl(post)}
+							{@const postLabel = buildInstagramPostLabel(post, index)}
 							<article
 								class="border-surface-800 bg-surface-900 group flex flex-col justify-between border-2"
 							>
-								<a
-									href={post.permalink}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="group/media border-surface-800 focus-visible:outline-primary-500 relative block aspect-square w-full overflow-hidden border-b-2 bg-black focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-								>
-									{#if instagramHasInlineMedia(post)}
-										<img
-											src={postMediaSrc}
-											alt="Instagram post"
-											loading="lazy"
-											class="h-full w-full object-cover"
-											use:watchImageError={() => markImageFailed(postMediaSrc)}
-										/>
-									{:else if post.embed_url}
+								{#if !instagramHasInlineMedia(post) && post.embed_url}
+									<div
+										class="border-surface-800 relative block aspect-square w-full overflow-hidden border-b-2 bg-black"
+									>
 										<iframe
 											src={post.embed_url}
-											title="Instagram post"
+											title={postLabel}
 											loading="lazy"
 											referrerpolicy="strict-origin-when-cross-origin"
 											allowtransparency={true}
 											class="h-full w-full border-0"
 										></iframe>
-									{:else}
-										<div
-											class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+									</div>
+								{:else}
+									<a
+										href={post.permalink}
+										target="_blank"
+										rel="noopener noreferrer"
+										aria-label={buildInstagramPostLinkLabel('View on Instagram', post, index)}
+										class="group/media border-surface-800 focus-visible:outline-primary-500 relative block aspect-square w-full overflow-hidden border-b-2 bg-black focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+									>
+										{#if instagramHasInlineMedia(post)}
+											<img
+												src={postMediaSrc}
+												alt=""
+												loading="lazy"
+												class="h-full w-full object-cover"
+												use:watchImageError={() => markImageFailed(postMediaSrc)}
+											/>
+										{:else}
+											<div
+												class="bg-surface-900 text-primary-500 flex h-full w-full items-center justify-center"
+												aria-hidden="true"
+											>
+												<BrandInstagram class="h-10 w-10" />
+											</div>
+										{/if}
+										<span
+											class="bg-surface-950/90 text-surface-50 border-surface-50/30 group-hover/media:border-primary-500 group-focus-visible/media:border-primary-500 pointer-events-none absolute right-2 bottom-2 z-10 inline-flex items-center gap-1.5 border px-2.5 py-1 text-[0.7rem] font-black tracking-wide uppercase transition"
 											aria-hidden="true"
 										>
-											<BrandInstagram class="h-10 w-10" />
-										</div>
-									{/if}
-									<span
-										class="bg-surface-950/90 text-surface-50 border-surface-50/30 group-hover/media:border-primary-500 group-focus-visible/media:border-primary-500 pointer-events-none absolute right-2 bottom-2 z-10 inline-flex items-center gap-1.5 border px-2.5 py-1 text-[0.7rem] font-black tracking-wide uppercase transition"
-									>
-										<BrandInstagram class="text-primary-500 h-3.5 w-3.5 shrink-0" />
-										View on Instagram
-									</span>
-								</a>
+											<BrandInstagram class="text-primary-500 h-3.5 w-3.5 shrink-0" />
+											View on Instagram
+										</span>
+									</a>
+								{/if}
 
 								<div class="flex flex-1 flex-col justify-between gap-4 p-4">
 									<p class="text-surface-200 m-0 line-clamp-2 text-xs leading-relaxed">
@@ -2064,9 +2085,10 @@
 											href={post.permalink}
 											target="_blank"
 											rel="noopener noreferrer"
+											aria-label={buildInstagramPostLinkLabel('Open', post, index)}
 											class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-end gap-1 font-black"
 										>
-											Open <IconArrowRight class="h-3.5 w-3.5" />
+											Open <IconArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</a>
 									</div>
 								</div>

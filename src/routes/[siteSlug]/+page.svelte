@@ -19,6 +19,7 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
+	import { buildInstagramPostLabel } from '#lib/groups/cardLinkLabels.js';
 	import {
 		CONTACT_ICON_MAP,
 		formatContactValue,
@@ -1888,18 +1889,19 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 						<div class="instagram-preview-section">
 							<p class="instagram-preview-label">Recent on Instagram</p>
 							<div class="instagram-grid">
-								{#each instagramPosts as post}
+								{#each instagramPosts as post, index (post.id ?? post.permalink ?? index)}
 									<a
 										href={post.permalink}
 										target="_blank"
 										rel="noopener noreferrer"
 										class="instagram-preview-item"
+										aria-label={buildInstagramPostLabel(post, index)}
 									>
 										{#if post.media_url}
 											<img
 												src={LAZY_IMAGE_PLACEHOLDER}
 												data-src={optimizedImageUrl(post.media_url, { width: 640, quality: 60 })}
-												alt="Instagram post"
+												alt=""
 												loading="lazy"
 												decoding="async"
 												use:lazyImage
@@ -1907,7 +1909,7 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 											<noscript>
 												<img
 													src={optimizedImageUrl(post.media_url, { width: 640, quality: 60 })}
-													alt="Instagram post"
+													alt=""
 												/>
 											</noscript>
 											<div class="instagram-preview-overlay" aria-hidden="true">
