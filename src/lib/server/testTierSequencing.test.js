@@ -874,9 +874,9 @@ test('package.json, with-webhook-test-server.mjs, docs/development/checks.md, an
 		);
 	}
 
-	// tests gate job: runs always() after [tests-unit, tests-browser, tests-db] and gates deploy-farin.
+	// tests gate job: runs when !cancelled() after [tests-unit, tests-browser, tests-db] and gates deploy-farin.
 	assert.match(testsGateJob, /^ {4}needs: \[tests-unit, tests-browser, tests-db\]\s*$/m);
-	assert.match(testsGateJob, /^ {4}if: always\(\)\s*$/m);
+	assert.match(testsGateJob, /^ {4}if: \$\{\{ !cancelled\(\) \}\}\s*$/m);
 	assert.doesNotMatch(
 		testsGateJob,
 		/\b(?:ACCOUNTING_TEST_DATABASE_URL|SUPABASE_DB_URL)\b/,

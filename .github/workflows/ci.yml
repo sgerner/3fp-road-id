@@ -530,7 +530,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [tests-unit, tests-browser, tests-db]
-    if: always()
+    if: ${{ !cancelled() }}
     steps:
       - name: Verify all test tiers succeeded
         env:
