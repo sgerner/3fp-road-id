@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
 		THREE_FEET_LAWS,
@@ -299,19 +300,26 @@
 	}
 
 	/**
-	 * Focuses and isolates a single jurisdiction with a shareable `?state=XX#slug` URL.
+	 * Builds the canonical absolute `?state=XX#slug` permalink for a jurisdiction.
 	 *
 	 * @param {Record<string, any>} law
-	 * @param {MouseEvent} [event]
+	 * @returns {string}
 	 */
-	async function isolateJurisdiction(law, event) {
-		event?.preventDefault();
-		lawQuery = law.stateCode;
-		lawFilter = 'all';
-		expandedSlug = law.slug;
-		openSlugs = [law.slug];
-		syncUrlState({ query: law.stateCode, filter: 'all', slug: law.slug });
-		await scrollJurisdictionIntoView(law.slug, { focusSummary: true });
+	function buildJurisdictionPermalink(law) {
+		const origin =
+			(typeof window !== 'undefined' && window.location?.origin) ||
+			data?.siteOrigin ||
+			page.url.origin;
+		const baseUrl = buildAbsoluteUrl(origin, '/learn/safe-passing-laws');
+		return applyLawDirectoryUrlState(
+			baseUrl,
+			{
+				query: law.stateCode,
+				filter: 'all',
+				expandedSlug: law.slug
+			},
+			THREE_FEET_LAWS
+		).toString();
 	}
 
 	async function applyLocationFromBrowser() {
@@ -671,13 +679,15 @@
 										<IconExternalLink class="h-4 w-4 shrink-0" />
 									</a>
 
-									<a
-										href={`?state=${law.stateCode}#${law.slug}`}
-										onclick={(event) => isolateJurisdiction(law, event)}
-										class="border-surface-500 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-bold tracking-[0.14em] uppercase transition hover:no-underline"
-									>
-										<span>Share {law.stateCode} link</span>
-									</a>
+									<CopyStatusButton
+										value={() => buildJurisdictionPermalink(law)}
+										label={`Copy ${law.stateCode} link`}
+										copiedLabel="Copied link"
+										ariaLabel={`Copy ${law.state} safe-passing law link`}
+										successMessage={`Copied ${law.state} safe-passing law link to clipboard.`}
+										iconClass="h-4 w-4 shrink-0"
+										class="border-surface-500 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-bold tracking-[0.14em] uppercase transition"
+									/>
 								</div>
 							</div>
 						</details>

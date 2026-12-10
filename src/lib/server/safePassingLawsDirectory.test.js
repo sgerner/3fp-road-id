@@ -2266,7 +2266,181 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 					'/learn/safe-passing-laws?filter=higher-standard'
 				);
 
-				// 5. Microsite /3feetplease/laws supports 4ft+ filter and resets openLawSlugs on Clear law search and Show all states
+				// 5. Row CopyStatusButton copies canonical ?state=XX#slug URL and announces feedback on full and isolated views, and handles clipboard errors
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLawsRoute');
+						await fn(payload);
+						/** @type {string[]} */
+						const copiedValues = [];
+						Reflect.set(globalThis, '__copiedValues', copiedValues);
+						Object.defineProperty(navigator, 'clipboard', {
+							configurable: true,
+							value: {
+								/** @param {string} text */
+								writeText: async (text) => {
+									copiedValues.push(text);
+								}
+							}
+						});
+					},
+					{ href: '/learn/safe-passing-laws', data: pageFixtureData }
+				);
+
+				await page.locator('#utah summary').click();
+				const fullViewShareAnchors = await page
+					.locator('#utah a', { hasText: /Share UT link/i })
+					.count();
+				assert.equal(fullViewShareAnchors, 0, 'legacy Share UT link anchor is removed');
+
+				const fullViewCopyBtn = page.locator('#utah button[data-copy-state]');
+				assert.match(await fullViewCopyBtn.innerText(), /^Copy UT link/i);
+				await fullViewCopyBtn.click();
+				await page.waitForFunction(
+					() =>
+						document
+							.querySelector('#utah button[data-copy-state]')
+							?.getAttribute('data-copy-state') === 'copied' &&
+						(
+							document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+						).includes('Copied Utah safe-passing law link to clipboard.'),
+					null,
+					{ timeout: 5_000 }
+				);
+				const fullViewCopyResult = await page.evaluate(() => ({
+					copiedValues: [...(Reflect.get(globalThis, '__copiedValues') || [])],
+					buttonState: document
+						.querySelector('#utah button[data-copy-state]')
+						?.getAttribute('data-copy-state'),
+					buttonText: (
+						document.querySelector('#utah button[data-copy-state]')?.textContent || ''
+					).trim(),
+					statusText: (
+						document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+					).trim(),
+					totalRows: document.querySelectorAll('#laws-directory details[id]').length,
+					pathnameAndSearch:
+						window.location.pathname + window.location.search + window.location.hash
+				}));
+				assert.deepEqual(fullViewCopyResult.copiedValues, [
+					`${origin}/learn/safe-passing-laws?state=UT#utah`
+				]);
+				assert.equal(fullViewCopyResult.buttonState, 'copied');
+				assert.match(fullViewCopyResult.buttonText, /^Copied link/i);
+				assert.equal(
+					fullViewCopyResult.statusText,
+					'Copied Utah safe-passing law link to clipboard.'
+				);
+				assert.equal(fullViewCopyResult.totalRows, 51, 'copying does not isolate or filter rows');
+				assert.equal(fullViewCopyResult.pathnameAndSearch, '/learn/safe-passing-laws#utah');
+
+				// Isolated ?state=UT#utah view copies link without changing filters or moving focus
+				await page.evaluate(
+					async (payload) => {
+						const fn = Reflect.get(globalThis, '__mountLawsRoute');
+						await fn(payload);
+						/** @type {string[]} */
+						const copiedValues = [];
+						Reflect.set(globalThis, '__copiedValues', copiedValues);
+						Object.defineProperty(navigator, 'clipboard', {
+							configurable: true,
+							value: {
+								/** @param {string} text */
+								writeText: async (text) => {
+									copiedValues.push(text);
+								}
+							}
+						});
+					},
+					{ href: '/learn/safe-passing-laws?state=UT#utah', data: pageFixtureData }
+				);
+
+				const isolatedCopyBtn = page.locator('#utah button[data-copy-state]');
+				await isolatedCopyBtn.click();
+				await page.waitForFunction(
+					() =>
+						document
+							.querySelector('#utah button[data-copy-state]')
+							?.getAttribute('data-copy-state') === 'copied' &&
+						(
+							document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+						).includes('Copied Utah safe-passing law link to clipboard.'),
+					null,
+					{ timeout: 5_000 }
+				);
+				const isolatedCopyResult = await page.evaluate(() => {
+					const btn = document.querySelector('#utah button[data-copy-state]');
+					const details = Array.from(document.querySelectorAll('#laws-directory details[id]'));
+					return {
+						copiedValues: [...(Reflect.get(globalThis, '__copiedValues') || [])],
+						buttonState: btn?.getAttribute('data-copy-state'),
+						buttonText: (btn?.textContent || '').trim(),
+						statusText: (
+							document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+						).trim(),
+						focusRemainsOnButton: document.activeElement === btn,
+						totalRows: details.length,
+						openIds: details.filter((el) => el.hasAttribute('open')).map((el) => el.id),
+						pathnameAndSearch:
+							window.location.pathname + window.location.search + window.location.hash
+					};
+				});
+				assert.deepEqual(isolatedCopyResult.copiedValues, [
+					`${origin}/learn/safe-passing-laws?state=UT#utah`
+				]);
+				assert.equal(isolatedCopyResult.buttonState, 'copied');
+				assert.match(isolatedCopyResult.buttonText, /^Copied link/i);
+				assert.equal(
+					isolatedCopyResult.statusText,
+					'Copied Utah safe-passing law link to clipboard.'
+				);
+				assert.equal(isolatedCopyResult.focusRemainsOnButton, true);
+				assert.equal(isolatedCopyResult.totalRows, 1);
+				assert.deepEqual(isolatedCopyResult.openIds, ['utah']);
+				assert.equal(
+					isolatedCopyResult.pathnameAndSearch,
+					'/learn/safe-passing-laws?state=UT#utah'
+				);
+
+				// Clipboard rejection switches button to error state and announces failure politely
+				await page.evaluate(() => {
+					Object.defineProperty(navigator, 'clipboard', {
+						configurable: true,
+						value: {
+							writeText: async () => {
+								throw new Error('Clipboard blocked');
+							}
+						}
+					});
+				});
+				await isolatedCopyBtn.click();
+				await page.waitForFunction(
+					() =>
+						document
+							.querySelector('#utah button[data-copy-state]')
+							?.getAttribute('data-copy-state') === 'error' &&
+						(
+							document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+						).includes('Unable to copy to clipboard.'),
+					null,
+					{ timeout: 5_000 }
+				);
+				const errorCopyResult = await page.evaluate(() => ({
+					buttonState: document
+						.querySelector('#utah button[data-copy-state]')
+						?.getAttribute('data-copy-state'),
+					buttonText: (
+						document.querySelector('#utah button[data-copy-state]')?.textContent || ''
+					).trim(),
+					statusText: (
+						document.querySelector('#utah [role="status"][aria-live="polite"]')?.textContent || ''
+					).trim()
+				}));
+				assert.equal(errorCopyResult.buttonState, 'error');
+				assert.match(errorCopyResult.buttonText, /^Copy failed/i);
+				assert.equal(errorCopyResult.statusText, 'Unable to copy to clipboard.');
+
+				// 6. Microsite /3feetplease/laws supports 4ft+ filter and resets openLawSlugs on Clear law search and Show all states
 				const micrositeConfig = buildThreeFeetPleaseSite({
 					group: { slug: '3-feet-please', name: '3 Feet Please' }
 				});
