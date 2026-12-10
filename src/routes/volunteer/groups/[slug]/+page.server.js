@@ -11,6 +11,7 @@ export const load = async (event) => {
 	const groupCols = [
 		'id',
 		'slug',
+		'microsite_slug',
 		'is_published',
 		'name',
 		'tagline',
