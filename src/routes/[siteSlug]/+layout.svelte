@@ -498,7 +498,7 @@
 			<div
 				class="microsite-nav microsite-nav--floating mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 md:px-6"
 			>
-				<a href={homeHref} class="microsite-mark flex min-w-0 items-center gap-3">
+				<a href={homeHref} class="microsite-mark flex min-h-11 min-w-0 items-center gap-3">
 					{#if showNavbarLogo}
 						<img
 							src={logoImageHref}

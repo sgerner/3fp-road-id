@@ -100,7 +100,7 @@
 		/>
 	{/if}
 	<p class="footer-powered">
-		{clubName} is part of the 3fp.org community.
+		<span class="footer-powered-text">{clubName} is part of the 3fp.org community.</span>
 		{#if !isFlagshipSite}
 			{#if directoryProfileHref}
 				<a href={directoryProfileHref} class="footer-brand">View directory profile</a>
@@ -304,6 +304,11 @@
 	}
 
 	.footer-powered {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		column-gap: 0.25rem;
 		min-width: 0;
 		margin: 0;
 		color: #425664;
@@ -313,12 +318,25 @@
 		overflow-wrap: anywhere;
 	}
 
+	.footer-powered-text {
+		min-width: 0;
+		max-width: 100%;
+		overflow-wrap: anywhere;
+	}
+
 	:global([data-color-mode='dark']) .footer-powered {
 		color: #c2d1d9;
 	}
 
 	.footer-brand {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
+		max-width: 100%;
+		padding-inline: 0.25rem;
 		color: color-mix(in oklab, var(--color-primary-700, #155e75) 38%, #0b2533 62%);
+		overflow-wrap: anywhere;
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
