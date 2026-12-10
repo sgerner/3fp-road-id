@@ -53,6 +53,17 @@
 	const ctaIcons = CTA_ICON_MAP;
 	const contactIconByKey = CONTACT_ICON_MAP;
 	const IconComp = $derived(primaryCta ? ctaIcons[primaryCta.key] || IconLink : IconLink);
+	const isExternalPrimaryCta = $derived(
+		Boolean(primaryCta?.href && /^https?:/i.test(primaryCta.href))
+	);
+	const primaryCtaTarget = $derived(
+		primaryCta?.key === 'email' || primaryCta?.key === 'phone'
+			? '_self'
+			: isExternalPrimaryCta
+				? '_blank'
+				: undefined
+	);
+	const primaryCtaRel = $derived(isExternalPrimaryCta ? 'noopener noreferrer' : undefined);
 	const distinctCoverSource = $derived(resolveDistinctGroupCoverUrl(group));
 	const rawCoverImage = $derived(
 		distinctCoverSource
@@ -165,10 +176,8 @@
 				{:else if primaryCta}
 					<a
 						href={primaryCta.href}
-						target={primaryCta.key === 'email' || primaryCta.key === 'phone' ? '_self' : '_blank'}
-						rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
-							? undefined
-							: 'noopener noreferrer'}
+						target={primaryCtaTarget}
+						rel={primaryCtaRel}
 						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase hover:no-underline motion-safe:transition"
 					>
 						{#if primaryCta.key !== 'custom'}

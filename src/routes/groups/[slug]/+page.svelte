@@ -264,6 +264,17 @@
 	let aboutExpanded = $state(false);
 
 	const primaryCta = $derived(selectPrimaryCta(data.group, contactLinks));
+	const isExternalPrimaryCta = $derived(
+		Boolean(primaryCta?.href && /^https?:/i.test(primaryCta.href))
+	);
+	const primaryCtaTarget = $derived(
+		primaryCta?.key === 'email' || primaryCta?.key === 'phone'
+			? '_self'
+			: isExternalPrimaryCta
+				? '_blank'
+				: undefined
+	);
+	const primaryCtaRel = $derived(isExternalPrimaryCta ? 'noopener noreferrer' : undefined);
 	const ctaIcons = CTA_ICON_MAP;
 	const contactIconByKey = CONTACT_ICON_MAP;
 
@@ -696,12 +707,8 @@
 						{:else if primaryCta}
 							<a
 								href={primaryCta.href}
-								target={primaryCta.key === 'email' || primaryCta.key === 'phone'
-									? '_self'
-									: '_blank'}
-								rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
-									? undefined
-									: 'noopener noreferrer'}
+								target={primaryCtaTarget}
+								rel={primaryCtaRel}
 								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								{#if primaryCta.key !== 'custom'}
@@ -1055,10 +1062,8 @@
 					{:else if primaryCta}
 						<a
 							href={primaryCta.href}
-							target={primaryCta.key === 'email' || primaryCta.key === 'phone' ? '_self' : '_blank'}
-							rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
-								? undefined
-								: 'noopener noreferrer'}
+							target={primaryCtaTarget}
+							rel={primaryCtaRel}
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 max-w-[11rem] shrink-0 items-center justify-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase hover:no-underline sm:max-w-none"
 						>
 							{#if primaryCta.key !== 'custom'}
