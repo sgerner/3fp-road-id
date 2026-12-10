@@ -2444,6 +2444,12 @@
 			font-size: 0.96rem;
 		}
 
+		.chapter-copy :global(table a) {
+			min-width: 44px;
+			min-height: 44px;
+			padding: 0.45rem 0.5rem;
+		}
+
 		.report-reading > details > summary {
 			gap: 0.65rem;
 		}
@@ -2476,6 +2482,14 @@
 		.chapter-copy :global(th) {
 			min-width: 84px;
 			padding: 0.6rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.chapter-copy :global(table a) {
+			min-width: 44px;
+			min-height: 44px;
+			padding: 0.45rem 0.5rem;
 		}
 	}
 
@@ -2575,6 +2589,12 @@
 
 		.chapter-copy :global(.chapter-table-scroll) {
 			overflow: visible !important;
+		}
+
+		.chapter-copy :global(table a) {
+			min-width: 24px;
+			min-height: 24px;
+			padding: 0.2rem 0.25rem;
 		}
 	}
 </style>

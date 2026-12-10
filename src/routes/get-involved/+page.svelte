@@ -64,10 +64,15 @@
 	}
 
 	/**
-	 * @param {MouseEvent} event
+	 * @param {string} id
 	 */
-	function continueToInterestForm(event) {
-		event.preventDefault();
+	function selectOpportunityAndFocusForm(id) {
+		if (!checkedIds.includes(id)) {
+			checkedIds = [...checkedIds, id];
+			if (clientInterestError === 'Choose at least one opportunity.') {
+				clientInterestError = '';
+			}
+		}
 		const nameInput = typeof document !== 'undefined' ? document.getElementById('fullName') : null;
 		focusScrollTarget(nameInput ?? '#interest-form');
 	}
@@ -287,13 +292,15 @@
 					</div>
 				</div>
 
-				<a
-					href="#interest-form"
-					class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex w-full items-center justify-center gap-2 px-5 py-3 text-center text-sm font-black tracking-wide uppercase transition hover:no-underline"
-				>
-					Raise your hand
-					<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
-				</a>
+				{#if parsedOpportunities.length}
+					<a
+						href="#interest-form"
+						class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex w-full items-center justify-center gap-2 px-5 py-3 text-center text-sm font-black tracking-wide uppercase transition hover:no-underline"
+					>
+						Raise your hand
+						<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
+					</a>
+				{/if}
 				<a
 					href="/volunteer"
 					class="group border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center gap-2 border-2 px-5 py-3 text-center text-sm font-black tracking-wide uppercase transition hover:no-underline"
@@ -322,12 +329,6 @@
 					Current opportunities
 				</h2>
 			</div>
-			<a
-				href="#interest-form"
-				class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 font-black uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:py-2"
-			>
-				Apply now <IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
-			</a>
 		</div>
 
 		<!-- lane divider -->
@@ -385,43 +386,26 @@
 							{/if}
 						</div>
 
-						<div class="flex flex-wrap items-center gap-3 pt-2">
-							<label
-								for={`opportunity-${opportunity.id}`}
-								class={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-3 border-2 px-4 py-2.5 text-sm font-black wrap-anywhere uppercase transition ${
+						<div class="pt-2">
+							<button
+								type="button"
+								data-opportunity-id={opportunity.id}
+								onclick={() => selectOpportunityAndFocusForm(opportunity.id)}
+								class={`group inline-flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 border-2 px-5 py-3 text-left text-sm font-black tracking-wide wrap-anywhere uppercase transition ${
 									isChecked
-										? 'border-primary-500 bg-primary-500 text-surface-950'
-										: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500'
+										? 'border-primary-500 bg-primary-500 text-surface-950 hover:bg-surface-50 hover:border-surface-50'
+										: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'
 								}`}
 							>
-								<input
-									id={`opportunity-${opportunity.id}`}
-									form="interest-submission-form"
-									name="opportunityIds"
-									type="checkbox"
-									value={opportunity.id}
-									class="checkbox border-surface-400 bg-surface-950 checked:border-surface-950 shrink-0"
-									checked={isChecked}
-									onchange={() => toggleOpportunity(opportunity.id)}
-								/>
-								<span>{isChecked ? 'Selected' : 'Choose this role'}</span>
-							</label>
-							{#if isChecked}
-								<a
-									href="#interest-form"
-									onclick={continueToInterestForm}
-									class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center gap-2 border-b-[3px] px-1 py-2 text-sm font-black uppercase transition hover:no-underline"
-								>
-									Continue to form
-									<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
-								</a>
-							{/if}
+								<span>{isChecked ? 'Selected, go to form' : 'Apply for this role'}</span>
+								<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
+							</button>
 						</div>
 					</article>
 				{/each}
 			</div>
 		{:else}
-			<div class="border-surface-50 flex flex-col gap-4 border-t-2 pt-8">
+			<div class="border-surface-50 flex flex-col items-start gap-4 border-t-2 pt-8">
 				<span
 					class="bg-tertiary-500 text-surface-950 flex h-14 w-14 items-center justify-center"
 					aria-hidden="true"
@@ -432,64 +416,80 @@
 					No roles posted right now
 				</h3>
 				<p class="text-surface-300 m-0 max-w-md text-lg leading-relaxed">
-					Check back soon — or reach out at
-					<a href="mailto:hi@3fp.org" class="text-primary-500 font-bold underline">hi@3fp.org</a>
-					if you're ready to jump in now.
+					Check back soon — or reach out if you're ready to jump in now.
 				</p>
+				<div class="flex flex-wrap items-center gap-3 pt-1">
+					<a
+						href="mailto:hi@3fp.org"
+						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-sm font-black uppercase transition hover:no-underline"
+					>
+						<IconMail class="h-4 w-4 shrink-0" />
+						Email us at hi@3fp.org
+					</a>
+					<a
+						href="/volunteer"
+						class="group border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-6 py-3 text-sm font-black uppercase transition hover:no-underline"
+					>
+						Browse volunteer shifts
+						<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
+					</a>
+				</div>
 			</div>
 		{/if}
 	</section>
 
 	<!-- EXPRESS INTEREST FORM -->
-	<section
-		id="interest-form"
-		class="@container scroll-mt-[calc(var(--app-header-height,5rem)+1rem)]"
-		aria-labelledby="interest-heading"
-	>
-		<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-			<!-- Left: Magenta poster header -->
-			<div
-				class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col justify-between gap-4 px-6 py-4 sm:px-10 sm:py-8 lg:px-14 @[52rem]:gap-10 @[52rem]:py-12 lg:@[52rem]:py-16"
-			>
-				<div class="flex min-w-0 flex-col gap-1.5 sm:gap-3 @[52rem]:gap-5">
-					<p class="m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
-						<IconHandshake class="h-4 w-4 shrink-0" />
-						Express Interest
-					</p>
-					<h2
-						id="interest-heading"
-						class="text-surface-950! m-0 min-w-0 text-2xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl @[52rem]:text-6xl"
+	{#if parsedOpportunities.length}
+		<section
+			id="interest-form"
+			class="@container scroll-mt-[calc(var(--app-header-height,5rem)+1rem)]"
+			aria-labelledby="interest-heading"
+		>
+			<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+				<!-- Left: Magenta poster header -->
+				<div
+					class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col justify-between gap-4 px-6 py-4 sm:px-10 sm:py-8 lg:px-14 @[52rem]:gap-10 @[52rem]:py-12 lg:@[52rem]:py-16"
+				>
+					<div class="flex min-w-0 flex-col gap-1.5 sm:gap-3 @[52rem]:gap-5">
+						<p class="m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
+							<IconHandshake class="h-4 w-4 shrink-0" />
+							Express Interest
+						</p>
+						<h2
+							id="interest-heading"
+							class="text-surface-950! m-0 min-w-0 text-2xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl @[52rem]:text-6xl"
+						>
+							Raise your hand
+						</h2>
+						{#if data.user?.id}
+							<p
+								class="m-0 min-w-0 text-sm leading-snug font-medium wrap-anywhere @[52rem]:text-lg"
+							>
+								Signed in as <strong>{data.user.email || 'you'}</strong>. Select one or more
+								opportunities below — we prefilled your details so you can jump in quickly.
+							</p>
+						{:else}
+							<p class="m-0 text-sm leading-snug font-medium @[52rem]:text-lg">
+								Select one or more opportunities and share your contact info. We'll follow up
+								directly.
+							</p>
+						{/if}
+					</div>
+
+					<p
+						class="m-0 hidden text-[clamp(5.5rem,14vw,10rem)] leading-[0.78] font-black tracking-[-0.06em] italic @[52rem]:block"
+						aria-hidden="true"
 					>
-						Raise your hand
-					</h2>
-					{#if data.user?.id}
-						<p class="m-0 min-w-0 text-sm leading-snug font-medium wrap-anywhere @[52rem]:text-lg">
-							Signed in as <strong>{data.user.email || 'you'}</strong>. Select one or more
-							opportunities below — we prefilled your details so you can jump in quickly.
-						</p>
-					{:else}
-						<p class="m-0 text-sm leading-snug font-medium @[52rem]:text-lg">
-							Select one or more opportunities and share your contact info. We'll follow up
-							directly.
-						</p>
-					{/if}
+						3<span class="text-transparent [-webkit-text-stroke:3px_var(--color-surface-950)]"
+							>FT</span
+						>
+					</p>
 				</div>
 
-				<p
-					class="m-0 hidden text-[clamp(5.5rem,14vw,10rem)] leading-[0.78] font-black tracking-[-0.06em] italic @[52rem]:block"
-					aria-hidden="true"
+				<!-- Right: Form on asphalt -->
+				<div
+					class="bg-surface-950 text-surface-50 border-surface-800 @container min-w-0 border-t-2 px-6 py-5 sm:px-10 sm:py-8 lg:px-14 @[52rem]:py-12 lg:@[52rem]:py-16"
 				>
-					3<span class="text-transparent [-webkit-text-stroke:3px_var(--color-surface-950)]"
-						>FT</span
-					>
-				</p>
-			</div>
-
-			<!-- Right: Form on asphalt -->
-			<div
-				class="bg-surface-950 text-surface-50 border-surface-800 @container min-w-0 border-t-2 px-6 py-5 sm:px-10 sm:py-8 lg:px-14 @[52rem]:py-12 lg:@[52rem]:py-16"
-			>
-				{#if data.opportunities?.length}
 					<form
 						id="interest-submission-form"
 						method="POST"
@@ -637,24 +637,10 @@
 							<p class="text-surface-300 m-0 text-xs">We typically respond within a few days.</p>
 						</div>
 					</form>
-				{:else}
-					<div class="border-surface-800 flex flex-col items-start gap-4 border-2 p-6">
-						<p class="text-surface-300 m-0 text-base">
-							There are no active opportunities posted right now, but we'd still love to hear from
-							you.
-						</p>
-						<a
-							href="mailto:hi@3fp.org"
-							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-6 py-3 text-sm font-black uppercase hover:no-underline"
-						>
-							<IconMail class="h-4 w-4" />
-							Email us at hi@3fp.org
-						</a>
-					</div>
-				{/if}
+				</div>
 			</div>
-		</div>
-	</section>
+		</section>
+	{/if}
 
 	<!-- ADMIN: POST OPPORTUNITY -->
 	{#if data.isAdmin}
