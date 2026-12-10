@@ -1,7 +1,5 @@
 <script>
-	export let className = '';
-	let klass = '';
-	export { klass as class };
+	let { className = '', class: klass = '' } = $props();
 </script>
 
 <svg
