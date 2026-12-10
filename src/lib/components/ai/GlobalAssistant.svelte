@@ -2263,28 +2263,28 @@
 				{#if activeMode === 'learn-write'}
 					<div class="space-y-1">
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<div
-								class="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-2"
-								role="group"
-								aria-label="Writing action"
-							>
-								<button
-									type="button"
-									aria-pressed={effectiveLearnComposerAction === 'write'}
-									class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {effectiveLearnComposerAction ===
-									'write'
-										? 'border-primary-500 bg-surface-900 text-primary-500'
-										: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
-									disabled={sending}
-									onclick={() => {
-										learnComposerAction = 'write';
-										error = '';
-										inputTextareaEl?.focus();
-									}}
+							{#if pageConfig?.canAskSavedArticle}
+								<div
+									class="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-2"
+									role="group"
+									aria-label="Writing action"
 								>
-									Draft
-								</button>
-								{#if pageConfig?.canAskSavedArticle}
+									<button
+										type="button"
+										aria-pressed={effectiveLearnComposerAction === 'write'}
+										class="rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {effectiveLearnComposerAction ===
+										'write'
+											? 'border-primary-500 bg-surface-900 text-primary-500'
+											: 'border-surface-500 bg-surface-900 text-surface-300 hover:border-primary-500 hover:text-surface-50'}"
+										disabled={sending}
+										onclick={() => {
+											learnComposerAction = 'write';
+											error = '';
+											inputTextareaEl?.focus();
+										}}
+									>
+										Draft
+									</button>
 									<button
 										type="button"
 										aria-pressed={effectiveLearnComposerAction === 'ask'}
@@ -2301,8 +2301,8 @@
 									>
 										Saved Q&amp;A
 									</button>
-								{/if}
-							</div>
+								</div>
+							{/if}
 							<button
 								type="button"
 								class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 rounded-none border px-2.5 py-1 text-[11px] font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"

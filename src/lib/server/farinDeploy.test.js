@@ -1531,6 +1531,7 @@ test('CI workflow opens a main-red issue on main failures and closes it after a 
 	);
 	assert.match(notifySection, /gh issue create --label main-red --title 'main is failing'/);
 	assert.match(notifySection, /gh issue comment "\$issue_number"/);
+	assert.match(notifySection, /\[ "\$main_sha" != "\$COMMIT_SHA" \]/);
 
 	const resolveSection = jobSections.get('resolve-main-red');
 	assert.ok(resolveSection, 'Expected resolve-main-red job in .github/workflows/ci.yml');

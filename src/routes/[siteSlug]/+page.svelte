@@ -19,8 +19,10 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
+	import { buildInstagramPostLabel } from '#lib/groups/cardLinkLabels.js';
 	import {
 		CONTACT_ICON_MAP,
+		CONTACT_LABELS,
 		formatContactValue,
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks';
@@ -788,10 +790,7 @@
 	 */
 	function contactLabel(link) {
 		if (!link?.key) return 'Link';
-		if (link.key === 'website') return 'Website';
-		if (link.key === 'email') return 'Email';
-		if (link.key === 'phone') return 'Phone';
-		return link.key.charAt(0).toUpperCase() + link.key.slice(1);
+		return CONTACT_LABELS[link.key] || link.key.charAt(0).toUpperCase() + link.key.slice(1);
 	}
 	/**
 	 * @param {any} index
@@ -1888,18 +1887,19 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 						<div class="instagram-preview-section">
 							<p class="instagram-preview-label">Recent on Instagram</p>
 							<div class="instagram-grid">
-								{#each instagramPosts as post}
+								{#each instagramPosts as post, index (post.id ?? post.permalink ?? index)}
 									<a
 										href={post.permalink}
 										target="_blank"
 										rel="noopener noreferrer"
 										class="instagram-preview-item"
+										aria-label={buildInstagramPostLabel(post, index)}
 									>
 										{#if post.media_url}
 											<img
 												src={LAZY_IMAGE_PLACEHOLDER}
 												data-src={optimizedImageUrl(post.media_url, { width: 640, quality: 60 })}
-												alt="Instagram post"
+												alt=""
 												loading="lazy"
 												decoding="async"
 												use:lazyImage
@@ -1907,7 +1907,7 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 											<noscript>
 												<img
 													src={optimizedImageUrl(post.media_url, { width: 640, quality: 60 })}
-													alt="Instagram post"
+													alt=""
 												/>
 											</noscript>
 											<div class="instagram-preview-overlay" aria-hidden="true">
@@ -2378,7 +2378,9 @@ SPONSORS — Community partners showcase
 	.notice-btn {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 0.375rem;
+		min-height: 2.75rem;
 		background: var(--color-warning-500);
 		color: var(--color-warning-contrast-500);
 		font-size: 0.875rem;
@@ -2531,9 +2533,14 @@ SPONSORS — Community partners showcase
 	}
 	.donate-presets {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.5rem;
 	}
 	.donate-preset {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
 		font-size: 0.875rem;
 		font-weight: 600;
 		padding: 0.5rem 0.875rem;
@@ -4822,7 +4829,7 @@ SPONSORS SECTION
 	}
 	.sponsor-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
 		gap: 0.85rem;
 	}
 	.sponsor-item-link,
@@ -4831,6 +4838,7 @@ SPONSORS SECTION
 		display: flex;
 		align-items: center;
 		gap: 0.8rem;
+		min-width: 0;
 		min-height: 5.25rem;
 		background: color-mix(in oklab, var(--color-surface-50) 78%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-500) 16%, transparent);
