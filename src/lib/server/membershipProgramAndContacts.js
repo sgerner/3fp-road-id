@@ -1,105 +1,18 @@
+import {
+	ACTIVE_MEMBERSHIP_STATUS_SET,
+	ALLOWED_FORM_FIELD_TYPES,
+	cleanNullableText,
+	cleanText,
+	normalizeBoolean,
+	normalizeContributionMode,
+	normalizeCurrency,
+	normalizeInteger,
+	normalizeNullableAmountCents,
+	sanitizeEmail
+} from '#lib/server/membershipNormalization.js';
+
 const PROGRAM_ACCESS_MODES = new Set(['public', 'private_request']);
-const PROGRAM_CONTRIBUTION_MODES = new Set(['paid', 'donation']);
-const ALLOWED_FORM_FIELD_TYPES = new Set([
-	'text',
-	'textarea',
-	'email',
-	'phone',
-	'number',
-	'select',
-	'multiselect',
-	'checkbox',
-	'date'
-]);
 const MAX_AMOUNT_CENTS = 2_147_483_647;
-
-/**
- * @param {unknown} value
- * @param {number} [maxLength]
- * @returns {string}
- */
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	if (!maxLength) return trimmed;
-	return trimmed.slice(0, maxLength);
-}
-
-/**
- * @param {unknown} value
- * @param {number} [maxLength]
- * @returns {string | null}
- */
-function cleanNullableText(value, maxLength = 0) {
-	const cleaned = cleanText(value, maxLength);
-	return cleaned || null;
-}
-
-/**
- * @param {unknown} value
- * @returns {string}
- */
-function sanitizeEmail(value) {
-	const cleaned = cleanText(value, 320).toLowerCase();
-	if (!cleaned) return '';
-	return /^\S+@\S+\.\S+$/.test(cleaned) ? cleaned : '';
-}
-
-/**
- * @param {unknown} value
- * @param {boolean} [fallback]
- * @returns {boolean}
- */
-function normalizeBoolean(value, fallback = false) {
-	if (typeof value === 'boolean') return value;
-	if (value === 'true' || value === '1' || value === 1) return true;
-	if (value === 'false' || value === '0' || value === 0) return false;
-	return fallback;
-}
-
-/**
- * @param {unknown} value
- * @param {number | null} [fallback]
- * @returns {number | null}
- */
-function normalizeInteger(value, fallback = null) {
-	if (value === null || value === undefined || value === '') return fallback;
-	const parsed = Number.parseInt(String(value), 10);
-	return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
-function normalizeNullableAmountCents(value) {
-	if (value === null || value === undefined || value === '') return null;
-	const parsed = Number.parseInt(String(value), 10);
-	if (!Number.isFinite(parsed) || parsed < 0) return null;
-	return parsed;
-}
-
-/**
- * @param {unknown} value
- * @returns {string}
- */
-function normalizeCurrency(value) {
-	const cleaned = cleanText(value || 'usd', 10).toLowerCase();
-	return cleaned || 'usd';
-}
-
-/**
- * @param {unknown} value
- * @param {string} [fallback]
- * @returns {string}
- */
-function normalizeContributionMode(value, fallback = 'donation') {
-	const cleaned = cleanText(value || '', 32).toLowerCase();
-	if (cleaned === 'none') return 'donation';
-	if (cleaned === 'required_fee') return 'paid';
-	if (PROGRAM_CONTRIBUTION_MODES.has(cleaned)) return cleaned;
-	return fallback;
-}
 
 /**
  * @param {Record<string, any> | null | undefined} profile
@@ -752,12 +665,11 @@ export async function executeUnifiedProgramAndTiersSave({
 		) {
 			return { ok: false, status: 503, error: referencedTransitionsError.message };
 		}
-		const liveStatuses = new Set(['active', 'past_due', 'paused']);
 		/** @type {Set<string>} */
 		const historicalTierIds = new Set();
 		for (const row of referencedMemberships || []) {
 			const status = String(row?.status || '').toLowerCase();
-			if (liveStatuses.has(status)) {
+			if (ACTIVE_MEMBERSHIP_STATUS_SET.has(status)) {
 				return {
 					ok: false,
 					status: 409,
