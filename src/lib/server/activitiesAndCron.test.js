@@ -1189,13 +1189,17 @@ test('groupSites filters microsite rides by host scope before slicing and member
 		['tip-ride-2', 'tbag-winter-games']
 	);
 
-	// Also verify loadAllPublishedRides filters selected_groups BEFORE slicing to limit
+	// Also verify loadAllPublishedRides filters selected_groups BEFORE slicing to limit and passes scope=global
+	/** @type {string[]} */
+	const micrositeRideUrls = [];
 	const selectedScoped = await loadAllPublishedRides(
-		async () =>
-			new Response(JSON.stringify({ data: allSampleRides }), {
+		async (/** @type {any} */ input) => {
+			micrositeRideUrls.push(String(input));
+			return new Response(JSON.stringify({ data: allSampleRides }), {
 				status: 200,
 				headers: { 'content-type': 'application/json' }
-			}),
+			});
+		},
 		{
 			group: { id: 'group-tbag', slug: 'tempe-bicycle-action-group' },
 			siteConfig: {
@@ -1209,6 +1213,23 @@ test('groupSites filters microsite rides by host scope before slicing and member
 		selectedScoped.map((ride) => ride.slug),
 		['tip-ride-2', 'tbag-winter-games']
 	);
+	await loadAllPublishedRides(
+		async (/** @type {any} */ input) => {
+			micrositeRideUrls.push(String(input));
+			return new Response(JSON.stringify({ data: tbagRides }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		},
+		{
+			group: { id: 'group-tbag', slug: 'tempe-bicycle-action-group' },
+			siteConfig: { ride_widget_host_scope: 'group_only' }
+		}
+	);
+	assert.deepEqual(micrositeRideUrls, [
+		'/api/rides?scope=global',
+		'/api/rides?host_group_id=group-tbag&scope=global'
+	]);
 
 	// 2. memberships loadUpcomingRideRows returns stale next_occurrence_start rides sorted ascending and omits past-only series
 	const nowIso = new Date(Date.now() + 60_000).toISOString();

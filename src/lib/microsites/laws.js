@@ -13,7 +13,7 @@ export const THREE_FEET_LAWS_SOURCE_FILE = '3FT Laws.xlsx';
 /**
  * @param {string} value
  */
-export function slugifyLawJurisdiction(value) {
+function slugifyLawJurisdiction(value) {
 	return String(value ?? '')
 		.trim()
 		.toLowerCase()
@@ -843,6 +843,7 @@ export function resolveLawJurisdiction(value, laws = THREE_FEET_LAWS) {
 /**
  * Normalizes the status filter value for law directories.
  *
+ * @internal
  * @param {string | null | undefined} value
  * @returns {'all' | 'rule' | 'higher-standard' | 'no-specific-law'}
  */
