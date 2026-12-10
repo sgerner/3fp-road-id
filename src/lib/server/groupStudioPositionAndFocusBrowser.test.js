@@ -176,14 +176,21 @@ before(async () => {
 		'virtual:SiteEditorHost.svelte': `
 			<script>
 				import GroupSiteBlockEditor from '/src/lib/components/groups/GroupSiteBlockEditor.svelte';
-				let { initialBlocks, config, group } = $props();
+				let { initialBlocks, config, group, initialPage = null } = $props();
 				let blocks = $state(structuredClone(initialBlocks));
+				let currentPage = $state(structuredClone(initialPage));
+				window.__SET_SITE_EDITOR_PAGE = (nextPage, nextBlocks) => {
+					currentPage = structuredClone(nextPage);
+					blocks = structuredClone(nextBlocks);
+					window.__SITE_BLOCKS = blocks;
+				};
 			</script>
 			<div class="p-4">
 				<GroupSiteBlockEditor
 					{blocks}
 					{config}
 					{group}
+					page={currentPage}
 					onchange={(next) => {
 						blocks = next;
 						window.__SITE_BLOCKS = next;
@@ -208,8 +215,11 @@ before(async () => {
 		`,
 		'virtual:PresenceHost.svelte': `
 			<script>
+				import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
 				import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
 				let { data } = $props();
+				const assistantStore = setAssistantContext();
+				window.__ASSISTANT_CONTEXT = assistantStore;
 			</script>
 			<PresenceStudioPage {data} form={null} />
 		`,
@@ -703,6 +713,259 @@ test('PositionAssignmentBar enforces >=44px coarse-pointer touch targets across 
 			);
 		}
 		await desktopContext.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Presence Studio isolates block editor undo history across page switches, template apply, AI undo, and page removal', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const fixture = buildPresenceFixture();
+		const id = harness.registerFixture('presence', fixture);
+		const page = await openFixturePage(browser, `${harness.baseUrl}/fixture?id=${id}`, {
+			width: 1600,
+			height: 1000
+		});
+
+		const undoBtn = page.getByRole('button', { name: 'Undo layout change' });
+		const redoBtn = page.getByRole('button', { name: 'Redo layout change' });
+		const getBlockIds = () =>
+			page.evaluate(() =>
+				Array.from(document.querySelectorAll('[data-editor-block-id]')).map((el) =>
+					el.getAttribute('data-editor-block-id')
+				)
+			);
+
+		// 1. Edit Home page and verify Undo becomes enabled, then switch to Routes
+		assert.equal(await undoBtn.isDisabled(), true, 'Undo should start disabled on Home');
+		const initialHomeBlocks = await getBlockIds();
+		await page.getByRole('button', { name: /^Text\b/i }).click();
+		const editedHomeBlocks = await getBlockIds();
+		assert.equal(editedHomeBlocks.length, initialHomeBlocks.length + 1);
+		const addedHomeBlockId = editedHomeBlocks.find(
+			(blockId) => !initialHomeBlocks.includes(blockId)
+		);
+		assert.ok(addedHomeBlockId, 'Expected a newly added block ID on Home');
+		assert.equal(await undoBtn.isDisabled(), false, 'Undo should enable after adding a section');
+
+		await page.getByRole('tab', { name: 'Routes', exact: true }).click();
+		const routesBlocks = await getBlockIds();
+		assert.equal(
+			await undoBtn.isDisabled(),
+			true,
+			'Undo must be disabled after switching to Routes so Home history cannot overwrite Routes'
+		);
+		assert.equal(await redoBtn.isDisabled(), true, 'Redo must be disabled after switching pages');
+		assert.ok(
+			!routesBlocks.includes(addedHomeBlockId),
+			'Routes must retain its own blocks and not contain the Home-only section'
+		);
+
+		// Switch back to Home and confirm Home kept its edit while starting with a fresh history
+		await page.getByRole('tab', { name: /Home/i }).click();
+		assert.deepEqual(await getBlockIds(), editedHomeBlocks);
+		assert.equal(await undoBtn.isDisabled(), true);
+
+		// 2. Template application on Home (same activeSitePageId === 'home') clears editor history
+		await page.getByRole('button', { name: /^Text\b/i }).click();
+		assert.equal(await undoBtn.isDisabled(), false);
+		page.once('dialog', (dialog) => dialog.accept());
+		await page.getByRole('button', { name: 'Use this template' }).first().click();
+		await page.waitForFunction(
+			() =>
+				/** @type {HTMLButtonElement | null} */ (
+					document.querySelector('button[aria-label="Undo layout change"]')
+				)?.disabled === true
+		);
+		assert.equal(
+			await undoBtn.isDisabled(),
+			true,
+			'Applying a template must reset editor undo history even when staying on Home'
+		);
+
+		// 3. AI draft apply and AI undo restoration on Home remount the editor and clear history
+		await page.getByRole('button', { name: /^Text\b/i }).click();
+		assert.equal(await undoBtn.isDisabled(), false);
+		const preAiBlocks = await getBlockIds();
+
+		const aiApplyResult = await page.evaluate(() => {
+			const ctx = /** @type {any} */ (window).__ASSISTANT_CONTEXT?.pageConfig;
+			const current = ctx.getContext().currentConfig;
+			const nextPages = structuredClone(current.site_pages);
+			nextPages[0].blocks = [
+				nextPages[0].blocks[0],
+				{
+					id: 'ai-draft-text-block',
+					type: 'text',
+					eyebrow: 'AI Draft',
+					title: 'AI Suggested Section',
+					body: 'Generated draft content.'
+				}
+			];
+			return ctx.applyDraft({
+				source: 'ai',
+				config: {
+					...current,
+					site_pages: nextPages,
+					page_blocks: nextPages[0].blocks
+				}
+			});
+		});
+		assert.equal(aiApplyResult.ok, true);
+		await page.waitForSelector('[data-editor-block-id="ai-draft-text-block"]');
+		assert.equal(await undoBtn.isDisabled(), true, 'Applying an AI draft must reset undo history');
+
+		await page.evaluate(() => {
+			const root = document.querySelector('.site-preview-root');
+			if (root) /** @type {any} */ (root).__beforeAiUndo = true;
+		});
+
+		const aiUndoResult = await page.evaluate(() =>
+			/** @type {any} */ (window).__ASSISTANT_CONTEXT?.pageConfig?.undoDraft()
+		);
+		assert.equal(aiUndoResult.ok, true);
+		await page.waitForFunction(
+			() => !document.querySelector('[data-editor-block-id="ai-draft-text-block"]')
+		);
+		assert.deepEqual(await getBlockIds(), preAiBlocks);
+		assert.equal(await undoBtn.isDisabled(), true, 'AI undo must keep block editor undo disabled');
+		const wasRemountedOnAiUndo = await page.evaluate(() => {
+			const root = document.querySelector('.site-preview-root');
+			return Boolean(root) && /** @type {any} */ (root).__beforeAiUndo !== true;
+		});
+		assert.equal(
+			wasRemountedOnAiUndo,
+			true,
+			'Restoring AI undo state must remount GroupSiteBlockEditor via editorResetVersion'
+		);
+
+		// 4. Page removal resets editor history when falling back to Home
+		await page.getByRole('button', { name: /Add page/i }).click();
+		const addedPageTab = page.locator('[role="tab"][id^="presence-site-page-tab-"]').last();
+		const addedPageTabId = await addedPageTab.getAttribute('id');
+		assert.ok(addedPageTabId, 'Expected newly added page tab');
+		await page.getByRole('button', { name: /^Text\b/i }).click();
+		assert.equal(await undoBtn.isDisabled(), false);
+		page.once('dialog', (dialog) => dialog.accept());
+		await page.getByRole('button', { name: /Remove page/i }).click();
+		await page.waitForFunction((removedId) => !document.getElementById(removedId), addedPageTabId);
+		assert.equal(
+			await undoBtn.isDisabled(),
+			true,
+			'Removing a page must clear editor undo history'
+		);
+		assert.equal(await redoBtn.isDisabled(), true);
+
+		if (CAPTURE_SCREENSHOTS) {
+			await page.screenshot({ path: '/tmp/presence-block-editor-isolated.png' });
+		}
+	} finally {
+		await browser.close();
+	}
+});
+
+test('GroupSiteBlockEditor restores body overflow on mobile sheet unmount and defensively resets on standalone page change', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		// 1. Mobile sheet open in Presence Studio -> remount on page switch restores document.body.style.overflow
+		const fixture = buildPresenceFixture();
+		const presenceId = harness.registerFixture('presence', fixture);
+		const mobilePage = await openFixturePage(
+			browser,
+			`${harness.baseUrl}/fixture?id=${presenceId}`,
+			{
+				width: 390,
+				height: 844
+			}
+		);
+
+		assert.equal(
+			await mobilePage.evaluate(() => document.body.style.overflow),
+			'',
+			'Body overflow should start unset'
+		);
+		await mobilePage
+			.getByRole('button', { name: /Add section/i })
+			.first()
+			.click();
+		await mobilePage.waitForFunction(() => document.body.style.overflow === 'hidden');
+		assert.equal(
+			await mobilePage.evaluate(() => document.body.style.overflow),
+			'hidden',
+			'Opening mobile palette sheet should lock body scroll'
+		);
+
+		// Trigger a page switch while the mobile sheet is open (remounts editor and runs $effect cleanup)
+		await mobilePage.getByRole('tab', { name: 'Routes', exact: true }).evaluate((el) => {
+			/** @type {HTMLElement} */ (el).click();
+		});
+		await mobilePage.waitForFunction(() => document.body.style.overflow !== 'hidden');
+		assert.equal(
+			await mobilePage.evaluate(() => document.body.style.overflow),
+			'',
+			'Unmounting editor on page switch must restore document.body.style.overflow'
+		);
+
+		// 2. Standalone GroupSiteBlockEditor (no {#key} wrapper) resets undo history when page.id changes
+		const group = {
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			tagline: 'Safer streets and better bicycling.'
+		};
+		const config = buildDefaultGroupSiteConfig(group);
+		const homeBlocks = [
+			createGroupSiteBlock('hero'),
+			createGroupSiteBlock('events', { id: 'sec-events' })
+		];
+		const routesBlocks = [createGroupSiteBlock('hero', { id: 'routes-hero' })];
+		const siteId = harness.registerFixture('site', {
+			initialBlocks: homeBlocks,
+			config,
+			group,
+			initialPage: { id: 'home', is_home: true, title: 'Home' }
+		});
+		const standalonePage = await openFixturePage(
+			browser,
+			`${harness.baseUrl}/fixture?id=${siteId}`,
+			{
+				width: 1440,
+				height: 900
+			}
+		);
+
+		const standaloneUndo = standalonePage.getByRole('button', { name: 'Undo layout change' });
+		const standaloneRedo = standalonePage.getByRole('button', { name: 'Redo layout change' });
+		assert.equal(await standaloneUndo.isDisabled(), true);
+		await standalonePage.getByRole('button', { name: /^Text\b/i }).click();
+		assert.equal(await standaloneUndo.isDisabled(), false);
+
+		await standalonePage.evaluate(
+			({ nextPage, nextBlocks }) => {
+				/** @type {any} */ (window).__SET_SITE_EDITOR_PAGE(nextPage, nextBlocks);
+			},
+			{
+				nextPage: { id: 'routes', is_home: false, title: 'Routes' },
+				nextBlocks: routesBlocks
+			}
+		);
+		await standalonePage.waitForFunction(
+			() =>
+				/** @type {HTMLButtonElement | null} */ (
+					document.querySelector('button[aria-label="Undo layout change"]')
+				)?.disabled === true
+		);
+		assert.equal(
+			await standaloneUndo.isDisabled(),
+			true,
+			'Standalone GroupSiteBlockEditor must defensively clear undoStack when page.id changes'
+		);
+		assert.equal(await standaloneRedo.isDisabled(), true);
 	} finally {
 		await browser.close();
 	}
