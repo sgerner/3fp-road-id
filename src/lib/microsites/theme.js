@@ -1,5 +1,6 @@
 import { normalizeHexColor } from '#lib/microsites/config.js';
 
+/** @internal */
 export const FALLBACK_PALETTES = [
 	{ primary: '#F59E0B', secondary: '#0EA5E9', accent: '#FB7185', surface: '#111827' },
 	{ primary: '#22C55E', secondary: '#14B8A6', accent: '#F97316', surface: '#101A18' },
@@ -167,6 +168,7 @@ function luminance(value) {
 
 /**
  * WCAG 2.2 Technique G18 contrast ratio `(L1 + 0.05) / (L2 + 0.05)`.
+ * @internal
  * @param {string} firstHex
  * @param {string} secondHex
  * @returns {number}
@@ -183,6 +185,7 @@ export function contrastRatio(firstHex, secondHex) {
  * Selects a readable foreground hex token for `background` using WCAG 2.2 Technique G18.
  * Compares `#111827` and `#F8FAFC` first, and falls back to `#000000` or `#FFFFFF`
  * when a mid-luminance step falls below `4.5:1` against both.
+ * @internal
  * @param {string} background
  * @returns {string}
  */
@@ -230,6 +233,7 @@ function clampContrastTowardPole(hex, referenceHex, poleHex, minRatio) {
 }
 
 /**
+ * @internal
  * @param {string} baseHex
  * @returns {Record<number, string>}
  */
@@ -313,6 +317,7 @@ export function createScale(baseHex) {
 }
 
 /**
+ * @internal
  * @param {string} baseHex
  * @returns {Record<number, string>}
  */
@@ -481,7 +486,7 @@ function toCssVars(prefix, scale) {
 	});
 }
 
-export function getFallbackPalette(seed) {
+function getFallbackPalette(seed) {
 	return FALLBACK_PALETTES[hashString(seed) % FALLBACK_PALETTES.length];
 }
 

@@ -3,6 +3,7 @@
  * and runtime fallback tag/badge resolver covering all 27 canonical group taxonomy options.
  */
 
+/** @internal */
 export const TAXONOMY_FACET_KEYS = /** @type {const} */ ([
 	'group_types',
 	'riding_disciplines',
@@ -883,11 +884,7 @@ for (const facet of TAXONOMY_FACET_KEYS) {
  * @param {{ strictCanonicalOnly?: boolean }} [options]
  * @returns {CanonicalTaxonomyDefinition | null}
  */
-export function findCanonicalTaxonomyDefinition(
-	facet,
-	rawValue,
-	{ strictCanonicalOnly = false } = {}
-) {
+function findCanonicalTaxonomyDefinition(facet, rawValue, { strictCanonicalOnly = false } = {}) {
 	const map = DEFINITION_LOOKUP_BY_FACET[facet];
 	if (!map) return null;
 	const trimmed = safeTrim(rawValue);
@@ -915,6 +912,7 @@ export function findCanonicalTaxonomyDefinition(
 /**
  * Normalizes a single raw category label or alias to its canonical option name.
  *
+ * @internal
  * @param {TaxonomyFacetKey} facet
  * @param {unknown} rawLabel
  * @returns {string | null}
@@ -1044,7 +1042,7 @@ export function normalizeEnrichedCategories(categories = {}) {
  * @param {Record<string, any> | null | undefined} groupRow
  * @returns {string}
  */
-export function buildGroupSearchDocumentText(groupRow) {
+function buildGroupSearchDocumentText(groupRow) {
 	if (!groupRow || typeof groupRow !== 'object') return '';
 	return SEARCH_DOCUMENT_COLUMNS.map((col) => safeTrim(groupRow[col])).join(' ');
 }
@@ -1057,7 +1055,7 @@ export function buildGroupSearchDocumentText(groupRow) {
  * @param {string} rawText
  * @returns {Map<string, Set<number>>}
  */
-export function buildSimpleTsVectorPositions(rawText) {
+function buildSimpleTsVectorPositions(rawText) {
 	/** @type {Map<string, Set<number>>} */
 	const positionsByToken = new Map();
 	const lower = safeTrim(rawText).toLowerCase();
@@ -1114,7 +1112,7 @@ export function buildSimpleTsVectorPositions(rawText) {
  * @param {string} termOrPhrase
  * @returns {boolean}
  */
-export function matchesSimpleTsQueryTerm(positionsByToken, termOrPhrase) {
+function matchesSimpleTsQueryTerm(positionsByToken, termOrPhrase) {
 	const words = safeTrim(termOrPhrase).toLowerCase().split(/\s+/).filter(Boolean);
 	if (!words.length) return false;
 
@@ -1144,7 +1142,7 @@ export function matchesSimpleTsQueryTerm(positionsByToken, termOrPhrase) {
  * @param {Map<string, Set<number>> | null} [precomputedTsPositions]
  * @returns {boolean}
  */
-export function matchesTaxonomyDefinitionText(groupRow, definition, precomputedTsPositions = null) {
+function matchesTaxonomyDefinitionText(groupRow, definition, precomputedTsPositions = null) {
 	if (!groupRow || typeof groupRow !== 'object' || !definition) return false;
 
 	const positions =
@@ -1172,7 +1170,7 @@ export function matchesTaxonomyDefinitionText(groupRow, definition, precomputedT
  * @param {{ id?: number | string | null; name?: string | null } | string | null | undefined} optionOrName
  * @returns {boolean}
  */
-export function isSocialGroupTypeOption(optionOrName) {
+function isSocialGroupTypeOption(optionOrName) {
 	const name =
 		typeof optionOrName === 'string' ? safeTrim(optionOrName) : safeTrim(optionOrName?.name);
 	return name.toLowerCase() === 'social';
@@ -1228,7 +1226,7 @@ export function partitionGroupTypeSelections(selectedTypeIds = [], groupTypeRows
  * @param {string[]} terms
  * @returns {string}
  */
-export function formatWebsearchDisjunction(terms = []) {
+function formatWebsearchDisjunction(terms = []) {
 	/** @type {string[]} */
 	const parts = [];
 	const seen = new Set();
@@ -1332,7 +1330,7 @@ export function buildFacetHybridOrClause(facet, selectedOptionRows = [], explici
  * @param {Map<string, Set<number>> | null} [precomputedTsPositions]
  * @returns {boolean}
  */
-export function matchesHybridTaxonomyOption(
+function matchesHybridTaxonomyOption(
 	groupRow,
 	facet,
 	optionRow,

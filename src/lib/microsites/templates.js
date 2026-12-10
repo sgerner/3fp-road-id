@@ -445,7 +445,7 @@ export const GROUP_SITE_TEMPLATES = Object.freeze([
 	}
 ]);
 
-export function getGroupSiteTemplate(templateId) {
+function getGroupSiteTemplate(templateId) {
 	return GROUP_SITE_TEMPLATES.find((template) => template.id === templateId) || null;
 }
 

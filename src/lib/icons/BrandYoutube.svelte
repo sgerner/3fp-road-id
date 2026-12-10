@@ -1,9 +1,7 @@
 <script>
 	import { siYoutube } from 'simple-icons';
 	import BrandIcon from './BrandIcon.svelte';
-	export let className = '';
-	let klass = '';
-	export { klass as class };
+	let { className = '', class: klass = '' } = $props();
 </script>
 
 <BrandIcon

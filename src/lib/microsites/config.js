@@ -51,7 +51,7 @@ export const GROUP_SITE_SECTION_KEYS = [
 	'contact'
 ];
 export const GROUP_SITE_RIDE_WIDGET_HOST_SCOPES = ['all', 'group_only', 'selected_groups'];
-export const GROUP_SITE_VARIANTS = ['standard', 'tbag'];
+const GROUP_SITE_VARIANTS = ['standard', 'tbag'];
 
 const DEFAULT_SITE_SECTIONS = Object.freeze({
 	story: true,

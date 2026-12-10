@@ -323,7 +323,7 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					contentType: 'application/json',
 					body: JSON.stringify({
 						data: {
-							accounts: [{ platform: 'facebook', status: 'active', account_name: 'TBAG' }],
+							accounts: [{ id: 'acct-1', platform: 'facebook', status: 'active' }],
 							posts: [],
 							comments: [],
 							comments_total: 0,
