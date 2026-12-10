@@ -520,19 +520,66 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		assert.equal(initialFormState.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await page.locator('#ai-autofill-heading').scrollIntoViewIfNeeded();
+			await page.locator('#new-group-heading').scrollIntoViewIfNeeded();
 			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
-			await page.locator('#social-links-heading').scrollIntoViewIfNeeded();
+			await page.locator('[data-autofill-bar]').scrollIntoViewIfNeeded();
 			await page.screenshot({ path: '/tmp/groups-new-contact-links.png', fullPage: false });
 		}
 
-		// Typing in stateless AI Autofill lookup inputs must NOT mutate submitted website_url, social_links, or cover_photo_alt
-		await page.fill('#aiInstagram', '@completelydifferent');
-		await page.fill('#aiFacebook', 'differentfb');
-		await page.fill('#aiWebsite', 'https://different-lookup.example.org');
-		const afterLookupEdit = await page.evaluate(() => ({
+		// Top AI Autofill banner and duplicate stateless lookup inputs are removed
+		assert.equal(await page.locator('#ai-autofill-heading').count(), 0);
+		assert.equal(await page.locator('#aiInstagram').count(), 0);
+		assert.equal(await page.locator('#aiFacebook').count(), 0);
+		assert.equal(await page.locator('#aiWebsite').count(), 0);
+
+		// Autofill from Links inside 04 · Contact & Links reads canonical website_url + social_links
+		// and populates returned visible fields without overwriting user-entered links omitted from the response
+		/** @type {any[]} */
+		const enrichRequests = [];
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			enrichRequests.push(route.request().postDataJSON());
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						tagline: 'Dawn patrol road and gravel rides across East Mesa.',
+						public_contact_email: 'rides@mesamorningvelo.org',
+						website_url: '',
+						social_links: {
+							youtube: 'https://youtube.com/@mesamorningvelo'
+						}
+					},
+					categories: {}
+				})
+			});
+		});
+
+		const autofillButton = page.getByRole('button', { name: 'Autofill from Links' });
+		assert.equal(await autofillButton.isDisabled(), false);
+		await autofillButton.click();
+		await page.waitForFunction(
+			() =>
+				/** @type {HTMLInputElement | null} */ (document.querySelector('input[name="tagline"]'))
+					?.value === 'Dawn patrol road and gravel rides across East Mesa.'
+		);
+		await page.unroute('**/api/ai/enrich-group');
+
+		assert.equal(enrichRequests.length, 1);
+		assert.deepEqual(enrichRequests[0], {
+			instagram: 'https://www.instagram.com/mesamorningvelo',
+			facebook: 'https://www.facebook.com/mesamorningvelo',
+			website: 'https://mesamorningvelo.org',
+			name: 'Mesa Morning Velo',
+			scope: 'create'
+		});
+
+		const afterAutofill = await page.evaluate(() => ({
 			websiteUrl: /** @type {HTMLInputElement} */ (
 				document.querySelector('input[name="website_url"]')
+			).value,
+			publicEmail: /** @type {HTMLInputElement} */ (
+				document.querySelector('input[name="public_contact_email"]')
 			).value,
 			coverAlt: /** @type {HTMLInputElement} */ (
 				document.querySelector('input[name="cover_photo_alt"]')
@@ -542,15 +589,14 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 					.value || '{}'
 			)
 		}));
-		assert.equal(afterLookupEdit.websiteUrl, 'https://mesamorningvelo.org');
-		assert.equal(afterLookupEdit.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
-		assert.equal(
-			afterLookupEdit.socialLinks.instagram,
-			'https://www.instagram.com/mesamorningvelo'
-		);
-		assert.equal(afterLookupEdit.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
-		assert.equal(afterLookupEdit.socialLinks.discord, 'https://discord.gg/mesavelo');
-		assert.equal(afterLookupEdit.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(afterAutofill.websiteUrl, 'https://mesamorningvelo.org');
+		assert.equal(afterAutofill.publicEmail, 'rides@mesamorningvelo.org');
+		assert.equal(afterAutofill.coverAlt, 'Sunrise peloton climbing Usery Pass in East Mesa');
+		assert.equal(afterAutofill.socialLinks.instagram, 'https://www.instagram.com/mesamorningvelo');
+		assert.equal(afterAutofill.socialLinks.facebook, 'https://www.facebook.com/mesamorningvelo');
+		assert.equal(afterAutofill.socialLinks.discord, 'https://discord.gg/mesavelo');
+		assert.equal(afterAutofill.socialLinks.strava, 'https://www.strava.com/clubs/mesavelo');
+		assert.equal(afterAutofill.socialLinks.youtube, 'https://youtube.com/@mesamorningvelo');
 
 		// Clearing Website via the Clear button empties input[name="website_url"]
 		await page.getByRole('button', { name: 'Clear', exact: true }).click();
@@ -571,6 +617,11 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		assert.equal(updatedSocials.facebook, 'https://www.facebook.com/mesamorningvelo');
 		assert.equal(updatedSocials.strava, 'https://www.strava.com/clubs/mesavelo');
 		assert.equal('discord' in updatedSocials, false);
+
+		// Clearing Instagram and Facebook while Website is blank disables Autofill from Links
+		await page.getByRole('textbox', { name: 'Instagram link' }).fill('');
+		await page.getByRole('textbox', { name: 'Facebook link' }).fill('');
+		assert.equal(await autofillButton.isDisabled(), true);
 
 		// Editing CoverMediaField alt text updates hidden input[name="cover_photo_alt"]
 		const altInput = page.getByLabel('Cover image alt text');

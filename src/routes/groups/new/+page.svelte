@@ -110,10 +110,7 @@
 	/** @type {string} */
 	let howToJoinInstructions = $state(String(initialValues.how_to_join_instructions || ''));
 
-	// Stateless AI Autofill lookup inputs (never submitted directly)
-	let aiInstagram = $state('');
-	let aiFacebook = $state('');
-	let aiWebsite = $state('');
+	// AI Autofill status state (reads directly from canonical websiteUrl and socialLinkRows)
 	let aiLoading = $state(false);
 	let aiError = $state('');
 	let aiPopulatedSocials = $state(false);
@@ -203,6 +200,33 @@
 		const used = new Set(socialLinkRows.map((row) => row.platform.toLowerCase()));
 		return SOCIAL_PLATFORM_OPTIONS.filter((opt) => !used.has(opt.key));
 	});
+
+	/**
+	 * @param {string} platform
+	 * @returns {string}
+	 */
+	function getSocialLinkValue(platform) {
+		const target = platform.toLowerCase();
+		for (const row of socialLinkRows) {
+			if (
+				String(row.platform || '')
+					.trim()
+					.toLowerCase() !== target
+			) {
+				continue;
+			}
+			const value = String(row.value || '').trim();
+			if (value) return value;
+		}
+		return '';
+	}
+
+	const autofillWebsite = $derived(websiteUrl.trim());
+	const autofillInstagram = $derived(getSocialLinkValue('instagram'));
+	const autofillFacebook = $derived(getSocialLinkValue('facebook'));
+	const hasAutofillSource = $derived(
+		Boolean(autofillWebsite || autofillInstagram || autofillFacebook)
+	);
 
 	function addSocialLinkRow() {
 		const nextPlatform = availableExtraPlatforms[0]?.key || 'other';
@@ -344,6 +368,10 @@
 	/** @type {any} */
 	let geocoder;
 	async function suggestFromAI() {
+		if (aiLoading || !hasAutofillSource) return;
+		const instagramInput = autofillInstagram;
+		const facebookInput = autofillFacebook;
+		const websiteInput = autofillWebsite;
 		aiError = '';
 		aiLoading = true;
 		try {
@@ -351,9 +379,9 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					instagram: aiInstagram.trim() || null,
-					facebook: aiFacebook.trim() || null,
-					website: aiWebsite.trim() || null,
+					instagram: instagramInput || null,
+					facebook: facebookInput || null,
+					website: websiteInput || null,
 					name,
 					scope: 'create'
 				})
@@ -371,8 +399,9 @@
 			}
 			if (f.tagline != null) tagline = `${f.tagline}`.trim();
 			if (f.description != null) description = `${f.description}`.trim();
-			if (f.website_url != null) {
-				websiteUrl = `${f.website_url}`.trim();
+			const aiWebsiteUrl = typeof f.website_url === 'string' ? f.website_url.trim() : '';
+			if (aiWebsiteUrl) {
+				websiteUrl = aiWebsiteUrl;
 			} else if (f.social_links?.website && !websiteUrl.trim()) {
 				websiteUrl = `${f.social_links.website}`.trim();
 			}
@@ -687,95 +716,6 @@
 		</header>
 
 		<form method="POST" class="flex flex-col">
-			<!-- OPTIONAL AI ASSIST (STATELESS LOOKUP) -->
-			<section
-				class="bg-secondary-500 text-surface-50 border-surface-950 flex flex-col gap-6 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
-				aria-labelledby="ai-autofill-heading"
-			>
-				<div class="flex flex-wrap items-end justify-between gap-4">
-					<div class="flex flex-col gap-2">
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							Fast Track · Optional
-						</p>
-						<h2
-							id="ai-autofill-heading"
-							class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
-						>
-							Optional: AI Autofill
-						</h2>
-						<p class="m-0 max-w-2xl text-sm leading-relaxed opacity-90">
-							Enter a website or social handle to pre-fill the visible form fields below. Lookup
-							inputs are not saved separately.
-						</p>
-					</div>
-				</div>
-
-				<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiInstagram"
-						>
-							Instagram Username
-						</label>
-						<input
-							id="aiInstagram"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiInstagram}
-							placeholder="e.g. @bikeclub"
-						/>
-					</div>
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiFacebook"
-						>
-							Facebook Group Name
-						</label>
-						<input
-							id="aiFacebook"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiFacebook}
-							placeholder="e.g. mybikegroup"
-						/>
-					</div>
-					<div class="flex flex-col gap-1.5">
-						<label
-							class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
-							for="aiWebsite"
-						>
-							Website or Social URL
-						</label>
-						<input
-							id="aiWebsite"
-							class="input bg-surface-950 border-surface-50 text-surface-50"
-							bind:value={aiWebsite}
-							placeholder="https://example.org"
-						/>
-					</div>
-				</div>
-
-				{#if aiError}
-					<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">{aiError}</p>
-				{/if}
-
-				<div class="flex flex-wrap items-center justify-end gap-4">
-					{#if aiLoading}
-						<Progress value={null} class="w-32" />
-					{/if}
-					<button
-						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition {aiLoading
-							? 'animate-pulse'
-							: ''}"
-						type="button"
-						onclick={suggestFromAI}
-						disabled={aiLoading}
-					>
-						{aiLoading ? 'Working…' : 'Autofill'}
-					</button>
-				</div>
-			</section>
-
 			<!-- Derived non-text fields (geocoded coordinates, visible cover media, serialized visible social links) -->
 			<input type="hidden" id="latitude" name="latitude" value={hiddenLat} />
 			<input type="hidden" id="longitude" name="longitude" value={hiddenLng} />
@@ -1271,6 +1211,40 @@
 								+ Add Social Link
 							</button>
 						{/if}
+					</div>
+
+					<div
+						class="bg-surface-900 border-primary-500 mt-auto flex flex-col gap-3 border-t-2 px-4 py-3"
+						data-autofill-bar
+					>
+						{#if aiError}
+							<p
+								class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-xs font-bold"
+								role="alert"
+							>
+								{aiError}
+							</p>
+						{/if}
+						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+							<p class="text-surface-300 m-0 text-sm">
+								Pre-fill remaining details from your website or social links
+							</p>
+							<div class="flex shrink-0 items-center gap-3">
+								{#if aiLoading}
+									<Progress value={null} class="w-24" />
+								{/if}
+								<button
+									type="button"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition disabled:cursor-not-allowed disabled:opacity-50 {aiLoading
+										? 'motion-safe:animate-pulse'
+										: ''}"
+									onclick={suggestFromAI}
+									disabled={aiLoading || !hasAutofillSource}
+								>
+									{aiLoading ? 'Working…' : 'Autofill from Links'}
+								</button>
+							</div>
+						</div>
 					</div>
 				</section>
 			</div>
