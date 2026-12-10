@@ -2378,7 +2378,9 @@ SPONSORS — Community partners showcase
 	.notice-btn {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 0.375rem;
+		min-height: 2.75rem;
 		background: var(--color-warning-500);
 		color: var(--color-warning-contrast-500);
 		font-size: 0.875rem;
@@ -2531,9 +2533,14 @@ SPONSORS — Community partners showcase
 	}
 	.donate-presets {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.5rem;
 	}
 	.donate-preset {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
 		font-size: 0.875rem;
 		font-weight: 600;
 		padding: 0.5rem 0.875rem;
@@ -4822,7 +4829,7 @@ SPONSORS SECTION
 	}
 	.sponsor-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
 		gap: 0.85rem;
 	}
 	.sponsor-item-link,
@@ -4831,6 +4838,7 @@ SPONSORS SECTION
 		display: flex;
 		align-items: center;
 		gap: 0.8rem;
+		min-width: 0;
 		min-height: 5.25rem;
 		background: color-mix(in oklab, var(--color-surface-50) 78%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-500) 16%, transparent);
