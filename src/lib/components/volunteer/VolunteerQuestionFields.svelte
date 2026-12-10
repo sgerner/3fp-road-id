@@ -128,7 +128,7 @@
 				<div class="flex flex-col gap-2">
 					{#if question.help_text}
 						<div
-							class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+							class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 							data-prose-links
 						>
 							{@html renderMarkdown(question.help_text)}
@@ -183,7 +183,7 @@
 
 				{#if question.help_text}
 					<div
-						class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+						class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 						data-prose-links
 					>
 						{@html renderMarkdown(question.help_text)}

@@ -296,8 +296,14 @@ registerHooks({
 	}
 });
 
-const { buildContactLinks, extractSocialLinks, selectPrimaryCta } =
-	await import('#lib/groups/contactLinks.js');
+const {
+	CONTACT_ICON_MAP,
+	CONTACT_LABELS,
+	CTA_ICON_MAP,
+	buildContactLinks,
+	extractSocialLinks,
+	selectPrimaryCta
+} = await import('#lib/groups/contactLinks.js');
 const { invalidateMicrositePageCache, loadGroupMicrosite } = await import('./groupSites.js');
 const { loadOwnedGroups } = await import('./sectionNavigation.js');
 const { actions: newGroupActions, load: loadNewGroupPage } = /** @type {any} */ (
@@ -316,6 +322,7 @@ const { load: loadMicrositeLayout } = /** @type {any} */ (
 const { default: NewGroupPage } = await import('../../routes/groups/new/+page.svelte');
 const { default: GroupProfilePage } = await import('../../routes/groups/[slug]/+page.svelte');
 const { default: MicrositePage } = await import('../../routes/[siteSlug]/+page.svelte');
+const { default: MicrositeJoinPage } = await import('../../routes/[siteSlug]/join/+page.svelte');
 const { default: GroupHeroCard } = await import('../components/groups/GroupHeroCard.svelte');
 const { default: MyGroupsPage } = await import('../../routes/groups/my/+page.svelte');
 const { default: ManageGroupLayout } =
@@ -1151,21 +1158,34 @@ test('/groups/new SSR omits hidden AI profile inputs, renders unified Contact & 
 	const html = rendered.body;
 	const formStartIdx = html.indexOf('<form method="POST"');
 	const formEndIdx = html.lastIndexOf('</form>');
-	const aiAutofillIdx = html.indexOf('Optional: AI Autofill');
 	const duplicatesIdx = html.indexOf('Possible Duplicates');
 	const identityIdx = html.indexOf('id="identity-heading"');
 	const coverPhotoIdx = html.indexOf('id="cover-art-heading"');
+	const contactIdx = html.indexOf('id="contact-heading"');
+	const autofillBtnIdx = html.indexOf('Autofill from Links');
 
 	assert.ok(formStartIdx >= 0 && formEndIdx > formStartIdx, 'expected <form method="POST">');
-	assert.ok(
-		aiAutofillIdx > formStartIdx && aiAutofillIdx < formEndIdx,
-		'Optional: AI Autofill must sit inside <form method="POST">'
+	assert.equal(
+		html.includes('Optional: AI Autofill'),
+		false,
+		'Optional: AI Autofill banner must be removed from /groups/new'
+	);
+	assert.equal(
+		html.includes('id="aiInstagram"') ||
+			html.includes('id="aiFacebook"') ||
+			html.includes('id="aiWebsite"'),
+		false,
+		'duplicate AI lookup inputs must be absent from /groups/new'
 	);
 	assert.ok(
-		aiAutofillIdx < duplicatesIdx && duplicatesIdx < identityIdx,
-		'Optional: AI Autofill must appear before Possible Duplicates and 01 Identity'
+		duplicatesIdx > formStartIdx && duplicatesIdx < identityIdx,
+		'Possible Duplicates must appear inside <form method="POST"> before 01 Identity'
 	);
 	assert.ok(identityIdx < coverPhotoIdx, '02 Cover Photo must remain after 01 Identity');
+	assert.ok(
+		contactIdx > coverPhotoIdx && autofillBtnIdx > contactIdx && autofillBtnIdx < formEndIdx,
+		'Autofill from Links must sit inside 04 Contact & Links within <form method="POST">'
+	);
 
 	for (const removedName of [
 		'suggested_website_url',
@@ -1785,4 +1805,296 @@ test('GroupSiteBlockEditor references AI & Extras instead of stale Details tab i
 	assert.match(html, /AI &amp; Extras/);
 	assert.doesNotMatch(html, /Add sponsor cards in Details/);
 	assert.doesNotMatch(html, /go to the\s*<strong[^>]*>Details<\/strong>\s*tab/);
+});
+
+test('meetup and other social links render on public profile, GroupHeroCard, microsite home/join, and pre-populate in Presence Studio', () => {
+	const adirondackGroup = {
+		id: 'group-adk-velo',
+		slug: 'adirondack-velo-club-ny',
+		microsite_slug: 'adirondackveloclubny',
+		name: 'Adirondack Velo Club',
+		tagline: 'Road and gravel group rides in Saratoga Springs',
+		description: 'Weekly no-drop and tempo rides across the Adirondack foothills.',
+		city: 'Saratoga Springs',
+		state_region: 'NY',
+		country: 'US',
+		website_url: null,
+		public_contact_email: null,
+		public_phone_number: null,
+		is_published: true,
+		social_links: {
+			other: 'https://groups.google.com/forum/#!forum/adkveloclub',
+			meetup: 'https://www.meetup.com/adirondack-velo-club',
+			cover_photo_alt: 'Riders rolling through Saratoga Springs'
+		}
+	};
+
+	const extracted = extractSocialLinks(adirondackGroup);
+	assert.deepEqual(extracted, [
+		{ key: 'other', href: 'https://groups.google.com/forum/#!forum/adkveloclub' },
+		{ key: 'meetup', href: 'https://www.meetup.com/adirondack-velo-club' }
+	]);
+
+	// Unsafe schemes are stripped during extraction
+	assert.deepEqual(
+		extractSocialLinks({
+			name: 'Unsafe Club',
+			social_links: {
+				other: 'javascript:alert(1)',
+				meetup: 'data:text/html,hi'
+			}
+		}),
+		[]
+	);
+
+	assert.equal(CONTACT_LABELS.meetup, 'Meetup');
+	assert.equal(CONTACT_LABELS.other, 'Other Link');
+	assert.ok(CONTACT_ICON_MAP.meetup);
+	assert.ok(CONTACT_ICON_MAP.other);
+	assert.ok(CTA_ICON_MAP.meetup);
+	assert.ok(CTA_ICON_MAP.other);
+
+	const contactLinks = buildContactLinks(adirondackGroup);
+	assert.equal(contactLinks.length, 2);
+	assert.equal(contactLinks[0].ariaLabel, 'Adirondack Velo Club Other Link');
+	assert.equal(contactLinks[1].ariaLabel, 'Adirondack Velo Club Meetup');
+
+	// Primary CTA fallback selects Meetup before Other Link when both exist, and Other Link when only Other Link exists
+	const ctaBoth = selectPrimaryCta(adirondackGroup, contactLinks);
+	assert.equal(ctaBoth?.key, 'meetup');
+	assert.equal(ctaBoth?.label, 'Meetup');
+
+	const onlyOtherGroup = {
+		...adirondackGroup,
+		social_links: { other: 'https://groups.google.com/forum/#!forum/adkveloclub' }
+	};
+	const onlyOtherLinks = buildContactLinks(onlyOtherGroup);
+	const ctaOtherOnly = selectPrimaryCta(onlyOtherGroup, onlyOtherLinks);
+	assert.equal(ctaOtherOnly?.key, 'other');
+	assert.equal(ctaOtherOnly?.label, 'Other Link');
+	assert.equal(ctaOtherOnly?.href, 'https://groups.google.com/forum/#!forum/adkveloclub');
+
+	// GroupHeroCard SSR renders group-scoped aria-labels and titles for Meetup and Other Link
+	const heroHtml = render(GroupHeroCard, {
+		props: {
+			group: adirondackGroup,
+			contactLinks,
+			primaryCta: ctaOtherOnly
+		}
+	}).body;
+	assert.match(heroHtml, /aria-label="Adirondack Velo Club Other Link"/);
+	assert.match(heroHtml, /aria-label="Adirondack Velo Club Meetup"/);
+	assert.match(heroHtml, /title="Other Link"/);
+	assert.match(heroHtml, /title="Meetup"/);
+
+	// Microsite home and /join SSR render Meetup and Other Link in Contact sections
+	const baseSiteConfig = {
+		...buildDefaultGroupSiteConfig(adirondackGroup),
+		sections: { join: true, contact: true },
+		site_pages: [
+			{
+				id: 'home',
+				is_home: true,
+				title: 'Home',
+				blocks: [{ type: 'hero' }, { type: 'contact' }]
+			}
+		]
+	};
+	const sitePayload = {
+		group: adirondackGroup,
+		siteConfig: baseSiteConfig,
+		basePath: '/adirondackveloclubny',
+		contactLinks: contactLinks.map(({ key, href }) => ({ key, href })),
+		rides: [],
+		widgetRides: [],
+		volunteerEvents: [],
+		newsPosts: [],
+		photoBucket: { image_assets: [] },
+		instagramPosts: [],
+		sponsorItems: [],
+		faqItems: [],
+		trust: { isClaimed: false, ownerCount: 0 }
+	};
+
+	const micrositeHomeHtml = render(MicrositePage, {
+		props: { data: { site: sitePayload, currentPage: baseSiteConfig.site_pages[0] } }
+	}).body;
+	assert.match(micrositeHomeHtml, /https:\/\/groups\.google\.com\/forum\/#!forum\/adkveloclub/);
+	assert.match(micrositeHomeHtml, /https:\/\/www\.meetup\.com\/adirondack-velo-club/);
+	assert.match(micrositeHomeHtml, />Other Link</);
+	assert.match(micrositeHomeHtml, />Meetup</);
+
+	const micrositeJoinHtml = render(MicrositeJoinPage, {
+		props: { data: { site: sitePayload } }
+	}).body;
+	assert.match(micrositeJoinHtml, /https:\/\/groups\.google\.com\/forum\/#!forum\/adkveloclub/);
+	assert.match(micrositeJoinHtml, /https:\/\/www\.meetup\.com\/adirondack-velo-club/);
+	assert.match(micrositeJoinHtml, />Other Link</);
+	assert.match(micrositeJoinHtml, />Meetup</);
+
+	// Presence Studio SSR pre-populates Meetup and Other Link inputs
+	const presenceHtml = render(PresenceStudioPage, {
+		props: {
+			data: /** @type {any} */ ({
+				group: adirondackGroup,
+				siteConfig: baseSiteConfig,
+				availableGroups: [adirondackGroup],
+				owners: [],
+				selected: {
+					group_type_ids: [],
+					audience_focus_ids: [],
+					riding_discipline_ids: [],
+					skill_level_ids: []
+				},
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: [],
+				initialView: 'profile',
+				previewPath: '/adirondackveloclubny',
+				directoryPreviewPath: '/groups/adirondack-velo-club-ny'
+			}),
+			form: null
+		}
+	}).body;
+	assert.match(presenceHtml, /id="studio-social_meetup"/);
+	assert.match(presenceHtml, /id="studio-social_other"/);
+	assert.match(presenceHtml, /value="https:\/\/www\.meetup\.com\/adirondack-velo-club"/);
+	assert.match(presenceHtml, /value="https:\/\/groups\.google\.com\/forum\/#!forum\/adkveloclub"/);
+});
+
+test('publishGroupPresence retains other, meetup, cover_photo_alt, instagram_posts, and unknown non-reserved keys when publishing unrelated fields', async () => {
+	const groupId = 'group-presence-preserve-socials';
+	let groupRow = {
+		id: groupId,
+		slug: 'adirondack-velo-club-ny',
+		microsite_slug: 'adirondackveloclubny',
+		name: 'Adirondack Velo Club',
+		tagline: 'Original tagline',
+		description: 'Original description',
+		city: 'Saratoga Springs',
+		state_region: 'NY',
+		country: 'US',
+		logo_url: null,
+		cover_photo_url:
+			'https://example.supabase.co/storage/v1/object/public/storage/groups/adk/cover.webp',
+		social_links: {
+			other: 'https://groups.google.com/forum/#!forum/adkveloclub',
+			meetup: 'https://www.meetup.com/adirondack-velo-club',
+			legacy_forum: 'https://forum.example.org/adk',
+			cover_photo_alt: 'Riders climbing in the Adirondacks',
+			instagram_posts: ['https://www.instagram.com/p/ADK123/']
+		}
+	};
+
+	const supabase = {
+		from(table) {
+			if (table === 'groups') {
+				return {
+					update(payload) {
+						return {
+							eq() {
+								groupRow = { ...groupRow, ...structuredClone(payload) };
+								return Promise.resolve({ error: null });
+							}
+						};
+					}
+				};
+			}
+			return {
+				select() {
+					return {
+						eq() {
+							return Promise.resolve({ data: [], error: null });
+						}
+					};
+				},
+				insert() {
+					return Promise.resolve({ error: null });
+				},
+				delete() {
+					return {
+						eq() {
+							return {
+								in() {
+									return Promise.resolve({ error: null });
+								}
+							};
+						}
+					};
+				}
+			};
+		}
+	};
+
+	const serviceSupabase = {
+		storage: {
+			from() {
+				return {
+					async remove() {
+						return { data: [], error: null };
+					}
+				};
+			}
+		}
+	};
+
+	// 1. Publishing an unrelated field (tagline) without submitting social_* inputs retains all existing social_links keys
+	const partialForm = new FormData();
+	partialForm.set('name', groupRow.name);
+	partialForm.set('tagline', 'Updated Saratoga Springs rides');
+	partialForm.set('city', 'Saratoga Springs');
+	partialForm.set('state_region', 'NY');
+	partialForm.set('country', 'US');
+	partialForm.set('microsite_slug', 'adirondackveloclubny');
+
+	const partialRes = await publishGroupPresence({
+		form: partialForm,
+		group: structuredClone(groupRow),
+		groupId,
+		slug: groupRow.slug,
+		supabase,
+		getSiteConfig: async () => buildDefaultGroupSiteConfig(groupRow),
+		upsertSiteConfig: async (_gid, cfg) => cfg,
+		getServiceSupabase: () => serviceSupabase,
+		supabasePublicUrl: 'https://example.supabase.co'
+	});
+	assert.equal(partialRes.ok, true);
+	assert.deepEqual(groupRow.social_links, {
+		other: 'https://groups.google.com/forum/#!forum/adkveloclub',
+		meetup: 'https://www.meetup.com/adirondack-velo-club',
+		legacy_forum: 'https://forum.example.org/adk',
+		cover_photo_alt: 'Riders climbing in the Adirondacks',
+		instagram_posts: ['https://www.instagram.com/p/ADK123/']
+	});
+
+	// 2. Explicitly clearing social_meetup removes meetup while keeping other, legacy_forum, cover_photo_alt, and instagram_posts
+	const clearMeetupForm = new FormData();
+	clearMeetupForm.set('name', groupRow.name);
+	clearMeetupForm.set('tagline', 'Updated Saratoga Springs rides');
+	clearMeetupForm.set('city', 'Saratoga Springs');
+	clearMeetupForm.set('state_region', 'NY');
+	clearMeetupForm.set('country', 'US');
+	clearMeetupForm.set('microsite_slug', 'adirondackveloclubny');
+	clearMeetupForm.set('social_meetup', '');
+	clearMeetupForm.set('social_other', 'https://groups.google.com/forum/#!forum/adkveloclub');
+
+	const clearRes = await publishGroupPresence({
+		form: clearMeetupForm,
+		group: structuredClone(groupRow),
+		groupId,
+		slug: groupRow.slug,
+		supabase,
+		getSiteConfig: async () => buildDefaultGroupSiteConfig(groupRow),
+		upsertSiteConfig: async (_gid, cfg) => cfg,
+		getServiceSupabase: () => serviceSupabase,
+		supabasePublicUrl: 'https://example.supabase.co'
+	});
+	assert.equal(clearRes.ok, true);
+	assert.deepEqual(groupRow.social_links, {
+		other: 'https://groups.google.com/forum/#!forum/adkveloclub',
+		legacy_forum: 'https://forum.example.org/adk',
+		cover_photo_alt: 'Riders climbing in the Adirondacks',
+		instagram_posts: ['https://www.instagram.com/p/ADK123/']
+	});
 });
