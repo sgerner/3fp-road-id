@@ -21,6 +21,7 @@
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
 	import {
 		CONTACT_ICON_MAP,
+		CONTACT_LABELS,
 		formatContactValue,
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks';
@@ -788,10 +789,7 @@
 	 */
 	function contactLabel(link) {
 		if (!link?.key) return 'Link';
-		if (link.key === 'website') return 'Website';
-		if (link.key === 'email') return 'Email';
-		if (link.key === 'phone') return 'Phone';
-		return link.key.charAt(0).toUpperCase() + link.key.slice(1);
+		return CONTACT_LABELS[link.key] || link.key.charAt(0).toUpperCase() + link.key.slice(1);
 	}
 	/**
 	 * @param {any} index

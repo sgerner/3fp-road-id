@@ -1,6 +1,7 @@
 import IconGlobe from '@lucide/svelte/icons/globe';
 import IconMail from '@lucide/svelte/icons/mail';
 import IconPhone from '@lucide/svelte/icons/phone';
+import IconUsers from '@lucide/svelte/icons/users';
 import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
 import BrandInstagram from '#lib/icons/BrandInstagram.svelte';
 import BrandX from '#lib/icons/BrandX.svelte';
@@ -13,6 +14,8 @@ import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 import BrandMastodon from '#lib/icons/BrandMastodon.svelte';
 import BrandStrava from '#lib/icons/BrandStrava.svelte';
 import {
+	GROUP_SOCIAL_LABELS,
+	GROUP_SOCIAL_LINK_KEY_SET,
 	isReservedGroupSocialLinkKey,
 	resolveGroupCoverAlt,
 	sanitizeGroupCoverAlt
@@ -26,24 +29,11 @@ export function extractSocialLinks(group) {
 	if (group?.social_links && typeof group.social_links === 'object') {
 		try {
 			const obj = group.social_links;
-			const allowedKeys = new Set([
-				'instagram',
-				'facebook',
-				'x',
-				'youtube',
-				'linkedin',
-				'threads',
-				'mastodon',
-				'tiktok',
-				'strava',
-				'bluesky',
-				'discord'
-			]);
 			return Object.entries(obj)
 				.filter(
 					([key, value]) =>
 						!isReservedGroupSocialLinkKey(key) &&
-						allowedKeys.has(key) &&
+						GROUP_SOCIAL_LINK_KEY_SET.has(key) &&
 						typeof value === 'string' &&
 						Boolean(value)
 				)
@@ -56,22 +46,13 @@ export function extractSocialLinks(group) {
 	return [];
 }
 
-const CONTACT_LABELS = {
+/** @type {Readonly<Record<string, string>>} */
+export const CONTACT_LABELS = Object.freeze({
 	website: 'Website',
 	email: 'Email',
 	phone: 'Phone',
-	instagram: 'Instagram',
-	facebook: 'Facebook',
-	x: 'X',
-	youtube: 'YouTube',
-	linkedin: 'LinkedIn',
-	threads: 'Threads',
-	mastodon: 'Mastodon',
-	tiktok: 'TikTok',
-	strava: 'Strava',
-	bluesky: 'Bluesky',
-	discord: 'Discord'
-};
+	...GROUP_SOCIAL_LABELS
+});
 
 /** @internal */
 export function buildContactAriaLabel(groupName, key, fallback = 'Contact link') {
@@ -95,23 +76,9 @@ export function buildContactLinks(group) {
 		: [];
 	const socials = extractSocialLinks(g);
 
-	const socialIcons = {
-		instagram: BrandInstagram,
-		facebook: BrandFacebook,
-		x: BrandX,
-		youtube: BrandYoutube,
-		linkedin: IconLink,
-		threads: BrandThreads,
-		mastodon: BrandMastodon,
-		tiktok: BrandTikTok,
-		strava: BrandStrava,
-		bluesky: BrandBluesky,
-		discord: BrandDiscord
-	};
-
 	const socialLinks = socials.map((social) => ({
 		...social,
-		icon: socialIcons[social.key] || IconLink,
+		icon: CONTACT_ICON_MAP[social.key] || IconLink,
 		ariaLabel: buildContactAriaLabel(groupName, social.key, social.key)
 	}));
 
@@ -185,40 +152,21 @@ export function selectPrimaryCta(group, contactLinks = []) {
 					'x',
 					'tiktok',
 					'mastodon',
-					'discord'
+					'discord',
+					'meetup',
+					'other'
 				]
 			: [kind];
 
 	for (const key of order) {
 		const match = lookup(key);
 		if (!match) continue;
-		const label =
-			key === 'website'
-				? 'Website'
-				: key === 'email'
-					? 'Email'
-					: key === 'phone'
-						? 'Call'
-						: key === 'facebook'
-							? 'Facebook'
-							: key === 'instagram'
-								? 'Instagram'
-								: key === 'strava'
-									? 'Strava'
-									: key === 'x'
-										? 'X'
-										: key === 'tiktok'
-											? 'TikTok'
-											: key === 'mastodon'
-												? 'Mastodon'
-												: key === 'discord'
-													? 'Discord'
-													: 'Open Link';
+		const label = key === 'phone' ? 'Call' : CONTACT_LABELS[key] || 'Open Link';
 		return { ...match, label };
 	}
 
 	const fallback = links[0];
-	return fallback ? { ...fallback, label: 'Open Link' } : null;
+	return fallback ? { ...fallback, label: CONTACT_LABELS[fallback.key] || 'Open Link' } : null;
 }
 
 export const CTA_ICON_MAP = {
@@ -231,7 +179,9 @@ export const CTA_ICON_MAP = {
 	x: BrandX,
 	tiktok: BrandTikTok,
 	mastodon: BrandMastodon,
-	discord: BrandDiscord
+	discord: BrandDiscord,
+	meetup: IconUsers,
+	other: IconLink
 };
 
 export const CONTACT_ICON_MAP = {
@@ -248,5 +198,7 @@ export const CONTACT_ICON_MAP = {
 	strava: BrandStrava,
 	bluesky: BrandBluesky,
 	mastodon: BrandMastodon,
-	discord: BrandDiscord
+	discord: BrandDiscord,
+	meetup: IconUsers,
+	other: IconLink
 };

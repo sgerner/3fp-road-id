@@ -5,6 +5,7 @@
 	import IconUsers from '@lucide/svelte/icons/users';
 	import {
 		CONTACT_ICON_MAP,
+		CONTACT_LABELS,
 		CTA_ICON_MAP,
 		resolveGroupCoverAlt
 	} from '#lib/groups/contactLinks.js';
@@ -21,23 +22,6 @@
 		contactLinks = [],
 		profileHref = undefined
 	} = $props();
-
-	const CONTACT_LABELS = {
-		website: 'Website',
-		email: 'Email',
-		phone: 'Phone',
-		instagram: 'Instagram',
-		facebook: 'Facebook',
-		x: 'X',
-		youtube: 'YouTube',
-		linkedin: 'LinkedIn',
-		threads: 'Threads',
-		tiktok: 'TikTok',
-		strava: 'Strava',
-		bluesky: 'Bluesky',
-		mastodon: 'Mastodon',
-		discord: 'Discord'
-	};
 
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
