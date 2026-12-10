@@ -1,3 +1,5 @@
+import { US_ZIP_CODE_RE, searchGeocode, searchGeocodeWithUsZipScope } from './geocoding.js';
+
 /**
  * @typedef {Object} CoordinateBounds
  * @property {number} latitude
@@ -156,7 +158,7 @@ const DEFAULT_POSTAL_GEOCODE_TIMEOUT_MS = 1800;
 
 const MAX_TOKEN_VARIANTS = 12;
 
-const US_ZIP_RE = /^(\d{5})(?:-(\d{4}))?$/;
+const US_ZIP_RE = US_ZIP_CODE_RE;
 const CA_POSTAL_RE = /^([a-z]\d[a-z])[ -]?(\d[a-z]\d)$/i;
 const GB_POSTCODE_RE = /^([a-z]{1,2}\d[a-z\d]?)[ -]?(\d[a-z]{2})$/i;
 const AU_NZ_POSTCODE_RE = /^\d{4}$/;
@@ -503,11 +505,7 @@ export async function resolvePostalGeocodeBounds(
 	const trimmed = (query || '').toString().trim();
 	if (!isPostalCodeQuery(trimmed, country)) return null;
 
-	const geocodeFn =
-		typeof geocode === 'function'
-			? geocode
-			: await import('./geocoding.js').then((mod) => mod.searchGeocode).catch(() => null);
-	if (typeof geocodeFn !== 'function') return null;
+	const geocodeFn = typeof geocode === 'function' ? geocode : searchGeocode;
 
 	const controller = new AbortController();
 	/** @type {ReturnType<typeof setTimeout> | null} */
@@ -521,23 +519,12 @@ export async function resolvePostalGeocodeBounds(
 
 	const lookupPromise = (async () => {
 		const countryCodes = inferPostalCountryCodes(trimmed, country);
-		let matches = await geocodeFn(trimmed, {
+		const matches = await searchGeocodeWithUsZipScope(trimmed, {
 			limit: 1,
 			fetchImpl: timedFetch,
-			countryCodes
+			countryCodes,
+			geocode: geocodeFn
 		});
-		if (
-			(!Array.isArray(matches) || !matches.length) &&
-			US_ZIP_RE.test(trimmed) &&
-			(!country || country.toUpperCase() === 'US')
-		) {
-			const zip5 = trimmed.slice(0, 5);
-			matches = await geocodeFn(`${zip5}, USA`, {
-				limit: 1,
-				fetchImpl: timedFetch,
-				countryCodes: 'us'
-			});
-		}
 		const first = Array.isArray(matches) ? matches[0] : null;
 		if (
 			!first ||
