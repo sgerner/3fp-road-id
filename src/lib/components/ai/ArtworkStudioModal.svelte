@@ -1,11 +1,15 @@
 <script>
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconX from '@lucide/svelte/icons/x';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick
+	} from '#lib/components/ui/modalDialog.js';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
 	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
@@ -137,13 +141,40 @@
 	});
 
 	let suppressedCloseEvents = 0;
+	/** @type {(() => void) | null} */
+	let releaseScrollLock = null;
+
+	function lockDocumentScroll() {
+		if (!releaseScrollLock) {
+			releaseScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockDocumentScroll() {
+		releaseScrollLock?.();
+		releaseScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockDocumentScroll();
+	});
 
 	$effect(() => {
 		if (!dialogEl) return;
 		if (open && !dialogEl.open) {
 			error = '';
 			errorSource = 'generate';
-			dialogEl.showModal();
+			lockDocumentScroll();
+			try {
+				dialogEl.showModal();
+			} catch (showError) {
+				unlockDocumentScroll();
+				throw showError;
+			}
+			if (!dialogEl.open) {
+				unlockDocumentScroll();
+				return;
+			}
 			void tick().then(() => {
 				if (bodyEl) {
 					bodyEl.scrollTop = 0;
@@ -154,6 +185,7 @@
 			});
 		} else if (!open && dialogEl.open) {
 			dialogEl.close();
+			unlockDocumentScroll();
 		}
 	});
 
@@ -165,12 +197,16 @@
 	}
 
 	function dismissModal() {
-		if (!dialogEl?.open && !open) return;
+		if (!dialogEl?.open && !open) {
+			unlockDocumentScroll();
+			return;
+		}
 		error = '';
 		if (dialogEl?.open) {
 			suppressedCloseEvents += 1;
 			dialogEl.close();
 		}
+		unlockDocumentScroll();
 		if (open) {
 			open = false;
 		}
@@ -181,9 +217,11 @@
 	function handleDialogClose() {
 		if (suppressedCloseEvents > 0) {
 			suppressedCloseEvents -= 1;
+			unlockDocumentScroll();
 			return;
 		}
 		if (dialogEl?.open) return;
+		unlockDocumentScroll();
 		if (open) {
 			open = false;
 		}
@@ -544,10 +582,11 @@
 	onclose={handleDialogClose}
 	oncancel={(event) => {
 		event.preventDefault();
+		unlockDocumentScroll();
 		dismissModal();
 	}}
 	onclick={(event) => {
-		if (event.target === dialogEl && !generating && !applying) {
+		if (isDialogBackdropClick(event) && !generating && !applying) {
 			dismissModal();
 		}
 	}}
@@ -947,7 +986,7 @@
 <style>
 	.artwork-studio-dialog {
 		position: fixed;
-		inset: auto 0 env(safe-area-inset-bottom);
+		inset: auto 0 0;
 		z-index: 60;
 		margin: 0 auto;
 		width: 100%;
@@ -957,6 +996,7 @@
 		border: none;
 		background: transparent;
 		color: var(--color-surface-50);
+		overscroll-behavior: contain;
 		--color-primary-contrast-500: var(--color-surface-950);
 	}
 
@@ -1105,6 +1145,7 @@
 		padding: 0.875rem;
 		min-height: 0;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		flex: 1 1 auto;
 	}
 
@@ -1244,6 +1285,7 @@
 		justify-content: flex-end;
 		gap: 0.5rem;
 		padding: 0.625rem 0.875rem;
+		padding-bottom: calc(0.625rem + env(safe-area-inset-bottom));
 		border-top: 1px solid color-mix(in oklab, var(--color-surface-700) 65%, transparent);
 		background: color-mix(in oklab, var(--color-surface-950) 75%, var(--color-surface-900));
 		flex-shrink: 0;

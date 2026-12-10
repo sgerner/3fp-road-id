@@ -33,6 +33,10 @@ const groupDonatePageServerSource = fs.readFileSync(
 	new URL('../../routes/groups/[slug]/donate/+page.server.js', import.meta.url),
 	'utf8'
 );
+const donationRoutesServerSource = fs.readFileSync(
+	new URL('./donationRoutes.js', import.meta.url),
+	'utf8'
+);
 const donatePageSvelteSource = fs.readFileSync(
 	new URL('../../routes/donate/+page.svelte', import.meta.url),
 	'utf8'
@@ -148,11 +152,13 @@ test('resolveDonationPrefill normalizes amount, donorName, and donorEmail across
 
 test('both /donate and /groups/[slug]/donate server loads share prefill and publishable key setup', () => {
 	assert.match(donatePageServerSource, /resolveDonationGroupSlug\(url\.searchParams\)/);
-	assert.match(donatePageServerSource, /resolveDonationPrefill\(url\.searchParams\)/);
 	assert.doesNotMatch(donatePageServerSource, /RESERVED_DONATE_QUERY_KEYS/);
-	assert.match(groupDonatePageServerSource, /resolveDonationPrefill\(url\.searchParams\)/);
-	assert.match(donatePageServerSource, /resolveStripePublishableKey\(\)/);
-	assert.match(groupDonatePageServerSource, /resolveStripePublishableKey\(\)/);
+	assert.match(donatePageServerSource, /#lib\/server\/donationRoutes\.js/);
+	assert.match(donatePageServerSource, /loadDonationPageData\(/);
+	assert.match(groupDonatePageServerSource, /#lib\/server\/donationRoutes\.js/);
+	assert.match(groupDonatePageServerSource, /loadDonationPageData\(/);
+	assert.match(donationRoutesServerSource, /resolveDonationPrefill\(url\.searchParams\)/);
+	assert.match(donationRoutesServerSource, /resolveStripePublishableKey\(\)/);
 });
 
 test('donate page mounts Stripe Elements in Deferred Intent mode and awaits amount sync before submit and intent creation', () => {

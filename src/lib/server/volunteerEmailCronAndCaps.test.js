@@ -85,8 +85,11 @@ const {
 	_detectContentIssues,
 	_validateRequestPayload
 } = await import('../../routes/api/v1/email/+server.ts');
-const { POST: postVolunteerEmailsCron } =
-	await import('../../routes/api/cron/volunteer-emails/+server.js');
+const {
+	POST: postVolunteerEmailsCron,
+	_computeScheduledTime,
+	_filterDueTemplates
+} = await import('../../routes/api/cron/volunteer-emails/+server.js');
 
 const EVENT_ID = '00000000-0000-4000-8000-000000001001';
 const TEMPLATE_REMINDER_ID = '00000000-0000-4000-8000-000000002001';
@@ -880,4 +883,290 @@ test('Requirement 7: /volunteer/[slug]/+page.svelte compiles cleanly and surface
 		source,
 		/\{#if bulkSubmit\.emailWarning\}[\s\S]*?role="status"[\s\S]*?href="\/volunteer\/shifts"/
 	);
+});
+
+test('Zero, null, and non-finite send offsets are treated as unscheduled in cron and become eligible when rescheduled', async () => {
+	const dbSecret = 'db-seeded-volunteer-cron-secret-hex';
+	const eventStart = '2027-02-20T08:00:00Z';
+	const eventStartMs = Date.parse(eventStart);
+	const eventRecord = {
+		id: EVENT_ID,
+		title: 'Innings Fest Bike Valet',
+		slug: 'innings-fest',
+		event_start: eventStart,
+		event_end: '2027-02-20T18:00:00Z',
+		timezone: 'America/Phoenix',
+		location_name: 'Tempe Beach Park',
+		location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+		contact_email: 'host@example.org',
+		contact_phone: '555-0100',
+		host_group_id: null,
+		status: 'published'
+	};
+
+	// Direct helper checks for computeScheduledTime
+	assert.equal(_computeScheduledTime(eventStart, 0), null);
+	assert.equal(_computeScheduledTime(eventStart, -0), null);
+	assert.equal(_computeScheduledTime(eventStart, '0'), null);
+	assert.equal(_computeScheduledTime(eventStart, null), null);
+	assert.equal(_computeScheduledTime(eventStart, undefined), null);
+	assert.equal(_computeScheduledTime(eventStart, Number.NaN), null);
+	assert.equal(_computeScheduledTime(eventStart, Number.POSITIVE_INFINITY), null);
+	assert.equal(_computeScheduledTime(eventStart, Number.NEGATIVE_INFINITY), null);
+	assert.equal(_computeScheduledTime(eventStart, 2160), eventStartMs - 2160 * 60_000);
+	assert.equal(_computeScheduledTime(eventStart, -60), eventStartMs + 60 * 60_000);
+
+	const { opportunity } = buildMultiShiftFixtures(1);
+	const shiftId = opportunity.shifts[0].id;
+	const ZERO_DRAFT_ID = '00000000-0000-4000-8000-000000002010';
+	const NULL_OFFSET_ID = '00000000-0000-4000-8000-000000002011';
+	const NON_FINITE_OFFSET_ID = '00000000-0000-4000-8000-000000002012';
+	const INFINITY_OFFSET_ID = '00000000-0000-4000-8000-000000002013';
+
+	let activeTemplates = [
+		{
+			id: ZERO_DRAFT_ID,
+			event_id: EVENT_ID,
+			email_type: 'reminder',
+			subject: 'Unscheduled zero-hour draft',
+			body: 'Hi {{volunteer_name}}, this should not send automatically.',
+			send_offset_minutes: 0,
+			require_confirmation: false,
+			last_sent_at: null,
+			is_active: true,
+			event: eventRecord
+		},
+		{
+			id: NULL_OFFSET_ID,
+			event_id: EVENT_ID,
+			email_type: 'custom',
+			subject: 'Null offset draft',
+			body: 'Hi {{volunteer_name}}, null offset should not send.',
+			send_offset_minutes: null,
+			require_confirmation: false,
+			last_sent_at: null,
+			is_active: true,
+			event: eventRecord
+		},
+		{
+			id: NON_FINITE_OFFSET_ID,
+			event_id: EVENT_ID,
+			email_type: 'custom',
+			subject: 'NaN offset draft',
+			body: 'Hi {{volunteer_name}}, NaN offset should not send.',
+			send_offset_minutes: Number.NaN,
+			require_confirmation: false,
+			last_sent_at: null,
+			is_active: true,
+			event: eventRecord
+		},
+		{
+			id: INFINITY_OFFSET_ID,
+			event_id: EVENT_ID,
+			email_type: 'custom',
+			subject: 'Infinity offset draft',
+			body: 'Hi {{volunteer_name}}, Infinity offset should not send.',
+			send_offset_minutes: Number.POSITIVE_INFINITY,
+			require_confirmation: false,
+			last_sent_at: null,
+			is_active: true,
+			event: eventRecord
+		}
+	];
+
+	// Direct helper check for filterDueTemplates at and after event_start
+	assert.deepEqual(_filterDueTemplates(activeTemplates, new Date(eventStart)), []);
+	assert.deepEqual(_filterDueTemplates(activeTemplates, new Date('2027-02-21T12:00:00Z')), []);
+
+	const deliveries = new Map();
+	let nextDeliveryId = 1;
+	const templateLastSentUpdates = [];
+	const sentPayloads = [];
+
+	const cronSupabase = {
+		rpc: async (fnName, params) => {
+			if (fnName === 'verify_internal_cron_secret') {
+				return {
+					data: params?.secret_name === 'volunteer_emails' && params?.provided_secret === dbSecret,
+					error: null
+				};
+			}
+			return { data: false, error: null };
+		},
+		from(table) {
+			const filters = [];
+			let pendingInsert = null;
+			let pendingUpdate = null;
+			const query = {
+				select() {
+					return query;
+				},
+				eq(col, val) {
+					filters.push({ op: 'eq', col, val });
+					return query;
+				},
+				in(col, val) {
+					filters.push({ op: 'in', col, val });
+					return query;
+				},
+				order() {
+					return query;
+				},
+				insert(payload) {
+					pendingInsert = payload;
+					return query;
+				},
+				update(payload) {
+					pendingUpdate = payload;
+					return query;
+				},
+				maybeSingle: async () => {
+					if (table === 'volunteer_event_email_deliveries') {
+						if (pendingInsert) {
+							const key = `${pendingInsert.template_id}:${pendingInsert.volunteer_signup_id}`;
+							if (deliveries.has(key)) {
+								return { data: null, error: { code: '23505', message: 'duplicate' } };
+							}
+							const row = { id: `del-${nextDeliveryId++}`, ...pendingInsert };
+							deliveries.set(key, row);
+							return { data: row, error: null };
+						}
+						const idVal = filters.find((f) => f.col === 'id')?.val;
+						const tplId = filters.find((f) => f.col === 'template_id')?.val;
+						const signupId = filters.find((f) => f.col === 'volunteer_signup_id')?.val;
+						let row = null;
+						if (idVal) {
+							for (const candidate of deliveries.values()) {
+								if (candidate.id === idVal) {
+									row = candidate;
+									break;
+								}
+							}
+						} else if (tplId && signupId) {
+							row = deliveries.get(`${tplId}:${signupId}`) ?? null;
+						}
+						if (pendingUpdate && row) {
+							Object.assign(row, pendingUpdate);
+						}
+						return { data: row, error: null };
+					}
+					return { data: null, error: null };
+				},
+				then(resolve, reject) {
+					if (table === 'volunteer_event_emails') {
+						if (pendingUpdate) {
+							const idVal = filters.find((f) => f.col === 'id')?.val;
+							templateLastSentUpdates.push({ id: idVal, ...pendingUpdate });
+							return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+						}
+						return Promise.resolve({ data: activeTemplates, error: null }).then(resolve, reject);
+					}
+					if (table === 'volunteer_opportunities') {
+						return Promise.resolve({ data: [opportunity], error: null }).then(resolve, reject);
+					}
+					if (table === 'volunteer_signups') {
+						return Promise.resolve({
+							data: [
+								{
+									id: SIGNUP_ALICE_ID,
+									volunteer_email: 'alice@example.org',
+									volunteer_name: 'Alice Volunteer',
+									volunteer_user_id: null
+								}
+							],
+							error: null
+						}).then(resolve, reject);
+					}
+					if (table === 'volunteer_signup_shifts') {
+						return Promise.resolve({
+							data: [
+								{ id: 'a1', signup_id: SIGNUP_ALICE_ID, shift_id: shiftId, status: 'approved' }
+							],
+							error: null
+						}).then(resolve, reject);
+					}
+					if (table === 'volunteer_event_email_deliveries' && pendingUpdate) {
+						const idVal = filters.find((f) => f.col === 'id')?.val;
+						for (const row of deliveries.values()) {
+							if (row.id === idVal) Object.assign(row, pendingUpdate);
+						}
+						return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+					}
+					return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+				}
+			};
+			return query;
+		}
+	};
+
+	globalThis.__volunteerCronCapsHarness.serviceSupabase = cronSupabase;
+	const captureFetch = async (_url, init) => {
+		sentPayloads.push(JSON.parse(String(init?.body || '{}')));
+		return new Response(JSON.stringify({ ok: true }), {
+			status: 200,
+			headers: { 'content-type': 'application/json' }
+		});
+	};
+
+	// 1. At exact event_start: zero emails sent, zero delivery rows created, no last_sent_at updates
+	const atStartRes = await postVolunteerEmailsCron(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/cron/volunteer-emails', {
+				method: 'POST',
+				headers: { 'x-cron-secret': dbSecret }
+			}),
+			fetch: captureFetch,
+			locals: { now: new Date(eventStart) }
+		})
+	);
+	assert.equal(atStartRes.status, 200);
+	const atStartBody = await atStartRes.json();
+	assert.equal(atStartBody.message, 'No scheduled volunteer emails due.');
+	assert.equal(atStartBody.checked, 4);
+	assert.equal(sentPayloads.length, 0);
+	assert.equal(deliveries.size, 0);
+	assert.equal(templateLastSentUpdates.length, 0);
+
+	// 2. After event_start: still zero emails sent and zero delivery rows created
+	const afterStartRes = await postVolunteerEmailsCron(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/cron/volunteer-emails', {
+				method: 'POST',
+				headers: { 'x-cron-secret': dbSecret }
+			}),
+			fetch: captureFetch,
+			locals: { now: new Date('2027-02-21T12:00:00Z') }
+		})
+	);
+	assert.equal(afterStartRes.status, 200);
+	assert.equal(sentPayloads.length, 0);
+	assert.equal(deliveries.size, 0);
+	assert.equal(templateLastSentUpdates.length, 0);
+
+	// 3. Reschedule the zero-hour draft to a positive offset (2160 minutes = 36h before event_start)
+	//    -> becomes eligible for automatic cron delivery while null/non-finite drafts remain skipped
+	activeTemplates = activeTemplates.map((tpl) =>
+		tpl.id === ZERO_DRAFT_ID ? { ...tpl, send_offset_minutes: 2160 } : tpl
+	);
+
+	const rescheduledRes = await postVolunteerEmailsCron(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/cron/volunteer-emails', {
+				method: 'POST',
+				headers: { 'x-cron-secret': dbSecret }
+			}),
+			fetch: captureFetch,
+			locals: { now: new Date('2027-02-19T00:00:00Z') }
+		})
+	);
+	assert.equal(rescheduledRes.status, 200);
+	const rescheduledBody = await rescheduledRes.json();
+	assert.equal(rescheduledBody.processed, 1);
+	assert.equal(sentPayloads.length, 1);
+	assert.equal(sentPayloads[0].to, 'alice@example.org');
+	assert.equal(sentPayloads[0].subject, 'Unscheduled zero-hour draft');
+	assert.equal(deliveries.size, 1);
+	assert.equal(deliveries.has(`${ZERO_DRAFT_ID}:${SIGNUP_ALICE_ID}`), true);
+	assert.equal(templateLastSentUpdates.length, 1);
+	assert.equal(templateLastSentUpdates[0].id, ZERO_DRAFT_ID);
 });

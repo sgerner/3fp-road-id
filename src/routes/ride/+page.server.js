@@ -1,13 +1,16 @@
-import { getActivityClient } from '#lib/server/activities';
+import { getActivityClient, getActivityServiceClient } from '#lib/server/activities';
 import { queryRideDirectoryPage } from '#lib/server/rideDirectory';
 
 export const load = async ({ url, cookies, locals, setHeaders }) => {
-	const { supabase, user } = await getActivityClient(cookies);
+	const serviceSupabase = getActivityServiceClient();
+	const { supabase: requestSupabase, user } = await getActivityClient(cookies);
+	const supabase = serviceSupabase ?? requestSupabase;
 	const visitorLocation = locals?.visitorLocation ?? null;
 
 	const directoryData = await queryRideDirectoryPage(supabase, {
 		url,
-		visitorLocation
+		visitorLocation,
+		useMaterializedView: Boolean(serviceSupabase)
 	});
 
 	if (directoryData.shouldSetPrivateNoStore) {

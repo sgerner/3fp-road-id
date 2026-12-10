@@ -5,6 +5,7 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { buildSafetyReportPrompts, normalizeReportTopicLabel } from '#lib/ai/assistantHelpers.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { syncScrollableRegion } from '#lib/client/scrollableRegion.js';
 	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
@@ -673,14 +674,34 @@
 		queueActiveChapter();
 
 		/** @param {HTMLElement} wrap */
+		const getChapterTableLabel = (wrap) => {
+			const details = wrap.closest('details');
+			const chapterTitle =
+				details?.querySelector(':scope > summary h3')?.textContent?.replace(/\s+/g, ' ').trim() ||
+				'';
+			const siblingWraps = details
+				? [...details.querySelectorAll('.chapter-table-wrap')].filter(
+						(el) => el instanceof HTMLElement
+					)
+				: [wrap];
+			const tableIndex = siblingWraps.indexOf(wrap);
+			if (chapterTitle) {
+				return siblingWraps.length > 1 && tableIndex >= 0
+					? `Scrollable table ${tableIndex + 1}: ${chapterTitle}`
+					: `Scrollable table: ${chapterTitle}`;
+			}
+			return siblingWraps.length > 1 && tableIndex >= 0
+				? `Scrollable table ${tableIndex + 1}`
+				: 'Scrollable table';
+		};
+
+		/** @param {HTMLElement} wrap */
 		const syncChapterTableWrap = (wrap) => {
 			const scrollEl = wrap.querySelector('.chapter-table-scroll');
 			if (!(scrollEl instanceof HTMLElement)) return;
-			const overflows = scrollEl.scrollWidth > scrollEl.clientWidth + 1;
-			wrap.classList.toggle('is-overflowing', overflows);
-			const atEnd =
-				!overflows || scrollEl.scrollLeft + scrollEl.clientWidth >= scrollEl.scrollWidth - 2;
-			wrap.classList.toggle('is-scrolled-end', atEnd);
+			const state = syncScrollableRegion(scrollEl, { label: getChapterTableLabel(wrap) });
+			wrap.classList.toggle('is-overflowing', state.isOverflowing);
+			wrap.classList.toggle('is-scrolled-end', state.atEnd);
 		};
 		const tableWraps = [...document.querySelectorAll('.report-reading .chapter-table-wrap')].filter(
 			(el) => el instanceof HTMLElement
@@ -706,6 +727,8 @@
 			scrollEl.addEventListener('scroll', onScroll, { passive: true });
 			tableCleanups.push(() => scrollEl.removeEventListener('scroll', onScroll));
 			tableObserver?.observe(scrollEl);
+			const tableEl = scrollEl.querySelector('table');
+			if (tableEl) tableObserver?.observe(tableEl);
 		}
 		const chapterDetails = [...document.querySelectorAll('.report-reading > details')].filter(
 			(el) => el instanceof HTMLDetailsElement
@@ -2220,6 +2243,11 @@
 		max-width: 100%;
 	}
 
+	.chapter-copy :global(.chapter-table-scroll:focus-visible) {
+		outline: 3px solid var(--pink);
+		outline-offset: 3px;
+	}
+
 	.chapter-copy :global(.chapter-table-fade) {
 		display: none;
 		pointer-events: none;
@@ -2444,6 +2472,12 @@
 			font-size: 0.96rem;
 		}
 
+		.chapter-copy :global(table a) {
+			min-width: 44px;
+			min-height: 44px;
+			padding: 0.45rem 0.5rem;
+		}
+
 		.report-reading > details > summary {
 			gap: 0.65rem;
 		}
@@ -2476,6 +2510,14 @@
 		.chapter-copy :global(th) {
 			min-width: 84px;
 			padding: 0.6rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.chapter-copy :global(table a) {
+			min-width: 44px;
+			min-height: 44px;
+			padding: 0.45rem 0.5rem;
 		}
 	}
 
@@ -2575,6 +2617,12 @@
 
 		.chapter-copy :global(.chapter-table-scroll) {
 			overflow: visible !important;
+		}
+
+		.chapter-copy :global(table a) {
+			min-width: 24px;
+			min-height: 24px;
+			padding: 0.2rem 0.25rem;
 		}
 	}
 </style>

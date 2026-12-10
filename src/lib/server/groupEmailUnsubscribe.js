@@ -172,6 +172,115 @@ export async function resolveCanonicalGroupReturnTarget({ serviceSupabase, group
 }
 
 /**
+ * @returns {{ ok: false, status: number, code: string, error: string }}
+ */
+function unavailableError() {
+	return {
+		ok: false,
+		status: 503,
+		code: 'unavailable',
+		error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
+	};
+}
+
+/**
+ * @returns {{ ok: false, status: number, code: string, error: string }}
+ */
+function invalidTokenError() {
+	return {
+		ok: false,
+		status: 404,
+		code: 'invalid_token',
+		error: 'This unsubscribe link is invalid or expired.'
+	};
+}
+
+/**
+ * @returns {{ ok: false, status: number, code: string, error: string }}
+ */
+function groupNotFoundError() {
+	return {
+		ok: false,
+		status: 404,
+		code: 'group_not_found',
+		error: 'This unsubscribe link is invalid or expired.'
+	};
+}
+
+/**
+ * @param {{ serviceSupabase: any, slug: string, groupId?: string | null }} options
+ * @returns {Promise<{ ok: true, group: any } | { ok: false, status: number, code: string, error: string }>}
+ */
+async function findUnsubscribeGroup({ serviceSupabase, slug, groupId = null }) {
+	if (!serviceSupabase) {
+		return unavailableError();
+	}
+
+	let query = serviceSupabase.from('groups').select('id,slug,name,microsite_slug').eq('slug', slug);
+
+	if (groupId) {
+		query = query.eq('id', groupId);
+	}
+
+	const { data: group, error: groupError } = await query.maybeSingle();
+
+	if (groupError) {
+		return unavailableError();
+	}
+
+	if (!group?.id) {
+		return groupNotFoundError();
+	}
+
+	return { ok: true, group };
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: any,
+ *   kind: 'member' | 'subscriber',
+ *   subscriber: { id: string, group_id: string, status: string, alreadyUnsubscribed: boolean },
+ *   memberTarget?: { userId: string | null, email: string | null }
+ * }} options
+ * @returns {Promise<{
+ *   ok: true,
+ *   status: number,
+ *   kind: 'subscriber' | 'member',
+ *   group: { id: string, slug: string, name: string, microsite_slug: string | null },
+ *   subscriber: { id: string, group_id: string, status: string, alreadyUnsubscribed: boolean },
+ *   memberTarget?: { userId: string | null, email: string | null },
+ *   returnHref: string,
+ *   returnLabel: string
+ * }>}
+ */
+async function buildValidatedUnsubscribeResult({
+	serviceSupabase,
+	group,
+	kind,
+	subscriber,
+	memberTarget
+}) {
+	const returnTarget = await resolveCanonicalGroupReturnTarget({ serviceSupabase, group });
+
+	return {
+		ok: true,
+		status: 200,
+		kind,
+		group: {
+			id: group.id,
+			slug: group.slug,
+			name: cleanText(group.name, 160) || group.slug,
+			microsite_slug: group.microsite_slug || null
+		},
+		subscriber,
+		...(kind === 'member' && memberTarget ? { memberTarget } : {}),
+		returnHref: returnTarget.href,
+		returnLabel: returnTarget.label
+	};
+}
+
+/**
  * Validates `slug` and `token` (`group_id` matches `slug`) without mutating
  * subscriber or member state so `GET` requests remain strictly read-only.
  *
@@ -199,47 +308,18 @@ export async function validateGroupNewsletterUnsubscribe({ serviceSupabase, slug
 			expectedGroupSlug: normalizedSlug
 		});
 		if (!normalizedSlug || !verified.valid || !verified.groupId) {
-			return {
-				ok: false,
-				status: 404,
-				code: 'invalid_token',
-				error: 'This unsubscribe link is invalid or expired.'
-			};
+			return invalidTokenError();
 		}
 
-		if (!serviceSupabase) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'unavailable',
-				error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-			};
+		const groupLookup = await findUnsubscribeGroup({
+			serviceSupabase,
+			slug: normalizedSlug,
+			groupId: verified.groupId
+		});
+		if (!groupLookup.ok) {
+			return groupLookup;
 		}
-
-		const { data: group, error: groupError } = await serviceSupabase
-			.from('groups')
-			.select('id,slug,name,microsite_slug')
-			.eq('id', verified.groupId)
-			.eq('slug', normalizedSlug)
-			.maybeSingle();
-
-		if (groupError) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'unavailable',
-				error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-			};
-		}
-
-		if (!group?.id) {
-			return {
-				ok: false,
-				status: 404,
-				code: 'group_not_found',
-				error: 'This unsubscribe link is invalid or expired.'
-			};
-		}
+		const { group } = groupLookup;
 
 		let alreadyUnsubscribed = false;
 		if (verified.userId) {
@@ -249,28 +329,15 @@ export async function validateGroupNewsletterUnsubscribe({ serviceSupabase, slug
 				.eq('user_id', verified.userId)
 				.maybeSingle();
 			if (profileError) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'unavailable',
-					error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-				};
+				return unavailableError();
 			}
 			alreadyUnsubscribed = isMemberOptedOutOfGroupCampaigns(profile, group.id);
 		}
 
-		const returnTarget = await resolveCanonicalGroupReturnTarget({ serviceSupabase, group });
-
-		return {
-			ok: true,
-			status: 200,
+		return buildValidatedUnsubscribeResult({
+			serviceSupabase,
+			group,
 			kind: 'member',
-			group: {
-				id: group.id,
-				slug: group.slug,
-				name: cleanText(group.name, 160) || group.slug,
-				microsite_slug: group.microsite_slug || null
-			},
 			subscriber: {
 				id: verified.userId || verified.email || 'member',
 				group_id: group.id,
@@ -280,53 +347,22 @@ export async function validateGroupNewsletterUnsubscribe({ serviceSupabase, slug
 			memberTarget: {
 				userId: verified.userId || null,
 				email: verified.email || null
-			},
-			returnHref: returnTarget.href,
-			returnLabel: returnTarget.label
-		};
+			}
+		});
 	}
 
 	if (!normalizedSlug || !UUID_TOKEN_REGEX.test(normalizedToken)) {
-		return {
-			ok: false,
-			status: 404,
-			code: 'invalid_token',
-			error: 'This unsubscribe link is invalid or expired.'
-		};
+		return invalidTokenError();
 	}
 
-	if (!serviceSupabase) {
-		return {
-			ok: false,
-			status: 503,
-			code: 'unavailable',
-			error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-		};
+	const groupLookup = await findUnsubscribeGroup({
+		serviceSupabase,
+		slug: normalizedSlug
+	});
+	if (!groupLookup.ok) {
+		return groupLookup;
 	}
-
-	const { data: group, error: groupError } = await serviceSupabase
-		.from('groups')
-		.select('id,slug,name,microsite_slug')
-		.eq('slug', normalizedSlug)
-		.maybeSingle();
-
-	if (groupError) {
-		return {
-			ok: false,
-			status: 503,
-			code: 'unavailable',
-			error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-		};
-	}
-
-	if (!group?.id) {
-		return {
-			ok: false,
-			status: 404,
-			code: 'group_not_found',
-			error: 'This unsubscribe link is invalid or expired.'
-		};
-	}
+	const { group } = groupLookup;
 
 	const { data: subscriber, error: subscriberError } = await serviceSupabase
 		.from('group_email_subscribers')
@@ -336,12 +372,7 @@ export async function validateGroupNewsletterUnsubscribe({ serviceSupabase, slug
 		.maybeSingle();
 
 	if (subscriberError) {
-		return {
-			ok: false,
-			status: 503,
-			code: 'unavailable',
-			error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-		};
+		return unavailableError();
 	}
 
 	if (!subscriber?.id || subscriber.group_id !== group.id) {
@@ -353,27 +384,17 @@ export async function validateGroupNewsletterUnsubscribe({ serviceSupabase, slug
 		};
 	}
 
-	const returnTarget = await resolveCanonicalGroupReturnTarget({ serviceSupabase, group });
-
-	return {
-		ok: true,
-		status: 200,
+	return buildValidatedUnsubscribeResult({
+		serviceSupabase,
+		group,
 		kind: 'subscriber',
-		group: {
-			id: group.id,
-			slug: group.slug,
-			name: cleanText(group.name, 160) || group.slug,
-			microsite_slug: group.microsite_slug || null
-		},
 		subscriber: {
 			id: subscriber.id,
 			group_id: subscriber.group_id,
 			status: subscriber.status,
 			alreadyUnsubscribed: subscriber.status === 'unsubscribed'
-		},
-		returnHref: returnTarget.href,
-		returnLabel: returnTarget.label
-	};
+		}
+	});
 }
 
 /**
@@ -413,12 +434,7 @@ export async function executeGroupNewsletterUnsubscribe({
 				.eq('user_id', validation.memberTarget.userId)
 				.maybeSingle();
 			if (profileError) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'unavailable',
-					error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-				};
+				return unavailableError();
 			}
 			const metadata = applyMemberGroupCampaignOptOut(profile?.metadata, validation.group.id);
 			const { error: upsertError } = await serviceSupabase.from('profiles').upsert(
@@ -429,12 +445,7 @@ export async function executeGroupNewsletterUnsubscribe({
 				{ onConflict: 'user_id' }
 			);
 			if (upsertError) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'unavailable',
-					error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-				};
+				return unavailableError();
 			}
 		}
 
@@ -445,12 +456,7 @@ export async function executeGroupNewsletterUnsubscribe({
 				.eq('group_id', validation.group.id)
 				.eq('email', validation.memberTarget.email);
 			if (subscriberError) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'unavailable',
-					error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-				};
+				return unavailableError();
 			}
 		}
 
@@ -485,12 +491,7 @@ export async function executeGroupNewsletterUnsubscribe({
 		.maybeSingle();
 
 	if (updateError) {
-		return {
-			ok: false,
-			status: 503,
-			code: 'unavailable',
-			error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
-		};
+		return unavailableError();
 	}
 
 	if (!updated?.id) {
