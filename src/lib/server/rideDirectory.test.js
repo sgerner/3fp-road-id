@@ -353,6 +353,11 @@ function createRidesSupabaseMock({
 									const allowed = new Set(idIn);
 									filtered = filtered.filter((row) => allowed.has(row.id));
 								}
+								const groupIdIn = state.ins.find(([col]) => col === 'host_group_id')?.[1];
+								if (groupIdIn) {
+									const allowed = new Set(groupIdIn);
+									filtered = filtered.filter((row) => allowed.has(row.host_group_id));
+								}
 
 								for (const [col, val] of state.eqs) {
 									if (col.includes('.')) continue;
@@ -2664,4 +2669,497 @@ test('queryPublishedUpcomingRides filters non-cycling sports and collapses dupli
 	assert.equal(mvRes.data[0].id, 'mv-ride-1');
 	assert.equal(mvRes.data[0].recurrenceEnabled, true);
 	assert.equal(mvRes.data[0].seriesOccurrenceCount, 2);
+});
+
+test('queryRideDirectoryPage queries ride_directory_upcoming_mv with compact search_text filter across list, calendar, map, and proximity views and falls back cleanly on MV error', async () => {
+	const nowIso = '2026-12-01T00:00:00.000Z';
+	const mvRows = [
+		{
+			id: 'mv-bike-1',
+			title: 'Desert Bike Club Saturday Roll',
+			slug: 'desert-bike-club-saturday-roll',
+			summary: 'Friendly weekend road bike ride',
+			description: 'Meet at Tempe Beach Park for a 25 mile loop.',
+			timezone: 'America/Phoenix',
+			host_user_id: null,
+			host_group_id: 'group-az-1',
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+			start_latitude: 33.43,
+			start_longitude: -111.94,
+			next_occurrence_start: '2026-12-05T15:00:00.000Z',
+			next_occurrence_end: '2026-12-05T17:00:00.000Z',
+			recurrence_enabled: true,
+			group_json: {
+				id: 'group-az-1',
+				slug: 'desert-bike-club',
+				name: 'Desert Bike Club',
+				city: 'Tempe',
+				state_region: 'AZ'
+			},
+			ride_details_json: {
+				pace_notes: '15-17 mph',
+				estimated_distance_miles: 25,
+				is_no_drop: true,
+				image_urls: ['https://cdn.example.org/desert-bike.jpg'],
+				external_organizer_name: 'Desert Bike Club'
+			},
+			difficulty_levels_json: [{ id: 2, name: 'Casual', slug: 'casual', sort_order: 20 }],
+			difficulty_keys: ['casual'],
+			riding_disciplines_json: [{ id: 10, name: 'Road', slug: 'road' }],
+			search_text:
+				'desert bike club saturday roll friendly weekend road bike ride tempe beach park tempe az casual road'
+		},
+		{
+			id: 'mv-bike-2',
+			title: 'Dallas Morning Coffee Spin',
+			slug: 'dallas-morning-coffee-spin',
+			summary: 'Social group spin',
+			description: 'Easy loop around White Rock Lake.',
+			timezone: 'America/Chicago',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'White Rock Lake',
+			start_location_address: '8300 E Lawther Dr, Dallas, TX 75218',
+			start_latitude: 32.82,
+			start_longitude: -96.72,
+			next_occurrence_start: '2026-12-06T14:00:00.000Z',
+			next_occurrence_end: '2026-12-06T16:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: {
+				pace_notes: '12-14 mph',
+				image_urls: [],
+				external_organizer_name: 'Greater Dallas Bike Collective'
+			},
+			difficulty_levels_json: [{ id: 1, name: 'Beginner', slug: 'beginner', sort_order: 10 }],
+			difficulty_keys: ['beginner'],
+			riding_disciplines_json: [{ id: 10, name: 'Road', slug: 'road' }],
+			search_text: 'dallas morning coffee spin social group spin white rock lake dallas tx beginner'
+		},
+		{
+			id: 'mv-other-3',
+			title: 'Evening Gravel Climb',
+			slug: 'evening-gravel-climb',
+			summary: 'Steep dirt climbs',
+			description: 'Bring 40mm tires.',
+			timezone: 'America/Denver',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Boulder Trailhead',
+			start_location_address: 'Boulder, CO 80302',
+			start_latitude: 40.015,
+			start_longitude: -105.27,
+			next_occurrence_start: '2026-12-07T16:00:00.000Z',
+			next_occurrence_end: '2026-12-07T18:30:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: { pace_notes: '16 mph', image_urls: [] },
+			difficulty_levels_json: [{ id: 3, name: 'Challenging', slug: 'challenging', sort_order: 30 }],
+			difficulty_keys: ['challenging'],
+			riding_disciplines_json: [{ id: 11, name: 'Gravel', slug: 'gravel' }],
+			search_text: 'evening gravel climb steep dirt climbs boulder co challenging gravel'
+		}
+	];
+
+	/** @type {Array<{ table: string; ors: string[]; contains: Array<[string, any]>; ins: Array<[string, any[]]> }>} */
+	const mvQueries = [];
+	/** @type {string[]} */
+	const queriedTables = [];
+	let failMv = false;
+
+	const fallbackActivities = [
+		makeActivityRow(0, {
+			id: 'mv-bike-1',
+			title: 'Desert Bike Club Saturday Roll',
+			slug: 'desert-bike-club-saturday-roll',
+			next_occurrence_start: '2026-12-05T15:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					id: 'occ-bike-1',
+					starts_at: '2026-12-05T15:00:00.000Z',
+					ends_at: '2026-12-05T17:00:00.000Z',
+					status: 'scheduled'
+				}
+			]
+		})
+	];
+	const baseMock = createRidesSupabaseMock({
+		activities: fallbackActivities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		nearbyRides: [
+			{
+				id: 'mv-bike-1',
+				title: 'Desert Bike Club Saturday Roll',
+				slug: 'desert-bike-club-saturday-roll',
+				timezone: 'America/Phoenix',
+				start_latitude: 33.43,
+				start_longitude: -111.94,
+				distance_miles: 1.2,
+				match_score: 140
+			}
+		]
+	});
+
+	const supabase = {
+		rpc: baseMock.rpc.bind(baseMock),
+		/** @param {string} table */
+		from(table) {
+			queriedTables.push(table);
+			if (table !== 'ride_directory_upcoming_mv') {
+				return baseMock.from(table);
+			}
+			/** @type {string[]} */
+			const ors = [];
+			/** @type {Array<[string, any]>} */
+			const contains = [];
+			/** @type {Array<[string, any[]]>} */
+			const ins = [];
+			/** @type {[number, number] | null} */
+			let range = null;
+			let countMode = false;
+
+			const chain = {
+				select(_cols, opts) {
+					countMode = opts?.count === 'exact';
+					return chain;
+				},
+				gte() {
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				is() {
+					return chain;
+				},
+				in(col, vals) {
+					ins.push([col, vals]);
+					return chain;
+				},
+				contains(col, vals) {
+					contains.push([col, vals]);
+					return chain;
+				},
+				or(expr) {
+					ors.push(expr);
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				range(from, to) {
+					range = [from, to];
+					return chain;
+				},
+				then(resolve, reject) {
+					return Promise.resolve()
+						.then(() => {
+							mvQueries.push({
+								table,
+								ors: [...ors],
+								contains: [...contains],
+								ins: [...ins]
+							});
+							if (failMv) {
+								return {
+									data: null,
+									error: { message: 'permission denied for materialized view' },
+									count: null
+								};
+							}
+							let filtered = mvRows.slice();
+							const idIn = ins.find(([col]) => col === 'id')?.[1];
+							if (idIn) {
+								const allowed = new Set(idIn);
+								filtered = filtered.filter((row) => allowed.has(row.id));
+							}
+							const diffContains = contains.find(([col]) => col === 'difficulty_keys')?.[1];
+							if (Array.isArray(diffContains) && diffContains.length) {
+								filtered = filtered.filter((row) =>
+									diffContains.every((key) => row.difficulty_keys.includes(key))
+								);
+							}
+							const expr = ors[0] || '';
+							const searchMatch = /search_text\.ilike\."%(.+?)%"/.exec(expr);
+							if (searchMatch) {
+								const term = searchMatch[1].toLowerCase();
+								filtered = filtered.filter(
+									(row) =>
+										row.search_text.includes(term) ||
+										String(row.ride_details_json?.external_organizer_name ?? '')
+											.toLowerCase()
+											.includes(term)
+								);
+							}
+							const [from, to] = range ?? [0, filtered.length - 1];
+							return {
+								data: filtered.slice(from, to + 1),
+								count: countMode ? filtered.length : null,
+								error: null
+							};
+						})
+						.then(resolve, reject);
+				}
+			};
+			return chain;
+		}
+	};
+
+	// 1. Common search term (?q=bike) uses ride_directory_upcoming_mv search_text.ilike
+	const listPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=bike'),
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.deepEqual(
+		listPage.rides.map((r) => r.id),
+		['mv-bike-1', 'mv-bike-2']
+	);
+	assert.equal(listPage.totalRides, 2);
+	assert.equal(listPage.rides[0].recurrenceEnabled, true);
+	assert.equal(listPage.rides[0].isNoDrop, true);
+	assert.equal(listPage.rides[1].recurrenceEnabled, false);
+	assert.equal(listPage.featuredRide?.id, 'mv-bike-1');
+	assert.ok(mvQueries.length >= 1);
+	assert.match(mvQueries[0].ors[0], /search_text\.ilike\."%bike%"/);
+	assert.equal(queriedTables.includes('ride_details'), false);
+	assert.equal(queriedTables.includes('activity_recurrence_rules'), false);
+
+	// 2. Calendar view expands occurrences for MV-matched rides
+	const calendarPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=bike&view=calendar&month=2026-12'),
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.ok(calendarPage.calendarEvents.some((ev) => ev.id === 'mv-bike-1'));
+
+	// 3. Map view produces pins with difficulty badges without extra difficulty table queries
+	const mapPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=bike&view=map'),
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.deepEqual(
+		mapPage.mapPoints.map((pt) => pt.id),
+		['mv-bike-1', 'mv-bike-2']
+	);
+	assert.equal(mapPage.mapPoints[0].badge, 'Casual');
+	assert.equal(mapPage.mapPoints[1].badge, 'Beginner');
+
+	// 4. Proximity mode works with MV and preserves distanceMiles
+	const proximityPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=bike'),
+		visitorLocation: {
+			city: 'Tempe',
+			region: 'AZ',
+			stateRegion: 'AZ',
+			country: 'US',
+			label: 'Tempe, AZ',
+			latitude: 33.4255,
+			longitude: -111.94,
+			source: 'approximate',
+			hasCoordinates: true,
+			hasLocalScope: true
+		},
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.equal(proximityPage.proximityActive, true);
+	assert.deepEqual(
+		proximityPage.rides.map((r) => r.id),
+		['mv-bike-1']
+	);
+	assert.equal(proximityPage.rides[0].distanceMiles, 1.2);
+
+	// 5. MV query error falls back cleanly to activity_events without throwing
+	failMv = true;
+	const fallbackPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=Desert'),
+		nowIso,
+		useMaterializedView: true
+	});
+	assert.deepEqual(
+		fallbackPage.rides.map((r) => r.id),
+		['mv-bike-1']
+	);
+	assert.equal(fallbackPage.totalRides, 1);
+});
+
+test('live fallback search chunks over 500 related UUIDs and group IDs into bounded .in() queries without oversized .or() filters', async () => {
+	const nowIso = '2026-11-21T00:00:00.000Z';
+	const totalRelated = 540;
+	const totalGroups = 160;
+
+	const groups = Array.from({ length: totalGroups }, (_, idx) => ({
+		id: `11111111-1111-4111-8111-${String(idx + 1).padStart(12, '0')}`,
+		name: `Bike Club ${idx + 1}`
+	}));
+
+	const activities = Array.from({ length: totalRelated + 20 }, (_, idx) => {
+		const id = `22222222-2222-4222-8222-${String(idx + 1).padStart(12, '0')}`;
+		const matchesText = idx < 15;
+		const matchesGroup = idx >= 10 && idx < 170;
+		const groupId = matchesGroup ? groups[idx - 10].id : null;
+		return makeActivityRow(idx, {
+			id,
+			title: matchesText ? `Bike Commuter Ride ${idx + 1}` : `Morning Loop ${idx + 1}`,
+			summary: matchesText ? 'City bike loop' : 'Weekend spin',
+			description: 'Join us for a ride.',
+			host_group_id: groupId,
+			group: groupId
+				? {
+						id: groupId,
+						slug: `bike-club-${idx - 9}`,
+						name: `Bike Club ${idx - 9}`,
+						city: 'Tempe',
+						state_region: 'AZ'
+					}
+				: null
+		});
+	});
+
+	// 540 related activity IDs overlapping with both text-matched and group-matched rows
+	const rideDetailsMatches = activities.slice(5, 5 + totalRelated).map((row) => ({
+		activity_event_id: row.id
+	}));
+
+	// 1. queryRideDirectoryPage non-proximity fallback (useMaterializedView: false)
+	const pageSupabase = createRidesSupabaseMock({
+		activities,
+		groups,
+		rideDetailsMatches,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const pageResult = await queryRideDirectoryPage(pageSupabase, {
+		url: new URL('https://3fp.org/ride?q=bike&page=2'),
+		nowIso,
+		useMaterializedView: false
+	});
+
+	assert.equal(pageResult.totalRides, 545);
+	assert.equal(pageResult.rides.length, 24);
+	assert.equal(pageResult.filters.page, 2);
+	// Verify deduplication: no duplicate IDs on page or across merged results
+	const pageIds = pageResult.rides.map((r) => r.id);
+	assert.equal(new Set(pageIds).size, pageIds.length);
+
+	for (const call of pageSupabase.recorded.activityCalls) {
+		for (const orExpr of call.ors) {
+			assert.equal(
+				orExpr.includes('id.in.('),
+				false,
+				`Expected no inline id.in.(...) in .or(), got length ${orExpr.length}`
+			);
+			assert.equal(
+				orExpr.includes('host_group_id.in.('),
+				false,
+				`Expected no inline host_group_id.in.(...) in .or(), got length ${orExpr.length}`
+			);
+		}
+		for (const [col, vals] of call.ins) {
+			if (col === 'id' || col === 'host_group_id') {
+				assert.ok(vals.length <= 100, `Expected .in(${col}) chunk <= 100 IDs, got ${vals.length}`);
+			}
+		}
+	}
+
+	const groupInCalls = pageSupabase.recorded.activityCalls.filter((c) =>
+		c.ins.some(([col]) => col === 'host_group_id')
+	);
+	const idInCalls = pageSupabase.recorded.activityCalls.filter((c) =>
+		c.ins.some(([col]) => col === 'id')
+	);
+	assert.equal(groupInCalls.length, 2, 'Expected 160 group IDs split into 2 chunks of <= 100');
+	assert.ok(
+		idInCalls.length >= 4,
+		'Expected remaining related activity IDs split into <= 100 chunks'
+	);
+
+	// 2. queryRideDirectoryPage proximity fallback with > 500 related UUIDs
+	const nearbyRides = activities.slice(0, 30).map((row, idx) => ({
+		id: row.id,
+		title: row.title,
+		slug: row.slug,
+		timezone: row.timezone,
+		start_latitude: row.start_latitude,
+		start_longitude: row.start_longitude,
+		distance_miles: idx + 0.5,
+		match_score: 100 - idx
+	}));
+	const proximitySupabase = createRidesSupabaseMock({
+		activities,
+		groups,
+		rideDetailsMatches,
+		nearbyRides,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const proximityResult = await queryRideDirectoryPage(proximitySupabase, {
+		url: new URL('https://3fp.org/ride?q=bike'),
+		visitorLocation: {
+			city: 'Tempe',
+			region: 'AZ',
+			stateRegion: 'AZ',
+			country: 'US',
+			label: 'Tempe, AZ',
+			latitude: 33.4255,
+			longitude: -111.94,
+			source: 'approximate',
+			hasCoordinates: true,
+			hasLocalScope: true
+		},
+		nowIso,
+		useMaterializedView: false
+	});
+
+	assert.equal(proximityResult.proximityActive, true);
+	assert.equal(proximityResult.totalRides, 30);
+	assert.equal(proximityResult.rides.length, 24);
+	assert.equal(proximityResult.rides[0].id, activities[0].id);
+	for (const call of proximitySupabase.recorded.activityCalls) {
+		for (const orExpr of call.ors) {
+			assert.equal(orExpr.includes('id.in.('), false);
+			assert.equal(orExpr.includes('host_group_id.in.('), false);
+		}
+		for (const [col, vals] of call.ins) {
+			if (col === 'host_group_id') {
+				assert.ok(vals.length <= 100, `Expected group chunk <= 100, got ${vals.length}`);
+			}
+		}
+	}
+
+	// 3. queryPublishedUpcomingRides fallback (/api/rides fallback) with > 500 related UUIDs
+	const apiSupabase = createRidesSupabaseMock({
+		activities,
+		groups,
+		rideDetailsMatches,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const apiResult = await queryPublishedUpcomingRides(
+		apiSupabase,
+		new URLSearchParams('q=bike&limit=50'),
+		{
+			nowIso,
+			useMaterializedView: false
+		}
+	);
+
+	assert.equal(apiResult.count, 545);
+	assert.equal(apiResult.data.length, 50);
+	const apiIds = apiResult.data.map((r) => r.id);
+	assert.equal(new Set(apiIds).size, apiIds.length);
+	for (const call of apiSupabase.recorded.activityCalls) {
+		for (const orExpr of call.ors) {
+			assert.equal(orExpr.includes('id.in.('), false);
+			assert.equal(orExpr.includes('host_group_id.in.('), false);
+		}
+		for (const [col, vals] of call.ins) {
+			if (col === 'id' || col === 'host_group_id') {
+				assert.ok(vals.length <= 100, `Expected .in(${col}) chunk <= 100, got ${vals.length}`);
+			}
+		}
+	}
 });

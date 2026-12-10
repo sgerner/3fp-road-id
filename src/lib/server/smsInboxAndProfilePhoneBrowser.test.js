@@ -1786,3 +1786,341 @@ test('/messages shows live eligibility tags, cancelled outbox replies with reaso
 		await browser.close();
 	}
 });
+
+test('mobile /messages viewports (320x568, 375x667) bound inbox height, hide hero, scroll internally to newest message, wrap header metadata, and size Restore to composer >= 44px', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	try {
+		const fixtureId = sharedHarness.registerFixture('messages', {
+			currentUser: { id: 'host-mobile-1', email: 'host@3fp.org' },
+			canManageSms: true,
+			threads: [
+				{
+					id: 'thread-mobile-vol-1',
+					user_id: 'vol-user-1',
+					phone_e164: '+14805550192',
+					formatted_phone: '(480) 555-0192',
+					participant_name: 'Maya Lin',
+					participant_role: 'Volunteer',
+					volunteer_event_id: 'vol-event-1',
+					volunteer_signup_id: 'signup-1',
+					context_title: 'Tempe Town Lake Aid Station',
+					context_href: '/volunteer/tempe-aid-station/manage',
+					context_link_label: 'Open volunteer event',
+					status: 'open',
+					last_message_at: '2026-10-12T15:44:00.000Z',
+					last_activity_at: '2026-10-12T15:44:00.000Z',
+					messages: [
+						{
+							id: 'msg-m-1',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Good morning! Are we still setting up near the south boat ramp?',
+							provider_status: 'received',
+							created_at: '2026-10-12T15:10:00.000Z'
+						},
+						{
+							id: 'msg-m-2',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'outbound',
+							kind: 'admin',
+							body: 'Yes, look for the neon green 3FP canopy by the 6th St path.',
+							status: 'delivered',
+							provider_status: 'delivered',
+							created_at: '2026-10-12T15:14:00.000Z'
+						},
+						{
+							id: 'msg-m-3',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Got it, bringing extra hydration jugs and the bike pump.',
+							provider_status: 'received',
+							created_at: '2026-10-12T15:20:00.000Z'
+						},
+						{
+							id: 'msg-m-4',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'outbound',
+							kind: 'admin',
+							body: 'Awesome, thank you! We also have spare tubes at the check-in table.',
+							status: 'delivered',
+							provider_status: 'delivered',
+							created_at: '2026-10-12T15:26:00.000Z'
+						},
+						{
+							id: 'msg-m-5',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Parking is a little backed up near Rio Salado Pkwy.',
+							provider_status: 'received',
+							created_at: '2026-10-12T15:33:00.000Z'
+						},
+						{
+							id: 'msg-m-6',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'Running 5 mins late to the morning setup tent, see you soon!',
+							provider_status: 'received',
+							created_at: '2026-10-12T15:41:00.000Z'
+						},
+						{
+							id: 'outbox:fail-mobile-1',
+							outbox_id: 'fail-mobile-1',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'outbound',
+							kind: 'admin',
+							body: 'Check in at the 6th St tent by 7:45 AM. Reply STOP to opt out.',
+							status: 'failed',
+							provider_status: 'failed',
+							last_error: 'Carrier rejected: destination unreachable (30005)',
+							created_at: '2026-10-12T15:44:00.000Z',
+							from_outbox: true
+						}
+					]
+				},
+				{
+					id: 'thread-mobile-blocked-2',
+					user_id: 'rider-user-2',
+					phone_e164: '+16025550148',
+					formatted_phone: '(602) 555-0148',
+					participant_name: 'Jordan Alvarez',
+					participant_role: 'Rider',
+					activity_event_id: 'ride-event-2',
+					context_title: 'Tuesday Loops Ride',
+					context_href: '/ride/tuesday-loops',
+					context_link_label: 'Open ride',
+					status: 'open',
+					reply_eligibility: {
+						can_reply: false,
+						reason: 'unsubscribed',
+						subscription_status: 'unsubscribed',
+						required_category: 'admin_messages'
+					},
+					last_message_at: '2026-10-12T14:20:00.000Z',
+					last_activity_at: '2026-10-12T14:20:00.000Z',
+					messages: [
+						{
+							id: 'msg-m-blocked-1',
+							thread_id: 'thread-mobile-blocked-2',
+							direction: 'inbound',
+							kind: 'system',
+							body: 'STOP',
+							provider_status: 'received',
+							created_at: '2026-10-12T14:20:00.000Z'
+						}
+					]
+				}
+			]
+		});
+
+		const viewports = [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 667 }
+		];
+
+		for (const viewport of viewports) {
+			const context = await browser.newContext({
+				viewport,
+				hasTouch: true,
+				isMobile: true
+			});
+			const page = await context.newPage();
+
+			await page.route('**/api/sms/threads/thread-mobile-vol-1/messages', async (route) => {
+				const reqBody = route.request().postDataJSON();
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						queued: true,
+						duplicate: false,
+						threadId: 'thread-mobile-vol-1',
+						message: {
+							id: 'outbox:mobile-new-1',
+							outbox_id: 'mobile-new-1',
+							thread_id: 'thread-mobile-vol-1',
+							direction: 'outbound',
+							kind: 'admin',
+							body: `${reqBody.body} Reply STOP to opt out.`,
+							status: 'queued',
+							provider_status: 'queued',
+							last_error: null,
+							created_at: '2026-10-12T15:46:00.000Z',
+							from_outbox: true
+						}
+					})
+				});
+			});
+
+			await page.goto(`${sharedHarness.baseUrl}/__test/messages?id=${fixtureId}&header=56`, {
+				waitUntil: 'networkidle'
+			});
+			await page.waitForFunction(() => Boolean(window.__TEST_READY));
+
+			// Hero heading is visible on the mobile conversation list before opening a thread
+			assert.equal(await page.locator('#inbox-heading').isVisible(), true);
+
+			// Open Maya Lin conversation
+			await page
+				.locator('aside[aria-label="SMS conversations"]')
+				.getByRole('button', { name: /Maya Lin/i })
+				.click();
+
+			const conversationSection = page.locator('section[aria-label="Selected SMS conversation"]');
+			await conversationSection.getByRole('heading', { name: 'Maya Lin' }).waitFor();
+
+			// Hero header is hidden on mobile while a conversation is open
+			assert.equal(
+				await page.locator('#inbox-heading').isVisible(),
+				false,
+				`Top hero header must hide on ${viewport.width}x${viewport.height} when thread is open`
+			);
+
+			const metrics = await page.evaluate(() => {
+				const section = document.querySelector('section[aria-label="Selected SMS conversation"]');
+				const convHeader = section?.querySelector('header');
+				const backBtn = Array.from(convHeader?.querySelectorAll('button') ?? []).find((btn) =>
+					/Conversations/i.test(btn.textContent || '')
+				);
+				const heading = convHeader?.querySelector('h2');
+				const metaBlock = heading?.parentElement?.parentElement;
+				const msgList = section?.querySelector('div.overflow-y-auto');
+				const replyInput = document.getElementById('sms-reply');
+				const restoreBtn = Array.from(section?.querySelectorAll('button') ?? []).find((btn) =>
+					/Restore to composer/i.test(btn.textContent || '')
+				);
+				const headerStyle = convHeader ? getComputedStyle(convHeader) : null;
+				const headerInnerWidth = convHeader
+					? convHeader.clientWidth -
+						parseFloat(headerStyle?.paddingLeft || '0') -
+						parseFloat(headerStyle?.paddingRight || '0')
+					: 0;
+				return {
+					viewportWidth: window.innerWidth,
+					viewportHeight: window.innerHeight,
+					docScrollWidth: document.documentElement.scrollWidth,
+					windowScrollY: window.scrollY,
+					replyRect: replyInput?.getBoundingClientRect().toJSON() ?? null,
+					backBtnRect: backBtn?.getBoundingClientRect().toJSON() ?? null,
+					metaRect: metaBlock?.getBoundingClientRect().toJSON() ?? null,
+					headerInnerWidth,
+					restoreBtnRect: restoreBtn?.getBoundingClientRect().toJSON() ?? null,
+					msgListScrollHeight: msgList?.scrollHeight ?? 0,
+					msgListClientHeight: msgList?.clientHeight ?? 0,
+					msgListScrollTop: msgList?.scrollTop ?? 0
+				};
+			});
+
+			assert.equal(
+				metrics.docScrollWidth <= metrics.viewportWidth,
+				true,
+				`Horizontal overflow at ${viewport.width}x${viewport.height}: scrollWidth=${metrics.docScrollWidth}`
+			);
+			assert.equal(
+				metrics.windowScrollY,
+				0,
+				`Opening thread must not scroll window at ${viewport.width}x${viewport.height}`
+			);
+			assert.ok(metrics.replyRect, 'Expected #sms-reply bounding rect');
+			assert.ok(
+				metrics.replyRect.top >= 56 && metrics.replyRect.bottom <= metrics.viewportHeight + 1,
+				`Expected #sms-reply inside ${viewport.width}x${viewport.height}, got top=${metrics.replyRect.top} bottom=${metrics.replyRect.bottom}`
+			);
+			assert.ok(
+				metrics.msgListScrollHeight > metrics.msgListClientHeight,
+				`Expected internally scrollable message list at ${viewport.width}x${viewport.height}, got scrollHeight=${metrics.msgListScrollHeight} clientHeight=${metrics.msgListClientHeight}`
+			);
+			const distanceFromBottom =
+				metrics.msgListScrollHeight - metrics.msgListClientHeight - metrics.msgListScrollTop;
+			assert.ok(
+				distanceFromBottom <= 2,
+				`Expected message list scrolled to bottom at ${viewport.width}x${viewport.height}, got distanceFromBottom=${distanceFromBottom}`
+			);
+			assert.ok(
+				metrics.metaRect && metrics.backBtnRect,
+				'Expected header metadata and back button rects'
+			);
+			assert.ok(
+				metrics.metaRect.top >= metrics.backBtnRect.bottom - 1,
+				`Expected participant metadata wrapped below Conversations button at ${viewport.width}x${viewport.height}`
+			);
+			assert.ok(
+				metrics.metaRect.width >= metrics.headerInnerWidth - 2,
+				`Expected participant metadata to span full header width at ${viewport.width}x${viewport.height}, got ${metrics.metaRect.width} vs ${metrics.headerInnerWidth}`
+			);
+			assert.ok(
+				metrics.restoreBtnRect && metrics.restoreBtnRect.height >= 44,
+				`Expected Restore to composer height >= 44px at ${viewport.width}x${viewport.height}, got ${metrics.restoreBtnRect?.height}`
+			);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+				await page.screenshot({
+					path: `/tmp/sms-inbox-mobile-${viewport.width}x${viewport.height}.png`
+				});
+			}
+
+			// Restore failed message and send a reply; message list stays scrolled to bottom and composer stays in viewport
+			await conversationSection.getByRole('button', { name: /Restore to composer/i }).click();
+			assert.equal(
+				await page.locator('#sms-reply').inputValue(),
+				'Check in at the 6th St tent by 7:45 AM.'
+			);
+			await conversationSection.getByRole('button', { name: /Queue reply/i }).click();
+			await conversationSection.locator('text=QUEUED').waitFor();
+
+			const afterSend = await page.evaluate(() => {
+				const section = document.querySelector('section[aria-label="Selected SMS conversation"]');
+				const msgList = section?.querySelector('div.overflow-y-auto');
+				const replyRect = document.getElementById('sms-reply')?.getBoundingClientRect().toJSON();
+				return {
+					viewportHeight: window.innerHeight,
+					replyRect,
+					distanceFromBottom: msgList
+						? msgList.scrollHeight - msgList.clientHeight - msgList.scrollTop
+						: 9999
+				};
+			});
+			assert.ok(
+				afterSend.distanceFromBottom <= 2,
+				`Expected message list scrolled to bottom after sending reply at ${viewport.width}x${viewport.height}, got ${afterSend.distanceFromBottom}`
+			);
+			assert.ok(
+				afterSend.replyRect && afterSend.replyRect.bottom <= afterSend.viewportHeight + 1,
+				`Expected #sms-reply inside viewport after sending reply at ${viewport.width}x${viewport.height}`
+			);
+
+			// Verify blocked/unsubscribed thread callout + #sms-reply stay inside viewport
+			await conversationSection.getByRole('button', { name: /Conversations/i }).click();
+			await page
+				.locator('aside[aria-label="SMS conversations"]')
+				.getByRole('button', { name: /Jordan Alvarez/i })
+				.click();
+			await conversationSection.getByRole('heading', { name: 'Jordan Alvarez' }).waitFor();
+
+			const blockedMetrics = await page.evaluate(() => {
+				const blocked = document.getElementById('sms-reply-blocked');
+				const reply = document.getElementById('sms-reply');
+				return {
+					viewportHeight: window.innerHeight,
+					blockedRect: blocked?.getBoundingClientRect().toJSON() ?? null,
+					replyRect: reply?.getBoundingClientRect().toJSON() ?? null
+				};
+			});
+			assert.ok(blockedMetrics.blockedRect, 'Expected #sms-reply-blocked callout');
+			assert.ok(
+				blockedMetrics.replyRect &&
+					blockedMetrics.replyRect.bottom <= blockedMetrics.viewportHeight + 1,
+				`Expected blocked #sms-reply inside ${viewport.width}x${viewport.height}, got bottom=${blockedMetrics.replyRect?.bottom}`
+			);
+
+			await context.close();
+		}
+	} finally {
+		await browser.close();
+	}
+});

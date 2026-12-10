@@ -4,7 +4,7 @@ import { createGroupSiteBlock, normalizeGroupSiteBlocks } from './blocks.js';
 // navigation noisy. Resource pages can stay hidden from the header while
 // remaining fully editable and linkable from the site.
 export const GROUP_SITE_PAGE_LIMIT = 24;
-export const GROUP_SITE_RESERVED_PAGE_SLUGS = new Set(['gallery', 'join', 'updates', 'assets']);
+const GROUP_SITE_RESERVED_PAGE_SLUGS = new Set(['gallery', 'join', 'updates', 'assets']);
 export const GROUP_SITE_PRIMARY_NAV_LIMIT = 5;
 export const GROUP_SITE_NAV_PLACEMENTS = ['primary', 'more', 'hidden'];
 export const GROUP_SITE_SPECIAL_NAV_ITEMS = Object.freeze([
@@ -181,7 +181,7 @@ export function createGroupSitePage({
  * @param {any[]} [homeBlocks]
  * @returns {GroupSitePage[]}
  */
-export function buildDefaultGroupSitePages(homeBlocks = []) {
+function buildDefaultGroupSitePages(homeBlocks = []) {
 	const pages = [
 		createGroupSitePage({
 			id: 'home',

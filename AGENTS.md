@@ -10,7 +10,7 @@
 
 ## Checks before committing
 
-Use Node 24 (`package.json` engines). If the default Node is newer, use `~/.nvm/versions/node/v24.*`.
+Use Node 26 (`package.json` engines).
 
 - `npm run audit`
 - `npm run lint`

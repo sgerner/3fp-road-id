@@ -136,7 +136,6 @@ const {
 	applyZeroPaymentMembership,
 	approveMembershipApplication,
 	cancelMembership,
-	createMembershipCheckout,
 	createMembershipPaymentIntent,
 	finalizeMembershipPaymentIntent,
 	getMembershipProgramForViewer,
@@ -2462,7 +2461,7 @@ test('donation mode zero-amount switches update existing paid membership and can
 		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
 	}
 
-	// 2. createMembershipCheckout and joinMembership also apply requested free tier and cancel prior subscription
+	// 2. joinMembership also applies requested free tier and cancels prior subscription
 	{
 		const canceledIds = [];
 		const { tables } = setupHarness({
@@ -2500,24 +2499,6 @@ test('donation mode zero-amount switches update existing paid membership and can
 			}
 		});
 
-		const checkoutRes = await createMembershipCheckout({
-			cookies: {},
-			groupSlug: 'tempe-bicycle-action-group',
-			payload: {
-				tier_id: 'tier_custom',
-				billing_interval: 'month',
-				custom_amount_cents: 0
-			},
-			requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-		});
-
-		assert.equal(checkoutRes.ok, true);
-		assert.equal(checkoutRes.data.requires_checkout, false);
-		assert.equal(checkoutRes.data.membership.tier_id, 'tier_custom');
-		assert.equal(checkoutRes.data.membership.contribution_amount_cents, 0);
-		assert.deepEqual(canceledIds, ['sub_don_co']);
-		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
-
 		const joinRes = await joinMembership({
 			cookies: {},
 			groupSlug: 'tempe-bicycle-action-group',
@@ -2526,6 +2507,8 @@ test('donation mode zero-amount switches update existing paid membership and can
 		assert.equal(joinRes.ok, true);
 		assert.equal(joinRes.data.membership.tier_id, 'tier_free');
 		assert.equal(joinRes.data.membership.renews_at, null);
+		assert.deepEqual(canceledIds, ['sub_don_co']);
+		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
 		assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
 	}
 });
@@ -3668,15 +3651,6 @@ test('applyZeroPaymentMembership preserves paused and past_due status and privat
 			(/** @type {any} */ err) => err?.status === 403
 		);
 
-		const checkoutBlocked = await createMembershipCheckout({
-			cookies: {},
-			groupSlug: 'tempe-bicycle-action-group',
-			payload: { tier_id: 'tier_advocate', billing_interval: 'month' },
-			requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-		});
-		assert.equal(checkoutBlocked.ok, false);
-		assert.equal(checkoutBlocked.status, 400);
-
 		const intentBlocked = await createMembershipPaymentIntent({
 			cookies: {},
 			groupSlug: 'tempe-bicycle-action-group',
@@ -4719,32 +4693,68 @@ test('webhook replays on reconciled losers and historical winners are idempotent
 				},
 				async retrieve() {
 					return { id: 'cus_seq' };
+				},
+				async update() {
+					return { id: 'cus_seq' };
 				}
 			},
-			checkout: {
-				sessions: {
-					async create(params) {
-						const nextId = stripeSubs.has('sub_seq_B') ? 'sub_seq_C' : 'sub_seq_B';
-						stripeSubs.set(nextId, {
-							id: nextId,
-							status: 'active',
-							customer: 'cus_seq',
-							current_period_end: 1805000000,
-							latest_invoice: {
-								id: `in_${nextId}`,
-								payment_intent: { id: `pi_${nextId}`, status: 'succeeded' }
-							},
-							metadata: { ...params.subscription_data.metadata }
-						});
-						return {
-							id: `cs_${nextId}`,
-							url: `https://checkout.stripe.com/${nextId}`,
-							metadata: params.metadata
-						};
-					}
+			products: {
+				async retrieve(id) {
+					return { id, active: true };
+				},
+				async create() {
+					return { id: 'prod_seq', active: true };
+				},
+				async update(id) {
+					return { id, active: true };
+				}
+			},
+			prices: {
+				async retrieve(id) {
+					return {
+						id,
+						active: true,
+						currency: 'usd',
+						unit_amount: 1500,
+						recurring: { interval: 'month', interval_count: 1 }
+					};
+				},
+				async create(params) {
+					return {
+						id: `price_seq_${params.unit_amount}_${params.recurring?.interval || 'once'}`,
+						unit_amount: params.unit_amount,
+						recurring: params.recurring || null
+					};
 				}
 			},
 			subscriptions: {
+				async create(params) {
+					const nextId = stripeSubs.has('sub_seq_B') ? 'sub_seq_C' : 'sub_seq_B';
+					stripeSubs.set(nextId, {
+						id: nextId,
+						status: 'active',
+						customer: 'cus_seq',
+						current_period_end: 1805000000,
+						latest_invoice: {
+							id: `in_${nextId}`,
+							payment_intent: { id: `pi_${nextId}`, status: 'succeeded' }
+						},
+						metadata: { ...params.metadata }
+					});
+					return {
+						id: nextId,
+						status: 'incomplete',
+						metadata: params.metadata,
+						latest_invoice: {
+							id: `in_${nextId}`,
+							payment_intent: {
+								id: `pi_${nextId}`,
+								status: 'requires_payment_method',
+								client_secret: `pi_${nextId}_secret`
+							}
+						}
+					};
+				},
 				async retrieve(id) {
 					return structuredClone(stripeSubs.get(id));
 				},
@@ -4840,14 +4850,14 @@ test('webhook replays on reconciled losers and historical winners are idempotent
 	assert.equal(loseReplayCheckout.reconciled, true);
 	assert.equal(refundCalls.length, 1, 'replaying loser webhooks must not refund again');
 
-	// 4. Sequential upgrade A -> B via createMembershipCheckout
-	const checkoutB = await createMembershipCheckout({
+	// 4. Sequential upgrade A -> B via createMembershipPaymentIntent
+	const intentB = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
 		payload: { tier_id: 'tier_advocate', billing_interval: 'month' },
 		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
 	});
-	assert.equal(checkoutB.ok, true);
+	assert.equal(intentB.ok, true);
 	await handleMembershipStripeEvent(
 		{
 			type: 'invoice.paid',
@@ -4904,8 +4914,8 @@ test('webhook replays on reconciled losers and historical winners are idempotent
 	assert.equal(refundCalls.length, 1);
 	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_seq_B');
 
-	// 6. Sequential upgrade B -> C via createMembershipCheckout
-	const checkoutC = await createMembershipCheckout({
+	// 6. Sequential upgrade B -> C via createMembershipPaymentIntent
+	const intentC = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
 		payload: {
@@ -4915,7 +4925,7 @@ test('webhook replays on reconciled losers and historical winners are idempotent
 		},
 		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
 	});
-	assert.equal(checkoutC.ok, true);
+	assert.equal(intentC.ok, true);
 	await handleMembershipStripeEvent(
 		{
 			type: 'invoice.paid',
@@ -4995,18 +5005,6 @@ test('stale checkout or payment-intent completion after another upgrade or free 
 					return { id: 'cus_stale' };
 				}
 			},
-			checkout: {
-				sessions: {
-					async create(params) {
-						return {
-							id: 'cs_tab1_stale',
-							url: 'https://checkout.stripe.com/cs_tab1_stale',
-							metadata: params.metadata,
-							subscription_data: params.subscription_data
-						};
-					}
-				}
-			},
 			paymentIntents: {
 				async retrieve(id) {
 					if (id === 'pi_stale_after_free') {
@@ -5059,16 +5057,7 @@ test('stale checkout or payment-intent completion after another upgrade or free 
 		}
 	});
 
-	// Tab 1 opens a checkout session while sub_base (seq 0) is active
-	const staleCheckoutInit = await createMembershipCheckout({
-		cookies: {},
-		groupSlug: 'tempe-bicycle-action-group',
-		payload: { tier_id: 'tier_custom', billing_interval: 'month', custom_amount_cents: 1800 },
-		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-	});
-	assert.equal(staleCheckoutInit.ok, true);
-
-	// Tab 2 upgrades sub_base -> sub_winner first
+	// Tab 2 upgrades sub_base -> sub_winner first (while Tab 1's older legacy checkout session stamped with sub_base / seq 0 is still in flight)
 	stripeSubs.set('sub_winner', {
 		id: 'sub_winner',
 		status: 'active',
@@ -5257,7 +5246,7 @@ test('stale checkout or payment-intent completion after another upgrade or free 
 
 test('private_request application behavior is consistent for existing active members vs non-active statuses and admin approvals', async () => {
 	/** @type {any} */
-	let capturedCheckoutMetadata = null;
+	let capturedSubscriptionMetadata = null;
 	const canceledSubs = [];
 
 	const { tables, serviceSupabase } = setupHarness({
@@ -5340,19 +5329,9 @@ test('private_request application behavior is consistent for existing active mem
 					return { id: 'price_advocate_month' };
 				}
 			},
-			checkout: {
-				sessions: {
-					async create(params) {
-						capturedCheckoutMetadata = params.subscription_data?.metadata || params.metadata;
-						return {
-							id: 'cs_priv_1',
-							url: 'https://checkout.stripe.com/cs_priv_1'
-						};
-					}
-				}
-			},
 			subscriptions: {
 				async create(params) {
+					capturedSubscriptionMetadata = params.metadata;
 					return {
 						id: 'sub_priv_new',
 						status: 'incomplete',
@@ -5414,8 +5393,8 @@ test('private_request application behavior is consistent for existing active mem
 	assert.equal(applyActiveRes.status, 409);
 	assert.equal(tables.group_membership_applications.length, 2);
 
-	// 2. Passing historical completed application_id to createMembershipCheckout is ignored for active members (succeeds)
-	const checkoutWithHistoricalApp = await createMembershipCheckout({
+	// 2. Passing historical completed application_id to createMembershipPaymentIntent is ignored for active members (succeeds)
+	const piWithHistoricalApp = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
 		payload: {
@@ -5425,8 +5404,8 @@ test('private_request application behavior is consistent for existing active mem
 		},
 		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
 	});
-	assert.equal(checkoutWithHistoricalApp.ok, true);
-	assert.equal(capturedCheckoutMetadata?.membership_application_id || '', '');
+	assert.equal(piWithHistoricalApp.ok, true);
+	assert.equal(capturedSubscriptionMetadata?.membership_application_id || '', '');
 	assert.equal(
 		tables.group_membership_applications.find((a) => a.id === 'app_completed_historical')?.status,
 		'completed'
@@ -5449,8 +5428,8 @@ test('private_request application behavior is consistent for existing active mem
 		'payment_pending'
 	);
 
-	// 4. Manager approving a paid application sets status to approved and emails inline membership link without pre-creating Checkout Session or mutating membership early
-	capturedCheckoutMetadata = null;
+	// 4. Manager approving a paid application sets status to approved and emails inline membership link without pre-creating a Stripe subscription or mutating membership early
+	capturedSubscriptionMetadata = null;
 	tables.profiles[0].admin = true;
 	tables.group_membership_applications.push({
 		id: 'app_admin_paid',
@@ -5476,7 +5455,7 @@ test('private_request application behavior is consistent for existing active mem
 		adminApproveRes.data.payment_link,
 		'https://3fp.org/groups/tempe-bicycle-action-group/membership'
 	);
-	assert.equal(capturedCheckoutMetadata, null);
+	assert.equal(capturedSubscriptionMetadata, null);
 	assert.equal(tables.group_memberships[0].tier_id, 'tier_supporter');
 
 	// Complete the upgrade -> closes app_open_upgrade to completed and cancels sub_priv_old
@@ -7004,21 +6983,8 @@ test('private paid custom/annual applications store chosen terms, reject invalid
 		/href="https:\/\/3fp\.org\/groups\/tempe-bicycle-action-group\/membership"/
 	);
 
-	// 5. Calling createMembershipCheckout or createMembershipPaymentIntent with an unapproved tier ID returns HTTP 403
+	// 5. Calling createMembershipPaymentIntent with an unapproved tier ID returns HTTP 403
 	tables.profiles[0].admin = false;
-	const mismatchedCheckoutRes = await createMembershipCheckout({
-		cookies: {},
-		groupSlug: 'tempe-bicycle-action-group',
-		payload: {
-			tier_id: 'tier_supporter',
-			billing_interval: 'month',
-			application_id: savedApp.id
-		},
-		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-	});
-	assert.equal(mismatchedCheckoutRes.ok, false);
-	assert.equal(mismatchedCheckoutRes.status, 403);
-
 	const mismatchedPiRes = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
@@ -7032,24 +6998,7 @@ test('private paid custom/annual applications store chosen terms, reject invalid
 	assert.equal(mismatchedPiRes.ok, false);
 	assert.equal(mismatchedPiRes.status, 403);
 
-	// 6. Calling checkout and payment-intent with approved tier enforces saved billing_interval ('year') and custom_amount_cents (7500) even when tampered
-	const lockedCheckoutRes = await createMembershipCheckout({
-		cookies: {},
-		groupSlug: 'tempe-bicycle-action-group',
-		payload: {
-			tier_id: 'tier_custom',
-			billing_interval: 'month',
-			custom_amount_cents: 500,
-			application_id: savedApp.id
-		},
-		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-	});
-	assert.equal(lockedCheckoutRes.ok, true);
-	assert.equal(createdCheckoutSessions.length, 1);
-	assert.equal(createdCheckoutSessions[0].mode, 'subscription');
-	assert.equal(createdCheckoutSessions[0].line_items[0].price_data.unit_amount, 7500);
-	assert.equal(createdCheckoutSessions[0].line_items[0].price_data.recurring.interval, 'year');
-
+	// 6. Calling payment-intent with approved tier enforces saved billing_interval ('year') and custom_amount_cents (7500) even when tampered
 	const lockedPiRes = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
@@ -7066,7 +7015,7 @@ test('private paid custom/annual applications store chosen terms, reject invalid
 	assert.equal(createdSubscriptions[0].metadata.membership_interval_unit, 'year');
 	assert.equal(createdSubscriptions[0].metadata.membership_amount_cents, '7500');
 
-	// 7. Approved one-time tier charges once (mode: 'payment', no recurring) in Checkout and standalone PaymentIntent
+	// 7. Approved one-time tier charges once (no recurring) in standalone PaymentIntent
 	savedApp.status = 'rejected';
 	const oneTimeAppRes = await applyForMembership({
 		cookies: {},
@@ -7097,25 +7046,6 @@ test('private paid custom/annual applications store chosen terms, reject invalid
 	assert.equal(approveOneTimeRes.data.requires_payment, true);
 
 	tables.profiles[0].admin = false;
-	const oneTimeCheckoutRes = await createMembershipCheckout({
-		cookies: {},
-		groupSlug: 'tempe-bicycle-action-group',
-		payload: {
-			tier_id: 'tier_lifetime',
-			application_id: oneTimeApp.id
-		},
-		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-	});
-	assert.equal(oneTimeCheckoutRes.ok, true);
-	const lastSession = createdCheckoutSessions.at(-1);
-	assert.ok(lastSession);
-	assert.equal(lastSession.mode, 'payment');
-	assert.equal('recurring' in lastSession.line_items[0].price_data, false);
-	assert.equal(lastSession.line_items[0].price_data.unit_amount, 10000);
-	assert.equal(lastSession.subscription_data, undefined);
-	assert.equal(lastSession.payment_intent_data?.metadata?.membership_billing_type, 'one_time');
-	assert.equal(lastSession.payment_intent_data?.metadata?.membership_interval_unit, '');
-
 	const oneTimePiRes = await createMembershipPaymentIntent({
 		cookies: {},
 		groupSlug: 'tempe-bicycle-action-group',
@@ -7459,15 +7389,6 @@ test('unclaimed groups reject new membership enrollments with HTTP 409 while pre
 	});
 	assert.equal(applyRes.ok, false);
 	assert.equal(applyRes.status, 409);
-
-	const checkoutRes = await createMembershipCheckout({
-		cookies: {},
-		groupSlug: 'tempe-bicycle-action-group',
-		payload: { tier_id: 'tier_supporter', billing_interval: 'month' },
-		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
-	});
-	assert.equal(checkoutRes.ok, false);
-	assert.equal(checkoutRes.status, 409);
 
 	const intentRes = await createMembershipPaymentIntent({
 		cookies: {},
