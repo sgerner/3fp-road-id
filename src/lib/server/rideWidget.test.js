@@ -1285,6 +1285,9 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 					});
 				});
 			} else if (mode === 'frame') {
+				const frameParams = new URLSearchParams(window.location.search);
+				const widgetTheme = frameParams.get('widgetTheme') === 'dark' ? 'dark' : 'light';
+				const widgetDensity = frameParams.get('density') === 'compact' ? 'compact' : 'comfortable';
 				flushSync(() => {
 					mount(RideWidgetFramePage, {
 						target: root,
@@ -1292,8 +1295,8 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 							data: {
 								config: {
 									defaultTab: 'list',
-									theme: 'light',
-									density: 'comfortable',
+									theme: widgetTheme,
+									density: widgetDensity,
 									showUserFilters: true,
 									showAddButton: true,
 									prefixCity: false,
@@ -1319,6 +1322,39 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 										timezone: 'America/Phoenix',
 										difficultyLevels: [{ name: 'Casual' }],
 										group: { id: 'org-1', slug: 'tbag', name: 'Tempe Bicycle Action Group' }
+									},
+									{
+										id: 'ride-2',
+										slug: 'sunrise-spokes-and-smiles',
+										title: 'Sunrise Spokes & Smiles',
+										summary: 'Helmets required for all riders on this brisk morning loop.',
+										startLocationName: 'West Valley Cyclists Meet Up Page · Trailhead',
+										startLocationCity: 'Glendale',
+										startLocationState: 'AZ',
+										nextOccurrenceStart: '2026-05-16T13:00:00Z',
+										nextOccurrenceEnd: '2026-05-16T15:00:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Intermediate' }],
+										group: {
+											id: 'org-2',
+											slug: 'west-valley-cyclists',
+											name: 'West Valley Cyclists Meet Up Page & Endurance Road Club'
+										}
+									},
+									{
+										id: 'ride-3',
+										slug: 'usery-loop-ride',
+										title: 'Usery Loop Ride',
+										summary: 'No-drop road ride for experienced riders climbing Usery Pass.',
+										startLocationName: 'Usery Mountain Regional Park',
+										startLocationCity: 'Mesa',
+										startLocationState: 'AZ',
+										nextOccurrenceStart: '2026-05-17T12:45:00Z',
+										nextOccurrenceEnd: '2026-05-17T15:15:00Z',
+										timezone: 'America/Phoenix',
+										difficultyLevels: [{ name: 'Challenging' }],
+										externalOrganizerName:
+											'East Valley Mesa Endurance Cycling & Gravel Adventures Strava Collective'
 									}
 								]
 							}
@@ -1831,6 +1867,90 @@ test('Playwright 375x667 and 360x800 coarse-pointer enforces >=16px inputs acros
 				assert.ok(
 					shellMetrics.buttonInputFontSize < 16,
 					`Expected input[type="button"].text-xs excluded from 16px floor, got ${shellMetrics.buttonInputFontSize}px`
+				);
+			}
+		}
+
+		// 4. Mobile club chip width constraint, ellipsis truncation, and full-name tooltip at 320x568, 360x800, and 375x667
+		const chipVariants = [
+			{ widgetTheme: 'light', density: 'comfortable' },
+			{ widgetTheme: 'dark', density: 'compact' }
+		];
+		for (const viewport of [
+			{ width: 320, height: 568 },
+			{ width: 360, height: 800 },
+			{ width: 375, height: 667 }
+		]) {
+			await coarsePage.setViewportSize(viewport);
+			for (const variant of chipVariants) {
+				await coarsePage.goto(
+					`${origin}/ride/widget/frame?widgetTheme=${variant.widgetTheme}&density=${variant.density}`,
+					{ waitUntil: 'load' }
+				);
+				await coarsePage.waitForFunction(() => /** @type {any} */ (window).__COARSE_HARNESS_READY);
+
+				const chipMetrics = await coarsePage.evaluate(() => {
+					const cards = [...document.querySelectorAll('.ride-widget-shell .ride-card')];
+					const chips = cards.map((card) => {
+						const chip = card.querySelector('.chip');
+						if (!chip) throw new Error('Expected .chip inside .ride-card');
+						const cardRect = card.getBoundingClientRect();
+						const cardStyle = getComputedStyle(card);
+						const chipRect = chip.getBoundingClientRect();
+						const chipStyle = getComputedStyle(chip);
+						return {
+							text: chip.textContent?.trim() || '',
+							title: chip.getAttribute('title') || '',
+							cardLeft: cardRect.left,
+							cardRight: cardRect.right,
+							cardBorderRight: parseFloat(cardStyle.borderRightWidth) || 0,
+							chipLeft: chipRect.left,
+							chipRight: chipRect.right,
+							chipScrollWidth: chip.scrollWidth,
+							chipClientWidth: chip.clientWidth,
+							textOverflow: chipStyle.textOverflow,
+							overflowX: chipStyle.overflowX,
+							whiteSpace: chipStyle.whiteSpace,
+							borderRightWidth: parseFloat(chipStyle.borderRightWidth) || 0,
+							paddingRight: parseFloat(chipStyle.paddingRight) || 0
+						};
+					});
+					return {
+						docScrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						chips
+					};
+				});
+
+				assert.ok(
+					chipMetrics.docScrollWidth <= chipMetrics.viewportWidth,
+					`Expected 0px overflow on /ride/widget/frame (${variant.widgetTheme}/${variant.density}) at ${viewport.width}x${viewport.height}, got ${chipMetrics.docScrollWidth}px`
+				);
+				assert.equal(chipMetrics.chips.length, 3);
+				let truncatedCount = 0;
+				for (const chip of chipMetrics.chips) {
+					assert.equal(
+						chip.title,
+						chip.text,
+						`Expected .chip title tooltip to match full organizer name "${chip.text}"`
+					);
+					assert.equal(chip.textOverflow, 'ellipsis');
+					assert.equal(chip.overflowX, 'hidden');
+					assert.equal(chip.whiteSpace, 'nowrap');
+					assert.ok(chip.borderRightWidth > 0, 'Expected visible right border on .chip');
+					assert.ok(chip.paddingRight > 0, 'Expected visible right padding on .chip');
+					assert.ok(
+						chip.chipLeft >= chip.cardLeft - 0.5 &&
+							chip.chipRight <= chip.cardRight - chip.cardBorderRight + 0.5,
+						`Expected .chip "${chip.text}" (${chip.chipLeft}..${chip.chipRight}) to stay within .ride-card (${chip.cardLeft}..${chip.cardRight - chip.cardBorderRight}) at ${viewport.width}x${viewport.height} (${variant.widgetTheme}/${variant.density})`
+					);
+					if (chip.chipScrollWidth > chip.chipClientWidth) {
+						truncatedCount += 1;
+					}
+				}
+				assert.ok(
+					truncatedCount >= 2,
+					`Expected long organizer chips to truncate with ellipsis at ${viewport.width}x${viewport.height} (${variant.widgetTheme}/${variant.density}), got ${truncatedCount}`
 				);
 			}
 		}
