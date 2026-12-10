@@ -1151,21 +1151,34 @@ test('/groups/new SSR omits hidden AI profile inputs, renders unified Contact & 
 	const html = rendered.body;
 	const formStartIdx = html.indexOf('<form method="POST"');
 	const formEndIdx = html.lastIndexOf('</form>');
-	const aiAutofillIdx = html.indexOf('Optional: AI Autofill');
 	const duplicatesIdx = html.indexOf('Possible Duplicates');
 	const identityIdx = html.indexOf('id="identity-heading"');
 	const coverPhotoIdx = html.indexOf('id="cover-art-heading"');
+	const contactIdx = html.indexOf('id="contact-heading"');
+	const autofillBtnIdx = html.indexOf('Autofill from Links');
 
 	assert.ok(formStartIdx >= 0 && formEndIdx > formStartIdx, 'expected <form method="POST">');
-	assert.ok(
-		aiAutofillIdx > formStartIdx && aiAutofillIdx < formEndIdx,
-		'Optional: AI Autofill must sit inside <form method="POST">'
+	assert.equal(
+		html.includes('Optional: AI Autofill'),
+		false,
+		'Optional: AI Autofill banner must be removed from /groups/new'
+	);
+	assert.equal(
+		html.includes('id="aiInstagram"') ||
+			html.includes('id="aiFacebook"') ||
+			html.includes('id="aiWebsite"'),
+		false,
+		'duplicate AI lookup inputs must be absent from /groups/new'
 	);
 	assert.ok(
-		aiAutofillIdx < duplicatesIdx && duplicatesIdx < identityIdx,
-		'Optional: AI Autofill must appear before Possible Duplicates and 01 Identity'
+		duplicatesIdx > formStartIdx && duplicatesIdx < identityIdx,
+		'Possible Duplicates must appear inside <form method="POST"> before 01 Identity'
 	);
 	assert.ok(identityIdx < coverPhotoIdx, '02 Cover Photo must remain after 01 Identity');
+	assert.ok(
+		contactIdx > coverPhotoIdx && autofillBtnIdx > contactIdx && autofillBtnIdx < formEndIdx,
+		'Autofill from Links must sit inside 04 Contact & Links within <form method="POST">'
+	);
 
 	for (const removedName of [
 		'suggested_website_url',
