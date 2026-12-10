@@ -1,10 +1,11 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import Share2 from '@lucide/svelte/icons/share-2';
 	import X from '@lucide/svelte/icons/x';
 	import Copy from '@lucide/svelte/icons/copy';
 	import Check from '@lucide/svelte/icons/check';
 	import { siFacebook, siX, siWhatsapp, siBluesky } from 'simple-icons';
+	import { acquireDocumentScrollLock, isDialogBackdropClick } from './modalDialog.js';
 
 	/** @type {Record<string, any>} */
 	let { title, text = '', url, kind = 'page' } = $props();
@@ -49,13 +50,42 @@
 			href: `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(permalink)}`
 		}
 	]);
+	/** @type {(() => void) | null} */
+	let releaseScrollLock = null;
+
+	function unlockDocumentScroll() {
+		releaseScrollLock?.();
+		releaseScrollLock = null;
+	}
+
+	function closeDialog() {
+		if (dialog?.open) {
+			dialog.close();
+		}
+		unlockDocumentScroll();
+	}
+
 	onMount(() => {
 		nativeAvailable = typeof navigator.share === 'function';
+	});
+	onDestroy(() => {
+		unlockDocumentScroll();
 	});
 	function open() {
 		status = '';
 		copied = false;
-		dialog.showModal();
+		if (!releaseScrollLock) {
+			releaseScrollLock = acquireDocumentScrollLock();
+		}
+		try {
+			dialog?.showModal();
+		} catch (error) {
+			unlockDocumentScroll();
+			throw error;
+		}
+		if (!dialog?.open) {
+			unlockDocumentScroll();
+		}
 	}
 	async function copyLink() {
 		try {
@@ -73,7 +103,7 @@
 		status = '';
 		try {
 			await navigator.share({ title, text, url: permalink });
-			dialog.close();
+			closeDialog();
 		} catch (error) {
 			if (error?.name !== 'AbortError')
 				status = 'Device sharing is unavailable. Choose an app or copy the link.';
@@ -98,6 +128,13 @@
 	aria-labelledby={`${id}-title`}
 	aria-describedby={`${id}-description`}
 	class="share-dialog bg-surface-50-950 text-surface-950-50"
+	onclose={unlockDocumentScroll}
+	oncancel={unlockDocumentScroll}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) {
+			closeDialog();
+		}
+	}}
 >
 	<div class="share-body">
 		<div class="flex items-start justify-between gap-4">
@@ -118,7 +155,7 @@
 				type="button"
 				class="btn-icon preset-tonal-surface"
 				aria-label="Close sharing"
-				onclick={() => dialog.close()}><X size={18} /></button
+				onclick={closeDialog}><X size={18} /></button
 			>
 		</div>
 		<div class="border-surface-500/20 bg-surface-500/5 my-6 rounded-2xl border p-4">
@@ -182,6 +219,8 @@
 		border: 1px solid color-mix(in srgb, var(--color-primary-500) 20%, transparent);
 		border-radius: 24px;
 		box-shadow: 0 24px 100px #0005;
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 	.share-dialog::backdrop {
 		background: #10182799;

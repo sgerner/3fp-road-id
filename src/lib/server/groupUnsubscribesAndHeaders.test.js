@@ -121,9 +121,9 @@ registerHooks({
  * Lightweight in-memory Supabase stub supporting select/eq/in/lt/is/order/limit/maybeSingle/single/update/upsert/insert.
  *
  * @param {Record<string, Array<Record<string, any>>>} [seed]
- * @param {{ updateErrorTables?: string[] }} [options]
+ * @param {{ updateErrorTables?: string[], selectErrorTables?: string[] }} [options]
  */
-function createMockSupabase(seed = {}, { updateErrorTables = [] } = {}) {
+function createMockSupabase(seed = {}, { updateErrorTables = [], selectErrorTables = [] } = {}) {
 	/** @type {Record<string, Array<Record<string, any>>>} */
 	const tables = {};
 	for (const [name, rows] of Object.entries(seed)) {
@@ -152,6 +152,9 @@ function createMockSupabase(seed = {}, { updateErrorTables = [] } = {}) {
 			const matched = rows.filter((row) => filters.every((fn) => fn(row)));
 
 			if (mode === 'select') {
+				if (selectErrorTables.includes(table)) {
+					return { data: null, error: { message: 'Simulated database select failure.' } };
+				}
 				const sliced = limitCount > 0 ? matched.slice(0, limitCount) : matched;
 				return { data: sliced.map((row) => ({ ...row })), error: null };
 			}
@@ -356,13 +359,247 @@ const emailV1Api = await import('../../routes/api/v1/email/+server.ts');
 const { sendGroupManagedEmail } = await import('./groupEmailDomains.js');
 const { attemptGroupSubscriberWelcome } = await import('./groupSubscriberWelcome.js');
 const { createMemberCampaignUnsubscribeToken } = await import('./emailUnsubscribeTokens.js');
-const { executeGroupNewsletterUnsubscribe } = await import('./groupEmailUnsubscribe.js');
+const { executeGroupNewsletterUnsubscribe, validateGroupNewsletterUnsubscribe } =
+	await import('./groupEmailUnsubscribe.js');
 const { getMembershipProgramForViewer, sendMembershipEmailCampaignNow } =
 	await import('./memberships.js');
 const { handle: serverHandle } = await import('../../hooks.server.js');
 
 const VALID_TOKEN_A = '11111111-2222-4333-8444-555555555555';
 const VALID_TOKEN_B = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+test('validateGroupNewsletterUnsubscribe returns consistent 404 and 503 payloads and preserves check ordering when serviceSupabase is null', async () => {
+	const validMemberToken = createMemberCampaignUnsubscribeToken({
+		groupId: 'group-1',
+		groupSlug: 'tempe-riders',
+		userId: 'member-1',
+		email: 'member@example.org'
+	});
+
+	// 1. Invalid tokens return 404 invalid_token even when serviceSupabase is null.
+	const invalidMemberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: null,
+		slug: 'tempe-riders',
+		token: 'm1.not-a-valid-signature'
+	});
+	const invalidSubscriberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: null,
+		slug: 'tempe-riders',
+		token: 'not-a-uuid'
+	});
+	const expectedInvalidToken = {
+		ok: false,
+		status: 404,
+		code: 'invalid_token',
+		error: 'This unsubscribe link is invalid or expired.'
+	};
+	assert.deepEqual(invalidMemberResult, expectedInvalidToken);
+	assert.deepEqual(invalidSubscriberResult, expectedInvalidToken);
+	assert.notEqual(
+		invalidMemberResult,
+		invalidSubscriberResult,
+		'error helper must return fresh objects'
+	);
+
+	// 2. Valid tokens with null serviceSupabase or failing queries return identical 503 unavailable payloads.
+	const nullSupabaseMemberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: null,
+		slug: 'tempe-riders',
+		token: validMemberToken
+	});
+	const nullSupabaseSubscriberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: null,
+		slug: 'tempe-riders',
+		token: VALID_TOKEN_A
+	});
+	const groupQueryErrorDb = createMockSupabase({}, { selectErrorTables: ['groups'] });
+	const groupErrorMemberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: groupQueryErrorDb,
+		slug: 'tempe-riders',
+		token: validMemberToken
+	});
+	const groupErrorSubscriberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: groupQueryErrorDb,
+		slug: 'tempe-riders',
+		token: VALID_TOKEN_A
+	});
+	const expectedUnavailable = {
+		ok: false,
+		status: 503,
+		code: 'unavailable',
+		error: 'Unsubscribe is temporarily unavailable. Please try again shortly.'
+	};
+	assert.deepEqual(nullSupabaseMemberResult, expectedUnavailable);
+	assert.deepEqual(nullSupabaseSubscriberResult, expectedUnavailable);
+	assert.deepEqual(groupErrorMemberResult, expectedUnavailable);
+	assert.deepEqual(groupErrorSubscriberResult, expectedUnavailable);
+	assert.notEqual(
+		nullSupabaseMemberResult,
+		nullSupabaseSubscriberResult,
+		'unavailable helper must return fresh objects'
+	);
+
+	// 3. Missing group returns identical 404 group_not_found payloads for both member and subscriber tokens.
+	const missingGroupDb = createMockSupabase({
+		groups: [{ id: 'other-group', slug: 'tempe-riders', name: 'Tempe Riders' }]
+	});
+	const memberGroupNotFound = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: missingGroupDb,
+		slug: 'tempe-riders',
+		token: validMemberToken
+	});
+	const subscriberGroupNotFound = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: missingGroupDb,
+		slug: 'does-not-exist',
+		token: VALID_TOKEN_A
+	});
+	const expectedGroupNotFound = {
+		ok: false,
+		status: 404,
+		code: 'group_not_found',
+		error: 'This unsubscribe link is invalid or expired.'
+	};
+	assert.deepEqual(memberGroupNotFound, expectedGroupNotFound);
+	assert.deepEqual(subscriberGroupNotFound, expectedGroupNotFound);
+	assert.notEqual(
+		memberGroupNotFound,
+		subscriberGroupNotFound,
+		'group_not_found helper must return fresh objects'
+	);
+});
+
+test('validateGroupNewsletterUnsubscribe returns expected 200 shapes for member and subscriber tokens and preserves distinct token_mismatch messages', async () => {
+	const db = createMockSupabase({
+		groups: [
+			{
+				id: 'group-1',
+				slug: 'tempe-riders',
+				name: 'Tempe Riders',
+				microsite_slug: 'temperiders'
+			},
+			{
+				id: 'group-2',
+				slug: 'fallback-club',
+				name: '',
+				microsite_slug: ''
+			}
+		],
+		profiles: [{ user_id: 'member-1', metadata: {} }],
+		group_email_subscribers: [
+			{
+				id: 'sub-1',
+				group_id: 'group-2',
+				email: 'rider@example.org',
+				status: 'subscribed',
+				unsubscribe_token: VALID_TOKEN_A,
+				unsubscribed_at: null
+			}
+		]
+	});
+
+	const memberToken = createMemberCampaignUnsubscribeToken({
+		groupId: 'group-1',
+		groupSlug: 'tempe-riders',
+		userId: 'member-1',
+		email: 'member@example.org'
+	});
+
+	const memberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: db,
+		slug: 'tempe-riders',
+		token: memberToken
+	});
+	assert.deepEqual(memberResult, {
+		ok: true,
+		status: 200,
+		kind: 'member',
+		group: {
+			id: 'group-1',
+			slug: 'tempe-riders',
+			name: 'Tempe Riders',
+			microsite_slug: 'temperiders'
+		},
+		subscriber: {
+			id: 'member-1',
+			group_id: 'group-1',
+			status: 'subscribed',
+			alreadyUnsubscribed: false
+		},
+		memberTarget: {
+			userId: 'member-1',
+			email: 'member@example.org'
+		},
+		returnHref: '/temperiders',
+		returnLabel: 'Visit Tempe Riders'
+	});
+
+	const subscriberResult = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: db,
+		slug: 'fallback-club',
+		token: VALID_TOKEN_A
+	});
+	assert.deepEqual(subscriberResult, {
+		ok: true,
+		status: 200,
+		kind: 'subscriber',
+		group: {
+			id: 'group-2',
+			slug: 'fallback-club',
+			name: 'fallback-club',
+			microsite_slug: null
+		},
+		subscriber: {
+			id: 'sub-1',
+			group_id: 'group-2',
+			status: 'subscribed',
+			alreadyUnsubscribed: false
+		},
+		returnHref: '/groups/fallback-club',
+		returnLabel: 'Back to group'
+	});
+	assert.equal('memberTarget' in subscriberResult, false);
+
+	// Validation token_mismatch keeps its group-specific message.
+	const validateMismatch = await validateGroupNewsletterUnsubscribe({
+		serviceSupabase: db,
+		slug: 'tempe-riders',
+		token: VALID_TOKEN_A
+	});
+	assert.deepEqual(validateMismatch, {
+		ok: false,
+		status: 404,
+		code: 'token_mismatch',
+		error: 'This unsubscribe link is invalid or belongs to a different group.'
+	});
+
+	// Execution token_mismatch (when subscriber disappears before update) keeps its generic message.
+	const baseFrom = db.from.bind(db);
+	const vanishingUpdateDb = {
+		from(/** @type {string} */ table) {
+			const builder = baseFrom(table);
+			if (table === 'group_email_subscribers') {
+				const originalUpdate = builder.update.bind(builder);
+				builder.update = (/** @type {Record<string, any>} */ values) => {
+					originalUpdate(values);
+					builder.maybeSingle = async () => ({ data: null, error: null });
+					return builder;
+				};
+			}
+			return builder;
+		}
+	};
+	const executeMismatch = await executeGroupNewsletterUnsubscribe({
+		serviceSupabase: vanishingUpdateDb,
+		slug: 'fallback-club',
+		token: VALID_TOKEN_A
+	});
+	assert.deepEqual(executeMismatch, {
+		ok: false,
+		status: 404,
+		code: 'token_mismatch',
+		error: 'This unsubscribe link is invalid or expired.'
+	});
+});
 
 test('member campaign unsubscribe reports unavailable if its subscriber row cannot be updated', async () => {
 	const db = createMockSupabase(
