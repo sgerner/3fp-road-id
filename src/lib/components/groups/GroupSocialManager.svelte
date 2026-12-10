@@ -374,6 +374,10 @@
 		() => socialConnectionsResolved && (!hasConnectedAccounts || showConnectionsPanel)
 	);
 	/** @type {any} */
+	const savedDisconnectedCount = $derived.by(() => posts.length + contentLibrary.length);
+	/** @type {any} */
+	const hasSavedDisconnectedContent = $derived.by(() => savedDisconnectedCount > 0);
+	/** @type {any} */
 	const filteredLibraryItems = $derived.by(() => {
 		if (contentLibraryFilter === 'all') return contentLibrary;
 		return contentLibrary.filter((item) => {
@@ -1400,9 +1404,17 @@
 			} else {
 				posts = [];
 			}
-			await loadCommentsPage(0);
+			if (hasConnectedAccounts) {
+				await loadCommentsPage(0);
+			} else {
+				comments = [];
+				commentsTotal = 0;
+				commentsOffset = 0;
+				showConnectionsPanel = false;
+				composerModalOpen = false;
+			}
 			await loadContentLibrary(contentLibraryFilter);
-			if (!autoCommentSyncStarted) {
+			if (hasConnectedAccounts && !autoCommentSyncStarted) {
 				autoCommentSyncStarted = true;
 				void syncComments({ silent: true, auto: true });
 			}
@@ -2124,16 +2136,15 @@
 			<div class="min-w-0">
 				<h2 class="text-xl font-semibold">Social Media Manager</h2>
 			</div>
-			{#if canManageSocial}
+			{#if canManageSocial && socialConnectionsResolved && hasConnectedAccounts}
 				<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-					{#if socialConnectionsResolved}
-						<button
-							class="btn btn-sm preset-outlined-secondary-500"
-							onclick={() => (showConnectionsPanel = !showConnectionsPanel)}
-						>
-							{shouldShowConnectionsPanel ? 'Hide Connections' : 'Manage Connections'}
-						</button>
-					{/if}
+					<button
+						type="button"
+						class="btn btn-sm preset-outlined-secondary-500"
+						onclick={() => (showConnectionsPanel = !showConnectionsPanel)}
+					>
+						{shouldShowConnectionsPanel ? 'Hide Connections' : 'Manage Connections'}
+					</button>
 					<button type="button" class="sync-btn" onclick={syncAndRefreshStudio} disabled={isBusy()}>
 						<IconRefreshCw class="h-4 w-4 {loading || syncingComments ? 'animate-spin' : ''}" />
 						<span>{loading || syncingComments ? 'Syncing…' : 'Sync & Refresh'}</span>
@@ -2165,7 +2176,7 @@
 
 			{#if shouldShowConnectionsPanel}
 				<section
-					class="bg-surface-200-800 border-surface-300-700 border p-4"
+					class="bg-surface-200-800 border-surface-300-700 rounded-xl border p-4 sm:p-5"
 					in:fade={{ duration: 250, delay: 100 }}
 				>
 					<div class="relative z-10 mb-4 flex items-start gap-3">
@@ -2262,6 +2273,95 @@
 				</section>
 			{/if}
 
+			{#if socialConnectionsResolved && !hasConnectedAccounts && hasSavedDisconnectedContent}
+				<details class="saved-items-disclosure rounded-xl">
+					<summary class="saved-items-disclosure__summary">
+						<span class="saved-items-disclosure__title min-w-0 break-words">
+							<span>Saved drafts &amp; library items ({savedDisconnectedCount})</span>
+						</span>
+						<span class="saved-items-disclosure__meta" aria-hidden="true">
+							<span class="saved-items-disclosure__kicker">
+								Reconnect an account to schedule or publish
+							</span>
+							<span class="saved-items-disclosure__chevron">
+								<IconChevronRight class="h-4 w-4 shrink-0" />
+							</span>
+						</span>
+					</summary>
+					<div class="space-y-4 p-4">
+						{#if posts.length > 0}
+							<div class="space-y-2">
+								<h4 class="text-sm font-semibold">Saved posts ({posts.length})</h4>
+								<div class="grid gap-3 md:grid-cols-2">
+									{#each posts as post}
+										<div
+											class="card border-surface-300-700 bg-surface-100-900 min-w-0 space-y-2 border p-3"
+										>
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<span class={postTargetClass(post.post_target)}>
+													{postTargetLabel(post.post_target)}
+												</span>
+												<span class="chip preset-tonal-surface text-xs capitalize">
+													{normalizeStatus(post.status) || 'draft'}
+												</span>
+											</div>
+											{#if postPrimaryImageUrl(post)}
+												<img
+													src={postPrimaryImageUrl(post)}
+													alt="Saved post preview"
+													class="h-32 w-full rounded-lg object-cover"
+													loading="lazy"
+												/>
+											{/if}
+											<p class="line-clamp-3 text-sm break-words">
+												{captionPreview(post.caption, 150)}
+											</p>
+											<div class="text-surface-600-400 text-xs">
+												{formatDateTime(post.scheduled_for || post.created_at)}
+											</div>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+						{#if contentLibrary.length > 0}
+							<div class="space-y-2">
+								<h4 class="text-sm font-semibold">Saved library items ({contentLibrary.length})</h4>
+								<div class="grid gap-3 md:grid-cols-2">
+									{#each contentLibrary as item}
+										<div
+											class="card border-surface-300-700 bg-surface-100-900 min-w-0 space-y-2 border p-3"
+										>
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<span class={postTargetClass(item.post_target)}>
+													{postTargetLabel(item.post_target)}
+												</span>
+											</div>
+											{#if postPrimaryImageUrl(item)}
+												<img
+													src={postPrimaryImageUrl(item)}
+													alt="Saved library item preview"
+													class="h-32 w-full rounded-lg object-cover"
+													loading="lazy"
+												/>
+											{/if}
+											<p class="line-clamp-3 text-sm break-words">
+												{captionPreview(item.caption, 150)}
+											</p>
+											<div class="text-surface-600-400 text-xs">
+												{libraryUsageLabel(item)}
+											</div>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				</details>
+			{/if}
+		{/if}
+
+		{#if canManageSocial && socialConnectionsResolved && hasConnectedAccounts}
 			<section class="space-y-3">
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<div>
@@ -6530,5 +6630,62 @@
 			min-width: 2.75rem;
 			min-height: 2.75rem;
 		}
+	}
+	.saved-items-disclosure {
+		border: 1px solid var(--color-surface-700);
+		background: color-mix(in oklab, var(--color-surface-900) 75%, transparent);
+		overflow: hidden;
+	}
+
+	.saved-items-disclosure__summary {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		min-height: 2.75rem;
+		padding: 0.75rem 1rem;
+		cursor: pointer;
+		list-style: none;
+		user-select: none;
+		transition: background 0.15s;
+	}
+
+	.saved-items-disclosure__summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.saved-items-disclosure__summary:hover {
+		background: color-mix(in oklab, var(--color-surface-800) 65%, transparent);
+	}
+
+	.saved-items-disclosure[open] .saved-items-disclosure__summary {
+		border-bottom: 1px solid var(--color-surface-700);
+	}
+
+	.saved-items-disclosure__title {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.875rem;
+		font-weight: 600;
+	}
+
+	.saved-items-disclosure__meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.75rem;
+		color: var(--color-surface-400);
+	}
+
+	.saved-items-disclosure__chevron {
+		display: inline-flex;
+		align-items: center;
+		transition: transform 0.15s ease;
+	}
+
+	.saved-items-disclosure[open] .saved-items-disclosure__chevron {
+		transform: rotate(90deg);
 	}
 </style>

@@ -77,21 +77,30 @@ function buildOccurrenceWindowEndIso(nowIso, months = WIDGET_OCCURRENCE_WINDOW_M
 }
 
 /**
- * Normalize a single occurrence into a compact `[starts_at, ends_at]` tuple.
- * @param {any} occ
- * @returns {[string, string | null] | null}
+ * @typedef {[string, string | null] | [string, string | null, string]} WidgetOccurrenceTuple
  */
-function toOccurrenceTuple(occ) {
+
+/**
+ * Normalize a single occurrence into a compact `[starts_at, ends_at]` or `[starts_at, ends_at, occurrenceId]` tuple.
+ * @internal
+ * @param {any} occ
+ * @returns {WidgetOccurrenceTuple | null}
+ */
+export function toOccurrenceTuple(occ) {
 	if (Array.isArray(occ)) {
 		const start = safeString(occ[0]);
 		if (!start) return null;
 		const end = safeString(occ[1]) || null;
-		return [start, end];
+		const rawId = occ[2];
+		const occurrenceId = rawId != null ? String(rawId).trim() : '';
+		return occurrenceId ? [start, end, occurrenceId] : [start, end];
 	}
 	const start = safeString(occ?.starts_at ?? occ?.start ?? occ?.nextOccurrenceStart);
 	if (!start) return null;
 	const end = safeString(occ?.ends_at ?? occ?.end ?? occ?.nextOccurrenceEnd) || null;
-	return [start, end];
+	const rawId = occ?.id ?? occ?.occurrenceId ?? occ?.occurrence_id;
+	const occurrenceId = rawId != null ? String(rawId).trim() : '';
+	return occurrenceId ? [start, end, occurrenceId] : [start, end];
 }
 
 /**
@@ -100,7 +109,7 @@ function toOccurrenceTuple(occ) {
  * @param {any} supabase
  * @param {any[]} rides
  * @param {{ nowIso: string, months?: number, batchSize?: number, pageSize?: number }} options
- * @returns {Promise<Map<string, Array<[string, string | null]>>>}
+ * @returns {Promise<Map<string, Array<WidgetOccurrenceTuple>>>}
  */
 async function expandWidgetRecurringOccurrences(
 	supabase,
@@ -112,7 +121,7 @@ async function expandWidgetRecurringOccurrences(
 		pageSize = WIDGET_OCCURRENCE_PAGE_SIZE
 	}
 ) {
-	/** @type {Map<string, Array<[string, string | null]>>} */
+	/** @type {Map<string, Array<WidgetOccurrenceTuple>>} */
 	const occurrencesByRideId = new Map();
 	if (!supabase || typeof supabase.from !== 'function' || !Array.isArray(rides) || !rides.length) {
 		return occurrencesByRideId;
@@ -194,7 +203,9 @@ async function expandWidgetRecurringOccurrences(
 				list = [];
 				occurrencesByRideId.set(rideId, list);
 			}
-			list.push([start, safeString(occ?.ends_at) || null]);
+			const end = safeString(occ?.ends_at) || null;
+			const occurrenceId = occ?.id != null ? String(occ.id).trim() : '';
+			list.push(occurrenceId ? [start, end, occurrenceId] : [start, end]);
 		}
 	}
 
@@ -207,9 +218,9 @@ async function expandWidgetRecurringOccurrences(
  * while stripping `description`, full `rideDetails`, and unused fields.
  * @internal
  * @param {any} ride
- * @param {Array<[string, string | null]> | null} [expandedOccurrences=null]
+ * @param {Array<WidgetOccurrenceTuple> | null} [expandedOccurrences=null]
  */
-function projectCompactWidgetRide(ride, expandedOccurrences = null) {
+export function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 	const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
 	const compactGroup =
 		rawGroup && typeof rawGroup === 'object' && (rawGroup.id || rawGroup.slug || rawGroup.name)
@@ -238,16 +249,22 @@ function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 		})
 		.filter(Boolean);
 
-	/** @type {Array<[string, string | null]>} */
+	/** @type {Array<WidgetOccurrenceTuple>} */
 	let occurrences = [];
 	if (Array.isArray(expandedOccurrences) && expandedOccurrences.length > 0) {
 		occurrences = expandedOccurrences;
 	} else if (Array.isArray(ride?.occurrences) && ride.occurrences.length > 0) {
-		occurrences = /** @type {Array<[string, string | null]>} */ (
+		occurrences = /** @type {Array<WidgetOccurrenceTuple>} */ (
 			ride.occurrences.map(toOccurrenceTuple).filter(Boolean)
 		);
 	} else if (ride?.nextOccurrenceStart) {
-		occurrences = [[String(ride.nextOccurrenceStart), ride?.nextOccurrenceEnd ?? null]];
+		const rawId = ride?.occurrenceId ?? ride?.nextOccurrenceId;
+		const occurrenceId = rawId != null ? String(rawId).trim() : '';
+		occurrences = [
+			occurrenceId
+				? [String(ride.nextOccurrenceStart), ride?.nextOccurrenceEnd ?? null, occurrenceId]
+				: [String(ride.nextOccurrenceStart), ride?.nextOccurrenceEnd ?? null]
+		];
 	}
 
 	return {
@@ -518,11 +535,11 @@ export async function loadRideWidgetFrameData({
 
 	const [ridesResult, fetchedOrganizations] = await Promise.all([
 		resolvedSupabase && typeof resolvedSupabase.from === 'function'
-			? queryPublishedUpcomingRides(resolvedSupabase, new URLSearchParams(), {
+			? queryPublishedUpcomingRides(resolvedSupabase, new URLSearchParams({ scope: 'global' }), {
 					useMaterializedView: true,
 					nowIso
 				}).catch(() => ({ data: [] }))
-			: fetchImpl('/api/rides')
+			: fetchImpl('/api/rides?scope=global')
 					.then((res) => (res ? res.json().catch(() => ({ data: [] })) : { data: [] }))
 					.catch(() => ({ data: [] })),
 		needsOrganizationAttribution && resolvedSupabase && typeof resolvedSupabase.from === 'function'
@@ -637,7 +654,7 @@ export async function loadRideWidgetBuilderData({
 }) {
 	const [directoryOrganizations, ridesResponse] = await Promise.all([
 		supabase ? fetchAllWidgetOrganizations(supabase) : Promise.resolve(null),
-		fetchImpl('/api/rides').catch(() => null)
+		fetchImpl('/api/rides?scope=global').catch(() => null)
 	]);
 
 	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};

@@ -10,7 +10,7 @@
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { MAIN_ORG_EIN, isFlagshipGroupSlug } from '#lib/donations/constants';
-	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
+	import { CONTACT_ICON_MAP, CONTACT_LABELS, formatContactValue } from '#lib/groups/contactLinks';
 	import {
 		deriveMembershipFlowModel,
 		resolveEffectiveMembershipPolicyMarkdown
@@ -218,7 +218,7 @@
 		if (link.key === 'email') return 'Email organizers';
 		if (link.key === 'phone') return 'Call organizers';
 		if (link.key === 'x') return 'X (Twitter)';
-		return link.key.charAt(0).toUpperCase() + link.key.slice(1);
+		return CONTACT_LABELS[link.key] || link.key.charAt(0).toUpperCase() + link.key.slice(1);
 	}
 
 	const donateAmountPresets = [10, 25, 50, 100];
