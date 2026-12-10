@@ -891,7 +891,7 @@ async function loadVolunteerEvents(fetchImpl, groupId, limit = 4) {
 async function loadRides(fetchImpl, groupId, limit = 4) {
 	try {
 		const response = await fetchImpl(
-			`/api/rides?${new URLSearchParams({ host_group_id: groupId }).toString()}`
+			`/api/rides?${new URLSearchParams({ host_group_id: groupId, scope: 'global' }).toString()}`
 		);
 		if (!response.ok) return [];
 		const payload = await response.json().catch(() => ({}));
@@ -954,8 +954,8 @@ export async function loadAllPublishedRides(fetchImpl, optionsOrLimit = {}) {
 		const groupId = cleanText(group?.id);
 		const url =
 			siteConfig && hostScope === 'group_only' && groupId
-				? `/api/rides?${new URLSearchParams({ host_group_id: groupId }).toString()}`
-				: '/api/rides';
+				? `/api/rides?${new URLSearchParams({ host_group_id: groupId, scope: 'global' }).toString()}`
+				: '/api/rides?scope=global';
 		const response = await fetchImpl(url);
 		if (!response.ok) return [];
 		const payload = await response.json().catch(() => ({}));

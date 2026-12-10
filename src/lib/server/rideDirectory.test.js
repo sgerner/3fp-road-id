@@ -592,7 +592,7 @@ test('queryPublishedUpcomingRides enforces safety ceiling while reporting exact 
 	assert.equal(result.meta.truncated, true);
 });
 
-test('queryPublishedUpcomingRides filters to US timezones and non-tour rides by default, sanitizes projections, and honors scope=global', async () => {
+test('queryPublishedUpcomingRides defaults to global scope while excluding tours, sanitizing projections, and honoring explicit scope=us', async () => {
 	const activities = [
 		makeActivityRow(0, {
 			id: '00000000-0000-4000-8000-000000000101',
@@ -632,17 +632,39 @@ test('queryPublishedUpcomingRides filters to US timezones and non-tour rides by 
 		}),
 		makeActivityRow(3, {
 			id: '00000000-0000-4000-8000-000000000104',
-			title: 'Mallorca Coastal Climb',
-			slug: 'mallorca-climb',
-			timezone: 'America/New_York',
-			start_location_name: 'Mallorca Coastal Climb',
-			start_location_address: 'Palma, Mallorca, Spain',
-			start_latitude: 39.5696,
-			start_longitude: 2.6502,
+			title: 'Madrid Retiro Morning Loop',
+			slug: 'madrid-retiro-loop',
+			timezone: 'Europe/Madrid',
+			start_location_name: 'Parque del Retiro',
+			start_location_address: 'Madrid, Spain',
+			start_latitude: 40.4153,
+			start_longitude: -3.6845,
 			group: null
 		}),
 		makeActivityRow(4, {
 			id: '00000000-0000-4000-8000-000000000105',
+			title: 'Cardiff Bay Coastal Spin',
+			slug: 'cardiff-bay-spin',
+			timezone: 'Europe/London',
+			start_location_name: 'Cardiff Bay',
+			start_location_address: 'Cardiff, UK',
+			start_latitude: 51.4647,
+			start_longitude: -3.1653,
+			group: null
+		}),
+		makeActivityRow(5, {
+			id: '00000000-0000-4000-8000-000000000106',
+			title: 'Bengaluru Cubbon Park Tempo',
+			slug: 'bengaluru-cubbon-tempo',
+			timezone: 'Asia/Kolkata',
+			start_location_name: 'Cubbon Park',
+			start_location_address: 'Bengaluru, Karnataka, India',
+			start_latitude: 12.9763,
+			start_longitude: 77.5929,
+			group: null
+		}),
+		makeActivityRow(6, {
+			id: '00000000-0000-4000-8000-000000000107',
 			title: '7-Day Napa Boutique Cycling Tour',
 			slug: 'napa-tour',
 			description: 'Includes boutique hotels, luggage transfers, and double occupancy.',
@@ -655,26 +677,45 @@ test('queryPublishedUpcomingRides filters to US timezones and non-tour rides by 
 		})
 	];
 
-	const supabase = createRidesSupabaseMock({ activities });
-	const usResult = await queryPublishedUpcomingRides(supabase, new URLSearchParams(), {
+	// Default (no scope param) returns all published rides globally while still excluding commercial tours
+	const defaultSupabase = createRidesSupabaseMock({ activities });
+	const defaultResult = await queryPublishedUpcomingRides(defaultSupabase, new URLSearchParams(), {
 		nowIso: '2026-11-21T00:00:00.000Z'
 	});
+	assert.equal(defaultSupabase.recorded.activityCalls[0].ors.length, 0);
+	assert.deepEqual(
+		defaultResult.data.map((row) => row.slug),
+		[
+			'tour-de-plantersville',
+			'meetup-sunrise-spin',
+			'toronto-lakeshore',
+			'madrid-retiro-loop',
+			'cardiff-bay-spin',
+			'bengaluru-cubbon-tempo'
+		]
+	);
+	assert.equal(defaultResult.count, 6);
+	assert.equal(defaultResult.data[0].startLocationName, 'Plantersville, TX');
+	assert.equal(defaultResult.data[0].startLatitude, null);
+	assert.equal(defaultResult.data[0].startLongitude, null);
+	assert.equal(defaultResult.data[0].isNoDrop, true);
+	assert.equal(defaultResult.data[1].startLocationName, 'Kapiolani Park');
 
-	assert.equal(supabase.recorded.activityCalls[0].ors.length, 1);
-	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.ilike\.America\/%/);
-	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Honolulu/);
-
+	// Explicit scope=us restricts results to US timezones and US country inference
+	const usSupabase = createRidesSupabaseMock({ activities });
+	const usResult = await queryPublishedUpcomingRides(usSupabase, new URLSearchParams('scope=us'), {
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(usSupabase.recorded.activityCalls[0].ors.length, 1);
+	assert.match(usSupabase.recorded.activityCalls[0].ors[0], /timezone\.ilike\.America\/%/);
+	assert.match(usSupabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Honolulu/);
 	assert.deepEqual(
 		usResult.data.map((row) => row.slug),
 		['tour-de-plantersville', 'meetup-sunrise-spin']
 	);
 	assert.equal(usResult.count, 2);
-	assert.equal(usResult.data[0].startLocationName, 'Plantersville, TX');
-	assert.equal(usResult.data[0].startLatitude, null);
-	assert.equal(usResult.data[0].startLongitude, null);
-	assert.equal(usResult.data[0].isNoDrop, true);
-	assert.equal(usResult.data[1].startLocationName, 'Kapiolani Park');
 
+	// Explicit scope=global matches default global behavior
 	const globalSupabase = createRidesSupabaseMock({ activities });
 	const globalResult = await queryPublishedUpcomingRides(
 		globalSupabase,
@@ -684,7 +725,7 @@ test('queryPublishedUpcomingRides filters to US timezones and non-tour rides by 
 	assert.equal(globalSupabase.recorded.activityCalls[0].ors.length, 0);
 	assert.deepEqual(
 		globalResult.data.map((row) => row.slug),
-		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore', 'mallorca-climb']
+		defaultResult.data.map((row) => row.slug)
 	);
 });
 
@@ -829,7 +870,7 @@ test('queryPublishedUpcomingRides includes Pacific/Guam, Pacific/Pago_Pago, and 
 	];
 
 	const supabase = createRidesSupabaseMock({ activities });
-	const result = await queryPublishedUpcomingRides(supabase, new URLSearchParams(), {
+	const result = await queryPublishedUpcomingRides(supabase, new URLSearchParams('scope=us'), {
 		nowIso: '2026-11-21T00:00:00.000Z'
 	});
 
@@ -866,11 +907,15 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 		activities: heavyRejectedActivities,
 		omitExactCount: true
 	});
-	const boundedResult = await queryPublishedUpcomingRides(boundedSupabase, new URLSearchParams(), {
-		nowIso: '2026-11-21T00:00:00.000Z',
-		chunkSize: 4,
-		safetyCeiling: 5
-	});
+	const boundedResult = await queryPublishedUpcomingRides(
+		boundedSupabase,
+		new URLSearchParams('scope=us'),
+		{
+			nowIso: '2026-11-21T00:00:00.000Z',
+			chunkSize: 4,
+			safetyCeiling: 5
+		}
+	);
 
 	assert.deepEqual(boundedSupabase.recorded.activityRanges, [
 		[0, 3],
@@ -911,7 +956,7 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 	const overflowSupabase = createRidesSupabaseMock({ activities: overflowActivities });
 	const overflowResult = await queryPublishedUpcomingRides(
 		overflowSupabase,
-		new URLSearchParams(),
+		new URLSearchParams('scope=us'),
 		{
 			nowIso: '2026-11-21T00:00:00.000Z',
 			chunkSize: 4,
@@ -953,7 +998,7 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 	});
 	const noCountOverflowResult = await queryPublishedUpcomingRides(
 		noCountOverflowSupabase,
-		new URLSearchParams(),
+		new URLSearchParams('scope=us'),
 		{
 			nowIso: '2026-11-21T00:00:00.000Z',
 			chunkSize: 4,
@@ -2267,8 +2312,22 @@ test('queryPublishedUpcomingRides MV path enforces tour exclusion, US timezone/c
 		}
 	};
 
-	// Default US scope excludes commercial tours, Europe/London, and Toronto (Canada despite America/New_York)
-	const usResult = await queryPublishedUpcomingRides(mvSupabase, new URLSearchParams(), {
+	// Default global scope includes non-US rides while still excluding commercial tours
+	const defaultGlobalResult = await queryPublishedUpcomingRides(mvSupabase, new URLSearchParams(), {
+		nowIso: '2026-12-07T00:00:00.000Z',
+		useMaterializedView: true,
+		chunkSize: 2
+	});
+	assert.deepEqual(
+		defaultGlobalResult.data.map((r) => r.id),
+		['mv-us-club', 'mv-non-us-canada', 'mv-non-us-eu']
+	);
+	assert.equal(defaultGlobalResult.count, 3);
+	assert.ok(mvCalls.length >= 2, 'Expected chunked MV pagination');
+	assert.ok(mvCalls.every((c) => c.table === 'ride_directory_upcoming_mv'));
+
+	// Explicit scope=us excludes commercial tours, Europe/London, and Toronto (Canada despite America/New_York)
+	const usResult = await queryPublishedUpcomingRides(mvSupabase, new URLSearchParams('scope=us'), {
 		nowIso: '2026-12-07T00:00:00.000Z',
 		useMaterializedView: true,
 		chunkSize: 2
@@ -2278,10 +2337,8 @@ test('queryPublishedUpcomingRides MV path enforces tour exclusion, US timezone/c
 		['mv-us-club']
 	);
 	assert.equal(usResult.count, 1);
-	assert.ok(mvCalls.length >= 2, 'Expected chunked MV pagination');
-	assert.ok(mvCalls.every((c) => c.table === 'ride_directory_upcoming_mv'));
 
-	// scope=global includes non-US rides while still excluding commercial tours
+	// Explicit scope=global includes non-US rides while still excluding commercial tours
 	const globalResult = await queryPublishedUpcomingRides(
 		mvSupabase,
 		new URLSearchParams('scope=global'),
