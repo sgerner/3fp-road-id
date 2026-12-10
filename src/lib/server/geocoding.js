@@ -14,20 +14,15 @@ function toFiniteNumber(value) {
 	return null;
 }
 
-export async function searchGeocode(
-	query,
-	{ limit = 5, fetchImpl = fetch, countryCodes = '' } = {}
-) {
-	const trimmed = safeTrim(query);
-	if (!trimmed) return [];
-	const normalizedCountryCodes = safeTrim(countryCodes).toLowerCase();
+const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 
+async function lookupGeocode(query, { limit = 5, fetchImpl = fetch, countryCodes = '' } = {}) {
 	const nominatimUrl = new URL('https://nominatim.openstreetmap.org/search');
 	nominatimUrl.searchParams.set('format', 'jsonv2');
 	nominatimUrl.searchParams.set('limit', String(limit));
-	nominatimUrl.searchParams.set('q', trimmed);
-	if (normalizedCountryCodes) {
-		nominatimUrl.searchParams.set('countrycodes', normalizedCountryCodes);
+	nominatimUrl.searchParams.set('q', query);
+	if (countryCodes) {
+		nominatimUrl.searchParams.set('countrycodes', countryCodes);
 	}
 
 	const nominatimResponse = await fetchImpl(nominatimUrl.toString(), {
@@ -54,9 +49,9 @@ export async function searchGeocode(
 	if (!googleKey) return [];
 
 	const googleUrl = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-	googleUrl.searchParams.set('address', trimmed);
+	googleUrl.searchParams.set('address', query);
 	googleUrl.searchParams.set('key', googleKey);
-	if (normalizedCountryCodes === 'us') {
+	if (countryCodes === 'us') {
 		googleUrl.searchParams.set('components', 'country:US');
 	}
 
@@ -78,4 +73,29 @@ export async function searchGeocode(
 			source: 'google'
 		}))
 		.filter((entry) => entry.label && entry.latitude !== null && entry.longitude !== null);
+}
+
+export async function searchGeocode(
+	query,
+	{ limit = 5, fetchImpl = fetch, countryCodes = '' } = {}
+) {
+	const trimmed = safeTrim(query);
+	if (!trimmed) return [];
+	const normalizedCountryCodes = safeTrim(countryCodes).toLowerCase();
+	const isImplicitUsZip = !normalizedCountryCodes && US_ZIP_RE.test(trimmed);
+	const effectiveCountryCodes = isImplicitUsZip ? 'us' : normalizedCountryCodes;
+
+	const matches = await lookupGeocode(trimmed, {
+		limit,
+		fetchImpl,
+		countryCodes: effectiveCountryCodes
+	});
+	if (matches.length || !isImplicitUsZip) return matches;
+
+	const zip5 = trimmed.slice(0, 5);
+	return lookupGeocode(`${zip5}, USA`, {
+		limit,
+		fetchImpl,
+		countryCodes: 'us'
+	});
 }
