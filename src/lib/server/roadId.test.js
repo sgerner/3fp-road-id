@@ -2349,11 +2349,6 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 			const method = options.method || 'GET';
 			const parsed = options.body ? JSON.parse(String(options.body)) : null;
 			requests.push({ method, url: String(url), body: parsed });
-			if (String(url).startsWith('/api/v1/emergency-contacts/') && method === 'DELETE') {
-				return new Response(JSON.stringify({ message: 'Contact deleted successfully' }), {
-					status: 200
-				});
-			}
 			if (url === '/api/profile' && method === 'PATCH') {
 				return new Response(
 					JSON.stringify({

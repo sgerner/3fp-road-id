@@ -73,7 +73,7 @@ jobs:
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - id: install
         run: npm ci
@@ -119,7 +119,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       - run: npm run build
@@ -224,7 +224,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       - name: Run unit test phase
@@ -242,7 +242,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       - name: Compute CI test cache keys
@@ -435,7 +435,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       - name: Compute CI test cache keys
@@ -573,7 +573,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
       - name: Build canonical Farin release manifest
         id: manifest
         env:
@@ -759,6 +759,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          # An older run can finish after a newer push; only the current main tip may open or update the issue.
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')"
+          if [ "$main_sha" != "$COMMIT_SHA" ]; then
+            printf 'main moved to %s; leaving the main-red issue to that run.\n' "$main_sha"
+            exit 0
+          fi
           failed_jobs="$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<<"$NEEDS_JSON")"
           body="$(printf 'Failed jobs: %s\nCommit: %s\nRun: %s\n' "$failed_jobs" "$COMMIT_SHA" "$RUN_URL")"
           gh label create main-red --color B60205 --description 'CI failed on main' --force
