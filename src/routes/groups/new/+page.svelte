@@ -6,23 +6,14 @@
 	import { onMount, onDestroy } from 'svelte';
 	import * as env from '$app/env/public';
 	import { geocodeAddress } from '#lib/groups/geocoding';
-	import { isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
+	import { GROUP_SOCIAL_CHANNELS, isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
 	import { resolveTaxonomyCategoryIds } from '#lib/groups/taxonomyClassifier.js';
 
-	const SOCIAL_PLATFORM_OPTIONS = [
-		{ key: 'instagram', label: 'Instagram', placeholder: 'https://instagram.com/yourgroup' },
-		{ key: 'facebook', label: 'Facebook', placeholder: 'https://facebook.com/yourgroup' },
-		{ key: 'strava', label: 'Strava', placeholder: 'https://strava.com/clubs/yourgroup' },
-		{ key: 'discord', label: 'Discord', placeholder: 'https://discord.gg/yourgroup' },
-		{ key: 'x', label: 'X / Twitter', placeholder: 'https://x.com/yourgroup' },
-		{ key: 'threads', label: 'Threads', placeholder: 'https://threads.net/@yourgroup' },
-		{ key: 'youtube', label: 'YouTube', placeholder: 'https://youtube.com/@yourgroup' },
-		{ key: 'tiktok', label: 'TikTok', placeholder: 'https://tiktok.com/@yourgroup' },
-		{ key: 'bluesky', label: 'Bluesky', placeholder: 'https://bsky.app/profile/yourgroup' },
-		{ key: 'mastodon', label: 'Mastodon', placeholder: 'https://mastodon.social/@yourgroup' },
-		{ key: 'linkedin', label: 'LinkedIn', placeholder: 'https://linkedin.com/company/yourgroup' },
-		{ key: 'other', label: 'Other', placeholder: 'https://example.org' }
-	];
+	const SOCIAL_PLATFORM_OPTIONS = GROUP_SOCIAL_CHANNELS.map((channel) => ({
+		key: channel.key,
+		label: channel.inputLabel,
+		placeholder: channel.urlPlaceholder
+	}));
 	const SOCIAL_PLATFORM_MAP = new Map(SOCIAL_PLATFORM_OPTIONS.map((item) => [item.key, item]));
 
 	/**

@@ -80,7 +80,11 @@
 		formatInviteDurationWords,
 		normalizeInviteTtlMinutes
 	} from '#lib/groups/ownerInviteHint';
-	import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks';
+	import {
+		GROUP_SOCIAL_CHANNELS,
+		collectGroupSocialLinkInputs,
+		mergePreservedGroupSocialLinks
+	} from '#lib/groups/socialLinks';
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
 	import BrandInstagram from '#lib/icons/BrandInstagram.svelte';
 	import BrandStrava from '#lib/icons/BrandStrava.svelte';
@@ -118,49 +122,12 @@
 	const clone = (value) => JSON.parse(JSON.stringify(value));
 	const MAX_BYTES = 10 * 1024 * 1024;
 
-	const SOCIAL_FIELDS = [
-		{
-			key: 'instagram',
-			id: 'social_instagram',
-			label: 'Instagram',
-			placeholder: 'username or full URL'
-		},
-		{
-			key: 'facebook',
-			id: 'social_facebook',
-			label: 'Facebook',
-			placeholder: 'page/username or full URL'
-		},
-		{ key: 'x', id: 'social_x', label: 'X (Twitter)', placeholder: 'handle or full URL' },
-		{ key: 'threads', id: 'social_threads', label: 'Threads', placeholder: '@handle or full URL' },
-		{ key: 'youtube', id: 'social_youtube', label: 'YouTube', placeholder: '@channel or full URL' },
-		{
-			key: 'mastodon',
-			id: 'social_mastodon',
-			label: 'Mastodon',
-			placeholder: '@user@instance or full URL'
-		},
-		{ key: 'tiktok', id: 'social_tiktok', label: 'TikTok', placeholder: '@handle or full URL' },
-		{
-			key: 'strava',
-			id: 'social_strava',
-			label: 'Strava',
-			placeholder: 'club name/ID or full URL'
-		},
-		{ key: 'bluesky', id: 'social_bluesky', label: 'Bluesky', placeholder: 'handle or full URL' },
-		{
-			key: 'discord',
-			id: 'social_discord',
-			label: 'Discord',
-			placeholder: 'invite code or full URL'
-		},
-		{
-			key: 'linkedin',
-			id: 'social_linkedin',
-			label: 'LinkedIn',
-			placeholder: 'company/school or full URL'
-		}
-	];
+	const SOCIAL_FIELDS = GROUP_SOCIAL_CHANNELS.map((channel) => ({
+		key: channel.key,
+		id: channel.id,
+		label: channel.inputLabel,
+		placeholder: channel.placeholder
+	}));
 
 	function buildInitialProfileDraft(sourceData) {
 		const g = sourceData?.group || {};
@@ -459,9 +426,14 @@
 		logo_url: profileDraft.clearLogo ? '' : logoPreview || profileDraft.logoUrl,
 		cover_photo_url: profileDraft.clearCover ? '' : coverPreview || profileDraft.coverUrl,
 		social_links: {
-			...(data.group?.social_links && typeof data.group.social_links === 'object'
-				? data.group.social_links
-				: {}),
+			...mergePreservedGroupSocialLinks(
+				data.group?.social_links,
+				collectGroupSocialLinkInputs((field) =>
+					field === 'instagram_posts'
+						? profileDraft.instagramPostsText
+						: profileDraft.socialInputs[field] || ''
+				)
+			),
 			cover_photo_alt: profileDraft.clearCover ? '' : profileDraft.cover_photo_alt || ''
 		}
 	});
@@ -680,6 +652,8 @@
 		const tt = mapSocial('tiktok', 'TikTok');
 		const md = mapSocial('mastodon', 'Mastodon');
 		const dc = mapSocial('discord', 'Discord');
+		const mu = mapSocial('meetup', 'Meetup');
+		const ot = mapSocial('other', 'Other Link');
 
 		if (kind === 'custom') {
 			if (
@@ -701,7 +675,9 @@
 		if (kind === 'strava' && st) return st;
 		if (kind === 'x' && xx) return xx;
 		if (kind === 'tiktok' && tt) return tt;
-		return website || email || phone || fb || ig || st || xx || tt || md || dc || null;
+		if (kind === 'meetup' && mu) return mu;
+		if (kind === 'other' && ot) return ot;
+		return website || email || phone || fb || ig || st || xx || tt || md || dc || mu || ot || null;
 	}
 
 	const filteredGroups = $derived(
@@ -2804,7 +2780,9 @@
 						</p>
 						<div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
 							{#each SOCIAL_FIELDS as social}
-								<div class="flex flex-col gap-1">
+								<div
+									class={`flex flex-col gap-1 ${social.key === 'other' ? 'md:col-span-2 lg:col-span-3' : ''}`}
+								>
 									<label
 										class="label text-surface-200 text-xs font-semibold"
 										for={`studio-${social.id}`}
