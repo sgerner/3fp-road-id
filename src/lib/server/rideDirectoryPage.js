@@ -14,8 +14,10 @@ import {
 } from './proximity.js';
 import {
 	RECURRENCE_LOOKUP_BATCH_SIZE,
+	RELATED_SEARCH_ID_CHUNK_SIZE,
 	RIDES_CHUNK_SIZE,
 	RIDES_SAFETY_CEILING,
+	buildMaterializedViewSearchFilter,
 	buildPostgrestQuotedIlikePattern,
 	buildSelectColumns,
 	chunkArray,
@@ -49,6 +51,56 @@ export const CANONICAL_RIDE_DIFFICULTY_LEVELS = [
 
 const POSTGREST_RPC_ROW_CAP = 1000;
 const KNOWN_PRIMARY_COUNTRIES = new Set(['US', 'CA', 'MX', 'GB', 'AU', 'NZ']);
+const MV_DIRECTORY_SELECT_COLUMNS =
+	'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json';
+
+/**
+ * Project a `ride_directory_upcoming_mv` row into the `activity_events` row shape
+ * consumed by `toMatchedCandidate`, `mergeSeriesCandidate`, and view hydrators.
+ *
+ * @param {any} row
+ */
+function mapMaterializedViewRowToActivity(row) {
+	const upcomingOccurrences = row?.next_occurrence_start
+		? [
+				{
+					starts_at: row.next_occurrence_start,
+					ends_at: row.next_occurrence_end ?? null,
+					status: 'scheduled'
+				}
+			]
+		: [];
+	const difficultyLevels = Array.isArray(row?.difficulty_levels_json)
+		? row.difficulty_levels_json
+		: [];
+	const ridingDisciplines = Array.isArray(row?.riding_disciplines_json)
+		? row.riding_disciplines_json
+		: [];
+	return {
+		id: row.id,
+		source_event_id: row.source_event_id ?? null,
+		title: row.title,
+		slug: row.slug,
+		summary: row.summary,
+		description: row.description,
+		timezone: row.timezone,
+		status: row.status ?? 'published',
+		host_user_id: row.host_user_id ?? null,
+		host_group_id: row.host_group_id ?? null,
+		start_location_name: row.start_location_name ?? null,
+		start_location_address: row.start_location_address ?? null,
+		start_latitude: row.start_latitude ?? null,
+		start_longitude: row.start_longitude ?? null,
+		next_occurrence_start: row.next_occurrence_start ?? null,
+		next_occurrence_end: row.next_occurrence_end ?? null,
+		recurrence_enabled: Boolean(row.recurrence_enabled),
+		group: row.group_json ?? null,
+		ride_details: row.ride_details_json ? [row.ride_details_json] : [],
+		difficulty_links: difficultyLevels.map((level) => ({ level })),
+		discipline_links: ridingDisciplines.map((discipline) => ({ discipline })),
+		upcoming_occurrences: upcomingOccurrences
+	};
+}
 
 /**
  * @param {any} value
@@ -364,22 +416,33 @@ async function hydrateSummaryRideCards(
 	{ recurrenceBatchSize = RECURRENCE_LOOKUP_BATCH_SIZE } = {}
 ) {
 	if (!pageActivities.length) return [];
-	const pageIds = pageActivities.map((row) => row.id).filter(Boolean);
-	const recurrenceResponses = await Promise.all(
-		chunkArray(pageIds, recurrenceBatchSize).map((batchIds) =>
-			supabase
-				.from('activity_recurrence_rules')
-				.select('activity_event_id')
-				.in('activity_event_id', batchIds)
-		)
-	);
-
 	/** @type {Set<string>} */
 	const recurringIds = new Set();
-	for (const res of recurrenceResponses) {
-		if (res?.error) throw res.error;
-		for (const rule of res?.data ?? []) {
-			if (rule?.activity_event_id) recurringIds.add(rule.activity_event_id);
+	/** @type {string[]} */
+	const idsNeedingRecurrenceLookup = [];
+	for (const row of pageActivities) {
+		if (typeof row?.recurrence_enabled === 'boolean') {
+			if (row.recurrence_enabled && row.id) recurringIds.add(row.id);
+		} else if (row?.id) {
+			idsNeedingRecurrenceLookup.push(row.id);
+		}
+	}
+
+	if (idsNeedingRecurrenceLookup.length) {
+		const recurrenceResponses = await Promise.all(
+			chunkArray(idsNeedingRecurrenceLookup, recurrenceBatchSize).map((batchIds) =>
+				supabase
+					.from('activity_recurrence_rules')
+					.select('activity_event_id')
+					.in('activity_event_id', batchIds)
+			)
+		);
+
+		for (const res of recurrenceResponses) {
+			if (res?.error) throw res.error;
+			for (const rule of res?.data ?? []) {
+				if (rule?.activity_event_id) recurringIds.add(rule.activity_event_id);
+			}
 		}
 	}
 
@@ -763,6 +826,7 @@ function formatFeaturedRideSummary(activity, nowIso) {
  *   scanCeiling?: number;
  *   recurrenceBatchSize?: number;
  *   occurrencePageSize?: number;
+ *   useMaterializedView?: boolean;
  * }} options
  */
 export async function queryRideDirectoryPage(
@@ -776,7 +840,8 @@ export async function queryRideDirectoryPage(
 		safetyCeiling = RIDES_SAFETY_CEILING,
 		scanCeiling,
 		recurrenceBatchSize = RECURRENCE_LOOKUP_BATCH_SIZE,
-		occurrencePageSize = CALENDAR_OCCURRENCES_PAGE_SIZE
+		occurrencePageSize = CALENDAR_OCCURRENCES_PAGE_SIZE,
+		useMaterializedView = false
 	}
 ) {
 	const effectivePageSize = Math.max(
@@ -927,69 +992,7 @@ export async function queryRideDirectoryPage(
 		}
 	}
 
-	let searchOrFilter = '';
-	if (parsedUrl.q) {
-		const quotedPattern = buildPostgrestQuotedIlikePattern(parsedUrl.q);
-		const { matchingGroupIds, relatedActivityIds } = await resolveSearchRelatedFilters(
-			supabase,
-			parsedUrl.q,
-			nowIso
-		);
-		const orClauses = [
-			`title.ilike.${quotedPattern}`,
-			`summary.ilike.${quotedPattern}`,
-			`description.ilike.${quotedPattern}`,
-			`start_location_name.ilike.${quotedPattern}`,
-			`start_location_address.ilike.${quotedPattern}`
-		];
-		if (matchingGroupIds.length) {
-			orClauses.push(`host_group_id.in.(${matchingGroupIds.join(',')})`);
-		}
-		if (relatedActivityIds.length) {
-			orClauses.push(`id.in.(${relatedActivityIds.join(',')})`);
-		}
-		searchOrFilter = orClauses.join(',');
-	}
-
 	const [activeHostGroup, nearbyRes] = await Promise.all([activeHostGroupPromise, nearbyPromise]);
-
-	const selectColumns = buildSelectColumns({
-		filterByDifficulty: Boolean(difficultyLevelIds?.length)
-	});
-
-	/**
-	 * @param {{ includeCount?: boolean }} [options]
-	 */
-	function buildFilteredBaseQuery({ includeCount = false } = {}) {
-		let query = supabase
-			.from('activity_events')
-			.select(selectColumns, includeCount ? { count: 'exact' } : undefined)
-			.eq('activity_type', 'ride')
-			.eq('status', 'published')
-			.eq('upcoming_occurrences.status', 'scheduled')
-			.gte('upcoming_occurrences.starts_at', nowIso);
-
-		if (parsedUrl.host_group_id) {
-			query = query.eq('host_group_id', parsedUrl.host_group_id);
-		}
-		if (parsedUrl.needsHost) {
-			query = query.is('host_user_id', null).is('host_group_id', null);
-		}
-		if (difficultyLevelIds?.length) {
-			query = query.in('difficulty_filter.difficulty_level_id', difficultyLevelIds);
-		}
-		if (restrictToUsScope && searchOrFilter) {
-			query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
-		} else if (restrictToUsScope) {
-			query = query.or(US_TIMEZONE_POSTGREST_OR);
-		} else if (searchOrFilter) {
-			query = query.or(searchOrFilter);
-		}
-
-		return query
-			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
-			.limit(1, { referencedTable: 'upcoming_occurrences' });
-	}
 
 	/**
 	 * @param {any} row
@@ -1122,8 +1125,285 @@ export async function queryRideDirectoryPage(
 		return false;
 	}
 
+	/**
+	 * Query `ride_directory_upcoming_mv` using its indexed `search_text` column.
+	 * Returns `null` on any error so callers fall back cleanly to live `activity_events` queries.
+	 */
+	async function tryLoadCandidatesFromMaterializedView() {
+		try {
+			const mvSearchOrFilter = buildMaterializedViewSearchFilter(parsedUrl.q);
+
+			/**
+			 * @param {{ includeCount?: boolean }} [queryOptions]
+			 */
+			function buildMvBaseQuery({ includeCount = false } = {}) {
+				let query = supabase
+					.from('ride_directory_upcoming_mv')
+					.select(MV_DIRECTORY_SELECT_COLUMNS, includeCount ? { count: 'exact' } : undefined)
+					.gte('next_occurrence_start', nowIso);
+
+				if (parsedUrl.host_group_id) {
+					query = query.eq('host_group_id', parsedUrl.host_group_id);
+				}
+				if (parsedUrl.needsHost) {
+					query = query.is('host_user_id', null).is('host_group_id', null);
+				}
+				if (parsedUrl.difficulty && parsedUrl.difficulty !== 'all') {
+					query = query.contains('difficulty_keys', [parsedUrl.difficulty.toLowerCase()]);
+				}
+				if (restrictToUsScope && mvSearchOrFilter) {
+					query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${mvSearchOrFilter}))`);
+				} else if (restrictToUsScope) {
+					query = query.or(US_TIMEZONE_POSTGREST_OR);
+				} else if (mvSearchOrFilter) {
+					query = query.or(mvSearchOrFilter);
+				}
+
+				return query;
+			}
+
+			/** @type {Map<string, { distanceMiles: number | null; matchScore: number | null; rank: number }>} */
+			const mvNearbyById = new Map();
+			let mvEffectiveProximityActive = false;
+			let mvProximityFallback = false;
+			/** @type {any[]} */
+			let mvMatchingActivities = [];
+			let mvExhaustedSource = true;
+			/** @type {number | null} */
+			let mvExactTotal = null;
+			let mvDroppedInScan = 0;
+
+			if (scope.proximityActive) {
+				const rawNearby = Array.isArray(nearbyRes.data) ? nearbyRes.data : [];
+				if (nearbyRes.error || rawNearby.length === 0) {
+					mvProximityFallback = true;
+					mvEffectiveProximityActive = false;
+				} else {
+					/** @type {any[]} */
+					const orderedNearbyRows = [];
+					for (const row of rawNearby) {
+						if (row?.id && !mvNearbyById.has(row.id)) {
+							mvNearbyById.set(row.id, {
+								distanceMiles: row.distanceMiles ?? null,
+								matchScore: row.matchScore ?? null,
+								rank: orderedNearbyRows.length
+							});
+							orderedNearbyRows.push(row);
+						}
+					}
+
+					if (orderedNearbyRows.length === 0) {
+						mvProximityFallback = true;
+						mvEffectiveProximityActive = false;
+					} else {
+						const proximityRpcHitCap =
+							rawNearby.length >= proximityFetchLimit ||
+							(proximityFetchLimit > POSTGREST_RPC_ROW_CAP &&
+								rawNearby.length >= POSTGREST_RPC_ROW_CAP);
+
+						const candidatesToScan = orderedNearbyRows.slice(0, maxScanCeiling);
+						const candidateBatches = chunkArray(
+							candidatesToScan.map((row) => row.id),
+							Math.min(safeRecurrenceBatchSize, maxScanCeiling)
+						);
+
+						/** @type {any[]} */
+						const proximityMatched = [];
+						/** @type {Map<string, { index: number; candidate: any }>} */
+						const proximitySeriesByKey = new Map();
+						let proximityScannedCandidates = 0;
+						let proximityStoppedAtRetention = false;
+
+						for (const batchIds of candidateBatches) {
+							if (
+								proximityMatched.length >= retentionCeiling ||
+								proximityScannedCandidates >= maxScanCeiling
+							) {
+								break;
+							}
+							const boundedBatchIds = batchIds.slice(
+								0,
+								maxScanCeiling - proximityScannedCandidates
+							);
+							if (!boundedBatchIds.length) break;
+
+							const { data: batchData, error: batchError } = await buildMvBaseQuery()
+								.in('id', boundedBatchIds)
+								.order('id', { ascending: true });
+							if (batchError || !Array.isArray(batchData)) return null;
+
+							/** @type {Map<string, any>} */
+							const returnedById = new Map();
+							for (const row of batchData) {
+								if (row?.id && !returnedById.has(row.id)) {
+									returnedById.set(row.id, mapMaterializedViewRowToActivity(row));
+								}
+							}
+
+							for (const candidateId of boundedBatchIds) {
+								proximityScannedCandidates += 1;
+								const row = returnedById.get(candidateId);
+								if (!row) continue;
+								const candidate = toMatchedCandidate(row);
+								if (!candidate) continue;
+								const added = mergeSeriesCandidate(
+									proximityMatched,
+									proximitySeriesByKey,
+									candidate,
+									mvNearbyById
+								);
+								if (!added) continue;
+								if (proximityMatched.length >= retentionCeiling) {
+									if (proximityScannedCandidates < orderedNearbyRows.length || proximityRpcHitCap) {
+										proximityStoppedAtRetention = true;
+									}
+									break;
+								}
+							}
+						}
+
+						const proximityExhausted =
+							!proximityRpcHitCap &&
+							!proximityStoppedAtRetention &&
+							proximityScannedCandidates >= orderedNearbyRows.length;
+
+						const hasExplicitCriteria = Boolean(
+							parsedUrl.q ||
+							parsedUrl.difficulty !== 'all' ||
+							parsedUrl.needsHost ||
+							parsedUrl.host_group_id ||
+							hasLocationFilter
+						);
+
+						if (proximityMatched.length === 0 && !hasExplicitCriteria && proximityExhausted) {
+							mvEffectiveProximityActive = false;
+							mvProximityFallback = true;
+							mvNearbyById.clear();
+						} else {
+							mvEffectiveProximityActive = true;
+							mvMatchingActivities = proximityMatched;
+							mvExhaustedSource = proximityExhausted;
+						}
+					}
+				}
+			}
+
+			const mvEffectiveSort = mvEffectiveProximityActive
+				? 'proximity'
+				: scope.sort === 'proximity'
+					? 'date'
+					: scope.sort;
+
+			if (!mvEffectiveProximityActive) {
+				/**
+				 * @param {number} from
+				 * @param {number} to
+				 * @param {boolean} includeCount
+				 */
+				function buildMvChunkQuery(from, to, includeCount) {
+					let query = buildMvBaseQuery({ includeCount });
+					if (mvEffectiveSort === 'name') {
+						query = query
+							.order('title', { ascending: true })
+							.order('next_occurrence_start', { ascending: true, nullsFirst: true })
+							.order('id', { ascending: true });
+					} else {
+						query = query
+							.order('next_occurrence_start', { ascending: true, nullsFirst: true })
+							.order('id', { ascending: true });
+					}
+					return query.range(from, to);
+				}
+
+				/** @type {any[]} */
+				const scannedMatches = [];
+				/** @type {Set<string>} */
+				const seenIds = new Set();
+				/** @type {Map<string, { index: number; candidate: any }>} */
+				const scannedSeriesByKey = new Map();
+				let scannedRows = 0;
+				mvExactTotal = null;
+				mvDroppedInScan = 0;
+				mvExhaustedSource = false;
+
+				while (scannedMatches.length < retentionCeiling && scannedRows < maxScanCeiling) {
+					const remainingRetention = retentionCeiling - scannedMatches.length;
+					const remainingScan = maxScanCeiling - scannedRows;
+					const desiredWindow =
+						hasLocationFilter || mvDroppedInScan > 0 ? safeChunkSize : remainingRetention;
+					const windowSize = Math.min(safeChunkSize, remainingScan, Math.max(1, desiredWindow));
+					const includeCount = mvExactTotal === null;
+					const { data, error, count } = await buildMvChunkQuery(
+						scannedRows,
+						scannedRows + windowSize - 1,
+						includeCount
+					);
+					if (error || !Array.isArray(data)) return null;
+					if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
+						mvExactTotal = count;
+					}
+					if (!data.length) {
+						mvExhaustedSource = true;
+						break;
+					}
+
+					let consumedInBatch = 0;
+					for (const rawRow of data) {
+						consumedInBatch += 1;
+						if (!rawRow?.id || seenIds.has(rawRow.id)) {
+							mvDroppedInScan += 1;
+							continue;
+						}
+						const candidate = toMatchedCandidate(mapMaterializedViewRowToActivity(rawRow));
+						if (!candidate) {
+							mvDroppedInScan += 1;
+							continue;
+						}
+						seenIds.add(rawRow.id);
+						const added = mergeSeriesCandidate(scannedMatches, scannedSeriesByKey, candidate);
+						if (!added) {
+							mvDroppedInScan += 1;
+							continue;
+						}
+						if (scannedMatches.length >= retentionCeiling) {
+							break;
+						}
+					}
+
+					scannedRows += consumedInBatch;
+					if (consumedInBatch < data.length) {
+						mvExhaustedSource = false;
+						break;
+					}
+					if (mvExactTotal !== null && scannedRows >= mvExactTotal) {
+						mvExhaustedSource = true;
+						break;
+					}
+					if (data.length < windowSize) {
+						mvExhaustedSource = true;
+						break;
+					}
+				}
+
+				mvMatchingActivities = scannedMatches;
+			}
+
+			return {
+				nearbyById: mvNearbyById,
+				effectiveProximityActive: mvEffectiveProximityActive,
+				proximityFallback: mvProximityFallback,
+				matchingActivities: mvMatchingActivities,
+				exhaustedSource: mvExhaustedSource,
+				exactTotal: mvExactTotal,
+				droppedInScan: mvDroppedInScan
+			};
+		} catch {
+			return null;
+		}
+	}
+
 	/** @type {Map<string, { distanceMiles: number | null; matchScore: number | null; rank: number }>} */
-	const nearbyById = new Map();
+	let nearbyById = new Map();
 	let effectiveProximityActive = false;
 	let proximityFallback = false;
 	/** @type {any[]} */
@@ -1133,115 +1413,434 @@ export async function queryRideDirectoryPage(
 	let exactTotal = null;
 	let droppedInScan = 0;
 
-	if (scope.proximityActive) {
-		const rawNearby = Array.isArray(nearbyRes.data) ? nearbyRes.data : [];
-		if (nearbyRes.error || rawNearby.length === 0) {
-			proximityFallback = true;
-			effectiveProximityActive = false;
-		} else {
-			/** @type {any[]} */
-			const orderedNearbyRows = [];
-			for (const row of rawNearby) {
-				if (row?.id && !nearbyById.has(row.id)) {
-					nearbyById.set(row.id, {
-						distanceMiles: row.distanceMiles ?? null,
-						matchScore: row.matchScore ?? null,
-						rank: orderedNearbyRows.length
-					});
-					orderedNearbyRows.push(row);
-				}
+	const mvResult = useMaterializedView ? await tryLoadCandidatesFromMaterializedView() : null;
+
+	if (mvResult) {
+		nearbyById = mvResult.nearbyById;
+		effectiveProximityActive = mvResult.effectiveProximityActive;
+		proximityFallback = mvResult.proximityFallback;
+		matchingActivities = mvResult.matchingActivities;
+		exhaustedSource = mvResult.exhaustedSource;
+		exactTotal = mvResult.exactTotal;
+		droppedInScan = mvResult.droppedInScan;
+	} else {
+		let textSearchOrFilter = '';
+		/** @type {string[]} */
+		let matchingGroupIds = [];
+		/** @type {string[]} */
+		let relatedActivityIds = [];
+		if (parsedUrl.q) {
+			const quotedPattern = buildPostgrestQuotedIlikePattern(parsedUrl.q);
+			const related = await resolveSearchRelatedFilters(supabase, parsedUrl.q, nowIso);
+			matchingGroupIds = parsedUrl.needsHost
+				? []
+				: parsedUrl.host_group_id
+					? related.matchingGroupIds.filter((id) => id === parsedUrl.host_group_id)
+					: related.matchingGroupIds;
+			relatedActivityIds = related.relatedActivityIds;
+			textSearchOrFilter = [
+				`title.ilike.${quotedPattern}`,
+				`summary.ilike.${quotedPattern}`,
+				`description.ilike.${quotedPattern}`,
+				`start_location_name.ilike.${quotedPattern}`,
+				`start_location_address.ilike.${quotedPattern}`
+			].join(',');
+		}
+		const hasRelatedSearchIds = matchingGroupIds.length > 0 || relatedActivityIds.length > 0;
+		const relatedActivityIdSet = new Set(relatedActivityIds);
+
+		const selectColumns = buildSelectColumns({
+			filterByDifficulty: Boolean(difficultyLevelIds?.length)
+		});
+
+		/**
+		 * @param {{
+		 *   includeCount?: boolean;
+		 *   searchOrFilter?: string;
+		 *   hostGroupIdIn?: string[] | null;
+		 *   idIn?: string[] | null;
+		 * }} [queryOptions]
+		 */
+		function buildFilteredBaseQuery({
+			includeCount = false,
+			searchOrFilter = '',
+			hostGroupIdIn = null,
+			idIn = null
+		} = {}) {
+			let query = supabase
+				.from('activity_events')
+				.select(selectColumns, includeCount ? { count: 'exact' } : undefined)
+				.eq('activity_type', 'ride')
+				.eq('status', 'published')
+				.eq('upcoming_occurrences.status', 'scheduled')
+				.gte('upcoming_occurrences.starts_at', nowIso);
+
+			if (parsedUrl.host_group_id) {
+				query = query.eq('host_group_id', parsedUrl.host_group_id);
+			}
+			if (parsedUrl.needsHost) {
+				query = query.is('host_user_id', null).is('host_group_id', null);
+			}
+			if (difficultyLevelIds?.length) {
+				query = query.in('difficulty_filter.difficulty_level_id', difficultyLevelIds);
+			}
+			if (hostGroupIdIn?.length) {
+				query = query.in('host_group_id', hostGroupIdIn);
+			}
+			if (idIn?.length) {
+				query = query.in('id', idIn);
+			}
+			if (restrictToUsScope && searchOrFilter) {
+				query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
+			} else if (restrictToUsScope) {
+				query = query.or(US_TIMEZONE_POSTGREST_OR);
+			} else if (searchOrFilter) {
+				query = query.or(searchOrFilter);
 			}
 
-			if (orderedNearbyRows.length === 0) {
+			return query
+				.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+				.limit(1, { referencedTable: 'upcoming_occurrences' });
+		}
+
+		if (scope.proximityActive) {
+			const rawNearby = Array.isArray(nearbyRes.data) ? nearbyRes.data : [];
+			if (nearbyRes.error || rawNearby.length === 0) {
 				proximityFallback = true;
 				effectiveProximityActive = false;
 			} else {
-				const proximityRpcHitCap =
-					rawNearby.length >= proximityFetchLimit ||
-					(proximityFetchLimit > POSTGREST_RPC_ROW_CAP &&
-						rawNearby.length >= POSTGREST_RPC_ROW_CAP);
-
-				const candidatesToScan = orderedNearbyRows.slice(0, maxScanCeiling);
-				const candidateBatches = chunkArray(
-					candidatesToScan.map((row) => row.id),
-					Math.min(safeRecurrenceBatchSize, maxScanCeiling)
-				);
-
 				/** @type {any[]} */
-				const proximityMatched = [];
-				/** @type {Map<string, { index: number; candidate: any }>} */
-				const proximitySeriesByKey = new Map();
-				let proximityScannedCandidates = 0;
-				let proximityStoppedAtRetention = false;
-
-				for (const batchIds of candidateBatches) {
-					if (
-						proximityMatched.length >= retentionCeiling ||
-						proximityScannedCandidates >= maxScanCeiling
-					) {
-						break;
+				const orderedNearbyRows = [];
+				for (const row of rawNearby) {
+					if (row?.id && !nearbyById.has(row.id)) {
+						nearbyById.set(row.id, {
+							distanceMiles: row.distanceMiles ?? null,
+							matchScore: row.matchScore ?? null,
+							rank: orderedNearbyRows.length
+						});
+						orderedNearbyRows.push(row);
 					}
-					const boundedBatchIds = batchIds.slice(0, maxScanCeiling - proximityScannedCandidates);
-					if (!boundedBatchIds.length) break;
+				}
 
-					const { data: batchData, error: batchError } = await buildFilteredBaseQuery()
-						.in('id', boundedBatchIds)
-						.order('id', { ascending: true });
-					if (batchError) throw batchError;
+				if (orderedNearbyRows.length === 0) {
+					proximityFallback = true;
+					effectiveProximityActive = false;
+				} else {
+					const proximityRpcHitCap =
+						rawNearby.length >= proximityFetchLimit ||
+						(proximityFetchLimit > POSTGREST_RPC_ROW_CAP &&
+							rawNearby.length >= POSTGREST_RPC_ROW_CAP);
 
-					/** @type {Map<string, any>} */
-					const returnedById = new Map();
-					for (const row of Array.isArray(batchData) ? batchData : []) {
-						if (row?.id && !returnedById.has(row.id)) {
-							returnedById.set(row.id, row);
+					const candidatesToScan = orderedNearbyRows.slice(0, maxScanCeiling);
+					const candidateBatches = chunkArray(
+						candidatesToScan.map((row) => row.id),
+						Math.min(safeRecurrenceBatchSize, maxScanCeiling)
+					);
+
+					/** @type {any[]} */
+					const proximityMatched = [];
+					/** @type {Map<string, { index: number; candidate: any }>} */
+					const proximitySeriesByKey = new Map();
+					let proximityScannedCandidates = 0;
+					let proximityStoppedAtRetention = false;
+
+					for (const batchIds of candidateBatches) {
+						if (
+							proximityMatched.length >= retentionCeiling ||
+							proximityScannedCandidates >= maxScanCeiling
+						) {
+							break;
+						}
+						const boundedBatchIds = batchIds.slice(0, maxScanCeiling - proximityScannedCandidates);
+						if (!boundedBatchIds.length) break;
+
+						/** @type {Map<string, any>} */
+						const returnedById = new Map();
+
+						const { data: batchData, error: batchError } = await buildFilteredBaseQuery({
+							searchOrFilter: textSearchOrFilter
+						})
+							.in('id', boundedBatchIds)
+							.order('id', { ascending: true });
+						if (batchError) throw batchError;
+
+						for (const row of Array.isArray(batchData) ? batchData : []) {
+							if (row?.id && !returnedById.has(row.id)) {
+								returnedById.set(row.id, row);
+							}
+						}
+
+						if (hasRelatedSearchIds) {
+							for (const groupChunk of chunkArray(matchingGroupIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+								const { data: groupData, error: groupError } = await buildFilteredBaseQuery({
+									hostGroupIdIn: groupChunk
+								})
+									.in('id', boundedBatchIds)
+									.order('id', { ascending: true });
+								if (groupError) throw groupError;
+								for (const row of Array.isArray(groupData) ? groupData : []) {
+									if (row?.id && !returnedById.has(row.id)) {
+										returnedById.set(row.id, row);
+									}
+								}
+							}
+
+							const matchingRelatedIds = boundedBatchIds.filter(
+								(id) => relatedActivityIdSet.has(id) && !returnedById.has(id)
+							);
+							for (const idChunk of chunkArray(matchingRelatedIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+								const { data: relatedData, error: relatedError } = await buildFilteredBaseQuery({
+									idIn: idChunk
+								}).order('id', { ascending: true });
+								if (relatedError) throw relatedError;
+								for (const row of Array.isArray(relatedData) ? relatedData : []) {
+									if (row?.id && !returnedById.has(row.id)) {
+										returnedById.set(row.id, row);
+									}
+								}
+							}
+						}
+
+						for (const candidateId of boundedBatchIds) {
+							proximityScannedCandidates += 1;
+							const row = returnedById.get(candidateId);
+							if (!row) continue;
+							const candidate = toMatchedCandidate(row);
+							if (!candidate) continue;
+							const added = mergeSeriesCandidate(
+								proximityMatched,
+								proximitySeriesByKey,
+								candidate,
+								nearbyById
+							);
+							if (!added) continue;
+							if (proximityMatched.length >= retentionCeiling) {
+								if (proximityScannedCandidates < orderedNearbyRows.length || proximityRpcHitCap) {
+									proximityStoppedAtRetention = true;
+								}
+								break;
+							}
 						}
 					}
 
-					for (const candidateId of boundedBatchIds) {
-						proximityScannedCandidates += 1;
-						const row = returnedById.get(candidateId);
-						if (!row) continue;
+					const proximityExhausted =
+						!proximityRpcHitCap &&
+						!proximityStoppedAtRetention &&
+						proximityScannedCandidates >= orderedNearbyRows.length;
+
+					const hasExplicitCriteria = Boolean(
+						parsedUrl.q ||
+						parsedUrl.difficulty !== 'all' ||
+						parsedUrl.needsHost ||
+						parsedUrl.host_group_id ||
+						hasLocationFilter
+					);
+
+					if (proximityMatched.length === 0 && !hasExplicitCriteria && proximityExhausted) {
+						effectiveProximityActive = false;
+						proximityFallback = true;
+						nearbyById.clear();
+					} else {
+						effectiveProximityActive = true;
+						matchingActivities = proximityMatched;
+						exhaustedSource = proximityExhausted;
+					}
+				}
+			}
+		}
+
+		const liveEffectiveSort = effectiveProximityActive
+			? 'proximity'
+			: scope.sort === 'proximity'
+				? 'date'
+				: scope.sort;
+
+		if (!effectiveProximityActive) {
+			/**
+			 * @param {{
+			 *   includeCount?: boolean;
+			 *   searchOrFilter?: string;
+			 *   hostGroupIdIn?: string[] | null;
+			 *   idIn?: string[] | null;
+			 * }} [queryOptions]
+			 */
+			function buildOrderedActivityQuery(queryOptions = {}) {
+				let query = buildFilteredBaseQuery(queryOptions);
+				if (liveEffectiveSort === 'name') {
+					query = query
+						.order('title', { ascending: true })
+						.order('next_occurrence_start', { ascending: true, nullsFirst: true })
+						.order('id', { ascending: true });
+				} else {
+					query = query
+						.order('next_occurrence_start', { ascending: true, nullsFirst: true })
+						.order('id', { ascending: true });
+				}
+				return query;
+			}
+
+			/** @type {any[]} */
+			const scannedMatches = [];
+			/** @type {Set<string>} */
+			const seenIds = new Set();
+			/** @type {Map<string, { index: number; candidate: any }>} */
+			const scannedSeriesByKey = new Map();
+			exactTotal = null;
+			droppedInScan = 0;
+			exhaustedSource = false;
+
+			if (!hasRelatedSearchIds) {
+				let scannedRows = 0;
+
+				while (scannedMatches.length < retentionCeiling && scannedRows < maxScanCeiling) {
+					const remainingRetention = retentionCeiling - scannedMatches.length;
+					const remainingScan = maxScanCeiling - scannedRows;
+					const desiredWindow =
+						hasLocationFilter || droppedInScan > 0 ? safeChunkSize : remainingRetention;
+					const windowSize = Math.min(safeChunkSize, remainingScan, Math.max(1, desiredWindow));
+					const includeCount = exactTotal === null;
+					const { data, error, count } = await buildOrderedActivityQuery({
+						includeCount,
+						searchOrFilter: textSearchOrFilter
+					}).range(scannedRows, scannedRows + windowSize - 1);
+					if (error) throw error;
+					if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
+						exactTotal = count;
+					}
+					const batch = Array.isArray(data) ? data : [];
+					if (!batch.length) {
+						exhaustedSource = true;
+						break;
+					}
+
+					let consumedInBatch = 0;
+					for (const row of batch) {
+						consumedInBatch += 1;
+						if (!row?.id || seenIds.has(row.id)) {
+							droppedInScan += 1;
+							continue;
+						}
 						const candidate = toMatchedCandidate(row);
-						if (!candidate) continue;
-						const added = mergeSeriesCandidate(
-							proximityMatched,
-							proximitySeriesByKey,
-							candidate,
-							nearbyById
-						);
-						if (!added) continue;
-						if (proximityMatched.length >= retentionCeiling) {
-							if (proximityScannedCandidates < orderedNearbyRows.length || proximityRpcHitCap) {
-								proximityStoppedAtRetention = true;
-							}
+						if (!candidate) {
+							droppedInScan += 1;
+							continue;
+						}
+						seenIds.add(row.id);
+						const added = mergeSeriesCandidate(scannedMatches, scannedSeriesByKey, candidate);
+						if (!added) {
+							droppedInScan += 1;
+							continue;
+						}
+						if (scannedMatches.length >= retentionCeiling) {
 							break;
 						}
 					}
+
+					scannedRows += consumedInBatch;
+					if (consumedInBatch < batch.length) {
+						exhaustedSource = false;
+						break;
+					}
+					if (exactTotal !== null && scannedRows >= exactTotal) {
+						exhaustedSource = true;
+						break;
+					}
+					if (batch.length < windowSize) {
+						exhaustedSource = true;
+						break;
+					}
+				}
+			} else {
+				let allSubScansExhausted = true;
+
+				/**
+				 * @param {any[]} batch
+				 */
+				function ingestMergedBatch(batch) {
+					for (const row of batch) {
+						if (!row?.id || seenIds.has(row.id)) {
+							droppedInScan += 1;
+							continue;
+						}
+						const candidate = toMatchedCandidate(row);
+						if (!candidate) {
+							droppedInScan += 1;
+							continue;
+						}
+						seenIds.add(row.id);
+						const added = mergeSeriesCandidate(scannedMatches, scannedSeriesByKey, candidate);
+						if (!added) {
+							droppedInScan += 1;
+						}
+					}
 				}
 
-				const proximityExhausted =
-					!proximityRpcHitCap &&
-					!proximityStoppedAtRetention &&
-					proximityScannedCandidates >= orderedNearbyRows.length;
-
-				const hasExplicitCriteria = Boolean(
-					parsedUrl.q ||
-					parsedUrl.difficulty !== 'all' ||
-					parsedUrl.needsHost ||
-					parsedUrl.host_group_id ||
-					hasLocationFilter
-				);
-
-				if (proximityMatched.length === 0 && !hasExplicitCriteria && proximityExhausted) {
-					effectiveProximityActive = false;
-					proximityFallback = true;
-					nearbyById.clear();
-				} else {
-					effectiveProximityActive = true;
-					matchingActivities = proximityMatched;
-					exhaustedSource = proximityExhausted;
+				let textFrom = 0;
+				let textExhausted = false;
+				while (textFrom < maxScanCeiling) {
+					const windowSize = Math.min(safeChunkSize, maxScanCeiling - textFrom);
+					const { data, error } = await buildOrderedActivityQuery({
+						searchOrFilter: textSearchOrFilter
+					}).range(textFrom, textFrom + windowSize - 1);
+					if (error) throw error;
+					const batch = Array.isArray(data) ? data : [];
+					if (!batch.length) {
+						textExhausted = true;
+						break;
+					}
+					ingestMergedBatch(batch);
+					textFrom += batch.length;
+					if (batch.length < windowSize) {
+						textExhausted = true;
+						break;
+					}
 				}
+				if (!textExhausted) {
+					allSubScansExhausted = false;
+				}
+
+				for (const groupChunk of chunkArray(matchingGroupIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+					let groupFrom = 0;
+					let groupChunkExhausted = false;
+					while (groupFrom < maxScanCeiling) {
+						const windowSize = Math.min(safeChunkSize, maxScanCeiling - groupFrom);
+						const { data, error } = await buildOrderedActivityQuery({
+							hostGroupIdIn: groupChunk
+						}).range(groupFrom, groupFrom + windowSize - 1);
+						if (error) throw error;
+						const batch = Array.isArray(data) ? data : [];
+						if (!batch.length) {
+							groupChunkExhausted = true;
+							break;
+						}
+						ingestMergedBatch(batch);
+						groupFrom += batch.length;
+						if (batch.length < windowSize) {
+							groupChunkExhausted = true;
+							break;
+						}
+					}
+					if (!groupChunkExhausted) {
+						allSubScansExhausted = false;
+					}
+				}
+
+				const remainingRelatedIds = relatedActivityIds.filter((id) => !seenIds.has(id));
+				for (const idChunk of chunkArray(remainingRelatedIds, RELATED_SEARCH_ID_CHUNK_SIZE)) {
+					const { data, error } = await buildOrderedActivityQuery({
+						idIn: idChunk
+					}).range(0, idChunk.length - 1);
+					if (error) throw error;
+					const batch = Array.isArray(data) ? data : [];
+					if (batch.length) {
+						ingestMergedBatch(batch);
+					}
+				}
+
+				exhaustedSource = allSubScansExhausted && scannedMatches.length <= retentionCeiling;
 			}
+
+			matchingActivities = scannedMatches;
 		}
 	}
 
@@ -1250,101 +1849,6 @@ export async function queryRideDirectoryPage(
 		: scope.sort === 'proximity'
 			? 'date'
 			: scope.sort;
-
-	if (!effectiveProximityActive) {
-		/**
-		 * @param {number} from
-		 * @param {number} to
-		 * @param {boolean} includeCount
-		 */
-		function buildChunkQuery(from, to, includeCount) {
-			let query = buildFilteredBaseQuery({ includeCount });
-			if (effectiveSort === 'name') {
-				query = query
-					.order('title', { ascending: true })
-					.order('next_occurrence_start', { ascending: true, nullsFirst: true })
-					.order('id', { ascending: true });
-			} else {
-				query = query
-					.order('next_occurrence_start', { ascending: true, nullsFirst: true })
-					.order('id', { ascending: true });
-			}
-			return query.range(from, to);
-		}
-
-		/** @type {any[]} */
-		const scannedMatches = [];
-		/** @type {Set<string>} */
-		const seenIds = new Set();
-		/** @type {Map<string, { index: number; candidate: any }>} */
-		const scannedSeriesByKey = new Map();
-		let scannedRows = 0;
-		exactTotal = null;
-		droppedInScan = 0;
-		exhaustedSource = false;
-
-		while (scannedMatches.length < retentionCeiling && scannedRows < maxScanCeiling) {
-			const remainingRetention = retentionCeiling - scannedMatches.length;
-			const remainingScan = maxScanCeiling - scannedRows;
-			const desiredWindow =
-				hasLocationFilter || droppedInScan > 0 ? safeChunkSize : remainingRetention;
-			const windowSize = Math.min(safeChunkSize, remainingScan, Math.max(1, desiredWindow));
-			const includeCount = exactTotal === null;
-			const { data, error, count } = await buildChunkQuery(
-				scannedRows,
-				scannedRows + windowSize - 1,
-				includeCount
-			);
-			if (error) throw error;
-			if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
-				exactTotal = count;
-			}
-			const batch = Array.isArray(data) ? data : [];
-			if (!batch.length) {
-				exhaustedSource = true;
-				break;
-			}
-
-			let consumedInBatch = 0;
-			for (const row of batch) {
-				consumedInBatch += 1;
-				if (!row?.id || seenIds.has(row.id)) {
-					droppedInScan += 1;
-					continue;
-				}
-				const candidate = toMatchedCandidate(row);
-				if (!candidate) {
-					droppedInScan += 1;
-					continue;
-				}
-				seenIds.add(row.id);
-				const added = mergeSeriesCandidate(scannedMatches, scannedSeriesByKey, candidate);
-				if (!added) {
-					droppedInScan += 1;
-					continue;
-				}
-				if (scannedMatches.length >= retentionCeiling) {
-					break;
-				}
-			}
-
-			scannedRows += consumedInBatch;
-			if (consumedInBatch < batch.length) {
-				exhaustedSource = false;
-				break;
-			}
-			if (exactTotal !== null && scannedRows >= exactTotal) {
-				exhaustedSource = true;
-				break;
-			}
-			if (batch.length < windowSize) {
-				exhaustedSource = true;
-				break;
-			}
-		}
-
-		matchingActivities = scannedMatches;
-	}
 
 	matchingActivities.sort((left, right) => {
 		if (effectiveProximityActive) {
