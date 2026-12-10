@@ -711,6 +711,10 @@
 						{@const dt = formatDayCellDate(ride)}
 						{@const tzBadge = rideTimezoneBadge(ride)}
 						{@const color = difficultyColor(primaryDifficulty(ride))}
+						{@const organizerLabel =
+							ride.group?.name ||
+							ride.externalOrganizerName ||
+							ride.rideDetails?.external_organizer_name}
 						{@const customRideImage = hasCustomRideImage(ride)
 							? getCustomRideImage(ride, { width: 320, height: 220, quality: 64 })
 							: ''}
@@ -756,11 +760,9 @@
 										<IconMapPin class="h-3.5 w-3.5" />
 										<span>{formatRideCardLocation(ride)}</span>
 									</div>
-									{#if ride.group?.name || ride.externalOrganizerName || ride.rideDetails?.external_organizer_name}
-										<div class="chip">
-											{ride.group?.name ||
-												ride.externalOrganizerName ||
-												ride.rideDetails?.external_organizer_name}
+									{#if organizerLabel}
+										<div class="chip" title={organizerLabel}>
+											{organizerLabel}
 										</div>
 									{/if}
 								</div>
@@ -1553,6 +1555,8 @@
 		gap: 0.45rem;
 		align-items: center;
 		margin-top: auto;
+		min-width: 0;
+		max-width: 100%;
 	}
 	.ride-location {
 		display: inline-flex;
@@ -1569,6 +1573,12 @@
 		white-space: nowrap;
 	}
 	.chip {
+		display: inline-block;
+		box-sizing: border-box;
+		max-width: 100%;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: 0.68rem;
 		font-weight: 600;
 		padding: 0.18rem 0.5rem;
