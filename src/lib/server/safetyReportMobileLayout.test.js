@@ -1750,6 +1750,9 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 			const freshMetrics = await freshPage.evaluate(() => {
 				const coarseMatches = window.matchMedia('(pointer: coarse)').matches;
 				const dialog = document.querySelector('.assistant-lane-dialog');
+				if (!dialog) {
+					throw new Error('Expected .assistant-lane-dialog to be rendered');
+				}
 
 				const measure = (el) => {
 					const r = el.getBoundingClientRect();
@@ -1777,11 +1780,17 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 				};
 
 				const modeGroup = dialog.querySelector('[role="group"][aria-label="Assistant mode"]');
+				if (!modeGroup) {
+					throw new Error('Expected Assistant mode group to be rendered');
+				}
 				const modeTabs = [...modeGroup.querySelectorAll('button')].map(measure);
 				const modeTabGaps = getHorizontalGaps([...modeGroup.querySelectorAll('button')]);
 				const modeGroupOverflow = modeGroup.scrollWidth - modeGroup.clientWidth;
 
 				const starterGroup = dialog.querySelector('[role="group"][aria-label="Starter prompts"]');
+				if (!starterGroup) {
+					throw new Error('Expected Starter prompts group to be rendered');
+				}
 				const starterChips = [...starterGroup.querySelectorAll('button')].map(measure);
 				const starterChipGaps = getHorizontalGaps([...starterGroup.querySelectorAll('button')]);
 
@@ -1853,6 +1862,9 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 
 			const metrics = await page.evaluate(() => {
 				const dialog = document.querySelector('.assistant-lane-dialog');
+				if (!dialog) {
+					throw new Error('Expected .assistant-lane-dialog to be rendered');
+				}
 
 				const measure = (el) => {
 					const r = el.getBoundingClientRect();
@@ -1970,6 +1982,9 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 		const desktopMetrics = await page.evaluate(() => {
 			const fineMatches = window.matchMedia('(pointer: fine)').matches;
 			const dialog = document.querySelector('.assistant-lane-dialog');
+			if (!dialog) {
+				throw new Error('Expected .assistant-lane-dialog to be rendered');
+			}
 			const modeTabs = [
 				...dialog.querySelectorAll('[role="group"][aria-label="Assistant mode"] button')
 			].map((el) => el.getBoundingClientRect().height);
