@@ -1063,12 +1063,12 @@
 								/>
 							</div>
 
-							<div class="border-surface-700 bg-surface-900 border-2 lg:contents">
+							<div class="border-surface-700 border-2 lg:contents">
 								<button
 									type="button"
 									aria-expanded={showOptionalDetails}
 									aria-controls="optional-donor-details"
-									class="text-surface-200 hover:text-surface-50 flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs font-semibold tracking-wide transition lg:hidden"
+									class="bg-surface-900 text-surface-200 hover:text-surface-50 flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs font-semibold tracking-wide transition lg:hidden"
 									onclick={() => (showOptionalDetails = !showOptionalDetails)}
 								>
 									<span>Add name, message, or anonymity (optional)</span>
