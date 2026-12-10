@@ -1,6 +1,6 @@
 import { buildDefaultGroupSiteConfig } from '#lib/microsites/config.js';
 import { deriveLegacySiteVisibility } from '#lib/microsites/blocks.js';
-import { sanitizeGroupCoverAlt } from '#lib/groups/socialLinks.js';
+import { GROUP_SOCIAL_LINK_KEYS, sanitizeGroupCoverAlt } from '#lib/groups/socialLinks.js';
 import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus.js';
 import {
 	extractGroupSiteEditorFormValues,
@@ -8,19 +8,6 @@ import {
 } from '#lib/groups/siteEditor.js';
 import { cleanSeoText, limitSeoText } from '#lib/seo.js';
 
-const PRESENCE_SOCIAL_KEYS = [
-	'instagram',
-	'facebook',
-	'x',
-	'threads',
-	'youtube',
-	'mastodon',
-	'tiktok',
-	'strava',
-	'bluesky',
-	'discord',
-	'linkedin'
-];
 const MAX_SERIALIZED_CROP_LENGTH = 14 * 1024 * 1024;
 
 const PRESENCE_STUDIO_VIEWS = [
@@ -319,7 +306,7 @@ export function extractPresenceStudioFormValues(formData, { group = null } = {})
 	const siteValues = extractGroupSiteEditorFormValues(formData, { group });
 	/** @type {Record<string, string>} */
 	const socialInputs = {};
-	for (const key of PRESENCE_SOCIAL_KEYS) {
+	for (const key of GROUP_SOCIAL_LINK_KEYS) {
 		socialInputs[key] = String(formData.get(`social_${key}`) ?? '');
 	}
 

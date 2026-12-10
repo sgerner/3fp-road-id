@@ -1263,9 +1263,17 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 						Boolean(el.querySelector('input[type="checkbox"]'))
 					);
 
+					const uploaderStyle = window.getComputedStyle(uploader);
+					const repeatedHeading = Array.from(uploader.querySelectorAll('p')).some((el) =>
+						/^(Photos, files, and attachments|Archive files & attachments)$/i.test(
+							(el.textContent || '').trim()
+						)
+					);
 					const allTargets = [...controls, ...decorativeLabels];
 					return {
 						mediaOpen: /** @type {HTMLDetailsElement} */ (mediaDetails).open,
+						uploaderBorderTopWidth: uploaderStyle.borderTopWidth,
+						repeatedHeading,
 						docScrollWidth: document.documentElement.scrollWidth,
 						viewportWidth: window.innerWidth,
 						actionBottomDelta: Math.abs(
@@ -1297,6 +1305,16 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 
 				assert.ok(expandedMetrics);
 				assert.equal(expandedMetrics.mediaOpen, true);
+				assert.equal(
+					expandedMetrics.uploaderBorderTopWidth,
+					'0px',
+					'Expected embedded LearnMediaUploader to render without a nested border'
+				);
+				assert.equal(
+					expandedMetrics.repeatedHeading,
+					false,
+					'Expected embedded LearnMediaUploader to omit repeated media heading'
+				);
 				assert.equal(expandedMetrics.hasUploadTrigger, scenario.expectedUploadVisible);
 				assert.equal(expandedMetrics.cardCount, 12);
 				assert.ok(
@@ -1317,7 +1335,7 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 					`Expected all LearnMediaUploader controls >= 44x44px on ${scenario.pathname} at ${vp.width}x${vp.height}: ${JSON.stringify(expandedMetrics.undersized)}`
 				);
 
-				// 3. Filter to Images to verify image card controls (alt-text input, Decorative checkbox label, Draft with AI) & image preview dialog
+				// 3. Filter to Images to verify compact image cards (no embedded alt-text forms) & image preview dialog
 				await page.locator('form details section button', { hasText: 'Images' }).first().click();
 
 				const imageFilterMetrics = await page.evaluate(() => {
@@ -1334,16 +1352,15 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 					const draftBtns = Array.from(uploader.querySelectorAll('button')).filter((btn) =>
 						(btn.textContent || '').includes('Draft with AI')
 					);
-					const decorativeLabels = Array.from(uploader.querySelectorAll('label')).filter((el) =>
-						Boolean(el.querySelector('input[type="checkbox"]'))
-					);
-					const targets = [...altInputs, ...draftBtns, ...decorativeLabels];
+					const checkboxes = Array.from(uploader.querySelectorAll('input[type="checkbox"]'));
+					const cardButtons = Array.from(uploader.querySelectorAll('.grid button'));
 					return {
 						docScrollWidth: document.documentElement.scrollWidth,
 						viewportWidth: window.innerWidth,
 						altInputCount: altInputs.length,
 						draftBtnCount: draftBtns.length,
-						undersized: targets
+						checkboxCount: checkboxes.length,
+						undersized: cardButtons
 							.map((el) => {
 								const rect = el.getBoundingClientRect();
 								return {
@@ -1358,12 +1375,13 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 					};
 				});
 				assert.ok(imageFilterMetrics);
-				assert.ok(imageFilterMetrics.altInputCount > 0);
-				assert.ok(imageFilterMetrics.draftBtnCount > 0);
+				assert.equal(imageFilterMetrics.altInputCount, 0);
+				assert.equal(imageFilterMetrics.draftBtnCount, 0);
+				assert.equal(imageFilterMetrics.checkboxCount, 0);
 				assert.ok(imageFilterMetrics.docScrollWidth <= imageFilterMetrics.viewportWidth);
 				assert.deepEqual(imageFilterMetrics.undersized, []);
 
-				// Open image preview dialog and verify dialog controls >= 44x44px and dialog width fits viewport
+				// Open image preview dialog and verify dialog controls (including Insert & Draft with AI) >= 44x44px and dialog width fits viewport
 				await page
 					.getByRole('button', { name: /^Preview\s*,/i })
 					.first()
@@ -1382,12 +1400,20 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 							Boolean(el.querySelector('input[type="checkbox"]'))
 						)
 					];
+					const hasInsertBtn = Array.from(dialog.querySelectorAll('button')).some((btn) =>
+						(btn.textContent || '').trim().startsWith('Insert')
+					);
+					const hasDraftBtn = Array.from(dialog.querySelectorAll('button')).some((btn) =>
+						(btn.textContent || '').trim().startsWith('Draft with AI')
+					);
 					return {
 						docScrollWidth: document.documentElement.scrollWidth,
 						viewportWidth: window.innerWidth,
 						dialogWidth: rect.width,
 						dialogRight: rect.right,
 						dialogLeft: rect.left,
+						hasInsertBtn,
+						hasDraftBtn,
 						undersized: controls
 							.map((el) => {
 								const r = el.getBoundingClientRect();
@@ -1408,6 +1434,8 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 					};
 				});
 				assert.ok(imageDialogMetrics);
+				assert.equal(imageDialogMetrics.hasInsertBtn, true);
+				assert.equal(imageDialogMetrics.hasDraftBtn, true);
 				assert.ok(imageDialogMetrics.docScrollWidth <= imageDialogMetrics.viewportWidth);
 				assert.ok(
 					imageDialogMetrics.dialogWidth <= imageDialogMetrics.viewportWidth - 28 &&
@@ -1574,6 +1602,12 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 			.click();
 		await page.locator('form details section button', { hasText: 'Images' }).first().click();
 
+		await page
+			.getByRole('button', { name: /^Preview\s*,/i })
+			.first()
+			.click();
+		await page.waitForSelector('dialog[open]');
+
 		const desktopAuthoring = await page.evaluate(() => {
 			const actionBar = document.getElementById('learn-authoring-action-bar');
 			const helperCopy = actionBar?.querySelector('p') ?? null;
@@ -1585,7 +1619,8 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 					)
 				) ?? null;
 			const firstFrame = mediaDetails?.querySelector('.grid > div > div:first-child') ?? null;
-			const draftBtn = Array.from(mediaDetails?.querySelectorAll('button') ?? []).find((btn) =>
+			const dialog = document.querySelector('dialog[open]');
+			const draftBtn = Array.from(dialog?.querySelectorAll('button') ?? []).find((btn) =>
 				(btn.textContent || '').includes('Draft with AI')
 			);
 			return {
@@ -1603,6 +1638,244 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 			desktopAuthoring.draftBtnHeight > 20 && desktopAuthoring.draftBtnHeight < 44,
 			`Expected Draft with AI button to stay compact (< 44px) on fine pointer, got ${desktopAuthoring.draftBtnHeight}px`
 		);
+		await page.getByRole('button', { name: 'Close media preview' }).click();
+
+		// Clicking Insert on an image without alt text opens the preview dialog and focuses dialog-alt-input-*
+		const missingAltData = {
+			...learnNewData,
+			initialValues: {
+				...learnNewData.initialValues,
+				bodyMarkdown:
+					'Protected bike lane guidance.\n\n![corridor-photo.jpg](https://3fp.org/files/corridor-photo.jpg)'
+			},
+			archiveAssets: [
+				{
+					id: 'img-needs-alt',
+					url: SVG_COVER,
+					fileName: 'bike-lane-sign.png',
+					mimeType: 'image/png',
+					altText: '',
+					sizeBytes: 420_000,
+					createdAt: '2026-04-01T12:00:00Z'
+				},
+				{
+					id: 'img-ready',
+					url: SVG_COVER,
+					fileName: 'protected-lane-dusk.jpg',
+					mimeType: 'image/jpeg',
+					altText: 'Protected bike lane at dusk with bollards.',
+					sizeBytes: 1_400_000,
+					createdAt: '2026-04-02T12:00:00Z'
+				},
+				{
+					id: 'img-decorative',
+					url: SVG_COVER,
+					fileName: 'divider-pattern.png',
+					mimeType: 'image/png',
+					altText: '',
+					isDecorative: true,
+					sizeBytes: 24_000,
+					createdAt: '2026-04-03T12:00:00Z'
+				}
+			]
+		};
+
+		await page.route('**/api/learn/assets', async (route) => {
+			await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+		});
+		await page.route('**/api/learn/ai', async (route) => {
+			const payload = route.request().postDataJSON?.() ?? {};
+			if (payload.action === 'audit_alt') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						totalImages: 1,
+						proposals: [
+							{
+								index: 0,
+								imageUrl: 'https://3fp.org/files/corridor-photo.jpg',
+								currentAlt: 'corridor-photo.jpg',
+								proposedAlt: 'Protected bike lane separated by reflective bollards at dusk',
+								isDecorative: false,
+								isSoleLinkContent: false,
+								isCanvaLink: false,
+								status: 'filename'
+							}
+						]
+					})
+				});
+				return;
+			}
+			await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+		});
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: missingAltData }
+		);
+
+		// Expand media details and verify compact status lines on image cards
+		await page
+			.locator('form details summary', { hasText: /Photos, files, and attachments/i })
+			.click();
+		const statusLines = await page.evaluate(() => {
+			const uploader = document.querySelector('form details section');
+			return Array.from(uploader?.querySelectorAll('.grid p') ?? []).map((p) =>
+				(p.textContent || '').trim()
+			);
+		});
+		assert.ok(statusLines.includes('Alt text needed'));
+		assert.ok(statusLines.includes('Protected bike lane at dusk with bollards.'));
+		assert.ok(statusLines.includes('Decorative image'));
+
+		// Clicking Insert on an image needing alt text opens the preview dialog and focuses dialog-alt-input-img-needs-alt
+		await page
+			.getByRole('button', { name: /^Insert\s*,\s*bike-lane-sign\.png into article$/i })
+			.click();
+		await page.waitForSelector('dialog[open]');
+		const missingAltDialogState = await page.evaluate(() => ({
+			activeId: document.activeElement?.id || '',
+			alertText: document.querySelector('dialog[open] [role="alert"]')?.textContent?.trim() || ''
+		}));
+		assert.equal(missingAltDialogState.activeId, 'dialog-alt-input-img-needs-alt');
+		assert.match(
+			missingAltDialogState.alertText,
+			/Add descriptive alt text for bike-lane-sign\.png/i
+		);
+
+		// Enter alt text and insert from the preview dialog footer -> closes dialog
+		await page
+			.locator('#dialog-alt-input-img-needs-alt')
+			.fill('Bike lane directional sign on steel post');
+		await page
+			.locator('dialog[open]')
+			.getByRole('button', { name: /^Insert\s*,\s*bike-lane-sign\.png into article$/i })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+		// Run Audit image alt text, apply updates, verify inline Undo draft and GlobalAssistant sync
+		await page.getByRole('button', { name: 'Audit image alt text' }).click();
+		await page.getByRole('button', { name: 'Apply alt text updates' }).click();
+		await page.waitForSelector('button:has-text("Undo draft")');
+		const inlineStatusText = await page.evaluate(
+			() =>
+				document.querySelector('[role="status"]')?.textContent?.replace(/\s+/g, ' ').trim() || ''
+		);
+		assert.match(inlineStatusText, /Updated alt text on 1 image\(s\)\./);
+		assert.doesNotMatch(inlineStatusText, /Use Undo draft in the assistant/i);
+
+		if (process.env.LEARN_AUTHORING_SCREENSHOT_DIR) {
+			await page.getByRole('button', { name: 'Undo draft' }).scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: resolve(
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+					'learn-new-inline-undo-desktop.png'
+				)
+			});
+			const mediaDetailsOpen = await page.evaluate(() => {
+				const detailsEls = Array.from(document.querySelectorAll('form details'));
+				const mediaDetails = detailsEls.find((el) =>
+					(el.querySelector('summary')?.textContent || '').includes(
+						'Photos, files, and attachments'
+					)
+				);
+				return Boolean(mediaDetails && /** @type {HTMLDetailsElement} */ (mediaDetails).open);
+			});
+			if (!mediaDetailsOpen) {
+				await page
+					.locator('form details summary', { hasText: /Photos, files, and attachments/i })
+					.click();
+			}
+			await page
+				.locator('form details summary', { hasText: /Photos, files, and attachments/i })
+				.scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: resolve(
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+					'learn-new-compact-cards-desktop.png'
+				)
+			});
+			const previewBtn = page.getByRole('button', {
+				name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i
+			});
+			await previewBtn.scrollIntoViewIfNeeded();
+			await previewBtn.click();
+			await page.waitForSelector('dialog[open]');
+			await page.screenshot({
+				path: resolve(
+					process.env.LEARN_AUTHORING_SCREENSHOT_DIR,
+					'learn-new-preview-dialog-desktop.png'
+				)
+			});
+			await page.getByRole('button', { name: 'Close media preview' }).click();
+			await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+		}
+
+		// Opening GlobalAssistant on /learn/new omits the Writing action toggle group and mirrors Undo draft
+		await page.getByRole('button', { name: /^Writing assistant$/i }).click();
+		await page.waitForSelector('.assistant-lane-dialog');
+		const newArticleAssistantState = await page.evaluate(() => ({
+			hasWritingActionGroup: Boolean(
+				document.querySelector('.assistant-lane-dialog [role="group"][aria-label="Writing action"]')
+			),
+			hasPreviewTakeaways: Array.from(
+				document.querySelectorAll('.assistant-lane-dialog button')
+			).some((b) => (b.textContent || '').trim() === 'Preview takeaways'),
+			hasDrawerUndoDraft: Array.from(
+				document.querySelectorAll('.assistant-lane-dialog button')
+			).some((b) => (b.textContent || '').trim() === 'Undo draft')
+		}));
+		assert.equal(newArticleAssistantState.hasWritingActionGroup, false);
+		assert.equal(newArticleAssistantState.hasPreviewTakeaways, true);
+		assert.equal(newArticleAssistantState.hasDrawerUndoDraft, true);
+		await page.getByRole('button', { name: 'Close assistant' }).click();
+		await page.waitForFunction(() => !document.querySelector('.assistant-lane-dialog'));
+
+		// Click inline Undo draft -> restores prior markdown and clears Undo draft in both inline panel and drawer
+		await page.getByRole('button', { name: 'Undo draft' }).click();
+		await page.waitForFunction(
+			() =>
+				!Array.from(document.querySelectorAll('button')).some(
+					(b) => (b.textContent || '').trim() === 'Undo draft'
+				)
+		);
+		await page.getByRole('button', { name: /^Writing assistant$/i }).click();
+		await page.waitForSelector('.assistant-lane-dialog');
+		const postUndoDrawerHasUndo = await page.evaluate(() =>
+			Array.from(document.querySelectorAll('.assistant-lane-dialog button')).some(
+				(b) => (b.textContent || '').trim() === 'Undo draft'
+			)
+		);
+		assert.equal(postUndoDrawerHasUndo, false);
+		await page.getByRole('button', { name: 'Close assistant' }).click();
+		await page.waitForFunction(() => !document.querySelector('.assistant-lane-dialog'));
+
+		// Opening GlobalAssistant on /learn/[slug]/edit shows both Draft and Saved Q&A in Writing action group
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/[slug]/edit', pathname: '/learn/ghost-bikes/edit', data: learnEditData }
+		);
+		await page.getByRole('button', { name: /^Writing assistant$/i }).click();
+		await page.waitForSelector('.assistant-lane-dialog');
+		const editArticleAssistantState = await page.evaluate(() => {
+			const group = document.querySelector(
+				'.assistant-lane-dialog [role="group"][aria-label="Writing action"]'
+			);
+			const labels = Array.from(group?.querySelectorAll('button') ?? []).map((b) =>
+				(b.textContent || '').trim()
+			);
+			return { hasGroup: Boolean(group), labels };
+		});
+		assert.equal(editArticleAssistantState.hasGroup, true);
+		assert.deepEqual(editArticleAssistantState.labels, ['Draft', 'Saved Q&A']);
+		await page.getByRole('button', { name: 'Close assistant' }).click();
 	} finally {
 		await fineContext.close();
 	}

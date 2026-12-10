@@ -144,7 +144,7 @@ test('expands unstemmed category and discipline synonyms with conjunctive preced
 	const multiwordQuery = buildSearchQueryText('Tempe Bicycle Action Group');
 	assert.equal(
 		multiwordQuery,
-		'tempe & (bicycle | bike | bikes | bicycles | biking | bicycling | cycling | cyclist | cyclists) & action & (group | club | clubs | groups | community | communities | team | teams | coalition | alliance)'
+		'tempe & (bicycle | bike | bikes | bicycles | biking | bicycling | cycling | cyclist | cyclists) & action & (group | club | clubs | groups | community | communities | team | teams | coalition | coalitions | alliance | alliances)'
 	);
 
 	const query = createMockQueryBuilder();
@@ -152,6 +152,77 @@ test('expands unstemmed category and discipline synonyms with conjunctive preced
 	assert.equal(query.calls.length, 1);
 	assert.equal(query.calls[0].op, 'textSearch');
 	assert.deepEqual(query.calls[0].options, { config: 'simple' });
+});
+
+test('expands plural directory synonyms, bidirectional pairs, and regular English plurals without mangling place names', () => {
+	const coalitionsQuery = buildSearchQueryText('coalitions');
+	assert.match(coalitionsQuery, /^\(coalitions \| coalition \| /);
+	assert.match(coalitionsQuery, /\bclub\b/);
+	assert.match(coalitionsQuery, /\balliance\b/);
+	assert.match(coalitionsQuery, /\balliances\b/);
+	assert.match(coalitionsQuery, /\badvocacy\b/);
+	assert.match(coalitionsQuery, /\bnonprofit\b/);
+	assert.match(coalitionsQuery, /\bnonprofits\b/);
+
+	const coalitionQuery = buildSearchQueryText('coalition');
+	assert.match(coalitionQuery, /\bcoalitions\b/);
+	assert.match(coalitionQuery, /\balliances\b/);
+	assert.match(coalitionQuery, /\bnonprofits\b/);
+
+	const alliancesQuery = buildSearchQueryText('alliances');
+	assert.match(alliancesQuery, /^\(alliances \| alliance \| /);
+	assert.match(alliancesQuery, /\bclub\b/);
+	assert.match(alliancesQuery, /\bcoalition\b/);
+	assert.match(alliancesQuery, /\bcoalitions\b/);
+
+	const nonprofitsQuery = buildSearchQueryText('nonprofits');
+	assert.match(nonprofitsQuery, /^\(nonprofits \| nonprofit \| /);
+	assert.match(nonprofitsQuery, /\badvocacy\b/);
+	assert.match(nonprofitsQuery, /\bcoalition\b/);
+	assert.match(nonprofitsQuery, /\bcoalitions\b/);
+
+	for (const term of ['coops', 'cooperatives', 'collectives', 'workshops']) {
+		const query = buildSearchQueryText(term);
+		assert.match(query, /\bcoop\b/);
+		assert.match(query, /\bcoops\b/);
+		assert.match(query, /\bcooperative\b/);
+		assert.match(query, /\bcooperatives\b/);
+		assert.match(query, /\bcollective\b/);
+		assert.match(query, /\bcollectives\b/);
+		assert.match(query, /\bworkshop\b/);
+		assert.match(query, /\bworkshops\b/);
+	}
+
+	assert.equal(buildSearchQueryText('league'), '(league | leagues)');
+	assert.equal(buildSearchQueryText('leagues'), '(leagues | league)');
+	assert.equal(buildSearchQueryText('association'), '(association | associations)');
+	assert.equal(buildSearchQueryText('associations'), '(associations | association)');
+	assert.equal(buildSearchQueryText('chapter'), '(chapter | chapters)');
+	assert.equal(buildSearchQueryText('chapters'), '(chapters | chapter)');
+	assert.equal(buildSearchQueryText('organization'), '(organization | organizations)');
+	assert.equal(buildSearchQueryText('organizations'), '(organizations | organization)');
+
+	// Regular morphological singularization for unlisted plurals
+	assert.equal(buildSearchQueryText('rallies'), '(rallies | rally)');
+	assert.equal(buildSearchQueryText('coaches'), '(coaches | coach)');
+	assert.equal(buildSearchQueryText('crashes'), '(crashes | crash)');
+	assert.equal(buildSearchQueryText('boxes'), '(boxes | box)');
+	assert.equal(buildSearchQueryText('waltzes'), '(waltzes | waltz)');
+	assert.equal(buildSearchQueryText('classes'), '(classes | class)');
+	assert.equal(buildSearchQueryText('velodromes'), '(velodromes | velodrome)');
+
+	// Protected place names, excluded endings, digits, and short tokens remain unstemmed
+	assert.equal(buildSearchQueryText('Los Angeles'), 'los & angeles');
+	assert.equal(buildSearchQueryText('St. Louis'), '(st | saint) & louis');
+	assert.equal(buildSearchQueryText('Indianapolis'), 'indianapolis');
+	assert.equal(buildSearchQueryText('Texas'), '(texas | tx)');
+	assert.equal(buildSearchQueryText('Kansas'), '(kansas | ks)');
+	assert.equal(buildSearchQueryText('Massachusetts'), '(massachusetts | ma)');
+	assert.equal(buildSearchQueryText('mechanics'), 'mechanics');
+	assert.equal(buildSearchQueryText('cross'), 'cross');
+	assert.equal(buildSearchQueryText('campus'), 'campus');
+	assert.equal(buildSearchQueryText('carlos'), 'carlos');
+	assert.equal(buildSearchQueryText('3fp2s'), '3fp2s');
 });
 
 test('sanitizes punctuation, quotes, operators, and edge hyphens before to_tsquery', () => {
@@ -166,7 +237,7 @@ test('expands Delaware, DE, and multi-word state names while matching standalone
 	assert.equal(buildSearchQueryText('New York'), '(new <-> york | ny)');
 	assert.equal(
 		buildSearchQueryText('clubs in North Carolina'),
-		'(clubs | club | group | groups | community | communities | team | teams | coalition | alliance) & (north <-> carolina | nc)'
+		'(clubs | club | group | groups | community | communities | team | teams | coalition | coalitions | alliance | alliances) & (north <-> carolina | nc)'
 	);
 
 	assert.deepEqual(resolveStandaloneStateCandidates('', 'DE'), ['DE', 'Delaware']);
