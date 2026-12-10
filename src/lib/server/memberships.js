@@ -66,6 +66,20 @@ import {
 	releaseZeroMembershipTransition,
 	reserveZeroMembershipTransition
 } from '#lib/server/membershipPaymentTransitions.js';
+import {
+	ACTIVE_MEMBERSHIP_STATUSES,
+	ACTIVE_MEMBERSHIP_STATUS_SET,
+	ALLOWED_FORM_FIELD_TYPES,
+	cleanNullableText,
+	cleanText,
+	extractStripeObjectId,
+	normalizeBoolean,
+	normalizeContributionMode,
+	normalizeCurrency,
+	normalizeInteger,
+	normalizeNullableAmountCents,
+	sanitizeEmail
+} from '#lib/server/membershipNormalization.js';
 
 const MANAGER_ROLES = ['owner', 'admin'];
 const DEFAULT_POLICY_MARKDOWN = DEFAULT_MEMBERSHIP_POLICY_MARKDOWN;
@@ -81,7 +95,6 @@ const DEFAULT_PROGRAM = {
 	default_tier_id: null
 };
 
-const PROGRAM_CONTRIBUTION_MODES = new Set(['paid', 'donation']);
 const INTERVAL_UNITS = new Set(['month', 'year']);
 const APPLICATION_STATUSES = new Set([
 	'submitted',
@@ -103,37 +116,6 @@ const DEFAULT_APPLICATION_FIELDS = [
 	}
 ];
 
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	if (!maxLength) return trimmed;
-	return trimmed.slice(0, maxLength);
-}
-
-function cleanNullableText(value, maxLength = 0) {
-	const cleaned = cleanText(value, maxLength);
-	return cleaned || null;
-}
-
-function normalizeBoolean(value, fallback = false) {
-	if (typeof value === 'boolean') return value;
-	if (value === 'true' || value === '1' || value === 1) return true;
-	if (value === 'false' || value === '0' || value === 0) return false;
-	return fallback;
-}
-
-/**
- * @template [T=null]
- * @param {any} value
- * @param {T} [fallback]
- * @returns {number | T}
- */
-function normalizeInteger(value, fallback = /** @type {any} */ (null)) {
-	if (value === null || value === undefined || value === '') return fallback;
-	const parsed = Number.parseInt(String(value), 10);
-	return Number.isFinite(parsed) ? parsed : fallback;
-}
-
 /**
  * @template [T=null]
  * @param {any} value
@@ -147,29 +129,9 @@ function normalizeTimestamp(value, fallback = /** @type {any} */ (null)) {
 	return date.toISOString();
 }
 
-function normalizeCurrency(value) {
-	const cleaned = cleanText(value || 'usd', 10).toLowerCase();
-	return cleaned || 'usd';
-}
-
-function normalizeContributionMode(value, fallback = 'donation') {
-	const cleaned = cleanText(value || '', 32).toLowerCase();
-	if (cleaned === 'none') return 'donation';
-	if (cleaned === 'required_fee') return 'paid';
-	if (PROGRAM_CONTRIBUTION_MODES.has(cleaned)) return cleaned;
-	return fallback;
-}
-
 function normalizeAmountCents(value, fallback = 0) {
 	const parsed = Number.parseInt(String(value ?? fallback), 10);
 	if (!Number.isFinite(parsed) || parsed < 0) return fallback;
-	return parsed;
-}
-
-function normalizeNullableAmountCents(value) {
-	if (value === null || value === undefined || value === '') return null;
-	const parsed = Number.parseInt(String(value), 10);
-	if (!Number.isFinite(parsed) || parsed < 0) return null;
 	return parsed;
 }
 
@@ -234,12 +196,6 @@ function firstNameFromProfile(profile) {
 	if (!full) return 'Member';
 	const [first] = full.split(/\s+/);
 	return first || 'Member';
-}
-
-function sanitizeEmail(value) {
-	const cleaned = cleanText(value, 320).toLowerCase();
-	if (!cleaned) return '';
-	return /^\S+@\S+\.\S+$/.test(cleaned) ? cleaned : '';
 }
 
 function formatDate(value) {
@@ -1304,7 +1260,7 @@ async function findOrCreateMembership({
 		.select('*')
 		.eq('group_id', groupId)
 		.eq('user_id', userId)
-		.in('status', ['active', 'past_due', 'paused'])
+		.in('status', ACTIVE_MEMBERSHIP_STATUSES)
 		.order('created_at', { ascending: false })
 		.limit(1);
 	if (existingError) throw new Error(existingError.message);
@@ -2330,13 +2286,6 @@ function renderGroupLinksBlock(group, baseUrl) {
 	};
 }
 
-function extractStripeObjectId(value) {
-	if (!value) return null;
-	if (typeof value === 'string') return value;
-	if (typeof value === 'object') return value.id || null;
-	return null;
-}
-
 function extractSubscriptionIdFromInvoice(invoice) {
 	return extractStripeObjectId(
 		invoice?.parent?.subscription_details?.subscription ?? invoice?.subscription
@@ -2999,10 +2948,9 @@ export async function deleteMembershipTier({ cookies, groupSlug, tierId }) {
 	) {
 		return { ok: false, status: 503, error: referencedTransitionsError.message };
 	}
-	const liveStatuses = new Set(['active', 'past_due', 'paused']);
 	if (
 		(referencedMemberships || []).some((row) =>
-			liveStatuses.has(String(row?.status || '').toLowerCase())
+			ACTIVE_MEMBERSHIP_STATUS_SET.has(String(row?.status || '').toLowerCase())
 		)
 	) {
 		return {
@@ -3085,18 +3033,7 @@ export async function createMembershipFormField({ cookies, groupSlug, payload })
 	const program = await ensureProgram(serviceSupabase, auth.group.id);
 
 	const fieldType = cleanText(payload?.field_type, 32).toLowerCase();
-	const allowedTypes = new Set([
-		'text',
-		'textarea',
-		'email',
-		'phone',
-		'number',
-		'select',
-		'multiselect',
-		'checkbox',
-		'date'
-	]);
-	if (!allowedTypes.has(fieldType)) {
+	if (!ALLOWED_FORM_FIELD_TYPES.has(fieldType)) {
 		return { ok: false, status: 400, error: 'Unsupported field_type.' };
 	}
 
@@ -3161,22 +3098,11 @@ export async function updateMembershipFormField({ cookies, groupSlug, fieldId, p
 		return { ok: false, status: 403, error: 'Field does not belong to this group.' };
 	}
 
-	const allowedTypes = new Set([
-		'text',
-		'textarea',
-		'email',
-		'phone',
-		'number',
-		'select',
-		'multiselect',
-		'checkbox',
-		'date'
-	]);
 	const nextFieldType =
 		payload?.field_type !== undefined
 			? cleanText(payload.field_type, 32).toLowerCase()
 			: before.field_type;
-	if (!allowedTypes.has(nextFieldType)) {
+	if (!ALLOWED_FORM_FIELD_TYPES.has(nextFieldType)) {
 		return { ok: false, status: 400, error: 'Unsupported field_type.' };
 	}
 
@@ -4634,7 +4560,7 @@ export async function requestMembershipTierChange({ cookies, groupSlug, payload 
 			.select('*')
 			.eq('group_id', auth.group.id)
 			.eq('user_id', auth.userId)
-			.in('status', ['active', 'past_due', 'paused'])
+			.in('status', ACTIVE_MEMBERSHIP_STATUSES)
 			.order('created_at', { ascending: false })
 			.limit(1)
 			.maybeSingle();
@@ -6808,7 +6734,7 @@ async function activateMembershipFromMetadata({
 		.select('*')
 		.eq('group_id', groupId)
 		.eq('user_id', userId)
-		.in('status', ['active', 'past_due', 'paused'])
+		.in('status', ACTIVE_MEMBERSHIP_STATUSES)
 		.order('created_at', { ascending: false })
 		.limit(1);
 	if (existingMembershipError) throw new Error(existingMembershipError.message);
