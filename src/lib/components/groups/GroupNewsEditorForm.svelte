@@ -32,7 +32,8 @@
 		publicHref = '',
 		resetHref = '',
 		onDelete = null,
-		onActionResult = null
+		onActionResult = null,
+		onDirtyChange = null
 	} = $props();
 
 	const publishLabel = $derived(isPublished ? 'Update published post' : 'Publish update');
@@ -64,6 +65,24 @@
 		return Array.isArray(list) && list.length ? [...new Set(list)] : ['active'];
 	}
 
+	function serializeDraftSnapshot({
+		title = '',
+		summary = '',
+		bodyMarkdown = '',
+		isPrivate = false,
+		emailMembers: sendEmail = false,
+		emailAudienceStatuses: statuses = ['active']
+	}) {
+		return JSON.stringify({
+			title: String(title ?? ''),
+			summary: String(summary ?? ''),
+			bodyMarkdown: String(bodyMarkdown ?? ''),
+			isPrivate: Boolean(isPrivate),
+			emailMembers: Boolean(sendEmail),
+			emailAudienceStatuses: [...normalizeStatuses(statuses)].sort()
+		});
+	}
+
 	/** @type {any} */
 	let titleEl = $state(null);
 	/** @type {any} */
@@ -86,10 +105,36 @@
 	let formIsPrivate = $state(untrack(() => Boolean(values.isPrivate)));
 	let formEmailMembers = $state(untrack(() => Boolean(emailMembers)));
 	let formEmailAudienceStatuses = $state(untrack(() => normalizeStatuses(emailAudienceStatuses)));
+	let savedDraftSnapshot = $state(
+		untrack(() =>
+			serializeDraftSnapshot({
+				title: values.title || '',
+				summary: values.summary || '',
+				bodyMarkdown: values.bodyMarkdown || '',
+				isPrivate: Boolean(values.isPrivate),
+				emailMembers: Boolean(emailMembers),
+				emailAudienceStatuses
+			})
+		)
+	);
 	/** @type {any} */
 	let aiMessagesEl = $state(null);
 
 	const isSubmitting = $derived(Boolean(savingIntent));
+	const isDirty = $derived(
+		serializeDraftSnapshot({
+			title: formTitle,
+			summary: formSummary,
+			bodyMarkdown: formBodyMarkdown,
+			isPrivate: formIsPrivate,
+			emailMembers: formEmailMembers,
+			emailAudienceStatuses: formEmailAudienceStatuses
+		}) !== savedDraftSnapshot
+	);
+
+	$effect(() => {
+		onDirtyChange?.(isDirty && !isSubmitting);
+	});
 
 	const audienceMemberCount = $derived(
 		formEmailAudienceStatuses.reduce(
@@ -172,6 +217,14 @@
 
 	function handleResetDraft(event) {
 		event.preventDefault();
+		if (
+			isDirty &&
+			typeof window !== 'undefined' &&
+			typeof window.confirm === 'function' &&
+			!window.confirm('Discard your unsaved update changes?')
+		) {
+			return;
+		}
 		formTitle = '';
 		formSummary = '';
 		formSlug = '';
@@ -216,6 +269,14 @@
 		formIsPrivate = Boolean(values.isPrivate);
 		formEmailMembers = Boolean(emailMembers);
 		formEmailAudienceStatuses = normalizeStatuses(emailAudienceStatuses);
+		savedDraftSnapshot = serializeDraftSnapshot({
+			title: formTitle,
+			summary: formSummary,
+			bodyMarkdown: formBodyMarkdown,
+			isPrivate: formIsPrivate,
+			emailMembers: formEmailMembers,
+			emailAudienceStatuses: formEmailAudienceStatuses
+		});
 		if (editorApi?.setMarkdown) {
 			editorApi.setMarkdown(formBodyMarkdown);
 		}
@@ -337,6 +398,14 @@
 						if (res?.data?.intent === 'publish') {
 							formEmailMembers = false;
 						}
+						savedDraftSnapshot = serializeDraftSnapshot({
+							title: formTitle,
+							summary: formSummary,
+							bodyMarkdown: formBodyMarkdown,
+							isPrivate: formIsPrivate,
+							emailMembers: formEmailMembers,
+							emailAudienceStatuses: formEmailAudienceStatuses
+						});
 						onActionResult?.(res?.data ?? null);
 					}
 				});

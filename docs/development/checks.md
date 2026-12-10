@@ -1,6 +1,6 @@
 # Checks, tests, and CI
 
-Detail behind the short rules in `AGENTS.md`. Use Node 24 (`package.json` engines); on this machine `~/.nvm/versions/node/v24.*` works when the default Node is newer.
+Detail behind the short rules in `AGENTS.md`. Use Node 26 (`package.json` engines).
 
 ## Required before committing
 
@@ -49,7 +49,7 @@ One-time setup:
 
 - `npm run lint` runs `check:migrations`, caches Prettier in `.cache/prettier` and script ESLint in `.cache/eslint`, and runs type-aware `lint:svelte` uncached.
 - `npm run lint` (`lint:js` and `lint:svelte`), `npm run check`, and `npm run check:ci` fail on warnings (`--max-warnings=0` and `--fail-on-warnings`); `npm run check:watch` stays non-failing for interactive editing.
-- `check`, `check:ci`, `check:watch`, and `lint:svelte` invoke `node --max-old-space-size=4096` directly on `./node_modules/svelte-check/bin/svelte-check` and `./node_modules/eslint/bin/eslint.js`. That sets 4,096 MiB V8 heap limits per process on Node 24 (8,192 MiB combined in CI `verify`) without setting global `NODE_OPTIONS` for `npm test` workers.
+- `check`, `check:ci`, `check:watch`, and `lint:svelte` invoke `node --max-old-space-size=4096` directly on `./node_modules/svelte-check/bin/svelte-check` and `./node_modules/eslint/bin/eslint.js`. That sets 4,096 MiB V8 heap limits per process on Node 26 (8,192 MiB combined in CI `verify`) without setting global `NODE_OPTIONS` for `npm test` workers.
 - `npm ci` / `npm run prepare` sets local `core.hooksPath` to `.githooks` when `.git` exists without a custom override (it exits cleanly without `.git`, as in Docker builds).
 - `.githooks/pre-commit` delegates to `scripts/run-git-hook.mjs`, which validates an isolated Git index snapshot with staged Prettier (`--ignore-unknown`), ESLint (`--max-warnings=0`, 4,096 MiB V8 heap limit for staged `.svelte*` files), conditional `check:migrations`, and conditional `check:farin` for Farin, workflow, shell, and hook paths.
 - On non-delete pushes, `.githooks/pre-push` runs `npm run check`, `npm run check:migrations`, conditional `npm run check:farin` for those same paths, and conditional `npm run test:farin` for `.dockerignore` and `ops/farin/`.

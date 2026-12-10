@@ -1,11 +1,8 @@
 import {
 	cancelShiftActionCore,
 	confirmShiftActionCore,
-	deriveInitialAssignmentStatus,
-	ensureTargetRoleSignup,
 	rescheduleShiftActionCore,
-	uncancelShiftActionCore,
-	verifyShiftSignupOwnership
+	uncancelShiftActionCore
 } from '#lib/server/volunteerShiftActionsCore.js';
 
 const CONFIRM_WINDOW_HOURS = 48;
@@ -248,56 +245,6 @@ async function loadAssignmentContext(fetchImpl, assignmentId) {
 }
 
 /**
- * @param {any} value
- */
-function normalizeCapacity(value) {
-	if (value === null || value === undefined) return null;
-	const num = Number(value);
-	if (!Number.isFinite(num)) return null;
-	return Math.max(0, Math.floor(num));
-}
-
-/**
- * @param {any} fetchImpl
- * @param {any} shift
- * @param {any} [param2]
- */
-async function assertCapacityAvailable(fetchImpl, shift, { excludeAssignmentId } = {}) {
-	const shiftId = normalizeId(shift?.id);
-	if (!shiftId) {
-		const invalid = new Error('Shift is missing an identifier.');
-		/** @type {any} */ (invalid).status = 400;
-		throw invalid;
-	}
-	const capacity = normalizeCapacity(shift?.capacity ?? shift?.max_volunteers ?? null);
-	if (capacity === null) {
-		return { capacity: null, remaining: null, count: null };
-	}
-	const rows = await fetchList(fetchImpl, 'volunteer-signup-shifts', {
-		params: {
-			shift_id: `eq.${shiftId}`,
-			select: 'id,status,cancelled_at'
-		}
-	});
-	let count = 0;
-	for (const row of rows) {
-		const rowId = normalizeId(row?.id);
-		if (excludeAssignmentId && rowId && Number(rowId) === Number(excludeAssignmentId)) continue;
-		const status = row?.status ?? null;
-		if (isCancelled(status) || row?.cancelled_at) continue;
-		if (isWaitlisted(status)) continue;
-		count += 1;
-	}
-	const remaining = Math.max(0, capacity - count);
-	if (remaining <= 0) {
-		const full = new Error('This shift is already full.');
-		/** @type {any} */ (full).status = 409;
-		throw full;
-	}
-	return { capacity, remaining, count };
-}
-
-/**
  * @param {any} fetchImpl
  * @param {any} assignmentId
  * @param {any} type
@@ -325,7 +272,7 @@ async function sendHostNotification(fetchImpl, assignmentId, type) {
  * @param {any} assignmentId
  * @param {any} [deps]
  */
-export async function confirmShiftAction(event, assignmentId, deps = {}) {
+async function confirmShiftAction(event, assignmentId, deps = {}) {
 	return confirmShiftActionCore({
 		event,
 		assignmentId,
@@ -346,7 +293,7 @@ export async function confirmShiftAction(event, assignmentId, deps = {}) {
  * @param {any} assignmentId
  * @param {any} [deps]
  */
-export async function cancelShiftAction(event, assignmentId, deps = {}) {
+async function cancelShiftAction(event, assignmentId, deps = {}) {
 	return cancelShiftActionCore({
 		event,
 		assignmentId,
@@ -368,7 +315,7 @@ export async function cancelShiftAction(event, assignmentId, deps = {}) {
  * @param {any} assignmentId
  * @param {any} [deps]
  */
-export async function uncancelShiftAction(event, assignmentId, deps = {}) {
+async function uncancelShiftAction(event, assignmentId, deps = {}) {
 	return uncancelShiftActionCore({
 		event,
 		assignmentId,
@@ -392,7 +339,7 @@ export async function uncancelShiftAction(event, assignmentId, deps = {}) {
  * @param {any} newShiftId
  * @param {any} [deps]
  */
-export async function rescheduleShiftAction(event, assignmentId, newShiftId, deps = {}) {
+async function rescheduleShiftAction(event, assignmentId, newShiftId, deps = {}) {
 	return rescheduleShiftActionCore({
 		event,
 		assignmentId,
@@ -420,10 +367,6 @@ export const shiftActionsHelpers = {
 };
 
 export {
-	assertCapacityAvailable,
-	callApi,
-	deriveInitialAssignmentStatus,
-	ensureTargetRoleSignup,
 	fetchList,
 	fetchSingle,
 	normalizeId,
@@ -431,6 +374,5 @@ export {
 	isCancelled,
 	isWaitlisted,
 	isApproved,
-	loadAssignmentContext,
-	verifyShiftSignupOwnership
+	loadAssignmentContext
 };

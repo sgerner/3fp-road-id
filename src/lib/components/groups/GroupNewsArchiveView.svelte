@@ -6,6 +6,7 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { scrollableProseRegions } from '#lib/client/scrollableRegion.js';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import {
 		buildArchivePageItems,
@@ -586,7 +587,23 @@
 							</div>
 						{/if}
 
-						<div class="prose prose-invert news-prose max-w-none">
+						<div
+							class="prose prose-invert news-prose max-w-none"
+							use:scrollableProseRegions={{
+								selector: 'pre, table',
+								contentKey: detail.bodyHtml,
+								getLabel: (el, index, total) => {
+									const kind = el.tagName === 'TABLE' ? 'table' : 'code block';
+									const titleText = String(detail.title || '').trim();
+									if (titleText) {
+										return total > 1
+											? `Scrollable ${kind} ${index + 1}: ${titleText}`
+											: `Scrollable ${kind}: ${titleText}`;
+									}
+									return total > 1 ? `Scrollable ${kind} ${index + 1}` : `Scrollable ${kind}`;
+								}
+							}}
+						>
 							{@html detail.bodyHtml}
 						</div>
 					</div>
@@ -723,6 +740,12 @@
 	.news-prose :global(table) {
 		max-width: 100%;
 		overflow-x: auto;
+	}
+
+	.news-prose :global(pre:focus-visible),
+	.news-prose :global(table:focus-visible) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.news-prose :global(a),

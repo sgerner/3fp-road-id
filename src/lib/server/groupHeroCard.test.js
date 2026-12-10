@@ -63,10 +63,12 @@ test('GroupHeroCard preserves CTA branches, _self mail/phone links, and accessib
 	assert.match(source, /\/groups\/\$\{group\?\.slug \?\? ''\}\/manage/);
 	assert.match(source, /Manage Group/);
 	assert.match(source, /primaryCta\.key !== 'custom'/);
+	assert.match(source, /\^https\?:\/i\.test\(primaryCta\.href\)/);
 	assert.match(
 		source,
-		/primaryCta\.key === 'email' \|\| primaryCta\.key === 'phone' \? '_self' : '_blank'/
+		/primaryCta\?\.key === 'email' \|\| primaryCta\?\.key === 'phone'\s*\?\s*'_self'\s*:\s*isExternalPrimaryCta\s*\?\s*'_blank'\s*:\s*undefined/
 	);
+	assert.match(source, /isExternalPrimaryCta \? 'noopener noreferrer' : undefined/);
 	assert.match(source, /membershipCta\.href/);
 	assert.match(source, /membershipCta\.onClick/);
 	assert.match(source, /aria-label=\{getContactLabel\(c\)\}/);

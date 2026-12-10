@@ -1,7 +1,10 @@
 import { error } from '@sveltejs/kit';
+import { createServiceSupabaseClient } from '#lib/server/supabaseClient.js';
+import { isOccupyingShiftStatus, normalizeShiftStatus } from '#lib/volunteer/signup-rules.js';
 
 const ID_BATCH_SIZE = 20;
 const SHIFT_PAGE_SIZE = 500;
+const SERVICE_SHIFT_COUNT_PAGE_SIZE = 1000;
 const MAX_SHIFT_OFFSET = 10_000;
 const DEFAULT_MAX_SHIFT_PAGES = 200;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1001,6 +1004,146 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 }
 
 /**
+ * @param {Record<string, { approved: number, waitlisted: number }>} counts
+ * @param {Record<string, any> | null | undefined} row
+ */
+function accumulateShiftSignupCount(counts, row) {
+	const rawShiftId = row?.shift_id ?? row?.volunteer_shift_id ?? row?.shiftId;
+	if (rawShiftId === null || rawShiftId === undefined || rawShiftId === '') return;
+	const shiftId = String(rawShiftId);
+	if (!counts[shiftId]) {
+		counts[shiftId] = { approved: 0, waitlisted: 0 };
+	}
+	if (row?.cancelled_at ?? row?.cancelledAt) {
+		return;
+	}
+	const status = normalizeShiftStatus(row?.status);
+	if (isOccupyingShiftStatus(status)) {
+		counts[shiftId].approved += 1;
+	} else if (status === 'waitlisted') {
+		counts[shiftId].waitlisted += 1;
+	}
+}
+
+/**
+ * Aggregates shift-level occupied (`approved`) and `waitlisted` counts from signup-shift rows,
+ * matching `signup-rules.js` and the PostgreSQL capacity trigger by counting non-cancelled
+ * `approved`, `confirmed`, and `checked_in` rows as `approved`.
+ *
+ * @param {any[]} rows
+ * @returns {Record<string, { approved: number, waitlisted: number }>}
+ */
+function aggregateShiftSignupCounts(rows) {
+	/** @type {Record<string, { approved: number, waitlisted: number }>} */
+	const counts = {};
+	if (!Array.isArray(rows)) return counts;
+	for (const row of rows) {
+		accumulateShiftSignupCount(counts, row);
+	}
+	return counts;
+}
+
+/**
+ * Loads aggregated per-shift occupied (`approved`) and `waitlisted` counts using the
+ * service-role Supabase client so published public volunteer pages reflect true shift
+ * capacity even when RLS hides other volunteers' rows from anonymous or non-host visitors.
+ *
+ * Never returns raw signup-shift rows. Returns `null` (and logs a warning) when
+ * `SUPABASE_SERVICE_ROLE_KEY` is absent or a query fails so callers degrade safely to
+ * caller-scoped counts.
+ *
+ * @param {any[]} shiftIds
+ * @param {{
+ *   serviceSupabase?: any,
+ *   batchSize?: number,
+ *   pageSize?: number,
+ *   maxPages?: number
+ * }} [options]
+ * @returns {Promise<Record<string, { approved: number, waitlisted: number }> | null>}
+ */
+export async function loadVolunteerShiftSignupCounts(
+	shiftIds,
+	{
+		serviceSupabase,
+		batchSize = ID_BATCH_SIZE,
+		pageSize = SERVICE_SHIFT_COUNT_PAGE_SIZE,
+		maxPages = DEFAULT_MAX_SHIFT_PAGES
+	} = {}
+) {
+	const uniqueIds = uniqueStringIds(shiftIds);
+	if (uniqueIds.length === 0) {
+		return {};
+	}
+
+	const client = serviceSupabase !== undefined ? serviceSupabase : createServiceSupabaseClient();
+	if (!client || typeof client.from !== 'function') {
+		console.warn(
+			'Unable to load aggregate volunteer shift counts: SUPABASE_SERVICE_ROLE_KEY is not configured; falling back to caller-scoped counts.'
+		);
+		return null;
+	}
+
+	const safeBatchSize = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : ID_BATCH_SIZE;
+	const safePageSize =
+		Number.isInteger(pageSize) && pageSize > 0 ? pageSize : SERVICE_SHIFT_COUNT_PAGE_SIZE;
+	const safeMaxPages =
+		Number.isInteger(maxPages) && maxPages > 0 ? maxPages : DEFAULT_MAX_SHIFT_PAGES;
+
+	/** @type {Record<string, { approved: number, waitlisted: number }>} */
+	const counts = {};
+	const batches = chunkIds(uniqueIds, safeBatchSize);
+
+	try {
+		for (const batch of batches) {
+			let finishedBatch = false;
+			for (let pageIndex = 0; pageIndex < safeMaxPages; pageIndex += 1) {
+				const from = pageIndex * safePageSize;
+				const to = from + safePageSize - 1;
+				const { data, error: queryError } = await client
+					.from('volunteer_signup_shifts')
+					.select('shift_id, status, cancelled_at')
+					.in('shift_id', batch)
+					.order('id', { ascending: true })
+					.range(from, to);
+
+				if (queryError) {
+					console.warn(
+						'Unable to load aggregate volunteer shift counts; falling back to caller-scoped counts.',
+						queryError
+					);
+					return null;
+				}
+
+				const rows = Array.isArray(data) ? data : [];
+				for (const row of rows) {
+					accumulateShiftSignupCount(counts, row);
+				}
+
+				if (rows.length < safePageSize) {
+					finishedBatch = true;
+					break;
+				}
+			}
+
+			if (!finishedBatch) {
+				console.warn(
+					'Aggregate volunteer shift count pagination reached page limit; falling back to caller-scoped counts.'
+				);
+				return null;
+			}
+		}
+	} catch (err) {
+		console.warn(
+			'Unable to load aggregate volunteer shift counts; falling back to caller-scoped counts.',
+			err
+		);
+		return null;
+	}
+
+	return counts;
+}
+
+/**
  * Computes shift-level capacity/waitlist counters, overall approval counters, and current-user signups.
  *
  * @param {{
@@ -1035,25 +1178,14 @@ export function buildVolunteerSignupStats({
 	const safeSignupShifts = Array.isArray(signupShifts) ? signupShifts : [];
 	const safeSignups = Array.isArray(signups) ? signups : [];
 
-	/** @type {Record<string, { approved: number, waitlisted: number }>} */
-	const shiftSignupCounts = {};
-	for (const row of safeSignupShifts) {
-		const shiftId = row?.shift_id ?? row?.volunteer_shift_id ?? row?.shiftId;
-		if (!shiftId) continue;
-		if (!shiftSignupCounts[shiftId]) {
-			shiftSignupCounts[shiftId] = { approved: 0, waitlisted: 0 };
-		}
-		if (row.status === 'approved') {
-			shiftSignupCounts[shiftId].approved += 1;
-		} else if (row.status === 'waitlisted') {
-			shiftSignupCounts[shiftId].waitlisted += 1;
-		}
-	}
+	const shiftSignupCounts = aggregateShiftSignupCounts(safeSignupShifts);
 
 	const approvalCounts = safeSignupShifts.reduce(
 		(acc, shift) => {
-			if (shift?.status === 'approved' || shift?.status === 'confirmed') acc.confirmed += 1;
-			if (shift?.status === 'pending') acc.pending += 1;
+			if (shift?.cancelled_at ?? shift?.cancelledAt) return acc;
+			const status = normalizeShiftStatus(shift?.status);
+			if (isOccupyingShiftStatus(status)) acc.confirmed += 1;
+			if (status === 'pending') acc.pending += 1;
 			return acc;
 		},
 		{ confirmed: 0, pending: 0 }

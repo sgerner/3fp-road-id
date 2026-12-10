@@ -1304,13 +1304,20 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 					const card = postNowBtn.closest('.card');
 					if (!card) throw new Error('Missing Upcoming .card ancestor');
 					const cardRect = card.getBoundingClientRect();
-					const thumb = card.querySelector('[role="button"]');
+					const thumb = card.querySelector('button.social-upcoming-thumb-btn');
+					const captionBtn = card.querySelector('button.social-upcoming-caption-btn');
+					const roleButtons = card.querySelectorAll('[role="button"]').length;
 					const actionRow = postNowBtn.parentElement;
 					const contentCol = actionRow?.parentElement;
-					if (!thumb || !actionRow || !contentCol) {
-						throw new Error('Missing Upcoming thumbnail or content column');
+					if (!thumb || !captionBtn || !actionRow || !contentCol) {
+						throw new Error('Missing Upcoming thumbnail, caption button, or content column');
 					}
 					const thumbRect = thumb.getBoundingClientRect();
+					const thumbStyle = getComputedStyle(thumb);
+					const thumbImg = thumb.querySelector('img');
+					const srOnlyPlatforms = [...card.querySelectorAll('.sr-only')]
+						.map((el) => (el.textContent || '').trim())
+						.filter((text) => text === 'Facebook' || text === 'Instagram');
 					const contentRect = contentCol.getBoundingClientRect();
 					const buttons = [...actionRow.querySelectorAll('button')].map((btn) => {
 						const r = btn.getBoundingClientRect();
@@ -1328,13 +1335,65 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 						cardLeft: cardRect.left,
 						cardRight: cardRect.right,
 						stackedAboveContent: thumbRect.bottom <= contentRect.top + 1.5,
+						roleButtons,
+						thumbType: thumb.getAttribute('type'),
+						thumbAriaLabel: thumb.getAttribute('aria-label') || '',
+						thumbPadding: [
+							thumbStyle.paddingTop,
+							thumbStyle.paddingRight,
+							thumbStyle.paddingBottom,
+							thumbStyle.paddingLeft
+						],
+						thumbImgAlt: thumbImg ? thumbImg.getAttribute('alt') : null,
+						captionType: captionBtn.getAttribute('type'),
+						srOnlyPlatforms,
 						buttons
 					};
 				});
 			});
 
 			assert.equal(upcomingMetrics.length, 2, 'expected scheduled and failed Upcoming cards');
+			assert.notEqual(
+				upcomingMetrics[0].thumbAriaLabel,
+				upcomingMetrics[1].thumbAriaLabel,
+				`expected distinct post-specific thumbnail labels at ${vpTag}`
+			);
 			for (const cardMetric of upcomingMetrics) {
+				assert.equal(
+					cardMetric.roleButtons,
+					0,
+					`expected zero role="button" elements in Upcoming card at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.thumbType,
+					'button',
+					`expected native thumbnail button at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.captionType,
+					'button',
+					`expected native caption button at ${vpTag}`
+				);
+				assert.deepEqual(
+					cardMetric.thumbPadding,
+					['0px', '0px', '0px', '0px'],
+					`expected reset padding on thumbnail button at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.thumbImgAlt,
+					'',
+					`expected decorative alt="" on thumbnail image at ${vpTag}`
+				);
+				assert.match(
+					cardMetric.thumbAriaLabel,
+					/^Open (Page|Story) post: .+/,
+					`expected descriptive thumbnail aria-label at ${vpTag}, got "${cardMetric.thumbAriaLabel}"`
+				);
+				assert.deepEqual(
+					cardMetric.srOnlyPlatforms,
+					['Facebook', 'Instagram'],
+					`expected sr-only platform labels in Upcoming card at ${vpTag}`
+				);
 				assert.equal(
 					cardMetric.stackedAboveContent,
 					true,
@@ -1610,12 +1669,56 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 				(btn) => (btn.textContent || '').trim() === 'Post Now'
 			);
 			const card = postNow?.closest('.card');
-			const thumb = card?.querySelector('[role="button"]');
+			const thumb = card?.querySelector('button.social-upcoming-thumb-btn');
 			const content = postNow?.parentElement?.parentElement;
 			if (!thumb || !content) return false;
 			return thumb.getBoundingClientRect().right <= content.getBoundingClientRect().left + 1;
 		});
 		assert.equal(desktopHorizontalCard, true, 'expected side-by-side Upcoming card at >= sm:');
+
+		// Keyboard activation: pressing Space on thumbnail and caption native buttons opens composer without scrolling
+		for (const triggerSelector of [
+			'button.social-upcoming-thumb-btn',
+			'button.social-upcoming-caption-btn'
+		]) {
+			await finePage.evaluate((sel) => {
+				window.scrollTo(0, 0);
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) throw new Error(`Missing ${sel}`);
+				el.focus({ preventScroll: true });
+				Reflect.set(window, '__spaceScrollMaxY', window.scrollY);
+				const onScroll = () => {
+					const prev = Number(Reflect.get(window, '__spaceScrollMaxY') || 0);
+					Reflect.set(window, '__spaceScrollMaxY', Math.max(prev, window.scrollY));
+				};
+				Reflect.set(window, '__spaceScrollListener', onScroll);
+				window.addEventListener('scroll', onScroll);
+			}, triggerSelector);
+			await finePage.keyboard.press('Space');
+			await finePage.locator('dialog.composer-dialog[open]').waitFor();
+			const { scrollYAfter, maxScrollY } = await finePage.evaluate(() => {
+				const onScroll = Reflect.get(window, '__spaceScrollListener');
+				if (typeof onScroll === 'function') {
+					window.removeEventListener('scroll', onScroll);
+				}
+				return {
+					scrollYAfter: window.scrollY,
+					maxScrollY: Number(Reflect.get(window, '__spaceScrollMaxY') || 0)
+				};
+			});
+			assert.equal(
+				maxScrollY,
+				0,
+				`expected Space activation on ${triggerSelector} not to scroll the page`
+			);
+			assert.equal(
+				scrollYAfter,
+				0,
+				`expected scrollY to remain 0 after Space activation on ${triggerSelector}`
+			);
+			await finePage.locator('button.composer-close-btn').click();
+			await finePage.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		}
 
 		await finePage.locator('button', { hasText: 'Schedule Content' }).click();
 		await finePage.locator('details.ai-draft-disclosure summary').click();
@@ -1665,4 +1768,587 @@ test('Social Studio tracks editingPostId for PATCH edits, exposes All library fi
 	assert.equal(source.includes('Can Reply'), false);
 	assert.equal(source.includes('reply-disabled-notice'), false);
 	assert.equal(source.includes('meta-dot'), false);
+});
+
+test('Upcoming card triggers use native buttons with descriptive names and sr-only platform labels', () => {
+	/** @type {any[]} */
+	const roleButtonNodes = [];
+	/** @type {any[]} */
+	const thumbButtons = [];
+	/** @type {any[]} */
+	const captionButtons = [];
+
+	walkTemplate(ast.fragment, (node) => {
+		if (node.type !== 'RegularElement') return;
+		const roleAttr = node.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'role'
+		);
+		if (
+			roleAttr &&
+			Array.isArray(roleAttr.value) &&
+			roleAttr.value.some((part) => part.type === 'Text' && part.data.trim() === 'button')
+		) {
+			roleButtonNodes.push(node);
+		}
+		const classes = getStaticClassValue(node).split(/\s+/).filter(Boolean);
+		if (classes.includes('social-upcoming-thumb-btn')) {
+			thumbButtons.push(node);
+		}
+		if (classes.includes('social-upcoming-caption-btn')) {
+			captionButtons.push(node);
+		}
+	});
+
+	assert.equal(
+		roleButtonNodes.length,
+		0,
+		'expected zero custom role="button" elements in GroupSocialManager.svelte'
+	);
+	assert.equal(thumbButtons.length, 1, 'expected one .social-upcoming-thumb-btn element');
+	assert.equal(captionButtons.length, 1, 'expected one .social-upcoming-caption-btn element');
+
+	for (const [label, btn] of [
+		['thumbnail', thumbButtons[0]],
+		['caption', captionButtons[0]]
+	]) {
+		assert.equal(btn.name, 'button', `expected ${label} trigger to be a native <button>`);
+		const typeAttr = btn.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'type'
+		);
+		assert.ok(
+			typeAttr &&
+				Array.isArray(typeAttr.value) &&
+				typeAttr.value.some((part) => part.type === 'Text' && part.data === 'button'),
+			`expected ${label} button to have type="button"`
+		);
+		const onkeydownAttr = btn.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'onkeydown'
+		);
+		assert.equal(
+			onkeydownAttr,
+			undefined,
+			`expected ${label} native button to omit custom onkeydown handler`
+		);
+	}
+
+	const thumbAriaAttr = thumbButtons[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'aria-label'
+	);
+	assert.ok(thumbAriaAttr, 'expected thumbnail button to define aria-label');
+	const thumbAriaSource = source.slice(thumbAriaAttr.start, thumbAriaAttr.end);
+	assert.match(thumbAriaSource, /postTargetLabel\(post\?\.post_target\)/);
+	assert.match(thumbAriaSource, /captionPreview\(post\.caption,\s*80\)/);
+
+	/** @type {any[]} */
+	const thumbImages = [];
+	/** @type {any[]} */
+	const thumbFallbackIcons = [];
+	walkTemplate(thumbButtons[0], (node) => {
+		if (node.type === 'RegularElement' && node.name === 'img') {
+			thumbImages.push(node);
+		}
+		if (node.type === 'Component' && node.name === 'IconImage') {
+			thumbFallbackIcons.push(node);
+		}
+	});
+	assert.equal(thumbImages.length, 1, 'expected one preview <img> inside thumbnail button');
+	const imgAltAttr = thumbImages[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'alt'
+	);
+	assert.ok(
+		imgAltAttr &&
+			Array.isArray(imgAltAttr.value) &&
+			(imgAltAttr.value.length === 0 ||
+				(imgAltAttr.value.length === 1 &&
+					imgAltAttr.value[0].type === 'Text' &&
+					imgAltAttr.value[0].data === '')),
+		'expected decorative alt="" on thumbnail preview image'
+	);
+	assert.equal(
+		thumbFallbackIcons.length,
+		1,
+		'expected one IconImage fallback inside thumbnail button'
+	);
+	const iconAriaHiddenAttr = thumbFallbackIcons[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'aria-hidden'
+	);
+	assert.ok(
+		iconAriaHiddenAttr &&
+			Array.isArray(iconAriaHiddenAttr.value) &&
+			iconAriaHiddenAttr.value.some((part) => part.type === 'Text' && part.data === 'true'),
+		'expected aria-hidden="true" on fallback IconImage'
+	);
+
+	assert.match(
+		source,
+		/\{#each post\.platforms as platform\}[\s\S]*?<BrandInstagram[\s\S]*?<BrandFacebook[\s\S]*?<span class="sr-only">\{platformLabel\(platform\)\}<\/span>/
+	);
+});
+
+test('Social Studio gates header controls, auto comment sync, and publishing workspace behind active social connections', () => {
+	assert.match(
+		source,
+		/\{#if\s+canManageSocial\s*&&\s*socialConnectionsResolved\s*&&\s*hasConnectedAccounts\}/
+	);
+	assert.match(source, /if\s*\(hasConnectedAccounts\s*&&\s*!autoCommentSyncStarted\)/);
+	assert.match(
+		source,
+		/\{#if\s+socialConnectionsResolved\s*&&\s*!hasConnectedAccounts\s*&&\s*hasSavedDisconnectedContent\}/
+	);
+	assert.match(
+		source,
+		/\{#if\s+canManageSocial\s*&&\s*socialConnectionsResolved\s*&&\s*hasConnectedAccounts\}/
+	);
+});
+
+test('Playwright verifies disconnected focused setup view, saved-items disclosure, and post-connect Manage Connections toggle with zero overflow', async (t) => {
+	const browser = await launchBrowserOrSkip(t);
+	if (!browser) return;
+
+	const svgPoster =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800"><rect width="640" height="800" fill="#0f172a"/><rect x="64" y="96" width="512" height="608" fill="#2dd4bf"/></svg>'
+		);
+
+	const slug = 'tempe-bicycle-action-group';
+	const groupFixture = {
+		id: 'group-tbag',
+		slug,
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		logo_url: svgPoster
+	};
+
+	/** @type {{ accounts: any[], pending_connections: any[], posts: any[], library: any[], syncCalls: number }} */
+	const state = {
+		accounts: [],
+		pending_connections: [],
+		posts: [],
+		library: [],
+		syncCalls: 0
+	};
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href || 'http://127.0.0.1/groups/${slug}/manage/social');
+				},
+				data: {},
+				state: {},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:social-studio-setup-entry': `
+			import { flushSync, mount } from 'svelte';
+			import '/src/app.css';
+			import SocialManagePage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
+
+			const root = document.getElementById('app');
+			root.innerHTML = '<div class="app-shell"><main id="main-content" class="mx-auto min-w-0 max-w-6xl px-4 py-6"></main></div>';
+			const main = root.querySelector('main');
+			flushSync(() => {
+				mount(SocialManagePage, {
+					target: main,
+					props: {
+						data: window.__SOCIAL_PAGE_DATA
+					}
+				});
+			});
+			window.__SOCIAL_HARNESS_READY = true;
+		`
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'social-studio-setup-vite-'));
+	/** @type {any} */
+	let buildResult;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'social-studio-setup-virtual',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) {
+								return virtualModules[key];
+							}
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				assetsInlineLimit: 0,
+				rollupOptions: {
+					input: 'virtual:social-studio-setup-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
+	const jsChunk = outputs.find(
+		(/** @type {any} */ item) => item.type === 'chunk' && item.fileName === 'bundle.js'
+	);
+	const cssAssets = outputs.filter(
+		(/** @type {any} */ item) => item.type === 'asset' && String(item.fileName).endsWith('.css')
+	);
+	assert.ok(jsChunk, 'expected compiled client bundle.js');
+
+	const pageDataJson = JSON.stringify({
+		group: groupFixture,
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'owner-1'
+	});
+
+	const server = http.createServer((req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		if (reqUrl.pathname === '/bundle.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (reqUrl.pathname === '/bundle.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(cssAssets.map((/** @type {any} */ asset) => String(asset.source)).join('\n'));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						group: groupFixture,
+						accounts: state.accounts,
+						pending_connections: state.pending_connections
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/posts`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.posts }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/library`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.library }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						comments: [],
+						pagination: { offset: 0, limit: 20, total: 0 }
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments/sync`) {
+			state.syncCalls += 1;
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { summary: [{ platform: 'instagram', ok: true }] } }));
+			return;
+		}
+		if (
+			reqUrl.pathname === `/api/groups/${slug}/social/connect/instagram/select` &&
+			req.method === 'POST'
+		) {
+			state.accounts = [
+				{
+					platform: 'instagram',
+					status: 'active',
+					username: 'biketempe_official',
+					account_name: 'Tempe Bicycle Action Group'
+				}
+			];
+			state.pending_connections = [];
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { connected: true } }));
+			return;
+		}
+
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="/bundle.css" />
+	</head>
+	<body>
+		<div id="app"></div>
+		<script>window.__SOCIAL_PAGE_DATA = ${pageDataJson};</script>
+		<script type="module" src="/bundle.js"></script>
+	</body>
+</html>`);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	const port = typeof address === 'object' && address ? address.port : 0;
+	const origin = `http://127.0.0.1:${port}`;
+	const screenshotDir = process.env.SOCIAL_STUDIO_SCREENSHOT_DIR || '';
+	if (screenshotDir) {
+		fs.mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const context = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			hasTouch: false,
+			isMobile: false
+		});
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		const assertZeroOverflow = async (label) => {
+			const overflow = await page.evaluate(
+				() => document.documentElement.scrollWidth - window.innerWidth
+			);
+			assert.ok(overflow <= 0, `expected zero horizontal overflow in ${label}, got ${overflow}px`);
+		};
+
+		// 1. Clean first-time disconnected setup
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await page.getByRole('heading', { name: 'Connect your social accounts' }).waitFor();
+
+		assert.equal(await page.getByRole('button', { name: 'Hide Connections' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Manage Connections' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Sync & Refresh' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Content Calendar' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Content Library' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Comments' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Schedule Content' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Sync Comments Now' }).count(), 0);
+		assert.equal(await page.locator('details.saved-items-disclosure').count(), 0);
+		assert.equal(await page.getByRole('link', { name: 'Connect' }).count(), 2);
+		assert.equal(state.syncCalls, 0, 'expected no automatic comment sync when disconnected');
+		await assertZeroOverflow('disconnected desktop 1280x800');
+		if (screenshotDir) {
+			await page.waitForTimeout(400);
+			await page.screenshot({
+				path: path.join(screenshotDir, 'social-studio-disconnected-desktop.png'),
+				fullPage: true
+			});
+		}
+
+		for (const vp of [
+			{ width: 320, height: 568 },
+			{ width: 375, height: 812 }
+		]) {
+			await page.setViewportSize(vp);
+			await assertZeroOverflow(`disconnected mobile ${vp.width}x${vp.height}`);
+		}
+
+		// 2. Disconnected with expired/errored account, pending picker, and saved posts/library items
+		state.accounts = [
+			{
+				platform: 'instagram',
+				status: 'error',
+				username: 'biketempe_community_advocacy',
+				last_error: 'Instagram token expired; reconnect your professional account.'
+			}
+		];
+		state.pending_connections = [
+			{
+				id: 'pending-ig-1',
+				provider: 'instagram',
+				options: [
+					{
+						option_id: 'ig-opt-1',
+						label: 'Tempe Bicycle Action Group (@biketempe_official)',
+						description: 'Linked via East Valley Safe Streets Coalition'
+					}
+				]
+			}
+		];
+		state.posts = [
+			{
+				id: 'draft-1',
+				status: 'draft',
+				post_target: 'page',
+				caption: 'Saved twilight safe-passing ride draft awaiting reconnection.',
+				created_at: new Date().toISOString(),
+				media: [{ url: svgPoster, file_name: 'draft.png', mime_type: 'image/png' }]
+			}
+		];
+		state.library = [
+			{
+				id: 'lib-saved-1',
+				post_target: 'story',
+				caption: 'Saved bike light giveaway story template.',
+				media: [{ url: svgPoster, file_name: 'story.png', mime_type: 'image/png' }],
+				usage: { usage_count: 1 }
+			}
+		];
+
+		await page.setViewportSize({ width: 375, height: 812 });
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await page.getByText('Instagram token expired; reconnect your professional account.').waitFor();
+
+		assert.equal(await page.getByRole('button', { name: 'Hide Connections' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Manage Connections' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Sync & Refresh' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Content Calendar' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Content Library' }).count(), 0);
+		assert.equal(await page.getByRole('heading', { name: 'Comments' }).count(), 0);
+		assert.equal(await page.getByRole('link', { name: 'Reconnect' }).count(), 1);
+		assert.equal(await page.getByRole('button', { name: 'Use This' }).count(), 1);
+
+		const disclosure = page.locator('details.saved-items-disclosure');
+		assert.equal(await disclosure.count(), 1);
+		assert.equal(
+			await disclosure.evaluate((el) => /** @type {HTMLDetailsElement} */ (el).open),
+			false,
+			'expected saved-items disclosure to be collapsed by default'
+		);
+		await disclosure.locator('summary').click();
+		assert.equal(
+			await disclosure.evaluate((el) => /** @type {HTMLDetailsElement} */ (el).open),
+			true
+		);
+		await page.getByText('Saved twilight safe-passing ride draft awaiting reconnection.').waitFor();
+		await page.getByText('Saved bike light giveaway story template.').waitFor();
+		assert.equal(await page.getByRole('button', { name: 'Post Now' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Use in Composer' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Schedule Content' }).count(), 0);
+		assert.equal(await page.getByRole('button', { name: 'Sync Comments Now' }).count(), 0);
+		await assertZeroOverflow('disconnected saved-items mobile 375x812');
+		if (screenshotDir) {
+			await page.screenshot({
+				path: path.join(screenshotDir, 'social-studio-disconnected-saved-mobile.png'),
+				fullPage: true
+			});
+		}
+
+		// 3. Connect first account via Use This -> workspace unlocks and Manage Connections toggle works
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.getByRole('button', { name: 'Use This' }).click();
+		await page.getByRole('heading', { name: 'Content Calendar' }).waitFor();
+		await page.getByRole('heading', { name: 'Content Library' }).waitFor();
+		await page.getByRole('heading', { name: 'Comments', exact: true }).waitFor();
+		await page.getByRole('button', { name: 'Sync & Refresh' }).waitFor();
+		assert.equal(await page.getByRole('button', { name: 'Sync & Refresh' }).count(), 1);
+		assert.ok(state.syncCalls >= 1, 'expected automatic comment sync after first account connects');
+		assert.equal(
+			await page.getByRole('button', { name: 'Manage Connections' }).count(),
+			1,
+			'expected connections panel to start collapsed after first account connects'
+		);
+		assert.equal(
+			await page.getByRole('heading', { name: 'Connect your social accounts' }).count(),
+			0
+		);
+
+		// Toggle open -> Hide Connections
+		await page.getByRole('button', { name: 'Manage Connections' }).click();
+		await page.getByRole('heading', { name: 'Connect your social accounts' }).waitFor();
+		assert.equal(await page.getByRole('button', { name: 'Hide Connections' }).count(), 1);
+		await assertZeroOverflow('connected toggle open desktop 1280x800');
+		if (screenshotDir) {
+			await page.waitForTimeout(400);
+			await page.screenshot({
+				path: path.join(screenshotDir, 'social-studio-connected-toggle-desktop.png'),
+				fullPage: true
+			});
+		}
+
+		// Toggle closed -> Manage Connections
+		await page.getByRole('button', { name: 'Hide Connections' }).click();
+		await page.getByRole('button', { name: 'Manage Connections' }).waitFor();
+		assert.equal(
+			await page.getByRole('heading', { name: 'Connect your social accounts' }).count(),
+			0
+		);
+
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		await context.close();
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		await browser.close();
+	}
 });
