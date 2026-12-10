@@ -428,7 +428,7 @@
 									{#if allEventsHref}
 										<a
 											href={allEventsHref}
-											class="group bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex items-center gap-2 px-5 py-3 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+											class="group bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 										>
 											All events
 											<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
@@ -437,7 +437,7 @@
 									{#if profileHref}
 										<a
 											href={profileHref}
-											class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+											class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 										>
 											<IconBuilding2 class="h-4 w-4" />
 											Group profile
@@ -486,20 +486,20 @@
 										{#if event.can_manage}
 											<a
 												href={`/volunteer/${event.slug}/edit`}
-												class="border-secondary-500 text-surface-50 hover:bg-secondary-500 border-2 px-4 py-2 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+												class="border-secondary-500 text-surface-50 hover:bg-secondary-500 inline-flex items-center justify-center border-2 px-4 py-2 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 											>
 												Edit
 											</a>
 											<a
 												href={`/volunteer/${event.slug}/manage`}
-												class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 px-4 py-2 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+												class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex items-center justify-center px-4 py-2 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 											>
 												Manage
 											</a>
 										{:else}
 											<a
 												href={`/volunteer/${event.slug}`}
-												class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
+												class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 											>
 												<IconHeartHandshake class="h-3.5 w-3.5" />
 												Volunteer

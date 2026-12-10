@@ -2561,3 +2561,189 @@ test('integrated Stripe Elements flow deduplicates overlapping submits and prote
 		await context.close();
 	}
 });
+
+test('compact mobile header, collapsible optional details, prefill auto-expand, and desktop layout regression check', async () => {
+	const harness = await getDonateBrowserHarness();
+
+	// 1. Mobile viewports: 320x568, 375x667, 390x844
+	for (const viewport of [
+		{ width: 320, height: 568 },
+		{ width: 375, height: 667 },
+		{ width: 390, height: 844 }
+	]) {
+		const { context, page, pageErrors } = await openDonateFixturePage(
+			harness,
+			buildDonateFixtureData({
+				recipientType: 'main',
+				amount: 25
+			})
+		);
+		try {
+			await page.setViewportSize(viewport);
+			await page.waitForSelector('[data-stripe-mock-account="acct_main"]', { timeout: 10_000 });
+
+			// Compact header visible, desktop-only left intro column hidden
+			await page.locator('#donate-heading').waitFor({ state: 'visible' });
+			assert.match(
+				(await page.locator('#donate-heading').innerText()).trim(),
+				/Support 3 Feet Please/i
+			);
+			assert.equal(await page.locator('#donation-form-heading').isVisible(), false);
+
+			// 01 / Choose your amount (USD) and first row ($10, $25, $50) sit well above the fold
+			// (leaving room for the ~73px site navbar in full app layout)
+			const amountLabelBox = await page.locator('label[for="donation_amount"]').boundingBox();
+			assert.ok(amountLabelBox, 'Expected amount label bounding box');
+			assert.ok(
+				amountLabelBox.y + amountLabelBox.height <= viewport.height - 73,
+				`Expected amount label above fold at ${viewport.width}x${viewport.height}, got bottom=${amountLabelBox.y + amountLabelBox.height}`
+			);
+
+			for (const presetText of ['$10', '$25', '$50']) {
+				const btn = page.locator('button[type="button"]', { hasText: presetText }).first();
+				const box = await btn.boundingBox();
+				assert.ok(box, `Expected bounding box for ${presetText}`);
+				assert.ok(
+					box.height >= 44,
+					`Expected >=44px touch target for ${presetText}, got ${box.height}`
+				);
+				assert.ok(
+					box.y + box.height <= viewport.height - 73,
+					`Expected ${presetText} above fold at ${viewport.width}x${viewport.height}, got bottom=${box.y + box.height}`
+				);
+			}
+
+			// Optional details collapsed by default on mobile; email stays visible
+			const toggleBtn = page.locator('button[aria-controls="optional-donor-details"]');
+			assert.equal(await toggleBtn.isVisible(), true);
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			const toggleBox = await toggleBtn.boundingBox();
+			assert.ok(toggleBox && toggleBox.height >= 44, 'Expected >=44px touch target on disclosure');
+			assert.equal(await page.locator('#donor_email').isVisible(), true);
+			assert.equal(await page.locator('#donor_name').isVisible(), false);
+			assert.equal(await page.locator('#donor_message').isVisible(), false);
+			assert.equal(await page.locator('input[type="checkbox"]').isVisible(), false);
+
+			// Submit button touch target >= 44px and mobile tax notice sits below it
+			const submitBtn = page.locator('button[type="submit"]');
+			const submitBox = await submitBtn.boundingBox();
+			assert.ok(submitBox && submitBox.height >= 44, 'Expected >=44px touch target on submit');
+			const mobileTaxNotice = page.locator('form p', { hasText: 'EIN 99-3658890' });
+			assert.equal(await mobileTaxNotice.isVisible(), true);
+			const taxBox = await mobileTaxNotice.boundingBox();
+			assert.ok(taxBox && taxBox.y >= submitBox.y + submitBox.height - 1);
+
+			// Expanding optional details reveals fields without resetting form values or Stripe state
+			await page.locator('#donor_email').fill('rider@example.com');
+			await page.locator('button[type="button"]', { hasText: '$50' }).first().click();
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await page.locator('#donor_name').isVisible(), true);
+			assert.equal(await page.locator('#donor_message').isVisible(), true);
+			assert.equal(await page.locator('input[type="checkbox"]').isVisible(), true);
+			assert.equal(await page.locator('#donor_email').inputValue(), 'rider@example.com');
+			assert.equal(await page.locator('#donation_amount').inputValue(), '50');
+			assert.equal(await page.locator('[data-stripe-mock-account="acct_main"]').isVisible(), true);
+
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// 2. Prefilled donorName (/donate?name=Alex) auto-expands optional details on mobile
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(
+			harness,
+			buildDonateFixtureData({
+				recipientType: 'main',
+				donorName: 'Alex'
+			})
+		);
+		try {
+			await page.setViewportSize({ width: 375, height: 667 });
+			const toggleBtn = page.locator('button[aria-controls="optional-donor-details"]');
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await page.locator('#donor_name').isVisible(), true);
+			assert.equal(await page.locator('#donor_name').inputValue(), 'Alex');
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// 3. Group recipient shows group heading and group tax notice below form on mobile
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(harness, {
+			...buildDonateFixtureData({
+				recipientType: 'group',
+				groupSlug: 'desert-wheelmen',
+				label: 'Desert Wheelmen'
+			}),
+			taxNotice:
+				'This donation goes directly to the selected group. Contact the group directly to confirm.'
+		});
+		try {
+			await page.setViewportSize({ width: 390, height: 844 });
+			assert.match(
+				(await page.locator('#donate-heading').innerText()).trim(),
+				/Support Desert Wheelmen/i
+			);
+			const groupTaxNotice = page.locator('form p', {
+				hasText: 'This donation goes directly to the selected group.'
+			});
+			assert.equal(await groupTaxNotice.isVisible(), true);
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// 4. Desktop (1280x800): full hero, two-column layout, and expanded side-by-side donor fields
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(
+			harness,
+			buildDonateFixtureData({
+				recipientType: 'main',
+				amount: 25
+			})
+		);
+		try {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await page.waitForSelector('[data-stripe-mock-account="acct_main"]', { timeout: 10_000 });
+
+			assert.match(
+				(await page.locator('#donate-heading').innerText()).trim(),
+				/Every ride counts/i
+			);
+			assert.equal(await page.locator('#donation-form-heading').isVisible(), true);
+			assert.equal(
+				await page.locator('button[aria-controls="optional-donor-details"]').isVisible(),
+				false
+			);
+			assert.equal(await page.locator('#donor_name').isVisible(), true);
+			assert.equal(await page.locator('#donor_email').isVisible(), true);
+			assert.equal(await page.locator('#donor_message').isVisible(), true);
+			assert.equal(await page.locator('input[type="checkbox"]').isVisible(), true);
+
+			// Name and Email sit side-by-side in the same row on desktop
+			const nameBox = await page.locator('#donor_name').boundingBox();
+			const emailBox = await page.locator('#donor_email').boundingBox();
+			assert.ok(nameBox && emailBox, 'Expected bounding boxes for name and email on desktop');
+			assert.ok(
+				Math.abs(nameBox.y - emailBox.y) <= 2,
+				`Expected Name and Email on same row on desktop, got name.y=${nameBox.y}, email.y=${emailBox.y}`
+			);
+			assert.ok(
+				nameBox.x < emailBox.x,
+				`Expected Name to the left of Email on desktop, got name.x=${nameBox.x}, email.x=${emailBox.x}`
+			);
+
+			// Mobile tax notice inside form is hidden on desktop
+			assert.equal(await page.locator('form p', { hasText: 'EIN 99-3658890' }).isVisible(), false);
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+});

@@ -1,5 +1,6 @@
 <script>
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
+	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { verifyAppliedFingerprint, verifyBaseFingerprint } from '#lib/ai/assistantHelpers.js';
 	import {
@@ -198,10 +199,17 @@
 		if (editor.setMarkdown?.(nextMarkdown)) {
 			appliedText = editor.getMarkdown?.() ?? nextMarkdown;
 			altAuditProposals = [];
-			altAuditMessage = `Updated alt text on ${replacements.length} image(s). Use Undo draft in the assistant to revert.`;
+			altAuditMessage = `Updated alt text on ${replacements.length} image(s).`;
 		} else {
 			appliedPrevious = null;
 			appliedText = null;
+		}
+	}
+
+	function handleInlineUndoDraft() {
+		const result = undoDraft();
+		if (result.ok) {
+			altAuditMessage = 'Reverted draft to previous markdown.';
 		}
 	}
 
@@ -324,14 +332,31 @@
 		<p class="text-error-400 text-sm" role="alert">{altAuditError}</p>
 	{/if}
 
-	{#if altAuditMessage || altAuditProposals.length}
+	{#if altAuditMessage || altAuditProposals.length || undoConflictMessage}
 		<div
 			class="border-surface-500/25 bg-surface-950 space-y-4 border p-4"
 			aria-live="polite"
 			role="status"
 		>
-			{#if altAuditMessage}
-				<p class="text-sm font-medium">{altAuditMessage}</p>
+			{#if altAuditMessage || (appliedPrevious !== null && !undoConflictMessage)}
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					{#if altAuditMessage}
+						<p class="m-0 text-sm font-medium">{altAuditMessage}</p>
+					{/if}
+					{#if appliedPrevious !== null && !undoConflictMessage}
+						<button
+							type="button"
+							class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							onclick={handleInlineUndoDraft}
+						>
+							<IconUndo2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Undo draft</span>
+						</button>
+					{/if}
+				</div>
+			{/if}
+			{#if undoConflictMessage}
+				<p class="text-error-400 m-0 text-xs font-medium" role="alert">{undoConflictMessage}</p>
 			{/if}
 			{#if altAuditProposals.length}
 				<div class="space-y-3">
