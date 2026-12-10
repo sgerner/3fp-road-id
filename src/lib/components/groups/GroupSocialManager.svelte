@@ -2636,51 +2636,45 @@
 
 											<div class="flex flex-col gap-3 p-4 sm:flex-row sm:gap-4">
 												<!-- Media thumbnail -->
-												<div
-													role="button"
-													tabindex="0"
-													class="bg-surface-200-800 border-surface-300-700 relative h-36 w-full flex-shrink-0 overflow-hidden rounded-lg border transition-transform duration-200 sm:h-24 sm:w-24 sm:hover:scale-105"
+												<button
+													type="button"
+													aria-label={`Open ${postTargetLabel(post?.post_target)} post: ${captionPreview(post.caption, 80)}`}
+													class="social-upcoming-thumb-btn bg-surface-200-800 border-surface-300-700 relative block h-36 w-full flex-shrink-0 cursor-pointer overflow-hidden rounded-lg border p-0 text-left transition-transform duration-200 sm:h-24 sm:w-24 sm:hover:scale-105"
 													onclick={() => openUpcomingCard(post)}
-													onkeydown={(event) =>
-														(event.key === 'Enter' || event.key === ' ') && openUpcomingCard(post)}
 												>
 													{#if postPrimaryImageUrl(post)}
 														<img
 															src={postPrimaryImageUrl(post)}
-															alt="Post preview"
+															alt=""
 															class="h-full w-full object-cover"
 															loading="lazy"
 														/>
 													{:else}
-														<div class="flex h-full w-full items-center justify-center">
-															<IconImage class="text-surface-500 h-8 w-8" />
-														</div>
+														<span class="flex h-full w-full items-center justify-center">
+															<IconImage class="text-surface-500 h-8 w-8" aria-hidden="true" />
+														</span>
 													{/if}
 
 													<!-- Target badge overlay -->
-													<div class="absolute right-1 bottom-1">
+													<span class="absolute right-1 bottom-1">
 														<span
 															class="bg-surface-900/80 text-surface-100 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
 														>
 															{postTargetLabel(post?.post_target)}
 														</span>
-													</div>
-												</div>
+													</span>
+												</button>
 
 												<!-- Content -->
 												<div class="flex min-w-0 flex-1 flex-col justify-between">
 													<div class="min-w-0">
-														<div
-															role="button"
-															tabindex="0"
-															class="social-upcoming-caption-btn hover:text-primary-400 cursor-pointer text-sm leading-snug font-medium transition-colors"
+														<button
+															type="button"
+															class="social-upcoming-caption-btn hover:text-primary-400 block w-full cursor-pointer border-0 bg-transparent p-0 text-left text-sm leading-snug font-medium transition-colors"
 															onclick={() => openUpcomingCard(post)}
-															onkeydown={(event) =>
-																(event.key === 'Enter' || event.key === ' ') &&
-																openUpcomingCard(post)}
 														>
 															<span class="line-clamp-2">{captionPreview(post.caption, 100)}</span>
-														</div>
+														</button>
 
 														<!-- Meta row: platforms + time -->
 														<div class="mt-2 flex flex-wrap items-center gap-2">
@@ -2696,6 +2690,7 @@
 																			{:else}
 																				<BrandFacebook class="h-3 w-3 text-blue-500" />
 																			{/if}
+																			<span class="sr-only">{platformLabel(platform)}</span>
 																		</div>
 																	{/each}
 																{:else}

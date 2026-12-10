@@ -1304,13 +1304,20 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 					const card = postNowBtn.closest('.card');
 					if (!card) throw new Error('Missing Upcoming .card ancestor');
 					const cardRect = card.getBoundingClientRect();
-					const thumb = card.querySelector('[role="button"]');
+					const thumb = card.querySelector('button.social-upcoming-thumb-btn');
+					const captionBtn = card.querySelector('button.social-upcoming-caption-btn');
+					const roleButtons = card.querySelectorAll('[role="button"]').length;
 					const actionRow = postNowBtn.parentElement;
 					const contentCol = actionRow?.parentElement;
-					if (!thumb || !actionRow || !contentCol) {
-						throw new Error('Missing Upcoming thumbnail or content column');
+					if (!thumb || !captionBtn || !actionRow || !contentCol) {
+						throw new Error('Missing Upcoming thumbnail, caption button, or content column');
 					}
 					const thumbRect = thumb.getBoundingClientRect();
+					const thumbStyle = getComputedStyle(thumb);
+					const thumbImg = thumb.querySelector('img');
+					const srOnlyPlatforms = [...card.querySelectorAll('.sr-only')]
+						.map((el) => (el.textContent || '').trim())
+						.filter((text) => text === 'Facebook' || text === 'Instagram');
 					const contentRect = contentCol.getBoundingClientRect();
 					const buttons = [...actionRow.querySelectorAll('button')].map((btn) => {
 						const r = btn.getBoundingClientRect();
@@ -1328,13 +1335,65 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 						cardLeft: cardRect.left,
 						cardRight: cardRect.right,
 						stackedAboveContent: thumbRect.bottom <= contentRect.top + 1.5,
+						roleButtons,
+						thumbType: thumb.getAttribute('type'),
+						thumbAriaLabel: thumb.getAttribute('aria-label') || '',
+						thumbPadding: [
+							thumbStyle.paddingTop,
+							thumbStyle.paddingRight,
+							thumbStyle.paddingBottom,
+							thumbStyle.paddingLeft
+						],
+						thumbImgAlt: thumbImg ? thumbImg.getAttribute('alt') : null,
+						captionType: captionBtn.getAttribute('type'),
+						srOnlyPlatforms,
 						buttons
 					};
 				});
 			});
 
 			assert.equal(upcomingMetrics.length, 2, 'expected scheduled and failed Upcoming cards');
+			assert.notEqual(
+				upcomingMetrics[0].thumbAriaLabel,
+				upcomingMetrics[1].thumbAriaLabel,
+				`expected distinct post-specific thumbnail labels at ${vpTag}`
+			);
 			for (const cardMetric of upcomingMetrics) {
+				assert.equal(
+					cardMetric.roleButtons,
+					0,
+					`expected zero role="button" elements in Upcoming card at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.thumbType,
+					'button',
+					`expected native thumbnail button at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.captionType,
+					'button',
+					`expected native caption button at ${vpTag}`
+				);
+				assert.deepEqual(
+					cardMetric.thumbPadding,
+					['0px', '0px', '0px', '0px'],
+					`expected reset padding on thumbnail button at ${vpTag}`
+				);
+				assert.equal(
+					cardMetric.thumbImgAlt,
+					'',
+					`expected decorative alt="" on thumbnail image at ${vpTag}`
+				);
+				assert.match(
+					cardMetric.thumbAriaLabel,
+					/^Open (Page|Story) post: .+/,
+					`expected descriptive thumbnail aria-label at ${vpTag}, got "${cardMetric.thumbAriaLabel}"`
+				);
+				assert.deepEqual(
+					cardMetric.srOnlyPlatforms,
+					['Facebook', 'Instagram'],
+					`expected sr-only platform labels in Upcoming card at ${vpTag}`
+				);
 				assert.equal(
 					cardMetric.stackedAboveContent,
 					true,
@@ -1610,12 +1669,56 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 				(btn) => (btn.textContent || '').trim() === 'Post Now'
 			);
 			const card = postNow?.closest('.card');
-			const thumb = card?.querySelector('[role="button"]');
+			const thumb = card?.querySelector('button.social-upcoming-thumb-btn');
 			const content = postNow?.parentElement?.parentElement;
 			if (!thumb || !content) return false;
 			return thumb.getBoundingClientRect().right <= content.getBoundingClientRect().left + 1;
 		});
 		assert.equal(desktopHorizontalCard, true, 'expected side-by-side Upcoming card at >= sm:');
+
+		// Keyboard activation: pressing Space on thumbnail and caption native buttons opens composer without scrolling
+		for (const triggerSelector of [
+			'button.social-upcoming-thumb-btn',
+			'button.social-upcoming-caption-btn'
+		]) {
+			await finePage.evaluate((sel) => {
+				window.scrollTo(0, 0);
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) throw new Error(`Missing ${sel}`);
+				el.focus({ preventScroll: true });
+				Reflect.set(window, '__spaceScrollMaxY', window.scrollY);
+				const onScroll = () => {
+					const prev = Number(Reflect.get(window, '__spaceScrollMaxY') || 0);
+					Reflect.set(window, '__spaceScrollMaxY', Math.max(prev, window.scrollY));
+				};
+				Reflect.set(window, '__spaceScrollListener', onScroll);
+				window.addEventListener('scroll', onScroll);
+			}, triggerSelector);
+			await finePage.keyboard.press('Space');
+			await finePage.locator('dialog.composer-dialog[open]').waitFor();
+			const { scrollYAfter, maxScrollY } = await finePage.evaluate(() => {
+				const onScroll = Reflect.get(window, '__spaceScrollListener');
+				if (typeof onScroll === 'function') {
+					window.removeEventListener('scroll', onScroll);
+				}
+				return {
+					scrollYAfter: window.scrollY,
+					maxScrollY: Number(Reflect.get(window, '__spaceScrollMaxY') || 0)
+				};
+			});
+			assert.equal(
+				maxScrollY,
+				0,
+				`expected Space activation on ${triggerSelector} not to scroll the page`
+			);
+			assert.equal(
+				scrollYAfter,
+				0,
+				`expected scrollY to remain 0 after Space activation on ${triggerSelector}`
+			);
+			await finePage.locator('button.composer-close-btn').click();
+			await finePage.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
+		}
 
 		await finePage.locator('button', { hasText: 'Schedule Content' }).click();
 		await finePage.locator('details.ai-draft-disclosure summary').click();
@@ -1665,4 +1768,119 @@ test('Social Studio tracks editingPostId for PATCH edits, exposes All library fi
 	assert.equal(source.includes('Can Reply'), false);
 	assert.equal(source.includes('reply-disabled-notice'), false);
 	assert.equal(source.includes('meta-dot'), false);
+});
+
+test('Upcoming card triggers use native buttons with descriptive names and sr-only platform labels', () => {
+	/** @type {any[]} */
+	const roleButtonNodes = [];
+	/** @type {any[]} */
+	const thumbButtons = [];
+	/** @type {any[]} */
+	const captionButtons = [];
+
+	walkTemplate(ast.fragment, (node) => {
+		if (node.type !== 'RegularElement') return;
+		const roleAttr = node.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'role'
+		);
+		if (
+			roleAttr &&
+			Array.isArray(roleAttr.value) &&
+			roleAttr.value.some((part) => part.type === 'Text' && part.data.trim() === 'button')
+		) {
+			roleButtonNodes.push(node);
+		}
+		const classes = getStaticClassValue(node).split(/\s+/).filter(Boolean);
+		if (classes.includes('social-upcoming-thumb-btn')) {
+			thumbButtons.push(node);
+		}
+		if (classes.includes('social-upcoming-caption-btn')) {
+			captionButtons.push(node);
+		}
+	});
+
+	assert.equal(
+		roleButtonNodes.length,
+		0,
+		'expected zero custom role="button" elements in GroupSocialManager.svelte'
+	);
+	assert.equal(thumbButtons.length, 1, 'expected one .social-upcoming-thumb-btn element');
+	assert.equal(captionButtons.length, 1, 'expected one .social-upcoming-caption-btn element');
+
+	for (const [label, btn] of [
+		['thumbnail', thumbButtons[0]],
+		['caption', captionButtons[0]]
+	]) {
+		assert.equal(btn.name, 'button', `expected ${label} trigger to be a native <button>`);
+		const typeAttr = btn.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'type'
+		);
+		assert.ok(
+			typeAttr &&
+				Array.isArray(typeAttr.value) &&
+				typeAttr.value.some((part) => part.type === 'Text' && part.data === 'button'),
+			`expected ${label} button to have type="button"`
+		);
+		const onkeydownAttr = btn.attributes?.find(
+			(attr) => attr.type === 'Attribute' && attr.name === 'onkeydown'
+		);
+		assert.equal(
+			onkeydownAttr,
+			undefined,
+			`expected ${label} native button to omit custom onkeydown handler`
+		);
+	}
+
+	const thumbAriaAttr = thumbButtons[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'aria-label'
+	);
+	assert.ok(thumbAriaAttr, 'expected thumbnail button to define aria-label');
+	const thumbAriaSource = source.slice(thumbAriaAttr.start, thumbAriaAttr.end);
+	assert.match(thumbAriaSource, /postTargetLabel\(post\?\.post_target\)/);
+	assert.match(thumbAriaSource, /captionPreview\(post\.caption,\s*80\)/);
+
+	/** @type {any[]} */
+	const thumbImages = [];
+	/** @type {any[]} */
+	const thumbFallbackIcons = [];
+	walkTemplate(thumbButtons[0], (node) => {
+		if (node.type === 'RegularElement' && node.name === 'img') {
+			thumbImages.push(node);
+		}
+		if (node.type === 'Component' && node.name === 'IconImage') {
+			thumbFallbackIcons.push(node);
+		}
+	});
+	assert.equal(thumbImages.length, 1, 'expected one preview <img> inside thumbnail button');
+	const imgAltAttr = thumbImages[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'alt'
+	);
+	assert.ok(
+		imgAltAttr &&
+			Array.isArray(imgAltAttr.value) &&
+			(imgAltAttr.value.length === 0 ||
+				(imgAltAttr.value.length === 1 &&
+					imgAltAttr.value[0].type === 'Text' &&
+					imgAltAttr.value[0].data === '')),
+		'expected decorative alt="" on thumbnail preview image'
+	);
+	assert.equal(
+		thumbFallbackIcons.length,
+		1,
+		'expected one IconImage fallback inside thumbnail button'
+	);
+	const iconAriaHiddenAttr = thumbFallbackIcons[0].attributes?.find(
+		(attr) => attr.type === 'Attribute' && attr.name === 'aria-hidden'
+	);
+	assert.ok(
+		iconAriaHiddenAttr &&
+			Array.isArray(iconAriaHiddenAttr.value) &&
+			iconAriaHiddenAttr.value.some((part) => part.type === 'Text' && part.data === 'true'),
+		'expected aria-hidden="true" on fallback IconImage'
+	);
+
+	assert.match(
+		source,
+		/\{#each post\.platforms as platform\}[\s\S]*?<BrandInstagram[\s\S]*?<BrandFacebook[\s\S]*?<span class="sr-only">\{platformLabel\(platform\)\}<\/span>/
+	);
 });
