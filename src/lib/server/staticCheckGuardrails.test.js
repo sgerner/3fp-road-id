@@ -230,9 +230,9 @@ function collectStaticCheckGuardrailViolations(fixture) {
 	const checkFileExists = fixture.fileExists ?? (() => true);
 	const checkFileExecutable = fixture.fileExecutable ?? (() => true);
 
-	if (packageJson.engines?.node !== '24.x') {
+	if (packageJson.engines?.node !== '26.x') {
 		violations.push(
-			`Expected package.json engines.node to be "24.x", got ${JSON.stringify(packageJson.engines?.node)}`
+			`Expected package.json engines.node to be "26.x", got ${JSON.stringify(packageJson.engines?.node)}`
 		);
 	}
 
@@ -468,10 +468,10 @@ function collectStaticCheckGuardrailViolations(fixture) {
 		!checksBullet.includes('`lint:svelte`') ||
 		!checksBullet.includes('--max-old-space-size=4096') ||
 		!/4,?096 MiB/.test(checksBullet) ||
-		!checksBullet.includes('Node 24')
+		!checksBullet.includes('Node 26')
 	) {
 		violations.push(
-			'Expected docs/development/checks.md to document 4,096 MiB (--max-old-space-size=4096) V8 heap limits for check, check:ci, check:watch, and lint:svelte on Node 24'
+			'Expected docs/development/checks.md to document 4,096 MiB (--max-old-space-size=4096) V8 heap limits for check, check:ci, check:watch, and lint:svelte on Node 26'
 		);
 	}
 	if (!checksBullet.includes('.githooks') || !checksBullet.includes('core.hooksPath')) {
