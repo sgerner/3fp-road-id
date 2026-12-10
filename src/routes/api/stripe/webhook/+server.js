@@ -81,6 +81,12 @@ function evaluateMerchWebhookRetry(
 	return { retry: false, error: null };
 }
 
+/**
+ * @param {string} sessionId
+ * @param {typeof globalThis.fetch} [fetchImpl]
+ * @param {boolean} [isDomainContext]
+ * @param {string | null} [stripeEventAccountId]
+ */
 async function safelyFinalizeSession(
 	sessionId,
 	fetchImpl,
@@ -134,6 +140,8 @@ async function safelyFinalizeSession(
  * @param {string} paymentIntentId
  * @param {typeof globalThis.fetch} [fetchImpl]
  * @param {any} [eventObject]
+ * @param {boolean} [isDomainContext]
+ * @param {string | null} [stripeEventAccountId]
  */
 async function safelyFinalizePaymentIntent(
 	paymentIntentId,
@@ -189,6 +197,139 @@ async function safelyFinalizePaymentIntent(
 		console.error('Domain finalize payment intent webhook error', error);
 	}
 	return { donationMatched, merchMatched, merchResult, merchError, domainMatched, domainError };
+}
+
+/**
+ * @param {any} event
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string} errorLogMessage
+ * @returns {Promise<{ matched: boolean, response: Response | null }>}
+ */
+async function runMembershipWebhookStep(event, fetchImpl, errorLogMessage) {
+	try {
+		const membershipResult = await handleMembershipStripeEvent(event, fetchImpl);
+		if (
+			membershipResult?.matched &&
+			membershipResult?.ok === false &&
+			membershipResult?.retryable !== false
+		) {
+			return {
+				matched: false,
+				response: json(
+					{ error: membershipResult.error || 'Webhook processing failed.' },
+					{ status: 500 }
+				)
+			};
+		}
+		return {
+			matched: membershipResult?.ok === true && membershipResult?.matched === true,
+			response: null
+		};
+	} catch (error) {
+		console.error(errorLogMessage, {
+			id: event.id,
+			type: event.type,
+			account: event.account || null,
+			message: error?.message || 'Unknown error'
+		});
+		return {
+			matched: false,
+			response: json({ error: 'Webhook processing failed.' }, { status: 500 })
+		};
+	}
+}
+
+/**
+ * @param {any} event
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {{
+ * 	finalize: (params: {
+ * 		objectId: string;
+ * 		eventObject: any;
+ * 		isDomainContext: boolean;
+ * 		stripeEventAccountId: string | null;
+ * 	}) => Promise<{
+ * 		donationMatched: boolean;
+ * 		merchMatched: boolean;
+ * 		merchResult: any;
+ * 		merchError: any;
+ * 		domainMatched: boolean;
+ * 		domainError: any;
+ * 	}>;
+ * 	membershipErrorMessage: string;
+ * 	unmatchedWarningMessage: string;
+ * 	unmatchedIdKey: 'sessionId' | 'paymentIntentId';
+ * }} options
+ * @returns {Promise<Response | null>}
+ */
+async function coordinateFinalizationEvent(
+	event,
+	fetchImpl,
+	{ finalize, membershipErrorMessage, unmatchedWarningMessage, unmatchedIdKey }
+) {
+	const eventObject = event?.data?.object;
+	const objectId = eventObject?.id;
+	if (!objectId) return null;
+
+	const metadataContext = String(eventObject?.metadata?.context || '')
+		.trim()
+		.toLowerCase();
+	const isMerchContext = metadataContext === 'merch_order';
+	const isDomainContext = metadataContext === 'group_site_domain_order';
+	const matchResult = await finalize({
+		objectId,
+		eventObject,
+		isDomainContext,
+		stripeEventAccountId: event?.account || null
+	});
+	const membershipStep = await runMembershipWebhookStep(event, fetchImpl, membershipErrorMessage);
+	if (membershipStep.response) return membershipStep.response;
+	const membershipMatched = membershipStep.matched;
+
+	const otherMatched =
+		matchResult.donationMatched || matchResult.domainMatched || membershipMatched;
+	if (
+		Number(/** @type {any} */ (matchResult.merchError)?.status) === 503 &&
+		(isMerchContext || !otherMatched)
+	) {
+		return json(
+			{
+				error:
+					matchResult.merchError?.message ||
+					'Durable merch checkout or refund coordination is unavailable.'
+			},
+			{ status: 503 }
+		);
+	}
+	const merchRetry = evaluateMerchWebhookRetry(matchResult.merchResult, matchResult.merchError, {
+		isMerchContext,
+		otherMatched
+	});
+	if (merchRetry.retry) {
+		return json({ error: merchRetry.error }, { status: 500 });
+	}
+
+	if (
+		matchResult.domainError &&
+		(isDomainContext ||
+			(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
+	) {
+		throw matchResult.domainError;
+	}
+
+	if (
+		!matchResult.donationMatched &&
+		!matchResult.merchMatched &&
+		!matchResult.domainMatched &&
+		!membershipMatched
+	) {
+		console.warn(unmatchedWarningMessage, {
+			[unmatchedIdKey]: objectId,
+			eventType: event.type
+		});
+	}
+
+	return null;
 }
 
 export const POST = async (requestEvent) => {
@@ -266,91 +407,14 @@ export const POST = async (requestEvent) => {
 			event.type === 'checkout.session.async_payment_succeeded' ||
 			event.type === 'checkout.session.expired'
 		) {
-			const sessionObj = event?.data?.object;
-			const sessionId = sessionObj?.id;
-			if (sessionId) {
-				const metadataContext = String(sessionObj?.metadata?.context || '')
-					.trim()
-					.toLowerCase();
-				const isMerchContext = metadataContext === 'merch_order';
-				const isDomainSession = metadataContext === 'group_site_domain_order';
-				const matchResult = await safelyFinalizeSession(
-					sessionId,
-					fetch,
-					isDomainSession,
-					event?.account || null
-				);
-				let membershipMatched = false;
-				try {
-					const membershipResult = await handleMembershipStripeEvent(event, fetch);
-					if (
-						membershipResult?.matched &&
-						membershipResult?.ok === false &&
-						membershipResult?.retryable !== false
-					) {
-						return json(
-							{ error: membershipResult.error || 'Webhook processing failed.' },
-							{ status: 500 }
-						);
-					}
-					membershipMatched = membershipResult?.ok === true && membershipResult?.matched === true;
-				} catch (error) {
-					console.error('Membership checkout webhook error', {
-						id: event.id,
-						type: event.type,
-						account: event.account || null,
-						message: error?.message || 'Unknown error'
-					});
-					return json({ error: 'Webhook processing failed.' }, { status: 500 });
-				}
-
-				const otherMatched =
-					matchResult.donationMatched || matchResult.domainMatched || membershipMatched;
-				if (
-					Number(/** @type {any} */ (matchResult.merchError)?.status) === 503 &&
-					(isMerchContext || !otherMatched)
-				) {
-					return json(
-						{
-							error:
-								matchResult.merchError?.message ||
-								'Durable merch checkout or refund coordination is unavailable.'
-						},
-						{ status: 503 }
-					);
-				}
-				const merchRetry = evaluateMerchWebhookRetry(
-					matchResult.merchResult,
-					matchResult.merchError,
-					{
-						isMerchContext,
-						otherMatched
-					}
-				);
-				if (merchRetry.retry) {
-					return json({ error: merchRetry.error }, { status: 500 });
-				}
-
-				if (
-					matchResult.domainError &&
-					(isDomainSession ||
-						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
-				) {
-					throw matchResult.domainError;
-				}
-
-				if (
-					!matchResult.donationMatched &&
-					!matchResult.merchMatched &&
-					!matchResult.domainMatched &&
-					!membershipMatched
-				) {
-					console.warn('Stripe webhook session did not match donation or merch records', {
-						sessionId,
-						eventType: event.type
-					});
-				}
-			}
+			const response = await coordinateFinalizationEvent(event, fetch, {
+				finalize: ({ objectId, isDomainContext, stripeEventAccountId }) =>
+					safelyFinalizeSession(objectId, fetch, isDomainContext, stripeEventAccountId),
+				membershipErrorMessage: 'Membership checkout webhook error',
+				unmatchedWarningMessage: 'Stripe webhook session did not match donation or merch records',
+				unmatchedIdKey: 'sessionId'
+			});
+			if (response) return response;
 		}
 
 		if (event.type === 'financial_connections.account.refreshed_transactions') {
@@ -365,92 +429,21 @@ export const POST = async (requestEvent) => {
 			event.type === 'payment_intent.payment_failed' ||
 			event.type === 'payment_intent.canceled'
 		) {
-			const paymentIntentObj = event?.data?.object;
-			const paymentIntentId = paymentIntentObj?.id;
-			if (paymentIntentId) {
-				const metadataContext = String(paymentIntentObj?.metadata?.context || '')
-					.trim()
-					.toLowerCase();
-				const isMerchContext = metadataContext === 'merch_order';
-				const isDomainIntent = metadataContext === 'group_site_domain_order';
-				const matchResult = await safelyFinalizePaymentIntent(
-					paymentIntentId,
-					fetch,
-					paymentIntentObj,
-					isDomainIntent,
-					event?.account || null
-				);
-				let membershipMatched = false;
-				try {
-					const membershipResult = await handleMembershipStripeEvent(event, fetch);
-					if (
-						membershipResult?.matched &&
-						membershipResult?.ok === false &&
-						membershipResult?.retryable !== false
-					) {
-						return json(
-							{ error: membershipResult.error || 'Webhook processing failed.' },
-							{ status: 500 }
-						);
-					}
-					membershipMatched = membershipResult?.ok === true && membershipResult?.matched === true;
-				} catch (error) {
-					console.error('Membership payment intent webhook error', {
-						id: event.id,
-						type: event.type,
-						account: event.account || null,
-						message: error?.message || 'Unknown error'
-					});
-					return json({ error: 'Webhook processing failed.' }, { status: 500 });
-				}
-
-				const otherMatched =
-					matchResult.donationMatched || matchResult.domainMatched || membershipMatched;
-				if (
-					Number(/** @type {any} */ (matchResult.merchError)?.status) === 503 &&
-					(isMerchContext || !otherMatched)
-				) {
-					return json(
-						{
-							error:
-								matchResult.merchError?.message ||
-								'Durable merch checkout or refund coordination is unavailable.'
-						},
-						{ status: 503 }
-					);
-				}
-				const merchRetry = evaluateMerchWebhookRetry(
-					matchResult.merchResult,
-					matchResult.merchError,
-					{
-						isMerchContext,
-						otherMatched
-					}
-				);
-				if (merchRetry.retry) {
-					return json({ error: merchRetry.error }, { status: 500 });
-				}
-
-				if (
-					matchResult.domainError &&
-					(isDomainIntent ||
-						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
-				) {
-					throw matchResult.domainError;
-				}
-
-				if (
-					!matchResult.donationMatched &&
-					!matchResult.merchMatched &&
-					!matchResult.domainMatched &&
-					!membershipMatched
-				) {
-					console.warn('Stripe webhook payment intent did not match donation or merch records', {
-						paymentIntentId,
-						eventType: event.type
-					});
-				}
-			}
+			const response = await coordinateFinalizationEvent(event, fetch, {
+				finalize: ({ objectId, eventObject, isDomainContext, stripeEventAccountId }) =>
+					safelyFinalizePaymentIntent(
+						objectId,
+						fetch,
+						eventObject,
+						isDomainContext,
+						stripeEventAccountId
+					),
+				membershipErrorMessage: 'Membership payment intent webhook error',
+				unmatchedWarningMessage:
+					'Stripe webhook payment intent did not match donation or merch records',
+				unmatchedIdKey: 'paymentIntentId'
+			});
+			if (response) return response;
 		}
 
 		if (merchRefundEventTypes.has(event.type)) {
@@ -497,29 +490,14 @@ export const POST = async (requestEvent) => {
 			event.type === 'customer.subscription.updated' ||
 			event.type === 'customer.subscription.deleted'
 		) {
-			try {
-				// For customer.subscription.deleted, handleMembershipStripeEvent idempotently
-				// clears group_membership_billing.stripe_subscription_id when it matches the stored id.
-				const membershipResult = await handleMembershipStripeEvent(event, fetch);
-				if (
-					membershipResult?.matched &&
-					membershipResult?.ok === false &&
-					membershipResult?.retryable !== false
-				) {
-					return json(
-						{ error: membershipResult.error || 'Webhook processing failed.' },
-						{ status: 500 }
-					);
-				}
-			} catch (error) {
-				console.error('Membership invoice/subscription webhook error', {
-					id: event.id,
-					type: event.type,
-					account: event.account || null,
-					message: error?.message || 'Unknown error'
-				});
-				return json({ error: 'Webhook processing failed.' }, { status: 500 });
-			}
+			// For customer.subscription.deleted, handleMembershipStripeEvent idempotently
+			// clears group_membership_billing.stripe_subscription_id when it matches the stored id.
+			const membershipStep = await runMembershipWebhookStep(
+				event,
+				fetch,
+				'Membership invoice/subscription webhook error'
+			);
+			if (membershipStep.response) return membershipStep.response;
 		}
 
 		if (
