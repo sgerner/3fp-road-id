@@ -54,6 +54,7 @@
 	import IconLogOut from '@lucide/svelte/icons/log-out';
 	import IconUserCircle2 from '@lucide/svelte/icons/circle-user-round';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
+	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconMoon from '@lucide/svelte/icons/moon';
 	import IconSun from '@lucide/svelte/icons/sun';
@@ -116,6 +117,7 @@
 		loginIntent?.sourcePath === page.url.pathname ? loginIntent : null
 	);
 	let showUserMenu = $state(false);
+	let showThemePicker = $state(false);
 	let userMenuFocusIndex = $state(0);
 	let email = $state('');
 	let mobileLoginBusy = $state(false);
@@ -134,6 +136,10 @@
 	let userMenuBtnEl = $state(null);
 	/** @type {any} */
 	let userMenuEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let themePickerBtnEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let themePickerGroupEl = $state(null);
 	/** @type {any} */
 	let mobileMenuBtnEl = $state(null);
 	/** @type {any} */
@@ -143,6 +149,9 @@
 	let loginContainerEl = $state(null);
 	let theme = $state(defaultTheme);
 	let colorMode = $state(defaultColorMode);
+	const activeThemeLabel = $derived(
+		themeOptions.find((option) => option.value === theme)?.label ?? '3FP'
+	);
 	/** @type {any} */
 	let supabaseClient = null;
 	/** @type {any} */
@@ -266,14 +275,22 @@
 		return Array.from(userMenuEl?.querySelectorAll('[role^="menuitem"]') || []);
 	}
 
-	function focusUserMenuItem(targetIndex, shouldScroll = true) {
+	function syncUserMenuTabIndices(targetIndex = userMenuFocusIndex) {
 		const items = getUserMenuItems();
-		if (!items.length) return;
+		if (!items.length) return -1;
 		const nextIndex = ((targetIndex % items.length) + items.length) % items.length;
 		userMenuFocusIndex = nextIndex;
 		items.forEach((item, idx) => {
 			item.setAttribute('tabindex', idx === nextIndex ? '0' : '-1');
 		});
+		return nextIndex;
+	}
+
+	function focusUserMenuItem(targetIndex, shouldScroll = true) {
+		const items = getUserMenuItems();
+		if (!items.length) return;
+		const nextIndex = syncUserMenuTabIndices(targetIndex);
+		if (nextIndex === -1) return;
 		const activeItem = items[nextIndex];
 		activeItem?.focus();
 		if (shouldScroll) {
@@ -281,14 +298,22 @@
 		}
 	}
 
+	function toggleThemePicker() {
+		showThemePicker = !showThemePicker;
+		void tick().then(() => {
+			if (!showUserMenu || !themePickerBtnEl?.isConnected) return;
+			const idx = getUserMenuItems().indexOf(themePickerBtnEl);
+			if (idx !== -1) {
+				syncUserMenuTabIndices(idx);
+			}
+		});
+	}
+
 	function onUserMenuTriggerKeydown(event) {
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		event.preventDefault();
 		event.stopPropagation();
-		const targetIndex =
-			event.key === 'ArrowDown'
-				? 0
-				: themeOptions.length + (canManageSms ? 6 : 5) + visibleClaimedCodes.length;
+		const targetIndex = event.key === 'ArrowDown' ? 0 : -1;
 		userMenuFocusIndex = targetIndex;
 		if (showUserMenu) {
 			focusUserMenuItem(targetIndex);
@@ -303,12 +328,15 @@
 		if (!item) return;
 		const idx = getUserMenuItems().indexOf(item);
 		if (idx !== -1) {
-			userMenuFocusIndex = idx;
+			syncUserMenuTabIndices(idx);
 		}
 	}
 
 	$effect(() => {
-		if (!showUserMenu) return;
+		if (!showUserMenu) {
+			showThemePicker = false;
+			return;
+		}
 		let cancelled = false;
 		void tick().then(() => {
 			if (cancelled) return;
@@ -950,6 +978,19 @@
 			if (!showUserMenu || e.defaultPrevented) return;
 			if (e.key === 'Escape') {
 				e.preventDefault();
+				if (showThemePicker && themePickerGroupEl?.contains(document.activeElement)) {
+					showThemePicker = false;
+					void tick().then(() => {
+						if (!showUserMenu || !themePickerBtnEl?.isConnected) return;
+						const idx = getUserMenuItems().indexOf(themePickerBtnEl);
+						if (idx !== -1) {
+							focusUserMenuItem(idx, false);
+						} else {
+							themePickerBtnEl.focus();
+						}
+					});
+					return;
+				}
 				showUserMenu = false;
 				if (userMenuBtnEl?.isConnected && userMenuBtnEl.getClientRects().length) {
 					userMenuBtnEl.focus();
@@ -1369,53 +1410,11 @@
 										tabindex="-1"
 										onfocusin={onUserMenuFocusIn}
 									>
-										<button
-											type="button"
-											class="profile-menu-item w-full justify-between"
-											role="menuitemcheckbox"
-											aria-checked={colorMode === 'light'}
-											tabindex={userMenuFocusIndex === 0 ? 0 : -1}
-											onclick={toggleColorMode}
-										>
-											<span class="flex items-center gap-2">
-												<IconSun class="h-4 w-4 shrink-0" aria-hidden="true" />
-												<span>Light mode</span>
-											</span>
-											{#if colorMode === 'light'}
-												<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
-											{/if}
-										</button>
-										<div class="border-surface-500/15 my-1 border-t" role="separator"></div>
-										<div role="group" aria-labelledby="profile-menu-theme-label">
-											<div
-												id="profile-menu-theme-label"
-												role="presentation"
-												class="text-surface-700-300 px-2.5 py-1 text-xs font-semibold"
-											>
-												Color theme
-											</div>
-											{#each themeOptions as option, idx}
-												<button
-													type="button"
-													class="profile-menu-item w-full justify-between"
-													role="menuitemradio"
-													aria-checked={theme === option.value}
-													tabindex={userMenuFocusIndex === idx + 1 ? 0 : -1}
-													onclick={() => applyTheme(option.value)}
-												>
-													<span>{option.label}</span>
-													{#if theme === option.value}
-														<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
-													{/if}
-												</button>
-											{/each}
-										</div>
-										<div class="border-surface-500/15 my-1 border-t" role="separator"></div>
 										<a
 											href="/profile"
 											class="profile-menu-item"
 											role="menuitem"
-											tabindex={userMenuFocusIndex === themeOptions.length + 1 ? 0 : -1}
+											tabindex="0"
 											onclick={() => (showUserMenu = false)}
 										>
 											<IconUserCircle2 class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1425,7 +1424,7 @@
 											href="/profile#road-id"
 											class="profile-menu-item"
 											role="menuitem"
-											tabindex={userMenuFocusIndex === themeOptions.length + 2 ? 0 : -1}
+											tabindex="-1"
 											onclick={() => {
 												showUserMenu = false;
 												if (page.url.pathname === '/profile' && typeof document !== 'undefined') {
@@ -1438,14 +1437,12 @@
 											<IconContact class="h-4 w-4 shrink-0" aria-hidden="true" />
 											Emergency ID
 										</a>
-										{#each visibleClaimedCodes as braceletCode, braceletIdx (braceletCode)}
+										{#each visibleClaimedCodes as braceletCode (braceletCode)}
 											<a
 												href={`/roadid/${encodeURIComponent(braceletCode)}`}
 												class="profile-menu-item text-xs"
 												role="menuitem"
-												tabindex={userMenuFocusIndex === themeOptions.length + 3 + braceletIdx
-													? 0
-													: -1}
+												tabindex="-1"
 												onclick={() => (showUserMenu = false)}
 											>
 												<IconContact class="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
@@ -1456,10 +1453,7 @@
 											href={myGroupsMenuHref}
 											class="profile-menu-item"
 											role="menuitem"
-											tabindex={userMenuFocusIndex ===
-											themeOptions.length + 3 + visibleClaimedCodes.length
-												? 0
-												: -1}
+											tabindex="-1"
 											onclick={() => (showUserMenu = false)}
 										>
 											<IconUsers class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1469,10 +1463,7 @@
 											href="/volunteer/shifts"
 											class="profile-menu-item"
 											role="menuitem"
-											tabindex={userMenuFocusIndex ===
-											themeOptions.length + 4 + visibleClaimedCodes.length
-												? 0
-												: -1}
+											tabindex="-1"
 											onclick={() => (showUserMenu = false)}
 										>
 											<IconHandHeart class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1483,10 +1474,7 @@
 												href="/messages"
 												class="profile-menu-item"
 												role="menuitem"
-												tabindex={userMenuFocusIndex ===
-												themeOptions.length + 5 + visibleClaimedCodes.length
-													? 0
-													: -1}
+												tabindex="-1"
 												onclick={() => (showUserMenu = false)}
 											>
 												<IconMessageCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1496,13 +1484,71 @@
 										<div class="border-surface-500/15 my-1 border-t" role="separator"></div>
 										<button
 											type="button"
+											class="profile-menu-item w-full justify-between"
+											role="menuitemcheckbox"
+											aria-checked={colorMode === 'light'}
+											tabindex="-1"
+											onclick={toggleColorMode}
+										>
+											<span class="flex items-center gap-2">
+												<IconSun class="h-4 w-4 shrink-0" aria-hidden="true" />
+												<span>Light mode</span>
+											</span>
+											{#if colorMode === 'light'}
+												<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
+											{/if}
+										</button>
+										<button
+											type="button"
+											class="profile-menu-item w-full justify-between"
+											role="menuitem"
+											aria-expanded={showThemePicker}
+											aria-controls="profile-menu-theme-list"
+											tabindex="-1"
+											bind:this={themePickerBtnEl}
+											onclick={toggleThemePicker}
+										>
+											<span id="profile-menu-theme-label">Color theme</span>
+											<span class="flex items-center gap-1 text-xs opacity-80">
+												<span class="text-primary-600-400 font-semibold">{activeThemeLabel}</span>
+												<IconChevronRight
+													class={`h-4 w-4 shrink-0 transition-transform ${showThemePicker ? 'rotate-90' : ''}`}
+													aria-hidden="true"
+												/>
+											</span>
+										</button>
+										{#if showThemePicker}
+											<div
+												id="profile-menu-theme-list"
+												bind:this={themePickerGroupEl}
+												role="group"
+												aria-labelledby="profile-menu-theme-label"
+												class="border-surface-500/15 mt-0.5 ml-2 space-y-0.5 border-l pl-1.5"
+											>
+												{#each themeOptions as option}
+													<button
+														type="button"
+														class="profile-menu-item w-full justify-between"
+														role="menuitemradio"
+														aria-checked={theme === option.value}
+														tabindex="-1"
+														onclick={() => applyTheme(option.value)}
+													>
+														<span>{option.label}</span>
+														{#if theme === option.value}
+															<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
+														{/if}
+													</button>
+												{/each}
+											</div>
+										{/if}
+										<div class="border-surface-500/15 my-1 border-t" role="separator"></div>
+										<button
+											type="button"
 											class="profile-menu-item w-full"
 											onclick={doLogout}
 											role="menuitem"
-											tabindex={userMenuFocusIndex ===
-											themeOptions.length + (canManageSms ? 6 : 5) + visibleClaimedCodes.length
-												? 0
-												: -1}
+											tabindex="-1"
 										>
 											<IconLogOut class="h-4 w-4 shrink-0" aria-hidden="true" />
 											Log out

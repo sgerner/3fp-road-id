@@ -26,6 +26,7 @@
 		heading = 'Media Library',
 		description = '',
 		allowUpload = true,
+		embedded = false,
 		onInsertSnippet = null,
 		onInsertMedia = null,
 		onAssetsUploaded = null,
@@ -51,6 +52,7 @@
 	let insertedAssetId = $state('');
 	let copiedNotice = $state('');
 	let previewAssetId = $state('');
+	let pendingAltFocusAssetKey = $state('');
 	/** @type {HTMLDialogElement | null} */
 	let previewDialog = $state(null);
 	/** @type {HTMLElement | null} */
@@ -144,7 +146,13 @@
 			null
 	);
 	$effect(() => {
-		if (previewAsset && previewDialog && !previewDialog.open) previewDialog.showModal();
+		if (previewAsset && previewDialog && !previewDialog.open) {
+			previewDialog.showModal();
+		}
+		if (previewAsset && previewDialog?.open && pendingAltFocusAssetKey === previewAsset.assetKey) {
+			pendingAltFocusAssetKey = '';
+			focusAltInput(previewAsset);
+		}
 	});
 
 	/**
@@ -152,12 +160,14 @@
 	 * @param {MouseEvent} event
 	 */
 	function openAssetPreview(item, event) {
+		error = '';
 		lastPreviewTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		previewAssetId = item.assetKey;
 	}
 
 	function handlePreviewClose() {
 		previewAssetId = '';
+		pendingAltFocusAssetKey = '';
 		const trigger = lastPreviewTrigger;
 		lastPreviewTrigger = null;
 		trigger?.focus?.();
@@ -217,11 +227,7 @@
 
 	function focusAltInput(item) {
 		if (typeof document === 'undefined' || !item?.assetKey) return;
-		const dialogOpen = previewDialog?.open && previewAsset?.assetKey === item.assetKey;
-		const targetId = dialogOpen
-			? `dialog-alt-input-${item.assetKey}`
-			: `card-alt-input-${item.assetKey}`;
-		document.getElementById(targetId)?.focus();
+		document.getElementById(`dialog-alt-input-${item.assetKey}`)?.focus();
 	}
 
 	async function persistAssetAlt(item, overrides = {}) {
@@ -309,13 +315,26 @@
 		}
 	}
 
-	function requireReadySnippet(item) {
+	/**
+	 * @param {any} item
+	 * @param {MouseEvent | null} [event]
+	 */
+	function requireReadySnippet(item, event = null) {
 		const snippet = buildSnippet(item);
 		if (snippet) return snippet;
 		if (item?.isImage) {
 			error = `Add descriptive alt text for ${item.fileName} (not a filename) or mark it decorative before inserting.`;
 			statusNotice = error;
-			focusAltInput(item);
+			const dialogOpenForItem = previewDialog?.open && previewAsset?.assetKey === item.assetKey;
+			if (dialogOpenForItem) {
+				focusAltInput(item);
+			} else {
+				if (event?.currentTarget instanceof HTMLElement) {
+					lastPreviewTrigger = event.currentTarget;
+				}
+				pendingAltFocusAssetKey = item.assetKey;
+				previewAssetId = item.assetKey;
+			}
 		}
 		return '';
 	}
@@ -337,9 +356,13 @@
 		}
 	}
 
-	async function insertSnippet(item) {
-		const snippet = requireReadySnippet(item);
-		if (!snippet) return;
+	/**
+	 * @param {any} item
+	 * @param {MouseEvent | null} [event]
+	 */
+	async function insertSnippet(item, event = null) {
+		const snippet = requireReadySnippet(item, event);
+		if (!snippet) return false;
 		error = '';
 		void persistAssetAlt(item);
 
@@ -359,10 +382,18 @@
 			copiedAssetId = '';
 			copiedNotice = `${item.fileName} inserted into the article.`;
 			statusNotice = copiedNotice;
-			return;
+			return true;
 		}
 
 		await copySnippet(item);
+		return false;
+	}
+
+	async function insertFromPreview(item) {
+		const inserted = await insertSnippet(item);
+		if (inserted) {
+			previewDialog?.close();
+		}
 	}
 
 	/**
@@ -442,10 +473,16 @@
 	}
 </script>
 
-<section class="border-surface-700 bg-surface-900 min-w-0 space-y-4 border-2 p-4 sm:p-5">
+<section
+	class={embedded
+		? 'min-w-0 space-y-4'
+		: 'border-surface-700 bg-surface-900 min-w-0 space-y-4 border-2 p-4 sm:p-5'}
+>
 	<div class="flex min-w-0 flex-wrap items-start justify-between gap-4">
 		<div class="min-w-0 space-y-1">
-			<p class="text-primary-500 m-0 text-xs font-black tracking-[0.2em] uppercase">{heading}</p>
+			{#if !embedded && heading}
+				<p class="text-primary-500 m-0 text-xs font-black tracking-[0.2em] uppercase">{heading}</p>
+			{/if}
 			<p class="text-surface-300 m-0 min-w-0 text-sm wrap-anywhere">
 				{description ||
 					'Select files to upload immediately, review image alt text, and insert media into the article.'}
@@ -614,86 +651,24 @@
 							</div>
 
 							{#if item.isImage}
-								<div class="border-surface-700 bg-surface-900 min-w-0 space-y-2 border p-3">
-									<div class="flex min-w-0 items-center justify-between gap-2">
-										<label
-											class="text-xs font-bold tracking-wide uppercase"
-											for={`card-alt-input-${item.assetKey}`}
-										>
-											Alt text
-										</label>
-										<span class="text-surface-400 text-[11px] tabular-nums">
-											{item.isDecorative ? 0 : item.altText.length}/{LEARN_ALT_TEXT_MAX_LENGTH}
-										</span>
-									</div>
-									<input
-										id={`card-alt-input-${item.assetKey}`}
-										class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-9 w-full min-w-0 border px-2.5 text-xs disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-										type="text"
-										maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
-										disabled={item.isDecorative}
-										value={item.isDecorative ? '' : item.altText}
-										placeholder={item.isDecorative
-											? 'Decorative image — empty alt="" will be inserted'
-											: 'Describe key visual details or poster text…'}
-										oninput={(event) => {
-											updateAssetOverride(item.assetKey, {
-												altText: event.currentTarget.value,
-												altGenerated: false
-											});
-										}}
-										onblur={() => {
-											void persistAssetAlt(item);
-										}}
-									/>
-									<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5">
-										<label
-											class="flex min-w-0 cursor-pointer items-center gap-2 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-										>
-											<input
-												type="checkbox"
-												class="checkbox accent-secondary-500 shrink-0"
-												checked={item.isDecorative}
-												onchange={(event) => {
-													const checked = event.currentTarget.checked;
-													updateAssetOverride(item.assetKey, { isDecorative: checked });
-													void persistAssetAlt(item, { isDecorative: checked });
-												}}
-											/>
-											<span class="min-w-0">Decorative image (<code>alt=""</code>)</span>
-										</label>
-										<button
-											type="button"
-											class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold uppercase transition disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-											disabled={item.draftingAlt || item.isDecorative}
-											onclick={() => draftAssetAlt(item)}
-										>
-											{#if item.draftingAlt}
-												<IconLoader
-													class="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
-													aria-hidden="true"
-												/>
-												<span
-													>Drafting…<span class="sr-only">, alt text for {item.fileName}</span
-													></span
-												>
-											{:else}
-												<IconSparkles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-												<span
-													>Draft with AI<span class="sr-only">, alt text for {item.fileName}</span
-													></span
-												>
-											{/if}
-										</button>
-									</div>
-								</div>
+								{#if item.isDecorative}
+									<p class="text-surface-400 m-0 min-w-0 truncate text-xs">Decorative image</p>
+								{:else if item.altText}
+									<p class="text-surface-300 m-0 min-w-0 truncate text-xs" title={item.altText}>
+										{item.altText}
+									</p>
+								{:else}
+									<p class="text-primary-500 m-0 min-w-0 truncate text-xs font-semibold">
+										Alt text needed
+									</p>
+								{/if}
 							{/if}
 
 							<div class="flex min-w-0 flex-wrap gap-2">
 								<button
 									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									type="button"
-									onclick={() => insertSnippet(item)}
+									onclick={(event) => insertSnippet(item, event)}
 								>
 									{#if insertedAssetId === item.assetKey}
 										<IconCheck class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -831,6 +806,23 @@
 					</p>
 				{/if}
 
+				{#if error}
+					<p
+						class="bg-tertiary-500 text-surface-950 m-0 mt-4 min-w-0 px-3 py-2 text-sm font-bold wrap-anywhere"
+						role="alert"
+					>
+						{error}
+					</p>
+				{:else if statusNotice && !copiedNotice}
+					<p
+						class="border-primary-500 bg-surface-900 text-surface-200 m-0 mt-4 min-w-0 border-l-4 px-3 py-2 text-xs font-medium wrap-anywhere"
+						role="status"
+						aria-live="polite"
+					>
+						{statusNotice}
+					</p>
+				{/if}
+
 				{#if previewAsset.isImage}
 					<div class="border-surface-700 bg-surface-900 mt-4 min-w-0 space-y-2 border-2 p-4">
 						<div class="flex min-w-0 items-center justify-between gap-2">
@@ -857,6 +849,7 @@
 								? 'Decorative image — empty alt="" will be inserted'
 								: 'Describe key visual details or poster text…'}
 							oninput={(event) => {
+								error = '';
 								updateAssetOverride(previewAsset.assetKey, {
 									altText: event.currentTarget.value,
 									altGenerated: false
@@ -875,6 +868,7 @@
 									class="checkbox accent-secondary-500 shrink-0"
 									checked={previewAsset.isDecorative}
 									onchange={(event) => {
+										error = '';
 										const checked = event.currentTarget.checked;
 										updateAssetOverride(previewAsset.assetKey, { isDecorative: checked });
 										void persistAssetAlt(previewAsset, { isDecorative: checked });
@@ -919,9 +913,20 @@
 							: '')}></textarea>
 			</div>
 
-			<div class="border-surface-800 flex min-w-0 flex-wrap gap-2 border-t-2 p-5">
+			<div
+				class="border-surface-800 flex min-w-0 flex-wrap items-center justify-end gap-2 border-t-2 p-5"
+			>
+				<a
+					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					href={previewAsset.url}
+					target="_blank"
+					rel="noreferrer"
+				>
+					<IconExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Open file<span class="sr-only">, {previewAsset.fileName}</span></span>
+				</a>
 				<button
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-10 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					onclick={() => copySnippet(previewAsset)}
 				>
@@ -933,15 +938,14 @@
 						<span>Copy markdown<span class="sr-only">, for {previewAsset.fileName}</span></span>
 					{/if}
 				</button>
-				<a
-					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-					href={previewAsset.url}
-					target="_blank"
-					rel="noreferrer"
+				<button
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-10 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					type="button"
+					onclick={() => insertFromPreview(previewAsset)}
 				>
-					<IconExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>Open file<span class="sr-only">, {previewAsset.fileName}</span></span>
-				</a>
+					<IconFileImage class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Insert<span class="sr-only">, {previewAsset.fileName} into article</span></span>
+				</button>
 			</div>
 		</div>
 	</dialog>

@@ -1,3 +1,4 @@
+import { GROUP_SOCIAL_LINK_KEYS } from '../groups/socialLinks.js';
 import { safeHttpUrl, safeNavigationUrl } from '../security/urls.js';
 import { GROUP_SITE_BLOCK_TYPES, hasGroupSiteBlock } from './blocks.js';
 import { isHostMountedMicrosite, RESERVED_MICROSITE_SLUGS } from './host.js';
@@ -7,20 +8,6 @@ import {
 	isThreeFeetPleaseLegacyUrl,
 	mapThreeFeetPleaseLegacyUrl
 } from './threeFeetPlease.js';
-
-const SOCIAL_LINK_KEYS = Object.freeze([
-	'instagram',
-	'facebook',
-	'x',
-	'youtube',
-	'linkedin',
-	'threads',
-	'mastodon',
-	'tiktok',
-	'strava',
-	'bluesky',
-	'discord'
-]);
 
 const MICROSITE_BUILTIN_CHILD_PATHS = new Set(['/join', '/updates', '/assets', '/gallery']);
 const DEFAULT_ORIGIN = 'https://3fp.org';
@@ -85,7 +72,7 @@ function extractFallbackContactLinks(
 	}
 
 	const socialObj = g.social_links && typeof g.social_links === 'object' ? g.social_links : {};
-	for (const key of SOCIAL_LINK_KEYS) {
+	for (const key of GROUP_SOCIAL_LINK_KEYS) {
 		const rawValue = socialObj[key];
 		if (typeof rawValue !== 'string' || !rawValue.trim()) continue;
 		const href = safeNavigationUrl(rawValue);

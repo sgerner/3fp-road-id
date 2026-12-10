@@ -806,6 +806,25 @@
 		background: color-mix(in oklab, var(--color-primary-500) 5%, var(--color-surface-50));
 	}
 
+	.resource-row.file-row {
+		flex-direction: column;
+	}
+
+	.resource-row.file-row > div {
+		width: 100%;
+	}
+
+	@media (min-width: 640px) {
+		.resource-row.file-row {
+			flex-direction: row;
+			align-items: center;
+		}
+
+		.resource-row.file-row > div {
+			width: auto;
+		}
+	}
+
 	:global([data-color-mode='dark']) .link-row {
 		background: color-mix(in oklab, var(--color-secondary-500) 10%, var(--color-surface-900));
 	}
@@ -840,6 +859,12 @@
 	}
 
 	.cross-panel-link {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
+		max-width: 100%;
+		padding: 0.5rem 0.75rem;
 		color: var(--color-primary-700, var(--color-primary-600));
 		text-decoration-color: color-mix(in oklab, var(--color-primary-500) 45%, transparent);
 	}

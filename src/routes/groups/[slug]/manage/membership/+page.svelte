@@ -1,7 +1,8 @@
 <script>
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { beforeNavigate, replaceState } from '$app/navigation';
+	import { guardUnsavedNavigation } from '#lib/client/navigation';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconPlus from '@lucide/svelte/icons/plus';
@@ -479,6 +480,24 @@
 				priceDrafts: tierPriceDrafts
 			}) !== savedSetupSnapshot
 	);
+
+	beforeNavigate((navigation) => {
+		guardUnsavedNavigation(navigation, {
+			shouldWarn: isProgramDirty && !savingProgram && !busy,
+			message: 'Leave Membership Studio without saving your changes?'
+		});
+	});
+
+	onMount(() => {
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!isProgramDirty || savingProgram || busy) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
+	});
 	/** @type {any} */
 	const pendingApplications = $derived(
 		applications.filter((a) => ['submitted', 'under_review', 'payment_pending'].includes(a.status))

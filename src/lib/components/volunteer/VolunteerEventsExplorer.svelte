@@ -705,7 +705,7 @@
 					<div class="flex justify-end">
 						<button
 							type="button"
-							class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
+							class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center border-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							onclick={clearVolunteerFilters}
 						>
 							Clear filters
