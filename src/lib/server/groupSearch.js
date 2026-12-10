@@ -45,7 +45,9 @@ const SEARCH_SYNONYM_GROUPS = [
 		'team',
 		'teams',
 		'coalition',
-		'alliance'
+		'coalitions',
+		'alliance',
+		'alliances'
 	],
 	[
 		'advocacy',
@@ -57,7 +59,9 @@ const SEARCH_SYNONYM_GROUPS = [
 		'campaign',
 		'campaigns',
 		'coalition',
-		'nonprofit'
+		'coalitions',
+		'nonprofit',
+		'nonprofits'
 	],
 	['mountain', 'mtb', 'trail', 'trails', 'singletrack'],
 	['commute', 'commuter', 'commuters', 'commuting', 'transportation', 'transit'],
@@ -67,7 +71,20 @@ const SEARCH_SYNONYM_GROUPS = [
 	['social', 'casual', 'recreational', 'cruiser'],
 	['women', 'womens', 'femme'],
 	['youth', 'kids', 'family', 'families', 'junior', 'juniors'],
-	['coop', 'cooperative', 'collective', 'workshop'],
+	[
+		'coop',
+		'coops',
+		'cooperative',
+		'cooperatives',
+		'collective',
+		'collectives',
+		'workshop',
+		'workshops'
+	],
+	['league', 'leagues'],
+	['association', 'associations'],
+	['chapter', 'chapters'],
+	['organization', 'organizations'],
 	['st', 'saint']
 ];
 
@@ -156,7 +173,20 @@ const AU_STATES = {
 const DEFAULT_POSTAL_RADIUS_MILES = 25;
 const DEFAULT_POSTAL_GEOCODE_TIMEOUT_MS = 1800;
 
-const MAX_TOKEN_VARIANTS = 12;
+const MAX_TOKEN_VARIANTS = 24;
+
+const PROTECTED_NON_PLURAL_TOKENS = new Set([
+	'aires',
+	'angeles',
+	'athens',
+	'brussels',
+	'massachusetts',
+	'naples',
+	'netherlands',
+	'orleans',
+	'philippines',
+	'wales'
+]);
 
 const US_ZIP_RE = US_ZIP_CODE_RE;
 const CA_POSTAL_RE = /^([a-z]\d[a-z])[ -]?(\d[a-z]\d)$/i;
@@ -305,12 +335,37 @@ function formatVariantExpression(variants) {
 	return `(${formatted.join(' | ')})`;
 }
 
+/**
+ * @param {string} token
+ * @returns {string[]}
+ */
+function deriveSingularForms(token) {
+	if (!token || token.length < 4 || !/^[a-z]+$/.test(token)) return [];
+	if (!token.endsWith('s')) return [];
+	if (PROTECTED_NON_PLURAL_TOKENS.has(token)) return [];
+	if (/(?:ss|us|is|as|os|ics)$/.test(token)) return [];
+
+	if (token.length >= 5 && token.endsWith('ies')) {
+		return [`${token.slice(0, -3)}y`];
+	}
+	if (token.length >= 5 && /(?:ch|sh|x|z|ss)es$/.test(token)) {
+		return [token.slice(0, -2)];
+	}
+	return [token.slice(0, -1)];
+}
+
 function expandTokenVariants(token, { country = '' } = {}) {
 	const normalized = normalizeSearchText(token);
 	if (!normalized) return [];
 	const out = new Set([normalized]);
-	for (const synonym of SEARCH_SYNONYMS.get(normalized) || []) {
-		out.add(synonym);
+	const singularForms = deriveSingularForms(normalized);
+	for (const singular of singularForms) {
+		out.add(singular);
+	}
+	for (const lookupTerm of [normalized, ...singularForms]) {
+		for (const synonym of SEARCH_SYNONYMS.get(lookupTerm) || []) {
+			out.add(synonym);
+		}
 	}
 	for (const stateCandidate of expandStateCandidates(country, normalized)) {
 		const normalizedCandidate = normalizeSearchText(stateCandidate);
