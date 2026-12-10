@@ -294,23 +294,21 @@ body::after {
 			light-dark(var(--color-surface-600), var(--color-surface-400))
 		);
 	}
-
-	@media (pointer: coarse) {
-		:is(.app-shell, .microsite-shell)
-			:is(button, a, label):is(.btn, .btn-sm, .btn-icon, .chip, .chip-icon) {
-			min-width: 2.75rem;
-			min-height: 2.75rem;
-		}
-
-		:is(.app-shell, .microsite-shell) summary {
-			min-width: 2.75rem;
-			min-height: 2.75rem;
-			align-content: center;
-		}
-	}
 }
 
 @media (pointer: coarse) {
+	:is(.app-shell, .admin-shell, .microsite-shell, .ride-widget-shell)
+		:is(button, a, label):is(.btn, .btn-sm, .btn-icon, .chip, .chip-icon) {
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+	}
+
+	:is(.app-shell, .admin-shell, .microsite-shell, .ride-widget-shell) summary {
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		align-content: center;
+	}
+
 	:root
 		:is(.app-shell, .admin-shell, .microsite-shell, .ride-widget-shell)
 		:is(
