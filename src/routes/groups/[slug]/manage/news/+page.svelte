@@ -4,8 +4,14 @@
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
+	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { completeFormUpdate, replaceShallowQueryParam } from '#lib/client/navigation.js';
+	import { beforeNavigate } from '$app/navigation';
+	import {
+		completeFormUpdate,
+		guardUnsavedNavigation,
+		replaceShallowQueryParam
+	} from '#lib/client/navigation.js';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 	import GroupNewsEditorForm from '#lib/components/groups/GroupNewsEditorForm.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
@@ -90,6 +96,8 @@
 	/** @type {{ id: string, title: string, slug: string } | null} */
 	let deleteTarget = $state(null);
 	let deletingPost = $state(false);
+	let editorDirty = $state(false);
+	let bypassNextNavigationGuard = false;
 	/** @type {HTMLDialogElement | null} */
 	let deleteDialogEl = $state(null);
 
@@ -174,6 +182,54 @@
 			}
 		};
 	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handlePostSwitchClick(event) {
+		if (editorDirty && !deletingPost) {
+			const cancelled = guardUnsavedNavigation(
+				{
+					shallow: false,
+					cancel: () => event.preventDefault()
+				},
+				{
+					shouldWarn: true,
+					message: 'Discard your unsaved update changes?'
+				}
+			);
+			if (cancelled) {
+				return;
+			}
+			bypassNextNavigationGuard = true;
+			queueMicrotask(() => {
+				bypassNextNavigationGuard = false;
+			});
+		}
+		clientActionResult = null;
+	}
+
+	beforeNavigate((navigation) => {
+		if (bypassNextNavigationGuard) {
+			bypassNextNavigationGuard = false;
+			return;
+		}
+		guardUnsavedNavigation(navigation, {
+			shouldWarn: editorDirty && !deletingPost,
+			message: 'Leave Updates Studio without saving your changes?'
+		});
+	});
+
+	onMount(() => {
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!editorDirty || deletingPost) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
+	});
 </script>
 
 <PageTitle title="Updates Studio" context={data.group?.name || 'Group'} separator=" | " />
@@ -209,9 +265,7 @@
 				<a
 					class="btn-new"
 					href={`/groups/${data.group.slug}/manage/news`}
-					onclick={() => {
-						clientActionResult = null;
-					}}
+					onclick={handlePostSwitchClick}
 				>
 					<IconPlus class="h-4 w-4" />
 					<span>New</span>
@@ -249,9 +303,7 @@
 								<a
 									class="post-card-link"
 									href={`/groups/${data.group.slug}/manage/news?edit=${encodeURIComponent(post.slug)}#update-title-field`}
-									onclick={() => {
-										clientActionResult = null;
-									}}
+									onclick={handlePostSwitchClick}
 								>
 									<div class="post-date">
 										{#if postDateParts}
@@ -365,6 +417,9 @@
 			? `/groups/${data.group.slug}/news?open=${encodeURIComponent(selectedPost.slug)}`
 			: ''}
 		resetHref={`/groups/${data.group.slug}/manage/news`}
+		onDirtyChange={(dirty) => {
+			editorDirty = Boolean(dirty);
+		}}
 		onActionResult={(actionData) => {
 			clientActionResult = actionData ?? null;
 		}}

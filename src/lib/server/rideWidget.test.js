@@ -1049,6 +1049,29 @@ test('matchesRadius, resolveRadiusState, and loadRideWidgetFrameData fail closed
 		['tempe-ride']
 	);
 
+	// US ZIP+4 falls back to `<zip5>, USA` with countryCodes: 'us' when first lookup returns no matches
+	/** @type {Array<{ query: string, opts: any }>} */
+	const zipFallbackCalls = [];
+	const zipFallbackRadius = await resolveRadiusState(
+		normalizeRideWidgetConfig({ near: '85001-1234', radiusMiles: 25 }),
+		{
+			geocode: async (query, opts) => {
+				zipFallbackCalls.push({ query, opts });
+				if (query === '85001-1234') return [];
+				return [{ label: 'Phoenix, AZ 85001, USA', latitude: 33.4484, longitude: -112.074 }];
+			}
+		}
+	);
+	assert.deepEqual(
+		zipFallbackCalls.map(({ query, opts }) => ({ query, countryCodes: opts?.countryCodes })),
+		[
+			{ query: '85001-1234', countryCodes: 'us' },
+			{ query: '85001, USA', countryCodes: 'us' }
+		]
+	);
+	assert.equal(zipFallbackRadius.geocodeUnmatched, false);
+	assert.equal(zipFallbackRadius.center?.label, 'Phoenix, AZ 85001, USA');
+
 	// International / non-ZIP queries geocode globally without restricting countryCodes to 'us'
 	/** @type {Array<{ query: string, opts: any }>} */
 	const intlGeocodeCalls = [];

@@ -7,6 +7,7 @@ import {
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
 } from '../rides/widgetConfig.js';
+import { searchGeocodeWithUsZipScope } from './geocoding.js';
 import { isNonCyclingRideEvent } from './rideReadProjection.js';
 import {
 	RECURRENCE_LOOKUP_BATCH_SIZE,
@@ -423,19 +424,11 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
 		};
 	}
 
-	const isUsZip = /^\d{5}(?:-\d{4})?$/.test(geocodeQuery);
-	let geocodeResults = await geocode(geocodeQuery, {
+	const geocodeResults = await searchGeocodeWithUsZipScope(geocodeQuery, {
 		limit: 1,
 		fetchImpl,
-		...(isUsZip ? { countryCodes: 'us' } : {})
+		geocode
 	}).catch(() => []);
-	if (!geocodeResults.length && isUsZip) {
-		geocodeResults = await geocode(`${geocodeQuery}, USA`, {
-			limit: 1,
-			fetchImpl,
-			countryCodes: 'us'
-		}).catch(() => []);
-	}
 
 	const first = geocodeResults?.[0];
 	if (!first) {

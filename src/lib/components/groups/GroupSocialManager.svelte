@@ -1,6 +1,8 @@
 <script>
 	import { buildMonthGrid } from '#lib/calendar/monthGrid';
 	import { onMount } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
+	import { guardUnsavedNavigation } from '#lib/client/navigation';
 	import { SOCIAL_TONE_OPTIONS as AI_TONE_OPTIONS } from '#lib/ai/socialTones';
 	import { fade, slide } from 'svelte/transition';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
@@ -154,6 +156,7 @@
 	let composerAiAddPageText = $state(false);
 	/** @type {any} */
 	let composerContentLibraryItemId = $state('');
+	let savedComposerSnapshot = $state('');
 	/** @type {any} */
 	let loadingLibrary = $state(false);
 	/** @type {any} */
@@ -198,6 +201,34 @@
 	const composerPreviewExpandedEffective = $derived.by(
 		() => composerPreviewExpanded && composerPreviewHasImage
 	);
+
+	function serializeComposerSnapshot() {
+		return JSON.stringify({
+			caption: String(composerCaption ?? ''),
+			postTarget: normalizePostTarget(composerPostTarget),
+			platforms: Array.isArray(composerPlatforms) ? [...composerPlatforms].sort() : [],
+			media: Array.isArray(composerMedia) ? composerMedia : [],
+			scheduledFor: String(composerScheduledFor ?? ''),
+			aiPrompt: String(composerAiPrompt ?? ''),
+			aiAddPageText: Boolean(composerAiAddPageText),
+			contentLibraryItemId: String(composerContentLibraryItemId ?? ''),
+			queuedMediaCount: Array.isArray(queuedMediaFiles) ? queuedMediaFiles.length : 0
+		});
+	}
+
+	const isComposerDirty = $derived(
+		composerModalOpen &&
+			!composerReadOnly &&
+			Boolean(savedComposerSnapshot) &&
+			serializeComposerSnapshot() !== savedComposerSnapshot
+	);
+
+	beforeNavigate((navigation) => {
+		guardUnsavedNavigation(navigation, {
+			shouldWarn: isComposerDirty && !submittingIntent,
+			message: 'Leave Social Media Studio without saving your post?'
+		});
+	});
 	/** @type {any} */
 	const mobilePreviewOpenEffective = $derived.by(
 		() => mobilePreviewOpen && composerPreviewHasImage
@@ -413,6 +444,14 @@
 		if (canManageSocial) {
 			void loadDashboard();
 		}
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!isComposerDirty || submittingIntent) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
 	});
 
 	$effect(() => {
@@ -609,10 +648,27 @@
 					: nextSchedulableDate();
 			composerScheduledFor = formatLocalDateTimeInput(slotDate);
 		}
+		savedComposerSnapshot = serializeComposerSnapshot();
 		composerModalOpen = true;
 	}
 
-	function closeComposerModal() {
+	/**
+	 * @param {any} [options]
+	 */
+	function closeComposerModal(options = {}) {
+		const force = options?.force === true;
+		if (
+			!force &&
+			isComposerDirty &&
+			!submittingIntent &&
+			typeof window !== 'undefined' &&
+			typeof window.confirm === 'function' &&
+			!window.confirm('Discard your unsaved post changes?')
+		) {
+			return false;
+		}
+		savedComposerSnapshot = '';
+		composerModalOpen = false;
 		if (composerDialog?.open) composerDialog.close();
 		composerReadOnly = false;
 		editingPostId = '';
@@ -623,7 +679,15 @@
 		aiPromptInput = '';
 		aiConversation = [];
 		queuedMediaFiles = [];
-		composerModalOpen = false;
+		return true;
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleComposerDialogCancel(event) {
+		event.preventDefault();
+		closeComposerModal();
 	}
 
 	/**
@@ -648,6 +712,7 @@
 		queuedMediaFiles = [];
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
+		savedComposerSnapshot = '';
 		composerModalOpen = true;
 	}
 
@@ -1696,8 +1761,9 @@
 
 			await refreshPosts();
 			await loadContentLibrary(contentLibraryFilter);
+			savedComposerSnapshot = serializeComposerSnapshot();
 			if (intent !== 'save_draft') {
-				closeComposerModal();
+				closeComposerModal({ force: true });
 			}
 		} catch (error) {
 			showActionError(error?.message || 'Unable to save post.');
@@ -2916,7 +2982,8 @@
 					bind:this={composerDialog}
 					class="composer-dialog"
 					aria-labelledby="social-composer-title"
-					onclose={closeComposerModal}
+					oncancel={handleComposerDialogCancel}
+					onclose={() => closeComposerModal({ force: true })}
 					onclick={(event) => event.target === event.currentTarget && closeComposerModal()}
 				>
 					<div class="composer-panel">

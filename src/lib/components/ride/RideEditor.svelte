@@ -1,6 +1,7 @@
 <script>
+	import { beforeNavigate } from '$app/navigation';
 	import { focusScrollTarget } from '#lib/client/focusTarget';
-	import { navigateAfterMutation } from '#lib/client/navigation';
+	import { guardUnsavedNavigation, navigateAfterMutation } from '#lib/client/navigation';
 	import { watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import {
@@ -718,6 +719,7 @@
 				: isUpdatingExisting
 					? 'Ride updated.'
 					: 'Ride created.';
+			savedRideFingerprint = rideDraftFingerprint(buildPayload());
 			if (slug && !geocodeError) {
 				try {
 					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
@@ -1416,6 +1418,32 @@
 
 	let initializedFromProps = $state(false);
 	let lastConsumedHandoffSlug = $state('');
+	let savedRideFingerprint = $state('');
+
+	const isRideDetailsDirty = $derived(
+		Boolean(savedRideFingerprint) && rideDraftFingerprint(buildPayload()) !== savedRideFingerprint
+	);
+	const isOccurrenceDraftDirty = $derived(
+		hasUnsavedOccurrenceDraft(
+			occurrenceDraft,
+			occurrenceEntries,
+			form.timezone || initialRide?.activity?.timezone
+		)
+	);
+	const isOrganizerEmailDirty = $derived(
+		hasUnsavedOrganizerEmailDraft(organizerEmailSubject, organizerEmailBody)
+	);
+	const hasUnsavedRideChanges = $derived(
+		isRideDetailsDirty || isOccurrenceDraftDirty || isOrganizerEmailDirty
+	);
+	const isRideSaving = $derived(saving || occurrenceSaving || organizerEmailSending || deleting);
+
+	beforeNavigate((navigation) => {
+		guardUnsavedNavigation(navigation, {
+			shouldWarn: hasUnsavedRideChanges && !isRideSaving,
+			message: 'Leave Ride Editor without saving your changes?'
+		});
+	});
 
 	$effect(() => {
 		return assistantContext.register(() => ({
@@ -1485,6 +1513,7 @@
 				: '';
 		localHostGroups = Array.isArray(hostGroups) ? [...hostGroups] : [];
 		activeSponsorshipRequest = initialSponsorshipRequest ?? null;
+		savedRideFingerprint = rideDraftFingerprint(buildPayload());
 		initializedFromProps = true;
 	});
 
@@ -1545,11 +1574,23 @@
 			}
 
 			if (nextTimezone !== form.timezone) {
+				const wasClean =
+					!savedRideFingerprint || rideDraftFingerprint(buildPayload()) === savedRideFingerprint;
 				form = { ...form, timezone: nextTimezone };
+				if (wasClean) {
+					savedRideFingerprint = rideDraftFingerprint(buildPayload());
+				}
 			}
 		})();
 
-		return undefined;
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!hasUnsavedRideChanges || isRideSaving) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
 	});
 
 	$effect(() => {

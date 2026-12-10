@@ -1,6 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
+	import { scrollableRegion } from '#lib/client/scrollableRegion.js';
 	/** @type {{ report: Record<string, any>, outcome?: string, originChapterId?: string, onNavigate?: (target: string) => void }} */
 	let {
 		report,
@@ -10,38 +11,16 @@
 	} = $props();
 
 	let motionDuration = $state(140);
-	/** @type {HTMLDivElement | undefined} */
-	let chartScrollEl;
 	let chartOverflows = $state(false);
 	let chartAtEnd = $state(false);
-
-	function updateChartOverflow() {
-		if (!chartScrollEl) {
-			chartOverflows = false;
-			chartAtEnd = false;
-			return;
-		}
-		const overflows = chartScrollEl.scrollWidth > chartScrollEl.clientWidth + 1;
-		chartOverflows = overflows;
-		chartAtEnd =
-			!overflows ||
-			chartScrollEl.scrollLeft + chartScrollEl.clientWidth >= chartScrollEl.scrollWidth - 2;
-	}
 
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 		const update = () => (motionDuration = preference.matches ? 0 : 140);
 		update();
 		preference.addEventListener('change', update);
-		updateChartOverflow();
-		const observer =
-			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateChartOverflow) : null;
-		if (observer && chartScrollEl) observer.observe(chartScrollEl);
-		window.addEventListener('resize', updateChartOverflow);
 		return () => {
 			preference.removeEventListener('change', update);
-			observer?.disconnect();
-			window.removeEventListener('resize', updateChartOverflow);
 		};
 	});
 
@@ -76,6 +55,7 @@
 	});
 
 	const current = $derived(outcomes[selected]);
+	const chartRegionLabel = $derived(`Study R42 confidence interval chart: ${current.label}`);
 	/** @type {any} */
 	const source42 = $derived(report?.sources?.find((source) => source.id === 'R42'));
 	/** @type {any} */
@@ -292,7 +272,16 @@
 				</div>
 			{/if}
 			<div class="chart-scroll-wrap">
-				<div class="chart-scroll" bind:this={chartScrollEl} onscroll={updateChartOverflow}>
+				<div
+					class="chart-scroll"
+					use:scrollableRegion={{
+						label: chartRegionLabel,
+						onChange: ({ isOverflowing, atEnd }) => {
+							chartOverflows = isOverflowing;
+							chartAtEnd = atEnd;
+						}
+					}}
+				>
 					<svg viewBox="0 0 600 150" role="img" aria-labelledby="interval-title interval-desc">
 						<title id="interval-title"
 							>{current.label}: rate ratio {current.estimate.toFixed(2)}</title
@@ -719,6 +708,10 @@
 		-webkit-overflow-scrolling: touch;
 		max-width: 100%;
 		padding: 0.25rem 0;
+	}
+	.chart-scroll:focus-visible {
+		outline: 3px solid var(--ee-pink);
+		outline-offset: 3px;
 	}
 	.interval svg {
 		display: block;
