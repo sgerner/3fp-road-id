@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconHome from '@lucide/svelte/icons/house';
+	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
 
 	// Array of bicycle-themed puns for 404 errors
 	const notFoundPuns = [
@@ -25,6 +26,9 @@
 	// Determine the status code
 	let status = $derived(page.status);
 	let is404 = $derived(status === 404);
+	let is503 = $derived(status === 503);
+	let is5xx = $derived(status >= 500 && status < 600);
+	let retrying = $state(false);
 
 	// Select a random pun based on the error type
 	let randomPun = $derived(
@@ -33,8 +37,27 @@
 			: genericPuns[Math.floor(Math.random() * genericPuns.length)]
 	);
 
-	// Get the error message (if any)
-	let errorMessage = $derived(page.error?.message);
+	// Only display error details for non-5xx responses or explicitly approved public 5xx messages
+	let errorMessage = $derived.by(() => {
+		const raw = typeof page.error?.message === 'string' ? page.error.message.trim() : '';
+		if (!raw) return '';
+		if (is5xx) {
+			return page.error?.isPublic === true ? raw : '';
+		}
+		return raw;
+	});
+
+	function handleRetry() {
+		if (retrying) return;
+		retrying = true;
+		try {
+			if (typeof window !== 'undefined' && window.location) {
+				window.location.reload();
+			}
+		} catch {
+			retrying = false;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -61,7 +84,7 @@
 		<div class="flex flex-col justify-between gap-10 px-8 py-10 sm:px-12 lg:px-16 lg:py-16">
 			<p class="m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase">
 				<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
-				<span>Off Course</span>
+				<span>{is503 ? 'Service Unavailable' : 'Off Course'}</span>
 			</p>
 
 			<div class="flex flex-col gap-6">
@@ -70,16 +93,25 @@
 				>
 					{#if is404}
 						Page Not <span class="text-secondary-500">Found</span>
+					{:else if is503}
+						Temporarily <span class="text-secondary-500">Unavailable</span>
 					{:else}
 						Something went <span class="text-secondary-500">wrong</span>
 					{/if}
 				</h2>
 
-				<p class="m-0 max-w-xl text-xl leading-snug font-bold italic sm:text-2xl">
-					"{randomPun}"
-				</p>
+				{#if is503}
+					<p class="m-0 max-w-xl text-xl leading-snug font-bold sm:text-2xl">
+						We're having trouble loading this page right now. Your link and details are still
+						intact—please try again in a moment.
+					</p>
+				{:else}
+					<p class="m-0 max-w-xl text-xl leading-snug font-bold italic sm:text-2xl">
+						"{randomPun}"
+					</p>
+				{/if}
 
-				{#if !is404 && errorMessage}
+				{#if !is404 && !is503 && errorMessage}
 					<div
 						class="bg-surface-950 text-surface-50 max-w-2xl overflow-x-auto p-4 text-left font-mono text-sm"
 					>
@@ -89,18 +121,36 @@
 			</div>
 
 			<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+				{#if is5xx}
+					<button
+						type="button"
+						onclick={handleRetry}
+						disabled={retrying}
+						aria-busy={retrying}
+						class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:cursor-wait disabled:opacity-80"
+					>
+						<IconRefreshCw
+							class={`h-5 w-5 ${retrying ? 'animate-spin motion-reduce:animate-none' : ''}`}
+							aria-hidden="true"
+						/>
+						{retrying ? 'Retrying...' : 'Try Again'}
+					</button>
+				{/if}
 				<button
+					type="button"
 					onclick={() => history.back()}
 					class="group border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center gap-3 border-[3px] px-7 py-4 text-base font-black tracking-wide uppercase transition"
 				>
-					<IconArrowLeft class="h-5 w-5 transition group-hover:-translate-x-1" />
+					<IconArrowLeft class="h-5 w-5 transition group-hover:-translate-x-1" aria-hidden="true" />
 					Go Back
 				</button>
 				<a
 					href="/"
-					class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+					class={is5xx
+						? 'group border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center gap-3 border-[3px] px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline'
+						: 'group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline'}
 				>
-					<IconHome class="h-5 w-5" />
+					<IconHome class="h-5 w-5" aria-hidden="true" />
 					Return Home
 				</a>
 			</div>

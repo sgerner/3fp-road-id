@@ -9,6 +9,7 @@ import {
 	hasUsableMicrositeResources
 } from '#lib/microsites/capabilities';
 import { extractMicrositeSlugFromHostname, normalizeMicrositeSlug } from '#lib/microsites/host';
+import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations';
 import { lookupCustomDomainMicrositeSlug } from '#lib/server/micrositeRouting';
 import {
 	createRequestSupabaseClient,
@@ -112,12 +113,16 @@ async function loadPublishedRideRows() {
 
 async function loadPublishedLearnRows() {
 	const db = pickDbClient();
-	const { data } = await db
+	const { data, error } = await db
 		.from('learn_articles')
-		.select('slug,updated_at,published_at,created_at,category_slug,category_name,is_published')
+		.select('slug,title,updated_at,created_at,category_slug,category_name,is_published')
 		.eq('is_published', true)
 		.order('updated_at', { ascending: false })
 		.limit(5000);
+	if (error) {
+		console.error('Failed to load published Learn articles for sitemap', error);
+		return [];
+	}
 	return Array.isArray(data) ? data : [];
 }
 
@@ -341,15 +346,16 @@ export const GET = async ({ fetch, url }) => {
 
 		const learnCategoryMap = new Map();
 		for (const row of learnRows) {
-			if (!row?.slug) continue;
+			if (!row?.slug || isPlaceholderLearnArticle(row)) continue;
+			const lastmod = row.updated_at || row.created_at || null;
 			addSitemapEntry(
 				entryMap,
 				toAbsoluteUrl(url.origin, `/learn/${encodeURIComponent(row.slug)}`),
-				row.published_at || row.updated_at || row.created_at || null
+				lastmod
 			);
 			if (!row.category_slug) continue;
 			const current = learnCategoryMap.get(row.category_slug) || null;
-			const nextStamp = row.updated_at || row.published_at || row.created_at || null;
+			const nextStamp = lastmod;
 			if (!current) {
 				learnCategoryMap.set(row.category_slug, {
 					slug: row.category_slug,

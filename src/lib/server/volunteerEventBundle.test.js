@@ -261,16 +261,23 @@ async function captureConsoleWarn(fn) {
 async function captureConsoleWarnRejection(fn) {
 	/** @type {any[][]} */
 	const warnings = [];
+	/** @type {any[][]} */
+	const errors = [];
 	const origWarn = console.warn;
+	const origError = console.error;
 	console.warn = (...args) => {
 		warnings.push(args);
+	};
+	console.error = (...args) => {
+		errors.push(args);
 	};
 	try {
 		await fn();
 	} catch (err) {
-		return { error: /** @type {any} */ (err), warnings };
+		return { error: /** @type {any} */ (err), warnings, errors };
 	} finally {
 		console.warn = origWarn;
+		console.error = origError;
 	}
 	throw new Error('Expected promise to reject, but it resolved');
 }
@@ -1322,17 +1329,23 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 		assert.equal(warnManageOutcome.warnings[0][1]?.status, laterStatus);
 		assert.equal(warnManageOutcome.warnings[0][1]?.isLaterPageFailure, true);
 		assert.equal(warnManageOutcome.error?.status, 502);
+		assert.equal(warnManageOutcome.error?.body?.isPublic, true);
 		assert.equal(
 			warnManageOutcome.error?.body?.message,
-			`Unable to load complete volunteer roster: ${expectedDetailMsg}`
+			'Unable to load the complete volunteer roster right now. Please try again in a moment.'
 		);
+		assert.equal(warnManageOutcome.errors.length, 1);
+		assert.equal(warnManageOutcome.errors[0][0], 'Unable to load complete volunteer roster');
+		assert.equal(warnManageOutcome.errors[0][1]?.detail, expectedDetailMsg);
 		const manageErrorHtml = renderErrorBoundaryHtml(warnManageOutcome.error);
 		assert.match(manageErrorHtml, /Something went\s*<span[^>]*>wrong<\/span>/);
+		assert.match(manageErrorHtml, /Try Again/);
 		assert.ok(
 			manageErrorHtml.includes(
-				`Error details: Unable to load complete volunteer roster: ${expectedDetailMsg}`
+				'Error details: Unable to load the complete volunteer roster right now. Please try again in a moment.'
 			)
 		);
+		assert.ok(!manageErrorHtml.includes(expectedDetailMsg));
 		assert.doesNotMatch(manageErrorHtml, /Page Not\s*<span[^>]*>Found<\/span>/);
 
 		// 2. Detail `sveltekit` mode: later-page 403/404 rejects with SvelteKit HttpError(403/404)
@@ -1688,13 +1701,20 @@ test('manage/+page.server.js surfaces explicit manager-visible HttpError instead
 		)
 	);
 	assert.equal(stalledManageOutcome.error?.status, 502);
-	assert.match(
-		String(stalledManageOutcome.error?.body?.message ?? ''),
-		/Unable to load complete volunteer roster:.*incomplete/i
+	assert.equal(stalledManageOutcome.error?.body?.isPublic, true);
+	assert.equal(
+		stalledManageOutcome.error?.body?.message,
+		'Unable to load the complete volunteer roster right now. Please try again in a moment.'
 	);
+	assert.equal(stalledManageOutcome.errors.length, 1);
+	assert.match(String(stalledManageOutcome.errors[0][1]?.detail ?? ''), /incomplete/i);
 	const stalledHtml = renderErrorBoundaryHtml(stalledManageOutcome.error);
-	assert.ok(stalledHtml.includes('Error details: Unable to load complete volunteer roster:'));
-	assert.ok(stalledHtml.includes('results are incomplete'));
+	assert.ok(
+		stalledHtml.includes(
+			'Error details: Unable to load the complete volunteer roster right now. Please try again in a moment.'
+		)
+	);
+	assert.ok(!stalledHtml.includes('results are incomplete'));
 
 	// 2. Page-0 500 on `volunteer-opportunity-shifts` when opportunities exist also surfaces 500 HttpError
 	const shift500ManageMock = createFetchMock((url) => {
@@ -1724,7 +1744,13 @@ test('manage/+page.server.js surfaces explicit manager-visible HttpError instead
 			return { body: { data: [{ id: 'opp-roster', title: 'Registration Desk' }] } };
 		}
 		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
-			return { status: 500, body: { error: 'Shift table read failed' } };
+			return {
+				status: 500,
+				body: {
+					error:
+						'Shift table read failed: permission denied for relation volunteer_opportunity_shifts (PGRST503)'
+				}
+			};
 		}
 		return { body: { data: [] } };
 	});
@@ -1741,15 +1767,27 @@ test('manage/+page.server.js surfaces explicit manager-visible HttpError instead
 		)
 	);
 	assert.equal(shift500Outcome.error?.status, 500);
+	assert.equal(shift500Outcome.error?.body?.isPublic, true);
 	assert.equal(
 		shift500Outcome.error?.body?.message,
-		'Unable to load complete volunteer roster: Shift table read failed'
+		'Unable to load the complete volunteer roster right now. Please try again in a moment.'
+	);
+	assert.equal(shift500Outcome.errors.length, 1);
+	assert.equal(shift500Outcome.errors[0][0], 'Unable to load complete volunteer roster');
+	assert.equal(
+		shift500Outcome.errors[0][1]?.detail,
+		'Shift table read failed: permission denied for relation volunteer_opportunity_shifts (PGRST503)'
 	);
 	const shift500Html = renderErrorBoundaryHtml(shift500Outcome.error);
+	assert.match(shift500Html, /Try Again/);
 	assert.ok(
 		shift500Html.includes(
-			'Error details: Unable to load complete volunteer roster: Shift table read failed'
+			'Error details: Unable to load the complete volunteer roster right now. Please try again in a moment.'
 		)
+	);
+	assert.doesNotMatch(
+		shift500Html,
+		/Shift table read failed|permission denied|volunteer_opportunity_shifts|PGRST503/i
 	);
 });
 
@@ -1954,12 +1992,23 @@ test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or mov
 			)
 		);
 		assert.equal(manageMovedOutcome.error?.status, 502);
+		assert.equal(manageMovedOutcome.error?.body?.isPublic, true);
+		assert.equal(
+			manageMovedOutcome.error?.body?.message,
+			'Unable to load the complete volunteer roster right now. Please try again in a moment.'
+		);
+		assert.equal(manageMovedOutcome.errors.length, 1);
 		assert.match(
-			String(manageMovedOutcome.error?.body?.message ?? ''),
-			/Unable to load complete volunteer roster:.*concurrent shift movement/
+			String(manageMovedOutcome.errors[0][1]?.detail ?? ''),
+			/concurrent shift movement/
 		);
 		const movedErrorHtml = renderErrorBoundaryHtml(manageMovedOutcome.error);
-		assert.ok(movedErrorHtml.includes('concurrent shift movement'));
+		assert.ok(
+			movedErrorHtml.includes(
+				'Error details: Unable to load the complete volunteer roster right now. Please try again in a moment.'
+			)
+		);
+		assert.ok(!movedErrorHtml.includes('concurrent shift movement'));
 
 		await assert.rejects(
 			() =>
