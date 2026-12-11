@@ -66,15 +66,26 @@
 
 	const presetAmounts = [10, 25, 50, 100, 250];
 	const recipient = $derived(data?.recipient ?? null);
+	const hasRecipientError = $derived(Boolean(data?.loadError) || !recipient);
+	const isGroupLookupError = $derived(
+		hasRecipientError && (Boolean(data?.groupSlug) || data?.requestedRecipientType === 'group')
+	);
 	const isFlagshipRecipient = $derived(
-		(recipient?.type ?? 'main') !== 'group' ||
-			isFlagshipGroupSlug(recipient?.group?.slug || data?.groupSlug)
+		!hasRecipientError &&
+			((recipient?.type ?? 'main') !== 'group' ||
+				isFlagshipGroupSlug(recipient?.group?.slug || data?.groupSlug))
 	);
 	const recipientLabel = $derived(
 		isFlagshipRecipient ? '3 Feet Please' : (recipient?.label ?? '3 Feet Please')
 	);
-	const recipientType = $derived(isFlagshipRecipient ? 'main' : (recipient?.type ?? 'main'));
-	const isGroupRecipient = $derived(recipientType === 'group');
+	const recipientType = $derived(
+		hasRecipientError
+			? (data?.requestedRecipientType ?? 'main')
+			: isFlagshipRecipient
+				? 'main'
+				: (recipient?.type ?? 'main')
+	);
+	const isGroupRecipient = $derived(!hasRecipientError && recipientType === 'group');
 	const groupSlug = $derived(isGroupRecipient ? (recipient?.group?.slug ?? '') : '');
 	const canLinkToGroupProfile = $derived(
 		isGroupRecipient && Boolean(groupSlug) && recipient?.group?.is_published !== false
@@ -91,9 +102,13 @@
 		isGroupRecipient ? `Donate to ${recipientLabel} • 3 Feet Please` : 'Donate • 3 Feet Please'
 	);
 	const pageDescription = $derived(
-		isGroupRecipient
-			? `Support ${recipientLabel} directly. Donations on this page go to this group's connected Stripe account and may not be tax-deductible.`
-			: 'Support 3 Feet Please and help build safer streets for cyclists everywhere. Every dollar makes a difference.'
+		hasRecipientError
+			? isGroupLookupError
+				? 'We could not find the community group linked in this URL. Donate to 3 Feet Please or browse active community groups.'
+				: 'Unable to load the donation form right now.'
+			: isGroupRecipient
+				? `Support ${recipientLabel} directly. Donations on this page go to this group's connected Stripe account and may not be tax-deductible.`
+				: 'Support 3 Feet Please and help build safer streets for cyclists everywhere. Every dollar makes a difference.'
 	);
 
 	/** @type {any} */
@@ -690,7 +705,9 @@
 		>
 			<div class="flex flex-col gap-1.5 lg:gap-3">
 				<div
-					class="hidden flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase lg:flex"
+					class="{hasRecipientError
+						? 'flex'
+						: 'hidden lg:flex'} flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
 					<span
 						class="bg-primary-500 text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1"
@@ -698,12 +715,14 @@
 						<IconHeart class="h-3.5 w-3.5" />
 						Donate
 					</span>
-					{#if isGroupRecipient}
-						<span class="bg-secondary-500 text-surface-50 px-2.5 py-1">Community Group</span>
-						<span class="bg-tertiary-500 text-surface-950 px-2.5 py-1">Tax Status Varies</span>
-					{:else}
-						<span class="bg-secondary-500 text-surface-50 px-2.5 py-1">501(c)(3) Nonprofit</span>
-						<span class="bg-tertiary-500 text-surface-950 px-2.5 py-1">Tax-Deductible</span>
+					{#if !hasRecipientError}
+						{#if isGroupRecipient}
+							<span class="bg-secondary-500 text-surface-50 px-2.5 py-1">Community Group</span>
+							<span class="bg-tertiary-500 text-surface-950 px-2.5 py-1">Tax Status Varies</span>
+						{:else}
+							<span class="bg-secondary-500 text-surface-50 px-2.5 py-1">501(c)(3) Nonprofit</span>
+							<span class="bg-tertiary-500 text-surface-950 px-2.5 py-1">Tax-Deductible</span>
+						{/if}
 					{/if}
 				</div>
 
@@ -711,85 +730,105 @@
 					id="donate-heading"
 					class="text-surface-50! m-0 text-2xl leading-none font-black tracking-[-0.03em] text-balance uppercase italic lg:text-5xl lg:leading-[0.94]"
 				>
-					<span class="lg:hidden">Support {recipientLabel}</span>
-					<span class="hidden lg:inline">
-						{#if isGroupRecipient}
-							Support {recipientLabel}.
-							<span class="text-primary-500">Fund local impact.</span>
-						{:else}
-							Every ride counts. <span class="text-primary-500">Fund safer streets.</span>
-						{/if}
-					</span>
+					{#if hasRecipientError}
+						Donation recipient unavailable
+					{:else}
+						<span class="lg:hidden">Support {recipientLabel}</span>
+						<span class="hidden lg:inline">
+							{#if isGroupRecipient}
+								Support {recipientLabel}.
+								<span class="text-primary-500">Fund local impact.</span>
+							{:else}
+								Every ride counts. <span class="text-primary-500">Fund safer streets.</span>
+							{/if}
+						</span>
+					{/if}
 				</h1>
-				<p class="text-surface-300 m-0 text-xs leading-snug tracking-wide lg:hidden">
-					{#if isGroupRecipient}
-						Tax status varies · Secure via Stripe
-					{:else}
-						501(c)(3) tax-deductible · Secure via Stripe
-					{/if}
-				</p>
-				<p
-					class="text-surface-300 m-0 hidden max-w-xl text-base leading-snug font-medium text-balance lg:block"
-				>
-					{#if isGroupRecipient}
-						This page sends donations directly to <strong class="text-surface-50"
-							>{recipientLabel}</strong
-						> through their connected Stripe account. Tax deductibility depends on that group's legal
-						status and may not apply.
-					{:else}
-						3 Feet Please is a 501(c)(3) nonprofit fighting for cyclist safety and stronger cycling
-						culture. Your tax-deductible gift powers advocacy, education, and community programs
-						that protect riders everywhere.
-					{/if}
-				</p>
-			</div>
-
-			<div
-				class="{data.canceled || data.stripeStatus === 'connected' || data.stripeStatus === 'error'
-					? 'flex'
-					: 'hidden lg:flex'} flex-col gap-3 lg:gap-4"
-			>
-				<div
-					class="border-surface-800 text-surface-300 hidden flex-wrap items-center gap-x-6 gap-y-2 border-t pt-4 text-xs font-bold tracking-[0.14em] uppercase lg:flex"
-				>
-					<span class="flex items-center gap-2">
-						<IconLock class="text-primary-500 h-4 w-4 shrink-0" />
-						Secure via Stripe
-					</span>
-					<span class="flex items-center gap-2">
-						<IconShield class="text-secondary-400 h-4 w-4 shrink-0" />
-						{#if isGroupRecipient}
-							Tax status depends on the group
+				{#if hasRecipientError}
+					<p class="text-surface-300 m-0 max-w-xl text-sm leading-snug font-medium lg:text-base">
+						{#if isGroupLookupError}
+							We could not find the community group linked in this URL.
 						{:else}
-							Tax-deductible (EIN 99-3658890)
+							We could not load this donation page right now.
 						{/if}
-					</span>
-					<span class="flex items-center gap-2">
-						<IconEyeOff class="text-tertiary-500 h-4 w-4 shrink-0" />
-						Anonymity available
-					</span>
-				</div>
-
-				{#if data.canceled}
-					<div
-						class="bg-surface-900 text-primary-500 border-surface-700 border px-4 py-3 text-sm font-bold"
+					</p>
+				{:else}
+					<p class="text-surface-300 m-0 text-xs leading-snug tracking-wide lg:hidden">
+						{#if isGroupRecipient}
+							Tax status varies · Secure via Stripe
+						{:else}
+							501(c)(3) tax-deductible · Secure via Stripe
+						{/if}
+					</p>
+					<p
+						class="text-surface-300 m-0 hidden max-w-xl text-base leading-snug font-medium text-balance lg:block"
 					>
-						Checkout was canceled. No donation was charged.
-					</div>
-				{/if}
-				{#if data.stripeStatus === 'connected'}
-					<div
-						class="bg-surface-900 text-primary-500 border-surface-700 flex items-center gap-2 border px-4 py-3 text-sm font-bold"
-					>
-						<IconCheck class="h-4 w-4 shrink-0" />
-						Stripe account connected successfully.
-					</div>
-				{:else if data.stripeStatus === 'error'}
-					<div class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
-						Stripe connection failed. {data.stripeReason ? `Reason: ${data.stripeReason}` : ''}
-					</div>
+						{#if isGroupRecipient}
+							This page sends donations directly to <strong class="text-surface-50"
+								>{recipientLabel}</strong
+							> through their connected Stripe account. Tax deductibility depends on that group's legal
+							status and may not apply.
+						{:else}
+							3 Feet Please is a 501(c)(3) nonprofit fighting for cyclist safety and stronger
+							cycling culture. Your tax-deductible gift powers advocacy, education, and community
+							programs that protect riders everywhere.
+						{/if}
+					</p>
 				{/if}
 			</div>
+
+			{#if !hasRecipientError || data.canceled || data.stripeStatus === 'connected' || data.stripeStatus === 'error'}
+				<div
+					class="{data.canceled ||
+					data.stripeStatus === 'connected' ||
+					data.stripeStatus === 'error'
+						? 'flex'
+						: 'hidden lg:flex'} flex-col gap-3 lg:gap-4"
+				>
+					{#if !hasRecipientError}
+						<div
+							class="border-surface-800 text-surface-300 hidden flex-wrap items-center gap-x-6 gap-y-2 border-t pt-4 text-xs font-bold tracking-[0.14em] uppercase lg:flex"
+						>
+							<span class="flex items-center gap-2">
+								<IconLock class="text-primary-500 h-4 w-4 shrink-0" />
+								Secure via Stripe
+							</span>
+							<span class="flex items-center gap-2">
+								<IconShield class="text-secondary-400 h-4 w-4 shrink-0" />
+								{#if isGroupRecipient}
+									Tax status depends on the group
+								{:else}
+									Tax-deductible (EIN 99-3658890)
+								{/if}
+							</span>
+							<span class="flex items-center gap-2">
+								<IconEyeOff class="text-tertiary-500 h-4 w-4 shrink-0" />
+								Anonymity available
+							</span>
+						</div>
+					{/if}
+
+					{#if data.canceled}
+						<div
+							class="bg-surface-900 text-primary-500 border-surface-700 border px-4 py-3 text-sm font-bold"
+						>
+							Checkout was canceled. No donation was charged.
+						</div>
+					{/if}
+					{#if data.stripeStatus === 'connected'}
+						<div
+							class="bg-surface-900 text-primary-500 border-surface-700 flex items-center gap-2 border px-4 py-3 text-sm font-bold"
+						>
+							<IconCheck class="h-4 w-4 shrink-0" />
+							Stripe account connected successfully.
+						</div>
+					{:else if data.stripeStatus === 'error'}
+						<div class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
+							Stripe connection failed. {data.stripeReason ? `Reason: ${data.stripeReason}` : ''}
+						</div>
+					{/if}
+				</div>
+			{/if}
 		</div>
 	</section>
 
@@ -858,7 +897,7 @@
 		aria-labelledby="donation-form-heading"
 	>
 		{#if data.loadError}
-			<div class="border-tertiary-500 flex flex-col gap-3 border-l-4 pl-6">
+			<div class="border-tertiary-500 flex max-w-2xl flex-col gap-3 border-l-4 pl-6">
 				<p class="text-tertiary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">Error</p>
 				<h2
 					id="donation-form-heading"
@@ -866,10 +905,46 @@
 				>
 					Unable to load donation form
 				</h2>
-				<p class="text-surface-300 m-0 text-lg">{data.loadError}</p>
+				<p class="text-surface-300 m-0 text-base leading-relaxed sm:text-lg">
+					{#if isGroupLookupError}
+						{data.loadError} The group link may be outdated or unpublished, but you can still support
+						3 Feet Please directly or browse active community groups.
+					{:else}
+						{data.loadError}
+					{/if}
+				</p>
+				<div class="mt-3 flex flex-wrap items-center gap-3">
+					{#if isGroupLookupError}
+						<a
+							href="/donate"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Donate to 3 Feet Please
+						</a>
+						<a
+							href="/groups"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Browse Groups
+						</a>
+					{:else}
+						<a
+							href="/donate"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Try Again
+						</a>
+						<a
+							href="/"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Return Home
+						</a>
+					{/if}
+				</div>
 			</div>
 		{:else if !recipient}
-			<div class="border-tertiary-500 flex flex-col gap-3 border-l-4 pl-6">
+			<div class="border-tertiary-500 flex max-w-2xl flex-col gap-3 border-l-4 pl-6">
 				<p class="text-tertiary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">Error</p>
 				<h2
 					id="donation-form-heading"
@@ -877,7 +952,43 @@
 				>
 					Recipient unavailable
 				</h2>
-				<p class="text-surface-300 m-0 text-lg">Donation recipient could not be loaded.</p>
+				<p class="text-surface-300 m-0 text-base leading-relaxed sm:text-lg">
+					{#if isGroupLookupError}
+						Donation recipient could not be loaded. The group link may be outdated or unpublished,
+						but you can still support 3 Feet Please directly or browse active community groups.
+					{:else}
+						Donation recipient could not be loaded.
+					{/if}
+				</p>
+				<div class="mt-3 flex flex-wrap items-center gap-3">
+					{#if isGroupLookupError}
+						<a
+							href="/donate"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Donate to 3 Feet Please
+						</a>
+						<a
+							href="/groups"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Browse Groups
+						</a>
+					{:else}
+						<a
+							href="/donate"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Try Again
+						</a>
+						<a
+							href="/"
+							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Return Home
+						</a>
+					{/if}
+				</div>
 			</div>
 		{:else if isGroupRecipient && !recipient?.claimed}
 			<div class="border-primary-500 flex flex-col gap-3 border-l-4 pl-6">
