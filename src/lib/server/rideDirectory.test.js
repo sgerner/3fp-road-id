@@ -3163,3 +3163,141 @@ test('live fallback search chunks over 500 related UUIDs and group IDs into boun
 		}
 	}
 });
+
+test('queryRideDirectoryPage and queryPublishedUpcomingRides deduplicate difficultyLevels and ridingDisciplines', async () => {
+	const nowIso = '2026-12-01T00:00:00.000Z';
+	const mvRows = [
+		{
+			id: 'mv-dup-tags',
+			title: 'Friday Coffee Spin',
+			slug: 'friday-coffee-spin',
+			summary: 'Casual morning spin.',
+			description: '',
+			timezone: 'America/Phoenix',
+			host_user_id: null,
+			host_group_id: null,
+			start_location_name: 'Tempe Town Lake',
+			start_location_address: 'Tempe, AZ, US',
+			start_latitude: 33.431,
+			start_longitude: -111.94,
+			next_occurrence_start: '2026-12-05T15:00:00.000Z',
+			next_occurrence_end: '2026-12-05T17:00:00.000Z',
+			recurrence_enabled: false,
+			group_json: null,
+			ride_details_json: { image_urls: [] },
+			difficulty_levels_json: [
+				{ id: 1, name: 'Casual' },
+				{ id: 1, name: 'Casual' },
+				{ id: 2, name: 'casual' }
+			],
+			riding_disciplines_json: [
+				{ id: 10, name: 'Road' },
+				{ id: 10, name: 'Road' },
+				{ id: 11, name: 'Gravel' }
+			]
+		}
+	];
+
+	const mvSupabase = {
+		from(table) {
+			if (table === 'ride_difficulty_levels') {
+				return {
+					select() {
+						return Promise.resolve({ data: CANONICAL_DIFFICULTY_ROWS, error: null });
+					}
+				};
+			}
+			assert.equal(table, 'ride_directory_upcoming_mv');
+			/** @type {[number, number] | null} */
+			let range = null;
+			return {
+				select() {
+					return this;
+				},
+				gte() {
+					return this;
+				},
+				or() {
+					return this;
+				},
+				order() {
+					return this;
+				},
+				range(from, to) {
+					range = [from, to];
+					return this;
+				},
+				then(resolve, reject) {
+					const sliced = range ? mvRows.slice(range[0], range[1] + 1) : mvRows;
+					return Promise.resolve({
+						data: sliced,
+						count: mvRows.length,
+						error: null
+					}).then(resolve, reject);
+				}
+			};
+		}
+	};
+
+	const pageResult = await queryRideDirectoryPage(mvSupabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso,
+		useMaterializedView: true
+	});
+
+	assert.equal(pageResult.rides.length, 1);
+	assert.deepEqual(
+		pageResult.rides[0].difficultyLevels.map((level) => level.name),
+		['Casual']
+	);
+	assert.deepEqual(
+		pageResult.rides[0].ridingDisciplines.map((disc) => disc.name),
+		['Road', 'Gravel']
+	);
+
+	const fallbackActivities = [
+		makeActivityRow(1, {
+			id: 'ev-dup-tags',
+			slug: 'ev-dup-tags',
+			title: 'Fallback Duplicate Tags Ride',
+			timezone: 'America/Phoenix',
+			start_location_address: 'Tempe, AZ, US',
+			next_occurrence_start: '2026-12-05T15:00:00.000Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-05T15:00:00.000Z',
+					ends_at: '2026-12-05T17:00:00.000Z',
+					status: 'scheduled'
+				}
+			],
+			difficulty_links: [
+				{ level: { id: 1, name: 'Challenging' } },
+				{ level: { id: 1, name: 'Challenging' } }
+			],
+			discipline_links: [
+				{ discipline: { id: 10, name: 'MTB' } },
+				{ discipline: { id: 10, name: 'MTB' } }
+			]
+		})
+	];
+
+	const fallbackSupabase = createRidesSupabaseMock({
+		activities: fallbackActivities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const fallbackResult = await queryPublishedUpcomingRides(fallbackSupabase, '', {
+		nowIso,
+		useMaterializedView: false
+	});
+
+	assert.equal(fallbackResult.data.length, 1);
+	assert.deepEqual(
+		fallbackResult.data[0].difficultyLevels.map((level) => level.name),
+		['Challenging']
+	);
+	assert.deepEqual(
+		fallbackResult.data[0].ridingDisciplines.map((disc) => disc.name),
+		['MTB']
+	);
+});

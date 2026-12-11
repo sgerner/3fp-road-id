@@ -173,13 +173,38 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 		rideDetails,
 		isNoDrop: projected.isNoDrop,
 		imageUrls: projected.rideDetails?.image_urls ?? [],
-		difficultyLevels: (activity.difficulty_links ?? [])
-			.map((entry) => entry?.level)
-			.filter(Boolean),
-		ridingDisciplines: (activity.discipline_links ?? [])
-			.map((entry) => entry?.discipline)
-			.filter(Boolean)
+		difficultyLevels: dedupeNamedEntries(
+			(activity.difficulty_links ?? []).map((entry) => entry?.level).filter(Boolean)
+		),
+		ridingDisciplines: dedupeNamedEntries(
+			(activity.discipline_links ?? []).map((entry) => entry?.discipline).filter(Boolean)
+		)
 	};
+}
+
+/**
+ * Deduplicate difficulty/discipline tag entries by normalized name (falling back to id/slug)
+ * so duplicate rows from joins or materialized views never produce duplicate keyed items.
+ *
+ * @param {any[] | null | undefined} entries
+ * @returns {any[]}
+ */
+function dedupeNamedEntries(entries) {
+	if (!Array.isArray(entries) || entries.length === 0) return [];
+	const seen = new Set();
+	/** @type {any[]} */
+	const result = [];
+	for (const entry of entries) {
+		if (!entry) continue;
+		const normalizedName = typeof entry.name === 'string' ? entry.name.trim().toLowerCase() : '';
+		const key = normalizedName || String(entry.id ?? entry.slug ?? '');
+		if (key) {
+			if (seen.has(key)) continue;
+			seen.add(key);
+		}
+		result.push(entry);
+	}
+	return result;
 }
 
 function buildSelectColumns({ filterByDifficulty = false } = {}) {
@@ -361,8 +386,12 @@ function normalizeMaterializedRideRow(row) {
 		group: row.group_json ?? null,
 		rideDetails,
 		imageUrls: rideDetails?.image_urls ?? [],
-		difficultyLevels: Array.isArray(row.difficulty_levels_json) ? row.difficulty_levels_json : [],
-		ridingDisciplines: Array.isArray(row.riding_disciplines_json) ? row.riding_disciplines_json : []
+		difficultyLevels: dedupeNamedEntries(
+			Array.isArray(row.difficulty_levels_json) ? row.difficulty_levels_json : []
+		),
+		ridingDisciplines: dedupeNamedEntries(
+			Array.isArray(row.riding_disciplines_json) ? row.riding_disciplines_json : []
+		)
 	};
 }
 
