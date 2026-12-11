@@ -28,6 +28,7 @@
 	import IconEdit3 from '@lucide/svelte/icons/pen-line';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
@@ -104,6 +105,31 @@
 	let composerModalOpen = $state(false);
 	/** @type {any} */
 	let composerDialog = $state(null);
+	let confirmDialogOpen = $state(false);
+	/**
+	 * @type {{
+	 *   title: string;
+	 *   description: string;
+	 *   details: Array<{ label: string; value: string }>;
+	 *   warning: string;
+	 *   confirmLabel: string;
+	 *   busyLabel: string;
+	 *   cancelLabel: string;
+	 *   tone: 'danger' | 'warning' | 'primary';
+	 *   onConfirm: () => void | Promise<void>;
+	 * }}
+	 */
+	let confirmDialogConfig = $state({
+		title: 'Confirm action',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		onConfirm: () => {}
+	});
 
 	$effect(() => {
 		if (composerModalOpen && composerDialog && !composerDialog.open) composerDialog.showModal();
@@ -1537,6 +1563,56 @@
 	}
 
 	/**
+	 * @param {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
+
+	/**
+	 * @param {any} item
+	 */
+	function requestDeleteLibraryItemConfirmation(item) {
+		const itemId = item?.id;
+		if (!slug || !itemId || libraryActionPending[itemId]) return;
+		openConfirmDialog({
+			title: 'Delete library item permanently?',
+			description:
+				'This permanently deletes the item from your Content Library. This action cannot be undone.',
+			details: [
+				{ label: 'Post type', value: postTargetLabel(item?.post_target) },
+				{ label: 'Usage', value: libraryUsageLabel(item) },
+				{ label: 'Caption', value: captionPreview(item?.caption, 140) }
+			],
+			confirmLabel: 'Delete Item',
+			busyLabel: 'Deleting…',
+			tone: 'danger',
+			onConfirm: () => deleteLibraryItem(itemId)
+		});
+	}
+
+	/**
 	 * @param {any} itemId
 	 */
 	async function deleteLibraryItem(itemId) {
@@ -1626,6 +1702,32 @@
 	/**
 	 * @param {any} platform
 	 */
+	function requestDisconnectConfirmation(platform) {
+		if (!slug || !platform || accountActionPending[platform]) return;
+		const account = accountByPlatform(platform);
+		const label = platformLabel(platform);
+		const accountName = account?.account_name || account?.username || 'Connected account';
+		const isLastActiveAccount = activeConnectedPlatforms().length <= 1 && isConnected(platform);
+		openConfirmDialog({
+			title: `Disconnect ${label}?`,
+			description: `Disconnecting revokes 3FP’s Meta OAuth access for this ${label} account.`,
+			details: [
+				{ label: 'Platform', value: label },
+				{ label: 'Account', value: accountName }
+			],
+			warning: isLastActiveAccount
+				? 'This is your last active social account. Disconnecting it will hide the publishing workspace until you reconnect a Facebook or Instagram account via Meta OAuth.'
+				: '',
+			confirmLabel: 'Disconnect',
+			busyLabel: 'Disconnecting…',
+			tone: 'danger',
+			onConfirm: () => disconnectPlatform(platform)
+		});
+	}
+
+	/**
+	 * @param {any} platform
+	 */
 	async function disconnectPlatform(platform) {
 		if (!slug) return;
 		clearFeedback();
@@ -1703,6 +1805,33 @@
 			queuedMediaFiles = [];
 			uploadingMedia = false;
 		}
+	}
+
+	function requestComposerPublishConfirmation() {
+		if (!slug || composerReadOnly || submittingIntent) return;
+		if (!validateComposerPublishRequirements('publish_now')) return;
+		const target = normalizePostTarget(composerPostTarget);
+		openConfirmDialog({
+			title: 'Publish post now?',
+			description:
+				'This post will be published live immediately. Publishing live cannot be undone.',
+			details: [
+				{
+					label: 'Networks',
+					value: composerPlatforms.map((platform) => platformLabel(platform)).join(', ')
+				},
+				{ label: 'Post type', value: postTargetLabel(target) },
+				{
+					label: 'Caption',
+					value:
+						target === 'story' ? 'Story image (no caption)' : captionPreview(composerCaption, 140)
+				}
+			],
+			confirmLabel: 'Post Now',
+			busyLabel: 'Publishing…',
+			tone: 'primary',
+			onConfirm: () => submitComposer('publish_now')
+		});
 	}
 
 	/**
@@ -1934,18 +2063,7 @@
 	 * @param {any} postId
 	 * @param {any} action
 	 */
-	async function runPostAction(postId, action) {
-		if (!slug || !postId) return;
-		/** @type {any} */
-		const pathByAction = {
-			publish: 'publish',
-			retry: 'retry',
-			cancel: 'cancel',
-			delete: ''
-		};
-		const actionPath = pathByAction[action];
-		if (actionPath === undefined) return;
-
+	function validatePostAction(postId, action) {
 		const post = posts.find((entry) => entry?.id === postId);
 		const status = normalizeStatus(post?.status);
 		const postPlatforms = Array.isArray(post?.platforms)
@@ -1960,7 +2078,7 @@
 
 		if ((action === 'publish' || action === 'retry') && postPlatforms.length === 0) {
 			showActionError('This post has no selected networks. Edit the post and choose at least one.');
-			return;
+			return false;
 		}
 		if ((action === 'publish' || action === 'retry') && postPlatforms.includes('instagram')) {
 			const media = Array.isArray(post?.media) ? post.media : [];
@@ -1968,7 +2086,7 @@
 				showActionError(
 					'This post includes Instagram but has no media. Add an image before posting.'
 				);
-				return;
+				return false;
 			}
 		}
 		if (
@@ -1978,13 +2096,114 @@
 			const media = Array.isArray(post?.media) ? post.media : [];
 			if (media.length === 0) {
 				showActionError('Stories require at least one image before posting.');
-				return;
+				return false;
 			}
 		}
 		if (action === 'delete' && !DELETABLE_STATUSES.has(status)) {
 			showActionError('Only draft and scheduled posts can be deleted.');
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * @param {any} post
+	 * @param {'publish' | 'cancel' | 'delete'} action
+	 */
+	function requestPostActionConfirmation(post, action) {
+		const postId = post?.id;
+		if (!slug || !postId || postActionPending[postId]) return;
+		if (!validatePostAction(postId, action)) return;
+
+		const target = normalizePostTarget(post?.post_target);
+		const postPlatforms = Array.isArray(post?.platforms)
+			? post.platforms
+					.map((value) =>
+						String(value || '')
+							.trim()
+							.toLowerCase()
+					)
+					.filter(Boolean)
+			: [];
+		const captionText =
+			target === 'story' && !String(post?.caption || '').trim()
+				? 'Story image (no caption)'
+				: captionPreview(post?.caption, 140);
+
+		if (action === 'publish') {
+			openConfirmDialog({
+				title: 'Publish post now?',
+				description:
+					'This post will be published live immediately. Publishing live cannot be undone.',
+				details: [
+					{
+						label: 'Networks',
+						value: postPlatforms.map((platform) => platformLabel(platform)).join(', ')
+					},
+					{ label: 'Post type', value: postTargetLabel(target) },
+					{ label: 'Caption', value: captionText }
+				],
+				confirmLabel: 'Post Now',
+				busyLabel: 'Publishing…',
+				tone: 'primary',
+				onConfirm: () => runPostAction(postId, 'publish')
+			});
 			return;
 		}
+
+		if (action === 'cancel') {
+			const details = [{ label: 'Post type', value: postTargetLabel(target) }];
+			if (post?.scheduled_for) {
+				details.push({ label: 'Scheduled for', value: formatDateTime(post.scheduled_for) });
+			}
+			details.push({ label: 'Caption', value: captionText });
+			openConfirmDialog({
+				title: 'Cancel scheduled post?',
+				description:
+					'This stops the scheduled publish. The post will not be permanently deleted and will remain in your list as cancelled.',
+				details,
+				confirmLabel: 'Cancel Scheduled Post',
+				busyLabel: 'Cancelling…',
+				tone: 'warning',
+				onConfirm: () => runPostAction(postId, 'cancel')
+			});
+			return;
+		}
+
+		const status = normalizeStatus(post?.status) || 'draft';
+		const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
+		openConfirmDialog({
+			title: 'Delete post permanently?',
+			description:
+				'This permanently deletes the post from Social Studio. This action cannot be undone.',
+			details: [
+				{ label: 'Status', value: statusLabel },
+				{ label: 'Post type', value: postTargetLabel(target) },
+				{ label: 'Caption', value: captionText }
+			],
+			confirmLabel: 'Delete Post',
+			busyLabel: 'Deleting…',
+			tone: 'danger',
+			onConfirm: () => runPostAction(postId, 'delete')
+		});
+	}
+
+	/**
+	 * @param {any} postId
+	 * @param {any} action
+	 */
+	async function runPostAction(postId, action) {
+		if (!slug || !postId) return;
+		/** @type {any} */
+		const pathByAction = {
+			publish: 'publish',
+			retry: 'retry',
+			cancel: 'cancel',
+			delete: ''
+		};
+		const actionPath = pathByAction[action];
+		if (actionPath === undefined) return;
+		if (!validatePostAction(postId, action)) return;
 
 		clearFeedback();
 		setPending('post', postId, true);
@@ -2285,7 +2504,9 @@
 										{account?.status === 'active' ? 'Connected' : 'Not Connected'}
 									</span>
 								</div>
-								<div class="mt-3 flex flex-wrap gap-2">
+								<div
+									class="border-surface-300-700/50 mt-4 flex flex-wrap items-center justify-between gap-4 border-t pt-3"
+								>
 									{#if isConnected(platform)}
 										<a
 											href={connectHref(platform)}
@@ -2294,8 +2515,9 @@
 											Reconnect
 										</a>
 										<button
-											class="btn btn-sm preset-outlined-error-500"
-											onclick={() => disconnectPlatform(platform)}
+											type="button"
+											class="btn btn-sm preset-outlined-error-500 ml-auto"
+											onclick={() => requestDisconnectConfirmation(platform)}
 											disabled={Boolean(accountActionPending[platform])}
 										>
 											{accountActionPending[platform] ? 'Disconnecting...' : 'Disconnect'}
@@ -2899,7 +3121,7 @@
 																class="btn btn-sm preset-filled-primary-500 shrink-0 whitespace-nowrap"
 																onclick={(event) => {
 																	event.stopPropagation();
-																	runPostAction(post.id, 'publish');
+																	requestPostActionConfirmation(post, 'publish');
 																}}
 																disabled={Boolean(postActionPending[post.id])}
 															>
@@ -2928,7 +3150,7 @@
 																class="btn-icon btn-icon-sm preset-outlined-warning-500"
 																onclick={(event) => {
 																	event.stopPropagation();
-																	runPostAction(post.id, 'cancel');
+																	requestPostActionConfirmation(post, 'cancel');
 																}}
 																disabled={Boolean(postActionPending[post.id])}
 																aria-label="Cancel"
@@ -2944,7 +3166,7 @@
 																class="btn-icon btn-icon-sm preset-outlined-error-500"
 																onclick={(event) => {
 																	event.stopPropagation();
-																	runPostAction(post.id, 'delete');
+																	requestPostActionConfirmation(post, 'delete');
 																}}
 																disabled={Boolean(postActionPending[post.id])}
 																aria-label="Delete"
@@ -3602,7 +3824,7 @@
 									<button
 										type="button"
 										class="btn preset-filled-secondary-500"
-										onclick={() => submitComposer('publish_now')}
+										onclick={requestComposerPublishConfirmation}
 										disabled={Boolean(submittingIntent)}
 									>
 										{#if submittingIntent === 'publish_now'}
@@ -3753,7 +3975,7 @@
 										<button
 											type="button"
 											class="btn-icon btn-icon-sm preset-outlined-error-500"
-											onclick={() => deleteLibraryItem(item.id)}
+											onclick={() => requestDeleteLibraryItemConfirmation(item)}
 											disabled={Boolean(libraryActionPending[item.id])}
 											aria-label="Delete library item"
 											title="Delete library item"
@@ -4106,6 +4328,18 @@
 				{/if}
 			</section>
 		{/if}
+		<ConfirmDialog
+			bind:open={confirmDialogOpen}
+			title={confirmDialogConfig.title}
+			description={confirmDialogConfig.description}
+			details={confirmDialogConfig.details}
+			warning={confirmDialogConfig.warning}
+			confirmLabel={confirmDialogConfig.confirmLabel}
+			busyLabel={confirmDialogConfig.busyLabel}
+			cancelLabel={confirmDialogConfig.cancelLabel}
+			tone={confirmDialogConfig.tone}
+			onConfirm={confirmDialogConfig.onConfirm}
+		/>
 	</section>
 {/if}
 

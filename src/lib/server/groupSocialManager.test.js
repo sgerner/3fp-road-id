@@ -1757,7 +1757,8 @@ test('Social Studio tracks editingPostId for PATCH edits, exposes All library fi
 	assert.match(source, /if\s*\(intent\s*===\s*'save_draft'\s*&&\s*savedPost\?\.id\)/);
 	assert.match(source, /Published Post Details/);
 	assert.match(source, /Publishing Post Details/);
-	assert.match(source, /runPostAction\(post\.id,\s*'cancel'\)/);
+	assert.match(source, /requestPostActionConfirmation\(post,\s*'cancel'\)/);
+	assert.match(source, /runPostAction\(postId,\s*'cancel'\)/);
 	assert.match(source, /Save to Library/);
 	assert.match(source, /aria-label="Delete library item"/);
 	assert.match(source, /contentLibraryFilter\s*=\s*'all'/);
@@ -2343,6 +2344,664 @@ test('Playwright verifies disconnected focused setup view, saved-items disclosur
 			await page.getByRole('heading', { name: 'Connect your social accounts' }).count(),
 			0
 		);
+
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		await context.close();
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		await browser.close();
+	}
+});
+
+test('Playwright verifies confirmation dialogs guard all six destructive and live-publishing Social Studio actions', async (t) => {
+	const browser = await launchBrowserOrSkip(t);
+	if (!browser) return;
+
+	const svgPoster =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800"><rect width="640" height="800" fill="#0f172a"/><rect x="64" y="96" width="512" height="608" fill="#2dd4bf"/></svg>'
+		);
+
+	const slug = 'tempe-bicycle-action-group';
+	const groupFixture = {
+		id: 'group-tbag',
+		slug,
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		logo_url: svgPoster
+	};
+
+	const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+	tomorrow.setHours(10, 0, 0, 0);
+
+	/** @type {{ accounts: any[], posts: any[], library: any[], mutations: Array<{ method: string, path: string, body?: any }> }} */
+	const state = {
+		accounts: [
+			{
+				platform: 'facebook',
+				status: 'active',
+				account_name: 'Tempe Bicycle Action Group Page'
+			}
+		],
+		posts: [
+			{
+				id: 'post-invalid-ig',
+				status: 'draft',
+				post_target: 'page',
+				platforms: ['instagram'],
+				caption: 'Instagram draft missing required image',
+				media: [],
+				created_at: new Date().toISOString()
+			},
+			{
+				id: 'post-sched-1',
+				status: 'scheduled',
+				post_target: 'page',
+				platforms: ['facebook'],
+				caption: 'Saturday morning community group ride along Rio Salado.',
+				scheduled_for: tomorrow.toISOString(),
+				media: [{ url: svgPoster, file_name: 'ride.png', mime_type: 'image/png' }],
+				created_at: new Date().toISOString()
+			},
+			{
+				id: 'post-sched-cancel',
+				status: 'scheduled',
+				post_target: 'page',
+				platforms: ['facebook'],
+				caption: 'Bike light clinic reminder scheduled for Thursday evening.',
+				scheduled_for: tomorrow.toISOString(),
+				media: [{ url: svgPoster, file_name: 'lights.png', mime_type: 'image/png' }],
+				created_at: new Date().toISOString()
+			},
+			{
+				id: 'post-draft-del',
+				status: 'draft',
+				post_target: 'page',
+				platforms: ['facebook'],
+				caption: 'Old draft to delete permanently.',
+				media: [],
+				created_at: new Date().toISOString()
+			}
+		],
+		library: [
+			{
+				id: 'lib-item-1',
+				post_target: 'page',
+				caption: 'Reusable 3 Feet Please safe passing graphic.',
+				media: [{ url: svgPoster, file_name: 'safe-passing.png', mime_type: 'image/png' }],
+				usage: { usage_count: 2, posted: true }
+			}
+		],
+		mutations: []
+	};
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href || 'http://127.0.0.1/groups/${slug}/manage/social');
+				},
+				data: {},
+				state: {},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:social-studio-confirm-entry': `
+			import { flushSync, mount } from 'svelte';
+			import '/src/app.css';
+			import SocialManagePage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
+
+			const root = document.getElementById('app');
+			root.innerHTML = '<div class="app-shell"><main id="main-content" class="mx-auto min-w-0 max-w-6xl px-4 py-6"></main></div>';
+			const main = root.querySelector('main');
+			flushSync(() => {
+				mount(SocialManagePage, {
+					target: main,
+					props: {
+						data: window.__SOCIAL_PAGE_DATA
+					}
+				});
+			});
+			window.__SOCIAL_HARNESS_READY = true;
+		`
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'social-studio-confirm-vite-'));
+	/** @type {any} */
+	let buildResult;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'social-studio-confirm-virtual',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) return virtualModules[key];
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				assetsInlineLimit: 0,
+				rollupOptions: {
+					input: 'virtual:social-studio-confirm-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
+	const jsChunk = outputs.find(
+		(/** @type {any} */ item) => item.type === 'chunk' && item.fileName === 'bundle.js'
+	);
+	const cssAssets = outputs.filter(
+		(/** @type {any} */ item) => item.type === 'asset' && String(item.fileName).endsWith('.css')
+	);
+	assert.ok(jsChunk, 'expected compiled client bundle.js');
+
+	const pageDataJson = JSON.stringify({
+		group: groupFixture,
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'owner-1'
+	});
+
+	/**
+	 * @param {http.IncomingMessage} req
+	 */
+	const readJsonBody = (req) =>
+		new Promise((resolveBody) => {
+			let raw = '';
+			req.on('data', (chunk) => {
+				raw += String(chunk);
+			});
+			req.on('end', () => {
+				try {
+					resolveBody(raw ? JSON.parse(raw) : {});
+				} catch {
+					resolveBody({});
+				}
+			});
+		});
+
+	const server = http.createServer(async (req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		const method = req.method || 'GET';
+
+		if (reqUrl.pathname === '/bundle.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (reqUrl.pathname === '/bundle.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(cssAssets.map((/** @type {any} */ asset) => String(asset.source)).join('\n'));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: { group: groupFixture, accounts: state.accounts, pending_connections: [] }
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/accounts/facebook` && method === 'DELETE') {
+			state.mutations.push({ method, path: reqUrl.pathname });
+			state.accounts = [{ platform: 'facebook', status: 'revoked' }];
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { disconnected: true } }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/posts` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.posts }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/posts` && method === 'POST') {
+			const body = await readJsonBody(req);
+			state.mutations.push({ method, path: reqUrl.pathname, body });
+			const created = {
+				id: 'post-created-live',
+				status: 'published',
+				post_target: body?.post_target || 'page',
+				platforms: body?.platforms || ['facebook'],
+				caption: body?.caption || '',
+				media: body?.media || [],
+				created_at: new Date().toISOString()
+			};
+			state.posts = [created, ...state.posts];
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: created }));
+			return;
+		}
+		const publishMatch = reqUrl.pathname.match(
+			new RegExp(`^/api/groups/${slug}/social/posts/([^/]+)/publish$`)
+		);
+		if (publishMatch && method === 'POST') {
+			const postId = publishMatch[1];
+			state.mutations.push({ method, path: reqUrl.pathname });
+			state.posts = state.posts.map((post) =>
+				post.id === postId ? { ...post, status: 'published' } : post
+			);
+			const updated = state.posts.find((post) => post.id === postId);
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: updated }));
+			return;
+		}
+		const cancelMatch = reqUrl.pathname.match(
+			new RegExp(`^/api/groups/${slug}/social/posts/([^/]+)/cancel$`)
+		);
+		if (cancelMatch && method === 'POST') {
+			const postId = cancelMatch[1];
+			state.mutations.push({ method, path: reqUrl.pathname });
+			state.posts = state.posts.map((post) =>
+				post.id === postId ? { ...post, status: 'cancelled' } : post
+			);
+			const updated = state.posts.find((post) => post.id === postId);
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: updated }));
+			return;
+		}
+		const deletePostMatch = reqUrl.pathname.match(
+			new RegExp(`^/api/groups/${slug}/social/posts/([^/]+)$`)
+		);
+		if (deletePostMatch && method === 'DELETE') {
+			const postId = deletePostMatch[1];
+			state.mutations.push({ method, path: reqUrl.pathname });
+			state.posts = state.posts.filter((post) => post.id !== postId);
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { deleted: true } }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/library` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.library }));
+			return;
+		}
+		const deleteLibMatch = reqUrl.pathname.match(
+			new RegExp(`^/api/groups/${slug}/social/library/([^/]+)$`)
+		);
+		if (deleteLibMatch && method === 'DELETE') {
+			const itemId = deleteLibMatch[1];
+			state.mutations.push({ method, path: reqUrl.pathname });
+			state.library = state.library.filter((entry) => entry.id !== itemId);
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { deleted: true } }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({ data: { comments: [], pagination: { offset: 0, limit: 20, total: 0 } } })
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments/sync`) {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { summary: [] } }));
+			return;
+		}
+
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="/bundle.css" />
+	</head>
+	<body>
+		<div id="app"></div>
+		<script>window.__SOCIAL_PAGE_DATA = ${pageDataJson};</script>
+		<script type="module" src="/bundle.js"></script>
+	</body>
+</html>`);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	const port = typeof address === 'object' && address ? address.port : 0;
+	const origin = `http://127.0.0.1:${port}`;
+	const screenshotDir = process.env.SOCIAL_STUDIO_CONFIRM_SCREENSHOT_DIR || '';
+	if (screenshotDir) {
+		fs.mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await page.getByRole('heading', { name: 'Content Calendar' }).waitFor();
+
+		// Switch to Upcoming cards view
+		await page.getByRole('button', { name: 'Upcoming' }).click();
+		await page.getByText('Saturday morning community group ride along Rio Salado.').waitFor();
+
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+
+		// 1. Card-level Post Now: validation runs BEFORE opening confirmation dialog
+		const invalidCard = page
+			.locator('.card', { hasText: 'Instagram draft missing required image' })
+			.last();
+		await invalidCard.getByRole('button', { name: 'Post Now' }).click();
+		assert.equal(
+			await confirmDialog.count(),
+			0,
+			'invalid post must show validation error without opening confirmation dialog'
+		);
+		await page
+			.getByText('This post includes Instagram but has no media. Add an image before posting.')
+			.waitFor();
+		assert.equal(state.mutations.length, 0);
+
+		// Valid card Post Now -> dialog shows networks, post type, caption preview; Cancel sends no request
+		const schedCard = page
+			.locator('.card', { hasText: 'Saturday morning community group ride along Rio Salado.' })
+			.last();
+		await schedCard.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor();
+		const publishDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(publishDialogText, /Publish post now\?/);
+		assert.match(publishDialogText, /Facebook/);
+		assert.match(publishDialogText, /Page/);
+		assert.match(publishDialogText, /Saturday morning community group ride/);
+		assert.match(publishDialogText, /cannot be undone/i);
+
+		await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(state.mutations.length, 0);
+
+		// Confirm card Post Now -> sends publish request
+		await schedCard.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'POST' &&
+					entry.path === `/api/groups/${slug}/social/posts/post-sched-1/publish`
+			)
+		);
+
+		// 2. Scheduled post Cancel -> opens dialog stating it stops scheduled publish
+		const cancelCard = page
+			.locator('.card', { hasText: 'Bike light clinic reminder scheduled for Thursday evening.' })
+			.last();
+		await cancelCard.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor();
+		const cancelDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(cancelDialogText, /Cancel scheduled post\?/);
+		assert.match(cancelDialogText, /stops the scheduled publish/i);
+		await confirmDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			state.mutations.some((entry) => entry.path.endsWith('/post-sched-cancel/cancel')),
+			false
+		);
+
+		await cancelCard.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Cancel Scheduled Post' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'POST' &&
+					entry.path === `/api/groups/${slug}/social/posts/post-sched-cancel/cancel`
+			)
+		);
+
+		// 3. Post Delete -> opens dialog stating permanent deletion
+		const deleteCard = page
+			.locator('.card', { hasText: 'Old draft to delete permanently.' })
+			.last();
+		await deleteCard.getByRole('button', { name: 'Delete', exact: true }).click();
+		await confirmDialog.waitFor();
+		assert.match((await confirmDialog.textContent()) || '', /permanently deletes the post/i);
+		await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			state.mutations.some((entry) => entry.path.endsWith('/posts/post-draft-del')),
+			false
+		);
+
+		await deleteCard.getByRole('button', { name: 'Delete', exact: true }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Delete Post' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'DELETE' &&
+					entry.path === `/api/groups/${slug}/social/posts/post-draft-del`
+			)
+		);
+
+		// 4. Content Library Delete -> opens dialog stating permanent deletion
+		const libCard = page
+			.locator('.card', { hasText: 'Reusable 3 Feet Please safe passing graphic.' })
+			.last();
+		await libCard.getByRole('button', { name: 'Delete library item' }).click();
+		await confirmDialog.waitFor();
+		assert.match(
+			(await confirmDialog.textContent()) || '',
+			/permanently deletes the item from your Content Library/i
+		);
+		await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			state.mutations.some((entry) => entry.path.endsWith('/library/lib-item-1')),
+			false
+		);
+
+		await libCard.getByRole('button', { name: 'Delete library item' }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Delete Item' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'DELETE' &&
+					entry.path === `/api/groups/${slug}/social/library/lib-item-1`
+			)
+		);
+
+		// 5. Composer Post Now -> validates first, stacks above composer, Escape preserves edits & focus
+		await page.getByRole('button', { name: 'Schedule Content' }).click();
+		const composerDialog = page.locator('dialog.composer-dialog[open]');
+		await composerDialog.waitFor();
+
+		const captionTextarea = composerDialog.locator('textarea.composer-textarea').first();
+		await captionTextarea.fill('Live update from our Tempe bike lane ribbon cutting!');
+
+		// Unselect Facebook to trigger validation failure before confirm dialog
+		await composerDialog.locator('button.platform-chip', { hasText: 'Facebook' }).click();
+		await composerDialog.getByRole('button', { name: 'Post Now' }).click();
+		assert.equal(
+			await confirmDialog.count(),
+			0,
+			'composer validation must block confirmation dialog when no networks are selected'
+		);
+
+		// Re-select Facebook -> Post Now opens confirmation dialog on top of composer
+		await composerDialog.locator('button.platform-chip', { hasText: 'Facebook' }).click();
+		await composerDialog.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor();
+		assert.equal(await composerDialog.count(), 1, 'composer dialog must remain open underneath');
+		assert.match(
+			(await confirmDialog.textContent()) || '',
+			/Live update from our Tempe bike lane ribbon cutting!/
+		);
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: path.join(screenshotDir, 'social-studio-composer-post-now-confirm.png')
+			});
+		}
+
+		// Escape cancels ONLY confirmation dialog, keeping composer open with unsaved edits intact
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(await composerDialog.count(), 1);
+		assert.equal(
+			await captionTextarea.inputValue(),
+			'Live update from our Tempe bike lane ribbon cutting!'
+		);
+		assert.equal(
+			state.mutations.some(
+				(entry) => entry.method === 'POST' && entry.path === `/api/groups/${slug}/social/posts`
+			),
+			false
+		);
+
+		// Confirm composer Post Now -> sends publish_now request and closes composer
+		await composerDialog.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Post Now' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		await composerDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'POST' &&
+					entry.path === `/api/groups/${slug}/social/posts` &&
+					entry.body?.intent === 'publish_now'
+			)
+		);
+
+		// 6. Account Disconnect -> separated from Reconnect, shows last-account workspace lockout warning
+		await page.getByRole('button', { name: 'Manage Connections' }).click();
+		await page.getByRole('heading', { name: 'Connect your social accounts' }).waitFor();
+
+		const fbCard = page.locator('.card', { hasText: 'Tempe Bicycle Action Group Page' }).last();
+		const reconnectBox = await fbCard.getByRole('link', { name: 'Reconnect' }).boundingBox();
+		const disconnectBox = await fbCard.getByRole('button', { name: 'Disconnect' }).boundingBox();
+		assert.ok(reconnectBox && disconnectBox, 'expected Reconnect and Disconnect bounding boxes');
+		assert.ok(
+			disconnectBox.x - (reconnectBox.x + reconnectBox.width) >= 16,
+			`expected Disconnect to be visually separated from Reconnect (gap=${disconnectBox.x - (reconnectBox.x + reconnectBox.width)}px)`
+		);
+
+		await fbCard.getByRole('button', { name: 'Disconnect' }).click();
+		await confirmDialog.waitFor();
+		const disconnectDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(disconnectDialogText, /Disconnect Facebook\?/);
+		assert.match(disconnectDialogText, /Tempe Bicycle Action Group Page/);
+		assert.match(
+			disconnectDialogText,
+			/last active social account[\s\S]*hide the publishing workspace/i
+		);
+
+		if (screenshotDir) {
+			await page.screenshot({
+				path: path.join(screenshotDir, 'social-studio-disconnect-confirm.png')
+			});
+		}
+
+		// Cancel leaves account connected and sends no DELETE
+		await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			state.mutations.some((entry) => entry.path.endsWith('/accounts/facebook')),
+			false
+		);
+		assert.equal(await page.getByRole('heading', { name: 'Content Calendar' }).count(), 1);
+
+		// Confirm disconnects account and hides workspace
+		await fbCard.getByRole('button', { name: 'Disconnect' }).click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Disconnect' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.ok(
+			state.mutations.some(
+				(entry) =>
+					entry.method === 'DELETE' && entry.path === `/api/groups/${slug}/social/accounts/facebook`
+			)
+		);
+		assert.equal(await page.getByRole('heading', { name: 'Content Calendar' }).count(), 0);
 
 		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		await context.close();
