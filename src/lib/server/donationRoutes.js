@@ -113,6 +113,7 @@ export async function loadDonationPageData(options, dependencies = {}) {
 	return {
 		loadError,
 		groupSlug,
+		requestedRecipientType: recipientType,
 		prefill,
 		publishableKey,
 		connectedAccountId,
@@ -136,7 +137,9 @@ export async function loadDonationPageData(options, dependencies = {}) {
 					connectedAt: donationAccount?.connected_at || null
 				}
 			: null,
-		taxNotice: taxNotice ?? (recipient?.type === 'group' ? GROUP_TAX_NOTICE : MAIN_ORG_TAX_NOTICE),
+		taxNotice:
+			taxNotice ??
+			((recipient?.type ?? recipientType) === 'group' ? GROUP_TAX_NOTICE : MAIN_ORG_TAX_NOTICE),
 		anonymityNotice: ANONYMITY_NOTICE,
 		canceled: url.searchParams.get('canceled') === '1',
 		stripeStatus: url.searchParams.get('stripe') || '',
