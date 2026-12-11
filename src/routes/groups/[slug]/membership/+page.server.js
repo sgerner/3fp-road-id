@@ -37,10 +37,48 @@ export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 	const subscriptionId = (url.searchParams.get('subscription_id') || '').trim();
 	const redirectStatus = (url.searchParams.get('redirect_status') || '').trim().toLowerCase();
 
-	const group = await safeJson(
-		fetch(`/api/v1/groups?slug=eq.${encodeURIComponent(slug)}&single=true`),
-		null
-	);
+	let groupResponse;
+	try {
+		groupResponse = await fetch(`/api/v1/groups?slug=eq.${encodeURIComponent(slug)}&single=true`);
+	} catch (err) {
+		console.error('Unable to load membership group', err);
+		throw error(
+			503,
+			'This membership page is temporarily unavailable. Please try again in a moment.'
+		);
+	}
+
+	if (groupResponse.status === 404) {
+		throw error(404, 'Group not found.');
+	}
+	if (!groupResponse.ok) {
+		console.error('Unable to load membership group: upstream status', groupResponse.status);
+		throw error(
+			503,
+			'This membership page is temporarily unavailable. Please try again in a moment.'
+		);
+	}
+
+	let groupPayload;
+	try {
+		groupPayload = await groupResponse.json();
+	} catch (err) {
+		console.error('Unable to parse membership group response', err);
+		throw error(
+			503,
+			'This membership page is temporarily unavailable. Please try again in a moment.'
+		);
+	}
+
+	if (!groupPayload || typeof groupPayload !== 'object' || groupPayload.error) {
+		console.error('Unable to load membership group: invalid payload', groupPayload?.error);
+		throw error(
+			503,
+			'This membership page is temporarily unavailable. Please try again in a moment.'
+		);
+	}
+
+	const group = groupPayload.data ?? null;
 	if (!group) {
 		throw error(404, 'Group not found.');
 	}
