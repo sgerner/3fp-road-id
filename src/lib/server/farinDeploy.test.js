@@ -1199,7 +1199,7 @@ test('ops/farin/deploy-release.sh executes scripts/publish-3fp-site.mjs against 
 test('deploy-farin workflow shell steps gate external checks on Deployed refs/heads/main at and propagate SSH failures', () => {
 	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
 	const deployStepMatch = ciYaml.match(
-		/- name: Deploy the checked commit\n {8}id: deploy\n {8}env:\n {10}DEPLOY_REF: \$\{\{ github\.ref \}\}\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {10}MANIFEST_SHA256: \$\{\{ needs\.attest-release\.outputs\.manifest_sha256 \}\}\n {10}MANIFEST_BUNDLE: \$\{\{ needs\.attest-release\.outputs\.manifest_bundle \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+		/- name: Deploy the checked commit\n {8}id: deploy\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n {8}env:\n {10}DEPLOY_REF: \$\{\{ github\.ref \}\}\n {10}DEPLOY_SHA: \$\{\{ github\.sha \}\}\n {10}MANIFEST_SHA256: \$\{\{ needs\.attest-release\.outputs\.manifest_sha256 \}\}\n {10}MANIFEST_BUNDLE: \$\{\{ needs\.attest-release\.outputs\.manifest_bundle \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
 	);
 	assert.ok(deployStepMatch, 'Expected Deploy the checked commit step in .github/workflows/ci.yml');
 	const deployStepScript = deployStepMatch[1]
