@@ -652,7 +652,22 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Check whether main has moved ahead
+        id: head_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha' || true)"
+          if [ -n "$main_sha" ] && [ "$main_sha" != "$COMMIT_SHA" ]; then
+            printf 'main moved to %s; skipping superseded deploy for %s.\n' "$main_sha" "$COMMIT_SHA"
+            printf 'should_deploy=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'should_deploy=true\n' >> "$GITHUB_OUTPUT"
+          fi
       - name: Configure Farin SSH access
+        if: steps.head_check.outputs.should_deploy == 'true'
         env:
           FARIN_DEPLOY_KEY: ${{ secrets.FARIN_DEPLOY_KEY }}
         run: |
@@ -665,6 +680,7 @@ jobs:
           chmod 0600 "$RUNNER_TEMP/farin-ssh/known_hosts"
       - name: Deploy the checked commit
         id: deploy
+        if: steps.head_check.outputs.should_deploy == 'true'
         env:
           DEPLOY_REF: ${{ github.ref }}
           DEPLOY_SHA: ${{ github.sha }}
