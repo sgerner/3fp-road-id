@@ -92,10 +92,16 @@ export const load = async (event) => {
 				/** @type {any} */ (err).body.message) ||
 			(err instanceof Error && err.message) ||
 			'';
+		console.error('Unable to load complete volunteer roster', {
+			slug,
+			eventId: eventId ?? eventDetails?.id ?? null,
+			status,
+			detail: detail || undefined,
+			err
+		});
 		throw error(status, {
-			message: detail
-				? `Unable to load complete volunteer roster: ${detail}`
-				: 'Unable to load complete volunteer roster.',
+			message:
+				'Unable to load the complete volunteer roster right now. Please try again in a moment.',
 			isPublic: true
 		});
 	}

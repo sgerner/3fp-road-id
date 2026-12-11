@@ -563,7 +563,8 @@ test('+error.svelte renders temporarily unavailable copy on 503, suppresses unap
 	harness.errorPageState = {
 		status: 502,
 		error: {
-			message: 'Unable to load complete volunteer roster: Shift table read failed',
+			message:
+				'Unable to load the complete volunteer roster right now. Please try again in a moment.',
 			isPublic: true
 		}
 	};
@@ -571,7 +572,7 @@ test('+error.svelte renders temporarily unavailable copy on 503, suppresses unap
 	assert.match(html502Public, /Try Again/);
 	assert.ok(
 		html502Public.includes(
-			'Error details: Unable to load complete volunteer roster: Shift table read failed'
+			'Error details: Unable to load the complete volunteer roster right now. Please try again in a moment.'
 		)
 	);
 
