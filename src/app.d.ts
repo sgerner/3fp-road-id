@@ -84,7 +84,10 @@ declare global {
 			hasLocalScope: boolean;
 		}
 
-		// interface Error {}
+		interface Error {
+			message: string;
+			isPublic?: boolean;
+		}
 		interface Locals {
 			micrositeSlug?: string;
 			micrositePublicPathname?: string;

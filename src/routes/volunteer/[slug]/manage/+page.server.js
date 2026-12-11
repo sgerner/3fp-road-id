@@ -92,12 +92,12 @@ export const load = async (event) => {
 				/** @type {any} */ (err).body.message) ||
 			(err instanceof Error && err.message) ||
 			'';
-		throw error(
-			status,
-			detail
+		throw error(status, {
+			message: detail
 				? `Unable to load complete volunteer roster: ${detail}`
-				: 'Unable to load complete volunteer roster.'
-		);
+				: 'Unable to load complete volunteer roster.',
+			isPublic: true
+		});
 	}
 
 	const {

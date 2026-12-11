@@ -32,10 +32,14 @@ export const load = async ({ params, cookies, url, setHeaders }) => {
 	}
 	if (!ride) throw error(404, 'Ride not found');
 
-	const canManageResult = await canManageActivity(supabase, ride.activity.id).catch((err) => {
+	let canManageResult = false;
+	try {
+		canManageResult = await canManageActivity(supabase, ride.activity.id);
+	} catch (err) {
 		console.error('Unable to verify manage ride permissions', err);
-		return false;
-	});
+		setHeaders?.({ 'cache-control': 'no-store' });
+		throw error(503, 'This ride is temporarily unavailable. Please try again in a moment.');
+	}
 	if (!canManageResult) throw redirect(303, `/ride/${params.slug}?auth=forbidden`);
 
 	const [lookups, directory, activeSponsorshipRequest] = await Promise.all([

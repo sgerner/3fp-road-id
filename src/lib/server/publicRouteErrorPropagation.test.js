@@ -253,7 +253,7 @@ test('/ride/[slug] loader returns 503 with no-store on backend failure, skips sp
 	assert.match(previewHeaders.headers['cache-control'] || '', /no-store/);
 });
 
-test('/ride/[slug]/manage loader preserves auth redirects, returns 503 with no-store on backend failure, and 404 for null', async () => {
+test('/ride/[slug]/manage loader preserves auth redirects, returns 503 with no-store on backend/permission lookup failure, retains forbidden redirect on denial, and 404 for null', async () => {
 	harness.activityClient = { supabase: {}, user: null };
 	const redirectErr = await captureError(() =>
 		loadRideManage(
@@ -299,6 +299,41 @@ test('/ride/[slug]/manage loader preserves auth redirects, returns 503 with no-s
 		)
 	);
 	assert.equal(notFoundErr.status, 404);
+
+	// Permission lookup failure -> 503 with Cache-Control: no-store
+	harness.loadRideBySlug = async () => ({ activity: { id: 'ride-1', slug: 'dawn-patrol' } });
+	harness.canManageActivity = async () => {
+		throw new Error('duplicate key value violates unique constraint "activity_hosts_pkey"');
+	};
+	const permErrHeaders = createHeadersRecorder();
+	const permOutageErr = await captureError(() =>
+		loadRideManage(
+			/** @type {any} */ ({
+				params: { slug: 'dawn-patrol' },
+				cookies: {},
+				url: new URL('https://3fp.org/ride/dawn-patrol/manage'),
+				setHeaders: permErrHeaders.setHeaders
+			})
+		)
+	);
+	assert.equal(permOutageErr.status, 503);
+	assert.equal(permErrHeaders.headers['cache-control'], 'no-store');
+	assert.doesNotMatch(String(permOutageErr.body?.message || ''), /constraint|activity_hosts/i);
+
+	// Actual permission denial (canManageActivity resolves false) -> 303 forbidden redirect
+	harness.canManageActivity = async () => false;
+	const forbiddenErr = await captureError(() =>
+		loadRideManage(
+			/** @type {any} */ ({
+				params: { slug: 'dawn-patrol' },
+				cookies: {},
+				url: new URL('https://3fp.org/ride/dawn-patrol/manage'),
+				setHeaders: createHeadersRecorder().setHeaders
+			})
+		)
+	);
+	assert.equal(forbiddenErr.status, 303);
+	assert.equal(forbiddenErr.location, '/ride/dawn-patrol?auth=forbidden');
 });
 
 test('/groups/[slug]/membership loader throws 404 only on 404, 503 on network/400/500/invalid-JSON, and resumes Stripe checkout verification on recovery', async () => {
@@ -479,11 +514,11 @@ test('/volunteer/groups/[slug] loader encodes slug, throws 503 with no-store on 
 	}
 });
 
-test('+error.svelte renders temporarily unavailable copy and Try Again on 503, Try Again on 500, suppresses raw DB details, and preserves 404 copy', () => {
-	// 503 state
+test('+error.svelte renders temporarily unavailable copy on 503, suppresses unapproved 5xx messages including DB constraints, renders explicitly public 5xx messages, and preserves 404 copy', () => {
+	// 503 state always renders fixed reassuring copy without Error details
 	harness.errorPageState = {
 		status: 503,
-		error: { message: 'PGRST503 postgres relation "activity_events" failed' }
+		error: { message: 'PGRST503 postgres relation "activity_events" failed', isPublic: true }
 	};
 	const html503 = render(ErrorPage).body;
 	assert.match(html503, /Temporarily\s*<span[^>]*>Unavailable<\/span>/i);
@@ -492,14 +527,53 @@ test('+error.svelte renders temporarily unavailable copy and Try Again on 503, T
 	assert.match(html503, /Return Home/);
 	assert.doesNotMatch(html503, /PGRST503|activity_events|Error details:/i);
 
-	// 500 state with raw DB error suppresses Error details but still renders Try Again
+	// Generic 500 with routine database constraint messages suppresses Error details and renders Try Again
+	const constraintMessages = [
+		'duplicate key value violates unique constraint "users_email_key"',
+		'insert or update on table "rsvps" violates foreign key constraint "rsvps_user_id_fkey"',
+		'null value in column "title" violates not-null constraint',
+		'invalid input syntax for type uuid: "not-a-uuid"'
+	];
+	for (const message of constraintMessages) {
+		harness.errorPageState = {
+			status: 500,
+			error: { message }
+		};
+		const html500 = render(ErrorPage).body;
+		assert.match(html500, /Something went\s*<span[^>]*>wrong<\/span>/i);
+		assert.match(html500, /Try Again/);
+		assert.doesNotMatch(html500, /Error details:/i);
+		assert.ok(
+			!html500.includes(message),
+			`Expected generic 500 error page not to leak internal message: ${message}`
+		);
+	}
+
+	// Generic 502 without explicit isPublic approval suppresses Error details and renders Try Again
 	harness.errorPageState = {
-		status: 500,
-		error: { message: 'postgres syntax error at or near "SELECT"' }
+		status: 502,
+		error: { message: 'Upstream gateway returned invalid response' }
 	};
-	const html500 = render(ErrorPage).body;
-	assert.match(html500, /Try Again/);
-	assert.doesNotMatch(html500, /syntax error|Error details:/i);
+	const html502Private = render(ErrorPage).body;
+	assert.match(html502Private, /Something went\s*<span[^>]*>wrong<\/span>/i);
+	assert.match(html502Private, /Try Again/);
+	assert.doesNotMatch(html502Private, /Error details:|Upstream gateway/i);
+
+	// Explicitly approved public 5xx message displays Error details alongside Try Again
+	harness.errorPageState = {
+		status: 502,
+		error: {
+			message: 'Unable to load complete volunteer roster: Shift table read failed',
+			isPublic: true
+		}
+	};
+	const html502Public = render(ErrorPage).body;
+	assert.match(html502Public, /Try Again/);
+	assert.ok(
+		html502Public.includes(
+			'Error details: Unable to load complete volunteer roster: Shift table read failed'
+		)
+	);
 
 	// 404 state omits Try Again and keeps Page Not Found
 	harness.errorPageState = {

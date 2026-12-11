@@ -23,9 +23,6 @@
 		"A spoke broke in the server room. We'll be right back on the road."
 	];
 
-	const INTERNAL_ERROR_PATTERN =
-		/(?:PGRST\d+|postgres|supabase|relation\s+"|column\s+"|syntax error at|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|stack trace|\n\s*at\s+)/i;
-
 	// Determine the status code
 	let status = $derived(page.status);
 	let is404 = $derived(status === 404);
@@ -40,10 +37,13 @@
 			: genericPuns[Math.floor(Math.random() * genericPuns.length)]
 	);
 
-	// Get the error message (if any), suppressing raw backend/database traces
+	// Only display error details for non-5xx responses or explicitly approved public 5xx messages
 	let errorMessage = $derived.by(() => {
 		const raw = typeof page.error?.message === 'string' ? page.error.message.trim() : '';
-		if (!raw || INTERNAL_ERROR_PATTERN.test(raw)) return '';
+		if (!raw) return '';
+		if (is5xx) {
+			return page.error?.isPublic === true ? raw : '';
+		}
 		return raw;
 	});
 
