@@ -702,7 +702,12 @@ before(async () => {
 			export function replaceState() {}
 			export function pushState() {}
 			export async function invalidate() {}
-			export async function invalidateAll() {}
+			export async function invalidateAll() {
+				const hook = Reflect.get(globalThis, '__onInvalidateAll');
+				if (typeof hook === 'function') {
+					await hook();
+				}
+			}
 			export async function refreshAll() {}
 			export async function preloadData() {}
 			export async function preloadCode() {}
@@ -2720,7 +2725,7 @@ test('375x667 mobile Ride Tag scans keep medical values and tel: links above the
 			'Expected isOwner banner below RoadIdResponderCard'
 		);
 
-		// 2. 404 scan omits tabs and renders Code Not Found above 667px
+		// 2. 404 scan keeps responder tabs visible, renders Code Not Found above 667px, and omits Retry Lookup
 		await page.evaluate(
 			async (payload) => {
 				const fn = Reflect.get(globalThis, '__renderRoute');
@@ -2733,7 +2738,9 @@ test('375x667 mobile Ride Tag scans keep medical values and tel: links above the
 				fontScale: '100%',
 				data: {
 					code: 'doesnotexist999',
+					lookupStatus: 'not_found',
 					notFound: true,
+					retryAfterSeconds: null,
 					turnstileEnabled: false,
 					qrData: null
 				}
@@ -2743,16 +2750,100 @@ test('375x667 mobile Ride Tag scans keep medical values and tel: links above the
 			const heading = Array.from(document.querySelectorAll('#main-content h2')).find((h) =>
 				/Code Not Found/i.test(h.textContent || '')
 			);
+			const retryBtn = Array.from(document.querySelectorAll('#main-content button')).find((b) =>
+				/Retry Lookup/i.test(b.textContent || '')
+			);
 			return {
 				tabCount: document.querySelectorAll('[role="tab"]').length,
-				headingBox: heading?.getBoundingClientRect().toJSON() ?? null
+				headingBox: heading?.getBoundingClientRect().toJSON() ?? null,
+				hasRetryButton: Boolean(retryBtn)
 			};
 		});
-		assert.equal(notFoundScan.tabCount, 0, 'Expected zero tabs on 404 scan');
+		assert.equal(notFoundScan.tabCount, 3, 'Expected persistent responder tabs on 404 scan');
+		assert.equal(notFoundScan.hasRetryButton, false, 'Expected no Retry Lookup button on 404 scan');
 		assert.ok(
 			notFoundScan.headingBox && notFoundScan.headingBox.bottom <= 667,
 			`Expected Code Not Found above 667px, got bottom=${notFoundScan.headingBox?.bottom}`
 		);
+
+		// 2b. Transient lookup error (rate_limited / unavailable) displays Temporarily Unavailable, Retry Lookup, and accessible Crash Response / Safety Tips tabs
+		await page.evaluate(
+			async (payload) => {
+				Reflect.set(globalThis, '__invalidateAllCount', 0);
+				Reflect.set(globalThis, '__onInvalidateAll', async () => {
+					const count = Number(Reflect.get(globalThis, '__invalidateAllCount') || 0) + 1;
+					Reflect.set(globalThis, '__invalidateAllCount', count);
+				});
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/roadid/3feetpls',
+				pathname: '/roadid/3feetpls',
+				useLearnLayout: false,
+				fontScale: '100%',
+				data: {
+					code: '3feetpls',
+					lookupStatus: 'rate_limited',
+					notFound: false,
+					retryAfterSeconds: 30,
+					turnstileEnabled: false,
+					qrData: null
+				}
+			}
+		);
+		const errorScan = await page.evaluate(() => {
+			const heading = Array.from(document.querySelectorAll('#main-content h2')).find((h) =>
+				/Temporarily Unavailable/i.test(h.textContent || '')
+			);
+			const retryBtn = Array.from(document.querySelectorAll('#main-content button')).find((b) =>
+				/Retry Lookup/i.test(b.textContent || '')
+			);
+			const crashBtn = Array.from(document.querySelectorAll('#main-content button')).find((b) =>
+				/Open Crash Response/i.test(b.textContent || '')
+			);
+			const text = document.querySelector('#main-content')?.textContent || '';
+			return {
+				tabCount: document.querySelectorAll('[role="tab"]').length,
+				headingBox: heading?.getBoundingClientRect().toJSON() ?? null,
+				retryHeight: retryBtn?.getBoundingClientRect().height ?? 0,
+				crashBtnHeight: crashBtn?.getBoundingClientRect().height ?? 0,
+				hasRetryHint: /30\s+seconds/i.test(text)
+			};
+		});
+		assert.equal(errorScan.tabCount, 3, 'Expected 3 responder tabs on transient error');
+		assert.ok(errorScan.headingBox, 'Expected Temporarily Unavailable heading');
+		assert.ok(
+			errorScan.retryHeight >= 44,
+			`Expected Retry Lookup >= 44px, got ${errorScan.retryHeight}`
+		);
+		assert.ok(
+			errorScan.crashBtnHeight >= 44,
+			`Expected Open Crash Response >= 44px, got ${errorScan.crashBtnHeight}`
+		);
+		assert.equal(errorScan.hasRetryHint, true, 'Expected retry-after hint on rate_limited error');
+
+		await page.getByRole('button', { name: /Retry Lookup/i }).click();
+		const invalidateCount = await page.evaluate(() =>
+			Number(Reflect.get(globalThis, '__invalidateAllCount') || 0)
+		);
+		assert.equal(invalidateCount, 1, 'Expected Retry Lookup button to invoke invalidateAll()');
+
+		await page.getByRole('button', { name: /Open Crash Response/i }).click();
+		const crashVisible = await page.evaluate(() =>
+			/Stay Safe Assess Injury/i.test(document.querySelector('#main-content')?.textContent || '')
+		);
+		assert.equal(
+			crashVisible,
+			true,
+			'Expected Open Crash Response to switch to Crash Response tab'
+		);
+
+		await page.getByRole('tab', { name: /Safety Tips/i }).click();
+		const safetyVisible = await page.evaluate(() =>
+			/EYE-CATCHING/i.test(document.querySelector('#main-content')?.textContent || '')
+		);
+		assert.equal(safetyVisible, true, 'Expected Safety Tips tab to be accessible on lookup error');
 
 		// 3. Unclaimed scan omits tabs and renders Claim Your Profile above 667px
 		await page.evaluate(

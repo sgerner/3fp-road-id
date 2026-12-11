@@ -1490,13 +1490,19 @@ test('Emergency ID routes deduplicate QR/sign-in/alert controls and compact /roa
 	assert.equal(landingOpenLogin.length, 1);
 	assert.match(roadIdLanding, /returnTo:\s*'\/profile#road-id'/);
 
-	// /roadid/[code] replaces slogan hero with compact Code bar, gates Tabs, moves isOwner below card, and uses bg-error-500 alerts
+	// /roadid/[code] replaces slogan hero with compact Code bar, keeps unclaimed outside Tabs, renders Tabs for claimed/error/not-found, moves isOwner below card, and uses bg-error-500 alerts
 	assert.doesNotMatch(codePage, /Every rider is/);
 	assert.match(codePage, /Code: \{code\}/);
-	const notFoundIdx = codePage.indexOf('{#if notFound}');
-	const unclaimedIdx = codePage.indexOf('{:else if !isClaimed}');
+	const unclaimedIdx = codePage.indexOf('{#if !notFound && !isLookupError && !isClaimed}');
 	const tabsIdx = codePage.indexOf('<Tabs ');
-	assert.ok(notFoundIdx >= 0 && unclaimedIdx > notFoundIdx && tabsIdx > unclaimedIdx);
+	const lookupErrorIdx = codePage.indexOf('{#if isLookupError}');
+	const notFoundIdx = codePage.indexOf('{:else if notFound}');
+	assert.ok(
+		unclaimedIdx >= 0 &&
+			tabsIdx > unclaimedIdx &&
+			lookupErrorIdx > tabsIdx &&
+			notFoundIdx > lookupErrorIdx
+	);
 	const responderCardIdx = codePage.indexOf('<RoadIdResponderCard');
 	const isOwnerIdx = codePage.indexOf('{#if isOwner}');
 	assert.ok(responderCardIdx >= 0 && isOwnerIdx > responderCardIdx);
@@ -3216,4 +3222,277 @@ test('RoadIdResponderCard renders RFC 3966 global tel:+ links, domestic fallback
 	assert.doesNotMatch(publicCard.body, /Responder View Preview/);
 	assert.match(publicCard.body, /href="tel:5550123"/);
 	assert.match(publicCard.body, /href="tel:\+442079460958"/);
+});
+
+test('lookupRoadIdCode returns HTTP 404 on PGRST116 and HTTP 503 on database or network errors without running lowercase fallback on DB failures', async () => {
+	// 1. PGRST116 missing row returns HTTP 404
+	let queriedCodes = [];
+	const missingStub = {
+		from() {
+			let codeArg = '';
+			return {
+				select() {
+					return this;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					if (col === 'code') codeArg = String(val);
+					return this;
+				},
+				single() {
+					queriedCodes.push(codeArg);
+					return Promise.resolve({
+						data: null,
+						error: { code: 'PGRST116', message: 'The result contains 0 rows' }
+					});
+				}
+			};
+		}
+	};
+
+	const missingRes = await lookupRoadIdCode({
+		serviceSupabase: missingStub,
+		rawCode: 'MISSING01'
+	});
+	assert.equal(missingRes.ok, false);
+	assert.equal(missingRes.status, 404);
+	assert.deepEqual(queriedCodes, ['MISSING01']);
+
+	// 2. Non-PGRST116 database error on uppercase qr- code returns HTTP 503 and skips lowercase fallback
+	queriedCodes = [];
+	const dbErrorStub = {
+		from() {
+			let codeArg = '';
+			return {
+				select() {
+					return this;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					if (col === 'code') codeArg = String(val);
+					return this;
+				},
+				single() {
+					queriedCodes.push(codeArg);
+					return Promise.resolve({
+						data: null,
+						error: { code: '57014', message: 'canceling statement due to statement timeout' }
+					});
+				}
+			};
+		}
+	};
+
+	const dbErrorRes = await lookupRoadIdCode({
+		serviceSupabase: dbErrorStub,
+		rawCode: 'QR-23456789ABCDEFGH'
+	});
+	assert.equal(dbErrorRes.ok, false);
+	assert.equal(dbErrorRes.status, 503);
+	assert.doesNotMatch(dbErrorRes.error || '', /57014|statement timeout/i);
+	assert.deepEqual(queriedCodes, ['QR-23456789ABCDEFGH']);
+
+	// 3. Lowercase fallback still runs on PGRST116 for uppercase qr- code, and returns 503 if fallback errors
+	queriedCodes = [];
+	const fallbackDbErrorStub = {
+		from() {
+			let codeArg = '';
+			return {
+				select() {
+					return this;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					if (col === 'code') codeArg = String(val);
+					return this;
+				},
+				single() {
+					queriedCodes.push(codeArg);
+					if (codeArg === 'QR-23456789ABCDEFGH') {
+						return Promise.resolve({
+							data: null,
+							error: { code: 'PGRST116', message: 'Row not found' }
+						});
+					}
+					return Promise.resolve({
+						data: null,
+						error: { code: '08006', message: 'connection failure' }
+					});
+				}
+			};
+		}
+	};
+
+	const fallbackErrorRes = await lookupRoadIdCode({
+		serviceSupabase: fallbackDbErrorStub,
+		rawCode: 'QR-23456789ABCDEFGH'
+	});
+	assert.equal(fallbackErrorRes.ok, false);
+	assert.equal(fallbackErrorRes.status, 503);
+	assert.deepEqual(queriedCodes, ['QR-23456789ABCDEFGH', 'qr-23456789abcdefgh']);
+
+	// 4. Thrown network/transport error returns HTTP 503
+	const throwingStub = {
+		from() {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				single() {
+					return Promise.reject(new Error('ECONNRESET'));
+				}
+			};
+		}
+	};
+
+	const thrownRes = await lookupRoadIdCode({
+		serviceSupabase: throwingStub,
+		rawCode: '3feetpls'
+	});
+	assert.equal(thrownRes.ok, false);
+	assert.equal(thrownRes.status, 503);
+	assert.doesNotMatch(thrownRes.error || '', /ECONNRESET/i);
+});
+
+test('GET /api/v1/code/[code] preserves 404, 500, and 503 status codes and attaches cache-control: no-store to error responses', async () => {
+	ensureRoadIdRouteHooks();
+	const { GET } = await import('../../routes/api/v1/code/[code]/+server.js');
+	const makeEvent = (/** @type {string} */ code, /** @type {string} */ ip) =>
+		/** @type {any} */ ({
+			params: { code },
+			cookies: {},
+			request: new Request(`https://3fp.org/api/v1/code/${encodeURIComponent(code)}`),
+			getClientAddress: () => ip
+		});
+
+	// Invalid format -> 404 + no-store
+	/** @type {any} */ (globalThis).__roadIdCodeEndpointCtx = {
+		supabase: null,
+		session: { user: null }
+	};
+	const invalidRes = await GET(makeEvent('bad', '203.0.113.10'));
+	assert.equal(invalidRes.status, 404);
+	assert.equal(invalidRes.headers.get('cache-control'), 'no-store');
+
+	// Missing service client -> 500 + no-store
+	const missingClientRes = await GET(makeEvent('3feetpls', '203.0.113.11'));
+	assert.equal(missingClientRes.status, 500);
+	assert.equal(missingClientRes.headers.get('cache-control'), 'no-store');
+
+	// Database outage -> 503 + no-store
+	/** @type {any} */ (globalThis).__roadIdCodeEndpointCtx = {
+		supabase: {
+			from() {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					single() {
+						return Promise.resolve({
+							data: null,
+							error: { code: '57014', message: 'timeout' }
+						});
+					}
+				};
+			}
+		},
+		session: { user: null }
+	};
+	const outageRes = await GET(makeEvent('3feetpls', '203.0.113.12'));
+	assert.equal(outageRes.status, 503);
+	assert.equal(outageRes.headers.get('cache-control'), 'no-store');
+});
+
+test('/roadid/[code]/+page.server.js maps 404, 429, 500, 503, invalid JSON, and network failures to typed lookupStatus values', async () => {
+	const { load } = await import('../../routes/roadid/[code]/+page.server.js');
+	const cookies = /** @type {any} */ ({ get: () => undefined });
+	/** @param {string} code @param {any} fetchFn */
+	const runLoad = (code, fetchFn) =>
+		load(/** @type {any} */ ({ params: { code }, cookies, fetch: fetchFn }));
+
+	// HTTP 404 -> not_found
+	const notFoundData = await runLoad(
+		'missing99',
+		async () =>
+			new Response(JSON.stringify({ error: 'Profile not found.' }), {
+				status: 404,
+				headers: { 'content-type': 'application/json' }
+			})
+	);
+	assert.equal(notFoundData.lookupStatus, 'not_found');
+	assert.equal(notFoundData.notFound, true);
+	assert.equal(notFoundData.retryAfterSeconds, null);
+	assert.equal(notFoundData.code, 'missing99');
+
+	// HTTP 429 with numeric Retry-After -> rate_limited + parsed retryAfterSeconds
+	const rateLimitedData = await runLoad(
+		'3feetpls',
+		async () =>
+			new Response(JSON.stringify({ error: 'Too many requests.' }), {
+				status: 429,
+				headers: { 'content-type': 'application/json', 'retry-after': '45' }
+			})
+	);
+	assert.equal(rateLimitedData.lookupStatus, 'rate_limited');
+	assert.equal(rateLimitedData.notFound, false);
+	assert.equal(rateLimitedData.retryAfterSeconds, 45);
+
+	// HTTP 500 -> unavailable
+	const serverErrorData = await runLoad(
+		'3feetpls',
+		async () =>
+			new Response(JSON.stringify({ error: 'Service client is unavailable.' }), {
+				status: 500,
+				headers: { 'content-type': 'application/json' }
+			})
+	);
+	assert.equal(serverErrorData.lookupStatus, 'unavailable');
+	assert.equal(serverErrorData.notFound, false);
+	assert.equal(serverErrorData.retryAfterSeconds, null);
+
+	// HTTP 503 -> unavailable
+	const unavailableData = await runLoad(
+		'3feetpls',
+		async () =>
+			new Response(JSON.stringify({ error: 'Temporarily unavailable.' }), {
+				status: 503,
+				headers: { 'content-type': 'application/json' }
+			})
+	);
+	assert.equal(unavailableData.lookupStatus, 'unavailable');
+	assert.equal(unavailableData.notFound, false);
+
+	// Invalid JSON on HTTP 200 -> unavailable
+	const badJsonData = await runLoad(
+		'3feetpls',
+		async () => new Response('<html>502 Bad Gateway</html>', { status: 200 })
+	);
+	assert.equal(badJsonData.lookupStatus, 'unavailable');
+	assert.equal(badJsonData.notFound, false);
+
+	// Rejected fetch (network failure) -> unavailable
+	const networkErrorData = await runLoad('3feetpls', async () => {
+		throw new TypeError('fetch failed');
+	});
+	assert.equal(networkErrorData.lookupStatus, 'unavailable');
+	assert.equal(networkErrorData.notFound, false);
+
+	// HTTP 200 valid payload -> ok
+	const okData = await runLoad(
+		'3feetpls',
+		async () =>
+			new Response(
+				JSON.stringify({
+					code: '3feetpls',
+					profile: { full_name: 'Maya Chen', claimed: true, is_owner: false }
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			)
+	);
+	assert.equal(okData.lookupStatus, 'ok');
+	assert.equal(okData.notFound, false);
+	assert.equal(okData.qrData?.profile?.full_name, 'Maya Chen');
 });

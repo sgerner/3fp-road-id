@@ -14,12 +14,18 @@ export async function GET(event) {
 
 	const { code } = event.params;
 	if (!ROAD_ID_CODE_PATTERN.test(code || '')) {
-		return json({ error: 'Profile not found.' }, { status: 404 });
+		return json(
+			{ error: 'Profile not found.' },
+			{ status: 404, headers: { 'cache-control': 'no-store' } }
+		);
 	}
 	const supabase = createServiceSupabaseClient();
 
 	if (!supabase) {
-		return json({ error: 'Service client is unavailable.' }, { status: 500 });
+		return json(
+			{ error: 'Service client is unavailable.' },
+			{ status: 500, headers: { 'cache-control': 'no-store' } }
+		);
 	}
 
 	const result = await lookupRoadIdCode({
@@ -32,7 +38,10 @@ export async function GET(event) {
 	});
 
 	if (!result.ok) {
-		return json({ error: result.error }, { status: result.status });
+		return json(
+			{ error: result.error },
+			{ status: result.status, headers: { 'cache-control': 'no-store' } }
+		);
 	}
 
 	return json({
