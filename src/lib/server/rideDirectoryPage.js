@@ -1,6 +1,7 @@
 import { toEventDateKey } from '../calendar/monthGrid.js';
 import { isValidLatLng } from '../map/leaflet.js';
 import { getCustomRideImages, hasCustomRideImage } from '../rides/media.js';
+import { matchesRideSearchTokens, tokenizeRideSearchQuery } from '../rides/search.js';
 import { formatRideCardLocation } from '../rides/widgetConfig.js';
 import { parseMonthParam, parseRideUrlState } from '../url/directoryUrlState.js';
 import {
@@ -17,10 +18,11 @@ import {
 	RELATED_SEARCH_ID_CHUNK_SIZE,
 	RIDES_CHUNK_SIZE,
 	RIDES_SAFETY_CEILING,
+	buildActivityTextSearchFilter,
 	buildMaterializedViewSearchFilter,
-	buildPostgrestQuotedIlikePattern,
 	buildSelectColumns,
 	chunkArray,
+	combinePostgrestScopeAndSearchFilter,
 	normalizeRideListRow,
 	resolveDifficultyLevelIds,
 	resolveSearchRelatedFilters
@@ -1151,12 +1153,12 @@ export async function queryRideDirectoryPage(
 				if (parsedUrl.difficulty && parsedUrl.difficulty !== 'all') {
 					query = query.contains('difficulty_keys', [parsedUrl.difficulty.toLowerCase()]);
 				}
-				if (restrictToUsScope && mvSearchOrFilter) {
-					query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${mvSearchOrFilter}))`);
-				} else if (restrictToUsScope) {
-					query = query.or(US_TIMEZONE_POSTGREST_OR);
-				} else if (mvSearchOrFilter) {
-					query = query.or(mvSearchOrFilter);
+				const combinedOrFilter = combinePostgrestScopeAndSearchFilter(
+					restrictToUsScope ? US_TIMEZONE_POSTGREST_OR : '',
+					mvSearchOrFilter
+				);
+				if (combinedOrFilter) {
+					query = query.or(combinedOrFilter);
 				}
 
 				return query;
@@ -1424,27 +1426,35 @@ export async function queryRideDirectoryPage(
 		exactTotal = mvResult.exactTotal;
 		droppedInScan = mvResult.droppedInScan;
 	} else {
+		const fallbackSearchTokens = tokenizeRideSearchQuery(parsedUrl.q);
 		let textSearchOrFilter = '';
 		/** @type {string[]} */
 		let matchingGroupIds = [];
 		/** @type {string[]} */
 		let relatedActivityIds = [];
-		if (parsedUrl.q) {
-			const quotedPattern = buildPostgrestQuotedIlikePattern(parsedUrl.q);
-			const related = await resolveSearchRelatedFilters(supabase, parsedUrl.q, nowIso);
+		if (fallbackSearchTokens.length) {
+			const related = await resolveSearchRelatedFilters(supabase, fallbackSearchTokens, nowIso);
 			matchingGroupIds = parsedUrl.needsHost
 				? []
 				: parsedUrl.host_group_id
 					? related.matchingGroupIds.filter((id) => id === parsedUrl.host_group_id)
 					: related.matchingGroupIds;
 			relatedActivityIds = related.relatedActivityIds;
-			textSearchOrFilter = [
-				`title.ilike.${quotedPattern}`,
-				`summary.ilike.${quotedPattern}`,
-				`description.ilike.${quotedPattern}`,
-				`start_location_name.ilike.${quotedPattern}`,
-				`start_location_address.ilike.${quotedPattern}`
-			].join(',');
+			textSearchOrFilter = buildActivityTextSearchFilter(fallbackSearchTokens);
+		}
+		/**
+		 * @param {any} row
+		 */
+		function toFallbackMatchedCandidate(row) {
+			const candidate = toMatchedCandidate(row);
+			if (!candidate) return null;
+			if (
+				fallbackSearchTokens.length > 1 &&
+				!matchesRideSearchTokens(candidate, fallbackSearchTokens)
+			) {
+				return null;
+			}
+			return candidate;
 		}
 		const hasRelatedSearchIds = matchingGroupIds.length > 0 || relatedActivityIds.length > 0;
 		const relatedActivityIdSet = new Set(relatedActivityIds);
@@ -1490,12 +1500,12 @@ export async function queryRideDirectoryPage(
 			if (idIn?.length) {
 				query = query.in('id', idIn);
 			}
-			if (restrictToUsScope && searchOrFilter) {
-				query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
-			} else if (restrictToUsScope) {
-				query = query.or(US_TIMEZONE_POSTGREST_OR);
-			} else if (searchOrFilter) {
-				query = query.or(searchOrFilter);
+			const combinedOrFilter = combinePostgrestScopeAndSearchFilter(
+				restrictToUsScope ? US_TIMEZONE_POSTGREST_OR : '',
+				searchOrFilter
+			);
+			if (combinedOrFilter) {
+				query = query.or(combinedOrFilter);
 			}
 
 			return query
@@ -1605,7 +1615,7 @@ export async function queryRideDirectoryPage(
 							proximityScannedCandidates += 1;
 							const row = returnedById.get(candidateId);
 							if (!row) continue;
-							const candidate = toMatchedCandidate(row);
+							const candidate = toFallbackMatchedCandidate(row);
 							if (!candidate) continue;
 							const added = mergeSeriesCandidate(
 								proximityMatched,
@@ -1720,7 +1730,7 @@ export async function queryRideDirectoryPage(
 							droppedInScan += 1;
 							continue;
 						}
-						const candidate = toMatchedCandidate(row);
+						const candidate = toFallbackMatchedCandidate(row);
 						if (!candidate) {
 							droppedInScan += 1;
 							continue;
@@ -1762,7 +1772,7 @@ export async function queryRideDirectoryPage(
 							droppedInScan += 1;
 							continue;
 						}
-						const candidate = toMatchedCandidate(row);
+						const candidate = toFallbackMatchedCandidate(row);
 						if (!candidate) {
 							droppedInScan += 1;
 							continue;

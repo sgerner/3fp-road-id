@@ -1,9 +1,66 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
-import { ANONYMITY_NOTICE, GROUP_TAX_NOTICE, MAIN_ORG_TAX_NOTICE } from '../donations/constants.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
+import {
+	ANONYMITY_NOTICE,
+	GROUP_TAX_NOTICE,
+	MAIN_ORG_TAX_NOTICE,
+	resolveDonationGroupSlug
+} from '../donations/constants.js';
 import { createDonationPaymentIntentHandler, loadDonationPageData } from './donationRoutes.js';
 import * as mainPaymentIntentRoute from '../../routes/api/donations/create-payment-intent/+server.js';
 import * as groupPaymentIntentRoute from '../../routes/api/groups/[slug]/donate/create-payment-intent/+server.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			const relPath = specifier.slice('#lib/'.length);
+			for (const ext of ['.js', '.ts', '.svelte', '/index.js', '/index.ts']) {
+				const candidate = path.join(repoRoot, 'src/lib', `${relPath}${ext}`);
+				if (fs.existsSync(candidate)) {
+					return {
+						url: pathToFileURL(candidate).href,
+						shortCircuit: true
+					};
+				}
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url.endsWith('.svelte')) {
+			const filename = fileURLToPath(url);
+			const source = fs.readFileSync(filename, 'utf8');
+			const compiled = compile(source, { generate: 'server', filename });
+			assert.equal(compiled.warnings.length, 0, `unexpected compiler warnings in ${filename}`);
+			return { format: 'module', shortCircuit: true, source: compiled.js.code };
+		}
+		return nextLoad(url, context);
+	}
+});
+
+const { default: DonatePage } = await import('../../routes/donate/+page.svelte');
+
+/**
+ * @param {string} html
+ */
+function parseAnchors(html) {
+	return [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attrs, inner]) => ({
+		href: attrs.match(/\bhref="([^"]*)"/)?.[1] ?? '',
+		text: inner
+			.replace(/<!--[\s\S]*?-->/g, '')
+			.replace(/<[^>]+>/g, '')
+			.replace(/\s+/g, ' ')
+			.trim()
+	}));
+}
 
 let ipCounter = 0;
 
@@ -84,6 +141,7 @@ test('loadDonationPageData serializes enabled main recipient, Stripe readiness, 
 	assert.deepEqual(data, {
 		loadError: '',
 		groupSlug: '',
+		requestedRecipientType: 'main',
 		prefill: {
 			amount: 50,
 			donorName: 'Alex',
@@ -271,7 +329,116 @@ test('loadDonationPageData throws 404 for missing group when enabled and preserv
 
 	assert.equal(nullRecipientData.loadError, 'Unable to load donation recipient.');
 	assert.equal(nullRecipientData.recipient, null);
+	assert.equal(nullRecipientData.requestedRecipientType, 'main');
 	assert.equal(nullRecipientData.taxNotice, MAIN_ORG_TAX_NOTICE);
+});
+
+test('loadDonationPageData exposes requestedRecipientType and GROUP_TAX_NOTICE when /donate group lookup fails without 404', async () => {
+	const failedGroupData = await loadDonationPageData(
+		{
+			url: new URL('https://3fp.org/donate?group=nonexistent-group-xyz'),
+			recipientType: 'group',
+			groupSlug: 'nonexistent-group-xyz',
+			notFoundOnMissingGroup: false
+		},
+		{
+			async getDonationRecipient(args) {
+				assert.deepEqual(args, { recipientType: 'group', groupSlug: 'nonexistent-group-xyz' });
+				throw new Error('Group not found.');
+			}
+		}
+	);
+
+	assert.equal(failedGroupData.requestedRecipientType, 'group');
+	assert.equal(failedGroupData.groupSlug, 'nonexistent-group-xyz');
+	assert.equal(failedGroupData.recipient, null);
+	assert.equal(failedGroupData.loadError, 'Group not found.');
+	assert.equal(failedGroupData.taxNotice, GROUP_TAX_NOTICE);
+	assert.equal(failedGroupData.publishableKey, '');
+	assert.equal(failedGroupData.connectedAccountId, '');
+});
+
+test('donate/+page.svelte suppresses 501(c)(3) hero claims and renders recovery links for invalid group, groupSlug, and g query errors', async () => {
+	for (const queryKey of ['group', 'groupSlug', 'g']) {
+		const url = new URL(`https://3fp.org/donate?${queryKey}=nonexistent-group-xyz`);
+		const groupSlug = resolveDonationGroupSlug(url.searchParams);
+		const data = await loadDonationPageData(
+			{
+				url,
+				recipientType: 'group',
+				groupSlug,
+				notFoundOnMissingGroup: false
+			},
+			{
+				async getDonationRecipient() {
+					throw new Error('Group not found.');
+				}
+			}
+		);
+
+		const rendered = render(DonatePage, { props: { data } });
+		assert.doesNotMatch(rendered.body, /501\(c\)\(3\)/i);
+		assert.doesNotMatch(rendered.body, /Tax-Deductible/i);
+		assert.doesNotMatch(rendered.body, /99-3658890/);
+		assert.match(rendered.body, /Donation recipient unavailable/i);
+		assert.match(rendered.body, /Unable to load donation form/i);
+		assert.match(rendered.body, /Group not found\./);
+
+		const anchors = parseAnchors(rendered.body);
+		assert.ok(
+			anchors.some((a) => a.href === '/donate' && /Donate to 3 Feet Please/i.test(a.text)),
+			`expected Donate to 3 Feet Please recovery link for ?${queryKey}=`
+		);
+		assert.ok(
+			anchors.some((a) => a.href === '/groups' && /Browse Groups/i.test(a.text)),
+			`expected Browse Groups recovery link for ?${queryKey}=`
+		);
+	}
+
+	// Null recipient fallback without loadError also suppresses 501(c)(3) claims and shows recovery links.
+	const nullGroupRender = render(DonatePage, {
+		props: {
+			data: {
+				loadError: '',
+				groupSlug: '',
+				requestedRecipientType: 'group',
+				recipient: null,
+				prefill: { amount: 25, donorName: '', donorEmail: '' }
+			}
+		}
+	});
+	assert.doesNotMatch(nullGroupRender.body, /501\(c\)\(3\)/i);
+	assert.doesNotMatch(nullGroupRender.body, /Tax-Deductible/i);
+	assert.doesNotMatch(nullGroupRender.body, /99-3658890/);
+	assert.match(nullGroupRender.body, /Recipient unavailable/i);
+	const nullGroupAnchors = parseAnchors(nullGroupRender.body);
+	assert.ok(
+		nullGroupAnchors.some((a) => a.href === '/donate' && /Donate to 3 Feet Please/i.test(a.text))
+	);
+	assert.ok(nullGroupAnchors.some((a) => a.href === '/groups' && /Browse Groups/i.test(a.text)));
+
+	// General load error with no group slug shows Try Again and Return Home links with neutral hero.
+	const generalErrorData = await loadDonationPageData(
+		{
+			url: new URL('https://3fp.org/donate'),
+			recipientType: 'main',
+			groupSlug: ''
+		},
+		{
+			async getDonationRecipient() {
+				throw new Error('Supabase connection failed.');
+			}
+		}
+	);
+	const generalErrorRender = render(DonatePage, { props: { data: generalErrorData } });
+	assert.doesNotMatch(generalErrorRender.body, /501\(c\)\(3\)/i);
+	assert.doesNotMatch(generalErrorRender.body, /Tax-Deductible/i);
+	assert.doesNotMatch(generalErrorRender.body, /99-3658890/);
+	assert.match(generalErrorRender.body, /Donation recipient unavailable/i);
+	assert.match(generalErrorRender.body, /Supabase connection failed\./);
+	const generalErrorAnchors = parseAnchors(generalErrorRender.body);
+	assert.ok(generalErrorAnchors.some((a) => a.href === '/donate' && /Try Again/i.test(a.text)));
+	assert.ok(generalErrorAnchors.some((a) => a.href === '/' && /Return Home/i.test(a.text)));
 });
 
 test('createDonationPaymentIntentHandler validates factory options', () => {

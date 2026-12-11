@@ -13,6 +13,11 @@ import { chromium } from 'playwright';
 import { build as buildVite } from 'vite';
 import { resolveRootLayoutWrapperMode } from '../microsites/host.js';
 import {
+	MAX_RIDE_SEARCH_TOKENS,
+	matchesRideSearchQuery,
+	tokenizeRideSearchQuery
+} from '../rides/search.js';
+import {
 	DEFAULT_RIDE_WIDGET_HEIGHT,
 	DEFAULT_RIDE_WIDGET_RADIUS_MILES,
 	MAX_COMPACT_WIDGET_CONFIG_BYTES,
@@ -3173,4 +3178,72 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 		await browser.close();
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	}
+});
+
+test('projectCompactWidgetRide preserves compact ridingDisciplines/paceNotes and tokenized widget search matches multi-word cross-field queries', () => {
+	const compactRides = [
+		projectCompactWidgetRide({
+			id: 'w-phx-casual-road',
+			slug: 'phx-casual-road',
+			title: 'Papago Morning Spin',
+			summary: 'Friendly weekend loop',
+			description: 'Should be stripped from compact payload',
+			startLocationName: 'Papago Park',
+			startLocationAddress: '625 N Galvin Pkwy, Phoenix, AZ 85008',
+			group: { id: 'g1', slug: 'phx-riders', name: 'Phoenix Social Riders' },
+			rideDetails: { pace_notes: 'No-drop 14-16 mph', extra_unused: 'strip me' },
+			difficultyLevels: [{ id: 2, name: 'Casual', slug: 'casual' }],
+			ridingDisciplines: [{ id: 10, name: 'Road', slug: 'road' }],
+			nextOccurrenceStart: '2026-12-08T14:00:00.000Z'
+		}),
+		projectCompactWidgetRide({
+			id: 'w-tucson-gravel',
+			slug: 'tucson-gravel',
+			title: 'Rillito River Ramble',
+			summary: '100% dirt canal cruise',
+			startLocationName: 'Brandi Fenton Park',
+			startLocationAddress: '3482 E River Rd, Tucson, AZ 85718',
+			externalOrganizerName: 'Old Pueblo Dirt',
+			rideDetails: { pace_notes: 'No drop 12-14 mph' },
+			difficultyLevels: [{ id: 2, name: 'Casual', slug: 'casual' }],
+			ridingDisciplines: [{ id: 11, name: 'Gravel', slug: 'gravel' }],
+			nextOccurrenceStart: '2026-12-09T14:00:00.000Z'
+		}),
+		projectCompactWidgetRide({
+			id: 'w-scottsdale-road',
+			slug: 'scottsdale-road',
+			title: 'McDowell Sunrise Tempo',
+			summary: 'Fast group rollers',
+			startLocationName: 'DC Ranch',
+			startLocationAddress: '20751 N Pima Rd, Scottsdale, AZ 85255',
+			externalOrganizerName: 'Scottsdale Velo',
+			difficultyLevels: [{ id: 3, name: 'Challenging', slug: 'challenging' }],
+			ridingDisciplines: [{ id: 10, name: 'Road', slug: 'road' }],
+			nextOccurrenceStart: '2026-12-10T14:00:00.000Z'
+		})
+	];
+
+	assert.equal('description' in compactRides[0], false);
+	assert.equal('rideDetails' in compactRides[0], false);
+	assert.deepEqual(compactRides[0].ridingDisciplines, [{ name: 'Road' }]);
+	assert.equal(compactRides[0].paceNotes, 'No-drop 14-16 mph');
+	assert.equal('paceNotes' in compactRides[2], false);
+
+	/** @param {string} q */
+	const filterIds = (q) =>
+		compactRides.filter((ride) => matchesRideSearchQuery(ride, q)).map((r) => r.id);
+
+	assert.deepEqual(filterIds('casual phoenix'), ['w-phx-casual-road']);
+	assert.deepEqual(filterIds('phoenix casual'), ['w-phx-casual-road']);
+	assert.deepEqual(filterIds('   Casual   PHOENIX  casual  '), ['w-phx-casual-road']);
+	assert.deepEqual(filterIds('road phoenix'), ['w-phx-casual-road']);
+	assert.deepEqual(filterIds('gravel az'), ['w-tucson-gravel']);
+	assert.deepEqual(filterIds('no drop phoenix'), ['w-phx-casual-road']);
+	assert.deepEqual(filterIds('scottsdale road'), ['w-scottsdale-road']);
+	assert.deepEqual(filterIds('100% gravel'), ['w-tucson-gravel']);
+	assert.deepEqual(tokenizeRideSearchQuery('a b c d e f g h i j').length, MAX_RIDE_SEARCH_TOKENS);
+	assert.deepEqual(
+		filterIds('papago morning spin friendly weekend loop phoenix casual ignored extra'),
+		['w-phx-casual-road']
+	);
 });
