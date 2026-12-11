@@ -11,11 +11,17 @@ import {
 } from '#lib/server/eventSponsorships';
 
 export const load = async ({ params, cookies, setHeaders, url }) => {
-	let privateNoStoreApplied = false;
+	let cacheControlApplied = false;
 	const markPrivateNoStore = () => {
-		if (!privateNoStoreApplied) {
-			setHeaders({ 'cache-control': 'private, no-store' });
-			privateNoStoreApplied = true;
+		if (!cacheControlApplied) {
+			setHeaders?.({ 'cache-control': 'private, no-store' });
+			cacheControlApplied = true;
+		}
+	};
+	const markErrorNoStore = () => {
+		if (!cacheControlApplied) {
+			setHeaders?.({ 'cache-control': 'no-store' });
+			cacheControlApplied = true;
 		}
 	};
 
@@ -24,12 +30,17 @@ export const load = async ({ params, cookies, setHeaders, url }) => {
 
 	const { supabase, user } = await getActivityClient(cookies);
 	if (user?.id) markPrivateNoStore();
-	const ride = await loadRideBySlug(supabase, params.slug, {
-		rsvpViewerId: user?.id ?? null
-	}).catch((err) => {
+
+	let ride = null;
+	try {
+		ride = await loadRideBySlug(supabase, params.slug, {
+			rsvpViewerId: user?.id ?? null
+		});
+	} catch (err) {
 		console.error('Unable to load ride page', err);
-		return null;
-	});
+		markErrorNoStore();
+		throw error(503, 'This ride is temporarily unavailable. Please try again in a moment.');
+	}
 
 	if (!ride && user?.id) {
 		const serviceSupabase = getActivityServiceClient();
@@ -41,16 +52,20 @@ export const load = async ({ params, cookies, setHeaders, url }) => {
 			slug: params.slug
 		});
 		if (previewAuth?.event?.id && serviceSupabase) {
-			const rawPreviewRide = await loadRideById(serviceSupabase, previewAuth.event.id, {
-				includeTemplates: false,
-				includePrivateProfiles: false,
-				includePrivateRsvps: false,
-				includeSeriesSiblings: false,
-				rsvpViewerId: undefined
-			}).catch((err) => {
+			let rawPreviewRide = null;
+			try {
+				rawPreviewRide = await loadRideById(serviceSupabase, previewAuth.event.id, {
+					includeTemplates: false,
+					includePrivateProfiles: false,
+					includePrivateRsvps: false,
+					includeSeriesSiblings: false,
+					rsvpViewerId: undefined
+				});
+			} catch (err) {
 				console.error('Unable to load sponsorship preview ride', err);
-				return null;
-			});
+				markErrorNoStore();
+				throw error(503, 'This ride is temporarily unavailable. Please try again in a moment.');
+			}
 			const previewRide = sanitizeRideSponsorshipPreview(rawPreviewRide);
 			if (previewRide) {
 				markPrivateNoStore();
