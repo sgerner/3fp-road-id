@@ -1,3 +1,8 @@
+import {
+	MAX_RIDE_SEARCH_TOKENS,
+	matchesRideSearchTokens,
+	tokenizeRideSearchQuery
+} from '../rides/search.js';
 import { inferRideCountry } from './proximity.js';
 import { normalizeExternalEventUrl, resolveExternalRideMetadata } from './ridePayload.js';
 import {
@@ -57,12 +62,64 @@ export function buildPostgrestQuotedIlikePattern(rawSearch) {
 	return `"%${escaped}%"`;
 }
 
+export { MAX_RIDE_SEARCH_TOKENS, tokenizeRideSearchQuery };
+
 export function buildMaterializedViewSearchFilter(rawSearch) {
-	const trimmed = safeTrim(rawSearch);
-	if (!trimmed) return '';
-	const quotedSearchLower = buildPostgrestQuotedIlikePattern(trimmed.toLowerCase());
-	const quotedSearchRaw = buildPostgrestQuotedIlikePattern(trimmed);
-	return `search_text.ilike.${quotedSearchLower},ride_details_json->>external_organizer_name.ilike.${quotedSearchRaw}`;
+	const tokens = tokenizeRideSearchQuery(rawSearch);
+	if (!tokens.length) return '';
+	/** @param {string} token */
+	const buildTokenClause = (token) => {
+		const quotedLower = buildPostgrestQuotedIlikePattern(token.toLowerCase());
+		const quotedRaw = buildPostgrestQuotedIlikePattern(token);
+		return `search_text.ilike.${quotedLower},ride_details_json->>external_organizer_name.ilike.${quotedRaw}`;
+	};
+	if (tokens.length === 1) {
+		return buildTokenClause(tokens[0]);
+	}
+	return `and(${tokens.map((token) => `or(${buildTokenClause(token)})`).join(',')})`;
+}
+
+/**
+ * Build a PostgREST filter matching all tokens across `activity_events` text columns.
+ * Single-token queries return a flat comma-separated OR list; multi-token queries return
+ * an `and(or(...),or(...))` expression requiring every token to match at least one column.
+ *
+ * @param {string[]} tokens
+ * @returns {string}
+ */
+export function buildActivityTextSearchFilter(tokens) {
+	if (!Array.isArray(tokens) || tokens.length === 0) return '';
+	/** @param {string} token */
+	const buildTokenClause = (token) => {
+		const quotedPattern = buildPostgrestQuotedIlikePattern(token);
+		return [
+			`title.ilike.${quotedPattern}`,
+			`summary.ilike.${quotedPattern}`,
+			`description.ilike.${quotedPattern}`,
+			`start_location_name.ilike.${quotedPattern}`,
+			`start_location_address.ilike.${quotedPattern}`
+		].join(',');
+	};
+	if (tokens.length === 1) {
+		return buildTokenClause(tokens[0]);
+	}
+	return `and(${tokens.map((token) => `or(${buildTokenClause(token)})`).join(',')})`;
+}
+
+/**
+ * Combine an optional PostgREST scope `.or()` expression with an optional search filter
+ * (either a comma-separated OR list or an `and(...)` expression) into a single `.or()` expression.
+ *
+ * @param {string} scopeOrFilter
+ * @param {string} searchFilter
+ * @returns {string}
+ */
+export function combinePostgrestScopeAndSearchFilter(scopeOrFilter, searchFilter) {
+	if (scopeOrFilter && searchFilter) {
+		const wrappedSearch = searchFilter.startsWith('and(') ? searchFilter : `or(${searchFilter})`;
+		return `and(or(${scopeOrFilter}),${wrappedSearch})`;
+	}
+	return scopeOrFilter || searchFilter || '';
 }
 
 function parseRideListParams(searchParamsInput) {
@@ -252,11 +309,11 @@ async function resolveDifficultyLevelIds(supabase, difficulty) {
 		.filter((id) => id !== null && id !== undefined);
 }
 
-function queryRideDetailsSearchMatches(supabase, quotedPattern, nowIso) {
+function queryRideDetailsSearchMatches(supabase, detailsOrFilter, nowIso) {
 	return supabase
 		.from('ride_details')
 		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
-		.or(`pace_notes.ilike.${quotedPattern},external_organizer_name.ilike.${quotedPattern}`)
+		.or(detailsOrFilter)
 		.eq('activity_events.activity_type', 'ride')
 		.eq('activity_events.status', 'published')
 		.eq('activity_events.activity_occurrences.status', 'scheduled')
@@ -265,28 +322,65 @@ function queryRideDetailsSearchMatches(supabase, quotedPattern, nowIso) {
 }
 
 async function resolveSearchRelatedFilters(supabase, search, nowIso) {
-	const needle = search.toLowerCase();
-	const ilikePattern = `%${sanitizeIlikeTerm(search)}%`;
-	const quotedPattern = buildPostgrestQuotedIlikePattern(search);
+	const tokens = Array.isArray(search) ? search : tokenizeRideSearchQuery(search);
+	if (!tokens.length) {
+		return {
+			matchingGroupIds: [],
+			relatedActivityIds: []
+		};
+	}
+
+	const groupsQuery =
+		tokens.length === 1
+			? supabase
+					.from('groups')
+					.select('id')
+					.ilike('name', `%${sanitizeIlikeTerm(tokens[0])}%`)
+					.limit(MAX_RELATED_SEARCH_IDS)
+			: supabase
+					.from('groups')
+					.select('id')
+					.or(
+						tokens.map((token) => `name.ilike.${buildPostgrestQuotedIlikePattern(token)}`).join(',')
+					)
+					.limit(MAX_RELATED_SEARCH_IDS);
+
+	const detailsOrFilter = tokens
+		.flatMap((token) => {
+			const quotedPattern = buildPostgrestQuotedIlikePattern(token);
+			return [
+				`pace_notes.ilike.${quotedPattern}`,
+				`external_organizer_name.ilike.${quotedPattern}`
+			];
+		})
+		.join(',');
 
 	const [groupsRes, levelsRes, disciplinesRes, detailsRes] = await Promise.all([
-		supabase.from('groups').select('id').ilike('name', ilikePattern).limit(MAX_RELATED_SEARCH_IDS),
+		groupsQuery,
 		supabase.from('ride_difficulty_levels').select('id,name'),
 		supabase.from('riding_disciplines').select('id,name'),
-		queryRideDetailsSearchMatches(supabase, quotedPattern, nowIso)
+		queryRideDetailsSearchMatches(supabase, detailsOrFilter, nowIso)
 	]);
 
 	const matchingGroupIds = Array.from(
 		new Set((groupsRes?.data ?? []).map((row) => row?.id).filter(Boolean))
 	).slice(0, MAX_RELATED_SEARCH_IDS);
 
+	const lowerTokens = tokens.map((token) => token.toLowerCase());
+
 	const matchingDifficultyIds = (levelsRes?.data ?? [])
-		.filter((row) => safeTrim(row?.name).toLowerCase().includes(needle))
+		.filter((row) => {
+			const name = safeTrim(row?.name).toLowerCase();
+			return Boolean(name) && lowerTokens.some((token) => name.includes(token));
+		})
 		.map((row) => row.id)
 		.filter((id) => id !== null && id !== undefined);
 
 	const matchingDisciplineIds = (disciplinesRes?.data ?? [])
-		.filter((row) => safeTrim(row?.name).toLowerCase().includes(needle))
+		.filter((row) => {
+			const name = safeTrim(row?.name).toLowerCase();
+			return Boolean(name) && lowerTokens.some((token) => name.includes(token));
+		})
 		.map((row) => row.id)
 		.filter((id) => id !== null && id !== undefined);
 
@@ -428,12 +522,12 @@ async function queryRideDirectoryMaterializedView(
 			if (params.difficulty) {
 				query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
 			}
-			if (restrictToUsScope && searchOrFilter) {
-				query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
-			} else if (restrictToUsScope) {
-				query = query.or(US_TIMEZONE_POSTGREST_OR);
-			} else if (searchOrFilter) {
-				query = query.or(searchOrFilter);
+			const combinedOrFilter = combinePostgrestScopeAndSearchFilter(
+				restrictToUsScope ? US_TIMEZONE_POSTGREST_OR : '',
+				searchOrFilter
+			);
+			if (combinedOrFilter) {
+				query = query.or(combinedOrFilter);
 			}
 
 			return query
@@ -636,27 +730,21 @@ export async function queryPublishedUpcomingRides(
 		}
 	}
 
+	const searchTokens = tokenizeRideSearchQuery(params.search);
 	let textSearchOrFilter = '';
 	/** @type {string[]} */
 	let matchingGroupIds = [];
 	/** @type {string[]} */
 	let relatedActivityIds = [];
-	if (params.search) {
-		const quotedPattern = buildPostgrestQuotedIlikePattern(params.search);
-		const related = await resolveSearchRelatedFilters(supabase, params.search, nowIso);
+	if (searchTokens.length) {
+		const related = await resolveSearchRelatedFilters(supabase, searchTokens, nowIso);
 		matchingGroupIds = params.needsHost
 			? []
 			: params.hostGroupId
 				? related.matchingGroupIds.filter((id) => id === params.hostGroupId)
 				: related.matchingGroupIds;
 		relatedActivityIds = related.relatedActivityIds;
-		textSearchOrFilter = [
-			`title.ilike.${quotedPattern}`,
-			`summary.ilike.${quotedPattern}`,
-			`description.ilike.${quotedPattern}`,
-			`start_location_name.ilike.${quotedPattern}`,
-			`start_location_address.ilike.${quotedPattern}`
-		].join(',');
+		textSearchOrFilter = buildActivityTextSearchFilter(searchTokens);
 	}
 	const hasRelatedSearchIds = matchingGroupIds.length > 0 || relatedActivityIds.length > 0;
 
@@ -703,12 +791,12 @@ export async function queryPublishedUpcomingRides(
 		if (idIn?.length) {
 			query = query.in('id', idIn);
 		}
-		if (restrictToUsScope && searchOrFilter) {
-			query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
-		} else if (restrictToUsScope) {
-			query = query.or(US_TIMEZONE_POSTGREST_OR);
-		} else if (searchOrFilter) {
-			query = query.or(searchOrFilter);
+		const combinedOrFilter = combinePostgrestScopeAndSearchFilter(
+			restrictToUsScope ? US_TIMEZONE_POSTGREST_OR : '',
+			searchOrFilter
+		);
+		if (combinedOrFilter) {
+			query = query.or(combinedOrFilter);
 		}
 
 		return query
@@ -749,6 +837,11 @@ export async function queryPublishedUpcomingRides(
 				...row,
 				upcoming_occurrences: [earliest]
 			};
+
+			if (searchTokens.length > 1 && !matchesRideSearchTokens(candidateRow, searchTokens)) {
+				droppedInChunks += 1;
+				continue;
+			}
 
 			const timedCandidate = {
 				...candidateRow,

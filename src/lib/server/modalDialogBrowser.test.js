@@ -163,11 +163,169 @@ async function startModalViteHarness() {
 				</main>
 			</div>
 		`,
+		'virtual:ConfirmHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				let mounted = $state(true);
+				let confirmOpen = $state(false);
+				let confirmCount = $state(0);
+				let cancelCount = $state(0);
+				let pendingMode = $state(false);
+				/** @type {(() => void) | null} */
+				let resolvePending = null;
+				/** @type {HTMLDialogElement | null} */
+				let parentDialogEl = $state(null);
+				/** @type {(() => void) | null} */
+				let releaseParentLock = null;
+
+				function openParentModal() {
+					if (!releaseParentLock) {
+						releaseParentLock = acquireDocumentScrollLock();
+					}
+					parentDialogEl?.showModal();
+				}
+
+				function closeParentModal() {
+					if (parentDialogEl?.open) {
+						parentDialogEl.close();
+					}
+					releaseParentLock?.();
+					releaseParentLock = null;
+				}
+
+				async function handleConfirm() {
+					confirmCount += 1;
+					if (pendingMode) {
+						await new Promise((resolve) => {
+							resolvePending = () => resolve(undefined);
+						});
+					}
+				}
+
+				onDestroy(() => {
+					releaseParentLock?.();
+					releaseParentLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__CONFIRM_STATE = () => ({
+						confirmOpen,
+						confirmCount,
+						cancelCount
+					});
+					window.__RESOLVE_CONFIRM = () => {
+						const fn = resolvePending;
+						resolvePending = null;
+						fn?.();
+					};
+					window.__UNMOUNT_CONFIRM = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-xl space-y-4">
+					<h1 class="text-2xl font-bold">Confirm Dialog Harness</h1>
+					<div class="flex flex-wrap gap-3">
+						<button
+							id="open-confirm-sync"
+							type="button"
+							class="btn preset-filled-error-500"
+							onclick={() => {
+								pendingMode = false;
+								confirmOpen = true;
+							}}
+						>
+							Open confirm
+						</button>
+						<button
+							id="open-confirm-async"
+							type="button"
+							class="btn preset-filled-primary-500"
+							onclick={() => {
+								pendingMode = true;
+								confirmOpen = true;
+							}}
+						>
+							Open async confirm
+						</button>
+						<button
+							id="open-confirm-parent"
+							type="button"
+							class="btn preset-tonal-surface"
+							onclick={openParentModal}
+						>
+							Open parent dialog
+						</button>
+					</div>
+
+					<dialog
+						bind:this={parentDialogEl}
+						id="confirm-parent-dialog"
+						onclose={() => {
+							releaseParentLock?.();
+							releaseParentLock = null;
+						}}
+						style="margin: auto; padding: 1.25rem; background: var(--color-surface-900); color: var(--color-surface-50); border: 1px solid var(--color-surface-700);"
+					>
+						<div class="space-y-3">
+							<h2 class="m-0 text-base font-bold">Parent composer dialog</h2>
+							<div class="flex gap-2">
+								<button
+									id="open-stacked-confirm"
+									type="button"
+									class="btn preset-filled-primary-500"
+									onclick={() => {
+										pendingMode = false;
+										confirmOpen = true;
+									}}
+								>
+									Publish now
+								</button>
+								<button
+									id="close-confirm-parent"
+									type="button"
+									class="btn preset-tonal-surface"
+									onclick={closeParentModal}
+								>
+									Close parent
+								</button>
+							</div>
+						</div>
+					</dialog>
+
+					{#if mounted}
+						<ConfirmDialog
+							bind:open={confirmOpen}
+							title="Delete post permanently?"
+							description="This permanently removes the post and cannot be undone."
+							details={[
+								{ label: 'Networks', value: 'Facebook, Instagram' },
+								{ label: 'Caption', value: 'Saturday morning community ride' }
+							]}
+							warning="Deleted posts cannot be recovered."
+							confirmLabel="Delete Post"
+							busyLabel="Deleting…"
+							tone="danger"
+							onConfirm={handleConfirm}
+							onCancel={() => {
+								cancelCount += 1;
+							}}
+						/>
+					{/if}
+				</main>
+			</div>
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
 			import ShareHarness from 'virtual:ShareHarness.svelte';
 			import ArtworkHarness from 'virtual:ArtworkHarness.svelte';
+			import ConfirmHarness from 'virtual:ConfirmHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -175,6 +333,8 @@ async function startModalViteHarness() {
 			const target = document.getElementById('app');
 			if (window.location.pathname === '/__test/artwork') {
 				mount(ArtworkHarness, { target });
+			} else if (window.location.pathname === '/__test/confirm') {
+				mount(ConfirmHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -293,7 +453,11 @@ async function startModalViteHarness() {
 
 		requestListener = (req, res) => {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (url.pathname === '/__test/share' || url.pathname === '/__test/artwork') {
+			if (
+				url.pathname === '/__test/share' ||
+				url.pathname === '/__test/artwork' ||
+				url.pathname === '/__test/confirm'
+			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(rawHtml);
@@ -622,6 +786,108 @@ test('ArtworkStudioModal locks scroll, anchors flush to bottom below 640px with 
 		await page.waitForSelector('dialog.artwork-studio-dialog[open]');
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_ARTWORK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('ConfirmDialog focuses Cancel, handles Cancel/Escape/backdrop/async confirm, and preserves stacked scroll locks', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/confirm`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// 1. Open dialog -> scroll locked, initial focus on Cancel button
+		await page.click('#open-confirm-sync');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		const focusedText = await page.evaluate(() => document.activeElement?.textContent?.trim());
+		assert.equal(focusedText, 'Cancel', 'expected initial focus on the safe Cancel button');
+
+		// Cancel button closes dialog, restores overflow and trigger focus, and does not run onConfirm
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Cancel' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'open-confirm-sync');
+		let state = await page.evaluate(() => /** @type {any} */ (window).__CONFIRM_STATE());
+		assert.equal(state.confirmCount, 0);
+		assert.equal(state.cancelCount, 1);
+
+		// 2. Escape key dismisses cleanly
+		await page.click('#open-confirm-sync');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		state = await page.evaluate(() => /** @type {any} */ (window).__CONFIRM_STATE());
+		assert.equal(state.confirmCount, 0);
+		assert.equal(state.cancelCount, 2);
+
+		// 3. Backdrop click dismisses cleanly
+		await page.click('#open-confirm-sync');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.mouse.click(10, 10);
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		state = await page.evaluate(() => /** @type {any} */ (window).__CONFIRM_STATE());
+		assert.equal(state.confirmCount, 0);
+		assert.equal(state.cancelCount, 3);
+
+		// 4. Async confirm disables button with busy state and blocks premature Escape/backdrop dismissal
+		await page.click('#open-confirm-async');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		const confirmBtn = page.locator('dialog.confirm-dialog button', { hasText: 'Delete Post' });
+		await confirmBtn.click();
+
+		const busyBtn = page.locator('dialog.confirm-dialog button[aria-busy="true"]');
+		await busyBtn.waitFor();
+		assert.equal(await busyBtn.isDisabled(), true);
+		assert.match((await busyBtn.textContent()) || '', /Deleting…/);
+
+		// Escape and backdrop click are ignored while request is in flight
+		await page.keyboard.press('Escape');
+		await page.mouse.click(10, 10);
+		assert.equal(await page.locator('dialog.confirm-dialog[open]').count(), 1);
+
+		// Resolve async action -> dialog closes and scroll lock releases
+		await page.evaluate(() => /** @type {any} */ (window).__RESOLVE_CONFIRM());
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		state = await page.evaluate(() => /** @type {any} */ (window).__CONFIRM_STATE());
+		assert.equal(state.confirmCount, 1);
+
+		// 5. Stacked above parent modal -> Escape/Cancel closes only ConfirmDialog, preserves parent lock & focus
+		await page.click('#open-confirm-parent');
+		await page.waitForSelector('#confirm-parent-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		await page.click('#open-stacked-confirm');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.locator('#confirm-parent-dialog[open]').count(), 1);
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'open-stacked-confirm');
+
+		await page.click('#close-confirm-parent');
+		await page.waitForSelector('#confirm-parent-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 6. Unmounting while open releases scroll lock
+		await page.click('#open-confirm-sync');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_CONFIRM());
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
 	} finally {
 		await context.close();

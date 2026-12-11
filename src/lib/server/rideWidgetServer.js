@@ -250,6 +250,15 @@ export function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 		})
 		.filter(Boolean);
 
+	const ridingDisciplines = (Array.isArray(ride?.ridingDisciplines) ? ride.ridingDisciplines : [])
+		.map((discipline) => {
+			const name = safeString(typeof discipline === 'string' ? discipline : discipline?.name);
+			return name ? { name } : null;
+		})
+		.filter(Boolean);
+
+	const paceNotes = safeString(ride?.paceNotes ?? ride?.rideDetails?.pace_notes) || null;
+
 	/** @type {Array<WidgetOccurrenceTuple>} */
 	let occurrences = [];
 	if (Array.isArray(expandedOccurrences) && expandedOccurrences.length > 0) {
@@ -268,7 +277,8 @@ export function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 		];
 	}
 
-	return {
+	/** @type {Record<string, any>} */
+	const compactRide = {
 		id: ride?.id ?? null,
 		slug: ride?.slug ?? '',
 		title: ride?.title ?? '',
@@ -286,8 +296,13 @@ export function projectCompactWidgetRide(ride, expandedOccurrences = null) {
 		externalOrganizerName,
 		imageUrls: primaryImage ? [primaryImage] : [],
 		difficultyLevels,
+		ridingDisciplines,
 		occurrences
 	};
+	if (paceNotes) {
+		compactRide.paceNotes = paceNotes;
+	}
+	return compactRide;
 }
 
 /**
