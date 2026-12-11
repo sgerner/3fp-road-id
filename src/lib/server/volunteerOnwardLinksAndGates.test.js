@@ -18,21 +18,61 @@ const mockPageState = {
 
 /** @type {Record<string, any[]>} */
 let mockDbTables = {};
+/** @type {Record<string, any>} */
+let mockDbErrors = {};
+
+const MOCK_TABLE_COLUMNS = {
+	learn_articles: new Set([
+		'id',
+		'created_at',
+		'updated_at',
+		'created_by_user_id',
+		'updated_by_user_id',
+		'title',
+		'slug',
+		'summary',
+		'body_markdown',
+		'editor_mode',
+		'category_slug',
+		'category_name',
+		'cover_image_url',
+		'is_published',
+		'last_revision_number'
+	])
+};
 
 /** @type {Record<string, any>} */
 globalThis.__VOL_GATES_PAGE__ = mockPageState;
 /** @type {() => Record<string, any>} */
-globalThis.__VOL_GATES_DB__ = () => createMockDbClient(mockDbTables);
+globalThis.__VOL_GATES_DB__ = () => createMockDbClient(mockDbTables, mockDbErrors);
 
-function createMockDbClient(tables) {
+function createMockDbClient(tables, tableErrors = {}) {
 	return {
 		from(tableName) {
 			/** @type {Array<[string, string, any]>} */
 			const filters = [];
 			/** @type {number | null} */
 			let rowLimit = null;
+			/** @type {string[] | null} */
+			let selectedColumns = null;
 
 			const run = () => {
+				if (tableErrors[tableName]) {
+					return { data: null, error: tableErrors[tableName] };
+				}
+				const allowedColumns = MOCK_TABLE_COLUMNS[tableName];
+				if (allowedColumns && selectedColumns) {
+					const unknownColumn = selectedColumns.find((col) => !allowedColumns.has(col));
+					if (unknownColumn) {
+						return {
+							data: null,
+							error: {
+								code: '42703',
+								message: `column ${tableName}.${unknownColumn} does not exist`
+							}
+						};
+					}
+				}
 				const sourceRows = Array.isArray(tables[tableName]) ? tables[tableName] : [];
 				let rows = sourceRows.filter((row) =>
 					filters.every(([op, col, val]) => {
@@ -43,11 +83,28 @@ function createMockDbClient(tables) {
 					})
 				);
 				if (rowLimit !== null) rows = rows.slice(0, rowLimit);
+				if (allowedColumns && selectedColumns) {
+					rows = rows.map((row) => {
+						/** @type {Record<string, any>} */
+						const projected = {};
+						for (const col of selectedColumns || []) {
+							projected[col] = row?.[col];
+						}
+						return projected;
+					});
+				}
 				return { data: rows, error: null };
 			};
 
 			const builder = {
-				select() {
+				select(columns = '*') {
+					const raw = String(columns || '*').trim();
+					if (raw !== '*') {
+						selectedColumns = raw
+							.split(',')
+							.map((col) => col.trim())
+							.filter(Boolean);
+					}
 					return builder;
 				},
 				eq(col, val) {
@@ -71,7 +128,7 @@ function createMockDbClient(tables) {
 				},
 				maybeSingle() {
 					const res = run();
-					return Promise.resolve({ data: res.data[0] ?? null, error: null });
+					return Promise.resolve({ data: res.data?.[0] ?? null, error: res.error ?? null });
 				},
 				then(onFulfilled, onRejected) {
 					return Promise.resolve(run()).then(onFulfilled, onRejected);
@@ -402,6 +459,7 @@ test('GET /sitemap.xml omits /volunteer/groups/[slug] for zero-event and ended-o
 	const pastStart = '2025-10-01T15:00:00.000Z';
 	const pastEnd = '2025-10-01T19:00:00.000Z';
 
+	mockDbErrors = {};
 	mockDbTables = {
 		groups: [
 			{
@@ -425,7 +483,62 @@ test('GET /sitemap.xml omits /volunteer/groups/[slug] for zero-event and ended-o
 		],
 		group_site_configs: [],
 		activity_events: [],
-		learn_articles: [],
+		learn_articles: [
+			{
+				slug: 'lane-positioning-basics',
+				title: 'Lane Positioning Basics',
+				updated_at: '2026-11-15T14:30:00.000Z',
+				created_at: '2026-10-01T08:00:00.000Z',
+				category_slug: 'road-skills',
+				category_name: 'Road Skills',
+				is_published: true
+			},
+			{
+				slug: 'night-visibility-checklist',
+				title: 'Night Visibility Checklist',
+				updated_at: null,
+				created_at: '2026-11-10T09:15:00.000Z',
+				category_slug: 'road-skills',
+				category_name: 'Road Skills',
+				is_published: true
+			},
+			{
+				slug: 'to-do',
+				title: 'To Do',
+				updated_at: '2026-11-20T00:00:00.000Z',
+				created_at: '2026-11-20T00:00:00.000Z',
+				category_slug: 'placeholder-only',
+				category_name: 'Placeholder Only',
+				is_published: true
+			},
+			{
+				slug: 'draft-helmet-guide',
+				title: 'Draft Helmet Guide',
+				updated_at: '2026-11-21T00:00:00.000Z',
+				created_at: '2026-11-21T00:00:00.000Z',
+				category_slug: 'road-skills',
+				category_name: 'Road Skills',
+				is_published: true
+			},
+			{
+				slug: 'winter-commuting-notes',
+				title: 'TBD',
+				updated_at: '2026-11-22T00:00:00.000Z',
+				created_at: '2026-11-22T00:00:00.000Z',
+				category_slug: 'road-skills',
+				category_name: 'Road Skills',
+				is_published: true
+			},
+			{
+				slug: 'unpublished-safety-guide',
+				title: 'Unpublished Safety Guide',
+				updated_at: '2026-11-23T00:00:00.000Z',
+				created_at: '2026-11-23T00:00:00.000Z',
+				category_slug: 'unpublished-cat',
+				category_name: 'Unpublished Cat',
+				is_published: false
+			}
+		],
 		volunteer_events: [
 			{
 				slug: 'finished-valet-2025',
@@ -485,6 +598,72 @@ test('GET /sitemap.xml omits /volunteer/groups/[slug] for zero-event and ended-o
 	assert.match(xml, /<loc>https:\/\/3fp\.org\/groups\/zero-events-club\/news<\/loc>/);
 	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/groups\/past-events-club\/news<\/loc>/);
 	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/groups\/upcoming-events-club\/news<\/loc>/);
+
+	// Published non-placeholder Learn guides and their category pages are emitted with ISO lastmod
+	assert.match(
+		xml,
+		/<loc>https:\/\/3fp\.org\/learn\/lane-positioning-basics<\/loc>\s*<lastmod>2026-11-15T14:30:00\.000Z<\/lastmod>/
+	);
+	assert.match(
+		xml,
+		/<loc>https:\/\/3fp\.org\/learn\/night-visibility-checklist<\/loc>\s*<lastmod>2026-11-10T09:15:00\.000Z<\/lastmod>/
+	);
+	assert.match(
+		xml,
+		/<loc>https:\/\/3fp\.org\/learn\/category\/road-skills<\/loc>\s*<lastmod>2026-11-15T14:30:00\.000Z<\/lastmod>/
+	);
+
+	// Placeholder and unpublished Learn guides and placeholder-only categories are excluded
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/to-do<\/loc>/);
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/draft-helmet-guide<\/loc>/);
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/winter-commuting-notes<\/loc>/);
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/unpublished-safety-guide<\/loc>/);
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/category\/placeholder-only<\/loc>/);
+	assert.doesNotMatch(xml, /<loc>https:\/\/3fp\.org\/learn\/category\/unpublished-cat<\/loc>/);
+});
+
+test('GET /sitemap.xml logs learn_articles query errors and still returns HTTP 200 with remaining sections', async () => {
+	mockDbTables = {
+		groups: [],
+		group_site_configs: [],
+		activity_events: [],
+		learn_articles: [],
+		volunteer_events: [],
+		group_news_posts: []
+	};
+	const simulatedError = {
+		code: '42703',
+		message: 'column learn_articles.published_at does not exist'
+	};
+	mockDbErrors = {
+		learn_articles: simulatedError
+	};
+
+	/** @type {any[][]} */
+	const loggedErrors = [];
+	const originalConsoleError = console.error;
+	console.error = (...args) => {
+		loggedErrors.push(args);
+	};
+
+	try {
+		const response = await getSitemap(
+			/** @type {any} */ ({
+				fetch: async () => new Response('[]', { status: 200 }),
+				url: new URL('https://3fp.org/sitemap.xml')
+			})
+		);
+		assert.equal(response.status, 200);
+		const xml = await response.text();
+		assert.match(xml, /<loc>https:\/\/3fp\.org\/learn<\/loc>/);
+		assert.ok(
+			loggedErrors.some((args) => args.includes(simulatedError)),
+			'expected console.error to log the learn_articles query error'
+		);
+	} finally {
+		console.error = originalConsoleError;
+		mockDbErrors = {};
+	}
 });
 
 test('VolunteerEventsExplorer separates unfiltered zero-event states from filtered misses and links empty /volunteer and /volunteer/groups/[slug] to /get-involved', () => {
