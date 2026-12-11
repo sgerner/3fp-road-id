@@ -7,7 +7,15 @@ import {
 	hasCustomRideImage
 } from '../rides/media.js';
 import { inferRideCountry } from './proximity.js';
-import { queryPublishedUpcomingRides, queryRideDirectoryPage } from './rideDirectory.js';
+import {
+	MAX_RIDE_SEARCH_TOKENS,
+	buildActivityTextSearchFilter,
+	buildMaterializedViewSearchFilter,
+	combinePostgrestScopeAndSearchFilter,
+	queryPublishedUpcomingRides,
+	queryRideDirectoryPage,
+	tokenizeRideSearchQuery
+} from './rideDirectory.js';
 import { containsRideWholeWord, matchesRideLocationFilters } from './rideDirectoryPage.js';
 import { loadRideWidgetFrameData } from './rideWidgetServer.js';
 
@@ -3300,4 +3308,601 @@ test('queryRideDirectoryPage and queryPublishedUpcomingRides deduplicate difficu
 		fallbackResult.data[0].ridingDisciplines.map((disc) => disc.name),
 		['MTB']
 	);
+});
+
+test('tokenizeRideSearchQuery and PostgREST search builders handle multi-word queries, extra spaces, deduplication, punctuation escaping, and token caps', () => {
+	assert.deepEqual(tokenizeRideSearchQuery(''), []);
+	assert.deepEqual(tokenizeRideSearchQuery('   \t\n  '), []);
+	assert.deepEqual(tokenizeRideSearchQuery('  Casual   phoenix\tCASUAL  '), ['Casual', 'phoenix']);
+	assert.deepEqual(tokenizeRideSearchQuery('az phx'), ['az', 'phx']);
+
+	// Token cap bounds long inputs to MAX_RIDE_SEARCH_TOKENS unique tokens
+	const longQuery = 'one two three four five six seven eight nine ten eleven twelve one TWO';
+	const cappedTokens = tokenizeRideSearchQuery(longQuery);
+	assert.equal(cappedTokens.length, MAX_RIDE_SEARCH_TOKENS);
+	assert.deepEqual(cappedTokens, ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']);
+
+	// Single-word MV filter preserves backward-compatible comma-separated OR shape
+	assert.equal(
+		buildMaterializedViewSearchFilter('bike'),
+		'search_text.ilike."%bike%",ride_details_json->>external_organizer_name.ilike."%bike%"'
+	);
+
+	// Multi-word MV filter AND-combines per-token OR clauses and escapes %, _, \, and "
+	const escapedMvFilter = buildMaterializedViewSearchFilter('100% "no_drop" a\\b');
+	assert.equal(
+		escapedMvFilter,
+		'and(' +
+			'or(search_text.ilike."%100\\%%",ride_details_json->>external_organizer_name.ilike."%100\\%%"),' +
+			'or(search_text.ilike."%\\"no\\_drop\\"%",ride_details_json->>external_organizer_name.ilike."%\\"no\\_drop\\"%"),' +
+			'or(search_text.ilike."%a\\\\b%",ride_details_json->>external_organizer_name.ilike."%a\\\\b%")' +
+			')'
+	);
+
+	// Activity text filter wraps multi-token clauses in and(or(...),or(...))
+	const textFilter = buildActivityTextSearchFilter(['casual', 'phoenix']);
+	assert.match(textFilter, /^and\(or\(title\.ilike\."%casual%"/);
+	assert.match(textFilter, /or\(title\.ilike\."%phoenix%"/);
+
+	// Scope + search combiner avoids redundant or(and(...)) wrapping for multi-token filters
+	const combinedMulti = combinePostgrestScopeAndSearchFilter(
+		'timezone.ilike.America/%',
+		escapedMvFilter
+	);
+	assert.ok(combinedMulti.startsWith('and(or(timezone.ilike.America/%),and(or('));
+	const combinedSingle = combinePostgrestScopeAndSearchFilter(
+		'timezone.ilike.America/%',
+		'search_text.ilike."%bike%"'
+	);
+	assert.equal(combinedSingle, 'and(or(timezone.ilike.America/%),or(search_text.ilike."%bike%"))');
+});
+
+test('multi-word cross-field queries return identical matches across MV and live fallback paths on /api/rides and /ride', async () => {
+	const nowIso = '2026-11-20T00:00:00.000Z';
+
+	/**
+	 * Split a PostgREST argument list at top-level commas, respecting parentheses and quoted strings.
+	 *
+	 * @param {string} input
+	 * @returns {string[]}
+	 */
+	function splitPostgrestArgs(input) {
+		/** @type {string[]} */
+		const parts = [];
+		let depth = 0;
+		let inQuotes = false;
+		let escaped = false;
+		let start = 0;
+		for (let i = 0; i < input.length; i += 1) {
+			const ch = input[i];
+			if (escaped) {
+				escaped = false;
+				continue;
+			}
+			if (inQuotes) {
+				if (ch === '\\') {
+					escaped = true;
+				} else if (ch === '"') {
+					inQuotes = false;
+				}
+				continue;
+			}
+			if (ch === '"') {
+				inQuotes = true;
+			} else if (ch === '(') {
+				depth += 1;
+			} else if (ch === ')') {
+				depth -= 1;
+			} else if (ch === ',' && depth === 0) {
+				parts.push(input.slice(start, i));
+				start = i + 1;
+			}
+		}
+		if (start < input.length) parts.push(input.slice(start));
+		return parts;
+	}
+
+	/**
+	 * Match a SQL ILIKE pattern (with `%`, `_`, and `\` escapes) case-insensitively.
+	 *
+	 * @param {unknown} value
+	 * @param {string} rawPattern
+	 * @returns {boolean}
+	 */
+	function matchesIlike(value, rawPattern) {
+		const haystack = String(value ?? '').toLowerCase();
+		let pattern = rawPattern;
+		if (pattern.startsWith('"') && pattern.endsWith('"')) {
+			pattern = pattern.slice(1, -1).replace(/\\"/g, '"');
+		}
+		let regexSrc = '^';
+		for (let i = 0; i < pattern.length; i += 1) {
+			const ch = pattern[i];
+			if (ch === '\\' && i + 1 < pattern.length) {
+				i += 1;
+				regexSrc += pattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			} else if (ch === '%') {
+				regexSrc += '[\\s\\S]*';
+			} else if (ch === '_') {
+				regexSrc += '[\\s\\S]';
+			} else {
+				regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			}
+		}
+		regexSrc += '$';
+		return new RegExp(regexSrc, 'i').test(haystack);
+	}
+
+	/**
+	 * Recursively evaluate a PostgREST `.or(...)` expression against a field getter.
+	 *
+	 * @param {string} expr
+	 * @param {(col: string) => unknown} getField
+	 * @param {'or' | 'and'} [mode='or']
+	 * @returns {boolean}
+	 */
+	function evalPostgrestExpr(expr, getField, mode = 'or') {
+		const items = splitPostgrestArgs(expr);
+		/** @param {string} item */
+		const evalItem = (item) => {
+			if (item.startsWith('and(') && item.endsWith(')')) {
+				return evalPostgrestExpr(item.slice(4, -1), getField, 'and');
+			}
+			if (item.startsWith('or(') && item.endsWith(')')) {
+				return evalPostgrestExpr(item.slice(3, -1), getField, 'or');
+			}
+			const ilikeIdx = item.indexOf('.ilike.');
+			if (ilikeIdx !== -1) {
+				const col = item.slice(0, ilikeIdx);
+				const pattern = item.slice(ilikeIdx + '.ilike.'.length);
+				return matchesIlike(getField(col), pattern);
+			}
+			const eqIdx = item.indexOf('.eq.');
+			if (eqIdx !== -1) {
+				const col = item.slice(0, eqIdx);
+				const expected = item.slice(eqIdx + '.eq.'.length);
+				return String(getField(col) ?? '') === expected;
+			}
+			return true;
+		};
+		return mode === 'and' ? items.every(evalItem) : items.some(evalItem);
+	}
+
+	const difficultyLevels = [
+		{ id: 1, name: 'Beginner', slug: 'beginner', sort_order: 10 },
+		{ id: 2, name: 'Casual', slug: 'casual', sort_order: 20 },
+		{ id: 3, name: 'Challenging', slug: 'challenging', sort_order: 30 }
+	];
+	const disciplines = [
+		{ id: 10, name: 'Road', slug: 'road' },
+		{ id: 11, name: 'Gravel', slug: 'gravel' },
+		{ id: 12, name: 'MTB', slug: 'mtb' }
+	];
+	const groups = [
+		{
+			id: 'grp-phx',
+			slug: 'phoenix-social-riders',
+			name: 'Phoenix Social Riders',
+			city: 'Phoenix',
+			state_region: 'AZ',
+			country: 'US'
+		},
+		{
+			id: 'grp-denver',
+			slug: 'front-range-gravel',
+			name: 'Front Range Gravel',
+			city: 'Denver',
+			state_region: 'CO',
+			country: 'US'
+		}
+	];
+
+	const activities = [
+		makeActivityRow(0, {
+			id: 'ride-phx-casual-road',
+			slug: 'phx-casual-road',
+			title: 'Papago Morning Spin',
+			summary: 'Friendly weekend loop in the desert',
+			description: 'Meet by the ramada. 100% paved route.',
+			timezone: 'America/Phoenix',
+			host_group_id: 'grp-phx',
+			group: groups[0],
+			start_location_name: 'Papago Park',
+			start_location_address: '625 N Galvin Pkwy, Phoenix, AZ 85008',
+			ride_details: [
+				{
+					pace_notes: 'No-drop 14-16 mph',
+					external_organizer_name: null,
+					image_urls: []
+				}
+			],
+			difficulty_links: [{ level: difficultyLevels[1] }],
+			discipline_links: [{ discipline: disciplines[0] }]
+		}),
+		makeActivityRow(1, {
+			id: 'ride-phx-challenging-gravel',
+			slug: 'phx-challenging-gravel',
+			title: 'South Mountain Dirt Loop',
+			summary: 'Fast desert gravel miles',
+			description: 'Bring 40mm tires and plenty of water.',
+			timezone: 'America/Phoenix',
+			host_group_id: null,
+			group: null,
+			start_location_name: 'Pima Canyon Trailhead',
+			start_location_address: '4500 E Pima Canyon Rd, Phoenix, AZ 85044',
+			ride_details: [
+				{
+					pace_notes: '18+ mph fast pace',
+					external_organizer_name: 'Sonoran Gravel Collective',
+					image_urls: []
+				}
+			],
+			difficulty_links: [{ level: difficultyLevels[2] }],
+			discipline_links: [{ discipline: disciplines[1] }]
+		}),
+		makeActivityRow(2, {
+			id: 'ride-scottsdale-road',
+			slug: 'scottsdale-road',
+			title: 'McDowell Sunrise Tempo',
+			summary: 'Smooth rollers along the McDowells',
+			description: 'Steady group paceline.',
+			timezone: 'America/Phoenix',
+			host_group_id: null,
+			group: null,
+			start_location_name: 'DC Ranch Market Street',
+			start_location_address: '20751 N Pima Rd, Scottsdale, AZ 85255',
+			ride_details: [
+				{
+					pace_notes: '17-19 mph',
+					external_organizer_name: 'Scottsdale Velo',
+					image_urls: []
+				}
+			],
+			difficulty_links: [{ level: difficultyLevels[2] }],
+			discipline_links: [{ discipline: disciplines[0] }]
+		}),
+		makeActivityRow(3, {
+			id: 'ride-tucson-gravel-casual',
+			slug: 'tucson-gravel-casual',
+			title: 'Rillito River Path Ramble',
+			summary: 'Relaxed dirt canal cruise',
+			description: '100% fun social ride with coffee stop.',
+			timezone: 'America/Phoenix',
+			host_group_id: null,
+			group: null,
+			start_location_name: 'Brandi Fenton Memorial Park',
+			start_location_address: '3482 E River Rd, Tucson, AZ 85718',
+			ride_details: [
+				{
+					pace_notes: 'No drop 12-14 mph',
+					external_organizer_name: 'Old Pueblo Dirt',
+					image_urls: []
+				}
+			],
+			difficulty_links: [{ level: difficultyLevels[1] }],
+			discipline_links: [{ discipline: disciplines[1] }]
+		}),
+		makeActivityRow(4, {
+			id: 'ride-denver-casual-gravel',
+			slug: 'denver-casual-gravel',
+			title: 'Cherry Creek Coffee Roll',
+			summary: 'Easy path spin',
+			description: 'Social morning loop.',
+			timezone: 'America/Denver',
+			host_group_id: 'grp-denver',
+			group: groups[1],
+			start_location_name: 'Confluence Park',
+			start_location_address: '2250 15th St, Denver, CO 80202',
+			ride_details: [
+				{
+					pace_notes: 'No-drop 13 mph',
+					external_organizer_name: null,
+					image_urls: []
+				}
+			],
+			difficulty_links: [{ level: difficultyLevels[1] }],
+			discipline_links: [{ discipline: disciplines[1] }]
+		})
+	];
+
+	const mvRows = activities.map((row) => ({
+		id: row.id,
+		title: row.title,
+		slug: row.slug,
+		summary: row.summary,
+		description: row.description,
+		timezone: row.timezone,
+		host_user_id: row.host_user_id,
+		host_group_id: row.host_group_id,
+		start_location_name: row.start_location_name,
+		start_location_address: row.start_location_address,
+		start_latitude: row.start_latitude,
+		start_longitude: row.start_longitude,
+		next_occurrence_start: row.next_occurrence_start,
+		next_occurrence_end: row.next_occurrence_end,
+		recurrence_enabled: false,
+		group_json: row.group,
+		ride_details_json: row.ride_details[0],
+		difficulty_levels_json: row.difficulty_links.map((entry) => entry.level),
+		difficulty_keys: row.difficulty_links.map((entry) => entry.level.slug),
+		riding_disciplines_json: row.discipline_links.map((entry) => entry.discipline),
+		search_text: [
+			row.title,
+			row.summary,
+			row.description,
+			row.start_location_name,
+			row.start_location_address,
+			row.group?.name,
+			row.ride_details[0]?.pace_notes,
+			...row.difficulty_links.map((entry) => entry.level.name),
+			...row.discipline_links.map((entry) => entry.discipline.name)
+		]
+			.filter(Boolean)
+			.join(' ')
+			.toLowerCase()
+	}));
+
+	/** @param {Record<string, any>} row @param {string} col */
+	function getMvField(row, col) {
+		if (col === 'ride_details_json->>external_organizer_name') {
+			return row.ride_details_json?.external_organizer_name ?? '';
+		}
+		return row[col];
+	}
+
+	/**
+	 * Build a Supabase mock that faithfully evaluates PostgREST `.or()` / `.ilike()` / `.in()`
+	 * across `ride_directory_upcoming_mv` and all live fallback tables.
+	 */
+	const paritySupabase = {
+		rpc() {
+			return Promise.resolve({ data: [], error: null });
+		},
+		/** @param {string} table */
+		from(table) {
+			/** @type {Array<[string, any]>} */
+			const eqs = [];
+			/** @type {Array<[string, any[]]>} */
+			const ins = [];
+			/** @type {Array<[string, string]>} */
+			const ilikes = [];
+			/** @type {string[]} */
+			const ors = [];
+			/** @type {[number, number] | null} */
+			let range = null;
+
+			const builder = {
+				select() {
+					return builder;
+				},
+				eq(col, val) {
+					eqs.push([col, val]);
+					return builder;
+				},
+				is() {
+					return builder;
+				},
+				in(col, vals) {
+					ins.push([col, vals]);
+					return builder;
+				},
+				ilike(col, val) {
+					ilikes.push([col, val]);
+					return builder;
+				},
+				or(expr) {
+					ors.push(expr);
+					return builder;
+				},
+				contains() {
+					return builder;
+				},
+				gte() {
+					return builder;
+				},
+				lte() {
+					return builder;
+				},
+				order() {
+					return builder;
+				},
+				limit() {
+					return builder;
+				},
+				range(from, to) {
+					range = [from, to];
+					return builder;
+				},
+				then(resolve, reject) {
+					return Promise.resolve()
+						.then(() => {
+							if (table === 'ride_difficulty_levels') {
+								return { data: difficultyLevels, error: null };
+							}
+							if (table === 'riding_disciplines') {
+								return { data: disciplines, error: null };
+							}
+							if (table === 'groups') {
+								let rows = groups.slice();
+								for (const [col, pat] of ilikes) {
+									rows = rows.filter((g) => matchesIlike(g[col], pat));
+								}
+								for (const expr of ors) {
+									rows = rows.filter((g) => evalPostgrestExpr(expr, (col) => g[col]));
+								}
+								return { data: rows, error: null };
+							}
+							if (table === 'ride_details') {
+								let rows = activities.map((row) => ({
+									activity_event_id: row.id,
+									pace_notes: row.ride_details[0]?.pace_notes ?? null,
+									external_organizer_name: row.ride_details[0]?.external_organizer_name ?? null
+								}));
+								for (const expr of ors) {
+									rows = rows.filter((rd) => evalPostgrestExpr(expr, (col) => rd[col]));
+								}
+								return { data: rows, error: null };
+							}
+							if (table === 'activity_x_ride_difficulty_levels') {
+								const diffIds = ins.find(([col]) => col === 'difficulty_level_id')?.[1];
+								const actIds = ins.find(([col]) => col === 'activity_event_id')?.[1];
+								if (diffIds) {
+									const allowed = new Set(diffIds);
+									return {
+										data: activities
+											.filter((row) =>
+												row.difficulty_links.some((entry) => allowed.has(entry.level.id))
+											)
+											.map((row) => ({ activity_event_id: row.id })),
+										error: null
+									};
+								}
+								if (actIds) {
+									const allowed = new Set(actIds);
+									return {
+										data: activities
+											.filter((row) => allowed.has(row.id))
+											.flatMap((row) =>
+												row.difficulty_links.map((entry) => ({
+													activity_event_id: row.id,
+													level: entry.level
+												}))
+											),
+										error: null
+									};
+								}
+								return { data: [], error: null };
+							}
+							if (table === 'activity_x_riding_disciplines') {
+								const discIds = ins.find(([col]) => col === 'riding_discipline_id')?.[1];
+								const actIds = ins.find(([col]) => col === 'activity_event_id')?.[1];
+								if (discIds) {
+									const allowed = new Set(discIds);
+									return {
+										data: activities
+											.filter((row) =>
+												row.discipline_links.some((entry) => allowed.has(entry.discipline.id))
+											)
+											.map((row) => ({ activity_event_id: row.id })),
+										error: null
+									};
+								}
+								if (actIds) {
+									const allowed = new Set(actIds);
+									return {
+										data: activities
+											.filter((row) => allowed.has(row.id))
+											.flatMap((row) =>
+												row.discipline_links.map((entry) => ({
+													activity_event_id: row.id,
+													discipline: entry.discipline
+												}))
+											),
+										error: null
+									};
+								}
+								return { data: [], error: null };
+							}
+							if (table === 'activity_recurrence_rules') {
+								return { data: [], error: null };
+							}
+							if (table === 'ride_directory_upcoming_mv') {
+								let rows = mvRows.slice();
+								for (const expr of ors) {
+									rows = rows.filter((row) =>
+										evalPostgrestExpr(expr, (col) => getMvField(row, col))
+									);
+								}
+								const [from, to] = range ?? [0, rows.length - 1];
+								return {
+									data: rows.slice(from, to + 1),
+									count: rows.length,
+									error: null
+								};
+							}
+							if (table === 'activity_events') {
+								let rows = activities.map((row) => ({ ...row }));
+								for (const [col, vals] of ins) {
+									const allowed = new Set(vals);
+									rows = rows.filter((row) => allowed.has(row[col]));
+								}
+								for (const [col, val] of eqs) {
+									if (col.includes('.')) continue;
+									rows = rows.filter((row) => row[col] === val);
+								}
+								for (const expr of ors) {
+									rows = rows.filter((row) => evalPostgrestExpr(expr, (col) => row[col]));
+								}
+								const [from, to] = range ?? [0, rows.length - 1];
+								return {
+									data: rows.slice(from, to + 1),
+									count: rows.length,
+									error: null
+								};
+							}
+							return { data: [], error: null };
+						})
+						.then(resolve, reject);
+				}
+			};
+			return builder;
+		}
+	};
+
+	/** @type {Array<{ query: string; expectedIds: string[] }>} */
+	const cases = [
+		{ query: 'casual phoenix', expectedIds: ['ride-phx-casual-road'] },
+		{ query: 'phoenix casual', expectedIds: ['ride-phx-casual-road'] },
+		{ query: '   Casual   PHOENIX  casual  ', expectedIds: ['ride-phx-casual-road'] },
+		{ query: 'road phoenix', expectedIds: ['ride-phx-casual-road'] },
+		{
+			query: 'gravel az',
+			expectedIds: ['ride-phx-challenging-gravel', 'ride-tucson-gravel-casual']
+		},
+		{ query: 'no drop phoenix', expectedIds: ['ride-phx-casual-road'] },
+		{ query: 'no-drop phoenix', expectedIds: ['ride-phx-casual-road'] },
+		{ query: 'scottsdale road', expectedIds: ['ride-scottsdale-road'] },
+		{ query: '100% gravel', expectedIds: ['ride-tucson-gravel-casual'] },
+		{ query: 'sonoran gravel', expectedIds: ['ride-phx-challenging-gravel'] },
+		{
+			// 10 tokens: first 8 match ride-phx-casual-road, 9th & 10th ("nonexistent extra") are dropped by token cap
+			query: 'papago morning spin friendly weekend loop phoenix casual nonexistent extra',
+			expectedIds: ['ride-phx-casual-road']
+		}
+	];
+
+	for (const { query, expectedIds } of cases) {
+		const apiMv = await queryPublishedUpcomingRides(
+			paritySupabase,
+			new URLSearchParams({ search: query }),
+			{ nowIso, useMaterializedView: true }
+		);
+		const apiFallback = await queryPublishedUpcomingRides(
+			paritySupabase,
+			new URLSearchParams({ search: query }),
+			{ nowIso, useMaterializedView: false }
+		);
+		const pageMv = await queryRideDirectoryPage(paritySupabase, {
+			url: new URL(`https://3fp.org/ride?q=${encodeURIComponent(query)}`),
+			nowIso,
+			useMaterializedView: true
+		});
+		const pageFallback = await queryRideDirectoryPage(paritySupabase, {
+			url: new URL(`https://3fp.org/ride?q=${encodeURIComponent(query)}`),
+			nowIso,
+			useMaterializedView: false
+		});
+
+		const apiMvIds = apiMv.data.map((row) => row.id);
+		const apiFallbackIds = apiFallback.data.map((row) => row.id);
+		const pageMvIds = pageMv.rides.map((row) => row.id);
+		const pageFallbackIds = pageFallback.rides.map((row) => row.id);
+
+		assert.deepEqual(apiMvIds, expectedIds, `/api/rides MV mismatch for "${query}"`);
+		assert.deepEqual(apiFallbackIds, expectedIds, `/api/rides fallback mismatch for "${query}"`);
+		assert.deepEqual(pageMvIds, expectedIds, `/ride MV mismatch for "${query}"`);
+		assert.deepEqual(pageFallbackIds, expectedIds, `/ride fallback mismatch for "${query}"`);
+		assert.deepEqual(apiFallbackIds, apiMvIds, `API fallback != MV for "${query}"`);
+		assert.deepEqual(pageFallbackIds, pageMvIds, `Page fallback != MV for "${query}"`);
+	}
 });
