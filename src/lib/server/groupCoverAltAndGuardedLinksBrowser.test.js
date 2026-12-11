@@ -555,6 +555,11 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 			});
 		});
 
+		// Clear tagline and public_contact_email so Autofill from Links populates those blank fields
+		// while preserving existing website_url and social_links
+		await page.fill('input[name="tagline"]', '');
+		await page.fill('input[name="public_contact_email"]', '');
+
 		const autofillButton = page.getByRole('button', { name: 'Autofill from Links' });
 		assert.equal(await autofillButton.isDisabled(), false);
 		await autofillButton.click();
@@ -1109,6 +1114,337 @@ test('Playwright verifies /groups/new coarse-pointer 44px touch targets and wrap
 		);
 
 		await desktopContext.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright verifies /groups/new Autofill from Links fills blank fields only, respects countryTouched and custom slug, shows status summary, and supports one-click undo', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+
+		/** @param {string} url */
+		const gotoReady = async (url) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'load' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		await page.route('**/api/groups/check-slug*', async (route) => {
+			const url = new URL(route.request().url());
+			const slug = url.searchParams.get('slug') || '';
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ slug, available: true })
+			});
+		});
+
+		const baseTaxonomies = {
+			groupsNavUser: { id: 'user-1', email: 'rider@example.org' },
+			group_types: [
+				{ id: 1, name: 'Racing' },
+				{ id: 2, name: 'Advocacy' }
+			],
+			audience_focuses: [
+				{ id: 1, name: 'Open to All' },
+				{ id: 2, name: 'Women-Only' }
+			],
+			riding_disciplines: [
+				{ id: 1, name: 'Road Cycling' },
+				{ id: 2, name: 'Gravel Riding' }
+			],
+			skill_levels: [
+				{ id: 1, name: 'Beginner' },
+				{ id: 2, name: 'Intermediate' }
+			]
+		};
+
+		// 1. Pre-populated fields + custom slug + existing cover/location/links:
+		// AI tries to overwrite completed fields, sends empty strings, and supplies remaining blank fields + categories
+		const populatedFixtureId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: baseTaxonomies,
+			form: {
+				values: {
+					name: 'Mesa Morning Velo',
+					slug: 'custom-mesa-velo',
+					tagline: 'User-written sunrise tagline',
+					description: 'User-written group description.',
+					cover_photo_url: SVG_BANNER_DATA_URL,
+					city: 'Mesa',
+					state_region: 'Arizona',
+					country: 'US',
+					latitude: '33.415184',
+					longitude: '-111.831472',
+					website_url: 'https://mesamorningvelo.org',
+					social_links: JSON.stringify({
+						instagram: 'https://instagram.com/mesamorningvelo'
+					}),
+					group_type_ids: ['1']
+				}
+			}
+		});
+
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${populatedFixtureId}`);
+
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						name: 'AI Overwrite Attempt Name',
+						tagline: '   ',
+						description: '',
+						cover_photo_url: 'https://example.org/ai-cover.jpg',
+						city: '',
+						state_region: 'AI Overwrite State',
+						country: 'CA',
+						latitude: 43.6532,
+						longitude: -79.3832,
+						website_url: 'https://ai-overwrite.example.org',
+						public_contact_email: 'rides@mesamorningvelo.org',
+						public_phone_number: '(480) 555-0142',
+						preferred_contact_method_instructions: 'Instagram DM or email',
+						how_to_join_instructions: 'Show up 10 minutes before rollout at Usery Pass trailhead.',
+						social_links: {
+							instagram: 'https://instagram.com/ai-overwrite',
+							facebook: 'https://facebook.com/mesamorningvelo',
+							youtube: 'https://youtube.com/@mesamorningvelo'
+						}
+					},
+					categories: {
+						group_types: ['Advocacy'],
+						riding_disciplines: ['Gravel Riding']
+					}
+				})
+			});
+		});
+
+		const autofillBar = page.locator('[data-autofill-bar]');
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+
+		const statusEl = autofillBar.locator('[role="status"]');
+		await statusEl.waitFor({ state: 'visible' });
+		const statusText = (await statusEl.textContent())?.trim() || '';
+		assert.match(statusText, /Filled 6 blank fields and 2 categories/);
+		assert.match(statusText, /Kept \d+ existing fields?/);
+
+		const afterAutofill = await page.evaluate(() => ({
+			name: /** @type {HTMLInputElement} */ (document.querySelector('#name')).value,
+			slug: /** @type {HTMLInputElement} */ (document.querySelector('#handle')).value,
+			tagline: /** @type {HTMLInputElement} */ (document.querySelector('#tagline')).value,
+			description: /** @type {HTMLTextAreaElement} */ (document.querySelector('#description'))
+				.value,
+			coverUrl: /** @type {HTMLInputElement} */ (document.querySelector('#cover_photo_url')).value,
+			city: /** @type {HTMLInputElement} */ (document.querySelector('#city')).value,
+			stateRegion: /** @type {HTMLInputElement} */ (document.querySelector('#state_region')).value,
+			country: /** @type {HTMLSelectElement} */ (document.querySelector('#country')).value,
+			lat: /** @type {HTMLInputElement} */ (document.querySelector('#latitude')).value,
+			lng: /** @type {HTMLInputElement} */ (document.querySelector('#longitude')).value,
+			websiteUrl: /** @type {HTMLInputElement} */ (document.querySelector('#website_url')).value,
+			publicEmail: /** @type {HTMLInputElement} */ (document.querySelector('#public_contact_email'))
+				.value,
+			publicPhone: /** @type {HTMLInputElement} */ (document.querySelector('#public_phone_number'))
+				.value,
+			preferredContact: /** @type {HTMLInputElement} */ (
+				document.querySelector('#preferred_contact_method_instructions')
+			).value,
+			howToJoin: /** @type {HTMLTextAreaElement} */ (
+				document.querySelector('#how_to_join_instructions')
+			).value,
+			socialLinks: JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('#social_links')).value || '{}'
+			),
+			groupTypeIds: Array.from(
+				document.querySelectorAll('input[name="group_type_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value),
+			ridingDisciplineIds: Array.from(
+				document.querySelectorAll('input[name="riding_discipline_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value)
+		}));
+
+		// Completed user values & custom slug must remain untouched
+		assert.equal(afterAutofill.name, 'Mesa Morning Velo');
+		assert.equal(afterAutofill.slug, 'custom-mesa-velo');
+		assert.equal(afterAutofill.tagline, 'User-written sunrise tagline');
+		assert.equal(afterAutofill.description, 'User-written group description.');
+		assert.equal(afterAutofill.coverUrl, SVG_BANNER_DATA_URL);
+		assert.equal(afterAutofill.city, 'Mesa');
+		assert.equal(afterAutofill.stateRegion, 'Arizona');
+		assert.equal(afterAutofill.country, 'US');
+		assert.equal(afterAutofill.lat, '33.415184');
+		assert.equal(afterAutofill.lng, '-111.831472');
+		assert.equal(afterAutofill.websiteUrl, 'https://mesamorningvelo.org');
+		assert.equal(afterAutofill.socialLinks.instagram, 'https://instagram.com/mesamorningvelo');
+
+		// Blank fields, blank social row, new social row, and additive categories must be populated
+		assert.equal(afterAutofill.publicEmail, 'rides@mesamorningvelo.org');
+		assert.equal(afterAutofill.publicPhone, '(480) 555-0142');
+		assert.equal(afterAutofill.preferredContact, 'Instagram DM or email');
+		assert.equal(
+			afterAutofill.howToJoin,
+			'Show up 10 minutes before rollout at Usery Pass trailhead.'
+		);
+		assert.equal(afterAutofill.socialLinks.facebook, 'https://facebook.com/mesamorningvelo');
+		assert.equal(afterAutofill.socialLinks.youtube, 'https://youtube.com/@mesamorningvelo');
+		assert.deepEqual(afterAutofill.groupTypeIds, ['1', '2']);
+		assert.deepEqual(afterAutofill.ridingDisciplineIds, ['2']);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await autofillBar.scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: '/tmp/groups-new-autofill-summary-undo.png',
+				fullPage: false
+			});
+		}
+
+		// Clicking Undo autofill restores every changed field, social row, and category and clears status
+		const undoButton = autofillBar.getByRole('button', { name: 'Undo autofill' });
+		assert.equal(await undoButton.isVisible(), true);
+		await undoButton.click();
+
+		assert.equal(await statusEl.count(), 0, 'Undo autofill must clear the status summary');
+		assert.equal(await undoButton.count(), 0, 'Undo autofill button must hide after restoring');
+
+		const afterUndo = await page.evaluate(() => ({
+			name: /** @type {HTMLInputElement} */ (document.querySelector('#name')).value,
+			slug: /** @type {HTMLInputElement} */ (document.querySelector('#handle')).value,
+			publicEmail: /** @type {HTMLInputElement} */ (document.querySelector('#public_contact_email'))
+				.value,
+			publicPhone: /** @type {HTMLInputElement} */ (document.querySelector('#public_phone_number'))
+				.value,
+			preferredContact: /** @type {HTMLInputElement} */ (
+				document.querySelector('#preferred_contact_method_instructions')
+			).value,
+			howToJoin: /** @type {HTMLTextAreaElement} */ (
+				document.querySelector('#how_to_join_instructions')
+			).value,
+			socialLinks: JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('#social_links')).value || '{}'
+			),
+			socialRowPlatforms: Array.from(document.querySelectorAll('[data-social-row]')).map((el) =>
+				el.getAttribute('data-social-row')
+			),
+			groupTypeIds: Array.from(
+				document.querySelectorAll('input[name="group_type_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value),
+			ridingDisciplineIds: Array.from(
+				document.querySelectorAll('input[name="riding_discipline_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value)
+		}));
+
+		assert.equal(afterUndo.name, 'Mesa Morning Velo');
+		assert.equal(afterUndo.slug, 'custom-mesa-velo');
+		assert.equal(afterUndo.publicEmail, '');
+		assert.equal(afterUndo.publicPhone, '');
+		assert.equal(afterUndo.preferredContact, '');
+		assert.equal(afterUndo.howToJoin, '');
+		assert.deepEqual(afterUndo.socialLinks, {
+			instagram: 'https://instagram.com/mesamorningvelo'
+		});
+		assert.deepEqual(afterUndo.socialRowPlatforms, ['instagram', 'facebook']);
+		assert.deepEqual(afterUndo.groupTypeIds, ['1']);
+		assert.deepEqual(afterUndo.ridingDisciplineIds, []);
+
+		// Re-run autofill then click a second time when everything returned is already filled -> "All details are already filled"
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await statusEl.waitFor({ state: 'visible' });
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await page.waitForFunction(
+			() =>
+				document.querySelector('[data-autofill-bar] [role="status"]')?.textContent?.trim() ===
+				'All details are already filled'
+		);
+		assert.equal(
+			await autofillBar.getByRole('button', { name: 'Undo autofill' }).count(),
+			0,
+			'Undo autofill must not render when zero fields or categories changed'
+		);
+
+		await page.unroute('**/api/ai/enrich-group');
+
+		// 2. Fresh form: default country ('US', untouched) updates to 'CA', blank name derives slug,
+		// undo restores both, and manual country selection blocks country overwrite
+		const freshFixtureId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: baseTaxonomies,
+			form: null
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${freshFixtureId}`);
+
+		await page.fill('#website_url', 'https://torontovelo.example.ca');
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						name: 'Toronto Sunrise Velo',
+						city: 'Toronto',
+						state_region: 'Ontario',
+						country: 'CA',
+						latitude: 43.653226,
+						longitude: -79.383184
+					},
+					categories: {}
+				})
+			});
+		});
+
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await statusEl.waitFor({ state: 'visible' });
+
+		assert.equal(await page.inputValue('#name'), 'Toronto Sunrise Velo');
+		assert.equal(await page.inputValue('#handle'), 'toronto-sunrise-velo');
+		assert.equal(await page.inputValue('#city'), 'Toronto');
+		assert.equal(await page.inputValue('#state_region'), 'Ontario');
+		assert.equal(await page.inputValue('#country'), 'CA');
+		assert.equal(await page.inputValue('#latitude'), '43.653226');
+		assert.equal(await page.inputValue('#longitude'), '-79.383184');
+
+		// Undo restores blank name, blank derived slug, and default US country
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+		assert.equal(await page.inputValue('#name'), '');
+		assert.equal(await page.inputValue('#handle'), '');
+		assert.equal(await page.inputValue('#city'), '');
+		assert.equal(await page.inputValue('#state_region'), '');
+		assert.equal(await page.inputValue('#country'), 'US');
+
+		// Manually select GB -> countryTouched becomes true, so autofill preserves GB
+		await page.selectOption('#country', 'GB');
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await statusEl.waitFor({ state: 'visible' });
+		assert.equal(await page.inputValue('#country'), 'GB');
+
+		await page.unroute('**/api/ai/enrich-group');
+		await context.close();
 	} finally {
 		await browser.close();
 	}
