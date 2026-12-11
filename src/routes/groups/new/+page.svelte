@@ -154,7 +154,7 @@
 	 *     filledLat: string;
 	 *     filledLng: string;
 	 *   };
-	 *   filledSocialRows: Array<{ id: string; prevValue: string; filledValue: string }>;
+	 *   filledSocialRows: Array<{ id: string; platform: string; prevValue: string; filledValue: string }>;
 	 *   addedSocialRows: Array<{ id: string; platform: string; filledValue: string }>;
 	 *   prevAiPopulatedSocials?: boolean;
 	 *   addedCategories: {
@@ -439,6 +439,38 @@
 		return count === 1 ? singular : plural;
 	}
 
+	/**
+	 * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facetKey
+	 * @param {string} id
+	 */
+	function clearCategoryFromUndoPatch(facetKey, id) {
+		if (!aiUndoPatch) return;
+		const existing = aiUndoPatch.addedCategories[facetKey];
+		if (!existing.includes(id)) return;
+		aiUndoPatch = {
+			...aiUndoPatch,
+			addedCategories: {
+				...aiUndoPatch.addedCategories,
+				[facetKey]: existing.filter((item) => item !== id)
+			}
+		};
+	}
+
+	/**
+	 * @param {string} rowId
+	 */
+	function clearSocialRowFromUndoPatch(rowId) {
+		if (!aiUndoPatch) return;
+		const hasFilled = aiUndoPatch.filledSocialRows.some((entry) => entry.id === rowId);
+		const hasAdded = aiUndoPatch.addedSocialRows.some((entry) => entry.id === rowId);
+		if (!hasFilled && !hasAdded) return;
+		aiUndoPatch = {
+			...aiUndoPatch,
+			filledSocialRows: aiUndoPatch.filledSocialRows.filter((entry) => entry.id !== rowId),
+			addedSocialRows: aiUndoPatch.addedSocialRows.filter((entry) => entry.id !== rowId)
+		};
+	}
+
 	function undoAutofill() {
 		if (!aiUndoPatch) return;
 		const patch = aiUndoPatch;
@@ -520,7 +552,11 @@
 					continue;
 				}
 				const filledEntry = filledMap.get(row.id);
-				if (filledEntry && row.value === filledEntry.filledValue) {
+				if (
+					filledEntry &&
+					row.value === filledEntry.filledValue &&
+					row.platform === filledEntry.platform
+				) {
 					nextRows.push({ ...row, value: filledEntry.prevValue });
 					continue;
 				}
@@ -763,6 +799,7 @@
 							nextRows[existingIdx] = { ...prevRow, value };
 							patch.filledSocialRows.push({
 								id: prevRow.id,
+								platform: prevRow.platform,
 								prevValue: prevRow.value,
 								filledValue: value
 							});
@@ -1556,6 +1593,7 @@
 											aria-label="Social link platform"
 											class="select bg-surface-900 border-surface-700 text-surface-50 focus:border-primary-500 shrink-0 text-xs font-bold uppercase sm:w-32"
 											bind:value={row.platform}
+											onchange={() => clearSocialRowFromUndoPatch(row.id)}
 										>
 											{#each SOCIAL_PLATFORM_OPTIONS as option (option.key)}
 												<option value={option.key}>{option.label}</option>
@@ -1707,6 +1745,7 @@
 										value={String(gt.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedGroupTypeIds}
+										onchange={() => clearCategoryFromUndoPatch('group_types', String(gt.id))}
 									/>
 									<span>{gt.name}</span>
 								</label>
@@ -1731,6 +1770,7 @@
 										value={String(af.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedAudienceFocusIds}
+										onchange={() => clearCategoryFromUndoPatch('audience_focuses', String(af.id))}
 									/>
 									<span>{af.name}</span>
 								</label>
@@ -1755,6 +1795,7 @@
 										value={String(rd.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedRidingDisciplineIds}
+										onchange={() => clearCategoryFromUndoPatch('riding_disciplines', String(rd.id))}
 									/>
 									<span>{rd.name}</span>
 								</label>
@@ -1779,6 +1820,7 @@
 										value={String(sl.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedSkillLevelIds}
+										onchange={() => clearCategoryFromUndoPatch('skill_levels', String(sl.id))}
 									/>
 									<span>{sl.name}</span>
 								</label>
