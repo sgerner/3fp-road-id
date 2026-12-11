@@ -649,18 +649,26 @@
 	 * @param {any} ride
 	 */
 	function nonDefaultDifficulties(ride) {
-		return (ride?.difficultyLevels ?? []).filter(
-			(level) => level?.name && String(level.name).trim().toLowerCase() !== 'uncategorized'
-		);
+		const seen = new Set();
+		return (ride?.difficultyLevels ?? []).filter((level) => {
+			const normalized = level?.name ? String(level.name).trim().toLowerCase() : '';
+			if (!normalized || normalized === 'uncategorized' || seen.has(normalized)) return false;
+			seen.add(normalized);
+			return true;
+		});
 	}
 
 	/**
 	 * @param {any} ride
 	 */
 	function nonDefaultDisciplines(ride) {
-		return (ride?.ridingDisciplines ?? []).filter(
-			(disc) => disc?.name && String(disc.name).trim().toLowerCase() !== 'uncategorized'
-		);
+		const seen = new Set();
+		return (ride?.ridingDisciplines ?? []).filter((disc) => {
+			const normalized = disc?.name ? String(disc.name).trim().toLowerCase() : '';
+			if (!normalized || normalized === 'uncategorized' || seen.has(normalized)) return false;
+			seen.add(normalized);
+			return true;
+		});
 	}
 
 	/**
