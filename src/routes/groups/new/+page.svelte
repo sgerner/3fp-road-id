@@ -119,33 +119,54 @@
 	let aiSummary = $state('');
 	/**
 	 * @typedef {{
-	 *   name: string;
-	 *   handle: string;
-	 *   handleTouched: boolean;
-	 *   tagline: string;
-	 *   description: string;
-	 *   city: string;
-	 *   stateRegion: string;
-	 *   country: string;
-	 *   countryTouched: boolean;
-	 *   websiteUrl: string;
-	 *   publicContactEmail: string;
-	 *   publicPhoneNumber: string;
-	 *   preferredContactMethod: string;
-	 *   howToJoinInstructions: string;
-	 *   hiddenLat: string;
-	 *   hiddenLng: string;
-	 *   hiddenCoverUrl: string;
-	 *   aiPopulatedSocials: boolean;
-	 *   socialLinkRows: Array<{ id: string; platform: string; value: string; selectable: boolean }>;
-	 *   selectedGroupTypeIds: string[];
-	 *   selectedAudienceFocusIds: string[];
-	 *   selectedRidingDisciplineIds: string[];
-	 *   selectedSkillLevelIds: string[];
-	 * }} AutofillSnapshot
+	 *   prev: string;
+	 *   filled: string;
+	 * }} ScalarFieldPatch
+	 *
+	 * @typedef {{
+	 *   fields: Partial<Record<
+	 *     | 'name'
+	 *     | 'tagline'
+	 *     | 'description'
+	 *     | 'websiteUrl'
+	 *     | 'publicContactEmail'
+	 *     | 'publicPhoneNumber'
+	 *     | 'preferredContactMethod'
+	 *     | 'howToJoinInstructions'
+	 *     | 'city'
+	 *     | 'stateRegion'
+	 *     | 'hiddenCoverUrl',
+	 *     ScalarFieldPatch
+	 *   >>;
+	 *   derivedHandle?: {
+	 *     prevHandle: string;
+	 *     prevHandleTouched: boolean;
+	 *     expectedHandle: string;
+	 *   };
+	 *   country?: {
+	 *     prev: string;
+	 *     prevTouched: boolean;
+	 *     filled: string;
+	 *   };
+	 *   coords?: {
+	 *     prevLat: string;
+	 *     prevLng: string;
+	 *     filledLat: string;
+	 *     filledLng: string;
+	 *   };
+	 *   filledSocialRows: Array<{ id: string; prevValue: string; filledValue: string }>;
+	 *   addedSocialRows: Array<{ id: string; platform: string; filledValue: string }>;
+	 *   prevAiPopulatedSocials?: boolean;
+	 *   addedCategories: {
+	 *     group_types: string[];
+	 *     audience_focuses: string[];
+	 *     riding_disciplines: string[];
+	 *     skill_levels: string[];
+	 *   };
+	 * }} AutofillUndoPatch
 	 */
-	/** @type {AutofillSnapshot | null} */
-	let aiUndoSnapshot = $state(null);
+	/** @type {AutofillUndoPatch | null} */
+	let aiUndoPatch = $state(null);
 
 	const initialParsedSocialLinks = (() => {
 		const raw = initialValues.social_links;
@@ -418,64 +439,117 @@
 		return count === 1 ? singular : plural;
 	}
 
-	/**
-	 * @returns {AutofillSnapshot}
-	 */
-	function captureAutofillSnapshot() {
-		return {
-			name,
-			handle,
-			handleTouched,
-			tagline,
-			description,
-			city,
-			stateRegion,
-			country,
-			countryTouched,
-			websiteUrl,
-			publicContactEmail,
-			publicPhoneNumber,
-			preferredContactMethod,
-			howToJoinInstructions,
-			hiddenLat,
-			hiddenLng,
-			hiddenCoverUrl,
-			aiPopulatedSocials,
-			socialLinkRows: socialLinkRows.map((row) => ({ ...row })),
-			selectedGroupTypeIds: [...selectedGroupTypeIds],
-			selectedAudienceFocusIds: [...selectedAudienceFocusIds],
-			selectedRidingDisciplineIds: [...selectedRidingDisciplineIds],
-			selectedSkillLevelIds: [...selectedSkillLevelIds]
-		};
-	}
-
 	function undoAutofill() {
-		if (!aiUndoSnapshot) return;
-		const snap = aiUndoSnapshot;
-		handleTouched = snap.handleTouched;
-		name = snap.name;
-		handle = snap.handle;
-		tagline = snap.tagline;
-		description = snap.description;
-		city = snap.city;
-		stateRegion = snap.stateRegion;
-		country = snap.country;
-		countryTouched = snap.countryTouched;
-		websiteUrl = snap.websiteUrl;
-		publicContactEmail = snap.publicContactEmail;
-		publicPhoneNumber = snap.publicPhoneNumber;
-		preferredContactMethod = snap.preferredContactMethod;
-		howToJoinInstructions = snap.howToJoinInstructions;
-		hiddenLat = snap.hiddenLat;
-		hiddenLng = snap.hiddenLng;
-		hiddenCoverUrl = snap.hiddenCoverUrl;
-		aiPopulatedSocials = snap.aiPopulatedSocials;
-		socialLinkRows = snap.socialLinkRows.map((row) => ({ ...row }));
-		selectedGroupTypeIds = [...snap.selectedGroupTypeIds];
-		selectedAudienceFocusIds = [...snap.selectedAudienceFocusIds];
-		selectedRidingDisciplineIds = [...snap.selectedRidingDisciplineIds];
-		selectedSkillLevelIds = [...snap.selectedSkillLevelIds];
-		aiUndoSnapshot = null;
+		if (!aiUndoPatch) return;
+		const patch = aiUndoPatch;
+
+		if (patch.fields.name && name === patch.fields.name.filled) {
+			name = patch.fields.name.prev;
+			if (patch.derivedHandle && !handleTouched && handle === patch.derivedHandle.expectedHandle) {
+				handleTouched = patch.derivedHandle.prevHandleTouched;
+				handle = patch.derivedHandle.prevHandle;
+			}
+		}
+		if (patch.fields.tagline && tagline === patch.fields.tagline.filled) {
+			tagline = patch.fields.tagline.prev;
+		}
+		if (patch.fields.description && description === patch.fields.description.filled) {
+			description = patch.fields.description.prev;
+		}
+		if (patch.fields.websiteUrl && websiteUrl === patch.fields.websiteUrl.filled) {
+			websiteUrl = patch.fields.websiteUrl.prev;
+		}
+		if (
+			patch.fields.publicContactEmail &&
+			publicContactEmail === patch.fields.publicContactEmail.filled
+		) {
+			publicContactEmail = patch.fields.publicContactEmail.prev;
+		}
+		if (
+			patch.fields.publicPhoneNumber &&
+			publicPhoneNumber === patch.fields.publicPhoneNumber.filled
+		) {
+			publicPhoneNumber = patch.fields.publicPhoneNumber.prev;
+		}
+		if (
+			patch.fields.preferredContactMethod &&
+			preferredContactMethod === patch.fields.preferredContactMethod.filled
+		) {
+			preferredContactMethod = patch.fields.preferredContactMethod.prev;
+		}
+		if (
+			patch.fields.howToJoinInstructions &&
+			howToJoinInstructions === patch.fields.howToJoinInstructions.filled
+		) {
+			howToJoinInstructions = patch.fields.howToJoinInstructions.prev;
+		}
+		if (patch.fields.city && city === patch.fields.city.filled) {
+			city = patch.fields.city.prev;
+		}
+		if (patch.fields.stateRegion && stateRegion === patch.fields.stateRegion.filled) {
+			stateRegion = patch.fields.stateRegion.prev;
+		}
+		if (patch.fields.hiddenCoverUrl && hiddenCoverUrl === patch.fields.hiddenCoverUrl.filled) {
+			hiddenCoverUrl = patch.fields.hiddenCoverUrl.prev;
+		}
+		if (patch.country && !countryTouched && country === patch.country.filled) {
+			country = patch.country.prev;
+			countryTouched = patch.country.prevTouched;
+		}
+		if (
+			patch.coords &&
+			hiddenLat === patch.coords.filledLat &&
+			hiddenLng === patch.coords.filledLng
+		) {
+			hiddenLat = patch.coords.prevLat;
+			hiddenLng = patch.coords.prevLng;
+		}
+
+		if (patch.filledSocialRows.length > 0 || patch.addedSocialRows.length > 0) {
+			const filledMap = new Map(patch.filledSocialRows.map((entry) => [entry.id, entry]));
+			const addedMap = new Map(patch.addedSocialRows.map((entry) => [entry.id, entry]));
+			/** @type {typeof socialLinkRows} */
+			const nextRows = [];
+			for (const row of socialLinkRows) {
+				const addedEntry = addedMap.get(row.id);
+				if (addedEntry) {
+					if (row.value === addedEntry.filledValue && row.platform === addedEntry.platform) {
+						continue;
+					}
+					nextRows.push(row);
+					continue;
+				}
+				const filledEntry = filledMap.get(row.id);
+				if (filledEntry && row.value === filledEntry.filledValue) {
+					nextRows.push({ ...row, value: filledEntry.prevValue });
+					continue;
+				}
+				nextRows.push(row);
+			}
+			socialLinkRows = nextRows;
+			if (patch.prevAiPopulatedSocials !== undefined) {
+				aiPopulatedSocials = patch.prevAiPopulatedSocials;
+			}
+		}
+
+		if (patch.addedCategories.group_types.length > 0) {
+			const removeSet = new Set(patch.addedCategories.group_types);
+			selectedGroupTypeIds = selectedGroupTypeIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.audience_focuses.length > 0) {
+			const removeSet = new Set(patch.addedCategories.audience_focuses);
+			selectedAudienceFocusIds = selectedAudienceFocusIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.riding_disciplines.length > 0) {
+			const removeSet = new Set(patch.addedCategories.riding_disciplines);
+			selectedRidingDisciplineIds = selectedRidingDisciplineIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.skill_levels.length > 0) {
+			const removeSet = new Set(patch.addedCategories.skill_levels);
+			selectedSkillLevelIds = selectedSkillLevelIds.filter((id) => !removeSet.has(id));
+		}
+
+		aiUndoPatch = null;
 		aiSummary = '';
 	}
 
@@ -505,7 +579,18 @@
 			const payload = await res.json();
 			const f = payload.fields || {};
 
-			const snapshot = captureAutofillSnapshot();
+			/** @type {AutofillUndoPatch} */
+			const patch = {
+				fields: {},
+				filledSocialRows: [],
+				addedSocialRows: [],
+				addedCategories: {
+					group_types: [],
+					audience_focuses: [],
+					riding_disciplines: [],
+					skill_levels: []
+				}
+			};
 			let keptCount = 0;
 			for (const existing of [
 				name,
@@ -524,6 +609,7 @@
 			}
 			if (handleTouched && handle.trim()) keptCount += 1;
 			if (countryTouched && country.trim()) keptCount += 1;
+			if (hiddenLat.trim() && hiddenLng.trim()) keptCount += 1;
 			for (const row of socialLinkRows) {
 				if (String(row.value || '').trim()) keptCount += 1;
 			}
@@ -533,8 +619,15 @@
 
 			const aiName = trimNonEmpty(f.name);
 			if (aiName && !name.trim()) {
+				patch.fields.name = { prev: name, filled: aiName };
 				if (handle.trim()) {
 					handleTouched = true;
+				} else if (!handleTouched) {
+					patch.derivedHandle = {
+						prevHandle: handle,
+						prevHandleTouched: handleTouched,
+						expectedHandle: slugify(aiName)
+					};
 				}
 				name = aiName;
 				filledFieldCount += 1;
@@ -542,48 +635,59 @@
 
 			const aiTagline = trimNonEmpty(f.tagline);
 			if (aiTagline && !tagline.trim()) {
+				patch.fields.tagline = { prev: tagline, filled: aiTagline };
 				tagline = aiTagline;
 				filledFieldCount += 1;
 			}
 
 			const aiDescription = trimNonEmpty(f.description);
 			if (aiDescription && !description.trim()) {
+				patch.fields.description = { prev: description, filled: aiDescription };
 				description = aiDescription;
 				filledFieldCount += 1;
 			}
 
 			const aiWebsiteUrl = trimNonEmpty(f.website_url) || trimNonEmpty(f.social_links?.website);
 			if (aiWebsiteUrl && !websiteUrl.trim()) {
+				patch.fields.websiteUrl = { prev: websiteUrl, filled: aiWebsiteUrl };
 				websiteUrl = aiWebsiteUrl;
 				filledFieldCount += 1;
 			}
 
 			const aiEmail = trimNonEmpty(f.public_contact_email);
 			if (aiEmail && !publicContactEmail.trim()) {
+				patch.fields.publicContactEmail = { prev: publicContactEmail, filled: aiEmail };
 				publicContactEmail = aiEmail;
 				filledFieldCount += 1;
 			}
 
 			const aiPhone = trimNonEmpty(f.public_phone_number);
 			if (aiPhone && !publicPhoneNumber.trim()) {
+				patch.fields.publicPhoneNumber = { prev: publicPhoneNumber, filled: aiPhone };
 				publicPhoneNumber = aiPhone;
 				filledFieldCount += 1;
 			}
 
 			const aiPreferredContact = trimNonEmpty(f.preferred_contact_method_instructions);
 			if (aiPreferredContact && !preferredContactMethod.trim()) {
+				patch.fields.preferredContactMethod = {
+					prev: preferredContactMethod,
+					filled: aiPreferredContact
+				};
 				preferredContactMethod = aiPreferredContact;
 				filledFieldCount += 1;
 			}
 
 			const aiHowToJoin = trimNonEmpty(f.how_to_join_instructions);
 			if (aiHowToJoin && !howToJoinInstructions.trim()) {
+				patch.fields.howToJoinInstructions = { prev: howToJoinInstructions, filled: aiHowToJoin };
 				howToJoinInstructions = aiHowToJoin;
 				filledFieldCount += 1;
 			}
 
 			const aiCity = trimNonEmpty(f.city);
 			if (aiCity && !city.trim()) {
+				patch.fields.city = { prev: city, filled: aiCity };
 				city = aiCity;
 				filledFieldCount += 1;
 				locationFilledFromBlank = true;
@@ -591,6 +695,7 @@
 
 			const aiStateRegion = trimNonEmpty(f.state_region);
 			if (aiStateRegion && !stateRegion.trim()) {
+				patch.fields.stateRegion = { prev: stateRegion, filled: aiStateRegion };
 				stateRegion = aiStateRegion;
 				filledFieldCount += 1;
 				locationFilledFromBlank = true;
@@ -598,6 +703,7 @@
 
 			const aiCountry = trimNonEmpty(f.country).toUpperCase();
 			if (aiCountry && !countryTouched && aiCountry !== country.trim().toUpperCase()) {
+				patch.country = { prev: country, prevTouched: countryTouched, filled: aiCountry };
 				country = aiCountry;
 				filledFieldCount += 1;
 				locationFilledFromBlank = true;
@@ -614,12 +720,24 @@
 					Number.isFinite(lngNum) &&
 					(bothCoordsBlank || locationFilledFromBlank)
 				) {
-					updateHiddenLatLng(latNum, lngNum);
+					const nextLat = latNum.toFixed(6);
+					const nextLng = lngNum.toFixed(6);
+					if (nextLat !== hiddenLat || nextLng !== hiddenLng) {
+						patch.coords = {
+							prevLat: hiddenLat,
+							prevLng: hiddenLng,
+							filledLat: nextLat,
+							filledLng: nextLng
+						};
+						updateHiddenLatLng(latNum, lngNum);
+						filledFieldCount += 1;
+					}
 				}
 			}
 
 			const aiCoverUrl = trimNonEmpty(f.cover_photo_url);
 			if (aiCoverUrl && !hiddenCoverUrl.trim()) {
+				patch.fields.hiddenCoverUrl = { prev: hiddenCoverUrl, filled: aiCoverUrl };
 				hiddenCoverUrl = aiCoverUrl;
 				filledFieldCount += 1;
 			}
@@ -641,22 +759,35 @@
 					);
 					if (existingIdx >= 0) {
 						if (!String(nextRows[existingIdx].value || '').trim()) {
-							nextRows[existingIdx] = { ...nextRows[existingIdx], value };
+							const prevRow = nextRows[existingIdx];
+							nextRows[existingIdx] = { ...prevRow, value };
+							patch.filledSocialRows.push({
+								id: prevRow.id,
+								prevValue: prevRow.value,
+								filledValue: value
+							});
 							populatedAny = true;
 							filledFieldCount += 1;
 						}
 					} else {
+						const rowId = nextSocialRowId();
 						nextRows.push({
-							id: nextSocialRowId(),
+							id: rowId,
 							platform: key,
 							value,
 							selectable: false
+						});
+						patch.addedSocialRows.push({
+							id: rowId,
+							platform: key,
+							filledValue: value
 						});
 						populatedAny = true;
 						filledFieldCount += 1;
 					}
 				}
 				if (populatedAny) {
+					patch.prevAiPopulatedSocials = aiPopulatedSocials;
 					socialLinkRows = nextRows;
 					aiPopulatedSocials = true;
 				}
@@ -681,7 +812,10 @@
 				data.group_types,
 				selectedGroupTypeIds
 			);
-			addedCategoryCount += nextGroupTypeIds.length - selectedGroupTypeIds.length;
+			patch.addedCategories.group_types = nextGroupTypeIds.filter(
+				(id) => !selectedGroupTypeIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.group_types.length;
 			selectedGroupTypeIds = nextGroupTypeIds;
 
 			const nextAudienceFocusIds = mergeTaxonomySelection(
@@ -690,7 +824,10 @@
 				data.audience_focuses,
 				selectedAudienceFocusIds
 			);
-			addedCategoryCount += nextAudienceFocusIds.length - selectedAudienceFocusIds.length;
+			patch.addedCategories.audience_focuses = nextAudienceFocusIds.filter(
+				(id) => !selectedAudienceFocusIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.audience_focuses.length;
 			selectedAudienceFocusIds = nextAudienceFocusIds;
 
 			const nextRidingDisciplineIds = mergeTaxonomySelection(
@@ -699,7 +836,10 @@
 				data.riding_disciplines,
 				selectedRidingDisciplineIds
 			);
-			addedCategoryCount += nextRidingDisciplineIds.length - selectedRidingDisciplineIds.length;
+			patch.addedCategories.riding_disciplines = nextRidingDisciplineIds.filter(
+				(id) => !selectedRidingDisciplineIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.riding_disciplines.length;
 			selectedRidingDisciplineIds = nextRidingDisciplineIds;
 
 			const nextSkillLevelIds = mergeTaxonomySelection(
@@ -708,14 +848,16 @@
 				data.skill_levels,
 				selectedSkillLevelIds
 			);
-			addedCategoryCount += nextSkillLevelIds.length - selectedSkillLevelIds.length;
+			patch.addedCategories.skill_levels = nextSkillLevelIds.filter(
+				(id) => !selectedSkillLevelIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.skill_levels.length;
 			selectedSkillLevelIds = nextSkillLevelIds;
 
 			if (filledFieldCount === 0 && addedCategoryCount === 0) {
-				aiUndoSnapshot = null;
 				aiSummary = 'All details are already filled';
 			} else {
-				aiUndoSnapshot = snapshot;
+				aiUndoPatch = patch;
 				const parts = [];
 				if (filledFieldCount > 0 && addedCategoryCount > 0) {
 					parts.push(
@@ -1500,7 +1642,7 @@
 								<p class="text-surface-300 m-0 text-xs font-medium" role="status">
 									{aiSummary}
 								</p>
-								{#if aiUndoSnapshot}
+								{#if aiUndoPatch}
 									<button
 										type="button"
 										class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex shrink-0 items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:px-4"

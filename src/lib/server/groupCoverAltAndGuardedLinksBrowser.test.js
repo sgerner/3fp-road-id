@@ -1317,14 +1317,6 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		assert.deepEqual(afterAutofill.groupTypeIds, ['1', '2']);
 		assert.deepEqual(afterAutofill.ridingDisciplineIds, ['2']);
 
-		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await autofillBar.scrollIntoViewIfNeeded();
-			await page.screenshot({
-				path: '/tmp/groups-new-autofill-summary-undo.png',
-				fullPage: false
-			});
-		}
-
 		// Clicking Undo autofill restores every changed field, social row, and category and clears status
 		const undoButton = autofillBar.getByRole('button', { name: 'Undo autofill' });
 		assert.equal(await undoButton.isVisible(), true);
@@ -1373,9 +1365,109 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		assert.deepEqual(afterUndo.groupTypeIds, ['1']);
 		assert.deepEqual(afterUndo.ridingDisciplineIds, []);
 
-		// Re-run autofill then click a second time when everything returned is already filled -> "All details are already filled"
+		// Re-run autofill, make manual post-autofill edits (text, social rows, categories),
+		// run a no-op autofill, verify Undo is preserved across the no-op, and verify Undo
+		// reverses only the untouched autofill changes while preserving all manual edits made afterward.
 		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
 		await statusEl.waitFor({ state: 'visible' });
+
+		// Manual edits after autofill:
+		// 1) Edit an existing text field and an autofilled text field
+		await page.fill('#tagline', 'Manually edited sunrise tagline');
+		await page.fill('#public_contact_email', 'custom@mesamorningvelo.org');
+		// 2) Edit an existing social row and add a new manual social row
+		await page
+			.getByRole('textbox', { name: 'Instagram link' })
+			.fill('https://instagram.com/mesamorningedited');
+		await page.getByRole('button', { name: '+ Add Social Link' }).click();
+		const addedSocialRow = page.locator('[data-social-row]').last();
+		await addedSocialRow.locator('select').selectOption('strava');
+		await addedSocialRow.locator('input[type="text"]').fill('https://strava.com/clubs/mesamorning');
+		// 3) Manually edit categories (uncheck pre-existing group type 1, check discipline 1 and skill level 1)
+		await page.locator('input[name="group_type_ids"][value="1"]').uncheck();
+		await page.locator('input[name="riding_discipline_ids"][value="1"]').check();
+		await page.locator('input[name="skill_level_ids"][value="1"]').check();
+
+		// Click Autofill from Links a second time when everything returned is already filled (no-op)
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await page.waitForFunction(
+			() =>
+				document.querySelector('[data-autofill-bar] [role="status"]')?.textContent?.trim() ===
+				'All details are already filled'
+		);
+		assert.equal(
+			await autofillBar.getByRole('button', { name: 'Undo autofill' }).count(),
+			1,
+			'Undo autofill must be preserved across a no-op autofill'
+		);
+
+		// Click Undo autofill: reverses only untouched autofill changes from the last successful pass
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+		assert.equal(await statusEl.count(), 0, 'Undo autofill must clear the status summary');
+		assert.equal(await undoButton.count(), 0, 'Undo autofill button must hide after restoring');
+
+		const afterSelectiveUndo = await page.evaluate(() => ({
+			tagline: /** @type {HTMLInputElement} */ (document.querySelector('#tagline')).value,
+			publicEmail: /** @type {HTMLInputElement} */ (document.querySelector('#public_contact_email'))
+				.value,
+			publicPhone: /** @type {HTMLInputElement} */ (document.querySelector('#public_phone_number'))
+				.value,
+			preferredContact: /** @type {HTMLInputElement} */ (
+				document.querySelector('#preferred_contact_method_instructions')
+			).value,
+			howToJoin: /** @type {HTMLTextAreaElement} */ (
+				document.querySelector('#how_to_join_instructions')
+			).value,
+			socialLinks: JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('#social_links')).value || '{}'
+			),
+			socialRowPlatforms: Array.from(document.querySelectorAll('[data-social-row]')).map((el) =>
+				el.getAttribute('data-social-row')
+			),
+			groupTypeIds: Array.from(
+				document.querySelectorAll('input[name="group_type_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value),
+			ridingDisciplineIds: Array.from(
+				document.querySelectorAll('input[name="riding_discipline_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value),
+			skillLevelIds: Array.from(
+				document.querySelectorAll('input[name="skill_level_ids"]:checked')
+			).map((el) => /** @type {HTMLInputElement} */ (el).value)
+		}));
+
+		// Post-autofill manual edits must be preserved
+		assert.equal(afterSelectiveUndo.tagline, 'Manually edited sunrise tagline');
+		assert.equal(afterSelectiveUndo.publicEmail, 'custom@mesamorningvelo.org');
+		assert.deepEqual(afterSelectiveUndo.socialLinks, {
+			instagram: 'https://instagram.com/mesamorningedited',
+			strava: 'https://strava.com/clubs/mesamorning'
+		});
+		assert.deepEqual(afterSelectiveUndo.socialRowPlatforms, ['instagram', 'facebook', 'strava']);
+		assert.deepEqual(afterSelectiveUndo.groupTypeIds, []);
+		assert.deepEqual(afterSelectiveUndo.ridingDisciplineIds, ['1']);
+		assert.deepEqual(afterSelectiveUndo.skillLevelIds, ['1']);
+
+		// Untouched autofilled fields must be reverted
+		assert.equal(afterSelectiveUndo.publicPhone, '');
+		assert.equal(afterSelectiveUndo.preferredContact, '');
+		assert.equal(afterSelectiveUndo.howToJoin, '');
+
+		await page.unroute('**/api/ai/enrich-group');
+
+		// 1b. No-op autofill with no prior successful autofill shows "All details are already filled" and no Undo button
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						name: 'Already Filled Name',
+						tagline: 'Already Filled Tagline'
+					},
+					categories: {}
+				})
+			});
+		});
 		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
 		await page.waitForFunction(
 			() =>
@@ -1385,9 +1477,59 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		assert.equal(
 			await autofillBar.getByRole('button', { name: 'Undo autofill' }).count(),
 			0,
-			'Undo autofill must not render when zero fields or categories changed'
+			'Undo autofill must not render when no prior autofill changed anything'
+		);
+		await page.unroute('**/api/ai/enrich-group');
+
+		// 1c. Coordinate-only update is counted in the summary, updates lat/lng, and offers Undo
+		const coordsBlankFixtureId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: baseTaxonomies,
+			form: {
+				values: {
+					name: 'Mesa Morning Velo',
+					slug: 'mesa-morning-velo',
+					city: 'Mesa',
+					state_region: 'Arizona',
+					country: 'US',
+					website_url: 'https://mesamorningvelo.org'
+				}
+			}
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${coordsBlankFixtureId}`);
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: {
+						name: 'Ignored Overwrite Name',
+						city: 'Ignored Overwrite City',
+						latitude: 33.415184,
+						longitude: -111.831472
+					},
+					categories: {}
+				})
+			});
+		});
+
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await statusEl.waitFor({ state: 'visible' });
+		const coordsStatusText = (await statusEl.textContent())?.trim() || '';
+		assert.match(coordsStatusText, /Filled 1 blank field/);
+		assert.equal(await page.inputValue('#latitude'), '33.415184');
+		assert.equal(await page.inputValue('#longitude'), '-111.831472');
+		assert.equal(
+			await autofillBar.getByRole('button', { name: 'Undo autofill' }).isVisible(),
+			true,
+			'Coordinate-only update must offer Undo autofill'
 		);
 
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+		assert.equal(await page.inputValue('#latitude'), '');
+		assert.equal(await page.inputValue('#longitude'), '');
+		assert.equal(await page.inputValue('#city'), 'Mesa');
+		assert.equal(await page.inputValue('#state_region'), 'Arizona');
 		await page.unroute('**/api/ai/enrich-group');
 
 		// 2. Fresh form: default country ('US', untouched) updates to 'CA', blank name derives slug,
