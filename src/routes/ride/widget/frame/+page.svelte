@@ -17,6 +17,7 @@
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
 	import { getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
+	import { matchesRideSearchTokens, tokenizeRideSearchQuery } from '#lib/rides/search.js';
 	import { browser } from '$app/env';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCalendarRange from '@lucide/svelte/icons/calendar-range';
@@ -123,27 +124,13 @@
 		return 'light';
 	});
 
+	const searchTokens = $derived(tokenizeRideSearchQuery(search));
+
 	const baseFilteredRides = $derived(
 		rides.filter((ride) => {
 			if (!showFilters) return true;
 
-			const query = search.trim().toLowerCase();
-			const matchesQuery =
-				!query ||
-				[
-					ride.title,
-					ride.summary,
-					ride.description,
-					ride.startLocationName,
-					ride.startLocationAddress,
-					ride.group?.name,
-					ride.externalOrganizerName,
-					ride.rideDetails?.external_organizer_name
-				]
-					.filter(Boolean)
-					.join(' ')
-					.toLowerCase()
-					.includes(query);
+			const matchesQuery = matchesRideSearchTokens(ride, searchTokens);
 
 			const locationQuery = locationFilter.trim().toLowerCase();
 			const locationTokens = locationQuery
