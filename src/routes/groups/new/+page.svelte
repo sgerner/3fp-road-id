@@ -97,6 +97,8 @@
 	let stateRegion = $state(String(initialValues.state_region || ''));
 	/** @type {string} */
 	let country = $state(String(initialValues.country || 'US'));
+	/** @type {boolean} */
+	let countryTouched = $state(Boolean(initialValues.country));
 	/** @type {string} */
 	let websiteUrl = $state(String(initialValues.website_url || ''));
 	/** @type {string} */
@@ -114,6 +116,57 @@
 	let aiLoading = $state(false);
 	let aiError = $state('');
 	let aiPopulatedSocials = $state(false);
+	let aiSummary = $state('');
+	/**
+	 * @typedef {{
+	 *   prev: string;
+	 *   filled: string;
+	 * }} ScalarFieldPatch
+	 *
+	 * @typedef {{
+	 *   fields: Partial<Record<
+	 *     | 'name'
+	 *     | 'tagline'
+	 *     | 'description'
+	 *     | 'websiteUrl'
+	 *     | 'publicContactEmail'
+	 *     | 'publicPhoneNumber'
+	 *     | 'preferredContactMethod'
+	 *     | 'howToJoinInstructions'
+	 *     | 'city'
+	 *     | 'stateRegion'
+	 *     | 'hiddenCoverUrl',
+	 *     ScalarFieldPatch
+	 *   >>;
+	 *   derivedHandle?: {
+	 *     prevHandle: string;
+	 *     prevHandleTouched: boolean;
+	 *     expectedHandle: string;
+	 *   };
+	 *   country?: {
+	 *     prev: string;
+	 *     prevTouched: boolean;
+	 *     filled: string;
+	 *   };
+	 *   coords?: {
+	 *     prevLat: string;
+	 *     prevLng: string;
+	 *     filledLat: string;
+	 *     filledLng: string;
+	 *   };
+	 *   filledSocialRows: Array<{ id: string; platform: string; prevValue: string; filledValue: string }>;
+	 *   addedSocialRows: Array<{ id: string; platform: string; filledValue: string }>;
+	 *   prevAiPopulatedSocials?: boolean;
+	 *   addedCategories: {
+	 *     group_types: string[];
+	 *     audience_focuses: string[];
+	 *     riding_disciplines: string[];
+	 *     skill_levels: string[];
+	 *   };
+	 * }} AutofillUndoPatch
+	 */
+	/** @type {AutofillUndoPatch | null} */
+	let aiUndoPatch = $state(null);
 
 	const initialParsedSocialLinks = (() => {
 		const raw = initialValues.social_links;
@@ -324,12 +377,13 @@
 	function runGeocode(config) {
 		if (!config) return;
 		const currentKey = config.key;
+		const revision = geocodeRevision;
 		/** @type {any} */
 		const execute = async () => {
 			try {
 				const coords = await fetchLatLngWithGeocoder(config.query, config.country);
 				if (!coords) return;
-				if (pendingGeocode?.key && pendingGeocode.key !== currentKey) return;
+				if (revision !== geocodeRevision || pendingGeocode?.key !== currentKey) return;
 				lastGeocodeKey = currentKey;
 				updateHiddenLatLng(coords.lat, coords.lng);
 			} catch (error) {
@@ -348,7 +402,12 @@
 		if (!q) return;
 		const countryCodeNorm = (countryCode || '').trim().toUpperCase();
 		const key = `${q}|${countryCodeNorm}`;
-		if (!options.force && key === lastGeocodeKey) return;
+		if (!options.force && pendingGeocode?.key === key) return;
+		if (!options.force && key === lastGeocodeKey) {
+			cancelPendingGeocode();
+			return;
+		}
+		cancelPendingGeocode();
 		const config = { query: q, country: countryCodeNorm, key };
 		pendingGeocode = config;
 		if (!googleReady) return;
@@ -362,11 +421,196 @@
 	let googleReady = $state(false);
 	/** @type {any} */
 	let pendingGeocode;
+	let geocodeRevision = 0;
 	let lastGeocodeKey = '';
 	/** @type {any} */
 	let geocodeTimeout;
 	/** @type {any} */
 	let geocoder;
+	/**
+	 * @param {unknown} value
+	 * @returns {string}
+	 */
+	function trimNonEmpty(value) {
+		if (value == null) return '';
+		return String(value).trim();
+	}
+
+	/**
+	 * @param {number} count
+	 * @param {string} singular
+	 * @param {string} [plural]
+	 * @returns {string}
+	 */
+	function pluralize(count, singular, plural = `${singular}s`) {
+		return count === 1 ? singular : plural;
+	}
+
+	/**
+	 * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facetKey
+	 * @param {string} id
+	 */
+	function clearCategoryFromUndoPatch(facetKey, id) {
+		if (!aiUndoPatch) return;
+		const existing = aiUndoPatch.addedCategories[facetKey];
+		if (!existing.includes(id)) return;
+		aiUndoPatch = {
+			...aiUndoPatch,
+			addedCategories: {
+				...aiUndoPatch.addedCategories,
+				[facetKey]: existing.filter((item) => item !== id)
+			}
+		};
+	}
+
+	/**
+	 * @param {string} rowId
+	 */
+	function clearSocialRowFromUndoPatch(rowId) {
+		if (!aiUndoPatch) return;
+		const hasFilled = aiUndoPatch.filledSocialRows.some((entry) => entry.id === rowId);
+		const hasAdded = aiUndoPatch.addedSocialRows.some((entry) => entry.id === rowId);
+		if (!hasFilled && !hasAdded) return;
+		aiUndoPatch = {
+			...aiUndoPatch,
+			filledSocialRows: aiUndoPatch.filledSocialRows.filter((entry) => entry.id !== rowId),
+			addedSocialRows: aiUndoPatch.addedSocialRows.filter((entry) => entry.id !== rowId)
+		};
+	}
+
+	function undoAutofill() {
+		if (!aiUndoPatch) return;
+		const patch = aiUndoPatch;
+		const restoredLocation = Boolean(
+			patch.fields.city || patch.fields.stateRegion || patch.country
+		);
+
+		if (patch.fields.name && name === patch.fields.name.filled) {
+			name = patch.fields.name.prev;
+			if (patch.derivedHandle && !handleTouched && handle === patch.derivedHandle.expectedHandle) {
+				handleTouched = patch.derivedHandle.prevHandleTouched;
+				handle = patch.derivedHandle.prevHandle;
+			}
+		}
+		if (patch.fields.tagline && tagline === patch.fields.tagline.filled) {
+			tagline = patch.fields.tagline.prev;
+		}
+		if (patch.fields.description && description === patch.fields.description.filled) {
+			description = patch.fields.description.prev;
+		}
+		if (patch.fields.websiteUrl && websiteUrl === patch.fields.websiteUrl.filled) {
+			websiteUrl = patch.fields.websiteUrl.prev;
+		}
+		if (
+			patch.fields.publicContactEmail &&
+			publicContactEmail === patch.fields.publicContactEmail.filled
+		) {
+			publicContactEmail = patch.fields.publicContactEmail.prev;
+		}
+		if (
+			patch.fields.publicPhoneNumber &&
+			publicPhoneNumber === patch.fields.publicPhoneNumber.filled
+		) {
+			publicPhoneNumber = patch.fields.publicPhoneNumber.prev;
+		}
+		if (
+			patch.fields.preferredContactMethod &&
+			preferredContactMethod === patch.fields.preferredContactMethod.filled
+		) {
+			preferredContactMethod = patch.fields.preferredContactMethod.prev;
+		}
+		if (
+			patch.fields.howToJoinInstructions &&
+			howToJoinInstructions === patch.fields.howToJoinInstructions.filled
+		) {
+			howToJoinInstructions = patch.fields.howToJoinInstructions.prev;
+		}
+		if (patch.fields.city && city === patch.fields.city.filled) {
+			city = patch.fields.city.prev;
+		}
+		if (patch.fields.stateRegion && stateRegion === patch.fields.stateRegion.filled) {
+			stateRegion = patch.fields.stateRegion.prev;
+		}
+		if (patch.fields.hiddenCoverUrl && hiddenCoverUrl === patch.fields.hiddenCoverUrl.filled) {
+			hiddenCoverUrl = patch.fields.hiddenCoverUrl.prev;
+		}
+		if (patch.country && !countryTouched && country === patch.country.filled) {
+			country = patch.country.prev;
+			countryTouched = patch.country.prevTouched;
+		}
+		if (restoredLocation && !city.trim() && !stateRegion.trim()) invalidateGeocode();
+		if (
+			patch.coords &&
+			hiddenLat === patch.coords.filledLat &&
+			hiddenLng === patch.coords.filledLng
+		) {
+			hiddenLat = patch.coords.prevLat;
+			hiddenLng = patch.coords.prevLng;
+		}
+
+		if (patch.filledSocialRows.length > 0 || patch.addedSocialRows.length > 0) {
+			const filledMap = new Map(patch.filledSocialRows.map((entry) => [entry.id, entry]));
+			const addedMap = new Map(patch.addedSocialRows.map((entry) => [entry.id, entry]));
+			/** @type {typeof socialLinkRows} */
+			const nextRows = [];
+			for (const row of socialLinkRows) {
+				const addedEntry = addedMap.get(row.id);
+				if (addedEntry) {
+					if (row.value === addedEntry.filledValue && row.platform === addedEntry.platform) {
+						continue;
+					}
+					nextRows.push(row);
+					continue;
+				}
+				const filledEntry = filledMap.get(row.id);
+				if (
+					filledEntry &&
+					row.value === filledEntry.filledValue &&
+					row.platform === filledEntry.platform
+				) {
+					nextRows.push({ ...row, value: filledEntry.prevValue });
+					continue;
+				}
+				nextRows.push(row);
+			}
+			socialLinkRows = nextRows;
+			if (patch.prevAiPopulatedSocials !== undefined) {
+				aiPopulatedSocials = patch.prevAiPopulatedSocials;
+			}
+		}
+
+		if (patch.addedCategories.group_types.length > 0) {
+			const removeSet = new Set(patch.addedCategories.group_types);
+			selectedGroupTypeIds = selectedGroupTypeIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.audience_focuses.length > 0) {
+			const removeSet = new Set(patch.addedCategories.audience_focuses);
+			selectedAudienceFocusIds = selectedAudienceFocusIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.riding_disciplines.length > 0) {
+			const removeSet = new Set(patch.addedCategories.riding_disciplines);
+			selectedRidingDisciplineIds = selectedRidingDisciplineIds.filter((id) => !removeSet.has(id));
+		}
+		if (patch.addedCategories.skill_levels.length > 0) {
+			const removeSet = new Set(patch.addedCategories.skill_levels);
+			selectedSkillLevelIds = selectedSkillLevelIds.filter((id) => !removeSet.has(id));
+		}
+
+		aiUndoPatch = null;
+		aiSummary = '';
+	}
+
+	function cancelPendingGeocode() {
+		geocodeRevision += 1;
+		pendingGeocode = undefined;
+		clearTimeout(geocodeTimeout);
+	}
+
+	function invalidateGeocode() {
+		cancelPendingGeocode();
+		lastGeocodeKey = '';
+	}
+
 	async function suggestFromAI() {
 		if (aiLoading || !hasAutofillSource) return;
 		const instagramInput = autofillInstagram;
@@ -392,42 +636,170 @@
 			}
 			const payload = await res.json();
 			const f = payload.fields || {};
-			// Allow AI to suggest or correct visible fields via reactive $state bindings
-			if (f.name != null && `${f.name}`.trim()) {
-				name = `${f.name}`.trim();
-				handleTouched = false; // allow slug to refresh from new name
+
+			/** @type {AutofillUndoPatch} */
+			const patch = {
+				fields: {},
+				filledSocialRows: [],
+				addedSocialRows: [],
+				addedCategories: {
+					group_types: [],
+					audience_focuses: [],
+					riding_disciplines: [],
+					skill_levels: []
+				}
+			};
+			let keptCount = 0;
+			for (const existing of [
+				name,
+				tagline,
+				description,
+				websiteUrl,
+				publicContactEmail,
+				publicPhoneNumber,
+				preferredContactMethod,
+				howToJoinInstructions,
+				city,
+				stateRegion,
+				hiddenCoverUrl
+			]) {
+				if (existing.trim()) keptCount += 1;
 			}
-			if (f.tagline != null) tagline = `${f.tagline}`.trim();
-			if (f.description != null) description = `${f.description}`.trim();
-			const aiWebsiteUrl = typeof f.website_url === 'string' ? f.website_url.trim() : '';
-			if (aiWebsiteUrl) {
+			if (handleTouched && handle.trim()) keptCount += 1;
+			if (countryTouched && country.trim()) keptCount += 1;
+			if (hiddenLat.trim() && hiddenLng.trim()) keptCount += 1;
+			for (const row of socialLinkRows) {
+				if (String(row.value || '').trim()) keptCount += 1;
+			}
+
+			let filledFieldCount = 0;
+			let locationFilledFromBlank = false;
+
+			const aiName = trimNonEmpty(f.name);
+			if (aiName && !name.trim()) {
+				patch.fields.name = { prev: name, filled: aiName };
+				if (handle.trim()) {
+					handleTouched = true;
+				} else if (!handleTouched) {
+					patch.derivedHandle = {
+						prevHandle: handle,
+						prevHandleTouched: handleTouched,
+						expectedHandle: slugify(aiName)
+					};
+				}
+				name = aiName;
+				filledFieldCount += 1;
+			}
+
+			const aiTagline = trimNonEmpty(f.tagline);
+			if (aiTagline && !tagline.trim()) {
+				patch.fields.tagline = { prev: tagline, filled: aiTagline };
+				tagline = aiTagline;
+				filledFieldCount += 1;
+			}
+
+			const aiDescription = trimNonEmpty(f.description);
+			if (aiDescription && !description.trim()) {
+				patch.fields.description = { prev: description, filled: aiDescription };
+				description = aiDescription;
+				filledFieldCount += 1;
+			}
+
+			const aiWebsiteUrl = trimNonEmpty(f.website_url) || trimNonEmpty(f.social_links?.website);
+			if (aiWebsiteUrl && !websiteUrl.trim()) {
+				patch.fields.websiteUrl = { prev: websiteUrl, filled: aiWebsiteUrl };
 				websiteUrl = aiWebsiteUrl;
-			} else if (f.social_links?.website && !websiteUrl.trim()) {
-				websiteUrl = `${f.social_links.website}`.trim();
+				filledFieldCount += 1;
 			}
-			if (f.public_contact_email != null) publicContactEmail = `${f.public_contact_email}`.trim();
-			if (f.public_phone_number != null) publicPhoneNumber = `${f.public_phone_number}`.trim();
-			if (f.preferred_contact_method_instructions != null) {
-				preferredContactMethod = `${f.preferred_contact_method_instructions}`.trim();
+
+			const aiEmail = trimNonEmpty(f.public_contact_email);
+			if (aiEmail && !publicContactEmail.trim()) {
+				patch.fields.publicContactEmail = { prev: publicContactEmail, filled: aiEmail };
+				publicContactEmail = aiEmail;
+				filledFieldCount += 1;
 			}
-			if (f.how_to_join_instructions != null) {
-				howToJoinInstructions = `${f.how_to_join_instructions}`.trim();
+
+			const aiPhone = trimNonEmpty(f.public_phone_number);
+			if (aiPhone && !publicPhoneNumber.trim()) {
+				patch.fields.publicPhoneNumber = { prev: publicPhoneNumber, filled: aiPhone };
+				publicPhoneNumber = aiPhone;
+				filledFieldCount += 1;
 			}
-			if (f.city != null) city = `${f.city}`.trim();
-			if (f.state_region != null) stateRegion = `${f.state_region}`.trim();
-			if (f.country != null && `${f.country}`.trim()) {
-				country = `${f.country}`.trim().toUpperCase();
+
+			const aiPreferredContact = trimNonEmpty(f.preferred_contact_method_instructions);
+			if (aiPreferredContact && !preferredContactMethod.trim()) {
+				patch.fields.preferredContactMethod = {
+					prev: preferredContactMethod,
+					filled: aiPreferredContact
+				};
+				preferredContactMethod = aiPreferredContact;
+				filledFieldCount += 1;
 			}
-			if (f.latitude != null && f.longitude != null) {
-				const latNum = Number(f.latitude);
-				const lngNum = Number(f.longitude);
-				if (Number.isFinite(latNum) && Number.isFinite(lngNum)) {
-					updateHiddenLatLng(latNum, lngNum);
+
+			const aiHowToJoin = trimNonEmpty(f.how_to_join_instructions);
+			if (aiHowToJoin && !howToJoinInstructions.trim()) {
+				patch.fields.howToJoinInstructions = { prev: howToJoinInstructions, filled: aiHowToJoin };
+				howToJoinInstructions = aiHowToJoin;
+				filledFieldCount += 1;
+			}
+
+			const aiCity = trimNonEmpty(f.city);
+			if (aiCity && !city.trim()) {
+				patch.fields.city = { prev: city, filled: aiCity };
+				city = aiCity;
+				filledFieldCount += 1;
+				locationFilledFromBlank = true;
+			}
+
+			const aiStateRegion = trimNonEmpty(f.state_region);
+			if (aiStateRegion && !stateRegion.trim()) {
+				patch.fields.stateRegion = { prev: stateRegion, filled: aiStateRegion };
+				stateRegion = aiStateRegion;
+				filledFieldCount += 1;
+				locationFilledFromBlank = true;
+			}
+
+			const aiCountry = trimNonEmpty(f.country).toUpperCase();
+			if (aiCountry && !countryTouched && aiCountry !== country.trim().toUpperCase()) {
+				patch.country = { prev: country, prevTouched: countryTouched, filled: aiCountry };
+				country = aiCountry;
+				filledFieldCount += 1;
+				locationFilledFromBlank = true;
+			}
+
+			const aiLatStr = trimNonEmpty(f.latitude);
+			const aiLngStr = trimNonEmpty(f.longitude);
+			if (aiLatStr && aiLngStr) {
+				const latNum = Number(aiLatStr);
+				const lngNum = Number(aiLngStr);
+				const bothCoordsBlank = !hiddenLat.trim() && !hiddenLng.trim();
+				if (
+					Number.isFinite(latNum) &&
+					Number.isFinite(lngNum) &&
+					(bothCoordsBlank || locationFilledFromBlank)
+				) {
+					const nextLat = latNum.toFixed(6);
+					const nextLng = lngNum.toFixed(6);
+					if (nextLat !== hiddenLat || nextLng !== hiddenLng) {
+						patch.coords = {
+							prevLat: hiddenLat,
+							prevLng: hiddenLng,
+							filledLat: nextLat,
+							filledLng: nextLng
+						};
+						updateHiddenLatLng(latNum, lngNum);
+						filledFieldCount += 1;
+					}
 				}
 			}
-			if (f.cover_photo_url) {
-				hiddenCoverUrl = `${f.cover_photo_url}`.trim();
+
+			const aiCoverUrl = trimNonEmpty(f.cover_photo_url);
+			if (aiCoverUrl && !hiddenCoverUrl.trim()) {
+				patch.fields.hiddenCoverUrl = { prev: hiddenCoverUrl, filled: aiCoverUrl };
+				hiddenCoverUrl = aiCoverUrl;
+				filledFieldCount += 1;
 			}
+
 			if (f.social_links && typeof f.social_links === 'object' && !Array.isArray(f.social_links)) {
 				const nextRows = socialLinkRows.map((row) => ({ ...row }));
 				let populatedAny = false;
@@ -437,24 +809,49 @@
 						.toLowerCase();
 					const value = typeof rawVal === 'string' ? rawVal.trim() : '';
 					if (!key || !value || key === 'website' || isReservedGroupSocialLinkKey(key)) continue;
-					const existingIdx = nextRows.findIndex((row) => row.platform.toLowerCase() === key);
+					const existingIdx = nextRows.findIndex(
+						(row) =>
+							String(row.platform || '')
+								.trim()
+								.toLowerCase() === key
+					);
 					if (existingIdx >= 0) {
-						nextRows[existingIdx] = { ...nextRows[existingIdx], value };
+						if (!String(nextRows[existingIdx].value || '').trim()) {
+							const prevRow = nextRows[existingIdx];
+							nextRows[existingIdx] = { ...prevRow, value };
+							patch.filledSocialRows.push({
+								id: prevRow.id,
+								platform: prevRow.platform,
+								prevValue: prevRow.value,
+								filledValue: value
+							});
+							populatedAny = true;
+							filledFieldCount += 1;
+						}
 					} else {
+						const rowId = nextSocialRowId();
 						nextRows.push({
-							id: nextSocialRowId(),
+							id: rowId,
 							platform: key,
 							value,
 							selectable: false
 						});
+						patch.addedSocialRows.push({
+							id: rowId,
+							platform: key,
+							filledValue: value
+						});
+						populatedAny = true;
+						filledFieldCount += 1;
 					}
-					populatedAny = true;
 				}
 				if (populatedAny) {
+					patch.prevAiPopulatedSocials = aiPopulatedSocials;
 					socialLinkRows = nextRows;
 					aiPopulatedSocials = true;
 				}
 			}
+
 			const cats = payload.categories || {};
 			/**
 			 * @param {'group_types' | 'audience_focuses' | 'riding_disciplines' | 'skill_levels'} facetKey
@@ -467,30 +864,76 @@
 				if (!matchedIds.length) return currentIds;
 				return Array.from(new Set([...currentIds, ...matchedIds.map((id) => String(id))]));
 			};
-			selectedGroupTypeIds = mergeTaxonomySelection(
+			let addedCategoryCount = 0;
+			const nextGroupTypeIds = mergeTaxonomySelection(
 				'group_types',
 				cats.group_types,
 				data.group_types,
 				selectedGroupTypeIds
 			);
-			selectedAudienceFocusIds = mergeTaxonomySelection(
+			patch.addedCategories.group_types = nextGroupTypeIds.filter(
+				(id) => !selectedGroupTypeIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.group_types.length;
+			selectedGroupTypeIds = nextGroupTypeIds;
+
+			const nextAudienceFocusIds = mergeTaxonomySelection(
 				'audience_focuses',
 				cats.audience_focuses,
 				data.audience_focuses,
 				selectedAudienceFocusIds
 			);
-			selectedRidingDisciplineIds = mergeTaxonomySelection(
+			patch.addedCategories.audience_focuses = nextAudienceFocusIds.filter(
+				(id) => !selectedAudienceFocusIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.audience_focuses.length;
+			selectedAudienceFocusIds = nextAudienceFocusIds;
+
+			const nextRidingDisciplineIds = mergeTaxonomySelection(
 				'riding_disciplines',
 				cats.riding_disciplines,
 				data.riding_disciplines,
 				selectedRidingDisciplineIds
 			);
-			selectedSkillLevelIds = mergeTaxonomySelection(
+			patch.addedCategories.riding_disciplines = nextRidingDisciplineIds.filter(
+				(id) => !selectedRidingDisciplineIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.riding_disciplines.length;
+			selectedRidingDisciplineIds = nextRidingDisciplineIds;
+
+			const nextSkillLevelIds = mergeTaxonomySelection(
 				'skill_levels',
 				cats.skill_levels,
 				data.skill_levels,
 				selectedSkillLevelIds
 			);
+			patch.addedCategories.skill_levels = nextSkillLevelIds.filter(
+				(id) => !selectedSkillLevelIds.includes(id)
+			);
+			addedCategoryCount += patch.addedCategories.skill_levels.length;
+			selectedSkillLevelIds = nextSkillLevelIds;
+
+			if (filledFieldCount === 0 && addedCategoryCount === 0) {
+				aiSummary = 'All details are already filled';
+			} else {
+				aiUndoPatch = patch;
+				const parts = [];
+				if (filledFieldCount > 0 && addedCategoryCount > 0) {
+					parts.push(
+						`Filled ${filledFieldCount} blank ${pluralize(filledFieldCount, 'field')} and ${addedCategoryCount} ${pluralize(addedCategoryCount, 'category', 'categories')}`
+					);
+				} else if (filledFieldCount > 0) {
+					parts.push(`Filled ${filledFieldCount} blank ${pluralize(filledFieldCount, 'field')}`);
+				} else {
+					parts.push(
+						`Added ${addedCategoryCount} ${pluralize(addedCategoryCount, 'category', 'categories')}`
+					);
+				}
+				if (keptCount > 0) {
+					parts.push(`Kept ${keptCount} existing ${pluralize(keptCount, 'field')}`);
+				}
+				aiSummary = parts.join(' · ');
+			}
 		} catch (/** @type {any} */ e) {
 			aiError = e?.message || 'Failed to fetch suggestions.';
 		} finally {
@@ -509,6 +952,7 @@
 		if (manualParts.length && countryPart && countryPart !== 'OTHER') manualParts.push(countryPart);
 		const manualQuery = manualParts.join(', ');
 		if (!manualQuery) {
+			invalidateGeocode();
 			hiddenLat = '';
 			hiddenLng = '';
 			return;
@@ -1019,6 +1463,9 @@
 								class="select bg-surface-900 border-surface-700 text-surface-50 focus:border-primary-500"
 								required
 								bind:value={country}
+								onchange={() => {
+									countryTouched = true;
+								}}
 							>
 								<option value="US">United States</option>
 								<option value="CA">Canada</option>
@@ -1169,6 +1616,7 @@
 											aria-label="Social link platform"
 											class="select bg-surface-900 border-surface-700 text-surface-50 focus:border-primary-500 shrink-0 text-xs font-bold uppercase sm:w-32"
 											bind:value={row.platform}
+											onchange={() => clearSocialRowFromUndoPatch(row.id)}
 										>
 											{#each SOCIAL_PLATFORM_OPTIONS as option (option.key)}
 												<option value={option.key}>{option.label}</option>
@@ -1214,18 +1662,20 @@
 					</div>
 
 					<div
-						class="bg-surface-900 border-primary-500 mt-auto flex flex-col gap-3 border-t-2 px-4 py-3"
+						class="bg-surface-900 border-surface-800 border-t-primary-500 mt-auto flex flex-col border border-t-2"
 						data-autofill-bar
 					>
 						{#if aiError}
 							<p
-								class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-xs font-bold"
+								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold"
 								role="alert"
 							>
 								{aiError}
 							</p>
 						{/if}
-						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+						<div
+							class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+						>
 							<p class="text-surface-300 m-0 text-sm">
 								Pre-fill remaining details from your website or social links
 							</p>
@@ -1245,6 +1695,25 @@
 								</button>
 							</div>
 						</div>
+						{#if aiSummary}
+							<div
+								class="border-surface-800 bg-surface-950 flex flex-col gap-2.5 border-t px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+								data-autofill-status
+							>
+								<p class="text-surface-300 m-0 text-xs font-medium" role="status">
+									{aiSummary}
+								</p>
+								{#if aiUndoPatch}
+									<button
+										type="button"
+										class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex shrink-0 items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:px-4"
+										onclick={undoAutofill}
+									>
+										Undo autofill
+									</button>
+								{/if}
+							</div>
+						{/if}
 					</div>
 				</section>
 			</div>
@@ -1299,6 +1768,7 @@
 										value={String(gt.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedGroupTypeIds}
+										onchange={() => clearCategoryFromUndoPatch('group_types', String(gt.id))}
 									/>
 									<span>{gt.name}</span>
 								</label>
@@ -1323,6 +1793,7 @@
 										value={String(af.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedAudienceFocusIds}
+										onchange={() => clearCategoryFromUndoPatch('audience_focuses', String(af.id))}
 									/>
 									<span>{af.name}</span>
 								</label>
@@ -1347,6 +1818,7 @@
 										value={String(rd.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedRidingDisciplineIds}
+										onchange={() => clearCategoryFromUndoPatch('riding_disciplines', String(rd.id))}
 									/>
 									<span>{rd.name}</span>
 								</label>
@@ -1371,6 +1843,7 @@
 										value={String(sl.id)}
 										class="checkbox shrink-0"
 										bind:group={selectedSkillLevelIds}
+										onchange={() => clearCategoryFromUndoPatch('skill_levels', String(sl.id))}
 									/>
 									<span>{sl.name}</span>
 								</label>
