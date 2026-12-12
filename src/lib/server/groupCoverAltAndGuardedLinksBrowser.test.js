@@ -1383,8 +1383,13 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		const addedSocialRow = page.locator('[data-social-row]').last();
 		await addedSocialRow.locator('select').selectOption('strava');
 		await addedSocialRow.locator('input[type="text"]').fill('https://strava.com/clubs/mesamorning');
-		// 3) Manually edit categories (uncheck pre-existing group type 1, check discipline 1 and skill level 1)
+		// 3) Manually edit categories:
+		// - uncheck pre-existing group type 1
+		// - deselect and deliberately reselect autofill-added group type 2 (must be preserved on Undo)
+		// - check discipline 1 and skill level 1 (leaving autofill-added discipline 2 untouched)
 		await page.locator('input[name="group_type_ids"][value="1"]').uncheck();
+		await page.locator('input[name="group_type_ids"][value="2"]').uncheck();
+		await page.locator('input[name="group_type_ids"][value="2"]').check();
 		await page.locator('input[name="riding_discipline_ids"][value="1"]').check();
 		await page.locator('input[name="skill_level_ids"][value="1"]').check();
 
@@ -1443,7 +1448,7 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 			strava: 'https://strava.com/clubs/mesamorning'
 		});
 		assert.deepEqual(afterSelectiveUndo.socialRowPlatforms, ['instagram', 'facebook', 'strava']);
-		assert.deepEqual(afterSelectiveUndo.groupTypeIds, []);
+		assert.deepEqual(afterSelectiveUndo.groupTypeIds, ['2']);
 		assert.deepEqual(afterSelectiveUndo.ridingDisciplineIds, ['1']);
 		assert.deepEqual(afterSelectiveUndo.skillLevelIds, ['1']);
 
@@ -1451,6 +1456,47 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		assert.equal(afterSelectiveUndo.publicPhone, '');
 		assert.equal(afterSelectiveUndo.preferredContact, '');
 		assert.equal(afterSelectiveUndo.howToJoin, '');
+
+		// 1a. Changing the platform of an autofill-filled selectable social row preserves it on Undo
+		// while an untouched autofill-filled social row (facebook) is still cleared
+		await page.getByRole('button', { name: '+ Add Social Link' }).click();
+		const selectableYoutubeRow = page.locator('[data-social-row]').last();
+		await selectableYoutubeRow.locator('select').selectOption('youtube');
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await statusEl.waitFor({ state: 'visible' });
+
+		assert.equal(
+			await page.locator('[data-social-row="youtube"] input[type="text"]').inputValue(),
+			'https://youtube.com/@mesamorningvelo'
+		);
+		assert.equal(
+			await page.locator('[data-social-row="facebook"] input[type="text"]').inputValue(),
+			'https://facebook.com/mesamorningvelo'
+		);
+
+		// Change the autofill-filled youtube row's platform to discord (keeping its URL)
+		await page.locator('[data-social-row="youtube"] select').selectOption('discord');
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+
+		const afterPlatformChangeUndo = await page.evaluate(() => ({
+			socialLinks: JSON.parse(
+				/** @type {HTMLInputElement} */ (document.querySelector('#social_links')).value || '{}'
+			),
+			socialRowPlatforms: Array.from(document.querySelectorAll('[data-social-row]')).map((el) =>
+				el.getAttribute('data-social-row')
+			)
+		}));
+		assert.deepEqual(afterPlatformChangeUndo.socialLinks, {
+			instagram: 'https://instagram.com/mesamorningedited',
+			strava: 'https://strava.com/clubs/mesamorning',
+			discord: 'https://youtube.com/@mesamorningvelo'
+		});
+		assert.deepEqual(afterPlatformChangeUndo.socialRowPlatforms, [
+			'instagram',
+			'facebook',
+			'strava',
+			'discord'
+		]);
 
 		await page.unroute('**/api/ai/enrich-group');
 
