@@ -377,12 +377,13 @@
 	function runGeocode(config) {
 		if (!config) return;
 		const currentKey = config.key;
+		const revision = geocodeRevision;
 		/** @type {any} */
 		const execute = async () => {
 			try {
 				const coords = await fetchLatLngWithGeocoder(config.query, config.country);
 				if (!coords) return;
-				if (pendingGeocode?.key && pendingGeocode.key !== currentKey) return;
+				if (revision !== geocodeRevision || pendingGeocode?.key !== currentKey) return;
 				lastGeocodeKey = currentKey;
 				updateHiddenLatLng(coords.lat, coords.lng);
 			} catch (error) {
@@ -401,7 +402,12 @@
 		if (!q) return;
 		const countryCodeNorm = (countryCode || '').trim().toUpperCase();
 		const key = `${q}|${countryCodeNorm}`;
-		if (!options.force && key === lastGeocodeKey) return;
+		if (!options.force && pendingGeocode?.key === key) return;
+		if (!options.force && key === lastGeocodeKey) {
+			cancelPendingGeocode();
+			return;
+		}
+		cancelPendingGeocode();
 		const config = { query: q, country: countryCodeNorm, key };
 		pendingGeocode = config;
 		if (!googleReady) return;
@@ -415,6 +421,7 @@
 	let googleReady = $state(false);
 	/** @type {any} */
 	let pendingGeocode;
+	let geocodeRevision = 0;
 	let lastGeocodeKey = '';
 	/** @type {any} */
 	let geocodeTimeout;
@@ -474,6 +481,9 @@
 	function undoAutofill() {
 		if (!aiUndoPatch) return;
 		const patch = aiUndoPatch;
+		const restoredLocation = Boolean(
+			patch.fields.city || patch.fields.stateRegion || patch.country
+		);
 
 		if (patch.fields.name && name === patch.fields.name.filled) {
 			name = patch.fields.name.prev;
@@ -528,6 +538,7 @@
 			country = patch.country.prev;
 			countryTouched = patch.country.prevTouched;
 		}
+		if (restoredLocation && !city.trim() && !stateRegion.trim()) invalidateGeocode();
 		if (
 			patch.coords &&
 			hiddenLat === patch.coords.filledLat &&
@@ -587,6 +598,17 @@
 
 		aiUndoPatch = null;
 		aiSummary = '';
+	}
+
+	function cancelPendingGeocode() {
+		geocodeRevision += 1;
+		pendingGeocode = undefined;
+		clearTimeout(geocodeTimeout);
+	}
+
+	function invalidateGeocode() {
+		cancelPendingGeocode();
+		lastGeocodeKey = '';
 	}
 
 	async function suggestFromAI() {
@@ -930,6 +952,7 @@
 		if (manualParts.length && countryPart && countryPart !== 'OTHER') manualParts.push(countryPart);
 		const manualQuery = manualParts.join(', ');
 		if (!manualQuery) {
+			invalidateGeocode();
 			hiddenLat = '';
 			hiddenLng = '';
 			return;

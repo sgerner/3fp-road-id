@@ -521,9 +521,15 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
 			await page.locator('#new-group-heading').scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/groups-new-top.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'groups-new-top.png'),
+				fullPage: false
+			});
 			await page.locator('[data-autofill-bar]').scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/groups-new-contact-links.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'groups-new-contact-links.png'),
+				fullPage: false
+			});
 		}
 
 		// Top AI Autofill banner and duplicate stateless lookup inputs are removed
@@ -687,7 +693,10 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		);
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await page.screenshot({ path: '/tmp/presence-unpublished-preview.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'presence-unpublished-preview.png'),
+				fullPage: false
+			});
 		}
 
 		// Switching to Sections & Pages hides GroupSitePreview and disables Show Live Preview
@@ -707,7 +716,10 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		);
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await page.screenshot({ path: '/tmp/presence-sections-pages.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'presence-sections-pages.png'),
+				fullPage: false
+			});
 		}
 
 		// Add a custom page, verify single-source page fields, and edit its menu label in Menu
@@ -780,7 +792,10 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 		);
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
-			await page.screenshot({ path: '/tmp/presence-publishing-unpublished.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'presence-publishing-unpublished.png'),
+				fullPage: false
+			});
 		}
 
 		// 3. My Groups when owning both unpublished and published groups
@@ -806,7 +821,10 @@ test('Playwright verifies /groups/new reload sync guard, cover alt binding, unpu
 
 		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
 			await page.getByRole('button', { name: 'Republish Group' }).first().scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/my-groups-unpublished.png', fullPage: false });
+			await page.screenshot({
+				path: join(sharedHarness.tempCacheDir, 'my-groups-unpublished.png'),
+				fullPage: false
+			});
 		}
 
 		await context.close();
@@ -1050,12 +1068,18 @@ test('Playwright verifies /groups/new coarse-pointer 44px touch targets and wrap
 
 			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && width === 375) {
 				await page.locator('#tagline').scrollIntoViewIfNeeded();
-				await page.screenshot({ path: '/tmp/groups-new-mobile-375-identity.png', fullPage: false });
+				await page.screenshot({
+					path: join(sharedHarness.tempCacheDir, 'groups-new-mobile-375-identity.png'),
+					fullPage: false
+				});
 				await page.locator('#contact-heading').scrollIntoViewIfNeeded();
-				await page.screenshot({ path: '/tmp/groups-new-mobile-375-contact.png', fullPage: false });
+				await page.screenshot({
+					path: join(sharedHarness.tempCacheDir, 'groups-new-mobile-375-contact.png'),
+					fullPage: false
+				});
 				await page.locator('#categories-heading').scrollIntoViewIfNeeded();
 				await page.screenshot({
-					path: '/tmp/groups-new-mobile-375-categories.png',
+					path: join(sharedHarness.tempCacheDir, 'groups-new-mobile-375-categories.png'),
 					fullPage: false
 				});
 			}
@@ -1576,6 +1600,113 @@ test('Playwright verifies /groups/new Autofill from Links fills blank fields onl
 		assert.equal(await page.inputValue('#longitude'), '');
 		assert.equal(await page.inputValue('#city'), 'Mesa');
 		assert.equal(await page.inputValue('#state_region'), 'Arizona');
+		await page.unroute('**/api/ai/enrich-group');
+
+		// Clearing autofilled location must invalidate a geocoder request already in flight.
+		await page.addInitScript(() => {
+			const callbacks = [];
+			/** @type {any} */ (window).__pendingGeocodeCallbacks = callbacks;
+			/** @type {any} */ (window).google = {
+				maps: {
+					places: {},
+					GeocoderStatus: { OK: 'OK' },
+					Geocoder: function () {
+						this.geocode = (_request, callback) => callbacks.push(callback);
+					}
+				}
+			};
+		});
+		const pendingGeocodeFixtureId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: baseTaxonomies,
+			form: {
+				values: {
+					name: 'Mesa Morning Velo',
+					slug: 'mesa-morning-velo',
+					website_url: 'https://mesamorningvelo.org'
+				}
+			}
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${pendingGeocodeFixtureId}`);
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: { city: 'Mesa', state_region: 'Arizona', country: 'US' },
+					categories: {}
+				})
+			});
+		});
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await page.waitForFunction(
+			() => /** @type {any} */ (window).__pendingGeocodeCallbacks?.length === 1
+		);
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+		assert.equal(await page.inputValue('#city'), '');
+		assert.equal(await page.inputValue('#state_region'), '');
+		await page.evaluate(() =>
+			/** @type {any} */ (window).__pendingGeocodeCallbacks[0](
+				[{ geometry: { location: { lat: () => 12.345, lng: () => -67.89 } } }],
+				'OK'
+			)
+		);
+		await page.waitForTimeout(50);
+		assert.equal(await page.inputValue('#latitude'), '');
+		assert.equal(await page.inputValue('#longitude'), '');
+		await page.unroute('**/api/ai/enrich-group');
+
+		// Returning from pending location B to previously geocoded A must also invalidate B.
+		const returnToKnownLocationFixtureId = sharedHarness.registerFixture({
+			screen: 'new-group',
+			data: baseTaxonomies,
+			form: {
+				values: {
+					name: 'Mesa Morning Velo',
+					slug: 'mesa-morning-velo',
+					city: 'Mesa',
+					country: 'US',
+					website_url: 'https://mesamorningvelo.org'
+				}
+			}
+		});
+		await gotoReady(`${sharedHarness.baseUrl}/__fixture__/${returnToKnownLocationFixtureId}`);
+		await page.waitForFunction(
+			() => /** @type {any} */ (window).__pendingGeocodeCallbacks?.length === 1
+		);
+		await page.evaluate(() =>
+			/** @type {any} */ (window).__pendingGeocodeCallbacks[0](
+				[{ geometry: { location: { lat: () => 33.415184, lng: () => -111.831472 } } }],
+				'OK'
+			)
+		);
+		await page.waitForFunction(
+			() =>
+				/** @type {HTMLInputElement | null} */ (document.querySelector('#latitude'))?.value ===
+				'33.415184'
+		);
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ fields: { state_region: 'Arizona' }, categories: {} })
+			});
+		});
+		await autofillBar.getByRole('button', { name: 'Autofill from Links' }).click();
+		await page.waitForFunction(
+			() => /** @type {any} */ (window).__pendingGeocodeCallbacks?.length === 2
+		);
+		await autofillBar.getByRole('button', { name: 'Undo autofill' }).click();
+		assert.equal(await page.inputValue('#state_region'), '');
+		await page.evaluate(() =>
+			/** @type {any} */ (window).__pendingGeocodeCallbacks[1](
+				[{ geometry: { location: { lat: () => 99, lng: () => 99 } } }],
+				'OK'
+			)
+		);
+		await page.waitForTimeout(50);
+		assert.equal(await page.inputValue('#latitude'), '33.415184');
+		assert.equal(await page.inputValue('#longitude'), '-111.831472');
 		await page.unroute('**/api/ai/enrich-group');
 
 		// 2. Fresh form: default country ('US', untouched) updates to 'CA', blank name derives slug,
