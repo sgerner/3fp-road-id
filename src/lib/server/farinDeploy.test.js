@@ -1523,11 +1523,15 @@ test('CI workflow opens a main-red issue on main failures and closes it after a 
 	assert.ok(notifySection, 'Expected notify-failure job in .github/workflows/ci.yml');
 	assert.match(
 		notifySection,
-		/^ {4}if: always\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && contains\(needs\.\*\.result, 'failure'\)\s*$/m
+		/^ {4}if: always\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && \(contains\(needs\.\*\.result, 'failure'\) \|\| contains\(needs\.\*\.result, 'cancelled'\)\)\s*$/m
 	);
 	assert.match(
 		notifySection,
 		/^ {4}needs: \[verify, build, tests, attest-release, deploy-farin\]\s*$/m
+	);
+	assert.match(
+		notifySection,
+		/failed_jobs="\$\(jq -r 'to_entries \| map\(select\(\.value\.result == "failure" or \.value\.result == "cancelled"\) \| if \.value\.result == "cancelled" then "\\\(\.key\) \(cancelled\)" else \.key end\) \| join\(", "\)' <<<"\$NEEDS_JSON"\)"/
 	);
 	assert.match(notifySection, /gh issue create --label main-red --title 'main is failing'/);
 	assert.match(notifySection, /gh issue comment "\$issue_number"/);
