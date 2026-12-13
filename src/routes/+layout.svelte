@@ -38,6 +38,7 @@
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget, observeFocusEviction } from '#lib/client/focusTarget.js';
+	import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import { resolveAppShellFallbackTitle } from '#lib/seo';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
@@ -233,19 +234,67 @@
 		}
 	];
 
+	/** @returns {HTMLElement[]} */
+	function getVisibleLoginControls() {
+		/** @type {HTMLElement[]} */
+		const controls = [];
+		for (const el of loginContainerEl?.querySelectorAll(
+			'input:not([tabindex="-1"]), button:not(:disabled), a[href], [data-turnstile-interactive="true"]'
+		) || []) {
+			if (el instanceof HTMLElement && el.getClientRects().length > 0) {
+				controls.push(el);
+			}
+		}
+		return controls;
+	}
+
+	function focusVisibleLoginDialog() {
+		const controls = getVisibleLoginControls();
+		if (!controls.length) return;
+		const emailInput = controls.find((el) => el instanceof HTMLInputElement && el.type === 'email');
+		(emailInput ?? controls[0]).focus();
+	}
+
 	$effect(() => {
 		if (!showLogin) return;
 		const returnFocus = document.activeElement;
 		let cancelled = false;
+		let wasMobile = window.innerWidth < 768;
+		/** @type {(() => void) | null} */
+		let releaseScrollLock = null;
+		const syncLoginViewportState = () => {
+			const isMobile = window.innerWidth < 768;
+			if (isMobile) {
+				if (!releaseScrollLock) {
+					releaseScrollLock = acquireDocumentScrollLock();
+				}
+			} else if (releaseScrollLock) {
+				releaseScrollLock();
+				releaseScrollLock = null;
+			}
+			if (isMobile !== wasMobile) {
+				wasMobile = isMobile;
+				const active = document.activeElement;
+				const activeInsideVisibleDialog =
+					active instanceof HTMLElement &&
+					Boolean(loginContainerEl?.contains(active)) &&
+					active.getClientRects().length > 0;
+				if (!activeInsideVisibleDialog) {
+					focusVisibleLoginDialog();
+				}
+			}
+		};
+		syncLoginViewportState();
+		window.addEventListener('resize', syncLoginViewportState);
 		void tick().then(() => {
 			if (cancelled) return;
-			const inputs = loginContainerEl?.querySelectorAll('input[type="email"]');
-			Array.from(inputs || [])
-				.find((input) => input.getClientRects().length)
-				?.focus();
+			focusVisibleLoginDialog();
 		});
 		return () => {
 			cancelled = true;
+			window.removeEventListener('resize', syncLoginViewportState);
+			releaseScrollLock?.();
+			releaseScrollLock = null;
 			if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
 		};
 	});
@@ -952,17 +1001,22 @@
 			if (!showLogin) return;
 			if (e.key === 'Escape') showLogin = false;
 			if (e.key === 'Tab') {
-				const controls = Array.from(
-					loginContainerEl?.querySelectorAll(
-						'input:not([tabindex="-1"]), button:not(:disabled), a[href], [data-turnstile-interactive="true"]'
-					) || []
-				).filter((el) => el.getClientRects().length);
+				const controls = getVisibleLoginControls();
 				const first = controls[0];
 				const last = controls.at(-1);
-				if (first && e.shiftKey && document.activeElement === first) {
+				if (!first || !last) return;
+				const active = document.activeElement;
+				const activeInsideVisibleDialog =
+					active instanceof HTMLElement &&
+					Boolean(loginContainerEl?.contains(active)) &&
+					active.getClientRects().length > 0;
+				if (!activeInsideVisibleDialog) {
+					e.preventDefault();
+					(e.shiftKey ? last : first).focus();
+				} else if (e.shiftKey && active === first) {
 					e.preventDefault();
 					last.focus();
-				} else if (last && !e.shiftKey && document.activeElement === last) {
+				} else if (!e.shiftKey && active === last) {
 					e.preventDefault();
 					first.focus();
 				}
@@ -1558,7 +1612,11 @@
 							</div>
 						{:else if !isRoadIdScanRoute}
 							<button
+								type="button"
 								class="chip preset-filled-primary-500"
+								aria-expanded={showLogin}
+								aria-haspopup="dialog"
+								aria-controls="login-dialog-container"
 								bind:this={loginBtnEl}
 								onclick={toggleLogin}
 							>
@@ -1567,19 +1625,19 @@
 								>
 							</button>
 							{#if showLogin}
-								<div
+								<button
+									type="button"
+									tabindex="-1"
+									aria-label="Close login"
 									class="bg-surface-50-950/50 fixed inset-0 z-40 md:hidden"
 									onclick={() => (showLogin = false)}
-									onkeydown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') showLogin = false;
-									}}
-									role="button"
-									tabindex="0"
-									aria-label="Close login"
-								></div>
+								></button>
 
-								<div bind:this={loginContainerEl}>
+								<div id="login-dialog-container" bind:this={loginContainerEl}>
 									<div
+										role="dialog"
+										aria-modal="true"
+										aria-labelledby="login-dialog-title-mobile"
 										class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center py-4 md:hidden"
 									>
 										<form
@@ -1596,7 +1654,9 @@
 												style="position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0;"
 											/>
 											<div class="mb-2 flex items-center justify-between">
-												<h3 class="text-base font-semibold">Log in / Register</h3>
+												<h3 id="login-dialog-title-mobile" class="text-base font-semibold">
+													Log in / Register
+												</h3>
 												<button
 													type="button"
 													class="btn preset-tonal-warning btn-sm px-3 text-sm"
@@ -1627,10 +1687,17 @@
 												enabled={data.turnstileEnabled !== false}
 											/>
 											{#if error}
-												<div class="text-error-600-400 mt-2 text-xs">{error}</div>
+												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
 											{/if}
 											{#if success}
-												<div class="text-success-600-400 mt-2 text-xs">{success}</div>
+												<div
+													role="status"
+													aria-live="polite"
+													aria-atomic="true"
+													class="text-success-600-400 mt-2 text-xs"
+												>
+													{success}
+												</div>
 											{/if}
 											<button
 												type="submit"
@@ -1647,59 +1714,80 @@
 										</form>
 									</div>
 
-									<form
+									<div
+										role="dialog"
+										aria-modal="false"
+										aria-labelledby="login-dialog-title-desktop"
 										class="border-surface-300-700 bg-surface-100-900 absolute right-0 z-50 mt-3 hidden w-80 rounded-xl border p-4 shadow-lg md:block"
-										onsubmit={(e) => doLogin(e, desktopLoginTurnstile)}
 									>
-										<input
-											type="text"
-											name="website"
-											bind:value={honeypot}
-											autocomplete="off"
-											tabindex="-1"
-											aria-hidden="true"
-											style="position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0;"
-										/>
-										{#if activeLoginIntent?.message}
-											<p class="text-surface-700-300 mb-2 text-sm">{activeLoginIntent.message}</p>
-										{/if}
-										<label for="login-email" class="text-surface-700-300 mb-1 block text-xs"
-											>Email</label
-										>
-										<input
-											id="login-email"
-											type="email"
-											autocomplete="email"
-											bind:value={email}
-											placeholder="you@example.com"
-											class="input bg-primary-50-950/30 text-surface-950-50 w-full"
-											required
-										/>
-										<TurnstileVerification
-											bind:this={desktopLoginTurnstile}
-											bind:busy={desktopLoginBusy}
-											variant="modal"
-											enabled={data.turnstileEnabled !== false}
-										/>
-										{#if error}
-											<div class="text-error-600-400 mt-2 text-xs">{error}</div>
-										{/if}
-										{#if success}
-											<div class="text-success-600-400 mt-2 text-xs">{success}</div>
-										{/if}
-										<button
-											type="submit"
-											class="btn preset-filled-primary-500 mt-3 w-full {loading
-												? 'animate-pulse'
-												: ''} {!emailValid || loading ? 'cursor-not-allowed opacity-50' : ''}"
-											disabled={loading || !emailValid}
-										>
-											Send Magic Link
-										</button>
-										<div class="text-surface-600-400 mt-2 text-center text-[11px]">
-											Use the same form to log in or create an account.
-										</div>
-									</form>
+										<form onsubmit={(e) => doLogin(e, desktopLoginTurnstile)}>
+											<input
+												type="text"
+												name="website"
+												bind:value={honeypot}
+												autocomplete="off"
+												tabindex="-1"
+												aria-hidden="true"
+												style="position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0;"
+											/>
+											<div class="mb-2 flex items-center justify-between">
+												<h3 id="login-dialog-title-desktop" class="text-base font-semibold">
+													Log in / Register
+												</h3>
+												<button
+													type="button"
+													class="btn preset-tonal-warning btn-sm px-3 text-sm"
+													onclick={() => (showLogin = false)}>Close</button
+												>
+											</div>
+											{#if activeLoginIntent?.message}
+												<p class="text-surface-700-300 mb-2 text-sm">{activeLoginIntent.message}</p>
+											{/if}
+											<label for="login-email" class="text-surface-700-300 mb-1 block text-xs"
+												>Email</label
+											>
+											<input
+												id="login-email"
+												type="email"
+												autocomplete="email"
+												bind:value={email}
+												placeholder="you@example.com"
+												class="input bg-primary-50-950/30 text-surface-950-50 w-full"
+												required
+											/>
+											<TurnstileVerification
+												bind:this={desktopLoginTurnstile}
+												bind:busy={desktopLoginBusy}
+												variant="modal"
+												enabled={data.turnstileEnabled !== false}
+											/>
+											{#if error}
+												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
+											{/if}
+											{#if success}
+												<div
+													role="status"
+													aria-live="polite"
+													aria-atomic="true"
+													class="text-success-600-400 mt-2 text-xs"
+												>
+													{success}
+												</div>
+											{/if}
+											<button
+												type="submit"
+												class="btn preset-filled-primary-500 mt-3 w-full {loading
+													? 'animate-pulse'
+													: ''} {!emailValid || loading ? 'cursor-not-allowed opacity-50' : ''}"
+												disabled={loading || !emailValid}
+											>
+												Send Magic Link
+											</button>
+											<div class="text-surface-600-400 mt-2 text-center text-[11px]">
+												Use the same form to log in or create an account.
+											</div>
+										</form>
+									</div>
 								</div>
 							{/if}
 						{/if}
