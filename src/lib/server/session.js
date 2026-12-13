@@ -1,22 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
-
-function readAccessToken(cookies) {
-	const rawSession = cookies.get('sb_session');
-	if (!rawSession) return null;
-
-	try {
-		const session = JSON.parse(rawSession);
-		const token =
-			session?.access_token ??
-			session?.session?.access_token ??
-			session?.accessToken ??
-			session?.session?.accessToken;
-		return typeof token === 'string' && token ? token : null;
-	} catch {
-		return null;
-	}
-}
+import { readSessionAccessToken } from '#lib/server/sessionCookie';
+import { verifySupabaseJwt } from '#lib/server/supabaseJwt';
 
 function decodeAccessTokenPayload(token) {
 	try {
@@ -35,7 +20,7 @@ const verifiedSessionCache = new WeakMap();
 export async function resolveVerifiedSession(cookies) {
 	const unauthenticated = { accessToken: null, user: null, verified: false, tokenPayload: null };
 	if (!cookies || typeof cookies.get !== 'function') return unauthenticated;
-	const accessToken = readAccessToken(cookies);
+	const accessToken = readSessionAccessToken(cookies);
 	if (!accessToken) return unauthenticated;
 
 	if (typeof cookies === 'object') {
@@ -47,9 +32,12 @@ export async function resolveVerifiedSession(cookies) {
 
 	const promise = (async () => {
 		try {
+			const claims = await verifySupabaseJwt(accessToken);
 			const requestSupabase = createRequestSupabaseClient(accessToken);
 			const { data, error } = await requestSupabase.auth.getUser(accessToken);
-			if (error || !data?.user?.id) return unauthenticated;
+			if (error || !data?.user?.id || (claims && claims.sub !== data.user.id)) {
+				return unauthenticated;
+			}
 			return {
 				accessToken,
 				user: data.user,

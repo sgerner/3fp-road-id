@@ -23,6 +23,7 @@ import {
 	FARIN_RELEASE_MANIFEST_SCHEMA
 } from '../../../scripts/build-farin-release-manifest.mjs';
 import { collectWorkflowActionViolations } from '../../../scripts/check-farin.mjs';
+import { withoutCiEventEnv } from './testSupport/ciEventEnv.js';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
@@ -1225,6 +1226,7 @@ test('deploy-farin workflow shell steps gate external checks on Deployed refs/he
 		const workDir = join(tempRoot, 'repo');
 		const runnerTemp = join(tempRoot, 'runner-temp');
 		const externalCallsLog = join(tempRoot, 'external-checks.log');
+		const sshCallsLog = join(tempRoot, 'ssh-calls.log');
 		mkdirSync(binDir, { recursive: true });
 		mkdirSync(join(workDir, 'ops/farin'), { recursive: true });
 		mkdirSync(join(runnerTemp, 'farin-ssh'), { recursive: true });
@@ -1235,6 +1237,23 @@ test('deploy-farin workflow shell steps gate external checks on Deployed refs/he
 			join(binDir, 'ssh'),
 			`#!/usr/bin/env bash
 set -Eeuo pipefail
+available="\${MOCK_SSH_KEX-mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com}"
+if [[ "$#" == 2 && "$1" == '-Q' && "$2" == 'kex' ]]; then
+	printf '%s\\n' "$available" | tr ' ' '\\n'
+	exit 0
+fi
+printf '%s\\n' "$*" >> "$FARIN_SSH_CALLS_LOG"
+found_kex=false
+for argument in "$@"; do
+	if [[ "$argument" == KexAlgorithms=* ]]; then
+		found_kex=true
+		IFS=, read -ra algorithms <<< "\${argument#KexAlgorithms=}"
+		for algorithm in "\${algorithms[@]}"; do
+			[[ " $available " == *" $algorithm "* ]] || exit 255
+		done
+	fi
+done
+[[ "$found_kex" == true ]] || exit 255
 cat >/dev/null
 printf '%s\\n' "\${MOCK_SSH_STDOUT:-}"
 exit "\${MOCK_SSH_EXIT:-0}"
@@ -1275,8 +1294,9 @@ fi
 			const githubOutput = join(tempRoot, `github-output-${Date.now()}-${Math.random()}.txt`);
 			writeFileSync(githubOutput, '');
 			writeFileSync(externalCallsLog, '');
+			writeFileSync(sshCallsLog, '');
 			const stepEnv = {
-				...process.env,
+				...withoutCiEventEnv(),
 				PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
 				RUNNER_TEMP: runnerTemp,
 				GITHUB_OUTPUT: githubOutput,
@@ -1287,6 +1307,7 @@ fi
 				MOCK_SSH_STDOUT: sshStdout,
 				MOCK_SSH_EXIT: String(sshExit),
 				FARIN_EXTERNAL_CALLS_LOG: externalCallsLog,
+				FARIN_SSH_CALLS_LOG: sshCallsLog,
 				...extraEnv
 			};
 			const deployRes = spawnSync('bash', ['-eo', 'pipefail', '-c', deployStepScript], {
@@ -1313,6 +1334,7 @@ fi
 				verifyRes,
 				directVerifyRes,
 				outputText,
+				sshCalls: readFileSync(sshCallsLog, 'utf8'),
 				externalCalls: readFileSync(externalCallsLog, 'utf8')
 			};
 		};
@@ -1327,6 +1349,29 @@ fi
 		assert.equal(deployedRun.verifyRes.status, 0, deployedRun.verifyRes.stderr);
 		assert.match(deployedRun.externalCalls, /verify-host-headers\.sh https:\/\/3fp\.org/);
 		assert.match(deployedRun.externalCalls, /verify-farin-ingress\.sh https:\/\/3fp\.org/);
+		assert.match(
+			deployedRun.sshCalls,
+			/KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh\.com/
+		);
+
+		// OpenSSH 9.6 supports the older hybrid name but not ML-KEM or the newer alias.
+		const legacyHybridRun = runWorkflowSteps(`Commit ${sampleSha} is already deployed.`, 0, {
+			MOCK_SSH_KEX: 'curve25519-sha256 sntrup761x25519-sha512@openssh.com'
+		});
+		assert.equal(legacyHybridRun.deployRes.status, 0, legacyHybridRun.deployRes.stderr);
+		assert.match(
+			legacyHybridRun.sshCalls,
+			/KexAlgorithms=sntrup761x25519-sha512@openssh\.com(?:\s|$)/
+		);
+		assert.doesNotMatch(legacyHybridRun.sshCalls, /curve25519-sha256/);
+
+		const noHybridRun = runWorkflowSteps(`Commit ${sampleSha} is already deployed.`, 0, {
+			MOCK_SSH_KEX: 'curve25519-sha256 diffie-hellman-group14-sha256'
+		});
+		assert.equal(noHybridRun.deployRes.status, 1);
+		assert.match(noHybridRun.deployRes.stdout, /does not support an approved hybrid key exchange/);
+		assert.equal(noHybridRun.sshCalls, '');
+		assert.equal(noHybridRun.outputText, '');
 
 		// 2. Superseded older commit exits 0 and skips external checks cleanly.
 		const supersededRun = runWorkflowSteps(

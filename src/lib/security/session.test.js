@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+import { writeSessionAccessToken } from '../server/sessionCookie.js';
 import { isSafeInternalPath } from './navigation.js';
 import {
 	createSessionCookieCoordinator,
@@ -70,6 +74,504 @@ registerHooks({
 
 const { DELETE: deleteAuthSession, POST: postAuthSession } =
 	await import('../../routes/api/auth/session/+server.js');
+const { resolveVerifiedSession } = await import('../server/session.js');
+
+test('large signed tokens fit session cookies and remain subject to Auth verification', async () => {
+	const { privateKey, publicKey } = await generateKeyPair('ML-DSA-65', { extractable: true });
+	const token = await new SignJWT({ padding: 'x'.repeat(1200) })
+		.setProtectedHeader({ alg: 'ML-DSA-65', kid: 'test-only' })
+		.setExpirationTime('1h')
+		.sign(privateKey);
+	const jwk = { ...(await exportJWK(publicKey)), alg: 'ML-DSA-65', kid: 'test-only', use: 'sig' };
+	assert.equal(Buffer.from(token.split('.')[2], 'base64url').length, 3309);
+	const { payload } = await jwtVerify(token, createLocalJWKSet({ keys: [jwk] }), {
+		algorithms: ['ML-DSA-65']
+	});
+	assert.equal(payload.padding, 'x'.repeat(1200));
+	assert.ok(token.length > 4096 && token.length < 8168);
+
+	const values = new Map();
+	const writes = [];
+	const deletes = [];
+	const cookies = {
+		get: (name) => values.get(name),
+		set(name, value, options) {
+			values.set(name, value);
+			writes.push({ name, value, options });
+		},
+		delete(name, options) {
+			values.delete(name);
+			deletes.push({ name, options });
+		}
+	};
+	let authCalls = 0;
+	mockGetUserImpl = async (candidate) => {
+		authCalls++;
+		return candidate === token ||
+			candidate === 'small-valid-token' ||
+			candidate === 'a'.repeat(8168)
+			? { data: { user: { id: 'user-valid' } }, error: null }
+			: { data: { user: null }, error: { status: 401 } };
+	};
+	function event(method, body) {
+		return /** @type {any} */ ({
+			request: new Request('https://3fp.org/api/auth/session', {
+				method,
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(body)
+			}),
+			url: new URL('https://3fp.org/api/auth/session'),
+			getClientAddress: () => '198.51.100.231',
+			cookies
+		});
+	}
+
+	assert.equal((await postAuthSession(event('POST', { access_token: token }))).status, 200);
+	assert.equal(writes.length, 3);
+	for (const { name, value, options } of writes) {
+		const header = `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${options.maxAge}`;
+		assert.ok(Buffer.byteLength(header) < 4096, `${name} exceeds the browser cookie limit`);
+		assert.equal(options.httpOnly, true);
+		assert.equal(options.secure, true);
+	}
+	assert.equal((await resolveVerifiedSession(cookies)).accessToken, token);
+
+	const primaryCookie = values.get('sb_session');
+	for (const chunkCount of [0, 1, 4, '2']) {
+		values.set('sb_session', JSON.stringify({ access_token: 'x', chunk_count: chunkCount }));
+		const callsBeforeMalformed = authCalls;
+		assert.equal((await resolveVerifiedSession(cookies)).verified, false);
+		assert.equal(authCalls, callsBeforeMalformed);
+	}
+	values.set('sb_session', primaryCookie);
+	const removedChunk = values.get('sb_session_1');
+	values.delete('sb_session_1');
+	const callsBeforeMissingChunk = authCalls;
+	assert.equal((await resolveVerifiedSession(cookies)).verified, false);
+	assert.equal(authCalls, callsBeforeMissingChunk);
+	values.set('sb_session_1', `${removedChunk[0] === 'A' ? 'B' : 'A'}${removedChunk.slice(1)}`);
+	assert.equal((await resolveVerifiedSession(cookies)).verified, false);
+	values.set('sb_session_1', removedChunk);
+
+	assert.equal(
+		(await deleteAuthSession(event('DELETE', { only_if_access_token: 'another-token' }))).status,
+		200
+	);
+	assert.ok(values.has('sb_session'));
+	assert.ok(values.has('sb_session_1'));
+	assert.equal(
+		(await deleteAuthSession(event('DELETE', { only_if_access_token: 'a'.repeat(8169) }))).status,
+		200
+	);
+	assert.ok(values.has('sb_session'));
+
+	assert.equal(
+		(await postAuthSession(event('POST', { access_token: 'small-valid-token' }))).status,
+		200
+	);
+	assert.equal(values.has('sb_session_1'), false);
+	assert.equal(values.has('sb_session_2'), false);
+	assert.deepEqual(JSON.parse(values.get('sb_session')), { access_token: 'small-valid-token' });
+	assert.equal((await resolveVerifiedSession(cookies)).accessToken, 'small-valid-token');
+	assert.ok(deletes.some(({ name }) => name === 'sb_session_1'));
+
+	const callsBeforeOversize = authCalls;
+	assert.equal(
+		(await postAuthSession(event('POST', { access_token: 'a'.repeat(8169) }))).status,
+		401
+	);
+	assert.equal(authCalls, callsBeforeOversize);
+	assert.equal(
+		(await postAuthSession(event('POST', { access_token: 'a'.repeat(8168) }))).status,
+		200
+	);
+	assert.equal((await resolveVerifiedSession(cookies)).accessToken, 'a'.repeat(8168));
+	assert.equal((await postAuthSession(event('POST', { access_token: token }))).status, 200);
+	assert.equal(
+		(await deleteAuthSession(event('DELETE', { only_if_access_token: token }))).status,
+		200
+	);
+	assert.equal(values.size, 0);
+});
+
+test('configured JWKS policy still requires authoritative Auth verification', async () => {
+	const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
+	const publicJwk = { ...(await exportJWK(publicKey)), kid: 'active', alg: 'ES256', use: 'sig' };
+	const server = createServer((_req, res) => {
+		res.writeHead(200, { 'content-type': 'application/json' });
+		res.end(JSON.stringify({ keys: [publicJwk] }));
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+	const config = {
+		SUPABASE_JWKS_URL: `http://127.0.0.1:${address.port}/jwks`,
+		SUPABASE_JWT_ISSUER: 'https://auth.example.test/auth/v1',
+		SUPABASE_JWT_AUDIENCE: 'authenticated',
+		SUPABASE_JWT_ALGORITHMS: 'ES256'
+	};
+	const previous = Object.fromEntries(Object.keys(config).map((key) => [key, process.env[key]]));
+	Object.assign(process.env, config);
+	const token = await new SignJWT({})
+		.setProtectedHeader({ alg: 'ES256', kid: 'active' })
+		.setIssuer(config.SUPABASE_JWT_ISSUER)
+		.setAudience(config.SUPABASE_JWT_AUDIENCE)
+		.setSubject('user-123')
+		.setExpirationTime('1h')
+		.sign(privateKey);
+	const values = new Map();
+	const cookies = {
+		get: (name) => values.get(name),
+		set: (name, value) => values.set(name, value),
+		delete: (name) => values.delete(name)
+	};
+	function event(accessToken) {
+		return /** @type {any} */ ({
+			request: new Request('https://3fp.org/api/auth/session', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ access_token: accessToken })
+			}),
+			url: new URL('https://3fp.org/api/auth/session'),
+			getClientAddress: () => '198.51.100.232',
+			cookies
+		});
+	}
+	let calls = 0;
+	mockGetUserImpl = async () => {
+		calls++;
+		return { data: { user: { id: 'user-123' } }, error: null };
+	};
+	try {
+		assert.equal((await postAuthSession(event(token))).status, 200);
+		assert.equal(calls, 1);
+		assert.equal((await resolveVerifiedSession(cookies)).verified, true);
+		assert.equal(calls, 2);
+		mockGetUserImpl = async () => {
+			calls++;
+			return { data: { user: null }, error: { status: 401 } };
+		};
+		assert.equal((await postAuthSession(event(token))).status, 401);
+		assert.equal(
+			(await resolveVerifiedSession({ get: (name) => values.get(name) })).verified,
+			false
+		);
+		assert.equal(calls, 4);
+
+		const invalidAlgorithm = 'eyJhbGciOiJub25lIn0.e30.';
+		assert.equal((await postAuthSession(event(invalidAlgorithm))).status, 401);
+		assert.equal(calls, 4);
+
+		const rotatedToken = await new SignJWT({})
+			.setProtectedHeader({ alg: 'ES256', kid: 'not-yet-published' })
+			.setIssuer(config.SUPABASE_JWT_ISSUER)
+			.setAudience(config.SUPABASE_JWT_AUDIENCE)
+			.setSubject('user-123')
+			.setExpirationTime('1h')
+			.sign(privateKey);
+		const previousCookie = values.get('sb_session');
+		const logError = console.error;
+		try {
+			console.error = () => {};
+			assert.equal((await postAuthSession(event(rotatedToken))).status, 503);
+		} finally {
+			console.error = logError;
+		}
+		assert.equal(values.get('sb_session'), previousCookie);
+		assert.equal(calls, 4);
+
+		const legacyToken = await new SignJWT({})
+			.setProtectedHeader({ alg: 'HS256' })
+			.setExpirationTime('1h')
+			.sign(new Uint8Array(32));
+		assert.equal((await postAuthSession(event(legacyToken))).status, 401);
+		assert.equal(calls, 4);
+		process.env.SUPABASE_JWT_ALGORITHMS = 'ES256,HS256';
+		mockGetUserImpl = async () => {
+			calls++;
+			return { data: { user: null }, error: { status: 401 } };
+		};
+		assert.equal((await postAuthSession(event(legacyToken))).status, 401);
+		assert.equal(calls, 5);
+
+		mockGetUserImpl = async (candidate) => {
+			calls++;
+			assert.equal(candidate, legacyToken);
+			return { data: { user: { id: 'legacy-user' } }, error: null };
+		};
+		assert.equal((await postAuthSession(event(legacyToken))).status, 200);
+		assert.equal(calls, 6);
+
+		mockGetUserImpl = async () => {
+			calls++;
+			return { data: { user: { id: 'different-user' } }, error: null };
+		};
+		assert.equal((await postAuthSession(event(token))).status, 401);
+		assert.equal(calls, 7);
+
+		process.env.SUPABASE_JWT_ALGORITHMS = 'ES256,none';
+		assert.equal((await postAuthSession(event(token))).status, 503);
+		assert.equal(calls, 7);
+	} finally {
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		await new Promise((resolve, reject) =>
+			server.close((err) => (err ? reject(err) : resolve(undefined)))
+		);
+	}
+});
+
+test('large conditional logout uses bounded digests and prevents an in-flight token returning', async () => {
+	const coordinator = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: null
+	});
+	const tokens = Array.from({ length: 8 }, (_, index) => `${index}.${'a'.repeat(6000)}`);
+	const values = new Map();
+	const cookies = {
+		get: (name) => values.get(name),
+		set: (name, value) => values.set(name, value),
+		delete: (name) => values.delete(name)
+	};
+	const gate = createDeferred();
+	let logoutBody = '';
+	mockGetUserImpl = async () => ({ data: { user: { id: 'user-large' } }, error: null });
+	const fetchImpl = async (_url, options = {}) => {
+		const method = options.method || 'GET';
+		if (method === 'POST') await gate.promise;
+		if (method === 'DELETE') logoutBody = String(options.body);
+		const event = /** @type {any} */ ({
+			request: new Request('https://3fp.org/api/auth/session', {
+				method,
+				headers: { 'content-type': 'application/json' },
+				body: options.body
+			}),
+			url: new URL('https://3fp.org/api/auth/session'),
+			getClientAddress: () => '198.51.100.233',
+			cookies
+		});
+		return method === 'POST' ? postAuthSession(event) : deleteAuthSession(event);
+	};
+	try {
+		const pending = tokens.map((access_token) =>
+			coordinator.sync({ access_token }, fetchImpl, true)
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		const logout = coordinator.sync(null, fetchImpl, true, { broadcast: false });
+		gate.resolve(undefined);
+		await Promise.all(pending);
+		assert.equal((await logout).ok, true);
+		assert.ok(Buffer.byteLength(logoutBody) < 64 * 1024);
+		const body = JSON.parse(logoutBody);
+		const digests = tokens.map((token) => createHash('sha256').update(token).digest('hex'));
+		assert.equal(body.digest_protocol, 'sha256-v1');
+		assert.deepEqual(body.only_if_access_tokens, []);
+		assert.deepEqual(body.access_token_digests, digests);
+		assert.deepEqual(body.only_if_access_token_digests, digests);
+		assert.equal(values.size, 0);
+
+		// A stale conditional cleanup records the old digest but cannot clear a new session.
+		const newToken = 'newer-valid-session';
+		values.set('sb_session', JSON.stringify({ access_token: newToken }));
+		const authGate = createDeferred();
+		mockGetUserImpl = async () => {
+			await authGate.promise;
+			return { data: { user: { id: 'user-large' } }, error: null };
+		};
+		const oldToken = tokens[0];
+		const oldPostEvent = /** @type {any} */ ({
+			request: new Request('https://3fp.org/api/auth/session', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ access_token: oldToken })
+			}),
+			url: new URL('https://3fp.org/api/auth/session'),
+			getClientAddress: () => '198.51.100.234',
+			cookies
+		});
+		const oldPost = postAuthSession(oldPostEvent);
+		await new Promise((resolve) => setImmediate(resolve));
+		const staleDeleteEvent = {
+			...oldPostEvent,
+			request: new Request('https://3fp.org/api/auth/session', {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: logoutBody
+			})
+		};
+		assert.equal((await deleteAuthSession(staleDeleteEvent)).status, 200);
+		assert.equal(JSON.parse(values.get('sb_session')).access_token, newToken);
+		authGate.resolve(undefined);
+		assert.equal((await oldPost).status, 401);
+		assert.equal(JSON.parse(values.get('sb_session')).access_token, newToken);
+
+		body.only_if_access_token_digests = 'malformed';
+		const malformedDeleteEvent = {
+			...staleDeleteEvent,
+			request: new Request('https://3fp.org/api/auth/session', {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(body)
+			})
+		};
+		assert.equal((await deleteAuthSession(malformedDeleteEvent)).status, 200);
+		assert.equal(JSON.parse(values.get('sb_session')).access_token, newToken);
+
+		// The same guarded protocol also supports an explicit, unconditional logout.
+		delete body.only_if_access_token_digests;
+		const unconditionalDeleteEvent = {
+			...staleDeleteEvent,
+			request: new Request('https://3fp.org/api/auth/session', {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(body)
+			})
+		};
+		const unconditional = await deleteAuthSession(unconditionalDeleteEvent);
+		assert.equal(unconditional.headers.get('x-3fp-logout-digests'), 'sha256-v1');
+		assert.equal(values.size, 0);
+	} finally {
+		gate.resolve(undefined);
+		coordinator.close();
+	}
+});
+
+test('large logout is a safe no-op against an older server', async () => {
+	const coordinator = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: null
+	});
+	const tokens = Array.from({ length: 8 }, (_, index) => `${index}.${'c'.repeat(6000)}`);
+	const postGate = createDeferred();
+	let cookie = '';
+	let oldServerGuard = false;
+	const fetchImpl = async (_url, options = {}) => {
+		const body = JSON.parse(String(options.body));
+		if (options.method === 'POST') {
+			await postGate.promise;
+			cookie = body.access_token;
+		} else {
+			// Older servers recognize this empty list and refuse to clear any cookie.
+			oldServerGuard =
+				Array.isArray(body.only_if_access_tokens) && !body.only_if_access_tokens.length;
+			if (!oldServerGuard) cookie = '';
+		}
+		return new Response('{}', { status: 200 });
+	};
+	try {
+		const pending = tokens.map((access_token) =>
+			coordinator.sync({ access_token }, fetchImpl, true)
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		const logout = coordinator.sync(null, fetchImpl, true, { broadcast: false });
+		postGate.resolve(undefined);
+		await Promise.all(pending);
+		assert.deepEqual(await logout, { ok: false, outcome: 'transient_error', status: 200 });
+		assert.equal(oldServerGuard, true);
+		assert.equal(cookie, tokens[0]);
+	} finally {
+		postGate.resolve(undefined);
+		coordinator.close();
+	}
+});
+
+test('large logout fails transiently when secure digest calculation fails', async () => {
+	const coordinator = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: null
+	});
+	const subtle = globalThis.crypto.subtle;
+	Object.defineProperty(subtle, 'digest', {
+		configurable: true,
+		value: async () => {
+			throw new Error('digest unavailable');
+		}
+	});
+	const tokens = Array.from({ length: 8 }, (_, index) => `${index}.${'d'.repeat(6000)}`);
+	const postGate = createDeferred();
+	const methods = [];
+	const fetchImpl = async (_url, options = {}) => {
+		methods.push(options.method);
+		if (options.method === 'POST') await postGate.promise;
+		return new Response('{}', { status: 200 });
+	};
+	try {
+		const pending = tokens.map((access_token) =>
+			coordinator.sync({ access_token }, fetchImpl, true)
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		const logout = coordinator.sync(null, fetchImpl, true, { broadcast: false });
+		postGate.resolve(undefined);
+		await Promise.all(pending);
+		assert.deepEqual(await logout, { ok: false, outcome: 'transient_error', status: null });
+		assert.deepEqual(methods, ['POST']);
+	} finally {
+		postGate.resolve(undefined);
+		Reflect.deleteProperty(subtle, 'digest');
+		coordinator.close();
+	}
+});
+
+test('a newer sign-in survives while a large conditional logout is being hashed', async () => {
+	const coordinator = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: null
+	});
+	const tokens = Array.from({ length: 8 }, (_, index) => `${index}.${'b'.repeat(6000)}`);
+	const firstPostGate = createDeferred();
+	const hashingGate = createDeferred();
+	const hashingStarted = createDeferred();
+	const subtle = globalThis.crypto.subtle;
+	const digest = subtle.digest.bind(subtle);
+	Object.defineProperty(subtle, 'digest', {
+		configurable: true,
+		value: async (algorithm, data) => {
+			hashingStarted.resolve(undefined);
+			await hashingGate.promise;
+			return digest(algorithm, data);
+		}
+	});
+	/** @type {string[]} */
+	const methods = [];
+	let cookie = '';
+	const fetchImpl = async (_url, options = {}) => {
+		const method = options.method || 'GET';
+		methods.push(method);
+		if (method === 'POST') {
+			const body = JSON.parse(String(options.body));
+			if (body.access_token === tokens[0]) await firstPostGate.promise;
+			cookie = body.access_token;
+		} else {
+			cookie = '';
+		}
+		return new Response('{}', { status: 200 });
+	};
+	try {
+		const pending = tokens.map((access_token) =>
+			coordinator.sync({ access_token }, fetchImpl, true)
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		const logout = coordinator.sync(null, fetchImpl, true, { broadcast: false });
+		firstPostGate.resolve(undefined);
+		await hashingStarted.promise;
+		coordinator.allowToken('newer-session-token');
+		hashingGate.resolve(undefined);
+		await Promise.all(pending);
+		assert.equal((await logout).ok, true);
+		assert.equal(cookie, 'newer-session-token');
+		assert.deepEqual(methods, ['POST', 'POST']);
+	} finally {
+		firstPostGate.resolve(undefined);
+		hashingGate.resolve(undefined);
+		Reflect.deleteProperty(subtle, 'digest');
+		coordinator.close();
+	}
+});
 
 /**
  * @template T
@@ -1386,4 +1888,18 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	);
 	assert.deepEqual(newerSyncResult, { ok: true, outcome: 'synced', status: 200 });
 	outOfOrderTabA.close();
+});
+
+test('invalid session tokens cannot partially overwrite cookies', () => {
+	const cookies = /** @type {import('@sveltejs/kit').Cookies} */ (/** @type {unknown} */ ({}));
+	const options = /** @type {const} */ ({
+		httpOnly: true,
+		secure: true,
+		path: '/',
+		sameSite: 'lax',
+		maxAge: 3600
+	});
+	for (const token of ['', ' token', 'a'.repeat(8169), 'abc;def', 'aé']) {
+		assert.throws(() => writeSessionAccessToken(cookies, token, options), /Invalid session token/);
+	}
 });
