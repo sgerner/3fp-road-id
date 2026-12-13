@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
 import { GET as getLocationRegion } from '../../routes/api/location/region/+server.js';
+import { withoutCiEventEnv } from './testSupport/ciEventEnv.js';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const verifyFarinIngressScript = join(repoRoot, 'ops/farin/verify-farin-ingress.sh');
@@ -279,6 +280,7 @@ exit 1
 		{ mode: 0o755 }
 	);
 
+	let denyOrigin = false;
 	let acceptDirectSpoof = false;
 	let acceptEdgeSpoof = false;
 	let rejectAllCfConnectingIp = false;
@@ -292,6 +294,15 @@ exit 1
 		req.resume();
 		const xff = String(req.headers['x-forwarded-for'] || '');
 		const hasCfConnectingIp = req.headers['cf-connecting-ip'] !== undefined;
+		if (
+			denyOrigin &&
+			xff.includes('172.70.42.10') &&
+			(req.url === '/api/health' ? !hasCfConnectingIp : hasCfConnectingIp)
+		) {
+			res.statusCode = 403;
+			res.end();
+			return;
+		}
 		res.setHeader('permissions-policy', 'camera=(), geolocation=(), microphone=()');
 		res.setHeader('cache-control', 'no-store');
 		res.setHeader('content-type', 'application/json');
@@ -424,7 +435,7 @@ exit 1
 		new Promise((resolveRun, rejectRun) => {
 			const child = spawn('bash', [verifyFarinIngressScript, ...args], {
 				env: {
-					...process.env,
+					...withoutCiEventEnv(),
 					PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
 					...extraEnv
 				},
@@ -480,6 +491,22 @@ exit 1
 		assert.match(passRun.stdout, /\[PASS\] rate-limit/);
 		assert.equal(sawDirectRegionCfConnectingIp, true);
 		assert.equal(sawDirectRateLimitCfConnectingIp, true);
+
+		const externalArgs = [
+			localTarget,
+			'--origin-ip',
+			'127.0.0.1',
+			'--expect-origin-denied',
+			'--skip-header-matrix'
+		];
+		const exposed = await runIngressScript(externalArgs);
+		assert.equal(exposed.code, 1);
+		assert.match(exposed.stderr, /expected HTTP 403, got 200/);
+		denyOrigin = true;
+		const denied = await runIngressScript(externalArgs);
+		assert.equal(denied.code, 0, denied.stderr);
+		assert.equal(denied.stdout.match(/direct-denied/g)?.length, 2);
+		denyOrigin = false;
 
 		// Edge-only --verify-rate-limit (without --origin-ip) omits CF-Connecting-IP so Cloudflare does not return 403
 		rejectAllCfConnectingIp = true;

@@ -766,7 +766,7 @@ jobs:
           run_with_retries 'Host header verification' \
             bash ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
           run_with_retries 'Farin ingress verification' \
-            bash ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --skip-header-matrix
+            bash ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --skip-header-matrix --expect-origin-denied
 
   notify-failure:
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
