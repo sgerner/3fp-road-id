@@ -916,6 +916,7 @@
 							<button
 								type="button"
 								aria-expanded={claimOpen}
+								aria-controls={claimOpen ? 'claim-email-panel' : undefined}
 								class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 cursor-pointer px-7 py-4 text-sm font-black tracking-wide uppercase transition"
 								onclick={() => (claimManualToggle = !claimOpen)}
 							>
@@ -936,7 +937,7 @@
 
 				<!-- Email form for unauthenticated claim -->
 				{#if claimOpen && !data.user}
-					<div class="mt-6" in:slide={{ duration: 180 }}>
+					<div id="claim-email-panel" class="mt-6" in:slide={{ duration: 180 }}>
 						<form
 							class="bg-surface-950 text-surface-50 flex max-w-xl flex-col gap-4 p-6"
 							onsubmit={sendClaimLogin}
@@ -963,7 +964,7 @@
 									autocomplete="email"
 									bind:value={claimEmail}
 									placeholder="you@example.com"
-									class="bg-surface-900 text-surface-50 border-surface-50 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+									class="bg-surface-900 text-surface-50 border-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
 									required
 								/>
 							</div>
@@ -1253,10 +1254,15 @@
 								<form method="GET" action="/donate" class="flex flex-col gap-4">
 									<input type="hidden" name="group" value={data.group?.slug || ''} />
 
-									<div class="grid grid-cols-2 gap-2 @[20rem]:grid-cols-4">
+									<div
+										role="group"
+										aria-label="Preset donation amounts"
+										class="grid grid-cols-2 gap-2 @[20rem]:grid-cols-4"
+									>
 										{#each [10, 25, 50, 100] as preset (preset)}
 											<button
 												type="button"
+												aria-pressed={Number(donationStartAmount) === preset}
 												class="cursor-pointer py-3 text-sm font-black uppercase transition {Number(
 													donationStartAmount
 												) === preset
@@ -1271,19 +1277,24 @@
 
 									<div class="flex flex-wrap items-stretch gap-2">
 										<div
-											class="border-surface-950 bg-surface-50 relative min-w-[8rem] flex-1 border-[3px]"
+											class="border-surface-950 bg-surface-50 focus-within:outline-surface-950 relative min-w-[8rem] flex-1 border-[3px] focus-within:outline-2 focus-within:outline-offset-2"
 										>
+											<label for="group-donation-amount" class="sr-only"
+												>Donation amount (USD)</label
+											>
 											<span
+												aria-hidden="true"
 												class="text-surface-950 pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-black"
 												>$</span
 											>
 											<input
+												id="group-donation-amount"
 												type="number"
 												min="1"
 												max="25000"
 												step="1"
 												name="amount"
-												class="text-surface-950 h-full w-full border-0 bg-transparent py-3 pr-3 pl-7 text-center text-base font-black focus:outline-none"
+												class="text-surface-950 h-full w-full border-0 bg-transparent py-3 pr-3 pl-7 text-center text-base font-black focus:ring-0 focus:outline-none"
 												bind:value={donationStartAmount}
 												required
 											/>
