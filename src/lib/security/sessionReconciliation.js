@@ -1,4 +1,10 @@
 import { isSafeInternalPath } from './navigation.js';
+import {
+	LOGOUT_DIGEST_PROTOCOL,
+	MAX_LOGOUT_BODY_BYTES,
+	MAX_LOGOUT_REVOKED_TOKENS,
+	normalizeAccessToken
+} from './accessToken.js';
 
 /**
  * @typedef {'synced' | 'rejected' | 'transient_error' | 'skipped'} SessionSyncOutcome
@@ -35,6 +41,48 @@ const STRING_USER_ID_DATA_KEYS = Object.freeze(['session_user_id', 'current_user
 const SESSION_SYNC_LOCK_NAME = '3fp-auth-session-cookie';
 const SESSION_SYNC_CHANNEL_NAME = '3fp-auth-session-sync';
 const MAX_REVOKED_TOKENS = 64;
+
+/** @param {string[]} tokens @param {boolean} conditional */
+async function createLogoutRequestBody(tokens, conditional) {
+	const body = {
+		access_tokens: tokens,
+		...(conditional ? { only_if_access_tokens: tokens } : {})
+	};
+	const json = JSON.stringify(body);
+	const encoder = new TextEncoder();
+	if (encoder.encode(json).byteLength <= MAX_LOGOUT_BODY_BYTES) {
+		return { json, usesDigests: false };
+	}
+
+	// Keep logout atomic even when many large JWTs exceed the request limit.
+	// The server uses the same SHA-256 digests for its in-flight POST guard.
+	if (!globalThis.crypto?.subtle) throw new Error('Secure token hashing is unavailable');
+	/** @type {string[]} */
+	const validTokens = [];
+	for (const candidate of tokens) {
+		const token = normalizeAccessToken(candidate);
+		if (token) validTokens.push(token);
+		if (validTokens.length === MAX_LOGOUT_REVOKED_TOKENS) break;
+	}
+	const digests = await Promise.all(
+		validTokens.map(async (token) => {
+			const hash = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(token));
+			return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join(
+				''
+			);
+		})
+	);
+	return {
+		json: JSON.stringify({
+			digest_protocol: LOGOUT_DIGEST_PROTOCOL,
+			// An older server treats this as a conditional no-op.
+			only_if_access_tokens: [],
+			access_token_digests: digests,
+			...(conditional ? { only_if_access_token_digests: digests } : {})
+		}),
+		usesDigests: true
+	};
+}
 
 /**
  * @param {unknown} value
@@ -391,13 +439,19 @@ export function createSessionCookieCoordinator({
 			try {
 				return await runExclusive(isBrowser, async () => {
 					try {
-						const replacementToken =
+						const getReplacementToken = () =>
 							conditionalDelete &&
 							allowedTokenRevision > allowedRevisionAtDelete &&
 							latestAllowedAccessToken &&
 							!revokedTokens.has(latestAllowedAccessToken)
 								? latestAllowedAccessToken
 								: '';
+						let replacementToken = getReplacementToken();
+						let deleteBody = { json: '', usesDigests: false };
+						if (!replacementToken) {
+							deleteBody = await createLogoutRequestBody(revokedAccessTokens, conditionalDelete);
+							replacementToken = getReplacementToken();
+						}
 						if (replacementToken) {
 							const response = await fetchImpl('/api/auth/session', {
 								method: 'POST',
@@ -414,12 +468,15 @@ export function createSessionCookieCoordinator({
 							method: 'DELETE',
 							credentials: 'same-origin',
 							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({
-								access_tokens: revokedAccessTokens,
-								...(conditionalDelete ? { only_if_access_tokens: revokedAccessTokens } : {})
-							})
+							body: deleteBody.json
 						});
 						const status = typeof response?.status === 'number' ? response.status : null;
+						if (
+							deleteBody.usesDigests &&
+							response?.headers?.get('x-3fp-logout-digests') !== LOGOUT_DIGEST_PROTOCOL
+						) {
+							return { ok: false, outcome: 'transient_error', status };
+						}
 						if (response?.ok) {
 							return {
 								ok: true,

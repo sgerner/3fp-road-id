@@ -1,26 +1,45 @@
+import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
+import {
+	LOGOUT_DIGEST_PROTOCOL,
+	MAX_LOGOUT_BODY_BYTES,
+	MAX_LOGOUT_REVOKED_TOKENS
+} from '#lib/security/accessToken';
 import { isTransientAuthError } from '#lib/security/sessionReconciliation';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
+import { InvalidSupabaseTokenError, verifySupabaseJwt } from '#lib/server/supabaseJwt';
+import {
+	clearSessionAccessToken,
+	normalizeAccessToken,
+	readSessionAccessToken,
+	writeSessionAccessToken
+} from '#lib/server/sessionCookie';
 import { enforceRateLimit, readJsonBody, timingSafeStringEqual } from '#lib/server/security';
 
-const MAX_ACCESS_TOKEN_LENGTH = 8 * 1024;
 const MAX_SESSION_AGE_SECONDS = 24 * 60 * 60;
 const DEFAULT_SESSION_AGE_SECONDS = 60 * 60;
-const MAX_REVOKED_TOKENS = 256;
+const TOKEN_DIGEST = /^[0-9a-f]{64}$/;
 
 let authCookieMutationSeq = 0;
 /** @type {Map<string, number>} */
 const revokedAccessTokenSeq = new Map();
 
-function recordRevokedCookieToken(token, seq) {
-	if (!token) return;
-	revokedAccessTokenSeq.delete(token);
-	revokedAccessTokenSeq.set(token, seq);
-	while (revokedAccessTokenSeq.size > MAX_REVOKED_TOKENS) {
+function accessTokenDigest(token) {
+	return createHash('sha256').update(token).digest('hex');
+}
+
+function recordRevokedDigest(digest, seq) {
+	revokedAccessTokenSeq.delete(digest);
+	revokedAccessTokenSeq.set(digest, seq);
+	while (revokedAccessTokenSeq.size > MAX_LOGOUT_REVOKED_TOKENS) {
 		const oldest = revokedAccessTokenSeq.keys().next().value;
 		if (oldest === undefined) break;
 		revokedAccessTokenSeq.delete(oldest);
 	}
+}
+
+function recordRevokedCookieToken(token, seq) {
+	if (token) recordRevokedDigest(accessTokenDigest(token), seq);
 }
 
 function extractAccessToken(value) {
@@ -31,7 +50,7 @@ function extractAccessToken(value) {
 			: typeof value.session?.access_token === 'string'
 				? value.session.access_token
 				: '';
-	return token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH);
+	return normalizeAccessToken(token);
 }
 
 function tokenMaxAge(accessToken) {
@@ -54,7 +73,7 @@ function isSecureRequest(event) {
 }
 
 function setAccessTokenCookie(event, accessToken) {
-	event.cookies.set('sb_session', JSON.stringify({ access_token: accessToken }), {
+	writeSessionAccessToken(event.cookies, accessToken, {
 		httpOnly: true,
 		sameSite: 'lax',
 		secure: isSecureRequest(event),
@@ -76,9 +95,11 @@ export async function POST(event) {
 	const accessToken = extractAccessToken(parsedBody.value);
 	if (!accessToken) return json({ error: 'Authentication session is required.' }, { status: 401 });
 
+	const tokenDigest = accessTokenDigest(accessToken);
 	const postStartSeq = authCookieMutationSeq;
 
 	try {
+		const claims = await verifySupabaseJwt(accessToken);
 		const supabase = createRequestSupabaseClient(accessToken);
 		const { data, error } = await supabase.auth.getUser(accessToken);
 		if (error) {
@@ -88,73 +109,104 @@ export async function POST(event) {
 			}
 			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
 		}
-		if (!data?.user?.id) {
+		if (!data?.user?.id || (claims && claims.sub !== data.user.id)) {
 			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
 		}
 		if (event.request.signal?.aborted) {
 			return json({ error: 'Session sync aborted.' }, { status: 499 });
 		}
-		if ((revokedAccessTokenSeq.get(accessToken) ?? 0) > postStartSeq) {
+		if ((revokedAccessTokenSeq.get(tokenDigest) ?? 0) > postStartSeq) {
 			return json({ error: 'Authentication session was signed out.' }, { status: 401 });
 		}
 		setAccessTokenCookie(event, accessToken);
 		return json({ ok: true });
 	} catch (error) {
+		if (error instanceof InvalidSupabaseTokenError) {
+			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
+		}
 		console.error('Unable to sync authenticated session:', error);
 		return json({ error: 'Unable to establish an authenticated session.' }, { status: 503 });
 	}
 }
 
 export async function DELETE(event) {
-	const parsedBody = await readJsonBody(event.request, { maxBytes: 64 * 1024 });
+	const parsedBody = await readJsonBody(event.request, { maxBytes: MAX_LOGOUT_BODY_BYTES });
 	if (!parsedBody.ok) {
 		return json({ error: parsedBody.error }, { status: parsedBody.status });
 	}
 	const body = parsedBody.value;
-	const expectedAccessToken =
-		typeof body?.only_if_access_token === 'string'
-			? body.only_if_access_token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH)
-			: '';
-	const hasConditionalAccessTokenList = Array.isArray(body?.only_if_access_tokens);
+	const usesDigestProtocol =
+		body?.digest_protocol === LOGOUT_DIGEST_PROTOCOL &&
+		Array.isArray(body?.access_token_digests) &&
+		Array.isArray(body?.only_if_access_tokens) &&
+		body.only_if_access_tokens.length === 0;
+	const logoutResponse = () =>
+		json(
+			{ ok: true },
+			usesDigestProtocol
+				? { headers: { 'x-3fp-logout-digests': LOGOUT_DIGEST_PROTOCOL } }
+				: undefined
+		);
+	const expectedAccessToken = normalizeAccessToken(body?.only_if_access_token);
+	const hasConditionalAccessTokenList =
+		Array.isArray(body?.only_if_access_tokens) && !usesDigestProtocol;
+	const hasConditionalDigestField =
+		usesDigestProtocol && Object.hasOwn(body, 'only_if_access_token_digests');
+	const hasConditionalDigestList =
+		usesDigestProtocol && Array.isArray(body?.only_if_access_token_digests);
 	const expectedAccessTokens = hasConditionalAccessTokenList
 		? body.only_if_access_tokens
 				.filter((token) => typeof token === 'string')
-				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.map(normalizeAccessToken)
 				.filter(Boolean)
-				.slice(0, MAX_REVOKED_TOKENS)
+				.slice(0, MAX_LOGOUT_REVOKED_TOKENS)
 		: expectedAccessToken
 			? [expectedAccessToken]
 			: [];
-	const hasConditionalAccessToken = Boolean(expectedAccessToken) || hasConditionalAccessTokenList;
+	const hasConditionalAccessToken =
+		(typeof body?.only_if_access_token === 'string' && Boolean(body.only_if_access_token.trim())) ||
+		hasConditionalAccessTokenList ||
+		hasConditionalDigestField;
 	const accessTokens = Array.isArray(body?.access_tokens)
 		? body.access_tokens
 				.filter((token) => typeof token === 'string')
-				.map((token) => token.trim().slice(0, MAX_ACCESS_TOKEN_LENGTH))
+				.map(normalizeAccessToken)
 				.filter(Boolean)
-				.slice(0, MAX_REVOKED_TOKENS)
+				.slice(0, MAX_LOGOUT_REVOKED_TOKENS)
+		: [];
+	const accessTokenDigests = usesDigestProtocol
+		? body.access_token_digests
+				.filter((digest) => typeof digest === 'string' && TOKEN_DIGEST.test(digest))
+				.slice(0, MAX_LOGOUT_REVOKED_TOKENS)
+		: [];
+	const expectedAccessTokenDigests = hasConditionalDigestList
+		? body.only_if_access_token_digests
+				.filter((digest) => typeof digest === 'string' && TOKEN_DIGEST.test(digest))
+				.slice(0, MAX_LOGOUT_REVOKED_TOKENS)
 		: [];
 	const seq = ++authCookieMutationSeq;
-	const existingCookie = event.cookies.get?.('sb_session');
-	let existingAccessToken = '';
-	if (existingCookie) {
-		try {
-			const parsed = JSON.parse(existingCookie);
-			existingAccessToken = extractAccessToken(parsed);
-		} catch {
-			// Ignore malformed cookie payloads
-		}
-	}
+	const existingAccessToken = readSessionAccessToken(event.cookies);
 	for (const token of accessTokens) {
 		recordRevokedCookieToken(token, seq);
 	}
+	for (const digest of accessTokenDigests) {
+		recordRevokedDigest(digest, seq);
+	}
 	recordRevokedCookieToken(expectedAccessToken, seq);
+	const existingAccessTokenDigest =
+		existingAccessToken && expectedAccessTokenDigests.length
+			? accessTokenDigest(existingAccessToken)
+			: '';
 	const matchesExpectedCookie =
 		Boolean(existingAccessToken) &&
-		expectedAccessTokens.some((token) => timingSafeStringEqual(token, existingAccessToken));
+		(expectedAccessTokens.some((token) => timingSafeStringEqual(token, existingAccessToken)) ||
+			expectedAccessTokenDigests.some((digest) =>
+				timingSafeStringEqual(digest, existingAccessTokenDigest)
+			));
 	if (hasConditionalAccessToken && !matchesExpectedCookie) {
-		return json({ ok: true });
+		return logoutResponse();
 	}
 	recordRevokedCookieToken(existingAccessToken, seq);
-	event.cookies.delete('sb_session', { path: '/' });
-	return json({ ok: true });
+	clearSessionAccessToken(event.cookies);
+	return logoutResponse();
 }

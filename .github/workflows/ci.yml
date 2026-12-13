@@ -688,12 +688,26 @@ jobs:
           MANIFEST_BUNDLE: ${{ needs.attest-release.outputs.manifest_bundle }}
         run: |
           set -o pipefail
+          available_kex="$(ssh -Q kex)"
+          hybrid_kex=()
+          for algorithm in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+            if grep -Fxq -- "$algorithm" <<< "$available_kex"; then
+              hybrid_kex+=("$algorithm")
+            fi
+          done
+          if ((${#hybrid_kex[@]} == 0)); then
+            printf '::error::The SSH client does not support an approved hybrid key exchange.\n'
+            exit 1
+          fi
+          printf -v kex_algorithms '%s,' "${hybrid_kex[@]}"
+          kex_algorithms="${kex_algorithms%,}"
           ssh_output="$RUNNER_TEMP/farin-ssh/deploy-output.log"
           ssh_status=0
           printf '%s\n%s\n%s\n%s\n' "$DEPLOY_REF" "$DEPLOY_SHA" "$MANIFEST_SHA256" "$MANIFEST_BUNDLE" | ssh -T \
             -i "$RUNNER_TEMP/farin-ssh/id_ed25519" \
             -o BatchMode=yes \
             -o IdentitiesOnly=yes \
+            -o "KexAlgorithms=$kex_algorithms" \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/farin-ssh/known_hosts" \
             -o ConnectTimeout=15 \

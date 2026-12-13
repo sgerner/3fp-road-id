@@ -490,12 +490,12 @@ EOF
 	local empty_err='' empty_rc=0
 	empty_err="$("$repo_root/ops/farin/install-deployer.sh" < /dev/null 2>&1 >/dev/null)" || empty_rc=$?
 	assert_eq "$empty_rc" '2' 'empty stdin exit code (default sibling script)'
-	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 public key on stdin.' 'empty stdin stderr (default sibling script)'
+	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 or ssh-mldsa44-ed25519 public key on stdin.' 'empty stdin stderr (default sibling script)'
 
 	empty_rc=0
 	empty_err="$("$repo_root/ops/farin/install-deployer.sh" "$repo_root/ops/farin/deploy-release.sh" < /dev/null 2>&1 >/dev/null)" || empty_rc=$?
 	assert_eq "$empty_rc" '2' 'empty stdin exit code (explicit script)'
-	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 public key on stdin.' 'empty stdin stderr (explicit script)'
+	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 or ssh-mldsa44-ed25519 public key on stdin.' 'empty stdin stderr (explicit script)'
 
 	# 2. --refresh-script before initial bootstrap fails cleanly.
 	local unbootstrapped_rc=0 unbootstrapped_err=''
@@ -535,6 +535,49 @@ EOF
 		"$(stat -c '%i:%Y:%s:%a' /var/lib/3fp-deploy/.ssh/authorized_keys)" \
 		"$auth_keys_stat_before" \
 		'authorized_keys inode/mtime/mode preserved'
+
+	# Staging a new key must retain the old restricted key and must not refresh the gatekeeper.
+	ssh-keygen -q -t ed25519 -N '' -C 'second-farin-test' -f "$scratch/second-key" >/dev/null
+	local second_pubkey second_entry bootstrap_again_rc=0 invalid_key_rc=0
+	second_pubkey="$(cat "$scratch/second-key.pub")"
+	second_entry="restrict,command=\"/usr/bin/sudo -n /usr/local/sbin/deploy-3fp-release\" $second_pubkey"
+	printf '%s\n' "$second_pubkey" | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null
+	grep -Fxq -- "$auth_keys_before" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'add-key lost the existing key'
+	grep -Fxq -- "$second_entry" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'add-key did not restrict the new key'
+	assert_eq "$(stat -c '%a' /var/lib/3fp-deploy/.ssh/authorized_keys)" '600' 'add-key mode'
+	cmp -s "$repo_root/ops/farin/deploy-release.sh" /usr/local/sbin/deploy-3fp-release ||
+		fail 'add-key changed the installed gatekeeper'
+	auth_keys_before="$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)"
+	printf '%s\n' "$second_pubkey" | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null
+	assert_eq "$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)" "$auth_keys_before" 'add-key is idempotent'
+	printf '%s\n' "$second_pubkey" | "$repo_root/ops/farin/install-deployer.sh" >/dev/null 2>&1 || bootstrap_again_rc=$?
+	assert_eq "$bootstrap_again_rc" '1' 'bootstrap cannot replace existing keys'
+	printf '%s\n' 'ssh-mldsa44-ed25519 AAAA malformed' | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null 2>&1 || invalid_key_rc=$?
+	assert_eq "$invalid_key_rc" '2' 'malformed hybrid key rejected'
+	assert_eq "$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)" "$auth_keys_before" 'rejected keys preserve authorized_keys'
+	if ssh-keygen -q -t mldsa44-ed25519 -N '' -C 'hybrid-farin-test' -f "$scratch/hybrid-key" >/dev/null 2>&1; then
+		local hybrid_pubkey hybrid_entry
+		hybrid_pubkey="$(cat "$scratch/hybrid-key.pub")"
+		hybrid_entry="restrict,command=\"/usr/bin/sudo -n /usr/local/sbin/deploy-3fp-release\" $hybrid_pubkey"
+		printf '%s\n' "$hybrid_pubkey" | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null
+		grep -Fxq -- "$second_entry" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'hybrid add-key lost the existing key'
+		grep -Fxq -- "$hybrid_entry" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'hybrid key was not added with restrictions'
+	else
+		printf '[SKIP] Hybrid deploy-key test requires OpenSSH 10.6 or newer.\n'
+	fi
+	ssh-keygen -q -t ed25519 -N '' -C 'parallel-one' -f "$scratch/parallel-one" >/dev/null
+	ssh-keygen -q -t ed25519 -N '' -C 'parallel-two' -f "$scratch/parallel-two" >/dev/null
+	local parallel_one parallel_two pid_one pid_two
+	parallel_one="$(cat "$scratch/parallel-one.pub")"
+	parallel_two="$(cat "$scratch/parallel-two.pub")"
+	printf '%s\n' "$parallel_one" | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null &
+	pid_one=$!
+	printf '%s\n' "$parallel_two" | "$repo_root/ops/farin/install-deployer.sh" --add-key >/dev/null &
+	pid_two=$!
+	wait "$pid_one"
+	wait "$pid_two"
+	grep -Fq -- "$parallel_one" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'parallel add-key lost first key'
+	grep -Fq -- "$parallel_two" /var/lib/3fp-deploy/.ssh/authorized_keys || fail 'parallel add-key lost second key'
 
 	# 5. Prepare local origin bare repository mapped via /etc/gitconfig insteadOf.
 	git init --bare --quiet --initial-branch=main "$scratch/origin.git"
