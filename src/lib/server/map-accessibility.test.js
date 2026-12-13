@@ -1087,8 +1087,7 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	for (const wrapperRel of [
 		'src/routes/ride/+page.svelte',
 		'src/routes/groups/+page.svelte',
-		'src/routes/volunteer/+page.svelte',
-		'src/lib/components/volunteer/VolunteerEventsExplorer.svelte'
+		'src/routes/volunteer/+page.svelte'
 	]) {
 		const wrapperSource = fs.readFileSync(path.join(REPO_ROOT, wrapperRel), 'utf8');
 		assert.match(
@@ -1102,6 +1101,21 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 			`${wrapperRel} root full-bleed wrapper must not use overflow-hidden`
 		);
 	}
+
+	const volunteerExplorerSource = fs.readFileSync(
+		path.join(REPO_ROOT, 'src/lib/components/volunteer/VolunteerEventsExplorer.svelte'),
+		'utf8'
+	);
+	assert.match(
+		volunteerExplorerSource,
+		/volunteer-hub-page[^\n"]*overflow-x-clip/,
+		'src/lib/components/volunteer/VolunteerEventsExplorer.svelte root wrapper must use overflow-x-clip so [data-map-inspector] stays viewport-sticky'
+	);
+	assert.doesNotMatch(
+		volunteerExplorerSource,
+		/volunteer-hub-page[^\n"]*overflow-hidden/,
+		'src/lib/components/volunteer/VolunteerEventsExplorer.svelte root wrapper must not use overflow-hidden'
+	);
 
 	assert.match(shellSource, /--map-top-obstruction/);
 	assert.match(shellSource, /--map-bottom-obstruction/);
