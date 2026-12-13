@@ -7,7 +7,7 @@ verify_headers_script="$script_dir/verify-host-headers.sh"
 usage() {
 	cat >&2 <<'EOF'
 Usage:
-  verify-farin-ingress.sh [https://3fp.org https://www.3fp.org] [--origin-ip <ip>] [--check-container [3fp-web]] [--verify-rate-limit] [--skip-header-matrix] [--cacert <pem>]
+  verify-farin-ingress.sh [https://3fp.org https://www.3fp.org] [--origin-ip <ip> [--expect-origin-denied]] [--check-container [3fp-web]] [--verify-rate-limit] [--skip-header-matrix] [--cacert <pem>]
   verify-farin-ingress.sh --connect-url http://127.0.0.1:3000 [--hosts 3fp.org,www.3fp.org] [--forwarded-proto https] [--check-container [3fp-web]] [--verify-rate-limit] [--skip-header-matrix]
 
 Verifies the Farin Cloudflare -> Caddy -> 3fp-web (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2) ingress path:
@@ -19,6 +19,7 @@ Verifies the Farin Cloudflare -> Caddy -> 3fp-web (ADDRESS_HEADER=x-forwarded-fo
   4. Direct-to-Caddy Cloudflare-bypass spoof rejection (--origin-ip <ip> or --connect-url), confirming
      untrusted peers spoofing CF-Connecting-IP and CF-* headers fail hasTrustedProxyHeaders
      (source != "request_header", stateCode != "ZZ").
+     External probes use --expect-origin-denied to require HTTP 403 on both direct requests.
   5. HTML email-link integrity checks on / and /learn/safe-passing-laws, failing if responses
      return non-200 or include Cloudflare email obfuscation (/cdn-cgi/l/email-protection or
      __cf_email__).
@@ -34,6 +35,7 @@ connect_url=''
 hosts_csv='3fp.org,www.3fp.org'
 forwarded_proto='https'
 origin_ip=''
+expect_origin_denied=false
 check_container=''
 verify_rate_limit='false'
 skip_header_matrix='false'
@@ -56,6 +58,10 @@ while [[ $# -gt 0 ]]; do
 			[[ $# -ge 2 ]] || usage
 			forwarded_proto="$2"
 			shift 2
+			;;
+		--expect-origin-denied)
+			expect_origin_denied=true
+			shift
 			;;
 		--origin-ip)
 			[[ $# -ge 2 ]] || usage
@@ -96,6 +102,10 @@ while [[ $# -gt 0 ]]; do
 			;;
 	esac
 done
+
+if [[ "$expect_origin_denied" == true ]]; then
+	[[ -n "$origin_ip" && "$verify_rate_limit" == false ]] || usage
+fi
 
 failure_count=0
 
@@ -633,6 +643,25 @@ for target_url in "${target_urls[@]}"; do
 
 	if [[ -n "$origin_ip" ]]; then
 		resolve_spec="$(build_resolve_spec "$host_label" "$target_url" "$origin_ip")"
+		if [[ "$expect_origin_denied" == true ]]; then
+			for endpoint in /api/health /api/location/region; do
+				# Keep Cloudflare-specific headers off health so a rejection of
+				# spoofed CF headers alone cannot make both probes pass.
+				direct_headers=('X-Forwarded-For: 203.0.113.13, 172.70.42.10' 'X-Real-IP: 203.0.113.13')
+				if [[ "$endpoint" == /api/location/region ]]; then
+					direct_headers+=('CF-Connecting-IP: 203.0.113.13' 'CF-IPCountry: US' 'CF-Region-Code: ZZ')
+				fi
+				if perform_request GET "${target_url}${endpoint}" "$resolve_spec" '' "${direct_headers[@]}"; then
+					status="$(http_status "$headers_tmp")"
+					if [[ "$status" != 403 ]]; then
+						record_failure "${host_label}@${origin_ip}${endpoint}: expected HTTP 403, got ${status}"
+					else
+						printf '[PASS] direct-denied %s@%s%s status=403\n' "$host_label" "$origin_ip" "$endpoint"
+					fi
+				fi
+			done
+			continue
+		fi
 		verify_health_endpoint \
 			'direct-health' \
 			"${host_label}@${origin_ip}/api/health" \

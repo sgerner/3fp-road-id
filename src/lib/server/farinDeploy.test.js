@@ -805,7 +805,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(
 		postDeploySection,
-		/ops\/farin\/verify-farin-ingress\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org --origin-ip 45\.142\.194\.24 --skip-header-matrix/
+		/ops\/farin\/verify-farin-ingress\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org --origin-ip 45\.142\.194\.24 --skip-header-matrix --expect-origin-denied/
 	);
 	assert.doesNotMatch(deploySection, /--check-container/);
 	assert.doesNotMatch(deploySection, /--verify-rate-limit/);
