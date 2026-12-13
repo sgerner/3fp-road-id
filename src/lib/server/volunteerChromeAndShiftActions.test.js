@@ -673,3 +673,124 @@ test('/volunteer/hosted eliminates preset-tonal-* classes, defaults to Upcoming 
 	assert.doesNotMatch(body, /Past Cleanup/);
 	assert.doesNotMatch(body, /Cancelled Social/);
 });
+
+test('VolunteerEventsExplorer omits -m-4 and both /volunteer and /volunteer/groups/[slug] apply -m-4 once at the route wrapper', () => {
+	const hasClassToken = (el, token) =>
+		String(el?.attribs?.class || '')
+			.split(/\s+/)
+			.includes(token);
+
+	const sampleEvent = {
+		id: 'ev-margin-1',
+		slug: 'margin-check-event',
+		title: 'Margin Check Event',
+		summary: 'Check full-bleed alignment.',
+		event_start: FUTURE_START,
+		event_end: FUTURE_END,
+		timezone: 'America/Phoenix',
+		location_name: 'Tempe Beach Park',
+		host_group_id: 'grp-1',
+		event_type_slug: 'outreach',
+		status: 'published'
+	};
+	const sampleGroup = {
+		id: 'grp-1',
+		slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Better biking in Tempe',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		website_url: 'https://biketempe.org'
+	};
+
+	// 1. Standalone VolunteerEventsExplorer omits -m-4 and includes min-w-0
+	mockPageState.url = new URL('https://3fp.org/volunteer');
+	const { body: explorerBody } = renderComponent(VolunteerEventsExplorer, {
+		eventsData: [sampleEvent],
+		hostGroupsData: [sampleGroup],
+		eventTypesData: [{ slug: 'outreach', event_type: 'Outreach' }],
+		opportunitiesData: [{ id: 'opp-1', event_id: 'ev-margin-1' }]
+	});
+	const explorerDoc = parseDocument(explorerBody);
+	const standaloneRoot = findTags(explorerDoc, (el) => hasClassToken(el, 'volunteer-hub-page'));
+	assert.equal(standaloneRoot.length, 1, 'Expected one .volunteer-hub-page container');
+	assert.equal(
+		hasClassToken(standaloneRoot[0], '-m-4'),
+		false,
+		'Expected .volunteer-hub-page to omit -m-4'
+	);
+	assert.equal(
+		hasClassToken(standaloneRoot[0], 'min-w-0'),
+		true,
+		'Expected .volunteer-hub-page to include min-w-0'
+	);
+
+	// 2. /volunteer and /volunteer?auth=required apply -m-4 exactly once at the route wrapper
+	for (const url of ['https://3fp.org/volunteer', 'https://3fp.org/volunteer?auth=required']) {
+		mockPageState.url = new URL(url);
+		const { body } = renderComponent(VolunteerHubPage, {
+			data: {
+				user: null,
+				events: [sampleEvent],
+				hostGroups: [sampleGroup],
+				eventTypes: [{ slug: 'outreach', event_type: 'Outreach' }],
+				volunteer_opportunities: [{ id: 'opp-1', event_id: 'ev-margin-1' }]
+			}
+		});
+		const doc = parseDocument(body);
+		const negativeMarginNodes = findTags(doc, (el) => hasClassToken(el, '-m-4'));
+		assert.equal(
+			negativeMarginNodes.length,
+			1,
+			`Expected exactly one -m-4 route wrapper on ${url}`
+		);
+		const explorerNodes = findTags(doc, (el) => hasClassToken(el, 'volunteer-hub-page'));
+		assert.equal(explorerNodes.length, 1, `Expected one .volunteer-hub-page on ${url}`);
+		assert.equal(
+			hasClassToken(explorerNodes[0], '-m-4'),
+			false,
+			`Expected .volunteer-hub-page to omit -m-4 on ${url}`
+		);
+		if (url.includes('auth=required')) {
+			assert.match(body, /Sign in to continue/);
+		}
+	}
+
+	// 3. /volunteer/groups/[slug] applies -m-4 once via FullBleedShell with and without group
+	mockPageState.url = new URL('https://3fp.org/volunteer/groups/tempe-bicycle-action-group');
+	for (const group of [sampleGroup, null]) {
+		const { body } = renderComponent(VolunteerGroupPage, {
+			data: {
+				group,
+				events: [sampleEvent],
+				hostGroups: group ? [group] : [],
+				eventTypes: [{ slug: 'outreach', event_type: 'Outreach' }],
+				volunteer_opportunities: [{ id: 'opp-1', event_id: 'ev-margin-1' }]
+			}
+		});
+		const doc = parseDocument(body);
+		const negativeMarginNodes = findTags(doc, (el) => hasClassToken(el, '-m-4'));
+		assert.equal(
+			negativeMarginNodes.length,
+			1,
+			`Expected exactly one -m-4 route wrapper on /volunteer/groups/[slug] (group=${Boolean(group)})`
+		);
+		const innerHeroNegMargin = findTags(
+			doc,
+			(el) => hasClassToken(el, '-mx-4') && hasClassToken(el, '-mt-4')
+		);
+		assert.equal(
+			innerHeroNegMargin.length,
+			0,
+			'Expected inner -mx-4 -mt-4 wrapper around GroupHeroCard to be removed'
+		);
+		const explorerNodes = findTags(doc, (el) => hasClassToken(el, 'volunteer-hub-page'));
+		assert.equal(explorerNodes.length, 1);
+		assert.equal(
+			hasClassToken(explorerNodes[0], '-m-4'),
+			false,
+			'Expected .volunteer-hub-page to omit -m-4 on /volunteer/groups/[slug]'
+		);
+	}
+});
