@@ -2073,6 +2073,163 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 		});
 		assert.equal(ownerBannerRadius, '0px');
 
+		// 3b. Unclaimed group without ?claim=1 toggles aria-controls with claimOpen and renders keyboard focus indicator on #claim-email
+		const unclaimedCollapsedId = harness.registerFixture({
+			entry: 'virtual:group-page-entry',
+			includeAppHeader: true,
+			data: {
+				group: baseGroup,
+				is_claimed: false,
+				user: null,
+				turnstileEnabled: false
+			}
+		});
+		await gotoReady(
+			page,
+			`${harness.origin}/groups/madison-bikes-inc-madison-wi?__fid=${unclaimedCollapsedId}`
+		);
+		const claimToggleButton = page.getByRole('button', { name: 'Claim Group' });
+		assert.equal(await claimToggleButton.getAttribute('aria-expanded'), 'false');
+		assert.equal(await claimToggleButton.getAttribute('aria-controls'), null);
+		assert.equal(await page.locator('#claim-email-panel').count(), 0);
+
+		await claimToggleButton.click();
+		assert.equal(await claimToggleButton.getAttribute('aria-expanded'), 'true');
+		assert.equal(await claimToggleButton.getAttribute('aria-controls'), 'claim-email-panel');
+		assert.equal(await page.locator('#claim-email-panel').count(), 1);
+
+		const claimEmailUnfocused = await page.evaluate(() => {
+			const input = document.getElementById('claim-email');
+			if (!input) return null;
+			const style = getComputedStyle(input);
+			return {
+				borderColor: style.borderTopColor,
+				outlineStyle: style.outlineStyle,
+				outlineWidth: style.outlineWidth
+			};
+		});
+		assert.ok(claimEmailUnfocused, 'Expected #claim-email input inside #claim-email-panel');
+
+		// Tab from the Claim Group button into #claim-email to trigger :focus-visible
+		await claimToggleButton.focus();
+		await page.keyboard.press('Tab');
+		const claimEmailFocused = await page.evaluate(() => {
+			const input = document.getElementById('claim-email');
+			if (!input) return null;
+			const style = getComputedStyle(input);
+			return {
+				isActive: document.activeElement === input,
+				matchesFocusVisible: input.matches(':focus-visible'),
+				borderColor: style.borderTopColor,
+				outlineStyle: style.outlineStyle,
+				outlineWidth: style.outlineWidth
+			};
+		});
+		assert.ok(claimEmailFocused, 'Expected focused #claim-email metrics');
+		assert.equal(claimEmailFocused.isActive, true);
+		assert.equal(claimEmailFocused.matchesFocusVisible, true);
+		assert.notEqual(claimEmailFocused.outlineStyle, 'none');
+		assert.notEqual(claimEmailFocused.outlineWidth, '0px');
+		assert.notEqual(claimEmailFocused.borderColor, claimEmailUnfocused.borderColor);
+
+		await claimToggleButton.click();
+		assert.equal(await claimToggleButton.getAttribute('aria-expanded'), 'false');
+		assert.equal(await claimToggleButton.getAttribute('aria-controls'), null);
+
+		// 3c. Claimed group donation card exposes preset aria-pressed state, accessible amount label, and focus-within wrapper outline
+		const donationEnabledId = harness.registerFixture({
+			entry: 'virtual:group-page-entry',
+			includeAppHeader: true,
+			data: {
+				group: baseGroup,
+				is_claimed: true,
+				donation_enabled: true,
+				can_edit: false,
+				user: null,
+				turnstileEnabled: false
+			}
+		});
+		await gotoReady(
+			page,
+			`${harness.origin}/groups/madison-bikes-inc-madison-wi?__fid=${donationEnabledId}`
+		);
+
+		const presetGroup = page.getByRole('group', { name: 'Preset donation amounts' });
+		assert.equal(await presetGroup.count(), 1);
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$10', exact: true })
+				.getAttribute('aria-pressed'),
+			'false'
+		);
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$25', exact: true })
+				.getAttribute('aria-pressed'),
+			'true'
+		);
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$50', exact: true })
+				.getAttribute('aria-pressed'),
+			'false'
+		);
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$100', exact: true })
+				.getAttribute('aria-pressed'),
+			'false'
+		);
+
+		await presetGroup.getByRole('button', { name: '$50', exact: true }).click();
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$25', exact: true })
+				.getAttribute('aria-pressed'),
+			'false'
+		);
+		assert.equal(
+			await presetGroup
+				.getByRole('button', { name: '$50', exact: true })
+				.getAttribute('aria-pressed'),
+			'true'
+		);
+
+		const donationInput = page.getByLabel('Donation amount (USD)');
+		assert.equal(await donationInput.getAttribute('id'), 'group-donation-amount');
+		assert.equal(await donationInput.inputValue(), '50');
+
+		await donationInput.fill('35');
+		for (const label of ['$10', '$25', '$50', '$100']) {
+			assert.equal(
+				await presetGroup
+					.getByRole('button', { name: label, exact: true })
+					.getAttribute('aria-pressed'),
+				'false',
+				`Expected ${label} preset to have aria-pressed="false" for custom amount 35`
+			);
+		}
+
+		await donationInput.focus();
+		const donationFocusMetrics = await page.evaluate(() => {
+			const input = document.getElementById('group-donation-amount');
+			const wrapper = input?.parentElement ?? null;
+			const currencyPrefix = wrapper?.querySelector('span') ?? null;
+			if (!input || !wrapper) return null;
+			const wrapperStyle = getComputedStyle(wrapper);
+			return {
+				isActive: document.activeElement === input,
+				wrapperOutlineStyle: wrapperStyle.outlineStyle,
+				wrapperOutlineWidth: wrapperStyle.outlineWidth,
+				prefixAriaHidden: currencyPrefix?.getAttribute('aria-hidden') ?? null
+			};
+		});
+		assert.ok(donationFocusMetrics, 'Expected donation input wrapper focus metrics');
+		assert.equal(donationFocusMetrics.isActive, true);
+		assert.equal(donationFocusMetrics.prefixAriaHidden, 'true');
+		assert.notEqual(donationFocusMetrics.wrapperOutlineStyle, 'none');
+		assert.notEqual(donationFocusMetrics.wrapperOutlineWidth, '0px');
+
 		const confirmPage = page;
 
 		// 4. /auth/confirm on HTTP 409 stops redirecting, renders role="alert" naming club, and links to /groups/[slug]
