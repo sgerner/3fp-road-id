@@ -80,7 +80,8 @@ test('GroupHeroCard preserves CTA branches, _self mail/phone links, and accessib
 test('volunteer group route renders GroupHeroCard in a full-bleed wrapper with contactLinks', async () => {
 	const source = await readFile(volunteerGroupPagePath, 'utf8');
 
-	assert.match(source, /class="-mx-4 -mt-4 mb-4"/);
+	assert.match(source, /<FullBleedShell\b/);
+	assert.doesNotMatch(source, /class="-mx-4 -mt-4 mb-4"/);
 	assert.doesNotMatch(source, /max-w-7xl/);
 	assert.match(
 		source,

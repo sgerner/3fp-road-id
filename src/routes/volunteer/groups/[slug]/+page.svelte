@@ -1,5 +1,6 @@
 <script>
 	import GroupHeroCard from '#lib/components/groups/GroupHeroCard.svelte';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import VolunteerEventsExplorer from '#lib/components/volunteer/VolunteerEventsExplorer.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
 	import { buildGroupProfileHref } from '#lib/groups/groupContext.js';
@@ -59,20 +60,20 @@
 	<link rel="canonical" href={seoCanonical} />
 </svelte:head>
 
-{#if group}
-	<div class="-mx-4 -mt-4 mb-4">
+<FullBleedShell class="text-surface-50">
+	{#if group}
 		<GroupHeroCard {group} canEdit={false} {contactLinks} {primaryCta} profileHref="" />
-	</div>
-{/if}
+	{/if}
 
-<VolunteerEventsExplorer
-	{...explorerProps}
-	{title}
-	{description}
-	scopedClub={Boolean(group)}
-	showCreateButton={false}
-	showHero={false}
-	scopedGroupSlug={group?.slug}
-	{groupProfileHref}
-	groupName={group?.name ?? ''}
-/>
+	<VolunteerEventsExplorer
+		{...explorerProps}
+		{title}
+		{description}
+		scopedClub={Boolean(group)}
+		showCreateButton={false}
+		showHero={false}
+		scopedGroupSlug={group?.slug}
+		{groupProfileHref}
+		groupName={group?.name ?? ''}
+	/>
+</FullBleedShell>
