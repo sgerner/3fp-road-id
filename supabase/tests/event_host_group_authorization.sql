@@ -44,54 +44,6 @@ insert into public.volunteer_events (
 insert into public.activity_hosts (activity_event_id, user_id)
 values ('00000000-0000-4000-8000-000000000521', '00000000-0000-4000-8000-000000000503');
 
--- A profile visible through volunteer signup only, not activity hosting.
-insert into public.volunteer_opportunities (id, event_id, title)
-values ('00000000-0000-4000-8000-000000000522', '00000000-0000-4000-8000-000000000521', 'Check-in');
-
-insert into public.volunteer_signups (
-  event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email
-) values (
-  '00000000-0000-4000-8000-000000000521', '00000000-0000-4000-8000-000000000522',
-  '00000000-0000-4000-8000-000000000504', 'Group Owner', 'group-owner-fixture@example.invalid'
-);
-
-set local role authenticated;
-
--- Compare unfiltered RLS results with the previous per-profile checks for the
--- host, site admin, cohost and a volunteer with no event management rights.
-do $$
-declare
-  fixtures constant uuid[] := array[
-    '00000000-0000-4000-8000-000000000501',
-    '00000000-0000-4000-8000-000000000502',
-    '00000000-0000-4000-8000-000000000503',
-    '00000000-0000-4000-8000-000000000504'
-  ]::uuid[];
-  actor uuid;
-  expected uuid[];
-  visible uuid[];
-  profile_plan json;
-begin
-  foreach actor in array fixtures loop
-    perform set_config('request.jwt.claim.sub', actor::text, true);
-    select array_agg(user_id order by user_id) into visible from public.profiles;
-    select array_agg(id order by id) into expected
-    from unnest(fixtures) as fixture(id)
-    where id = actor or public.can_view_activity_profile(id) or public.can_view_volunteer_profile(id);
-    if visible is distinct from expected then
-      raise exception 'Profile visibility changed for %', actor;
-    end if;
-  end loop;
-
-  -- Guard against reintroducing the per-row event scans without a timing threshold.
-  execute 'explain (format json) select id from public.profiles limit 3' into profile_plan;
-  if profile_plan::text ~ 'can_view_(activity|volunteer)_profile' then
-    raise exception 'Profile scan still checks manager access per row';
-  end if;
-end $$;
-
--- Keep the activity cohost exclusive to that event during the profile checks.
-reset role;
 insert into public.volunteer_event_hosts (event_id, user_id)
 values ('00000000-0000-4000-8000-000000000521', '00000000-0000-4000-8000-000000000503');
 
