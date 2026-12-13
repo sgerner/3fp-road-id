@@ -234,14 +234,37 @@
 		}
 	];
 
+	/** @returns {HTMLElement[]} */
+	function getVisibleLoginControls() {
+		/** @type {HTMLElement[]} */
+		const controls = [];
+		for (const el of loginContainerEl?.querySelectorAll(
+			'input:not([tabindex="-1"]), button:not(:disabled), a[href], [data-turnstile-interactive="true"]'
+		) || []) {
+			if (el instanceof HTMLElement && el.getClientRects().length > 0) {
+				controls.push(el);
+			}
+		}
+		return controls;
+	}
+
+	function focusVisibleLoginDialog() {
+		const controls = getVisibleLoginControls();
+		if (!controls.length) return;
+		const emailInput = controls.find((el) => el instanceof HTMLInputElement && el.type === 'email');
+		(emailInput ?? controls[0]).focus();
+	}
+
 	$effect(() => {
 		if (!showLogin) return;
 		const returnFocus = document.activeElement;
 		let cancelled = false;
+		let wasMobile = window.innerWidth < 768;
 		/** @type {(() => void) | null} */
 		let releaseScrollLock = null;
-		const syncMobileScrollLock = () => {
-			if (window.innerWidth < 768) {
+		const syncLoginViewportState = () => {
+			const isMobile = window.innerWidth < 768;
+			if (isMobile) {
 				if (!releaseScrollLock) {
 					releaseScrollLock = acquireDocumentScrollLock();
 				}
@@ -249,19 +272,27 @@
 				releaseScrollLock();
 				releaseScrollLock = null;
 			}
+			if (isMobile !== wasMobile) {
+				wasMobile = isMobile;
+				const active = document.activeElement;
+				const activeInsideVisibleDialog =
+					active instanceof HTMLElement &&
+					Boolean(loginContainerEl?.contains(active)) &&
+					active.getClientRects().length > 0;
+				if (!activeInsideVisibleDialog) {
+					focusVisibleLoginDialog();
+				}
+			}
 		};
-		syncMobileScrollLock();
-		window.addEventListener('resize', syncMobileScrollLock);
+		syncLoginViewportState();
+		window.addEventListener('resize', syncLoginViewportState);
 		void tick().then(() => {
 			if (cancelled) return;
-			const inputs = loginContainerEl?.querySelectorAll('input[type="email"]');
-			Array.from(inputs || [])
-				.find((input) => input.getClientRects().length)
-				?.focus();
+			focusVisibleLoginDialog();
 		});
 		return () => {
 			cancelled = true;
-			window.removeEventListener('resize', syncMobileScrollLock);
+			window.removeEventListener('resize', syncLoginViewportState);
 			releaseScrollLock?.();
 			releaseScrollLock = null;
 			if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
@@ -970,17 +1001,22 @@
 			if (!showLogin) return;
 			if (e.key === 'Escape') showLogin = false;
 			if (e.key === 'Tab') {
-				const controls = Array.from(
-					loginContainerEl?.querySelectorAll(
-						'input:not([tabindex="-1"]), button:not(:disabled), a[href], [data-turnstile-interactive="true"]'
-					) || []
-				).filter((el) => el.getClientRects().length);
+				const controls = getVisibleLoginControls();
 				const first = controls[0];
 				const last = controls.at(-1);
-				if (first && e.shiftKey && document.activeElement === first) {
+				if (!first || !last) return;
+				const active = document.activeElement;
+				const activeInsideVisibleDialog =
+					active instanceof HTMLElement &&
+					Boolean(loginContainerEl?.contains(active)) &&
+					active.getClientRects().length > 0;
+				if (!activeInsideVisibleDialog) {
+					e.preventDefault();
+					(e.shiftKey ? last : first).focus();
+				} else if (e.shiftKey && active === first) {
 					e.preventDefault();
 					last.focus();
-				} else if (last && !e.shiftKey && document.activeElement === last) {
+				} else if (!e.shiftKey && active === last) {
 					e.preventDefault();
 					first.focus();
 				}
@@ -1680,7 +1716,7 @@
 
 									<div
 										role="dialog"
-										aria-modal="true"
+										aria-modal="false"
 										aria-labelledby="login-dialog-title-desktop"
 										class="border-surface-300-700 bg-surface-100-900 absolute right-0 z-50 mt-3 hidden w-80 rounded-xl border p-4 shadow-lg md:block"
 									>

@@ -137,9 +137,11 @@ before(async () => {
 
 			const children = createRawSnippet(() => ({
 				render: () =>
-					'<section class="space-y-4 p-6" style="min-height: 200vh;"><h1>Home</h1><button type="button" id="route-login-cta" class="btn preset-filled-primary-500">Join ride</button></section>',
+					'<section class="space-y-4 p-6" style="min-height: 200vh;"><h1>Home</h1><button type="button" id="route-login-cta" class="btn preset-filled-primary-500">Join ride</button><button type="button" id="outside-action-btn" class="btn preset-tonal-surface">Outside action</button></section>',
 				setup(node) {
 					const button = node.querySelector('#route-login-cta');
+					const outsideBtn = node.querySelector('#outside-action-btn');
+					window.__OUTSIDE_ACTION_CLICKS = 0;
 					const onClick = () => {
 						window.dispatchEvent(
 							new CustomEvent('open-login', {
@@ -147,9 +149,14 @@ before(async () => {
 							})
 						);
 					};
+					const onOutsideClick = () => {
+						window.__OUTSIDE_ACTION_CLICKS += 1;
+					};
 					button?.addEventListener('click', onClick);
+					outsideBtn?.addEventListener('click', onOutsideClick);
 					return () => {
 						button?.removeEventListener('click', onClick);
+						outsideBtn?.removeEventListener('click', onOutsideClick);
 					};
 				}
 			}));
@@ -433,7 +440,7 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 		assert.equal(openDialogState.ariaExpanded, 'true');
 		assert.equal(openDialogState.controlledExists, true);
 		assert.equal(openDialogState.role, 'dialog');
-		assert.equal(openDialogState.ariaModal, 'true');
+		assert.equal(openDialogState.ariaModal, 'false');
 		assert.equal(openDialogState.headingText, 'Log in / Register');
 		assert.equal(openDialogState.submitDisabled, true);
 		assert.equal(openDialogState.closeEnabled, true);
@@ -455,6 +462,27 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 
 		// Shift+Tab cycles back to Close
 		await page.keyboard.press('Shift+Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Close');
+
+		// If focus falls outside the visible dialog, Tab and Shift+Tab recover into it
+		await page.evaluate(() => {
+			if (document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur();
+			}
+		});
+		await page.keyboard.press('Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Close');
+
+		await page.evaluate(() => {
+			if (document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur();
+			}
+		});
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'login-email');
+
+		// Move back to Close and activate via Enter to dismiss and restore focus to trigger
+		await page.keyboard.press('Tab');
 		assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Close');
 
 		// Activating Close via Enter dismisses the popover and returns focus to trigger
@@ -504,9 +532,10 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 			'We sent a login link to rider@3fp.org.'
 		);
 
-		// Outside click dismisses the desktop popover
-		await page.locator('h1').click();
+		// Outside click dismisses the nonmodal desktop popover while keeping background controls active
+		await page.locator('#outside-action-btn').click();
 		await page.waitForSelector('#login-email', { state: 'detached' });
+		assert.equal(await page.evaluate(() => /** @type {any} */ (window).__OUTSIDE_ACTION_CLICKS), 1);
 		assert.deepEqual(pageErrors, []);
 	} finally {
 		await context.close();
@@ -608,16 +637,94 @@ test('mobile login modal sets dialog ARIA semantics, uses non-tabbable backdrop 
 		assert.equal(afterBackdropDismiss.docOverflow, '');
 		assert.equal(afterBackdropDismiss.focusedTrigger, true);
 
-		// Re-open on mobile, resize to desktop releases scroll lock, resize back re-locks, Close unlocks
+		// Re-open on mobile, then cross the md breakpoint in both directions and verify
+		// scroll lock, focus transfer into the visible form, and Tab/Shift+Tab dialog cycling.
 		await trigger.click();
 		await page.waitForSelector('#login-email-m');
+		await page.waitForFunction(() => document.activeElement?.id === 'login-email-m');
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 
+		// Mobile -> desktop resize: unlocks scroll, moves focus to visible desktop #login-email
 		await page.setViewportSize({ width: 1280, height: 800 });
-		await page.waitForFunction(() => document.documentElement.style.overflow === '');
+		await page.waitForFunction(
+			() =>
+				document.documentElement.style.overflow === '' &&
+				document.activeElement?.id === 'login-email'
+		);
 
+		// Desktop Tab/Shift+Tab cycle within the visible desktop form (email is valid so submit is enabled)
+		await page.keyboard.press('Tab');
+		const desktopAfterFirstTab = await page.evaluate(() => ({
+			text: document.activeElement?.textContent?.trim(),
+			insideDesktopDialog: Boolean(
+				document.activeElement?.closest(
+					'[role="dialog"][aria-labelledby="login-dialog-title-desktop"]'
+				)
+			)
+		}));
+		assert.equal(desktopAfterFirstTab.text, 'Send Magic Link');
+		assert.equal(desktopAfterFirstTab.insideDesktopDialog, true);
+
+		// Tab wraps from Send Magic Link (last) to Close (first) inside desktop dialog
+		await page.keyboard.press('Tab');
+		const desktopAfterWrapTab = await page.evaluate(() => ({
+			text: document.activeElement?.textContent?.trim(),
+			insideDesktopDialog: Boolean(
+				document.activeElement?.closest(
+					'[role="dialog"][aria-labelledby="login-dialog-title-desktop"]'
+				)
+			)
+		}));
+		assert.equal(desktopAfterWrapTab.text, 'Close');
+		assert.equal(desktopAfterWrapTab.insideDesktopDialog, true);
+
+		// Shift+Tab wraps from Close (first) back to Send Magic Link (last) inside desktop dialog
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Send Magic Link'
+		);
+
+		// Desktop -> mobile resize: re-locks scroll, moves focus into visible mobile #login-email-m
 		await page.setViewportSize({ width: 375, height: 812 });
-		await page.waitForFunction(() => document.documentElement.style.overflow === 'hidden');
+		await page.waitForFunction(
+			() =>
+				document.documentElement.style.overflow === 'hidden' &&
+				document.activeElement?.id === 'login-email-m'
+		);
+
+		// Mobile Tab/Shift+Tab cycle within the visible mobile form
+		await page.keyboard.press('Tab');
+		const mobileAfterFirstTab = await page.evaluate(() => ({
+			text: document.activeElement?.textContent?.trim(),
+			insideMobileDialog: Boolean(
+				document.activeElement?.closest(
+					'[role="dialog"][aria-labelledby="login-dialog-title-mobile"]'
+				)
+			)
+		}));
+		assert.equal(mobileAfterFirstTab.text, 'Send Magic Link');
+		assert.equal(mobileAfterFirstTab.insideMobileDialog, true);
+
+		// Tab wraps from Send Magic Link (last) to Close (first) inside mobile dialog
+		await page.keyboard.press('Tab');
+		const mobileAfterWrapTab = await page.evaluate(() => ({
+			text: document.activeElement?.textContent?.trim(),
+			insideMobileDialog: Boolean(
+				document.activeElement?.closest(
+					'[role="dialog"][aria-labelledby="login-dialog-title-mobile"]'
+				)
+			)
+		}));
+		assert.equal(mobileAfterWrapTab.text, 'Close');
+		assert.equal(mobileAfterWrapTab.insideMobileDialog, true);
+
+		// Shift+Tab wraps from Close (first) back to Send Magic Link (last) inside mobile dialog
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Send Magic Link'
+		);
 
 		await mobileDialog.getByRole('button', { name: 'Close' }).click();
 		await page.waitForSelector('#login-email-m', { state: 'detached' });
