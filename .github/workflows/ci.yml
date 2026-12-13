@@ -755,7 +755,7 @@ jobs:
             bash ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --skip-header-matrix
 
   notify-failure:
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure')
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     needs: [verify, build, tests, attest-release, deploy-farin]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -781,7 +781,7 @@ jobs:
             printf 'main moved to %s; leaving the main-red issue to that run.\n' "$main_sha"
             exit 0
           fi
-          failed_jobs="$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<<"$NEEDS_JSON")"
+          failed_jobs="$(jq -r 'to_entries | map(select(.value.result == "failure" or .value.result == "cancelled") | if .value.result == "cancelled" then "\(.key) (cancelled)" else .key end) | join(", ")' <<<"$NEEDS_JSON")"
           body="$(printf 'Failed jobs: %s\nCommit: %s\nRun: %s\n' "$failed_jobs" "$COMMIT_SHA" "$RUN_URL")"
           gh label create main-red --color B60205 --description 'CI failed on main' --force
           issue_number="$(gh issue list --label main-red --state open --limit 1 --json number --jq '.[0].number // empty')"
