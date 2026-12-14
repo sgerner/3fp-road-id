@@ -54,6 +54,8 @@
 	let disconnecting = $state(false);
 	let preparingPayment = $state(false);
 	let error = $state('');
+	/** @type {'amount' | 'email' | null} */
+	let invalidField = $state(null);
 	let success = $state('');
 	let paymentFormReady = $state(false);
 	/** @type {any} */
@@ -172,6 +174,27 @@
 
 	function validateDonationForm() {
 		return validateDonationFormState({ amount, donorEmail });
+	}
+
+	function validateDonationFormWithField() {
+		const amountError = validateAmountOnly();
+		if (amountError) {
+			return { field: /** @type {'amount'} */ ('amount'), message: amountError };
+		}
+		const validationError = validateDonationForm();
+		if (validationError) {
+			return { field: /** @type {'email'} */ ('email'), message: validationError };
+		}
+		return { field: null, message: '' };
+	}
+
+	/**
+	 * @param {'amount' | 'email'} field
+	 */
+	function clearInvalidField(field) {
+		if (invalidField === field) {
+			invalidField = null;
+		}
 	}
 
 	function readPaymentFormState(overrides = {}) {
@@ -298,6 +321,7 @@
 	});
 
 	function handleDonorEmailInput(event) {
+		clearInvalidField('email');
 		clearEmailPrepareTimer();
 		const currentEmail = event?.currentTarget?.value ?? donorEmail;
 		intentCoordinator.handleStateChange(readPaymentFormState({ donorEmail: currentEmail }));
@@ -351,6 +375,7 @@
 		const generation = ++prepareGeneration;
 		const expectedMountKey = buildMountKey();
 		error = '';
+		invalidField = null;
 		if (!quiet) success = '';
 
 		preparingPayment = true;
@@ -487,11 +512,13 @@
 		clearEmailPrepareTimer();
 		clearSubmitPointerDown();
 		error = '';
+		invalidField = null;
 		success = '';
 
-		const validationError = validateDonationForm();
-		if (validationError) {
-			error = validationError;
+		const validation = validateDonationFormWithField();
+		if (validation.message) {
+			error = validation.message;
+			invalidField = validation.field;
 			return;
 		}
 
@@ -521,9 +548,10 @@
 				}
 				return;
 			}
-			const postLoadValidationError = validateDonationForm();
-			if (postLoadValidationError) {
-				error = postLoadValidationError;
+			const postLoadValidation = validateDonationFormWithField();
+			if (postLoadValidation.message) {
+				error = postLoadValidation.message;
+				invalidField = postLoadValidation.field;
 				return;
 			}
 			success =
@@ -544,6 +572,7 @@
 		const amountCents = toAmountCents(amount);
 		if (amountCents === null) {
 			error = 'Donation amount must be between $1 and $25,000.';
+			invalidField = 'amount';
 			return;
 		}
 		const checkoutAmount = amountCents / 100;
@@ -654,6 +683,7 @@
 
 	async function disconnectMainStripe() {
 		error = '';
+		invalidField = null;
 		success = '';
 		disconnecting = true;
 		try {
@@ -810,6 +840,7 @@
 
 					{#if data.canceled}
 						<div
+							role="status"
 							class="bg-surface-900 text-primary-500 border-surface-700 border px-4 py-3 text-sm font-bold"
 						>
 							Checkout was canceled. No donation was charged.
@@ -817,13 +848,14 @@
 					{/if}
 					{#if data.stripeStatus === 'connected'}
 						<div
+							role="status"
 							class="bg-surface-900 text-primary-500 border-surface-700 flex items-center gap-2 border px-4 py-3 text-sm font-bold"
 						>
 							<IconCheck class="h-4 w-4 shrink-0" />
 							Stripe account connected successfully.
 						</div>
 					{:else if data.stripeStatus === 'error'}
-						<div class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
+						<div role="alert" class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
 							Stripe connection failed. {data.stripeReason ? `Reason: ${data.stripeReason}` : ''}
 						</div>
 					{/if}
@@ -1059,22 +1091,23 @@
 			</div>
 		{:else}
 			<div class="grid gap-12 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-16">
-				<!-- Left column: Form header & context (desktop only) -->
-				<div class="hidden flex-col justify-between gap-10 lg:flex">
-					<div class="flex flex-col gap-5">
+				<!-- Left column: Form header & context (visually desktop only; heading stays in mobile accessibility tree) -->
+				<div class="contents flex-col justify-between gap-10 lg:flex">
+					<div class="contents flex-col gap-5 lg:flex">
 						<p
-							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+							class="text-primary-500 m-0 hidden items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase lg:flex"
 						>
 							<IconSparkles class="h-4 w-4" />
 							Secure Donation
 						</p>
 						<h2
 							id="donation-form-heading"
-							class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-6xl"
+							class="text-surface-50! sr-only m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-6xl lg:not-sr-only"
 						>
-							Support {recipientLabel}
+							<span class="lg:hidden">Donation form</span>
+							<span class="hidden lg:inline">Support {recipientLabel}</span>
 						</h2>
-						<p class="text-surface-300 m-0 max-w-md text-lg leading-snug">
+						<p class="text-surface-300 m-0 hidden max-w-md text-lg leading-snug lg:block">
 							{#if isGroupRecipient}
 								Choose an amount and complete your gift directly to this group with Stripe.
 							{:else}
@@ -1084,12 +1117,14 @@
 
 						<!-- lane divider -->
 						<div
-							class="my-2 h-1.5 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_56px,transparent_56px_96px)]"
+							class="my-2 hidden h-1.5 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_56px,transparent_56px_96px)] lg:block"
 							aria-hidden="true"
 						></div>
 					</div>
 
-					<p class="border-surface-800 text-surface-300 m-0 border-t pt-5 text-xs leading-relaxed">
+					<p
+						class="border-surface-800 text-surface-300 m-0 hidden border-t pt-5 text-xs leading-relaxed lg:block"
+					>
 						{resolvedTaxNotice}
 					</p>
 				</div>
@@ -1118,7 +1153,10 @@
 									) === preset
 										? 'border-primary-500 bg-primary-500 text-surface-950'
 										: 'border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950'}"
-									onclick={() => (amount = preset)}
+									onclick={() => {
+										amount = preset;
+										clearInvalidField('amount');
+									}}
 								>
 									${preset}
 								</button>
@@ -1126,6 +1164,7 @@
 						</div>
 						<div class="relative w-full lg:max-w-xs">
 							<span
+								aria-hidden="true"
 								class="text-primary-500 pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-xl font-black"
 							>
 								$
@@ -1133,12 +1172,17 @@
 							<input
 								id="donation_amount"
 								type="number"
-								class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-[3px] py-2.5 pr-4 pl-9 text-lg font-black tabular-nums focus:outline-none disabled:opacity-50 lg:py-3 lg:text-xl"
+								class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-[3px] py-2.5 pr-4 pl-9 text-lg font-black tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 lg:py-3 lg:text-xl"
 								min="1"
 								max="25000"
 								step="0.01"
 								disabled={submitting || redirecting}
 								bind:value={amount}
+								oninput={() => clearInvalidField('amount')}
+								aria-invalid={invalidField === 'amount' ? 'true' : undefined}
+								aria-describedby={error && invalidField === 'amount'
+									? 'donation-form-error'
+									: undefined}
 								required
 							/>
 						</div>
@@ -1160,7 +1204,7 @@
 								</label>
 								<input
 									id="donor_email"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus:outline-none disabled:opacity-50 lg:py-3"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 lg:py-3"
 									type="email"
 									autocomplete="email"
 									maxlength="160"
@@ -1170,6 +1214,10 @@
 									oninput={handleDonorEmailInput}
 									onchange={handleDonorEmailCommit}
 									onblur={handleDonorEmailCommit}
+									aria-invalid={invalidField === 'email' ? 'true' : undefined}
+									aria-describedby={error && invalidField === 'email'
+										? 'donation-form-error'
+										: undefined}
 									required
 								/>
 							</div>
@@ -1206,7 +1254,7 @@
 										</label>
 										<input
 											id="donor_name"
-											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus:outline-none disabled:opacity-50 lg:py-3"
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 px-4 py-2.5 text-base focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 lg:py-3"
 											type="text"
 											autocomplete="name"
 											maxlength="120"
@@ -1225,7 +1273,7 @@
 										</label>
 										<textarea
 											id="donor_message"
-											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none disabled:opacity-50"
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
 											rows="3"
 											maxlength="1000"
 											placeholder="Share what inspires you to give…"
@@ -1271,7 +1319,7 @@
 						<div class="border-surface-700 bg-surface-900 min-h-24 border-2 p-3.5 lg:p-4">
 							<div bind:this={paymentElementHost}></div>
 							{#if !paymentFormReady}
-								<p class="text-surface-300 m-0 text-sm">
+								<p role="status" class="text-surface-300 m-0 text-sm">
 									{#if preparingPayment}
 										Loading secure payment form…
 									{:else}
@@ -1285,6 +1333,8 @@
 					<!-- Errors / success -->
 					{#if error}
 						<div
+							id="donation-form-error"
+							role="alert"
 							class="border-tertiary-500 bg-surface-900 text-surface-50 border-l-4 px-5 py-4 text-sm font-bold"
 							in:slide
 						>
@@ -1293,6 +1343,7 @@
 					{/if}
 					{#if success}
 						<div
+							role="status"
 							class="border-primary-500 bg-surface-900 text-surface-50 flex items-center gap-2 border-l-4 px-5 py-4 text-sm font-bold"
 							in:slide
 						>
@@ -1324,7 +1375,7 @@
 							{/if}
 						</button>
 						{#if !paymentFormReady}
-							<p class="text-surface-300 m-0 text-xs">
+							<p role="status" class="text-surface-300 m-0 text-xs">
 								{#if preparingPayment}
 									Loading Stripe's secure card form directly into this page…
 								{:else}
