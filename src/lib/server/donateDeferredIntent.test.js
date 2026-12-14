@@ -2582,13 +2582,34 @@ test('compact mobile header, collapsible optional details, prefill auto-expand, 
 			await page.setViewportSize(viewport);
 			await page.waitForSelector('[data-stripe-mock-account="acct_main"]', { timeout: 10_000 });
 
-			// Compact header visible, desktop-only left intro column hidden
+			// Compact header visible; form heading stays in mobile accessibility tree via sr-only while desktop intro copy/tax notice stay hidden
 			await page.locator('#donate-heading').waitFor({ state: 'visible' });
 			assert.match(
 				(await page.locator('#donate-heading').innerText()).trim(),
 				/Support 3 Feet Please/i
 			);
-			assert.equal(await page.locator('#donation-form-heading').isVisible(), false);
+			const mobileFormHeading = page.getByRole('heading', { name: 'Donation form', level: 2 });
+			assert.equal(await mobileFormHeading.count(), 1);
+			assert.equal(await mobileFormHeading.getAttribute('id'), 'donation-form-heading');
+			assert.equal(
+				await page.getByRole('region', { name: 'Donation form' }).count(),
+				1,
+				'Expected donation form section landmark to resolve accessible name on mobile'
+			);
+			const mobileHeadingBox = await page.locator('#donation-form-heading').boundingBox();
+			assert.ok(
+				mobileHeadingBox && mobileHeadingBox.width <= 1 && mobileHeadingBox.height <= 1,
+				`Expected #donation-form-heading to stay visually sr-only on mobile, got ${JSON.stringify(mobileHeadingBox)}`
+			);
+			assert.equal(
+				await page
+					.locator('section[aria-labelledby="donation-form-heading"] > div > div')
+					.first()
+					.locator('p', { hasText: 'EIN 99-3658890' })
+					.isVisible(),
+				false,
+				'Expected desktop tax notice to stay hidden on mobile'
+			);
 
 			// 01 / Choose your amount (USD) and first row ($10, $25, $50) sit well above the fold
 			// (leaving room for the ~73px site navbar in full app layout)
@@ -2717,6 +2738,10 @@ test('compact mobile header, collapsible optional details, prefill auto-expand, 
 				/Every ride counts/i
 			);
 			assert.equal(await page.locator('#donation-form-heading').isVisible(), true);
+			assert.match(
+				(await page.locator('#donation-form-heading').innerText()).trim(),
+				/Support 3 Feet Please/i
+			);
 			assert.equal(
 				await page.locator('button[aria-controls="optional-donor-details"]').isVisible(),
 				false
@@ -2741,6 +2766,218 @@ test('compact mobile header, collapsible optional details, prefill auto-expand, 
 
 			// Mobile tax notice inside form is hidden on desktop
 			assert.equal(await page.locator('form p', { hasText: 'EIN 99-3658890' }).isVisible(), false);
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+});
+
+test('donate form preserves keyboard and forced-colors focus outlines, live-region roles, and invalid-field ARIA bindings', async () => {
+	const harness = await getDonateBrowserHarness();
+
+	// 1. Keyboard :focus-visible outlines (standard + forced-colors), $ prefix aria-hidden, and invalid-field ARIA toggling
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(
+			harness,
+			buildDonateFixtureData({
+				recipientType: 'main',
+				amount: 25
+			})
+		);
+		try {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await page.waitForSelector('[data-stripe-mock-account="acct_main"]', { timeout: 10_000 });
+
+			// Decorative $ prefix next to #donation_amount is hidden from assistive technology
+			const currencyPrefix = page
+				.locator('#donation_amount')
+				.locator('xpath=preceding-sibling::span[1]');
+			assert.equal(await currencyPrefix.getAttribute('aria-hidden'), 'true');
+			assert.equal((await currencyPrefix.textContent())?.trim(), '$');
+
+			// All four form inputs expose visible :focus-visible outlines in both default and forced-colors modes
+			const focusableInputIds = ['donation_amount', 'donor_email', 'donor_name', 'donor_message'];
+			const assertInputFocusVisible = async (modeLabel) => {
+				for (const inputId of focusableInputIds) {
+					const focusState = await page.evaluate((id) => {
+						const el = document.getElementById(id);
+						if (!el) return null;
+						const focusable = Array.from(
+							document.querySelectorAll('button, input, textarea, select, a[href]')
+						).filter(
+							(node) =>
+								node instanceof HTMLElement &&
+								!node.hasAttribute('disabled') &&
+								node.tabIndex >= 0 &&
+								node.offsetParent !== null
+						);
+						const idx = focusable.indexOf(el);
+						return {
+							found: true,
+							prevIndex: idx > 0 ? idx - 1 : -1
+						};
+					}, inputId);
+					assert.ok(focusState?.found, `Expected #${inputId} to exist (${modeLabel})`);
+
+					// Focus previous interactive control and press Tab so :focus-visible activates via keyboard
+					await page.evaluate((id) => {
+						const el = document.getElementById(id);
+						if (!el) return;
+						const focusable = Array.from(
+							document.querySelectorAll('button, input, textarea, select, a[href]')
+						).filter(
+							(node) =>
+								node instanceof HTMLElement &&
+								!node.hasAttribute('disabled') &&
+								node.tabIndex >= 0 &&
+								node.offsetParent !== null
+						);
+						const idx = focusable.indexOf(el);
+						const prev = idx > 0 ? focusable[idx - 1] : null;
+						if (prev instanceof HTMLElement) {
+							prev.focus();
+						}
+					}, inputId);
+					await page.keyboard.press('Tab');
+
+					const metrics = await page.evaluate((id) => {
+						const el = document.getElementById(id);
+						if (!el) return null;
+						const style = getComputedStyle(el);
+						return {
+							isActive: document.activeElement === el,
+							matchesFocusVisible: el.matches(':focus-visible'),
+							outlineStyle: style.outlineStyle,
+							outlineWidth: style.outlineWidth
+						};
+					}, inputId);
+					assert.ok(metrics, `Expected focus metrics for #${inputId} (${modeLabel})`);
+					assert.equal(
+						metrics.isActive,
+						true,
+						`Expected #${inputId} active after Tab (${modeLabel})`
+					);
+					assert.equal(
+						metrics.matchesFocusVisible,
+						true,
+						`Expected #${inputId} to match :focus-visible (${modeLabel})`
+					);
+					assert.notEqual(
+						metrics.outlineStyle,
+						'none',
+						`Expected visible outlineStyle on #${inputId} (${modeLabel})`
+					);
+					assert.notEqual(
+						metrics.outlineWidth,
+						'0px',
+						`Expected non-zero outlineWidth on #${inputId} (${modeLabel})`
+					);
+				}
+			};
+
+			await assertInputFocusVisible('default');
+			await page.emulateMedia({ forcedColors: 'active' });
+			await assertInputFocusVisible('forced-colors');
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			// Initially, no error banner is mounted and neither field has aria-invalid or aria-describedby
+			assert.equal(await page.locator('#donation-form-error').count(), 0);
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-describedby'), null);
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-describedby'), null);
+
+			// Invalid email (passes native type="email" in Chromium, fails app validation) sets role="alert" + aria-invalid + aria-describedby
+			await page.locator('#donor_email').fill('rider@invalid');
+			await page.locator('button[type="submit"]').click();
+			const errorBanner = page.locator('#donation-form-error');
+			await errorBanner.waitFor({ state: 'visible' });
+			assert.equal(await errorBanner.getAttribute('role'), 'alert');
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-invalid'), 'true');
+			assert.equal(
+				await page.locator('#donor_email').getAttribute('aria-describedby'),
+				'donation-form-error'
+			);
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-describedby'), null);
+
+			// Editing #donor_email clears aria-invalid and aria-describedby immediately
+			await page.locator('#donor_email').fill('rider@example.com');
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-describedby'), null);
+
+			// Invalid amount sets aria-invalid and aria-describedby on #donation_amount
+			await page.locator('#donation_amount').fill('0');
+			await page.evaluate(() => {
+				const form = document.querySelector('form');
+				form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			});
+			await errorBanner.waitFor({ state: 'visible' });
+			assert.equal(await errorBanner.getAttribute('role'), 'alert');
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-invalid'), 'true');
+			assert.equal(
+				await page.locator('#donation_amount').getAttribute('aria-describedby'),
+				'donation-form-error'
+			);
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donor_email').getAttribute('aria-describedby'), null);
+
+			// Editing #donation_amount clears aria-invalid and aria-describedby
+			await page.locator('#donation_amount').fill('25');
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-invalid'), null);
+			assert.equal(await page.locator('#donation_amount').getAttribute('aria-describedby'), null);
+
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+
+	// 2. Live-region roles on canceled, Stripe connected, Stripe error, loading, and success banners
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(harness, {
+			...buildDonateFixtureData({ recipientType: 'main', amount: 25 }),
+			canceled: true,
+			stripeStatus: 'connected',
+			publishableKey: ''
+		});
+		try {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			const canceledBanner = page.locator('[role="status"]', {
+				hasText: 'Checkout was canceled. No donation was charged.'
+			});
+			assert.equal(await canceledBanner.count(), 1);
+			const connectedBanner = page.locator('[role="status"]', {
+				hasText: 'Stripe account connected successfully.'
+			});
+			assert.equal(await connectedBanner.count(), 1);
+			const loadingNotice = page.locator('form p[role="status"]', {
+				hasText: 'Enter your email above or submit below to load the secure card form.'
+			});
+			assert.equal(await loadingNotice.count(), 1);
+			const submitNotice = page.locator('form p[role="status"]', {
+				hasText: "Stripe's secure card form loads once you enter your email or continue."
+			});
+			assert.equal(await submitNotice.count(), 1);
+			assert.deepEqual(pageErrors, []);
+		} finally {
+			await context.close();
+		}
+	}
+
+	{
+		const { context, page, pageErrors } = await openDonateFixturePage(harness, {
+			...buildDonateFixtureData({ recipientType: 'main', amount: 25 }),
+			stripeStatus: 'error',
+			stripeReason: 'oauth_denied'
+		});
+		try {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			const stripeErrorBanner = page.locator('[role="alert"]', {
+				hasText: 'Stripe connection failed. Reason: oauth_denied'
+			});
+			assert.equal(await stripeErrorBanner.count(), 1);
 			assert.deepEqual(pageErrors, []);
 		} finally {
 			await context.close();
