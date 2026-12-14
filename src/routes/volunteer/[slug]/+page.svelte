@@ -3451,6 +3451,7 @@
 						{/if}
 						{#if bulkSubmit.error}
 							<p
+								role="alert"
 								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black uppercase"
 							>
 								{bulkSubmit.error}
@@ -3488,6 +3489,7 @@
 						</p>
 						{#if questionStatus.success}
 							<div
+								role="status"
 								class="bg-primary-500 text-surface-950 mt-4 px-5 py-4 text-sm font-black uppercase"
 								transition:motionSafeSlide
 							>
@@ -3507,11 +3509,19 @@
 											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 											autocomplete="email"
 											required
+											aria-invalid={Boolean(questionErrors.replyTo) || undefined}
+											aria-describedby={questionErrors.replyTo
+												? 'organizer-question-reply-to-error'
+												: undefined}
 											value={questionForm.replyTo}
 											oninput={(event) => updateQuestionField('replyTo', event.currentTarget.value)}
 										/>
 										{#if questionErrors.replyTo}
-											<span class="text-tertiary-400 text-[11px] tracking-normal normal-case">
+											<span
+												id="organizer-question-reply-to-error"
+												role="alert"
+												class="text-tertiary-400 text-[11px] tracking-normal normal-case"
+											>
 												{questionErrors.replyTo}
 											</span>
 										{/if}
@@ -3523,11 +3533,19 @@
 											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 											required
 											minlength="3"
+											aria-invalid={Boolean(questionErrors.subject) || undefined}
+											aria-describedby={questionErrors.subject
+												? 'organizer-question-subject-error'
+												: undefined}
 											value={questionForm.subject}
 											oninput={(event) => updateQuestionField('subject', event.currentTarget.value)}
 										/>
 										{#if questionErrors.subject}
-											<span class="text-tertiary-400 text-[11px] tracking-normal normal-case">
+											<span
+												id="organizer-question-subject-error"
+												role="alert"
+												class="text-tertiary-400 text-[11px] tracking-normal normal-case"
+											>
 												{questionErrors.subject}
 											</span>
 										{/if}
@@ -3539,15 +3557,24 @@
 										class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 										required
 										rows="4"
+										aria-invalid={Boolean(questionErrors.message) || undefined}
+										aria-describedby={questionErrors.message
+											? 'organizer-question-message-error'
+											: undefined}
 										bind:value={questionForm.message}></textarea>
 									{#if questionErrors.message}
-										<span class="text-tertiary-400 text-[11px] tracking-normal normal-case">
+										<span
+											id="organizer-question-message-error"
+											role="alert"
+											class="text-tertiary-400 text-[11px] tracking-normal normal-case"
+										>
 											{questionErrors.message}
 										</span>
 									{/if}
 								</label>
 								{#if !questionStatus.success && questionStatus.error}
 									<p
+										role="alert"
 										class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
 									>
 										{questionStatus.error}
