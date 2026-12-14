@@ -108,8 +108,16 @@
 <div class="flex flex-col gap-5">
 	{#each questions as question (question.id)}
 		{@const questionInputId = `question-input-${question.id}`}
+		{@const questionErrorId = `question-error-${question.id}`}
+		{@const questionPromptId = `question-prompt-${question.id}`}
+		{@const questionAgreementId = `question-agreement-${question.id}`}
+		{@const questionError = errors?.[question.id]}
 		{#if question.field_type === 'multiselect'}
-			<fieldset id={questionInputId} class="m-0 min-w-0 border-0 p-0">
+			<fieldset
+				id={questionInputId}
+				aria-describedby={questionError ? questionErrorId : undefined}
+				class="m-0 min-w-0 border-0 p-0"
+			>
 				<legend
 					class="text-surface-50 mb-2 block p-0 text-xs font-bold tracking-[0.18em] uppercase"
 				>
@@ -145,6 +153,8 @@
 								<input
 									type="checkbox"
 									class="checkbox h-6 w-6 shrink-0"
+									aria-invalid={Boolean(questionError) || undefined}
+									aria-describedby={questionError ? questionErrorId : undefined}
 									checked={Array.isArray(getValue(question.id)) &&
 										getValue(question.id).includes(option)}
 									onchange={(event) => handleMultiSelectChange(question, option, event)}
@@ -154,32 +164,52 @@
 						{/each}
 					</div>
 
-					{#if errors?.[question.id]}
+					{#if questionError}
 						<p
+							id={questionErrorId}
+							role="alert"
 							class="bg-tertiary-500 text-surface-950 m-0 px-3 py-1.5 text-xs font-black uppercase"
 						>
-							{errors[question.id]}
+							{questionError}
 						</p>
 					{/if}
 				</div>
 			</fieldset>
 		{:else}
 			<div class="flex flex-col gap-2">
-				<label
-					class="text-surface-50 block text-xs font-bold tracking-[0.18em] uppercase"
-					for={questionInputId}
-				>
-					<span class="flex items-center gap-2">
-						{question.label}
-						{#if question.is_required}
-							<span
-								class="bg-primary-500 text-surface-950 px-2 py-0.5 text-[10px] font-black uppercase"
-							>
-								Required
-							</span>
-						{/if}
-					</span>
-				</label>
+				{#if question.field_type === 'checkbox'}
+					<p
+						id={questionPromptId}
+						class="text-surface-50 m-0 block text-xs font-bold tracking-[0.18em] uppercase"
+					>
+						<span class="flex items-center gap-2">
+							{question.label}
+							{#if question.is_required}
+								<span
+									class="bg-primary-500 text-surface-950 px-2 py-0.5 text-[10px] font-black uppercase"
+								>
+									Required
+								</span>
+							{/if}
+						</span>
+					</p>
+				{:else}
+					<label
+						class="text-surface-50 block text-xs font-bold tracking-[0.18em] uppercase"
+						for={questionInputId}
+					>
+						<span class="flex items-center gap-2">
+							{question.label}
+							{#if question.is_required}
+								<span
+									class="bg-primary-500 text-surface-950 px-2 py-0.5 text-[10px] font-black uppercase"
+								>
+									Required
+								</span>
+							{/if}
+						</span>
+					</label>
+				{/if}
 
 				{#if question.help_text}
 					<div
@@ -193,13 +223,17 @@
 				{#if question.field_type === 'textarea'}
 					<textarea
 						id={questionInputId}
-						class="border-surface-950 bg-surface-950 text-surface-50 min-h-[120px] border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
+						aria-invalid={Boolean(questionError) || undefined}
+						aria-describedby={questionError ? questionErrorId : undefined}
+						class="border-surface-950 bg-surface-950 text-surface-50 focus-visible:outline-primary-500 min-h-[120px] border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 						value={getValue(question.id) ?? ''}
 						oninput={(event) => handleTextChange(question, event)}></textarea>
 				{:else if question.field_type === 'select'}
 					<select
 						id={questionInputId}
-						class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 w-full max-w-full min-w-0 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
+						aria-invalid={Boolean(questionError) || undefined}
+						aria-describedby={questionError ? questionErrorId : undefined}
+						class="border-surface-950 bg-surface-950 text-surface-50 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 						onchange={(event) => handleSelectChange(question, event)}
 						value={getValue(question.id) ?? ''}
 					>
@@ -216,16 +250,23 @@
 							id={questionInputId}
 							type="checkbox"
 							class="checkbox h-6 w-6 shrink-0"
+							aria-labelledby={`${questionPromptId} ${questionAgreementId}`}
+							aria-invalid={Boolean(questionError) || undefined}
+							aria-describedby={questionError ? questionErrorId : undefined}
 							checked={Boolean(getValue(question.id))}
 							onchange={(event) => handleCheckboxChange(question, event)}
 						/>
-						<span class="min-w-0 wrap-anywhere">{question.help_text ? 'I agree' : 'Yes'}</span>
+						<span id={questionAgreementId} class="min-w-0 wrap-anywhere">
+							{question.help_text ? 'I agree' : 'Yes'}
+						</span>
 					</label>
 				{:else if question.field_type === 'number'}
 					<input
 						id={questionInputId}
 						type="number"
-						class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
+						aria-invalid={Boolean(questionError) || undefined}
+						aria-describedby={questionError ? questionErrorId : undefined}
+						class="border-surface-950 bg-surface-950 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 						value={getValue(question.id) ?? ''}
 						oninput={(event) => handleNumberChange(question, event)}
 					/>
@@ -233,15 +274,21 @@
 					<input
 						id={questionInputId}
 						type={inputType(question)}
-						class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
+						aria-invalid={Boolean(questionError) || undefined}
+						aria-describedby={questionError ? questionErrorId : undefined}
+						class="border-surface-950 bg-surface-950 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 						value={getValue(question.id) ?? ''}
 						oninput={(event) => handleTextChange(question, event)}
 					/>
 				{/if}
 
-				{#if errors?.[question.id]}
-					<p class="bg-tertiary-500 text-surface-950 m-0 px-3 py-1.5 text-xs font-black uppercase">
-						{errors[question.id]}
+				{#if questionError}
+					<p
+						id={questionErrorId}
+						role="alert"
+						class="bg-tertiary-500 text-surface-950 m-0 px-3 py-1.5 text-xs font-black uppercase"
+					>
+						{questionError}
 					</p>
 				{/if}
 			</div>

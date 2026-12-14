@@ -48,7 +48,7 @@
 				autocomplete={field.autocomplete}
 				aria-invalid={Boolean(fieldError) || undefined}
 				aria-describedby={fieldError ? 'volunteer-contact-phone-error' : undefined}
-				class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
+				class="border-surface-950 bg-surface-950 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 				value={values[field.key] ?? ''}
 				{disabled}
 				oninput={(event) => onChange(field.key, event.currentTarget.value)}
