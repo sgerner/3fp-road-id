@@ -46,6 +46,8 @@
 		<button
 			bind:this={triggerBtnEl}
 			type="button"
+			aria-haspopup="dialog"
+			aria-expanded="false"
 			class="group border-primary-500 bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 text-xs font-black tracking-[0.16em] uppercase shadow-none transition-colors disabled:opacity-60 sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 			onclick={handleTriggerClick}
 			disabled={loading}

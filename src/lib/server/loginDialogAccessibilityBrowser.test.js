@@ -356,7 +356,7 @@ async function openSignedOutPage(
 			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
 				timeout: 30000
 			});
-			await page.waitForSelector('header button[aria-haspopup="dialog"]');
+			await page.waitForSelector('header button[aria-controls="login-dialog-container"]');
 			await page.waitForTimeout(50);
 			return { context, page, pageErrors };
 		} catch (err) {
@@ -396,7 +396,7 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 	});
 
 	try {
-		const trigger = page.locator('header button[aria-haspopup="dialog"]');
+		const trigger = page.locator('header button[aria-controls="login-dialog-container"]');
 		const initialTriggerAttrs = await trigger.evaluate((el) => ({
 			type: el.getAttribute('type'),
 			ariaExpanded: el.getAttribute('aria-expanded'),
@@ -414,7 +414,9 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 		await page.waitForFunction(() => document.activeElement?.id === 'login-email');
 
 		const openDialogState = await page.evaluate(() => {
-			const triggerEl = document.querySelector('header button[aria-haspopup="dialog"]');
+			const triggerEl = document.querySelector(
+				'header button[aria-controls="login-dialog-container"]'
+			);
 			const controlsId = triggerEl?.getAttribute('aria-controls') ?? '';
 			const controlledEl = controlsId ? document.getElementById(controlsId) : null;
 			const dialog = document.querySelector('#login-email')?.closest('[role="dialog"]');
@@ -489,7 +491,9 @@ test('desktop login popover exposes dialog ARIA semantics, cycles Tab between em
 		await page.keyboard.press('Enter');
 		await page.waitForSelector('#login-email', { state: 'detached' });
 		const afterCloseButton = await page.evaluate(() => {
-			const triggerEl = document.querySelector('header button[aria-haspopup="dialog"]');
+			const triggerEl = document.querySelector(
+				'header button[aria-controls="login-dialog-container"]'
+			);
 			return {
 				ariaExpanded: triggerEl?.getAttribute('aria-expanded'),
 				focusedTrigger: document.activeElement === triggerEl
@@ -572,7 +576,7 @@ test('mobile login modal sets dialog ARIA semantics, uses non-tabbable backdrop 
 	try {
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 
-		const trigger = page.locator('header button[aria-haspopup="dialog"]');
+		const trigger = page.locator('header button[aria-controls="login-dialog-container"]');
 		await trigger.click();
 		await page.waitForSelector('#login-email-m');
 		await page.waitForFunction(() => document.activeElement?.id === 'login-email-m');
@@ -632,7 +636,8 @@ test('mobile login modal sets dialog ARIA semantics, uses non-tabbable backdrop 
 		const afterBackdropDismiss = await page.evaluate(() => ({
 			docOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
-				document.activeElement === document.querySelector('header button[aria-haspopup="dialog"]')
+				document.activeElement ===
+				document.querySelector('header button[aria-controls="login-dialog-container"]')
 		}));
 		assert.equal(afterBackdropDismiss.docOverflow, '');
 		assert.equal(afterBackdropDismiss.focusedTrigger, true);

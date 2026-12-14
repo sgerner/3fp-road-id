@@ -1614,6 +1614,7 @@
 <div class="assistant-lane-root relative {isOpen ? 'z-[80]' : ''}">
 	{#if isOpen}
 		<div
+			id="global-assistant-dialog"
 			bind:this={dialogEl}
 			transition:fly={{ y: -8, duration: 180, easing: cubicOut }}
 			class="assistant-lane-dialog border-surface-500 border-t-primary-500 bg-surface-900 text-surface-50 fixed right-2 bottom-2 z-[80] flex h-[min(82dvh,44rem)] w-[min(30rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-none border-2 border-t-4 md:top-[calc(var(--app-header-height,4.5rem)+0.5rem)] md:right-4 md:bottom-auto md:h-[min(calc(100dvh-var(--app-header-height,4.5rem)-6rem),38rem)]"
@@ -1774,9 +1775,14 @@
 			{/if}
 
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="bg-surface-900 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+				role="log"
+				aria-live="polite"
+				aria-relevant="additions"
+				aria-atomic="false"
+				aria-label="Assistant conversation"
 				bind:this={chatBodyEl}
 				onclick={handleMessageBodyClick}
 			>
@@ -2193,12 +2199,15 @@
 				{/each}
 
 				{#if sending}
-					<div class="flex justify-start">
+					<div class="flex justify-start" role="status" aria-live="polite">
 						<div
 							class="border-surface-800 border-l-primary-500 bg-surface-950 text-surface-50 w-[94%] rounded-none border-2 border-l-4 p-3"
 						>
 							<div class="text-surface-300 flex items-center gap-2 text-sm">
-								<IconLoader class="text-primary-500 h-4 w-4 motion-safe:animate-spin" />
+								<IconLoader
+									class="text-primary-500 h-4 w-4 motion-safe:animate-spin"
+									aria-hidden="true"
+								/>
 								<span>
 									{activeLearnAction === 'takeaways'
 										? 'Preparing takeaway preview…'
@@ -2337,7 +2346,7 @@
 						rows="1"
 						placeholder={composerPlaceholder}
 						maxlength={maxInputLength}
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full resize-none rounded-none border-2 p-2.5 text-sm focus:ring-0 focus:outline-none pointer-coarse:min-h-11"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 w-full resize-none rounded-none border-2 p-2.5 text-sm focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11"
 						disabled={sending}
 						onkeydown={handleInputKeydown}></textarea>
 					<button
@@ -2356,6 +2365,9 @@
 	<button
 		bind:this={toggleButtonEl}
 		type="button"
+		aria-haspopup="dialog"
+		aria-expanded={isOpen}
+		aria-controls={isOpen ? 'global-assistant-dialog' : undefined}
 		class="group border-primary-500 bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 text-xs font-black tracking-[0.16em] uppercase transition-colors sm:px-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
 	>
