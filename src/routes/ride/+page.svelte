@@ -813,7 +813,7 @@
 					: 'xl:col-span-6'}"
 			>
 				<input
-					class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm"
+					class="text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:text-sm"
 					type="text"
 					aria-label="Search rides"
 					bind:this={searchInputEl}

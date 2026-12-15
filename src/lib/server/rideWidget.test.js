@@ -3100,6 +3100,51 @@ test('widget frame SSR renders tab=calendar synchronously without flash, plots D
 		// December 2026 shows all 4 in-month Mondays of ASU Coffee Ride with per-occurrence ?occurrenceId= links
 		const decHeading = await page.locator('#widget-calendar-heading').textContent();
 		assert.equal(decHeading?.trim(), 'December 2026');
+
+		// Desktop calendar renders a semantic <table> with 7 <th scope="col"> headers, 42 <td> cells, sr-only dates, and no ARIA grid roles
+		const tableSemantics = await page.evaluate(() => {
+			const table = document.querySelector('table.calendar-table');
+			if (!table) return null;
+			const headers = Array.from(table.querySelectorAll('thead th[scope="col"]')).map((th) =>
+				(th.textContent || '').trim()
+			);
+			const cells = Array.from(table.querySelectorAll('tbody td.day-cell'));
+			const srOnlyDates = cells.map((td) =>
+				(td.querySelector('.day-number .sr-only')?.textContent || '').trim()
+			);
+			const ariaHiddenNums = cells.map((td) =>
+				(td.querySelector('.day-number [aria-hidden="true"]')?.textContent || '').trim()
+			);
+			return {
+				ariaLabel: table.getAttribute('aria-label'),
+				tableDisplay: getComputedStyle(table).display,
+				firstCellDisplay: cells[0] ? getComputedStyle(cells[0]).display : '',
+				headers,
+				cellCount: cells.length,
+				nonEmptySrOnlyCount: srOnlyDates.filter(Boolean).length,
+				sampleSrOnly: srOnlyDates.find((d) => d.includes('December 7, 2026')) || '',
+				nonEmptyAriaHiddenCount: ariaHiddenNums.filter(Boolean).length,
+				gridRoleCount: document.querySelectorAll('[role="grid"], [role="gridcell"]').length,
+				tableGridRoleCount: table.querySelectorAll(
+					'[role="grid"], [role="gridcell"], [role="columnheader"], [role="row"]'
+				).length
+			};
+		});
+		assert.ok(
+			tableSemantics,
+			'Expected desktop calendar to render as <table class="calendar-table">'
+		);
+		assert.equal(tableSemantics.ariaLabel, 'Ride calendar');
+		assert.equal(tableSemantics.tableDisplay, 'table');
+		assert.equal(tableSemantics.firstCellDisplay, 'table-cell');
+		assert.deepEqual(tableSemantics.headers, ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+		assert.equal(tableSemantics.cellCount, 42);
+		assert.equal(tableSemantics.nonEmptySrOnlyCount, 42);
+		assert.equal(tableSemantics.sampleSrOnly, 'Monday, December 7, 2026');
+		assert.equal(tableSemantics.nonEmptyAriaHiddenCount, 42);
+		assert.equal(tableSemantics.gridRoleCount, 0);
+		assert.equal(tableSemantics.tableGridRoleCount, 0);
+
 		const decCoffeeHrefs = await page
 			.locator('.calendar-table .day-cell:not(.out) a', { hasText: 'ASU Coffee Ride' })
 			.evaluateAll((els) => els.map((el) => el.getAttribute('href')));

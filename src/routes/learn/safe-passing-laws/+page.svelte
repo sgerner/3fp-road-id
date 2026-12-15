@@ -460,7 +460,7 @@
 							placeholder="Try UT, NY, DC, Virginia, 4ft+, or 41-6a-706.5"
 							autocomplete="off"
 							spellcheck="false"
-							class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full scroll-mt-[calc(var(--app-header-height,5rem)+5rem)] border-0 bg-transparent px-3 py-2 text-sm font-semibold focus:ring-0 focus:outline-none sm:py-2.5 sm:text-base"
+							class="text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-h-11 w-full scroll-mt-[calc(var(--app-header-height,5rem)+5rem)] border-0 bg-transparent px-3 py-2 text-sm font-semibold focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:py-2.5 sm:text-base"
 						/>
 						{#if lawQuery}
 							<button

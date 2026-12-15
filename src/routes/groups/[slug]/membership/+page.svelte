@@ -2311,14 +2311,14 @@
 
 	<!-- Status Messages -->
 	{#if statusMessage}
-		<div class="status-banner success" in:fly={{ y: -20, duration: 300 }}>
+		<div class="status-banner success" role="status" in:fly={{ y: -20, duration: 300 }}>
 			<IconCheckCircle class="h-5 w-5" />
 			<span>{statusMessage}</span>
 		</div>
 	{/if}
 
 	{#if statusError}
-		<div class="status-banner error" in:fly={{ y: -20, duration: 300 }}>
+		<div class="status-banner error" role="alert" in:fly={{ y: -20, duration: 300 }}>
 			<IconAlertCircle class="h-5 w-5" />
 			<span>{statusError}</span>
 		</div>

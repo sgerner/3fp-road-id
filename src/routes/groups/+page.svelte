@@ -756,7 +756,7 @@
 			>
 				<input
 					type="text"
-					class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm pointer-coarse:min-h-11"
+					class="text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:text-sm pointer-coarse:min-h-11"
 					aria-label="Search groups"
 					bind:this={searchInputEl}
 					bind:value={q}
@@ -1048,7 +1048,7 @@
 		aria-labelledby="listings-heading"
 	>
 		{#if data.error}
-			<div class="bg-tertiary-500 text-surface-950 mb-8 px-5 py-4">
+			<div role="alert" class="bg-tertiary-500 text-surface-950 mb-8 px-5 py-4">
 				<p class="m-0 text-sm font-black uppercase">{data.error}</p>
 			</div>
 		{/if}

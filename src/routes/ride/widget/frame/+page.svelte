@@ -887,71 +887,70 @@
 						<li>No rides this month.</li>
 					{/each}
 				</ul>
-				<div class="calendar-table" role="grid" aria-label="Ride calendar">
-					<div class="calendar-grid days" role="row">
-						<div role="columnheader">Sun</div>
-						<div role="columnheader">Mon</div>
-						<div role="columnheader">Tue</div>
-						<div role="columnheader">Wed</div>
-						<div role="columnheader">Thu</div>
-						<div role="columnheader">Fri</div>
-						<div role="columnheader">Sat</div>
-					</div>
-					{#each calendarMatrix as week}
-						<div role="row" class="calendar-grid calendar-week">
-							{#each week as day}
-								{@const isToday = day.key === todayKey}
-								<div
-									role="gridcell"
-									aria-label={day.date.toLocaleDateString('en-US', {
+				<table class="calendar-table" aria-label="Ride calendar">
+					<thead>
+						<tr class="calendar-days">
+							<th scope="col">Sun</th>
+							<th scope="col">Mon</th>
+							<th scope="col">Tue</th>
+							<th scope="col">Wed</th>
+							<th scope="col">Thu</th>
+							<th scope="col">Fri</th>
+							<th scope="col">Sat</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each calendarMatrix as week}
+							<tr class="calendar-week">
+								{#each week as day}
+									{@const isToday = day.key === todayKey}
+									{@const fullDateLabel = day.date.toLocaleDateString('en-US', {
 										weekday: 'long',
 										month: 'long',
 										day: 'numeric',
 										year: 'numeric'
 									})}
-									class:out={!day.inMonth}
-									class:today={isToday}
-									class="day-cell"
-								>
-									<div class="day-number" class:today-num={isToday}>
-										{day.date.getDate()}
-									</div>
-									<div class="day-rides">
-										{#each day.items.slice(0, 2) as ride}
-											{@const c = difficultyColor(primaryDifficulty(ride))}
-											{@const cellTzBadge = rideTimezoneBadge(ride)}
-											<a
-												href={rideCalendarHref(ride)}
-												target="_blank"
-												rel="noopener noreferrer"
-												style={config.difficultyColors ? `border-left-color:${c}` : ''}
-											>
-												<strong class="day-ride-time">{formatRideShortTime(ride)}</strong>
-												{#if cellTzBadge}
-													<span class="cal-tz-badge">{cellTzBadge}</span>
-												{/if}
-												{rideTitle(ride)}
-											</a>
-										{/each}
-									</div>
-									{#if day.items.length > 2}
-										<button
-											class="more"
-											type="button"
-											aria-label={`Show ${day.items.length - 2} more rides on ${day.date.toLocaleDateString()}`}
-											onclick={(event) => openDayModal(day, event.currentTarget)}
-										>
-											+{day.items.length - 2} more
-										</button>
-									{/if}
-									{#if day.items.length === 1 && day.items.length <= 2}
-										<!-- spacer -->
-									{/if}
-								</div>
-							{/each}
-						</div>
-					{/each}
-				</div>
+									<td class:out={!day.inMonth} class:today={isToday} class="day-cell">
+										<div class="day-cell-inner">
+											<div class="day-number" class:today-num={isToday}>
+												<span aria-hidden="true">{day.date.getDate()}</span>
+												<span class="sr-only">{fullDateLabel}</span>
+											</div>
+											<div class="day-rides">
+												{#each day.items.slice(0, 2) as ride}
+													{@const c = difficultyColor(primaryDifficulty(ride))}
+													{@const cellTzBadge = rideTimezoneBadge(ride)}
+													<a
+														href={rideCalendarHref(ride)}
+														target="_blank"
+														rel="noopener noreferrer"
+														style={config.difficultyColors ? `border-left-color:${c}` : ''}
+													>
+														<strong class="day-ride-time">{formatRideShortTime(ride)}</strong>
+														{#if cellTzBadge}
+															<span class="cal-tz-badge">{cellTzBadge}</span>
+														{/if}
+														{rideTitle(ride)}
+													</a>
+												{/each}
+											</div>
+											{#if day.items.length > 2}
+												<button
+													class="more"
+													type="button"
+													aria-label={`Show ${day.items.length - 2} more rides on ${day.date.toLocaleDateString()}`}
+													onclick={(event) => openDayModal(day, event.currentTarget)}
+												>
+													+{day.items.length - 2} more
+												</button>
+											{/if}
+										</div>
+									</td>
+								{/each}
+							</tr>
+						{/each}
+					</tbody>
+				</table>
 			</div>
 		{:else}
 			<div class="map-wrap">
@@ -1756,10 +1755,11 @@
 		}
 	}
 
-	.calendar-table {
-		display: flex;
-		flex-direction: column;
-		gap: 0.28rem;
+	table.calendar-table {
+		width: 100%;
+		table-layout: fixed;
+		border-collapse: separate;
+		border-spacing: 0.28rem;
 	}
 	.calendar-head {
 		display: flex;
@@ -1821,12 +1821,7 @@
 		color: var(--widget-text);
 	}
 
-	.calendar-grid {
-		display: grid;
-		grid-template-columns: repeat(7, minmax(0, 1fr));
-		gap: 0.28rem;
-	}
-	.calendar-grid.days div {
+	table.calendar-table thead th {
 		font-size: 0.65rem;
 		font-weight: 700;
 		text-transform: uppercase;
@@ -1836,23 +1831,30 @@
 		padding: 0.18rem 0;
 	}
 
-	.day-cell {
-		height: 128px;
-		display: flex;
-		flex-direction: column;
+	td.day-cell {
+		padding: 0;
+		vertical-align: top;
+		text-align: left;
 		background: var(--widget-surface);
 		border: 1px solid var(--widget-line);
 		border-radius: 0.6rem;
-		padding: 0.35rem;
-		overflow: hidden;
 		transition: border-color 140ms;
 	}
-	.day-cell.today {
+	td.day-cell.today {
 		border-color: var(--widget-accent);
 		background: var(--widget-accent-soft);
 	}
-	.day-cell.out {
+	td.day-cell.out {
 		opacity: 0.4;
+	}
+	.day-cell-inner {
+		height: 128px;
+		box-sizing: border-box;
+		display: flex;
+		flex-direction: column;
+		padding: 0.35rem;
+		overflow: hidden;
+		min-width: 0;
 	}
 
 	.day-number {
@@ -1904,6 +1906,7 @@
 		line-height: 1;
 		border-radius: 0.3rem;
 		width: 100%;
+		flex-shrink: 0;
 		transition: background 130ms;
 	}
 	.more:hover {
@@ -2091,7 +2094,7 @@
 		.ride-card.has-image .ride-image {
 			display: none;
 		}
-		.day-cell {
+		.day-cell-inner {
 			height: 110px;
 		}
 	}
@@ -2100,10 +2103,10 @@
 		.widget-filters {
 			grid-template-columns: repeat(1, minmax(0, 1fr));
 		}
-		.calendar-grid {
-			gap: 0.18rem;
+		table.calendar-table {
+			border-spacing: 0.18rem;
 		}
-		.day-cell {
+		.day-cell-inner {
 			height: 96px;
 		}
 		.day-rides a {
