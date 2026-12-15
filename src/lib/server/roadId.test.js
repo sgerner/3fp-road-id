@@ -3224,6 +3224,123 @@ test('RoadIdResponderCard renders RFC 3966 global tel:+ links, domestic fallback
 	assert.match(publicCard.body, /href="tel:\+442079460958"/);
 });
 
+test('RoadIdResponderCard validates headingLevel prop and defaults to h2 with intact heading typography', async () => {
+	const cardSource = readSource('../components/RoadIdResponderCard.svelte');
+	const compiled = compile(cardSource, {
+		filename: 'RoadIdResponderCard.svelte',
+		generate: 'server'
+	});
+	const rewritten = compiled.js.code
+		.replace(
+			/from 'svelte\/internal\/server';/,
+			`from '${import.meta.resolve('svelte/internal/server')}';`
+		)
+		.replace(
+			/import IconPhone from '@lucide\/svelte\/icons\/phone';/,
+			'const IconPhone = () => {};'
+		)
+		.replace(
+			/from '#lib\/utils\/phone';/,
+			`from '${new URL('../utils/phone.js', import.meta.url).href}';`
+		)
+		.replace(
+			/from '#lib\/utils\/roadId';/,
+			`from '${new URL('../utils/roadId.js', import.meta.url).href}';`
+		);
+	const mod = await import(
+		`data:text/javascript;base64,${Buffer.from(rewritten, 'utf8').toString('base64')}`
+	);
+	const RoadIdResponderCard = mod.default;
+	const baseProps = {
+		code: '3feetpls',
+		profile: { full_name: 'Maya Chen', phone: '+14805550101', blood_type: 'O+' },
+		contacts: []
+	};
+
+	const defaultCard = renderSvelteComponent(RoadIdResponderCard, { props: baseProps });
+	assert.match(
+		defaultCard.body,
+		/<h2[^>]*class="[^"]*text-surface-50![^"]*text-lg[^"]*font-black[^"]*uppercase[^"]*sm:text-2xl[^"]*"[^>]*>\s*Emergency Information(?:<!---->)?\s*<\/h2>/
+	);
+	assert.match(
+		defaultCard.body,
+		/<h2[^>]*class="[^"]*text-surface-50![^"]*text-lg[^"]*font-black[^"]*uppercase[^"]*sm:text-2xl[^"]*"[^>]*>\s*Emergency Contacts(?:<!---->)?\s*<\/h2>/
+	);
+	assert.doesNotMatch(
+		defaultCard.body,
+		/<h3[^>]*>\s*Emergency (?:Information|Contacts)(?:<!---->)?\s*<\/h3>/
+	);
+
+	for (const level of ['h2', 'h3', 'h4']) {
+		const rendered = renderSvelteComponent(RoadIdResponderCard, {
+			props: { ...baseProps, headingLevel: level }
+		});
+		assert.match(
+			rendered.body,
+			new RegExp(`<${level}[^>]*>\\s*Emergency Information(?:<!---->)?\\s*</${level}>`)
+		);
+		assert.match(
+			rendered.body,
+			new RegExp(`<${level}[^>]*>\\s*Emergency Contacts(?:<!---->)?\\s*</${level}>`)
+		);
+	}
+
+	for (const invalidLevel of ['h1', 'h5', 'div', 'script', '', null]) {
+		const rendered = renderSvelteComponent(RoadIdResponderCard, {
+			props: { ...baseProps, headingLevel: invalidLevel }
+		});
+		assert.match(rendered.body, /<h2[^>]*>\s*Emergency Information(?:<!---->)?\s*<\/h2>/);
+		assert.match(rendered.body, /<h2[^>]*>\s*Emergency Contacts(?:<!---->)?\s*<\/h2>/);
+		if (invalidLevel) {
+			assert.doesNotMatch(
+				rendered.body,
+				new RegExp(
+					`<${invalidLevel}[^>]*>\\s*Emergency (?:Information|Contacts)(?:<!---->)?\\s*</${invalidLevel}>`
+				)
+			);
+		}
+	}
+});
+
+test('/roadid/[code] and /profile wire heading hierarchy, owner login disclosure + focus handoff, and polite confirmation live regions', () => {
+	const codePage = readSource('../../routes/roadid/[code]/+page.svelte');
+	const profilePage = readSource('../../routes/profile/+page.svelte');
+
+	// /roadid/[code] renders h1#roadid-heading above default-h2 RoadIdResponderCard
+	const h1Idx = codePage.indexOf('id="roadid-heading"');
+	const cardIdx = codePage.indexOf('<RoadIdResponderCard {profile} {code} />');
+	assert.ok(h1Idx >= 0 && cardIdx > h1Idx);
+
+	// /profile renders RoadIdResponderCard with headingLevel="h4" under <h3>Live Responder Preview</h3>
+	assert.match(
+		profilePage,
+		/<h3[^>]*>\s*Live Responder Preview\s*<\/h3>[\s\S]{0,600}<RoadIdResponderCard[\s\S]*?headingLevel="h4"[\s\S]*?\/>/
+	);
+
+	// Owner login toggle wires aria-expanded, conditional aria-controls, form id, and tick() focus handoff to #owner-email
+	assert.match(codePage, /import\s*\{\s*tick\s*\}\s*from\s*'svelte';/);
+	assert.match(
+		codePage,
+		/<button[\s\S]*?aria-expanded=\{showLogin\}[\s\S]*?aria-controls=\{showLogin \? 'owner-login-form' : undefined\}[\s\S]*?onclick=\{handleToggleOwnerLogin\}[\s\S]*?>\s*Owner\? Edit Emergency ID\s*<\/button>/
+	);
+	assert.match(
+		codePage,
+		/const handleToggleOwnerLogin = async \(\) => \{[\s\S]*?await tick\(\);[\s\S]*?ownerEmailInput\?\.focus\(\);[\s\S]*?\};/
+	);
+	assert.match(codePage, /<form[\s\S]*?id="owner-login-form"/);
+	assert.match(codePage, /<input[\s\S]*?bind:this=\{ownerEmailInput\}[\s\S]*?id="owner-email"/);
+
+	// Both submissionSuccess confirmation banners expose role="status" and aria-live="polite"
+	const successBanners = [
+		...codePage.matchAll(/\{:else if submissionSuccess\}\s*<div([\s\S]*?)>/g)
+	];
+	assert.equal(successBanners.length, 2);
+	for (const [, attrs] of successBanners) {
+		assert.match(attrs, /\brole="status"/);
+		assert.match(attrs, /\baria-live="polite"/);
+	}
+});
+
 test('lookupRoadIdCode returns HTTP 404 on PGRST116 and HTTP 503 on database or network errors without running lowercase fallback on DB failures', async () => {
 	// 1. PGRST116 missing row returns HTTP 404
 	let queriedCodes = [];
