@@ -772,7 +772,11 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(
 		deployGateStep[1],
-		/gh api "repos\/\$\{GH_REPO\}\/commits\/main" --jq '\.sha' \|\| true/
+		/gh api "repos\/\$\{GH_REPO\}\/commits\/main" --jq '\.sha'\)" \|\| main_sha=''/
+	);
+	assert.match(
+		deployGateStep[1],
+		/\[\[ "\$main_sha" =~ \^\[0-9a-f\]\{40\}\$ && "\$main_sha" != "\$COMMIT_SHA" \]\]/
 	);
 	const deployReleaseSh = readFileSync(
 		new URL('../../../ops/farin/deploy-release.sh', import.meta.url),
@@ -1468,7 +1472,7 @@ fi
 	}
 });
 
-test('attest-release head_check and deploy_gate skip superseded main pushes and default to deploy on transient API errors', () => {
+test('CI main-tip gates skip superseded main pushes and default to deploy on transient API errors and malformed responses', () => {
 	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
 	const jobsYaml = ciYaml.slice(ciYaml.indexOf('\njobs:\n') + '\njobs:\n'.length);
 	const attestMatch = jobsYaml.match(/^ {2}attest-release:\n((?: {4}.*\n|\n)*)/m);
@@ -1493,6 +1497,18 @@ test('attest-release head_check and deploy_gate skip superseded main pushes and 
 		.map((line) => line.replace(/^ {10}/, ''))
 		.join('\n');
 
+	const deployMatch = jobsYaml.match(/^ {2}deploy-farin:\n((?: {4}.*\n|\n)*)/m);
+	assert.ok(deployMatch, 'Expected deploy-farin job in .github/workflows/ci.yml');
+	const deployYaml = deployMatch[1];
+	const deployHeadCheckMatch = deployYaml.match(
+		/- name: Check whether main has moved ahead\n {8}id: head_check\n {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {10}GH_REPO: \$\{\{ github\.repository \}\}\n {10}COMMIT_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(deployHeadCheckMatch, 'Expected head_check step in deploy-farin');
+	const deployHeadCheckScript = deployHeadCheckMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
 	const tempRoot = mkdtempSync(join(tmpdir(), 'farin-attest-gate-test-'));
 	try {
 		const binDir = join(tempRoot, 'bin');
@@ -1506,7 +1522,12 @@ if [[ "$#" -ne 4 || "$1" != 'api' || "$2" != "repos/\${GH_REPO}/commits/main" ||
 	exit 2
 fi
 if [[ "\${MOCK_GH_EXIT:-0}" -ne 0 ]]; then
-	printf 'HTTP 502 Bad Gateway\\n' >&2
+	if [[ "\${MOCK_GH_FAILURE_FORMAT:-json}" == 'bare' ]]; then
+		printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
+	else
+		printf '{"sha":"%s"}\\n' "\${MOCK_MAIN_SHA:-}"
+	fi
+	printf 'gh: HTTP 502 Bad Gateway\\n' >&2
 	exit "\${MOCK_GH_EXIT}"
 fi
 printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
@@ -1539,8 +1560,9 @@ printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
 
 		const newerSha = 'ffffffffffffffffffffffffffffffffffffffff';
 		for (const [label, script] of [
-			['head_check', headCheckScript],
-			['deploy_gate', deployGateScript]
+			['attest head_check', headCheckScript],
+			['attest deploy_gate', deployGateScript],
+			['deploy-farin head_check', deployHeadCheckScript]
 		]) {
 			const tipMatch = runGateStep(script, { MOCK_MAIN_SHA: sampleSha });
 			assert.equal(tipMatch.res.status, 0, `${label} tip match: ${tipMatch.res.stderr}`);
@@ -1551,9 +1573,43 @@ printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
 			assert.equal(superseded.output, 'should_deploy=false\n');
 			assert.match(superseded.res.stdout, new RegExp(`main moved to ${newerSha}`));
 
-			const apiFailure = runGateStep(script, { MOCK_GH_EXIT: '1' });
+			const apiFailure = runGateStep(script, { MOCK_GH_EXIT: '1', MOCK_MAIN_SHA: newerSha });
 			assert.equal(apiFailure.res.status, 0, `${label} api failure: ${apiFailure.res.stderr}`);
 			assert.equal(apiFailure.output, 'should_deploy=true\n');
+
+			// Nonzero gh that still writes a bare different SHA to stdout must not skip either.
+			const apiFailureBareSha = runGateStep(script, {
+				MOCK_GH_EXIT: '1',
+				MOCK_GH_FAILURE_FORMAT: 'bare',
+				MOCK_MAIN_SHA: newerSha
+			});
+			assert.equal(
+				apiFailureBareSha.res.status,
+				0,
+				`${label} api failure bare sha: ${apiFailureBareSha.res.stderr}`
+			);
+			assert.equal(apiFailureBareSha.output, 'should_deploy=true\n');
+
+			for (const malformedSha of [
+				'null',
+				newerSha.toUpperCase(),
+				newerSha.slice(0, 39),
+				`${newerSha}f`,
+				'g'.repeat(40),
+				`{"sha":"${newerSha}"}`
+			]) {
+				const malformed = runGateStep(script, { MOCK_MAIN_SHA: malformedSha });
+				assert.equal(
+					malformed.res.status,
+					0,
+					`${label} malformed ${malformedSha}: ${malformed.res.stderr}`
+				);
+				assert.equal(
+					malformed.output,
+					'should_deploy=true\n',
+					`${label} malformed ${malformedSha}`
+				);
+			}
 		}
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });

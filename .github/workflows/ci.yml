@@ -576,8 +576,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha' || true)"
-          if [ -n "$main_sha" ] && [ "$main_sha" != "$COMMIT_SHA" ]; then
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')" || main_sha=''
+          if [[ "$main_sha" =~ ^[0-9a-f]{40}$ && "$main_sha" != "$COMMIT_SHA" ]]; then
             printf 'main moved to %s; skipping superseded attestation and deploy for %s.\n' "$main_sha" "$COMMIT_SHA"
             printf 'should_deploy=false\n' >> "$GITHUB_OUTPUT"
           else
@@ -666,8 +666,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha' || true)"
-          if [ -n "$main_sha" ] && [ "$main_sha" != "$COMMIT_SHA" ]; then
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')" || main_sha=''
+          if [[ "$main_sha" =~ ^[0-9a-f]{40}$ && "$main_sha" != "$COMMIT_SHA" ]]; then
             printf 'main moved to %s during attestation; skipping superseded deploy for %s.\n' "$main_sha" "$COMMIT_SHA"
             printf 'should_deploy=false\n' >> "$GITHUB_OUTPUT"
           else
@@ -696,8 +696,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha' || true)"
-          if [ -n "$main_sha" ] && [ "$main_sha" != "$COMMIT_SHA" ]; then
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')" || main_sha=''
+          if [[ "$main_sha" =~ ^[0-9a-f]{40}$ && "$main_sha" != "$COMMIT_SHA" ]]; then
             printf 'main moved to %s; skipping superseded deploy for %s.\n' "$main_sha" "$COMMIT_SHA"
             printf 'should_deploy=false\n' >> "$GITHUB_OUTPUT"
           else
