@@ -702,13 +702,37 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.match(
 		attestSection,
-		/^ {4}outputs:\n {6}manifest_sha256: \$\{\{ steps\.manifest\.outputs\.manifest_sha256 \}\}\n {6}manifest_bundle: \$\{\{ steps\.bundle\.outputs\.manifest_bundle \}\}\s*$/m
+		/^ {4}outputs:\n {6}manifest_sha256: \$\{\{ steps\.manifest\.outputs\.manifest_sha256 \}\}\n {6}manifest_bundle: \$\{\{ steps\.bundle\.outputs\.manifest_bundle \}\}\n {6}should_deploy: \$\{\{ steps\.head_check\.outputs\.should_deploy == 'true' && steps\.deploy_gate\.outputs\.should_deploy == 'true' \}\}\s*$/m
+	);
+	assert.match(
+		attestSection,
+		/^ {4}steps:\n {6}- name: Check whether main has moved ahead\n {8}id: head_check\n/m,
+		'Expected attest-release to run head_check as its first step before checkout'
+	);
+	assert.match(
+		attestSection,
+		/- uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n {8}with:\n {10}persist-credentials: false\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n/
+	);
+	assert.match(
+		attestSection,
+		/- uses: actions\/setup-node@[0-9a-f]{40}[^\n]*\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n/
+	);
+	assert.match(
+		attestSection,
+		/- name: Build canonical Farin release manifest\n {8}id: manifest\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n/
 	);
 	assert.match(
 		attestSection,
 		/node scripts\/build-farin-release-manifest\.mjs --commit "\$DEPLOY_SHA" --output "\$manifest_file" --print-sha256/
 	);
-	assert.match(attestSection, /uses: actions\/attest-build-provenance@[0-9a-f]{40}\b/);
+	assert.match(
+		attestSection,
+		/- name: Attest Farin release manifest\n {8}id: provenance\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n {8}uses: actions\/attest-build-provenance@[0-9a-f]{40}\b/
+	);
+	assert.match(
+		attestSection,
+		/- name: Prepare signed bundle for Farin\n {8}id: bundle\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n/
+	);
 	assert.doesNotMatch(attestSection, /\bsecrets\./);
 
 	// CI re-runs the gatekeeper's real `gh attestation verify` so stub-vs-real drift fails on main.
@@ -717,10 +741,11 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	);
 	assert.ok(realVerifyStep, 'Expected real gh attestation verify step in attest-release');
 	const realVerifyYaml = realVerifyStep[1];
+	assert.match(realVerifyYaml, /^ {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\s*$/m);
 	assert.match(realVerifyYaml, /min_gh_version='2\.106\.1'/);
 	assert.match(
 		attestSection,
-		/- name: Install pinned GitHub CLI\n {8}env:\n {10}GH_VERSION: 2\.106\.1\n {10}GH_SHA256: [0-9a-f]{64}\n/
+		/- name: Install pinned GitHub CLI\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n {8}env:\n {10}GH_VERSION: 2\.106\.1\n {10}GH_SHA256: [0-9a-f]{64}\n/
 	);
 	assert.match(attestSection, /sha256sum --check --strict -/);
 	assert.match(realVerifyYaml, /mktemp --suffix=\.json/);
@@ -735,6 +760,23 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 	assert.match(
 		realVerifyYaml,
 		/gh attestation verify "\$MANIFEST_PATH" \\\n\s+--bundle "\$manifest_bundle_file" \\\n\s+--repo sgerner\/3fp-road-id \\\n\s+--signer-workflow sgerner\/3fp-road-id\/\.github\/workflows\/ci\.yml \\\n\s+--source-ref refs\/heads\/main \\\n\s+--source-digest "\$DEPLOY_SHA"/
+	);
+	const deployGateStep = attestSection.match(
+		/- name: Confirm main has not moved ahead before deploy\n {8}id: deploy_gate\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n((?: {8}.*\n|\n)+)/
+	);
+	assert.ok(deployGateStep, 'Expected deploy_gate step in attest-release');
+	assert.ok(
+		attestSection.indexOf('id: deploy_gate') >
+			attestSection.indexOf('Verify release attestation with the real GitHub CLI'),
+		'Expected deploy_gate to run after attestation verification'
+	);
+	assert.match(
+		deployGateStep[1],
+		/gh api "repos\/\$\{GH_REPO\}\/commits\/main" --jq '\.sha'\)" \|\| main_sha=''/
+	);
+	assert.match(
+		deployGateStep[1],
+		/\[\[ "\$main_sha" =~ \^\[0-9a-f\]\{40\}\$ && "\$main_sha" != "\$COMMIT_SHA" \]\]/
 	);
 	const deployReleaseSh = readFileSync(
 		new URL('../../../ops/farin/deploy-release.sh', import.meta.url),
@@ -756,7 +798,7 @@ test('CI workflow triggers only on pull_request and main pushes and pins deploy-
 
 	assert.match(
 		deploySection,
-		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m
+		/^\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && needs\.attest-release\.outputs\.should_deploy == 'true'\s*$/m
 	);
 	assert.match(deploySection, /^\s+needs: \[verify, build, tests, attest-release\]\s*$/m);
 	assert.match(deploySection, /^\s+timeout-minutes: 35\s*$/m);
@@ -1425,6 +1467,150 @@ fi
 		assert.equal(staleRun.outputText, '');
 		assert.match(staleRun.deployRes.stdout, /::error title=Stale Farin gatekeeper::/);
 		assert.match(staleRun.deployRes.stdout, /install-deployer\.sh --refresh-script/);
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+test('CI main-tip gates skip superseded main pushes and default to deploy on transient API errors and malformed responses', () => {
+	const ciYaml = readFileSync(ciWorkflowPath, 'utf8');
+	const jobsYaml = ciYaml.slice(ciYaml.indexOf('\njobs:\n') + '\njobs:\n'.length);
+	const attestMatch = jobsYaml.match(/^ {2}attest-release:\n((?: {4}.*\n|\n)*)/m);
+	assert.ok(attestMatch, 'Expected attest-release job in .github/workflows/ci.yml');
+	const attestYaml = attestMatch[1];
+
+	const headCheckMatch = attestYaml.match(
+		/- name: Check whether main has moved ahead\n {8}id: head_check\n {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {10}GH_REPO: \$\{\{ github\.repository \}\}\n {10}COMMIT_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(headCheckMatch, 'Expected head_check step in attest-release');
+	const headCheckScript = headCheckMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	const deployGateMatch = attestYaml.match(
+		/- name: Confirm main has not moved ahead before deploy\n {8}id: deploy_gate\n {8}if: steps\.head_check\.outputs\.should_deploy == 'true'\n {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {10}GH_REPO: \$\{\{ github\.repository \}\}\n {10}COMMIT_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(deployGateMatch, 'Expected deploy_gate step in attest-release');
+	const deployGateScript = deployGateMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	const deployMatch = jobsYaml.match(/^ {2}deploy-farin:\n((?: {4}.*\n|\n)*)/m);
+	assert.ok(deployMatch, 'Expected deploy-farin job in .github/workflows/ci.yml');
+	const deployYaml = deployMatch[1];
+	const deployHeadCheckMatch = deployYaml.match(
+		/- name: Check whether main has moved ahead\n {8}id: head_check\n {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {10}GH_REPO: \$\{\{ github\.repository \}\}\n {10}COMMIT_SHA: \$\{\{ github\.sha \}\}\n {8}run: \|\n((?: {10}.*\n)+)/
+	);
+	assert.ok(deployHeadCheckMatch, 'Expected head_check step in deploy-farin');
+	const deployHeadCheckScript = deployHeadCheckMatch[1]
+		.split('\n')
+		.map((line) => line.replace(/^ {10}/, ''))
+		.join('\n');
+
+	const tempRoot = mkdtempSync(join(tmpdir(), 'farin-attest-gate-test-'));
+	try {
+		const binDir = join(tempRoot, 'bin');
+		mkdirSync(binDir, { recursive: true });
+		writeFileSync(
+			join(binDir, 'gh'),
+			`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$#" -ne 4 || "$1" != 'api' || "$2" != "repos/\${GH_REPO}/commits/main" || "$3" != '--jq' || "$4" != '.sha' ]]; then
+	printf 'Unexpected gh invocation: %s\\n' "$*" >&2
+	exit 2
+fi
+if [[ "\${MOCK_GH_EXIT:-0}" -ne 0 ]]; then
+	if [[ "\${MOCK_GH_FAILURE_FORMAT:-json}" == 'bare' ]]; then
+		printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
+	else
+		printf '{"sha":"%s"}\\n' "\${MOCK_MAIN_SHA:-}"
+	fi
+	printf 'gh: HTTP 502 Bad Gateway\\n' >&2
+	exit "\${MOCK_GH_EXIT}"
+fi
+printf '%s\\n' "\${MOCK_MAIN_SHA:-}"
+`,
+			{ mode: 0o755 }
+		);
+
+		/**
+		 * @param {string} script
+		 * @param {Record<string, string>} extraEnv
+		 */
+		const runGateStep = (script, extraEnv) => {
+			const githubOutput = join(tempRoot, `github-output-${Date.now()}-${Math.random()}.txt`);
+			writeFileSync(githubOutput, '');
+			const res = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+				cwd: tempRoot,
+				env: {
+					...withoutCiEventEnv(),
+					PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+					GITHUB_OUTPUT: githubOutput,
+					GH_TOKEN: 'test-token',
+					GH_REPO: 'sgerner/3fp-road-id',
+					COMMIT_SHA: sampleSha,
+					...extraEnv
+				},
+				encoding: 'utf8'
+			});
+			return { res, output: readFileSync(githubOutput, 'utf8') };
+		};
+
+		const newerSha = 'ffffffffffffffffffffffffffffffffffffffff';
+		for (const [label, script] of [
+			['attest head_check', headCheckScript],
+			['attest deploy_gate', deployGateScript],
+			['deploy-farin head_check', deployHeadCheckScript]
+		]) {
+			const tipMatch = runGateStep(script, { MOCK_MAIN_SHA: sampleSha });
+			assert.equal(tipMatch.res.status, 0, `${label} tip match: ${tipMatch.res.stderr}`);
+			assert.equal(tipMatch.output, 'should_deploy=true\n');
+
+			const superseded = runGateStep(script, { MOCK_MAIN_SHA: newerSha });
+			assert.equal(superseded.res.status, 0, `${label} superseded: ${superseded.res.stderr}`);
+			assert.equal(superseded.output, 'should_deploy=false\n');
+			assert.match(superseded.res.stdout, new RegExp(`main moved to ${newerSha}`));
+
+			const apiFailure = runGateStep(script, { MOCK_GH_EXIT: '1', MOCK_MAIN_SHA: newerSha });
+			assert.equal(apiFailure.res.status, 0, `${label} api failure: ${apiFailure.res.stderr}`);
+			assert.equal(apiFailure.output, 'should_deploy=true\n');
+
+			// Nonzero gh that still writes a bare different SHA to stdout must not skip either.
+			const apiFailureBareSha = runGateStep(script, {
+				MOCK_GH_EXIT: '1',
+				MOCK_GH_FAILURE_FORMAT: 'bare',
+				MOCK_MAIN_SHA: newerSha
+			});
+			assert.equal(
+				apiFailureBareSha.res.status,
+				0,
+				`${label} api failure bare sha: ${apiFailureBareSha.res.stderr}`
+			);
+			assert.equal(apiFailureBareSha.output, 'should_deploy=true\n');
+
+			for (const malformedSha of [
+				'null',
+				newerSha.toUpperCase(),
+				newerSha.slice(0, 39),
+				`${newerSha}f`,
+				'g'.repeat(40),
+				`{"sha":"${newerSha}"}`
+			]) {
+				const malformed = runGateStep(script, { MOCK_MAIN_SHA: malformedSha });
+				assert.equal(
+					malformed.res.status,
+					0,
+					`${label} malformed ${malformedSha}: ${malformed.res.stderr}`
+				);
+				assert.equal(
+					malformed.output,
+					'should_deploy=true\n',
+					`${label} malformed ${malformedSha}`
+				);
+			}
+		}
 	} finally {
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
