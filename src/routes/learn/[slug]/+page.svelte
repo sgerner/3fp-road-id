@@ -902,18 +902,35 @@
 								};
 							}}
 						>
+							<label
+								class="text-surface-50 text-xs font-black tracking-[0.18em] uppercase"
+								for="learn-comment-body"
+							>
+								Add a comment
+							</label>
 							<textarea
+								id="learn-comment-body"
 								class="border-surface-50 bg-surface-950 text-surface-50 placeholder:text-surface-300 focus:border-primary-500 focus-visible:outline-primary-500 min-h-32 w-full border-2 p-4 text-sm focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 								name="bodyMarkdown"
 								placeholder="Share context, corrections, follow-up questions, or examples from your city."
+								aria-invalid={form?.commentError ? 'true' : undefined}
+								aria-describedby={form?.commentError ? 'learn-comment-error' : undefined}
 							></textarea>
 							{#if form?.commentError}
-								<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">
+								<p
+									id="learn-comment-error"
+									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold"
+									role="alert"
+								>
 									{form.commentError}
 								</p>
 							{/if}
 							{#if form?.commentSuccess}
-								<p class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold">
+								<p
+									class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold"
+									role="status"
+									aria-live="polite"
+								>
 									Comment added.
 								</p>
 							{/if}

@@ -474,6 +474,30 @@ describe('Learn category empty states and article Discussion sign-in', () => {
 			false,
 			'Discussion stays closed by default without form feedback or #discussion hash'
 		);
+
+		const commentLabel = findElements(
+			commentForm,
+			(el) => el.name === 'label' && el.attribs?.for === 'learn-comment-body'
+		)[0];
+		assert.ok(commentLabel, 'renders explicit <label for="learn-comment-body">');
+		assert.match(normalizedText(commentLabel), /comment/i);
+
+		const commentTextarea = findElements(
+			commentForm,
+			(el) => el.name === 'textarea' && el.attribs?.name === 'bodyMarkdown'
+		)[0];
+		assert.ok(commentTextarea, 'renders bodyMarkdown textarea');
+		assert.equal(commentTextarea.attribs?.id, 'learn-comment-body');
+		assert.equal(
+			Object.hasOwn(commentTextarea.attribs, 'aria-invalid'),
+			false,
+			'omits aria-invalid when form?.commentError is falsy'
+		);
+		assert.equal(
+			Object.hasOwn(commentTextarea.attribs, 'aria-describedby'),
+			false,
+			'omits aria-describedby when form?.commentError is falsy'
+		);
 	});
 
 	test('Discussion panel opens on SSR form feedback, rotates chevron, attaches use:enhance, and labels revision links accurately', async () => {
@@ -504,6 +528,23 @@ describe('Learn category empty states and article Discussion sign-in', () => {
 		assert.match(errorDetails.attribs?.class ?? '', /\bgroup\b/);
 		assert.match(normalizedText(errorDetails), /Comment text is required\./);
 
+		const errorTextarea = findElements(
+			errorDetails,
+			(el) => el.name === 'textarea' && el.attribs?.name === 'bodyMarkdown'
+		)[0];
+		assert.ok(errorTextarea, 'renders bodyMarkdown textarea on commentError');
+		assert.equal(errorTextarea.attribs?.id, 'learn-comment-body');
+		assert.equal(errorTextarea.attribs?.['aria-invalid'], 'true');
+		assert.equal(errorTextarea.attribs?.['aria-describedby'], 'learn-comment-error');
+
+		const errorBanner = findElements(
+			errorDetails,
+			(el) => el.name === 'p' && el.attribs?.id === 'learn-comment-error'
+		)[0];
+		assert.ok(errorBanner, 'renders error paragraph with id="learn-comment-error"');
+		assert.equal(errorBanner.attribs?.role, 'alert');
+		assert.match(normalizedText(errorBanner), /Comment text is required\./);
+
 		const summaryEl = findElements(errorDetails, (el) => el.name === 'summary')[0];
 		assert.ok(summaryEl, 'renders Discussion <summary>');
 		const summarySvgs = findElements(summaryEl, (el) => el.name === 'svg');
@@ -531,6 +572,30 @@ describe('Learn category empty states and article Discussion sign-in', () => {
 			'opens <details id="discussion"> on commentSuccess'
 		);
 		assert.match(normalizedText(successDetails), /Comment added\./);
+
+		const successTextarea = findElements(
+			successDetails,
+			(el) => el.name === 'textarea' && el.attribs?.name === 'bodyMarkdown'
+		)[0];
+		assert.ok(successTextarea, 'renders bodyMarkdown textarea on commentSuccess');
+		assert.equal(
+			Object.hasOwn(successTextarea.attribs, 'aria-invalid'),
+			false,
+			'omits aria-invalid on commentSuccess'
+		);
+		assert.equal(
+			Object.hasOwn(successTextarea.attribs, 'aria-describedby'),
+			false,
+			'omits aria-describedby on commentSuccess'
+		);
+
+		const successBanner = findElements(
+			successDetails,
+			(el) => el.name === 'p' && /Comment added\./.test(normalizedText(el))
+		)[0];
+		assert.ok(successBanner, 'renders success paragraph on commentSuccess');
+		assert.equal(successBanner.attribs?.role, 'status');
+		assert.equal(successBanner.attribs?.['aria-live'], 'polite');
 
 		setTestUrl('https://3fp.org/learn/ride-leadership#discussion');
 		const hashHtml = render(ArticlePage, {
@@ -564,5 +629,62 @@ describe('Learn category empty states and article Discussion sign-in', () => {
 			articleSource,
 			/href=\{`\/learn\/\$\{data\.article\.slug\}\/edit\?fromRevision=\$\{revision\.id\}`\}[\s\S]*?Open this revision in editor/
 		);
+	});
+
+	test('category subcategory form renders role="alert" on form?.error without binding aria-invalid to name input', async () => {
+		const CategoryPage = (await ssrLoad('/src/routes/learn/category/[slug]/+page.svelte')).default;
+		setTestUrl('https://3fp.org/learn/category/policies');
+
+		const html = render(CategoryPage, {
+			props: {
+				data: buildCategoryData({
+					canEdit: true,
+					currentUser: { id: 'editor-1' }
+				}),
+				form: { error: 'Subcategory name is required.' }
+			}
+		}).body;
+		const doc = parseDocument(html);
+
+		const subcategoryForm = findElements(
+			doc,
+			(el) => el.name === 'form' && el.attribs?.action === '?/createSubcategory'
+		)[0];
+		assert.ok(subcategoryForm, 'renders ?/createSubcategory form for editors');
+
+		const nameInput = findElements(
+			subcategoryForm,
+			(el) => el.name === 'input' && el.attribs?.name === 'name'
+		)[0];
+		assert.ok(nameInput, 'renders subcategory name input');
+		assert.equal(nameInput.attribs?.['aria-label'], 'New subcategory name');
+		assert.equal(
+			Object.hasOwn(nameInput.attribs, 'aria-invalid'),
+			false,
+			'does not bind aria-invalid on shared category form?.error'
+		);
+
+		const subcategoryDetails = findElements(
+			doc,
+			(el) =>
+				el.name === 'details' &&
+				findElements(
+					el,
+					(child) => child.name === 'form' && child.attribs?.action === '?/createSubcategory'
+				).length > 0
+		)[0];
+		assert.ok(subcategoryDetails, 'renders Add subcategory <details>');
+		assert.equal(
+			Object.hasOwn(subcategoryDetails.attribs, 'open'),
+			true,
+			'opens Add subcategory <details> when form?.error is present'
+		);
+
+		const errorBanner = findElements(
+			subcategoryDetails,
+			(el) => el.name === 'p' && /Subcategory name is required\./.test(normalizedText(el))
+		)[0];
+		assert.ok(errorBanner, 'renders category form?.error banner');
+		assert.equal(errorBanner.attribs?.role, 'alert');
 	});
 });

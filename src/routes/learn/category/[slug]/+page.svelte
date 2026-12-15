@@ -875,7 +875,10 @@
 								</button>
 							</form>
 							{#if form?.error}
-								<p class="bg-tertiary-500 text-surface-950 m-0 mt-2 px-3 py-2 text-xs font-bold">
+								<p
+									class="bg-tertiary-500 text-surface-950 m-0 mt-2 px-3 py-2 text-xs font-bold"
+									role="alert"
+								>
 									{form.error}
 								</p>
 							{/if}
