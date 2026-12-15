@@ -1174,6 +1174,7 @@
 
 			{#if form?.error}
 				<div
+					role="alert"
 					class="bg-tertiary-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-5 sm:px-10 lg:px-14"
 				>
 					<p class="m-0 text-sm font-black uppercase">{form.error}</p>

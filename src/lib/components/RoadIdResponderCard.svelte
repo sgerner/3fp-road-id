@@ -3,7 +3,18 @@
 	import { formatPhoneNumber, formatTelHref } from '#lib/utils/phone';
 	import { normalizeMedicationItem, splitCommaItems } from '#lib/utils/roadId';
 
-	let { profile = null, contacts = null, code = '', preview = false, dirty = false } = $props();
+	const ALLOWED_HEADING_LEVELS = new Set(['h2', 'h3', 'h4']);
+
+	let {
+		profile = null,
+		contacts = null,
+		code = '',
+		preview = false,
+		dirty = false,
+		headingLevel = 'h2'
+	} = $props();
+
+	const headingTag = $derived(ALLOWED_HEADING_LEVELS.has(headingLevel) ? headingLevel : 'h2');
 
 	const fullName = $derived(String(profile?.full_name ?? '').trim());
 	const rawPhone = $derived(String(profile?.phone ?? '').trim());
@@ -70,11 +81,12 @@
 			: 'grid grid-cols-1 gap-4 @[48rem]:grid-cols-2 @[48rem]:gap-12'}
 	>
 		<div class="flex min-w-0 flex-col gap-1.5 sm:gap-5">
-			<h3
+			<svelte:element
+				this={headingTag}
 				class="text-surface-50! m-0 min-w-0 text-lg font-black wrap-anywhere uppercase sm:text-2xl"
 			>
 				Emergency Information
-			</h3>
+			</svelte:element>
 			<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
 				<div
 					class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-1.5 sm:items-center sm:py-3.5"
@@ -154,11 +166,12 @@
 		</div>
 
 		<div class="flex min-w-0 flex-col gap-1.5 sm:gap-5">
-			<h3
+			<svelte:element
+				this={headingTag}
 				class="text-surface-50! m-0 min-w-0 text-lg font-black wrap-anywhere uppercase sm:text-2xl"
 			>
 				Emergency Contacts
-			</h3>
+			</svelte:element>
 			<div class="border-surface-50 border-t-2 pt-1.5 sm:pt-3">
 				{#if visibleContacts.length}
 					<ul class="divide-surface-800 m-0 list-none divide-y p-0">

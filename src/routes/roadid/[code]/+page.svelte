@@ -1,4 +1,5 @@
 <script>
+	import { tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { Tabs } from '@skeletonlabs/skeleton-svelte';
@@ -44,8 +45,21 @@
 	let claimTurnstile = $state(null);
 	/** @type {any} */
 	let ownerLoginTurnstile = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let ownerEmailInput = $state(null);
 
 	let emailIsValid = $derived(isValidRoadIdEmail(newProfile.email));
+
+	const handleToggleOwnerLogin = async () => {
+		const nextShowLogin = !showLogin;
+		showLogin = nextShowLogin;
+		if (nextShowLogin) {
+			await tick();
+			if (showLogin) {
+				ownerEmailInput?.focus();
+			}
+		}
+	};
 
 	const handleRetryLookup = async () => {
 		if (retryingLookup) return;
@@ -204,7 +218,12 @@
 						</a>
 					</div>
 				{:else if submissionSuccess}
-					<div class="bg-primary-500 text-surface-950 flex flex-col gap-3 p-8" transition:slide>
+					<div
+						class="bg-primary-500 text-surface-950 flex flex-col gap-3 p-8"
+						role="status"
+						aria-live="polite"
+						transition:slide
+					>
 						<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">Magic Link Sent</p>
 						<h2 class="text-surface-950! m-0 text-3xl font-black uppercase italic">
 							Check Your Email
@@ -486,7 +505,12 @@
 											</a>
 										</div>
 									{:else if submissionSuccess}
-										<div class="bg-primary-500 text-surface-950 p-6" transition:slide>
+										<div
+											class="bg-primary-500 text-surface-950 p-6"
+											role="status"
+											aria-live="polite"
+											transition:slide
+										>
 											<h2 class="text-surface-950! m-0 text-2xl font-black uppercase italic">
 												Check Your Email
 											</h2>
@@ -500,13 +524,16 @@
 									{:else}
 										<button
 											type="button"
+											aria-expanded={showLogin}
+											aria-controls={showLogin ? 'owner-login-form' : undefined}
 											class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-6 py-3 text-sm font-black uppercase transition"
-											onclick={() => (showLogin = !showLogin)}
+											onclick={handleToggleOwnerLogin}
 										>
 											Owner? Edit Emergency ID
 										</button>
 										{#if showLogin}
 											<form
+												id="owner-login-form"
 												class="mt-6 flex w-full max-w-md flex-col gap-4"
 												onsubmit={(e) => handleSubmit(e, ownerLoginTurnstile)}
 												transition:slide
@@ -528,6 +555,7 @@
 														Email
 													</label>
 													<input
+														bind:this={ownerEmailInput}
 														type="email"
 														id="owner-email"
 														autocomplete="email"
