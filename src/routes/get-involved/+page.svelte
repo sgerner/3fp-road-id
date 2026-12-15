@@ -543,7 +543,7 @@
 									name="fullName"
 									type="text"
 									required
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 									bind:value={fullName}
 								/>
 							</div>
@@ -559,7 +559,7 @@
 									name="email"
 									type="email"
 									required
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 									bind:value={email}
 								/>
 							</div>
@@ -576,7 +576,7 @@
 								id="phone"
 								name="phone"
 								type="tel"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 								bind:value={phone}
 							/>
 						</div>
@@ -591,7 +591,7 @@
 							<textarea
 								id="message"
 								name="message"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 								rows="3"
 								placeholder="Tell us a bit about yourself, your availability, or anything else..."
 								bind:value={message}></textarea>
@@ -615,6 +615,8 @@
 						{/if}
 						{#if form?.interestSuccess}
 							<div
+								role="status"
+								aria-live="polite"
 								class="border-primary-500 bg-surface-900 text-surface-50 flex items-center gap-2 border-l-4 px-4 py-3 text-sm font-bold"
 								in:slide
 							>
@@ -667,12 +669,16 @@
 				</div>
 
 				{#if form?.createOpportunityError}
-					<div class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
+					<div role="alert" class="bg-tertiary-500 text-surface-950 px-4 py-3 text-sm font-bold">
 						{form.createOpportunityError}
 					</div>
 				{/if}
 				{#if form?.createOpportunitySuccess}
-					<div class="bg-primary-500 text-surface-950 px-4 py-3 text-sm font-bold">
+					<div
+						role="status"
+						aria-live="polite"
+						class="bg-primary-500 text-surface-950 px-4 py-3 text-sm font-bold"
+					>
 						{form.createOpportunitySuccess}
 					</div>
 				{/if}
@@ -685,7 +691,7 @@
 							name="title"
 							type="text"
 							required
-							class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+							class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 							value={form?.createValues?.title ?? ''}
 						/>
 					</div>
@@ -697,7 +703,7 @@
 							id="description"
 							name="description"
 							rows="3"
-							class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base focus:outline-none"
+							class="border-surface-50 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2"
 							>{form?.createValues?.description ?? ''}</textarea
 						>
 					</div>
