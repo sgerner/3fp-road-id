@@ -552,11 +552,16 @@ test('/volunteer/shifts renders signed-out review and login banners with returnT
 	assert.equal(shift41Buttons.includes('Cancel'), true);
 
 	// Shift 42 has canConfirm=true and canReschedule=true -> Confirm and Reschedule rendered
-	const shift42Buttons = findTags(shift42, (el) => el.name === 'button').map(getText);
-	assert.equal(shift42Buttons.includes('Confirm'), true);
+	const shift42Buttons = findTags(shift42, (el) => el.name === 'button');
+	const shift42ButtonLabels = shift42Buttons.map(getText);
+	assert.equal(shift42ButtonLabels.includes('Confirm'), true);
+	const rescheduleButton = shift42Buttons.find((btn) => getText(btn).includes('Reschedule'));
+	assert.ok(rescheduleButton, 'Expected Reschedule disclosure button on shift 42');
+	assert.equal(rescheduleButton.attribs['aria-expanded'], 'false');
 	assert.equal(
-		shift42Buttons.some((label) => label.includes('Reschedule')),
-		true
+		rescheduleButton.attribs['aria-controls'],
+		'reschedule-form-42',
+		'Expected Reschedule button aria-controls to target reschedule-form-42'
 	);
 
 	// Cancel form exists only inside the native <dialog>, not directly inside shift rows
@@ -578,6 +583,31 @@ test('/volunteer/shifts renders signed-out review and login banners with returnT
 	);
 	assert.equal(dialogCancelForms.length, 1, 'Expected ?/cancel form inside confirmation <dialog>');
 
+	// Submission error banner renders with role="alert"
+	const { body: errorBody } = renderComponent(VolunteerShiftsPage, {
+		data: {
+			user: { id: 'u-1', email: 'alex@example.com' },
+			feedback: null,
+			highlightedShiftId: null,
+			notice: null,
+			confirmWindowHours: 48,
+			upcomingEvents: [],
+			pastEvents: []
+		},
+		form: { error: 'Unable to reschedule shift right now.' }
+	});
+	const errorDoc = parseDocument(errorBody);
+	const submissionAlerts = findTags(
+		errorDoc,
+		(el) =>
+			el.attribs.role === 'alert' && getText(el).includes('Unable to reschedule shift right now.')
+	);
+	assert.equal(
+		submissionAlerts.length,
+		1,
+		'Expected submissionError banner on /volunteer/shifts to expose role="alert"'
+	);
+
 	const shiftsSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/volunteer/shifts/+page.svelte'),
 		'utf8'
@@ -585,6 +615,21 @@ test('/volunteer/shifts renders signed-out review and login banners with returnT
 	assert.match(shiftsSource, /\buse:enhance\b/);
 	assert.match(shiftsSource, /\(prefers-reduced-motion: reduce\)/);
 	assert.match(shiftsSource, /new CustomEvent\('open-login',\s*\{\s*detail:\s*\{\s*returnTo:/);
+	assert.match(
+		shiftsSource,
+		/aria-controls=\{`reschedule-form-\$\{record\.id\}`\}/,
+		'Expected Reschedule button to set aria-controls to reschedule-form-${record.id}'
+	);
+	assert.match(
+		shiftsSource,
+		/<form[\s\S]*?id=\{`reschedule-form-\$\{record\.id\}`\}[\s\S]*?action="\?\/reschedule"/,
+		'Expected revealed reschedule <form> to expose matching id reschedule-form-${record.id}'
+	);
+	assert.match(
+		shiftsSource,
+		/<select[\s\S]*?id=\{`reschedule-\$\{record\.id\}`\}/,
+		'Expected shift <select> to keep distinct id reschedule-${record.id} without colliding with the form id'
+	);
 });
 
 test('/volunteer/hosted eliminates preset-tonal-* classes, defaults to Upcoming tab alongside Drafts and Past & Cancelled, and hides View/Manage on drafts', () => {

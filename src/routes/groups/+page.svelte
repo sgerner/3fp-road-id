@@ -1048,7 +1048,7 @@
 		aria-labelledby="listings-heading"
 	>
 		{#if data.error}
-			<div class="bg-tertiary-500 text-surface-950 mb-8 px-5 py-4">
+			<div role="alert" class="bg-tertiary-500 text-surface-950 mb-8 px-5 py-4">
 				<p class="m-0 text-sm font-black uppercase">{data.error}</p>
 			</div>
 		{/if}

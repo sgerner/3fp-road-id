@@ -313,6 +313,7 @@
 
 	{#if submissionError}
 		<div
+			role="alert"
 			class="bg-tertiary-500 text-surface-950 border-surface-950 flex items-center gap-3 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
 		>
 			<AlertCircle class="size-5 shrink-0" />
@@ -549,6 +550,7 @@
 														type="button"
 														class="text-surface-300 hover:text-primary-500 flex min-h-11 w-full items-center justify-between gap-2 py-2.5 text-xs font-black tracking-[0.16em] uppercase motion-safe:transition"
 														aria-expanded={isRescheduleOpen(record.id)}
+														aria-controls={`reschedule-form-${record.id}`}
 														onclick={() => toggleReschedule(record.id)}
 													>
 														<span class="flex items-center gap-2">
@@ -564,6 +566,7 @@
 
 													{#if isRescheduleOpen(record.id)}
 														<form
+															id={`reschedule-form-${record.id}`}
 															method="POST"
 															action="?/reschedule"
 															use:enhance={enhanceShiftAction(record.id, () => {
