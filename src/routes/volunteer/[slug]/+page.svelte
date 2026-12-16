@@ -1,5 +1,7 @@
 <script>
+	import { tick } from 'svelte';
 	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	let { data } = $props();
 	import { page } from '$app/state';
@@ -772,6 +774,9 @@
 		heading: '',
 		body: ''
 	});
+	let bulkStatusSeq = $state(0);
+	/** @type {HTMLHeadingElement | null} */
+	let signupSuccessHeadingEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let signInSectionEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
@@ -1689,6 +1694,11 @@
 				emailWarning,
 				mode: submitMode
 			};
+			bulkStatusSeq += 1;
+			await tick();
+			if (signupSuccessHeadingEl instanceof HTMLElement) {
+				signupSuccessHeadingEl.focus();
+			}
 
 			if (submitMode === 'signup' && selectedVolunteerSmsKeys.length > 0) {
 				volunteerSmsSaving = true;
@@ -2801,6 +2811,7 @@
 					</h2>
 				</div>
 				<div
+					id="volunteer-event-overview-details"
 					class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 				>
 					{#if eventFinished || showFullOverview || eventDescriptionPlain.length <= TRUNCATE_LIMIT}
@@ -2814,6 +2825,7 @@
 						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:text-surface-950 hover:border-primary-500 mt-6 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
 						type="button"
 						aria-expanded={showFullOverview}
+						aria-controls="volunteer-event-overview-details"
 						onclick={() => (showFullOverview = !showFullOverview)}
 					>
 						{showFullOverview ? 'Show less' : 'Show full details'}
@@ -2863,7 +2875,10 @@
 						<IconCheckCircle class="h-8 w-8" />
 					</span>
 					<h2
-						class="text-surface-950! m-0 text-4xl leading-[0.9] font-black uppercase italic sm:text-6xl"
+						id="signup-success-heading"
+						bind:this={signupSuccessHeadingEl}
+						tabindex="-1"
+						class="text-surface-950! m-0 scroll-mt-24 text-4xl leading-[0.9] font-black uppercase italic focus:outline-none sm:text-6xl"
 					>
 						{bulkSubmit.mode === 'removal'
 							? 'Shifts updated'
@@ -3044,6 +3059,7 @@
 									{#if opportunity.descriptionHtml}
 										<div class="lg:pl-20">
 											<div
+												id={`opportunity-description-${opportunity.id}`}
 												class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere [&_a]:pointer-coarse:inline-flex [&_a]:pointer-coarse:min-h-11 [&_a]:pointer-coarse:min-w-11 [&_a]:pointer-coarse:items-center"
 											>
 												{#if eventFinished || expandedOpportunityDescriptions.has(opportunity.id) || opportunity.descriptionPlain.length <= TRUNCATE_LIMIT}
@@ -3057,6 +3073,7 @@
 													class="text-primary-500 hover:text-surface-50 mt-2 inline-flex min-h-11 min-w-11 items-center py-2 text-xs font-black tracking-[0.16em] uppercase transition"
 													type="button"
 													aria-expanded={expandedOpportunityDescriptions.has(opportunity.id)}
+													aria-controls={`opportunity-description-${opportunity.id}`}
 													onclick={() => toggleOpportunityDescription(opportunity.id)}
 												>
 													{expandedOpportunityDescriptions.has(opportunity.id)
@@ -3471,6 +3488,7 @@
 					type="button"
 					class="text-surface-50 hover:text-primary-500 flex min-h-11 w-full items-center justify-between py-2 text-left transition"
 					aria-expanded={showQuestion}
+					aria-controls={showQuestion ? 'volunteer-question-panel' : undefined}
 					onclick={() => (showQuestion = !showQuestion)}
 				>
 					<span class="text-2xl font-black uppercase italic sm:text-3xl">Have a question?</span>
@@ -3482,7 +3500,11 @@
 				</button>
 
 				{#if showQuestion}
-					<div class="border-surface-800 mt-4 border-t pt-6" transition:motionSafeSlide>
+					<div
+						id="volunteer-question-panel"
+						class="border-surface-800 mt-4 border-t pt-6"
+						transition:motionSafeSlide
+					>
 						<p class="text-surface-300 m-0 max-w-2xl text-sm">
 							Send the event organizer a message. We'll share your email address so they can reply
 							directly.
@@ -3677,4 +3699,9 @@
 			</div>
 		{/if}
 	{/if}
+	<LiveStatusRegion
+		id="volunteer-signup-live-status"
+		message={bulkSubmit.success}
+		announceKey={bulkStatusSeq}
+	/>
 </div>

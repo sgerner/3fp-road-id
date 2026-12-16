@@ -110,6 +110,7 @@ registerHooks({
 
 const { default: GroupsDirectoryPage } = await import('../../routes/groups/+page.svelte');
 const { default: NewGroupPage } = await import('../../routes/groups/new/+page.svelte');
+const { default: GroupProfilePage } = await import('../../routes/groups/[slug]/+page.svelte');
 const { default: GroupMembershipPage } =
 	await import('../../routes/groups/[slug]/membership/+page.svelte');
 
@@ -292,5 +293,152 @@ test('/groups renders data.error banner with role="alert"', () => {
 		errorAlerts.length,
 		1,
 		'Expected data.error banner on /groups to expose role="alert"'
+	);
+});
+
+const BASE_GROUP_PROFILE_DATA = {
+	group: {
+		id: 'group-oakland',
+		slug: 'oakland-bike-east-bay-ca',
+		name: 'Bike East Bay',
+		description: 'Advocating for safe biking across the East Bay.',
+		city: 'Oakland',
+		state_region: 'CA',
+		country: 'US',
+		website_url: 'https://bikeeastbay.org',
+		logo_url: null,
+		cover_photo_url: null
+	},
+	is_claimed: true,
+	user: null,
+	turnstileEnabled: false,
+	group_types: [],
+	audience_focuses: [],
+	riding_disciplines: [],
+	skill_levels: [],
+	selected: {},
+	rides: [],
+	volunteer_events: [],
+	group_news_posts: [],
+	accounting_public_reports: [],
+	asset_buckets: []
+};
+
+test('/groups/[slug] renders auth notice banners with role="alert" and hides ?auth=required when signed in', () => {
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?auth=required');
+	mockPageState.data = BASE_GROUP_PROFILE_DATA;
+
+	const { body: requiredBody } = renderComponent(GroupProfilePage, {
+		data: BASE_GROUP_PROFILE_DATA
+	});
+	const requiredDoc = parseDocument(requiredBody);
+	const requiredAlerts = findTags(
+		requiredDoc,
+		(el) =>
+			el.name === 'section' &&
+			el.attribs.role === 'alert' &&
+			getText(el).includes('Sign in to manage this group')
+	);
+	assert.equal(
+		requiredAlerts.length,
+		1,
+		'Expected ?auth=required banner on /groups/[slug] to expose role="alert"'
+	);
+
+	const signedInData = {
+		...BASE_GROUP_PROFILE_DATA,
+		user: { id: 'user-1', email: 'rider@example.com' }
+	};
+	mockPageState.data = signedInData;
+	const { body: signedInBody } = renderComponent(GroupProfilePage, {
+		data: signedInData
+	});
+	const signedInDoc = parseDocument(signedInBody);
+	const hiddenRequiredAlerts = findTags(
+		signedInDoc,
+		(el) => el.name === 'section' && getText(el).includes('Sign in to manage this group')
+	);
+	assert.equal(
+		hiddenRequiredAlerts.length,
+		0,
+		'Expected ?auth=required banner on /groups/[slug] to stay hidden when data.user.id is present'
+	);
+
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?auth=forbidden');
+	const { body: forbiddenBody } = renderComponent(GroupProfilePage, {
+		data: signedInData
+	});
+	const forbiddenDoc = parseDocument(forbiddenBody);
+	const forbiddenAlerts = findTags(
+		forbiddenDoc,
+		(el) =>
+			el.name === 'section' &&
+			el.attribs.role === 'alert' &&
+			getText(el).includes("You don't have permission to edit this group.")
+	);
+	assert.equal(
+		forbiddenAlerts.length,
+		1,
+		'Expected ?auth=forbidden banner on /groups/[slug] to expose role="alert"'
+	);
+});
+
+test('/groups/[slug] renders follow success with role="status" and follow errors with role="alert"', () => {
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?follow=success');
+	mockPageState.data = BASE_GROUP_PROFILE_DATA;
+
+	const { body: successBody } = renderComponent(GroupProfilePage, {
+		data: BASE_GROUP_PROFILE_DATA
+	});
+	const successDoc = parseDocument(successBody);
+	const successBanners = findTags(
+		successDoc,
+		(el) =>
+			el.name === 'section' &&
+			el.attribs.role === 'status' &&
+			getText(el).includes("You're now following this group.")
+	);
+	assert.equal(
+		successBanners.length,
+		1,
+		'Expected ?follow=success banner on /groups/[slug] to expose role="status"'
+	);
+
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?follow=error');
+	const { body: defaultErrorBody } = renderComponent(GroupProfilePage, {
+		data: BASE_GROUP_PROFILE_DATA
+	});
+	const defaultErrorDoc = parseDocument(defaultErrorBody);
+	const defaultErrorBanners = findTags(
+		defaultErrorDoc,
+		(el) =>
+			el.name === 'section' &&
+			el.attribs.role === 'alert' &&
+			getText(el).includes('Unable to complete follow.')
+	);
+	assert.equal(
+		defaultErrorBanners.length,
+		1,
+		'Expected ?follow=error banner on /groups/[slug] to expose role="alert"'
+	);
+
+	mockPageState.url = new URL(
+		'https://3fp.org/groups/oakland-bike-east-bay-ca?follow=error&follow_msg=Membership+tier+is+unavailable.'
+	);
+	const { body: customErrorBody } = renderComponent(GroupProfilePage, {
+		data: BASE_GROUP_PROFILE_DATA
+	});
+	const customErrorDoc = parseDocument(customErrorBody);
+	const customErrorBanners = findTags(
+		customErrorDoc,
+		(el) =>
+			el.name === 'section' &&
+			el.attribs.role === 'alert' &&
+			getText(el).includes('Membership tier is unavailable.')
+	);
+	assert.equal(
+		customErrorBanners.length,
+		1,
+		'Expected ?follow=error with follow_msg on /groups/[slug] to render inside role="alert"'
 	);
 });

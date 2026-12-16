@@ -111,6 +111,9 @@ before(async () => {
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
+		'$env/dynamic/public': `
+			export const env = {};
+		`,
 		'$app/navigation': `
 			export async function goto(url) {
 				const next = url instanceof URL ? url.toString() : String(url);
@@ -137,6 +140,26 @@ before(async () => {
 				return { destroy() {} };
 			}
 		`,
+		'@stripe/stripe-js': `
+			export async function loadStripe() {
+				return {
+					elements() {
+						return {
+							create() {
+								return {
+									mount() {},
+									unmount() {},
+									destroy() {}
+								};
+							}
+						};
+					},
+					async confirmPayment() {
+						return { error: null };
+					}
+				};
+			}
+		`,
 		'virtual:route-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
@@ -144,17 +167,37 @@ before(async () => {
 			import GroupsPage from '/src/routes/groups/+page.svelte';
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
 			import GetInvolvedPage from '/src/routes/get-involved/+page.svelte';
+			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
+			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
+			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
+			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
+			import MerchPage from '/src/routes/merch/+page.svelte';
+			import MerchCheckoutPage from '/src/routes/merch/checkout/+page.svelte';
+			import MerchOrdersPage from '/src/routes/merch/orders/+page.svelte';
+			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
+			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
+			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
 				'/groups': GroupsPage,
 				'/learn/safe-passing-laws': SafePassingLawsPage,
-				'/get-involved': GetInvolvedPage
+				'/get-involved': GetInvolvedPage,
+				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
+				'/__test/group-asset-showcase': GroupAssetShowcase,
+				'/__test/coordinate-pin-picker': CoordinatePinPicker,
+				'/__test/host-organization-selector': HostOrganizationSelector,
+				'/merch': MerchPage,
+				'/merch/checkout': MerchCheckoutPage,
+				'/merch/orders': MerchOrdersPage,
+				'/volunteer/new': VolunteerNewPage,
+				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
+				'/volunteer/communications-step': CommunicationsStep
 			};
 
 			let activeInstance = null;
 
-			globalThis.__mountRoute = async ({ pathname, data, form = null }) => {
+			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
 				const Component = ROUTES[pathname];
 				if (!Component) throw new Error('Unknown route: ' + pathname);
 				const appTarget = document.getElementById('app');
@@ -166,11 +209,35 @@ before(async () => {
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
-				globalThis.__PAGE_DATA = data;
+				globalThis.__PAGE_DATA = data ?? {};
+
+				const resolvedProps = componentProps
+					? {
+							...componentProps,
+							...(pathname === '/volunteer/communications-step'
+								? {
+										onSendImmediateEmail: async (payload) => {
+											const response = await fetch('/api/test/send-immediate-email', {
+												method: 'POST',
+												headers: { 'content-type': 'application/json' },
+												body: JSON.stringify(payload)
+											});
+											const body = await response.json();
+											if (!response.ok) {
+												throw new Error(body?.error || 'Failed to send email');
+											}
+											return body;
+										}
+									}
+								: {})
+						}
+					: form !== null
+						? { data, form }
+						: { data };
 
 				activeInstance = mount(Component, {
 					target: appTarget,
-					props: form !== null ? { data, form } : { data }
+					props: resolvedProps
 				});
 				flushSync();
 				await tick();
@@ -191,6 +258,7 @@ before(async () => {
 		plugins: [
 			{
 				name: 'route-focus-virtuals',
+				enforce: 'pre',
 				resolveId(id) {
 					return id in virtualModules ? `\0${id}` : null;
 				},
@@ -304,7 +372,7 @@ async function tabIntoControl(page, selector) {
 				node instanceof HTMLElement &&
 				!node.hasAttribute('disabled') &&
 				node.tabIndex >= 0 &&
-				node.offsetParent !== null
+				node.getClientRects().length > 0
 		);
 		const idx = focusables.indexOf(target);
 		if (idx <= 0) return false;
@@ -676,6 +744,1214 @@ test('/get-involved inputs retain 2px solid focus-visible outlines in standard a
 		assert.deepEqual(bannerChecks.createOpportunitySuccess, {
 			role: 'status',
 			ariaLive: 'polite'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('volunteer signup transfers focus to confirmation heading, updates LiveStatusRegion without duplicate status roles, and wires all five disclosure toggles and alert banners across volunteer flows', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
+	const longDescription =
+		'Join our community bike valet team to welcome riders, tag bicycles securely, and keep the corral running smoothly throughout the festival. '.repeat(
+			5
+		);
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.route('**/api/**', async (route) => {
+			const reqUrl = new URL(route.request().url());
+			const method = route.request().method();
+			if (reqUrl.pathname === '/api/v1/volunteer-signups' && method === 'POST') {
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: {
+							id: 'signup-1',
+							event_id: 'ev-slug-1',
+							opportunity_id: 'opp-1',
+							volunteer_user_id: 'vol-1',
+							volunteer_name: 'Alex Rider',
+							volunteer_email: 'rider@example.org',
+							status: 'approved'
+						}
+					})
+				});
+				return;
+			}
+			if (reqUrl.pathname === '/api/v1/volunteer-signup-shifts' && method === 'POST') {
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: {
+							id: 'assign-1',
+							signup_id: 'signup-1',
+							shift_id: 'shift-1',
+							status: 'approved'
+						}
+					})
+				});
+				return;
+			}
+			if (reqUrl.pathname.startsWith('/api/v1/volunteer-events') && method === 'GET') {
+				const pastEvent = {
+					id: 'ev-past-1',
+					slug: 'fall-bike-valet',
+					title: 'Fall Bike Valet',
+					summary: 'Previous bike valet event',
+					description: 'Full previous description',
+					event_start: futureStart,
+					event_end: futureEnd,
+					timezone: 'America/Phoenix',
+					location_name: 'Tempe Beach Park',
+					event_type_slug: 'ride',
+					status: 'published'
+				};
+				const isSingle =
+					reqUrl.pathname !== '/api/v1/volunteer-events' ||
+					reqUrl.searchParams.get('single') === 'true';
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: isSingle ? pastEvent : [pastEvent]
+					})
+				});
+				return;
+			}
+			if (
+				reqUrl.pathname === '/api/v1/volunteer-opportunities' ||
+				reqUrl.pathname === '/api/v1/volunteer-opportunity-shifts' ||
+				reqUrl.pathname === '/api/v1/volunteer-custom-questions' ||
+				reqUrl.pathname === '/api/v1/volunteer-event-emails'
+			) {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: [] })
+				});
+				return;
+			}
+			if (reqUrl.pathname === '/api/test/send-immediate-email' && method === 'POST') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ sentCount: 5, historyRecorded: true })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					ok: true,
+					preferences: { volunteer_reminders: false, admin_messages: false }
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. /volunteer/[slug]: disclosures + signup focus transfer + LiveStatusRegion
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/spring-bike-valet',
+					data
+				});
+			},
+			{
+				data: {
+					user: {
+						id: 'vol-1',
+						email: 'rider@example.org',
+						user_metadata: { full_name: 'Alex Rider' }
+					},
+					eventFinished: false,
+					organizerEmail: 'organizer@example.org',
+					hostGroup: null,
+					event: {
+						id: 'ev-slug-1',
+						slug: 'spring-bike-valet',
+						title: 'Spring Bike Valet',
+						summary: 'Secure bike parking downtown.',
+						description: longDescription,
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Tempe Beach Park',
+						contact_email: 'organizer@example.org',
+						status: 'published'
+					},
+					opportunities: [
+						{
+							id: 'opp-1',
+							event_id: 'ev-slug-1',
+							title: 'Corral Greeter',
+							description: longDescription,
+							opportunity_type: 'coordination',
+							shifts: [
+								{
+									id: 'shift-1',
+									opportunity_id: 'opp-1',
+									starts_at: futureStart,
+									ends_at: futureEnd,
+									timezone: 'America/Phoenix',
+									capacity: 6
+								}
+							]
+						}
+					],
+					customQuestions: [],
+					eventSignups: [],
+					userSignups: []
+				}
+			}
+		);
+
+		// Overview disclosure
+		const overviewBtn = page.locator('button[aria-controls="volunteer-event-overview-details"]');
+		assert.equal(await overviewBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await page.locator('#volunteer-event-overview-details').count(), 1);
+		await overviewBtn.click();
+		assert.equal(await overviewBtn.getAttribute('aria-expanded'), 'true');
+
+		// Opportunity description disclosure
+		const oppBtn = page.locator('button[aria-controls="opportunity-description-opp-1"]');
+		assert.equal(await oppBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await page.locator('#opportunity-description-opp-1').count(), 1);
+		await oppBtn.click();
+		assert.equal(await oppBtn.getAttribute('aria-expanded'), 'true');
+
+		// Have a question? disclosure (conditional aria-controls)
+		const questionBtn = page.getByRole('button', { name: /Have a question\?/i });
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), null);
+		await questionBtn.click();
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'true');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), 'volunteer-question-panel');
+		assert.equal(await page.locator('#volunteer-question-panel').count(), 1);
+		await questionBtn.click();
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), null);
+
+		// Select shift (single shift is auto-selected when only one exists) and submit signup
+		const shiftButton = page.locator('button[aria-pressed]').first();
+		if ((await shiftButton.getAttribute('aria-pressed')) !== 'true') {
+			await shiftButton.click();
+		}
+		assert.equal(await shiftButton.getAttribute('aria-pressed'), 'true');
+
+		const submitBtn = page.getByRole('button', { name: /Sign me up!/i });
+		await submitBtn.click();
+
+		await page.waitForSelector('#signup-success-heading');
+
+		// Verify focus transferred to confirmation heading and no duplicate role="status" on visible confirmation section
+		const signupFocusCheck = await page.evaluate(() => {
+			const heading = document.getElementById('signup-success-heading');
+			const section = heading?.closest('section');
+			return {
+				activeId: document.activeElement?.id ?? null,
+				tabIndex: heading instanceof HTMLElement ? heading.tabIndex : null,
+				sectionRole: section?.getAttribute('role') ?? null,
+				headingRole: heading?.getAttribute('role') ?? null
+			};
+		});
+		assert.equal(
+			signupFocusCheck.activeId,
+			'signup-success-heading',
+			'Expected document.activeElement to move to #signup-success-heading after signup submission'
+		);
+		assert.equal(signupFocusCheck.tabIndex, -1);
+		assert.equal(signupFocusCheck.sectionRole, null);
+		assert.equal(signupFocusCheck.headingRole, null);
+
+		// Verify pre-mounted LiveStatusRegion announces signup confirmation
+		await page.waitForFunction(() => {
+			const region = document.getElementById('volunteer-signup-live-status');
+			return Boolean(region && region.textContent && region.textContent.trim().length > 0);
+		});
+		const signupLiveText = await page.locator('#volunteer-signup-live-status').textContent();
+		assert.ok(signupLiveText && signupLiveText.trim().length > 0);
+
+		// 2. /volunteer/new: Clone Event disclosure + cloneSearchError alert + cloneSuccess LiveStatusRegion
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/new',
+					data
+				});
+			},
+			{
+				data: {
+					currentUser: { id: 'organizer-1', email: 'organizer@example.org' },
+					hostGroups: [],
+					ownerGroupIds: [],
+					eventTypes: [{ slug: 'ride', event_type: 'Ride Support', description: 'Support rides' }],
+					sponsorshipGroupId: null
+				}
+			}
+		);
+
+		const cloneToggleBtn = page.getByRole('button', { name: /Clone Event|Hide Clone/i });
+		assert.equal(await cloneToggleBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await cloneToggleBtn.getAttribute('aria-controls'), null);
+		await cloneToggleBtn.click();
+		assert.equal(await cloneToggleBtn.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await cloneToggleBtn.getAttribute('aria-controls'),
+			'volunteer-clone-search-panel'
+		);
+		assert.equal(await page.locator('#volunteer-clone-search-panel').count(), 1);
+
+		// Trigger cloneSearchError (1 char < 2 chars) and verify role="alert"
+		await page.locator('#volunteer-clone-search-panel input[type="search"]').fill('a');
+		await page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /^Search$/i })
+			.click();
+		const cloneAlert = page.locator('#volunteer-clone-search-panel p[role="alert"]');
+		await cloneAlert.waitFor();
+		assert.equal(await cloneAlert.count(), 1);
+		assert.match((await cloneAlert.textContent()) || '', /at least two characters/i);
+
+		// Search and clone event -> verify LiveStatusRegion updates and visible text has no role="status"
+		await page.locator('#volunteer-clone-search-panel input[type="search"]').fill('Bike');
+		await page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /^Search$/i })
+			.click();
+		const cloneResultBtn = page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /Use this event|Clone/i })
+			.first();
+		await cloneResultBtn.click();
+
+		await page.waitForFunction(() => {
+			const region = document.getElementById('volunteer-clone-live-status');
+			return Boolean(
+				region && region.textContent && /Copied details from/.test(region.textContent)
+			);
+		});
+		const visibleCloneStatusRole = await page.evaluate(() => {
+			const visible = Array.from(document.querySelectorAll('header p')).find((node) =>
+				/Copied details from/.test(node.textContent || '')
+			);
+			return visible ? visible.getAttribute('role') : 'missing';
+		});
+		assert.equal(
+			visibleCloneStatusRole,
+			null,
+			'Visible cloneSuccess text must not duplicate role="status"'
+		);
+
+		// 3. CommunicationsStep: merge-tag disclosure + feedback.error alert + feedback.success LiveStatusRegion
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/volunteer/communications-step',
+				data: {},
+				componentProps: {
+					showImmediateEmailOption: true,
+					showScheduledEmailsSection: false,
+					showCustomQuestionsSection: false,
+					showAiComposer: true,
+					volunteerCounts: {
+						total: 5,
+						approved: 5,
+						pending: 0,
+						waitlisted: 0,
+						checkedIn: 0,
+						declined: 0
+					},
+					eventDetails: { title: 'Spring Bike Valet', timezone: 'America/Phoenix' },
+					eventEmails: []
+				}
+			});
+		});
+
+		const firstMergeToggle = page.locator('button[aria-label^="Toggle preview for "]').first();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await firstMergeToggle.getAttribute('aria-controls'), null);
+		await firstMergeToggle.click();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'true');
+		const mergeControlsId = await firstMergeToggle.getAttribute('aria-controls');
+		assert.ok(mergeControlsId && mergeControlsId.startsWith('merge-tag-preview-'));
+		assert.equal(await page.locator(`#${mergeControlsId}`).count(), 1);
+		await firstMergeToggle.click();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await firstMergeToggle.getAttribute('aria-controls'), null);
+
+		// Submit empty immediate email -> feedback.error exposes role="alert"
+		await page.getByRole('button', { name: /Send email now/i }).click();
+		const emailErrorAlert = page.locator('p[role="alert"]').first();
+		assert.equal(await emailErrorAlert.count(), 1);
+		assert.match((await emailErrorAlert.textContent()) || '', /Subject is required/i);
+
+		// Fill subject and body -> send -> LiveStatusRegion announces success without visible role="status"
+		await page.locator('#immediate-email-subject').fill('Shift meetup update');
+		await page.locator('#immediate-email-body').fill('Meet at the north lawn tent at 8:30 AM.');
+		await page.getByRole('button', { name: /Send email now/i }).click();
+
+		await page.waitForFunction(() => {
+			const region = document.querySelector('#app [role="status"][aria-live="polite"]');
+			return Boolean(
+				region && region.textContent && /Email sent to 5 volunteers\./.test(region.textContent)
+			);
+		});
+		const visibleEmailSuccessRole = await page.evaluate(() => {
+			const visible = Array.from(document.querySelectorAll('#app p')).find(
+				(node) =>
+					!node.classList.contains('sr-only') &&
+					/Email sent to 5 volunteers\./.test(node.textContent || '')
+			);
+			return visible ? visible.getAttribute('role') : 'missing';
+		});
+		assert.equal(
+			visibleEmailSuccessRole,
+			null,
+			'Visible feedback.success text must not duplicate role="status"'
+		);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+/**
+ * Verify keyboard Tab focus metrics in dark, light, and forced-colors modes for a single control.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{
+ *   selector: string,
+ *   expectedOffset: string,
+ *   wrapperSelector?: string | null,
+ *   label: string
+ * }} options
+ */
+async function assertControlFocusAcrossModes(
+	page,
+	{ selector, expectedOffset, wrapperSelector = null, label }
+) {
+	for (const themeClass of ['dark', '']) {
+		await page.evaluate((cls) => {
+			document.documentElement.className = cls;
+		}, themeClass);
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+
+		const unfocusedBorder = await page.evaluate(
+			({ sel, wrapSel }) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				const borderTarget = wrapSel ? el.closest(wrapSel) : el;
+				return borderTarget instanceof HTMLElement
+					? getComputedStyle(borderTarget).borderTopColor
+					: null;
+			},
+			{ sel: selector, wrapSel: wrapperSelector }
+		);
+
+		await tabIntoControl(page, selector);
+		const metrics = await page.evaluate(
+			({ sel, wrapSel }) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				const style = getComputedStyle(el);
+				const borderTarget = wrapSel ? el.closest(wrapSel) : el;
+				const borderStyle =
+					borderTarget instanceof HTMLElement ? getComputedStyle(borderTarget) : null;
+				return {
+					isActive: document.activeElement === el,
+					matchesFocusVisible: el.matches(':focus-visible'),
+					outlineStyle: style.outlineStyle,
+					outlineWidth: style.outlineWidth,
+					outlineOffset: style.outlineOffset,
+					borderTopColor: borderStyle ? borderStyle.borderTopColor : null
+				};
+			},
+			{ sel: selector, wrapSel: wrapperSelector }
+		);
+
+		const mode = themeClass || 'light';
+		assert.ok(metrics, `Expected metrics for ${label} (${mode})`);
+		assert.equal(metrics.isActive, true, `Expected Tab focus on ${label} (${mode})`);
+		assert.equal(
+			metrics.matchesFocusVisible,
+			true,
+			`Expected :focus-visible on ${label} (${mode})`
+		);
+		assert.equal(metrics.outlineStyle, 'solid', `Expected solid outline on ${label} (${mode})`);
+		assert.equal(metrics.outlineWidth, '2px', `Expected 2px outline on ${label} (${mode})`);
+		assert.equal(
+			metrics.outlineOffset,
+			expectedOffset,
+			`Expected ${expectedOffset} outline-offset on ${label} (${mode})`
+		);
+		assert.notEqual(
+			metrics.borderTopColor,
+			unfocusedBorder,
+			`Expected border transition on ${label} (${mode})`
+		);
+	}
+
+	await page.emulateMedia({ forcedColors: 'active' });
+	await tabIntoControl(page, selector);
+	const forcedMetrics = await readFocusMetrics(page, selector, false);
+	assert.ok(forcedMetrics, `Expected forced-colors metrics for ${label}`);
+	assert.equal(forcedMetrics.isActive, true, `Expected Tab focus in forced-colors on ${label}`);
+	assert.equal(
+		forcedMetrics.matchesFocusVisible,
+		true,
+		`Expected :focus-visible in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineStyle,
+		'solid',
+		`Expected solid outline in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineWidth,
+		'2px',
+		`Expected 2px outline in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineOffset,
+		expectedOffset,
+		`Expected ${expectedOffset} outline-offset in forced-colors on ${label}`
+	);
+	await page.emulateMedia({ forcedColors: 'none' });
+}
+
+test('secondary location filters on /ride and /groups retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// /ride with text-input State or region (country = '')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/ride', data });
+			},
+			{ data: RIDE_FIXTURE_DATA }
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="Country"]',
+			expectedOffset: '2px',
+			label: '/ride Country select'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/ride State or region input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="City"]',
+			expectedOffset: '2px',
+			label: '/ride City input'
+		});
+
+		// /ride with select-dropdown State or region (country = 'US')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/ride', data });
+			},
+			{
+				data: {
+					...RIDE_FIXTURE_DATA,
+					filters: { ...RIDE_FIXTURE_DATA.filters, country: 'US' }
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/ride State or region select'
+		});
+
+		// /groups with text-input State or region (country = '')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/groups', data });
+			},
+			{ data: GROUPS_FIXTURE_DATA }
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="Country"]',
+			expectedOffset: '2px',
+			label: '/groups Country select'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/groups State or region input'
+		});
+
+		// /groups with select-dropdown State or region (country = 'US')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/groups', data });
+			},
+			{
+				data: {
+					...GROUPS_FIXTURE_DATA,
+					filters: { ...GROUPS_FIXTURE_DATA.filters, country: 'US' }
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/groups State or region select'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupAssetShowcase and /groups/[slug]/assets search inputs retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const sampleBuckets = [
+			{
+				slug: 'photos',
+				label: 'Photos',
+				description: 'Group ride photography',
+				assets: [
+					{
+						id: 'asset-1',
+						title: 'Tempe Saturday Rollout',
+						description: 'Morning ride photo',
+						href: 'https://3fp.org/photo.jpg'
+					}
+				]
+			}
+		];
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-asset-showcase',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					slug: 'tempe-bicycle-action-group',
+					buckets: sampleBuckets
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: '#resource-search',
+			expectedOffset: '-2px',
+			wrapperSelector: 'div[class*="focus-within:border-primary-500"]',
+			label: 'GroupAssetShowcase #resource-search'
+		});
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/assets',
+					data
+				});
+			},
+			{
+				data: {
+					group: {
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						logo_url: ''
+					},
+					buckets: sampleBuckets,
+					active_bucket: 'all',
+					q: ''
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: '#group-asset-search',
+			expectedOffset: '2px',
+			label: '/groups/[slug]/assets #group-asset-search'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('CoordinatePinPicker and HostOrganizationSelector controls retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/coordinate-pin-picker',
+				componentProps: {
+					regionLabel: 'Start location map',
+					searchInputId: 'pin-picker-search',
+					latitudeInputId: 'pin-picker-lat',
+					longitudeInputId: 'pin-picker-lng'
+				}
+			});
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-search',
+			expectedOffset: '-2px',
+			label: 'CoordinatePinPicker search input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-lat',
+			expectedOffset: '2px',
+			label: 'CoordinatePinPicker Latitude input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-lng',
+			expectedOffset: '2px',
+			label: 'CoordinatePinPicker Longitude input'
+		});
+
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/host-organization-selector',
+				componentProps: {
+					inputId: 'host-org-search',
+					hostGroups: [
+						{
+							id: 'grp-tbag',
+							name: 'Tempe Bicycle Action Group',
+							city: 'Tempe',
+							state_region: 'AZ',
+							isClaimed: true,
+							canManage: false
+						}
+					],
+					sponsorshipGroupId: 'grp-tbag'
+				}
+			});
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#host-org-search',
+			expectedOffset: '-2px',
+			wrapperSelector: 'div[class*="focus-within:border-primary-500"]',
+			label: 'HostOrganizationSelector combobox input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#host-org-search-sponsorship-note',
+			expectedOffset: '2px',
+			label: 'HostOrganizationSelector sponsorship note textarea'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+const MERCH_STOREFRONT_ERROR_FIXTURE_DATA = {
+	products: [],
+	loadError: 'Unable to load store items right now.',
+	isAdmin: false,
+	printfulFulfillmentAvailable: true,
+	user: null
+};
+
+const MERCH_ORDERS_FIXTURE_DATA = {
+	authRequired: true,
+	user: null,
+	orders: [],
+	guestOrder: null,
+	guestLookupError: '',
+	error: ''
+};
+
+const MERCH_CHECKOUT_FIXTURE_DATA = {
+	canCheckout: true,
+	canceled: false,
+	loadError: '',
+	printfulFulfillmentAvailable: true,
+	stripePublishableKey: 'pk_test_merch_accessibility',
+	fulfillmentMethods: [
+		{
+			id: 'method-usps-ship',
+			name: 'USPS Shipping',
+			shipping_speed_label: '3-5 business days',
+			description: 'Shipped via USPS.',
+			requires_address: true
+		}
+	],
+	user: null
+};
+
+const MERCH_CHECKOUT_CART_SEED = [
+	{
+		variantId: 'variant-sticker-pack',
+		productName: '3FP Sticker Pack',
+		productImageUrl: '',
+		variantName: 'Standard',
+		optionValues: {},
+		partnerProvider: 'manual',
+		priceCents: 1200,
+		quantity: 1
+	}
+];
+
+test('/merch exposes role="alert" on data.loadError and /merch/orders retains 2px solid focus-visible outlines', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. /merch storefront data.loadError banner exposes role="alert"
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/merch', data });
+			},
+			{ data: MERCH_STOREFRONT_ERROR_FIXTURE_DATA }
+		);
+
+		const loadErrorRole = await page.evaluate(() => {
+			const el = Array.from(document.querySelectorAll('div')).find(
+				(node) => node.textContent?.trim() === 'Unable to load store items right now.'
+			);
+			return el instanceof HTMLElement ? el.getAttribute('role') : null;
+		});
+		assert.equal(loadErrorRole, 'alert', 'Expected role="alert" on /merch data.loadError banner');
+
+		// 2. /merch/orders lookup fields retain 2px solid focus-visible outlines
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/merch/orders',
+					data,
+					form: null
+				});
+			},
+			{ data: MERCH_ORDERS_FIXTURE_DATA }
+		);
+
+		const orderSelectors = ['#lookup_order_number', '#lookup_email'];
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of orderSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus:border-primary-500 transition on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of orderSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('/merch/checkout retains 2px solid focus-visible outlines (including invalid fields) and announces quoteLoading and submitSuccess via LiveStatusRegion', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	let quoteDelayMs = 0;
+	try {
+		await page.route('**/api/merch/quote', async (route) => {
+			if (quoteDelayMs > 0) {
+				await new Promise((resolveDelay) => setTimeout(resolveDelay, quoteDelayMs));
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					quote: {
+						quoteToken: 'qt_test_1',
+						quoteVersion: 'qv_test_1',
+						quoteExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+						currency: 'usd',
+						subtotalCents: 1200,
+						manualShippingCents: 500,
+						printfulShippingCents: 0,
+						shippingCents: 500,
+						donationCents: 0,
+						taxCents: 0,
+						totalCents: 1700,
+						manual: {
+							selectedMethod: MERCH_CHECKOUT_FIXTURE_DATA.fulfillmentMethods[0]
+						}
+					}
+				})
+			});
+		});
+
+		await page.route('**/api/merch/create-payment-intent', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					paymentIntentId: 'pi_test_merch_a11y',
+					clientSecret: 'pi_test_merch_a11y_secret',
+					publishableKey: 'pk_test_merch_accessibility',
+					connectedAccountId: 'acct_test_merch_a11y',
+					returnUrl: 'http://127.0.0.1/merch/confirmation',
+					amountCents: 1700,
+					currency: 'usd',
+					quoteVersion: 'qv_test_1',
+					quoteExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+					quoteToken: 'qt_test_1'
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate((cartItems) => {
+			window.localStorage.setItem('3fp_merch_cart_main', JSON.stringify(cartItems));
+		}, MERCH_CHECKOUT_CART_SEED);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/merch/checkout', data });
+			},
+			{ data: MERCH_CHECKOUT_FIXTURE_DATA }
+		);
+
+		await page.locator('#customer_name').waitFor({ state: 'visible' });
+
+		// 1. Verify pre-mounted LiveStatusRegion exists before status transitions
+		const initialLiveRegion = await page.evaluate(() => {
+			const el = document.getElementById('merch-checkout-live-status');
+			if (!(el instanceof HTMLElement)) return null;
+			return {
+				role: el.getAttribute('role'),
+				ariaLive: el.getAttribute('aria-live'),
+				ariaAtomic: el.getAttribute('aria-atomic'),
+				text: el.textContent?.trim() ?? ''
+			};
+		});
+		assert.deepEqual(initialLiveRegion, {
+			role: 'status',
+			ariaLive: 'polite',
+			ariaAtomic: 'true',
+			text: ''
+		});
+
+		// 2. Verify Combobox.Trigger classes have focus-visible outline and no outline-none
+		const triggerClasses = await page.evaluate(() => {
+			const el = document.querySelector('button[aria-label="Toggle state options"]');
+			return el instanceof HTMLElement ? el.className : '';
+		});
+		assert.ok(
+			triggerClasses.includes('focus-visible:outline-2') &&
+				triggerClasses.includes('focus-visible:outline-offset-2') &&
+				triggerClasses.includes('focus-visible:outline-primary-500'),
+			`Expected focus-visible outline classes on Combobox.Trigger, got: ${triggerClasses}`
+		);
+		assert.ok(
+			!triggerClasses.includes('focus:outline-none') &&
+				!triggerClasses.includes('focus-visible:outline-none'),
+			`Expected no outline-none classes on Combobox.Trigger, got: ${triggerClasses}`
+		);
+
+		const checkoutFieldSelectors = [
+			'#customer_name',
+			'#customer_email',
+			'#customer_phone',
+			'#manual_method',
+			'#line1',
+			'#line2',
+			'#city',
+			'#state',
+			'#postal',
+			'#donation',
+			'#notes'
+		];
+
+		// 3. Standard mode (dark and light): all 11 checkout fields render 2px solid outline with 2px offset
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of checkoutFieldSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		// 4. Forced-colors mode: all 11 checkout fields retain 2px solid outline with 2px offset
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of checkoutFieldSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+		await page.emulateMedia({ forcedColors: 'none' });
+
+		// 5. Invalid #state and #postal keep border-error-500! and still render 2px solid focus outline
+		await page.locator('#state').fill('ZZ');
+		await page.locator('#state').blur();
+		await page.locator('#postal').fill('123');
+		await page.locator('#postal').blur();
+
+		for (const selector of ['#state', '#postal']) {
+			const invalidClassCheck = await page.evaluate((sel) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				return {
+					hasErrorBorder: el.className.includes('border-error-500!'),
+					ariaInvalid: el.getAttribute('aria-invalid')
+				};
+			}, selector);
+			assert.deepEqual(
+				invalidClassCheck,
+				{ hasErrorBorder: true, ariaInvalid: 'true' },
+				`Expected invalid state and border-error-500! on ${selector}`
+			);
+
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected invalid focus metrics on ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus on invalid ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible on invalid ${selector}`
+			);
+			assert.equal(metrics.outlineStyle, 'solid', `Expected solid outline on invalid ${selector}`);
+			assert.equal(metrics.outlineWidth, '2px', `Expected 2px outline on invalid ${selector}`);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset on invalid ${selector}`
+			);
+		}
+
+		// 6. LiveStatusRegion announces quoteLoading and submitSuccess while visual banners stay presentational
+		await page.locator('#customer_name').fill('Jane Rider');
+		await page.locator('#customer_email').fill('jane@example.com');
+		await page.locator('#line1').fill('123 Main St');
+		await page.locator('#city').fill('Portland');
+		await page.locator('#state').fill('OR');
+		await page.locator('#state').blur();
+		await page.locator('#postal').fill('97201');
+		await page.locator('#postal').blur();
+
+		// Trigger a delayed quote refresh so quoteLoading stays active past the 300ms LiveStatusRegion debounce
+		quoteDelayMs = 600;
+		await page.locator('#donation').fill('5');
+
+		await page.waitForFunction(
+			() =>
+				document.getElementById('merch-checkout-live-status')?.textContent?.trim() ===
+				'Updating totals…',
+			undefined,
+			{ timeout: 5000 }
+		);
+
+		const loadingBannerSemantics = await page.evaluate(() => {
+			const span = Array.from(document.querySelectorAll('span')).find(
+				(node) => node.textContent?.trim() === 'Updating totals…'
+			);
+			const banner = span?.parentElement;
+			const liveRegion = document.getElementById('merch-checkout-live-status');
+			return {
+				bannerRole: banner?.getAttribute('role') ?? null,
+				bannerAriaLive: banner?.getAttribute('aria-live') ?? null,
+				liveBusy: liveRegion?.getAttribute('aria-busy') ?? null
+			};
+		});
+		assert.deepEqual(loadingBannerSemantics, {
+			bannerRole: null,
+			bannerAriaLive: null,
+			liveBusy: 'true'
+		});
+
+		// Wait for quoteLoading to finish and live status to clear
+		await page.waitForFunction(
+			() =>
+				document.getElementById('merch-checkout-live-status')?.textContent?.trim() === '' &&
+				document.getElementById('merch-checkout-live-status')?.getAttribute('aria-busy') === null,
+			undefined,
+			{ timeout: 5000 }
+		);
+
+		quoteDelayMs = 0;
+
+		// Submit checkout to load Stripe payment element and trigger submitSuccess
+		const submitBtn = page
+			.locator(
+				'#merch-checkout-form button[type="submit"], button[form="merch-checkout-form"][type="submit"]'
+			)
+			.first();
+		await submitBtn.click();
+
+		try {
+			await page.waitForFunction(
+				() =>
+					document.getElementById('merch-checkout-live-status')?.textContent?.trim() ===
+					'Secure payment form loaded below.',
+				undefined,
+				{ timeout: 5000 }
+			);
+		} catch (error) {
+			const debugState = await page.evaluate(() => ({
+				liveText: document.getElementById('merch-checkout-live-status')?.textContent?.trim() ?? '',
+				alerts: Array.from(document.querySelectorAll('[role="alert"]')).map((el) =>
+					el.textContent?.trim()
+				),
+				btnText: document
+					.querySelector('button[form="merch-checkout-form"][type="submit"]')
+					?.textContent?.trim()
+			}));
+			throw new Error(`submitSuccess not announced: ${JSON.stringify(debugState)}`, {
+				cause: error
+			});
+		}
+
+		const successBannerSemantics = await page.evaluate(() => {
+			const span = Array.from(document.querySelectorAll('span')).find(
+				(node) => node.textContent?.trim() === 'Secure payment form loaded below.'
+			);
+			const banner = span?.parentElement;
+			return {
+				bannerExists: Boolean(banner),
+				bannerRole: banner?.getAttribute('role') ?? null,
+				bannerAriaLive: banner?.getAttribute('aria-live') ?? null
+			};
+		});
+		assert.deepEqual(successBannerSemantics, {
+			bannerExists: true,
+			bannerRole: null,
+			bannerAriaLive: null
 		});
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});

@@ -888,7 +888,7 @@
 						: 'xl:col-span-6'}"
 				>
 					<select
-						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.35rem_center] py-2 pr-7 pl-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs"
+						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.35rem_center] py-2 pr-7 pl-2.5 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs"
 						aria-label="Country"
 						bind:value={country}
 						onchange={handleCountryChange}
@@ -908,7 +908,7 @@
 
 					{#if hasStateList}
 						<select
-							class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.35rem_center] py-2 pr-7 pl-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs"
+							class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.35rem_center] py-2 pr-7 pl-2.5 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs"
 							aria-label="State or region"
 							bind:value={stateRegion}
 							onchange={handleRegionSelectChange}
@@ -924,7 +924,7 @@
 					{:else}
 						<input
 							type="text"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus:outline-none sm:text-xs"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs"
 							aria-label="State or region"
 							bind:this={stateRegionInputEl}
 							bind:value={stateRegion}
@@ -941,7 +941,7 @@
 
 					<input
 						type="text"
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus:outline-none sm:text-xs"
+						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 min-w-0 border-2 px-3 py-2 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs"
 						aria-label="City"
 						bind:this={cityInputEl}
 						bind:value={city}
