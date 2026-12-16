@@ -3450,3 +3450,255 @@ test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, pr
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 });
+
+test('RideEditor exposes live region roles on all six action feedback banners and labels the co-host email input', async (t) => {
+	const browser = await launchChromiumForRideEditor(t);
+	if (!browser) return;
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), '3fp-ride-editor-a11y-live-'));
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		/** @type {Record<string, string>} */
+		const virtualModules = {
+			'$app/navigation':
+				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
+			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
+			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
+			'virtual:ride-editor-a11y-entry': `
+			import { mount } from 'svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+			const target = document.getElementById('app');
+			const props = window.__RIDE_EDITOR_PROPS || {};
+			mount(RideEditor, { target, props });
+		`
+		};
+
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+			},
+			plugins: [
+				{
+					name: 'ride-editor-a11y-virtuals',
+					resolveId(id) {
+						return id in virtualModules ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in virtualModules
+							? virtualModules[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-editor-a11y-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-editor-a11y.js',
+						assetFileNames: 'ride-editor-a11y.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk, 'Expected compiled client bundle');
+
+		let emailRequestCount = 0;
+
+		server = createHttpServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride-editor-a11y.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1' && req.method === 'PUT') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({ data: { activity: { id: 'ride-1', slug: 'tempe-sunrise-loop' } } })
+				);
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1' && req.method === 'DELETE') {
+				res.writeHead(500, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ error: 'Delete failed due to server error.' }));
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1/hosts' && req.method === 'POST') {
+				res.writeHead(400, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ error: 'Co-host account not found.' }));
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1/emails' && req.method === 'POST') {
+				emailRequestCount += 1;
+				if (emailRequestCount === 1) {
+					res.writeHead(200, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ data: { sent: 3 } }));
+				} else {
+					res.writeHead(500, { 'content-type': 'application/json' });
+					res.end(JSON.stringify({ error: 'Email delivery failed.' }));
+				}
+				return;
+			}
+			if (url.pathname === '/api/rides/ride-1/occurrences/occ-1' && req.method === 'PUT') {
+				res.writeHead(500, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ error: 'Occurrence update failed.' }));
+				return;
+			}
+			if (url.pathname === '/api/timezone') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: { timezone: 'America/Phoenix' } }));
+				return;
+			}
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(
+				`<!doctype html><html><head><meta charset="utf-8"></head><body><div id="app"></div><script type="module" src="/ride-editor-a11y.js"></script></body></html>`
+			);
+		});
+
+		await new Promise((resolveListen) =>
+			server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		assert.ok(address && typeof address === 'object');
+		const baseUrl = `http://127.0.0.1:${address.port}`;
+
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		await page.addInitScript(
+			({ props }) => {
+				/** @type {any} */ (window).__RIDE_EDITOR_PROPS = props;
+			},
+			{
+				props: {
+					pageTitle: 'Manage Tempe Sunrise Loop',
+					manageMode: true,
+					currentUser: { id: 'host-1', email: 'host@3fp.org' },
+					initialRide: {
+						activity: {
+							id: 'ride-1',
+							slug: 'tempe-sunrise-loop',
+							title: 'Tempe Sunrise Loop',
+							status: 'published',
+							timezone: 'America/Phoenix',
+							starts_at: '2026-12-12T14:00:00.000Z',
+							ends_at: '2026-12-12T16:30:00.000Z',
+							start_location_name: 'Tempe Beach Park',
+							start_latitude: 33.4323,
+							start_longitude: -111.9428,
+							host_user_id: 'host-1'
+						},
+						rideDetails: {
+							image_urls: [],
+							image_alt_by_url: {},
+							participant_visibility: 'public',
+							is_no_drop: true
+						},
+						occurrences: [
+							{
+								id: 'occ-1',
+								status: 'scheduled',
+								starts_at: '2026-12-12T14:00:00.000Z',
+								ends_at: '2026-12-12T16:30:00.000Z',
+								timezone: 'America/Phoenix',
+								title_override: '',
+								start_location_name: 'Tempe Beach Park',
+								start_latitude: 33.4323,
+								start_longitude: -111.9428,
+								rsvps: []
+							}
+						]
+					}
+				}
+			}
+		);
+
+		await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		await page.locator('.editor-hero').waitFor({ state: 'visible' });
+
+		// 1. saveSuccess renders with role="status"
+		await page.locator('.editor-hero button', { hasText: 'Save changes' }).click();
+		const saveStatus = page.locator('.editor-hero [role="status"]');
+		await saveStatus.waitFor({ state: 'visible' });
+		assert.match((await saveStatus.textContent()) || '', /Ride updated\./);
+
+		// 2. deleteError renders with role="alert"
+		page.once('dialog', async (dialog) => {
+			await dialog.accept();
+		});
+		await page.getByRole('button', { name: 'Delete ride' }).click();
+		const deleteAlert = page
+			.getByRole('alert')
+			.filter({ hasText: 'Delete failed due to server error.' });
+		await deleteAlert.waitFor({ state: 'visible' });
+
+		// 3. Hosts tab: visible Co-host email label linked to #ride-cohost-email[type="email"] and hostError with role="alert"
+		await page.getByRole('button', { name: 'Hosts and Participants' }).click();
+		const cohostLabel = page.locator('label.label[for="ride-cohost-email"]');
+		await cohostLabel.waitFor({ state: 'visible' });
+		assert.equal((await cohostLabel.textContent())?.trim(), 'Co-host email');
+		const cohostInput = page.getByLabel('Co-host email');
+		assert.equal(await cohostInput.getAttribute('id'), 'ride-cohost-email');
+		assert.equal(await cohostInput.getAttribute('type'), 'email');
+		assert.equal(await cohostInput.getAttribute('placeholder'), 'cohost@example.com');
+		assert.match((await cohostInput.getAttribute('class')) || '', /\bmin-h-11\b/);
+
+		await cohostInput.fill('missing@example.com');
+		await page.getByRole('button', { name: 'Add' }).click();
+		const hostAlert = page.getByRole('alert').filter({ hasText: 'Co-host account not found.' });
+		await hostAlert.waitFor({ state: 'visible' });
+
+		// 4. Email Participants tab: organizerEmailSuccess renders with role="status" and organizerEmailError with role="alert"
+		await page.getByRole('button', { name: 'Email Participants' }).click();
+		await page.getByLabel('Subject').fill('Route update');
+		await page.getByLabel('Message').fill('Meet at the north pavilion.');
+		await page.getByRole('button', { name: 'Send to participants' }).click();
+		const emailStatus = page.getByRole('status').filter({ hasText: 'Sent 3 emails.' });
+		await emailStatus.waitFor({ state: 'visible' });
+
+		await page.getByLabel('Subject').fill('Second update');
+		await page.getByLabel('Message').fill('Bring lights.');
+		await page.getByRole('button', { name: 'Send to participants' }).click();
+		const emailAlert = page.getByRole('alert').filter({ hasText: 'Email delivery failed.' });
+		await emailAlert.waitFor({ state: 'visible' });
+
+		// 5. Edit One Occurrence tab: occurrenceSaveError renders with role="alert"
+		page.once('dialog', async (dialog) => {
+			await dialog.accept();
+		});
+		await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
+		await page.getByLabel('Occurrence').selectOption('occ-1');
+		await page.getByRole('button', { name: 'Save occurrence' }).click();
+		const occurrenceAlert = page
+			.getByRole('alert')
+			.filter({ hasText: 'Occurrence update failed.' });
+		await occurrenceAlert.waitFor({ state: 'visible' });
+
+		await context.close();
+	} finally {
+		await browser.close();
+		if (server) {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server?.close(() => resolveClose(undefined)));
+		}
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+});
