@@ -144,17 +144,25 @@ before(async () => {
 			import GroupsPage from '/src/routes/groups/+page.svelte';
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
 			import GetInvolvedPage from '/src/routes/get-involved/+page.svelte';
+			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
+			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
+			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
+			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
 				'/groups': GroupsPage,
 				'/learn/safe-passing-laws': SafePassingLawsPage,
-				'/get-involved': GetInvolvedPage
+				'/get-involved': GetInvolvedPage,
+				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
+				'/__test/group-asset-showcase': GroupAssetShowcase,
+				'/__test/coordinate-pin-picker': CoordinatePinPicker,
+				'/__test/host-organization-selector': HostOrganizationSelector
 			};
 
 			let activeInstance = null;
 
-			globalThis.__mountRoute = async ({ pathname, data, form = null }) => {
+			globalThis.__mountRoute = async ({ pathname, data = {}, form = null, props = null }) => {
 				const Component = ROUTES[pathname];
 				if (!Component) throw new Error('Unknown route: ' + pathname);
 				const appTarget = document.getElementById('app');
@@ -168,9 +176,10 @@ before(async () => {
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
 				globalThis.__PAGE_DATA = data;
 
+				const componentProps = props !== null ? props : form !== null ? { data, form } : { data };
 				activeInstance = mount(Component, {
 					target: appTarget,
-					props: form !== null ? { data, form } : { data }
+					props: componentProps
 				});
 				flushSync();
 				await tick();
@@ -304,7 +313,7 @@ async function tabIntoControl(page, selector) {
 				node instanceof HTMLElement &&
 				!node.hasAttribute('disabled') &&
 				node.tabIndex >= 0 &&
-				node.offsetParent !== null
+				node.getClientRects().length > 0
 		);
 		const idx = focusables.indexOf(target);
 		if (idx <= 0) return false;
@@ -676,6 +685,351 @@ test('/get-involved inputs retain 2px solid focus-visible outlines in standard a
 		assert.deepEqual(bannerChecks.createOpportunitySuccess, {
 			role: 'status',
 			ariaLive: 'polite'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+/**
+ * Verify keyboard Tab focus metrics in dark, light, and forced-colors modes for a single control.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{
+ *   selector: string,
+ *   expectedOffset: string,
+ *   wrapperSelector?: string | null,
+ *   label: string
+ * }} options
+ */
+async function assertControlFocusAcrossModes(
+	page,
+	{ selector, expectedOffset, wrapperSelector = null, label }
+) {
+	for (const themeClass of ['dark', '']) {
+		await page.evaluate((cls) => {
+			document.documentElement.className = cls;
+		}, themeClass);
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+
+		const unfocusedBorder = await page.evaluate(
+			({ sel, wrapSel }) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				const borderTarget = wrapSel ? el.closest(wrapSel) : el;
+				return borderTarget instanceof HTMLElement
+					? getComputedStyle(borderTarget).borderTopColor
+					: null;
+			},
+			{ sel: selector, wrapSel: wrapperSelector }
+		);
+
+		await tabIntoControl(page, selector);
+		const metrics = await page.evaluate(
+			({ sel, wrapSel }) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				const style = getComputedStyle(el);
+				const borderTarget = wrapSel ? el.closest(wrapSel) : el;
+				const borderStyle =
+					borderTarget instanceof HTMLElement ? getComputedStyle(borderTarget) : null;
+				return {
+					isActive: document.activeElement === el,
+					matchesFocusVisible: el.matches(':focus-visible'),
+					outlineStyle: style.outlineStyle,
+					outlineWidth: style.outlineWidth,
+					outlineOffset: style.outlineOffset,
+					borderTopColor: borderStyle ? borderStyle.borderTopColor : null
+				};
+			},
+			{ sel: selector, wrapSel: wrapperSelector }
+		);
+
+		const mode = themeClass || 'light';
+		assert.ok(metrics, `Expected metrics for ${label} (${mode})`);
+		assert.equal(metrics.isActive, true, `Expected Tab focus on ${label} (${mode})`);
+		assert.equal(
+			metrics.matchesFocusVisible,
+			true,
+			`Expected :focus-visible on ${label} (${mode})`
+		);
+		assert.equal(metrics.outlineStyle, 'solid', `Expected solid outline on ${label} (${mode})`);
+		assert.equal(metrics.outlineWidth, '2px', `Expected 2px outline on ${label} (${mode})`);
+		assert.equal(
+			metrics.outlineOffset,
+			expectedOffset,
+			`Expected ${expectedOffset} outline-offset on ${label} (${mode})`
+		);
+		assert.notEqual(
+			metrics.borderTopColor,
+			unfocusedBorder,
+			`Expected border transition on ${label} (${mode})`
+		);
+	}
+
+	await page.emulateMedia({ forcedColors: 'active' });
+	await tabIntoControl(page, selector);
+	const forcedMetrics = await readFocusMetrics(page, selector, false);
+	assert.ok(forcedMetrics, `Expected forced-colors metrics for ${label}`);
+	assert.equal(forcedMetrics.isActive, true, `Expected Tab focus in forced-colors on ${label}`);
+	assert.equal(
+		forcedMetrics.matchesFocusVisible,
+		true,
+		`Expected :focus-visible in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineStyle,
+		'solid',
+		`Expected solid outline in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineWidth,
+		'2px',
+		`Expected 2px outline in forced-colors on ${label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineOffset,
+		expectedOffset,
+		`Expected ${expectedOffset} outline-offset in forced-colors on ${label}`
+	);
+	await page.emulateMedia({ forcedColors: 'none' });
+}
+
+test('secondary location filters on /ride and /groups retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// /ride with text-input State or region (country = '')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/ride', data });
+			},
+			{ data: RIDE_FIXTURE_DATA }
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="Country"]',
+			expectedOffset: '2px',
+			label: '/ride Country select'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/ride State or region input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="City"]',
+			expectedOffset: '2px',
+			label: '/ride City input'
+		});
+
+		// /ride with select-dropdown State or region (country = 'US')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/ride', data });
+			},
+			{
+				data: {
+					...RIDE_FIXTURE_DATA,
+					filters: { ...RIDE_FIXTURE_DATA.filters, country: 'US' }
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/ride State or region select'
+		});
+
+		// /groups with text-input State or region (country = '')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/groups', data });
+			},
+			{ data: GROUPS_FIXTURE_DATA }
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="Country"]',
+			expectedOffset: '2px',
+			label: '/groups Country select'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: 'input[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/groups State or region input'
+		});
+
+		// /groups with select-dropdown State or region (country = 'US')
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/groups', data });
+			},
+			{
+				data: {
+					...GROUPS_FIXTURE_DATA,
+					filters: { ...GROUPS_FIXTURE_DATA.filters, country: 'US' }
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: 'select[aria-label="State or region"]',
+			expectedOffset: '2px',
+			label: '/groups State or region select'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupAssetShowcase and /groups/[slug]/assets search inputs retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const sampleBuckets = [
+			{
+				slug: 'photos',
+				label: 'Photos',
+				description: 'Group ride photography',
+				assets: [
+					{
+						id: 'asset-1',
+						title: 'Tempe Saturday Rollout',
+						description: 'Morning ride photo',
+						href: 'https://3fp.org/photo.jpg'
+					}
+				]
+			}
+		];
+
+		await page.evaluate(
+			async ({ props }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-asset-showcase',
+					props
+				});
+			},
+			{
+				props: {
+					slug: 'tempe-bicycle-action-group',
+					buckets: sampleBuckets
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: '#resource-search',
+			expectedOffset: '-2px',
+			wrapperSelector: 'div[class*="focus-within:border-primary-500"]',
+			label: 'GroupAssetShowcase #resource-search'
+		});
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/assets',
+					data
+				});
+			},
+			{
+				data: {
+					group: {
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						logo_url: ''
+					},
+					buckets: sampleBuckets,
+					active_bucket: 'all',
+					q: ''
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: '#group-asset-search',
+			expectedOffset: '2px',
+			label: '/groups/[slug]/assets #group-asset-search'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('CoordinatePinPicker and HostOrganizationSelector controls retain 2px solid focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/coordinate-pin-picker',
+				props: {
+					regionLabel: 'Start location map',
+					searchInputId: 'pin-picker-search',
+					latitudeInputId: 'pin-picker-lat',
+					longitudeInputId: 'pin-picker-lng'
+				}
+			});
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-search',
+			expectedOffset: '-2px',
+			label: 'CoordinatePinPicker search input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-lat',
+			expectedOffset: '2px',
+			label: 'CoordinatePinPicker Latitude input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#pin-picker-lng',
+			expectedOffset: '2px',
+			label: 'CoordinatePinPicker Longitude input'
+		});
+
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/host-organization-selector',
+				props: {
+					inputId: 'host-org-search',
+					hostGroups: [
+						{
+							id: 'grp-tbag',
+							name: 'Tempe Bicycle Action Group',
+							city: 'Tempe',
+							state_region: 'AZ',
+							isClaimed: true,
+							canManage: false
+						}
+					],
+					sponsorshipGroupId: 'grp-tbag'
+				}
+			});
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#host-org-search',
+			expectedOffset: '-2px',
+			wrapperSelector: 'div[class*="focus-within:border-primary-500"]',
+			label: 'HostOrganizationSelector combobox input'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#host-org-search-sponsorship-note',
+			expectedOffset: '2px',
+			label: 'HostOrganizationSelector sponsorship note textarea'
 		});
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});

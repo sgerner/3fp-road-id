@@ -495,7 +495,7 @@
 				aria-controls={comboboxAria.ariaControls}
 				aria-autocomplete="list"
 				aria-activedescendant={comboboxAria.ariaActiveDescendant}
-				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus:outline-none disabled:opacity-60 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
+				class="text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] disabled:opacity-60 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
 				placeholder={placeholderText}
 				value={searchQuery}
 				disabled={disabled || !directoryGroups.length}
@@ -791,7 +791,7 @@
 						id="{inputId}-sponsorship-note"
 						rows="2"
 						maxlength="1000"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2 text-base focus:ring-0 focus:outline-none sm:text-xs pointer-coarse:min-h-11"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2 text-base focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs pointer-coarse:min-h-11"
 						placeholder="Share route details, expected turnout, or how your club can collaborate…"
 						value={sponsorshipMessage}
 						oninput={handleMessageInput}></textarea>

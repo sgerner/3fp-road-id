@@ -476,7 +476,7 @@
 						id="group-asset-search"
 						name="q"
 						type="search"
-						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus:outline-none"
+						class="search-input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 py-2.5 pr-4 pl-10 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						placeholder="Search {activeCategory === 'all'
 							? 'photos, files, and links'
 							: activeBucket?.label?.toLowerCase() || 'assets'}..."

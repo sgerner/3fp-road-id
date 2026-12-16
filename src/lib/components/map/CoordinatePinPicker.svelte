@@ -535,7 +535,7 @@
 				bind:this={searchInputEl}
 				id={resolvedSearchId}
 				type="search"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				placeholder={searchPlaceholder}
 				bind:value={searchQuery}
 				aria-describedby={instructionsId}
@@ -686,7 +686,7 @@
 				min="-90"
 				max="90"
 				placeholder="e.g. 33.425500"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={latText}
 				oninput={(event) => {
 					latText = event.currentTarget.value;
@@ -710,7 +710,7 @@
 				min="-180"
 				max="180"
 				placeholder="e.g. -111.940000"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={lngText}
 				oninput={(event) => {
 					lngText = event.currentTarget.value;
