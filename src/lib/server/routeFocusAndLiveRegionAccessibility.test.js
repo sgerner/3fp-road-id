@@ -111,6 +111,9 @@ before(async () => {
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
+		'$env/dynamic/public': `
+			export const env = {};
+		`,
 		'$app/navigation': `
 			export async function goto(url) {
 				const next = url instanceof URL ? url.toString() : String(url);
@@ -144,17 +147,23 @@ before(async () => {
 			import GroupsPage from '/src/routes/groups/+page.svelte';
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
 			import GetInvolvedPage from '/src/routes/get-involved/+page.svelte';
+			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
+			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
+			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
 				'/groups': GroupsPage,
 				'/learn/safe-passing-laws': SafePassingLawsPage,
-				'/get-involved': GetInvolvedPage
+				'/get-involved': GetInvolvedPage,
+				'/volunteer/new': VolunteerNewPage,
+				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
+				'/volunteer/communications-step': CommunicationsStep
 			};
 
 			let activeInstance = null;
 
-			globalThis.__mountRoute = async ({ pathname, data, form = null }) => {
+			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
 				const Component = ROUTES[pathname];
 				if (!Component) throw new Error('Unknown route: ' + pathname);
 				const appTarget = document.getElementById('app');
@@ -166,11 +175,35 @@ before(async () => {
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
-				globalThis.__PAGE_DATA = data;
+				globalThis.__PAGE_DATA = data ?? {};
+
+				const resolvedProps = componentProps
+					? {
+							...componentProps,
+							...(pathname === '/volunteer/communications-step'
+								? {
+										onSendImmediateEmail: async (payload) => {
+											const response = await fetch('/api/test/send-immediate-email', {
+												method: 'POST',
+												headers: { 'content-type': 'application/json' },
+												body: JSON.stringify(payload)
+											});
+											const body = await response.json();
+											if (!response.ok) {
+												throw new Error(body?.error || 'Failed to send email');
+											}
+											return body;
+										}
+									}
+								: {})
+						}
+					: form !== null
+						? { data, form }
+						: { data };
 
 				activeInstance = mount(Component, {
 					target: appTarget,
-					props: form !== null ? { data, form } : { data }
+					props: resolvedProps
 				});
 				flushSync();
 				await tick();
@@ -677,6 +710,383 @@ test('/get-involved inputs retain 2px solid focus-visible outlines in standard a
 			role: 'status',
 			ariaLive: 'polite'
 		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('volunteer signup transfers focus to confirmation heading, updates LiveStatusRegion without duplicate status roles, and wires all five disclosure toggles and alert banners across volunteer flows', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
+	const longDescription =
+		'Join our community bike valet team to welcome riders, tag bicycles securely, and keep the corral running smoothly throughout the festival. '.repeat(
+			5
+		);
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.route('**/api/**', async (route) => {
+			const reqUrl = new URL(route.request().url());
+			const method = route.request().method();
+			if (reqUrl.pathname === '/api/v1/volunteer-signups' && method === 'POST') {
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: {
+							id: 'signup-1',
+							event_id: 'ev-slug-1',
+							opportunity_id: 'opp-1',
+							volunteer_user_id: 'vol-1',
+							volunteer_name: 'Alex Rider',
+							volunteer_email: 'rider@example.org',
+							status: 'approved'
+						}
+					})
+				});
+				return;
+			}
+			if (reqUrl.pathname === '/api/v1/volunteer-signup-shifts' && method === 'POST') {
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: {
+							id: 'assign-1',
+							signup_id: 'signup-1',
+							shift_id: 'shift-1',
+							status: 'approved'
+						}
+					})
+				});
+				return;
+			}
+			if (reqUrl.pathname.startsWith('/api/v1/volunteer-events') && method === 'GET') {
+				const pastEvent = {
+					id: 'ev-past-1',
+					slug: 'fall-bike-valet',
+					title: 'Fall Bike Valet',
+					summary: 'Previous bike valet event',
+					description: 'Full previous description',
+					event_start: futureStart,
+					event_end: futureEnd,
+					timezone: 'America/Phoenix',
+					location_name: 'Tempe Beach Park',
+					event_type_slug: 'ride',
+					status: 'published'
+				};
+				const isSingle =
+					reqUrl.pathname !== '/api/v1/volunteer-events' ||
+					reqUrl.searchParams.get('single') === 'true';
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: isSingle ? pastEvent : [pastEvent]
+					})
+				});
+				return;
+			}
+			if (
+				reqUrl.pathname === '/api/v1/volunteer-opportunities' ||
+				reqUrl.pathname === '/api/v1/volunteer-opportunity-shifts' ||
+				reqUrl.pathname === '/api/v1/volunteer-custom-questions' ||
+				reqUrl.pathname === '/api/v1/volunteer-event-emails'
+			) {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: [] })
+				});
+				return;
+			}
+			if (reqUrl.pathname === '/api/test/send-immediate-email' && method === 'POST') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ sentCount: 5, historyRecorded: true })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					ok: true,
+					preferences: { volunteer_reminders: false, admin_messages: false }
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. /volunteer/[slug]: disclosures + signup focus transfer + LiveStatusRegion
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/spring-bike-valet',
+					data
+				});
+			},
+			{
+				data: {
+					user: {
+						id: 'vol-1',
+						email: 'rider@example.org',
+						user_metadata: { full_name: 'Alex Rider' }
+					},
+					eventFinished: false,
+					organizerEmail: 'organizer@example.org',
+					hostGroup: null,
+					event: {
+						id: 'ev-slug-1',
+						slug: 'spring-bike-valet',
+						title: 'Spring Bike Valet',
+						summary: 'Secure bike parking downtown.',
+						description: longDescription,
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Tempe Beach Park',
+						contact_email: 'organizer@example.org',
+						status: 'published'
+					},
+					opportunities: [
+						{
+							id: 'opp-1',
+							event_id: 'ev-slug-1',
+							title: 'Corral Greeter',
+							description: longDescription,
+							opportunity_type: 'coordination',
+							shifts: [
+								{
+									id: 'shift-1',
+									opportunity_id: 'opp-1',
+									starts_at: futureStart,
+									ends_at: futureEnd,
+									timezone: 'America/Phoenix',
+									capacity: 6
+								}
+							]
+						}
+					],
+					customQuestions: [],
+					eventSignups: [],
+					userSignups: []
+				}
+			}
+		);
+
+		// Overview disclosure
+		const overviewBtn = page.locator('button[aria-controls="volunteer-event-overview-details"]');
+		assert.equal(await overviewBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await page.locator('#volunteer-event-overview-details').count(), 1);
+		await overviewBtn.click();
+		assert.equal(await overviewBtn.getAttribute('aria-expanded'), 'true');
+
+		// Opportunity description disclosure
+		const oppBtn = page.locator('button[aria-controls="opportunity-description-opp-1"]');
+		assert.equal(await oppBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await page.locator('#opportunity-description-opp-1').count(), 1);
+		await oppBtn.click();
+		assert.equal(await oppBtn.getAttribute('aria-expanded'), 'true');
+
+		// Have a question? disclosure (conditional aria-controls)
+		const questionBtn = page.getByRole('button', { name: /Have a question\?/i });
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), null);
+		await questionBtn.click();
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'true');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), 'volunteer-question-panel');
+		assert.equal(await page.locator('#volunteer-question-panel').count(), 1);
+		await questionBtn.click();
+		assert.equal(await questionBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await questionBtn.getAttribute('aria-controls'), null);
+
+		// Select shift (single shift is auto-selected when only one exists) and submit signup
+		const shiftButton = page.locator('button[aria-pressed]').first();
+		if ((await shiftButton.getAttribute('aria-pressed')) !== 'true') {
+			await shiftButton.click();
+		}
+		assert.equal(await shiftButton.getAttribute('aria-pressed'), 'true');
+
+		const submitBtn = page.getByRole('button', { name: /Sign me up!/i });
+		await submitBtn.click();
+
+		await page.waitForSelector('#signup-success-heading');
+
+		// Verify focus transferred to confirmation heading and no duplicate role="status" on visible confirmation section
+		const signupFocusCheck = await page.evaluate(() => {
+			const heading = document.getElementById('signup-success-heading');
+			const section = heading?.closest('section');
+			return {
+				activeId: document.activeElement?.id ?? null,
+				tabIndex: heading instanceof HTMLElement ? heading.tabIndex : null,
+				sectionRole: section?.getAttribute('role') ?? null,
+				headingRole: heading?.getAttribute('role') ?? null
+			};
+		});
+		assert.equal(
+			signupFocusCheck.activeId,
+			'signup-success-heading',
+			'Expected document.activeElement to move to #signup-success-heading after signup submission'
+		);
+		assert.equal(signupFocusCheck.tabIndex, -1);
+		assert.equal(signupFocusCheck.sectionRole, null);
+		assert.equal(signupFocusCheck.headingRole, null);
+
+		// Verify pre-mounted LiveStatusRegion announces signup confirmation
+		await page.waitForFunction(() => {
+			const region = document.getElementById('volunteer-signup-live-status');
+			return Boolean(region && region.textContent && region.textContent.trim().length > 0);
+		});
+		const signupLiveText = await page.locator('#volunteer-signup-live-status').textContent();
+		assert.ok(signupLiveText && signupLiveText.trim().length > 0);
+
+		// 2. /volunteer/new: Clone Event disclosure + cloneSearchError alert + cloneSuccess LiveStatusRegion
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/new',
+					data
+				});
+			},
+			{
+				data: {
+					currentUser: { id: 'organizer-1', email: 'organizer@example.org' },
+					hostGroups: [],
+					ownerGroupIds: [],
+					eventTypes: [{ slug: 'ride', event_type: 'Ride Support', description: 'Support rides' }],
+					sponsorshipGroupId: null
+				}
+			}
+		);
+
+		const cloneToggleBtn = page.getByRole('button', { name: /Clone Event|Hide Clone/i });
+		assert.equal(await cloneToggleBtn.getAttribute('aria-expanded'), 'false');
+		assert.equal(await cloneToggleBtn.getAttribute('aria-controls'), null);
+		await cloneToggleBtn.click();
+		assert.equal(await cloneToggleBtn.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await cloneToggleBtn.getAttribute('aria-controls'),
+			'volunteer-clone-search-panel'
+		);
+		assert.equal(await page.locator('#volunteer-clone-search-panel').count(), 1);
+
+		// Trigger cloneSearchError (1 char < 2 chars) and verify role="alert"
+		await page.locator('#volunteer-clone-search-panel input[type="search"]').fill('a');
+		await page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /^Search$/i })
+			.click();
+		const cloneAlert = page.locator('#volunteer-clone-search-panel p[role="alert"]');
+		await cloneAlert.waitFor();
+		assert.equal(await cloneAlert.count(), 1);
+		assert.match((await cloneAlert.textContent()) || '', /at least two characters/i);
+
+		// Search and clone event -> verify LiveStatusRegion updates and visible text has no role="status"
+		await page.locator('#volunteer-clone-search-panel input[type="search"]').fill('Bike');
+		await page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /^Search$/i })
+			.click();
+		const cloneResultBtn = page
+			.locator('#volunteer-clone-search-panel')
+			.getByRole('button', { name: /Use this event|Clone/i })
+			.first();
+		await cloneResultBtn.click();
+
+		await page.waitForFunction(() => {
+			const region = document.getElementById('volunteer-clone-live-status');
+			return Boolean(
+				region && region.textContent && /Copied details from/.test(region.textContent)
+			);
+		});
+		const visibleCloneStatusRole = await page.evaluate(() => {
+			const visible = Array.from(document.querySelectorAll('header p')).find((node) =>
+				/Copied details from/.test(node.textContent || '')
+			);
+			return visible ? visible.getAttribute('role') : 'missing';
+		});
+		assert.equal(
+			visibleCloneStatusRole,
+			null,
+			'Visible cloneSuccess text must not duplicate role="status"'
+		);
+
+		// 3. CommunicationsStep: merge-tag disclosure + feedback.error alert + feedback.success LiveStatusRegion
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/volunteer/communications-step',
+				data: {},
+				componentProps: {
+					showImmediateEmailOption: true,
+					showScheduledEmailsSection: false,
+					showCustomQuestionsSection: false,
+					showAiComposer: true,
+					volunteerCounts: {
+						total: 5,
+						approved: 5,
+						pending: 0,
+						waitlisted: 0,
+						checkedIn: 0,
+						declined: 0
+					},
+					eventDetails: { title: 'Spring Bike Valet', timezone: 'America/Phoenix' },
+					eventEmails: []
+				}
+			});
+		});
+
+		const firstMergeToggle = page.locator('button[aria-label^="Toggle preview for "]').first();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await firstMergeToggle.getAttribute('aria-controls'), null);
+		await firstMergeToggle.click();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'true');
+		const mergeControlsId = await firstMergeToggle.getAttribute('aria-controls');
+		assert.ok(mergeControlsId && mergeControlsId.startsWith('merge-tag-preview-'));
+		assert.equal(await page.locator(`#${mergeControlsId}`).count(), 1);
+		await firstMergeToggle.click();
+		assert.equal(await firstMergeToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await firstMergeToggle.getAttribute('aria-controls'), null);
+
+		// Submit empty immediate email -> feedback.error exposes role="alert"
+		await page.getByRole('button', { name: /Send email now/i }).click();
+		const emailErrorAlert = page.locator('p[role="alert"]').first();
+		assert.equal(await emailErrorAlert.count(), 1);
+		assert.match((await emailErrorAlert.textContent()) || '', /Subject is required/i);
+
+		// Fill subject and body -> send -> LiveStatusRegion announces success without visible role="status"
+		await page.locator('#immediate-email-subject').fill('Shift meetup update');
+		await page.locator('#immediate-email-body').fill('Meet at the north lawn tent at 8:30 AM.');
+		await page.getByRole('button', { name: /Send email now/i }).click();
+
+		await page.waitForFunction(() => {
+			const region = document.querySelector('#app [role="status"][aria-live="polite"]');
+			return Boolean(
+				region && region.textContent && /Email sent to 5 volunteers\./.test(region.textContent)
+			);
+		});
+		const visibleEmailSuccessRole = await page.evaluate(() => {
+			const visible = Array.from(document.querySelectorAll('#app p')).find(
+				(node) =>
+					!node.classList.contains('sr-only') &&
+					/Email sent to 5 volunteers\./.test(node.textContent || '')
+			);
+			return visible ? visible.getAttribute('role') : 'missing';
+		});
+		assert.equal(
+			visibleEmailSuccessRole,
+			null,
+			'Visible feedback.success text must not duplicate role="status"'
+		);
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();

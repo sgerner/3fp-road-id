@@ -28,8 +28,12 @@ const VIRTUAL_MODULES = new Map([
 		"export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co'; export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder'; export const PUBLIC_URL_BASE = 'https://3fp.org';"
 	],
 	[
+		'$env/static/public',
+		"export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co'; export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder'; export const PUBLIC_URL_BASE = 'https://3fp.org'; export const PUBLIC_TURNSTILE_SITE_KEY = ''; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';"
+	],
+	[
 		'$app/navigation',
-		'export const afterNavigate = () => {}; export const replaceState = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {};'
+		'export const afterNavigate = () => {}; export const beforeNavigate = () => {}; export const replaceState = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {};'
 	],
 	['$app/forms', 'export const enhance = () => ({ destroy() {} });'],
 	['$env/dynamic/public', 'export const env = {};']
@@ -115,6 +119,11 @@ const { default: VolunteerShiftsPage } = await import('../../routes/volunteer/sh
 const { default: VolunteerHostedPage } = await import('../../routes/volunteer/hosted/+page.svelte');
 const { default: VolunteerEventsExplorer } =
 	await import('#lib/components/volunteer/VolunteerEventsExplorer.svelte');
+const { default: VolunteerNewPage } = await import('../../routes/volunteer/new/+page.svelte');
+const { default: VolunteerEventDetailPage } =
+	await import('../../routes/volunteer/[slug]/+page.svelte');
+const { default: CommunicationsStep } =
+	await import('#lib/components/volunteer/CommunicationsStep.svelte');
 
 /**
  * @param {any} component
@@ -838,4 +847,257 @@ test('VolunteerEventsExplorer omits -m-4 and both /volunteer and /volunteer/grou
 			'Expected .volunteer-hub-page to omit -m-4 on /volunteer/groups/[slug]'
 		);
 	}
+});
+
+test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStatusRegion, expose alert roles, wire all five disclosure toggles, and transfer focus on signup completion', () => {
+	// 1. /volunteer/new SSR checks
+	mockPageState.url = new URL('https://3fp.org/volunteer/new');
+	const { body: newBody } = renderComponent(VolunteerNewPage, {
+		data: {
+			currentUser: { id: 'organizer-1', email: 'organizer@example.org' },
+			hostGroups: [],
+			ownerGroupIds: [],
+			eventTypes: [{ slug: 'ride', event_type: 'Ride Support', description: 'Support rides' }],
+			sponsorshipGroupId: null
+		}
+	});
+	const newDoc = parseDocument(newBody);
+	const cloneLiveRegion = findTags(
+		newDoc,
+		(el) =>
+			el.attribs.id === 'volunteer-clone-live-status' &&
+			el.attribs.role === 'status' &&
+			el.attribs['aria-live'] === 'polite'
+	);
+	assert.equal(
+		cloneLiveRegion.length,
+		1,
+		'Expected /volunteer/new to pre-mount #volunteer-clone-live-status polite LiveStatusRegion'
+	);
+	const cloneToggle = findTags(
+		newDoc,
+		(el) => el.name === 'button' && /Clone Event/i.test(getText(el))
+	)[0];
+	assert.ok(cloneToggle, 'Expected Clone Event disclosure button on /volunteer/new');
+	assert.equal(cloneToggle.attribs['aria-expanded'], 'false');
+	assert.equal(
+		cloneToggle.attribs['aria-controls'],
+		undefined,
+		'Collapsed Clone Event button must not emit aria-controls for an unmounted panel'
+	);
+
+	const newSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/new/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		newSource,
+		/<LiveStatusRegion[\s\S]*?id="volunteer-clone-live-status"[\s\S]*?message=\{cloneSuccess\}[\s\S]*?announceKey=\{cloneStatusSeq\}/
+	);
+	assert.match(
+		newSource,
+		/\{#if cloneSuccess\}\s*<p(?![^>]*role="status")[^>]*>\{cloneSuccess\}<\/p>/
+	);
+	assert.match(newSource, /\{#if cloneApplyError\}\s*<p[^>]*role="alert"[^>]*>/);
+	assert.match(newSource, /\{#if cloneSearchError\}\s*<p[^>]*role="alert"[^>]*>/);
+	assert.match(
+		newSource,
+		/aria-controls=\{cloneSearchOpen \? 'volunteer-clone-search-panel' : undefined\}/
+	);
+	assert.match(newSource, /<section[\s\S]*?id="volunteer-clone-search-panel"/);
+
+	// 2. CommunicationsStep SSR checks
+	const { body: commsBody } = renderComponent(CommunicationsStep, {
+		showImmediateEmailOption: true,
+		showScheduledEmailsSection: true,
+		showCustomQuestionsSection: false,
+		showAiComposer: true,
+		volunteerCounts: {
+			total: 5,
+			approved: 5,
+			pending: 0,
+			waitlisted: 0,
+			checkedIn: 0,
+			declined: 0
+		},
+		eventDetails: { title: 'Tempe Bike Valet', timezone: 'America/Phoenix' },
+		eventEmails: [
+			{
+				id: 'email-1',
+				emailType: 'reminder',
+				subject: 'Reminder',
+				body: 'See you soon',
+				sendOffsetMinutes: -1440
+			}
+		]
+	});
+	const commsDoc = parseDocument(commsBody);
+	const commsLiveRegions = findTags(
+		commsDoc,
+		(el) => el.attribs.role === 'status' && el.attribs['aria-live'] === 'polite'
+	);
+	assert.equal(
+		commsLiveRegions.length,
+		1,
+		'Expected CommunicationsStep to pre-mount exactly one polite LiveStatusRegion'
+	);
+	const mergeTagToggles = findTags(
+		commsDoc,
+		(el) => el.name === 'button' && /^Toggle preview for /.test(el.attribs['aria-label'] || '')
+	);
+	assert.ok(mergeTagToggles.length > 0, 'Expected merge-tag preview toggle buttons');
+	for (const toggle of mergeTagToggles) {
+		assert.equal(toggle.attribs['aria-expanded'], 'false');
+		assert.equal(
+			toggle.attribs['aria-controls'],
+			undefined,
+			'Collapsed merge-tag preview toggle must not emit aria-controls for an unmounted panel'
+		);
+	}
+
+	const commsSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/volunteer/CommunicationsStep.svelte'),
+		'utf8'
+	);
+	assert.match(
+		commsSource,
+		/<LiveStatusRegion\s+message=\{liveSuccessMessage\}\s+announceKey=\{liveSuccessSeq\}\s*\/>/
+	);
+	assert.match(commsSource, /\{#if error\}\s*<p[^>]*role="alert"[^>]*>\{error\}<\/p>/);
+	assert.match(
+		commsSource,
+		/\{#if feedback\.error\}\s*<p[^>]*role="alert"[^>]*>\{feedback\.error\}<\/p>/
+	);
+	assert.match(
+		commsSource,
+		/\{#if feedback\.success\}\s*<p(?![^>]*role="status")[^>]*>\{feedback\.success\}<\/p>/
+	);
+	assert.match(commsSource, /aria-controls=\{previewOpen \? previewPanelId : undefined\}/);
+	assert.match(commsSource, /\{#if previewOpen\}\s*<div\s+id=\{previewPanelId\}/);
+
+	// 3. /volunteer/[slug] SSR checks
+	mockPageState.url = new URL('https://3fp.org/volunteer/spring-bike-valet');
+	const longDescription =
+		'Join our community bike valet team to welcome riders, tag bicycles securely, and keep the corral running smoothly throughout the festival. '.repeat(
+			5
+		);
+	const { body: slugBody } = renderComponent(VolunteerEventDetailPage, {
+		data: {
+			user: { id: 'vol-1', email: 'rider@example.org', user_metadata: { full_name: 'Alex Rider' } },
+			eventFinished: false,
+			organizerEmail: 'organizer@example.org',
+			hostGroup: null,
+			event: {
+				id: 'ev-slug-1',
+				slug: 'spring-bike-valet',
+				title: 'Spring Bike Valet',
+				summary: 'Secure bike parking downtown.',
+				description: longDescription,
+				event_start: FUTURE_START,
+				event_end: FUTURE_END,
+				timezone: 'America/Phoenix',
+				location_name: 'Tempe Beach Park',
+				contact_email: 'organizer@example.org',
+				status: 'published'
+			},
+			opportunities: [
+				{
+					id: 'opp-1',
+					event_id: 'ev-slug-1',
+					title: 'Corral Greeter',
+					description: longDescription,
+					opportunity_type: 'coordination',
+					shifts: [
+						{
+							id: 'shift-1',
+							opportunity_id: 'opp-1',
+							starts_at: FUTURE_START,
+							ends_at: FUTURE_END,
+							timezone: 'America/Phoenix',
+							capacity: 6
+						}
+					]
+				}
+			],
+			customQuestions: [],
+			eventSignups: [],
+			userSignups: []
+		}
+	});
+	const slugDoc = parseDocument(slugBody);
+	const slugLiveRegions = findTags(
+		slugDoc,
+		(el) =>
+			el.attribs.id === 'volunteer-signup-live-status' &&
+			el.attribs.role === 'status' &&
+			el.attribs['aria-live'] === 'polite'
+	);
+	assert.equal(
+		slugLiveRegions.length,
+		1,
+		'Expected /volunteer/[slug] to pre-mount #volunteer-signup-live-status polite LiveStatusRegion'
+	);
+
+	// Overview disclosure points to always-mounted #volunteer-event-overview-details
+	const overviewToggle = findTags(
+		slugDoc,
+		(el) =>
+			el.name === 'button' && el.attribs['aria-controls'] === 'volunteer-event-overview-details'
+	)[0];
+	assert.ok(overviewToggle, 'Expected overview disclosure button with aria-controls');
+	assert.equal(overviewToggle.attribs['aria-expanded'], 'false');
+	assert.equal(
+		findTags(slugDoc, (el) => el.attribs.id === 'volunteer-event-overview-details').length,
+		1,
+		'Expected #volunteer-event-overview-details panel in DOM'
+	);
+
+	// Opportunity description disclosure points to always-mounted #opportunity-description-opp-1
+	const oppToggle = findTags(
+		slugDoc,
+		(el) => el.name === 'button' && el.attribs['aria-controls'] === 'opportunity-description-opp-1'
+	)[0];
+	assert.ok(oppToggle, 'Expected opportunity description disclosure button with aria-controls');
+	assert.equal(oppToggle.attribs['aria-expanded'], 'false');
+	assert.equal(
+		findTags(slugDoc, (el) => el.attribs.id === 'opportunity-description-opp-1').length,
+		1,
+		'Expected #opportunity-description-opp-1 panel in DOM'
+	);
+
+	// Have a question? disclosure omits aria-controls when collapsed
+	const questionToggle = findTags(
+		slugDoc,
+		(el) => el.name === 'button' && /Have a question\?/i.test(getText(el))
+	)[0];
+	assert.ok(questionToggle, 'Expected Have a question? disclosure button');
+	assert.equal(questionToggle.attribs['aria-expanded'], 'false');
+	assert.equal(
+		questionToggle.attribs['aria-controls'],
+		undefined,
+		'Collapsed Have a question? button must not emit aria-controls for an unmounted panel'
+	);
+
+	const slugSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(slugSource, /import \{ tick \} from 'svelte';/);
+	assert.match(
+		slugSource,
+		/<LiveStatusRegion[\s\S]*?id="volunteer-signup-live-status"[\s\S]*?message=\{bulkSubmit\.success\}[\s\S]*?announceKey=\{bulkStatusSeq\}/
+	);
+	assert.match(
+		slugSource,
+		/id="signup-success-heading"[\s\S]*?bind:this=\{signupSuccessHeadingEl\}[\s\S]*?tabindex="-1"/
+	);
+	assert.match(
+		slugSource,
+		/await tick\(\);\s*if \(signupSuccessHeadingEl instanceof HTMLElement\) \{\s*signupSuccessHeadingEl\.focus\(\);/
+	);
+	assert.match(
+		slugSource,
+		/aria-controls=\{showQuestion \? 'volunteer-question-panel' : undefined\}/
+	);
+	assert.match(slugSource, /\{#if showQuestion\}\s*<div[\s\S]*?id="volunteer-question-panel"/);
 });

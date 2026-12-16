@@ -8,6 +8,7 @@
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { tick, onMount, onDestroy, untrack } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
@@ -328,6 +329,8 @@
 	});
 	/** @type {Record<string, boolean>} */
 	let openMergePreviews = $state({});
+	let liveSuccessMessage = $state('');
+	let liveSuccessSeq = $state(0);
 	/** @type {Record<string, boolean>} */
 	let openSentEmails = $state({});
 	let immediateValuesInitialised = false;
@@ -591,6 +594,10 @@
 		if (!immediate && !key) return;
 		/** @param {Record<string, any>} patch */
 		const applyFeedback = (patch) => {
+			if ('success' in patch && patch.success) {
+				liveSuccessMessage = patch.success;
+				liveSuccessSeq += 1;
+			}
 			if (immediate) {
 				if ('sending' in patch) immediateEmailSending = Boolean(patch.sending);
 				if ('error' in patch) immediateEmailError = patch.error ?? '';
@@ -720,6 +727,15 @@
 
 	function getMergePreviewKey(scope, token) {
 		return `${scope ?? 'global'}:${token}`;
+	}
+	function getMergePreviewPanelId(scope, token) {
+		const safeScope = String(scope ?? 'global')
+			.replace(/[^a-zA-Z0-9_-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+		const safeToken = String(token ?? '')
+			.replace(/[^a-zA-Z0-9_-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+		return `merge-tag-preview-${safeScope || 'global'}-${safeToken || 'tag'}`;
 	}
 	function toggleMergePreview(scope, token) {
 		if (!token) return;
@@ -954,7 +970,7 @@
 					>
 				</div>
 				{#if error}
-					<p class="text-error-700-300 text-xs">{error}</p>
+					<p role="alert" class="text-error-700-300 text-xs">{error}</p>
 				{/if}
 			</div>
 		{/if}
@@ -1031,6 +1047,7 @@
 				<div class="flex flex-wrap gap-2">
 					{#each mergeTagPreviews as tag (tag.token)}
 						{@const previewOpen = !!openMergePreviews[getMergePreviewKey(scope, tag.token)]}
+						{@const previewPanelId = getMergePreviewPanelId(scope, tag.token)}
 						<div class="space-y-1">
 							<div class="flex items-center gap-1">
 								<button
@@ -1045,6 +1062,7 @@
 									class={`text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center${immediate ? ' p-1' : ''}`}
 									aria-label={`Toggle preview for ${tag.label}`}
 									aria-expanded={previewOpen}
+									aria-controls={previewOpen ? previewPanelId : undefined}
 									onclick={() => toggleMergePreview(scope, tag.token)}
 								>
 									{#if previewOpen}
@@ -1056,6 +1074,7 @@
 							</div>
 							{#if previewOpen}
 								<div
+									id={previewPanelId}
 									class={`border-surface-300-700/60 ${surfaceClass} text-surface-800-200 space-y-2 border p-3 text-xs`}
 								>
 									<div class="flex items-center justify-between gap-2">
@@ -1089,7 +1108,7 @@
 
 	{#snippet sendFeedbackMessages(feedback)}
 		{#if feedback.error}
-			<p class="text-error-700-300 text-xs">{feedback.error}</p>
+			<p role="alert" class="text-error-700-300 text-xs">{feedback.error}</p>
 		{/if}
 		{#if feedback.success}
 			<p class="text-success-700-300 text-xs">{feedback.success}</p>
@@ -1508,4 +1527,5 @@
 			{/if}
 		</section>
 	{/if}
+	<LiveStatusRegion message={liveSuccessMessage} announceKey={liveSuccessSeq} />
 </div>
