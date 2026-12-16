@@ -1744,6 +1744,7 @@
 		{#if saveSuccess}
 			<div
 				class="border-success-500 bg-success-500 text-surface-950 relative z-10 mx-6 mb-4 border p-3 text-sm"
+				role="status"
 			>
 				{saveSuccess}
 			</div>
@@ -2712,7 +2713,7 @@
 							</button>
 						</div>
 						{#if deleteError}
-							<div class="mt-3 text-sm">{deleteError}</div>
+							<div class="mt-3 text-sm" role="alert">{deleteError}</div>
 						{/if}
 					</section>
 				{/if}
@@ -2732,23 +2733,28 @@
 									Owners and admins of the attached organization already inherit access.
 								</p>
 							</div>
-							<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
-								<input
-									class="input min-h-11 w-full min-w-0 sm:flex-1"
-									bind:value={newHostEmail}
-									placeholder="cohost@example.com"
-								/>
-								<button
-									type="button"
-									class="btn preset-filled-secondary-500 min-h-11 shrink-0"
-									onclick={addHost}
-									disabled={hostSaving}
-								>
-									Add
-								</button>
+							<div class="flex min-w-0 flex-col gap-1.5">
+								<label class="label" for="ride-cohost-email">Co-host email</label>
+								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
+									<input
+										id="ride-cohost-email"
+										type="email"
+										class="input min-h-11 w-full min-w-0 sm:flex-1"
+										bind:value={newHostEmail}
+										placeholder="cohost@example.com"
+									/>
+									<button
+										type="button"
+										class="btn preset-filled-secondary-500 min-h-11 shrink-0"
+										onclick={addHost}
+										disabled={hostSaving}
+									>
+										Add
+									</button>
+								</div>
 							</div>
 							{#if hostError}
-								<div class="card preset-tonal-error p-3 text-sm">{hostError}</div>
+								<div class="card preset-tonal-error p-3 text-sm" role="alert">{hostError}</div>
 							{/if}
 							<div class="space-y-2">
 								{#each hostEntries as host (host.userId)}
@@ -2923,11 +2929,15 @@
 								{organizerEmailSending ? 'Sending...' : 'Send to participants'}
 							</button>
 							{#if organizerEmailSuccess}
-								<span class="text-success-700-300 text-sm">{organizerEmailSuccess}</span>
+								<span class="text-success-700-300 text-sm" role="status"
+									>{organizerEmailSuccess}</span
+								>
 							{/if}
 						</div>
 						{#if organizerEmailError}
-							<div class="card preset-tonal-error p-3 text-sm">{organizerEmailError}</div>
+							<div class="card preset-tonal-error p-3 text-sm" role="alert">
+								{organizerEmailError}
+							</div>
 						{/if}
 					</div>
 				</section>
@@ -3079,7 +3089,9 @@
 										{occurrenceSaving ? 'Saving...' : 'Save occurrence'}
 									</button>
 									{#if occurrenceSaveError}
-										<span class="text-error-700-300 text-sm">{occurrenceSaveError}</span>
+										<span class="text-error-700-300 text-sm" role="alert"
+											>{occurrenceSaveError}</span
+										>
 									{/if}
 								</div>
 							{/if}
