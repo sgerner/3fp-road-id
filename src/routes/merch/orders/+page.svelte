@@ -225,7 +225,7 @@
 									maxlength="80"
 									value={form?.orderNumber ?? ''}
 									placeholder="3FP-..."
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium uppercase focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								/>
 							</div>
 
@@ -245,7 +245,7 @@
 									maxlength="160"
 									value={form?.email ?? ''}
 									placeholder="rider@example.com"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								/>
 							</div>
 						</div>

@@ -137,6 +137,26 @@ before(async () => {
 				return { destroy() {} };
 			}
 		`,
+		'@stripe/stripe-js': `
+			export async function loadStripe() {
+				return {
+					elements() {
+						return {
+							create() {
+								return {
+									mount() {},
+									unmount() {},
+									destroy() {}
+								};
+							}
+						};
+					},
+					async confirmPayment() {
+						return { error: null };
+					}
+				};
+			}
+		`,
 		'virtual:route-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
@@ -144,12 +164,18 @@ before(async () => {
 			import GroupsPage from '/src/routes/groups/+page.svelte';
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
 			import GetInvolvedPage from '/src/routes/get-involved/+page.svelte';
+			import MerchPage from '/src/routes/merch/+page.svelte';
+			import MerchCheckoutPage from '/src/routes/merch/checkout/+page.svelte';
+			import MerchOrdersPage from '/src/routes/merch/orders/+page.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
 				'/groups': GroupsPage,
 				'/learn/safe-passing-laws': SafePassingLawsPage,
-				'/get-involved': GetInvolvedPage
+				'/get-involved': GetInvolvedPage,
+				'/merch': MerchPage,
+				'/merch/checkout': MerchCheckoutPage,
+				'/merch/orders': MerchOrdersPage
 			};
 
 			let activeInstance = null;
@@ -191,6 +217,7 @@ before(async () => {
 		plugins: [
 			{
 				name: 'route-focus-virtuals',
+				enforce: 'pre',
 				resolveId(id) {
 					return id in virtualModules ? `\0${id}` : null;
 				},
@@ -304,7 +331,7 @@ async function tabIntoControl(page, selector) {
 				node instanceof HTMLElement &&
 				!node.hasAttribute('disabled') &&
 				node.tabIndex >= 0 &&
-				node.offsetParent !== null
+				(node.offsetParent !== null || node.id === 'test-focus-anchor')
 		);
 		const idx = focusables.indexOf(target);
 		if (idx <= 0) return false;
@@ -676,6 +703,492 @@ test('/get-involved inputs retain 2px solid focus-visible outlines in standard a
 		assert.deepEqual(bannerChecks.createOpportunitySuccess, {
 			role: 'status',
 			ariaLive: 'polite'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+const MERCH_STOREFRONT_ERROR_FIXTURE_DATA = {
+	products: [],
+	loadError: 'Unable to load store items right now.',
+	isAdmin: false,
+	printfulFulfillmentAvailable: true,
+	user: null
+};
+
+const MERCH_ORDERS_FIXTURE_DATA = {
+	authRequired: true,
+	user: null,
+	orders: [],
+	guestOrder: null,
+	guestLookupError: '',
+	error: ''
+};
+
+const MERCH_CHECKOUT_FIXTURE_DATA = {
+	canCheckout: true,
+	canceled: false,
+	loadError: '',
+	printfulFulfillmentAvailable: true,
+	stripePublishableKey: 'pk_test_merch_accessibility',
+	fulfillmentMethods: [
+		{
+			id: 'method-usps-ship',
+			name: 'USPS Shipping',
+			shipping_speed_label: '3-5 business days',
+			description: 'Shipped via USPS.',
+			requires_address: true
+		}
+	],
+	user: null
+};
+
+const MERCH_CHECKOUT_CART_SEED = [
+	{
+		variantId: 'variant-sticker-pack',
+		productName: '3FP Sticker Pack',
+		productImageUrl: '',
+		variantName: 'Standard',
+		optionValues: {},
+		partnerProvider: 'manual',
+		priceCents: 1200,
+		quantity: 1
+	}
+];
+
+test('/merch exposes role="alert" on data.loadError and /merch/orders retains 2px solid focus-visible outlines', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. /merch storefront data.loadError banner exposes role="alert"
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/merch', data });
+			},
+			{ data: MERCH_STOREFRONT_ERROR_FIXTURE_DATA }
+		);
+
+		const loadErrorRole = await page.evaluate(() => {
+			const el = Array.from(document.querySelectorAll('div')).find(
+				(node) => node.textContent?.trim() === 'Unable to load store items right now.'
+			);
+			return el instanceof HTMLElement ? el.getAttribute('role') : null;
+		});
+		assert.equal(loadErrorRole, 'alert', 'Expected role="alert" on /merch data.loadError banner');
+
+		// 2. /merch/orders lookup fields retain 2px solid focus-visible outlines
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/merch/orders',
+					data,
+					form: null
+				});
+			},
+			{ data: MERCH_ORDERS_FIXTURE_DATA }
+		);
+
+		const orderSelectors = ['#lookup_order_number', '#lookup_email'];
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of orderSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus:border-primary-500 transition on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of orderSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('/merch/checkout retains 2px solid focus-visible outlines (including invalid fields) and announces quoteLoading and submitSuccess via LiveStatusRegion', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	let quoteDelayMs = 0;
+	try {
+		await page.route('**/api/merch/quote', async (route) => {
+			if (quoteDelayMs > 0) {
+				await new Promise((resolveDelay) => setTimeout(resolveDelay, quoteDelayMs));
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					quote: {
+						quoteToken: 'qt_test_1',
+						quoteVersion: 'qv_test_1',
+						quoteExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+						currency: 'usd',
+						subtotalCents: 1200,
+						manualShippingCents: 500,
+						printfulShippingCents: 0,
+						shippingCents: 500,
+						donationCents: 0,
+						taxCents: 0,
+						totalCents: 1700,
+						manual: {
+							selectedMethod: MERCH_CHECKOUT_FIXTURE_DATA.fulfillmentMethods[0]
+						}
+					}
+				})
+			});
+		});
+
+		await page.route('**/api/merch/create-payment-intent', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					paymentIntentId: 'pi_test_merch_a11y',
+					clientSecret: 'pi_test_merch_a11y_secret',
+					publishableKey: 'pk_test_merch_accessibility',
+					connectedAccountId: 'acct_test_merch_a11y',
+					returnUrl: 'http://127.0.0.1/merch/confirmation',
+					amountCents: 1700,
+					currency: 'usd',
+					quoteVersion: 'qv_test_1',
+					quoteExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+					quoteToken: 'qt_test_1'
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate((cartItems) => {
+			window.localStorage.setItem('3fp_merch_cart_main', JSON.stringify(cartItems));
+		}, MERCH_CHECKOUT_CART_SEED);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname: '/merch/checkout', data });
+			},
+			{ data: MERCH_CHECKOUT_FIXTURE_DATA }
+		);
+
+		await page.locator('#customer_name').waitFor({ state: 'visible' });
+
+		// 1. Verify pre-mounted LiveStatusRegion exists before status transitions
+		const initialLiveRegion = await page.evaluate(() => {
+			const el = document.getElementById('merch-checkout-live-status');
+			if (!(el instanceof HTMLElement)) return null;
+			return {
+				role: el.getAttribute('role'),
+				ariaLive: el.getAttribute('aria-live'),
+				ariaAtomic: el.getAttribute('aria-atomic'),
+				text: el.textContent?.trim() ?? ''
+			};
+		});
+		assert.deepEqual(initialLiveRegion, {
+			role: 'status',
+			ariaLive: 'polite',
+			ariaAtomic: 'true',
+			text: ''
+		});
+
+		// 2. Verify Combobox.Trigger classes have focus-visible outline and no outline-none
+		const triggerClasses = await page.evaluate(() => {
+			const el = document.querySelector('button[aria-label="Toggle state options"]');
+			return el instanceof HTMLElement ? el.className : '';
+		});
+		assert.ok(
+			triggerClasses.includes('focus-visible:outline-2') &&
+				triggerClasses.includes('focus-visible:outline-offset-2') &&
+				triggerClasses.includes('focus-visible:outline-primary-500'),
+			`Expected focus-visible outline classes on Combobox.Trigger, got: ${triggerClasses}`
+		);
+		assert.ok(
+			!triggerClasses.includes('focus:outline-none') &&
+				!triggerClasses.includes('focus-visible:outline-none'),
+			`Expected no outline-none classes on Combobox.Trigger, got: ${triggerClasses}`
+		);
+
+		const checkoutFieldSelectors = [
+			'#customer_name',
+			'#customer_email',
+			'#customer_phone',
+			'#manual_method',
+			'#line1',
+			'#line2',
+			'#city',
+			'#state',
+			'#postal',
+			'#donation',
+			'#notes'
+		];
+
+		// 3. Standard mode (dark and light): all 11 checkout fields render 2px solid outline with 2px offset
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of checkoutFieldSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		// 4. Forced-colors mode: all 11 checkout fields retain 2px solid outline with 2px offset
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of checkoutFieldSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+		await page.emulateMedia({ forcedColors: 'none' });
+
+		// 5. Invalid #state and #postal keep border-error-500! and still render 2px solid focus outline
+		await page.locator('#state').fill('ZZ');
+		await page.locator('#state').blur();
+		await page.locator('#postal').fill('123');
+		await page.locator('#postal').blur();
+
+		for (const selector of ['#state', '#postal']) {
+			const invalidClassCheck = await page.evaluate((sel) => {
+				const el = document.querySelector(sel);
+				if (!(el instanceof HTMLElement)) return null;
+				return {
+					hasErrorBorder: el.className.includes('border-error-500!'),
+					ariaInvalid: el.getAttribute('aria-invalid')
+				};
+			}, selector);
+			assert.deepEqual(
+				invalidClassCheck,
+				{ hasErrorBorder: true, ariaInvalid: 'true' },
+				`Expected invalid state and border-error-500! on ${selector}`
+			);
+
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected invalid focus metrics on ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus on invalid ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible on invalid ${selector}`
+			);
+			assert.equal(metrics.outlineStyle, 'solid', `Expected solid outline on invalid ${selector}`);
+			assert.equal(metrics.outlineWidth, '2px', `Expected 2px outline on invalid ${selector}`);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset on invalid ${selector}`
+			);
+		}
+
+		// 6. LiveStatusRegion announces quoteLoading and submitSuccess while visual banners stay presentational
+		await page.locator('#customer_name').fill('Jane Rider');
+		await page.locator('#customer_email').fill('jane@example.com');
+		await page.locator('#line1').fill('123 Main St');
+		await page.locator('#city').fill('Portland');
+		await page.locator('#state').fill('OR');
+		await page.locator('#state').blur();
+		await page.locator('#postal').fill('97201');
+		await page.locator('#postal').blur();
+
+		// Trigger a delayed quote refresh so quoteLoading stays active past the 300ms LiveStatusRegion debounce
+		quoteDelayMs = 600;
+		await page.locator('#donation').fill('5');
+
+		await page.waitForFunction(
+			() =>
+				document.getElementById('merch-checkout-live-status')?.textContent?.trim() ===
+				'Updating totals…',
+			undefined,
+			{ timeout: 5000 }
+		);
+
+		const loadingBannerSemantics = await page.evaluate(() => {
+			const span = Array.from(document.querySelectorAll('span')).find(
+				(node) => node.textContent?.trim() === 'Updating totals…'
+			);
+			const banner = span?.parentElement;
+			const liveRegion = document.getElementById('merch-checkout-live-status');
+			return {
+				bannerRole: banner?.getAttribute('role') ?? null,
+				bannerAriaLive: banner?.getAttribute('aria-live') ?? null,
+				liveBusy: liveRegion?.getAttribute('aria-busy') ?? null
+			};
+		});
+		assert.deepEqual(loadingBannerSemantics, {
+			bannerRole: null,
+			bannerAriaLive: null,
+			liveBusy: 'true'
+		});
+
+		// Wait for quoteLoading to finish and live status to clear
+		await page.waitForFunction(
+			() =>
+				document.getElementById('merch-checkout-live-status')?.textContent?.trim() === '' &&
+				document.getElementById('merch-checkout-live-status')?.getAttribute('aria-busy') === null,
+			undefined,
+			{ timeout: 5000 }
+		);
+
+		quoteDelayMs = 0;
+
+		// Submit checkout to load Stripe payment element and trigger submitSuccess
+		const submitBtn = page
+			.locator(
+				'#merch-checkout-form button[type="submit"], button[form="merch-checkout-form"][type="submit"]'
+			)
+			.first();
+		await submitBtn.click();
+
+		try {
+			await page.waitForFunction(
+				() =>
+					document.getElementById('merch-checkout-live-status')?.textContent?.trim() ===
+					'Secure payment form loaded below.',
+				undefined,
+				{ timeout: 5000 }
+			);
+		} catch (error) {
+			const debugState = await page.evaluate(() => ({
+				liveText: document.getElementById('merch-checkout-live-status')?.textContent?.trim() ?? '',
+				alerts: Array.from(document.querySelectorAll('[role="alert"]')).map((el) =>
+					el.textContent?.trim()
+				),
+				btnText: document
+					.querySelector('button[form="merch-checkout-form"][type="submit"]')
+					?.textContent?.trim()
+			}));
+			throw new Error(`submitSuccess not announced: ${JSON.stringify(debugState)}`, {
+				cause: error
+			});
+		}
+
+		const successBannerSemantics = await page.evaluate(() => {
+			const span = Array.from(document.querySelectorAll('span')).find(
+				(node) => node.textContent?.trim() === 'Secure payment form loaded below.'
+			);
+			const banner = span?.parentElement;
+			return {
+				bannerExists: Boolean(banner),
+				bannerRole: banner?.getAttribute('role') ?? null,
+				bannerAriaLive: banner?.getAttribute('aria-live') ?? null
+			};
+		});
+		assert.deepEqual(successBannerSemantics, {
+			bannerExists: true,
+			bannerRole: null,
+			bannerAriaLive: null
 		});
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
