@@ -50,6 +50,7 @@
 		syncVolunteerBeforeUnload
 	} from '#lib/components/volunteer/ai-draft';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { HOST_GROUP_STATUS, getHostGroupStatus } from '#lib/groups/hostGroupDirectory';
 	import { stashSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
@@ -166,6 +167,7 @@
 	let cloneSearchError = $state('');
 	let cloneApplyError = $state('');
 	let cloneSuccess = $state('');
+	let cloneStatusSeq = $state(0);
 	let cloneApplying = $state(false);
 	let cloneSearchToken = 0;
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -862,6 +864,7 @@
 			const bundle = await fetchCloneBundle(identifier);
 			applyClonedBundle(bundle);
 			cloneSuccess = `Copied details from “${bundle.event?.title || 'Volunteer event'}”.`;
+			cloneStatusSeq += 1;
 			cloneSearchOpen = false;
 		} catch (error) {
 			console.error('Unable to apply cloned volunteer event', error);
@@ -1415,6 +1418,12 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
+<LiveStatusRegion
+	id="volunteer-clone-live-status"
+	message={cloneSuccess}
+	announceKey={cloneStatusSeq}
+/>
+
 {#if currentUser?.id}
 	<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
 		<!-- ── Page Header ── -->
@@ -1437,7 +1446,9 @@
 						<p transition:slide class="text-success-600-400 text-xs font-medium">{cloneSuccess}</p>
 					{/if}
 					{#if cloneApplyError}
-						<p transition:slide class="text-error-600-400 text-xs font-medium">{cloneApplyError}</p>
+						<p role="alert" transition:slide class="text-error-600-400 text-xs font-medium">
+							{cloneApplyError}
+						</p>
 					{/if}
 					<button
 						bind:this={volunteerMuseBtnEl}
@@ -1451,6 +1462,8 @@
 					<button
 						class="btn btn-sm preset-outlined-secondary-500 min-h-11 gap-2"
 						type="button"
+						aria-expanded={cloneSearchOpen}
+						aria-controls={cloneSearchOpen ? 'volunteer-clone-search-panel' : undefined}
 						onclick={() => (cloneSearchOpen = !cloneSearchOpen)}
 					>
 						{cloneSearchOpen ? 'Hide Clone' : 'Clone Event'}
@@ -1462,6 +1475,7 @@
 		<!-- ── Clone Search Panel ── -->
 		{#if cloneSearchOpen}
 			<section
+				id="volunteer-clone-search-panel"
 				class="card preset-outlined-surface-500 bg-surface-50-950 min-w-0 border p-5"
 				transition:slide
 			>
@@ -1493,7 +1507,9 @@
 				</div>
 
 				{#if cloneSearchError}
-					<p class="text-warning-600-400 mt-3 text-sm" transition:slide>{cloneSearchError}</p>
+					<p role="alert" class="text-warning-600-400 mt-3 text-sm" transition:slide>
+						{cloneSearchError}
+					</p>
 				{/if}
 
 				{#if cloneSearchResults.length}

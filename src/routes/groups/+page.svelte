@@ -831,7 +831,7 @@
 			>
 				<div class="grid grid-cols-2 gap-3 lg:col-start-2 lg:row-start-1">
 					<select
-						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
+						class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 						aria-label="Country"
 						bind:value={country}
 						onchange={handleCountryChange}
@@ -851,7 +851,7 @@
 
 					{#if hasStateList}
 						<select
-							class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:value={state_region}
 							onchange={handleRegionSelectChange}
@@ -867,7 +867,7 @@
 					{:else}
 						<input
 							type="text"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:this={stateRegionInputEl}
 							bind:value={state_region}

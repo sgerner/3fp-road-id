@@ -16,6 +16,7 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import { Combobox, Portal, useListCollection } from '@skeletonlabs/skeleton-svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { merchCart } from '#lib/merch/cart';
 	import {
 		createMerchCheckoutController,
@@ -78,6 +79,7 @@
 	let submitError = $state('');
 	/** @type {any} */
 	let submitSuccess = $state('');
+	let checkoutLiveStatus = $state({ message: '', seq: 0 });
 	/** @type {any} */
 	let submitting = $state(false);
 	/** @type {any} */
@@ -382,6 +384,11 @@
 		}),
 		getPaymentElementHost: () => paymentElementHost,
 		onStateChange: (next) => {
+			const prevQuoteLoading = Boolean(quoteLoading);
+			const prevSubmitSuccess = String(submitSuccess || '').trim();
+			const nextQuoteLoading = Boolean(next.quoteLoading);
+			const nextSubmitSuccess = String(next.submitSuccess || '').trim();
+
 			quote = next.quote;
 			quoteLoading = next.quoteLoading;
 			quotePending = next.quotePending;
@@ -398,6 +405,23 @@
 			paymentIntentClientSecret = next.paymentIntentClientSecret;
 			paymentReturnUrl = next.paymentReturnUrl;
 			preparedSignature = next.preparedSignature;
+
+			if (nextSubmitSuccess && nextSubmitSuccess !== prevSubmitSuccess) {
+				checkoutLiveStatus = {
+					message: nextSubmitSuccess,
+					seq: checkoutLiveStatus.seq + 1
+				};
+			} else if (nextQuoteLoading && !prevQuoteLoading && !nextSubmitSuccess) {
+				checkoutLiveStatus = {
+					message: 'Updating totals…',
+					seq: checkoutLiveStatus.seq + 1
+				};
+			} else if (!nextQuoteLoading && !nextSubmitSuccess && checkoutLiveStatus.message) {
+				checkoutLiveStatus = {
+					message: '',
+					seq: checkoutLiveStatus.seq
+				};
+			}
 		},
 		setManualFulfillmentMethodId: (id) => {
 			manualFulfillmentMethodId = id;
@@ -839,6 +863,13 @@
 		</div>
 	</section>
 
+	<LiveStatusRegion
+		id="merch-checkout-live-status"
+		message={checkoutLiveStatus.message}
+		announceKey={checkoutLiveStatus.seq}
+		busy={quoteLoading}
+	/>
+
 	{#if !cartLoaded}
 		<div class="bg-surface-950 px-6 py-10 text-sm font-bold uppercase sm:px-10" role="status">
 			Loading your cart…
@@ -981,7 +1012,7 @@
 							<input
 								id="customer_name"
 								autocomplete="name"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								bind:value={customerName}
 								oninput={clearStaleCheckoutFeedback}
 								maxlength="140"
@@ -999,7 +1030,7 @@
 								id="customer_email"
 								type="email"
 								autocomplete="email"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								bind:value={customerEmail}
 								oninput={clearStaleCheckoutFeedback}
 								required
@@ -1019,7 +1050,7 @@
 								id="customer_phone"
 								type="tel"
 								autocomplete="tel"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								bind:value={customerPhone}
 								oninput={clearStaleCheckoutFeedback}
 								maxlength="40"
@@ -1070,7 +1101,7 @@
 							</label>
 							<select
 								id="manual_method"
-								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+								class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 								bind:value={manualFulfillmentMethodId}
 								onchange={() => {
 									clearStaleCheckoutFeedback();
@@ -1145,7 +1176,7 @@
 								<input
 									id="line1"
 									autocomplete="shipping address-line1"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 									bind:value={line1}
 									required={needsAddress}
 									oninput={handleAddressFieldChange}
@@ -1165,7 +1196,7 @@
 								<input
 									id="line2"
 									autocomplete="shipping address-line2"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 									bind:value={line2}
 									oninput={handleAddressFieldChange}
 									placeholder="Apt, suite, unit, etc."
@@ -1181,7 +1212,7 @@
 								<input
 									id="city"
 									autocomplete="shipping address-level2"
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 									bind:value={city}
 									required={needsAddress}
 									oninput={handleAddressFieldChange}
@@ -1240,14 +1271,14 @@
 											oninput={onStateDomInput}
 											onchange={onStateDomChange}
 											onblur={onStateDomBlur}
-											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full min-w-0 border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {stateInvalid
+											class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full min-w-0 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm {stateInvalid
 												? 'border-error-500!'
 												: ''}"
 										/>
 										<Combobox.Trigger
 											aria-expanded={stateComboboxAria.ariaExpanded}
 											aria-controls={stateComboboxAria.ariaControls ?? null}
-											class="border-surface-500 bg-surface-950 text-surface-200 hover:bg-surface-800 hover:text-primary-500 focus:border-primary-500 focus-visible:border-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition focus:outline-none focus-visible:outline-none {stateInvalid
+											class="border-surface-500 bg-surface-950 text-surface-200 hover:bg-surface-800 hover:text-primary-500 focus:border-primary-500 focus-visible:border-primary-500 focus-visible:outline-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition focus-visible:outline-2 focus-visible:outline-offset-2 {stateInvalid
 												? 'border-error-500!'
 												: ''}"
 											aria-label="Toggle state options"
@@ -1308,7 +1339,7 @@
 									maxlength="10"
 									aria-invalid={Boolean(postalError) || undefined}
 									aria-describedby={postalError ? 'postal-error' : undefined}
-									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {postalError
+									class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm {postalError
 										? 'border-error-500!'
 										: ''}"
 									bind:value={postalCode}
@@ -1551,7 +1582,7 @@
 									type="number"
 									min="0"
 									step="1"
-									class="border-surface-950 bg-surface-950 text-surface-50 focus:border-primary-500 w-36 border-2 py-2.5 pr-3 pl-7 text-base font-black tabular-nums focus:outline-none sm:text-sm"
+									class="border-surface-950 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-surface-950 w-36 border-2 py-2.5 pr-3 pl-7 text-base font-black tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 									bind:value={donationAmount}
 									oninput={() => {
 										clearStaleCheckoutFeedback();
@@ -1572,7 +1603,7 @@
 					</label>
 					<textarea
 						id="notes"
-						class="border-surface-600 dark:border-surface-400 bg-surface-50 dark:bg-surface-950 text-surface-950 dark:text-surface-50 placeholder:text-surface-600 dark:placeholder:text-surface-400 focus:border-surface-950 dark:focus:border-primary-500 w-full resize-none border-2 p-3 text-base font-medium focus:outline-none sm:text-sm"
+						class="border-surface-600 dark:border-surface-400 bg-surface-50 dark:bg-surface-950 text-surface-950 dark:text-surface-50 placeholder:text-surface-600 dark:placeholder:text-surface-400 focus:border-surface-950 dark:focus:border-primary-500 focus-visible:outline-surface-950 dark:focus-visible:outline-primary-500 w-full resize-none border-2 p-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 						rows="3"
 						bind:value={notes}
 						oninput={clearStaleCheckoutFeedback}

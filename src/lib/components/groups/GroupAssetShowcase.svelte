@@ -190,7 +190,9 @@
 				Search resources
 			</label>
 			<input type="hidden" name="bucket" value="all" />
-			<div class="border-surface-50 flex flex-wrap border-[3px] sm:flex-nowrap">
+			<div
+				class="border-surface-50 focus-within:border-primary-500 flex flex-wrap border-[3px] sm:flex-nowrap"
+			>
 				<div class="relative min-w-0 flex-1 basis-40">
 					<IconSearch
 						class="text-surface-400 pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2"
@@ -200,7 +202,7 @@
 						id="resource-search"
 						name="q"
 						type="search"
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:outline-none"
+						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-3 pr-4 pl-11 text-sm font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 						placeholder="Search photos, links, and files..."
 						bind:value={quickSearch}
 					/>

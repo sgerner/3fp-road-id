@@ -811,6 +811,7 @@
 			<section
 				class="bg-tertiary-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-5 sm:px-10 lg:px-14"
 				in:fade={{ duration: 180 }}
+				role="alert"
 			>
 				<div class="flex items-start gap-3">
 					<IconInfo class="mt-0.5 h-5 w-5 shrink-0" />
@@ -846,6 +847,7 @@
 			<section
 				class="bg-secondary-500 text-surface-50 border-surface-950 border-t-[3px] px-6 py-5 sm:px-10 lg:px-14"
 				in:fade={{ duration: 180 }}
+				role="status"
 			>
 				<div class="flex items-center gap-3">
 					<IconInfo class="text-primary-500 h-5 w-5 shrink-0" />
@@ -856,6 +858,7 @@
 			<section
 				class="bg-tertiary-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-5 sm:px-10 lg:px-14"
 				in:fade={{ duration: 180 }}
+				role="alert"
 			>
 				<div class="flex items-center gap-3">
 					<IconInfo class="h-5 w-5 shrink-0" />

@@ -529,7 +529,7 @@
 			></div>
 
 			{#if data.loadError}
-				<div class="bg-tertiary-500 text-surface-950 p-6 font-bold">
+				<div class="bg-tertiary-500 text-surface-950 p-6 font-bold" role="alert">
 					{data.loadError}
 				</div>
 			{:else if !(data.products?.length > 0)}
