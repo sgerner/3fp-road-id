@@ -1557,7 +1557,9 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 		const immediateSendButton = page.getByRole('button', { name: 'Send email now' }).first();
 		await immediateSendButton.click();
 
-		await page.getByText('Email sent to 1 volunteer.').waitFor({ state: 'visible' });
+		await page
+			.locator('p:not(.sr-only)', { hasText: 'Email sent to 1 volunteer.' })
+			.waitFor({ state: 'visible' });
 		await page.getByText(failSecondRecipientMessage).waitFor({ state: 'visible' });
 		await page
 			.getByText(/Some recipients already received this email\./)
@@ -1596,7 +1598,9 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			'AI composer drawer closes on partial delivery'
 		);
 		// Partial-delivery feedback remains intact after late AI settlement
-		await page.getByText('Email sent to 1 volunteer.').waitFor({ state: 'visible' });
+		await page
+			.locator('p:not(.sr-only)', { hasText: 'Email sent to 1 volunteer.' })
+			.waitFor({ state: 'visible' });
 
 		// Reopen immediate AI composer to confirm prompt + loading state were reset
 		await page.getByRole('button', { name: 'Compose with AI' }).first().click();
@@ -1627,7 +1631,9 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
 
-		await page.getByText('Email sent to 1 approved volunteer.').waitFor({ state: 'visible' });
+		await page
+			.locator('p:not(.sr-only)', { hasText: 'Email sent to 1 approved volunteer.' })
+			.waitFor({ state: 'visible' });
 		await page.getByText(failSecondRecipientMessage).waitFor({ state: 'visible' });
 		await page
 			.getByText(/The email was delivered to recipients, but Sent History could not be updated\./)
@@ -1650,7 +1656,9 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
 
-		await page.getByText('Email sent to 2 approved volunteers.').waitFor({ state: 'visible' });
+		await page
+			.locator('p:not(.sr-only)', { hasText: 'Email sent to 2 approved volunteers.' })
+			.waitFor({ state: 'visible' });
 		assert.equal(
 			deliveredEmails.filter((item) => item.subject === 'Reload safety reminder').length,
 			2,
@@ -1694,7 +1702,9 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.click();
 
 		await page
-			.getByText('Sent History updated without resending to 2 approved volunteers.')
+			.locator('p:not(.sr-only)', {
+				hasText: 'Sent History updated without resending to 2 approved volunteers.'
+			})
 			.waitFor({ state: 'visible' });
 
 		assert.equal(
