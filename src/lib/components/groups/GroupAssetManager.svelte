@@ -308,7 +308,7 @@
 			{type}
 			{name}
 			{value}
-			class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-10 w-full border-2 px-3 {controlPaddingClass} {textClass} focus:outline-none"
+			class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-10 w-full border-2 px-3 {controlPaddingClass} {textClass} focus-visible:outline-2 focus-visible:outline-offset-2"
 			{disabled}
 			{placeholder}
 			{required}
@@ -532,7 +532,7 @@
 										name="title"
 										bind:value={linkTitle}
 										placeholder="Volunteer Waiver"
-										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus:outline-none"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 										required
 									/>
 								</div>
@@ -549,7 +549,7 @@
 										name="external_url"
 										bind:value={linkUrl}
 										placeholder="https://example.org/waiver"
-										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 font-mono text-sm focus:outline-none"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 										required
 									/>
 								</div>
@@ -568,7 +568,7 @@
 										name="description"
 										bind:value={linkDescription}
 										placeholder="Short summary for visitors"
-										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus:outline-none"
+										class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 									/>
 								</div>
 								<button
