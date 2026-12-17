@@ -299,7 +299,7 @@
 									id="decline-note-{req.id}"
 									rows="2"
 									maxlength={MAX_DECISION_NOTE_LENGTH}
-									class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full rounded-none border-2 px-3 py-2 text-xs focus:ring-0 focus:outline-none"
+									class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 w-full rounded-none border-2 px-3 py-2 text-xs focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2"
 									placeholder="Share context so the organizer knows why this request was declined…"
 									value={declineNote}
 									oninput={(event) => updateDeclineNote(req.id, event.currentTarget.value)}
