@@ -951,7 +951,7 @@
 						<textarea
 							id="sms-reply"
 							bind:this={replyTextarea}
-							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 min-h-16 w-full border-2 p-2 text-sm focus:ring-0 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-24 sm:p-3"
+							class="bg-surface-950 border-surface-700 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-16 w-full border-2 p-2 text-sm focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-24 sm:p-3"
 							bind:value={message}
 							disabled={!canReplySelected || sending}
 							aria-invalid={smsBudget.overLimit}

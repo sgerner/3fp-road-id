@@ -413,7 +413,7 @@
 					Mobile number
 				</span>
 				<input
-					class="bg-surface-950 border-surface-300 text-surface-50 placeholder:text-surface-300 focus:border-primary-400 min-h-11 w-full border-2 px-3.5 py-2.5 text-base focus:outline-none"
+					class="bg-surface-950 border-surface-300 text-surface-50 placeholder:text-surface-300 focus:border-primary-400 focus-visible:outline-primary-300 min-h-11 w-full border-2 px-3.5 py-2.5 text-base focus-visible:outline-3 focus-visible:outline-offset-2"
 					type="tel"
 					autocomplete="tel"
 					maxlength="20"

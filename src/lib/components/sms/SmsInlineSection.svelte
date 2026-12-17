@@ -98,8 +98,10 @@
 
 	const phoneInputClass = $derived(
 		tone === 'surface'
-			? 'border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus:outline-none'
-			: 'border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none'
+			? 'border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2'
+			: tone === 'lemon'
+				? 'border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-surface-950 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2'
+				: 'border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2'
 	);
 
 	const requiredBadgeClass = $derived(

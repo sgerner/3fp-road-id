@@ -846,7 +846,7 @@
 	</div>
 
 	{#if error}
-		<p class="form-error">{error}</p>
+		<p class="form-error" role="alert">{error}</p>
 	{/if}
 </form>
 
@@ -1202,7 +1202,15 @@
 
 	.ai-style-select select:focus {
 		border-color: var(--color-primary-500);
+	}
+
+	.ai-style-select select:focus:not(:focus-visible) {
 		outline: none;
+	}
+
+	.ai-style-select select:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.style-hint {
@@ -1245,7 +1253,15 @@
 		border: none;
 		color: var(--color-surface-50);
 		resize: none;
+	}
+
+	.ai-input-area textarea:focus:not(:focus-visible) {
 		outline: none;
+	}
+
+	.ai-input-area textarea:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -2px;
 	}
 
 	.ai-input-area textarea::placeholder {
