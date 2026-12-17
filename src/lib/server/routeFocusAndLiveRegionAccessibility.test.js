@@ -179,6 +179,12 @@ before(async () => {
 			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
 			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
 			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+			import SmsInlineSection from '/src/lib/components/sms/SmsInlineSection.svelte';
+			import SmsPreferencesSheet from '/src/lib/components/sms/SmsPreferencesSheet.svelte';
+			import MessagesPage from '/src/routes/messages/+page.svelte';
+			import GroupAssetManager from '/src/lib/components/groups/GroupAssetManager.svelte';
+			import GroupSponsorshipQueue from '/src/lib/components/groups/GroupSponsorshipQueue.svelte';
+			import GroupNewsEditorForm from '/src/lib/components/groups/GroupNewsEditorForm.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
@@ -196,7 +202,13 @@ before(async () => {
 				'/merch/orders': MerchOrdersPage,
 				'/volunteer/new': VolunteerNewPage,
 				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
-				'/volunteer/communications-step': CommunicationsStep
+				'/volunteer/communications-step': CommunicationsStep,
+				'/__test/sms-inline-section': SmsInlineSection,
+				'/__test/sms-preferences-sheet': SmsPreferencesSheet,
+				'/messages': MessagesPage,
+				'/__test/group-asset-manager': GroupAssetManager,
+				'/__test/group-sponsorship-queue': GroupSponsorshipQueue,
+				'/__test/group-news-editor-form': GroupNewsEditorForm
 			};
 
 			let activeInstance = null;
@@ -1138,21 +1150,30 @@ test('volunteer signup transfers focus to confirmation heading, updates LiveStat
  * @param {import('playwright').Page} page
  * @param {{
  *   selector: string,
+ *   expectedWidth?: string,
  *   expectedOffset: string,
  *   wrapperSelector?: string | null,
+ *   focusAnchorSelector?: string,
  *   label: string
  * }} options
  */
 async function assertControlFocusAcrossModes(
 	page,
-	{ selector, expectedOffset, wrapperSelector = null, label }
+	{
+		selector,
+		expectedWidth = '2px',
+		expectedOffset,
+		wrapperSelector = null,
+		focusAnchorSelector = '#test-focus-anchor',
+		label
+	}
 ) {
 	for (const themeClass of ['dark', '']) {
 		await page.evaluate((cls) => {
 			document.documentElement.className = cls;
 		}, themeClass);
 		await page.emulateMedia({ forcedColors: 'none' });
-		await page.locator('#test-focus-anchor').focus();
+		await page.locator(focusAnchorSelector).first().focus();
 
 		const unfocusedBorder = await page.evaluate(
 			({ sel, wrapSel }) => {
@@ -1196,7 +1217,11 @@ async function assertControlFocusAcrossModes(
 			`Expected :focus-visible on ${label} (${mode})`
 		);
 		assert.equal(metrics.outlineStyle, 'solid', `Expected solid outline on ${label} (${mode})`);
-		assert.equal(metrics.outlineWidth, '2px', `Expected 2px outline on ${label} (${mode})`);
+		assert.equal(
+			metrics.outlineWidth,
+			expectedWidth,
+			`Expected ${expectedWidth} outline on ${label} (${mode})`
+		);
 		assert.equal(
 			metrics.outlineOffset,
 			expectedOffset,
@@ -1226,8 +1251,8 @@ async function assertControlFocusAcrossModes(
 	);
 	assert.equal(
 		forcedMetrics.outlineWidth,
-		'2px',
-		`Expected 2px outline in forced-colors on ${label}`
+		expectedWidth,
+		`Expected ${expectedWidth} outline in forced-colors on ${label}`
 	);
 	assert.equal(
 		forcedMetrics.outlineOffset,
@@ -2368,6 +2393,160 @@ test('/groups/[slug]/membership controls and custom-amount wrapper render 2px so
 	}
 });
 
+test('SMS phone inputs and /messages reply textarea retain focus-visible outlines in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.route('**/api/sms/preferences', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					preferences: {
+						phone: '',
+						status: 'paused',
+						ride_reminders: false,
+						admin_messages: false
+					}
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. SmsInlineSection across lemon, violet, and surface tones
+		const smsCategories = [
+			{
+				key: 'ride_reminders',
+				label: 'Ride reminders',
+				description: 'Get texts before upcoming rides.'
+			}
+		];
+		/** @type {Record<string, string>} */
+		const toneOutlineColors = {};
+		for (const tone of ['lemon', 'violet', 'surface']) {
+			await page.evaluate(
+				async ({ componentProps }) => {
+					await /** @type {any} */ (window).__mountRoute({
+						pathname: '/__test/sms-inline-section',
+						componentProps
+					});
+				},
+				{
+					componentProps: {
+						tone,
+						categories: smsCategories,
+						selected: { ride_reminders: true },
+						showPhoneInput: true
+					}
+				}
+			);
+			await assertControlFocusAcrossModes(page, {
+				selector: 'input[type="tel"]',
+				expectedWidth: '2px',
+				expectedOffset: '2px',
+				label: `SmsInlineSection (${tone}) phone input`
+			});
+
+			await page.evaluate(() => {
+				document.documentElement.className = 'dark';
+			});
+			await tabIntoControl(page, 'input[type="tel"]');
+			toneOutlineColors[tone] = await page.evaluate(() => {
+				const el = document.querySelector('input[type="tel"]');
+				return el instanceof HTMLElement ? getComputedStyle(el).outlineColor : '';
+			});
+		}
+		assert.notEqual(
+			toneOutlineColors.lemon,
+			toneOutlineColors.violet,
+			'Expected lemon tone phone input to use surface-950 contrast outline rather than primary-500'
+		);
+		assert.equal(
+			toneOutlineColors.violet,
+			toneOutlineColors.surface,
+			'Expected violet and surface tones to share primary-500 outline color'
+		);
+
+		// 2. SmsPreferencesSheet mobile number input inside modal <dialog> (3px outline)
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/sms-preferences-sheet',
+				componentProps: {}
+			});
+		});
+		const openSheetButton = page.locator('button[aria-haspopup="dialog"]').first();
+		await openSheetButton.waitFor({ state: 'visible' });
+		await page.waitForFunction(() => {
+			const btn = document.querySelector('button[aria-haspopup="dialog"]');
+			return btn instanceof HTMLButtonElement && !btn.disabled;
+		});
+		await openSheetButton.click();
+		await page.locator('dialog[open] input[role="switch"]').first().click();
+		await page.locator('dialog[open] input[type="tel"]').waitFor({ state: 'visible' });
+
+		await assertControlFocusAcrossModes(page, {
+			selector: 'dialog[open] input[type="tel"]',
+			expectedWidth: '3px',
+			expectedOffset: '2px',
+			focusAnchorSelector: 'dialog[open] input[role="switch"]',
+			label: 'SmsPreferencesSheet phone input'
+		});
+
+		// 3. /messages reply textarea (#sms-reply)
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/messages',
+					data
+				});
+			},
+			{
+				data: {
+					currentUser: { id: 'admin-1', email: 'admin@3fp.org' },
+					canManageSms: true,
+					loadError: '',
+					threads: [
+						{
+							id: 'thread-1',
+							status: 'open',
+							phone: '+14805550123',
+							display_name: 'Alex Rider',
+							last_activity_at: '2026-12-16T12:00:00Z',
+							reply_eligibility: {
+								can_reply: true,
+								reason: 'eligible',
+								subscription_status: 'active',
+								required_category: 'admin_messages'
+							},
+							messages: [
+								{
+									id: 'msg-1',
+									direction: 'inbound',
+									body: 'What time do we roll out?',
+									created_at: '2026-12-16T12:00:00Z'
+								}
+							]
+						}
+					]
+				}
+			}
+		);
+		await assertControlFocusAcrossModes(page, {
+			selector: '#sms-reply',
+			expectedWidth: '2px',
+			expectedOffset: '2px',
+			label: '/messages #sms-reply textarea'
+		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
 test('/groups/[slug]/manage/membership controls and price-field wrappers render 2px solid focus-visible outlines in standard and forced-colors modes', async (t) => {
 	const browser = await getBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
@@ -2666,6 +2845,157 @@ test('/groups/[slug]/manage/membership controls and price-field wrappers render 
 			unfocusedPriceBorder,
 			'Expected mouse click to shift border-color on .price-field'
 		);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupAssetManager, GroupSponsorshipQueue, and GroupNewsEditorForm retain focus-visible outlines and live save alerts', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. GroupAssetManager: 3 add-link inputs + shared updateAssetForm input
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-asset-manager',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					slug: 'tempe-bicycle-action-group',
+					initialTab: 'links',
+					buckets: [
+						{ slug: 'photos', label: 'Photos', asset_count: 0, assets: [] },
+						{
+							slug: 'links',
+							label: 'Links',
+							asset_count: 1,
+							assets: [
+								{
+									id: 'link-1',
+									bucket_slug: 'links',
+									title: 'Tempe Loop Map',
+									description: 'Saturday morning route',
+									external_url: 'https://3fp.org/routes/tempe-loop'
+								}
+							]
+						},
+						{ slug: 'files', label: 'Files', asset_count: 0, assets: [] }
+					]
+				}
+			}
+		);
+		for (const control of [
+			{ selector: '#add-link-title', label: 'GroupAssetManager #add-link-title' },
+			{ selector: '#add-link-url', label: 'GroupAssetManager #add-link-url' },
+			{ selector: '#add-link-description', label: 'GroupAssetManager #add-link-description' },
+			{ selector: '#link-title-link-1', label: 'GroupAssetManager shared assetField input' }
+		]) {
+			await assertControlFocusAcrossModes(page, {
+				selector: control.selector,
+				expectedWidth: '2px',
+				expectedOffset: '2px',
+				label: control.label
+			});
+		}
+
+		// 2. GroupSponsorshipQueue: decline-reason textarea
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-sponsorship-queue',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					groupSlug: 'tempe-bicycle-action-group',
+					groupName: 'Tempe Bicycle Action Group',
+					initialRequests: [
+						{
+							id: 'req-1',
+							status: 'pending',
+							activity_type: 'ride',
+							activity_title: 'Canal Path Sunrise Ride',
+							activity_url: '/ride/canal-path-sunrise-ride',
+							starts_at: '2026-12-20T14:00:00Z',
+							timezone: 'America/Phoenix',
+							organizer_name: 'Sam Organizer'
+						}
+					]
+				}
+			}
+		);
+		await page.getByRole('button', { name: 'Decline' }).click();
+		await assertControlFocusAcrossModes(page, {
+			selector: '#decline-note-req-1',
+			expectedWidth: '2px',
+			expectedOffset: '2px',
+			label: 'GroupSponsorshipQueue decline textarea'
+		});
+
+		// 3. GroupNewsEditorForm: role="alert" on form-error + AI tone select + borderless AI prompt textarea
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-news-editor-form',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					group: {
+						id: 'group-1',
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group'
+					},
+					values: {
+						title: 'Winter Ride Schedule',
+						summary: 'Updated start times for December.',
+						bodyMarkdown: 'Meet at 7:30 AM.'
+					},
+					error: 'Unable to save news update. Please try again.'
+				}
+			}
+		);
+
+		const saveErrorBanner = page.locator('p.form-error[role="alert"]');
+		assert.equal(
+			await saveErrorBanner.count(),
+			1,
+			'Expected <p class="form-error" role="alert"> on GroupNewsEditorForm save error'
+		);
+		assert.equal(
+			(await saveErrorBanner.textContent())?.trim(),
+			'Unable to save news update. Please try again.'
+		);
+
+		await page.locator('button[aria-controls="news-ai-panel"]').click();
+		await page.locator('#news-ai-panel select[aria-label="Draft tone"]').waitFor({
+			state: 'visible'
+		});
+
+		await assertControlFocusAcrossModes(page, {
+			selector: '#news-ai-panel select[aria-label="Draft tone"]',
+			expectedWidth: '2px',
+			expectedOffset: '2px',
+			label: 'GroupNewsEditorForm AI tone select'
+		});
+		await assertControlFocusAcrossModes(page, {
+			selector: '#news-ai-panel textarea[aria-label="Draft instructions"]',
+			expectedWidth: '2px',
+			expectedOffset: '-2px',
+			wrapperSelector: '.ai-input-area',
+			label: 'GroupNewsEditorForm AI prompt textarea'
+		});
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();
