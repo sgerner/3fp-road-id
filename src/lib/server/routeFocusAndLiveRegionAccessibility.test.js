@@ -177,6 +177,8 @@ before(async () => {
 			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
 			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
 			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
+			import MicrositeAssetsPage from '/src/routes/[siteSlug]/assets/+page.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
@@ -192,7 +194,12 @@ before(async () => {
 				'/merch/orders': MerchOrdersPage,
 				'/volunteer/new': VolunteerNewPage,
 				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
-				'/volunteer/communications-step': CommunicationsStep
+				'/volunteer/communications-step': CommunicationsStep,
+				'/3feetplease/get-involved': MicrositePage,
+				'/3feetplease/laws': MicrositePage,
+				'/3feetplease/assets': MicrositeAssetsPage,
+				'/desert-riders': MicrositePage,
+				'/desert-riders/assets': MicrositeAssetsPage
 			};
 
 			let activeInstance = null;
@@ -1953,6 +1960,404 @@ test('/merch/checkout retains 2px solid focus-visible outlines (including invali
 			bannerRole: null,
 			bannerAriaLive: null
 		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+/**
+ * Build a minimal microsite route fixture for advocacy or standard group microsites.
+ *
+ * @param {{ basePath: string; groupSlug: string; name: string; blocks: Array<Record<string, any>> }} options
+ */
+function buildMicrositeFixtureData({ basePath, groupSlug, name, blocks }) {
+	const currentPage = {
+		id: `${groupSlug}-page`,
+		slug: 'home',
+		title: name,
+		is_home: true,
+		blocks
+	};
+	return {
+		basePath,
+		currentPage,
+		site: {
+			basePath,
+			siteUrl: `https://3fp.org${basePath}`,
+			donationEnabled: true,
+			group: {
+				id: `group-${groupSlug}`,
+				slug: groupSlug,
+				name,
+				city: 'Phoenix',
+				state_region: 'AZ'
+			},
+			siteConfig: {
+				site_title: name,
+				site_tagline: 'Advocacy and community rides',
+				hero_style: 'immersive',
+				panel_style: 'glass',
+				panel_tone: 'surface',
+				site_pages: [currentPage],
+				page_blocks: blocks
+			},
+			storyParagraphs: [],
+			announcementIsActive: false,
+			assetBuckets: [
+				{
+					id: 'bucket-links',
+					name: 'Resources',
+					link_assets: [
+						{
+							id: 'link-1',
+							title: 'Safe Passing Guide',
+							href: 'https://3fp.org/learn/safe-passing-laws',
+							description: 'Overview of state safe passing laws.'
+						}
+					],
+					file_assets: []
+				}
+			]
+		}
+	};
+}
+
+/**
+ * Inspect computed focus outline on the active input and optional containing search shell.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} selector
+ * @param {string | null} shellSelector
+ */
+async function readInputOrShellFocusMetrics(page, selector, shellSelector) {
+	return page.evaluate(
+		({ sel, shellSel }) => {
+			const el = document.querySelector(sel);
+			if (!(el instanceof HTMLElement)) return null;
+			const inputStyle = getComputedStyle(el);
+			const shellEl = shellSel ? el.closest(shellSel) : null;
+			const shellStyle = shellEl instanceof HTMLElement ? getComputedStyle(shellEl) : null;
+			return {
+				isActive: document.activeElement === el,
+				matchesFocusVisible: el.matches(':focus-visible'),
+				inputOutlineStyle: inputStyle.outlineStyle,
+				inputOutlineWidth: inputStyle.outlineWidth,
+				shellOutlineStyle: shellStyle ? shellStyle.outlineStyle : null,
+				shellOutlineWidth: shellStyle ? shellStyle.outlineWidth : null
+			};
+		},
+		{ sel: selector, shellSel: shellSelector }
+	);
+}
+
+test('microsite donation controls expose accessible labels and aria-pressed state, and donation, laws search, and assets search inputs preserve focus outlines in default and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const micrositeVariants = [
+			{
+				label: 'advocacy',
+				expectAdvocacyClass: true,
+				basePath: '/3feetplease',
+				mainPathname: '/3feetplease/get-involved',
+				assetsPathname: '/3feetplease/assets',
+				groupSlug: '3-feet-please',
+				name: '3 Feet Please'
+			},
+			{
+				label: 'standard',
+				expectAdvocacyClass: false,
+				basePath: '/desert-riders',
+				mainPathname: '/desert-riders',
+				assetsPathname: '/desert-riders/assets',
+				groupSlug: 'desert-riders',
+				name: 'Desert Riders'
+			}
+		];
+
+		for (const variant of micrositeVariants) {
+			const mainData = buildMicrositeFixtureData({
+				basePath: variant.basePath,
+				groupSlug: variant.groupSlug,
+				name: variant.name,
+				blocks: [
+					{
+						id: 'donate-block-1',
+						type: 'donation',
+						title: 'Support our work',
+						body: 'Every contribution funds safer streets.'
+					},
+					{
+						id: 'laws-block-1',
+						type: 'law_directory',
+						title: 'State safe passing laws',
+						body: 'Search passing distance laws by state.'
+					}
+				]
+			});
+
+			await page.evaluate(
+				async ({ pathname, data }) => {
+					await /** @type {any} */ (window).__mountRoute({ pathname, data });
+				},
+				{ pathname: variant.mainPathname, data: mainData }
+			);
+
+			const hasAdvocacyClass = await page.evaluate(() =>
+				Boolean(document.querySelector('.microsite-page')?.classList.contains('site-advocacy'))
+			);
+			assert.equal(
+				hasAdvocacyClass,
+				variant.expectAdvocacyClass,
+				`Expected site-advocacy class=${variant.expectAdvocacyClass} (${variant.label})`
+			);
+
+			// 1. Verify donation preset group semantics, aria-pressed state, label association, and aria-hidden currency
+			const initialDonationSemantics = await page.evaluate(() => {
+				const presetsGroup = document.querySelector('.donate-presets');
+				const buttons = Array.from(document.querySelectorAll('.donate-preset')).map((btn) => ({
+					text: btn.textContent?.trim() ?? '',
+					ariaPressed: btn.getAttribute('aria-pressed')
+				}));
+				const input = document.querySelector('input.donate-input');
+				const labels =
+					input instanceof HTMLInputElement
+						? Array.from(input.labels ?? []).map((lbl) => lbl.textContent?.trim() ?? '')
+						: [];
+				const currency = document.querySelector('.donate-currency');
+				return {
+					groupRole: presetsGroup?.getAttribute('role') ?? null,
+					groupAriaLabel: presetsGroup?.getAttribute('aria-label') ?? null,
+					buttons,
+					inputId: input instanceof HTMLInputElement ? input.id : '',
+					labels,
+					currencyAriaHidden: currency?.getAttribute('aria-hidden') ?? null
+				};
+			});
+
+			assert.equal(
+				initialDonationSemantics.groupRole,
+				'group',
+				`Expected role="group" on .donate-presets (${variant.label})`
+			);
+			assert.equal(
+				initialDonationSemantics.groupAriaLabel,
+				'Preset donation amounts',
+				`Expected aria-label on .donate-presets (${variant.label})`
+			);
+			assert.deepEqual(
+				initialDonationSemantics.buttons,
+				[
+					{ text: '$10', ariaPressed: 'false' },
+					{ text: '$25', ariaPressed: 'true' },
+					{ text: '$50', ariaPressed: 'false' },
+					{ text: '$100', ariaPressed: 'false' }
+				],
+				`Expected initial aria-pressed states on .donate-preset (${variant.label})`
+			);
+			assert.ok(
+				initialDonationSemantics.inputId.includes('donate-block-1'),
+				`Expected block-scoped id on input.donate-input (${variant.label})`
+			);
+			assert.deepEqual(
+				initialDonationSemantics.labels,
+				['Donation amount (USD)'],
+				`Expected associated Donation amount (USD) label on input.donate-input (${variant.label})`
+			);
+			assert.equal(
+				initialDonationSemantics.currencyAriaHidden,
+				'true',
+				`Expected aria-hidden="true" on .donate-currency (${variant.label})`
+			);
+
+			// Clicking $50 updates aria-pressed, and entering a custom amount clears all preset aria-pressed states
+			await page.locator('.donate-preset', { hasText: '$50' }).click();
+			const afterPresetClick = await page.evaluate(() =>
+				Array.from(document.querySelectorAll('.donate-preset')).map((btn) =>
+					btn.getAttribute('aria-pressed')
+				)
+			);
+			assert.deepEqual(
+				afterPresetClick,
+				['false', 'false', 'true', 'false'],
+				`Expected $50 preset to report aria-pressed="true" (${variant.label})`
+			);
+
+			await page.locator('input.donate-input').fill('75');
+			const afterCustomInput = await page.evaluate(() =>
+				Array.from(document.querySelectorAll('.donate-preset')).map((btn) =>
+					btn.getAttribute('aria-pressed')
+				)
+			);
+			assert.deepEqual(
+				afterCustomInput,
+				['false', 'false', 'false', 'false'],
+				`Expected all presets to report aria-pressed="false" for custom amount (${variant.label})`
+			);
+
+			// 2. Verify keyboard Tab focus outlines on input.donate-input and .laws-directory-search input
+			const mainFocusTargets = [
+				{ selector: 'input.donate-input', shellSelector: null },
+				{ selector: '.laws-directory-search input', shellSelector: '.laws-directory-search' }
+			];
+
+			for (const colorMode of ['light', 'dark']) {
+				await page.evaluate((mode) => {
+					document.documentElement.dataset.colorMode = mode;
+					document.documentElement.className = mode === 'dark' ? 'dark' : '';
+				}, colorMode);
+				await page.emulateMedia({ forcedColors: 'none' });
+
+				for (const target of mainFocusTargets) {
+					await page.locator('#test-focus-anchor').focus();
+					await tabIntoControl(page, target.selector);
+					const metrics = await readInputOrShellFocusMetrics(
+						page,
+						target.selector,
+						target.shellSelector
+					);
+					assert.ok(metrics, `Expected focus metrics for ${target.selector} (${variant.label})`);
+					assert.equal(
+						metrics.isActive,
+						true,
+						`Expected Tab focus on ${target.selector} (${variant.label}, ${colorMode})`
+					);
+					assert.equal(
+						metrics.matchesFocusVisible,
+						true,
+						`Expected :focus-visible on ${target.selector} (${variant.label}, ${colorMode})`
+					);
+					const hasVisibleOutline =
+						(metrics.inputOutlineStyle !== 'none' && metrics.inputOutlineWidth !== '0px') ||
+						(metrics.shellOutlineStyle !== null &&
+							metrics.shellOutlineStyle !== 'none' &&
+							metrics.shellOutlineWidth !== '0px');
+					assert.equal(
+						hasVisibleOutline,
+						true,
+						`Expected visible focus outline on ${target.selector} or its shell (${variant.label}, ${colorMode}): ${JSON.stringify(metrics)}`
+					);
+				}
+			}
+
+			await page.emulateMedia({ forcedColors: 'active' });
+			for (const target of mainFocusTargets) {
+				await page.locator('#test-focus-anchor').focus();
+				await tabIntoControl(page, target.selector);
+				const metrics = await readInputOrShellFocusMetrics(
+					page,
+					target.selector,
+					target.shellSelector
+				);
+				assert.ok(
+					metrics,
+					`Expected forced-colors metrics for ${target.selector} (${variant.label})`
+				);
+				assert.equal(
+					metrics.isActive,
+					true,
+					`Expected Tab focus in forced-colors on ${target.selector} (${variant.label})`
+				);
+				assert.equal(
+					metrics.matchesFocusVisible,
+					true,
+					`Expected :focus-visible in forced-colors on ${target.selector} (${variant.label})`
+				);
+				const hasVisibleOutline =
+					(metrics.inputOutlineStyle !== 'none' && metrics.inputOutlineWidth !== '0px') ||
+					(metrics.shellOutlineStyle !== null &&
+						metrics.shellOutlineStyle !== 'none' &&
+						metrics.shellOutlineWidth !== '0px');
+				assert.equal(
+					hasVisibleOutline,
+					true,
+					`Expected visible forced-colors outline on ${target.selector} or its shell (${variant.label}): ${JSON.stringify(metrics)}`
+				);
+			}
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			// 3. Mount microsite assets route and verify #assets-search focus outline in standard and forced-colors modes
+			await page.evaluate(
+				async ({ pathname, data }) => {
+					await /** @type {any} */ (window).__mountRoute({ pathname, data });
+				},
+				{ pathname: variant.assetsPathname, data: mainData }
+			);
+
+			for (const colorMode of ['light', 'dark']) {
+				await page.evaluate((mode) => {
+					document.documentElement.dataset.colorMode = mode;
+					document.documentElement.className = mode === 'dark' ? 'dark' : '';
+				}, colorMode);
+				await page.emulateMedia({ forcedColors: 'none' });
+
+				await page.locator('#test-focus-anchor').focus();
+				await tabIntoControl(page, '#assets-search');
+				const metrics = await readInputOrShellFocusMetrics(page, '#assets-search', '.search-shell');
+				assert.ok(metrics, `Expected focus metrics for #assets-search (${variant.label})`);
+				assert.equal(
+					metrics.isActive,
+					true,
+					`Expected Tab focus on #assets-search (${variant.label}, ${colorMode})`
+				);
+				assert.equal(
+					metrics.matchesFocusVisible,
+					true,
+					`Expected :focus-visible on #assets-search (${variant.label}, ${colorMode})`
+				);
+				const hasVisibleOutline =
+					(metrics.inputOutlineStyle !== 'none' && metrics.inputOutlineWidth !== '0px') ||
+					(metrics.shellOutlineStyle !== null &&
+						metrics.shellOutlineStyle !== 'none' &&
+						metrics.shellOutlineWidth !== '0px');
+				assert.equal(
+					hasVisibleOutline,
+					true,
+					`Expected visible focus outline on #assets-search (${variant.label}, ${colorMode}): ${JSON.stringify(metrics)}`
+				);
+			}
+
+			await page.emulateMedia({ forcedColors: 'active' });
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, '#assets-search');
+			const forcedAssetsMetrics = await readInputOrShellFocusMetrics(
+				page,
+				'#assets-search',
+				'.search-shell'
+			);
+			assert.ok(
+				forcedAssetsMetrics,
+				`Expected forced-colors metrics for #assets-search (${variant.label})`
+			);
+			assert.equal(
+				forcedAssetsMetrics.isActive,
+				true,
+				`Expected Tab focus in forced-colors on #assets-search (${variant.label})`
+			);
+			assert.equal(
+				forcedAssetsMetrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on #assets-search (${variant.label})`
+			);
+			const hasForcedAssetsOutline =
+				(forcedAssetsMetrics.inputOutlineStyle !== 'none' &&
+					forcedAssetsMetrics.inputOutlineWidth !== '0px') ||
+				(forcedAssetsMetrics.shellOutlineStyle !== null &&
+					forcedAssetsMetrics.shellOutlineStyle !== 'none' &&
+					forcedAssetsMetrics.shellOutlineWidth !== '0px');
+			assert.equal(
+				hasForcedAssetsOutline,
+				true,
+				`Expected visible forced-colors outline on #assets-search (${variant.label}): ${JSON.stringify(forcedAssetsMetrics)}`
+			);
+			await page.emulateMedia({ forcedColors: 'none' });
+		}
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();
