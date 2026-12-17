@@ -306,7 +306,7 @@
 				placeholder="new.host@example.com"
 				bind:value={newHostEmail}
 				disabled={loading}
-				class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 flex-1 rounded-none border-2 px-3 py-2 text-sm font-medium focus:outline-none disabled:opacity-50"
+				class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 flex-1 rounded-none border-2 px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
 			/>
 			<ManageActionButton
 				type="submit"

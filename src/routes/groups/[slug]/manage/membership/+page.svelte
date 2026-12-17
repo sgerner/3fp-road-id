@@ -3064,8 +3064,16 @@
 	}
 
 	.search-input input:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.search-input input:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.search-input input:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.filters-row .select {
@@ -3080,8 +3088,16 @@
 	}
 
 	.select:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.select:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.select:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.member-list,
@@ -3360,8 +3376,16 @@
 	}
 
 	.review-notes-textarea:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.review-notes-textarea:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.review-notes-textarea:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	/* Manual Add Member Form */
@@ -3415,8 +3439,18 @@
 
 	.form-field input:focus,
 	.form-field select:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.form-field input:focus:not(:focus-visible),
+	.form-field select:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.form-field input:focus-visible,
+	.form-field select:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.submit-field {
@@ -3499,8 +3533,20 @@
 	.setting-input:focus,
 	.setting-select:focus,
 	.tier-input:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.setting-input:focus:not(:focus-visible),
+	.setting-select:focus:not(:focus-visible),
+	.tier-input:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.setting-input:focus-visible,
+	.setting-select:focus-visible,
+	.tier-input:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.setting-select {
@@ -3533,8 +3579,16 @@
 	}
 
 	.policy-textarea:focus {
-		outline: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.policy-textarea:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.policy-textarea:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	@media (pointer: coarse) {
@@ -3615,6 +3669,11 @@
 		border-color: var(--color-primary-500);
 	}
 
+	.price-field:has(:focus-visible) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
+
 	.price-prefix {
 		padding: 0.5rem;
 		font-size: 0.875rem;
@@ -3632,6 +3691,12 @@
 		border-radius: 0;
 		padding: 0.5rem;
 		min-width: 0;
+	}
+
+	.tier-input.price:focus,
+	.tier-input.price:focus-visible {
+		outline: none;
+		box-shadow: none;
 	}
 
 	.price-error {

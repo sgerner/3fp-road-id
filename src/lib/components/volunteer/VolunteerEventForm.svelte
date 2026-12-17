@@ -267,7 +267,7 @@
 		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:outline-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Capacity &amp; signup rules</h2>
@@ -342,7 +342,7 @@
 		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:outline-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Roles &amp; shifts</h2>
@@ -381,7 +381,7 @@
 		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:outline-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Signup questions</h2>
@@ -419,7 +419,7 @@
 		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:outline-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Scheduled reminders</h2>

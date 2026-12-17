@@ -310,7 +310,7 @@
 						placeholder="Search links and files..."
 						bind:value={searchQuery}
 						oninput={handleSearchInput}
-						class="search-input min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-base focus:ring-0 focus:outline-none"
+						class="search-input focus-visible:outline-primary-500 min-h-11 w-full border-0 bg-transparent px-3 py-2.5 text-base focus:ring-0 focus-visible:outline-2 focus-visible:-outline-offset-2"
 					/>
 					{#if searchQuery}
 						<button
