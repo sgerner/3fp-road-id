@@ -177,6 +177,10 @@ before(async () => {
 			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
 			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
 			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+			import VolunteerEventsExplorer from '/src/lib/components/volunteer/VolunteerEventsExplorer.svelte';
+			import ManageFilterToolbar from '/src/lib/components/volunteer/manage/ManageFilterToolbar.svelte';
+			import SignupManagement from '/src/lib/components/volunteer/manage/SignupManagement.svelte';
+			import EventHostManagement from '/src/lib/components/volunteer/manage/EventHostManagement.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
@@ -192,7 +196,11 @@ before(async () => {
 				'/merch/orders': MerchOrdersPage,
 				'/volunteer/new': VolunteerNewPage,
 				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
-				'/volunteer/communications-step': CommunicationsStep
+				'/volunteer/communications-step': CommunicationsStep,
+				'/__test/volunteer-events-explorer': VolunteerEventsExplorer,
+				'/__test/manage-filter-toolbar': ManageFilterToolbar,
+				'/__test/signup-management': SignupManagement,
+				'/__test/event-host-management': EventHostManagement
 			};
 
 			let activeInstance = null;
@@ -228,6 +236,18 @@ before(async () => {
 											}
 											return body;
 										}
+									}
+								: {}),
+							...(pathname === '/__test/manage-filter-toolbar'
+								? {
+										onPillChange: () => {},
+										onSearch: () => {},
+										filters: Array.isArray(componentProps.filters)
+											? componentProps.filters.map((filter) => ({
+													...filter,
+													onChange: () => {}
+												}))
+											: []
 									}
 								: {})
 						}
@@ -366,14 +386,22 @@ async function tabIntoControl(page, selector) {
 		const target = document.querySelector(sel);
 		if (!(target instanceof HTMLElement)) return false;
 		const focusables = Array.from(
-			document.querySelectorAll('button, input, textarea, select, a[href], [tabindex]')
-		).filter(
-			(node) =>
-				node instanceof HTMLElement &&
-				!node.hasAttribute('disabled') &&
-				node.tabIndex >= 0 &&
-				node.getClientRects().length > 0
-		);
+			document.querySelectorAll('button, input, textarea, select, a[href], summary, [tabindex]')
+		).filter((node) => {
+			if (
+				!(node instanceof HTMLElement) ||
+				node.hasAttribute('disabled') ||
+				node.tabIndex < 0 ||
+				node.getClientRects().length === 0
+			) {
+				return false;
+			}
+			const closedDetails = node.closest('details:not([open])');
+			if (closedDetails && !(node.tagName === 'SUMMARY' && node.parentElement === closedDetails)) {
+				return false;
+			}
+			return true;
+		});
 		const idx = focusables.indexOf(target);
 		if (idx <= 0) return false;
 		const prev = focusables[idx - 1];
@@ -1954,6 +1982,421 @@ test('/merch/checkout retains 2px solid focus-visible outlines (including invali
 			bannerAriaLive: null
 		});
 	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+/**
+ * Verify a control has no outline-none classes and renders a 2px solid focus-visible outline
+ * across dark, light, and forced-colors: active modes.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} selector
+ * @param {{ expectedOffset: string, checkParentBorder?: boolean, checkOwnBorder?: boolean, label: string }} options
+ */
+async function assertVolunteerControlFocusOutline(page, selector, options) {
+	const className = await page.evaluate((sel) => {
+		const el = document.querySelector(sel);
+		return el instanceof HTMLElement ? el.className : null;
+	}, selector);
+	assert.notEqual(className, null, `Expected control ${options.label} (${selector}) to exist`);
+	assert.equal(
+		className?.includes('focus:outline-none') || className?.includes('focus-visible:outline-none'),
+		false,
+		`Expected ${options.label} to omit outline-none classes, got: ${className}`
+	);
+
+	for (const themeClass of ['dark', '']) {
+		await page.evaluate((cls) => {
+			document.documentElement.className = cls;
+		}, themeClass);
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+
+		const unfocusedBorder = await page.evaluate(
+			({ sel, inspectParent }) => {
+				const el = document.querySelector(sel);
+				const target = inspectParent ? el?.parentElement : el;
+				return target instanceof HTMLElement ? getComputedStyle(target).borderTopColor : null;
+			},
+			{ sel: selector, inspectParent: Boolean(options.checkParentBorder) }
+		);
+
+		await tabIntoControl(page, selector);
+		const metrics = await readFocusMetrics(page, selector, Boolean(options.checkParentBorder));
+		assert.ok(metrics, `Expected metrics for ${options.label}`);
+		assert.equal(metrics.isActive, true, `Expected Tab focus on ${options.label}`);
+		assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${options.label}`);
+		assert.equal(
+			metrics.outlineStyle,
+			'solid',
+			`Expected solid outline on ${options.label} (${themeClass || 'light'})`
+		);
+		assert.equal(
+			metrics.outlineWidth,
+			'2px',
+			`Expected 2px outline on ${options.label} (${themeClass || 'light'})`
+		);
+		assert.equal(
+			metrics.outlineOffset,
+			options.expectedOffset,
+			`Expected ${options.expectedOffset} outline-offset on ${options.label} (${themeClass || 'light'})`
+		);
+		if (options.checkParentBorder) {
+			assert.notEqual(
+				metrics.parentBorderTopColor,
+				unfocusedBorder,
+				`Expected focus-within border transition on ${options.label} (${themeClass || 'light'})`
+			);
+		}
+		if (options.checkOwnBorder) {
+			assert.notEqual(
+				metrics.borderTopColor,
+				unfocusedBorder,
+				`Expected focus border transition on ${options.label} (${themeClass || 'light'})`
+			);
+		}
+	}
+
+	await page.emulateMedia({ forcedColors: 'active' });
+	await page.locator('#test-focus-anchor').focus();
+	await tabIntoControl(page, selector);
+	const forcedMetrics = await readFocusMetrics(page, selector, Boolean(options.checkParentBorder));
+	assert.ok(forcedMetrics, `Expected forced-colors metrics for ${options.label}`);
+	assert.equal(
+		forcedMetrics.isActive,
+		true,
+		`Expected Tab focus in forced-colors on ${options.label}`
+	);
+	assert.equal(
+		forcedMetrics.matchesFocusVisible,
+		true,
+		`Expected :focus-visible in forced-colors on ${options.label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineStyle,
+		'solid',
+		`Expected solid outline in forced-colors on ${options.label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineWidth,
+		'2px',
+		`Expected 2px outline in forced-colors on ${options.label}`
+	);
+	assert.equal(
+		forcedMetrics.outlineOffset,
+		options.expectedOffset,
+		`Expected ${options.expectedOffset} outline-offset in forced-colors on ${options.label}`
+	);
+	await page.emulateMedia({ forcedColors: 'none' });
+}
+
+test('volunteer explorer, event form accordions, and management controls retain 2px solid focus-visible outlines in light, dark, and forced-colors modes and expose lookup live regions', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(
+		Date.now() + 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000
+	).toISOString();
+
+	/** @type {(() => void) | null} */
+	let releaseLookup = null;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.route('**/api/v1/volunteer-event-hosts**', async (route) => {
+			await new Promise((resolveLookup) => {
+				releaseLookup = () => resolveLookup(undefined);
+			});
+			await route.fulfill({
+				status: 500,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: 'Profile lookup unavailable' })
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. VolunteerEventsExplorer: 2 borderless search inputs + 2 filter selects (4 controls)
+		await page.evaluate(
+			async ({ start, end }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/volunteer-events-explorer',
+					componentProps: {
+						eventsData: [
+							{
+								id: 'ev-upcoming-1',
+								slug: 'spring-bike-valet',
+								title: 'Spring Bike Valet',
+								summary: 'Park bikes safely at the festival.',
+								event_start: start,
+								event_end: end,
+								timezone: 'America/Phoenix',
+								location_name: 'Tempe Town Lake',
+								location_address: 'Tempe, AZ',
+								host_group_id: 'grp-1',
+								event_type_slug: 'bike-valet',
+								status: 'published'
+							}
+						],
+						hostGroupsData: [{ id: 'grp-1', name: 'Tempe Bike Action Group', slug: 'tbag' }],
+						eventTypesData: [{ slug: 'bike-valet', event_type: 'Bike Valet' }]
+					}
+				});
+			},
+			{ start: futureStart, end: futureEnd }
+		);
+
+		await assertVolunteerControlFocusOutline(
+			page,
+			'input[aria-label="Search volunteer opportunities"]',
+			{
+				expectedOffset: '-2px',
+				checkParentBorder: true,
+				label: 'VolunteerEventsExplorer keyword search'
+			}
+		);
+		await assertVolunteerControlFocusOutline(page, 'input[aria-label="Filter by city and state"]', {
+			expectedOffset: '-2px',
+			checkParentBorder: true,
+			label: 'VolunteerEventsExplorer location search'
+		});
+		await assertVolunteerControlFocusOutline(page, 'select[aria-label="Filter by host group"]', {
+			expectedOffset: '2px',
+			checkOwnBorder: true,
+			label: 'VolunteerEventsExplorer host group select'
+		});
+		await assertVolunteerControlFocusOutline(page, 'select[aria-label="Filter by event type"]', {
+			expectedOffset: '2px',
+			checkOwnBorder: true,
+			label: 'VolunteerEventsExplorer event type select'
+		});
+
+		// 2. VolunteerEventForm: 4 accordion <summary> controls
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/volunteer/new',
+				data: {
+					currentUser: { id: 'host-1', email: 'host@example.org' },
+					hostGroups: [{ id: 'grp-1', name: 'Tempe Bike Action Group', slug: 'tbag' }],
+					ownerGroupIds: ['grp-1'],
+					eventTypes: [{ slug: 'bike-valet', event_type: 'Bike Valet', description: 'Bike valet' }],
+					sponsorshipGroupId: null
+				}
+			});
+		});
+
+		for (const summarySelector of [
+			'#section-capacity-rules > summary',
+			'#section-roles-shifts > summary',
+			'#section-signup-questions > summary',
+			'#section-scheduled-reminders > summary'
+		]) {
+			await assertVolunteerControlFocusOutline(page, summarySelector, {
+				expectedOffset: '-2px',
+				label: `VolunteerEventForm ${summarySelector}`
+			});
+		}
+
+		// 3. ManageFilterToolbar: 2 desktop controls + 3 mobile controls (5 controls)
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/manage-filter-toolbar',
+				componentProps: {
+					sticky: true,
+					pills: [
+						{ value: 'all', label: 'All (4)', tone: 'primary' },
+						{ value: 'approved', label: 'Approved (3)', tone: 'success' }
+					],
+					selectedPill: 'all',
+					pillGroupLabel: 'Filter by status',
+					filters: [
+						{
+							id: 'activity',
+							label: 'Activity',
+							value: 'all',
+							options: [
+								{ value: 'all', label: 'All activities' },
+								{ value: 'opp-1', label: 'Bike Valet' }
+							]
+						}
+					],
+					searchValue: '',
+					searchPlaceholder: 'Search volunteers…',
+					searchLabel: 'Search volunteers'
+				}
+			});
+		});
+
+		await assertVolunteerControlFocusOutline(
+			page,
+			'select[id$="-activity"]:not([id$="-mobile-activity"])',
+			{
+				expectedOffset: '2px',
+				checkOwnBorder: true,
+				label: 'ManageFilterToolbar desktop filter select'
+			}
+		);
+		await assertVolunteerControlFocusOutline(
+			page,
+			'input[id$="-search"]:not([id$="-mobile-search"])',
+			{
+				expectedOffset: '2px',
+				checkOwnBorder: true,
+				label: 'ManageFilterToolbar desktop search input'
+			}
+		);
+
+		await page.setViewportSize({ width: 375, height: 812 });
+		await assertVolunteerControlFocusOutline(page, 'select[id$="-pill-select"]', {
+			expectedOffset: '2px',
+			checkOwnBorder: true,
+			label: 'ManageFilterToolbar mobile status select'
+		});
+		await assertVolunteerControlFocusOutline(page, 'input[id$="-mobile-search"]', {
+			expectedOffset: '2px',
+			checkOwnBorder: true,
+			label: 'ManageFilterToolbar mobile search input'
+		});
+
+		await page.locator('button[aria-controls$="-mobile-filters"]').click();
+		await page.locator('select[id$="-mobile-activity"]').waitFor({ state: 'visible' });
+		await assertVolunteerControlFocusOutline(page, 'select[id$="-mobile-activity"]', {
+			expectedOffset: '2px',
+			checkOwnBorder: true,
+			label: 'ManageFilterToolbar mobile drawer filter select'
+		});
+
+		await page.setViewportSize({ width: 1280, height: 900 });
+
+		// 4. SignupManagement: 6 add-volunteer controls + 1 shift reassignment select (7 controls) + lookup live regions
+		await page.evaluate(
+			async ({ start, end }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/signup-management',
+					componentProps: {
+						eventId: 'ev-manage-1',
+						event: {
+							id: 'ev-manage-1',
+							title: 'Spring Bike Valet',
+							timezone: 'America/Phoenix',
+							event_start: start,
+							event_end: end
+						},
+						activityFilters: [
+							{ value: 'opp-1', label: 'Bike Valet' },
+							{ value: 'opp-2', label: 'Course Marshal' }
+						],
+						shifts: [
+							{
+								id: 'shift-1',
+								opportunityId: 'opp-1',
+								opportunityTitle: 'Bike Valet',
+								optionLabel: '8:00 AM – 10:00 AM',
+								startsAt: start,
+								timezone: 'America/Phoenix',
+								capacity: 5
+							},
+							{
+								id: 'shift-2',
+								opportunityId: 'opp-2',
+								opportunityTitle: 'Course Marshal',
+								optionLabel: '10:00 AM – 12:00 PM',
+								startsAt: end,
+								timezone: 'America/Phoenix',
+								capacity: 5
+							}
+						],
+						volunteers: [
+							{
+								id: 'signup-1',
+								signupId: 'signup-1',
+								name: 'Alex Rider',
+								email: 'alex@example.org',
+								phone: '555-0199',
+								status: 'approved',
+								shiftIds: ['shift-1'],
+								assignments: [
+									{
+										id: 'assign-1',
+										shiftId: 'shift-1',
+										status: 'approved',
+										attended: false
+									}
+								]
+							}
+						]
+					}
+				});
+			},
+			{ start: futureStart, end: futureEnd }
+		);
+
+		await page.getByRole('button', { name: /Add Volunteer/i }).click();
+		await page.locator('#add-email').waitFor({ state: 'visible' });
+
+		for (const [selector, label] of [
+			['#add-email', 'SignupManagement add-email'],
+			['#add-name', 'SignupManagement add-name'],
+			['#add-shift-activity', 'SignupManagement add-shift-activity'],
+			['#add-shift-time', 'SignupManagement add-shift-time'],
+			['#add-status', 'SignupManagement add-status'],
+			['#add-phone', 'SignupManagement add-phone'],
+			['select[aria-label="Reassign shift for Alex Rider"]', 'SignupManagement shift reassignment']
+		]) {
+			await assertVolunteerControlFocusOutline(page, selector, {
+				expectedOffset: '2px',
+				checkOwnBorder: true,
+				label
+			});
+		}
+
+		// Verify profile lookup loading (role="status" aria-live="polite") and error (role="alert")
+		await page.locator('#add-email').fill('lookup-test@example.com');
+		await page.locator('#add-email').blur();
+
+		const lookupLoading = page.locator('p[role="status"][aria-live="polite"]', {
+			hasText: 'Looking up profile…'
+		});
+		await lookupLoading.waitFor({ state: 'visible', timeout: 5000 });
+		assert.equal(await lookupLoading.count(), 1);
+
+		assert.ok(releaseLookup, 'Expected pending profile lookup request to intercept');
+		/** @type {() => void} */ (releaseLookup)();
+		releaseLookup = null;
+
+		const lookupError = page.locator('p[role="alert"]', {
+			hasText: 'Profile lookup unavailable'
+		});
+		await lookupError.waitFor({ state: 'visible', timeout: 5000 });
+		assert.equal(await lookupError.count(), 1);
+
+		// 5. EventHostManagement: add-host email input (1 control)
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/event-host-management',
+				componentProps: {
+					event: { id: 'ev-manage-1', host_user_id: 'host-1' },
+					hosts: [],
+					currentUser: { id: 'host-1' }
+				}
+			});
+		});
+
+		await assertVolunteerControlFocusOutline(
+			page,
+			'input[type="email"][placeholder="new.host@example.com"]',
+			{
+				expectedOffset: '2px',
+				checkOwnBorder: true,
+				label: 'EventHostManagement add-host email input'
+			}
+		);
+	} finally {
+		if (releaseLookup) /** @type {() => void} */ (releaseLookup)();
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();
 	}

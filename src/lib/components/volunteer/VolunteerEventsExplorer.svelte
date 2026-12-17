@@ -612,10 +612,12 @@
 						? 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]'
 						: 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'}"
 				>
-					<div class="border-surface-700 bg-surface-950 flex border-2">
+					<div
+						class="border-surface-700 bg-surface-950 focus-within:border-primary-500 flex border-2"
+					>
 						<input
 							type="search"
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] pointer-coarse:min-h-11"
 							aria-label="Search volunteer opportunities"
 							bind:value={searchInput}
 							oninput={handleSearchInput}
@@ -656,11 +658,13 @@
 						id="volunteer-extra-filters"
 						class={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 sm:contents`}
 					>
-						<div class="border-surface-700 bg-surface-950 relative flex items-center border-2">
+						<div
+							class="border-surface-700 bg-surface-950 focus-within:border-primary-500 relative flex items-center border-2"
+						>
 							<IconMapPin class="text-primary-500 pointer-events-none ml-3 h-4 w-4 shrink-0" />
 							<input
 								type="search"
-								class="bg-surface-950 text-surface-50 placeholder:text-surface-400 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+								class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-2.5 pr-3 pl-2 text-sm font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] pointer-coarse:min-h-11"
 								aria-label="Filter by city and state"
 								bind:value={locationInput}
 								oninput={handleLocationInput}
@@ -676,7 +680,7 @@
 
 						{#if !isGroupScoped}
 							<select
-								class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+								class="border-surface-700 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11"
 								aria-label="Filter by host group"
 								bind:value={hostGroupId}
 								onchange={handleSelectFilterChange}
@@ -689,7 +693,7 @@
 						{/if}
 
 						<select
-							class="border-surface-700 bg-surface-950 text-surface-50 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus:outline-none pointer-coarse:min-h-11"
+							class="border-surface-700 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11"
 							aria-label="Filter by event type"
 							bind:value={eventType}
 							onchange={handleSelectFilterChange}
