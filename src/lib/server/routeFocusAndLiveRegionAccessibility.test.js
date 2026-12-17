@@ -168,6 +168,8 @@ before(async () => {
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
 			import GetInvolvedPage from '/src/routes/get-involved/+page.svelte';
 			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
+			import GroupMembershipPage from '/src/routes/groups/[slug]/membership/+page.svelte';
+			import GroupManageMembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
@@ -184,6 +186,8 @@ before(async () => {
 				'/learn/safe-passing-laws': SafePassingLawsPage,
 				'/get-involved': GetInvolvedPage,
 				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
+				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
+				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
 				'/__test/group-asset-showcase': GroupAssetShowcase,
 				'/__test/coordinate-pin-picker': CoordinatePinPicker,
 				'/__test/host-organization-selector': HostOrganizationSelector,
@@ -1953,6 +1957,715 @@ test('/merch/checkout retains 2px solid focus-visible outlines (including invali
 			bannerRole: null,
 			bannerAriaLive: null
 		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+const GROUP_MEMBERSHIP_FIXTURE_DATA = {
+	group: {
+		id: 'group-tbag-1',
+		slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Advocating for safer streets in Tempe'
+	},
+	is_claimed: true,
+	current_user_id: 'member-user-1',
+	current_user_email: 'rider@example.org',
+	current_user_profile: {
+		full_name: '',
+		email: '',
+		phone: ''
+	},
+	turnstile_enabled: false,
+	my_memberships: [],
+	my_applications: [],
+	my_tier_change_requests: [],
+	has_stripe_subscription: false,
+	program_data: {
+		program: {
+			id: 'prog-tbag-1',
+			enabled: true,
+			access_mode: 'private_request',
+			contribution_mode: 'donation',
+			default_tier_id: 'tier-custom',
+			cta_label: 'Join',
+			policy_markdown: 'Be respectful on group rides.',
+			policy_version: 1
+		},
+		tiers: [
+			{
+				id: 'tier-custom',
+				name: 'Community Supporter',
+				description: 'Choose your own contribution amount.',
+				monthly_amount_cents: 1000,
+				annual_amount_cents: 10000,
+				allow_custom_amount: true,
+				min_amount_cents: 500,
+				is_active: true,
+				is_default: true,
+				billing_type: 'recurring',
+				sort_order: 0
+			}
+		],
+		form_fields: [
+			{
+				id: 'cf-text',
+				field_type: 'text',
+				label: 'Neighborhood',
+				help_text: 'Where do you usually ride?',
+				required: false,
+				active: true,
+				sort_order: 10
+			},
+			{
+				id: 'cf-select',
+				field_type: 'select',
+				label: 'Preferred Ride Pace',
+				required: false,
+				active: true,
+				sort_order: 20,
+				options_json: ['Casual', 'Moderate', 'Brisk']
+			},
+			{
+				id: 'cf-textarea',
+				field_type: 'textarea',
+				label: 'Volunteer Interests',
+				required: false,
+				active: true,
+				sort_order: 30
+			}
+		],
+		stripe_connection: null
+	}
+};
+
+const GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA = {
+	slug: 'tempe-bicycle-action-group',
+	program_data: {
+		group: {
+			id: 'group-tbag-1',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group'
+		},
+		program: {
+			id: 'prog-tbag-1',
+			enabled: true,
+			access_mode: 'private_request',
+			contribution_mode: 'donation',
+			default_tier_id: 'tier-1',
+			cta_label: 'Join',
+			policy_markdown: 'Be respectful on group rides.',
+			policy_version: 1
+		},
+		tiers: [
+			{
+				id: 'tier-1',
+				name: 'Supporter',
+				description: 'Monthly supporter tier',
+				monthly_amount_cents: 1000,
+				annual_amount_cents: 10000,
+				allow_custom_amount: true,
+				min_amount_cents: 500,
+				is_active: true,
+				is_default: true,
+				sort_order: 0
+			}
+		],
+		form_fields: [],
+		stripe_connection: null
+	},
+	members: [
+		{
+			id: 'mem-1',
+			status: 'active',
+			source: 'manual',
+			created_at: '2026-01-15T12:00:00Z',
+			profile: {
+				full_name: 'Sam Cyclist',
+				email: 'sam@example.org',
+				phone: '555-0100'
+			},
+			tier: {
+				id: 'tier-1',
+				name: 'Supporter'
+			}
+		}
+	],
+	applications: [
+		{
+			id: 'app-1',
+			status: 'submitted',
+			submitted_at: '2026-02-01T12:00:00Z',
+			policy_version_accepted: 1,
+			applicant_profile: {
+				full_name: 'Pat Applicant',
+				email: 'pat@example.org',
+				phone: '555-0199'
+			},
+			selected_tier: {
+				id: 'tier-1',
+				name: 'Supporter'
+			},
+			answers: []
+		}
+	]
+};
+
+/**
+ * Measure computed outline and border metrics for a focused control and an explicit wrapper selector.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} inputSelector
+ * @param {string} wrapperSelector
+ */
+async function readWrappedFocusMetrics(page, inputSelector, wrapperSelector) {
+	return page.evaluate(
+		({ inputSel, wrapperSel }) => {
+			const inputEl = document.querySelector(inputSel);
+			const wrapperEl = document.querySelector(wrapperSel);
+			if (!(inputEl instanceof HTMLElement) || !(wrapperEl instanceof HTMLElement)) return null;
+			const inputStyle = getComputedStyle(inputEl);
+			const wrapperStyle = getComputedStyle(wrapperEl);
+			return {
+				isActive: document.activeElement === inputEl,
+				matchesFocusVisible: inputEl.matches(':focus-visible'),
+				inputOutlineStyle: inputStyle.outlineStyle,
+				inputOutlineWidth: inputStyle.outlineWidth,
+				wrapperOutlineStyle: wrapperStyle.outlineStyle,
+				wrapperOutlineWidth: wrapperStyle.outlineWidth,
+				wrapperOutlineOffset: wrapperStyle.outlineOffset,
+				wrapperBorderTopColor: wrapperStyle.borderTopColor
+			};
+		},
+		{ inputSel: inputSelector, wrapperSel: wrapperSelector }
+	);
+}
+
+test('/groups/[slug]/membership controls and custom-amount wrapper render 2px solid focus-visible outlines in standard and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data
+				});
+			},
+			{ data: GROUP_MEMBERSHIP_FIXTURE_DATA }
+		);
+
+		await page.locator('#membership-contact-name').waitFor({ state: 'visible' });
+
+		const standaloneSelectors = [
+			'#membership-contact-name',
+			'#membership-contact-email',
+			'#membership-contact-phone',
+			'#custom-field-cf-text',
+			'#custom-field-cf-select',
+			'#custom-field-cf-textarea'
+		];
+
+		// 1. Standard mode (dark and light): standalone fields + wrapped .custom-input
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of standaloneSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus border-color shift on ${selector} (${themeClass || 'light'})`
+				);
+			}
+
+			await page.locator('#test-focus-anchor').focus();
+			const unfocusedWrapperBorder = await page.evaluate(() => {
+				const el = document.querySelector('.custom-amount-input');
+				return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+			});
+
+			await tabIntoControl(page, '.custom-input');
+			const customMetrics = await readWrappedFocusMetrics(
+				page,
+				'.custom-input',
+				'.custom-amount-input'
+			);
+			assert.ok(customMetrics, 'Expected custom amount wrapper metrics');
+			assert.equal(customMetrics.isActive, true, 'Expected Tab focus on .custom-input');
+			assert.equal(
+				customMetrics.matchesFocusVisible,
+				true,
+				'Expected :focus-visible on .custom-input'
+			);
+			assert.equal(
+				customMetrics.inputOutlineStyle,
+				'none',
+				`Expected no double outline on inner .custom-input (${themeClass || 'light'})`
+			);
+			assert.equal(
+				customMetrics.wrapperOutlineStyle,
+				'solid',
+				`Expected solid outline on .custom-amount-input (${themeClass || 'light'})`
+			);
+			assert.equal(
+				customMetrics.wrapperOutlineWidth,
+				'2px',
+				`Expected 2px outline on .custom-amount-input (${themeClass || 'light'})`
+			);
+			assert.equal(
+				customMetrics.wrapperOutlineOffset,
+				'2px',
+				`Expected 2px outline-offset on .custom-amount-input (${themeClass || 'light'})`
+			);
+			assert.notEqual(
+				customMetrics.wrapperBorderTopColor,
+				unfocusedWrapperBorder,
+				`Expected focus-within border shift on .custom-amount-input (${themeClass || 'light'})`
+			);
+		}
+
+		// 2. Forced-colors mode: all standalone fields and .custom-amount-input retain 2px solid outline
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of standaloneSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+
+		await tabIntoControl(page, '.custom-input');
+		const forcedCustomMetrics = await readWrappedFocusMetrics(
+			page,
+			'.custom-input',
+			'.custom-amount-input'
+		);
+		assert.ok(forcedCustomMetrics, 'Expected forced-colors metrics for .custom-amount-input');
+		assert.equal(
+			forcedCustomMetrics.isActive,
+			true,
+			'Expected Tab focus in forced-colors on .custom-input'
+		);
+		assert.equal(
+			forcedCustomMetrics.inputOutlineStyle,
+			'none',
+			'Expected no double outline on inner .custom-input in forced-colors'
+		);
+		assert.equal(
+			forcedCustomMetrics.wrapperOutlineStyle,
+			'solid',
+			'Expected solid outline on .custom-amount-input in forced-colors'
+		);
+		assert.equal(
+			forcedCustomMetrics.wrapperOutlineWidth,
+			'2px',
+			'Expected 2px outline on .custom-amount-input in forced-colors'
+		);
+		assert.equal(
+			forcedCustomMetrics.wrapperOutlineOffset,
+			'2px',
+			'Expected 2px outline-offset on .custom-amount-input in forced-colors'
+		);
+
+		// 3. Mouse clicks shift border-color without double outlines on wrapper
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+		const unfocusedNameBorder = await page.evaluate(() => {
+			const el = document.querySelector('#membership-contact-name');
+			return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+		});
+		await page.locator('#membership-contact-name').click();
+		const clickedNameMetrics = await readFocusMetrics(page, '#membership-contact-name', false);
+		assert.ok(clickedNameMetrics, 'Expected clicked name metrics');
+		assert.equal(clickedNameMetrics.isActive, true);
+		assert.notEqual(
+			clickedNameMetrics.borderTopColor,
+			unfocusedNameBorder,
+			'Expected mouse click to shift border-color on #membership-contact-name'
+		);
+
+		await page.locator('#test-focus-anchor').focus();
+		const unfocusedCustomBorder = await page.evaluate(() => {
+			const el = document.querySelector('.custom-amount-input');
+			return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+		});
+		await page.locator('.custom-input').click();
+		const clickedCustomMetrics = await readWrappedFocusMetrics(
+			page,
+			'.custom-input',
+			'.custom-amount-input'
+		);
+		assert.ok(clickedCustomMetrics, 'Expected clicked custom input metrics');
+		assert.equal(clickedCustomMetrics.isActive, true);
+		assert.equal(
+			clickedCustomMetrics.inputOutlineStyle,
+			'none',
+			'Expected no inner outline on mouse click of .custom-input'
+		);
+		assert.notEqual(
+			clickedCustomMetrics.wrapperBorderTopColor,
+			unfocusedCustomBorder,
+			'Expected mouse click to shift border-color on .custom-amount-input'
+		);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/manage/membership controls and price-field wrappers render 2px solid focus-visible outlines in standard and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/membership',
+					data
+				});
+			},
+			{ data: GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA }
+		);
+
+		await page.locator('input[aria-label="Search members"]').waitFor({ state: 'visible' });
+
+		// Ensure the pending application row is expanded so .review-notes-textarea is mounted
+		const reviewTextarea = page.locator('#review-notes-app-1');
+		if (!(await reviewTextarea.isVisible())) {
+			await page
+				.locator('[data-testid="membership-application-row"] button.application-row-header')
+				.first()
+				.click();
+			await reviewTextarea.waitFor({ state: 'visible' });
+		}
+
+		const membersViewSelectors = [
+			'input[aria-label="Search members"]',
+			'select[aria-label="Filter members by status"]',
+			'#review-notes-app-1',
+			'#manual-email',
+			'#manual-name',
+			'#manual-tier',
+			'#manual-status'
+		];
+
+		// 1. Members view: standard (dark & light) and forced-colors
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of membersViewSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus border-color shift on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of membersViewSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+
+		// 2. Switch to Program and Tiers view
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#membership-tab-program').click();
+		await page.locator('#setting-cta').waitFor({ state: 'visible' });
+
+		const programStandaloneSelectors = [
+			'#setting-access',
+			'#setting-contribution',
+			'#setting-default-tier',
+			'#setting-cta',
+			'input[aria-label="Tier name for Supporter"]',
+			'input[aria-label="New tier name"]',
+			'textarea[aria-label="Membership policy"]'
+		];
+
+		const priceFieldPairs = [
+			{
+				input: '#tier-tier-1-monthly-price',
+				wrapper: '.price-field:has(#tier-tier-1-monthly-price)'
+			},
+			{
+				input: '#new-tier-monthly-price',
+				wrapper: '.price-field:has(#new-tier-monthly-price)'
+			}
+		];
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of programStandaloneSelectors) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected ${selector} metrics`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus border-color shift on ${selector} (${themeClass || 'light'})`
+				);
+			}
+
+			for (const pair of priceFieldPairs) {
+				await page.locator('#test-focus-anchor').focus();
+				const unfocusedWrapperBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, pair.wrapper);
+
+				await tabIntoControl(page, pair.input);
+				const metrics = await readWrappedFocusMetrics(page, pair.input, pair.wrapper);
+				assert.ok(metrics, `Expected price-field metrics for ${pair.input}`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${pair.input}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${pair.input}`);
+				assert.equal(
+					metrics.inputOutlineStyle,
+					'none',
+					`Expected no double outline on inner ${pair.input} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.wrapperOutlineStyle,
+					'solid',
+					`Expected solid outline on ${pair.wrapper} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.wrapperOutlineWidth,
+					'2px',
+					`Expected 2px outline on ${pair.wrapper} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.wrapperOutlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${pair.wrapper} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.wrapperBorderTopColor,
+					unfocusedWrapperBorder,
+					`Expected focus-within border shift on ${pair.wrapper} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		// 3. Forced-colors mode on Program and Tiers view
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of programStandaloneSelectors) {
+			await tabIntoControl(page, selector);
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
+
+		for (const pair of priceFieldPairs) {
+			await tabIntoControl(page, pair.input);
+			const metrics = await readWrappedFocusMetrics(page, pair.input, pair.wrapper);
+			assert.ok(metrics, `Expected forced-colors price-field metrics for ${pair.input}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${pair.input}`);
+			assert.equal(
+				metrics.inputOutlineStyle,
+				'none',
+				`Expected no double outline on inner ${pair.input} in forced-colors`
+			);
+			assert.equal(
+				metrics.wrapperOutlineStyle,
+				'solid',
+				`Expected solid outline on ${pair.wrapper} in forced-colors`
+			);
+			assert.equal(
+				metrics.wrapperOutlineWidth,
+				'2px',
+				`Expected 2px outline on ${pair.wrapper} in forced-colors`
+			);
+			assert.equal(
+				metrics.wrapperOutlineOffset,
+				'2px',
+				`Expected 2px outline-offset on ${pair.wrapper} in forced-colors`
+			);
+		}
+
+		// 4. Mouse click on price input shifts wrapper border without double outlines
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+		const unfocusedPriceBorder = await page.evaluate(() => {
+			const el = document.querySelector('.price-field:has(#tier-tier-1-monthly-price)');
+			return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+		});
+		await page.locator('#tier-tier-1-monthly-price').click();
+		const clickedPriceMetrics = await readWrappedFocusMetrics(
+			page,
+			'#tier-tier-1-monthly-price',
+			'.price-field:has(#tier-tier-1-monthly-price)'
+		);
+		assert.ok(clickedPriceMetrics, 'Expected clicked price metrics');
+		assert.equal(clickedPriceMetrics.isActive, true);
+		assert.equal(
+			clickedPriceMetrics.inputOutlineStyle,
+			'none',
+			'Expected no inner outline on mouse click of .tier-input.price'
+		);
+		assert.notEqual(
+			clickedPriceMetrics.wrapperBorderTopColor,
+			unfocusedPriceBorder,
+			'Expected mouse click to shift border-color on .price-field'
+		);
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();

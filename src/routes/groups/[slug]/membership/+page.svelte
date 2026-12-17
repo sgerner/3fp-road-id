@@ -3729,6 +3729,11 @@
 		border-color: var(--color-primary-500);
 	}
 
+	.custom-amount-input:has(:focus-visible) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
+
 	.custom-prefix,
 	.custom-suffix {
 		flex-shrink: 0;
@@ -3751,7 +3756,8 @@
 		text-align: center;
 	}
 
-	.custom-input:focus {
+	.custom-input:focus,
+	.custom-input:focus-visible {
 		outline: none;
 		box-shadow: none;
 	}
@@ -3900,9 +3906,23 @@
 	.custom-field input:not([type='checkbox']):not([type='radio']):focus,
 	.custom-field select:focus,
 	.custom-field textarea:focus {
-		outline: none;
 		box-shadow: none;
 		border-color: var(--color-primary-500);
+	}
+
+	.form-field input:focus:not(:focus-visible),
+	.custom-field input:not([type='checkbox']):not([type='radio']):focus:not(:focus-visible),
+	.custom-field select:focus:not(:focus-visible),
+	.custom-field textarea:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.form-field input:focus-visible,
+	.custom-field input:not([type='checkbox']):not([type='radio']):focus-visible,
+	.custom-field select:focus-visible,
+	.custom-field textarea:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.form-field input::placeholder,
