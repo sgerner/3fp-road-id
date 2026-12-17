@@ -1489,7 +1489,7 @@
 					<input
 						id="add-email"
 						type="email"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						placeholder="volunteer@example.com"
 						value={addForm.email}
 						oninput={(e) => handleEmailInput(e.currentTarget.value)}
@@ -1513,9 +1513,11 @@
 						</div>
 					{/if}
 					{#if profileLookupLoading}
-						<p class="text-surface-300 m-0 mt-1 text-xs">Looking up profile…</p>
+						<p role="status" aria-live="polite" class="text-surface-300 m-0 mt-1 text-xs">
+							Looking up profile…
+						</p>
 					{:else if profileLookupError}
-						<p class="text-error-200 m-0 mt-1 text-xs">{profileLookupError}</p>
+						<p role="alert" class="text-error-200 m-0 mt-1 text-xs">{profileLookupError}</p>
 					{/if}
 				</div>
 
@@ -1529,7 +1531,7 @@
 					<input
 						id="add-name"
 						type="text"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						placeholder="Alex Smith"
 						value={addForm.name}
 						oninput={(e) => updateContactField('name', e.currentTarget.value)}
@@ -1545,7 +1547,7 @@
 					</label>
 					<select
 						id="add-shift-activity"
-						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						value={addForm.shiftActivityId}
 						onchange={(e) =>
 							(addForm = { ...addForm, shiftActivityId: e.currentTarget.value, shiftId: '' })}
@@ -1572,7 +1574,7 @@
 					</label>
 					<select
 						id="add-shift-time"
-						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						value={addForm.shiftId}
 						onchange={(e) => (addForm = { ...addForm, shiftId: e.currentTarget.value })}
 						required
@@ -1599,7 +1601,7 @@
 					</label>
 					<select
 						id="add-status"
-						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						value={addForm.status}
 						onchange={(e) => (addForm = { ...addForm, status: e.currentTarget.value })}
 					>
@@ -1619,7 +1621,7 @@
 					<input
 						id="add-phone"
 						type="tel"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
 						placeholder="(555) 555-1234"
 						value={addForm.phone}
 						oninput={(e) => updateContactField('phone', e.currentTarget.value)}
@@ -1928,7 +1930,7 @@
 														e.currentTarget.value || null,
 														item.assignment.id
 													)}
-												class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 py-2 pr-7 pl-2.5 text-xs font-bold focus:outline-none sm:w-56"
+												class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 py-2 pr-7 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2 sm:w-56"
 											>
 												{#if !item.shiftId}
 													<option value="">Unassigned — pick shift</option>

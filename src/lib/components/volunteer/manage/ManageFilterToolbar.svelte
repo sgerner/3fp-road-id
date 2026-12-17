@@ -170,7 +170,7 @@
 				aria-label={pillGroupLabel}
 				value={selectedPill}
 				onchange={(e) => onPillChange(e.currentTarget.value)}
-				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none sm:text-sm"
+				class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 			>
 				{#each pills as pill (pill.value)}
 					<option value={pill.value}>{pill.label}</option>
@@ -196,7 +196,7 @@
 						value={searchValue}
 						placeholder={searchPlaceholder}
 						oninput={(e) => onSearch(e.currentTarget.value)}
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-2.5 pl-9 text-base font-medium focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-2.5 pl-9 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
 					/>
 				</div>
 			{/if}
@@ -248,7 +248,7 @@
 							aria-label={filter.label}
 							value={filter.value}
 							onchange={(e) => handleMobileFilterChange(filter, e.currentTarget.value)}
-							class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none"
+							class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
 						>
 							{#each filter.options as option (option.value)}
 								<option value={option.value}>{option.label}</option>
@@ -280,7 +280,7 @@
 					aria-label={filter.label}
 					value={filter.value}
 					onchange={(e) => filter.onChange(e.currentTarget.value)}
-					class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus:outline-none sm:text-sm"
+					class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 px-3 py-2 text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 				>
 					{#each filter.options as option (option.value)}
 						<option value={option.value}>{option.label}</option>
@@ -309,7 +309,7 @@
 						value={searchValue}
 						placeholder={searchPlaceholder}
 						oninput={(e) => onSearch(e.currentTarget.value)}
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-3 pl-9 text-base font-medium focus:outline-none sm:text-sm"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 focus-visible:outline-primary-500 min-h-11 w-full min-w-0 rounded-none border-2 py-2 pr-3 pl-9 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 sm:text-sm"
 					/>
 				</div>
 			</div>

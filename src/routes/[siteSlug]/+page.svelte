@@ -1371,11 +1371,12 @@ HERO — cinematic cover with integrated CTAs
 									{/if}
 								</div>
 							</div>
-							<div class="donate-presets">
-								{#each donateAmountPresets as preset}
+							<div class="donate-presets" role="group" aria-label="Preset donation amounts">
+								{#each donateAmountPresets as preset (preset)}
 									<button
 										type="button"
-										class="donate-preset {donateAmount === preset ? 'active' : ''}"
+										aria-pressed={Number(donateAmount) === preset}
+										class="donate-preset {Number(donateAmount) === preset ? 'active' : ''}"
 										onclick={() => (donateAmount = preset)}
 									>
 										${preset}
@@ -1385,8 +1386,12 @@ HERO — cinematic cover with integrated CTAs
 						</div>
 						<div class="donate-input-row">
 							<div class="donate-input-wrap">
-								<span class="donate-currency">$</span>
+								<label class="sr-only" for="donate-amount-{block.id || blockIndex}"
+									>Donation amount (USD)</label
+								>
+								<span class="donate-currency" aria-hidden="true">$</span>
 								<input
+									id="donate-amount-{block.id || blockIndex}"
 									type="number"
 									min="1"
 									max="25000"
@@ -2602,12 +2607,16 @@ SPONSORS — Community partners showcase
 		transition: all 0.15s ease;
 	}
 	.donate-input:focus {
-		outline: none;
 		border-color: var(
 			--control-border-focus,
 			light-dark(var(--color-surface-950), var(--color-primary-500))
 		);
 		background: white;
+	}
+	.donate-input:focus-visible {
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
+		outline-offset: 2px;
 	}
 	:global([data-color-mode='dark']) .donate-input {
 		background: var(--color-surface-800);
@@ -2617,6 +2626,9 @@ SPONSORS — Community partners showcase
 	:global([data-color-mode='dark']) .donate-input:focus {
 		background: var(--color-surface-950);
 		border-color: var(--color-primary-500);
+	}
+	:global([data-color-mode='dark']) .donate-input:focus-visible {
+		outline-color: var(--color-primary-500);
 	}
 	:global([data-color-mode='dark']) .donate-currency {
 		color: var(--color-surface-400);
@@ -3711,9 +3723,20 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		color: var(--advocacy-blue);
 	}
 
+	.laws-directory-search:has(input:focus-visible) {
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
+		outline-offset: 2px;
+	}
+
 	.site-advocacy .laws-directory-search:focus-within {
 		border-color: var(--advocacy-blue);
 		box-shadow: 0 0 0 2px rgb(29 83 107 / 0.2);
+	}
+
+	.site-advocacy .laws-directory-search:has(input:focus-visible) {
+		outline: 2px solid var(--advocacy-blue);
+		outline-offset: 2px;
 	}
 
 	.site-advocacy .laws-directory-search input {
@@ -3999,6 +4022,10 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search:focus-within {
 		border-color: var(--advocacy-lime);
 		box-shadow: 0 0 0 2px rgb(196 211 45 / 0.28);
+	}
+
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search:has(input:focus-visible) {
+		outline-color: var(--advocacy-lime);
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search input {
