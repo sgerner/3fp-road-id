@@ -2225,7 +2225,7 @@
 												: '📈 Group balance (Equity)'}
 							</h3>
 							<div class="space-y-4">
-								{#each accountGroups[kind] ?? [] as group (groupKey(kind, group.displayGroup))}
+								{#each accountGroups[kind] ?? [] as group, groupIndex (groupKey(kind, group.displayGroup))}
 									{@const groupKeyValue = groupKey(kind, group.displayGroup)}
 									{@const isEditingGroup = editingGroupKey === groupKeyValue}
 									<div class="space-y-3">
@@ -2243,7 +2243,11 @@
 														name="currentDisplayGroup"
 														value={group.displayGroup}
 													/>
+													<label for={`account-group-label-${kind}-${groupIndex}`} class="sr-only">
+														Group label for {group.displayGroup}
+													</label>
 													<input
+														id={`account-group-label-${kind}-${groupIndex}`}
 														class="input preset-tonal-surface min-w-0 flex-1"
 														name="displayGroup"
 														value={editingGroupValue}
@@ -4393,60 +4397,80 @@
 						<div
 							class="bg-surface-500/5 hover:bg-surface-500/10 border-surface-500/5 grid gap-2 rounded-xl border p-3 transition-colors md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto]"
 						>
-							<span
-								class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:hidden"
-								>Account</span
-							>
-							<select
-								class="select preset-tonal-surface text-sm"
-								value={line.account_id}
-								onchange={(event) =>
-									updateJournalLine(index, 'account_id', event.currentTarget.value)}
-								required
-							>
-								<option value="">Select Account</option>
-								{#each accounts as account}
-									<option value={account.id}>{account.code} · {account.name}</option>
-								{/each}
-							</select>
+							<div class="flex min-w-0 flex-col gap-1">
+								<label
+									for={`journal-line-account-${index + 1}`}
+									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+								>
+									Account<span class="sr-only"> for row {index + 1}</span>
+								</label>
+								<select
+									id={`journal-line-account-${index + 1}`}
+									class="select preset-tonal-surface text-sm"
+									value={line.account_id}
+									onchange={(event) =>
+										updateJournalLine(index, 'account_id', event.currentTarget.value)}
+									required
+								>
+									<option value="">Select Account</option>
+									{#each accounts as account}
+										<option value={account.id}>{account.code} · {account.name}</option>
+									{/each}
+								</select>
+							</div>
 
-							<span
-								class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:hidden"
-								>Debit</span
-							>
-							<input
-								class="input preset-tonal-surface text-sm"
-								placeholder="Debit"
-								type="number"
-								step="0.01"
-								value={line.debit}
-								oninput={(event) => updateJournalLine(index, 'debit', event.currentTarget.value)}
-							/>
+							<div class="flex min-w-0 flex-col gap-1">
+								<label
+									for={`journal-line-debit-${index + 1}`}
+									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+								>
+									Debit<span class="sr-only"> for row {index + 1}</span>
+								</label>
+								<input
+									id={`journal-line-debit-${index + 1}`}
+									class="input preset-tonal-surface text-sm"
+									placeholder="Debit"
+									type="number"
+									step="0.01"
+									value={line.debit}
+									oninput={(event) => updateJournalLine(index, 'debit', event.currentTarget.value)}
+								/>
+							</div>
 
-							<span
-								class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:hidden"
-								>Credit</span
-							>
-							<input
-								class="input preset-tonal-surface text-sm"
-								placeholder="Credit"
-								type="number"
-								step="0.01"
-								value={line.credit}
-								oninput={(event) => updateJournalLine(index, 'credit', event.currentTarget.value)}
-							/>
+							<div class="flex min-w-0 flex-col gap-1">
+								<label
+									for={`journal-line-credit-${index + 1}`}
+									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+								>
+									Credit<span class="sr-only"> for row {index + 1}</span>
+								</label>
+								<input
+									id={`journal-line-credit-${index + 1}`}
+									class="input preset-tonal-surface text-sm"
+									placeholder="Credit"
+									type="number"
+									step="0.01"
+									value={line.credit}
+									oninput={(event) => updateJournalLine(index, 'credit', event.currentTarget.value)}
+								/>
+							</div>
 
-							<span
-								class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:hidden"
-								>Line Note</span
-							>
-							<input
-								class="input preset-tonal-surface text-sm"
-								placeholder="Line note"
-								value={line.description}
-								oninput={(event) =>
-									updateJournalLine(index, 'description', event.currentTarget.value)}
-							/>
+							<div class="flex min-w-0 flex-col gap-1">
+								<label
+									for={`journal-line-note-${index + 1}`}
+									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+								>
+									Line Note<span class="sr-only"> for row {index + 1}</span>
+								</label>
+								<input
+									id={`journal-line-note-${index + 1}`}
+									class="input preset-tonal-surface text-sm"
+									placeholder="Line note"
+									value={line.description}
+									oninput={(event) =>
+										updateJournalLine(index, 'description', event.currentTarget.value)}
+								/>
+							</div>
 
 							<button
 								class="btn btn-icon btn-sm preset-outlined-surface-500 hover:preset-filled-error-500 mt-2 shrink-0 self-center hover:text-white md:mt-0"
@@ -4763,20 +4787,32 @@
 							</ManageCardHeader>
 
 							<div class="grid gap-2 sm:grid-cols-3">
-								<input
-									class="input preset-tonal-surface text-xs"
-									name="vendor"
-									placeholder="Vendor"
-									required
-								/>
-								<input
-									class="input preset-tonal-surface text-xs"
-									name="amount"
-									type="number"
-									step="0.01"
-									placeholder="Amount"
-									required
-								/>
+								<div class="min-w-0">
+									<label for={`receipt-vendor-${receipt.id}`} class="sr-only">
+										Vendor for {receipt.file_name || 'receipt'}
+									</label>
+									<input
+										id={`receipt-vendor-${receipt.id}`}
+										class="input preset-tonal-surface w-full text-xs"
+										name="vendor"
+										placeholder="Vendor"
+										required
+									/>
+								</div>
+								<div class="min-w-0">
+									<label for={`receipt-amount-${receipt.id}`} class="sr-only">
+										Amount for {receipt.file_name || 'receipt'}
+									</label>
+									<input
+										id={`receipt-amount-${receipt.id}`}
+										class="input preset-tonal-surface w-full text-xs"
+										name="amount"
+										type="number"
+										step="0.01"
+										placeholder="Amount"
+										required
+									/>
+								</div>
 								<button
 									class="btn btn-sm preset-filled-primary-500 text-xs font-bold"
 									type="submit"

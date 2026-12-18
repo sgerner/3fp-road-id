@@ -2449,17 +2449,21 @@
 			</div>
 		{:else}
 			{#if loadError}
-				<div class="card border-error-400-600/35 bg-error-500/10 border p-3 text-sm">
+				<div class="card border-error-400-600/35 bg-error-500/10 border p-3 text-sm" role="alert">
 					{loadError}
 				</div>
 			{/if}
 			{#if actionError}
-				<div class="card border-error-400-600/35 bg-error-500/10 border p-3 text-sm">
+				<div class="card border-error-400-600/35 bg-error-500/10 border p-3 text-sm" role="alert">
 					{actionError}
 				</div>
 			{/if}
 			{#if actionNotice}
-				<div class="card border-success-400-600/35 bg-success-500/10 border p-3 text-sm">
+				<div
+					class="card border-success-400-600/35 bg-success-500/10 border p-3 text-sm"
+					role="status"
+					aria-live="polite"
+				>
 					{actionNotice}
 				</div>
 			{/if}
@@ -3256,9 +3260,17 @@
 
 						<!-- Inline feedback -->
 						{#if actionError}
-							<div class="composer-feedback composer-feedback--error">{actionError}</div>
+							<div class="composer-feedback composer-feedback--error" role="alert">
+								{actionError}
+							</div>
 						{:else if actionNotice}
-							<div class="composer-feedback composer-feedback--success">{actionNotice}</div>
+							<div
+								class="composer-feedback composer-feedback--success"
+								role="status"
+								aria-live="polite"
+							>
+								{actionNotice}
+							</div>
 						{/if}
 						{#if composerPreviewHasImage && !mobilePreviewOpenEffective}
 							<div class="composer-mobile-preview-row">
@@ -3285,14 +3297,18 @@
 								class:composer-form--mobile-hidden={mobilePreviewOpenEffective}
 							>
 								<div class="field-group">
-									<div class="field-label">Post Type</div>
+									<div id="composer-post-type-label" class="field-label">Post Type</div>
 									<div
+										role="group"
+										aria-labelledby="composer-post-type-label"
 										class="bg-surface-200-800/70 border-surface-500/40 grid w-full grid-cols-2 items-center overflow-hidden border"
 									>
 										{#each POST_TARGETS as target}
+											{@const active = normalizePostTarget(composerPostTarget) === target}
 											<button
 												type="button"
-												class={`social-segmented-btn w-full px-3 py-1.5 text-sm transition-colors ${normalizePostTarget(composerPostTarget) === target ? 'bg-primary-500/20 text-primary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+												class={`social-segmented-btn w-full px-3 py-1.5 text-sm transition-colors ${active ? 'bg-primary-500/20 text-primary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+												aria-pressed={active}
 												onclick={() => (composerPostTarget = target)}
 												disabled={composerReadOnly}
 											>
@@ -3304,8 +3320,12 @@
 
 								<!-- Platforms -->
 								<div class="field-group">
-									<div class="field-label">Publish To</div>
-									<div class="platform-toggles">
+									<div id="composer-platforms-label" class="field-label">Publish To</div>
+									<div
+										class="platform-toggles"
+										role="group"
+										aria-labelledby="composer-platforms-label"
+									>
 										{#each PLATFORMS as platform}
 											{@const active = composerPlatforms.includes(platform)}
 											{@const connected = isConnected(platform)}
@@ -3314,6 +3334,7 @@
 												class="platform-chip"
 												class:platform-chip--active={active}
 												class:platform-chip--disabled={!connected}
+												aria-pressed={active}
 												onclick={() => toggleComposerPlatform(platform)}
 												disabled={!connected || composerReadOnly}
 												title={connected
@@ -3413,14 +3434,18 @@
 
 								<!-- Schedule Time -->
 								<div class="field-group">
-									<div class="field-label">
-										<IconClock class="mr-0.5 inline-block h-3.5 w-3.5 align-text-bottom" />
+									<label for="composer-schedule-time" class="field-label">
+										<IconClock
+											class="mr-0.5 inline-block h-3.5 w-3.5 align-text-bottom"
+											aria-hidden="true"
+										/>
 										Schedule Time
-									</div>
+									</label>
 									<div class="schedule-row">
 										<div class="schedule-row__input-wrap">
 											<IconCalendar class="schedule-row__icon h-4 w-4" aria-hidden="true" />
 											<input
+												id="composer-schedule-time"
 												class="composer-input schedule-row__input"
 												type="datetime-local"
 												step="900"
@@ -3550,6 +3575,9 @@
 													class="composer-textarea ai-draft-panel__textarea"
 													bind:value={aiPromptInput}
 													onkeydown={handleAiPromptKeydown}
+													aria-label={isComposerStoryTarget()
+														? 'AI story prompt'
+														: 'AI post prompt'}
 													placeholder={aiConversation.length
 														? isComposerStoryTarget()
 															? 'Reply with changes to story wording or image direction...'
@@ -3612,13 +3640,20 @@
 
 													<!-- Model Toggle -->
 													<div class="ai-setting ai-setting--model">
-														<span class="ai-setting__label">Model</span>
-														<div class="ai-model-toggle">
+														<span id="composer-ai-model-label" class="ai-setting__label">Model</span
+														>
+														<div
+															class="ai-model-toggle"
+															role="group"
+															aria-labelledby="composer-ai-model-label"
+														>
 															{#each SOCIAL_IMAGE_GENERATION_MODELS as option (option.id)}
+																{@const active = aiImageModelId === option.id}
 																<button
 																	type="button"
 																	class="ai-model-toggle__btn"
-																	class:ai-model-toggle__btn--active={aiImageModelId === option.id}
+																	class:ai-model-toggle__btn--active={active}
+																	aria-pressed={active}
 																	onclick={() => (aiImageModelId = option.id)}
 																	disabled={composerReadOnly}
 																>
@@ -4236,6 +4271,7 @@
 															<div class="reply-input-wrapper">
 																<textarea
 																	class="reply-textarea"
+																	aria-label={`Reply to ${commentAuthorLabel(comment)}`}
 																	placeholder="Write a reply..."
 																	value={replyDrafts[comment.id] || ''}
 																	oninput={(event) =>
@@ -4368,6 +4404,7 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-900);
+		color-scheme: dark;
 		border: 1px solid var(--color-surface-700);
 		overflow: hidden;
 	}
@@ -5019,13 +5056,23 @@
 		transition:
 			border-color 0.15s,
 			box-shadow 0.15s;
-		outline: none;
 	}
 
 	.composer-input:focus,
 	.composer-textarea:focus {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
+	}
+
+	.composer-input:focus:not(:focus-visible),
+	.composer-textarea:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.composer-input:focus-visible,
+	.composer-textarea:focus-visible {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
 	}
 
 	.composer-input {
@@ -5853,6 +5900,7 @@
 		padding: 1.25rem;
 		border-radius: 1rem;
 		background: var(--comment-card-bg);
+		color-scheme: dark;
 		border: 1px solid var(--comment-card-border);
 		animation: comment-in 400ms ease both;
 		animation-delay: calc(var(--stagger, 0) * 60ms);
@@ -6173,6 +6221,11 @@
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 10%, transparent);
 	}
 
+	.reply-input-wrapper:has(.reply-textarea:focus-visible) {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
+	}
+
 	.reply-textarea {
 		width: 100%;
 		padding: 0.875rem 1rem;
@@ -6184,6 +6237,12 @@
 		resize: vertical;
 		min-height: 4rem;
 		outline: none;
+	}
+
+	.reply-textarea:focus,
+	.reply-textarea:focus-visible {
+		outline: none;
+		box-shadow: none;
 	}
 
 	.reply-textarea::placeholder {
@@ -6393,7 +6452,6 @@
 		color: var(--color-surface-100);
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
 		cursor: pointer;
-		outline: none;
 		transition: all 0.15s ease;
 		appearance: none;
 		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
@@ -6412,6 +6470,19 @@
 	.ai-conditional-field__select:focus {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
+	}
+
+	.ai-setting__select:focus:not(:focus-visible),
+	.ai-select:focus:not(:focus-visible),
+	.ai-conditional-field__select:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.ai-setting__select:focus-visible,
+	.ai-select:focus-visible,
+	.ai-conditional-field__select:focus-visible {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
 	}
 
 	.ai-setting__select:disabled,

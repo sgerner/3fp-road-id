@@ -211,7 +211,6 @@
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 50%, transparent);
 		border-radius: 0.5rem;
 		cursor: pointer;
-		outline: none;
 		appearance: none;
 		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%239ca3af'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z' clip-rule='evenodd' /%3E%3C/svg%3E");
 		background-repeat: no-repeat;
@@ -230,6 +229,15 @@
 	.artwork-compact-select:focus {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 60%, transparent);
 		box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-secondary-500) 15%, transparent);
+	}
+
+	.artwork-compact-select:focus:not(:focus-visible) {
+		outline: none;
+	}
+
+	.artwork-compact-select:focus-visible {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
 	}
 
 	.artwork-compact-select:disabled {

@@ -4301,11 +4301,11 @@
 
 <style>
 	.page-address-field:focus-within {
-		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
+		border-color: var(--color-primary-500);
 	}
 
 	.page-address-field:has(:focus-visible) {
-		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline: 2px solid var(--color-primary-500);
 		outline-offset: 2px;
 	}
 </style>
