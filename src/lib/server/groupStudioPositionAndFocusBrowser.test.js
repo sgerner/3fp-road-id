@@ -872,7 +872,7 @@ test('GroupSiteBlockEditor restores body overflow on mobile sheet unmount and de
 	if (!browser) return;
 
 	try {
-		// 1. Mobile sheet open in Presence Studio -> remount on page switch restores document.body.style.overflow
+		// 1. Mobile sheet open in Presence Studio -> remount on page switch restores document.documentElement.style.overflow
 		const fixture = buildPresenceFixture();
 		const presenceId = harness.registerFixture('presence', fixture);
 		const mobilePage = await openFixturePage(
@@ -885,30 +885,30 @@ test('GroupSiteBlockEditor restores body overflow on mobile sheet unmount and de
 		);
 
 		assert.equal(
-			await mobilePage.evaluate(() => document.body.style.overflow),
+			await mobilePage.evaluate(() => document.documentElement.style.overflow),
 			'',
-			'Body overflow should start unset'
+			'Document overflow should start unset'
 		);
 		await mobilePage
 			.getByRole('button', { name: /Add section/i })
 			.first()
 			.click();
-		await mobilePage.waitForFunction(() => document.body.style.overflow === 'hidden');
+		await mobilePage.waitForFunction(() => document.documentElement.style.overflow === 'hidden');
 		assert.equal(
-			await mobilePage.evaluate(() => document.body.style.overflow),
+			await mobilePage.evaluate(() => document.documentElement.style.overflow),
 			'hidden',
-			'Opening mobile palette sheet should lock body scroll'
+			'Opening mobile palette dialog should lock document scroll'
 		);
 
-		// Trigger a page switch while the mobile sheet is open (remounts editor and runs $effect cleanup)
+		// Trigger a page switch while the mobile dialog is open (remounts editor and runs onDestroy cleanup)
 		await mobilePage.getByRole('tab', { name: 'Routes', exact: true }).evaluate((el) => {
 			/** @type {HTMLElement} */ (el).click();
 		});
-		await mobilePage.waitForFunction(() => document.body.style.overflow !== 'hidden');
+		await mobilePage.waitForFunction(() => document.documentElement.style.overflow !== 'hidden');
 		assert.equal(
-			await mobilePage.evaluate(() => document.body.style.overflow),
+			await mobilePage.evaluate(() => document.documentElement.style.overflow),
 			'',
-			'Unmounting editor on page switch must restore document.body.style.overflow'
+			'Unmounting editor on page switch must restore document.documentElement.style.overflow'
 		);
 
 		// 2. Standalone GroupSiteBlockEditor (no {#key} wrapper) resets undo history when page.id changes
