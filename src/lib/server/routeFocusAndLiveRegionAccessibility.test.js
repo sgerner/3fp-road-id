@@ -170,6 +170,7 @@ before(async () => {
 			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
 			import GroupMembershipPage from '/src/routes/groups/[slug]/membership/+page.svelte';
 			import GroupManageMembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
+			import GroupManageSocialPage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
@@ -200,6 +201,7 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
 				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
+				'/groups/tempe-bicycle-action-group/manage/social': GroupManageSocialPage,
 				'/__test/group-asset-showcase': GroupAssetShowcase,
 				'/__test/coordinate-pin-picker': CoordinatePinPicker,
 				'/__test/host-organization-selector': HostOrganizationSelector,
@@ -3846,6 +3848,611 @@ test('/groups/[slug]/manage/membership controls and price-field wrappers render 
 			unfocusedPriceBorder,
 			'Expected mouse click to shift border-color on .price-field'
 		);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('Group Social Studio preserves 2px focus-visible outlines, live-region roles, input labels, and toggle group states', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const slug = 'tempe-bicycle-action-group';
+	const now = new Date();
+	const tomorrowNoon = new Date(now.getTime() + 24 * 3600_000);
+	const svgPoster =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#1e293b"/></svg>'
+		);
+
+	const socialFixture = {
+		group: {
+			id: 'group-1',
+			slug,
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US'
+		},
+		accounts: [
+			{
+				id: 'conn-fb',
+				platform: 'facebook',
+				account_name: 'Tempe Bicycle Action Group',
+				status: 'active',
+				connected_at: now.toISOString()
+			},
+			{
+				id: 'conn-ig',
+				platform: 'instagram',
+				account_name: '@tempebikeaction',
+				status: 'active',
+				connected_at: now.toISOString()
+			}
+		],
+		pending_connections: []
+	};
+
+	const postsFixture = [
+		{
+			id: 'post-scheduled-1',
+			status: 'scheduled',
+			post_target: 'page',
+			platforms: ['facebook', 'instagram'],
+			caption: 'Join our Tuesday evening social ride from Tempe Beach Park.',
+			scheduled_for: tomorrowNoon.toISOString(),
+			media: [{ url: svgPoster, file_name: 'ride-flyer.png', mime_type: 'image/png' }]
+		}
+	];
+
+	const commentsFixture = [
+		{
+			id: 'comment-1',
+			platform: 'instagram',
+			author_name: 'East Valley Rider',
+			body: 'Where is the meetup spot for cargo bikes?',
+			commented_at: new Date(now.getTime() - 3600_000).toISOString(),
+			can_reply: true,
+			post: {
+				id: 'post-scheduled-1',
+				origin: 'group_social_post',
+				caption: 'Tuesday evening social ride.',
+				image_url: svgPoster,
+				permalink_url: 'https://3fp.org/tempe-ride-post'
+			},
+			replies: []
+		}
+	];
+
+	const pageData = {
+		group: socialFixture.group,
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'owner-1'
+	};
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	const waitForTransitions = () =>
+		page.evaluate(() =>
+			Promise.all(
+				document
+					.getAnimations()
+					.filter((a) => a.effect?.getTiming?.().iterations !== Infinity)
+					.map((a) => a.finished.catch(() => {}))
+			)
+		);
+	let socialLoadStatus = 200;
+	let commentSyncStatus = 200;
+
+	try {
+		await page.route(`**/api/groups/${slug}/social`, async (route) => {
+			if (socialLoadStatus !== 200) {
+				await route.fulfill({
+					status: socialLoadStatus,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Social API unavailable' })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: socialFixture })
+			});
+		});
+
+		await page.route(new RegExp(`/api/groups/${slug}/social/posts(?:\\?|$)`), async (route) => {
+			if (route.request().method() === 'POST') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: postsFixture[0] })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: postsFixture })
+			});
+		});
+
+		await page.route(new RegExp(`/api/groups/${slug}/social/library(?:\\?|$)`), async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: [] })
+			});
+		});
+
+		await page.route(new RegExp(`/api/groups/${slug}/social/comments(?:\\?|$)`), async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						comments: commentsFixture,
+						pagination: { offset: 0, limit: 20, total: 1 }
+					}
+				})
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/comments/sync`, async (route) => {
+			if (commentSyncStatus !== 200) {
+				await route.fulfill({
+					status: commentSyncStatus,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Comment sync failed' })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: { summary: [{ platform: 'facebook', ok: true }] }
+				})
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/ai-caption`, async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						caption: '3 feet is the law — join our Tuesday community ride!',
+						ai_prompt: 'Bold safe-passing cycling advocacy poster'
+					}
+				})
+			});
+		});
+
+		await page.route('**/api/ai/generate-image', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					url: svgPoster,
+					file_name: 'ai-poster.png',
+					mime_type: 'image/png',
+					size_bytes: 1024
+				})
+			});
+		});
+
+		// 1. Page-level loadError banner exposes role="alert"
+		socialLoadStatus = 500;
+		await page.goto(`${sharedHarness.origin}/groups/${slug}/manage/social`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() => globalThis.__ROUTE_HARNESS_READY === true);
+		await page.evaluate(({ pathname, data }) => globalThis.__mountRoute({ pathname, data }), {
+			pathname: `/groups/${slug}/manage/social`,
+			data: pageData
+		});
+		const loadErrorBanner = page.locator('[role="alert"]', {
+			hasText: 'Social API unavailable'
+		});
+		await loadErrorBanner.waitFor({ state: 'visible' });
+		assert.equal(
+			await loadErrorBanner.getAttribute('role'),
+			'alert',
+			'Expected role="alert" on page-level loadError banner'
+		);
+
+		// 2. Mount normally and verify page-level actionError and actionNotice banners
+		socialLoadStatus = 200;
+		await page.evaluate(({ pathname, data }) => globalThis.__mountRoute({ pathname, data }), {
+			pathname: `/groups/${slug}/manage/social`,
+			data: pageData
+		});
+		await page.locator('button', { hasText: 'Sync & Refresh' }).waitFor({ state: 'visible' });
+
+		commentSyncStatus = 500;
+		await page.locator('button', { hasText: 'Sync & Refresh' }).click();
+		const pageActionError = page.locator('[role="alert"]', { hasText: 'Comment sync failed' });
+		await pageActionError.waitFor({ state: 'visible' });
+		assert.equal(
+			await pageActionError.getAttribute('role'),
+			'alert',
+			'Expected role="alert" on page-level actionError banner'
+		);
+
+		commentSyncStatus = 200;
+		await page.locator('button', { hasText: 'Sync & Refresh' }).click();
+		const pageActionNotice = page.locator('[role="status"]', { hasText: 'Comments synced.' });
+		await pageActionNotice.waitFor({ state: 'visible' });
+		assert.equal(
+			await pageActionNotice.getAttribute('role'),
+			'status',
+			'Expected role="status" on page-level actionNotice banner'
+		);
+		assert.equal(
+			await pageActionNotice.getAttribute('aria-live'),
+			'polite',
+			'Expected aria-live="polite" on page-level actionNotice banner'
+		);
+
+		// 3. Inline comment reply textarea: accessible label, wrapped focus-visible outline in dark/light/forced-colors, and mouse click
+		const replyTrigger = page.locator('button.comment-reply-trigger').first();
+		await replyTrigger.waitFor({ state: 'visible' });
+		await replyTrigger.click();
+		await page.locator('.reply-textarea').first().waitFor({ state: 'visible' });
+
+		const replyLabel = await page.evaluate(() => {
+			const textarea = document.querySelector('.reply-textarea');
+			return textarea instanceof HTMLTextAreaElement ? textarea.getAttribute('aria-label') : null;
+		});
+		assert.ok(
+			replyLabel && replyLabel.includes('East Valley Rider'),
+			`Expected programmatic aria-label on .reply-textarea, got ${JSON.stringify(replyLabel)}`
+		);
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			await page.locator('#test-focus-anchor').focus();
+			await waitForTransitions();
+			const unfocusedWrapperBorder = await page.evaluate(() => {
+				const el = document.querySelector('.reply-input-wrapper');
+				return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+			});
+
+			await tabIntoControl(page, '.reply-textarea');
+			await waitForTransitions();
+			const metrics = await readWrappedFocusMetrics(
+				page,
+				'.reply-textarea',
+				'.reply-input-wrapper'
+			);
+			assert.ok(metrics, 'Expected .reply-textarea wrapped focus metrics');
+			assert.equal(metrics.isActive, true, 'Expected Tab focus on .reply-textarea');
+			assert.equal(metrics.matchesFocusVisible, true, 'Expected :focus-visible on .reply-textarea');
+			assert.equal(
+				metrics.inputOutlineStyle,
+				'none',
+				`Expected suppressed inner outline on .reply-textarea (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.wrapperOutlineStyle,
+				'solid',
+				`Expected solid outline on .reply-input-wrapper (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.wrapperOutlineWidth,
+				'2px',
+				`Expected 2px outline on .reply-input-wrapper (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.wrapperOutlineOffset,
+				'2px',
+				`Expected 2px outline-offset on .reply-input-wrapper (${themeClass || 'light'})`
+			);
+			assert.notEqual(
+				metrics.wrapperBorderTopColor,
+				unfocusedWrapperBorder,
+				`Expected focus-within border shift on .reply-input-wrapper (${themeClass || 'light'})`
+			);
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		await tabIntoControl(page, '.reply-textarea');
+		const forcedReplyMetrics = await readWrappedFocusMetrics(
+			page,
+			'.reply-textarea',
+			'.reply-input-wrapper'
+		);
+		assert.ok(forcedReplyMetrics, 'Expected forced-colors .reply-textarea metrics');
+		assert.equal(forcedReplyMetrics.isActive, true);
+		assert.equal(
+			forcedReplyMetrics.inputOutlineStyle,
+			'none',
+			'Expected suppressed inner outline on .reply-textarea in forced-colors'
+		);
+		assert.equal(
+			forcedReplyMetrics.wrapperOutlineStyle,
+			'solid',
+			'Expected solid outline on .reply-input-wrapper in forced-colors'
+		);
+		assert.equal(
+			forcedReplyMetrics.wrapperOutlineWidth,
+			'2px',
+			'Expected 2px outline on .reply-input-wrapper in forced-colors'
+		);
+		assert.equal(
+			forcedReplyMetrics.wrapperOutlineOffset,
+			'2px',
+			'Expected 2px outline-offset on .reply-input-wrapper in forced-colors'
+		);
+
+		// Mouse click on .reply-textarea shifts wrapper border without double outline
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.locator('#test-focus-anchor').focus();
+		await waitForTransitions();
+		const unfocusedClickWrapperBorder = await page.evaluate(() => {
+			const el = document.querySelector('.reply-input-wrapper');
+			return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+		});
+		await page.locator('.reply-textarea').first().click();
+		await waitForTransitions();
+		const clickedReplyMetrics = await readWrappedFocusMetrics(
+			page,
+			'.reply-textarea',
+			'.reply-input-wrapper'
+		);
+		assert.ok(clickedReplyMetrics, 'Expected clicked .reply-textarea metrics');
+		assert.equal(clickedReplyMetrics.isActive, true);
+		assert.equal(
+			clickedReplyMetrics.inputOutlineStyle,
+			'none',
+			'Expected no inner outline on mouse click of .reply-textarea'
+		);
+		assert.notEqual(
+			clickedReplyMetrics.wrapperBorderTopColor,
+			unfocusedClickWrapperBorder,
+			'Expected mouse click to shift border-color on .reply-input-wrapper'
+		);
+
+		// 4. Open composer modal and expand Draft with AI disclosure
+		await page.locator('button', { hasText: 'Schedule Content' }).click();
+		await page.locator('dialog.composer-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.composer-dialog summary', { hasText: 'Draft with AI' }).click();
+		await page.locator('#social-ai-style-select').waitFor({ state: 'visible' });
+
+		// 5. Verify programmatic labels on Schedule Time and AI prompt textarea
+		const composerLabels = await page.evaluate(() => {
+			const scheduleInput = document.querySelector('#composer-schedule-time');
+			const scheduleLabelText =
+				scheduleInput instanceof HTMLInputElement && scheduleInput.labels?.length
+					? Array.from(scheduleInput.labels)
+							.map((l) => (l.textContent || '').trim())
+							.join(' ')
+					: '';
+			const aiTextarea = document.querySelector('.ai-draft-panel__textarea');
+			const aiLabelText =
+				aiTextarea instanceof HTMLTextAreaElement
+					? aiTextarea.getAttribute('aria-label') || ''
+					: '';
+			return { scheduleLabelText, aiLabelText };
+		});
+		assert.equal(
+			composerLabels.scheduleLabelText,
+			'Schedule Time',
+			'Expected <label for="composer-schedule-time"> associated with Schedule Time input'
+		);
+		assert.equal(
+			composerLabels.aiLabelText,
+			'AI post prompt',
+			'Expected programmatic aria-label on AI prompt textarea'
+		);
+
+		// 6. Verify toggle button groups (POST_TARGETS, PLATFORMS, SOCIAL_IMAGE_GENERATION_MODELS)
+		const verifyToggleGroup = async (groupLabelId, expectedLabel) => {
+			const info = await page.evaluate((labelId) => {
+				const group = document.querySelector(`[role="group"][aria-labelledby="${labelId}"]`);
+				const heading = document.getElementById(labelId);
+				if (!(group instanceof HTMLElement) || !(heading instanceof HTMLElement)) return null;
+				const buttons = Array.from(group.querySelectorAll('button')).map((btn) => ({
+					text: (btn.textContent || '').trim(),
+					pressed: btn.getAttribute('aria-pressed')
+				}));
+				return {
+					headingText: (heading.textContent || '').trim(),
+					buttons
+				};
+			}, groupLabelId);
+			assert.ok(info, `Expected role="group" with aria-labelledby="${groupLabelId}"`);
+			assert.equal(info.headingText, expectedLabel);
+			assert.ok(info.buttons.length >= 2, `Expected >= 2 buttons in ${expectedLabel}`);
+			for (const btn of info.buttons) {
+				assert.ok(
+					btn.pressed === 'true' || btn.pressed === 'false',
+					`Expected aria-pressed="true"|"false" on ${btn.text} in ${expectedLabel}, got ${btn.pressed}`
+				);
+			}
+			return info.buttons;
+		};
+
+		const postTargetButtons = await verifyToggleGroup('composer-post-type-label', 'Post Type');
+		assert.equal(
+			postTargetButtons.filter((b) => b.pressed === 'true').length,
+			1,
+			'Expected exactly one active POST_TARGETS button'
+		);
+
+		const platformButtons = await verifyToggleGroup('composer-platforms-label', 'Publish To');
+		assert.ok(
+			platformButtons.some((b) => b.pressed === 'true'),
+			'Expected at least one active PLATFORMS button'
+		);
+
+		const modelButtons = await verifyToggleGroup('composer-ai-model-label', 'Model');
+		assert.equal(
+			modelButtons.filter((b) => b.pressed === 'true').length,
+			1,
+			'Expected exactly one active SOCIAL_IMAGE_GENERATION_MODELS button'
+		);
+
+		// Toggle an inactive button in each group and verify aria-pressed updates
+		await page
+			.locator(
+				'[role="group"][aria-labelledby="composer-post-type-label"] button[aria-pressed="false"]'
+			)
+			.first()
+			.click();
+		const updatedPostTargets = await verifyToggleGroup('composer-post-type-label', 'Post Type');
+		assert.equal(
+			updatedPostTargets[0].pressed,
+			postTargetButtons[0].pressed === 'true' ? 'false' : 'true',
+			'Expected POST_TARGETS aria-pressed to update on click'
+		);
+		// Switch back to Post so #composer-caption is visible for focus tests
+		await page
+			.locator(
+				'[role="group"][aria-labelledby="composer-post-type-label"] button[aria-pressed="false"]'
+			)
+			.first()
+			.click();
+
+		await page
+			.locator('[role="group"][aria-labelledby="composer-platforms-label"] button')
+			.first()
+			.click();
+		const updatedPlatforms = await verifyToggleGroup('composer-platforms-label', 'Publish To');
+		assert.equal(
+			updatedPlatforms[0].pressed,
+			platformButtons[0].pressed === 'true' ? 'false' : 'true',
+			'Expected PLATFORMS aria-pressed to toggle on click'
+		);
+		// Re-enable platform
+		await page
+			.locator('[role="group"][aria-labelledby="composer-platforms-label"] button')
+			.first()
+			.click();
+
+		await page
+			.locator(
+				'[role="group"][aria-labelledby="composer-ai-model-label"] button[aria-pressed="false"]'
+			)
+			.first()
+			.click();
+		const updatedModels = await verifyToggleGroup('composer-ai-model-label', 'Model');
+		assert.equal(
+			updatedModels[0].pressed,
+			modelButtons[0].pressed === 'true' ? 'false' : 'true',
+			'Expected SOCIAL_IMAGE_GENERATION_MODELS aria-pressed to update on click'
+		);
+
+		// 7. Verify composer modal actionError (role="alert") and actionNotice (role="status" aria-live="polite")
+		await page.locator('#composer-caption').fill('Test ride post for alert verification');
+		await page
+			.locator('dialog.composer-dialog .composer-footer button', { hasText: /^Draft$/ })
+			.click();
+		const modalError = page.locator(
+			'dialog.composer-dialog .composer-feedback--error[role="alert"]'
+		);
+		await modalError.waitFor({ state: 'visible' });
+		assert.match(
+			(await modalError.textContent()) || '',
+			/Instagram posts require at least one uploaded image/
+		);
+
+		await page.locator('.ai-draft-panel__textarea').fill('Draft a Tuesday community ride post');
+		await page.locator('button.ai-draft-panel__send-btn').click();
+		const modalNotice = page.locator(
+			'dialog.composer-dialog .composer-feedback--success[role="status"][aria-live="polite"]'
+		);
+		await modalNotice.waitFor({ state: 'visible' });
+		assert.equal(await modalNotice.getAttribute('role'), 'status');
+		assert.equal(await modalNotice.getAttribute('aria-live'), 'polite');
+
+		// 8. Verify 2px solid focus-visible outlines on composer controls across dark, light, and forced-colors modes
+		const composerSelectors = [
+			'#composer-caption',
+			'#composer-schedule-time',
+			'.ai-draft-panel__textarea',
+			'#ai-tone',
+			'#social-ai-style-select'
+		];
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const selector of composerSelectors) {
+				await page.locator('button.composer-close-btn').focus();
+				await waitForTransitions();
+				const unfocusedBorder = await page.evaluate((sel) => {
+					const el = document.querySelector(sel);
+					return el instanceof HTMLElement ? getComputedStyle(el).borderTopColor : null;
+				}, selector);
+
+				await tabIntoControl(page, selector);
+				await waitForTransitions();
+				const metrics = await readFocusMetrics(page, selector, false);
+				assert.ok(metrics, `Expected focus metrics for ${selector}`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${selector}`);
+				assert.equal(metrics.matchesFocusVisible, true, `Expected :focus-visible on ${selector}`);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${selector} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${selector} (${themeClass || 'light'})`
+				);
+				assert.notEqual(
+					metrics.borderTopColor,
+					unfocusedBorder,
+					`Expected focus border-color shift on ${selector} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const selector of composerSelectors) {
+			await tabIntoControl(page, selector);
+			await waitForTransitions();
+			const metrics = await readFocusMetrics(page, selector, false);
+			assert.ok(metrics, `Expected forced-colors focus metrics for ${selector}`);
+			assert.equal(metrics.isActive, true, `Expected Tab focus in forced-colors on ${selector}`);
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				`Expected :focus-visible in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline in forced-colors on ${selector}`
+			);
+			assert.equal(
+				metrics.outlineOffset,
+				'2px',
+				`Expected 2px outline-offset in forced-colors on ${selector}`
+			);
+		}
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();
