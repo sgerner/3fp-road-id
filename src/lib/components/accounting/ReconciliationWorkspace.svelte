@@ -1994,7 +1994,17 @@
 										class="flex flex-col gap-2 sm:flex-row"
 									>
 										<input type="hidden" name="reconciliationId" value={reconciliation.id} />
+										<label
+											for={`reconciliation-reopen-reason-${reconciliation.id}`}
+											class="sr-only"
+										>
+											Reason for reopening {reconciliation.account?.name ||
+												accountLabel(reconciliation.account_id)} reconciliation{reconciliation.statement_ending_date
+												? ` ending ${formatDate(reconciliation.statement_ending_date)}`
+												: ''}
+										</label>
 										<input
+											id={`reconciliation-reopen-reason-${reconciliation.id}`}
 											class="input preset-tonal-surface min-w-0 flex-1 text-xs"
 											name="reason"
 											placeholder="Reason for reopening"

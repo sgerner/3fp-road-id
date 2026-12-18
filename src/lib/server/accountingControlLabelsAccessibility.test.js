@@ -1,0 +1,716 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { build as buildVite } from 'vite';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+/** @type {{ origin: string, close: () => Promise<void> } | null} */
+let sharedHarness = null;
+
+function findCachedChromiumExecutables() {
+	/** @type {string[]} */
+	const paths = [];
+	const baseDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH || '',
+		join(homedir(), '.cache/ms-playwright'),
+		'/opt/ms-playwright'
+	].filter(Boolean);
+	for (const baseDir of baseDirs) {
+		if (!existsSync(baseDir)) continue;
+		for (const entry of readdirSync(baseDir).sort().reverse()) {
+			if (entry.startsWith('chromium_headless_shell-')) {
+				paths.push(join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell'));
+			} else if (entry.startsWith('chromium-')) {
+				paths.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+				paths.push(join(baseDir, entry, 'chrome-linux/chrome'));
+			}
+		}
+	}
+	return paths;
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function getBrowserOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
+	const args = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage'
+	];
+	try {
+		sharedBrowser = await chromium.launch({ headless: true, args });
+		return sharedBrowser;
+	} catch {
+		const executablePath = [
+			...findCachedChromiumExecutables(),
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		].find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium executable available for Playwright test');
+			return null;
+		}
+		sharedBrowser = await chromium.launch({ headless: true, executablePath, args });
+		return sharedBrowser;
+	}
+}
+
+before(async () => {
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'accounting-control-labels-vite-'));
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.__ROUTE_HREF || globalThis.location?.href || 'http://127.0.0.1/');
+				},
+				get data() {
+					return globalThis.__PAGE_DATA || {};
+				},
+				state: {},
+				error: null
+			};
+			export const navigating = { to: null };
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/dynamic/public': `
+			export const env = {};
+		`,
+		'$app/navigation': `
+			export async function goto(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+			export async function preloadData() {}
+			export async function preloadCode() {}
+		`,
+		'$app/forms': `
+			export function enhance(form) {
+				const onSubmit = (event) => event.preventDefault();
+				form?.addEventListener('submit', onSubmit);
+				return {
+					destroy() {
+						form?.removeEventListener('submit', onSubmit);
+					}
+				};
+			}
+		`,
+		'@stripe/stripe-js': `
+			export async function loadStripe() {
+				return {
+					elements() {
+						return {
+							create() {
+								return {
+									mount() {},
+									unmount() {},
+									destroy() {}
+								};
+							}
+						};
+					},
+					async confirmPayment() {
+						return { error: null };
+					}
+				};
+			}
+		`,
+		'virtual:accounting-a11y-entry': `
+			import { flushSync, mount, tick, unmount } from 'svelte';
+			import '/src/app.css';
+			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+			import ReconciliationWorkspace from '/src/lib/components/accounting/ReconciliationWorkspace.svelte';
+
+			const ROUTES = {
+				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage,
+				'/__test/reconciliation-workspace': ReconciliationWorkspace
+			};
+
+			let activeInstance = null;
+
+			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
+				const Component = ROUTES[pathname];
+				if (!Component) throw new Error('Unknown route: ' + pathname);
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				window.scrollTo(0, 0);
+				window.history.replaceState(null, '', pathname);
+				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				globalThis.__PAGE_DATA = data ?? {};
+
+				const resolvedProps = componentProps
+					? {
+							...componentProps,
+							...(pathname === '/__test/reconciliation-workspace'
+								? {
+										accountLabel: (id) => {
+											const match = (componentProps.cashAccounts || []).find((a) => a.id === id);
+											return match ? match.code + ' · ' + match.name : 'Account';
+										},
+										formatDate: (value) => String(value || ''),
+										formatCents: (cents) => '$' + (Number(cents || 0) / 100).toFixed(2)
+									}
+								: {})
+						}
+					: { data, form };
+
+				activeInstance = mount(Component, {
+					target: appTarget,
+					props: resolvedProps
+				});
+				flushSync();
+				await tick();
+			};
+			globalThis.__ROUTE_HARNESS_READY = true;
+		`
+	};
+
+	const buildResult = await buildVite({
+		root: ROOT_DIR,
+		cacheDir: clientCacheDir,
+		publicDir: false,
+		configFile: false,
+		logLevel: 'error',
+		resolve: {
+			alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+		},
+		plugins: [
+			{
+				name: 'accounting-a11y-virtuals',
+				enforce: 'pre',
+				resolveId(id) {
+					return id in virtualModules ? `\0${id}` : null;
+				},
+				load(id) {
+					return id.startsWith('\0') && id.slice(1) in virtualModules
+						? virtualModules[id.slice(1)]
+						: null;
+				}
+			},
+			tailwindcss(),
+			svelte({ configFile: false, preprocess: vitePreprocess() })
+		],
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:accounting-a11y-entry',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'accounting-a11y-client.js',
+					assetFileNames: 'accounting-a11y-client.[ext]'
+				}
+			}
+		}
+	});
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+	const jsChunk = outputs.find((item) => item.type === 'chunk');
+	const cssAsset = outputs.find(
+		(item) =>
+			item.type === 'asset' && typeof item.fileName === 'string' && item.fileName.endsWith('.css')
+	);
+	assert.ok(jsChunk, 'Expected compiled JS chunk');
+	assert.ok(cssAsset && cssAsset.type === 'asset', 'Expected compiled CSS asset');
+
+	const html = `<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<link rel="stylesheet" href="/accounting-a11y-client.css" />
+	</head>
+	<body>
+		<div id="app"></div>
+		<script type="module" src="/accounting-a11y-client.js"></script>
+	</body>
+</html>`;
+
+	const server = createHttpServer((req, res) => {
+		if (req.url === '/accounting-a11y-client.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (req.url === '/accounting-a11y-client.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(typeof cssAsset.source === 'string' ? cssAsset.source : Buffer.from(cssAsset.source));
+			return;
+		}
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(html);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	assert.ok(address && typeof address === 'object', 'Expected HTTP server address');
+
+	sharedHarness = {
+		origin: `http://127.0.0.1:${address.port}`,
+		close: async () => {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+			rmSync(clientCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close();
+		sharedBrowser = null;
+	}
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+function buildAccountingFixtureData() {
+	const accounts = [
+		{
+			id: 'acct-checking',
+			code: '1000',
+			name: 'Operating Checking',
+			kind: 'asset',
+			display_group: 'Operating Cash',
+			normal_side: 'debit',
+			is_archived: false
+		},
+		{
+			id: 'acct-donations',
+			code: '4000',
+			name: 'Member Donations',
+			kind: 'income',
+			display_group: 'Community Support',
+			normal_side: 'credit',
+			is_archived: false
+		},
+		{
+			id: 'acct-events',
+			code: '5100',
+			name: 'Ride Supplies',
+			kind: 'expense',
+			display_group: 'Program Costs',
+			normal_side: 'debit',
+			is_archived: false
+		}
+	];
+
+	return {
+		group: {
+			id: 'group-1',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group'
+		},
+		settings: {
+			currency: 'usd',
+			public_visibility: {}
+		},
+		accounts,
+		entries: [],
+		feed_items: [],
+		provider_accounts: [],
+		connections: [],
+		receipts: [
+			{
+				id: 'rcpt-101',
+				file_name: 'bike-parts-invoice.pdf',
+				classification_status: 'unclassified'
+			},
+			{
+				id: 'rcpt-102',
+				file_name: 'event-snacks-receipt.jpg',
+				classification_status: 'needs_review'
+			}
+		],
+		audit_events: [],
+		reconciliations: [
+			{
+				id: 'rec-2026-03',
+				account_id: 'acct-checking',
+				account: { code: '1000', name: 'Operating Checking' },
+				status: 'completed',
+				verification_mode: 'statement',
+				verification_status: 'verified',
+				period_start_date: '2026-03-01',
+				statement_ending_date: '2026-03-31',
+				statement_ending_balance_cents: 125000,
+				book_balance_cents: 125000,
+				difference_cents: 0
+			}
+		],
+		reconciliation_feed_items: [],
+		reconciliation_entries: [],
+		reconciliation_statement_lines: [],
+		reconciliation_matches: [],
+		report: {
+			from: '2026-01-01',
+			to: '2026-12-31',
+			totals: {
+				income_cents: 50000,
+				expense_cents: 12000,
+				net_cents: 38000,
+				cash_cents: 125000
+			},
+			monthly: [],
+			income: [],
+			expenses: [],
+			assets: [],
+			liabilities: [],
+			equity: []
+		}
+	};
+}
+
+/**
+ * Inspects all visible form controls in the DOM and returns any that lack a programmatic label
+ * (`labels.length > 0`, non-empty `aria-label`, or valid `aria-labelledby`).
+ *
+ * @param {import('playwright').Page} page
+ */
+async function findUnlabeledVisibleControls(page) {
+	return page.evaluate(() => {
+		const controls = Array.from(
+			document.querySelectorAll('input:not([type="hidden"]), select, textarea')
+		);
+		/** @type {Array<{ tag: string, name: string, id: string, placeholder: string }>} */
+		const unlabeled = [];
+
+		for (const control of controls) {
+			if (!(control instanceof HTMLElement)) continue;
+			const rect = control.getBoundingClientRect();
+			const style = getComputedStyle(control);
+			if (
+				style.display === 'none' ||
+				style.visibility === 'hidden' ||
+				(rect.width === 0 && rect.height === 0)
+			) {
+				continue;
+			}
+			// Ignore visually hidden file inputs inside FileUploadTrigger
+			if (control instanceof HTMLInputElement && control.type === 'file' && rect.width <= 1) {
+				continue;
+			}
+
+			const ariaLabel = (control.getAttribute('aria-label') || '').trim();
+			const labelledBy = (control.getAttribute('aria-labelledby') || '')
+				.trim()
+				.split(/\s+/)
+				.filter(Boolean)
+				.map((id) => (document.getElementById(id)?.textContent || '').trim())
+				.filter(Boolean)
+				.join(' ');
+			const labelList =
+				control instanceof HTMLInputElement ||
+				control instanceof HTMLSelectElement ||
+				control instanceof HTMLTextAreaElement
+					? control.labels
+					: null;
+			const htmlLabels = labelList
+				? Array.from(labelList)
+						.map((label) => (label.textContent || '').replace(/\s+/g, ' ').trim())
+						.filter(Boolean)
+						.join(' ')
+				: '';
+
+			if (!ariaLabel && !labelledBy && !htmlLabels) {
+				unlabeled.push({
+					tag: control.tagName.toLowerCase(),
+					name: control.getAttribute('name') || '',
+					id: control.id || '',
+					placeholder: control.getAttribute('placeholder') || ''
+				});
+			}
+		}
+
+		return unlabeled;
+	});
+}
+
+for (const viewport of [
+	{ name: 'desktop', width: 1280, height: 900 },
+	{ name: 'mobile', width: 390, height: 844 }
+]) {
+	test(`accounting controls expose programmatic labels on ${viewport.name} viewport`, async (t) => {
+		const browser = await getBrowserOrSkip(t);
+		if (!browser || !sharedHarness) return;
+
+		const context = await browser.newContext({
+			viewport: { width: viewport.width, height: viewport.height }
+		});
+		const page = await context.newPage();
+
+		try {
+			await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() =>
+				Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+			);
+
+			const fixtureData = buildAccountingFixtureData();
+			await page.evaluate(
+				async ({ pathname, data }) => {
+					await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+				},
+				{
+					pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+					data: fixtureData
+				}
+			);
+
+			// 1. Buckets (accounts) tab: inline account group rename input
+			await page.getByRole('button', { name: 'Buckets', exact: true }).click();
+			await page.getByRole('button', { name: 'Edit Operating Cash label' }).click();
+
+			const groupRenameInput = page.getByRole('textbox', {
+				name: 'Group label for Operating Cash'
+			});
+			await groupRenameInput.waitFor({ state: 'visible' });
+			assert.equal(
+				await groupRenameInput.getAttribute('name'),
+				'displayGroup',
+				'Inline group rename input must preserve name="displayGroup"'
+			);
+			const groupRenameId = await groupRenameInput.getAttribute('id');
+			assert.ok(groupRenameId, 'Inline group rename input must have an explicit id');
+			const accountsUnlabeled = await findUnlabeledVisibleControls(page);
+			assert.deepEqual(
+				accountsUnlabeled,
+				[],
+				`Expected 0 unlabeled controls on Accounts tab (${viewport.name})`
+			);
+			await groupRenameInput.press('Escape');
+
+			// 2. Advanced tab: manual journal rows (4 controls x 2 rows) + receipt vendor & amount inputs
+			await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+
+			for (const rowNumber of [1, 2]) {
+				const accountSelect = page.getByRole('combobox', {
+					name: `Account for row ${rowNumber}`
+				});
+				const debitInput = page.getByRole('spinbutton', {
+					name: `Debit for row ${rowNumber}`
+				});
+				const creditInput = page.getByRole('spinbutton', {
+					name: `Credit for row ${rowNumber}`
+				});
+				const noteInput = page.getByRole('textbox', {
+					name: `Line Note for row ${rowNumber}`
+				});
+
+				await accountSelect.waitFor({ state: 'visible' });
+				await debitInput.waitFor({ state: 'visible' });
+				await creditInput.waitFor({ state: 'visible' });
+				await noteInput.waitFor({ state: 'visible' });
+
+				assert.equal(await accountSelect.getAttribute('id'), `journal-line-account-${rowNumber}`);
+				assert.equal(await debitInput.getAttribute('id'), `journal-line-debit-${rowNumber}`);
+				assert.equal(await creditInput.getAttribute('id'), `journal-line-credit-${rowNumber}`);
+				assert.equal(await noteInput.getAttribute('id'), `journal-line-note-${rowNumber}`);
+			}
+
+			// Verify responsive label visibility & desktop 5-column grid alignment on manual journal rows
+			const journalRowMetrics = await page.evaluate(() => {
+				const accountLabel = document.querySelector('label[for="journal-line-account-1"]');
+				const accountEl = document.getElementById('journal-line-account-1');
+				const debitEl = document.getElementById('journal-line-debit-1');
+				const creditEl = document.getElementById('journal-line-credit-1');
+				const noteEl = document.getElementById('journal-line-note-1');
+				const row = accountEl?.closest('.grid');
+				const removeBtn = row?.querySelector('button[title="Remove Line"]');
+				if (
+					!(accountLabel instanceof HTMLElement) ||
+					!(accountEl instanceof HTMLElement) ||
+					!(debitEl instanceof HTMLElement) ||
+					!(creditEl instanceof HTMLElement) ||
+					!(noteEl instanceof HTMLElement) ||
+					!(removeBtn instanceof HTMLElement) ||
+					!(row instanceof HTMLElement)
+				) {
+					return null;
+				}
+				const labelRect = accountLabel.getBoundingClientRect();
+				return {
+					directChildCount: row.children.length,
+					labelWidth: labelRect.width,
+					labelHeight: labelRect.height,
+					tops: [
+						accountEl.getBoundingClientRect().top,
+						debitEl.getBoundingClientRect().top,
+						creditEl.getBoundingClientRect().top,
+						noteEl.getBoundingClientRect().top,
+						removeBtn.getBoundingClientRect().top
+					]
+				};
+			});
+			assert.ok(journalRowMetrics, 'Expected manual journal row metrics');
+			assert.equal(
+				journalRowMetrics.directChildCount,
+				5,
+				'Manual journal row grid must keep exactly 5 direct children'
+			);
+			if (viewport.name === 'desktop') {
+				assert.ok(
+					journalRowMetrics.labelWidth <= 1 && journalRowMetrics.labelHeight <= 1,
+					`Expected md:sr-only label on desktop, got ${journalRowMetrics.labelWidth}x${journalRowMetrics.labelHeight}`
+				);
+				const minTop = Math.min(...journalRowMetrics.tops);
+				const maxTop = Math.max(...journalRowMetrics.tops);
+				assert.ok(
+					maxTop - minTop <= 12,
+					`Expected all 5 desktop journal columns aligned on one row, got tops=${JSON.stringify(journalRowMetrics.tops)}`
+				);
+			} else {
+				assert.ok(
+					journalRowMetrics.labelWidth > 20 && journalRowMetrics.labelHeight > 8,
+					`Expected visible label on mobile, got ${journalRowMetrics.labelWidth}x${journalRowMetrics.labelHeight}`
+				);
+			}
+
+			const advancedUnlabeled = await findUnlabeledVisibleControls(page);
+			assert.deepEqual(
+				advancedUnlabeled,
+				[],
+				`Expected 0 unlabeled controls on Advanced tab (${viewport.name})`
+			);
+
+			// 3. Settings tab: receipt vendor & amount inputs scoped to each receipt ID
+			await page.getByRole('button', { name: 'Settings', exact: true }).click();
+			for (const receipt of fixtureData.receipts) {
+				const vendorInput = page.getByRole('textbox', {
+					name: `Vendor for ${receipt.file_name}`
+				});
+				const amountInput = page.getByRole('spinbutton', {
+					name: `Amount for ${receipt.file_name}`
+				});
+				await vendorInput.waitFor({ state: 'visible' });
+				await amountInput.waitFor({ state: 'visible' });
+				assert.equal(await vendorInput.getAttribute('id'), `receipt-vendor-${receipt.id}`);
+				assert.equal(await vendorInput.getAttribute('name'), 'vendor');
+				assert.equal(await amountInput.getAttribute('id'), `receipt-amount-${receipt.id}`);
+				assert.equal(await amountInput.getAttribute('name'), 'amount');
+			}
+
+			const settingsUnlabeled = await findUnlabeledVisibleControls(page);
+			assert.deepEqual(
+				settingsUnlabeled,
+				[],
+				`Expected 0 unlabeled controls on Settings tab (${viewport.name})`
+			);
+
+			// 4. Audit remaining tabs on accounting/+page.svelte for 0 unlabeled visible controls
+			for (const tabLabel of [
+				'Overview',
+				'Add Activity',
+				'Budgets',
+				'Reports',
+				'Transactions',
+				'Bank Feeds'
+			]) {
+				await page.getByRole('button', { name: tabLabel, exact: true }).click();
+				const unlabeled = await findUnlabeledVisibleControls(page);
+				assert.deepEqual(
+					unlabeled,
+					[],
+					`Expected 0 unlabeled controls on ${tabLabel} tab (${viewport.name})`
+				);
+			}
+
+			// 4. ReconciliationWorkspace: completed reconciliation reopen reason input
+			await page.evaluate(
+				async ({ pathname, componentProps }) => {
+					await /** @type {any} */ (globalThis).__mountRoute({ pathname, componentProps });
+				},
+				{
+					pathname: '/__test/reconciliation-workspace',
+					componentProps: {
+						data: fixtureData,
+						cashAccounts: fixtureData.accounts.filter((account) => account.kind === 'asset'),
+						today: '2026-04-01'
+					}
+				}
+			);
+
+			await page.getByRole('button', { name: 'View history' }).click();
+			const reopenReasonInput = page.getByRole('textbox', {
+				name: 'Reason for reopening Operating Checking reconciliation ending 2026-03-31'
+			});
+			await reopenReasonInput.waitFor({ state: 'visible' });
+			assert.equal(
+				await reopenReasonInput.getAttribute('id'),
+				'reconciliation-reopen-reason-rec-2026-03'
+			);
+			assert.equal(await reopenReasonInput.getAttribute('name'), 'reason');
+
+			const reconciliationUnlabeled = await findUnlabeledVisibleControls(page);
+			assert.deepEqual(
+				reconciliationUnlabeled,
+				[],
+				`Expected 0 unlabeled controls in ReconciliationWorkspace (${viewport.name})`
+			);
+		} finally {
+			await context.close();
+		}
+	});
+}
