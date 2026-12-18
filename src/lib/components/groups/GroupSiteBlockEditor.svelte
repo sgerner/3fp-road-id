@@ -1,5 +1,5 @@
 <script>
-	import { onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCalendar from '@lucide/svelte/icons/calendar-days';
 	import IconCheck from '@lucide/svelte/icons/check';
@@ -20,6 +20,10 @@
 	import IconUndo from '@lucide/svelte/icons/undo-2';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick
+	} from '#lib/components/ui/modalDialog.js';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
 	import { watchImageError } from '#lib/media/optimized';
@@ -61,6 +65,25 @@
 	let manualInsertIndex = $state(null);
 	let mobileInspectorOpen = $state(false);
 	let mobilePaletteOpen = $state(false);
+	/** @type {HTMLDialogElement | null} */
+	let mobileInspectorDialog = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobileInspectorCloseButton = $state(null);
+	/** @type {HTMLElement | null} */
+	let mobileInspectorReturnFocus = null;
+	let suppressMobileInspectorFocusRestore = false;
+	/** @type {(() => void) | null} */
+	let releaseMobileInspectorScrollLock = null;
+	/** @type {HTMLDialogElement | null} */
+	let mobilePaletteDialog = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobilePaletteCloseButton = $state(null);
+	/** @type {HTMLElement | null} */
+	let mobilePaletteReturnFocus = null;
+	let suppressMobilePaletteFocusRestore = false;
+	let openInspectorAfterPaletteClose = false;
+	/** @type {(() => void) | null} */
+	let releaseMobilePaletteScrollLock = null;
 	let suppressPaletteClick = false;
 	let lastPageId = untrack(() => page?.id ?? null);
 	/** @type {Record<string, boolean>} */
@@ -78,7 +101,6 @@
 	const showPreviewLogo = $derived(
 		Boolean(previewLogoUrl && !failedPreviewImageUrls[previewLogoUrl])
 	);
-	const mobileSheetOpen = $derived(mobileInspectorOpen || mobilePaletteOpen);
 	let sequence = 0;
 
 	function previewToneClass(block, index) {
@@ -252,8 +274,219 @@
 		ride_calendar: 'Uses published rides; the full interactive calendar appears on your live site.'
 	});
 
+	function isDesktopInspectorViewport() {
+		return typeof window !== 'undefined' && window.matchMedia('(min-width: 96rem)').matches;
+	}
+
+	function isDesktopPaletteViewport() {
+		return typeof window !== 'undefined' && window.matchMedia('(min-width: 64rem)').matches;
+	}
+
+	function unlockMobileInspectorScroll() {
+		releaseMobileInspectorScrollLock?.();
+		releaseMobileInspectorScrollLock = null;
+	}
+
+	function unlockMobilePaletteScroll() {
+		releaseMobilePaletteScrollLock?.();
+		releaseMobilePaletteScrollLock = null;
+	}
+
+	/**
+	 * @param {EventTarget | null | undefined} trigger
+	 */
+	function resolveReturnFocusElement(trigger) {
+		if (trigger instanceof HTMLElement) return trigger;
+		if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+			return document.activeElement;
+		}
+		return null;
+	}
+
+	/**
+	 * @param {EventTarget | null} [trigger]
+	 */
+	async function openMobilePalette(trigger = null) {
+		if (isDesktopPaletteViewport()) return;
+		if (!mobilePaletteDialog) return;
+		mobilePaletteReturnFocus = resolveReturnFocusElement(trigger);
+		suppressMobilePaletteFocusRestore = false;
+		openInspectorAfterPaletteClose = false;
+		if (!releaseMobilePaletteScrollLock) {
+			releaseMobilePaletteScrollLock = acquireDocumentScrollLock();
+		}
+		mobilePaletteOpen = true;
+		await tick();
+		if (!mobilePaletteOpen || !mobilePaletteDialog) {
+			unlockMobilePaletteScroll();
+			return;
+		}
+		try {
+			if (!mobilePaletteDialog.open) {
+				mobilePaletteDialog.showModal();
+			}
+		} catch (error) {
+			mobilePaletteOpen = false;
+			unlockMobilePaletteScroll();
+			throw error;
+		}
+		if (!mobilePaletteDialog.open) {
+			mobilePaletteOpen = false;
+			unlockMobilePaletteScroll();
+			return;
+		}
+		mobilePaletteCloseButton?.focus();
+	}
+
+	/**
+	 * @param {{ restoreFocus?: boolean }} [options]
+	 */
+	function closeMobilePalette({ restoreFocus = true } = {}) {
+		if (!restoreFocus) {
+			suppressMobilePaletteFocusRestore = true;
+		}
+		mobilePaletteOpen = false;
+		if (mobilePaletteDialog?.open) {
+			mobilePaletteDialog.close();
+		} else if (!restoreFocus) {
+			mobilePaletteReturnFocus = null;
+			suppressMobilePaletteFocusRestore = false;
+		}
+		unlockMobilePaletteScroll();
+	}
+
+	function handleMobilePaletteClose() {
+		mobilePaletteOpen = false;
+		unlockMobilePaletteScroll();
+		const trigger = mobilePaletteReturnFocus;
+		mobilePaletteReturnFocus = null;
+		const shouldRestore = !suppressMobilePaletteFocusRestore;
+		suppressMobilePaletteFocusRestore = false;
+		if (openInspectorAfterPaletteClose) {
+			openInspectorAfterPaletteClose = false;
+			if (!isDesktopInspectorViewport()) {
+				void tick().then(() => {
+					const selectedBlockButton =
+						typeof document !== 'undefined'
+							? document.querySelector(`[data-editor-block-id="${selectedId}"] button`)
+							: null;
+					void openMobileInspector(
+						selectedBlockButton instanceof HTMLElement ? selectedBlockButton : trigger
+					);
+				});
+				return;
+			}
+		}
+		if (shouldRestore) {
+			void tick().then(() => {
+				if (trigger instanceof HTMLElement && trigger.isConnected) {
+					trigger.focus();
+				}
+			});
+		}
+	}
+
+	/**
+	 * @param {EventTarget | null} [trigger]
+	 */
+	async function openMobileInspector(trigger = null) {
+		if (isDesktopInspectorViewport()) return;
+		if (!mobileInspectorDialog) return;
+		mobileInspectorReturnFocus = resolveReturnFocusElement(trigger);
+		suppressMobileInspectorFocusRestore = false;
+		if (!releaseMobileInspectorScrollLock) {
+			releaseMobileInspectorScrollLock = acquireDocumentScrollLock();
+		}
+		mobileInspectorOpen = true;
+		await tick();
+		if (!mobileInspectorOpen || !mobileInspectorDialog) {
+			unlockMobileInspectorScroll();
+			return;
+		}
+		try {
+			if (!mobileInspectorDialog.open) {
+				mobileInspectorDialog.showModal();
+			}
+		} catch (error) {
+			mobileInspectorOpen = false;
+			unlockMobileInspectorScroll();
+			throw error;
+		}
+		if (!mobileInspectorDialog.open) {
+			mobileInspectorOpen = false;
+			unlockMobileInspectorScroll();
+			return;
+		}
+		mobileInspectorCloseButton?.focus();
+	}
+
+	/**
+	 * @param {{ restoreFocus?: boolean }} [options]
+	 */
+	function closeMobileInspector({ restoreFocus = true } = {}) {
+		if (!restoreFocus) {
+			suppressMobileInspectorFocusRestore = true;
+		}
+		mobileInspectorOpen = false;
+		if (mobileInspectorDialog?.open) {
+			mobileInspectorDialog.close();
+		} else if (!restoreFocus) {
+			mobileInspectorReturnFocus = null;
+			suppressMobileInspectorFocusRestore = false;
+		}
+		unlockMobileInspectorScroll();
+	}
+
+	function handleMobileInspectorClose() {
+		mobileInspectorOpen = false;
+		unlockMobileInspectorScroll();
+		const trigger = mobileInspectorReturnFocus;
+		mobileInspectorReturnFocus = null;
+		const shouldRestore = !suppressMobileInspectorFocusRestore;
+		suppressMobileInspectorFocusRestore = false;
+		if (shouldRestore) {
+			void tick().then(() => {
+				if (trigger instanceof HTMLElement && trigger.isConnected) {
+					trigger.focus();
+				}
+			});
+		}
+	}
+
 	onMount(() => {
 		if (window.matchMedia('(max-width: 639px)').matches) device = 'phone';
+		const desktopPaletteQuery = window.matchMedia('(min-width: 64rem)');
+		const desktopInspectorQuery = window.matchMedia('(min-width: 96rem)');
+
+		/** @param {MediaQueryListEvent} event */
+		const handleDesktopPaletteChange = (event) => {
+			if (event.matches) {
+				openInspectorAfterPaletteClose = false;
+				closeMobilePalette({ restoreFocus: false });
+			}
+		};
+
+		/** @param {MediaQueryListEvent} event */
+		const handleDesktopInspectorChange = (event) => {
+			if (event.matches) {
+				openInspectorAfterPaletteClose = false;
+				closeMobilePalette({ restoreFocus: false });
+				closeMobileInspector({ restoreFocus: false });
+			}
+		};
+
+		desktopPaletteQuery.addEventListener('change', handleDesktopPaletteChange);
+		desktopInspectorQuery.addEventListener('change', handleDesktopInspectorChange);
+
+		return () => {
+			desktopPaletteQuery.removeEventListener('change', handleDesktopPaletteChange);
+			desktopInspectorQuery.removeEventListener('change', handleDesktopInspectorChange);
+		};
+	});
+
+	onDestroy(() => {
+		unlockMobilePaletteScroll();
+		unlockMobileInspectorScroll();
 	});
 
 	$effect(() => {
@@ -264,28 +497,13 @@
 		redoStack = [];
 		selectedId = untrack(() => blocks[0]?.id || 'site-hero');
 		manualInsertIndex = null;
-		mobileInspectorOpen = false;
-		mobilePaletteOpen = false;
+		openInspectorAfterPaletteClose = false;
+		closeMobileInspector({ restoreFocus: false });
+		closeMobilePalette({ restoreFocus: false });
 		draggedBlockId = '';
 		draggedPaletteType = '';
 		dropIndex = -1;
 		suppressPaletteClick = false;
-	});
-
-	$effect(() => {
-		if (!mobileSheetOpen || typeof document === 'undefined') return;
-		if (
-			!mobilePaletteOpen &&
-			typeof window !== 'undefined' &&
-			window.matchMedia('(min-width: 96rem)').matches
-		) {
-			return;
-		}
-		const previousOverflow = document.body.style.overflow;
-		document.body.style.overflow = 'hidden';
-		return () => {
-			document.body.style.overflow = previousOverflow;
-		};
 	});
 
 	function announce(message) {
@@ -308,14 +526,23 @@
 		return `site-${type.replaceAll('_', '-')}-${Date.now().toString(36)}-${sequence}`;
 	}
 
-	function addBlock(type, atIndex = blocks.length) {
+	/**
+	 * @param {string} type
+	 * @param {number} [atIndex]
+	 * @param {EventTarget | null} [trigger]
+	 */
+	function addBlock(type, atIndex = blocks.length, trigger = null) {
 		const definition = GROUP_SITE_BLOCK_TYPES[type];
 		if (!definition) return;
 		const existing = definition.singleton && blocks.find((block) => block.type === type);
 		if (existing) {
 			selectedId = existing.id;
-			mobilePaletteOpen = false;
-			mobileInspectorOpen = true;
+			if (mobilePaletteOpen) {
+				openInspectorAfterPaletteClose = true;
+				closeMobilePalette({ restoreFocus: false });
+			} else if (!isDesktopInspectorViewport()) {
+				void openMobileInspector(trigger);
+			}
 			announce(`${definition.label} is already on the page.`);
 			return;
 		}
@@ -336,9 +563,13 @@
 		next.splice(target, 0, block);
 		selectedId = block.id;
 		manualInsertIndex = null;
-		mobilePaletteOpen = false;
-		mobileInspectorOpen = true;
 		commit(next, `${definition.label} section added at position ${target + 1} of ${next.length}.`);
+		if (mobilePaletteOpen) {
+			openInspectorAfterPaletteClose = true;
+			closeMobilePalette({ restoreFocus: false });
+		} else if (!isDesktopInspectorViewport()) {
+			void openMobileInspector(trigger);
+		}
 	}
 
 	function removeSelected() {
@@ -458,18 +689,16 @@
 		setTimeout(() => (suppressPaletteClick = false), 0);
 	}
 
-	function choosePaletteBlock(type) {
+	/**
+	 * @param {string} type
+	 * @param {EventTarget | null} [trigger]
+	 */
+	function choosePaletteBlock(type, trigger = null) {
 		if (suppressPaletteClick) {
 			suppressPaletteClick = false;
 			return;
 		}
-		addBlock(type, resolvedInsertIndex);
-	}
-
-	function handleEscape(event) {
-		if (event.key !== 'Escape') return;
-		mobilePaletteOpen = false;
-		mobileInspectorOpen = false;
+		addBlock(type, resolvedInsertIndex, trigger);
 	}
 
 	function blockHeading(block) {
@@ -479,13 +708,17 @@
 		return block.title || GROUP_SITE_BLOCK_TYPES[block.type]?.label || 'Section';
 	}
 
-	function selectBlock(id) {
+	/**
+	 * @param {string} id
+	 * @param {EventTarget | null} [trigger]
+	 */
+	function selectBlock(id, trigger = null) {
 		selectedId = id;
-		mobileInspectorOpen = true;
+		if (!isDesktopInspectorViewport()) {
+			void openMobileInspector(trigger);
+		}
 	}
 </script>
-
-<svelte:window onkeydown={handleEscape} />
 
 {#snippet sectionPalette(compact = false)}
 	{@const insertSelectId = compact ? 'site-mobile-insert-position' : 'site-insert-position'}
@@ -526,7 +759,7 @@
 							draggable={!existing}
 							ondragstart={(event) => beginPaletteDrag(event, type)}
 							ondragend={clearDrag}
-							onclick={() => choosePaletteBlock(type)}
+							onclick={(event) => choosePaletteBlock(type, event.currentTarget)}
 						>
 							<span
 								class="card preset-tonal-primary p-2 transition-transform duration-200 group-hover:scale-110"
@@ -553,6 +786,163 @@
 	</div>
 {/snippet}
 
+{#snippet sectionSettingsContent(isMobile = false)}
+	{#if selectedBlock}
+		<div class="flex items-start gap-3">
+			<span class="card preset-tonal-primary p-2"><IconGrip class="h-4 w-4" /></span>
+			<div class="min-w-0 grow">
+				<p id={isMobile ? 'site-section-settings-title' : undefined} class="font-semibold">
+					{GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label}
+				</p>
+				<p class="text-xs opacity-55">Section {selectedIndex + 1} of {blocks.length}</p>
+			</div>
+			{#if isMobile}
+				<button
+					bind:this={mobileInspectorCloseButton}
+					class="btn btn-sm preset-tonal-surface"
+					type="button"
+					onclick={() => closeMobileInspector()}>Done</button
+				>
+			{/if}
+		</div>
+
+		<div class="border-surface-700 bg-surface-900 border p-3">
+			<PositionAssignmentBar
+				itemLabel={GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section'}
+				index={selectedIndex}
+				count={blocks.length}
+				minIndex={1}
+				disabled={selectedBlock.type === 'hero'}
+				focusKey={`site-block-${selectedBlock.id}`}
+				onPositionChange={(targetIndex, focusKey) => moveSelectedTo(targetIndex, focusKey)}
+				onMove={(delta, focusKey) => moveSelectedTo(selectedIndex + delta, focusKey)}
+				onAnnounce={announce}
+			/>
+		</div>
+
+		<div class="preset-divider-top grid gap-3 pt-4">
+			{#if selectedBlock.type === 'hero'}
+				{#if page?.is_home === false}
+					<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
+						<p class="text-surface-100 font-semibold">Managed in the page bar above</p>
+						<p class="text-surface-300 leading-relaxed">
+							Page title and introduction are managed in the page bar above.
+						</p>
+					</div>
+				{:else}
+					<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
+						<p class="text-surface-100 font-semibold">Synced with Core Profile</p>
+						<p class="text-surface-300 leading-relaxed">
+							Your homepage hero automatically uses your group name, tagline, logo, cover photo, and
+							primary call-to-action so the directory listing and custom website stay in sync.
+						</p>
+						{#if oneditcore}
+							<button
+								class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
+								type="button"
+								onclick={() => oneditcore()}
+							>
+								Edit Core Profile
+							</button>
+						{/if}
+					</div>
+				{/if}
+				<p class="card preset-tonal-surface p-3 text-xs opacity-65">
+					The hero stays first so every page has a clear introduction.
+				</p>
+			{:else}
+				<label class="label"
+					><span>Small label</span><input
+						class="input"
+						value={selectedBlock.eyebrow || ''}
+						maxlength="80"
+						oninput={(event) => updateBlock('eyebrow', event.currentTarget.value)}
+					/></label
+				><label class="label"
+					><span>Heading</span><input
+						class="input"
+						value={selectedBlock.title || ''}
+						maxlength="140"
+						oninput={(event) => {
+							updateBlock('title', event.currentTarget.value);
+							if (selectedBlock.type === 'ride_calendar')
+								updateConfig('ride_widget_title', event.currentTarget.value);
+						}}
+					/></label
+				>
+				{#if selectedBlock.type === 'story'}
+					<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
+						<p class="text-surface-100 font-semibold">Story text comes from Core Profile</p>
+						<p class="text-surface-300 leading-relaxed">
+							This section displays your group description, schedule, meeting area, and join details
+							from Core Profile.
+						</p>
+						{#if oneditcore}
+							<button
+								class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
+								type="button"
+								onclick={() => oneditcore()}
+							>
+								Edit Core Profile
+							</button>
+						{/if}
+					</div>
+				{:else}
+					<label class="label"
+						><span>Body</span><textarea
+							class="textarea min-h-32"
+							maxlength="1200"
+							value={selectedBlock.body || ''}
+							oninput={(event) => updateBlock('body', event.currentTarget.value)}></textarea></label
+					>
+					{#if actionBlockTypes.includes(selectedBlock.type)}
+						<label class="label"
+							><span>Button label</span><input
+								class="input"
+								maxlength="80"
+								value={selectedBlock.button_label || ''}
+								oninput={(event) => updateBlock('button_label', event.currentTarget.value)}
+							/></label
+						>
+						{#if selectedBlock.type === 'call_to_action'}<label class="label"
+								><span>Button destination</span><input
+									class="input"
+									value={selectedBlock.button_url || ''}
+									placeholder="https://example.org or /rides"
+									oninput={(event) => updateBlock('button_url', event.currentTarget.value)}
+								/></label
+							>{:else if selectedBlock.type === 'email_signup'}<p
+								class="card preset-tonal-primary p-3 text-xs"
+							>
+								A consent checkbox and working email signup form are added automatically. You can
+								include these subscribers from the desktop Email Studio.
+							</p>{:else}<p class="card preset-tonal-primary p-3 text-xs">
+								The button automatically opens {automaticDestination[selectedBlock.type] ||
+									'the right page'}.
+							</p>{/if}
+					{/if}
+				{/if}
+			{/if}
+		</div>
+
+		{#if selectedBlock.type !== 'hero'}
+			<div class="preset-divider-top flex gap-2 pt-4">
+				{#if !GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.singleton}
+					<button
+						class="btn btn-sm preset-tonal-surface grow"
+						type="button"
+						disabled={blocks.length >= GROUP_SITE_BLOCK_LIMIT}
+						onclick={duplicateSelected}><IconCopy class="h-4 w-4" /> Duplicate</button
+					>
+				{/if}
+				<button class="btn btn-sm preset-tonal-error grow" type="button" onclick={removeSelected}
+					><IconTrash class="h-4 w-4" /> Remove</button
+				>
+			</div>
+		{/if}
+	{/if}
+{/snippet}
+
 {#if recommendedType}
 	<div class="card preset-tonal-primary mb-4 flex flex-wrap items-center gap-3 p-4">
 		<div class="mr-auto max-w-2xl">
@@ -563,7 +953,7 @@
 		<button
 			class="btn preset-filled-primary-500"
 			type="button"
-			onclick={() => addBlock(recommendedType)}
+			onclick={(event) => addBlock(recommendedType, blocks.length, event.currentTarget)}
 		>
 			<IconPlus class="h-4 w-4" /> Add to page
 		</button>
@@ -650,8 +1040,10 @@
 				<button
 					class="btn btn-sm preset-filled-primary-500 lg:hidden"
 					type="button"
-					onclick={() => (mobilePaletteOpen = true)}
+					onclick={(event) => void openMobilePalette(event.currentTarget)}
 					aria-expanded={mobilePaletteOpen}
+					aria-controls="site-section-library"
+					aria-haspopup="dialog"
 				>
 					<IconPlus class="h-4 w-4" /> Add section
 				</button>
@@ -711,7 +1103,7 @@
 						>
 							<button
 								type="button"
-								class="focus-visible:ring-primary-500 absolute inset-0 z-20 bg-transparent text-left focus:outline-none focus-visible:ring-4 focus-visible:ring-inset {selectedBlock?.id ===
+								class="focus-visible:ring-primary-500 focus-visible:outline-primary-500 absolute inset-0 z-20 bg-transparent text-left focus-visible:ring-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:ring-inset {selectedBlock?.id ===
 								block.id
 									? 'ring-primary-500 ring-4 ring-inset'
 									: 'hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'} {block.type !==
@@ -722,7 +1114,7 @@
 								draggable={block.type !== 'hero'}
 								ondragstart={(event) => beginBlockDrag(event, block)}
 								ondragend={clearDrag}
-								onclick={() => selectBlock(block.id)}
+								onclick={(event) => selectBlock(block.id, event.currentTarget)}
 							>
 								<span class="sr-only"
 									>Edit {GROUP_SITE_BLOCK_TYPES[block.type]?.label || 'section'}, section {index +
@@ -1250,8 +1642,10 @@
 					<button
 						class="btn btn-sm preset-tonal-primary w-full justify-center"
 						type="button"
-						onclick={() => (mobilePaletteOpen = true)}
+						onclick={(event) => void openMobilePalette(event.currentTarget)}
 						aria-expanded={mobilePaletteOpen}
+						aria-controls="site-section-library"
+						aria-haspopup="dialog"
 					>
 						<IconPlus class="h-4 w-4" /> Add section
 					</button>
@@ -1260,204 +1654,73 @@
 		</div>
 	</section>
 
-	{#if mobileInspectorOpen}<button
-			class="bg-surface-950/45 fixed inset-0 z-[90] backdrop-blur-sm lg:hidden"
-			type="button"
-			aria-label="Close section settings"
-			onclick={() => (mobileInspectorOpen = false)}
-		></button>{/if}
-	<div
-		class="card preset-tonal-surface order-3 content-start gap-4 p-4 {mobileInspectorOpen
-			? 'fixed inset-x-3 bottom-3 z-[100] grid max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:inset-y-3 lg:right-3 lg:left-auto lg:w-[24rem]'
-			: 'hidden'} 2xl:sticky 2xl:top-3 2xl:grid 2xl:max-h-none 2xl:overflow-visible"
+	<aside
+		class="card preset-tonal-surface order-3 hidden content-start gap-4 p-4 2xl:sticky 2xl:top-3 2xl:grid 2xl:max-h-none 2xl:overflow-visible"
 		aria-label="Section settings"
-		role="dialog"
-		aria-modal={mobileInspectorOpen ? 'true' : undefined}
 	>
-		{#if selectedBlock}
-			<div class="flex items-start gap-3">
-				<span class="card preset-tonal-primary p-2"><IconGrip class="h-4 w-4" /></span>
-				<div class="min-w-0 grow">
-					<p class="font-semibold">{GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label}</p>
-					<p class="text-xs opacity-55">Section {selectedIndex + 1} of {blocks.length}</p>
-				</div>
-				<button
-					class="btn btn-sm preset-tonal-surface 2xl:hidden"
-					type="button"
-					onclick={() => (mobileInspectorOpen = false)}>Done</button
-				>
-			</div>
-
-			<div class="border-surface-700 bg-surface-900 border p-3">
-				<PositionAssignmentBar
-					itemLabel={GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section'}
-					index={selectedIndex}
-					count={blocks.length}
-					minIndex={1}
-					disabled={selectedBlock.type === 'hero'}
-					focusKey={`site-block-${selectedBlock.id}`}
-					onPositionChange={(targetIndex, focusKey) => moveSelectedTo(targetIndex, focusKey)}
-					onMove={(delta, focusKey) => moveSelectedTo(selectedIndex + delta, focusKey)}
-					onAnnounce={announce}
-				/>
-			</div>
-
-			<div class="preset-divider-top grid gap-3 pt-4">
-				{#if selectedBlock.type === 'hero'}
-					{#if page?.is_home === false}
-						<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
-							<p class="text-surface-100 font-semibold">Managed in the page bar above</p>
-							<p class="text-surface-300 leading-relaxed">
-								Page title and introduction are managed in the page bar above.
-							</p>
-						</div>
-					{:else}
-						<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
-							<p class="text-surface-100 font-semibold">Synced with Core Profile</p>
-							<p class="text-surface-300 leading-relaxed">
-								Your homepage hero automatically uses your group name, tagline, logo, cover photo,
-								and primary call-to-action so the directory listing and custom website stay in sync.
-							</p>
-							{#if oneditcore}
-								<button
-									class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
-									type="button"
-									onclick={() => oneditcore()}
-								>
-									Edit Core Profile
-								</button>
-							{/if}
-						</div>
-					{/if}
-					<p class="card preset-tonal-surface p-3 text-xs opacity-65">
-						The hero stays first so every page has a clear introduction.
-					</p>
-				{:else}
-					<label class="label"
-						><span>Small label</span><input
-							class="input"
-							value={selectedBlock.eyebrow || ''}
-							maxlength="80"
-							oninput={(event) => updateBlock('eyebrow', event.currentTarget.value)}
-						/></label
-					><label class="label"
-						><span>Heading</span><input
-							class="input"
-							value={selectedBlock.title || ''}
-							maxlength="140"
-							oninput={(event) => {
-								updateBlock('title', event.currentTarget.value);
-								if (selectedBlock.type === 'ride_calendar')
-									updateConfig('ride_widget_title', event.currentTarget.value);
-							}}
-						/></label
-					>
-					{#if selectedBlock.type === 'story'}
-						<div class="border-surface-700 bg-surface-950 grid gap-2 border p-3 text-xs">
-							<p class="text-surface-100 font-semibold">Story text comes from Core Profile</p>
-							<p class="text-surface-300 leading-relaxed">
-								This section displays your group description, schedule, meeting area, and join
-								details from Core Profile.
-							</p>
-							{#if oneditcore}
-								<button
-									class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
-									type="button"
-									onclick={() => oneditcore()}
-								>
-									Edit Core Profile
-								</button>
-							{/if}
-						</div>
-					{:else}
-						<label class="label"
-							><span>Body</span><textarea
-								class="textarea min-h-32"
-								maxlength="1200"
-								value={selectedBlock.body || ''}
-								oninput={(event) => updateBlock('body', event.currentTarget.value)}
-							></textarea></label
-						>
-						{#if actionBlockTypes.includes(selectedBlock.type)}
-							<label class="label"
-								><span>Button label</span><input
-									class="input"
-									maxlength="80"
-									value={selectedBlock.button_label || ''}
-									oninput={(event) => updateBlock('button_label', event.currentTarget.value)}
-								/></label
-							>
-							{#if selectedBlock.type === 'call_to_action'}<label class="label"
-									><span>Button destination</span><input
-										class="input"
-										value={selectedBlock.button_url || ''}
-										placeholder="https://example.org or /rides"
-										oninput={(event) => updateBlock('button_url', event.currentTarget.value)}
-									/></label
-								>{:else if selectedBlock.type === 'email_signup'}<p
-									class="card preset-tonal-primary p-3 text-xs"
-								>
-									A consent checkbox and working email signup form are added automatically. You can
-									include these subscribers from the desktop Email Studio.
-								</p>{:else}<p class="card preset-tonal-primary p-3 text-xs">
-									The button automatically opens {automaticDestination[selectedBlock.type] ||
-										'the right page'}.
-								</p>{/if}
-						{/if}
-					{/if}
-				{/if}
-			</div>
-
-			{#if selectedBlock.type !== 'hero'}
-				<div class="preset-divider-top flex gap-2 pt-4">
-					{#if !GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.singleton}
-						<button
-							class="btn btn-sm preset-tonal-surface grow"
-							type="button"
-							disabled={blocks.length >= GROUP_SITE_BLOCK_LIMIT}
-							onclick={duplicateSelected}><IconCopy class="h-4 w-4" /> Duplicate</button
-						>
-					{/if}
-					<button class="btn btn-sm preset-tonal-error grow" type="button" onclick={removeSelected}
-						><IconTrash class="h-4 w-4" /> Remove</button
-					>
-				</div>
-			{/if}
-		{/if}
-	</div>
+		{@render sectionSettingsContent(false)}
+	</aside>
 </div>
 
-{#if mobilePaletteOpen}
-	<button
-		class="bg-surface-950/45 fixed inset-0 z-[90] backdrop-blur-sm lg:hidden"
-		type="button"
-		aria-label="Close section library"
-		onclick={() => (mobilePaletteOpen = false)}
-	></button>
-	<div
-		class="card preset-tonal-surface fixed inset-x-3 bottom-3 z-[100] grid max-h-[78dvh] gap-3 overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:hidden"
-		aria-label="Add page sections"
-		role="dialog"
-		aria-modal="true"
-	>
+<dialog
+	bind:this={mobileInspectorDialog}
+	id="site-section-settings"
+	class="card preset-tonal-surface border-surface-500 border-t-primary-500 backdrop:bg-surface-950/80 fixed inset-x-3 top-auto bottom-3 z-50 m-0 hidden max-h-[calc(100dvh-1.5rem)] w-auto max-w-none content-start gap-4 overflow-y-auto overscroll-contain border-2 border-t-4 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl open:grid lg:inset-y-3 lg:right-3 lg:left-auto lg:w-[24rem] 2xl:hidden"
+	aria-label="Section settings"
+	aria-modal="true"
+	oncancel={() => {
+		mobileInspectorOpen = false;
+		unlockMobileInspectorScroll();
+	}}
+	onclose={handleMobileInspectorClose}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) {
+			closeMobileInspector();
+		}
+	}}
+>
+	{#if mobileInspectorOpen}
+		{@render sectionSettingsContent(true)}
+	{/if}
+</dialog>
+
+<dialog
+	bind:this={mobilePaletteDialog}
+	id="site-section-library"
+	class="card preset-tonal-surface border-surface-500 border-t-primary-500 backdrop:bg-surface-950/80 fixed inset-x-3 top-auto bottom-3 z-50 m-0 hidden max-h-[78dvh] w-auto max-w-none gap-3 overflow-y-auto overscroll-contain border-2 border-t-4 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl open:grid lg:hidden"
+	aria-labelledby="site-section-library-title"
+	aria-modal="true"
+	oncancel={() => {
+		mobilePaletteOpen = false;
+		unlockMobilePaletteScroll();
+	}}
+	onclose={handleMobilePaletteClose}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) {
+			closeMobilePalette();
+		}
+	}}
+>
+	{#if mobilePaletteOpen}
 		<div class="flex items-start gap-3">
 			<div class="grow">
-				<p class="font-semibold">Add a section</p>
+				<p id="site-section-library-title" class="font-semibold">Add a section</p>
 				<p class="text-xs opacity-60">
 					Select an insert position, then tap a section to add it. Reorder sections anytime in
 					Section settings.
 				</p>
 			</div>
 			<button
+				bind:this={mobilePaletteCloseButton}
 				class="btn btn-icon btn-sm preset-tonal-surface"
 				type="button"
 				aria-label="Close section library"
-				onclick={() => (mobilePaletteOpen = false)}><IconX class="h-4 w-4" /></button
+				onclick={() => closeMobilePalette()}><IconX class="h-4 w-4" /></button
 			>
 		</div>
 		{@render sectionPalette(true)}
-	</div>
-{/if}
+	{/if}
+</dialog>
 
 <LiveStatusRegion message={announcement} announceKey={announcementKey} />
 

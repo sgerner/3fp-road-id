@@ -2412,10 +2412,12 @@
 							{deepEnrichLoading ? 'AI Enriching…' : 'Deep Enrich Profile (Admin)'}
 						</button>
 						{#if deepEnrichError}
-							<p class="text-error-400 w-full text-xs">{deepEnrichError}</p>
+							<p class="text-error-400 w-full text-xs" role="alert">{deepEnrichError}</p>
 						{/if}
 						{#if deepEnrichSuccess}
-							<p class="text-success-400 w-full text-xs">{deepEnrichSuccess}</p>
+							<p class="text-success-400 w-full text-xs" role="status" aria-live="polite">
+								{deepEnrichSuccess}
+							</p>
 						{/if}
 					</div>
 				{/if}
@@ -3282,7 +3284,7 @@
 										<label class="label text-sm md:col-span-3">
 											<span class="text-surface-200 font-semibold">Page address</span>
 											<div
-												class="input border-surface-700 bg-surface-950 flex items-center gap-1 border"
+												class="input page-address-field border-surface-700 bg-surface-950 flex items-center gap-1 border"
 											>
 												<span class="opacity-50">/</span>
 												<input
@@ -3535,12 +3537,14 @@
 							</div>
 							<input
 								class="input border-surface-700 bg-surface-900 border"
+								aria-label={`FAQ question ${index + 1}`}
 								bind:value={item.question}
 								maxlength="120"
 								placeholder="Do I need to be an experienced rider?"
 							/>
 							<textarea
 								class="textarea border-surface-700 bg-surface-900 border"
+								aria-label={`FAQ answer ${index + 1}`}
 								rows="3"
 								bind:value={item.answer}
 								maxlength="320"
@@ -3871,6 +3875,7 @@
 									<input
 										class="input border-surface-700 bg-surface-900 border"
 										type="search"
+										aria-label="Search groups for ride calendar"
 										bind:value={groupSearch}
 										placeholder="Search groups"
 									/>
@@ -4293,3 +4298,14 @@
 </dialog>
 
 <LiveStatusRegion message={reorderAnnouncement} announceKey={reorderAnnouncementKey} />
+
+<style>
+	.page-address-field:focus-within {
+		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
+	}
+
+	.page-address-field:has(:focus-visible) {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
+	}
+</style>
