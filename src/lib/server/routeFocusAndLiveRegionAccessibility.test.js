@@ -172,6 +172,8 @@ before(async () => {
 			import GroupManageMembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
 			import GroupManageSocialPage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
 			import ArtworkStyleFields from '/src/lib/components/ai/ArtworkStyleFields.svelte';
+			import GroupManagePresencePage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+			import GroupSiteBlockEditor from '/src/lib/components/groups/GroupSiteBlockEditor.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
@@ -202,6 +204,8 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
 				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
+				'/groups/tempe-bicycle-action-group/manage/presence': GroupManagePresencePage,
+				'/__test/group-site-block-editor': GroupSiteBlockEditor,
 				'/groups/tempe-bicycle-action-group/manage/social': GroupManageSocialPage,
 				'/__test/artwork-style-fields': ArtworkStyleFields,
 				'/__test/group-asset-showcase': GroupAssetShowcase,
@@ -4627,6 +4631,586 @@ test('Group Social Studio preserves 2px focus-visible outlines, live-region role
 		assert.equal(forcedCompactMetrics.outlineStyle, 'solid');
 		assert.equal(forcedCompactMetrics.outlineWidth, '2px');
 		assert.equal(forcedCompactMetrics.outlineOffset, '2px');
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+const GROUP_MANAGE_PRESENCE_FIXTURE_DATA = {
+	group: {
+		id: 'group-tbag-1',
+		slug: 'tempe-bicycle-action-group',
+		microsite_slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Advocating for safer streets in Tempe.',
+		description: 'Community bike advocacy and weekly social rides.',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		zip_code: '85281',
+		website_url: 'https://tbag.org',
+		social_links: {},
+		is_published: true
+	},
+	siteDomains: [],
+	siteDomainOrders: [],
+	domainReturn: null,
+	customDomainIngressEnabled: false,
+	group_types: [{ id: 1, name: 'Advocacy' }],
+	audience_focuses: [{ id: 1, name: 'All Riders' }],
+	riding_disciplines: [{ id: 1, name: 'Road' }],
+	skill_levels: [{ id: 1, name: 'All Levels' }],
+	selected: {
+		group_type_ids: [1],
+		audience_focus_ids: [1],
+		riding_discipline_ids: [1],
+		skill_level_ids: [1]
+	},
+	owners: [{ user_id: 'admin-1', email: 'organizer@tbag.org' }],
+	pendingOwnerInvites: [],
+	ownerInviteTtlMinutes: 60,
+	donation_account: null,
+	membership_billing_guard: null,
+	stripe_status: '',
+	stripe_reason: '',
+	current_user_id: 'admin-1',
+	current_profile: { user_id: 'admin-1', email: 'organizer@tbag.org', admin: true },
+	micrositeSlug: 'tempe-bicycle-action-group',
+	availableGroups: [
+		{
+			id: 'group-tbag-1',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ'
+		},
+		{
+			id: 'group-phx-2',
+			slug: 'phoenix-spokes',
+			name: 'Phoenix Spokes People',
+			city: 'Phoenix',
+			state_region: 'AZ'
+		}
+	],
+	groupTypeNames: ['Advocacy'],
+	recommendedSiteTemplateId: 'advocacy',
+	defaultSiteConfig: {
+		site_title: 'Tempe Bicycle Action Group',
+		site_tagline: 'Advocating for safer streets in Tempe.',
+		ride_widget_title: 'Upcoming rides',
+		ride_widget_host_scope: 'selected_groups',
+		ride_widget_group_ids: ['group-tbag-1'],
+		faq_items: [
+			{
+				question: 'Do I need to be an experienced rider?',
+				answer: 'No — new riders are welcome on every social ride.'
+			}
+		],
+		sponsor_items: [],
+		site_pages: [
+			{
+				id: 'home',
+				slug: '',
+				title: 'Home',
+				description: 'Welcome home',
+				is_home: true,
+				blocks: [
+					{ id: 'site-hero', type: 'hero', title: 'Tempe Bicycle Action Group' },
+					{ id: 'site-story', type: 'story', eyebrow: 'About', title: 'Who we are' },
+					{ id: 'site-ride-calendar', type: 'ride_calendar', title: 'Upcoming rides' }
+				]
+			},
+			{
+				id: 'page-about',
+				slug: 'about',
+				title: 'About Us',
+				description: 'Learn about our advocacy work.',
+				is_home: false,
+				blocks: [
+					{ id: 'site-hero', type: 'hero', title: 'About Us' },
+					{
+						id: 'site-text-1',
+						type: 'text',
+						eyebrow: 'Mission',
+						title: 'Our mission',
+						body: 'Safer streets for everyone.'
+					}
+				]
+			}
+		]
+	},
+	siteConfig: {
+		site_title: 'Tempe Bicycle Action Group',
+		site_tagline: 'Advocating for safer streets in Tempe.',
+		ride_widget_title: 'Upcoming rides',
+		ride_widget_host_scope: 'selected_groups',
+		ride_widget_group_ids: ['group-tbag-1'],
+		faq_items: [
+			{
+				question: 'Do I need to be an experienced rider?',
+				answer: 'No — new riders are welcome on every social ride.'
+			}
+		],
+		sponsor_items: [],
+		site_pages: [
+			{
+				id: 'home',
+				slug: '',
+				title: 'Home',
+				description: 'Welcome home',
+				is_home: true,
+				blocks: [
+					{ id: 'site-hero', type: 'hero', title: 'Tempe Bicycle Action Group' },
+					{ id: 'site-story', type: 'story', eyebrow: 'About', title: 'Who we are' },
+					{ id: 'site-ride-calendar', type: 'ride_calendar', title: 'Upcoming rides' }
+				]
+			},
+			{
+				id: 'page-about',
+				slug: 'about',
+				title: 'About Us',
+				description: 'Learn about our advocacy work.',
+				is_home: false,
+				blocks: [
+					{ id: 'site-hero', type: 'hero', title: 'About Us' },
+					{
+						id: 'site-text-1',
+						type: 'text',
+						eyebrow: 'Mission',
+						title: 'Our mission',
+						body: 'Safer streets for everyone.'
+					}
+				]
+			}
+		]
+	},
+	previewPath: '/tempe-bicycle-action-group',
+	directoryPreviewPath: '/groups/tempe-bicycle-action-group',
+	liveUrl: 'https://3fp.org/tempe-bicycle-action-group',
+	directoryUrl: 'https://3fp.org/groups/tempe-bicycle-action-group',
+	initialView: 'profile',
+	saved: '',
+	republished: '',
+	generated: '',
+	reset: ''
+};
+
+const GROUP_SITE_BLOCK_EDITOR_FIXTURE_PROPS = {
+	blocks: [
+		{ id: 'site-hero', type: 'hero', title: 'Tempe Bicycle Action Group' },
+		{
+			id: 'site-story',
+			type: 'story',
+			eyebrow: 'About us',
+			title: 'Who we are'
+		},
+		{
+			id: 'site-text-1',
+			type: 'text',
+			eyebrow: 'Community',
+			title: 'Weekly Rides',
+			body: 'Join us every Saturday morning.'
+		}
+	],
+	config: {
+		site_title: 'Tempe Bicycle Action Group',
+		site_tagline: 'Advocating for safer streets in Tempe.',
+		hero_style: 'immersive',
+		ride_widget_title: 'Upcoming rides',
+		sponsor_items: []
+	},
+	group: {
+		slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Advocating for safer streets in Tempe.',
+		description: 'Community bike advocacy and weekly social rides.',
+		city: 'Tempe',
+		state_region: 'AZ'
+	},
+	page: {
+		id: 'home',
+		slug: '',
+		title: 'Home',
+		description: 'Welcome home',
+		is_home: true
+	}
+};
+
+test('/groups/[slug]/manage/presence restores page address focus outlines, labels FAQ and ride-widget inputs, and announces enrichment live regions', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/presence',
+					data
+				});
+			},
+			{ data: GROUP_MANAGE_PRESENCE_FIXTURE_DATA }
+		);
+
+		// 1. Admin Deep Enrich live regions (error alert + success polite status)
+		let enrichResponseMode = 'error';
+		await page.route('**/api/ai/enrich-group', async (route) => {
+			if (enrichResponseMode === 'error') {
+				await route.fulfill({
+					status: 500,
+					contentType: 'text/plain',
+					body: 'Enrichment service temporarily unavailable.'
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					fields: { tagline: 'Updated tagline from deep enrich.' },
+					categories: {}
+				})
+			});
+		});
+
+		const enrichButton = page.getByRole('button', { name: /Deep Enrich Profile \(Admin\)/i });
+		await enrichButton.click();
+		const errorAlert = page.locator('p[role="alert"]', {
+			hasText: 'Enrichment service temporarily unavailable.'
+		});
+		await errorAlert.waitFor({ state: 'visible' });
+		assert.equal(await errorAlert.getAttribute('role'), 'alert');
+
+		enrichResponseMode = 'success';
+		await enrichButton.click();
+		const successStatus = page.locator('p[role="status"][aria-live="polite"]', {
+			hasText: 'AI profile enrichment staged.'
+		});
+		await successStatus.waitFor({ state: 'visible' });
+		assert.equal(await successStatus.getAttribute('role'), 'status');
+		assert.equal(await successStatus.getAttribute('aria-live'), 'polite');
+
+		// 2. Page address wrapper shows 2px solid outline in dark, light, and forced-colors modes
+		await page.locator('#presence-view-builder').click();
+		await page.getByRole('tab', { name: /About Us/i }).click();
+		const pageAddressWrapper = '.page-address-field';
+		const pageAddressInput = '.page-address-field input';
+		await page.locator(pageAddressInput).waitFor({ state: 'visible' });
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+			await page.locator('#test-focus-anchor').focus();
+
+			await tabIntoControl(page, pageAddressInput);
+			const metrics = await readWrappedFocusMetrics(page, pageAddressInput, pageAddressWrapper);
+			const contrast = await readOutlineContrastMetrics(page, pageAddressWrapper);
+			assert.ok(
+				contrast && contrast.contrastRatio >= 3,
+				`Expected at least 3:1 page address focus contrast (${themeClass || 'light'}), got ${contrast?.contrastRatio}`
+			);
+			assert.ok(metrics, `Expected page address metrics (${themeClass || 'light'})`);
+			assert.equal(metrics.isActive, true, 'Expected Tab focus on page address input');
+			assert.equal(
+				metrics.matchesFocusVisible,
+				true,
+				'Expected :focus-visible on page address input'
+			);
+			assert.equal(
+				metrics.inputOutlineStyle,
+				'none',
+				`Expected no double outline on inner page address input (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.wrapperOutlineStyle,
+				'solid',
+				`Expected solid outline on page address wrapper (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.wrapperOutlineWidth,
+				'2px',
+				`Expected 2px outline on page address wrapper (${themeClass || 'light'})`
+			);
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		await tabIntoControl(page, pageAddressInput);
+		const forcedAddressMetrics = await readWrappedFocusMetrics(
+			page,
+			pageAddressInput,
+			pageAddressWrapper
+		);
+		assert.ok(forcedAddressMetrics, 'Expected forced-colors page address metrics');
+		assert.equal(forcedAddressMetrics.isActive, true);
+		assert.equal(forcedAddressMetrics.wrapperOutlineStyle, 'solid');
+		assert.equal(forcedAddressMetrics.wrapperOutlineWidth, '2px');
+		await page.emulateMedia({ forcedColors: 'none' });
+
+		// 3. FAQ question input and answer textarea expose programmatic accessible names
+		await page.locator('#presence-view-quick').click();
+		await page.getByRole('button', { name: /Add question/i }).click();
+		const faqQuestionInput = page.getByLabel('FAQ question 1');
+		const faqAnswerTextarea = page.getByLabel('FAQ answer 1');
+		await faqQuestionInput.waitFor({ state: 'visible' });
+		await faqAnswerTextarea.waitFor({ state: 'visible' });
+		assert.equal(await faqQuestionInput.getAttribute('aria-label'), 'FAQ question 1');
+		assert.equal(await faqAnswerTextarea.getAttribute('aria-label'), 'FAQ answer 1');
+
+		// 4. Ride-widget group search input exposes a programmatic accessible name
+		await page.locator('#presence-view-rides').click();
+		const rideGroupSearch = page.getByRole('searchbox', {
+			name: 'Search groups for ride calendar'
+		});
+		await rideGroupSearch.waitFor({ state: 'visible' });
+		assert.equal(
+			await rideGroupSearch.getAttribute('aria-label'),
+			'Search groups for ride calendar'
+		);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupSiteBlockEditor preserves section button focus outlines, renders desktop aside landmark, and traps/restores focus in native mobile dialogs', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-site-block-editor',
+					data: {},
+					componentProps
+				});
+			},
+			{ componentProps: GROUP_SITE_BLOCK_EDITOR_FIXTURE_PROPS }
+		);
+
+		// 1. Desktop (>= 96rem): section settings is an <aside> landmark with no role="dialog"
+		const desktopAsideCheck = await page.evaluate(() => {
+			const aside = document.querySelector('aside[aria-label="Section settings"]');
+			const anyDialogWithSettings = Array.from(document.querySelectorAll('[role="dialog"]')).filter(
+				(el) => el.getAttribute('aria-label') === 'Section settings'
+			);
+			return {
+				hasAside: aside instanceof HTMLElement,
+				asideRole: aside?.getAttribute('role') ?? null,
+				asideVisible:
+					aside instanceof HTMLElement ? getComputedStyle(aside).display !== 'none' : false,
+				divDialogCount: anyDialogWithSettings.length
+			};
+		});
+		assert.deepEqual(desktopAsideCheck, {
+			hasAside: true,
+			asideRole: null,
+			asideVisible: true,
+			divDialogCount: 0
+		});
+
+		// Clicking a section on desktop selects it without opening any <dialog>
+		const storySectionBtnSelector = '[data-editor-block-id="site-story"] > button';
+		await page.locator(storySectionBtnSelector).click();
+		const openDialogsOnDesktop = await page.evaluate(
+			() => document.querySelectorAll('dialog[open]').length
+		);
+		assert.equal(openDialogsOnDesktop, 0, 'Expected no modal dialog to open on 2xl desktop');
+
+		// 2. Section overlay buttons show 2px solid outline in dark, light, and forced-colors modes
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, storySectionBtnSelector);
+			const metrics = await readFocusMetrics(page, storySectionBtnSelector, false);
+			assert.ok(metrics, `Expected section button metrics (${themeClass || 'light'})`);
+			assert.equal(metrics.isActive, true);
+			assert.equal(metrics.matchesFocusVisible, true);
+			assert.equal(
+				metrics.outlineStyle,
+				'solid',
+				`Expected solid outline on section button (${themeClass || 'light'})`
+			);
+			assert.equal(
+				metrics.outlineWidth,
+				'2px',
+				`Expected 2px outline on section button (${themeClass || 'light'})`
+			);
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		await tabIntoControl(page, storySectionBtnSelector);
+		const forcedSectionMetrics = await readFocusMetrics(page, storySectionBtnSelector, false);
+		assert.ok(forcedSectionMetrics, 'Expected forced-colors section button metrics');
+		assert.equal(forcedSectionMetrics.isActive, true);
+		assert.equal(forcedSectionMetrics.outlineStyle, 'solid');
+		assert.equal(forcedSectionMetrics.outlineWidth, '2px');
+		await page.emulateMedia({ forcedColors: 'none' });
+
+		// 3. Narrow viewport (390x844): mobile section library native <dialog>
+		await page.setViewportSize({ width: 390, height: 844 });
+		const addSectionButton = page.locator('button[aria-controls="site-section-library"]').first();
+		await addSectionButton.focus();
+		await addSectionButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-library');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+
+		const paletteOpenState = await page.evaluate(() => {
+			const dialog = document.getElementById('site-section-library');
+			return {
+				isNativeDialog: dialog instanceof HTMLDialogElement,
+				isOpen: dialog instanceof HTMLDialogElement ? dialog.open : false,
+				isModal: dialog instanceof HTMLDialogElement ? dialog.matches(':modal') : false,
+				activeInsideDialog:
+					dialog instanceof HTMLElement && dialog.contains(document.activeElement),
+				activeAriaLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+				scrollLocked: document.documentElement.style.overflow === 'hidden'
+			};
+		});
+		assert.deepEqual(paletteOpenState, {
+			isNativeDialog: true,
+			isOpen: true,
+			isModal: true,
+			activeInsideDialog: true,
+			activeAriaLabel: 'Close section library',
+			scrollLocked: true
+		});
+
+		// Pressing Tab keeps focus inside the native modal <dialog>
+		await page.keyboard.press('Tab');
+		const paletteTabInside = await page.evaluate(() => {
+			const dialog = document.getElementById('site-section-library');
+			return dialog instanceof HTMLElement && dialog.contains(document.activeElement);
+		});
+		assert.equal(
+			paletteTabInside,
+			true,
+			'Expected Tab to remain trapped inside section library dialog'
+		);
+
+		// Pressing Escape closes the dialog, releases scroll lock, and restores focus to opener
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-library');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const paletteAfterEscape = await page.evaluate(() => {
+			const opener = document.querySelector('button[aria-controls="site-section-library"]');
+			return {
+				restoredToOpener: document.activeElement === opener,
+				scrollUnlocked: document.documentElement.style.overflow === ''
+			};
+		});
+		assert.deepEqual(paletteAfterEscape, {
+			restoredToOpener: true,
+			scrollUnlocked: true
+		});
+
+		// Backdrop click closes section library and restores focus
+		await addSectionButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-library');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		await page.mouse.click(10, 10);
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-library');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const paletteAfterBackdrop = await page.evaluate(() => {
+			const opener = document.querySelector('button[aria-controls="site-section-library"]');
+			return {
+				restoredToOpener: document.activeElement === opener,
+				scrollUnlocked: document.documentElement.style.overflow === ''
+			};
+		});
+		assert.deepEqual(paletteAfterBackdrop, {
+			restoredToOpener: true,
+			scrollUnlocked: true
+		});
+
+		// 4. Narrow viewport: mobile section settings native <dialog>
+		const sectionTrigger = page.locator(storySectionBtnSelector);
+		await sectionTrigger.click();
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-settings');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		const inspectorOpenState = await page.evaluate(() => {
+			const dialog = document.getElementById('site-section-settings');
+			return {
+				isNativeDialog: dialog instanceof HTMLDialogElement,
+				isOpen: dialog instanceof HTMLDialogElement ? dialog.open : false,
+				isModal: dialog instanceof HTMLDialogElement ? dialog.matches(':modal') : false,
+				activeInsideDialog:
+					dialog instanceof HTMLElement && dialog.contains(document.activeElement),
+				activeTag: document.activeElement?.tagName ?? null,
+				activeText: document.activeElement?.textContent?.trim() ?? '',
+				scrollLocked: document.documentElement.style.overflow === 'hidden'
+			};
+		});
+		assert.deepEqual(inspectorOpenState, {
+			isNativeDialog: true,
+			isOpen: true,
+			isModal: true,
+			activeInsideDialog: true,
+			activeTag: 'BUTTON',
+			activeText: 'Done',
+			scrollLocked: true
+		});
+
+		// Escape closes section settings, unlocks scroll, and restores focus to the section button
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-settings');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const inspectorAfterEscape = await page.evaluate((sel) => {
+			const opener = document.querySelector(sel);
+			return {
+				restoredToOpener: document.activeElement === opener,
+				scrollUnlocked: document.documentElement.style.overflow === ''
+			};
+		}, storySectionBtnSelector);
+		assert.deepEqual(inspectorAfterEscape, {
+			restoredToOpener: true,
+			scrollUnlocked: true
+		});
+
+		// 5. Resizing across the 2xl (96rem) breakpoint closes any open mobile dialog and releases scroll lock
+		await sectionTrigger.click();
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-settings');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		await page.setViewportSize({ width: 1600, height: 900 });
+		await page.waitForFunction(() => {
+			const dialog = document.getElementById('site-section-settings');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const afterResizeTo2xl = await page.evaluate(() => ({
+			openDialogs: document.querySelectorAll('dialog[open]').length,
+			scrollUnlocked: document.documentElement.style.overflow === ''
+		}));
+		assert.deepEqual(afterResizeTo2xl, {
+			openDialogs: 0,
+			scrollUnlocked: true
+		});
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();

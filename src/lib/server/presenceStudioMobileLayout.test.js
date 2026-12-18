@@ -1048,10 +1048,10 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			);
 		}
 
-		// 7. Verify builder mobile sheets lock body scroll, contain overscroll, and dirty publish bar has zero Add section overlap at 375px and 320px
+		// 7. Verify builder mobile dialogs lock document scroll, contain overscroll, and dirty publish bar has zero Add section overlap at 375px and 320px
 		await page.locator('#presence-view-builder').click();
 		await page.evaluate(() => window.scrollTo(0, 0));
-		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 
 		const addSectionButtons = page.getByRole('button', { name: /Add section/i });
 		assert.equal(
@@ -1061,38 +1061,38 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		);
 		await addSectionButtons.first().click();
 
-		const paletteSheet = page.locator('[role="dialog"][aria-label="Add page sections"]');
+		const paletteSheet = page.locator('dialog#site-section-library');
 		await paletteSheet.waitFor({ state: 'visible' });
 		const paletteMetrics = await page.evaluate(() => {
-			const dialog = document.querySelector('[role="dialog"][aria-label="Add page sections"]');
-			if (!dialog) throw new Error('Missing Add page sections dialog');
+			const dialog = document.querySelector('dialog#site-section-library');
+			if (!dialog) throw new Error('Missing Add a section dialog');
 			return {
-				bodyOverflow: document.body.style.overflow,
+				rootOverflow: document.documentElement.style.overflow,
 				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
 			};
 		});
-		assert.equal(paletteMetrics.bodyOverflow, 'hidden');
+		assert.equal(paletteMetrics.rootOverflow, 'hidden');
 		assert.equal(paletteMetrics.overscrollY, 'contain');
 
 		// Add a Text section to transition to Section settings and set dirty = true
 		await paletteSheet.getByRole('button', { name: /^Text\b/i }).click();
-		const inspectorSheet = page.locator('[role="dialog"][aria-label="Section settings"]');
+		const inspectorSheet = page.locator('dialog#site-section-settings');
 		await inspectorSheet.waitFor({ state: 'visible' });
 		const inspectorMetrics = await page.evaluate(() => {
-			const dialog = document.querySelector('[role="dialog"][aria-label="Section settings"]');
+			const dialog = document.querySelector('dialog#site-section-settings');
 			if (!dialog) throw new Error('Missing Section settings dialog');
 			return {
-				bodyOverflow: document.body.style.overflow,
+				rootOverflow: document.documentElement.style.overflow,
 				overscrollY: getComputedStyle(dialog).overscrollBehaviorY
 			};
 		});
-		assert.equal(inspectorMetrics.bodyOverflow, 'hidden');
+		assert.equal(inspectorMetrics.rootOverflow, 'hidden');
 		assert.equal(inspectorMetrics.overscrollY, 'contain');
 
-		// Closing Section settings restores body scroll
+		// Closing Section settings restores document scroll
 		await inspectorSheet.getByRole('button', { name: /^Done$/ }).click();
 		await inspectorSheet.waitFor({ state: 'hidden' });
-		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 
 		const assertDirtyBuilderNoOverlap = async (/** @type {string} */ label) => {
 			await assertNoHorizontalOverflow(label);
@@ -1151,17 +1151,17 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await assertDirtyBuilderNoOverlap(`${viewport.label}-bottom`);
 		}
 
-		// Leaving the builder view while a sheet is open restores body scroll on unmount
+		// Leaving the builder view while a dialog is open restores document scroll on unmount
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.evaluate(() => window.scrollTo(0, 0));
 		await page.getByRole('button', { name: /Hero/i }).first().click();
 		await inspectorSheet.waitFor({ state: 'visible' });
-		assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 		await inspectorSheet.getByRole('button', { name: /Edit Core Profile/i }).click();
-		await page.waitForFunction(() => document.body.style.overflow === '', null, {
+		await page.waitForFunction(() => document.documentElement.style.overflow === '', null, {
 			timeout: 5_000
 		});
-		assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 	} finally {
 		await browser.close();
 	}
