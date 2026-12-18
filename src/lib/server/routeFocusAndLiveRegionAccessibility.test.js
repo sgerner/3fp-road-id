@@ -171,6 +171,7 @@ before(async () => {
 			import GroupMembershipPage from '/src/routes/groups/[slug]/membership/+page.svelte';
 			import GroupManageMembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
 			import GroupManageSocialPage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
+			import ArtworkStyleFields from '/src/lib/components/ai/ArtworkStyleFields.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
@@ -202,6 +203,7 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/social': GroupManageSocialPage,
+				'/__test/artwork-style-fields': ArtworkStyleFields,
 				'/__test/group-asset-showcase': GroupAssetShowcase,
 				'/__test/coordinate-pin-picker': CoordinatePinPicker,
 				'/__test/host-organization-selector': HostOrganizationSelector,
@@ -465,6 +467,96 @@ async function readFocusMetrics(page, selector, checkParentBorder) {
 		},
 		{ sel: selector, inspectParent: checkParentBorder }
 	);
+}
+
+/**
+ * Measure WCAG 2.x relative-luminance contrast ratio between an element's computed outlineColor
+ * and its adjacent rendered surface (composited parent background chain up to <html> using the
+ * active `[data-theme="3fp"]` theme colors).
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} selector
+ */
+async function readOutlineContrastMetrics(page, selector) {
+	return page.evaluate((sel) => {
+		const el = document.querySelector(sel);
+		if (!(el instanceof HTMLElement)) return null;
+		const canvas = document.createElement('canvas');
+		canvas.width = 1;
+		canvas.height = 1;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return null;
+
+		/** @param {string} colorStr @returns {[number, number, number, number]} */
+		const parseRgba = (colorStr) => {
+			ctx.clearRect(0, 0, 1, 1);
+			ctx.fillStyle = colorStr;
+			ctx.fillRect(0, 0, 1, 1);
+			const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+			return [r / 255, g / 255, b / 255, a / 255];
+		};
+		/**
+		 * @param {[number, number, number, number]} fg
+		 * @param {[number, number, number, number]} bg
+		 * @returns {[number, number, number, number]}
+		 */
+		const blend = (fg, bg) => {
+			const alpha = fg[3] + bg[3] * (1 - fg[3]);
+			if (alpha === 0) return [1, 1, 1, 0];
+			return [
+				(fg[0] * fg[3] + bg[0] * bg[3] * (1 - fg[3])) / alpha,
+				(fg[1] * fg[3] + bg[1] * bg[3] * (1 - fg[3])) / alpha,
+				(fg[2] * fg[3] + bg[2] * bg[3] * (1 - fg[3])) / alpha,
+				alpha
+			];
+		};
+		/** @param {[number, number, number, number]} rgba */
+		const relLum = (rgba) => {
+			const [r, g, b] = rgba;
+			/** @param {number} c */
+			const lin = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+			return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+		};
+		/** @param {[number, number, number, number]} rgba */
+		const toRgbString = (rgba) =>
+			`rgb(${Math.round(rgba[0] * 255)}, ${Math.round(rgba[1] * 255)}, ${Math.round(rgba[2] * 255)})`;
+
+		/** @type {Array<[number, number, number, number]>} */
+		const layers = [];
+		let cur = el.parentElement;
+		while (cur && cur !== document.documentElement) {
+			layers.unshift(parseRgba(getComputedStyle(cur).backgroundColor));
+			cur = cur.parentElement;
+		}
+		const rootBg = parseRgba(getComputedStyle(document.documentElement).backgroundColor);
+		/** @type {[number, number, number, number]} */
+		let surface = rootBg[3] > 0 ? blend(rootBg, [1, 1, 1, 1]) : [1, 1, 1, 1];
+		for (const layer of layers) {
+			surface = blend(layer, surface);
+		}
+
+		const outlineRaw = parseRgba(getComputedStyle(el).outlineColor);
+		const outline = blend(outlineRaw, surface);
+		const l1 = Math.max(relLum(outline), relLum(surface));
+		const l2 = Math.min(relLum(outline), relLum(surface));
+		const contrastRatio = Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
+
+		const rootStyle = getComputedStyle(document.documentElement);
+		const primary500Rgb = toRgbString(
+			parseRgba(rootStyle.getPropertyValue('--color-primary-500').trim())
+		);
+		const surface950Rgb = toRgbString(
+			parseRgba(rootStyle.getPropertyValue('--color-surface-950').trim())
+		);
+
+		return {
+			outlineRgb: toRgbString(outline),
+			surfaceRgb: toRgbString(surface),
+			contrastRatio,
+			primary500Rgb,
+			surface950Rgb
+		};
+	}, selector);
 }
 
 const RIDE_FIXTURE_DATA = {
@@ -4160,6 +4252,17 @@ test('Group Social Studio preserves 2px focus-visible outlines, live-region role
 				unfocusedWrapperBorder,
 				`Expected focus-within border shift on .reply-input-wrapper (${themeClass || 'light'})`
 			);
+			const wrapperContrast = await readOutlineContrastMetrics(page, '.reply-input-wrapper');
+			assert.ok(wrapperContrast, 'Expected outline contrast metrics for .reply-input-wrapper');
+			assert.ok(
+				wrapperContrast.contrastRatio >= 3,
+				`Expected >= 3:1 outline contrast on .reply-input-wrapper (${themeClass || 'light'}), got ${wrapperContrast.contrastRatio}:1 (${wrapperContrast.outlineRgb} on ${wrapperContrast.surfaceRgb})`
+			);
+			assert.equal(
+				wrapperContrast.outlineRgb,
+				wrapperContrast.primary500Rgb,
+				`Expected yellow primary-500 ring on dark .comment-card surface for .reply-input-wrapper (${themeClass || 'light'})`
+			);
 		}
 
 		await page.emulateMedia({ forcedColors: 'active' });
@@ -4422,6 +4525,17 @@ test('Group Social Studio preserves 2px focus-visible outlines, live-region role
 					unfocusedBorder,
 					`Expected focus border-color shift on ${selector} (${themeClass || 'light'})`
 				);
+				const contrast = await readOutlineContrastMetrics(page, selector);
+				assert.ok(contrast, `Expected outline contrast metrics for ${selector}`);
+				assert.ok(
+					contrast.contrastRatio >= 3,
+					`Expected >= 3:1 outline contrast on ${selector} (${themeClass || 'light'}), got ${contrast.contrastRatio}:1 (${contrast.outlineRgb} on ${contrast.surfaceRgb})`
+				);
+				assert.equal(
+					contrast.outlineRgb,
+					contrast.primary500Rgb,
+					`Expected yellow primary-500 ring on dark composer surface for ${selector} (${themeClass || 'light'})`
+				);
 			}
 		}
 
@@ -4453,6 +4567,66 @@ test('Group Social Studio preserves 2px focus-visible outlines, live-region role
 				`Expected 2px outline-offset in forced-colors on ${selector}`
 			);
 		}
+
+		// 9. Verify ArtworkStyleFields compact select on real light (surface-50) and dark (surface-950) page surfaces
+		await page.emulateMedia({ forcedColors: 'none' });
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/__test/artwork-style-fields',
+				componentProps: {
+					compact: true,
+					idPrefix: 'light-surface-artwork'
+				}
+			});
+		});
+		const compactSelectSelector = '#light-surface-artwork-select';
+		await page.locator(compactSelectSelector).waitFor({ state: 'visible' });
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, compactSelectSelector);
+			await waitForTransitions();
+
+			const metrics = await readFocusMetrics(page, compactSelectSelector, false);
+			assert.ok(metrics, `Expected focus metrics for standalone ${compactSelectSelector}`);
+			assert.equal(metrics.isActive, true);
+			assert.equal(metrics.matchesFocusVisible, true);
+			assert.equal(metrics.outlineStyle, 'solid');
+			assert.equal(metrics.outlineWidth, '2px');
+			assert.equal(metrics.outlineOffset, '2px');
+
+			const contrast = await readOutlineContrastMetrics(page, compactSelectSelector);
+			assert.ok(contrast, `Expected contrast metrics for standalone ${compactSelectSelector}`);
+			assert.ok(
+				contrast.contrastRatio >= 3,
+				`Expected >= 3:1 outline contrast on standalone ArtworkStyleFields (${themeClass || 'light'}), got ${contrast.contrastRatio}:1 (${contrast.outlineRgb} on ${contrast.surfaceRgb})`
+			);
+			const expectedRgb = themeClass === 'dark' ? contrast.primary500Rgb : contrast.surface950Rgb;
+			assert.equal(
+				contrast.outlineRgb,
+				expectedRgb,
+				`Expected ${themeClass === 'dark' ? 'primary-500 yellow' : 'surface-950 dark'} outline on standalone ArtworkStyleFields (${themeClass || 'light'})`
+			);
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		await page.locator('#test-focus-anchor').focus();
+		await tabIntoControl(page, compactSelectSelector);
+		await waitForTransitions();
+		const forcedCompactMetrics = await readFocusMetrics(page, compactSelectSelector, false);
+		assert.ok(
+			forcedCompactMetrics,
+			'Expected forced-colors metrics for standalone ArtworkStyleFields'
+		);
+		assert.equal(forcedCompactMetrics.isActive, true);
+		assert.equal(forcedCompactMetrics.matchesFocusVisible, true);
+		assert.equal(forcedCompactMetrics.outlineStyle, 'solid');
+		assert.equal(forcedCompactMetrics.outlineWidth, '2px');
+		assert.equal(forcedCompactMetrics.outlineOffset, '2px');
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();

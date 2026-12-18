@@ -4404,6 +4404,7 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-900);
+		color-scheme: dark;
 		border: 1px solid var(--color-surface-700);
 		overflow: hidden;
 	}
@@ -5070,7 +5071,7 @@
 
 	.composer-input:focus-visible,
 	.composer-textarea:focus-visible {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
 		outline-offset: 2px;
 	}
 
@@ -5899,6 +5900,7 @@
 		padding: 1.25rem;
 		border-radius: 1rem;
 		background: var(--comment-card-bg);
+		color-scheme: dark;
 		border: 1px solid var(--comment-card-border);
 		animation: comment-in 400ms ease both;
 		animation-delay: calc(var(--stagger, 0) * 60ms);
@@ -6220,7 +6222,7 @@
 	}
 
 	.reply-input-wrapper:has(.reply-textarea:focus-visible) {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
 		outline-offset: 2px;
 	}
 
@@ -6479,7 +6481,7 @@
 	.ai-setting__select:focus-visible,
 	.ai-select:focus-visible,
 	.ai-conditional-field__select:focus-visible {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
 		outline-offset: 2px;
 	}
 
