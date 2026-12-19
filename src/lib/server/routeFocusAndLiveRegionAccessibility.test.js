@@ -173,6 +173,7 @@ before(async () => {
 			import GroupManageSocialPage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
 			import ArtworkStyleFields from '/src/lib/components/ai/ArtworkStyleFields.svelte';
 			import GroupManagePresencePage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+			import GroupManageEmailPage from '/src/routes/groups/[slug]/manage/email/+page.svelte';
 			import GroupSiteBlockEditor from '/src/lib/components/groups/GroupSiteBlockEditor.svelte';
 			import GroupAssetShowcase from '/src/lib/components/groups/GroupAssetShowcase.svelte';
 			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
@@ -205,6 +206,7 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/presence': GroupManagePresencePage,
+				'/groups/tempe-bicycle-action-group/manage/email': GroupManageEmailPage,
 				'/__test/group-site-block-editor': GroupSiteBlockEditor,
 				'/groups/tempe-bicycle-action-group/manage/social': GroupManageSocialPage,
 				'/__test/artwork-style-fields': ArtworkStyleFields,
@@ -5211,6 +5213,156 @@ test('GroupSiteBlockEditor preserves section button focus outlines, renders desk
 			openDialogs: 0,
 			scrollUnlocked: true
 		});
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/manage/email renders 2px solid focus-visible outlines with 3:1 contrast on subject input wrapper and audience pill labels in dark, light, and forced-colors modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.addStyleTag({ content: '* { transition: none !important; }' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__mountRoute({
+				pathname: '/groups/tempe-bicycle-action-group/manage/email',
+				data: {
+					group: {
+						id: 'group-tbag',
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						city: 'Tempe',
+						state_region: 'AZ',
+						tagline: 'Safer streets and better bicycling.',
+						website_url: 'https://tbag.example.org'
+					},
+					canManageSiteDomains: true,
+					defaultActionUrl: 'https://3fp.org/groups/tempe-bicycle-action-group',
+					senderDomains: [
+						{
+							id: 'sender-1',
+							from_name: 'Tempe Bicycle Action Group',
+							from_email_address: 'rides@tbag.example.org',
+							formatted_from_address: 'Tempe Bicycle Action Group <rides@tbag.example.org>',
+							ses_verified_for_sending: true,
+							verification_status: 'verified',
+							dns_records: []
+						}
+					],
+					campaigns: [],
+					audienceSummary: {
+						active: 42,
+						past_due: 3,
+						cancelled: 5,
+						newsletter: 18,
+						total: 68
+					},
+					siteDomains: [],
+					welcomeFailures: [],
+					initialView: 'compose'
+				}
+			});
+		});
+
+		await page.locator('#email-subject-input').waitFor({ state: 'visible' });
+		await page.locator('button[aria-controls="email-setup-panel-audience"]').click();
+		await page.locator('#email-setup-panel-audience').waitFor({ state: 'visible' });
+
+		const wrappedControls = [
+			{
+				label: 'subject line wrapper',
+				inputSelector: '#email-subject-input',
+				wrapperSelector: '.email-subject-field',
+				expectInnerOutlineNone: true
+			},
+			{
+				label: 'selected audience status pill',
+				inputSelector: '#email-audience-first-option',
+				wrapperSelector:
+					'#email-setup-panel-audience label.email-audience-pill:has(#email-audience-first-option)',
+				expectInnerOutlineNone: false
+			},
+			{
+				label: 'newsletter subscribers pill',
+				inputSelector:
+					'#email-setup-panel-audience label.email-audience-pill:last-of-type input[type="checkbox"]',
+				wrapperSelector: '#email-setup-panel-audience label.email-audience-pill:last-of-type',
+				expectInnerOutlineNone: false
+			}
+		];
+
+		for (const themeClass of ['dark', '']) {
+			await page.evaluate((cls) => {
+				document.documentElement.className = cls;
+			}, themeClass);
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			for (const control of wrappedControls) {
+				await page.locator('#test-focus-anchor').focus();
+				await tabIntoControl(page, control.inputSelector);
+				const metrics = await readWrappedFocusMetrics(
+					page,
+					control.inputSelector,
+					control.wrapperSelector
+				);
+				const contrast = await readOutlineContrastMetrics(page, control.wrapperSelector);
+				assert.ok(
+					contrast && contrast.contrastRatio >= 3,
+					`Expected at least 3:1 focus contrast on ${control.label} (${themeClass || 'light'}), got ${contrast?.contrastRatio}`
+				);
+				assert.ok(metrics, `Expected wrapped focus metrics for ${control.label}`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${control.label}`);
+				assert.equal(
+					metrics.matchesFocusVisible,
+					true,
+					`Expected :focus-visible on ${control.label}`
+				);
+				if (control.expectInnerOutlineNone) {
+					assert.equal(
+						metrics.inputOutlineStyle,
+						'none',
+						`Expected no double outline on inner input for ${control.label} (${themeClass || 'light'})`
+					);
+				}
+				assert.equal(
+					metrics.wrapperOutlineStyle,
+					'solid',
+					`Expected solid outline on ${control.label} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.wrapperOutlineWidth,
+					'2px',
+					`Expected 2px outline on ${control.label} (${themeClass || 'light'})`
+				);
+				assert.equal(
+					metrics.wrapperOutlineOffset,
+					'2px',
+					`Expected 2px outline offset on ${control.label} (${themeClass || 'light'})`
+				);
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		for (const control of wrappedControls) {
+			await page.locator('#test-focus-anchor').focus();
+			await tabIntoControl(page, control.inputSelector);
+			const forcedMetrics = await readWrappedFocusMetrics(
+				page,
+				control.inputSelector,
+				control.wrapperSelector
+			);
+			assert.ok(forcedMetrics, `Expected forced-colors metrics for ${control.label}`);
+			assert.equal(forcedMetrics.isActive, true);
+			assert.equal(forcedMetrics.wrapperOutlineStyle, 'solid');
+			assert.equal(forcedMetrics.wrapperOutlineWidth, '2px');
+		}
+		await page.emulateMedia({ forcedColors: 'none' });
 	} finally {
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();

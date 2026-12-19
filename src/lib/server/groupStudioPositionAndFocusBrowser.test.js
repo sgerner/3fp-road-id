@@ -415,8 +415,9 @@ test('GroupEmailCanvas supports Insert position, outline PositionAssignmentBar w
 			height: 1000
 		});
 
-		// 1. Tab onto unselected [data-email-block-id] button and verify 4px inset focus ring
+		// 1. Tab onto unselected [data-email-block-id] button and verify 4px inset focus ring and 2px solid outline
 		const secondBlock = page.locator('[data-email-block-id="b-text"]');
+		await page.emulateMedia({ forcedColors: 'none' });
 		await page.locator('[data-email-block-id="b-head"]').focus();
 		await page.keyboard.press('Tab');
 		const activeBlockId = await page.evaluate(
@@ -427,19 +428,70 @@ test('GroupEmailCanvas supports Insert position, outline PositionAssignmentBar w
 			() => {
 				const el = document.querySelector('[data-email-block-id="b-text"]');
 				if (!el) return false;
-				const shadow = getComputedStyle(el).boxShadow;
-				return /inset/i.test(shadow) && /(?:^|\s)4px\b/.test(shadow);
+				const style = getComputedStyle(el);
+				const shadow = style.boxShadow;
+				return (
+					/inset/i.test(shadow) &&
+					/(?:^|\s)4px\b/.test(shadow) &&
+					style.outlineStyle === 'solid' &&
+					style.outlineWidth === '2px'
+				);
 			},
 			null,
 			{ timeout: 2000 }
 		);
-		const focusRingShadow = await secondBlock.evaluate((el) => getComputedStyle(el).boxShadow);
-		assert.match(focusRingShadow, /inset/i, 'Expected inset focus ring on unselected email block');
+		const standardFocusMetrics = await secondBlock.evaluate((el) => {
+			const style = getComputedStyle(el);
+			return {
+				boxShadow: style.boxShadow,
+				outlineStyle: style.outlineStyle,
+				outlineWidth: style.outlineWidth
+			};
+		});
 		assert.match(
-			focusRingShadow,
+			standardFocusMetrics.boxShadow,
+			/inset/i,
+			'Expected inset focus ring on unselected email block'
+		);
+		assert.match(
+			standardFocusMetrics.boxShadow,
 			/(?:^|\s)4px\b/,
 			'Expected 4px inset focus ring on unselected email block'
 		);
+		assert.equal(
+			standardFocusMetrics.outlineStyle,
+			'solid',
+			'Expected solid focus outline on unselected email block'
+		);
+		assert.equal(
+			standardFocusMetrics.outlineWidth,
+			'2px',
+			'Expected 2px focus outline on unselected email block'
+		);
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		await page.locator('[data-email-block-id="b-head"]').focus();
+		await page.keyboard.press('Tab');
+		const forcedFocusMetrics = await secondBlock.evaluate((el) => {
+			const style = getComputedStyle(el);
+			return {
+				isActive: document.activeElement === el,
+				outlineStyle: style.outlineStyle,
+				outlineWidth: style.outlineWidth
+			};
+		});
+		assert.equal(forcedFocusMetrics.isActive, true);
+		assert.equal(
+			forcedFocusMetrics.outlineStyle,
+			'solid',
+			'Expected solid focus outline on email block under forced-colors: active'
+		);
+		assert.equal(
+			forcedFocusMetrics.outlineWidth,
+			'2px',
+			'Expected 2px focus outline on email block under forced-colors: active'
+		);
+		await page.emulateMedia({ forcedColors: 'none' });
 
 		// 2. Choose slot 0 (At top) in palette Insert position and activate Eyebrow/Label block
 		const insertSelect = page.locator('#email-insert-position');
@@ -464,6 +516,23 @@ test('GroupEmailCanvas supports Insert position, outline PositionAssignmentBar w
 
 		// 4. Select second block and click inspector Move up to top boundary (index 0) -> focus moves to enabled Move down
 		await page.locator('[data-email-block-id="b-head"]').click();
+		// Verify mounted inspector <aside> does not set aria-live while <LiveStatusRegion> stays mounted
+		const liveRegionCheck = await page.evaluate(() => {
+			const aside = document.querySelector(
+				'aside[aria-labelledby="email-block-editor-eyebrow email-block-editor-title"]'
+			);
+			const liveRegions = document.querySelectorAll('[role="status"][aria-live="polite"]');
+			return {
+				hasAside: aside instanceof HTMLElement,
+				asideAriaLive: aside?.getAttribute('aria-live') ?? null,
+				statusRegionCount: liveRegions.length
+			};
+		});
+		assert.deepEqual(liveRegionCheck, {
+			hasAside: true,
+			asideAriaLive: null,
+			statusRegionCount: 1
+		});
 		// Move b-head to position 2 first via inspector Position select, then Move up to position 1
 		await page.locator('[data-focus-key="email-inspector-b-head-pos"]').selectOption('2');
 		const inspectorUp = page.locator('[data-focus-key="email-inspector-b-head-up"]');

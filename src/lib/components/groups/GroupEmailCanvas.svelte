@@ -525,7 +525,7 @@
 						block.type === 'button' ||
 						(block.type === 'image' && (!safePreviewUrl(block.url) || Boolean(block.alt?.trim())))}
 					<button
-						class="focus-visible:ring-primary-500 relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-inset active:cursor-grabbing sm:px-10 {selectedId ===
+						class="focus-visible:ring-primary-500 focus-visible:outline-primary-500 relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 focus-visible:ring-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:ring-inset active:cursor-grabbing sm:px-10 {selectedId ===
 						block.id
 							? 'bg-primary-50/30 ring-primary-500 ring-2 ring-inset'
 							: 'hover:bg-primary-50/20 hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'}"
@@ -603,7 +603,6 @@
 		<LandmarkAside
 			bind:elementRef={mobileEditorPanel}
 			class="preset-tonal-surface preset-divider-top 2xl:preset-divider-top-0 2xl:preset-divider-left grid content-start gap-4 p-4 xl:col-span-2 2xl:col-span-1 2xl:overflow-y-auto"
-			aria-live="polite"
 			ariaLabelledby="email-block-editor-eyebrow email-block-editor-title"
 			tabindex={-1}
 		>
