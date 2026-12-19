@@ -73,7 +73,7 @@
 	{/if}
 	<span
 		aria-hidden="true"
-		class="peer-focus-visible:ring-primary-400 relative inline-block h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ease-in-out peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 {checked
+		class="peer-focus-visible:outline-surface-950 dark:peer-focus-visible:outline-primary-500 relative inline-block h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ease-in-out peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 {checked
 			? 'preset-filled-primary-500'
 			: 'preset-outlined-primary-800-200'}"
 	>

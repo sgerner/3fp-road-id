@@ -12,7 +12,8 @@ const REMEDIATED_FILES = [
 	'src/routes/groups/new/+page.svelte',
 	'src/routes/groups/[slug]/manage/email/+page.svelte',
 	'src/lib/components/volunteer/VolunteerQuestionFields.svelte',
-	'src/routes/groups/[slug]/manage/accounting/+page.svelte'
+	'src/routes/groups/[slug]/manage/accounting/+page.svelte',
+	'src/lib/components/volunteer/CommunicationsStep.svelte'
 ];
 
 // Pre-existing files outside this task's scope that still contain ungrouped radio/checkbox
@@ -23,7 +24,6 @@ const LEGACY_UNGROUPED_BASELINE = Object.freeze({
 	'src/lib/components/accounting/ReconciliationWorkspace.svelte': 4,
 	'src/lib/components/ride/RideEditor.svelte': 1,
 	'src/lib/components/sms/SmsInlineSection.svelte': 1,
-	'src/lib/components/volunteer/CommunicationsStep.svelte': 1,
 	'src/routes/admin/rides/import/+page.svelte': 1,
 	'src/routes/groups/[slug]/manage/membership/+page.svelte': 4,
 	'src/routes/groups/[slug]/manage/presence/+page.svelte': 6,
@@ -521,6 +521,25 @@ test('All five remediated forms expose programmatic fieldset/legend or ARIA radi
 	assert.ok(
 		accountingLegends.includes('Visible Reports by Default'),
 		'Expected <legend>Visible Reports by Default</legend>'
+	);
+
+	// 6. CommunicationsStep Target Statuses: fieldset + legend
+	const commsPath = 'src/lib/components/volunteer/CommunicationsStep.svelte';
+	const commsAst = parse(fs.readFileSync(path.join(repoRoot, commsPath), 'utf8'), {
+		modern: true,
+		filename: commsPath
+	});
+	const targetStatusFieldsets = collectElements(commsAst.fragment, (el) => {
+		if (el.name !== 'fieldset') return false;
+		const legend = (el.fragment?.nodes || []).find(
+			(child) => child.type === 'RegularElement' && child.name === 'legend'
+		);
+		return legend && extractStaticText(legend) === 'Target Statuses';
+	});
+	assert.equal(
+		targetStatusFieldsets.length,
+		1,
+		'Expected CommunicationsStep.svelte to wrap Target Statuses pills in <fieldset><legend>Target Statuses</legend>'
 	);
 });
 

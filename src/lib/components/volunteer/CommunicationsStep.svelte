@@ -728,14 +728,23 @@
 	function getMergePreviewKey(scope, token) {
 		return `${scope ?? 'global'}:${token}`;
 	}
+	function sanitizeDomIdSegment(value, fallback) {
+		const sanitized = String(value ?? '')
+			.replace(/[^a-zA-Z0-9_-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+		return sanitized || fallback;
+	}
 	function getMergePreviewPanelId(scope, token) {
-		const safeScope = String(scope ?? 'global')
-			.replace(/[^a-zA-Z0-9_-]+/g, '-')
-			.replace(/^-+|-+$/g, '');
-		const safeToken = String(token ?? '')
-			.replace(/[^a-zA-Z0-9_-]+/g, '-')
-			.replace(/^-+|-+$/g, '');
-		return `merge-tag-preview-${safeScope || 'global'}-${safeToken || 'tag'}`;
+		const safeScope = sanitizeDomIdSegment(scope ?? 'global', 'global');
+		const safeToken = sanitizeDomIdSegment(token, 'tag');
+		return `merge-tag-preview-${safeScope}-${safeToken}`;
+	}
+	function getAiComposerPanelId(mode, email) {
+		if (mode === 'immediate') return 'ai-composer-drawer-immediate';
+		return `ai-composer-drawer-scheduled-${sanitizeDomIdSegment(email?.id, 'email')}`;
+	}
+	function getSentEmailPanelId(historyKey) {
+		return `sent-email-history-panel-${sanitizeDomIdSegment(historyKey, 'item')}`;
 	}
 	function toggleMergePreview(scope, token) {
 		if (!token) return;
@@ -843,6 +852,8 @@
 			<ul class="space-y-3">
 				{#each sentEmailHistory as historyEmail (getSentEmailKey(historyEmail))}
 					{@const historyKey = getSentEmailKey(historyEmail)}
+					{@const historyOpen = Boolean(openSentEmails[historyKey])}
+					{@const historyPanelId = getSentEmailPanelId(historyKey)}
 					{@const historySubject = buildSubjectPreview(historyEmail)}
 					{@const historyBody = buildBodyPreview(historyEmail)}
 					<li
@@ -851,6 +862,8 @@
 						<button
 							type="button"
 							class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+							aria-expanded={historyOpen}
+							aria-controls={historyOpen ? historyPanelId : undefined}
 							onclick={() => {
 								toggleSentEmail(historyKey);
 							}}
@@ -863,14 +876,15 @@
 									{formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
-							{#if openSentEmails[historyKey]}
+							{#if historyOpen}
 								<IconChevronUp class="text-surface-600-400 h-4 w-4 flex-shrink-0" />
 							{:else}
 								<IconChevronDown class="text-surface-600-400 h-4 w-4 flex-shrink-0" />
 							{/if}
 						</button>
-						{#if openSentEmails[historyKey]}
+						{#if historyOpen}
 							<div
+								id={historyPanelId}
 								class="border-surface-200-800/60 max-w-full min-w-0 space-y-3 border-t px-4 py-3 text-sm"
 								transition:slide
 							>
@@ -912,11 +926,14 @@
 
 	{#snippet aiComposerToggle(mode, email, sizeClass)}
 		{@const immediate = mode === 'immediate'}
-		{@const open = immediate ? immediateAiOpen : email.aiComposerOpen}
+		{@const open = Boolean(immediate ? immediateAiOpen : email?.aiComposerOpen)}
+		{@const drawerId = getAiComposerPanelId(mode, email)}
 		{#if showAiComposer}
 			<button
 				type="button"
 				class={`btn ${sizeClass}flex min-h-11 items-center gap-2 ${open ? 'preset-outlined-error-500' : 'preset-tonal-primary'}`}
+				aria-expanded={open}
+				aria-controls={open ? drawerId : undefined}
 				onclick={() => setAiComposerOpen(immediate, email, !open)}
 				disabled={immediate ? immediateAiLoading : email.aiLoading}
 			>
@@ -928,12 +945,14 @@
 
 	{#snippet aiComposerDrawer(mode, email, promptId, labelText, placeholder, wrapperClass)}
 		{@const immediate = mode === 'immediate'}
-		{@const open = immediate ? immediateAiOpen : email.aiComposerOpen}
+		{@const open = Boolean(immediate ? immediateAiOpen : email?.aiComposerOpen)}
+		{@const drawerId = getAiComposerPanelId(mode, email)}
 		{@const prompt = immediate ? immediateAiPrompt : email.aiPrompt}
 		{@const loading = immediate ? immediateAiLoading : email.aiLoading}
 		{@const error = immediate ? immediateAiError : email.aiError}
 		{#if showAiComposer && open}
 			<div
+				id={drawerId}
 				class={`border-primary-600-400/30 bg-primary-600-400/10 ${wrapperClass}space-y-3 border p-4`}
 				transition:slide
 			>
@@ -1207,16 +1226,16 @@
 					''
 				)}
 
-				<div class="space-y-2">
-					<span
-						class="text-surface-600-400 block text-[11px] font-semibold tracking-wide uppercase"
+				<fieldset class="m-0 min-w-0 space-y-2 border-0 p-0">
+					<legend
+						class="text-surface-600-400 mb-2 block p-0 text-[11px] font-semibold tracking-wide uppercase"
 					>
 						Target Statuses
-					</span>
+					</legend>
 					<div class="flex flex-wrap gap-2">
 						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500 text-surface-950 border-success-500' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-primary-500 text-surface-950 border-primary-500' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500 text-surface-950 border-warning-500' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-300 text-surface-950 border-surface-300' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500 text-surface-950 border-error-500' }] as status (status.value)}
 							<label
-								class="flex min-h-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition-colors select-none
+								class="has-[:focus-visible]:outline-surface-950 dark:has-[:focus-visible]:outline-primary-500 flex min-h-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition-colors select-none has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2
 								{targetStatuses.includes(status.value)
 									? status.activeColor
 									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
@@ -1238,10 +1257,12 @@
 							</label>
 						{/each}
 					</div>
-				</div>
+				</fieldset>
 
 				{#if !targetVolunteerCount}
 					<div
+						role="status"
+						aria-live="polite"
 						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-3 border p-3 text-xs"
 					>
 						<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />

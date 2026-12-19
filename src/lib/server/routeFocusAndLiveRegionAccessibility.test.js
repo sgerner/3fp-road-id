@@ -5216,3 +5216,238 @@ test('GroupSiteBlockEditor preserves section button focus outlines, renders desk
 		await page.close();
 	}
 });
+
+test('CommunicationsStep status pills and Toggle switch keep 2px solid focus outlines across modes and wire disclosure and live-region ARIA', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const baseProps = {
+			showImmediateEmailOption: true,
+			showScheduledEmailsSection: true,
+			showCustomQuestionsSection: false,
+			showSentHistory: true,
+			showAiComposer: true,
+			volunteerCounts: {
+				total: 5,
+				approved: 5,
+				pending: 0,
+				waitlisted: 0,
+				checkedIn: 0,
+				declined: 0
+			},
+			eventDetails: { title: 'Spring Bike Valet', timezone: 'America/Phoenix' },
+			eventEmails: [
+				{
+					id: 'sched:1/a',
+					emailType: 'reminder',
+					subject: 'Reminder',
+					body: 'See you soon',
+					sendOffsetMinutes: 1440,
+					requireConfirmation: false,
+					aiComposerOpen: false
+				},
+				{
+					id: 'sent:2026-06-01/update',
+					emailType: 'immediate',
+					subject: 'Check-in update',
+					body: 'Meet at the tent.',
+					lastSentAt: '2026-06-01T15:00:00.000Z'
+				}
+			]
+		};
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/communications-step',
+					data: {},
+					componentProps
+				});
+			},
+			{ componentProps: baseProps }
+		);
+
+		// 1. Focus outlines on Target Statuses pill <label> and <Toggle> track <span> in dark, light, and forced-colors modes
+		await page.addStyleTag({
+			content: '*, *::before, *::after { transition: none !important; }'
+		});
+		const focusChecks = [
+			{
+				label: 'Target Statuses approved pill',
+				inputSelector: 'fieldset input[type="checkbox"][value="approved"]',
+				targetKind: 'label'
+			},
+			{
+				label: 'Toggle switch track',
+				inputSelector: 'input[role="switch"][name="email-confirm-toggle-sched:1/a"]',
+				targetKind: 'track'
+			}
+		];
+
+		for (const check of focusChecks) {
+			for (const mode of [
+				{
+					name: 'dark',
+					themeClass: 'dark',
+					forcedColors: /** @type {'none' | 'active'} */ ('none')
+				},
+				{ name: 'light', themeClass: '', forcedColors: /** @type {'none' | 'active'} */ ('none') },
+				{
+					name: 'forced-colors',
+					themeClass: 'dark',
+					forcedColors: /** @type {'none' | 'active'} */ ('active')
+				}
+			]) {
+				await page.evaluate((cls) => {
+					document.documentElement.className = cls;
+				}, mode.themeClass);
+				await page.emulateMedia({ forcedColors: mode.forcedColors });
+				await tabIntoControl(page, check.inputSelector);
+
+				const metrics = await page.evaluate(
+					({ inputSelector, targetKind }) => {
+						const input = document.querySelector(inputSelector);
+						if (!(input instanceof HTMLInputElement)) return null;
+						const visualTarget =
+							targetKind === 'label'
+								? input.closest('label')
+								: (input.parentElement?.querySelector('span[aria-hidden="true"]') ?? null);
+						if (!(visualTarget instanceof HTMLElement)) return null;
+						const style = getComputedStyle(visualTarget);
+						/** @param {string} value */
+						const resolveOutlineColor = (value) => {
+							const probe = document.createElement('span');
+							probe.style.outlineColor = value;
+							document.body.appendChild(probe);
+							const resolved = getComputedStyle(probe).outlineColor;
+							probe.remove();
+							return resolved;
+						};
+						return {
+							isActive: document.activeElement === input,
+							matchesFocusVisible: input.matches(':focus-visible'),
+							outlineStyle: style.outlineStyle,
+							outlineWidth: style.outlineWidth,
+							outlineOffset: style.outlineOffset,
+							outlineColor: style.outlineColor,
+							primary500: resolveOutlineColor('var(--color-primary-500)'),
+							surface950: resolveOutlineColor('var(--color-surface-950)')
+						};
+					},
+					{ inputSelector: check.inputSelector, targetKind: check.targetKind }
+				);
+
+				assert.ok(metrics, `Expected focus metrics for ${check.label} (${mode.name})`);
+				assert.equal(metrics.isActive, true, `Expected Tab focus on ${check.label} (${mode.name})`);
+				assert.equal(
+					metrics.matchesFocusVisible,
+					true,
+					`Expected :focus-visible on ${check.label} (${mode.name})`
+				);
+				assert.equal(
+					metrics.outlineStyle,
+					'solid',
+					`Expected solid outline on ${check.label} (${mode.name})`
+				);
+				assert.equal(
+					metrics.outlineWidth,
+					'2px',
+					`Expected 2px outline on ${check.label} (${mode.name})`
+				);
+				assert.equal(
+					metrics.outlineOffset,
+					'2px',
+					`Expected 2px outline-offset on ${check.label} (${mode.name})`
+				);
+				if (mode.name === 'light') {
+					assert.equal(
+						metrics.outlineColor,
+						metrics.surface950,
+						`Expected high-contrast surface-950 outline in light mode on ${check.label}`
+					);
+				} else if (mode.name === 'dark') {
+					assert.equal(
+						metrics.outlineColor,
+						metrics.primary500,
+						`Expected high-contrast primary-500 outline in dark mode on ${check.label}`
+					);
+				}
+			}
+		}
+
+		await page.emulateMedia({ forcedColors: 'none' });
+
+		// 2. Immediate AI composer disclosure ARIA toggling
+		const immediateAiToggle = page.getByRole('button', { name: /Compose with AI/i }).first();
+		assert.equal(await immediateAiToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await immediateAiToggle.getAttribute('aria-controls'), null);
+		await immediateAiToggle.click();
+		const closeImmediateAiToggle = page.getByRole('button', { name: /Close composer/i }).first();
+		assert.equal(await closeImmediateAiToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await closeImmediateAiToggle.getAttribute('aria-controls'),
+			'ai-composer-drawer-immediate'
+		);
+		assert.equal(await page.locator('#ai-composer-drawer-immediate').count(), 1);
+		await closeImmediateAiToggle.click();
+		assert.equal(await immediateAiToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await immediateAiToggle.getAttribute('aria-controls'), null);
+		await page.locator('#ai-composer-drawer-immediate').waitFor({ state: 'detached' });
+
+		// 3. Sent History disclosure ARIA toggling with sanitized panel ID
+		const sentHistoryToggle = page.getByRole('button', { name: /Check-in update/i }).first();
+		assert.equal(await sentHistoryToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await sentHistoryToggle.getAttribute('aria-controls'), null);
+		await sentHistoryToggle.click();
+		assert.equal(await sentHistoryToggle.getAttribute('aria-expanded'), 'true');
+		const sentPanelId = await sentHistoryToggle.getAttribute('aria-controls');
+		assert.equal(sentPanelId, 'sent-email-history-panel-sent-2026-06-01-update');
+		assert.equal(await page.locator(`#${sentPanelId}`).count(), 1);
+		await sentHistoryToggle.click();
+		assert.equal(await sentHistoryToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await sentHistoryToggle.getAttribute('aria-controls'), null);
+		await page.locator(`#${sentPanelId}`).waitFor({ state: 'detached' });
+
+		// 4. Zero-recipient warning renders as a polite status live region only when count is 0
+		const zeroWarningLocator = page.locator(
+			'[role="status"][aria-live="polite"]:has-text("No volunteers match the selected statuses.")'
+		);
+		assert.equal(await zeroWarningLocator.count(), 0);
+		await page.locator('fieldset label', { hasText: /Approved \(5\)/ }).click();
+		assert.equal(await zeroWarningLocator.count(), 1);
+		await page.locator('fieldset label', { hasText: /Approved \(5\)/ }).click();
+		assert.equal(await zeroWarningLocator.count(), 0);
+
+		// 5. Scheduled AI composer disclosure with sanitized panel ID when expanded
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/communications-step',
+					data: {},
+					componentProps: {
+						...componentProps,
+						eventEmails: componentProps.eventEmails.map((email) =>
+							email.id === 'sched:1/a' ? { ...email, aiComposerOpen: true } : email
+						)
+					}
+				});
+			},
+			{ componentProps: baseProps }
+		);
+		const scheduledAiToggle = page.getByRole('button', { name: /Close composer/i }).first();
+		assert.equal(await scheduledAiToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await scheduledAiToggle.getAttribute('aria-controls'),
+			'ai-composer-drawer-scheduled-sched-1-a'
+		);
+		assert.equal(await page.locator('#ai-composer-drawer-scheduled-sched-1-a').count(), 1);
+	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
