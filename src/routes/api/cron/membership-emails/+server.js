@@ -1,3 +1,4 @@
+import { readCronSecret } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
 import * as env from '$app/env/private';
 import { getCronSecretVerifier } from '#lib/server/activities';
@@ -7,11 +8,7 @@ import { timingSafeStringEqual } from '#lib/server/security';
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' };
 
 async function enforceCronSecret(request) {
-	const headerSecret =
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-vercel-secret') ||
-		'';
+	const headerSecret = readCronSecret(request, 'membership_emails');
 	if (!headerSecret) {
 		return json({ error: 'Unauthorized cron request' }, { status: 401, headers: NO_STORE_HEADERS });
 	}

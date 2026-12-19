@@ -1,14 +1,10 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { getGroupNewsServiceClient, processQueuedGroupUpdateEmails } from '#lib/server/groupNews';
 
 export async function POST(event) {
-	const providedSecret =
-		event.request.headers.get('x-cron-secret') ||
-		event.request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		'';
-	const verified = await getCronSecretVerifier('group_update_emails', providedSecret);
+	const verified = await verifyCronRequest(event.request, 'group_update_emails');
 	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = getGroupNewsServiceClient();

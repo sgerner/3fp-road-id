@@ -1,5 +1,5 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { importWeeklyRidesFeed } from '#lib/server/weeklyrides-imports';
 import { importBtwPhxCalendar } from '#lib/server/btwphx-imports';
@@ -14,17 +14,6 @@ const SOURCE_ALIASES = new Map([
 	['meetup-road-cycling', 'meetup-road-cycling'],
 	['meetup_road_cycling', 'meetup-road-cycling']
 ]);
-
-async function enforceCronSecret(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-secret');
-
-	const verified = await getCronSecretVerifier('rides_import_weeklyrides', providedSecret || '');
-	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
-	return null;
-}
 
 function parsePositiveInteger(value, fallback) {
 	const parsed = Number.parseInt(String(value ?? '').trim(), 10);
@@ -51,8 +40,8 @@ function parseRequest(query) {
 }
 
 async function handleMaintenance(event) {
-	const unauthorized = await enforceCronSecret(event.request);
-	if (unauthorized) return unauthorized;
+	const verified = await verifyCronRequest(event.request, 'rides_import_weeklyrides');
+	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = createServiceSupabaseClient();
 	if (!supabase) return json({ error: 'Ride maintenance is not configured.' }, { status: 500 });

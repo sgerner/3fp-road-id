@@ -1,5 +1,5 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { getGroupSocialPostById, updateGroupSocialPost } from '#lib/server/social/db';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
@@ -9,16 +9,6 @@ export const config = { maxDuration: 60 };
 /**
  * @param {any} request
  */
-async function verifyCronRequest(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-secret') ||
-		'';
-	if (!providedSecret) return false;
-	return getCronSecretVerifier('social_publish', providedSecret);
-}
-
 /**
  * @param {any} value
  * @param {any} [maxLength]
@@ -161,7 +151,7 @@ async function handleCron(event) {
 		method: event.request.method,
 		batch: requestedBatch
 	});
-	const authorized = await verifyCronRequest(event.request);
+	const authorized = await verifyCronRequest(event.request, 'social_publish');
 	if (!authorized) {
 		console.warn('social_publish_cron_unauthorized');
 		return json({ error: 'Unauthorized cron request' }, { status: 401 });

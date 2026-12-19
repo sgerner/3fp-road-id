@@ -1,17 +1,7 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { syncAllBankTransactions } from '#lib/server/groupAccounting';
-
-async function isAuthorized(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-cron-secret') ||
-		'';
-	if (!providedSecret) return false;
-	return getCronSecretVerifier('group_accounting_sync', providedSecret);
-}
 
 async function syncGroup(serviceSupabase, group) {
 	try {
@@ -33,7 +23,9 @@ async function syncGroup(serviceSupabase, group) {
 }
 
 export async function POST({ request }) {
-	if (!(await isAuthorized(request))) return json({ error: 'Unauthorized' }, { status: 401 });
+	if (!(await verifyCronRequest(request, 'group_accounting_sync'))) {
+		return json({ error: 'Unauthorized' }, { status: 401 });
+	}
 	const serviceSupabase = createServiceSupabaseClient();
 	if (!serviceSupabase) return json({ error: 'Service role is not configured.' }, { status: 500 });
 

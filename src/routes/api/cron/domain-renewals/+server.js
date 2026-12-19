@@ -1,3 +1,4 @@
+import { readCronSecret } from '#lib/server/cronAuth';
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import * as env from '$app/env/private';
@@ -14,11 +15,7 @@ function cleanText(value) {
 }
 
 async function isAuthorized(request) {
-	const providedSecret =
-		cleanText(request.headers.get('authorization')).replace(/^Bearer\s+/i, '') ||
-		cleanText(request.headers.get('x-cron-secret')) ||
-		cleanText(request.headers.get('x-vercel-cron-secret')) ||
-		'';
+	const providedSecret = readCronSecret(request, 'domain_renewals');
 	if (!providedSecret) return false;
 
 	const expectedEnv =

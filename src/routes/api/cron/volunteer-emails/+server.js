@@ -1,3 +1,4 @@
+import { readCronSecret } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
 import * as env from '$app/env/private';
 import { getCronSecretVerifier } from '#lib/server/activities';
@@ -31,11 +32,7 @@ const ONE_DAY_MS = 24 * ONE_HOUR_MS;
  * @param {any} request
  */
 async function enforceCronSecret(request) {
-	const headerSecret =
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-vercel-secret') ||
-		'';
+	const headerSecret = readCronSecret(request, 'volunteer_emails');
 	if (!headerSecret) {
 		return json({ error: 'Unauthorized cron request' }, { status: 401 });
 	}
