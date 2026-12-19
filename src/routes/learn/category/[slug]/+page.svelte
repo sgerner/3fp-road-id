@@ -9,10 +9,10 @@
 	import {
 		buildLearnCardExcerpt,
 		groupCategoryLearnArticles,
-		isStaticLearnCatalogFallbackId
+		isStaticLearnCatalogFallbackId,
+		resolveLearnCardHref
 	} from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { isSafeInternalPath } from '#lib/security/navigation';
 	import {
 		reassignAndOrderLearnArticles,
 		reorderListItem,
@@ -205,21 +205,6 @@
 		const resolved = resolveCategorySubcategoryParam(nextSubcategory, subcategories);
 		activeSubcategory = resolved;
 		syncCategoryQueryUrl(searchQuery, resolved);
-	}
-
-	/**
-	 * @param {any} article
-	 */
-	function resolveArticleCardHref(article) {
-		if (
-			hasSearchFilter &&
-			serverSearchResults !== null &&
-			typeof article?.matched_href === 'string' &&
-			isSafeInternalPath(article.matched_href)
-		) {
-			return article.matched_href;
-		}
-		return `/learn/${article.slug}`;
 	}
 
 	/**
@@ -676,7 +661,7 @@
 		class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-primary-500 hover:text-surface-950 relative flex h-full flex-col justify-between border-2 transition"
 	>
 		<a
-			href={resolveArticleCardHref(article)}
+			href={resolveLearnCardHref(article, hasSearchFilter && serverSearchResults !== null)}
 			class="focus-visible:outline-primary-500 flex flex-1 flex-col justify-between hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 		>
 			{#if article.cover_image_url && !failedCardCoverUrls.has(article.cover_image_url)}

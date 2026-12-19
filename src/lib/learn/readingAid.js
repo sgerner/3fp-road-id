@@ -1,3 +1,5 @@
+import { isSafeInternalPath } from '../security/navigation.js';
+
 export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
 export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
 
@@ -388,6 +390,12 @@ export function generateLearnReadingAid({ title = '', summary = '', markdown = '
 		keyTakeaways: Array.from(new Set(keyTakeaways)).slice(0, 4),
 		estimatedReadMinutes: estimateReadMinutes(markdown)
 	};
+}
+
+export function resolveLearnCardHref(article, useSearchMatch) {
+	return useSearchMatch && isSafeInternalPath(article.matched_href)
+		? article.matched_href
+		: `/learn/${article.slug}`;
 }
 
 export function buildLearnCardExcerpt(article = {}, maxLength = 220) {
