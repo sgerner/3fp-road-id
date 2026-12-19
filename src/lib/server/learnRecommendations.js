@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import {
 	buildSafePassingLawsCatalogEntry,
@@ -61,11 +62,6 @@ const ARTICLE_CANDIDATE_SELECT =
 const GLOBAL_RECENCY_LIMIT = 300;
 const ARTICLE_FETCH_PAGE_SIZE = 1000;
 const CHUNK_QUERY_BATCH_SIZE = 150;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function clamp(value, min, max) {
 	return Math.max(min, Math.min(max, value));

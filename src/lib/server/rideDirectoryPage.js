@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { toEventDateKey } from '../calendar/monthGrid.js';
 import { isValidLatLng } from '../map/leaflet.js';
 import { getCustomRideImages, hasCustomRideImage } from '../rides/media.js';
@@ -102,14 +103,6 @@ function mapMaterializedViewRowToActivity(row) {
 		discipline_links: ridingDisciplines.map((discipline) => ({ discipline })),
 		upcoming_occurrences: upcomingOccurrences
 	};
-}
-
-/**
- * @param {any} value
- */
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
 }
 
 /**

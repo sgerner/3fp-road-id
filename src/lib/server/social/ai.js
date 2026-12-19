@@ -1,3 +1,4 @@
+import { cleanText } from '#lib/server/text.js';
 import {
 	getAiConfigurationError,
 	isAiModelConfigured,
@@ -21,13 +22,6 @@ const COMMENT_REPLY_SCHEMA = {
 		reply: { type: 'string' }
 	}
 };
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
 
 function safeParseJson(text) {
 	if (!text) return null;

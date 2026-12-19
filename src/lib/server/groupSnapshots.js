@@ -1,3 +1,4 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { error, redirect } from '@sveltejs/kit';
 import { groupGroupAssetsByBucket } from '#lib/groups/assets.js';
 import { deriveFallbackProfileSelections } from '#lib/groups/taxonomyClassifier.js';
@@ -50,11 +51,6 @@ const GROUP_SNAPSHOT_CACHE = new Map();
 
 /** @type {{ expiresAt: number, promise: Promise<any> } | null} */
 let taxonomyCacheEntry = null;
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function normalizeGroupSlug(value) {
 	return cleanText(value).toLowerCase();

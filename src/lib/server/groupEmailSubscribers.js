@@ -1,3 +1,4 @@
+import { escapeHtml } from '#lib/markdown.js';
 import { DEFAULT_BRAND_ORIGIN, normalizeEmailBrand } from '../email/branding.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -77,15 +78,6 @@ function clean(value, limit = 320) {
 
 function normalizeKey(value) {
 	return clean(value, 200).toLowerCase();
-}
-
-function escapeHtml(value = '') {
-	return String(value)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
 }
 
 function normalizeOrigin(value) {

@@ -1,13 +1,7 @@
+import { cleanText } from '#lib/server/text.js';
 import { randomBytes } from 'node:crypto';
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
 
 export function buildSocialReturnPath(groupSlug, status = 'ok', reason = null) {
 	const slug = cleanText(groupSlug, 120);

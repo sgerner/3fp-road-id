@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
@@ -19,11 +20,6 @@ const BTWPHX_PLATFORM = 'web';
 const BTWPHX_APP = 'calendar';
 const BTWPHX_DATA_URL = `https://inffuse.eventscalendar.co/api/v0.1/projects/${BTWPHX_PROJECT_ID}/data/public/events?user=${BTWPHX_USER_ID}&app=${BTWPHX_APP}`;
 const BTWPHX_LEGACY_DATA_URL = `https://inffuse.eventscalendar.co/js/v0.1/calendar/data?id=${BTWPHX_PROJECT_ID}&_referrer=${BTWPHX_REFERRER}&platform=${BTWPHX_PLATFORM}`;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function hasCoordinates(row) {
 	if (row?.start_latitude === null || row?.start_latitude === undefined) return false;

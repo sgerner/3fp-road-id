@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { error } from '@sveltejs/kit';
 import {
 	createRequestSupabaseClient,
@@ -27,11 +28,6 @@ export {
 	syncLearnArticleAssets
 };
 export const isLearnAdmin = isLearnAdminUser;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 export async function getLearnClient(cookies) {
 	const { accessToken, user } = await resolveVerifiedSession(cookies);

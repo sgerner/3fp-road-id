@@ -1,17 +1,10 @@
+import { safeTrim } from '#lib/server/text.js';
 import { fail } from '@sveltejs/kit';
 
 const CONFIRM_WINDOW_HOURS = 48;
 const CANCELLED_STATUSES = new Set(['cancelled', 'no_show', 'declined']);
 const WAITLIST_STATUSES = new Set(['waitlisted']);
 const APPROVED_STATUSES = new Set(['approved', 'confirmed', 'checked_in']);
-
-/**
- * @param {any} value
- */
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 /**
  * @param {any} value

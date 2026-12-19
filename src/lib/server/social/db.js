@@ -1,3 +1,4 @@
+import { cleanText } from '#lib/server/text.js';
 import {
 	normalizePlatforms,
 	normalizePostStatus,
@@ -7,13 +8,6 @@ import {
 	safePrompt,
 	safeTitle
 } from '#lib/server/social/types';
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
 
 function normalizeJsonObject(value, fallback = {}) {
 	if (value && typeof value === 'object' && !Array.isArray(value)) return value;

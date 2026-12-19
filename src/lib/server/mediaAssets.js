@@ -1,3 +1,4 @@
+import { cleanText } from '#lib/server/text.js';
 import { optimizeImageForStorage } from './storageImages.js';
 
 const CANONICAL_MEDIA_BUCKETS = new Set(['ride-media', 'group-social-media']);
@@ -9,13 +10,6 @@ const MIME_TYPE_TO_EXTENSION = new Map([
 	['image/webp', '.webp'],
 	['image/gif', '.gif']
 ]);
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
 
 function normalizeBucketId(bucketId) {
 	const cleaned = cleanText(bucketId);

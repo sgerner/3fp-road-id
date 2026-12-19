@@ -1,3 +1,5 @@
+import { escapeHtml } from '#lib/markdown.js';
+import { normalizePaymentEmail as normalizeEmail, cleanText } from '#lib/server/text.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as env from '$app/env/private';
 import { normalizeUsStateCode } from '#lib/geo/usStates.js';
@@ -36,15 +38,6 @@ const PRINTFUL_PAUSED_SHOPPER_MESSAGE =
 const MERCH_DB_PAGE_SIZE = 1000;
 const MERCH_DB_MAX_PAGES = 100;
 
-function escapeHtml(value) {
-	return String(value ?? '')
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}
-
 /**
  * Paginates a Supabase/PostgREST query across 1,000-row windows so aggregate
  * calculations (`refunded_cents`, `pending_refund_cents`, `refund_records`, and
@@ -75,19 +68,6 @@ async function selectAllPostgrestPages(buildPageQuery) {
 		data: null,
 		error: { message: 'Exceeded maximum pagination depth while loading merch records.' }
 	};
-}
-
-function normalizeEmail(value) {
-	if (!value || typeof value !== 'string') return '';
-	const cleaned = value.trim().toLowerCase();
-	return /^\S+@\S+\.\S+$/.test(cleaned) ? cleaned : '';
-}
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
 }
 
 /**

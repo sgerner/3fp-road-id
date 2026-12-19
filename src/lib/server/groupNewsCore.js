@@ -1,3 +1,5 @@
+import { escapeHtml } from '#lib/markdown.js';
+import { safeTrim } from '#lib/server/text.js';
 import { error } from '@sveltejs/kit';
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
 import { isGroupNewsPublished } from '#lib/server/groupNewsArchive.js';
@@ -6,20 +8,6 @@ import {
 	isMissingScopedContactColumnError,
 	mergeScopedMemberContact
 } from '#lib/server/membershipProgramAndContacts.js';
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
-
-function escapeHtml(value) {
-	return String(value ?? '')
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}
 
 function trimTrailingSlash(value) {
 	return safeTrim(value).replace(/\/+$/, '');

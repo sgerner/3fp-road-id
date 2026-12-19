@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 
 const STOP_WORDS = new Set([
@@ -231,11 +232,6 @@ const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
 	});
 
 const LEARN_EMBEDDING_DIM = 64;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function clamp(value, min, max) {
 	return Math.max(min, Math.min(max, value));

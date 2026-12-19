@@ -1,3 +1,5 @@
+import { cleanText } from '#lib/server/text.js';
+
 export const PROGRAM_CONTRIBUTION_MODES = new Set(['paid', 'donation']);
 
 export const ALLOWED_FORM_FIELD_TYPES = new Set([
@@ -16,17 +18,7 @@ export const ACTIVE_MEMBERSHIP_STATUSES = ['active', 'past_due', 'paused'];
 
 export const ACTIVE_MEMBERSHIP_STATUS_SET = new Set(ACTIVE_MEMBERSHIP_STATUSES);
 
-/**
- * @param {unknown} value
- * @param {number} [maxLength]
- * @returns {string}
- */
-export function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	if (!maxLength) return trimmed;
-	return trimmed.slice(0, maxLength);
-}
+export { cleanText };
 
 /**
  * @param {unknown} value

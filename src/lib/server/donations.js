@@ -1,3 +1,4 @@
+import { normalizePaymentEmail as normalizeEmail, cleanText } from '#lib/server/text.js';
 import { randomUUID } from 'node:crypto';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import {
@@ -27,19 +28,6 @@ import {
 } from '#lib/server/groupStripeConnection.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { timingSafeStringEqual } from '#lib/server/security';
-
-function normalizeEmail(value) {
-	if (!value || typeof value !== 'string') return '';
-	const trimmed = value.trim().toLowerCase();
-	return /^\S+@\S+\.\S+$/.test(trimmed) ? trimmed : '';
-}
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	if (!maxLength) return trimmed;
-	return trimmed.slice(0, maxLength);
-}
 
 function normalizeAmountToCents(value) {
 	const amount = Number(value);

@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import {
 	CA_PROVINCES,
 	US_STATES,
@@ -84,11 +85,6 @@ const FALLBACK_RIDE_SELECT = `
 	group:groups(id,slug,name,city,state_region,country,latitude,longitude,is_published),
 	upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
 `;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function escapeRegex(value) {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -1,12 +1,8 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import crypto from 'node:crypto';
 import * as env from '$app/env/private';
 
 export const MEMBER_UNSUBSCRIBE_TOKEN_PREFIX = 'm_';
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function resolveUnsubscribeSecret(secretOverride = '') {
 	const candidate =

@@ -1,3 +1,4 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -44,10 +45,6 @@ export const CLOUDFLARE_PROXY_CIDRS = Object.freeze([
 const customProxyBlockListCache = new Map();
 const MAX_PROXY_BLOCKLIST_CACHE = 16;
 let defaultTrustedProxyBlockList = null;
-
-function cleanText(value) {
-	return value === null || value === undefined ? '' : String(value).trim();
-}
 
 /**
  * Normalize an IPv4 or IPv6 address (including IPv4-mapped IPv6 forms) into a
