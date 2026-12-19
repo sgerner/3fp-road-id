@@ -1,5 +1,6 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { buildRideSmsReminderBody, getCronSecretVerifier } from '#lib/server/activities';
+import { buildRideSmsReminderBody } from '#lib/server/activities';
 import {
 	buildSmsUrl,
 	formatSmsDateTime,
@@ -12,14 +13,6 @@ const HORIZON_MS = 14 * 24 * 60 * 60 * 1000;
 const REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAGE_SIZE = 1000;
 const MAX_SOURCE_ROWS = 10_000;
-
-function cronSecret(request) {
-	return (
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		''
-	);
-}
 
 function one(value) {
 	return Array.isArray(value) ? value[0] || null : value || null;
@@ -81,7 +74,7 @@ async function loadPagedRows(buildQuery, label) {
 }
 
 export async function POST(event) {
-	const verified = await getCronSecretVerifier('sms_dispatch', cronSecret(event.request));
+	const verified = await verifyCronRequest(event.request, 'sms_dispatch');
 	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = getSmsServiceClient();

@@ -1,5 +1,5 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import {
 	getSignalWireConfig,
 	getSmsServiceClient,
@@ -9,14 +9,6 @@ import {
 } from '#lib/server/sms';
 
 const BATCH_LIMIT = 50;
-
-function cronSecret(request) {
-	return (
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		''
-	);
-}
 
 async function releaseRows(supabase, rows, errorMessage) {
 	const ids = rows.map((row) => row.id).filter(Boolean);
@@ -56,7 +48,7 @@ async function stillEligible(supabase, row) {
 }
 
 export async function POST(event) {
-	const verified = await getCronSecretVerifier('sms_dispatch', cronSecret(event.request));
+	const verified = await verifyCronRequest(event.request, 'sms_dispatch');
 	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = getSmsServiceClient();

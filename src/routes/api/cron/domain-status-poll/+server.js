@@ -1,5 +1,5 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import {
 	reconcileLegacyDuplicateDomainCheckoutOrders,
 	recoverStaleDomainOrders
@@ -48,16 +48,6 @@ function derivePolledStatus({ domainRow, verification, config, verifyError, conf
 /**
  * @param {any} request
  */
-async function verifyCronRequest(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-secret') ||
-		'';
-	if (!providedSecret) return false;
-	return getCronSecretVerifier('domain_status_poll', providedSecret);
-}
-
 /**
  * @param {any} serviceSupabase
  * @param {any} domainRow
@@ -143,7 +133,7 @@ async function pollDomainStatus(serviceSupabase, domainRow) {
  * @param {any} event
  */
 async function handleCron(event) {
-	const authorized = await verifyCronRequest(event.request);
+	const authorized = await verifyCronRequest(event.request, 'domain_status_poll');
 	if (!authorized) {
 		return json({ error: 'Unauthorized cron request' }, { status: 401 });
 	}

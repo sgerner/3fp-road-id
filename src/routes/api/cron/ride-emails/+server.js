@@ -1,10 +1,10 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
 import { DEFAULT_BRAND_ORIGIN } from '#lib/email/branding';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import {
 	buildRideReminderContext,
 	getActivityServiceClient,
-	getCronSecretVerifier,
 	loadRideById,
 	maintainRecurringRideOccurrences,
 	renderRideEmailTemplate
@@ -18,11 +18,7 @@ function textToHtml(text) {
 }
 
 export async function POST(event) {
-	const providedSecret =
-		event.request.headers.get('x-cron-secret') ||
-		event.request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		'';
-	const verified = await getCronSecretVerifier('ride_emails', providedSecret);
+	const verified = await verifyCronRequest(event.request, 'ride_emails');
 	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = getActivityServiceClient();

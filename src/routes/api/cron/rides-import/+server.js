@@ -1,5 +1,5 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { importWeeklyRidesFeed } from '#lib/server/weeklyrides-imports';
 import { importBtwPhxCalendar } from '#lib/server/btwphx-imports';
@@ -8,20 +8,6 @@ import {
 	reconcileImportedRideTaxonomy,
 	refreshRideDirectoryMaterializedView
 } from '#lib/server/ride-imports';
-
-async function enforceCronSecret(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-secret');
-
-	const verified = await getCronSecretVerifier('rides_import_weeklyrides', providedSecret || '');
-	if (!verified) {
-		return json({ error: 'Unauthorized cron request' }, { status: 401 });
-	}
-
-	return null;
-}
 
 function parseBoolean(value, fallback = false) {
 	const normalized = String(value || '')
@@ -73,8 +59,8 @@ function parseMaintenanceMode(query) {
 }
 
 async function handleCron(event) {
-	const unauthorized = await enforceCronSecret(event.request);
-	if (unauthorized) return unauthorized;
+	const verified = await verifyCronRequest(event.request, 'rides_import_weeklyrides');
+	if (!verified) return json({ error: 'Unauthorized cron request' }, { status: 401 });
 
 	const supabase = createServiceSupabaseClient();
 	if (!supabase) return json({ error: 'Ride import is not configured.' }, { status: 500 });

@@ -1,16 +1,6 @@
+import { verifyCronRequest } from '#lib/server/cronAuth';
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
 import { runScheduledPrintfulSync } from '#lib/server/merch';
-
-async function isAuthorized(request) {
-	const providedSecret =
-		request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-		request.headers.get('x-cron-secret') ||
-		request.headers.get('x-vercel-cron-secret') ||
-		'';
-	if (!providedSecret) return false;
-	return getCronSecretVerifier('merch_sync_printful', providedSecret);
-}
 
 /**
  * @param {Request} request
@@ -29,7 +19,7 @@ async function parseOptionalJsonBody(request) {
 }
 
 export async function POST({ request, fetch }) {
-	if (!(await isAuthorized(request))) {
+	if (!(await verifyCronRequest(request, 'merch_sync_printful'))) {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
