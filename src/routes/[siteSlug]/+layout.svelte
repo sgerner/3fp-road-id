@@ -342,8 +342,6 @@
 	let moreMenuSummaryEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
 	let mobileMenuBtnEl = $state(null);
-	/** @type {HTMLDivElement | null} */
-	let mobileMenuWrapperEl = $state(null);
 	let previousPathname = '';
 
 	$effect(() => {
@@ -390,16 +388,24 @@
 	}
 
 	/**
+	 * @returns {HTMLElement | null}
+	 */
+	function getMobileMenuElement() {
+		return typeof document !== 'undefined'
+			? document.getElementById('microsite-mobile-menu')
+			: null;
+	}
+
+	/**
 	 * @param {KeyboardEvent} event
 	 */
 	function handleDocumentKeydown(event) {
 		if (event.key !== 'Escape') return;
 		const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+		const mobileMenuEl = getMobileMenuElement();
 		if (
 			mobileMenuOpen &&
-			(!moreMenuEl?.open ||
-				mobileMenuWrapperEl?.contains(activeEl) ||
-				mobileMenuBtnEl?.contains(activeEl))
+			(!moreMenuEl?.open || mobileMenuEl?.contains(activeEl) || mobileMenuBtnEl?.contains(activeEl))
 		) {
 			closeMobileMenu(true);
 			event.preventDefault();
@@ -433,9 +439,10 @@
 		if (moreMenuEl?.open && !eventIncludesNode(event, moreMenuEl)) {
 			moreMenuEl.open = false;
 		}
+		const mobileMenuEl = getMobileMenuElement();
 		if (
 			mobileMenuOpen &&
-			!eventIncludesNode(event, mobileMenuWrapperEl) &&
+			!eventIncludesNode(event, mobileMenuEl) &&
 			!eventIncludesNode(event, mobileMenuBtnEl)
 		) {
 			mobileMenuOpen = false;
@@ -708,7 +715,7 @@
 			</div>
 
 			{#if hasMobileMenu && mobileMenuOpen}
-				<div bind:this={mobileMenuWrapperEl} class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
+				<div class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
 					<BreadcrumbNav
 						id="microsite-mobile-menu"
 						ariaLabel="Primary"
