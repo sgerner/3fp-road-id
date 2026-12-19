@@ -2,7 +2,7 @@
 
 ## Git and pull requests
 
-- Never commit, push, create a branch, open a pull request, merge, or alter git history unless the user explicitly asks. An ordinary request to implement or fix something authorizes code edits only; leave changes uncommitted and unpushed for review.
+- Never commit, push, open a pull request, merge, or alter git history unless the user explicitly asks. Leave changes uncommitted and unpushed for review.
 - `main` is protected by the "Protect main with CI" ruleset (no bypass). Changes reach it only through an up-to-date pull request whose `verify`, `build`, and `tests` checks pass, so a requested commit or push means a pull request.
 - To ship: create a short-lived branch before committing (keeps local `main` equal to `origin/main`), keep each pull request to one concern, open it, wait for CI, and squash-merge only when the user asks.
 - `gh pr edit` fails in this repo (deprecated Projects GraphQL field). Update a description with `gh api -X PATCH repos/sgerner/3fp-road-id/pulls/<number> -F body=@<file>`.
