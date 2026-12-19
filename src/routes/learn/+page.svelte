@@ -5,9 +5,8 @@
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import { buildLearnCardExcerpt } from '#lib/learn/readingAid';
+	import { buildLearnCardExcerpt, resolveLearnCardHref } from '#lib/learn/readingAid';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { applyLearnUrlState, parseLearnUrlState } from '#lib/url/directoryUrlState';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
@@ -249,18 +248,6 @@
 			window.removeEventListener('popstate', handlePopState);
 		};
 	});
-
-	function resolveArticleCardHref(article) {
-		if (
-			hasActiveSearch &&
-			serverResults !== null &&
-			typeof article?.matched_href === 'string' &&
-			isSafeInternalPath(article.matched_href)
-		) {
-			return article.matched_href;
-		}
-		return `/learn/${article.slug}`;
-	}
 
 	const hasActiveSearch = $derived(Boolean(search.trim()));
 	const activeCategoryPair = $derived(
@@ -599,7 +586,7 @@
 						Boolean(article.cover_image_url) && !failedCardCoverUrls.has(article.cover_image_url)}
 					<a
 						class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 flex h-full min-w-0 flex-col justify-between border-r-2 border-b-2 transition hover:no-underline"
-						href={resolveArticleCardHref(article)}
+						href={resolveLearnCardHref(article, hasActiveSearch && serverResults !== null)}
 					>
 						{#if showCardCover}
 							<div

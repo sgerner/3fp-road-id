@@ -5,7 +5,8 @@ import path from 'node:path';
 import {
 	buildLearnCardExcerpt,
 	generateLearnReadingAid,
-	isGenericLearnPlaceholder
+	isGenericLearnPlaceholder,
+	resolveLearnCardHref
 } from '#lib/learn/readingAid.js';
 import * as learnCatalogModule from '#lib/server/learnCatalog.js';
 import {
@@ -31,6 +32,20 @@ import {
 	SAFETY_REPORT_SOURCE_PATH
 } from '#lib/server/learnCatalog.js';
 import { inferLearnArticleSearchSignals } from '#lib/server/learnDiscovery.js';
+
+test('Learn cards only use safe section links from active search results', () => {
+	const article = { slug: 'guide', matched_href: '/learn/guide?q=ride#safety' };
+	assert.equal(resolveLearnCardHref(article, true), article.matched_href);
+	assert.equal(resolveLearnCardHref(article, false), '/learn/guide');
+	for (const matched_href of [
+		undefined,
+		'//example.org',
+		'/%2Fexample.org',
+		'https://example.org'
+	]) {
+		assert.equal(resolveLearnCardHref({ ...article, matched_href }, true), '/learn/guide');
+	}
+});
 
 function walkWikiFiles(dir) {
 	const entries = fs.readdirSync(dir, { withFileTypes: true });

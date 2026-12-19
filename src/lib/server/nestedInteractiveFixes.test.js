@@ -16,11 +16,10 @@ async function loadCompiledServerComponent(relativePath) {
 		filename: fullPath,
 		generate: 'server'
 	});
-	// Rewrite bare 'svelte/internal/server' import to an absolute file URL so data: module imports resolve cleanly.
-	const svelteServerUrl = import.meta.resolve('svelte/internal/server');
-	const code = compiled.js.code.replaceAll(
-		"'svelte/internal/server'",
-		JSON.stringify(svelteServerUrl)
+	// Data URLs need absolute imports for both Svelte and shared application helpers.
+	const code = compiled.js.code.replace(
+		/from '((?:svelte|#lib)\/[^']+)'/g,
+		(_, specifier) => `from '${import.meta.resolve(specifier)}'`
 	);
 	const dataUrl = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`;
 	const mod = await import(dataUrl);
@@ -72,6 +71,29 @@ test('AutoLinkText default mode renders Markdown links and bare URLs as <a> elem
 			{ href: 'https://www.example.org', text: 'www.example.org' }
 		]
 	);
+});
+
+test('AutoLinkText leaves unsafe destinations as text and preserves safe links', async () => {
+	const AutoLinkText = await loadCompiledServerComponent(
+		'src/lib/components/ui/AutoLinkText.svelte'
+	);
+	const rejected =
+		'[Invalid](/\\host) [Other](//host) [Login](https://user@host) https://user@host';
+	const { body } = render(AutoLinkText, {
+		props: {
+			text: `${rejected} WWW.example.org! [Menu](/café?q=tea%20time) [Email](mailto:test@example.org) [Call](tel:123)`
+		}
+	});
+	const doc = parseDocument(body);
+	assert.ok(getTextContent(doc).includes(rejected));
+	assert.deepEqual(
+		findElements(doc, (el) => el.name === 'a').map((a) => a.attribs.href),
+		['https://WWW.example.org', '/caf%C3%A9?q=tea%20time', 'mailto:test@example.org', 'tel:123']
+	);
+	const invalidBase = render(AutoLinkText, {
+		props: { text: '[Join](/join)', basePath: '//host' }
+	});
+	assert.doesNotMatch(invalidBase.body, /<a /);
 });
 
 test('AutoLinkText plainText mode formats Markdown links and bare URLs as non-interactive spans without <a> tags', async () => {
