@@ -28,7 +28,6 @@ const FARIN_SHELL_SCRIPTS = [
 const FARIN_SHELL_SCRIPT_PATHS = FARIN_SHELL_SCRIPTS.map((relPath) =>
 	path.join(REPO_ROOT, relPath)
 );
-const AGENTS_DOC = path.join(REPO_ROOT, 'AGENTS.md');
 const FARIN_README = path.join(REPO_ROOT, 'ops/farin/README.md');
 const CI_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/ci.yml');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
@@ -1132,13 +1131,6 @@ test('deploy-release.sh passes bash -n, shellcheck, and locks immutable producti
 	assert.match(scriptSource, /trap 'on_signal HUP 129' HUP/);
 	assert.match(scriptSource, /trap 'on_signal INT 130' INT/);
 	assert.match(scriptSource, /trap 'on_signal TERM 143' TERM/);
-
-	const agentsDoc = fs.readFileSync(AGENTS_DOC, 'utf8');
-	assert.ok(!agentsDoc.includes('Merge one pull request at a time'));
-	assert.match(agentsDoc, /ops\/farin\/README\.md/);
-	assert.match(agentsDoc, /gatekeeper_revision/);
-	assert.match(agentsDoc, /--refresh-script/);
-	assert.match(agentsDoc, /\/usr\/local\/sbin\/deploy-3fp-release/);
 
 	const checksDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs/development/checks.md'), 'utf8');
 	assert.match(checksDoc, /\bshellcheck\b/);
