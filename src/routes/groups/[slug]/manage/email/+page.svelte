@@ -923,7 +923,7 @@
 		<section aria-label="Email setup" class="card preset-tonal-surface grid min-w-0 gap-3 p-3">
 			<div class="flex min-w-0 flex-wrap items-center gap-2">
 				<div
-					class="border-surface-500 bg-surface-950/70 focus-within:border-primary-500 flex max-w-full min-w-0 flex-1 basis-52 items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:basis-64 sm:px-3"
+					class="email-subject-field border-surface-500 bg-surface-950/70 focus-within:border-primary-500 flex max-w-full min-w-0 flex-1 basis-52 items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:basis-64 sm:px-3"
 				>
 					<label
 						for="email-subject-input"
@@ -934,7 +934,7 @@
 					<span class="bg-surface-700 h-4 w-px shrink-0" aria-hidden="true"></span>
 					<input
 						id="email-subject-input"
-						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm focus:ring-0"
+						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm focus:ring-0 focus:outline-none"
 						bind:value={draft.subject}
 						maxlength="300"
 						placeholder="A useful reason to open"
@@ -1072,7 +1072,9 @@
 						<ManageActionRow class="mt-2">
 							{#each audienceOptions as option, optionIndex}
 								<label
-									class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
+									class="email-audience-pill btn btn-sm cursor-pointer {draft.audienceStatuses.includes(
+										option.id
+									)
 										? 'preset-filled-primary-500'
 										: 'preset-tonal-surface'}"
 								>
@@ -1087,7 +1089,7 @@
 								</label>
 							{/each}
 							<label
-								class="btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
+								class="email-audience-pill btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
 									? 'preset-filled-primary-500'
 									: 'preset-tonal-surface'}"
 							>
@@ -1786,3 +1788,11 @@
 		</LandmarkAside>
 	</TabPanelShell>
 </div>
+
+<style>
+	.email-subject-field:has(:focus-visible),
+	.email-audience-pill:has(:focus-visible) {
+		outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+		outline-offset: 2px;
+	}
+</style>
