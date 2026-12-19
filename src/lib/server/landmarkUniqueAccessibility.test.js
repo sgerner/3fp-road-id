@@ -558,7 +558,7 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 	assert.doesNotMatch(micrositeLayoutMarkup, /<div\b[^>]*class="[^"]*\bmicrosite-mobile-menu\b/);
 	assert.match(
 		micrositeLayoutMarkup,
-		/<div\s+class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">\s*<BreadcrumbNav[\s\S]*?\bariaLabel="Primary"[\s\S]*?\bclass="microsite-mobile-menu space-y-1 rounded-2xl p-2\.5"/
+		/<div\b[^>]*\sclass="mx-auto max-w-7xl px-4 pb-4 lg:hidden"[^>]*>\s*<BreadcrumbNav\b[^>]*\sariaLabel="Primary"[^>]*\sclass="microsite-mobile-menu space-y-1 rounded-2xl p-2\.5"/
 	);
 	const micrositeUpdatesMarkup = stripNonMarkupBlocks(
 		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/updates/+page.svelte'), 'utf8')

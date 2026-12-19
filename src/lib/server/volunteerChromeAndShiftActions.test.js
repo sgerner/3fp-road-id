@@ -911,6 +911,7 @@ test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStat
 		showImmediateEmailOption: true,
 		showScheduledEmailsSection: true,
 		showCustomQuestionsSection: false,
+		showSentHistory: true,
 		showAiComposer: true,
 		volunteerCounts: {
 			total: 5,
@@ -928,6 +929,13 @@ test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStat
 				subject: 'Reminder',
 				body: 'See you soon',
 				sendOffsetMinutes: -1440
+			},
+			{
+				id: 'sent:2026-06-01',
+				emailType: 'immediate',
+				subject: 'Check-in update',
+				body: 'Meet at the tent.',
+				lastSentAt: '2026-06-01T15:00:00.000Z'
 			}
 		]
 	});
@@ -940,6 +948,97 @@ test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStat
 		commsLiveRegions.length,
 		1,
 		'Expected CommunicationsStep to pre-mount exactly one polite LiveStatusRegion'
+	);
+	const targetStatusFieldsets = findTags(
+		commsDoc,
+		(el) =>
+			el.name === 'fieldset' &&
+			findTags(el, (child) => child.name === 'legend' && /Target Statuses/.test(getText(child)))
+				.length === 1
+	);
+	assert.equal(
+		targetStatusFieldsets.length,
+		1,
+		'Expected Target Statuses pills to be grouped in a <fieldset> with <legend>Target Statuses</legend>'
+	);
+	const statusPillLabels = findTags(
+		targetStatusFieldsets[0],
+		(el) => el.name === 'label' && findTags(el, (child) => child.name === 'input').length === 1
+	);
+	assert.equal(statusPillLabels.length, 5, 'Expected 5 Target Statuses pill labels');
+	for (const pillLabel of statusPillLabels) {
+		const cls = pillLabel.attribs.class || '';
+		assert.match(cls, /\bhas-\[:focus-visible\]:outline-2\b/);
+		assert.match(cls, /\bhas-\[:focus-visible\]:outline-offset-2\b/);
+	}
+	const aiComposerToggles = findTags(
+		commsDoc,
+		(el) => el.name === 'button' && /Compose with AI/.test(getText(el))
+	);
+	assert.equal(
+		aiComposerToggles.length,
+		2,
+		'Expected immediate and scheduled AI composer disclosure buttons'
+	);
+	for (const toggle of aiComposerToggles) {
+		assert.equal(toggle.attribs['aria-expanded'], 'false');
+		assert.equal(
+			toggle.attribs['aria-controls'],
+			undefined,
+			'Collapsed AI composer toggle must not emit aria-controls for an unmounted panel'
+		);
+	}
+	const sentHistoryToggles = findTags(
+		commsDoc,
+		(el) => el.name === 'button' && /Check-in update/.test(getText(el))
+	);
+	assert.equal(sentHistoryToggles.length, 1, 'Expected Sent History disclosure button');
+	assert.equal(sentHistoryToggles[0].attribs['aria-expanded'], 'false');
+	assert.equal(
+		sentHistoryToggles[0].attribs['aria-controls'],
+		undefined,
+		'Collapsed Sent History toggle must not emit aria-controls for an unmounted panel'
+	);
+	const toggleTracks = findTags(
+		commsDoc,
+		(el) =>
+			el.name === 'span' &&
+			el.attribs['aria-hidden'] === 'true' &&
+			/\bpeer-focus-visible:outline-2\b/.test(el.attribs.class || '') &&
+			/\bpeer-focus-visible:outline-offset-2\b/.test(el.attribs.class || '')
+	);
+	assert.ok(
+		toggleTracks.length >= 1,
+		'Expected Toggle switch track to include peer-focus-visible:outline-2 and peer-focus-visible:outline-offset-2'
+	);
+	const { body: zeroRecipientCommsBody } = renderComponent(CommunicationsStep, {
+		showImmediateEmailOption: true,
+		showScheduledEmailsSection: false,
+		showCustomQuestionsSection: false,
+		showAiComposer: false,
+		volunteerCounts: {
+			total: 0,
+			approved: 0,
+			pending: 0,
+			waitlisted: 0,
+			checkedIn: 0,
+			declined: 0
+		},
+		eventDetails: { title: 'Tempe Bike Valet', timezone: 'America/Phoenix' },
+		eventEmails: []
+	});
+	const zeroRecipientDoc = parseDocument(zeroRecipientCommsBody);
+	const zeroRecipientWarnings = findTags(
+		zeroRecipientDoc,
+		(el) =>
+			el.attribs.role === 'status' &&
+			el.attribs['aria-live'] === 'polite' &&
+			/No volunteers match the selected statuses/.test(getText(el))
+	);
+	assert.equal(
+		zeroRecipientWarnings.length,
+		1,
+		'Expected zero-recipient warning to expose role="status" and aria-live="polite" when no volunteers match'
 	);
 	const mergeTagToggles = findTags(
 		commsDoc,
@@ -974,6 +1073,10 @@ test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStat
 	);
 	assert.match(commsSource, /aria-controls=\{previewOpen \? previewPanelId : undefined\}/);
 	assert.match(commsSource, /\{#if previewOpen\}\s*<div\s+id=\{previewPanelId\}/);
+	assert.match(commsSource, /aria-controls=\{open \? drawerId : undefined\}/);
+	assert.match(commsSource, /\{#if showAiComposer && open\}\s*<div\s+id=\{drawerId\}/);
+	assert.match(commsSource, /aria-controls=\{historyOpen \? historyPanelId : undefined\}/);
+	assert.match(commsSource, /\{#if historyOpen\}\s*<div\s+id=\{historyPanelId\}/);
 
 	// 3. /volunteer/[slug] SSR checks
 	mockPageState.url = new URL('https://3fp.org/volunteer/spring-bike-valet');
