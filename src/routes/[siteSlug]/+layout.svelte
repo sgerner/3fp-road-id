@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import {
 		buildAbsoluteUrl,
@@ -336,12 +336,111 @@
 
 	/** @type {any} */
 	let mobileMenuOpen = $state(false);
+	/** @type {HTMLDetailsElement | null} */
+	let moreMenuEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let moreMenuSummaryEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobileMenuBtnEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let mobileMenuWrapperEl = $state(null);
+	let previousPathname = '';
 
 	$effect(() => {
 		if (!hasMobileMenu && mobileMenuOpen) {
 			mobileMenuOpen = false;
 		}
 	});
+
+	$effect(() => {
+		const pathname = currentPathname;
+		if (previousPathname && previousPathname !== pathname) {
+			mobileMenuOpen = false;
+			untrack(() => {
+				if (moreMenuEl?.open) {
+					moreMenuEl.open = false;
+				}
+			});
+		}
+		previousPathname = pathname;
+	});
+
+	/**
+	 * @param {boolean} [restoreFocus]
+	 */
+	function closeMoreMenu(restoreFocus = false) {
+		if (!moreMenuEl?.open) return false;
+		moreMenuEl.open = false;
+		if (restoreFocus) {
+			moreMenuSummaryEl?.focus();
+		}
+		return true;
+	}
+
+	/**
+	 * @param {boolean} [restoreFocus]
+	 */
+	function closeMobileMenu(restoreFocus = false) {
+		if (!mobileMenuOpen) return false;
+		mobileMenuOpen = false;
+		if (restoreFocus) {
+			mobileMenuBtnEl?.focus();
+		}
+		return true;
+	}
+
+	/**
+	 * @param {KeyboardEvent} event
+	 */
+	function handleDocumentKeydown(event) {
+		if (event.key !== 'Escape') return;
+		const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+		if (
+			mobileMenuOpen &&
+			(!moreMenuEl?.open ||
+				mobileMenuWrapperEl?.contains(activeEl) ||
+				mobileMenuBtnEl?.contains(activeEl))
+		) {
+			closeMobileMenu(true);
+			event.preventDefault();
+			return;
+		}
+		if (closeMoreMenu(true)) {
+			event.preventDefault();
+			return;
+		}
+		if (closeMobileMenu(true)) {
+			event.preventDefault();
+		}
+	}
+
+	/**
+	 * @param {Event} event
+	 * @param {Node | null} node
+	 */
+	function eventIncludesNode(event, node) {
+		if (!node) return false;
+		if (typeof event.composedPath === 'function' && event.composedPath().includes(node)) {
+			return true;
+		}
+		return event.target instanceof Node ? node.contains(event.target) : false;
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleDocumentClick(event) {
+		if (moreMenuEl?.open && !eventIncludesNode(event, moreMenuEl)) {
+			moreMenuEl.open = false;
+		}
+		if (
+			mobileMenuOpen &&
+			!eventIncludesNode(event, mobileMenuWrapperEl) &&
+			!eventIncludesNode(event, mobileMenuBtnEl)
+		) {
+			mobileMenuOpen = false;
+		}
+	}
 	/** @type {any} */
 	let colorMode = $state('light');
 	/** @type {any} */
@@ -422,6 +521,8 @@
 		return currentPath === targetPath && !currentHash;
 	}
 </script>
+
+<svelte:document onkeydown={handleDocumentKeydown} onclick={handleDocumentClick} />
 
 <svelte:head>
 	<title>{seoPageTitle}</title>
@@ -528,13 +629,17 @@
 							<a
 								href={item.href}
 								class="microsite-nav-link {isActive(item.href) ? 'is-active' : ''}"
+								aria-current={isActive(item.href) ? 'page' : undefined}
 							>
 								{item.label}
 							</a>
 						{/each}
 						{#if moreNavItems.length}
-							<details class="microsite-more-menu relative">
-								<summary class="microsite-nav-link flex cursor-pointer items-center gap-1">
+							<details bind:this={moreMenuEl} class="microsite-more-menu relative">
+								<summary
+									bind:this={moreMenuSummaryEl}
+									class="microsite-nav-link flex cursor-pointer items-center gap-1"
+								>
 									More <IconChevronDown class="h-3.5 w-3.5" />
 								</summary>
 								<div class="microsite-more-popover">
@@ -542,8 +647,8 @@
 										<a
 											href={item.href}
 											class="microsite-mobile-link {isActive(item.href) ? 'is-active' : ''}"
-											onclick={(event) =>
-												event.currentTarget.closest('details')?.removeAttribute('open')}
+											aria-current={isActive(item.href) ? 'page' : undefined}
+											onclick={() => closeMoreMenu(false)}
 										>
 											{item.label}
 										</a>
@@ -584,11 +689,13 @@
 					</button>
 					{#if hasMobileMenu}
 						<button
+							bind:this={mobileMenuBtnEl}
 							type="button"
 							class="microsite-menu-btn"
 							onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
 							aria-label="Site menu"
 							aria-expanded={mobileMenuOpen}
+							aria-controls="microsite-mobile-menu"
 						>
 							{#if mobileMenuOpen}
 								<IconX class="h-5 w-5" />
@@ -601,8 +708,9 @@
 			</div>
 
 			{#if hasMobileMenu && mobileMenuOpen}
-				<div class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
+				<div bind:this={mobileMenuWrapperEl} class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
 					<BreadcrumbNav
+						id="microsite-mobile-menu"
 						ariaLabel="Primary"
 						class="microsite-mobile-menu space-y-1 rounded-2xl p-2.5"
 					>
@@ -610,6 +718,7 @@
 							<a
 								href={item.href}
 								class="microsite-mobile-link {isActive(item.href) ? 'is-active' : ''}"
+								aria-current={isActive(item.href) ? 'page' : undefined}
 								onclick={() => (mobileMenuOpen = false)}
 							>
 								{item.label}
@@ -621,6 +730,7 @@
 								target="_blank"
 								rel="noopener noreferrer"
 								class="microsite-mobile-link microsite-mobile-community-link"
+								onclick={() => (mobileMenuOpen = false)}
 							>
 								<span>Visit the 3fp.org community</span>
 								<IconExternalLink class="h-4 w-4" />
@@ -990,6 +1100,16 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		--ms-toggle-bg: color-mix(in oklab, white 78%, var(--color-primary-100) 22%);
 		--ms-toggle-border: var(--color-surface-600);
 		--ms-toggle-fg: rgb(15 23 42 / 0.9);
+	}
+
+	.microsite-shell :global(:focus-visible) {
+		outline: 2px solid var(--ms-mark);
+		outline-offset: 3px;
+	}
+
+	.microsite-shell[data-color-mode='dark'] :global(:focus-visible) {
+		outline: 2px solid var(--ms-mark);
+		outline-offset: 3px;
 	}
 
 	.microsite-shell[data-color-mode='light'].microsite-bg--cinematic {
