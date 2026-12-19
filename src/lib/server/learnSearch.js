@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
@@ -224,11 +225,6 @@ const GENERIC_MODIFIER_TOKENS = new Set([
 	'rider',
 	'riders'
 ]);
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 export function sanitizeLearnSearchQuery(raw) {
 	if (typeof raw !== 'string') return '';

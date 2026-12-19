@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { inferRideCountry } from './proximity.js';
 import {
@@ -122,11 +123,6 @@ query getGroupUpcomingEvents($urlname: String!, $first: Int!, $after: String) {
     }
   }
 }`;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function hasCoordinates(row) {
 	if (row?.start_latitude === null || row?.start_latitude === undefined) return false;

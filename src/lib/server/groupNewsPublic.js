@@ -1,12 +1,8 @@
+import { safeTrim } from '#lib/server/text.js';
 import { buildGroupNewsPreviewText, stripGroupNewsMarkdown } from '#lib/groups/newsPreview.js';
 import { sanitizeGroupMediaFields, sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
 
 export { buildGroupNewsPreviewText, stripGroupNewsMarkdown };
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 const PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST = [
 	'id',

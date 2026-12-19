@@ -1,12 +1,8 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import * as env from '$app/env/private';
 
 const ENCRYPTION_VERSION = 'v1';
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function decodeKey(value) {
 	const key = cleanText(value);

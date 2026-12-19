@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import {
 	MAX_RIDE_SEARCH_TOKENS,
 	matchesRideSearchTokens,
@@ -26,11 +27,6 @@ export const RELATED_SEARCH_ID_CHUNK_SIZE = 100;
 const MAX_RELATED_SEARCH_IDS = RIDES_SAFETY_CEILING;
 
 const TRUTHY_VALUES = new Set(['1', 'true', 'yes', 'on']);
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function coerceBoolean(value) {
 	if (typeof value === 'boolean') return value;

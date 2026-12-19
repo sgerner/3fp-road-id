@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { sanitizeStorageMediaUrlList } from '#lib/media/storageUrls.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import {
@@ -237,11 +238,6 @@ const COMMERCIAL_TOUR_GROUP_RE =
 const WEEKLYRIDES_TOURING_CATEGORY_RE = /(?:^|\n)\s*Category:\s*Touring\s*(?:$|\n)/i;
 
 const MULTI_DAY_TOUR_THRESHOLD_MS = 36 * 60 * 60 * 1000;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function compactWhitespace(value) {
 	return safeTrim(value).replace(/\s+/g, ' ').trim();

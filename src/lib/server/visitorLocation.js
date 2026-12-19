@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { hasTrustedProxyHeaders } from '#lib/server/security.js';
 
@@ -233,11 +234,6 @@ const IGNORED_COUNTRY_VALUES = new Set(['', 'XX', 'T1', 'OTHER', 'UNKNOWN', 'N/A
 
 const STATIC_ASSET_EXTENSIONS =
 	/\.(?:avif|bmp|css|eot|gif|ico|jpeg|jpg|js|map|mjs|mp4|otf|pdf|png|svg|ttf|txt|wasm|webm|webmanifest|webp|woff|woff2|xml|zip)$/i;
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function normalizeLookupKey(value) {
 	return safeTrim(value)

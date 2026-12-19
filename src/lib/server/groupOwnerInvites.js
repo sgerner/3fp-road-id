@@ -1,3 +1,4 @@
+import { escapeHtml } from '#lib/markdown.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import * as env from '$app/env/private';
 import { DEFAULT_BRAND_ORIGIN, normalizeEmailBrand } from '#lib/email/branding';
@@ -117,15 +118,6 @@ function normalizeEmail(value) {
 function cleanText(value, maxLength = 160) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim().slice(0, maxLength);
-}
-
-function escapeHtml(value = '') {
-	return String(value)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
 }
 
 function normalizeOrigin(origin) {

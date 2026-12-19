@@ -1,3 +1,5 @@
+import { escapeHtml as encodeHtml } from '#lib/markdown.js';
+import { safeTrim } from '#lib/server/text.js';
 import { json } from '@sveltejs/kit';
 import {
 	enforceRateLimit as defaultEnforceRateLimit,
@@ -51,14 +53,6 @@ const MAX_ASSIGNMENTS_PER_REQUEST = 20;
 /**
  * @param {any} value
  */
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
-
-/**
- * @param {any} value
- */
 function truthy(value) {
 	if (value === true) return true;
 	if (value === false) return false;
@@ -94,12 +88,7 @@ function matchesNotificationType(type, assignment) {
  * @param {any} value
  */
 function escapeHtml(value) {
-	return safeTrim(value)
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&#39;');
+	return encodeHtml(safeTrim(value));
 }
 
 /**

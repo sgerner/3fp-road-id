@@ -1,3 +1,5 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
+
 const RESERVED_SENDER_DOMAINS = Object.freeze([
 	'3fp.org',
 	'3fp.bike',
@@ -20,11 +22,6 @@ const RESERVED_SENDER_DOMAINS = Object.freeze([
 	'internal',
 	'test'
 ]);
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function normalizeDomainLike(value) {
 	return cleanText(value)

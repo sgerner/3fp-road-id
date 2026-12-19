@@ -1,3 +1,4 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { safeParseJson } from '#lib/server/aiJson';
 import {
 	getAiConfigurationError,
@@ -125,11 +126,6 @@ const RESPONSE_SCHEMA = {
 };
 
 let schemaUnsupported = false;
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function isSchemaUnsupportedError(error) {
 	const message = cleanText(error?.message);

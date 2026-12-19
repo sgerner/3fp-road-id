@@ -1,3 +1,5 @@
+import { escapeHtml as encodeHtml } from '#lib/markdown.js';
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { createHash } from 'node:crypto';
 import * as env from '$app/env/private';
 import { PUBLIC_URL_BASE } from '$app/env/public';
@@ -35,11 +37,6 @@ const NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES = new Set([
 	'processing',
 	'requires_capture'
 ]);
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function cleanLower(value) {
 	return cleanText(value).toLowerCase();
@@ -3636,12 +3633,7 @@ export async function reconcileDomainPaymentReturn({
 }
 
 function escapeHtml(value) {
-	return cleanText(value)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
+	return encodeHtml(cleanText(value));
 }
 
 async function sendDomainReceiptEmail({

@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import {
 	getZonedDateTimeParts,
 	resolveCivilDateTimeToUtcDate,
@@ -7,12 +8,7 @@ import { normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import { normalizeRideImageAltByUrl } from '#lib/rides/editorHelpers.js';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from './timezones.js';
 
-export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, toZonedIso };
-
-export function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
+export { getZonedDateTimeParts, resolveCivilDateTimeToUtcDate, safeTrim, toZonedIso };
 
 function asArray(value) {
 	return Array.isArray(value) ? value : [];

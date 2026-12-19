@@ -1,3 +1,4 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import { createHmac } from 'node:crypto';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import * as env from '$app/env/private';
@@ -6,11 +7,6 @@ import { timingSafeStringEqual } from '#lib/server/security';
 import { Vercel } from '@vercel/sdk';
 
 const DOMAIN_OWNERSHIP_TXT_LABEL = '_3fp-verify';
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function toFloat(value, fallback = 0) {
 	const numeric = Number(value);

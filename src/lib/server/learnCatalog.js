@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { error, fail, redirect } from '@sveltejs/kit';
 import safetyReport from '../content/safetyReport.json' with { type: 'json' };
 import { sanitizeAltText } from '#lib/learn/altText.js';
@@ -42,11 +43,6 @@ export const SAFE_PASSING_LAWS_CATEGORY_SLUG = 'education';
 export const SAFE_PASSING_LAWS_CATEGORY_NAME = 'Education';
 
 export { SAFE_PASSING_LAWS_FALLBACK_ID, SAFETY_REPORT_FALLBACK_ID, isStaticLearnCatalogFallbackId };
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 /**
  * Returns true when an article feedback event targets a synthetic static Learn catalog

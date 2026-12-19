@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import path from 'node:path';
 import { isExternalRegistrationUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks.js';
 import {
@@ -80,11 +81,6 @@ const LEGACY_TITLE_PREFIX_RE =
 const TITLE_FORMATTING_PREFIX_RE = /^(?:[A-Z]{2,6}\s*:\s*\((?:[^)]*)\)\s*|[A-Z]{2,6}\s*-\s*)/i;
 const GEOCODER_USER_AGENT = '3 Feet Please Ride Geocoder';
 const DATE_TIME_FORMATTER_CACHE = new Map();
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 function uniq(values) {
 	return Array.from(new Set(values.filter((value) => value !== null && value !== undefined)));

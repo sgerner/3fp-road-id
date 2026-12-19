@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { safeParseJson, isSchemaUnsupportedError } from '#lib/server/aiJson.js';
 import { runBoundedToolLoop } from '#lib/server/ai/toolLoop.js';
 import {
@@ -469,10 +470,7 @@ function escapeRegExp(value) {
 	return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
+export { safeTrim };
 
 export function normalizeObject(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};

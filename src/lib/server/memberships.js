@@ -1,3 +1,4 @@
+import { escapeHtml } from '#lib/markdown.js';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { resolveVerifiedSession } from '#lib/server/session';
 import {
@@ -726,15 +727,6 @@ function formatMoneyFromCents(cents, currency = 'usd') {
 
 function intervalLabel(intervalUnit) {
 	return intervalUnit === 'year' ? 'year' : intervalUnit === 'month' ? 'month' : 'period';
-}
-
-function escapeHtml(value) {
-	return String(value ?? '')
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&#39;');
 }
 
 function getMembershipAmountSummary(amountCents, intervalUnit, currency = 'usd') {

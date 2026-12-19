@@ -1,3 +1,4 @@
+import { cleanText } from '#lib/server/text.js';
 import { decryptSocialToken, encryptSocialToken } from '#lib/server/social/crypto';
 import {
 	computeTokenExpiryFromSeconds,
@@ -6,13 +7,6 @@ import {
 } from '#lib/server/social/meta/oauth';
 
 const REFRESH_BUFFER_MS = 24 * 60 * 60 * 1000;
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
 
 function parseDate(value) {
 	if (!value) return null;

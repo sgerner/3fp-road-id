@@ -1,9 +1,6 @@
-export const US_ZIP_CODE_RE = /^(\d{5})(?:-(\d{4}))?$/;
+import { safeTrim } from '#lib/server/text.js';
 
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
+export const US_ZIP_CODE_RE = /^(\d{5})(?:-(\d{4}))?$/;
 
 /**
  * @param {unknown} query

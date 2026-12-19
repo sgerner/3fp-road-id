@@ -1,13 +1,10 @@
+import { cleanText } from '#lib/server/text.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 const MAX_POSTGRES_INTEGER = 2_147_483_647n;
 const MIN_POSTGRES_INTEGER = -2_147_483_648n;
 
-export function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const trimmed = String(value).trim();
-	return maxLength ? trimmed.slice(0, maxLength) : trimmed;
-}
+export { cleanText };
 
 function parseCents(value) {
 	const raw = cleanText(value);

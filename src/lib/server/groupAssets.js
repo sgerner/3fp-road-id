@@ -1,3 +1,4 @@
+import { safeTrim as cleanText } from '#lib/server/text.js';
 import path from 'node:path';
 import {
 	GROUP_ASSET_BUCKET,
@@ -31,11 +32,6 @@ const GROUP_ASSET_ALLOWED_MIME_TYPES = [
 	'application/zip',
 	'application/x-zip-compressed'
 ];
-
-function cleanText(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 export function getGroupAssetsReadClient() {
 	return createServiceSupabaseClient() ?? createRequestSupabaseClient(null);

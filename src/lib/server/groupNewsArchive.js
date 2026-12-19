@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
 import { estimateReadMinutes } from '#lib/learn/readingAid.js';
 import { sanitizeStorageMediaUrl } from '#lib/media/storageUrls.js';
@@ -16,11 +17,6 @@ import {
 	listPublicGroupNewsSummaries,
 	normalizeGroupNewsSearch
 } from '#lib/server/groupNewsPublic.js';
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 const PUBLIC_GROUP_NEWS_SUMMARY_FIELD_SET = PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.split(',');
 

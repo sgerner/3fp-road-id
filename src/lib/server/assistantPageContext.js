@@ -1,3 +1,4 @@
+import { safeTrim } from '#lib/server/text.js';
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { canAccessLearnAiArticle } from '#lib/server/learnAiCore.js';
@@ -34,15 +35,6 @@ const ROAD_ID_CRASH_CHECKLIST_STEPS = [
 
 const ROAD_ID_ALERT_SUMMARY =
 	'A.L.E.R.T. Rider Habits — Aware (scan intersections and parked cars for dooring), Lawful (ride predictably with traffic and signals), Eye Contact (confirm drivers see you before crossing), Visible (run daytime/night lights and high-contrast gear), Tools (wear a properly fitted helmet and carry an In Case Ride Tag wristband).';
-
-/**
- * @param {unknown} value
- * @returns {string}
- */
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 /**
  * @param {string} text

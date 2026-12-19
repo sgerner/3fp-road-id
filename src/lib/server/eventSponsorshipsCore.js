@@ -1,15 +1,11 @@
+import { escapeHtml as encodeHtml } from '#lib/markdown.js';
+import { safeTrim } from '#lib/server/text.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots.js';
 
 const VALID_EVENT_TYPES = new Set(['ride', 'volunteer']);
 const MAX_MESSAGE_LENGTH = 1000;
 const SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR =
 	'Event sponsorship requests are temporarily unavailable while database updates finish applying.';
-
-/** @param {unknown} value */
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
 
 /** @param {any} error */
 export function isMissingSponsorshipSchemaError(error) {
@@ -941,12 +937,7 @@ async function loadGroupByFilter(serviceSupabase, selectCols, filterCol, filterV
 
 /** @param {unknown} value */
 function escapeHtml(value) {
-	return safeTrim(value)
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&#39;');
+	return encodeHtml(safeTrim(value));
 }
 
 /**

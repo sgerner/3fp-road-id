@@ -1,7 +1,6 @@
-export function cleanText(value) {
-	if (value == null) return '';
-	return String(value).trim();
-}
+import { safeTrim as cleanText } from '#lib/server/text.js';
+
+export { cleanText };
 
 export function exactText(value) {
 	if (value == null) return '';
