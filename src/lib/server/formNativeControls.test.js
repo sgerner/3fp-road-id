@@ -849,10 +849,10 @@ test('group editors adopt PositionAssignmentBar, palette Insert position, keyed 
 
 	assert.match(positionBarMarkup, /minIndex\s*=\s*0/);
 	assert.match(emailCanvasMarkup, /Insert position/);
-	assert.match(
-		emailCanvasMarkup,
-		/focus:outline-none focus-visible:ring-4 focus-visible:ring-inset/
-	);
+	assert.match(emailCanvasMarkup, /focus-visible:ring-4\b/);
+	assert.match(emailCanvasMarkup, /focus-visible:ring-inset\b/);
+	assert.match(emailCanvasMarkup, /focus-visible:outline-2\b/);
+	assert.match(emailCanvasMarkup, /focus-visible:-outline-offset-2\b/);
 	assert.doesNotMatch(emailCanvasMarkup, /Add or drop at top/);
 	assert.match(emailCanvasMarkup, /<PositionAssignmentBar/);
 	assert.match(siteEditorMarkup, /Insert position/);
