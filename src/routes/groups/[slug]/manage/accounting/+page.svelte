@@ -1590,8 +1590,8 @@
 	{/each}
 {/snippet}
 
-{#snippet inlineReceiptUploader(containerClass, uploading, disabled, description)}
-	<div class={containerClass}>
+{#snippet inlineReceiptUploader(panelId, containerClass, uploading, disabled, description)}
+	<div id={panelId} class={containerClass}>
 		<label class="label min-w-0 flex-1">
 			<span class="text-surface-700-300 text-xs font-semibold"
 				>Receipt · PDF, JPG, PNG, WebP, text, or CSV · up to 10 MB</span
@@ -2611,7 +2611,7 @@
 							Apply
 						</button>
 						{#if reportDateRangeInvalid}
-							<p class="text-error-500 w-full text-xs font-semibold" role="status">
+							<p class="text-error-500 w-full text-xs font-semibold" role="alert">
 								Start date must be on or before the end date.
 							</p>
 						{/if}
@@ -3120,7 +3120,7 @@
 					</div>
 				{/if}
 				{#if transactionDateRangeInvalid}
-					<p class="text-error-500 text-xs font-semibold" role="status">
+					<p class="text-error-500 text-xs font-semibold" role="alert">
 						Start date must be on or before the end date.
 					</p>
 				{/if}
@@ -3386,6 +3386,9 @@
 														type="button"
 														disabled={isReceiptUploading('entry', entry.id)}
 														aria-expanded={receiptUploadEntryId === entry.id}
+														aria-controls={receiptUploadEntryId === entry.id
+															? `entry-receipt-uploader-${entry.id}`
+															: undefined}
 														onclick={() =>
 															(receiptUploadEntryId =
 																receiptUploadEntryId === entry.id ? '' : entry.id)}
@@ -3396,6 +3399,7 @@
 											{/if}
 											{#if receiptUploadEntryId === entry.id}
 												{@render inlineReceiptUploader(
+													`entry-receipt-uploader-${entry.id}`,
 													'bg-surface-500/5 border-surface-500/10 flex flex-wrap items-end gap-2 rounded-lg border p-2',
 													isReceiptUploading('entry', entry.id),
 													isReceiptUploading('entry', entry.id) || isSavingTransaction(entry.id),
@@ -3605,7 +3609,7 @@
 											</div>
 											{#if connection.last_sync_error_message}<p
 													class="border-warning-500/20 bg-warning-500/10 rounded-lg border p-2 text-xs"
-													role="status"
+													role="alert"
 												>
 													{connection.last_sync_error_message}
 												</p>{/if}
@@ -3650,7 +3654,7 @@
 											</div>
 											{#if mercuryConnection?.last_sync_error_message}<p
 													class="border-warning-500/20 bg-warning-500/10 rounded-lg border p-2 text-xs"
-													role="status"
+													role="alert"
 												>
 													{mercuryConnection.last_sync_error_message}
 												</p>{/if}
@@ -3990,7 +3994,7 @@
 											</dl>
 											{#if selectedSyncRun.error_message}<p
 													class="border-warning-500/20 bg-warning-500/10 rounded-lg border p-3 text-sm"
-													role="status"
+													role="alert"
 												>
 													{selectedSyncRun.error_message}
 												</p>{/if}
@@ -4244,6 +4248,9 @@
 												type="button"
 												disabled={isReceiptUploading('feed', item.id)}
 												aria-expanded={receiptUploadFeedItemId === item.id}
+												aria-controls={receiptUploadFeedItemId === item.id
+													? `feed-receipt-uploader-${item.id}`
+													: undefined}
 												onclick={() =>
 													(receiptUploadFeedItemId =
 														receiptUploadFeedItemId === item.id ? '' : item.id)}
@@ -4254,6 +4261,7 @@
 
 										{#if receiptUploadFeedItemId === item.id}
 											{@render inlineReceiptUploader(
+												`feed-receipt-uploader-${item.id}`,
 												'bg-surface-500/5 border-surface-500/10 mb-3 flex flex-wrap items-end gap-2 rounded-lg border p-3',
 												isReceiptUploading('feed', item.id),
 												isReceiptUploading('feed', item.id) || isPostingFeedItem(item.id),
