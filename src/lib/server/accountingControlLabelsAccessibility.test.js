@@ -714,3 +714,235 @@ for (const viewport of [
 		}
 	});
 }
+
+test('accounting errors use role="alert", receipt disclosures wire aria-controls, and status banners keep role="status"', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		const fixtureData = {
+			...buildAccountingFixtureData(),
+			settings: {
+				currency: 'usd',
+				public_visibility: {},
+				mercury_connected: true,
+				mercury_sync_enabled: true
+			},
+			entries: [
+				{
+					id: 'entry-posted-1',
+					entry_date: '2026-04-01',
+					entry_type: 'expense',
+					description: 'Ride hydration supplies',
+					memo: 'Spring metric century',
+					source: 'manual',
+					status: 'posted',
+					amount_cents: 4500,
+					receipts: [],
+					lines: [
+						{
+							id: 'line-1',
+							account_id: 'acct-events',
+							debit_cents: 4500,
+							credit_cents: 0,
+							account: { code: '5100', name: 'Ride Supplies', kind: 'expense' }
+						},
+						{
+							id: 'line-2',
+							account_id: 'acct-checking',
+							debit_cents: 0,
+							credit_cents: 4500,
+							account: { code: '1000', name: 'Operating Checking', kind: 'asset' }
+						}
+					]
+				}
+			],
+			feed_items: [
+				{
+					id: 'feed-item-1',
+					provider: 'mercury',
+					status: 'needs_review',
+					transaction_date: '2026-04-02',
+					description: 'Bike shop tubes',
+					amount_cents: -3200,
+					account_id: 'acct-checking'
+				}
+			],
+			connections: [
+				{
+					id: 'conn-stripe',
+					provider: 'stripe',
+					display_name: 'Stripe',
+					status: 'error',
+					last_sync_error_message: 'Stripe token expired. Reconnect to resume sync.'
+				},
+				{
+					id: 'conn-mercury',
+					provider: 'mercury',
+					display_name: 'Mercury',
+					status: 'active',
+					last_sync_error_message: 'Mercury API rate limit exceeded.'
+				}
+			],
+			sync_runs: [
+				{
+					id: 'sync-run-1',
+					provider: 'mercury',
+					trigger: 'manual',
+					status: 'failed',
+					started_at: '2026-04-01T12:00:00Z',
+					completed_at: '2026-04-01T12:00:05Z',
+					inserted_count: 0,
+					updated_count: 0,
+					correction_count: 0,
+					skipped_count: 0,
+					error_message: 'Mercury sync failed with HTTP 503.'
+				}
+			]
+		};
+
+		await page.evaluate(
+			async ({ pathname, data, form }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data, form });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureData,
+				form: { accounting_success: true }
+			}
+		);
+
+		// 1. Non-error status banners keep role="status"
+		const successBanner = page.locator('[role="status"]', { hasText: 'Saved successfully.' });
+		await successBanner.waitFor({ state: 'visible' });
+		assert.equal(await successBanner.getAttribute('role'), 'status');
+
+		await page.getByRole('button', { name: 'Buckets', exact: true }).click();
+		const politeStatusRegion = page.locator('p.sr-only[aria-live="polite"][aria-atomic="true"]');
+		assert.equal(await politeStatusRegion.count(), 1);
+		assert.equal(await politeStatusRegion.getAttribute('role'), 'status');
+
+		// 2. Report custom date range validation error uses role="alert"
+		await page.getByRole('button', { name: 'Reports', exact: true }).click();
+		await page.getByRole('combobox', { name: 'Reporting period' }).selectOption('custom');
+		await page.getByLabel('Report period start date').fill('2026-06-15');
+		await page.getByLabel('Report period end date').fill('2026-06-01');
+		const reportDateAlert = page.locator('[role="alert"]', {
+			hasText: 'Start date must be on or before the end date.'
+		});
+		await reportDateAlert.waitFor({ state: 'visible' });
+		assert.equal(await reportDateAlert.getAttribute('role'), 'alert');
+
+		// 3. Transaction custom date range validation error uses role="alert"
+		//    and posted ledger entry receipt toggle links aria-controls to panel ID
+		await page.getByRole('button', { name: 'Transactions', exact: true }).click();
+		await page.getByLabel('Date range').selectOption('custom');
+		await page.getByLabel('From', { exact: true }).fill('2026-06-15');
+		await page.getByLabel('To', { exact: true }).fill('2026-06-01');
+		const transactionDateAlert = page.locator('[role="alert"]', {
+			hasText: 'Start date must be on or before the end date.'
+		});
+		await transactionDateAlert.waitFor({ state: 'visible' });
+		assert.equal(await transactionDateAlert.getAttribute('role'), 'alert');
+
+		const entryReceiptToggle = page.getByRole('button', { name: 'Add receipt' });
+		await entryReceiptToggle.waitFor({ state: 'visible' });
+		assert.equal(await entryReceiptToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await entryReceiptToggle.getAttribute('aria-controls'),
+			null,
+			'Collapsed entry receipt toggle must not expose a dangling aria-controls IDREF'
+		);
+		assert.equal(await page.locator('#entry-receipt-uploader-entry-posted-1').count(), 0);
+
+		await entryReceiptToggle.click();
+		const entryCancelToggle = page.getByRole('button', { name: 'Cancel receipt' });
+		assert.equal(await entryCancelToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await entryCancelToggle.getAttribute('aria-controls'),
+			'entry-receipt-uploader-entry-posted-1'
+		);
+		await page.locator('#entry-receipt-uploader-entry-posted-1').waitFor({ state: 'visible' });
+
+		await entryCancelToggle.click();
+		assert.equal(await entryReceiptToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await entryReceiptToggle.getAttribute('aria-controls'), null);
+		assert.equal(await page.locator('#entry-receipt-uploader-entry-posted-1').count(), 0);
+
+		// 4. Bank Feeds: sync errors only render after user interaction and use role="alert",
+		//    and feed receipt toggle links aria-controls to panel ID
+		await page.getByRole('button', { name: 'Bank Feeds', exact: true }).click();
+		assert.equal(
+			await page.getByText('Stripe token expired. Reconnect to resume sync.').count(),
+			0,
+			'Provider sync alert must not render before Connections is expanded'
+		);
+		assert.equal(
+			await page.getByText('Mercury API rate limit exceeded.').count(),
+			0,
+			'Mercury sync alert must not render before Connections is expanded'
+		);
+		assert.equal(
+			await page.getByText('Mercury sync failed with HTTP 503.').count(),
+			0,
+			'Sync details dialog alert must not render before View details is clicked'
+		);
+
+		const connectionsToggle = page.locator('button[aria-controls="bank-connections-content"]');
+		await connectionsToggle.click();
+
+		const providerSyncAlert = page.locator('[role="alert"]', {
+			hasText: 'Stripe token expired. Reconnect to resume sync.'
+		});
+		await providerSyncAlert.waitFor({ state: 'visible' });
+		assert.equal(await providerSyncAlert.getAttribute('role'), 'alert');
+
+		const mercurySyncAlert = page.locator('[role="alert"]', {
+			hasText: 'Mercury API rate limit exceeded.'
+		});
+		await mercurySyncAlert.waitFor({ state: 'visible' });
+		assert.equal(await mercurySyncAlert.getAttribute('role'), 'alert');
+
+		await page.getByRole('button', { name: /View details/ }).click();
+		const dialogSyncAlert = page.locator('dialog[open] [role="alert"]', {
+			hasText: 'Mercury sync failed with HTTP 503.'
+		});
+		await dialogSyncAlert.waitFor({ state: 'visible' });
+		assert.equal(await dialogSyncAlert.getAttribute('role'), 'alert');
+		await page.locator('dialog[open]').getByRole('button', { name: 'Close' }).click();
+
+		const feedReceiptToggle = page.getByRole('button', { name: 'Add receipt' });
+		await feedReceiptToggle.waitFor({ state: 'visible' });
+		assert.equal(await feedReceiptToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await feedReceiptToggle.getAttribute('aria-controls'),
+			null,
+			'Collapsed feed receipt toggle must not expose a dangling aria-controls IDREF'
+		);
+		assert.equal(await page.locator('#feed-receipt-uploader-feed-item-1').count(), 0);
+
+		await feedReceiptToggle.click();
+		const feedCancelToggle = page.getByRole('button', { name: 'Cancel receipt' });
+		assert.equal(await feedCancelToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await feedCancelToggle.getAttribute('aria-controls'),
+			'feed-receipt-uploader-feed-item-1'
+		);
+		await page.locator('#feed-receipt-uploader-feed-item-1').waitFor({ state: 'visible' });
+
+		await feedCancelToggle.click();
+		assert.equal(await feedReceiptToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await feedReceiptToggle.getAttribute('aria-controls'), null);
+		assert.equal(await page.locator('#feed-receipt-uploader-feed-item-1').count(), 0);
+	} finally {
+		await context.close();
+	}
+});
