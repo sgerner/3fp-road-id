@@ -136,8 +136,44 @@ before(async () => {
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance() {
-				return { destroy() {} };
+			export function enhance(form, submit) {
+				const handleSubmit = async (event) => {
+					const handler = globalThis.__ENHANCE_SUBMIT_HANDLER;
+					if (typeof handler !== 'function') return;
+					event.preventDefault();
+					const action = form.getAttribute('action') || '';
+					const formData = new FormData(form);
+					let cancelled = false;
+					const callback =
+						typeof submit === 'function'
+							? await submit({
+									formElement: form,
+									formData,
+									action: new URL(action, window.location.href),
+									cancel: () => {
+										cancelled = true;
+									},
+									submitter: event.submitter || null
+								})
+							: null;
+					if (cancelled) return;
+					const result = await handler({ action, formData, form });
+					if (typeof callback === 'function') {
+						await callback({
+							result,
+							update: async () => {},
+							formElement: form,
+							formData,
+							action: new URL(action, window.location.href)
+						});
+					}
+				};
+				form.addEventListener('submit', handleSubmit);
+				return {
+					destroy() {
+						form.removeEventListener('submit', handleSubmit);
+					}
+				};
 			}
 		`,
 		'@stripe/stripe-js': `
@@ -196,6 +232,7 @@ before(async () => {
 			import EventHostManagement from '/src/lib/components/volunteer/manage/EventHostManagement.svelte';
 			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 			import MicrositeAssetsPage from '/src/routes/[siteSlug]/assets/+page.svelte';
+			import AdminGroupsOutreachPage from '/src/routes/admin/groups/outreach/+page.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
@@ -233,7 +270,8 @@ before(async () => {
 				'/3feetplease/laws': MicrositePage,
 				'/3feetplease/assets': MicrositeAssetsPage,
 				'/desert-riders': MicrositePage,
-				'/desert-riders/assets': MicrositeAssetsPage
+				'/desert-riders/assets': MicrositeAssetsPage,
+				'/admin/groups/outreach': AdminGroupsOutreachPage
 			};
 
 			let activeInstance = null;
@@ -5599,6 +5637,377 @@ test('CommunicationsStep status pills and Toggle switch keep 2px solid focus out
 		);
 		assert.equal(await page.locator('#ai-composer-drawer-scheduled-sched-1-a').count(), 1);
 	} finally {
+		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+const ADMIN_GROUPS_OUTREACH_FIXTURE_DATA = {
+	q: '',
+	contact: 'all',
+	minCompleteness: 0,
+	sort: 'priority',
+	groups: [
+		{
+			id: 'group-alpha',
+			name: 'Tempe Spoke Club',
+			slug: 'tempe-spoke-club',
+			city: 'Tempe',
+			state_region: 'AZ',
+			logo_url: '',
+			cover_photo_url: '',
+			public_contact_email: 'hello@tempespoke.example',
+			social_links: { instagram: 'https://instagram.com/tempespoke' },
+			completeness: 84,
+			priority_score: 92,
+			contacts_count: 2,
+			is_low_priority: false,
+			claim_url: 'https://3fp.org/groups/tempe-spoke-club/claim',
+			enrichment: null,
+			last_contact: null
+		},
+		{
+			id: 'group-beta',
+			name: 'Mesa Rollers',
+			slug: 'mesa-rollers',
+			city: 'Mesa',
+			state_region: 'AZ',
+			logo_url: '',
+			cover_photo_url: '',
+			public_contact_email: 'ride@mesarollers.example',
+			social_links: {},
+			completeness: 65,
+			priority_score: 74,
+			contacts_count: 1,
+			is_low_priority: false,
+			claim_url: 'https://3fp.org/groups/mesa-rollers/claim',
+			enrichment: null,
+			last_contact: null
+		}
+	]
+};
+
+test('/admin/groups/outreach uses native modal mobile sheet, role="alert" on email errors, and ConfirmDialog for deletion', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = async ({ action, formData }) => {
+					const groupId = String(formData.get('group_id') || '');
+					if (action === '?/generate') {
+						return {
+							type: 'success',
+							data: {
+								selectedGroupId: groupId,
+								generatedSubject: `Hello ${groupId}`,
+								generatedMessage: `Draft outreach for ${groupId}`
+							}
+						};
+					}
+					if (action === '?/sendMessage') {
+						return {
+							type: 'failure',
+							data: {
+								selectedGroupId: groupId,
+								error: 'SMTP delivery failed.'
+							}
+						};
+					}
+					if (action === '?/deleteGroup') {
+						return {
+							type: 'success',
+							data: { deletedGroupId: groupId }
+						};
+					}
+					return { type: 'success', data: {} };
+				};
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/admin/groups/outreach',
+					data
+				});
+			},
+			{ data: ADMIN_GROUPS_OUTREACH_FIXTURE_DATA }
+		);
+
+		// 1. Selecting a group below lg opens native <dialog aria-label="Outreach details"> as modal,
+		//    locks root scroll, focuses Back, and renders detail form IDs once.
+		const alphaButton = page.locator('button[data-outreach-group-id="group-alpha"]');
+		await alphaButton.focus();
+		await alphaButton.click();
+
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+
+		const openSheetState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			const activeText = document.activeElement?.textContent?.trim() || '';
+			return {
+				isNativeDialog: dialog instanceof HTMLDialogElement,
+				isModal: dialog instanceof HTMLDialogElement ? dialog.matches(':modal') : false,
+				activeInsideDialog:
+					dialog instanceof HTMLElement && dialog.contains(document.activeElement),
+				activeIsBackButton:
+					document.activeElement instanceof HTMLButtonElement && activeText === 'Back',
+				scrollLocked: document.documentElement.style.overflow === 'hidden',
+				subjectInputCount: document.querySelectorAll('#subject-group-alpha').length
+			};
+		});
+		assert.deepEqual(openSheetState, {
+			isNativeDialog: true,
+			isModal: true,
+			activeInsideDialog: true,
+			activeIsBackButton: true,
+			scrollLocked: true,
+			subjectInputCount: 1
+		});
+
+		// 2. Escape closes the mobile sheet, unlocks root scroll, and restores focus to triggering button
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const afterEscapeState = await page.evaluate(() => {
+			const trigger = document.querySelector('button[data-outreach-group-id="group-alpha"]');
+			return {
+				restoredToTrigger: document.activeElement === trigger,
+				scrollUnlocked: document.documentElement.style.overflow === ''
+			};
+		});
+		assert.deepEqual(afterEscapeState, {
+			restoredToTrigger: true,
+			scrollUnlocked: true
+		});
+
+		// 3. Re-opening and clicking Back closes the mobile sheet and restores focus to triggering button
+		await alphaButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		const backButton = page.locator('dialog[aria-label="Outreach details"] button', {
+			hasText: 'Back'
+		});
+		await backButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const afterBackState = await page.evaluate(() => {
+			const trigger = document.querySelector('button[data-outreach-group-id="group-alpha"]');
+			return {
+				restoredToTrigger: document.activeElement === trigger,
+				scrollUnlocked: document.documentElement.style.overflow === ''
+			};
+		});
+		assert.deepEqual(afterBackState, {
+			restoredToTrigger: true,
+			scrollUnlocked: true
+		});
+
+		// 4. Re-open sheet, verify failed email send renders role="alert" (not role="status")
+		await alphaButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		const sendButton = page.locator('dialog[aria-label="Outreach details"] button', {
+			hasText: 'Send Email'
+		});
+		await sendButton.waitFor({ state: 'visible' });
+		await page.waitForFunction(() => {
+			const btn = Array.from(
+				document.querySelectorAll('dialog[aria-label="Outreach details"] button')
+			).find((el) => el.textContent?.includes('Send Email'));
+			return btn instanceof HTMLButtonElement && !btn.disabled;
+		});
+		await sendButton.click();
+		const alertLocator = page.locator(
+			'dialog[aria-label="Outreach details"] [role="alert"]:has-text("SMTP delivery failed.")'
+		);
+		await alertLocator.waitFor({ state: 'visible' });
+		assert.equal(await alertLocator.count(), 1, 'Expected email send error to use role="alert"');
+
+		// 5. Stacked ConfirmDialog over mobile sheet: Cancel & Escape restore focus to Delete group
+		//    while keeping the mobile sheet open and scroll-locked
+		const deleteTrigger = page.locator(
+			'dialog[aria-label="Outreach details"] button[aria-label="Delete group"]'
+		);
+		await deleteTrigger.click();
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && confirmDialog.open;
+		});
+		const stackedConfirmState = await page.evaluate(() => {
+			const mobileSheet = document.querySelector('dialog[aria-label="Outreach details"]');
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return {
+				mobileSheetStillOpen: mobileSheet instanceof HTMLDialogElement && mobileSheet.open,
+				confirmIsModal:
+					confirmDialog instanceof HTMLDialogElement && confirmDialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				scrollLocked: document.documentElement.style.overflow === 'hidden'
+			};
+		});
+		assert.deepEqual(stackedConfirmState, {
+			mobileSheetStillOpen: true,
+			confirmIsModal: true,
+			activeIsCancel: true,
+			scrollLocked: true
+		});
+
+		// Cancel restores focus to Delete group and keeps mobile sheet open and locked
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Cancel' }).click();
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && !confirmDialog.open;
+		});
+		const afterCancelConfirmState = await page.evaluate(() => {
+			const mobileSheet = document.querySelector('dialog[aria-label="Outreach details"]');
+			const trigger = document.querySelector(
+				'dialog[aria-label="Outreach details"] button[aria-label="Delete group"]'
+			);
+			return {
+				mobileSheetStillOpen: mobileSheet instanceof HTMLDialogElement && mobileSheet.open,
+				restoredToDeleteTrigger: document.activeElement === trigger,
+				scrollStillLocked: document.documentElement.style.overflow === 'hidden'
+			};
+		});
+		assert.deepEqual(afterCancelConfirmState, {
+			mobileSheetStillOpen: true,
+			restoredToDeleteTrigger: true,
+			scrollStillLocked: true
+		});
+
+		// Escape also closes only ConfirmDialog and restores focus to Delete group
+		await deleteTrigger.click();
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && confirmDialog.open;
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && !confirmDialog.open;
+		});
+		const afterEscapeConfirmState = await page.evaluate(() => {
+			const mobileSheet = document.querySelector('dialog[aria-label="Outreach details"]');
+			const trigger = document.querySelector(
+				'dialog[aria-label="Outreach details"] button[aria-label="Delete group"]'
+			);
+			return {
+				mobileSheetStillOpen: mobileSheet instanceof HTMLDialogElement && mobileSheet.open,
+				restoredToDeleteTrigger: document.activeElement === trigger,
+				scrollStillLocked: document.documentElement.style.overflow === 'hidden'
+			};
+		});
+		assert.deepEqual(afterEscapeConfirmState, {
+			mobileSheetStillOpen: true,
+			restoredToDeleteTrigger: true,
+			scrollStillLocked: true
+		});
+
+		// 6. Confirming deletion removes group-alpha, closes both dialogs, unlocks scroll,
+		//    and moves focus to the next remaining group button (group-beta)
+		await deleteTrigger.click();
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && confirmDialog.open;
+		});
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Delete group' }).click();
+		await page.waitForFunction(() => {
+			const betaButton = document.querySelector('button[data-outreach-group-id="group-beta"]');
+			return document.activeElement === betaButton;
+		});
+		const afterFirstDeleteState = await page.evaluate(() => {
+			const mobileSheet = document.querySelector('dialog[aria-label="Outreach details"]');
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			const alphaExists = Boolean(
+				document.querySelector('button[data-outreach-group-id="group-alpha"]')
+			);
+			const betaButton = document.querySelector('button[data-outreach-group-id="group-beta"]');
+			return {
+				alphaExists,
+				mobileSheetClosed: mobileSheet instanceof HTMLDialogElement && !mobileSheet.open,
+				confirmClosed: confirmDialog instanceof HTMLDialogElement && !confirmDialog.open,
+				scrollUnlocked: document.documentElement.style.overflow === '',
+				focusedBeta: document.activeElement === betaButton
+			};
+		});
+		assert.deepEqual(afterFirstDeleteState, {
+			alphaExists: false,
+			mobileSheetClosed: true,
+			confirmClosed: true,
+			scrollUnlocked: true,
+			focusedBeta: true
+		});
+
+		// 7. Viewport resize across 64rem closes mobile sheet, unlocks scroll, and keeps group-beta
+		//    selected in the desktop pane without duplicating form IDs
+		const betaButton = page.locator('button[data-outreach-group-id="group-beta"]');
+		await betaButton.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-label="Outreach details"]');
+			const desktopHeading = document.querySelector('section[aria-label="Outreach details"] h2');
+			return (
+				dialog instanceof HTMLDialogElement &&
+				!dialog.open &&
+				desktopHeading?.textContent?.trim() === 'Mesa Rollers'
+			);
+		});
+		const afterResizeState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			subjectInputCount: document.querySelectorAll('#subject-group-beta').length
+		}));
+		assert.deepEqual(afterResizeState, {
+			scrollUnlocked: true,
+			subjectInputCount: 1
+		});
+
+		// 8. Deleting the final remaining group moves focus to input[name="q"]
+		await page
+			.locator('section[aria-label="Outreach details"] button[aria-label="Delete group"]')
+			.click();
+		await page.waitForFunction(() => {
+			const confirmDialog = document.querySelector('dialog.confirm-dialog');
+			return confirmDialog instanceof HTMLDialogElement && confirmDialog.open;
+		});
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Delete group' }).click();
+		await page.waitForFunction(() => {
+			const searchInput = document.querySelector('input[name="q"]');
+			return document.activeElement === searchInput;
+		});
+		const afterLastDeleteState = await page.evaluate(() => ({
+			remainingGroups: document.querySelectorAll('button[data-outreach-group-id]').length,
+			focusedSearchInput: document.activeElement === document.querySelector('input[name="q"]'),
+			scrollUnlocked: document.documentElement.style.overflow === ''
+		}));
+		assert.deepEqual(afterLastDeleteState, {
+			remainingGroups: 0,
+			focusedSearchInput: true,
+			scrollUnlocked: true
+		});
+	} finally {
+		await page
+			.evaluate(() => {
+				delete (/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER);
+			})
+			.catch(() => {});
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
 		await page.close();
 	}
