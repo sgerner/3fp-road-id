@@ -1,7 +1,8 @@
 <script>
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { formatDistanceToNow } from 'date-fns';
-	import { fade, slide } from 'svelte/transition';
+	import { fade } from 'svelte/transition';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconFilter from '@lucide/svelte/icons/funnel';
@@ -19,7 +20,9 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
+	import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 
 	/** @type {Record<string, any>} */
@@ -61,8 +64,26 @@
 	let imageFormEl = $state(null);
 	/** @type {any} */
 	let generateFormEl = $state(null);
+	/** @type {HTMLFormElement | null} */
+	let deleteGroupFormEl = $state(null);
 	/** @type {any} */
 	let imageDialogEl = $state(null);
+	/** @type {HTMLDialogElement | null} */
+	let mobileDetailDialogEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobileBackBtnEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let deleteTriggerBtnEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
+	let isDesktopViewport = $state(true);
+	/** @type {HTMLElement | null} */
+	let mobileSheetReturnFocus = null;
+	let suppressMobileSheetCloseHandling = false;
+	/** @type {(() => void) | null} */
+	let releaseMobileSheetScrollLock = null;
+	/** @type {((outcome: { deleted: boolean; nextGroupId: string | null }) => void) | null} */
+	let pendingDeleteResolve = null;
 
 	// Keep the native dialog in step with imageModalOpen. showModal() provides the focus trap,
 	// Escape to close, an inert background and focus restore; onclose reports Escape back.
@@ -73,6 +94,160 @@
 	});
 
 	const selectedGroup = $derived(groups.find((group) => group.id === selectedGroupId) || null);
+	const confirmDeleteGroup = $derived(
+		confirmDeleteFor ? groups.find((group) => group.id === confirmDeleteFor) || null : null
+	);
+
+	function isDesktopOutreachViewport() {
+		return typeof window === 'undefined' || window.matchMedia('(min-width: 64rem)').matches;
+	}
+
+	function unlockMobileSheetScroll() {
+		releaseMobileSheetScrollLock?.();
+		releaseMobileSheetScrollLock = null;
+	}
+
+	/**
+	 * @param {HTMLElement | null} targetEl
+	 */
+	async function restoreElementFocus(targetEl) {
+		await tick();
+		if (targetEl && targetEl.isConnected && typeof targetEl.focus === 'function') {
+			targetEl.focus({ preventScroll: true });
+		}
+	}
+
+	/**
+	 * @param {string | null} nextGroupId
+	 */
+	async function focusAfterGroupDelete(nextGroupId) {
+		await tick();
+		await tick();
+		if (nextGroupId && typeof document !== 'undefined') {
+			const nextButton = document.querySelector(`[data-outreach-group-id="${nextGroupId}"]`);
+			if (nextButton instanceof HTMLElement && nextButton.isConnected) {
+				nextButton.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (searchInputEl && searchInputEl.isConnected) {
+			searchInputEl.focus({ preventScroll: true });
+		}
+	}
+
+	async function openMobileSheet() {
+		if (isDesktopOutreachViewport()) return;
+		await tick();
+		if (!selectedGroup || isDesktopViewport || !mobileDetailDialogEl) return;
+		if (!releaseMobileSheetScrollLock) {
+			releaseMobileSheetScrollLock = acquireDocumentScrollLock();
+		}
+		try {
+			if (!mobileDetailDialogEl.open) {
+				mobileDetailDialogEl.showModal();
+			}
+		} catch (error) {
+			unlockMobileSheetScroll();
+			throw error;
+		}
+		if (!mobileDetailDialogEl.open) {
+			unlockMobileSheetScroll();
+			return;
+		}
+		await tick();
+		mobileBackBtnEl?.focus?.({ preventScroll: true });
+	}
+
+	/**
+	 * @param {{ clearSelection?: boolean; restoreFocus?: boolean }} [options]
+	 */
+	function closeMobileSheet({ clearSelection = true, restoreFocus = true } = {}) {
+		const trigger = mobileSheetReturnFocus;
+		if (clearSelection) {
+			selectedGroupId = null;
+			confirmDeleteFor = null;
+		}
+		if (mobileDetailDialogEl?.open) {
+			suppressMobileSheetCloseHandling = true;
+			mobileDetailDialogEl.close();
+		}
+		unlockMobileSheetScroll();
+		if (restoreFocus) {
+			mobileSheetReturnFocus = null;
+			void restoreElementFocus(trigger);
+		} else if (clearSelection) {
+			mobileSheetReturnFocus = null;
+		}
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleMobileSheetCancel(event) {
+		event.preventDefault();
+		closeMobileSheet({ clearSelection: true, restoreFocus: true });
+	}
+
+	function handleMobileSheetClose() {
+		if (suppressMobileSheetCloseHandling) {
+			suppressMobileSheetCloseHandling = false;
+			unlockMobileSheetScroll();
+			return;
+		}
+		const trigger = mobileSheetReturnFocus;
+		mobileSheetReturnFocus = null;
+		selectedGroupId = null;
+		confirmDeleteFor = null;
+		unlockMobileSheetScroll();
+		void restoreElementFocus(trigger);
+	}
+
+	onMount(() => {
+		const desktopQuery = window.matchMedia('(min-width: 64rem)');
+		isDesktopViewport = desktopQuery.matches;
+
+		/** @param {MediaQueryListEvent} event */
+		const handleDesktopQueryChange = (event) => {
+			isDesktopViewport = event.matches;
+			if (event.matches) {
+				closeMobileSheet({ clearSelection: false, restoreFocus: false });
+			} else if (selectedGroup) {
+				void openMobileSheet();
+			}
+		};
+
+		desktopQuery.addEventListener('change', handleDesktopQueryChange);
+		return () => {
+			desktopQuery.removeEventListener('change', handleDesktopQueryChange);
+		};
+	});
+
+	onDestroy(() => {
+		unlockMobileSheetScroll();
+		if (pendingDeleteResolve) {
+			const resolvePending = pendingDeleteResolve;
+			pendingDeleteResolve = null;
+			resolvePending({ deleted: false, nextGroupId: null });
+		}
+	});
+
+	async function confirmDeleteGroupAction() {
+		if (!confirmDeleteGroup || !deleteGroupFormEl) {
+			confirmDeleteFor = null;
+			return;
+		}
+		/** @type {{ deleted: boolean; nextGroupId: string | null }} */
+		const outcome = await new Promise((resolveOutcome) => {
+			pendingDeleteResolve = resolveOutcome;
+			deleteGroupFormEl?.requestSubmit?.();
+		});
+		confirmDeleteFor = null;
+		if (outcome.deleted) {
+			queueMicrotask(() => {
+				void focusAfterGroupDelete(outcome.nextGroupId);
+			});
+		}
+	}
 
 	function enhanceWithFlag(setFlag) {
 		return () => {
@@ -105,9 +280,26 @@
 						};
 					}
 					if (result?.data?.deletedGroupId) {
-						removedGroupIds = new Set([...removedGroupIds, result.data.deletedGroupId]);
-						if (selectedGroupId === result.data.deletedGroupId) selectedGroupId = null;
+						const deletedId = result.data.deletedGroupId;
+						const deletedIndex = groups.findIndex((group) => group.id === deletedId);
+						const remainingGroups = groups.filter((group) => group.id !== deletedId);
+						const nextGroup =
+							remainingGroups.length > 0
+								? remainingGroups[Math.min(Math.max(deletedIndex, 0), remainingGroups.length - 1)]
+								: null;
+						const nextGroupId = nextGroup?.id ? String(nextGroup.id) : null;
+						removedGroupIds = new Set([...removedGroupIds, deletedId]);
 						confirmDeleteFor = null;
+						if (selectedGroupId === deletedId) {
+							closeMobileSheet({ clearSelection: true, restoreFocus: false });
+						}
+						if (pendingDeleteResolve) {
+							const resolvePending = pendingDeleteResolve;
+							pendingDeleteResolve = null;
+							resolvePending({ deleted: true, nextGroupId });
+						} else {
+							void focusAfterGroupDelete(nextGroupId);
+						}
 					}
 				} else if (result?.type === 'failure' && result?.data?.selectedGroupId) {
 					emailStatusByGroup = {
@@ -117,6 +309,11 @@
 							message: result.data.error || 'Unable to send email.'
 						}
 					};
+				}
+				if (pendingDeleteResolve) {
+					const resolvePending = pendingDeleteResolve;
+					pendingDeleteResolve = null;
+					resolvePending({ deleted: false, nextGroupId: null });
 				}
 				setFlag(false);
 			};
@@ -180,11 +377,27 @@
 		return items;
 	}
 
-	function selectGroup(group) {
+	/**
+	 * @param {any} group
+	 * @param {EventTarget | null} [trigger]
+	 */
+	function selectGroup(group, trigger = null) {
+		mobileSheetReturnFocus =
+			trigger instanceof HTMLElement
+				? trigger
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		const desktop = isDesktopOutreachViewport();
+		isDesktopViewport = desktop;
 		selectedGroupId = group.id;
+		confirmDeleteFor = null;
 		emailStatusByGroup = { ...emailStatusByGroup, [group.id]: null };
 		generating = true;
-		queueMicrotask(() => generateFormEl?.requestSubmit?.());
+		if (!desktop) {
+			void openMobileSheet();
+		}
+		void tick().then(() => generateFormEl?.requestSubmit?.());
 	}
 
 	function hasSocials(group) {
@@ -297,6 +510,7 @@
 				class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 			/>
 			<input
+				bind:this={searchInputEl}
 				type="search"
 				name="q"
 				aria-label="Search groups"
@@ -376,11 +590,12 @@
 				<li class="border-surface-800 min-w-0 border-b">
 					<button
 						type="button"
+						data-outreach-group-id={g.id}
 						aria-pressed={isSelected}
 						class="group flex w-full min-w-0 cursor-pointer flex-col gap-2 px-5 py-3 text-left transition {isSelected
 							? 'bg-primary-500 text-surface-950'
 							: 'hover:bg-primary-500 hover:text-surface-950'}"
-						onclick={() => selectGroup(g)}
+						onclick={(event) => selectGroup(g, event.currentTarget)}
 					>
 						<span class="flex w-full min-w-0 items-center gap-3">
 							{#if g.logo_url}
@@ -443,32 +658,12 @@
 		</ul>
 	</section>
 
-	<!-- DETAIL: an inline pane from lg up, a full-screen sheet under the header below it. It is
-	     one element, so the form and its ids are rendered once. -->
-	<section
-		class="min-w-0 {selectedGroup
-			? 'bg-surface-950 border-primary-500 fixed inset-x-0 top-[var(--app-header-height)] bottom-0 z-50 flex flex-col overflow-hidden border-t-4 lg:static lg:z-auto lg:block lg:overflow-visible lg:border-t-0 lg:bg-transparent'
-			: 'hidden lg:block'}"
-		aria-label="Outreach details"
-	>
-		{#if selectedGroup}
-			<div
-				class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between border-b-2 px-4 py-3 lg:hidden"
-			>
-				<button
-					type="button"
-					class="btn btn-sm preset-outlined-surface-500"
-					onclick={() => (selectedGroupId = null)}
-				>
-					<IconChevronLeft class="h-4 w-4" /> Back
-				</button>
-				<span class="text-surface-300 text-xs font-bold tracking-[0.22em] uppercase">Outreach</span>
-				<div class="w-16"></div>
-			</div>
-			<div class="min-h-0 flex-1 overflow-y-auto lg:flex-none lg:overflow-visible">
-				<div class="lg:sticky lg:top-4">
-					{@render detailContent(selectedGroup)}
-				</div>
+	<!-- DETAIL: an inline pane from lg up; below lg, detailContent renders inside the native
+	     <dialog> sheet below so form IDs and generateFormEl are rendered at most once. -->
+	<section class="hidden min-w-0 lg:block" aria-label="Outreach details">
+		{#if selectedGroup && isDesktopViewport}
+			<div class="lg:sticky lg:top-4">
+				{@render detailContent(selectedGroup)}
 			</div>
 		{:else}
 			<div class="lg:sticky lg:top-4">
@@ -487,6 +682,34 @@
 		{/if}
 	</section>
 </div>
+
+<dialog
+	bind:this={mobileDetailDialogEl}
+	aria-label="Outreach details"
+	oncancel={handleMobileSheetCancel}
+	onclose={handleMobileSheetClose}
+	class="bg-surface-950 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 fixed inset-x-0 top-[var(--app-header-height,0px)] bottom-0 m-0 hidden h-[calc(100dvh-var(--app-header-height,0px))] max-h-none w-full max-w-none flex-col overflow-hidden border-0 border-t-4 p-0 open:flex lg:hidden"
+>
+	{#if selectedGroup && !isDesktopViewport}
+		<div
+			class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between border-b-2 px-4 py-3"
+		>
+			<button
+				bind:this={mobileBackBtnEl}
+				type="button"
+				class="btn btn-sm preset-outlined-surface-500"
+				onclick={() => closeMobileSheet({ clearSelection: true, restoreFocus: true })}
+			>
+				<IconChevronLeft class="h-4 w-4" aria-hidden="true" /> Back
+			</button>
+			<span class="text-surface-300 text-xs font-bold tracking-[0.22em] uppercase">Outreach</span>
+			<div class="w-16"></div>
+		</div>
+		<div class="min-h-0 flex-1 overflow-y-auto">
+			{@render detailContent(selectedGroup)}
+		</div>
+	{/if}
+</dialog>
 
 {#snippet detailContent(group)}
 	<form
@@ -593,12 +816,12 @@
 							class="text-success-500 flex items-center gap-1.5 text-sm font-bold"
 							role="status"
 						>
-							<IconCheck class="h-4 w-4" />
+							<IconCheck class="h-4 w-4" aria-hidden="true" />
 							{getEmailStatus(group.id)?.message}
 						</span>
 					{:else if getEmailStatus(group.id)?.type === 'error'}
-						<span class="text-error-500 flex items-center gap-1.5 text-sm font-bold" role="status">
-							<IconAlertCircle class="h-4 w-4" />
+						<span class="text-error-500 flex items-center gap-1.5 text-sm font-bold" role="alert">
+							<IconAlertCircle class="h-4 w-4" aria-hidden="true" />
 							{getEmailStatus(group.id)?.message}
 						</span>
 					{/if}
@@ -688,43 +911,15 @@
 				{group.is_low_priority ? 'Restore' : 'Low Priority'}
 			</button>
 		</form>
-		{#if confirmDeleteFor === group.id}
-			<div
-				class="bg-error-500 text-surface-950 flex w-full items-center gap-3 px-3 py-2"
-				transition:slide
-			>
-				<IconAlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
-				<span class="flex-1 text-xs font-black tracking-wide uppercase">Delete permanently?</span>
-				<form
-					method="POST"
-					action="?/deleteGroup"
-					use:enhance={enhanceWithFlag((v) => (deletingGroup = v))}
-				>
-					<input type="hidden" name="group_id" value={group.id} />
-					<button
-						type="submit"
-						class="bg-surface-950 text-surface-50 hover:bg-surface-800 cursor-pointer px-3 py-1.5 text-xs font-black tracking-wide uppercase transition"
-						disabled={deletingGroup}
-					>
-						{deletingGroup ? '...' : 'Delete'}
-					</button>
-				</form>
-				<button
-					type="button"
-					class="border-surface-950 hover:bg-surface-950 hover:text-surface-50 cursor-pointer border-2 px-3 py-1 text-xs font-black tracking-wide uppercase transition"
-					onclick={() => (confirmDeleteFor = null)}>Cancel</button
-				>
-			</div>
-		{:else}
-			<button
-				type="button"
-				class="btn btn-sm preset-outlined-error-500"
-				aria-label="Delete group"
-				onclick={() => (confirmDeleteFor = group.id)}
-			>
-				<IconTrash2 class="h-3.5 w-3.5" />
-			</button>
-		{/if}
+		<button
+			bind:this={deleteTriggerBtnEl}
+			type="button"
+			class="btn btn-sm preset-outlined-error-500"
+			aria-label="Delete group"
+			onclick={() => (confirmDeleteFor = group.id)}
+		>
+			<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
+		</button>
 	</div>
 
 	<!-- Assets & stats -->
@@ -938,3 +1133,30 @@
 		</div>
 	{/if}
 </dialog>
+
+<form
+	bind:this={deleteGroupFormEl}
+	method="POST"
+	action="?/deleteGroup"
+	use:enhance={enhanceWithFlag((v) => (deletingGroup = v))}
+	class="hidden"
+>
+	<input type="hidden" name="group_id" value={confirmDeleteGroup?.id || ''} />
+</form>
+
+<ConfirmDialog
+	open={Boolean(confirmDeleteGroup)}
+	title="Delete group permanently?"
+	description={confirmDeleteGroup
+		? `Remove ${confirmDeleteGroup.name} from the outreach queue and delete its group record.`
+		: 'Remove this group permanently.'}
+	warning="This action cannot be undone."
+	confirmLabel="Delete group"
+	busyLabel="Deleting..."
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={deletingGroup}
+	returnFocusEl={deleteTriggerBtnEl}
+	onCancel={() => (confirmDeleteFor = null)}
+	onConfirm={confirmDeleteGroupAction}
+/>
