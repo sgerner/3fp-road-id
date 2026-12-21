@@ -3,11 +3,13 @@
 	import Clock from '@lucide/svelte/icons/clock-3';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import List from '@lucide/svelte/icons/list';
+	import CityContacts from './CityContacts.svelte';
 	const sections = [
 		['compare', 'Spot the change'],
 		['contacts', 'Where to report'],
+		['city', 'Find city contacts'],
 		['report', 'Write a report'],
-		['clubs', 'Check your club map']
+		['clubs', 'When only the club map is wrong']
 	];
 	const cases = [
 		{
@@ -258,35 +260,33 @@
 							><th scope="row">A club route has a bad turn</th><td
 								>Send the ride leader the route link and turn number. A saved route can still
 								contain an old instruction after the map changes. Ask the leader to check the turn
-								list and share a corrected route.</td
+								list and share a corrected route. <a href="#clubs"
+									>Check for a gap on the club map</a
+								>.</td
 							></tr
 						>
 						<tr
 							><th scope="row">Glass, potholes or a blocked lane</th><td
-								>For nonemergency repairs, <a href="https://www.usa.gov/local-governments"
-									>find your U.S. city or county</a
-								> and look for public works or 311. For a trail, check the managing park’s website. Include
-								the nearest address and which side of the street needs attention.</td
+								>For nonemergency street repairs, <a href="#city"
+									>find the city’s reporting options</a
+								>. For a trail, check the managing park’s website. Include the nearest address and
+								which side of the street needs attention.</td
 							></tr
 						>
 					</tbody>
 				</table>
 				<p>
-					<strong>In Philadelphia?</strong> For street damage,
-					<a href="https://iframe.publicstuff.com/#?client_id=242"
-						>open the Philly311 request portal</a
-					>,
-					<a
-						href="https://www.phila.gov/services/streets-sidewalks-alleys/report-a-problem-on-a-city-street-sidewalk-or-alley/submit-a-service-request-with-311/"
-						>check the city’s reporting instructions</a
-					>, <a href="mailto:philly311@phila.gov">email Philly311</a> or call 311 within the city. Save
-					the request number to follow up.
-				</p>
-				<p>
 					<strong>Sometimes two reports help.</strong> If construction blocks a lane on tomorrow’s club
 					ride, tell the organizer now so riders can get a detour. Then report the temporary closure in
 					the app with any posted dates.
 				</p>
+				<h2 id="city">Find city contacts</h2>
+				<p>
+					Choose the city where you saw the problem. For a pothole or debris in a bike lane, give
+					the nearest address, the direction you were riding and what needs clearing or repair. Save
+					the request number so you can follow up.
+				</p>
+				<CityContacts />
 				<h2 id="report">Write a report</h2>
 				<p>
 					Give someone who has never ridden this street enough detail to find the problem. For a map
@@ -325,57 +325,70 @@
 					later and follow up if the error remains.
 				</p>
 
-				<h2 id="clubs">Check your club map</h2>
+				<h2 id="clubs">When only the club map is wrong</h2>
 				<p>
-					A gap can appear when a club moves city data into a map. In <a
-						href="https://opendataphilly.org/datasets/bike-network/">Philadelphia’s Bike Network</a
-					>, four adjoining pieces of 13th Street share just two segment IDs. A segment ID groups
-					pieces of the same street. An object ID identifies one piece in this export. Try keeping
-					only the highest object ID in each group and watch which pieces disappear.
-				</p>
-				<figure
-					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
-				>
-					<strong>13th Street · South to north →</strong>
-					<div class="my-4 grid grid-cols-4 gap-1 text-center text-xs sm:text-base">
-						{#each ['440295', '440234'] as id (id)}<span class="col-span-2 border-b pb-1"
-								>Segment {id}</span
-							>{/each}
-						{#each pieces as piece, i (i)}
-							{@const lost = reduced && (i === 0 || i === 3)}
-							<div class="py-3" class:lost class:kept={!lost}>
-								{lost ? 'Gap' : piece}<br />{[2253, 5186, 5187, 2247][i]}
-							</div>
-						{/each}
-					</div>
-					<button type="button" aria-pressed={reduced} onclick={() => (reduced = !reduced)}
-						>{reduced ? 'Restore all four features' : 'Keep one row per segment'}</button
-					>
-					<figcaption class="mt-3" aria-live="polite">
-						{reduced
-							? '2 of 4 remain. Both painted pieces survive, but the shared and separated sections disappear.'
-							: '4 of 4 pieces shown. Each has its own object ID.'}
-					</figcaption>
-				</figure>
-				<p>
-					The gaps exist only in this simulation. We checked the adjoining endpoints in the city
-					data using an example identified by Zuch Huang of Spreadsheet to App. The diagram shows
-					sequence, not distance or current riding conditions.
+					Imagine your club’s route shows a gap in a bike lane you rode yesterday. Before asking the
+					city to change its map, open the original bike map and the club’s version at the same
+					intersection. Check the legend and travel direction on both.
 				</p>
 				<ul>
 					<li>
-						Keep each feature’s object ID within the export. Use the segment ID to group pieces and
-						ask the publisher which key stays stable across releases.
+						<strong>Only the club map has a gap?</strong> Send the route organizer both links and name
+						the cross streets. Ask them to check the saved route or the file they imported.
 					</li>
 					<li>
-						Compare counts before and after import. Trace a familiar route and check every change in
-						lane type, even if the counts match.
-					</li>
-					<li>
-						Log each discrepancy with a pin, date and person responsible. Check the corrected map
-						before sharing it with riders.
+						<strong>Both maps show the same mistake?</strong> Report it to the
+						<a href="#contacts">map publisher</a> and alert the ride leader so they can update the route
+						before the next ride.
 					</li>
 				</ul>
+				<details class="border-surface-800 my-6 border-2 px-4">
+					<summary class="text-primary-500 cursor-pointer py-4 font-bold"
+						>How a club map can lose a lane · Philadelphia example</summary
+					>
+					<p>
+						Zuch Huang of Spreadsheet to App spotted a way that copying <a
+							href="https://opendataphilly.org/datasets/bike-network/"
+							>Philadelphia’s Bike Network</a
+						> could create a gap. On 13th Street, the city records four adjoining pieces under two street
+						segment numbers. A tool that keeps just one piece per number can erase the places where the
+						lane changes.
+					</p>
+					<p>
+						Try that shortcut below. The blocks show the pieces in order, with each piece’s own ID
+						underneath.
+					</p>
+					<figure
+						class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
+					>
+						<strong>13th Street · South to north →</strong>
+						<div class="my-4 grid grid-cols-4 gap-1 text-center text-xs sm:text-base">
+							{#each ['440295', '440234'] as id (id)}<span class="col-span-2 border-b pb-1"
+									>Segment {id}</span
+								>{/each}
+							{#each pieces as piece, i (i)}
+								{@const lost = reduced && (i === 0 || i === 3)}
+								<div class="py-3" class:lost class:kept={!lost}>
+									{lost ? 'Gap' : piece}<br />{[2253, 5186, 5187, 2247][i]}
+								</div>
+							{/each}
+						</div>
+						<button type="button" aria-pressed={reduced} onclick={() => (reduced = !reduced)}
+							>{reduced ? 'Restore all four features' : 'Keep one row per segment'}</button
+						>
+						<figcaption class="mt-3" aria-live="polite">
+							{reduced
+								? '2 of 4 remain. Both painted pieces survive, but the shared and separated sections disappear.'
+								: '4 of 4 pieces shown. Each has its own object ID.'}
+						</figcaption>
+					</figure>
+					<p>
+						<strong>For volunteers building maps,</strong> keep every piece in the file and use the street
+						segment number only to group them. Compare the finished map with the original before sharing
+						it. This simulation illustrates a possible copying error, not a change on the street or a
+						documented mistake by a club.
+					</p>
+				</details>
 				<footer class="border-primary-500 mt-8 border-t-4 pt-4">
 					<strong>Remember the block.</strong> Identify where the difference starts and ends, describe
 					what you saw and send it to the person who can fix it. That gives the next rider a better picture
