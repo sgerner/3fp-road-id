@@ -3316,33 +3316,45 @@ test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, pr
 			assert.equal(await publicLink.getAttribute('href'), '/ride/tempe-sunrise-loop');
 		}
 
-		// Edit One Occurrence: dirty draft prompts window.confirm on tab switch
+		// Edit One Occurrence: dirty draft opens ConfirmDialog on tab switch (no native window.confirm)
 		await page.locator('select').first().selectOption('occ-1');
 		await page.getByLabel('Title override').fill('Holiday Canal Detour');
 		/** @type {string[]} */
-		const dialogs = [];
-		page.once('dialog', async (dialog) => {
-			dialogs.push(dialog.message());
+		const nativeDialogs = [];
+		const onNativeDialog = async (dialog) => {
+			nativeDialogs.push(dialog.message());
 			await dialog.dismiss();
-		});
-		await page.getByRole('button', { name: 'Series Details' }).click();
-		assert.equal(dialogs.length, 1);
-		assert.equal(
-			await page.getByRole('button', { name: 'Edit One Occurrence' }).getAttribute('aria-pressed'),
-			'true',
-			'Dismissing confirm must keep user on Edit One Occurrence'
-		);
-		assert.equal(await page.getByLabel('Title override').inputValue(), 'Holiday Canal Detour');
+		};
+		page.on('dialog', onNativeDialog);
+		try {
+			await page.getByRole('button', { name: 'Series Details' }).click();
+			const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+			await confirmDialog.waitFor({ state: 'visible' });
+			assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+			await confirmDialog.getByRole('button', { name: 'Keep editing' }).click();
+			await confirmDialog.waitFor({ state: 'hidden' });
+			assert.equal(
+				await page
+					.getByRole('button', { name: 'Edit One Occurrence' })
+					.getAttribute('aria-pressed'),
+				'true',
+				'Dismissing confirm must keep user on Edit One Occurrence'
+			);
+			assert.equal(await page.getByLabel('Title override').inputValue(), 'Holiday Canal Detour');
 
-		// Accepting confirm switches back to Series Details
-		page.once('dialog', async (dialog) => {
-			await dialog.accept();
-		});
-		await page.getByRole('button', { name: 'Series Details' }).click();
-		assert.equal(
-			await page.getByRole('button', { name: 'Series Details' }).getAttribute('aria-pressed'),
-			'true'
-		);
+			// Accepting ConfirmDialog switches back to Series Details
+			await page.getByRole('button', { name: 'Series Details' }).click();
+			await confirmDialog.waitFor({ state: 'visible' });
+			await confirmDialog.getByRole('button', { name: 'Leave tab' }).click();
+			await confirmDialog.waitFor({ state: 'hidden' });
+			assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+			assert.equal(
+				await page.getByRole('button', { name: 'Series Details' }).getAttribute('aria-pressed'),
+				'true'
+			);
+		} finally {
+			page.off('dialog', onNativeDialog);
+		}
 		// No extra PUT /api/rides/[rideId] calls were triggered by non-series tabs
 		assert.equal(savedPayloads.length, 1);
 		await context.close();
@@ -3641,10 +3653,10 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		assert.match((await saveStatus.textContent()) || '', /Ride updated\./);
 
 		// 2. deleteError renders with role="alert"
-		page.once('dialog', async (dialog) => {
-			await dialog.accept();
-		});
 		await page.getByRole('button', { name: 'Delete ride' }).click();
+		const deleteConfirmDialog = page.locator('dialog.confirm-dialog[open]');
+		await deleteConfirmDialog.waitFor({ state: 'visible' });
+		await deleteConfirmDialog.getByRole('button', { name: 'Delete ride' }).click();
 		const deleteAlert = page
 			.getByRole('alert')
 			.filter({ hasText: 'Delete failed due to server error.' });
@@ -3681,10 +3693,11 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		await emailAlert.waitFor({ state: 'visible' });
 
 		// 5. Edit One Occurrence tab: occurrenceSaveError renders with role="alert"
-		page.once('dialog', async (dialog) => {
-			await dialog.accept();
-		});
 		await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
+		const leaveEmailDialog = page.locator('dialog.confirm-dialog[open]');
+		await leaveEmailDialog.waitFor({ state: 'visible' });
+		await leaveEmailDialog.getByRole('button', { name: 'Leave tab' }).click();
+		await leaveEmailDialog.waitFor({ state: 'hidden' });
 		await page.getByLabel('Occurrence').selectOption('occ-1');
 		await page.getByRole('button', { name: 'Save occurrence' }).click();
 		const occurrenceAlert = page

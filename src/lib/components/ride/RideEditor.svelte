@@ -42,6 +42,7 @@
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
@@ -949,7 +950,11 @@
 		leadImageAlt = nextAltMap[selected] || '';
 	}
 
-	function selectManageTab(nextTabId) {
+	/**
+	 * @param {string} nextTabId
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function selectManageTab(nextTabId, triggerEl = null) {
 		if (nextTabId === activeManageTab) return;
 		const hasUnsavedDraft =
 			(activeManageTab === 'occurrence' &&
@@ -960,11 +965,29 @@
 				)) ||
 			(activeManageTab === 'email' &&
 				hasUnsavedOrganizerEmailDraft(organizerEmailSubject, organizerEmailBody));
-		if (hasUnsavedDraft && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-			const confirmed = window.confirm('You have unsaved edits in this tab. Leave without saving?');
-			if (!confirmed) return;
+		if (hasUnsavedDraft) {
+			pendingManageTab = nextTabId;
+			pendingManageTabTriggerEl =
+				triggerEl instanceof HTMLElement
+					? triggerEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+			return;
 		}
+		pendingManageTab = null;
 		activeManageTab = nextTabId;
+	}
+
+	function cancelSelectManageTab() {
+		pendingManageTab = null;
+	}
+
+	function confirmSelectManageTab() {
+		if (!pendingManageTab) return;
+		const nextTab = pendingManageTab;
+		pendingManageTab = null;
+		activeManageTab = nextTab;
 	}
 
 	function applyRideAiProposal(proposal) {
@@ -1273,12 +1296,13 @@
 		}
 	}
 
+	function openDeleteRideConfirm() {
+		if (!rideId || deleting) return;
+		deleteConfirmOpen = true;
+	}
+
 	async function deleteRide() {
 		if (!rideId || deleting) return;
-		const confirmed = window.confirm(
-			`Delete this ${initialRide?.recurrenceRule ? 'ride series' : 'ride'}? This cannot be undone.`
-		);
-		if (!confirmed) return;
 
 		deleteError = '';
 		deleting = true;
@@ -1360,8 +1384,15 @@
 	/** @type {Record<string, any> | null} */
 	let activeSponsorshipRequest = $state(null);
 	let activeManageTab = $state('details');
+	/** @type {string | null} */
+	let pendingManageTab = $state(null);
+	/** @type {HTMLElement | null} */
+	let pendingManageTabTriggerEl = $state(null);
 	let deleteError = $state('');
 	let deleting = $state(false);
+	let deleteConfirmOpen = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let deleteRideBtnEl = $state(null);
 	let timezoneOptions = $state(RIDE_TIMEZONES);
 	const initialRideHostGroupId = $derived(initialRide?.activity?.host_group_id || '');
 
@@ -1769,7 +1800,7 @@
 								: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'
 						}`}
 						aria-pressed={active}
-						onclick={() => selectManageTab(section.id)}
+						onclick={(event) => selectManageTab(section.id, event.currentTarget)}
 					>
 						<Icon class="h-4 w-4 shrink-0" />
 						<span class="min-w-0 leading-tight">{section.label}</span>
@@ -2698,9 +2729,10 @@
 								</p>
 							</div>
 							<button
+								bind:this={deleteRideBtnEl}
 								type="button"
 								class="btn preset-outlined-error-500 min-h-11 gap-2"
-								onclick={deleteRide}
+								onclick={openDeleteRideConfirm}
 								disabled={deleting}
 							>
 								{#if deleting}
@@ -3170,6 +3202,37 @@
 		</div>
 	{/if}
 </div>
+
+<ConfirmDialog
+	open={pendingManageTab !== null}
+	title="Leave with unsaved edits?"
+	description="You have unsaved edits in this tab. Leave without saving?"
+	confirmLabel="Leave tab"
+	cancelLabel="Keep editing"
+	tone="warning"
+	returnFocusEl={pendingManageTabTriggerEl}
+	onCancel={cancelSelectManageTab}
+	onConfirm={confirmSelectManageTab}
+/>
+
+<ConfirmDialog
+	bind:open={deleteConfirmOpen}
+	title={initialRide?.recurrenceRule ? 'Delete ride series?' : 'Delete ride?'}
+	description={initialRide?.recurrenceRule
+		? 'Delete this ride series? This permanently removes the ride series, its occurrences, RSVPs, reminders, and host data.'
+		: 'Delete this ride? This permanently removes the ride, its occurrences, RSVPs, reminders, and host data.'}
+	warning="This action cannot be undone."
+	confirmLabel={initialRide?.recurrenceRule ? 'Delete series' : 'Delete ride'}
+	busyLabel="Deleting…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={deleting}
+	returnFocusEl={deleteRideBtnEl}
+	onCancel={() => {
+		deleteConfirmOpen = false;
+	}}
+	onConfirm={deleteRide}
+/>
 
 <style>
 	/* ── Hero ── */
