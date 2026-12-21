@@ -335,6 +335,9 @@
 		text-underline-offset: 3px;
 		text-decoration: underline;
 	}
+	.prose :global(:is(h1, h2, h3, h4, h5, h6)) {
+		color: var(--color-primary-50);
+	}
 	h2 {
 		scroll-margin-top: 9rem;
 		text-align: left;

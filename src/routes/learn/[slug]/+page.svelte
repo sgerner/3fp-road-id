@@ -1179,9 +1179,19 @@
 	.learn-prose :global(h4),
 	.learn-prose :global(h5),
 	.learn-prose :global(h6) {
+		color: var(--color-primary-50);
 		text-align: left;
 		scroll-margin-top: 8rem;
 		overflow-wrap: anywhere;
+	}
+
+	.prose-invert :global(h1),
+	.prose-invert :global(h2),
+	.prose-invert :global(h3),
+	.prose-invert :global(h4),
+	.prose-invert :global(h5),
+	.prose-invert :global(h6) {
+		color: var(--color-primary-50);
 	}
 
 	.learn-prose {
