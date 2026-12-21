@@ -10,6 +10,7 @@ import {
 	THREE_FEET_LAW_STATUS_LABELS
 } from '#lib/microsites/laws.js';
 import {
+	BIKE_MAP_ERRORS_FALLBACK_ID,
 	SAFE_PASSING_LAWS_FALLBACK_ID,
 	SAFETY_REPORT_FALLBACK_ID,
 	buildLearnCardExcerpt,
@@ -42,7 +43,17 @@ export const SAFE_PASSING_LAWS_SOURCE_PATH = 'src/lib/microsites/laws.js';
 export const SAFE_PASSING_LAWS_CATEGORY_SLUG = 'education';
 export const SAFE_PASSING_LAWS_CATEGORY_NAME = 'Education';
 
-export { SAFE_PASSING_LAWS_FALLBACK_ID, SAFETY_REPORT_FALLBACK_ID, isStaticLearnCatalogFallbackId };
+export const BIKE_MAP_ERRORS_SLUG = 'bike-map-errors';
+export const BIKE_MAP_ERRORS_SOURCE_PATH = 'src/routes/learn/bike-map-errors/+page.svelte';
+export const BIKE_MAP_ERRORS_CATEGORY_SLUG = 'education';
+export const BIKE_MAP_ERRORS_CATEGORY_NAME = 'Education';
+
+export {
+	BIKE_MAP_ERRORS_FALLBACK_ID,
+	SAFE_PASSING_LAWS_FALLBACK_ID,
+	SAFETY_REPORT_FALLBACK_ID,
+	isStaticLearnCatalogFallbackId
+};
 
 /**
  * Returns true when an article feedback event targets a synthetic static Learn catalog
@@ -78,13 +89,25 @@ export function isSafePassingLawsCatalogArticle(article) {
 	);
 }
 
+export function isBikeMapErrorsCatalogArticle(article) {
+	return matchesStaticCatalogArticle(article, BIKE_MAP_ERRORS_SLUG, BIKE_MAP_ERRORS_SOURCE_PATH);
+}
+
 export function isProtectedLearnCatalogSlug(slug) {
 	const clean = safeTrim(slug).toLowerCase();
-	return clean === SAFETY_REPORT_SLUG || clean === SAFE_PASSING_LAWS_SLUG;
+	return (
+		clean === SAFETY_REPORT_SLUG ||
+		clean === SAFE_PASSING_LAWS_SLUG ||
+		clean === BIKE_MAP_ERRORS_SLUG
+	);
 }
 
 export function isProtectedLearnCatalogArticle(article) {
-	return isSafetyReportCatalogArticle(article) || isSafePassingLawsCatalogArticle(article);
+	return (
+		isSafetyReportCatalogArticle(article) ||
+		isSafePassingLawsCatalogArticle(article) ||
+		isBikeMapErrorsCatalogArticle(article)
+	);
 }
 
 export function slugifyLearn(value) {
@@ -112,17 +135,25 @@ export function redirectIfProtectedLearnSlug(slug) {
 	if (clean === SAFE_PASSING_LAWS_SLUG) {
 		throw redirect(303, `/learn/${SAFE_PASSING_LAWS_SLUG}`);
 	}
+	if (clean === BIKE_MAP_ERRORS_SLUG) {
+		throw redirect(303, `/learn/${BIKE_MAP_ERRORS_SLUG}`);
+	}
 }
 
-function getProtectedArticleErrorMessage(slugOrArticle) {
+export function getProtectedArticleErrorMessage(slugOrArticle) {
 	const slug =
 		typeof slugOrArticle === 'string'
 			? safeTrim(slugOrArticle).toLowerCase()
 			: isSafePassingLawsCatalogArticle(slugOrArticle)
 				? SAFE_PASSING_LAWS_SLUG
-				: SAFETY_REPORT_SLUG;
+				: isBikeMapErrorsCatalogArticle(slugOrArticle)
+					? BIKE_MAP_ERRORS_SLUG
+					: SAFETY_REPORT_SLUG;
 	if (slug === SAFE_PASSING_LAWS_SLUG) {
 		return 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.';
+	}
+	if (slug === BIKE_MAP_ERRORS_SLUG) {
+		return 'How to spot and report bike map errors is managed from its dedicated interactive guide route and cannot be overwritten in the wiki editor.';
 	}
 	return 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.';
 }
@@ -217,7 +248,9 @@ export function normalizeLearnPayload(formData, { categories = null, subcategori
 			403,
 			normalizedRequested === SAFE_PASSING_LAWS_SLUG
 				? 'The State Safe-Passing Laws slug is reserved for the authoritative statutory directory.'
-				: 'The Safer Cycling, Better Messages slug is reserved for the authoritative research report.'
+				: normalizedRequested === BIKE_MAP_ERRORS_SLUG
+					? 'The Bike Map Errors guide slug is reserved for the dedicated interactive guide.'
+					: 'The Safer Cycling, Better Messages slug is reserved for the authoritative research report.'
 		);
 	}
 
@@ -795,13 +828,114 @@ export function mergeSafePassingLawsIntoCatalog(articles = [], { categorySlug = 
 	});
 }
 
+function buildBikeMapErrorsMarkdown() {
+	return [
+		[
+			'## Spot the change',
+			'First check the map key. A line can mark a suggested route even where riders share a lane with drivers. If the key promises a bike lane, compare one direction at a time.',
+			'- Missing lane: the map stops at Pine while the painted lane continues to Elm. Ask the map publisher to extend the line one block.',
+			'- Wrong lane type: the map shows a barrier past Pine, but on the street only paint separates riders from traffic. Ask the publisher to change the lane type between Pine and Elm.',
+			'- Temporary closure: the lane continues past Pine, but construction blocks the next block. Check the road agency detour notice, report a temporary closure with posted dates, and keep the permanent lane on the map.',
+			'Before you report, get clear of traffic. Wait until you are stopped somewhere safe to use your phone, and check local closures and NHTSA bicycle route planning advice before your next ride.'
+		].join('\n\n'),
+		[
+			'## Who can fix it?',
+			'Send the report to whoever controls the problem. A map editor can redraw a line, but only the crew responsible for the street can clear broken glass.',
+			'- Missing path or wrong lane type: use the map publisher feedback tool. On OpenStreetMap, place a public note at the change and describe what you saw without personal details.',
+			'- Wrong road or one-way restriction: on desktop Google Maps, open Menu -> Edit the map -> Add or fix a road where available and select the affected stretch.',
+			'- Bad turn on a club ride: send the organizer the route link and turn number so they can check the cue sheet and update the shared route before the next ride.',
+			'- Debris, damage or blocked lane: contact the road or trail manager, local public works, or 311 for nonemergency city repairs.'
+		].join('\n\n'),
+		[
+			'## Write a report',
+			'Include where (drop a pin, name both cross streets and your direction), when (date observed and whether it is temporary or uncertain), and what changed (describe markings, signs or barriers and what the map shows instead).',
+			'Use the copyable report template: "On [date], traveling [direction] on [street] from [cross street] to [cross street] in [city], I saw [markings, signs or barrier]. [Map name and link] shows [difference]. Please [specific correction]." Save the report link so you can follow up later.'
+		].join('\n\n'),
+		[
+			'## Check your club map',
+			'A gap can appear when a club moves city cycling infrastructure data into a map. In Philadelphia’s Bike Network, four adjoining pieces of 13th Street share just two street segment IDs (440295 and 440234). Keeping only one row per segment ID drops the shared and separated sections while leaving only painted pieces.',
+			'Keep each feature object ID within the export, compare feature counts before and after import, trace a familiar route to check every change in lane type, and log each discrepancy with a pin, date, and person responsible.'
+		].join('\n\n')
+	].join('\n\n');
+}
+
+let cachedBikeMapErrorsEntry = null;
+
+export function buildBikeMapErrorsCatalogEntry() {
+	if (cachedBikeMapErrorsEntry) {
+		return cachedBikeMapErrorsEntry;
+	}
+
+	const title = 'How to spot and report bike map errors';
+	const summary =
+		'Check missing bike lanes, paths and wrong directions. Compare the map with the street, find who can fix it and copy a report.';
+	const readerSummary =
+		'Practical guide to spotting missing bike lanes, wrong lane types, and temporary closures, routing fixes to OpenStreetMap, Google Maps, road agencies (311), or club ride organizers, and avoiding import gaps in club maps such as Philadelphia’s Bike Network.';
+	const bodyMarkdown = buildBikeMapErrorsMarkdown();
+	const keyTakeaways = [
+		'Compare the map key against the street one direction at a time to distinguish missing lanes, wrong lane types, and temporary construction closures.',
+		'Send each fix to the right owner: OpenStreetMap notes or Google Maps road edits for map data, ride organizers for club cue sheets, and local public works or 311 for debris and blocked lanes.',
+		'Write actionable reports with both cross streets, travel direction, observation date, physical markings or barriers, and the exact correction needed.',
+		'Preserve per-feature object IDs when importing city bike network datasets (such as Philadelphia’s 13th Street segments) so deduplication does not create gaps.'
+	];
+
+	const entry = assembleStaticLearnCatalogEntry({
+		fallbackId: BIKE_MAP_ERRORS_FALLBACK_ID,
+		title,
+		slug: BIKE_MAP_ERRORS_SLUG,
+		summary,
+		readerSummary,
+		bodyMarkdown,
+		keyTakeaways,
+		categorySlug: BIKE_MAP_ERRORS_CATEGORY_SLUG,
+		categoryName: BIKE_MAP_ERRORS_CATEGORY_NAME,
+		importSourcePath: BIKE_MAP_ERRORS_SOURCE_PATH,
+		coverImageUrl: null,
+		sortOrder: 2,
+		geoScope: 'global',
+		signalsGeoScope: null,
+		seedTags: [
+			'safety',
+			'bike-map',
+			'bike-lane',
+			'infrastructure',
+			'openstreetmap',
+			'google-maps',
+			'navigation',
+			'club-maps',
+			'reporting',
+			'advocacy'
+		],
+		maxChunkChars: 950,
+		timestamp: '2026-12-20T12:00:00.000Z'
+	});
+
+	cachedBikeMapErrorsEntry = entry;
+	return entry;
+}
+
+/**
+ * @param {any[]} [articles]
+ * @param {{ categorySlug?: string | null }} [options]
+ */
+export function mergeBikeMapErrorsIntoCatalog(articles = [], { categorySlug = null } = {}) {
+	return mergeStaticCatalogEntryIntoList(articles, {
+		categorySlug,
+		targetCategorySlug: BIKE_MAP_ERRORS_CATEGORY_SLUG,
+		matchesArticle: isBikeMapErrorsCatalogArticle,
+		buildEntry: buildBikeMapErrorsCatalogEntry,
+		matchesInsertAfter: isSafePassingLawsCatalogArticle
+	});
+}
+
 /**
  * @param {any[]} [articles]
  * @param {{ categorySlug?: string | null }} [options]
  */
 export function mergeStaticLearnCatalogEntries(articles = [], options = {}) {
 	const withReport = mergeSafetyReportIntoCatalog(articles, options);
-	return mergeSafePassingLawsIntoCatalog(withReport, options);
+	const withLaws = mergeSafePassingLawsIntoCatalog(withReport, options);
+	return mergeBikeMapErrorsIntoCatalog(withLaws, options);
 }
 
 /**
@@ -814,6 +948,9 @@ export function resolveStaticLearnCatalogEntryBySlugOrId({ id = '', slug = '' } 
 	const cleanSlug = safeTrim(slug).toLowerCase();
 	if (cleanId === SAFE_PASSING_LAWS_FALLBACK_ID || cleanSlug === SAFE_PASSING_LAWS_SLUG) {
 		return buildSafePassingLawsCatalogEntry();
+	}
+	if (cleanId === BIKE_MAP_ERRORS_FALLBACK_ID || cleanSlug === BIKE_MAP_ERRORS_SLUG) {
+		return buildBikeMapErrorsCatalogEntry();
 	}
 	if (cleanId === SAFETY_REPORT_FALLBACK_ID || cleanSlug === SAFETY_REPORT_SLUG) {
 		return buildSafetyReportCatalogEntry();

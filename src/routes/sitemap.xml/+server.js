@@ -198,6 +198,7 @@ function addCommonPublicEntries(entryMap, origin) {
 		'/learn',
 		'/learn/safer-cycling-better-messages',
 		'/learn/safe-passing-laws',
+		'/learn/bike-map-errors',
 		'/3feetplease/laws',
 		'/volunteer/groups',
 		'/merch',

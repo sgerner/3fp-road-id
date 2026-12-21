@@ -342,7 +342,7 @@ test('Safer Cycling, Better Messages synchronizes cleanly and is protected from 
 		/** @param {any} redirectErr */ (redirectErr) =>
 			redirectErr?.status === 303 && redirectErr?.location === `/learn/${SAFE_PASSING_LAWS_SLUG}`
 	);
-	assert.equal(mergeStaticLearnCatalogEntries([], { categorySlug: 'education' }).length, 2);
+	assert.equal(mergeStaticLearnCatalogEntries([], { categorySlug: 'education' }).length, 3);
 
 	const lawsEntry = buildSafePassingLawsCatalogEntry();
 	const expectedEntryKeys = ['record', 'card', 'chunks', 'signals'];
@@ -490,8 +490,8 @@ test('Safer Cycling, Better Messages synchronizes cleanly and is protected from 
 		true
 	);
 
-	// Private helpers remain unexported; all 35 public symbols remain intact
-	assert.equal(Object.keys(learnCatalogModule).length, 35);
+	// Private helpers remain unexported; all 44 public symbols remain intact
+	assert.equal(Object.keys(learnCatalogModule).length, 44);
 	assert.equal('matchesStaticCatalogArticle' in learnCatalogModule, false);
 	assert.equal('assembleStaticLearnCatalogEntry' in learnCatalogModule, false);
 	assert.equal('mergeStaticCatalogEntryIntoList' in learnCatalogModule, false);
@@ -674,6 +674,7 @@ test('isStaticLearnCatalogFallbackId is shared from client-safe readingAid and e
 		[
 			'00000000-0000-4000-8000-000000003f90',
 			'00000000-0000-4000-8000-000000003f91',
+			'00000000-0000-4000-8000-000000003f92',
 			dbGuideA.id,
 			dbGuideB.id
 		]
@@ -685,7 +686,7 @@ test('isStaticLearnCatalogFallbackId is shared from client-safe readingAid and e
 	const reorderableArticles = mergedEducationArticles.filter(
 		(article) => !readingAidModule.isStaticLearnCatalogFallbackId(article.id)
 	);
-	assert.equal(fallbackArticles.length, 2);
+	assert.equal(fallbackArticles.length, 3);
 	assert.deepEqual(
 		reorderableArticles.map((article) => article.id),
 		[dbGuideA.id, dbGuideB.id]

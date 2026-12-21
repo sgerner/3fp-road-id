@@ -650,7 +650,8 @@ test('starter prompts across all 7 Learn categories return every published non-p
 	// buildHybridArticleCandidates merges the protected static catalog entries into Education
 	expectedNonPlaceholderSlugsByCategory.education.push(
 		'safer-cycling-better-messages',
-		'safe-passing-laws'
+		'safe-passing-laws',
+		'bike-map-errors'
 	);
 
 	const supabase = createHybridMockSupabase(allFixtures);

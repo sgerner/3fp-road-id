@@ -2,6 +2,7 @@ import { isSafeInternalPath } from '../security/navigation.js';
 
 export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
 export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
+export const BIKE_MAP_ERRORS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f92';
 
 const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
 	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
@@ -16,6 +17,7 @@ export function isStaticLearnCatalogFallbackId(id) {
 	return (
 		clean === SAFETY_REPORT_FALLBACK_ID ||
 		clean === SAFE_PASSING_LAWS_FALLBACK_ID ||
+		clean === BIKE_MAP_ERRORS_FALLBACK_ID ||
 		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(clean)
 	);
 }
