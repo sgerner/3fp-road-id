@@ -4,8 +4,11 @@ import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import { resolveLearnSectionHref } from '#lib/learn/sectionTargets.js';
 import { rewriteLearnWikiArchiveUrl } from '#lib/learn/wikiArchive.js';
 import {
+	BIKE_MAP_ERRORS_CATEGORY_SLUG,
+	buildBikeMapErrorsCatalogEntry,
 	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
+	isBikeMapErrorsCatalogArticle,
 	isSafePassingLawsCatalogArticle,
 	isSafetyReportCatalogArticle,
 	SAFE_PASSING_LAWS_CATEGORY_SLUG,
@@ -938,6 +941,21 @@ export async function searchLearnArticles({
 		const lawsEntry = buildSafePassingLawsCatalogEntry();
 		addArticle(lawsEntry.card);
 		for (const chunk of lawsEntry.chunks) {
+			addChunk(chunk);
+		}
+	}
+
+	const hasSyncedBikeMapErrors = existingArticles.some((row) => isBikeMapErrorsCatalogArticle(row));
+	const bikeMapErrorsMatchesScope =
+		(!categorySlug || categorySlug === 'all' || categorySlug === BIKE_MAP_ERRORS_CATEGORY_SLUG) &&
+		(!categoryName ||
+			categoryName === 'all' ||
+			categoryName.toLowerCase() === BIKE_MAP_ERRORS_CATEGORY_SLUG);
+
+	if (!hasSyncedBikeMapErrors && bikeMapErrorsMatchesScope) {
+		const bikeMapEntry = buildBikeMapErrorsCatalogEntry();
+		addArticle(bikeMapEntry.card);
+		for (const chunk of bikeMapEntry.chunks) {
 			addChunk(chunk);
 		}
 	}

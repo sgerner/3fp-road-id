@@ -28,16 +28,7 @@
 	const pageSize = 12;
 	/** @type {SvelteSet<string>} */
 	const failedCardCoverUrls = new SvelteSet();
-	const mapGuide = {
-		slug: 'bike-map-errors',
-		title: 'How to spot and report bike map errors',
-		category_name: 'Education',
-		category_slug: 'education',
-		updated_at: '2026-12-20T12:00:00Z',
-		summary:
-			'Check missing bike lanes, paths and wrong directions. Compare the map with the street, find who can fix it and copy a report.'
-	};
-	const articles = $derived([mapGuide, ...(data?.articles ?? [])]);
+	const articles = $derived(data?.articles ?? []);
 	const categories = $derived(
 		Array.from(new Set(articles.map((article) => article.category_name).filter(Boolean))).sort()
 	);
@@ -266,26 +257,7 @@
 					null)
 	);
 	const filteredArticles = $derived.by(() => {
-		const matchesGuide = search
-			.trim()
-			.toLowerCase()
-			.split(/\s+/)
-			.every((word) =>
-				(
-					mapGuide.title +
-					' ' +
-					mapGuide.summary +
-					' cycling infrastructure OpenStreetMap Google Maps Philadelphia'
-				)
-					.toLowerCase()
-					.includes(word)
-			);
-		const source =
-			hasActiveSearch && serverResults !== null
-				? matchesGuide
-					? [mapGuide, ...serverResults]
-					: serverResults
-				: articles;
+		const source = hasActiveSearch && serverResults !== null ? serverResults : articles;
 		return source.filter(
 			(article) =>
 				category === 'all' || (article.category_name ?? '').toLowerCase() === category.toLowerCase()

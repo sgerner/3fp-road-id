@@ -566,7 +566,7 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		const merged = mergeStaticLearnCatalogEntries([], { categorySlug: 'education' });
 		assert.deepEqual(
 			merged.map((item) => item.slug),
-			['safer-cycling-better-messages', 'safe-passing-laws']
+			['safer-cycling-better-messages', 'safe-passing-laws', 'bike-map-errors']
 		);
 		assert.deepEqual(mergeStaticLearnCatalogEntries([], { categorySlug: 'mechanics' }), []);
 
@@ -1397,6 +1397,7 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 		assert.equal(response.status, 200);
 		const xml = await response.text();
 		assert.match(xml, /<loc>https:\/\/3fp\.org\/learn\/safe-passing-laws<\/loc>/);
+		assert.match(xml, /<loc>https:\/\/3fp\.org\/learn\/bike-map-errors<\/loc>/);
 		assert.match(xml, /<loc>https:\/\/3fp\.org\/3feetplease\/laws<\/loc>/);
 	});
 });

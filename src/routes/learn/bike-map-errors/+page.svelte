@@ -133,7 +133,7 @@
 				>
 					<div class="grid gap-2 sm:grid-cols-3">
 						{#each cases as item, i (item.label)}
-							<button aria-pressed={selected === i} onclick={() => (selected = i)}
+							<button type="button" aria-pressed={selected === i} onclick={() => (selected = i)}
 								>{item.label}</button
 							>
 						{/each}
@@ -348,7 +348,7 @@
 							</div>
 						{/each}
 					</div>
-					<button onclick={() => (reduced = !reduced)}
+					<button type="button" aria-pressed={reduced} onclick={() => (reduced = !reduced)}
 						>{reduced ? 'Restore all four features' : 'Keep one row per segment'}</button
 					>
 					<figcaption class="mt-3" aria-live="polite">

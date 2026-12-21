@@ -10,6 +10,9 @@ import {
 } from '#lib/server/learn.js';
 import { sanitizeAltText } from '#lib/learn/altText.js';
 import {
+	BIKE_MAP_ERRORS_SLUG,
+	getProtectedArticleErrorMessage,
+	isBikeMapErrorsCatalogArticle,
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
 	isSafePassingLawsCatalogArticle,
@@ -36,10 +39,12 @@ export const load = async ({ params, url, cookies }) => {
 		throw redirect(303, '/learn');
 	}
 	if (isProtectedLearnCatalogArticle(article)) {
-		throw redirect(
-			303,
-			`/learn/${isSafePassingLawsCatalogArticle(article) ? SAFE_PASSING_LAWS_SLUG : SAFETY_REPORT_SLUG}`
-		);
+		const protectedSlug = isSafePassingLawsCatalogArticle(article)
+			? SAFE_PASSING_LAWS_SLUG
+			: isBikeMapErrorsCatalogArticle(article)
+				? BIKE_MAP_ERRORS_SLUG
+				: SAFETY_REPORT_SLUG;
+		throw redirect(303, `/learn/${protectedSlug}`);
 	}
 
 	const fromRevisionId = url.searchParams.get('fromRevision');
@@ -107,10 +112,7 @@ export const actions = {
 		try {
 			if (isProtectedLearnCatalogSlug(params.slug)) {
 				return fail(403, {
-					error:
-						params.slug.trim().toLowerCase() === SAFE_PASSING_LAWS_SLUG
-							? 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.'
-							: 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+					error: getProtectedArticleErrorMessage(params.slug)
 				});
 			}
 
@@ -121,9 +123,7 @@ export const actions = {
 			}
 			if (isProtectedLearnCatalogArticle(article)) {
 				return fail(403, {
-					error: isSafePassingLawsCatalogArticle(article)
-						? 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.'
-						: 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+					error: getProtectedArticleErrorMessage(article)
 				});
 			}
 
