@@ -233,6 +233,7 @@ before(async () => {
 			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
 			import MicrositeAssetsPage from '/src/routes/[siteSlug]/assets/+page.svelte';
 			import AdminGroupsOutreachPage from '/src/routes/admin/groups/outreach/+page.svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
 
 			const ROUTES = {
 				'/ride': RidePage,
@@ -271,7 +272,8 @@ before(async () => {
 				'/3feetplease/assets': MicrositeAssetsPage,
 				'/desert-riders': MicrositePage,
 				'/desert-riders/assets': MicrositeAssetsPage,
-				'/admin/groups/outreach': AdminGroupsOutreachPage
+				'/admin/groups/outreach': AdminGroupsOutreachPage,
+				'/__test/ride-editor': RideEditor
 			};
 
 			let activeInstance = null;
@@ -6009,6 +6011,595 @@ test('/admin/groups/outreach uses native modal mobile sheet, role="alert" on ema
 			})
 			.catch(() => {});
 		await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/membership uses ConfirmDialog for free and paid cancellation with Cancel-first focus, Escape dismissal, busy guard, and live-region feedback', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. Paid membership cancellation shows paid billing copy and announces role="alert" on failure
+		const paidMembershipData = {
+			...GROUP_MEMBERSHIP_FIXTURE_DATA,
+			has_stripe_subscription: true,
+			my_memberships: [
+				{
+					id: 'mem-paid-1',
+					tier_id: 'tier-custom',
+					status: 'active',
+					interval_unit: 'month',
+					contribution_amount_cents: 1500,
+					cancel_at_period_end: false,
+					started_at: '2026-01-01T00:00:00.000Z',
+					renews_at: '2026-06-01T00:00:00.000Z'
+				}
+			]
+		};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/cancel',
+			async (route) => {
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Billing service unavailable.' })
+				});
+			}
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data
+				});
+			},
+			{ data: paidMembershipData }
+		);
+
+		const cancelMembershipBtn = page.getByRole('button', { name: 'Cancel Membership' });
+		await cancelMembershipBtn.waitFor({ state: 'visible' });
+		await cancelMembershipBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		const paidCopyVisible = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return Boolean(
+				dialog?.textContent?.includes(
+					'Cancel this membership? Paid memberships remain active until the end of the current billing cycle.'
+				)
+			);
+		});
+		assert.equal(paidCopyVisible, true, 'Expected paid membership cancellation copy');
+
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Cancel membership' }).click();
+		await page.waitForFunction(() => {
+			const alert = document.querySelector('[role="alert"]');
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return (
+				Boolean(alert?.textContent?.includes('Billing service unavailable.')) &&
+				dialog instanceof HTMLDialogElement &&
+				!dialog.open
+			);
+		});
+		const afterErrorState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			restoredToTrigger:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel Membership'
+		}));
+		assert.deepEqual(afterErrorState, {
+			scrollUnlocked: true,
+			restoredToTrigger: true
+		});
+		await page.unroute('**/api/groups/tempe-bicycle-action-group/membership/cancel');
+
+		// 2. Free membership cancellation: modal state, scroll lock, Cancel-first focus, Escape/Cancel restore, busy guard, role="status"
+		const freeMembershipData = {
+			...GROUP_MEMBERSHIP_FIXTURE_DATA,
+			has_stripe_subscription: false,
+			my_memberships: [
+				{
+					id: 'mem-free-1',
+					tier_id: 'tier-free',
+					status: 'active',
+					interval_unit: 'month',
+					contribution_amount_cents: 0,
+					cancel_at_period_end: false,
+					started_at: '2026-01-01T00:00:00.000Z',
+					renews_at: null
+				}
+			],
+			program_data: {
+				...GROUP_MEMBERSHIP_FIXTURE_DATA.program_data,
+				tiers: [
+					{
+						id: 'tier-free',
+						name: 'Free Community Member',
+						description: 'Join for free.',
+						monthly_amount_cents: 0,
+						annual_amount_cents: 0,
+						allow_custom_amount: false,
+						is_active: true,
+						is_default: true,
+						billing_type: 'recurring',
+						sort_order: 0
+					}
+				]
+			}
+		};
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/membership',
+					data
+				});
+			},
+			{ data: freeMembershipData }
+		);
+
+		await cancelMembershipBtn.waitFor({ state: 'visible' });
+		await cancelMembershipBtn.click();
+
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+
+		const freeOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return {
+				isNativeDialog: dialog instanceof HTMLDialogElement,
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				scrollLocked: document.documentElement.style.overflow === 'hidden',
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep membership',
+				hasFreeCopy: Boolean(
+					dialog?.textContent?.includes(
+						'Cancel this free membership? Your membership will end immediately.'
+					)
+				)
+			};
+		});
+		assert.deepEqual(freeOpenState, {
+			isNativeDialog: true,
+			isModal: true,
+			scrollLocked: true,
+			activeIsCancel: true,
+			hasFreeCopy: true
+		});
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+
+		// Escape closes dialog, unlocks scroll, and restores focus to Cancel Membership
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const afterEscapeState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			restoredToTrigger:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel Membership'
+		}));
+		assert.deepEqual(afterEscapeState, {
+			scrollUnlocked: true,
+			restoredToTrigger: true
+		});
+
+		// Cancel button also closes dialog, unlocks scroll, and restores focus to Cancel Membership
+		await cancelMembershipBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		await page.locator('dialog.confirm-dialog button', { hasText: 'Keep membership' }).click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && !dialog.open;
+		});
+		const afterCancelBtnState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			restoredToTrigger:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel Membership'
+		}));
+		assert.deepEqual(afterCancelBtnState, {
+			scrollUnlocked: true,
+			restoredToTrigger: true
+		});
+
+		// Confirming free cancellation shows busy state, ignores Escape & duplicate clicks, then announces role="status"
+		let cancelRequestCount = 0;
+		const cancelDeferred = {
+			release: () => {}
+		};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/cancel',
+			async (route) => {
+				cancelRequestCount += 1;
+				await new Promise((resolvePromise) => {
+					cancelDeferred.release = () => resolvePromise(undefined);
+				});
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ ok: true })
+				});
+			}
+		);
+
+		await cancelMembershipBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			return dialog instanceof HTMLDialogElement && dialog.open;
+		});
+		const confirmCancelBtn = page.locator('dialog.confirm-dialog button', {
+			hasText: 'Cancel membership'
+		});
+		await confirmCancelBtn.click();
+		await page.waitForFunction(() => {
+			const btn = document.querySelector('dialog.confirm-dialog button[aria-busy="true"]');
+			return btn instanceof HTMLButtonElement && btn.disabled;
+		});
+		await page.keyboard.press('Escape');
+		const busyState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog');
+			const busyBtn = document.querySelector('dialog.confirm-dialog button[aria-busy="true"]');
+			return {
+				stillOpenWhileBusy: dialog instanceof HTMLDialogElement && dialog.open,
+				busyText: busyBtn?.textContent?.trim() || ''
+			};
+		});
+		assert.deepEqual(busyState, {
+			stillOpenWhileBusy: true,
+			busyText: 'Cancelling…'
+		});
+
+		cancelDeferred.release();
+		await page.waitForFunction(() => {
+			const banner = document.querySelector('[role="status"]');
+			return Boolean(banner?.textContent?.includes('Your membership has been cancelled.'));
+		});
+		assert.equal(cancelRequestCount, 1);
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/membership/cancel')
+			.catch(() => {});
+		await page.close();
+	}
+});
+
+test('RideEditor management uses ConfirmDialog for unsaved tab switches and ride or series deletion with Cancel-first focus, Escape dismissal, and focus restoration', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	const seriesRideProps = {
+		pageTitle: 'Manage Tempe Sunrise Loop',
+		manageMode: true,
+		currentUser: { id: 'host-1', email: 'host@3fp.org' },
+		initialRide: {
+			activity: {
+				id: 'ride-a11y-1',
+				slug: 'tempe-sunrise-loop',
+				title: 'Tempe Sunrise Loop',
+				status: 'published',
+				timezone: 'America/Phoenix',
+				starts_at: '2026-12-12T14:00:00.000Z',
+				ends_at: '2026-12-12T16:00:00.000Z',
+				start_location_name: 'Tempe Beach Park',
+				image_urls: []
+			},
+			rideDetails: {
+				participant_visibility: 'public',
+				difficulty_level_ids: [],
+				riding_discipline_ids: []
+			},
+			recurrenceRule: {
+				frequency: 'weekly',
+				interval_count: 1,
+				by_weekdays: [6]
+			},
+			occurrences: [
+				{
+					id: 'occ-1',
+					starts_at: '2026-12-12T14:00:00.000Z',
+					ends_at: '2026-12-12T16:00:00.000Z',
+					status: 'scheduled',
+					title_override: '',
+					start_location_name: 'Tempe Beach Park',
+					rsvps: []
+				}
+			],
+			hosts: [],
+			emailTemplates: []
+		},
+		difficultyLevels: [],
+		ridingDisciplines: [],
+		hostGroups: []
+	};
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/ride-editor',
+					data: {},
+					componentProps
+				});
+			},
+			{ componentProps: seriesRideProps }
+		);
+
+		// 1. Dirty Edit One Occurrence tab -> warning ConfirmDialog, Cancel-first focus, Escape preserves edits & restores focus
+		await page.getByRole('button', { name: 'Edit One Occurrence' }).click();
+		await page.locator('select').first().selectOption('occ-1');
+		await page.getByLabel('Title override').fill('Canal Detour Draft');
+		const seriesDetailsTab = page.getByRole('button', { name: 'Series Details' });
+		await seriesDetailsTab.click();
+
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return dialog instanceof HTMLDialogElement;
+		});
+		const tabSwitchOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				scrollLocked: document.documentElement.style.overflow === 'hidden',
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing',
+				hasUnsavedCopy: Boolean(
+					dialog?.textContent?.includes('You have unsaved edits in this tab. Leave without saving?')
+				)
+			};
+		});
+		assert.deepEqual(tabSwitchOpenState, {
+			isModal: true,
+			scrollLocked: true,
+			activeIsCancel: true,
+			hasUnsavedCopy: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterTabEscapeState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			restoredToTrigger:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Series Details'
+		}));
+		assert.deepEqual(afterTabEscapeState, {
+			scrollUnlocked: true,
+			restoredToTrigger: true
+		});
+		assert.equal(await page.getByLabel('Title override').inputValue(), 'Canal Detour Draft');
+
+		// Confirming tab switch moves to Email Participants, then test dirty Email tab too
+		await page.getByRole('button', { name: 'Email Participants' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave tab' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.getByRole('button', { name: 'Email Participants' }).getAttribute('aria-pressed'),
+			'true'
+		);
+
+		await page.getByLabel('Subject').fill('Weather update');
+		await page.getByRole('button', { name: 'Hosts and Participants' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await page.getByLabel('Subject').inputValue(), 'Weather update');
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Hosts and Participants'
+			),
+			true
+		);
+
+		// Confirm leaving dirty Email tab back to Series Details
+		await seriesDetailsTab.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave tab' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+
+		// 2. Delete ride series -> danger ConfirmDialog, Cancel-first focus, Escape restores focus, busy & error alert
+		const deleteSeriesBtn = page.getByRole('button', { name: 'Delete series' });
+		await deleteSeriesBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const deleteSeriesOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				scrollLocked: document.documentElement.style.overflow === 'hidden',
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasSeriesCopy: Boolean(
+					dialog?.textContent?.includes('Delete ride series?') &&
+					dialog?.textContent?.includes('This action cannot be undone.')
+				)
+			};
+		});
+		assert.deepEqual(deleteSeriesOpenState, {
+			isModal: true,
+			scrollLocked: true,
+			activeIsCancel: true,
+			hasSeriesCopy: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterDeleteEscapeState = await page.evaluate(() => ({
+			scrollUnlocked: document.documentElement.style.overflow === '',
+			restoredToTrigger:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.includes('Delete series')
+		}));
+		assert.deepEqual(afterDeleteEscapeState, {
+			scrollUnlocked: true,
+			restoredToTrigger: true
+		});
+
+		let deleteRequests = 0;
+		const deleteDeferred = {
+			release: () => {}
+		};
+		await page.route('**/api/rides/ride-a11y-1', async (route) => {
+			if (route.request().method() === 'DELETE') {
+				deleteRequests += 1;
+				await new Promise((resolvePromise) => {
+					deleteDeferred.release = () => resolvePromise(undefined);
+				});
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Unable to delete right now.' })
+				});
+				return;
+			}
+			await route.continue();
+		});
+
+		await deleteSeriesBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Delete series' }).click();
+		await page.waitForFunction(() => {
+			const btn = document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]');
+			return btn instanceof HTMLButtonElement && btn.disabled;
+		});
+		await page.keyboard.press('Escape');
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.confirm-dialog[open]'))),
+			true,
+			'Escape must be ignored while delete request is in flight'
+		);
+
+		deleteDeferred.release();
+		await page.waitForFunction(() => {
+			const alert = document.querySelector('[role="alert"]');
+			return (
+				Boolean(alert?.textContent?.includes('Unable to delete right now.')) &&
+				!document.querySelector('dialog.confirm-dialog[open]')
+			);
+		});
+		assert.equal(deleteRequests, 1);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.documentElement.style.overflow === '' &&
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.includes('Delete series')
+			),
+			true
+		);
+		await page.unroute('**/api/rides/ride-a11y-1');
+
+		// 3. Single ride deletion shows single-ride copy and issues DELETE /api/rides/ride-a11y-single
+		let singleDeleteCount = 0;
+		await page.route('**/api/rides/ride-a11y-single', async (route) => {
+			if (route.request().method() === 'DELETE') {
+				singleDeleteCount += 1;
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ ok: true })
+				});
+				return;
+			}
+			await route.continue();
+		});
+
+		const singleRideProps = {
+			...seriesRideProps,
+			initialRide: {
+				...seriesRideProps.initialRide,
+				activity: {
+					...seriesRideProps.initialRide.activity,
+					id: 'ride-a11y-single',
+					slug: 'tempe-single-ride',
+					title: 'Tempe Single Ride'
+				},
+				recurrenceRule: null
+			}
+		};
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/ride-editor',
+					data: {},
+					componentProps
+				});
+			},
+			{ componentProps: singleRideProps }
+		);
+
+		await page.getByRole('button', { name: 'Delete ride' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const singleRideCopyOk = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(
+				dialog?.textContent?.includes('Delete ride?') &&
+				dialog?.textContent?.includes('Delete this ride?')
+			);
+		});
+		assert.equal(singleRideCopyOk, true, 'Expected single-ride delete copy');
+
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Delete ride' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(singleDeleteCount, 1);
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.unroute('**/api/rides/ride-a11y-1').catch(() => {});
+		await page.unroute('**/api/rides/ride-a11y-single').catch(() => {});
 		await page.close();
 	}
 });
