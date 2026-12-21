@@ -1,0 +1,602 @@
+[
+	{
+		"city": "Albuquerque",
+		"state": "NM",
+		"url": "https://www.cabq.gov/311/municipaldevelopment/residents/street-repair-request"
+	},
+	{
+		"city": "Anaheim",
+		"state": "CA",
+		"url": "https://www.anaheim.net/189/Anaheim-311",
+		"phone": "311"
+	},
+	{
+		"city": "Anchorage",
+		"state": "AK",
+		"url": "https://www.muni.org/departments/maintenance_and_operations/street_maintenance/index.php"
+	},
+	{
+		"city": "Arlington",
+		"state": "TX",
+		"url": "https://www.arlingtontx.gov/City-Services/Public-Projects-Construction/Project-Tracker/Report-a-Street-Problem",
+		"phone": "817-459-6550"
+	},
+	{
+		"city": "Atlanta",
+		"state": "GA",
+		"url": "https://atldot.atlantaga.gov/newsroom/how-to-request-atlanta-street-repairs-and-improvements/",
+		"phone": "404-546-0311"
+	},
+	{
+		"city": "Aurora",
+		"state": "CO",
+		"url": "https://www.auroragov.org/residents/right_of_way_maintenance_snow_removal/roadwork___construction_projects/report_a_problem"
+	},
+	{
+		"city": "Austin",
+		"state": "TX",
+		"url": "https://www.austintexas.gov/contact-city",
+		"phone": "512-974-2000"
+	},
+	{ "city": "Bakersfield", "state": "CA", "url": "https://www.bakersfieldcity.us/report-an-issue" },
+	{
+		"city": "Baltimore",
+		"state": "MD",
+		"url": "https://balt311.baltimorecity.gov/citizen/s/",
+		"phone": "311"
+	},
+	{
+		"city": "Baton Rouge",
+		"state": "LA",
+		"url": "https://www.brla.gov/3280/_311",
+		"phone": "225-389-3090"
+	},
+	{
+		"city": "Billings",
+		"state": "MT",
+		"url": "https://www.billingsmtpublicworks.gov/194/Street-Traffic-Repairs-Maintenance"
+	},
+	{
+		"city": "Birmingham",
+		"state": "AL",
+		"url": "https://www.birminghamal.gov/government/city-council/residents/311-birminghams-customer-service-center",
+		"phone": "205-254-2489"
+	},
+	{
+		"city": "Boise",
+		"state": "ID",
+		"url": "https://www.achdidaho.org/community-resources/report-an-issue",
+		"note": "Ada County Highway District handles local street issues."
+	},
+	{
+		"city": "Boston",
+		"state": "MA",
+		"url": "https://www.boston.gov/ar/departments/boston-311",
+		"phone": "617-635-4500"
+	},
+	{
+		"city": "Boulder",
+		"state": "CO",
+		"url": "https://bouldercolorado.gov/services/transportation-maintenance"
+	},
+	{
+		"city": "Buffalo",
+		"state": "NY",
+		"url": "https://www.buffalony.gov/463/Contact-311",
+		"phone": "311"
+	},
+	{
+		"city": "Burlington",
+		"state": "VT",
+		"url": "https://www.burlingtonvt.gov/404/Report-A-Problem"
+	},
+	{
+		"city": "Chandler",
+		"state": "AZ",
+		"url": "https://www.chandleraz.gov/contact-chandler-form/service-request-pothole-in-street",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Charleston",
+		"state": "SC",
+		"url": "https://charleston-sc.gov/3436/Citizen-Services-Desk",
+		"phone": "843-724-7311"
+	},
+	{
+		"city": "Charleston",
+		"state": "WV",
+		"url": "https://www.charlestonwv.gov/government/city-departments/public-works"
+	},
+	{
+		"city": "Charlotte",
+		"state": "NC",
+		"url": "https://servicerequest.charlottenc.gov/service/POTHOLERPR",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Chesapeake",
+		"state": "VA",
+		"url": "https://cityofchesapeake.net/1018/Pothole-Repair",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Cheyenne",
+		"state": "WY",
+		"url": "https://www.cheyennecity.org/Your-Government/Departments/Public-Works/Street-and-Alley"
+	},
+	{
+		"city": "Chicago",
+		"state": "IL",
+		"url": "https://311.chicago.gov/s/article/Potholes?language=en_US",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Chula Vista",
+		"state": "CA",
+		"url": "https://www.chulavistaca.gov/952/Service-Requests"
+	},
+	{
+		"city": "Cincinnati",
+		"state": "OH",
+		"url": "https://www.cincinnati-oh.gov/311/requests/pthole/",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Cleveland", "state": "OH", "url": "https://www.clevelandohio.gov/311/street-issues" },
+	{ "city": "Colorado Springs", "state": "CO", "url": "https://coloradosprings.gov/gocos" },
+	{
+		"city": "Columbus",
+		"state": "OH",
+		"url": "https://www.columbus.gov/Services/Parking-Street-Services/Report-a-Pothole",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Corpus Christi",
+		"state": "TX",
+		"url": "https://www.corpuschristitx.gov/department-directory/public-works/services/potholes-and-pavement-repair/",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Dallas",
+		"state": "TX",
+		"url": "https://dallascityhall.com/departments/public-works/Pages/ServiceRequest.aspx",
+		"phone": "311"
+	},
+	{
+		"city": "Denver",
+		"state": "CO",
+		"url": "https://www.denvergov.org/Government/Agencies-Departments-Offices/Agencies-Departments-Offices-Directory/311-City-Services",
+		"phone": "720-913-1311"
+	},
+	{
+		"city": "Des Moines",
+		"state": "IA",
+		"url": "https://www.dsm.city/report",
+		"phone": "515-283-4950"
+	},
+	{
+		"city": "Detroit",
+		"state": "MI",
+		"url": "https://detroitmi.gov/departments/department-public-works/street-maintenance/pothole-repair",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Durham", "state": "NC", "url": "https://www.durhamnc.gov/4098/Report-a-Problem" },
+	{ "city": "El Paso", "state": "TX", "url": "https://ep311anon.elpasotexas.gov/", "phone": "311" },
+	{
+		"city": "Eugene",
+		"state": "OR",
+		"url": "https://www.eugene-or.gov/620/Potholes",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Fargo",
+		"state": "ND",
+		"url": "https://fargond.gov/city-government/departments/public-works/report-a-problem/pothole",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Fort Collins",
+		"state": "CO",
+		"url": "https://www.fortcollins.gov/Services/Transportation-and-Roads/Street-Maintenance"
+	},
+	{
+		"city": "Fort Wayne",
+		"state": "IN",
+		"url": "https://utilities.cityoffortwayne.org/customers/customer-support",
+		"phone": "311"
+	},
+	{
+		"city": "Fort Worth",
+		"state": "TX",
+		"url": "https://www.fortworthtexas.gov/departments/tpw",
+		"phone": "817-392-1234"
+	},
+	{
+		"city": "Fremont",
+		"state": "CA",
+		"url": "https://www.fremont.gov/government/departments/public-works"
+	},
+	{
+		"city": "Fresno",
+		"state": "CA",
+		"url": "https://www.fresno.gov/publicworks/streets-and-landscape-maintenance/",
+		"phone": "311"
+	},
+	{ "city": "Frisco", "state": "TX", "url": "https://www.friscotexas.gov/154/Public-Works" },
+	{
+		"city": "Garland",
+		"state": "TX",
+		"url": "https://street.garlandtx.gov/2105/New-Resident-Info",
+		"note": "Look for Garland eAssist on the city page."
+	},
+	{
+		"city": "Gilbert",
+		"state": "AZ",
+		"url": "https://www.gilbertaz.gov/departments/public-works/streets/street-maintenance"
+	},
+	{ "city": "Glendale", "state": "AZ", "url": "https://glendaleone.com/" },
+	{
+		"city": "Greensboro",
+		"state": "NC",
+		"url": "https://www.greensboro-nc.gov/departments/communications-marketing/contact-center",
+		"phone": "336-373-2489"
+	},
+	{
+		"city": "Hartford",
+		"state": "CT",
+		"url": "https://www.hartfordct.gov/Government/Departments/Public-Works/Hartford-311/Pothole-Sidewalks-or-Curb-Repair",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Henderson",
+		"state": "NV",
+		"url": "https://www.cityofhenderson.com/government/departments/public-works"
+	},
+	{
+		"city": "Honolulu",
+		"state": "HI",
+		"url": "https://www.honolulucitycouncil.org/report-city-issue"
+	},
+	{ "city": "Houston", "state": "TX", "url": "https://www.houstontx.gov/311/faq", "phone": "311" },
+	{
+		"city": "Huntsville",
+		"state": "AL",
+		"url": "https://www.huntsvilleal.gov/development/streets/repaving/"
+	},
+	{
+		"city": "Indianapolis",
+		"state": "IN",
+		"url": "https://www.indy.gov/activity/request-indy",
+		"phone": "317-327-4622"
+	},
+	{
+		"city": "Irvine",
+		"state": "CA",
+		"url": "https://legacy.cityofirvine.org/crm/ReqFaq/answers.asp?id=8291",
+		"phone": "949-724-7600"
+	},
+	{ "city": "Irving", "state": "TX", "url": "https://www.cityofirving.org/servicefinder" },
+	{
+		"city": "Jackson",
+		"state": "MS",
+		"url": "https://jacksonms.gov/residents/311-2/",
+		"phone": "311"
+	},
+	{
+		"city": "Jacksonville",
+		"state": "FL",
+		"url": "https://www.jacksonville.gov/Departments/Public-Works/Right-of-Way-and-Grounds-Maintenance/FAQs"
+	},
+	{
+		"city": "Jersey City",
+		"state": "NJ",
+		"url": "https://www.jerseycitynj.gov/CityHall/DPW",
+		"phone": "201-547-4900"
+	},
+	{
+		"city": "Kansas City",
+		"state": "MO",
+		"url": "https://www.kcmo.gov/city-hall/311",
+		"phone": "311"
+	},
+	{
+		"city": "Las Vegas",
+		"state": "NV",
+		"url": "https://www.lasvegasnevada.gov/Government/Departments/Public-Works/Frequently-Requested-Services/Report-A-Problem"
+	},
+	{
+		"city": "Lexington",
+		"state": "KY",
+		"url": "https://www.lexingtonky.gov/government/departments-programs/environmental-quality-public-works/streets-roads/potholes",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Lincoln", "state": "NE", "url": "https://www.lincoln.ne.gov/Payments-Services/UPLNK" },
+	{
+		"city": "Little Rock",
+		"state": "AR",
+		"url": "https://littlerock.gov/residents/citizen-services-helpful-numbers/311-2/",
+		"phone": "311"
+	},
+	{ "city": "Long Beach", "state": "CA", "url": "https://www.longbeach.gov/golongbeach/" },
+	{
+		"city": "Los Angeles",
+		"state": "CA",
+		"url": "https://streets.lacity.gov/services/report-pothole",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Louisville",
+		"state": "KY",
+		"url": "https://louisvilleky.gov/government/metro311/services/report-pothole",
+		"phone": "502-574-5000",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Lubbock", "state": "TX", "url": "https://www.mylubbock.us/182/311-Citizen-Requests" },
+	{
+		"city": "Madison",
+		"state": "WI",
+		"url": "https://www.cityofmadison.com/streets/street-maintenance/street-repair"
+	},
+	{
+		"city": "Manchester",
+		"state": "NH",
+		"url": "https://www.manchesternh.gov/Residents/Report-a-Concern"
+	},
+	{ "city": "Memphis", "state": "TN", "url": "https://memphistn.gov/street-maintenance/" },
+	{
+		"city": "Mesa",
+		"state": "AZ",
+		"url": "https://www.mesaaz.gov/Resident-Resources/Streets-Transportation"
+	},
+	{
+		"city": "Miami",
+		"state": "FL",
+		"url": "https://www.miami.gov/My-Home-Neighborhood/Solve-a-Problem/Report-a-Pothole",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Milwaukee",
+		"state": "WI",
+		"url": "https://city.milwaukee.gov/commoncouncil/council-members/dashboard-page-shares/reportpotholes",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Minneapolis",
+		"state": "MN",
+		"url": "https://www.minneapolismn.gov/report-an-issue/pothole/",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Nashville", "state": "TN", "url": "https://hub.nashville.gov/" },
+	{
+		"city": "New Orleans",
+		"state": "LA",
+		"url": "https://nola.gov/report-a-pothole/",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "New York",
+		"state": "NY",
+		"url": "https://portal.311.nyc.gov/article/?kanumber=KA-01093",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Newark", "state": "NJ", "url": "https://dpw.newarknj.gov/street-maintenance/" },
+	{
+		"city": "Norfolk",
+		"state": "VA",
+		"url": "https://www.norfolk.gov/5375/Report-an-Infrastructure-Problem"
+	},
+	{
+		"city": "North Las Vegas",
+		"state": "NV",
+		"url": "https://www.cityofnorthlasvegas.com/business/public-works?locale=en"
+	},
+	{
+		"city": "Oakland",
+		"state": "CA",
+		"url": "https://www.oaklandca.gov/My-Household/Report-an-Issue-OAK-311",
+		"phone": "510-615-5566"
+	},
+	{
+		"city": "Oklahoma City",
+		"state": "OK",
+		"url": "https://www.okc.gov/Infrastructure-Development/Public-Works/Street-and-Drainage-Maintenance"
+	},
+	{
+		"city": "Omaha",
+		"state": "NE",
+		"url": "https://publicworks.omaha.gov/streets-sidewalks/maintenance-and-repair/"
+	},
+	{
+		"city": "Orlando",
+		"state": "FL",
+		"url": "https://www.orlando.gov/Parking-Transportation/Report-a-Transportation-Issue/Report-a-Pothole",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Philadelphia",
+		"state": "PA",
+		"url": "https://www.phila.gov/services/streets-sidewalks-alleys/report-a-problem-on-a-city-street-sidewalk-or-alley/submit-a-service-request-with-311/",
+		"phone": "311",
+		"email": "philly311@phila.gov",
+		"portal": "https://iframe.publicstuff.com/#?client_id=242"
+	},
+	{
+		"city": "Phoenix",
+		"state": "AZ",
+		"url": "https://myphx311.phoenix.gov/streetmaintenance/",
+		"phone": "602-262-6441",
+		"note": "For a pothole, call the street maintenance line below."
+	},
+	{
+		"city": "Pittsburgh",
+		"state": "PA",
+		"url": "https://www.pittsburghpa.gov/Resident-Services/Road-Maintenance/Potholes",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "Plano", "state": "TX", "url": "https://www.plano.gov/public-works" },
+	{
+		"city": "Portland",
+		"state": "ME",
+		"url": "https://www.portlandmaine.gov/public-works?contentId=36cbd237-5d51-4fa9-8e0f-7fea279d47ef"
+	},
+	{
+		"city": "Portland",
+		"state": "OR",
+		"url": "https://www.portland.gov/transportation/maintenance/report-pothole-sinkhole-or-emergency-road-hazard",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Providence",
+		"state": "RI",
+		"url": "https://311.providenceri.gov/knowledgebase/article/KA-01101/en-us",
+		"phone": "311",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Raleigh",
+		"state": "NC",
+		"url": "https://raleighnc.gov/ask-raleigh-fix-report-request/services/streets-maintenance-and-repairs",
+		"phone": "919-996-6446"
+	},
+	{
+		"city": "Reno",
+		"state": "NV",
+		"url": "https://reno.gov/services/report-an-issue-in-the-city/index.php",
+		"phone": "775-334-4636"
+	},
+	{
+		"city": "Richmond",
+		"state": "VA",
+		"url": "https://rva.gov/index.php/public-works/potholes-and-street-maintenance",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "Riverside",
+		"state": "CA",
+		"url": "https://www.riversideca.gov/publicworks/streets",
+		"phone": "311"
+	},
+	{
+		"city": "Sacramento",
+		"state": "CA",
+		"url": "https://www.cityofsacramento.gov/public-works/maintenance-services/street-maintenance",
+		"phone": "311"
+	},
+	{
+		"city": "Saint Paul",
+		"state": "MN",
+		"url": "https://www.stpaul.gov/departments/public-works/street-maintenance",
+		"phone": "651-266-9700"
+	},
+	{
+		"city": "Salt Lake City",
+		"state": "UT",
+		"url": "https://www.slc.gov/publicservices/contact-us/services/"
+	},
+	{
+		"city": "San Antonio",
+		"state": "TX",
+		"url": "https://311.sanantonio.gov/",
+		"phone": "210-207-6000"
+	},
+	{
+		"city": "San Diego",
+		"state": "CA",
+		"url": "https://getitdone.sandiego.gov/TSWNewReport?type=Pothole",
+		"topic": "Pothole reporting"
+	},
+	{
+		"city": "San Francisco",
+		"state": "CA",
+		"url": "https://www.sf.gov/departments/311-customer-service-center",
+		"phone": "311"
+	},
+	{
+		"city": "San Jose",
+		"state": "CA",
+		"url": "https://www.sanjoseca.gov/your-government/departments-offices/transportation/streets/pavement",
+		"phone": "311"
+	},
+	{
+		"city": "Scottsdale",
+		"state": "AZ",
+		"url": "https://www.scottsdaleaz.gov/get-help",
+		"phone": "480-312-3111"
+	},
+	{
+		"city": "Seattle",
+		"state": "WA",
+		"url": "https://www.seattle.gov/transportation/permits-and-services/report-a-problem"
+	},
+	{
+		"city": "Sioux Falls",
+		"state": "SD",
+		"url": "https://www.siouxfalls.gov/resident-services/parking-street-services/street-maintenance",
+		"phone": "605-367-8002"
+	},
+	{
+		"city": "Spokane",
+		"state": "WA",
+		"url": "https://my.spokanecity.org/streets/maintenance/pavement-repair/",
+		"phone": "311"
+	},
+	{
+		"city": "St. Louis",
+		"state": "MO",
+		"url": "https://www.stlouis-mo.gov/government/departments/street/street-division/potholes/report-a-pothole.cfm",
+		"phone": "314-622-4800",
+		"topic": "Pothole reporting"
+	},
+	{ "city": "St. Petersburg", "state": "FL", "url": "https://www.stpete.org/service_center/" },
+	{ "city": "Stockton", "state": "CA", "url": "https://www.stocktonca.gov/askstockton" },
+	{
+		"city": "Tampa",
+		"state": "FL",
+		"url": "https://www.tampa.gov/service/repairs-streets-sidewalks-traffic-signs"
+	},
+	{
+		"city": "Tempe",
+		"state": "AZ",
+		"url": "https://www.tempe.gov/government/communication-and-marketing/tempe-311",
+		"phone": "480-350-4311"
+	},
+	{ "city": "Toledo", "state": "OH", "url": "https://toledo.oh.gov/maintenance-request" },
+	{
+		"city": "Tucson",
+		"state": "AZ",
+		"url": "https://www.tucsonaz.gov/Departments/Transportation-Mobility/Street-Maintenance/Submit-a-StreetDrainageLightingSignage-ImprovementRepair-Request",
+		"phone": "311"
+	},
+	{
+		"city": "Tulsa",
+		"state": "OK",
+		"url": "https://www.cityoftulsa.org/government/departments/customer-care-center/",
+		"phone": "311"
+	},
+	{
+		"city": "Virginia Beach",
+		"state": "VA",
+		"url": "https://pw.virginiabeach.gov/roads/service-requests",
+		"phone": "757-385-3111"
+	},
+	{ "city": "Washington", "state": "DC", "url": "https://311.dc.gov/", "phone": "311" },
+	{ "city": "Wichita", "state": "KS", "url": "https://www.wichita.gov/streets" },
+	{
+		"city": "Wilmington",
+		"state": "DE",
+		"url": "https://www.wilmingtonde.gov/government/city-departments/department-of-public-works",
+		"phone": "311"
+	},
+	{
+		"city": "Winston-Salem",
+		"state": "NC",
+		"url": "https://www.cityofws.org/2421/Contact-Streets-Stormwater",
+		"phone": "336-727-8000"
+	}
+]

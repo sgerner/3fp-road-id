@@ -839,7 +839,7 @@ function buildBikeMapErrorsMarkdown() {
 			'Before you report, get clear of traffic. Wait until you are stopped somewhere safe to use your phone, and check local closures and NHTSA bicycle route planning advice before your next ride.'
 		].join('\n\n'),
 		[
-			'## Who can fix it?',
+			'## Where to report',
 			'Send the report to whoever controls the problem. A map editor can redraw a line, but only the crew responsible for the street can clear broken glass.',
 			'- Missing path or wrong lane type: use the map publisher feedback tool. On OpenStreetMap, place a public note at the change and describe what you saw without personal details.',
 			'- Wrong road or one-way restriction: on desktop Google Maps, open Menu -> Edit the map -> Add or fix a road where available and select the affected stretch.',
@@ -847,13 +847,15 @@ function buildBikeMapErrorsMarkdown() {
 			'- Debris, damage or blocked lane: contact the road or trail manager, local public works, or 311 for nonemergency city repairs.'
 		].join('\n\n'),
 		[
+			'## Find city contacts',
+			'Search by city or state for local street repair and public works contacts. Include the nearest address, direction of travel and repair needed. Save your request number.',
 			'## Write a report',
 			'Include where (drop a pin, name both cross streets and your direction), when (date observed and whether it is temporary or uncertain), and what changed (describe markings, signs or barriers and what the map shows instead).',
 			'Use the copyable report template: "On [date], traveling [direction] on [street] from [cross street] to [cross street] in [city], I saw [markings, signs or barrier]. [Map name and link] shows [difference]. Please [specific correction]." Save the report link so you can follow up later.'
 		].join('\n\n'),
 		[
-			'## Check your club map',
-			'A gap can appear when a club moves city cycling infrastructure data into a map. In Philadelphia’s Bike Network, four adjoining pieces of 13th Street share just two street segment IDs (440295 and 440234). Keeping only one row per segment ID drops the shared and separated sections while leaving only painted pieces.',
+			'## When only the club map is wrong',
+			'Compare the club route with the original map. Send both links to the organizer if only the club copy has a gap. Zuch Huang demonstrated how an import can lose features. In Philadelphia’s Bike Network, four adjoining pieces of 13th Street share just two street segment IDs (440295 and 440234). Keeping only one row per segment ID drops the shared and separated sections while leaving only painted pieces.',
 			'Keep each feature object ID within the export, compare feature counts before and after import, trace a familiar route to check every change in lane type, and log each discrepancy with a pin, date, and person responsible.'
 		].join('\n\n')
 	].join('\n\n');
@@ -870,7 +872,7 @@ export function buildBikeMapErrorsCatalogEntry() {
 	const summary =
 		'Check missing bike lanes, paths and wrong directions. Compare the map with the street, find who can fix it and copy a report.';
 	const readerSummary =
-		'Practical guide to spotting missing bike lanes, wrong lane types, and temporary closures, routing fixes to OpenStreetMap, Google Maps, road agencies (311), or club ride organizers, and avoiding import gaps in club maps such as Philadelphia’s Bike Network.';
+		'Practical guide to spotting missing bike lanes, wrong lane types, and temporary closures, routing fixes to OpenStreetMap, Google Maps, road agencies (311), or club ride organizers, and finding city contacts and reporting gaps in club maps.';
 	const bodyMarkdown = buildBikeMapErrorsMarkdown();
 	const keyTakeaways = [
 		'Compare the map key against the street one direction at a time to distinguish missing lanes, wrong lane types, and temporary construction closures.',
@@ -907,7 +909,7 @@ export function buildBikeMapErrorsCatalogEntry() {
 			'advocacy'
 		],
 		maxChunkChars: 950,
-		timestamp: '2026-12-20T12:00:00.000Z'
+		timestamp: '2026-12-21T12:00:00.000Z'
 	});
 
 	cachedBikeMapErrorsEntry = entry;

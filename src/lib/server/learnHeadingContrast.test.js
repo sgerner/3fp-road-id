@@ -643,11 +643,28 @@ test('static /learn/bike-map-errors body headings keep primary-50 contrast in li
 			await /** @type {any} */ (window).__mountBikeMapErrors();
 		});
 
+		const search = page.getByRole('searchbox', { name: 'City or state' });
+		await search.fill('Portland');
+		const rows = page.locator('article .not-prose li');
+		assert.deepEqual(await rows.locator('strong').allTextContents(), [
+			'Portland, ME',
+			'Portland, OR'
+		]);
+		await search.fill('OR');
+		assert.ok((await rows.count()) > 0);
+		assert.ok(
+			(await rows.locator('strong').allTextContents()).every((name) => name.endsWith(', OR'))
+		);
+		await search.fill('Philadelphia, PA');
+		assert.equal(await rows.locator('a[href="tel:311"]').count(), 1);
+		await search.fill('No such city');
+		assert.equal(await rows.count(), 0);
+		await search.clear();
 		const darkReport = await auditHeadings(page, 'article .prose');
 		assert.equal(darkReport.isDark, true);
 		assert.deepEqual(
 			darkReport.headings.map((h) => h.id),
-			['compare', 'contacts', 'report', 'clubs']
+			['compare', 'contacts', 'city', 'report', 'clubs']
 		);
 
 		// Switch to light mode (html without .dark)
@@ -658,7 +675,7 @@ test('static /learn/bike-map-errors body headings keep primary-50 contrast in li
 		assert.equal(lightReport.colorScheme, 'light');
 		assert.deepEqual(
 			lightReport.headings.map((h) => h.id),
-			['compare', 'contacts', 'report', 'clubs']
+			['compare', 'contacts', 'city', 'report', 'clubs']
 		);
 
 		assert.ok(lightReport.heroH1, 'expected hero h1 on /learn/bike-map-errors');
