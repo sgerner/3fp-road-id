@@ -28,6 +28,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		buildMembershipReturnPath,
@@ -254,6 +255,9 @@
 					: ''
 	);
 	let memberActionBusy = $state(false);
+	let cancelMembershipConfirmOpen = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let cancelMembershipBtnEl = $state(null);
 	let forceUpgradeCheckout = $state(false);
 	let redirectState = $state(initialPaymentRedirect?.status || '');
 	let redirectSuppressAutoPrepare = $state(Boolean(initialPaymentRedirect));
@@ -1678,18 +1682,21 @@
 		}
 	}
 
-	async function cancelCurrentMembership() {
-		if (!currentMembership?.id) return;
-		const isFreeCurrentMembership =
+	const isFreeCurrentMembership = $derived(
+		Boolean(currentMembership?.id) &&
 			!hasStripeSubscription &&
 			Number(currentMembership.contribution_amount_cents || 0) <= 0 &&
-			(!currentMembershipTier || isFreeFixedMembershipTier(currentMembershipTier));
-		const confirmed = window.confirm(
-			isFreeCurrentMembership
-				? 'Cancel this free membership? Your membership will end immediately.'
-				: 'Cancel this membership? Paid memberships remain active until the end of the current billing cycle.'
-		);
-		if (!confirmed) return;
+			(!currentMembershipTier || isFreeFixedMembershipTier(currentMembershipTier))
+	);
+
+	function openCancelMembershipConfirm() {
+		if (!currentMembership?.id || memberActionBusy || busy) return;
+		cancelMembershipConfirmOpen = true;
+	}
+
+	async function cancelCurrentMembership() {
+		if (!currentMembership?.id || memberActionBusy) return;
+		const freeMembership = isFreeCurrentMembership;
 		try {
 			memberActionBusy = true;
 			setFeedback();
@@ -1700,7 +1707,7 @@
 				})
 			});
 			setFeedback(
-				isFreeCurrentMembership
+				freeMembership
 					? 'Your membership has been cancelled.'
 					: 'Your membership cancellation has been scheduled.'
 			);
@@ -2522,8 +2529,10 @@
 					{/if}
 				{:else}
 					<button
+						bind:this={cancelMembershipBtnEl}
+						type="button"
 						class="btn preset-outlined-warning-500"
-						onclick={cancelCurrentMembership}
+						onclick={openCancelMembershipConfirm}
 						disabled={memberActionBusy || busy}
 					>
 						Cancel Membership
@@ -3159,6 +3168,27 @@
 		{@render applicationHistorySection()}
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={cancelMembershipConfirmOpen}
+	title={isFreeCurrentMembership ? 'Cancel free membership?' : 'Cancel membership?'}
+	description={isFreeCurrentMembership
+		? 'Cancel this free membership? Your membership will end immediately.'
+		: 'Cancel this membership? Paid memberships remain active until the end of the current billing cycle.'}
+	warning={isFreeCurrentMembership
+		? 'This action takes effect immediately.'
+		: 'You can renew anytime before the current billing period ends.'}
+	confirmLabel="Cancel membership"
+	busyLabel="Cancelling…"
+	cancelLabel="Keep membership"
+	tone="danger"
+	busy={memberActionBusy}
+	returnFocusEl={cancelMembershipBtnEl}
+	onCancel={() => {
+		cancelMembershipConfirmOpen = false;
+	}}
+	onConfirm={cancelCurrentMembership}
+/>
 
 <style>
 	/* ── Base ── */
