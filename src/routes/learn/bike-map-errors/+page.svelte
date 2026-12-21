@@ -5,7 +5,7 @@
 	import List from '@lucide/svelte/icons/list';
 	const sections = [
 		['compare', 'Spot the change'],
-		['contacts', 'Who can fix it?'],
+		['contacts', 'Where to report'],
 		['report', 'Write a report'],
 		['clubs', 'Check your club map']
 	];
@@ -120,7 +120,13 @@
 				<h2 id="compare">Spot the change</h2>
 				<p>
 					First check the map key. A line can mark a suggested route even where riders share a lane
-					with drivers. If the key promises a bike lane, compare one direction at a time.
+					with drivers. A street can also have a bike lane on just one side. Check the direction you
+					rode before reporting a gap.
+				</p>
+				<p>
+					<strong>Try the three examples below.</strong> Follow the arrows from Oak to Elm. The top row
+					shows what the map promises. The bottom row shows what a rider sees. Look just past Pine to
+					spot the difference.
 				</p>
 				<figure
 					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
@@ -186,50 +192,107 @@
 					>.
 				</p>
 
-				<h2 id="contacts">Who can fix it?</h2>
+				<h2 id="contacts">Where to report</h2>
 				<p>
-					Send the report to whoever controls the problem. A map editor can redraw a line, but only
-					the crew responsible for the street can clear broken glass.
+					<strong>What needs to change?</strong> If the lane is missing from the map, start with the app
+					that showed it. If the map looks right but the directions send you the wrong way, report the
+					turn. If you need someone to clear glass or repair pavement, contact the crew responsible for
+					the street.
 				</p>
 				<table class="w-full table-fixed">
-					<thead><tr><th>What’s wrong?</th><th>Where to start</th></tr></thead>
+					<thead
+						><tr><th scope="col">What’s wrong?</th><th scope="col">Where to report it</th></tr
+						></thead
+					>
 					<tbody>
 						<tr
-							><th>Missing path or wrong lane type</th><td
-								>Use the map publisher’s feedback tool. On <a
-									href="https://www.openstreetmap.org/note/new">OpenStreetMap</a
-								>, place a public note at the change and describe what you saw. Omit personal
-								details.</td
-							></tr
-						>
-						<tr
-							><th>Wrong road or one-way restriction</th><td
-								>On desktop <a href="https://support.google.com/maps/answer/10271004?hl=en"
+							><th scope="row">Google Maps shows the wrong road</th><td
+								>On a computer, select the affected stretch in <a href="https://www.google.com/maps"
 									>Google Maps</a
-								>, open Menu → Edit the map → Add or fix a road where available. Select the affected
-								stretch.</td
+								>. For a missing road, closure or incorrect one-way restriction, follow
+								<a href="https://support.google.com/maps/answer/10271004?hl=en"
+									>Google’s road correction steps</a
+								>.</td
 							></tr
 						>
 						<tr
-							><th>Bad turn on a club ride</th><td
-								>Send the organizer the route link and turn number. Ask them to check the cue sheet
-								and update the shared route before the next ride.</td
+							><th scope="row">Google Maps suggests a bad turn</th><td
+								>Recreate the cycling route on a computer. Open the route details, choose <strong
+									>Send Product Feedback</strong
+								>
+								and flag the wrong step.
+								<a href="https://support.google.com/maps/answer/6194894?hl=en"
+									>Reporting directions</a
+								> is available in some regions.</td
 							></tr
 						>
 						<tr
-							><th>Debris, damage or blocked lane</th><td
-								>Contact the road or trail manager. For nonemergency city repairs, try local public
-								works or 311 where available.</td
+							><th scope="row">Apple Maps is missing a path</th><td
+								>On iPhone, press and hold where the path begins. Scroll to the bottom of the pin’s
+								card and tap <strong>Report Something Missing</strong>. See
+								<a
+									href="https://support.apple.com/guide/iphone/report-an-issue-with-maps-iph2c075a8e8/ios"
+									>Apple’s Maps reporting guide</a
+								> for other issues.</td
+							></tr
+						>
+						<tr
+							><th scope="row">OpenStreetMap shows the wrong lane type</th><td
+								><a href="https://www.openstreetmap.org/note/new"
+									>Add a public note on OpenStreetMap</a
+								>. Zoom in and move the marker to the exact change. Tell local mappers where the
+								barrier ends and paint begins. Leave out personal details.</td
+							></tr
+						>
+						<tr
+							><th scope="row">Ride with GPS shows the wrong surface</th><td
+								>Check <a
+									href="https://support.ridewithgps.com/hc/en-us/articles/4419010818203-OSM-Map-Data"
+									>how Ride with GPS uses OpenStreetMap</a
+								>. If the same error appears there,
+								<a href="https://www.openstreetmap.org/note/new">leave a map note</a> naming the stretch
+								and its actual surface.</td
+							></tr
+						>
+						<tr
+							><th scope="row">A club route has a bad turn</th><td
+								>Send the ride leader the route link and turn number. A saved route can still
+								contain an old instruction after the map changes. Ask the leader to check the turn
+								list and share a corrected route.</td
+							></tr
+						>
+						<tr
+							><th scope="row">Glass, potholes or a blocked lane</th><td
+								>For nonemergency repairs, <a href="https://www.usa.gov/local-governments"
+									>find your U.S. city or county</a
+								> and look for public works or 311. For a trail, check the managing park’s website. Include
+								the nearest address and which side of the street needs attention.</td
 							></tr
 						>
 					</tbody>
 				</table>
 				<p>
-					<strong>Two problems can need two reports.</strong> If a long closure also affects directions,
-					alert the map provider and the ride leader.
+					<strong>In Philadelphia?</strong> For street damage,
+					<a href="https://iframe.publicstuff.com/#?client_id=242"
+						>open the Philly311 request portal</a
+					>,
+					<a
+						href="https://www.phila.gov/services/streets-sidewalks-alleys/report-a-problem-on-a-city-street-sidewalk-or-alley/submit-a-service-request-with-311/"
+						>check the city’s reporting instructions</a
+					>, <a href="mailto:philly311@phila.gov">email Philly311</a> or call 311 within the city. Save
+					the request number to follow up.
 				</p>
-
+				<p>
+					<strong>Sometimes two reports help.</strong> If construction blocks a lane on tomorrow’s club
+					ride, tell the organizer now so riders can get a detour. Then report the temporary closure in
+					the app with any posted dates.
+				</p>
 				<h2 id="report">Write a report</h2>
+				<p>
+					Give someone who has never ridden this street enough detail to find the problem. For a map
+					correction, copy the template below and paste it into the app’s feedback form or a message
+					to the ride leader. Copying it here sends nothing.
+				</p>
 				<ul>
 					<li>
 						<strong>Where?</strong> Drop a pin and name both cross streets and your direction.
@@ -266,8 +329,9 @@
 				<p>
 					A gap can appear when a club moves city data into a map. In <a
 						href="https://opendataphilly.org/datasets/bike-network/">Philadelphia’s Bike Network</a
-					>, four adjoining pieces of 13th Street share just two street IDs. Try keeping only the
-					highest object ID for each street ID.
+					>, four adjoining pieces of 13th Street share just two segment IDs. A segment ID groups
+					pieces of the same street. An object ID identifies one piece in this export. Try keeping
+					only the highest object ID in each group and watch which pieces disappear.
 				</p>
 				<figure
 					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
@@ -334,6 +398,9 @@
 		color: var(--color-primary-500);
 		text-underline-offset: 3px;
 		text-decoration: underline;
+	}
+	.prose :global(:is(h1, h2, h3, h4, h5, h6)) {
+		color: var(--color-primary-50);
 	}
 	h2 {
 		scroll-margin-top: 9rem;
