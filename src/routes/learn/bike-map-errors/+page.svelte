@@ -1,5 +1,14 @@
 <script>
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
+	import Clock from '@lucide/svelte/icons/clock-3';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import List from '@lucide/svelte/icons/list';
+	const sections = [
+		['compare', 'Spot the change'],
+		['contacts', 'Who can fix it?'],
+		['report', 'Write a report'],
+		['clubs', 'Check your club map']
+	];
 	const cases = [
 		{
 			label: 'Missing lane',
@@ -42,242 +51,360 @@
 	/></svelte:head
 >
 
-<article
-	class="mx-auto w-full max-w-4xl min-w-0 px-4 py-10 text-lg leading-relaxed wrap-anywhere sm:px-10"
->
-	<a href="/learn">← Learn library</a>
-	<header class="bg-primary-500 text-surface-950 my-6 p-6 sm:p-10">
-		<strong class="text-xs tracking-widest uppercase">Education / Field guide</strong>
-		<h1
-			class="text-surface-950! my-4 text-4xl leading-none font-black tracking-tight uppercase italic sm:text-6xl"
+<article class="bg-surface-950 text-surface-50 min-w-0 wrap-anywhere">
+	<header
+		class="bg-primary-500 text-surface-950 grid grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[minmax(0,1fr)_3rem]"
+	>
+		<div class="flex min-w-0 flex-col gap-6 px-6 pt-8 pb-9 sm:px-10 lg:px-14 lg:pt-10 lg:pb-11">
+			<a
+				href="/learn"
+				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 self-start px-3 py-2 text-xs font-black tracking-[0.18em] uppercase"
+				>← Learn library</a
+			>
+			<div class="flex flex-col gap-5">
+				<h1
+					class="text-surface-950! m-0 min-w-0 text-[clamp(2.2rem,5.5vw,5.25rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
+				>
+					How to spot and report bike map errors
+				</h1>
+				<p class="m-0 max-w-3xl text-lg leading-snug font-medium text-balance sm:text-2xl">
+					The map shows a bike lane all the way to the park. Halfway there, the lane ends. Here’s
+					how to flag the gap for the next rider.
+				</p>
+			</div>
+			<div
+				class="border-surface-950 flex flex-wrap items-center gap-x-6 gap-y-3 border-t-[3px] pt-5 text-xs font-black tracking-[0.16em] uppercase"
+			>
+				<span class="flex items-center gap-2"><Clock class="size-4" />4 min read</span>
+				<span class="bg-surface-950 text-primary-500 px-2.5 py-1">Education</span>
+				<a href="#report" class="flex items-center gap-2 hover:underline sm:ml-auto"
+					>Report template <ArrowRight class="size-4" /></a
+				>
+			</div>
+		</div>
+		<div
+			class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-col items-center justify-between border-l-[3px] py-4"
+			aria-hidden="true"
 		>
-			How to spot and report bike map errors
-		</h1>
-		<p>
-			A green line runs all the way to the park. Halfway there, the bike lane ends. To help the next
-			rider, pinpoint where the street and the map part ways.
-		</p>
+			<span class="text-sm leading-none font-black italic sm:text-lg">3FT</span>
+			<span
+				class="my-3 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
+			></span>
+			<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
+		</div>
 	</header>
-	<h2>01 / Spot the change</h2>
-	<p>
-		First check the map key. A line can mark a suggested route even where riders share a lane with
-		drivers. If the key promises a bike lane, compare one direction at a time.
-	</p>
-	<figure class="bg-surface-900 text-surface-50 my-5 p-4 sm:p-6">
-		<div class="flex flex-wrap gap-2">
-			{#each cases as item, i (item.label)}
-				<button aria-pressed={selected === i} onclick={() => (selected = i)}>{item.label}</button>
-			{/each}
-		</div>
-		<svg viewBox="0 0 360 192" aria-hidden="true" class="w-full">
-			{#each ['Oak', 'Pine', 'Elm'] as name, i (name)}
-				<path d={`M${40 + i * 140} 28v155`} stroke="#475569" stroke-width="19" />
-				<text x={40 + i * 140} y="20" text-anchor="middle">{name}</text>
-			{/each}
-			{#each [example.map, example.street] as mode, i (i)}
-				<g transform={'translate(0 ' + (i * 76 + 30) + ')'}>
-					<rect y="25" width="360" height="44" fill="#475569" />
-					<path d="M0 37H360" stroke="white" stroke-dasharray="13 9" />
-					<text x="56" y="17">{i ? 'Street' : 'Map'} →</text>
-					<path d={mode === 1 ? 'M40 55H180' : 'M40 55H320'} stroke="#5eead4" stroke-width="12" />
-					{#if selected === 1}<path
-							d={mode === 3 ? 'M40 46H320' : 'M40 46H180'}
-							stroke="white"
-							stroke-width="5"
-							stroke-dasharray="9 3"
-						/>{/if}
-					{#if mode === 0}<path
-							d="M190 44l22 22m0-22l-22 22"
-							stroke="#ffae42"
-							stroke-width="7"
-						/>{/if}
-				</g>
-			{/each}
-		</svg>
-		<small>Teal line = bike lane · White blocks = barrier · X = closure</small>
-		<figcaption aria-live="polite" class="mt-4">
-			<strong>{example.finding}</strong>
-			{example.action}
-		</figcaption>
-	</figure>
-	<p>
-		<strong>Before you report, get clear of traffic.</strong> Wait until you’re stopped somewhere
-		safe to use your phone. If the route looks uncertain, choose another way and check local
-		closures before your next ride. See
-		<a href="https://www.nhtsa.gov/road-safety/bicycle-safety">NHTSA’s route planning advice</a>.
-	</p>
-
-	<h2>02 / Who can fix it?</h2>
-	<p>
-		Send the report to whoever controls the problem. A map editor can redraw a line, but only the
-		crew responsible for the street can clear broken glass.
-	</p>
-	<table class="w-full table-fixed">
-		<thead><tr><th>What’s wrong?</th><th>Where to start</th></tr></thead>
-		<tbody>
-			<tr
-				><th>Missing path or wrong lane type</th><td
-					>Use the map publisher’s feedback tool. On <a
-						href="https://www.openstreetmap.org/note/new">OpenStreetMap</a
-					>, place a public note at the change and describe what you saw. Omit personal details.</td
-				></tr
-			>
-			<tr
-				><th>Wrong road or one-way restriction</th><td
-					>On desktop <a href="https://support.google.com/maps/answer/10271004?hl=en">Google Maps</a
-					>, open Menu → Edit the map → Add or fix a road where available. Select the affected
-					stretch.</td
-				></tr
-			>
-			<tr
-				><th>Bad turn on a club ride</th><td
-					>Send the organizer the route link and turn number. Ask them to check the cue sheet and
-					update the shared route before the next ride.</td
-				></tr
-			>
-			<tr
-				><th>Debris, damage or blocked lane</th><td
-					>Contact the road or trail manager. For nonemergency city repairs, try local public works
-					or 311 where available.</td
-				></tr
-			>
-		</tbody>
-	</table>
-	<p>
-		<strong>Two problems can need two reports.</strong> If a long closure also affects directions, alert
-		the map provider and the ride leader.
-	</p>
-
-	<h2>03 / Give the editor one clear fix</h2>
-	<ul>
-		<li><strong>Where?</strong> Drop a pin and name both cross streets and your direction.</li>
-		<li>
-			<strong>When?</strong> Include the date you saw it. Flag anything temporary or uncertain.
-		</li>
-		<li>
-			<strong>What changed?</strong> Describe the markings or barriers and say what the map shows instead.
-		</li>
-	</ul>
-	<blockquote>
-		“On May 6, riding east on Lake Road in Fairview, I saw a painted bike lane from Pine to Elm.
-		Your map ends the lane at Pine. Please extend it east to Elm.”
-	</blockquote>
-	<div class="my-5 border-2 p-5">
-		<strong>Report template</strong>
-		<p>{template}</p>
-		<CopyStatusButton
-			value={template}
-			label="Copy report template"
-			class="btn preset-filled-primary-500"
-		/>
-	</div>
-	<p>
-		Replace the brackets before sending. Save the report link so you can check the same block later
-		and follow up if the error remains.
-	</p>
-
-	<h2>For clubs / Check your own map</h2>
-	<p>
-		A gap can appear when a club moves city data into a map. In <a
-			href="https://opendataphilly.org/datasets/bike-network/">Philadelphia’s Bike Network</a
-		>, four adjoining pieces of 13th Street share just two street IDs. Try keeping only the highest
-		object ID for each street ID.
-	</p>
-	<figure class="bg-surface-900 text-surface-50 my-5 p-4">
-		<strong>13th Street · South to north →</strong>
-		<div class="my-4 grid grid-cols-4 gap-1 text-center text-xs sm:text-base">
-			{#each ['440295', '440234'] as id (id)}<span class="col-span-2 border-b pb-1"
-					>Segment {id}</span
-				>{/each}
-			{#each pieces as piece, i (i)}
-				{@const lost = reduced && (i === 0 || i === 3)}
-				<div class="py-3" class:lost class:kept={!lost}>
-					{lost ? 'Gap' : piece}<br />{[2253, 5186, 5187, 2247][i]}
-				</div>
-			{/each}
-		</div>
-		<button aria-pressed={reduced} onclick={() => (reduced = !reduced)}
-			>Keep one row per segment</button
+	<div class="px-5 py-9 sm:px-10 lg:px-14 lg:py-14">
+		<div
+			class="mx-auto grid max-w-4xl grid-cols-1 gap-8 xl:max-w-[82rem] xl:grid-cols-[minmax(0,1fr)_260px] xl:gap-10"
 		>
-		<figcaption class="mt-3" aria-live="polite">
-			{reduced
-				? '2 of 4 remain. Both painted pieces survive, but the shared and separated sections disappear.'
-				: '4 of 4 pieces shown. Each has its own object ID.'}
-		</figcaption>
-	</figure>
-	<p>
-		The gaps exist only in this simulation. We checked the adjoining endpoints in the city data
-		using an example identified by Zuch Huang of Spreadsheet to App. The diagram shows sequence, not
-		distance or current riding conditions.
-	</p>
-	<ul>
-		<li>
-			Keep each feature’s object ID within the export. Use the segment ID to group pieces and ask
-			the publisher which key stays stable across releases.
-		</li>
-		<li>
-			Compare counts before and after import. Trace a familiar route and check every change in lane
-			type, even if the counts match.
-		</li>
-		<li>
-			Log each discrepancy with a pin, date and person responsible. Check the corrected map before
-			sharing it with riders.
-		</li>
-	</ul>
-	<footer class="border-primary-500 mt-8 border-t-4 pt-4">
-		<strong>Remember the block.</strong> Identify where the difference starts and ends, describe what
-		you saw and send it to the person who can fix it. That gives the next rider a better picture of what
-		lies ahead.
-	</footer>
+			<nav
+				aria-label="On this page"
+				class="border-surface-800 border-2 p-4 xl:sticky xl:top-32 xl:col-start-2 xl:row-start-1 xl:self-start"
+			>
+				<div
+					class="text-primary-500 border-surface-800 flex items-center gap-2 border-b-2 pb-3 text-xs font-black tracking-[0.2em] uppercase"
+				>
+					<List class="size-4" />On this page
+				</div>
+				<div class="grid sm:grid-cols-2 xl:grid-cols-1">
+					{#each sections as [id, label], i (id)}
+						<a
+							href={'#' + id}
+							class="hover:bg-primary-500 hover:text-surface-950 flex min-h-11 items-center gap-3 px-2 text-sm font-bold"
+							><span class="font-black italic">0{i + 1}</span>{label}</a
+						>
+					{/each}
+				</div>
+			</nav>
+			<div class="prose prose-invert max-w-none min-w-0 xl:col-start-1 xl:row-start-1">
+				<h2 id="compare">Spot the change</h2>
+				<p>
+					First check the map key. A line can mark a suggested route even where riders share a lane
+					with drivers. If the key promises a bike lane, compare one direction at a time.
+				</p>
+				<figure
+					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
+				>
+					<div class="grid gap-2 sm:grid-cols-3">
+						{#each cases as item, i (item.label)}
+							<button aria-pressed={selected === i} onclick={() => (selected = i)}
+								>{item.label}</button
+							>
+						{/each}
+					</div>
+					<svg viewBox="0 0 360 192" aria-hidden="true" class="mx-auto my-4 w-full max-w-xl">
+						{#each ['Oak', 'Pine', 'Elm'] as name, i (name)}
+							<path
+								d={`M${40 + i * 140} 28v155`}
+								stroke="var(--color-surface-700)"
+								stroke-width="19"
+							/>
+							<text x={40 + i * 140} y="20" text-anchor="middle">{name}</text>
+						{/each}
+						{#each [example.map, example.street] as mode, i (i)}
+							<g transform={'translate(0 ' + (i * 76 + 30) + ')'}>
+								<rect y="25" width="360" height="44" fill="var(--color-surface-700)" />
+								<path d="M0 37H360" stroke="white" stroke-dasharray="13 9" />
+								<text x="56" y="17">{i ? 'Street' : 'Map'} →</text>
+								<path
+									d={mode === 1 ? 'M40 55H180' : 'M40 55H320'}
+									stroke="var(--color-primary-500)"
+									stroke-width="12"
+								/>
+								{#if selected === 1}<path
+										d={mode === 3 ? 'M40 46H320' : 'M40 46H180'}
+										stroke="white"
+										stroke-width="5"
+										stroke-dasharray="9 3"
+									/>{/if}
+								{#if mode === 0}<path
+										d="M190 44l22 22m0-22l-22 22"
+										stroke="#ffae42"
+										stroke-width="7"
+									/>{/if}
+							</g>
+						{/each}
+					</svg>
+					<small
+						>Lane in yellow {selected === 1
+							? '· White blocks mark a barrier'
+							: selected === 2
+								? '· X marks the closure'
+								: ''}</small
+					>
+					<figcaption aria-live="polite" class="border-surface-700 mt-4 border-t-2 pt-4">
+						<strong>{example.finding}</strong>
+						{example.action}
+					</figcaption>
+				</figure>
+				<p>
+					<strong>Before you report, get clear of traffic.</strong> Wait until you’re stopped
+					somewhere safe to use your phone. If the route looks uncertain, choose another way and
+					check local closures before your next ride. See
+					<a href="https://www.nhtsa.gov/road-safety/bicycle-safety"
+						>NHTSA’s route planning advice</a
+					>.
+				</p>
+
+				<h2 id="contacts">Who can fix it?</h2>
+				<p>
+					Send the report to whoever controls the problem. A map editor can redraw a line, but only
+					the crew responsible for the street can clear broken glass.
+				</p>
+				<table class="w-full table-fixed">
+					<thead><tr><th>What’s wrong?</th><th>Where to start</th></tr></thead>
+					<tbody>
+						<tr
+							><th>Missing path or wrong lane type</th><td
+								>Use the map publisher’s feedback tool. On <a
+									href="https://www.openstreetmap.org/note/new">OpenStreetMap</a
+								>, place a public note at the change and describe what you saw. Omit personal
+								details.</td
+							></tr
+						>
+						<tr
+							><th>Wrong road or one-way restriction</th><td
+								>On desktop <a href="https://support.google.com/maps/answer/10271004?hl=en"
+									>Google Maps</a
+								>, open Menu → Edit the map → Add or fix a road where available. Select the affected
+								stretch.</td
+							></tr
+						>
+						<tr
+							><th>Bad turn on a club ride</th><td
+								>Send the organizer the route link and turn number. Ask them to check the cue sheet
+								and update the shared route before the next ride.</td
+							></tr
+						>
+						<tr
+							><th>Debris, damage or blocked lane</th><td
+								>Contact the road or trail manager. For nonemergency city repairs, try local public
+								works or 311 where available.</td
+							></tr
+						>
+					</tbody>
+				</table>
+				<p>
+					<strong>Two problems can need two reports.</strong> If a long closure also affects directions,
+					alert the map provider and the ride leader.
+				</p>
+
+				<h2 id="report">Write a report</h2>
+				<ul>
+					<li>
+						<strong>Where?</strong> Drop a pin and name both cross streets and your direction.
+					</li>
+					<li>
+						<strong>When?</strong> Include the date you saw it. Flag anything temporary or uncertain.
+					</li>
+					<li>
+						<strong>What changed?</strong> Describe the markings or barriers and say what the map shows
+						instead.
+					</li>
+				</ul>
+				<blockquote>
+					“On May 6, riding east on Lake Road in Fairview, I saw a painted bike lane from Pine to
+					Elm. Your map ends the lane at Pine. Please extend it east to Elm.”
+				</blockquote>
+				<div class="not-prose border-primary-500 bg-surface-900 my-6 border-l-4 p-5 sm:p-7">
+					<strong class="text-primary-500 text-xs font-black tracking-[0.18em] uppercase"
+						>Report template</strong
+					>
+					<p class="my-4">{template}</p>
+					<CopyStatusButton
+						value={template}
+						label="Copy report template"
+						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex cursor-pointer items-center gap-2 px-4 py-3 text-sm font-black uppercase"
+					/>
+				</div>
+				<p>
+					Replace the brackets before sending. Save the report link so you can check the same block
+					later and follow up if the error remains.
+				</p>
+
+				<h2 id="clubs">Check your club map</h2>
+				<p>
+					A gap can appear when a club moves city data into a map. In <a
+						href="https://opendataphilly.org/datasets/bike-network/">Philadelphia’s Bike Network</a
+					>, four adjoining pieces of 13th Street share just two street IDs. Try keeping only the
+					highest object ID for each street ID.
+				</p>
+				<figure
+					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
+				>
+					<strong>13th Street · South to north →</strong>
+					<div class="my-4 grid grid-cols-4 gap-1 text-center text-xs sm:text-base">
+						{#each ['440295', '440234'] as id (id)}<span class="col-span-2 border-b pb-1"
+								>Segment {id}</span
+							>{/each}
+						{#each pieces as piece, i (i)}
+							{@const lost = reduced && (i === 0 || i === 3)}
+							<div class="py-3" class:lost class:kept={!lost}>
+								{lost ? 'Gap' : piece}<br />{[2253, 5186, 5187, 2247][i]}
+							</div>
+						{/each}
+					</div>
+					<button onclick={() => (reduced = !reduced)}
+						>{reduced ? 'Restore all four features' : 'Keep one row per segment'}</button
+					>
+					<figcaption class="mt-3" aria-live="polite">
+						{reduced
+							? '2 of 4 remain. Both painted pieces survive, but the shared and separated sections disappear.'
+							: '4 of 4 pieces shown. Each has its own object ID.'}
+					</figcaption>
+				</figure>
+				<p>
+					The gaps exist only in this simulation. We checked the adjoining endpoints in the city
+					data using an example identified by Zuch Huang of Spreadsheet to App. The diagram shows
+					sequence, not distance or current riding conditions.
+				</p>
+				<ul>
+					<li>
+						Keep each feature’s object ID within the export. Use the segment ID to group pieces and
+						ask the publisher which key stays stable across releases.
+					</li>
+					<li>
+						Compare counts before and after import. Trace a familiar route and check every change in
+						lane type, even if the counts match.
+					</li>
+					<li>
+						Log each discrepancy with a pin, date and person responsible. Check the corrected map
+						before sharing it with riders.
+					</li>
+				</ul>
+				<footer class="border-primary-500 mt-8 border-t-4 pt-4">
+					<strong>Remember the block.</strong> Identify where the difference starts and ends, describe
+					what you saw and send it to the person who can fix it. That gives the next rider a better picture
+					of what lies ahead.
+				</footer>
+			</div>
+		</div>
+	</div>
 </article>
 
 <style>
-	h2 {
-		font-size: clamp(1.5rem, 4vw, 2.2rem);
-		font-weight: 900;
-		line-height: 1.1;
-		margin: 2rem 0 1rem;
-		text-transform: uppercase;
+	.prose {
+		font-size: clamp(1rem, 1.2vw, 1.125rem);
+		line-height: 1.85;
 	}
-	p,
-	ul,
-	table {
-		margin: 1rem 0;
+	.prose > :is(p, ul, blockquote) {
+		max-width: 72ch;
 	}
-	a {
+	.prose a {
+		color: var(--color-primary-500);
+		text-underline-offset: 3px;
 		text-decoration: underline;
-		text-underline-offset: 0.18em;
-		font-weight: 700;
 	}
-	ul {
-		list-style: disc;
-		padding-left: 1.4rem;
-	}
-	li {
-		margin: 0.6rem 0;
-	}
-	th,
-	td {
-		padding: 0.75rem 0.4rem;
+	h2 {
+		scroll-margin-top: 9rem;
 		text-align: left;
+		font-size: clamp(1.5rem, 2.2vw, 2rem);
+		line-height: 1.1;
+		margin-bottom: 0.65em;
+	}
+	h2:not(:first-child) {
+		margin-top: 2.5em;
+		border-top: 2px solid var(--color-surface-800);
+		padding-top: 1em;
+	}
+	h2:first-child {
+		margin-top: 0;
+	}
+	table {
+		border: 2px solid var(--color-surface-800);
+	}
+	thead {
+		background: var(--color-surface-900);
+	}
+	thead th {
+		color: var(--color-primary-500);
+		text-transform: uppercase;
+		letter-spacing: 0.1em;
+		font-size: 0.8rem;
+	}
+	.prose :is(th, td) {
+		padding: 0.8rem;
 		vertical-align: top;
-		border-bottom: 1px solid;
-		font-size: clamp(0.92rem, 2vw, 1.05rem);
+		text-align: left;
 	}
-	th {
-		width: 32%;
+	th:first-child {
+		width: 33%;
 	}
-	blockquote {
-		border-left: 6px solid var(--color-primary-500);
-		padding-left: 1rem;
-		font-style: italic;
+	@media (max-width: 36rem) {
+		table,
+		tbody,
+		tr,
+		th,
+		td {
+			display: block;
+			width: 100%;
+		}
+		thead {
+			position: absolute;
+			clip-path: inset(50%);
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+		}
+		th:first-child {
+			width: 100%;
+			background: var(--color-surface-900);
+			color: var(--color-primary-500);
+		}
+	}
+	figure {
+		line-height: 1.55;
 	}
 	figure button {
-		border: 1px solid;
-		padding: 0.65rem;
-		font-size: 0.9rem;
-		font-weight: 700;
+		min-height: 44px;
+		border: 2px solid var(--color-surface-600);
+		padding: 0.65rem 0.85rem;
+		font-size: 0.875rem;
+		font-weight: 800;
 		cursor: pointer;
+	}
+	figure button:hover {
+		border-color: var(--color-primary-500);
 	}
 	figure button[aria-pressed='true'] {
 		background: var(--color-primary-500);
@@ -288,8 +415,8 @@
 		font: bold 14px sans-serif;
 	}
 	.kept {
-		background: #5eead4;
-		color: #0f172a;
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 	.lost {
 		border: 1px dashed;
