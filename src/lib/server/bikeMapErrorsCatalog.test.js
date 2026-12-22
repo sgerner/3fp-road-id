@@ -279,3 +279,65 @@ test('sitemap.xml/+server.js includes /learn/bike-map-errors alongside other sta
 	assert.match(sitemapSource, /'\/learn\/safe-passing-laws'/);
 	assert.match(sitemapSource, /'\/learn\/bike-map-errors'/);
 });
+
+test('bike-map-errors cities.json entries have unique city/state pairs and valid English https URLs', () => {
+	const citiesPath = path.join(repoRoot, 'src/routes/learn/bike-map-errors/cities.json');
+	const cities = JSON.parse(fs.readFileSync(citiesPath, 'utf8'));
+	assert.ok(Array.isArray(cities) && cities.length > 0, 'cities.json should be a non-empty array');
+
+	const legacyHostPattern = /(^|\.)legacy\./i;
+	const nonEnglishLocalePathPattern = /^\/(ar|es|zh|fr|vi|ru|pt|ko|ht)(?:-[a-z]{2,4})?(?:\/|$)/i;
+	/** @type {Set<string>} */
+	const seenCityStates = new Set();
+
+	/**
+	 * @param {unknown} value
+	 * @param {string} label
+	 */
+	const assertValidCityUrl = (value, label) => {
+		assert.equal(typeof value, 'string', `${label} must be a string`);
+		/** @type {URL} */
+		let parsed;
+		try {
+			parsed = new URL(/** @type {string} */ (value));
+		} catch (err) {
+			assert.fail(`${label} is not a valid URL (${value}): ${err}`);
+		}
+		assert.equal(parsed.protocol, 'https:', `${label} must use https:// (${value})`);
+		assert.ok(parsed.hostname.length > 0, `${label} must have a hostname (${value})`);
+		assert.doesNotMatch(
+			parsed.hostname,
+			legacyHostPattern,
+			`${label} must not use a legacy. subdomain (${value})`
+		);
+		assert.doesNotMatch(
+			parsed.pathname,
+			nonEnglishLocalePathPattern,
+			`${label} must not use a non-English locale path prefix (${value})`
+		);
+	};
+
+	for (const entry of cities) {
+		assert.equal(typeof entry?.city, 'string', 'city must be a string');
+		assert.ok(entry.city.trim().length > 0, 'city must be non-empty');
+		assert.equal(typeof entry?.state, 'string', `state for ${entry.city} must be a string`);
+		assert.match(
+			entry.state,
+			/^[A-Z]{2}$/,
+			`state for ${entry.city} must be a two-letter uppercase code`
+		);
+
+		const pairKey = `${entry.city.trim().toLowerCase()}|${entry.state}`;
+		assert.equal(
+			seenCityStates.has(pairKey),
+			false,
+			`Duplicate city/state entry: ${entry.city}, ${entry.state}`
+		);
+		seenCityStates.add(pairKey);
+
+		assertValidCityUrl(entry.url, `${entry.city}, ${entry.state} url`);
+		if (entry.portal !== undefined) {
+			assertValidCityUrl(entry.portal, `${entry.city}, ${entry.state} portal`);
+		}
+	}
+});

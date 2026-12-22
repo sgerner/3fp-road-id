@@ -71,7 +71,7 @@
 	{
 		"city": "Boston",
 		"state": "MA",
-		"url": "https://www.boston.gov/ar/departments/boston-311",
+		"url": "https://www.boston.gov/departments/boston-311",
 		"phone": "617-635-4500"
 	},
 	{
@@ -273,7 +273,7 @@
 	{
 		"city": "Irvine",
 		"state": "CA",
-		"url": "https://legacy.cityofirvine.org/crm/ReqFaq/answers.asp?id=8291",
+		"url": "https://cityofirvine.gov/public-works-sustainability-department/street-maintenance",
 		"phone": "949-724-7600"
 	},
 	{ "city": "Irving", "state": "TX", "url": "https://www.cityofirving.org/servicefinder" },
