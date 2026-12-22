@@ -1,8 +1,13 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
 	import { consumeSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
@@ -195,9 +200,18 @@
 
 	/** @type {HTMLDialogElement | null} */
 	let deletionDialogEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let cancelDeletionBtnEl = $state(null);
+	/** @type {HTMLHeadingElement | null} */
+	let formHeadingEl = $state(null);
 	/** @type {{ targetStatus: string, intent: string } | null} */
 	let pendingSaveAction = $state(null);
 	let pendingDeletionCounts = $state({ deletedRoleCount: 0, deletedShiftCount: 0 });
+	/** @type {(() => void) | null} */
+	let releaseDeletionScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let deletionReturnFocusEl = null;
+	let deletionFocusRestorePending = false;
 
 	/** @type {HTMLButtonElement | null} */
 	let volunteerMuseBtnEl = $state(null);
@@ -564,7 +578,7 @@
 		) {
 			pendingSaveAction = { targetStatus: normalizedTargetStatus, intent };
 			pendingDeletionCounts = deletionSummary;
-			deletionDialogEl?.showModal();
+			openDeletionDialog();
 			return;
 		}
 
@@ -711,23 +725,111 @@
 		return executeSave('draft', 'unpublish');
 	}
 
-	function closeDeletionDialog() {
-		if (saving) return;
-		deletionDialogEl?.close();
-	}
-
-	function handleDeletionDialogClose() {
-		if (!saving) {
-			pendingSaveAction = null;
+	function lockDeletionDialogScroll() {
+		if (!releaseDeletionScrollLock) {
+			releaseDeletionScrollLock = acquireDocumentScrollLock();
 		}
 	}
 
-	function confirmPublishedDeletions() {
+	function unlockDeletionDialogScroll() {
+		releaseDeletionScrollLock?.();
+		releaseDeletionScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockDeletionDialogScroll();
+	});
+
+	function openDeletionDialog() {
+		if (!deletionDialogEl) return;
+		deletionReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		deletionFocusRestorePending = true;
+		lockDeletionDialogScroll();
+		try {
+			deletionDialogEl.showModal();
+		} catch (error) {
+			deletionFocusRestorePending = false;
+			unlockDeletionDialogScroll();
+			throw error;
+		}
+		if (!deletionDialogEl.open) {
+			deletionFocusRestorePending = false;
+			unlockDeletionDialogScroll();
+			return;
+		}
+		void tick().then(() => {
+			cancelDeletionBtnEl?.focus?.({ preventScroll: true });
+		});
+	}
+
+	function restoreDeletionDialogFocus() {
+		if (!deletionFocusRestorePending) return;
+		deletionFocusRestorePending = false;
+		const triggerEl = deletionReturnFocusEl;
+		deletionReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, formHeadingEl);
+		});
+	}
+
+	function closeDeletionDialog() {
+		if (saving) return;
+		deletionDialogEl?.close();
+		unlockDeletionDialogScroll();
+		restoreDeletionDialogFocus();
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleDeletionDialogCancel(event) {
+		event.preventDefault();
+		event.stopPropagation();
+		closeDeletionDialog();
+	}
+
+	/**
+	 * @param {KeyboardEvent} event
+	 */
+	function handleDeletionDialogKeydown(event) {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closeDeletionDialog();
+		}
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleDeletionDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			event.stopPropagation();
+			closeDeletionDialog();
+		}
+	}
+
+	function handleDeletionDialogClose() {
+		unlockDeletionDialogScroll();
+		if (!saving) {
+			pendingSaveAction = null;
+		}
+		restoreDeletionDialogFocus();
+	}
+
+	async function confirmPublishedDeletions() {
 		if (!pendingSaveAction || saving) return;
 		const action = pendingSaveAction;
 		pendingSaveAction = null;
-		deletionDialogEl?.close();
-		void executeSave(action.targetStatus, action.intent, { confirmedDeletions: true });
+		await executeSave(action.targetStatus, action.intent, { confirmedDeletions: true });
+		if (deletionDialogEl?.open) {
+			deletionDialogEl.close();
+		}
+		unlockDeletionDialogScroll();
+		restoreDeletionDialogFocus();
 	}
 
 	function handleKeydown(e) {
@@ -756,7 +858,11 @@
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 					Volunteer Event Editor
 				</p>
-				<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">
+				<h1
+					bind:this={formHeadingEl}
+					tabindex="-1"
+					class="!text-left text-2xl font-bold tracking-tight sm:text-3xl"
+				>
 					Edit volunteer event
 				</h1>
 				<p class="text-surface-600-400 text-sm">
@@ -837,9 +943,13 @@
 
 	<dialog
 		bind:this={deletionDialogEl}
+		oncancel={handleDeletionDialogCancel}
 		onclose={handleDeletionDialogClose}
+		onkeydown={handleDeletionDialogKeydown}
+		onclick={handleDeletionDialogClick}
 		aria-labelledby="confirm-published-deletions-title"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
+		aria-describedby="confirm-published-deletions-desc"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-5 overflow-y-auto overscroll-contain border-2 border-t-4 p-6 open:flex"
 	>
 		<div class="space-y-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
@@ -851,7 +961,7 @@
 			>
 				Remove live roles or shifts?
 			</h2>
-			<p class="text-surface-300 m-0 text-sm leading-relaxed">
+			<p id="confirm-published-deletions-desc" class="text-surface-300 m-0 text-sm leading-relaxed">
 				Saving these changes will delete
 				{#if pendingDeletionCounts.deletedRoleCount > 0}
 					<strong class="text-surface-50">
@@ -875,6 +985,7 @@
 
 		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button
+				bind:this={cancelDeletionBtnEl}
 				type="button"
 				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 min-h-11 border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
 				onclick={closeDeletionDialog}

@@ -1,4 +1,5 @@
 <script>
+	import { onDestroy, tick } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCalendar from '@lucide/svelte/icons/calendar';
 	import IconClipboardList from '@lucide/svelte/icons/clipboard-list';
@@ -8,6 +9,11 @@
 	import IconSquarePen from '@lucide/svelte/icons/square-pen';
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import { deleteVolunteerEvent } from '#lib/services/volunteers';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import { toaster } from '../../toaster-svelte';
 
 	const { data } = $props();
@@ -17,10 +23,18 @@
 	let activeTab = $state(/** @type {'upcoming' | 'drafts' | 'past'} */ ('upcoming'));
 	/** @type {HTMLDialogElement | null} */
 	let deleteDialogEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let cancelDeleteBtnEl = $state(null);
 	/** @type {Record<string, any> | null} */
 	let pendingDeleteEvent = $state(null);
 	let deletingId = $state('');
 	let deleteError = $state('');
+	/** @type {(() => void) | null} */
+	let releaseDeleteScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let deleteReturnFocusEl = null;
+	let deleteReturnIndex = -1;
+	let deleteFocusRestorePending = false;
 
 	const hostedEvents = $derived(
 		(data?.hostedEvents ?? []).filter(
@@ -143,23 +157,115 @@
 				: upcomingHostedEvents
 	);
 
+	function lockDeleteDialogScroll() {
+		if (!releaseDeleteScrollLock) {
+			releaseDeleteScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockDeleteDialogScroll() {
+		releaseDeleteScrollLock?.();
+		releaseDeleteScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockDeleteDialogScroll();
+	});
+
 	function openDeleteDialog(event) {
-		if (!event?.id) return;
+		if (!event?.id || !deleteDialogEl) return;
+		deleteReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		deleteReturnIndex = draftHostedEvents.findIndex((item) => String(item.id) === String(event.id));
+		deleteFocusRestorePending = true;
 		pendingDeleteEvent = event;
 		deleteError = '';
-		deleteDialogEl?.showModal();
+		lockDeleteDialogScroll();
+		try {
+			deleteDialogEl.showModal();
+		} catch (error) {
+			deleteFocusRestorePending = false;
+			unlockDeleteDialogScroll();
+			throw error;
+		}
+		if (!deleteDialogEl.open) {
+			deleteFocusRestorePending = false;
+			unlockDeleteDialogScroll();
+			return;
+		}
+		void tick().then(() => {
+			cancelDeleteBtnEl?.focus?.({ preventScroll: true });
+		});
+	}
+
+	function restoreDeleteDialogFocus() {
+		if (!deleteFocusRestorePending) return;
+		deleteFocusRestorePending = false;
+		const triggerEl = deleteReturnFocusEl;
+		const deletedIdx = deleteReturnIndex;
+		deleteReturnFocusEl = null;
+		deleteReturnIndex = -1;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				() => {
+					if (typeof document === 'undefined') return null;
+					const buttons = Array.from(document.querySelectorAll('[data-draft-delete-btn]'));
+					if (!buttons.length) return null;
+					const idx = Math.min(Math.max(deletedIdx, 0), buttons.length - 1);
+					return /** @type {HTMLElement} */ (buttons[idx]);
+				},
+				'#hosted-tab-drafts',
+				'a[href="/volunteer/new"]'
+			]);
+		});
 	}
 
 	function closeDeleteDialog() {
 		if (deletingId) return;
 		deleteDialogEl?.close();
+		unlockDeleteDialogScroll();
+		restoreDeleteDialogFocus();
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleDeleteDialogCancel(event) {
+		event.preventDefault();
+		event.stopPropagation();
+		closeDeleteDialog();
+	}
+
+	/**
+	 * @param {KeyboardEvent} event
+	 */
+	function handleDeleteDialogKeydown(event) {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closeDeleteDialog();
+		}
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleDeleteDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			event.stopPropagation();
+			closeDeleteDialog();
+		}
 	}
 
 	function handleDialogClose() {
+		unlockDeleteDialogScroll();
 		if (!deletingId) {
 			pendingDeleteEvent = null;
 			deleteError = '';
 		}
+		restoreDeleteDialogFocus();
 	}
 
 	async function confirmDeleteDraft() {
@@ -182,7 +288,9 @@
 			deletedEventIds = [...deletedEventIds, String(target.id)];
 			deletingId = '';
 			deleteDialogEl?.close();
+			unlockDeleteDialogScroll();
 			pendingDeleteEvent = null;
+			restoreDeleteDialogFocus();
 			toaster.success({ title: `Deleted draft “${target.title || 'Untitled event'}”` });
 		} catch (err) {
 			deletingId = '';
@@ -273,6 +381,7 @@
 				{#each statusTabs as tab (tab.key)}
 					{@const isActive = activeTab === tab.key}
 					<button
+						id={`hosted-tab-${tab.key}`}
 						type="button"
 						aria-pressed={isActive}
 						class="-mb-0.5 inline-flex min-h-11 cursor-pointer items-center gap-2.5 border-b-4 px-3 py-3 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition sm:px-4 sm:text-sm {isActive
@@ -389,6 +498,7 @@
 									</a>
 									<button
 										type="button"
+										data-draft-delete-btn
 										class="border-error-500 text-surface-50 hover:bg-error-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase motion-safe:transition"
 										aria-label={`Delete draft ${event.title || 'Untitled event'}`}
 										onclick={() => openDeleteDialog(event)}
@@ -465,9 +575,13 @@
 
 	<dialog
 		bind:this={deleteDialogEl}
+		oncancel={handleDeleteDialogCancel}
 		onclose={handleDialogClose}
+		onkeydown={handleDeleteDialogKeydown}
+		onclick={handleDeleteDialogClick}
 		aria-labelledby="delete-draft-dialog-title"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
+		aria-describedby="delete-draft-dialog-desc"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-5 overflow-y-auto overscroll-contain border-2 border-t-4 p-6 open:flex"
 	>
 		<div class="flex flex-col gap-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
@@ -479,7 +593,7 @@
 			>
 				Delete draft event?
 			</h2>
-			<p class="text-surface-300 m-0 text-sm leading-relaxed">
+			<p id="delete-draft-dialog-desc" class="text-surface-300 m-0 text-sm leading-relaxed">
 				Permanently delete <strong class="text-surface-50"
 					>{pendingDeleteEvent?.title || 'Untitled event'}</strong
 				>? Any draft roles, shifts, signup questions, and scheduled reminder templates will also be
@@ -498,6 +612,7 @@
 
 		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button
+				bind:this={cancelDeleteBtnEl}
 				type="button"
 				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition"
 				onclick={closeDeleteDialog}
