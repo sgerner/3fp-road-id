@@ -50,6 +50,71 @@ async function startModalViteHarness() {
 				</header>
 			</div>
 		`,
+		'virtual:CalendarDayOverflowHarness.svelte': `
+			<script>
+				import CalendarDayOverflow from '#lib/components/calendar/CalendarDayOverflow.svelte';
+				let mounted = $state(true);
+				const items = [
+					{
+						href: '/ride/morning-tempo',
+						time: '6:30 AM',
+						timezoneBadge: 'MST',
+						title: 'Morning Tempo Roll'
+					},
+					{
+						href: '/ride/canal-social',
+						time: '8:00 AM',
+						timezoneBadge: 'MST',
+						title: 'Canal Social Pace'
+					},
+					{
+						href: '/ride/south-mountain',
+						time: '9:15 AM',
+						timezoneBadge: '',
+						title: 'South Mountain Climb'
+					},
+					{
+						href: '/ride/coffee-loop',
+						time: '10:30 AM',
+						timezoneBadge: 'MST',
+						title: 'Midtown Coffee Loop'
+					},
+					{
+						href: '/ride/evening-recovery',
+						time: '5:45 PM',
+						timezoneBadge: 'MST',
+						title: 'Evening Recovery Spin'
+					}
+				];
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_CALENDAR_OVERFLOW = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-xl space-y-4 pt-32">
+					<p class="text-xs tracking-widest uppercase opacity-60">3 Feet Please</p>
+					<h1 class="text-2xl font-bold">December 2026 Ride Calendar</h1>
+					<p class="text-sm opacity-80">
+						Scrollable calendar fixture to verify overflow dialog scroll lock, backdrop dismissal,
+						focus restoration, and coarse-pointer trigger sizing.
+					</p>
+					<div class="border-surface-800 bg-surface-900 flex flex-col gap-1 border p-3">
+						<span class="text-xs font-bold">Saturday, Dec 12</span>
+						{#if mounted}
+							<CalendarDayOverflow
+								dateLabel="Saturday, Dec 12"
+								itemLabel="rides"
+								hiddenCount={2}
+								{items}
+							/>
+						{/if}
+					</div>
+				</main>
+			</div>
+		`,
 		'virtual:ArtworkHarness.svelte': `
 			<script>
 				import { onDestroy } from 'svelte';
@@ -320,12 +385,302 @@ async function startModalViteHarness() {
 				</main>
 			</div>
 		`,
+		'virtual:VolunteerShiftsHarness.svelte': `
+			<script>
+				import VolunteerShiftsPage from '/src/routes/volunteer/shifts/+page.svelte';
+
+				let mounted = $state(true);
+				let cancelled = $state(false);
+				let canUncancelAfter = $state(true);
+				let pendingGate = null;
+
+				const pageData = $derived({
+					user: { id: 'user-1', email: 'alex@example.com' },
+					feedback: null,
+					highlightedShiftId: null,
+					notice: null,
+					confirmWindowHours: 48,
+					upcomingEvents: [
+						{
+							event: {
+								id: 'ev-1',
+								slug: 'tempe-rodeo',
+								title: 'Tempe Bike Rodeo',
+								timezone: 'America/Phoenix',
+								event_start: '2099-06-01T15:00:00.000Z',
+								event_end: '2099-06-01T19:00:00.000Z',
+								location_name: 'Tempe Beach Park'
+							},
+							opportunities: [],
+							assignments: [
+								{
+									id: 'asg-42',
+									opportunity: { id: 'opp-1', title: 'Course Marshal' },
+									shift: {
+										id: 'sh-1',
+										starts_at: '2099-06-01T15:00:00.000Z',
+										ends_at: '2099-06-01T17:00:00.000Z',
+										timezone: 'America/Phoenix'
+									},
+									assignment: {
+										id: 'asg-42',
+										status: cancelled ? 'cancelled' : 'approved',
+										confirmed_at: null,
+										cancelled_at: cancelled ? '2099-05-01T12:00:00.000Z' : null
+									},
+									canConfirm: !cancelled,
+									canCancel: !cancelled,
+									canUncancel: cancelled && canUncancelAfter,
+									canReschedule: false,
+									confirmBlockedReason: null
+								}
+							]
+						}
+					],
+					pastEvents: []
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__SHIFTS_SET_CAN_UNCANCEL = (value) => {
+						canUncancelAfter = Boolean(value);
+					};
+					window.__SHIFTS_RESET = () => {
+						cancelled = false;
+					};
+					window.__SHIFTS_ENHANCE_GATE = () =>
+						new Promise((resolve) => {
+							pendingGate = () => resolve(undefined);
+						});
+					window.__SHIFTS_RESOLVE_CANCEL = () => {
+						cancelled = true;
+						const fn = pendingGate;
+						pendingGate = null;
+						fn?.();
+					};
+					window.__UNMOUNT_SHIFTS = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				{#if mounted}
+					<VolunteerShiftsPage data={pageData} form={null} />
+				{/if}
+			</div>
+		`,
+		'virtual:VolunteerHostedHarness.svelte': `
+			<script>
+				import VolunteerHostedPage from '/src/routes/volunteer/hosted/+page.svelte';
+
+				let mounted = $state(true);
+				const pageData = {
+					hostedEvents: [
+						{
+							id: 'up-1',
+							slug: 'upcoming-rodeo',
+							title: 'Upcoming Rodeo',
+							status: 'published',
+							event_start: '2099-06-01T15:00:00.000Z',
+							event_end: '2099-06-01T19:00:00.000Z',
+							hostGroup: { id: 'g1', slug: 'tb', name: 'Bike Tempe' }
+						},
+						{
+							id: 'dr-1',
+							slug: 'draft-clinic-one',
+							title: 'Draft Clinic One',
+							status: 'draft',
+							event_start: '2099-06-05T15:00:00.000Z',
+							event_end: '2099-06-05T18:00:00.000Z',
+							hostGroup: null
+						},
+						{
+							id: 'dr-2',
+							slug: 'draft-clinic-two',
+							title: 'Draft Clinic Two',
+							status: 'draft',
+							event_start: '2099-06-08T15:00:00.000Z',
+							event_end: '2099-06-08T18:00:00.000Z',
+							hostGroup: null
+						}
+					]
+				};
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_HOSTED = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				{#if mounted}
+					<VolunteerHostedPage data={pageData} />
+				{/if}
+			</div>
+		`,
+		'virtual:VolunteerEditHarness.svelte': `
+			<script>
+				import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
+
+				let mounted = $state(true);
+				const pageData = {
+					currentUser: { id: 'host-1', email: 'host@example.com' },
+					eventTypes: [{ slug: 'outreach', event_type: 'Outreach', description: 'Community outreach' }],
+					hostGroups: [],
+					activeSponsorshipRequest: null,
+					event: {
+						id: 'ev-pub-1',
+						slug: 'live-rodeo',
+						title: 'Live Bike Rodeo',
+						summary: 'Published volunteer event',
+						status: 'published',
+						event_type_slug: 'outreach',
+						event_start: '2099-06-01T15:00:00.000Z',
+						event_end: '2099-06-01T19:00:00.000Z',
+						timezone: 'America/Phoenix',
+						location_name: 'Tempe Beach Park'
+					},
+					opportunities: [
+						{
+							id: 'opp-live-1',
+							title: 'Course Marshal',
+							opportunity_type: 'general',
+							shifts: [
+								{
+									id: 'shift-live-1',
+									starts_at: '2099-06-01T15:00:00.000Z',
+									ends_at: '2099-06-01T17:00:00.000Z',
+									timezone: 'America/Phoenix'
+								}
+							]
+						}
+					],
+					customQuestions: [],
+					eventEmails: []
+				};
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_EDIT = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				{#if mounted}
+					<VolunteerEditPage data={pageData} />
+				{/if}
+			</div>
+		`,
+		'virtual:StubVolunteerEventForm.svelte': `
+			<script>
+				let {
+					opportunities = [],
+					saving = false,
+					onRemoveOpportunity = () => {},
+					onSaveChanges = () => {}
+				} = $props();
+				let showSaveBtn = $state(true);
+				if (typeof window !== 'undefined') {
+					window.__EDIT_HIDE_SAVE_BTN = (hide) => {
+						showSaveBtn = !hide;
+					};
+				}
+			</script>
+
+			<div class="space-y-4">
+				{#each opportunities as opp (opp.id)}
+					<button
+						id="remove-live-role-btn"
+						type="button"
+						class="btn preset-tonal-surface"
+						onclick={() => onRemoveOpportunity(opp.id)}
+					>
+						Remove role {opp.title}
+					</button>
+				{/each}
+				{#if showSaveBtn}
+					<button
+						id="save-live-changes-btn"
+						type="button"
+						class="btn preset-filled-primary-500"
+						disabled={saving}
+						onclick={() => onSaveChanges()}
+					>
+						Save changes
+					</button>
+				{/if}
+			</div>
+		`,
+		'virtual:app-forms': `
+			export function enhance(formEl, submitFn) {
+				async function onSubmit(event) {
+					event.preventDefault();
+					const resultHandler = submitFn?.({
+						formElement: formEl,
+						action: formEl.action,
+						formData: new FormData(formEl),
+						cancel() {}
+					});
+					if (typeof window !== 'undefined' && typeof window.__SHIFTS_ENHANCE_GATE === 'function') {
+						await window.__SHIFTS_ENHANCE_GATE();
+					}
+					if (typeof resultHandler === 'function') {
+						await resultHandler({
+							result: { type: 'success', status: 200, data: {} },
+							async update() {}
+						});
+					}
+				}
+				formEl.addEventListener('submit', onSubmit);
+				return {
+					destroy() {
+						formEl.removeEventListener('submit', onSubmit);
+					}
+				};
+			}
+		`,
+		'virtual:app-navigation': `
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+		`,
+		'virtual:app-state': `
+			export const page = {
+				url: new URL('https://3fp.org/volunteer/shifts')
+			};
+		`,
+		'virtual:volunteer-services': `
+			export async function deleteVolunteerEvent(id) {
+				if (typeof window !== 'undefined' && typeof window.__HOSTED_DELETE_FN === 'function') {
+					return await window.__HOSTED_DELETE_FN(id);
+				}
+				return { deleted: [{ id }] };
+			}
+			export async function saveVolunteerEventGraph(payload) {
+				if (typeof window !== 'undefined' && typeof window.__EDIT_SAVE_FN === 'function') {
+					return await window.__EDIT_SAVE_FN(payload);
+				}
+				return {
+					eventRecord: { id: payload.eventId, status: payload.targetStatus },
+					eventDetails: payload.eventDetails,
+					opportunities: payload.opportunities,
+					customQuestions: payload.customQuestions,
+					eventEmails: payload.eventEmails,
+					persistedSnapshot: { opportunities: [], shifts: [] }
+				};
+			}
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
 			import ShareHarness from 'virtual:ShareHarness.svelte';
+			import CalendarDayOverflowHarness from 'virtual:CalendarDayOverflowHarness.svelte';
 			import ArtworkHarness from 'virtual:ArtworkHarness.svelte';
 			import ConfirmHarness from 'virtual:ConfirmHarness.svelte';
+			import VolunteerShiftsHarness from 'virtual:VolunteerShiftsHarness.svelte';
+			import VolunteerHostedHarness from 'virtual:VolunteerHostedHarness.svelte';
+			import VolunteerEditHarness from 'virtual:VolunteerEditHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -335,6 +690,14 @@ async function startModalViteHarness() {
 				mount(ArtworkHarness, { target });
 			} else if (window.location.pathname === '/__test/confirm') {
 				mount(ConfirmHarness, { target });
+			} else if (window.location.pathname === '/__test/volunteer-shifts') {
+				mount(VolunteerShiftsHarness, { target });
+			} else if (window.location.pathname === '/__test/volunteer-hosted') {
+				mount(VolunteerHostedHarness, { target });
+			} else if (window.location.pathname === '/__test/volunteer-edit') {
+				mount(VolunteerEditHarness, { target });
+			} else if (window.location.pathname === '/__test/calendar-overflow') {
+				mount(CalendarDayOverflowHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -387,7 +750,24 @@ async function startModalViteHarness() {
 			plugins: [
 				{
 					name: 'modal-dialog-virtual-harness',
+					enforce: 'pre',
 					resolveId(id) {
+						if (id === '$app/forms') return '\0virtual:app-forms';
+						if (id === '$app/navigation') return '\0virtual:app-navigation';
+						if (id === '$app/state') return '\0virtual:app-state';
+						if (
+							id === '#lib/services/volunteers' ||
+							id.endsWith('/src/lib/services/volunteers') ||
+							id.endsWith('/src/lib/services/volunteers.js')
+						) {
+							return '\0virtual:volunteer-services';
+						}
+						if (
+							id === '#lib/components/volunteer/VolunteerEventForm.svelte' ||
+							id.endsWith('/src/lib/components/volunteer/VolunteerEventForm.svelte')
+						) {
+							return '\0virtual:StubVolunteerEventForm.svelte';
+						}
 						if (id in virtualModules) return `\0${id}`;
 						return null;
 					},
@@ -456,7 +836,11 @@ async function startModalViteHarness() {
 			if (
 				url.pathname === '/__test/share' ||
 				url.pathname === '/__test/artwork' ||
-				url.pathname === '/__test/confirm'
+				url.pathname === '/__test/confirm' ||
+				url.pathname === '/__test/volunteer-shifts' ||
+				url.pathname === '/__test/volunteer-hosted' ||
+				url.pathname === '/__test/volunteer-edit' ||
+				url.pathname === '/__test/calendar-overflow'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -891,5 +1275,487 @@ test('ConfirmDialog focuses Cancel, handles Cancel/Escape/backdrop/async confirm
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
 	} finally {
 		await context.close();
+	}
+});
+
+test('/volunteer/shifts cancel dialog locks scroll, dismisses on backdrop, blocks busy Escape, focuses Keep shift, and restores focus after row Cancel removal', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/volunteer-shifts`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		const rowCancelBtn = page.locator('#shift-asg-42 button', { hasText: /^Cancel$/ });
+		await rowCancelBtn.click();
+		await page.waitForSelector('dialog[open]');
+
+		const openInfo = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			const descId = dialog?.getAttribute('aria-describedby') || '';
+			const descEl = descId ? document.getElementById(descId) : null;
+			return {
+				overflow: document.documentElement.style.overflow,
+				descId,
+				descText: descEl?.textContent?.trim() || '',
+				activeText: document.activeElement?.textContent?.trim() || ''
+			};
+		});
+		assert.equal(openInfo.overflow, 'hidden');
+		assert.equal(openInfo.descId, 'cancel-shift-dialog-desc');
+		assert.match(openInfo.descText, /Course Marshal/);
+		assert.equal(openInfo.activeText, 'Keep shift');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/volunteer-shifts-cancel-dialog.png' });
+		}
+
+		// Backdrop click dismisses and restores overflow + trigger focus
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Cancel');
+
+		// Escape while idle dismisses cleanly
+		await rowCancelBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// Submitting cancel blocks Escape and backdrop dismissal while in flight
+		await rowCancelBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.locator('dialog[open] button[type="submit"]').click();
+		await page.waitForSelector('dialog[open] button[type="submit"]:disabled');
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(4, 4);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		// Completing cancellation removes Cancel button and restores focus to Re-activate button
+		await page.evaluate(() => /** @type {any} */ (window).__SHIFTS_RESOLVE_CANCEL());
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Re-activate'
+		);
+
+		// When Re-activate is unavailable after cancellation, focus falls back to #shift-asg-42
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__SHIFTS_SET_CAN_UNCANCEL(false);
+			/** @type {any} */ (window).__SHIFTS_RESET();
+		});
+		await rowCancelBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.locator('dialog[open] button[type="submit"]').click();
+		await page.evaluate(() => /** @type {any} */ (window).__SHIFTS_RESOLVE_CANCEL());
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'shift-asg-42');
+
+		// Unmounting while open releases scroll lock
+		await page.evaluate(() => /** @type {any} */ (window).__SHIFTS_RESET());
+		await rowCancelBtn.click();
+		await page.waitForSelector('dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_SHIFTS());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('/volunteer/hosted delete draft dialog locks scroll, blocks busy Escape, keeps inline error on failure, and restores focus after row removal', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/volunteer-hosted`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// Switch to Drafts tab
+		await page.click('#hosted-tab-drafts');
+		const firstDeleteBtn = page.getByRole('button', { name: 'Delete draft Draft Clinic One' });
+		await firstDeleteBtn.click();
+		await page.waitForSelector('dialog[open]');
+
+		const openInfo = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			return {
+				overflow: document.documentElement.style.overflow,
+				descId: dialog?.getAttribute('aria-describedby') || '',
+				activeText: document.activeElement?.textContent?.trim() || ''
+			};
+		});
+		assert.equal(openInfo.overflow, 'hidden');
+		assert.equal(openInfo.descId, 'delete-draft-dialog-desc');
+		assert.equal(openInfo.activeText, 'Cancel');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/volunteer-hosted-delete-dialog.png' });
+		}
+
+		// Backdrop click dismisses and restores trigger focus
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'Delete draft Draft Clinic One'
+		);
+
+		// Pending deletion blocks Escape/backdrop and preserves inline role="alert" on failure
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOSTED_DELETE_FN = () =>
+				new Promise((_resolve, reject) => {
+					/** @type {any} */ (window).__REJECT_HOSTED_DELETE = () =>
+						reject(new Error('Permission denied'));
+				});
+		});
+		await firstDeleteBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.locator('dialog[open] button', { hasText: 'Delete draft' }).click();
+		await page.waitForSelector('dialog[open] button:has-text("Deleting…"):disabled');
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(4, 4);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		await page.evaluate(() => /** @type {any} */ (window).__REJECT_HOSTED_DELETE());
+		await page.waitForSelector('dialog[open] [role="alert"]');
+		assert.match(
+			(await page.locator('dialog[open] [role="alert"]').textContent()) || '',
+			/Permission denied/
+		);
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// Succeeding on first draft moves focus to remaining draft Delete button
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOSTED_DELETE_FN = async (id) => ({ deleted: [{ id }] });
+		});
+		await page.locator('dialog[open] button', { hasText: 'Delete draft' }).click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'Delete draft Draft Clinic Two'
+		);
+
+		// Succeeding on last remaining draft falls back to the active Drafts tab button
+		await page.getByRole('button', { name: 'Delete draft Draft Clinic Two' }).click();
+		await page.waitForSelector('dialog[open]');
+		await page.locator('dialog[open] button', { hasText: 'Delete draft' }).click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'hosted-tab-drafts');
+
+		// Unmount cleanup
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_HOSTED());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('/volunteer/[slug]/edit published deletion dialog locks scroll, blocks busy Escape, focuses Cancel, and falls back to heading when trigger disconnects', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/volunteer-edit`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// Remove live role then trigger Save changes -> opens deletion warning dialog
+		await page.click('#remove-live-role-btn');
+		await page.click('#save-live-changes-btn');
+		await page.waitForSelector('dialog[open]');
+
+		const openInfo = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			return {
+				overflow: document.documentElement.style.overflow,
+				descId: dialog?.getAttribute('aria-describedby') || '',
+				activeText: document.activeElement?.textContent?.trim() || ''
+			};
+		});
+		assert.equal(openInfo.overflow, 'hidden');
+		assert.equal(openInfo.descId, 'confirm-published-deletions-desc');
+		assert.equal(openInfo.activeText, 'Cancel');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/volunteer-edit-deletions-dialog.png' });
+		}
+
+		// Backdrop click dismisses and restores focus to Save changes button
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'save-live-changes-btn');
+
+		// Busy save blocks Escape and backdrop dismissal, then falls back to <h1> if Save button disconnects
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__EDIT_SAVE_FN = (payload) =>
+				new Promise((resolve) => {
+					/** @type {any} */ (window).__RESOLVE_EDIT_SAVE = () =>
+						resolve({
+							eventRecord: { id: payload.eventId, status: payload.targetStatus },
+							eventDetails: payload.eventDetails,
+							opportunities: payload.opportunities,
+							customQuestions: payload.customQuestions,
+							eventEmails: payload.eventEmails,
+							persistedSnapshot: { opportunities: [], shifts: [] }
+						});
+				});
+		});
+
+		await page.click('#save-live-changes-btn');
+		await page.waitForSelector('dialog[open]');
+		await page.locator('dialog[open] button', { hasText: 'Delete & save changes' }).click();
+		await page.waitForSelector('dialog[open] button:has-text("Saving…"):disabled');
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(4, 4);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		// Detach trigger button before save resolves to verify heading fallback
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__EDIT_HIDE_SAVE_BTN(true);
+			/** @type {any} */ (window).__RESOLVE_EDIT_SAVE();
+		});
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.tagName),
+			'H1',
+			'expected focus fallback to form heading when triggering Save control disconnects'
+		);
+
+		// Unmount while open releases scroll lock
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_EDIT());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Escape, restores focus, cleans up on unmount, and meets 44px coarse-pointer touch targets', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	for (const scenario of [
+		{
+			label: 'coarse-tablet-768x1024',
+			contextOptions: {
+				viewport: { width: 768, height: 1024 },
+				hasTouch: true,
+				isMobile: true
+			},
+			expectCoarse: true
+		},
+		{
+			label: 'desktop-1280x800',
+			contextOptions: {
+				viewport: { width: 1280, height: 800 },
+				hasTouch: false
+			},
+			expectCoarse: false
+		}
+	]) {
+		const context = await browser.newContext(scenario.contextOptions);
+		const page = await context.newPage();
+		try {
+			await page.goto(`${harness.origin}/__test/calendar-overflow`, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+			const trigger = page.getByRole('button', {
+				name: '+2 more. Show all rides for Saturday, Dec 12'
+			});
+
+			const pointerMetrics = await page.evaluate(() => {
+				const btn = document.querySelector('button[aria-haspopup="dialog"]');
+				const rect = btn ? btn.getBoundingClientRect() : null;
+				return {
+					coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+					width: rect?.width ?? 0,
+					height: rect?.height ?? 0
+				};
+			});
+
+			assert.equal(
+				pointerMetrics.coarsePointer,
+				scenario.expectCoarse,
+				`${scenario.label}: expected matchMedia('(pointer: coarse)') to be ${scenario.expectCoarse}`
+			);
+			if (scenario.expectCoarse) {
+				assert.ok(
+					pointerMetrics.height >= 44,
+					`${scenario.label}: expected coarse-pointer trigger height >= 44px, got ${pointerMetrics.height}`
+				);
+				assert.ok(
+					pointerMetrics.width >= 44,
+					`${scenario.label}: expected coarse-pointer trigger width >= 44px, got ${pointerMetrics.width}`
+				);
+			} else {
+				assert.ok(
+					pointerMetrics.height >= 24 && pointerMetrics.height < 44,
+					`${scenario.label}: expected fine-pointer trigger height to remain compact (24-43px), got ${pointerMetrics.height}`
+				);
+			}
+
+			// Seed a pre-existing inline overflow value and scroll position
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+				window.scrollTo(0, 120);
+			});
+
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+
+			const openMetrics = await page.evaluate(() => {
+				const dialog = /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog'));
+				const style = dialog ? getComputedStyle(dialog) : null;
+				const rect = dialog ? dialog.getBoundingClientRect() : null;
+				return {
+					rootOverflow: document.documentElement.style.overflow,
+					overscrollBehavior: style?.overscrollBehavior || '',
+					overflowY: style?.overflowY || '',
+					scrollYBefore: window.scrollY,
+					rect: rect
+						? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+						: null
+				};
+			});
+
+			assert.equal(
+				openMetrics.rootOverflow,
+				'hidden',
+				`${scenario.label}: expected documentElement overflow to be hidden while open`
+			);
+			assert.equal(
+				openMetrics.overscrollBehavior,
+				'contain',
+				`${scenario.label}: expected CalendarDayOverflow dialog overscroll-behavior: contain`
+			);
+			assert.equal(
+				openMetrics.overflowY,
+				'auto',
+				`${scenario.label}: expected CalendarDayOverflow dialog overflow-y: auto`
+			);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+				await page.screenshot({ path: `/tmp/calendar-day-overflow-${scenario.label}.png` });
+			}
+
+			// Wheel scroll inside and outside the open dialog leaves window.scrollY unchanged
+			const { width, height } = scenario.contextOptions.viewport;
+			await page.mouse.move(width / 2, height / 2);
+			await page.mouse.wheel(0, 500);
+			await page.mouse.move(10, 10);
+			await page.mouse.wheel(0, 500);
+			await page.waitForTimeout(80);
+			const scrollYAfterWheel = await page.evaluate(() => window.scrollY);
+			assert.equal(
+				scrollYAfterWheel - openMetrics.scrollYBefore,
+				0,
+				`${scenario.label}: wheel scroll behind open CalendarDayOverflow must move window.scrollY by 0px`
+			);
+
+			// Clicking inside the dialog keeps it open
+			assert.ok(openMetrics.rect);
+			await page.mouse.click(
+				(openMetrics.rect.left + openMetrics.rect.right) / 2,
+				openMetrics.rect.top + 20
+			);
+			assert.equal(
+				await page.evaluate(() => Boolean(document.querySelector('dialog')?.hasAttribute('open'))),
+				true,
+				`${scenario.label}: clicking inside CalendarDayOverflow dialog must not dismiss it`
+			);
+
+			// 1. Backdrop click closes dialog, restores overflow, and restores trigger focus without scrolling
+			await page.mouse.click(10, 10);
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${scenario.label}: backdrop dismissal must restore prior overflow`
+			);
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: backdrop dismissal must restore focus to trigger button`
+			);
+
+			// 2. Close button dismisses dialog, restores overflow, and restores trigger focus
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.locator('dialog button', { hasText: 'Close' }).click();
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: Close button dismissal must restore focus to trigger button`
+			);
+
+			// 3. Escape key dismisses dialog, restores overflow, and restores trigger focus
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.keyboard.press('Escape');
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: Escape dismissal must restore focus to trigger button`
+			);
+
+			// 4. Unmounting while open releases scroll lock cleanly
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_CALENDAR_OVERFLOW());
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${scenario.label}: unmounting while open must restore prior overflow`
+			);
+		} finally {
+			await context.close();
+		}
 	}
 });
