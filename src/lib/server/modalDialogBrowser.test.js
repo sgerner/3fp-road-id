@@ -1106,6 +1106,9 @@ test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Esc
 				'clip',
 				`${scenario.label}: backdrop dismissal must restore prior overflow`
 			);
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
 			assert.equal(
 				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
 				'dialog',
@@ -1119,6 +1122,9 @@ test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Esc
 			await page.locator('dialog button', { hasText: 'Close' }).click();
 			await page.waitForSelector('dialog[open]', { state: 'hidden' });
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
 			assert.equal(
 				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
 				'dialog',
@@ -1132,6 +1138,9 @@ test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Esc
 			await page.keyboard.press('Escape');
 			await page.waitForSelector('dialog[open]', { state: 'hidden' });
 			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			await page.waitForFunction(
+				() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+			);
 			assert.equal(
 				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
 				'dialog',

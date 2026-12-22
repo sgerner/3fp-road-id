@@ -95,6 +95,7 @@
 		<form method="dialog">
 			<button
 				class="bg-primary-500 text-surface-950 hover:bg-surface-50 min-h-11 px-4 text-sm font-black uppercase"
+				onclick={closeDialog}
 			>
 				Close
 			</button>
