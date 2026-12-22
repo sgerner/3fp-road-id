@@ -50,6 +50,71 @@ async function startModalViteHarness() {
 				</header>
 			</div>
 		`,
+		'virtual:CalendarDayOverflowHarness.svelte': `
+			<script>
+				import CalendarDayOverflow from '#lib/components/calendar/CalendarDayOverflow.svelte';
+				let mounted = $state(true);
+				const items = [
+					{
+						href: '/ride/morning-tempo',
+						time: '6:30 AM',
+						timezoneBadge: 'MST',
+						title: 'Morning Tempo Roll'
+					},
+					{
+						href: '/ride/canal-social',
+						time: '8:00 AM',
+						timezoneBadge: 'MST',
+						title: 'Canal Social Pace'
+					},
+					{
+						href: '/ride/south-mountain',
+						time: '9:15 AM',
+						timezoneBadge: '',
+						title: 'South Mountain Climb'
+					},
+					{
+						href: '/ride/coffee-loop',
+						time: '10:30 AM',
+						timezoneBadge: 'MST',
+						title: 'Midtown Coffee Loop'
+					},
+					{
+						href: '/ride/evening-recovery',
+						time: '5:45 PM',
+						timezoneBadge: 'MST',
+						title: 'Evening Recovery Spin'
+					}
+				];
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_CALENDAR_OVERFLOW = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-xl space-y-4 pt-32">
+					<p class="text-xs tracking-widest uppercase opacity-60">3 Feet Please</p>
+					<h1 class="text-2xl font-bold">December 2026 Ride Calendar</h1>
+					<p class="text-sm opacity-80">
+						Scrollable calendar fixture to verify overflow dialog scroll lock, backdrop dismissal,
+						focus restoration, and coarse-pointer trigger sizing.
+					</p>
+					<div class="border-surface-800 bg-surface-900 flex flex-col gap-1 border p-3">
+						<span class="text-xs font-bold">Saturday, Dec 12</span>
+						{#if mounted}
+							<CalendarDayOverflow
+								dateLabel="Saturday, Dec 12"
+								itemLabel="rides"
+								hiddenCount={2}
+								{items}
+							/>
+						{/if}
+					</div>
+				</main>
+			</div>
+		`,
 		'virtual:ArtworkHarness.svelte': `
 			<script>
 				import { onDestroy } from 'svelte';
@@ -324,6 +389,7 @@ async function startModalViteHarness() {
 			import { mount } from 'svelte';
 			import '/src/app.css';
 			import ShareHarness from 'virtual:ShareHarness.svelte';
+			import CalendarDayOverflowHarness from 'virtual:CalendarDayOverflowHarness.svelte';
 			import ArtworkHarness from 'virtual:ArtworkHarness.svelte';
 			import ConfirmHarness from 'virtual:ConfirmHarness.svelte';
 
@@ -335,6 +401,8 @@ async function startModalViteHarness() {
 				mount(ArtworkHarness, { target });
 			} else if (window.location.pathname === '/__test/confirm') {
 				mount(ConfirmHarness, { target });
+			} else if (window.location.pathname === '/__test/calendar-overflow') {
+				mount(CalendarDayOverflowHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -456,7 +524,8 @@ async function startModalViteHarness() {
 			if (
 				url.pathname === '/__test/share' ||
 				url.pathname === '/__test/artwork' ||
-				url.pathname === '/__test/confirm'
+				url.pathname === '/__test/confirm' ||
+				url.pathname === '/__test/calendar-overflow'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -891,5 +960,196 @@ test('ConfirmDialog focuses Cancel, handles Cancel/Escape/backdrop/async confirm
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
 	} finally {
 		await context.close();
+	}
+});
+
+test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Escape, restores focus, cleans up on unmount, and meets 44px coarse-pointer touch targets', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	for (const scenario of [
+		{
+			label: 'coarse-tablet-768x1024',
+			contextOptions: {
+				viewport: { width: 768, height: 1024 },
+				hasTouch: true,
+				isMobile: true
+			},
+			expectCoarse: true
+		},
+		{
+			label: 'desktop-1280x800',
+			contextOptions: {
+				viewport: { width: 1280, height: 800 },
+				hasTouch: false
+			},
+			expectCoarse: false
+		}
+	]) {
+		const context = await browser.newContext(scenario.contextOptions);
+		const page = await context.newPage();
+		try {
+			await page.goto(`${harness.origin}/__test/calendar-overflow`, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+			const trigger = page.getByRole('button', {
+				name: '+2 more. Show all rides for Saturday, Dec 12'
+			});
+
+			const pointerMetrics = await page.evaluate(() => {
+				const btn = document.querySelector('button[aria-haspopup="dialog"]');
+				const rect = btn ? btn.getBoundingClientRect() : null;
+				return {
+					coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+					width: rect?.width ?? 0,
+					height: rect?.height ?? 0
+				};
+			});
+
+			assert.equal(
+				pointerMetrics.coarsePointer,
+				scenario.expectCoarse,
+				`${scenario.label}: expected matchMedia('(pointer: coarse)') to be ${scenario.expectCoarse}`
+			);
+			if (scenario.expectCoarse) {
+				assert.ok(
+					pointerMetrics.height >= 44,
+					`${scenario.label}: expected coarse-pointer trigger height >= 44px, got ${pointerMetrics.height}`
+				);
+				assert.ok(
+					pointerMetrics.width >= 44,
+					`${scenario.label}: expected coarse-pointer trigger width >= 44px, got ${pointerMetrics.width}`
+				);
+			} else {
+				assert.ok(
+					pointerMetrics.height >= 24 && pointerMetrics.height < 44,
+					`${scenario.label}: expected fine-pointer trigger height to remain compact (24-43px), got ${pointerMetrics.height}`
+				);
+			}
+
+			// Seed a pre-existing inline overflow value and scroll position
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+				window.scrollTo(0, 120);
+			});
+
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+
+			const openMetrics = await page.evaluate(() => {
+				const dialog = /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog'));
+				const style = dialog ? getComputedStyle(dialog) : null;
+				const rect = dialog ? dialog.getBoundingClientRect() : null;
+				return {
+					rootOverflow: document.documentElement.style.overflow,
+					overscrollBehavior: style?.overscrollBehavior || '',
+					overflowY: style?.overflowY || '',
+					scrollYBefore: window.scrollY,
+					rect: rect
+						? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+						: null
+				};
+			});
+
+			assert.equal(
+				openMetrics.rootOverflow,
+				'hidden',
+				`${scenario.label}: expected documentElement overflow to be hidden while open`
+			);
+			assert.equal(
+				openMetrics.overscrollBehavior,
+				'contain',
+				`${scenario.label}: expected CalendarDayOverflow dialog overscroll-behavior: contain`
+			);
+			assert.equal(
+				openMetrics.overflowY,
+				'auto',
+				`${scenario.label}: expected CalendarDayOverflow dialog overflow-y: auto`
+			);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+				await page.screenshot({ path: `/tmp/calendar-day-overflow-${scenario.label}.png` });
+			}
+
+			// Wheel scroll inside and outside the open dialog leaves window.scrollY unchanged
+			const { width, height } = scenario.contextOptions.viewport;
+			await page.mouse.move(width / 2, height / 2);
+			await page.mouse.wheel(0, 500);
+			await page.mouse.move(10, 10);
+			await page.mouse.wheel(0, 500);
+			await page.waitForTimeout(80);
+			const scrollYAfterWheel = await page.evaluate(() => window.scrollY);
+			assert.equal(
+				scrollYAfterWheel - openMetrics.scrollYBefore,
+				0,
+				`${scenario.label}: wheel scroll behind open CalendarDayOverflow must move window.scrollY by 0px`
+			);
+
+			// Clicking inside the dialog keeps it open
+			assert.ok(openMetrics.rect);
+			await page.mouse.click(
+				(openMetrics.rect.left + openMetrics.rect.right) / 2,
+				openMetrics.rect.top + 20
+			);
+			assert.equal(
+				await page.evaluate(() => Boolean(document.querySelector('dialog')?.hasAttribute('open'))),
+				true,
+				`${scenario.label}: clicking inside CalendarDayOverflow dialog must not dismiss it`
+			);
+
+			// 1. Backdrop click closes dialog, restores overflow, and restores trigger focus without scrolling
+			await page.mouse.click(10, 10);
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${scenario.label}: backdrop dismissal must restore prior overflow`
+			);
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: backdrop dismissal must restore focus to trigger button`
+			);
+
+			// 2. Close button dismisses dialog, restores overflow, and restores trigger focus
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.locator('dialog button', { hasText: 'Close' }).click();
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: Close button dismissal must restore focus to trigger button`
+			);
+
+			// 3. Escape key dismisses dialog, restores overflow, and restores trigger focus
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.keyboard.press('Escape');
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.getAttribute('aria-haspopup')),
+				'dialog',
+				`${scenario.label}: Escape dismissal must restore focus to trigger button`
+			);
+
+			// 4. Unmounting while open releases scroll lock cleanly
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_CALENDAR_OVERFLOW());
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${scenario.label}: unmounting while open must restore prior overflow`
+			);
+		} finally {
+			await context.close();
+		}
 	}
 });
