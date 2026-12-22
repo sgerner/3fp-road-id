@@ -1,37 +1,10 @@
 <script lang="ts">
 	import cities from './cities.json';
-	import { getUsStateName } from '#lib/geo/usStates.js';
+	import { filterCityContacts } from './citySearch.js';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	let query = $state('');
 	let expanded = $state(false);
-	function normalize(value: string) {
-		return value
-			.normalize('NFD')
-			.replace(/\p{M}/gu, '')
-			.toLowerCase()
-			.replace(/[.,]/g, '')
-			.replace(/\bsaint\b/g, 'st')
-			.replace(/\s+/g, ' ')
-			.trim();
-	}
-	const term = $derived(normalize(query));
-	const isStateCode = $derived(
-		term.length === 2 && cities.some(({ state }) => state.toLowerCase() === term)
-	);
-	const results = $derived(
-		cities.filter(({ city, state }) => {
-			const name = normalize(city);
-			const code = state.toLowerCase();
-			const full = normalize(getUsStateName(state) || state);
-			return (
-				(!isStateCode && name.includes(term)) ||
-				code === term ||
-				full === term ||
-				term === name + ' ' + code ||
-				term === name + ' ' + full
-			);
-		})
-	);
+	const results = $derived(filterCityContacts(cities, query));
 	const limit = 5;
 </script>
 
