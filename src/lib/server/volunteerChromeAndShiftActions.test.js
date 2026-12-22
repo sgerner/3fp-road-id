@@ -728,6 +728,58 @@ test('/volunteer/hosted eliminates preset-tonal-* classes, defaults to Upcoming 
 	assert.doesNotMatch(body, /Cancelled Social/);
 });
 
+test('volunteer confirmation dialogs adopt shared modal helpers, aria-describedby, busy Escape guards, and viewport height caps', () => {
+	const shiftsSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/shifts/+page.svelte'),
+		'utf8'
+	);
+	const hostedSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/hosted/+page.svelte'),
+		'utf8'
+	);
+	const editSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/volunteer/[slug]/edit/+page.svelte'),
+		'utf8'
+	);
+
+	for (const [label, source, descId] of [
+		['/volunteer/shifts', shiftsSource, 'cancel-shift-dialog-desc'],
+		['/volunteer/hosted', hostedSource, 'delete-draft-dialog-desc'],
+		['/volunteer/[slug]/edit', editSource, 'confirm-published-deletions-desc']
+	]) {
+		assert.match(
+			source,
+			/\bacquireDocumentScrollLock\b/,
+			`${label}: expected acquireDocumentScrollLock import`
+		);
+		assert.match(
+			source,
+			/\bisDialogBackdropClick\b/,
+			`${label}: expected isDialogBackdropClick import`
+		);
+		assert.match(source, /\brestoreDialogFocus\b/, `${label}: expected restoreDialogFocus import`);
+		assert.match(source, /\bonDestroy\(/, `${label}: expected onDestroy scroll-lock cleanup`);
+		assert.match(
+			source,
+			new RegExp(`aria-describedby="${descId}"`),
+			`${label}: expected aria-describedby="${descId}" on <dialog>`
+		);
+		assert.match(
+			source,
+			new RegExp(`id="${descId}"`),
+			`${label}: expected matching description element #${descId}`
+		);
+		assert.match(
+			source,
+			/max-h-\[calc\(100dvh-2rem\)\][\s\S]*?overflow-y-auto[\s\S]*?overscroll-contain/,
+			`${label}: expected viewport height cap and overscroll containment on <dialog>`
+		);
+		assert.match(source, /\boncancel=/, `${label}: expected oncancel handler on <dialog>`);
+		assert.match(source, /\bonkeydown=/, `${label}: expected onkeydown Escape guard on <dialog>`);
+		assert.match(source, /\bonclick=/, `${label}: expected onclick backdrop handler on <dialog>`);
+	}
+});
+
 test('VolunteerEventsExplorer omits -m-4 and both /volunteer and /volunteer/groups/[slug] apply -m-4 once at the route wrapper', () => {
 	const hasClassToken = (el, token) =>
 		String(el?.attribs?.class || '')

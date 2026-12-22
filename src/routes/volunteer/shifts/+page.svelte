@@ -2,7 +2,12 @@
 	import { enhance } from '$app/forms';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import Check from '@lucide/svelte/icons/check';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import MapPin from '@lucide/svelte/icons/map-pin';
@@ -30,11 +35,20 @@
 	let openReschedule = $state(null);
 	/** @type {HTMLDialogElement | null} */
 	let cancelDialogEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let keepShiftBtnEl = $state(null);
 	/** @type {{ event: Record<string, any>, record: Record<string, any> } | null} */
 	let pendingCancel = $state(null);
 	/** @type {any} */
 	let pendingActionId = $state(null);
 	let isCancelling = $state(false);
+	/** @type {(() => void) | null} */
+	let releaseCancelScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let cancelReturnFocusEl = null;
+	/** @type {string | number | null} */
+	let cancelReturnShiftId = null;
+	let cancelFocusRestorePending = false;
 
 	const showFeedbackBanner = $derived(
 		Boolean(feedback && (user || feedback.type === 'error' || feedback.type === 'info'))
@@ -91,21 +105,111 @@
 		scrollHighlightedShiftIntoView();
 	});
 
+	function lockCancelDialogScroll() {
+		if (!releaseCancelScrollLock) {
+			releaseCancelScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockCancelDialogScroll() {
+		releaseCancelScrollLock?.();
+		releaseCancelScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockCancelDialogScroll();
+	});
+
 	function openCancelDialog(eventObj, record) {
-		if (!record?.id) return;
+		if (!record?.id || !cancelDialogEl) return;
+		cancelReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		cancelReturnShiftId = record.id;
+		cancelFocusRestorePending = true;
 		pendingCancel = { event: eventObj, record };
-		cancelDialogEl?.showModal();
+		lockCancelDialogScroll();
+		try {
+			cancelDialogEl.showModal();
+		} catch (error) {
+			cancelFocusRestorePending = false;
+			unlockCancelDialogScroll();
+			throw error;
+		}
+		if (!cancelDialogEl.open) {
+			cancelFocusRestorePending = false;
+			unlockCancelDialogScroll();
+			return;
+		}
+		void tick().then(() => {
+			keepShiftBtnEl?.focus?.({ preventScroll: true });
+		});
+	}
+
+	function restoreCancelDialogFocus() {
+		if (!cancelFocusRestorePending) return;
+		cancelFocusRestorePending = false;
+		const triggerEl = cancelReturnFocusEl;
+		const shiftId = cancelReturnShiftId;
+		cancelReturnFocusEl = null;
+		cancelReturnShiftId = null;
+		void tick().then(() => {
+			restoreDialogFocus(
+				triggerEl,
+				shiftId
+					? [
+							`#shift-${shiftId} form[action="?/uncancel"] button[type="submit"]`,
+							`#shift-${shiftId}`
+						]
+					: null
+			);
+		});
 	}
 
 	function closeCancelDialog() {
 		if (isCancelling) return;
 		cancelDialogEl?.close();
+		unlockCancelDialogScroll();
+		restoreCancelDialogFocus();
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleCancelDialogCancel(event) {
+		event.preventDefault();
+		event.stopPropagation();
+		closeCancelDialog();
+	}
+
+	/**
+	 * @param {KeyboardEvent} event
+	 */
+	function handleCancelDialogKeydown(event) {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closeCancelDialog();
+		}
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleCancelDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			event.stopPropagation();
+			closeCancelDialog();
+		}
 	}
 
 	function handleCancelDialogClose() {
+		unlockCancelDialogScroll();
 		if (!isCancelling) {
 			pendingCancel = null;
 		}
+		restoreCancelDialogFocus();
 	}
 
 	function enhanceShiftAction(assignmentId, onSuccess) {
@@ -444,6 +548,7 @@
 										{@const chip = statusChip(record)}
 										<div
 											id="shift-{record.id}"
+											tabindex="-1"
 											class={`scroll-mt-28 py-5 ${isHighlighted(record.id) ? 'bg-surface-900 border-primary-500 border-l-4 px-4' : ''}`}
 										>
 											<div
@@ -703,9 +808,13 @@
 
 	<dialog
 		bind:this={cancelDialogEl}
+		oncancel={handleCancelDialogCancel}
 		onclose={handleCancelDialogClose}
+		onkeydown={handleCancelDialogKeydown}
+		onclick={handleCancelDialogClick}
 		aria-labelledby="cancel-shift-dialog-title"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
+		aria-describedby="cancel-shift-dialog-desc"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-5 overflow-y-auto overscroll-contain border-2 border-t-4 p-6 open:flex"
 	>
 		<div class="flex flex-col gap-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
@@ -717,7 +826,7 @@
 			>
 				Cancel this shift?
 			</h2>
-			<p class="text-surface-300 m-0 text-sm leading-relaxed">
+			<p id="cancel-shift-dialog-desc" class="text-surface-300 m-0 text-sm leading-relaxed">
 				Release your spot for <strong class="text-surface-50"
 					>{pendingCancel?.record?.opportunity?.title ?? 'this volunteer role'}</strong
 				>{#if pendingCancel?.event?.title}
@@ -732,6 +841,7 @@
 
 		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button
+				bind:this={keepShiftBtnEl}
 				type="button"
 				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase motion-safe:transition"
 				onclick={closeCancelDialog}
@@ -747,8 +857,11 @@
 					return async ({ update }) => {
 						try {
 							await update();
+							isCancelling = false;
 							cancelDialogEl?.close();
+							unlockCancelDialogScroll();
 							pendingCancel = null;
+							restoreCancelDialogFocus();
 						} finally {
 							isCancelling = false;
 						}

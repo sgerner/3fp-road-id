@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acquireDocumentScrollLock, isDialogBackdropClick } from './modalDialog.js';
+import {
+	acquireDocumentScrollLock,
+	isDialogBackdropClick,
+	restoreDialogFocus
+} from './modalDialog.js';
 
 /**
  * Installs a minimal mock `globalThis.document` for the duration of `fn`
@@ -164,4 +168,106 @@ test('isDialogBackdropClick detects clicks outside the dialog bounding rect only
 
 	// Null / invalid event
 	assert.equal(isDialogBackdropClick(null), false);
+});
+
+/**
+ * Creates a minimal focusable mock element for `restoreDialogFocus` unit tests.
+ *
+ * @param {{
+ *   id: string,
+ *   isConnected?: boolean,
+ *   disabled?: boolean,
+ *   ariaDisabled?: string | null,
+ *   hiddenAncestor?: boolean
+ * }} options
+ */
+function createMockFocusable({
+	id,
+	isConnected = true,
+	disabled = false,
+	ariaDisabled = null,
+	hiddenAncestor = false
+}) {
+	/** @type {Array<Record<string, unknown> | undefined>} */
+	const focusCalls = [];
+	return /** @type {any} */ ({
+		id,
+		isConnected,
+		disabled,
+		focusCalls,
+		hasAttribute(name) {
+			return name === 'disabled' ? disabled : false;
+		},
+		getAttribute(name) {
+			return name === 'aria-disabled' ? ariaDisabled : null;
+		},
+		closest() {
+			return hiddenAncestor ? {} : null;
+		},
+		focus(opts) {
+			focusCalls.push(opts);
+		}
+	});
+}
+
+test('restoreDialogFocus focuses the connected and enabled trigger element with preventScroll', () => {
+	const trigger = createMockFocusable({ id: 'trigger-btn' });
+	const fallback = createMockFocusable({ id: 'fallback-btn' });
+
+	const focused = restoreDialogFocus(trigger, fallback);
+	assert.equal(focused, trigger);
+	assert.deepEqual(trigger.focusCalls, [{ preventScroll: true }]);
+	assert.deepEqual(fallback.focusCalls, []);
+});
+
+test('restoreDialogFocus falls back when trigger is disconnected, disabled, aria-disabled, or hidden', () => {
+	const disconnectedTrigger = createMockFocusable({ id: 'removed-btn', isConnected: false });
+	const fallbackEl = createMockFocusable({ id: 'reactivate-btn' });
+	assert.equal(restoreDialogFocus(disconnectedTrigger, fallbackEl), fallbackEl);
+	assert.deepEqual(disconnectedTrigger.focusCalls, []);
+	assert.deepEqual(fallbackEl.focusCalls, [{ preventScroll: true }]);
+
+	const disabledTrigger = createMockFocusable({ id: 'disabled-btn', disabled: true });
+	const ariaDisabledFallback = createMockFocusable({
+		id: 'aria-disabled-btn',
+		ariaDisabled: 'true'
+	});
+	const hiddenFallback = createMockFocusable({ id: 'hidden-btn', hiddenAncestor: true });
+	const finalFallback = createMockFocusable({ id: 'heading-fallback' });
+
+	const focused = restoreDialogFocus(disabledTrigger, [
+		ariaDisabledFallback,
+		hiddenFallback,
+		() => finalFallback
+	]);
+	assert.equal(focused, finalFallback);
+	assert.deepEqual(finalFallback.focusCalls, [{ preventScroll: true }]);
+});
+
+test('restoreDialogFocus resolves selector fallbacks via document.querySelector and returns null when none match', () => {
+	const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+	const previousDocument = /** @type {any} */ (globalThis).document;
+	const rowFallback = createMockFocusable({ id: 'shift-42' });
+	/** @type {any} */ (globalThis).document = {
+		querySelector(selector) {
+			return selector === '#shift-42' ? rowFallback : null;
+		}
+	};
+	try {
+		const disconnectedTrigger = createMockFocusable({ id: 'cancel-btn', isConnected: false });
+		const focused = restoreDialogFocus(disconnectedTrigger, [
+			'#shift-42 form[action="?/uncancel"] button[type="submit"]',
+			'#shift-42'
+		]);
+		assert.equal(focused, rowFallback);
+		assert.deepEqual(rowFallback.focusCalls, [{ preventScroll: true }]);
+
+		assert.equal(restoreDialogFocus(disconnectedTrigger, '#missing-element'), null);
+	} finally {
+		if (hadDocument) {
+			/** @type {any} */ (globalThis).document = previousDocument;
+		} else {
+			delete (/** @type {any} */ (globalThis).document);
+		}
+	}
 });
