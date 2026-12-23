@@ -841,8 +841,9 @@ test('Presence Studio isolates block editor undo history across page switches, t
 		// 2. Template application on Home (same activeSitePageId === 'home') clears editor history
 		await page.getByRole('button', { name: /^Text\b/i }).click();
 		assert.equal(await undoBtn.isDisabled(), false);
-		page.once('dialog', (dialog) => dialog.accept());
 		await page.getByRole('button', { name: 'Use this template' }).first().click();
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Apply template' }).click();
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'hidden' });
 		await page.waitForFunction(
 			() =>
 				/** @type {HTMLButtonElement | null} */ (
@@ -918,8 +919,9 @@ test('Presence Studio isolates block editor undo history across page switches, t
 		assert.ok(addedPageTabId, 'Expected newly added page tab');
 		await page.getByRole('button', { name: /^Text\b/i }).click();
 		assert.equal(await undoBtn.isDisabled(), false);
-		page.once('dialog', (dialog) => dialog.accept());
 		await page.getByRole('button', { name: /Remove page/i }).click();
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove page' }).click();
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'hidden' });
 		await page.waitForFunction((removedId) => !document.getElementById(removedId), addedPageTabId);
 		assert.equal(
 			await undoBtn.isDisabled(),

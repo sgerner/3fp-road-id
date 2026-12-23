@@ -725,6 +725,10 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			`Expected dirty publish bar buttons to wrap inside ${dirtyBarMetrics.barWidth}px bar: ${JSON.stringify(dirtyBarMetrics.buttons)}`
 		);
 		await page.getByRole('button', { name: 'Discard changes' }).click();
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+			.click();
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'hidden' });
 
 		// 2. Verify Appearance view: Refresh colors from logo button + Fine-tune typography details expansion
 		await page.locator('#presence-view-appearance').click();
@@ -819,6 +823,10 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		await page.locator('button', { hasText: 'Choose file' }).first().click({ trial: true });
 		await assertNoHorizontalOverflow('quick (76-char partner filename)');
 		await page.getByRole('button', { name: 'Discard changes' }).click();
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+			.click();
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'hidden' });
 
 		// 4. Verify Address view: 67-char domains, vertical stacking <640px, checkout inputs, unblocked Pay button, and 900px 2-col grids
 		await page.locator('#presence-view-address').click();
